@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "324a44dd",
-  "sha256_of_inputs": "afc530c5d11fbffa23f4febb459287448a0e767c16dcffcbef9c8d2f4f1144e4"
+  "sha256_of_inputs": "6aec3914cac4cc91fb87c085fe27d51f3c1b36e12d6ca8b8f33fe11040b37475"
  },
  "his": {
   "commit": "069ea0b"
@@ -1213,7 +1213,7 @@
    "id": "T-A1-57",
    "origin": "spec",
    "part": "A-B",
-   "title": "With the controller disconnected, and with a controller that does not respond, discovery, RX IQ on level 1 and the management channel work; identification reports the controller state (reference model; part A scope, A1.5 I-6; 0023).",
+   "title": "With the controller disconnected, and with a controller that does not respond, discovery, RX IQ on level 1 and the management channel work; identification reports the controller state: `IDENTIFY` tag 19 = 0 (unknown) with the controller present, disconnected or not responding, as long as HIS-17 has not told how the main unit detects it; values 1 (not detected) and 2 (detected) and how a silent controller reads wait for that HIS answer and a spec change (reference model; part A scope, A1.5 I-6; Table M-2 tag 19; 0023).",
    "reqs": [
     "A1",
     "A1.5",
@@ -4761,6 +4761,54 @@
    ]
   },
   {
+   "id": "T-A3-79",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A3.5 on the emulator, needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8).",
+   "reqs": [
+    "A3",
+    "A3.5",
+    "A3.9a",
+    "B8",
+    "B10.8",
+    "Table B8-3"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [
+    "pa_dac.fail",
+    "hw.observe"
+   ],
+   "pending": [],
+   "tx_part": true,
+   "notes": [
+    "pa_dac.fail as agreed with emu (8 Dec): MODF at the drive word, when key | next; built after the count"
+   ]
+  },
+  {
+   "id": "T-A3-80",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A3.9a item 1c on the emulator, needs the TX path: keyed, with a fixture that makes the FPGA RF off write fail on every retry: `INTERNAL_ERROR` (19, class 2) with the log entry `rf-off` at the first failure; the bias DAC channels 2, 7, 8 at 0 and PB14 low before SEND is released (`hw.trace`); in guard mode SEND released `t_rf_off` after the bias reached 0, not before; then the T/R relay and chain A at their receive levels; no write of the FPGA's transmit enable after the first failure while the fixture holds; with the fixture removed, the RF off write succeeds by a retry; an arm request is refused throughout (A3.9a item 1c; A3.5; 0131).",
+   "reqs": [
+    "A3",
+    "A3.9a",
+    "A3.5"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [
+    "hw.observe"
+   ],
+   "pending": [
+    "P-RF-3"
+   ],
+   "tx_part": true,
+   "notes": []
+  },
+  {
    "id": "T-B3-01",
    "origin": "spec",
    "part": "A-B",
@@ -5904,9 +5952,10 @@
    "id": "T-B5-08",
    "origin": "spec",
    "part": "A-B",
-   "title": "Clearing the run bit stops all streams, resets sequence counters and drops the arm with `RUN_CLEARED` (B5.3).",
+   "title": "Clearing the run bit stops all streams within the bound of B5.4 (no stream packet later than 100 ms after the stop; 0132), resets sequence counters and drops the arm with `RUN_CLEARED` (B5.3, B5.4).",
    "reqs": [
     "B5",
+    "B5.4",
     "B5.3"
    ],
    "scope": "v1.0",
@@ -6558,9 +6607,11 @@
    "id": "T-B6-14",
    "origin": "spec",
    "part": "A-B",
-   "title": "Clearing the run bit stops all streams within a defined time (B6).",
+   "title": "Clearing the run bit stops all streams: no packet of DDC0, wideband, microphone, High Priority status or register pushes to the owner's destination later than 100 ms after the stop is received; discovery and management still answered; the same after the watchdog's standby begins (B5.4 \"Bound on the stop\", B5.6, B6; 0132).",
    "reqs": [
-    "B6"
+    "B6",
+    "B5.4",
+    "B5.6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6774,9 +6825,9 @@
    "part": "A-B",
    "title": "The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after DDC-specific byte 7 bit [0] was cleared (B6); on such a resume, also with a rate changed during the stop, and on a restart by the same host after a watchdog standby, the first packet carries the number after the last one sent, with no skip (B2.7, B11.7).",
    "reqs": [
-    "B11.7",
+    "B6",
     "B2.7",
-    "B6"
+    "B11.7"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6787,8 +6838,7 @@
    ],
    "tx_part": false,
    "notes": [
-    "DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
-    "text from spec/draft 5c48f8e, ahead of this catalogue's spec commit"
+    "DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there"
    ]
   },
   {
@@ -9154,6 +9204,50 @@
    "needs": [],
    "pending": [],
    "tx_part": true,
+   "notes": []
+  },
+  {
+   "id": "T-B11-17",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8).",
+   "reqs": [
+    "B11",
+    "B11.7",
+    "B6.5",
+    "B6.8"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [
+    "host"
+   ],
+   "needs": [],
+   "pending": [
+    "P-RX-2"
+   ],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures",
+    "DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
+    "the samples (no packet across a gap or of two rates, the skips) need rx.signal counter at the 384 ksps base rate (emu, 8 Dec); without it a part, the sequence numbers, whole packets and byte 30 bit [0] judged"
+   ]
+  },
+  {
+   "id": "T-B11-18",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "On the emulator: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun (as T-B11-05) raises `rx_lost` by the packets skipped in the sequence numbers and leaves `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130).",
+   "reqs": [
+    "B11",
+    "B11.7"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [],
+   "pending": [],
+   "tx_part": false,
    "notes": []
   },
   {
@@ -12532,58 +12626,6 @@
    "tx_part": false,
    "notes": [
     "level 1: AetherSDR's TCI server vs a TCI test client (0013, 0014); the firmware part is level 2, after G6"
-   ]
-  },
-  {
-   "id": "T-B11-17",
-   "origin": "spec",
-   "part": "A-B",
-   "title": "While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8).",
-   "reqs": [
-    "B11",
-    "B11.7",
-    "B6.5",
-    "B6.8"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [
-    "host"
-   ],
-   "needs": [],
-   "pending": [
-    "P-RX-2"
-   ],
-   "tx_part": false,
-   "notes": [
-    "from spec/draft 4211d99, ahead of this catalogue's spec commit",
-    "DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
-    "the samples (no packet across a gap or of two rates, the skips) need rx.signal counter at the 384 ksps base rate (emu, 8 Dec); without it a part, the sequence numbers, whole packets and byte 30 bit [0] judged"
-   ]
-  },
-  {
-   "id": "T-A3-79",
-   "origin": "spec",
-   "part": "A-B",
-   "title": "A3.5 on the emulator, needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8).",
-   "reqs": [
-    "A3",
-    "A3.5",
-    "B8",
-    "B10.8"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "pa_dac.fail",
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": true,
-   "notes": [
-    "from spec/draft 05dcf2b, ahead of this catalogue's spec commit",
-    "pa_dac.fail as agreed with emu (8 Dec): MODF at the drive word, when key | next; built after the count"
    ]
   },
   {

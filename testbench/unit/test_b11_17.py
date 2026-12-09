@@ -134,7 +134,7 @@ class Catalogue(unittest.TestCase):
         c = json.loads((Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
         r = next(t for t in c["tests"] if t["id"] == "T-B11-17")
         self.assertEqual((r["origin"], r["target"], r["also"], r["pending"]), ("spec", "emulator", ["host"], ["P-RX-2"]))
-        self.assertIn("4211d99", r["notes"][0])
+        self.assertTrue(any("P-RX-2" in n for n in r["notes"]))  # the spec's own text since a40d53c
         self.assertIn("two rates", r["title"])
         self.assertIn("by at least one", r["title"])
 

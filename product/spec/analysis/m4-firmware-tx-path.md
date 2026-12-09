@@ -41,8 +41,9 @@
   only at the next session (B4.7).
 - **Measurement build (0105):** the one exception to `NOT_CALIBRATED`, while the measurement flag
   is set. It needs:
-  - a build switch that a release never sets: the beta byte non-zero, and a version string ending
-    in `-measure`;
+  - a build switch that a release never sets: the beta byte non-zero, and the start lines
+    "measurement build: P-RF-2 ... P-RF-3 ..." and "measurement build: chain A bits ..." in the
+    log (0105 addendum of 2026-12-07; no version string carries `-measure`);
   - `SET_MEASUREMENT_FLAG` 0x0070, authenticated, a **5-byte** request: the power cap (u32, mW PEP),
     then the drive cap (u8, on the P2 drive scale). A power cap of 0 clears the flag; any other
     length gets 17; a first power cap above 5 000 mW, or a first drive cap above 25, gets 48. It is

@@ -7,6 +7,68 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.14: "the owner's own traffic is not limited" means its P2 traffic; the management limits of
+  A1.10 apply to every source, the P2 owner's included, as A1.10 already states without an
+  exception (fw-m2's review R3) (2026-12-09).
+- T-A1-57: `IDENTIFY` tag 19 reads 0 (unknown) with the controller present, disconnected or
+  silent until HIS-17 tells how the main unit detects it, as A1.5 I-6 says; 1 and 2 wait for that
+  answer (tb's question) (2026-12-08).
+- A3.9a item 1b: with RF gone judged by `P_rf_off` and no forward-power reading, RF counts as
+  gone `t_rf_off` after the unkey (0116's measured decay bound), SEND is released, no hold to
+  `t_reset_wait` and no `RF_NOT_KEYED`; the missing reading faults at once as Table A3-2 says.
+  B11.7 and T-B11-17: samples lost to the FPGA write at a key or unkey are the radio's own
+  planned discard, skipped without byte 30 bit [0] (fw-m2's review of the unkey path)
+  (2026-12-08).
+- B11.7: a loss of unknown length (a late sample-ready read, HIS 80 F4-Q6) may be counted by
+  estimate, the time since the last read over the nominal sample period, rounded up; the skip is
+  at least one packet and byte 30 bit [0] is set (fw-m2's review of the DRDY detector)
+  (2026-12-08).
+- Annex X3: T-A3-79 added for A3.5's failed PA drive DAC write: at the key and at a drive change
+  while keyed, the fault entry with `INTERNAL_ERROR` (19, class 2), unkey reason 5, drop reason 6,
+  no RF at the key, no re-key, cleared only by a reset; emulator (2026-12-08).
+- A3.5 and Table B8-3: a PA drive or bias DAC write the firmware finds failed is an internal
+  error (`INTERNAL_ERROR`, class 2) and enters the fault state; keyed, the unkey reads reason 5
+  with drop reason 6 `FAULT`, not reason 7 (the host's PA disable); as A3.5's "an internal error"
+  already holds (fw-m3's question, M4 F2) (2026-12-08).
+- B11.7 and T-B6-24: "consecutive numbers mean contiguous samples" holds within one run of DDC0;
+  across a stop that keeps the counter (a refusal, DDC-specific byte 7 bit [0] cleared, a session
+  end that keeps the counters) the counter goes on by one per packet, with no skip, as B2.7's
+  "increments by one per packet" states; a packet left partial at the stop is discarded without
+  a skip (fw-m2's review) (2026-12-08).
+- B6.5, B11.7 and T-B11-17: a DDC0 packet holds samples of one rate only, since it carries no
+  rate and a host reads it at one; at a rate change the packet the change falls in is dropped
+  and the number skipped, unless the change falls on a packet boundary (tb's question, fw-m2's
+  note N3) (2026-12-08).
+- B11.7 and T-B11-17: at a host's command (a DDC0 retune or rate change) the sequence number
+  advances by at least one; the loss rule's count is not required there, since the samples lost
+  while the radio's reader is off around the change need not be counted (fw-m2's review)
+  (2026-12-08).
+- Annex X3: T-B11-17 added for B11.7's samples discarded at a host's command: over a DDC0 retune
+  and a rate change, contiguous with consecutive numbers, or the packet dropped and the numbers
+  skipped, never mixed samples, byte 30 bit [0] clear; emulator with a known-phase signal and the
+  reference model (2026-12-08).
+- B11.7: samples the radio discards itself at a host's command (a DDC0 retune or rate change)
+  follow the same rule, packet dropped and sequence number advanced so consecutive numbers stay
+  contiguous samples, without byte 30 bit [0], which marks an unintended loss (fw-m4's retune
+  question) (2026-12-08).
+- B11.7: an RX loss inside the radio before packing (a buffer between sampling and packing that
+  overruns) is handled as an overrun: the packet it falls in is dropped, no packet carries
+  non-contiguous samples, the sequence number advances by the packets the lost samples would have
+  filled (rounded up), byte 30 bit [0] is set; as T-B11-05 already states (fw-m4's question)
+  (2026-12-08).
+- A3.9a item 4: the settle step holds `t_settle` (from the T/R command) and the bias settle (from
+  the bias write) at once and ends at the later: the longer of the two, not their sum; where the
+  bias settle ends later, the step's length counts as `t_settle` in B10.5's bound (0088 item 4)
+  (fw-m3's question S2-4) (2026-12-08).
+- B10.8: the law from the drive level to what is applied (DAC channel 1's code) is the firmware's
+  choice (0086), not stated by the spec; P-PWR-1 is measured through it, so the measurement build and
+  the release, built from the same sources, use the same law (fw-m3's question S2-3) (2026-12-08).
+- B3.9 "Netmask and gateway after Set IP": the values applied (address, netmask and gateway in force
+  after the Set IP, also when unchanged) are logged in one entry or in several written for that
+  Set IP; no entry shape is fixed (tb's question on T-B3-34, fw's two entries) (2026-12-07).
+- B11.10 and Table M-6 `icmp_unreach`: "the owner's port" is the owner's source port (A2.2) and
+  the register destination it set (B8.1); an ICMP port unreachable for a stream destination port
+  or another host is not counted or logged under this rule (fw's reading) (2026-12-06).
 - Annex P "Measurement build" (0128): a persistent C-3 limit stored for 50 MHz still applies under
   the flag (A3.4c); before P-PWR-2 it can only be 0, so it keeps 50 MHz closed; protocol 5 asks
   that no C-3 limit be written for 50 MHz before its 50 MHz step (fw's reading) (2026-12-06).
@@ -54,6 +116,33 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0133 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0133 (accepted 2026-12-09): the unasked record's 1 s limit tracks at least 4 destinations, a
+  further one while all are within 1 s is left out (B4.4 item 2); the management channel's
+  per-source limit tracks at least 16 sources, untracked sources sharing one 20 per second window
+  (A1.10).
+- 0132 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0132 (accepted 2026-12-09): no outgoing stream packet later than 100 ms after a stop, the start
+  of a watchdog standby or another session end that stops the streams; discovery and management
+  go on (B5.4 "Bound on the stop"; T-B6-14, T-B5-08).
+- 0131 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0131 (accepted 2026-12-09): an RF off write that keeps failing at an unkey enters the fault
+  state with `INTERNAL_ERROR`; the bias goes to 0 and PB14 low at once, ahead of RF gone; RF gone
+  counts from there, then SEND and the relays as usual; the write stays owed and the transmit
+  enable is never written meanwhile (A3.9a item 1c; Table B8-3 code 19; T-A3-80).
+- 0130 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0130 (accepted 2026-12-09): `GET_STATS` gains `rx_lost` (DDC0 packets skipped by B11.7's loss
+  rule) and `rx_late` (late sample-ready services); Table M-6 holds 48 names; B11.7 points to
+  them; test T-B11-18.
+- 0129 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0129 (accepted 2026-12-09): an emulator-only test build may key on simulated board values and
+  HIS pin facts, guarded by the emulator's identity in the key path, a header mark and a start
+  log line, never in `out/`, a release or a measurement build; its keyed emulator runs count for
+  0109 item 1 only; drill F3's line is read as radio only (Annex P "Emulator keying build").
+- 0105 addendum (ON8ST, 2026-12-07, "(1)"): a measurement build is shown by discovery byte 23
+  non-zero and its start lines "measurement build: P-RF-2 ... P-RF-3 ..." and "measurement build:
+  chain A bits ..." through `READ_LOG`, not by a version string ending in `-measure`, which no
+  field carries (Annex P "Measurement build") (fw-m2's end-to-end check).
 - 0128 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0128 (accepted 2026-12-06): in a measurement build, while the flag is set, the cap in force at
   50 MHz is the flag's cap, so that protocol 5 can measure P-PWR-2's 50 MHz maximum; 50 MHz keys

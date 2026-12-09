@@ -143,6 +143,12 @@ CAL_SET = ([f"P-RF-{i}" for i in range(1, 6)] + [f"P-PWR-{i}" for i in range(1, 
 ECC_LIMIT = ("it shows a double ECC error only in the flash flags and cannot deliver the bus fault the chip "
              "gives on the read")
 OVERRIDES: dict[str, dict] = {
+    "T-B11-17": {"target": "emulator", "also": ["host"], "pending": ["P-RX-2"],
+         "notes": ["DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
+                   "the samples (no packet across a gap or of two rates, the skips) need rx.signal counter at the 384 ksps "
+                   "base rate (emu, 8 Dec); without it a part, the sequence numbers, whole packets and byte 30 bit [0] judged"]},  # spec text since a40d53c
+    "T-A3-79": {"target": "emulator", "also": [], "needs": ["pa_dac.fail", "hw.observe"], "tx_part": True,
+         "notes": ["pa_dac.fail as agreed with emu (8 Dec): MODF at the drive word, when key | next; built after the count"]},  # spec text since a40d53c
     # format v1.12 (PLAN 7): a fixed source port is a need of its own, met by hosts[i].fixed_ports
     "T-B3-33": {"needs": ["fixed_ports"], "notes": ["source port 1024: hosts[i].fixed_ports (need fixed_ports, v1.12)"]},
     "T-B8-19": {"needs": ["net.hosts", "fixed_ports"],
@@ -455,41 +461,8 @@ BENCH_OVERRIDES = {
 }
 # Spec tests from a spec/draft commit newer than the catalogue's product/spec, until the catalogue's spec is refreshed
 # (then the parsed row wins): (id, spec commit, text as in Annex X3, reqs, overrides of classify()).
-SPEC_AHEAD = [
-    ("T-B11-17", "4211d99",
-     "While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific "
-     "bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the "
-     "change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, "
-     "no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and "
-     "byte 30 bit [0] stays clear throughout. On the emulator with a test signal of known phase per sample, so that a "
-     "missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; "
-     "100 retunes and 10 rate changes (B11.7, B6.5, B6.8).",
-     ["B11", "B11.7", "B6.5", "B6.8"],
-     {"target": "emulator", "also": ["host"], "pending": ["P-RX-2"],
-      "notes": ["DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
-                "the samples (no packet across a gap or of two rates, the skips) need rx.signal counter at the 384 ksps "
-                "base rate (emu, 8 Dec); without it a part, the sequence numbers, whole packets and byte 30 bit [0] judged"]}),
-    ("T-A3-79", "05dcf2b",
-     "A3.5 on the emulator, needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports "
-     "the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), "
-     "in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the "
-     "bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, "
-     "`SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault "
-     "entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND "
-     "asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is "
-     "rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 "
-     "code 19; B10.8).",
-     ["A3", "A3.5", "B8", "B10.8"],
-     {"target": "emulator", "also": [], "needs": ["pa_dac.fail", "hw.observe"], "tx_part": True,
-      "notes": ["pa_dac.fail as agreed with emu (8 Dec): MODF at the drive word, when key | next; built after the count"]}),
-    # a test the catalogue's spec already has, with its newer text (the parsed row keeps its fields, the title is
-    # replaced and the commit noted)
-    ("T-B6-24", "5c48f8e",
-     "The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after "
-     "DDC-specific byte 7 bit [0] was cleared (B6); on such a resume, also with a rate changed during the stop, and on "
-     "a restart by the same host after a watchdog standby, the first packet carries the number after the last one "
-     "sent, with no skip (B2.7, B11.7).",
-     ["B6", "B2.7", "B11.7"], {}),
+SPEC_AHEAD: list = [
+    # none: spec/draft a40d53c holds T-B11-17, T-A3-79 and T-B6-24 (their classification now in OVERRIDES)
 ]
 
 BENCH_TESTS = [

@@ -29,15 +29,17 @@
 - **E-BUILD, the board values in the build** (0094 (b); A1.12 item 3): `tx` bit 4 also needs every
   board value of the freeze rule held by the build (P-RF-1, P-RF-3 to -5, P-ANT-1, P-ATU-1 since
   0122, P-SEN-2, P-SEN-4, P-PWR-2 to -4, P-TIM). fw/v2-m1 holds none (`freeze::BUILD_HOLDS` empty, section 5), so an
-  emulator run needs a test build with simulated board values, besides the stored set.
+  emulator run needs a test build with simulated board values, besides the stored set: the
+  emulator keying build of 0129 (accepted 2026-12-09; Annex P "Emulator keying build").
 - **E-PINS, the HIS pin facts** (fw's `safety::keyseq` refuses to key until they are complete,
   section 5): which T/R line is SEND; the chain B front-end TX bits; the transmit enable's bits in
   configuration byte 0; whether PA10 drops all of chain A (`analysis/his-questions-transmit-2026-11-30.md`
   question 3). All open in HIS 85 and HIS 80, each with a radio check, so they block the emulator
-  too unless the emulator run uses simulated facts.
+  too unless the emulator run uses simulated facts, as the 0129 build does.
 - **E-GO, ON8ST's go for keying**: fw keeps an assert that `BoardRf::key` keys nothing until ON8ST's
   go for keying on a radio, its removal its own reviewed commit (section 5). An emulator run of the
-  keyed tests needs that removal, or an emulator-only build without it.
+  keyed tests needs that removal, or an emulator-only build without it: the 0129 build, which
+  keys only with the emulator's identity present, checked in the key path.
 - **Fixtures** named per test below: `key.log`, `hw.observe`, `hw.trace`, `net.hosts`,
   `time.scale`, `duc.fifo` values.
 

@@ -29,11 +29,11 @@ class Resume(unittest.TestCase):
 
 class Catalogue(unittest.TestCase):
     def test_the_text_of_5c48f8e(self):
+        # in the catalogue's spec since spec/draft a40d53c: the parsed row, no 'ahead' note
         c = json.loads((Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
         r = next(t for t in c["tests"] if t["id"] == "T-B6-24")
         self.assertIn("the first packet carries the number after the last one sent", r["title"])
         self.assertIn("P-RX-2", r["pending"])
-        self.assertTrue(any("5c48f8e" in n for n in r["notes"]))
 
 
 if __name__ == "__main__":

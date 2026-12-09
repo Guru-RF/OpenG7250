@@ -355,7 +355,7 @@ code_sets:
         class: 2
       - value: 19
         name: INTERNAL_ERROR
-        text: "(flash work that fails, B2.3, 0065; a firmware consistency check that fails without stopping the firmware, its log entry naming the check by a short fixed code; 0089), class 2"
+        text: "(flash work that fails, B2.3, 0065; a firmware consistency check that fails without stopping the firmware, its log entry naming the check by a short fixed code; 0089; a write to the PA drive or bias DAC that the firmware finds failed, so that it cannot set or hold the drive, is such a check, B10.8; so is a failed RF off write at an unkey, A3.9a item 1c, 0131), class 2"
         class: 2
   - set: "Stream reason (`STREAM_STATUS` [6:0] per byte)"
     values:

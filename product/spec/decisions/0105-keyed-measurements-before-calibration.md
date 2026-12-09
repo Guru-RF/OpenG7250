@@ -27,7 +27,8 @@ a radio drill ... not for a conformance test").
 1. **A measurement build.** The keyed steps run only with a measurement build. It is built from
    the same sources as a release, with one build switch that a release never sets:
    - its `fw_version` carries the beta byte non-zero (discovery byte 23, B3) and its version
-     string ends in `-measure`, so a host and the log show it;
+     string ends in `-measure`, so a host and the log show it (the version string is replaced by
+     fw's start lines: addendum of 2026-12-07 below);
    - it is never packaged as a release and never confirmed as a trial (A1.8): after the session it
      is replaced by a release build.
 2. **What it changes.** Only the arm condition `NOT_CALIBRATED`: in a measurement build an arm
@@ -73,6 +74,18 @@ a radio drill ... not for a conformance test").
    wattmeter in line; the operator at the bench for every keyed step; no antenna connected.
 7. Values measured with it go into the calibration set (unit values) or into Table P-1 by a spec
    change (board values, 0094), as any measured value; nothing of the flag or the cap is stored.
+
+## Addendum (ON8ST, 2026-12-07, "(1)", relayed by the openg7250 session)
+
+No version string of this firmware can end in `-measure`: `IDENTIFY` and discovery carry numeric
+versions (`IDENTIFY` tag 4, MAJOR.MINOR.BUILD), and the image header's revision is 16 bytes
+(fw-m2's end-to-end check of the measurement path, 2026-12-06). Item 1's first point therefore
+reads: a measurement build carries the beta byte non-zero (discovery byte 23, B3), as before, and
+shows itself in the log: at every start it logs "measurement build: P-RF-2 <hex|none> P-RF-3
+<hex|none>" and "measurement build: chain A bits ...", which a host reads through `READ_LOG`
+(A1.7). Those lines, with byte 23, are what shows that a measurement build with 0.7's values runs
+(`analysis/radio-day-checklist.md` section 4.5; protocols 0.1). No firmware change: fw logs both
+lines already (fw/v2-m1 0bb3282). Applied: Annex P "Measurement build".
 
 ## Alternatives considered
 

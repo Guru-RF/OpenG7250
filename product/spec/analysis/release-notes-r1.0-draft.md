@@ -4,8 +4,8 @@
   is not built or tagged; its version, date and contents are ON8ST's to fix. This draft replaces the
   first one (2026-12-01, corrected on fw's check S1–S7) and states the position after ON8ST accepted
   0084–0121 on 2026-12-05 (updated the same day for 0117–0121 and the check of the radio-only
-  skips; updated 2026-12-06 for spec 1.1, tagged, and 0122–0126, accepted after it).
-- Sources: the spec at spec/draft 7010185 (header, parts A and B, Annex P, Annex X1); design note
+  skips; updated 2026-12-06 for spec 1.1, tagged, and 0122–0126, accepted after it; updated 2026-12-07 for 0127, 0128 and the 0105 addendum).
+- Sources: the spec at spec/draft aa493bcf (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
@@ -73,7 +73,7 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   all accepted by ON8ST: 0067–0083 (2026-11-22 to 2026-11-27), 0084–0115 (2026-12-05, as the answer
   sheet recommends: (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)), and 0116–0121
   (2026-12-05, each (a)). `spec/CHANGELOG.md` lists them under "1.1".
-- After 1.1, accepted by ON8ST on 2026-12-06: 0122 (b), 0123–0126 (each (a)), listed under "After
+- After 1.1, accepted by ON8ST on 2026-12-06: 0122 (b), 0123–0128 (each (a)), listed under "After
   1.1" (not a version). r1.0 implements 1.1 with these; whether a 1.2 tag holds them before the
   release is ON8ST's.
 - Those that shape r1.0 most since 1.0:
@@ -85,7 +85,8 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   - after 1.1: P-ATU-1 a board value, built in like P-ANT-1 (0122); the measurement build's
     provisional RF-path values (0123), DUC I&Q under its flag (0124) and its unkeyed RF-path test,
     `RF_PATH_TEST` (0125); a `SET_CONFIG` while armed with no item that drops the arm is refused
-    with 50 (0126);
+    with 50 (0126); the unkeyed RF-path test's ATU latch and SEND probe (0127); the 50 MHz keyed step
+    under the flag's cap in a measurement build (0128);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
   - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
     at most once per 60 s);
@@ -100,7 +101,7 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
 
 None of these values is measured yet. They are set per unit on the measurement days
 (`analysis/measurement-protocols.md`), with a measurement build that is never a release (0105,
-0112), and written as the unit's calibration set (A1.12). Values the same for every unit come with
+0112; it shows itself by discovery byte 23 non-zero and its start lines in the log, not by a version string: 0105 addendum of 2026-12-07), and written as the unit's calibration set (A1.12). Values the same for every unit come with
 the build (0094 (b)).
 
 | Value | What it gates | Protocol |
@@ -230,7 +231,7 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0126 after it, or a later tag
+- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0128 after it, or a later tag
   (ON8ST).
 - The firmware's run-time TX path and key sequence (fw-m3; `analysis/m4-firmware-tx-path.md`), then
   M3 and M4 closed as 0092 and 0109 say (ON8ST).
