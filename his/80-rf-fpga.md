@@ -87,29 +87,34 @@ given here (stock timing).
 - **Counting DRDY in hardware (F4-Q7):** PE10's functions in the ST datasheet
   are TIM1_CH2N, DFSDM1_DATIN4, UART7_CTS, OCTOSPIM_P1_IO7, FMC_D7/FMC_AD7 and
   EVENTOUT, with COMP2_INM as an additional function (DS13311 Rev 5, Table 8,
-  p74, and Table 9, p105; VERIFIED, datasheet). TIM1_CH2N is the complementary
-  output of TIM1's channel 2 (DS13311 §3.31.1, p44: complementary PWM outputs;
-  input capture on the four channels), so no timer input channel or external
-  trigger takes PE10 as a pin function (HIGH: the datasheet calls the CHxN
-  outputs; it does not say in so many words that they cannot capture). EXTI10
-  cannot start a DMA transfer: DMAMUX1's trigger inputs hold EXTI0 only, and
-  DMAMUX2's the EXTI0 and EXTI2 muxes (RM0468 Rev 3, Table 119, p674, and
-  Table 122, p675; VERIFIED). The one documented path is COMP2. PE10 is
-  COMP2_INM1, selected by INMSEL = 110 in COMP_CFGR2 (RM0468 Table 273, p1260;
-  p1271). COMP2's output reaches TIM2's external trigger (ETR2) and TI4, and
-  TIM3's TI1, among others (Table 94, p555), so TIM2 could count it without the
-  CPU. The other comparator input must then be a pin, COMP2_INP1 (PE9) or
-  COMP2_INP2 (PE11) (INPSEL, p1271), not an internal reference. All VERIFIED
-  (RM0468). PE9 is the FPGA bus STB, which the MCU pulses (above), so it gives no
-  fixed level. **PE11's board connection is not known.** In analog mode PE10's
+  p74, and Table 9, p104; VERIFIED, datasheet). DS13311 is the STM32H725's
+  datasheet; the Main is an H725 or an H735 (`10-reset-clock.md`), and the
+  H735's own datasheet is not checked. TIM1_CH2N is the complementary output
+  of TIM1's channel 2: TIM1's inputs are CH1 to CH4 only, and the CHxN outputs
+  come after the dead-time generator (RM0468 Rev 3, Figure 373, p1556;
+  DS13311 §3.31.1, p45). So no timer input channel or external trigger takes
+  PE10 as a pin function (VERIFIED). EXTI10 cannot start a DMA transfer:
+  DMAMUX1's trigger inputs hold EXTI0 only, and DMAMUX2's the EXTI0 and EXTI2
+  muxes (RM0468 Table 119, p674, and Table 122, p675; VERIFIED). The one
+  documented path is COMP2. PE10 is COMP2_INM1, selected by INMSEL = 110 in
+  COMP_CFGR2 (RM0468 Table 273, p1260; p1271). COMP2's output reaches TIM2's
+  external trigger (ETR2) and TI4, and TIM3's TI1, among others (Table 94,
+  p555), so TIM2 could count it without the CPU. The other comparator input
+  is then always a pin, not an internal reference: COMP2_INP1 (PE9) or
+  COMP2_INP2 (PE11) (INPSEL, p1271), or, with WINMODE (COMP_CFGR2 bit 4,
+  p1272; §33.3.5, p1261), COMP1's non-inverting input, PB0 or PB2 (COMP_CFGR1
+  INPSEL, p1269; Table 273, p1260). All VERIFIED (RM0468). PE9 is the FPGA bus
+  STB, which the MCU pulses (above), so it gives no fixed level. **The board
+  connections of PE11, PB0 and PB2 are not known.** In analog mode PE10's
   Schmitt trigger is off and its input data bit reads 0 (RM0468 §11.3.13, p516;
   VERIFIED), so with DRDY on COMP2, EXTI10 sees no edge. The firmware would then
   take DRDY from COMP2's interrupt or from the counter. So a hardware count of
-  DRDY edges is possible only through COMP2 with a fixed level on PE11, and that
-  is **not known**. Until a radio check settles it, new firmware counts DRDY
-  edges in software (EXTI10), and edges while interrupts are masked (as over a flash
-  erase) are not all counted: the EXTI pending bit holds one edge, not a count
-  (HIGH). Radio check: `90-needs-hardware.md` (F4-Q7).
+  DRDY edges is possible only through COMP2 with a fixed level on PE11, PB0 or
+  PB2, and that is **not known**. Until a radio check settles it, new firmware
+  counts DRDY edges in software (EXTI10), and edges while interrupts are masked
+  (as over a flash erase) are not all counted: the EXTI pending register has one
+  bit per line, set at the edge and cleared by writing 1, not a count (RM0468
+  §20.6.20, EXTI_CPUPR1, p765; VERIFIED). Radio check: `90-needs-hardware.md` (F4-Q7).
 
 ## Timing / data
 - **NCO:** 32-bit phase words, f × 2³² / f_clk (formula VERIFIED), with
