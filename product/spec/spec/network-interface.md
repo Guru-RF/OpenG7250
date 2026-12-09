@@ -2931,6 +2931,12 @@ front-end fields of Table B7-2) are not applied (0108). On it, the G7250 MUST st
 (B2.7) ([P2] High Priority packet byte 4; DDC packet, "Sequence Number"), and MUST unkey and
 drop the arm (`RUN_CLEARED`, Table A3-1 event 2; 0007). The G7250 MUST keep answering
 discovery on port 1024 (B3.1).
+**Bound on the stop** (0132). The G7250 MUST send no packet of an outgoing stream (DDC0,
+wideband, microphone, High Priority status, and the register pushes to the owner's register
+destination on port 7250) later than 100 ms after the stop is received. The same bound applies
+from the start of the watchdog's standby (B5.6) and at every other session end that stops the
+streams. Discovery replies and the management channel are not streams and go on (B3.1, A1). The
+unkey and the arm drop are not bound by this: they follow A3.9a (T-B6-14, T-B5-08).
 
 **Restart** (0022 §78, reversing part of §76; Annex X1, D32; Annex X2, C21). [P2] "Detailed
 operation" gives two restart paths: a High Priority packet with the run bit set, "if the same
@@ -5013,7 +5019,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B5-05 | A C&C packet from the owner's IP on a new source port is a takeover (A2.2, B5.5). |
 | T-B5-06 | General byte 38 bit [0] clear disables the watchdog while not armed; it is ignored while armed; `WATCHDOG_STATE` reports both values (B5.6). |
 | T-B5-07 | An arm with General byte 38 bit [0] clear is rejected with `WATCHDOG_DISABLED` (B5.6). |
-| T-B5-08 | Clearing the run bit stops all streams, resets sequence counters and drops the arm with `RUN_CLEARED` (B5.3). |
+| T-B5-08 | Clearing the run bit stops all streams within the bound of B5.4 (no stream packet later than 100 ms after the stop; 0132), resets sequence counters and drops the arm with `RUN_CLEARED` (B5.3, B5.4). |
 | T-B5-09 | On a 10 Mbit/s link discovery is answered, no stream starts, and `LINK_STATUS` gives the reason (B5). |
 | T-B5-10 | With C&C every 900 ms the session stays; after the last C&C the unit is in standby within 1100 ms (B5.6). |
 | T-B5-11 | A run bit without a preceding discovery, after a DDC-specific packet that enables DDC0, starts the streams to the sender's source port (B5.3). |
@@ -5048,7 +5054,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B6-11 | A known test tone at a set offset from the DDC0 frequency appears at the right frequency and sign (I before Q) (B6.8). |
 | T-B6-12 | Samples are signed two's complement, MSB first (full-scale positive and negative test signals) (B6.3). |
 | T-B6-13 | Clearing DDC-specific byte 7 bit [0] stops DDC0 data; setting it resumes (B6.5). |
-| T-B6-14 | Clearing the run bit stops all streams within a defined time (B6). |
+| T-B6-14 | Clearing the run bit stops all streams: no packet of DDC0, wideband, microphone, High Priority status or register pushes to the owner's destination later than 100 ms after the stop is received; discovery and management still answered; the same after the watchdog's standby begins (B5.4 "Bound on the stop", B5.6, B6; 0132). |
 | T-B6-15 | Changing between offered rates while running takes effect without a stop (B6.5, B6.7). |
 | T-B6-16 | Fields listed as ignored in Table B6-2 have no effect on the stream (B1.7, B6.5). |
 | T-B6-17 | A host that does not know board type 200 and never writes the register map still receives DDC0 data (0015), tuned to the frequency it set as a phase word for a 122.88 MHz clock (B3.8, B4.11). |

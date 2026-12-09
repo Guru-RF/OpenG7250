@@ -1,6 +1,7 @@
 # 0132 — A bound on stopping the streams
 
-- Status: proposed 2026-12-08 (not accepted). From tb's question on T-B6-14, relayed by the
+- Status: accepted (ON8ST, 2026-12-09, "akkoord met al je voorstellen": (a), relayed by the
+  openg7250 session); proposed 2026-12-08. From tb's question on T-B6-14, relayed by the
   openg7250 session; reading by this session the same day.
 - Date: 2026-12-08
 - Builds on: B5.4 (a stop ends the session and stops all outgoing streams), B5.6 (the watchdog's
@@ -22,7 +23,7 @@ wideband frame comes every 50 ms at the default (`wb_format`, B4.8); status and 
 follow events. B5.6 bounds the standby after the last C&C within 1100 ms (T-B5-10), which
 includes the one-second watchdog itself.
 
-## Decision (proposed default, (a))
+## Decision ((a), accepted 2026-12-09)
 
 1. B5.4 gains: the G7250 MUST send no packet of an outgoing stream (DDC0, wideband, microphone,
    High Priority status, register pushes on port 7250 to the owner's destination) later than

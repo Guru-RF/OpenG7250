@@ -133,6 +133,6 @@
 | 0129 | 0129 — An emulator-only test build that keys | 1 | 1 | network-interface: Annex P — Pending hardware parameters |  |
 | 0130 | 0130 — RX loss counters in `GET_STATS` | 1 | 3 | network-interface: Annex M — Management payloads; network-interface: B11 Error handling and robustness; network-interface: Error handling (B11) |  |
 | 0131 | 0131 — An RF off that keeps failing at an unkey | 1 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0132 | 0132 — A bound on stopping the streams | 1 | 0 |  | proposed, not applied |
+| 0132 | 0132 — A bound on stopping the streams | 1 | 3 | network-interface: B5 Session, ownership and watchdog; network-interface: Session, ownership, watchdog (B5); network-interface: Streams (B6) |  |
 | 0133 | 0133 — How many destinations or sources a per-address limit tracks | 1 | 0 |  | proposed, not applied |
 

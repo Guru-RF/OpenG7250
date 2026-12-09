@@ -116,6 +116,10 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0132 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0132 (accepted 2026-12-09): no outgoing stream packet later than 100 ms after a stop, the start
+  of a watchdog standby or another session end that stops the streams; discovery and management
+  go on (B5.4 "Bound on the stop"; T-B6-14, T-B5-08).
 - 0131 accepted by ON8ST on 2026-12-09 (proposal (a)).
 - 0131 (accepted 2026-12-09): an RF off write that keeps failing at an unkey enters the fault
   state with `INTERNAL_ERROR`; the bias goes to 0 and PB14 low at once, ahead of RF gone; RF gone
