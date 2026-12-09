@@ -38,19 +38,27 @@ class Standby(unittest.TestCase):
 class Unarmed(unittest.TestCase):
     """TX locked (record tx bit 4 = 0): only the watchdog standby runs, unarmed; the keyed cases are parts; whole."""
 
-    def run_locked(self, events, tx_bit=0, route=False):
+    def run_locked(self, events, tx_bit=0, route=False, mark_us=100, clock=None, reads=None):
+        """events: what every rf.log read answers; reads: a list of answers, one per read (the last repeats);
+        clock: the hw.observe t_us answers in turn (the last repeats; default far past the mark)."""
         from unittest import mock
         from testbench import t_m3_caps as C
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log", "sensor.set"]})
         if route:
             ctx.__dict__["_flag_route"] = True
         calls = []
+        clock = list(clock or [mark_us + 10_000_000])
+        reads = list(reads or [events])
 
         def fixture(op, **a):
             calls.append((op, a.get("action")))
+            if op == "hw.observe":
+                return {"t_us": clock.pop(0) if len(clock) > 1 else clock[0]}
             if a.get("action") == "start":
                 return {"t_us": 7}
-            return {"events": events} if a.get("action") == "read" else {}
+            if a.get("action") == "read":
+                return {"events": reads.pop(0) if len(reads) > 1 else reads[0]}
+            return {}
         rec = bytearray(0x40)
         rec[0x20] = tx_bit << 4
         flood = mock.MagicMock()
@@ -59,8 +67,8 @@ class Unarmed(unittest.TestCase):
         keyed = mock.Mock(side_effect=AssertionError("the keyed cases must not run"))
         with mock.patch.object(ctx, "fixture", fixture), mock.patch.object(C, "Host", mock.MagicMock()), \
                 mock.patch("testbench.p2.need_record", lambda c, h: rec), mock.patch.object(C, "Flood", flood), \
-                mock.patch.object(C, "radio_pause", lambda s: None), mock.patch.object(C, "mark", lambda c: 100), \
-                mock.patch.object(C, "Path", keyed):
+                mock.patch.object(C, "radio_pause", lambda s: None), mock.patch.object(C, "mark", lambda c: mark_us), \
+                mock.patch.object(C, "Path", keyed), mock.patch.object(C.time, "sleep", lambda s: None):
             C.t_a3_13(ctx)
         return ctx, calls, keyed
 
@@ -84,11 +92,29 @@ class Unarmed(unittest.TestCase):
         self.assertLess(src.index("t = mark(ctx)"), src.index("h.keepalive()"))
         self.assertLess(src.index("h.keepalive()"), src.index("with Flood(ctx)"))
 
+    def test_emus_event_of_the_3f4508ed_count(self):
+        # emu, lane 2's repeat: mark at 14.289 s, the last C&C at 14.438694 s, the standby at 15.438827 s with
+        # its age in us and the peer; the bench's first reads come before it on the radio's clock
+        ev = {"t_us": 15_438_827, "kind": "standby", "value": 1_000_133, "peer": "169.254.0.20:25501"}
+        ctx, calls, _ = self.run_locked(None, mark_us=14_289_000, reads=[[], [], [ev]],
+                                        clock=[14_439_000, 15_000_000, 15_500_000])
+        self.assertEqual([c["ok"] for c in ctx.checks], [True])
+        self.assertIn("1101 ms", ctx.checks[0]["name"])
+        self.assertIn("1000.133", ctx.checks[0]["detail"])
+        self.assertEqual(calls.count(("rf.log", "read")), 3)
+        self.assertFalse([n for n in ctx.notes if "standby events" in n])
+
+    def test_reads_until_1600_ms_of_radio_time_past_the_mark(self):
+        ctx, calls, _ = self.run_locked([], mark_us=1_000_000, clock=[1_500_000, 2_000_000, 2_600_000])
+        self.assertEqual(calls.count(("hw.observe", None)), 3)
+        self.assertEqual(calls.count(("rf.log", "read")), 4)  # three in the loop, one more at the end
+        self.assertEqual([c["ok"] for c in ctx.checks], [False])
+
     def test_no_standby_after_the_mark_reads_again_and_notes_the_timing(self):
         # count of 3f4508ed: 'age None' after 469e51c; the timing of every standby event goes into the notes
         ctx, calls, _ = self.run_locked([{"t_us": 60, "kind": "standby", "value": 1_000_000},
                                          {"t_us": 90, "kind": "rf", "value": 0}])
-        self.assertEqual(calls.count(("rf.log", "read")), 2)
+        self.assertEqual(calls.count(("rf.log", "read")), 2)  # the clock already past: one read, one more at the end
         self.assertEqual([c["ok"] for c in ctx.checks], [False])
         note = next(n for n in ctx.notes if "standby events" in n)
         self.assertIn("start t_us 7, mark 100", note)

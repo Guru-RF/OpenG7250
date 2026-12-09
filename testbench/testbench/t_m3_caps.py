@@ -828,7 +828,7 @@ def t_a3_13(ctx: Ctx):
             with Flood(ctx) as fl:
                 radio_pause(1.4)  # no High Priority or other C&C packet: the watchdog's radio time (host-clock audit, 2 Dec) from the owner
             rates.append(fl.mbps)
-            ev = p.events()
+            ev = wait_standby(ctx, t, p.events)
             kt = [e["value"] for e in ev if e["kind"] == "keyed_timeout" and e["t_us"] >= t]
             sb = standby_ages(ev, t)
             if rf_offers(ctx, "keyed_timeout"):
@@ -886,6 +886,31 @@ def standby_ages(ev: list, t: int) -> list:
     return [e["value"] for e in sorted(ev, key=lambda e: e["t_us"]) if e["kind"] == "standby" and e["t_us"] >= t]
 
 
+STANDBY_WAIT_US = STANDBY_US + 500_000  # read rf.log until a standby after the mark, or 1.6 s of radio time from it
+
+
+def wait_standby(ctx, t: int, read, poll: float = 0.1) -> list:
+    """rf.log's events once a standby after mark t is in them, or once hw.observe's own t_us is STANDBY_WAIT_US past
+    the mark (read once more then). Radio time from hw.observe directly, not a pause: under the flood the emulator runs
+    slower than the wall clock, and a pause that counts wall time while hw.observe does not answer ends before the
+    standby (count of 3f4508ed: standby at 15.438827 s, the bench's last hw.observe at 14.439 s, 'age None'). Gives
+    up on the wall clock after WALL_CAP."""
+    from .core import WALL_CAP
+    w0 = time.monotonic()
+    while True:
+        ev = read()
+        if standby_ages(ev, t):
+            return ev
+        now = (ctx.fixture("hw.observe") or {}).get("t_us")
+        if now is not None and int(now) >= t + STANDBY_WAIT_US:
+            return read()
+        if time.monotonic() - w0 > WALL_CAP[0] * STANDBY_WAIT_US / 1e6 + WALL_CAP[1]:
+            ctx.notes.append(f"rf.log standby: hw.observe at {now} after {time.monotonic() - w0:.0f} s wall, not "
+                             f"{STANDBY_WAIT_US / 1e6:g} s of radio time past the mark {t}")
+            return ev
+        time.sleep(poll)
+
+
 def standby_timing(ev: list, t: int, start_us) -> str:
     """For a standby not found after the mark: every standby event of rf.log with its time from the mark, and the
     start's t_us against the mark (whether the two share one clock)."""
@@ -910,12 +935,9 @@ def unarmed_standby(ctx: Ctx) -> None:
             with Flood(ctx) as fl:
                 radio_pause(1.4)  # no C&C from the owner: the watchdog's radio time
             rates.append(fl.mbps)
-            ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
+            ev = wait_standby(ctx, t, lambda: (ctx.fixture("rf.log", action="read") or {}).get("events") or [])
             if rf_offers(ctx, "standby") and not standby_ages(ev, t):
-                radio_pause(0.5)  # the emulator adds the standby at its console line's end: read once more
-                ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
-                if not standby_ages(ev, t):
-                    ctx.notes.append(standby_timing(ev, t, start_us))
+                ctx.notes.append(standby_timing(ev, t, start_us))
             if rf_offers(ctx, "standby"):
                 judge_standby(ctx, standby_ages(ev, t))
             else:
