@@ -326,6 +326,11 @@ def judged_session(rec: list, new_ip: str, t_change: float, ratio: float = 1.0, 
             f"{since}): weaker than the first session after the move")
 
 
+def since_reply(now_us, reply_us) -> float | None:
+    """Seconds of radio time from the SET_CONFIG reply to now (hw.observe), None where either is unknown."""
+    return None if now_us is None or reply_us is None else (now_us - reply_us) / 1e6
+
+
 def tx_settings(h) -> tuple:
     """(TX_STATE bit 4, TX_MODE_CLASS, KEYED_TIMEOUT) read without changing them: TX_STATE is read-only, and a
     rejected write is answered with the value in force (B8.4, B8.4a)."""
@@ -566,15 +571,19 @@ class Case:
         read is no write: waiting judges nothing more leniently, the setting either holds or does not."""
         st = self.stream
         r0 = st.radio_now()
+        at = since_reply(radio_us(self.ctx), getattr(self, "t_reply_us", None))
         while None in got and st.radio_now() - r0 < BACK_BY_S:
             if moved and moved():
                 break
             st.wait(BACK_EVERY_S)
             with st.paused():
                 got = tx_settings(self.h)
-        self.ctx.notes.append(f"{self.label}: a TX setting read got no answer; read again "
-                              f"{st.radio_now() - r0:.1f} s of radio time later (A1.11's probe closure is up to "
-                              f"{CLOSED_S:g} s): {got}")
+        self.ctx.notes.append(f"{self.label}: a TX setting read got no answer"
+                              + (f" {at:.2f} s of radio time after the SET_CONFIG reply (the static address is kept "
+                                 f"for at most {ATTEMPTS_S:g} s of attempts)" if at is not None else "")
+                              + f"; read again {st.radio_now() - r0:.1f} s of radio time later (A1.11's probe closure "
+                              f"is up to {CLOSED_S:g} s): {got}"
+                              + ("; the address had changed by then" if moved and moved() else ""))
         return got
 
     def ended(self, new, t_change: float, former=None):

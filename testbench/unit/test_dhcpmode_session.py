@@ -567,6 +567,25 @@ class ReadWhenBack(unittest.TestCase):
         self.assertIn(None, got)
         self.assertLess(st.t, 4.0)
 
+    def test_the_note_gives_the_time_from_the_reply_and_the_move(self):
+        # count of 3f4508ed: 'a TX setting read got no answer ... (None, None, None)', then 'the address changed
+        # meanwhile': the note says when, against the reply and A1.11's 6 s of attempts
+        from unittest import mock
+        with mock.patch.object(d, "radio_us", lambda ctx: 17_250_000):
+            c = d.Case.__new__(d.Case)
+            c.ctx, c.label, c.h, c.stream, c.t_reply_us = Ctx({"radio": {"ip": OLD}}), "case", None, self.St(), 10_000_000
+            with mock.patch.object(d, "tx_settings", lambda h: (None, None, None)):
+                c.read_when_back((None, None, None), lambda: c.stream.t >= 2.0)
+        note = c.ctx.notes[-1]
+        self.assertIn("7.25 s of radio time after the SET_CONFIG reply", note)
+        self.assertIn("at most 6 s of attempts", note)
+        self.assertIn("the address had changed by then", note)
+
+    def test_since_reply(self):
+        self.assertEqual(d.since_reply(3_500_000, 1_000_000), 2.5)
+        self.assertIsNone(d.since_reply(None, 1))
+        self.assertIsNone(d.since_reply(1, None))
+
     def test_the_bound_is_a1_11_s(self):
         self.assertEqual(d.BACK_BY_S, d.CLOSED_S + 1.0)
 
