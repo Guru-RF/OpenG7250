@@ -11,7 +11,7 @@
   tracked ones are within 1 s; and may it track the management channel's per-source reply limit
   in a bounded table, the sources it does not track sharing one window (yes = (a))?
 - Extended 2026-12-09 to the management channel's per-source limit (A1.10), from fw-m2's review
-  R3, relayed by the openg7250 session.
+  R1 and R2, relayed by the openg7250 session.
 
 ## Context
 
@@ -26,7 +26,7 @@ Five different owners within 1 s need five session starts or takeovers within 1 
 storm, which is what the limit is for (B11.14). A host that misses the unasked record can read
 it at any time with `CAP_REQUEST` (B4.4 item 1).
 
-The management channel has the same shape (fw-m2's review R3). A1.10 limits replies to 20 per
+The management channel has the same shape (fw-m2's review R1 and R2). A1.10 limits replies to 20 per
 second per source IP address and port, so requests are dropped only above that. fw tracks the
 sources in a bounded table; once it is full, a new source has no window of its own. fw shares
 one 20 per second window among all untracked sources. Under a flood of many sources, a source
@@ -77,4 +77,4 @@ whole channel in any case.
 
 - Spec B4.4 items 1 and 2, A1.10 (per-source limit, total caps, challenge per host), B11.14,
   A2.4; decisions 0022 §16, §49, §71; Annex X3 T-B4-15, T-A1-26; Table M-6 `mg_rate_drop`;
-  fw-m2's note on fw 5e7b888a and review R3, relayed by the openg7250 session (2026-12-09).
+  fw-m2's note on fw 5e7b888a and review R1 and R2, relayed by the openg7250 session (2026-12-09).
