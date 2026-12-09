@@ -620,20 +620,58 @@ def arrivals(entries: list[dict], ip: str, since_us: int, port: int = 7251) -> i
                and str(e.get("peer", "")).rsplit(":", 1)[0] == ip and e.get("t_us", 0) >= since_us)
 
 
+def outside_burst(ctx, logged: bool, now, cap: int, label: str) -> None:
+    """IDENTIFY from up to 20 sources of the outside host entry at 10 per second each for 1 s, the replies judged
+    against cap (reply_peak); first that they reached the radio (net.log, arrivals): none is a part, the outside route
+    not judged as the firmware's."""
+    from .t_a2 import netlog_read
+    hosts = ctx.endpoint.get("hosts") or []
+    idx = next((i for i, x in enumerate(hosts) if x.get("in_subnet") is False), None)
+    outside = open_sources(ctx, idx, 20) if idx is not None else []
+    try:
+        if not outside:
+            ctx.part(f"{label}: no outside host entry binds")
+            return
+        t = now()
+        n = flood(outside, "IDENTIFY")
+        label = f"{label}: identification from {len(outside)} outside sources at 10 per second"
+        got = arrivals(netlog_read(ctx), hosts[idx].get("ip", ""), t) if logged else None
+        if got == 0:  # net.outside promises they reach the radio: none did, so nothing of the firmware's to judge
+            ctx.part(f"{label}: none of the requests from {hosts[idx].get('ip')} reached the radio (net.log, port 7251; "
+                     f"the host saw {n} replies): the outside route, not judged")
+            ctx.no_pass = True
+        else:
+            if got is not None:
+                ctx.notes.append(f"{label}: {got} requests reached the radio (net.log)")
+            reply_peak(ctx, label, logged, t, cap, n)
+        radio_pause(1.1)
+    finally:
+        for c in outside:
+            c.close()
+
+
+def cap_drops(ctx) -> int:
+    from .mgmt import stats
+    with m(ctx) as c:
+        return (stats(c) or {}).get("mg_cap_drop", 0)
+
+
 @test("T-A1-42", whole=True)
 def t_a1_42(ctx):
     """Identification requests from 200 sources inside the subnet at 10 per second each get at most 50 replies per
     second in total; from sources outside the subnet at most 10 per second; all management replies together at most
     100 per second; the excess is counted in mg_cap_drop (A1.10 "Total reply caps", B11.14). Each phase a 1 s burst
     of 10 requests per second per source, then 1.1 s of quiet. Fewer than 200 sources where the port range binds
-    fewer (noted); the outside phase needs net.outside."""
-    from .mgmt import stats
-    from .t_a2 import netlog_read, netlog_start
+    fewer (noted); the outside phase needs net.outside. While the radio is link-local every source counts as inside
+    (0111 item 3): the outside sources are judged there against the 50 per second total; the 10 per second outside
+    cap on a static address (192.168.73.60/24 by SET_CONFIG, as T-A1-12 and T-B11-12), then back to DHCP mode (a
+    power cycle), its excess counted in mg_cap_drop too."""
+    from .t_a2 import netlog_start
+    from .t_linklocal import current_ip, is_link_local
     logged = netlog_start(ctx)
     now = lambda: int((ctx.fixture("hw.observe") or {}).get("t_us", 0)) if logged else 0
     radio_pause(1.1)
-    with m(ctx) as c:
-        d0 = (stats(c) or {}).get("mg_cap_drop", 0)
+    d0 = cap_drops(ctx)
     inside = open_sources(ctx, 0, 200)
     try:
         if len(inside) < 200:
@@ -651,35 +689,40 @@ def t_a1_42(ctx):
     finally:
         for c in inside:
             c.close()
-    if "net.outside" in ctx.endpoint.get("fixtures", []):
-        hosts = ctx.endpoint.get("hosts") or []
-        idx = next((i for i, x in enumerate(hosts) if x.get("in_subnet") is False), None)
-        outside = open_sources(ctx, idx, 20) if idx is not None else []
-        try:
-            if outside:
-                t = now()
-                n = flood(outside, "IDENTIFY")
-                label = f"identification from {len(outside)} outside sources at 10 per second"
-                got = arrivals(netlog_read(ctx), hosts[idx].get("ip", ""), t) if logged else None
-                if got == 0:  # net.outside promises they reach the radio: none did, so nothing of the firmware's to judge
-                    ctx.part(f"{label}: none of the requests from {hosts[idx].get('ip')} reached the radio (net.log, "
-                             f"port 7251; the host saw {n} replies): the outside route, not judged")
-                    ctx.no_pass = True
-                else:
-                    if got is not None:
-                        ctx.notes.append(f"outside: {got} requests reached the radio (net.log)")
-                    reply_peak(ctx, label, logged, t, 10, n)
-                radio_pause(1.1)
-            else:
-                ctx.part("identification from outside the subnet: no outside host entry binds")
-        finally:
-            for c in outside:
-                c.close()
-    else:
-        ctx.part("identification from outside the subnet at most 10 per second: needs net.outside")
-    with m(ctx) as c:
-        d1 = (stats(c) or {}).get("mg_cap_drop", 0)
+    outside = "net.outside" in ctx.endpoint.get("fixtures", [])
+    link_local = is_link_local(current_ip(ctx))
+    if outside and link_local:
+        outside_burst(ctx, logged, now, 50, "link-local, every source inside (0111 item 3): at most 50 per second")
+    d1 = cap_drops(ctx)
     ctx.check("the excess counted (GET_STATS mg_cap_drop rose)", d1 > d0, f"mg_cap_drop {d0} -> {d1}")
+    if not outside:
+        ctx.part("identification from outside the subnet at most 10 per second: needs net.outside")
+        return
+    if not link_local:
+        d0 = cap_drops(ctx)
+        outside_burst(ctx, logged, now, 10, "outside the subnet: at most 10 per second")
+        d1 = cap_drops(ctx)
+        ctx.check("outside the subnet: the excess counted (mg_cap_drop rose)", d1 > d0, f"mg_cap_drop {d0} -> {d1}")
+        return
+    if not all(f in ctx.endpoint.get("fixtures", []) for f in ("power.cycle", "net.endpoint")):
+        ctx.part("outside the subnet at most 10 per second: the radio is link-local and a static address needs "
+                 "power.cycle and net.endpoint")
+        ctx.no_pass = True
+        return
+    from .t_setip import base
+    from .t_stored import dhcp_back
+    s = secret_of(ctx)
+    try:
+        if not base(ctx, s):
+            return
+        logged = netlog_start(ctx)  # the move to the static address: the log restarted on the radio's clock there
+        d0 = cap_drops(ctx)
+        outside_burst(ctx, logged, now, 10, "on a static address, outside the subnet: at most 10 per second")
+        d1 = cap_drops(ctx)
+        ctx.check("on a static address, outside the subnet: the excess counted (mg_cap_drop rose)", d1 > d0,
+                  f"mg_cap_drop {d0} -> {d1}")
+    finally:
+        dhcp_back(ctx, s)
 
 
 @test("T-A1-57", whole=True)
