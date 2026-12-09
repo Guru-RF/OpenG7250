@@ -41,8 +41,10 @@ whole channel in any case.
    tracked, while every tracked one had an unasked record less than 1 s before, is treated as
    if it had one too: the record is left out, and the host reads it with `CAP_REQUEST`. A tracked
    entry older than 1 s is free for a new destination.
-2. A1.10 gains: the radio tracks the per-source reply limit for at least 4 sources (as many as
-   the challenges it keeps, A1.10 "Challenge per host"). Sources it does not track share one
+2. A1.10 gains: the radio tracks the per-source reply limit for at least 16 sources (fw's table
+   holds 16, as relayed by the openg7250 session, 2026-12-09; more than the 4 challenges of A1.10
+   "Challenge per host", since reads need no challenge and a host may read from several ports).
+   Sources it does not track share one
    window of 20 replies per second. So a source under 20 per second may lose replies only while
    more sources than the table holds are sending at once (a flood). The drops count in
    `mg_rate_drop`, and the total caps stay as they are.
