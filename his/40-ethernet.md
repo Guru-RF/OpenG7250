@@ -94,7 +94,10 @@ not hardware evidence.
   datasheet). Whether that reset also resets the PHY, so that the Ethernet
   link drops and is negotiated again, and for how long, is **not known**:
   CH394DS1 does not say, and the PHY has its own reset bit (PHY_CFG bit 7,
-  table 7-6, pp13–14). New firmware therefore MUST treat the link as down
+  table 7-6, pp13–14). Also not known: whether the software reset restores
+  PHY_CFG bits 6–3 (the PHY mode is taken from the PMOD pins at power-on or
+  at an RSTB reset, p14; a mode set through bits 6–3 may or may not survive
+  MODE bit 7). New firmware therefore MUST treat the link as down
   after a software reset until PHY_CFG bit 0 shows it up again
   (`90-needs-hardware.md`).
 - Network behaviour (addressing, ports, protocols) is defined by the product
