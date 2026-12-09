@@ -8,7 +8,7 @@ import time
 from .p2 import radio_s  # host intervals in radio time (time_scale)
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .core import Ctx, RadioClock, RunnerFault, Skip, is_model, test
-from .mgmt import CMD, Mgmt, build, identify, req_retransmit, tlv
+from .mgmt import CMD, FLASH_WINDOW_S, Mgmt, build, identify, req_retransmit, tlv
 
 
 def m(ctx: Ctx) -> Mgmt:
@@ -304,25 +304,51 @@ def burst_replies(c: Mgmt, cmd: str, n: int, wait: float = 1.0) -> int:
     return got
 
 
+def challenge_of(ctx, c: Mgmt) -> bytes:
+    """GET_CHALLENGE with A1.4's retransmission (a DHCP borrow of up to 2 s takes the first, A1.11)."""
+    r = req_retransmit(c, "GET_CHALLENGE")
+    return ctx.got(r["payload"] if r and r["status"] == 0 else None, "GET_CHALLENGE", c.why or "no challenge")
+
+
+def signed_once(c: Mgmt, cmd: str, secret: bytes, payload: bytes, ch: bytes, rid: int) -> bytes:
+    """The datagram of an authenticated request with a given challenge and id: sent again byte for byte it is the same
+    request (A1.4)."""
+    import hashlib
+    import hmac
+    msg = build(CMD[cmd], payload, rid, flags=1)
+    return msg + hmac.new(secret, ch + msg, hashlib.sha256).digest()
+
+
+def sent_as_host(c: Mgmt, data: bytes, what: str, window: float | None = None):
+    """(reply, retransmitted): the datagram sent as A1.4's host sends it (every 500 ms, up to 5 times; `window` s for
+    flash work) and whether a retransmission was needed (the first unanswered: a DHCP borrow, A1.11, 0041)."""
+    from .mgmt import RETRANSMIT_S, send_retransmit
+    t = time.monotonic()
+    r = send_retransmit(c, data, window, what)
+    return r, time.monotonic() - t > RETRANSMIT_S
+
+
 @test("T-A1-21")
 def t_a1_21(ctx):
     """A repeated request id within 5 s gets the stored reply; after 5 s a replayed authenticated request fails with
     status 33 (A1.4). The request: an authenticated END_WRITE_SESSION sent byte for byte again. Its challenge is spent
-    at the first execution, so a repeat answered 0 was not executed again (it would get 33)."""
+    at the first execution, so a repeat answered 0 was not executed again (it would get 33). Every datagram sent as
+    A1.4's host does, retransmitted: a DHCP borrow (A1.11, at most 2 s) takes a request, not the test; a repeat
+    retransmitted for 3 s is still within 5 s of the first execution, which came before its reply."""
     s = secret_of(ctx)
     with m(ctx) as c:
-        ch = ctx.got(c.challenge(), "GET_CHALLENGE", "no challenge")
-        rid = c.next_id()
-        r1 = c.authed("END_WRITE_SESSION", s, b"", challenge=ch, rid=rid)
+        ch = challenge_of(ctx, c)
+        data = signed_once(c, "END_WRITE_SESSION", s, b"", ch, c.next_id())
+        r1, _ = sent_as_host(c, data, "END_WRITE_SESSION")
         if not ctx.eq("the first request: 0", r1["status"] if r1 else None, 0):
             return
-        r2 = c.authed("END_WRITE_SESSION", s, b"", challenge=ch, rid=rid)
+        r2, _ = sent_as_host(c, data, "the repeat")
         ctx.eq("the same request again within 5 s: the stored reply (status 0, same id and payload; executed again it "
                "would get 33, its challenge spent)", (r2 or {}).get("status"), 0)
         ctx.eq("the stored reply's id and payload", ((r2 or {}).get("id"), (r2 or {}).get("payload")),
                (r1.get("id"), r1.get("payload")))
         radio_pause(5.3)
-        r3 = c.authed("END_WRITE_SESSION", s, b"", challenge=ch, rid=rid)
+        r3, _ = sent_as_host(c, data, "the replay after 5 s")
         ctx.eq("the same request after 5 s: 33 (the stored reply expired, the challenge spent)",
                r3["status"] if r3 else None, 33)
 
@@ -430,29 +456,55 @@ def t_a1_48(ctx):
         b.authed("END_WRITE_SESSION", s)
 
 
+def borrowed(fn):
+    """(fn's result, whether it took longer than one 500 ms wait: a retransmission was needed, a DHCP borrow took a
+    datagram, A1.11)."""
+    from .mgmt import RETRANSMIT_S
+    t = time.monotonic()
+    r = fn()
+    return r, time.monotonic() - t > RETRANSMIT_S
+
+
+def borrow_part(ctx, label: str, why: str) -> None:
+    ctx.part(f"{label}: retransmitted (a DHCP borrow, A1.11, took the first datagram), so it may have reached the radio "
+             f"{why}: not judged")
+    ctx.no_pass = True
+
+
 @test("T-A1-50")
 def t_a1_50(ctx):
     """Host A opens the write session with an authenticated SET_CONFIG at t = 0 and repeats the same request (same id,
     command and payload) at t = 4 s, answered from the stored reply; a write from host B gets 35 before t = 60 s (at
     30 s and 58 s) and is accepted after the 60 s idle time counted from t = 0 (at 61 s), not from the repeat (A1.4,
-    A1.10). Times in radio time."""
+    A1.10). Times in radio time, from A's reply (the execution came before it). Every request retransmitted as A1.4's
+    host does: a DHCP borrow (A1.11, at most 2 s) takes a datagram, not the test. Where a retransmission was needed
+    near a bound (the repeat, up to 2.5 s late, may pass t = 5 s; B's write at 58 s may pass 60 s), an answer the bound
+    allows then is a part, not a fail."""
     s = secret_of(ctx)
     with m(ctx) as a, m(ctx) as b:
-        ch = ctx.got(a.challenge(), "GET_CHALLENGE", "no challenge")
-        rid = a.next_id()
-        r1 = a.authed("SET_CONFIG", s, REGION_0, challenge=ch, rid=rid)
+        ch = challenge_of(ctx, a)
+        data = signed_once(a, "SET_CONFIG", s, REGION_0, ch, a.next_id())
+        r1, _ = sent_as_host(a, data, "A's SET_CONFIG", FLASH_WINDOW_S)
         if not ctx.eq("A's SET_CONFIG at t = 0: 0", r1["status"] if r1 else None, 0):
             return
         radio_pause(4.0)
-        r2 = a.authed("SET_CONFIG", s, REGION_0, challenge=ch, rid=rid)
-        ctx.eq("the same request at t = 4 s: the stored reply (0, the same id)", ((r2 or {}).get("status"),
-               (r2 or {}).get("id")), (0, r1.get("id")))
+        r2, late = sent_as_host(a, data, "A's repeat", FLASH_WINDOW_S)
+        label = "the same request at t = 4 s: the stored reply (0, the same id)"
+        if late and (r2 or {}).get("status") == 33:
+            borrow_part(ctx, label, "after t = 5 s, when its stored reply had expired (33 is then right)")
+        else:
+            ctx.eq(label, ((r2 or {}).get("status"), (r2 or {}).get("id")), (0, r1.get("id")))
         radio_pause(26.0)
-        r = b.authed("SET_CONFIG", s, REGION_0)
+        r, _ = borrowed(lambda: b.authed("SET_CONFIG", s, REGION_0))
         ctx.eq("B's write at t = 30 s: 35", r["status"] if r else None, 35)
         radio_pause(28.0)
-        r = b.authed("SET_CONFIG", s, REGION_0)
-        ctx.eq("B's write at t = 58 s: 35", r["status"] if r else None, 35)
+        r, late = borrowed(lambda: b.authed("SET_CONFIG", s, REGION_0))
+        label = "B's write at t = 58 s: 35"
+        if late and (r or {}).get("status") == 0:
+            borrow_part(ctx, label, "after t = 60 s, when the write session was free (0 is then right)")
+            b.authed("END_WRITE_SESSION", s)
+            return
+        ctx.eq(label, r["status"] if r else None, 35)
         radio_pause(3.0)
         r = b.authed("SET_CONFIG", s, REGION_0)
         ctx.eq("B's write at t = 61 s (60 s from t = 0, not from the repeat at 4 s): accepted (0)",
