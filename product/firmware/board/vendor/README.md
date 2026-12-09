@@ -8,8 +8,9 @@
 - Licence: MIT OR Apache-2.0 (`license` field of its `Cargo.toml`). The crates.io package ships
   no licence files, so `LICENSE-MIT` and `LICENSE-APACHE` were added from the Embassy
   repository at tag `embassy-stm32-v0.6.0` (raw.githubusercontent.com/embassy-rs/embassy),
-  unmodified; they carry the notice "Copyright (c) Embassy project contributors". The one
-  changed file, `src/rcc/bd.rs`, is marked at the change (Apache-2.0 section 4(b)).
+  unmodified; they carry the notice "Copyright (c) Embassy project contributors". Every changed
+  file is marked at the change with `G7250 PATCH` (Apache-2.0 section 4(b)); the changes are
+  listed below.
 - One local change, marked `G7250 PATCH (no-backup-domain)` in `src/rcc/bd.rs`:
   `LsConfig::init` returns at once.
 
@@ -61,3 +62,31 @@ marker is missing.
   `g7250_safety::timekeep`, host-tested. The driver's own code is not changed.
 - `crates/layout/tests/forbidden.rs` (`vendored_embassy_keeps_time_patch`) fails if the marker or
   the application's use of it is missing.
+
+### Fourth change: `G7250 PATCH (late-interrupt)` in `src/time_driver/gp16.rs`, new file `src/time_driver/g7250_late.rs`
+
+Our change to the vendored embassy-stm32: unlike the third, it changes the driver's own code
+(`on_interrupt`).
+
+- Upstream, the interrupt counts one half period per flag it finds (overflow, halfway). Held
+  off longer than a half period (a stall on a flash fetch, a long critical section), it finds
+  both flags and counts two, however many half periods went by. After an odd number of three or
+  more, the period's parity disagrees with the counter's half, and `now()` steps back by
+  65 536 ticks at the next boundary: `Instant` arithmetic then overflows. This is how T-A1-85
+  panicked on 3f4508ed: the erase ran on after the flash driver gave up, the fetch stalled, and
+  the late interrupt counted two (fixed for the flash path in 7ceae91b; replayed in
+  `g7250_safety::timekeep`'s tests).
+- With the patch, the interrupt reads the counter's half with no boundary between it and the
+  flags (read the counter, the flags, the counter again; again if its top bit changed). With both
+  flags set, it counts three instead of two when two would leave the parity wrong
+  (`g7250_late::half_periods`). The time is never counted ahead and never goes back.
+- It fixes the parity, not the count. An interrupt held off for k half periods still leaves the
+  time late from then on: by k - 2 half periods for an even k of 4 or more, and by k - 3 for an
+  odd k (3: none). Only `g7250_safety::timekeep` counts a whole span, around flash operations; a
+  hold-off elsewhere (a long critical section, a higher-priority handler) still loses that time.
+- `g7250_late.rs` is new, ours, MIT OR Apache-2.0 like the crate, with no dependencies.
+  `g7250_safety` includes the same file in its host tests (`crates/safety/src/lib.rs`,
+  `timekeep_late`): `an_interrupt_held_off_for_3_4_or_5_half_periods_loses_time_but_never_steps_back`
+  and the T-A1-85 replays.
+- `crates/layout/tests/forbidden.rs` (`vendored_embassy_keeps_late_interrupt_patch`) fails if the
+  marker, the file or its use in `on_interrupt` is missing.

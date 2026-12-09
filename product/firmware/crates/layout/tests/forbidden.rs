@@ -547,6 +547,26 @@ fn vendored_embassy_keeps_time_patch() {
     }
 }
 
+/// The time driver's interrupt counts a late run by the counter's half (vendor/README.md, fourth
+/// change), with the rule in the file that `g7250_safety` host-tests.
+#[test]
+fn vendored_embassy_keeps_late_interrupt_patch() {
+    let root = firmware_root();
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let gp16 = read("board/vendor/embassy-stm32-0.6.0/src/time_driver/gp16.rs");
+    assert!(gp16.contains("G7250 PATCH (late-interrupt)"));
+    assert!(gp16.contains("#[path = \"g7250_late.rs\"]"));
+    let at = gp16.find("fn on_interrupt(").unwrap();
+    let body = &gp16[at..at + gp16[at..].find("\n    }\n").unwrap()];
+    assert!(body.contains("g7250_late::half_periods("), "on_interrupt counts through the rule");
+    assert!(!body.contains("if sr.uif()") && !body.contains("if sr.ccif(0)"), "no count per flag left");
+    let late = read("board/vendor/embassy-stm32-0.6.0/src/time_driver/g7250_late.rs");
+    assert!(late.contains("G7250 PATCH (late-interrupt)") && late.contains("pub fn half_periods("));
+    let lib = read("crates/safety/src/lib.rs");
+    assert!(lib.contains("#[path = \"../../../board/vendor/embassy-stm32-0.6.0/src/time_driver/g7250_late.rs\"]"));
+    assert!(read("board/vendor/README.md").contains("G7250 PATCH (late-interrupt)"));
+}
+
 /// The DWT cycle counter counts the core clock (`console::CORE_HZ`): the application's clock set-up
 /// keeps the core on the HSI, undivided. A change here needs CORE_HZ and timekeep.rs changed too.
 #[test]

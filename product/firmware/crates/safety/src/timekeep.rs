@@ -127,7 +127,15 @@ mod tests {
             }
             self.t += dt;
         }
+        /// The driver's interrupt, as patched (vendored `g7250_late.rs`, the same file).
         fn isr(&mut self) {
+            let upper = (self.t / CYCLES_PER_US as u64) as u16 & 0x8000 != 0;
+            self.period += crate::timekeep_late::half_periods(self.period, self.over, self.half, upper);
+            self.over = false;
+            self.half = false;
+        }
+        /// The driver's interrupt as it was up to 9bc05a8d: one per flag.
+        fn isr_unpatched(&mut self) {
             self.period += self.over as u32 + self.half as u32;
             self.over = false;
             self.half = false;
@@ -336,19 +344,23 @@ mod tests {
 
     #[test]
     fn without_it_time_is_lost_and_can_step_back() {
-        // What fw-01a108d does: the interrupt alone after the erase.
-        let mut back = 0;
-        for phase in (0..65_536u64).step_by(64) {
-            let mut s = Sim::at(40 * HC + phase * US, 8);
-            s.advance(1_100_000 * US);
-            s.isr();
-            assert!(s.truth() - s.now() > 900_000, "lost");
-            s.advance(HC - s.t % HC - 1);
-            let before = s.now();
-            s.advance(1);
-            back += (s.now() < before) as u32;
+        // What fw-01a108d does: the interrupt alone after the erase. With the driver as it was,
+        // the time can step back; with the late-interrupt patch it is lost all the same, but
+        // never goes back.
+        for patched in [false, true] {
+            let mut back = 0;
+            for phase in (0..65_536u64).step_by(64) {
+                let mut s = Sim::at(40 * HC + phase * US, 8);
+                s.advance(1_100_000 * US);
+                if patched { s.isr() } else { s.isr_unpatched() }
+                assert!(s.truth() - s.now() > 900_000, "lost");
+                s.advance(HC - s.t % HC - 1);
+                let before = s.now();
+                s.advance(1);
+                back += (s.now() < before) as u32;
+            }
+            assert_eq!(back > 0, !patched);
         }
-        assert!(back > 0);
     }
 
     /// Emu's late erase on 3f4508ed (T-A1-85, job bt3): TIM12 19296 at entry and 23908 at the
@@ -366,8 +378,9 @@ mod tests {
     }
 
     /// Reads after the end: before the interrupt, after it, and racing the next boundaries;
-    /// whether one went back, and whether all were exact.
-    fn reads_after(s: &mut Sim, mut last: u64) -> (bool, bool) {
+    /// whether one went back, and whether all were exact. `unpatched`: the driver's interrupt
+    /// as it was up to 9bc05a8d.
+    fn reads_after(s: &mut Sim, mut last: u64, unpatched: bool) -> (bool, bool) {
         let (mut back, mut exact) = (false, true);
         let mut read = |s: &Sim| {
             let n = s.now();
@@ -375,15 +388,16 @@ mod tests {
             exact &= n == s.truth();
             last = n;
         };
+        let isr = |s: &mut Sim| if unpatched { s.isr_unpatched() } else { s.isr() };
         read(s);
-        s.isr();
+        isr(s);
         read(s);
         for _ in 0..3 {
             s.advance(HC - s.t % HC - 1);
             read(s);
             s.advance(1);
             read(s);
-            s.isr();
+            isr(s);
             read(s);
         }
         (back, exact)
@@ -403,7 +417,7 @@ mod tests {
             s.advance(entry + 512_000_264 - s.t);
             assert_eq!(s.cnt(), 23_908);
             assert!(end(&mut s, &m));
-            assert_eq!(reads_after(&mut s, before), (false, true), "lag {lag}");
+            assert_eq!(reads_after(&mut s, before, false), (false, true), "lag {lag}");
         }
     }
 
@@ -416,23 +430,30 @@ mod tests {
         // run it counts the two flags it finds, however many half periods went by: with an odd
         // number of 3 or more, the period's parity is wrong and `now()` steps back by 65.5 ms
         // at the next boundary, before the interrupt has run (telemetry::wait spinning; the
-        // panic at telemetry.rs:66). 7ceae91b waits for the end masked, in RAM: one span.
+        // panic at telemetry.rs:66). 7ceae91b waits for the end masked, in RAM: one span. The
+        // late-interrupt patch of the driver: the same order never steps back.
+        // Late up to 2 s: 7ceae91b's whole window past the limit before the watchdog, with 0, 1
+        // or 2 half periods pending at entry (fw-m2's N1 on 9bc05a8d).
         let mut seen = [false; 2];
-        for late in (0..400_000u64).step_by(997) {
+        for late in (0..2_000_000u64).step_by(997).chain([1_999_999]) {
             for lag in 0..=2 {
                 // 3f4508ed: end() at the give-up, the rest of the erase without the interrupt.
-                let mut s = emu_entry(lag);
-                let entry = s.t;
-                let before = s.now();
-                let m = begin(&mut s);
-                s.advance(entry + 512_000_264 - s.t);
-                end(&mut s, &m);
-                let giveup = s.t;
-                s.advance(late * US);
-                let k = s.t / HC - giveup / HC;
-                let (back, _) = reads_after(&mut s, before);
-                assert_eq!(back, k >= 3 && k % 2 == 1, "late {late} lag {lag}: {k} half periods");
-                seen[back as usize] = true;
+                for unpatched in [true, false] {
+                    let mut s = emu_entry(lag);
+                    let entry = s.t;
+                    let before = s.now();
+                    let m = begin(&mut s);
+                    s.advance(entry + 512_000_264 - s.t);
+                    end(&mut s, &m);
+                    let giveup = s.t;
+                    s.advance(late * US);
+                    let k = s.t / HC - giveup / HC;
+                    let (back, _) = reads_after(&mut s, before, unpatched);
+                    assert_eq!(back, unpatched && k >= 3 && k % 2 == 1, "late {late} lag {lag} unpatched {unpatched}: {k} half periods");
+                    if unpatched {
+                        seen[back as usize] = true;
+                    }
+                }
                 // 7ceae91b: the same erase, one span up to its end.
                 let mut s = emu_entry(lag);
                 let entry = s.t;
@@ -440,9 +461,49 @@ mod tests {
                 let m = begin(&mut s);
                 s.advance(entry + 512_000_264 + late * US - s.t);
                 end(&mut s, &m);
-                assert_eq!(reads_after(&mut s, before), (false, true), "7ceae91b: late {late} lag {lag}");
+                assert_eq!(reads_after(&mut s, before, false), (false, true), "7ceae91b: late {late} lag {lag}");
             }
         }
         assert_eq!(seen, [true, true]);
+    }
+
+    #[test]
+    fn an_interrupt_held_off_for_3_4_or_5_half_periods_loses_time_but_never_steps_back() {
+        // The late-interrupt patch (vendored g7250_late.rs): held off from any point of a half
+        // period for k half periods, the interrupt counts 2 or 3 so that the period's parity
+        // matches the counter's half. The time lost is k - 2 half periods rounded down to even
+        // (3: none), it is never ahead, and no read goes back: after the interrupt, and racing
+        // the next boundaries. The driver as it was steps back for k = 3 and 5.
+        for k in 3..=5u64 {
+            for from in (0..HC).step_by(4_093).chain([0, 1, HC - 1]) {
+                for into in (0..HC).step_by(4_099).chain([0, 1, HC - 1]) {
+                    for unpatched in [false, true] {
+                        let mut s = Sim::at(40 * HC + from, 8);
+                        let last = s.now();
+                        // From `from` into the k-th boundary on, by `into`.
+                        s.advance(k * HC - from + into);
+                        assert_eq!(s.t / HC - 40, k);
+                        let mut reads = vec![last];
+                        if unpatched { s.isr_unpatched() } else { s.isr() }
+                        if !unpatched {
+                            let lost = (k - 2) / 2 * 2 * HALF as u64;
+                            assert_eq!(s.truth() - s.now(), lost, "k {k} from {from} into {into}");
+                        }
+                        reads.push(s.now());
+                        for _ in 0..3 {
+                            s.advance(HC - s.t % HC - 1);
+                            reads.push(s.now());
+                            s.advance(1);
+                            reads.push(s.now());
+                            if unpatched { s.isr_unpatched() } else { s.isr() }
+                            reads.push(s.now());
+                            assert!(s.now() <= s.truth());
+                        }
+                        let back = reads.windows(2).any(|w| w[1] < w[0]);
+                        assert_eq!(back, unpatched && k % 2 == 1, "k {k} from {from} into {into} unpatched {unpatched}: {reads:?}");
+                    }
+                }
+            }
+        }
     }
 }
