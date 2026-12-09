@@ -196,6 +196,9 @@ or `power.cut` starts a new emulator):
 - ended by it: net.log and key.log. They live in the emulator's CH394; a read after the power
   cycle sees the new emulator's log, which is off until started again. The runner's own net-log.jsonl
   and eth-log.jsonl per test hold every boot.
+- net-log.jsonl per emulator (since 2026-12-09): the first 100000 entries and the last 100000; between them,
+  when more came, one entry `{"dir": "gap", "dropped": N, ...}` (t_us that of the last dropped entry). Before, a
+  flat cap of 200000 dropped every entry after it (a flood test lost the rest of its log).
 
 - `ip.conflict` raises in the fixture log (2026-11-27): every `ip.conflict` call is recorded; a raise
   answers `{"t_us", "already_set"}`, `already_set` true when IR bit 7 was still set from an earlier

@@ -116,8 +116,39 @@ namespace Antmicro.Renode.Peripherals.SPI
         private readonly List<string> netLog = new List<string>();
         private bool netLogOn;
         private int netLogDropped;
-        // runner log: always on (the runner saves it per test as net-log.jsonl)
+        // runner log: always on (the runner saves it per test as net-log.jsonl). Head and tail (2026-12-09, the
+        // flood tests filled the old flat cap of 200000 and lost every later datagram): the first RunHead entries are
+        // kept, then the last RunTail in a ring; an entry pushed out of the ring counts in runLogDropped, and a read
+        // shows the dropped span as one "gap" entry between the two (t_us of the last dropped entry).
+        // RunHead and RunTail settable for the self-check only (tests/baseline/runlog_cap_check.py), never in a run
+        public int RunHead { get; set; } = 100000;
+        public int RunTail { get; set; } = 100000;
         private readonly List<string> runLog = new List<string>();
+        private readonly Queue<string> runTail = new Queue<string>();
+        private ulong runGapUs;
+        // the self-check's fill: n entries of dir "fill" at the current emulated time, through RunAdd
+        public void RunLogFill(int n)
+        {
+            lock(sync) for(int i = 0; i < n; i++) { ulong t = NowUs(); RunAdd("{\"t_us\": " + t + ", \"dir\": \"fill\", \"n\": " + i + "}", t); }
+        }
+        private void RunAdd(string e, ulong tUs)
+        {
+            if(runLog.Count < RunHead) { runLog.Add(e); return; }
+            runTail.Enqueue(e);
+            if(runTail.Count > RunTail) { runTail.Dequeue(); runLogDropped++; runGapUs = tUs; }
+        }
+        // the log as read: head, the gap entry if any, tail (indices shift if entries are dropped between two reads)
+        private List<string> RunView()
+        {
+            if(runTail.Count == 0) return runLog;
+            var all = new List<string>(runLog.Count + runTail.Count + 1);
+            all.AddRange(runLog);
+            if(runLogDropped > 0)
+                all.Add("{\"t_us\": " + runGapUs + ", \"dir\": \"gap\", \"dropped\": " + runLogDropped
+                    + ", \"note\": \"the runner log keeps the first " + RunHead + " and the last " + RunTail + " entries\"}");
+            all.AddRange(runTail);
+            return all;
+        }
         // rf.log standby (2026-12-08): per peer "ip:port", the emulated us of its last datagrams written into an open
         // socket's receive buffer at radio ports 1024..1027 (the C and C ports, tb's B5.6 rule), the last 16 kept
         private readonly Dictionary<string, List<ulong>> ccRx = new Dictionary<string, List<ulong>>();
@@ -134,7 +165,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
         private int runLogDropped;
-        public string RunLogRead(int from) { lock(sync) return Page(runLog, from, runLogDropped, NowUs(), "entries"); }
+        public string RunLogRead(int from) { lock(sync) return Page(RunView(), from, runLogDropped, NowUs(), "entries"); }
 
         // eth.log (format v1.6): the MACRAW frames of socket 0 in emulated time, both ways, and the
         // frames the chip did not take ("dropped" with a reason). ethRun is always on (the runner
@@ -209,14 +240,15 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             var hx = new System.Text.StringBuilder();
             for(int i = 0; i < Math.Min(16, len); i++) hx.Append(data[off + i].ToString("x2"));
-            string e = "{\"t_us\": " + NowUs() + ", \"dir\": \"" + dir + "\", \"socket\": " + n + ", \"radio_port\": " + radioPort
+            ulong tNow = NowUs();
+            string e = "{\"t_us\": " + tNow + ", \"dir\": \"" + dir + "\", \"socket\": " + n + ", \"radio_port\": " + radioPort
                 + ", \"peer\": \"" + peer + "\", \"len\": " + len + ", \"head\": \"" + hx + "\""
                 + (reason != null ? ", \"reason\": \"" + reason + "\"" : "")
                 + (dir != "from_radio" && curShift != 0 ? ", \"shift_us\": " + curShift : "")
                 + (dir != "from_radio" && curWall > 0 ? ", \"t_wall\": " + curWall.ToString("F6", System.Globalization.CultureInfo.InvariantCulture) : "")
                 + (dir != "from_radio" && curInjected ? ", \"injected\": true" : "")
                 + (dir != "from_radio" && curWall > 0 ? ", \"host_delay_us\": " + (long)((WallNow() - curWall) * 1e6) : "") + "}";
-            if(runLog.Count >= 200000) runLogDropped++; else runLog.Add(e);
+            RunAdd(e, tNow);
             if(!netLogOn) return;
             if(netLog.Count >= LogCap) { netLogDropped++; return; }
             netLog.Add(e);
@@ -640,9 +672,11 @@ namespace Antmicro.Renode.Peripherals.SPI
                     Send(n);
                     break;
                 case 0x40:                                                 // RECV: RX_RD already updated
-                    if(runLog.Count < 200000)
-                        runLog.Add("{\"t_us\": " + NowUs() + ", \"dir\": \"recv\", \"socket\": " + n + ", \"radio_port\": " + U16(r, 0x04)
-                            + ", \"left\": " + ((U16(r, 0x2A) - U16(r, 0x28)) & 0xFFFF) + "}");
+                {
+                    ulong tr = NowUs();
+                    RunAdd("{\"t_us\": " + tr + ", \"dir\": \"recv\", \"socket\": " + n + ", \"radio_port\": " + U16(r, 0x04)
+                        + ", \"left\": " + ((U16(r, 0x2A) - U16(r, 0x28)) & 0xFFFF) + "}", tr);
+                }
                     break;
                 default:
                     this.Log(LogLevel.Warning, "not modelled: CH394/Sn_CR command 0x{0:X2} (socket {1})", c, n);

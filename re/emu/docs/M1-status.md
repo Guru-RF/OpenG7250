@@ -3,7 +3,7 @@
 > **Historical (19 Nov 2026).** This records milestone M1, the stock Main boot, as it stood then. It is kept as
 > it was. The emulator has since become the product test bench for the open firmware, on branch `emu/bench` (pushed
 > to Guru-RF/OpenG7250 after review; the branch `m1-main-boot` named below is no longer the working branch).
-> The regression gate `tests/baseline/m1_smoke.sh` now has 59 steps, not 11.
+> The regression gate `tests/baseline/m1_smoke.sh` now has 60 steps, not 11.
 > For what is modelled now, the not-modelled list and the counted-run history, see `docs/EMU-JOB-STATUS.md`
 > (current as of 2026-12-01).
 
