@@ -310,7 +310,7 @@ async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripheral
         }
         wd.pet();
         update::watchdog_petted(Instant::now().as_millis());
-        wakes::note(wakes::Task::Watchdog, t0.elapsed().as_micros());
+        wakes::note(wakes::Task::Watchdog, crate::since(t0).as_micros());
         t.next().await;
     }
 }
@@ -539,7 +539,7 @@ async fn main(spawner: Spawner) {
         if n % 10 == 0 {
             println!("app: alive {} s", Instant::now().as_secs());
         }
-        wakes::note(wakes::Task::Main, t0.elapsed().as_micros());
+        wakes::note(wakes::Task::Main, crate::since(t0).as_micros());
     }
 }
 
@@ -696,7 +696,7 @@ async fn tx_path() {
                 println!("app: FAULT TX path not blocked: P{:?}{} {:?}", m.port, m.pin, m.what);
             }
         }
-        wakes::note(wakes::Task::TxPath, t0.elapsed().as_micros());
+        wakes::note(wakes::Task::TxPath, crate::since(t0).as_micros());
         // After flash work the period starts again: the ticks missed while it ran are over (time
         // goes on over it), and one check each would only hold up the other tasks.
         if let embassy_futures::select::Either::First(()) = embassy_futures::select::select(FLASH_ENDED.wait(), t.next()).await {
@@ -736,6 +736,14 @@ fn keep_time(op: &mut dyn FnMut()) {
     g7250_safety::timekeep::end(&mut DriverClock, &m);
 }
 
+/// The time since `t`, 0 if `t` lies ahead (fw-m2's N1 on 7ceae91b): embassy-time subtracts its
+/// ticks unchecked and overflow-checks cover it, so `Instant::elapsed()` and `Instant - Instant`
+/// panic if the time ever steps back. timekeep keeps it monotonic; this keeps a step from being a
+/// stop all the same (T-A1-85 on 3f4508ed).
+pub(crate) fn since(t: embassy_time::Instant) -> embassy_time::Duration {
+    embassy_time::Instant::now().saturating_duration_since(t)
+}
+
 const _: () = assert!(console::CORE_HZ == g7250_safety::timekeep::CYCLES_PER_US * 1_000_000);
 // The flash limit and the wait for a late end after it (until the watchdog at most) are inside
 // the span timekeep trusts the cycle counter for.
@@ -756,7 +764,7 @@ async fn console_pump() {
         }
         let t0 = Instant::now();
         console::pump();
-        wakes::note(wakes::Task::Console, t0.elapsed().as_micros());
+        wakes::note(wakes::Task::Console, crate::since(t0).as_micros());
         if console::pending() {
             Timer::after_millis(1).await;
         }

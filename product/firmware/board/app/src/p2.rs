@@ -366,7 +366,7 @@ impl P2 {
         let t = embassy_time::Instant::now();
         Self::send_counted(chip, &mut self.seq7250.owner, to, pairs);
         self.pushed.note(pairs);
-        self.max_send_us = self.max_send_us.max(t.elapsed().as_micros());
+        self.max_send_us = self.max_send_us.max(crate::since(t).as_micros());
     }
 
     /// The periodic telemetry pushes of B9.4: every 1 s a snapshot of every present telemetry
@@ -424,7 +424,7 @@ impl P2 {
     fn send_regs_other(&mut self, chip: &mut Chip, to: Addr, pairs: &[Pair]) {
         let t = embassy_time::Instant::now();
         Self::send_counted(chip, &mut self.seq7250.other, to, pairs);
-        self.max_send_us = self.max_send_us.max(t.elapsed().as_micros());
+        self.max_send_us = self.max_send_us.max(crate::since(t).as_micros());
     }
 
     fn send_counted(chip: &mut Chip, seq: &mut u32, to: Addr, pairs: &[Pair]) {
@@ -558,7 +558,7 @@ impl P2 {
     fn events(&mut self, chip: &mut Chip, ev: &[Event], now: u64) {
         let t = embassy_time::Instant::now();
         self.events_inner(chip, ev, now);
-        self.max_events_us = self.max_events_us.max(t.elapsed().as_micros());
+        self.max_events_us = self.max_events_us.max(crate::since(t).as_micros());
     }
 
     fn events_inner(&mut self, chip: &mut Chip, ev: &[Event], now: u64) {

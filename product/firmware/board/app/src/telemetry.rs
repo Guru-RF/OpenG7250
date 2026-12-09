@@ -63,7 +63,7 @@ static READER: Mutex<Cell<Reader>> = Mutex::new(Cell::new(Reader { state: State:
 fn wait(us: u64, done: impl Fn() -> bool) -> bool {
     let t = Instant::now();
     while !done() {
-        if t.elapsed().as_micros() > us {
+        if crate::since(t).as_micros() > us {
             return false;
         }
     }
@@ -113,7 +113,7 @@ fn start() -> Result<(), &'static str> {
         w.set_boost(Boost::LT50);
     });
     let t = Instant::now();
-    while t.elapsed().as_micros() < REGULATOR_US {}
+    while crate::since(t).as_micros() < REGULATOR_US {}
 
     adc.difsel().write(|w| {
         for n in 0..20 {

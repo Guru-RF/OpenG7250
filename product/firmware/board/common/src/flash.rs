@@ -319,11 +319,12 @@ unsafe fn wait_and_lock(clear_bits: u32, pins: &RamPins, s: &mut g7250_safety::t
             // hardware's stall on a flash fetch gave implicitly, now explicit.
             if !gave_up {
                 wr(IWDG1_KR as *mut u32, 0xAAAA);
-                // A3.6b during flash work (0066 addendum (a)): a sample where the IWDG is fed.
-                if pins.on {
-                    s.sample(rd(DWT_CYCCNT as *const u32), sample_pins(pins), HOLD_CYCLES);
-                }
                 gave_up = rd(DWT_CYCCNT as *const u32).wrapping_sub(t0) > LIMIT_CYCLES;
+            }
+            // A3.6b during flash work (0066 addendum (a)): a sample at every poll, also after the
+            // give-up, up to the operation's end or the watchdog (fw-m2's N2 on 7ceae91b).
+            if pins.on {
+                s.sample(rd(DWT_CYCCNT as *const u32), sample_pins(pins), HOLD_CYCLES);
             }
             sr = rd(FLASH_SR1 as *const u32);
         }

@@ -143,7 +143,7 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
 const IDLE_MAX_MS: u64 = 1000;
 /// Record the time of a pass step (GET_STATS step_*_us).
 fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
-    steps[i] = steps[i].max(t.elapsed().as_micros());
+    steps[i] = steps[i].max(crate::since(t).as_micros());
 }
 
 /// Read and handle what the High Priority socket holds (up to two packets, Table B2-2), only
@@ -411,7 +411,7 @@ async fn wait_link(chip: &mut Chip) -> g7250_ch394::Link {
     loop {
         match chip.link() {
             Ok(l) if l.up => return l,
-            Ok(l) if Instant::now() - start > Duration::from_secs(5) => return l,
+            Ok(l) if crate::since(start) > Duration::from_secs(5) => return l,
             _ => Timer::after_millis(100).await,
         }
     }
@@ -455,7 +455,7 @@ async fn dhcp(chip: &mut Chip, mac: [u8; 6], xid: u32) -> Option<(NetConfig, g72
 
 async fn wait_reply(chip: &mut Chip, rx: &mut [u8], xid: u32, mac: [u8; 6], want: u8) -> Option<dhcp::Reply> {
     let start = Instant::now();
-    while Instant::now() - start < Duration::from_millis(g7250_radio::dhcp_client::WAIT_MS) {
+    while crate::since(start) < Duration::from_millis(g7250_radio::dhcp_client::WAIT_MS) {
         if let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, rx) {
             if let Some(r) = dhcp::parse(&rx[..d.len], xid, mac) {
                 if r.msg_type == want {
@@ -1162,7 +1162,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 }
                 if handled {
-                    busy_pass_max_us = busy_pass_max_us.max(pass_start.elapsed().as_micros());
+                    busy_pass_max_us = busy_pass_max_us.max(crate::since(pass_start).as_micros());
                     continue;
                 }
                 // Counters of the key path for GET_STATS (Table B10-1, B10.5a item 1).
@@ -1256,7 +1256,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // already waiting means another pass now.
                     embassy_futures::yield_now().await;
                     if chip.rx_pending(0xFF).map_or(true, |m| m == 0) {
-                        crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
+                        crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                         let due = embassy_time::Instant::now() + embassy_time::Duration::from_millis(2);
                         let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(due), crate::fault::WAKE.wait()).await;
                         woke = Instant::now();
@@ -1584,7 +1584,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     let due = if p2.sensors_regular() { due.min(now + g7250_radio::telemetry::pending::SENSOR_READ_MS) } else { due };
                     // A waiting Set IP store write (0121).
                     let due = set_ip_writes.due_at().map_or(due, |t| due.min(t.max(now + 1)));
-                    crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
+                    crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
                     // An arrival on 1027 would have ended this sleep (INT#): it is no stretch
