@@ -4055,7 +4055,8 @@ B11.7 **Overruns.**
   late read of the sample-ready signal loses an unknown number, [HIS] HIS 80 F4-Q6), it MAY
   estimate them as the time since the last sample read over the nominal sample period at the
   rate in force, rounded up; the skip is then at least one packet and byte 30 bit [0] is set as
-  for a counted loss. Within one run of DDC0 (from its start or resume to
+  for a counted loss. Such losses are counted in `GET_STATS` (`rx_lost`, and `rx_late` for the
+  late reads; Table M-6; 0130). Within one run of DDC0 (from its start or resume to
   its next stop), consecutive sequence numbers therefore always mean contiguous samples
   (T-B11-05). Across a stop of DDC0 that does not reset the counter (a refusal, DDC-specific byte 7
   bit [0] cleared, a session end that keeps the counters, B2.7) the counter goes on by one per
@@ -4295,7 +4296,7 @@ Table M-5 — Calibration entries (A1.12)
 | id length (u8), id (ASCII) | a parameter id of Table P-1, for example "P-RF-2" |
 | value length (u16), value | the value; its encoding is fixed in Annex P (Table P-1, P-RX-2; Tables P-2 and P-3, 0095) or, for a value not yet encoded there, when the parameter is set from measurements |
 
-Table M-6 — Counters of `GET_STATS` (0074). 46 names (0080); every one listed, also at 0, first and
+Table M-6 — Counters of `GET_STATS` (0074). 48 names (0080, 0130); every one listed, also at 0, first and
 in this order (Table M-1). Every counter other than `fault_<code>`, `reset_<cause>` and
 `trip_count` starts at 0 at every start; those three groups are kept as A3.5 "Counters" says
 (0078).
@@ -4325,6 +4326,8 @@ in this order (Table M-1). Every counter other than `fault_<code>`, `reset_<caus
 | `duc_not_tx` | DUC I&Q packets from the owner discarded while record `tx` bit 1 or 4 is 0 | B10.7 (0039) |
 | `duc_cw_drop` | DUC I&Q packets received while keyed in CW, dropped | B10.5b item 3 |
 | `duc_fifo_drop` | DUC I&Q samples dropped from the FIFO (depth or age) | B10.7 (0022 §63) |
+| `rx_lost` | DDC0 packets skipped in the sequence numbers by B11.7's loss rule (a counted or an estimated loss, byte 30 bit [0] set); not the skips at a host's command or in the key and unkey sequence | B11.7 (0130); T-B11-18 |
+| `rx_late` | late services of the sample-ready signal, each a loss of unknown length counted by estimate ([HIS] HIS 80 F4-Q6) | B11.7 (0130); T-B11-18 |
 | `cw_speed_clamped` | DUC-specific packets with keyer speed above 60 | B10.5a |
 | `cw_hang_clamped` | DUC-specific packets with hang delay above 2000 ms | B10.5b |
 | `ll_unprobed` | link-local addresses taken without probe | A1.11 |
@@ -5174,6 +5177,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B11-15 | In numbered mode after 1000 a host restarts at 1: packets 1 to 4 are discarded and counted, packet 5 resynchronises (logged, counted) and its PTT 0→1 does not key, a later edge keys under the 10 ms rule; a packet older by more than 2¹⁶ resynchronises at once; a 0→1 edge in a discarded packet never keys (B11.6a). |
 | T-B11-16 | In numbered mode while keyed by PTT, an older packet with PTT 0 is discarded but unkeys (`TX_STATE` reason 1, arm kept); later accepted packets with PTT 1 do not key; an accepted PTT 0 and then 1 keys (B11.6a). |
 | T-B11-17 | While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8). |
+| T-B11-18 | On the emulator: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun (as T-B11-05) raises `rx_lost` by the packets skipped in the sequence numbers and leaves `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130). |
 
 ---
 

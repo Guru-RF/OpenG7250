@@ -1,6 +1,7 @@
 # 0130 — RX loss counters in `GET_STATS`
 
-- Status: proposed 2026-12-08 (not accepted). From fw-m4's question (N1 of fw-m2's review of the
+- Status: accepted (ON8ST, 2026-12-09, "akkoord met al je voorstellen": (a), relayed by the
+  openg7250 session); proposed 2026-12-08. From fw-m4's question (N1 of fw-m2's review of the
   DRDY detector), relayed by the openg7250 session; reading by this session the same day.
 - Date: 2026-12-08
 - Builds on: B11.7 (RX overruns and losses before packing, the estimate for a loss of unknown
@@ -29,7 +30,7 @@ The places the spec has:
   (`duc_fifo_drop`). Its list is fixed (0080: every name listed, in order), so a new name is a
   spec change.
 
-## Decision (proposed default, (a))
+## Decision ((a), accepted 2026-12-09)
 
 1. Table M-6 gains two counters, after `duc_fifo_drop`:
    - `rx_lost`: DDC0 packets skipped in the sequence numbers by B11.7's loss rule (a counted or an

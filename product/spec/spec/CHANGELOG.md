@@ -116,6 +116,10 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0130 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0130 (accepted 2026-12-09): `GET_STATS` gains `rx_lost` (DDC0 packets skipped by B11.7's loss
+  rule) and `rx_late` (late sample-ready services); Table M-6 holds 48 names; B11.7 points to
+  them; test T-B11-18.
 - 0129 accepted by ON8ST on 2026-12-09 (proposal (a)).
 - 0129 (accepted 2026-12-09): an emulator-only test build may key on simulated board values and
   HIS pin facts, guarded by the emulator's identity in the key path, a header mark and a start
