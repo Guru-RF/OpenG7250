@@ -60,24 +60,34 @@ not hardware evidence.
   else (unicast, directed or limited broadcast) is a test on the radio
   (`90-needs-hardware.md`).
 - **SEND completion and CLOSE (F2-Q6):** SEND sends the data in the socket's
-  transmit buffer (CH394DS1 V1.2, table 7-9, p16); in UDP mode it first gets
-  the peer's MAC address by ARP, and SEND_MAC (0x21, UDP only) sends to the
-  address in Sn_DMAC without ARP (table 7-9, p16). The documented send flow ends by
-  waiting until Sn_CTRL reads 0x00, "command done" (§12.2.3, table 12-3, p39).
-  Sn_INT bit 4 (INT_SEND_SUC) is set when a SEND command completes, and bit 3
-  (INT_TIMEOUT) when an ARP times out (table 7-10, p17). ARP requests are
-  repeated after RTIME (0x0019–0x001A, in 0.1 ms, default 2000 = 200 ms,
-  rounded down to a multiple of 1000, §7.1.11, p13) up to RCN times (0x001B,
-  default 8, §7.1.12, p13) before INT_TIMEOUT. CLOSE (0x10) closes the socket
-  directly (table 7-9, p16). All VERIFIED, datasheet. From these defaults an ARP that
-  gets no answer can hold a SEND for about 200 ms × 9 = 1.8 s (our arithmetic,
-  not a datasheet figure). **Not known:** whether Sn_CTRL reading 0x00 after
-  SEND means the frame has left or only that the command was taken; how long
-  a SEND takes, with or without ARP; and what CLOSE does to a SEND still under
-  way (in its ARP phase, or before the frame has left). CH394DS1 says nothing
-  on the last point. New firmware therefore MUST NOT CLOSE or re-open a socket
-  after a SEND until INT_SEND_SUC or INT_TIMEOUT is set for it, and MUST
-  treat a SEND ended by INT_TIMEOUT as a lost datagram. This is the safe
-  assumption, not a fact (`90-needs-hardware.md`).
+  transmit buffer (CH394DS1 V1.2, table 7-9, p16), and SEND_MAC (0x21, UDP
+  only) sends to the address in Sn_DMAC without ARP (table 7-9, p16). With
+  FARP (MODE bit 1) set, an ARP request goes before every UDP datagram
+  (§7.1.1, table 7-1, pp10–11), and after an ARP Sn_DMAC holds its result
+  (§7.2.6, p18) (all VERIFIED, datasheet). So in UDP mode SEND gets the peer's
+  MAC address by ARP when it needs one (HIGH); when it ARPs again with FARP
+  clear is not known. The documented send flow ends by waiting until Sn_CTRL
+  reads 0x00, "command done" (§12.2.3, table 12-3, p39). Sn_INT bit 4
+  (INT_SEND_SUC) is set when a SEND command completes, and bit 3 (INT_TIMEOUT)
+  when an ARP times out (table 7-10, p17). RTIME (0x0019–0x001A, in 0.1 ms,
+  default 2000 = 200 ms, rounded down to a multiple of 1000) is the ARP and TCP
+  retransmission time (§7.1.11, p13), and RCN (0x001B, default 8) the number of
+  unanswered retransmissions before the time-out interrupt (§7.1.12, p13).
+  CLOSE (0x10) closes the socket directly (table 7-9, p16). These are VERIFIED,
+  datasheet. RCN does not name ARP, so "ARP repeated up to RCN times before
+  INT_TIMEOUT" is HIGH, and whether that is 8 or 9 repeats is open. From the
+  defaults an ARP that gets no answer can hold a SEND for about 1.8 to 2.0 s
+  (9 or 10 RTIME periods; our arithmetic, not a datasheet figure).
+  **Not known:** whether Sn_CTRL reading 0x00 after SEND means the frame has
+  left or only that the command was taken; how long a SEND takes, with or
+  without ARP; and what CLOSE does to a SEND still under way (in its ARP
+  phase, or before the frame has left). CH394DS1 says nothing on the last
+  point. New firmware therefore MUST NOT CLOSE or re-open a socket after a
+  SEND until INT_SEND_SUC or INT_TIMEOUT is set for it, and MUST treat a SEND
+  ended by INT_TIMEOUT as a lost datagram. If neither comes within a bound the
+  firmware sets (a product choice), it MUST treat the chip as not responding,
+  reset it by MODE bit 7 (the software reset, §7.1.1) instead of a CLOSE, and
+  count the datagram as lost. These rules are the safe assumption, not a fact
+  (`90-needs-hardware.md`).
 - Network behaviour (addressing, ports, protocols) is defined by the product
   spec, not here.
