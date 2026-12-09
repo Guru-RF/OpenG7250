@@ -10,7 +10,9 @@
 if [ -z "$QUIET_PART_COPY" ]; then
   C=$(mktemp) || exit 1
   cp "$0" "$C" || exit 1
-  QUIET_PART_COPY=1 QUIET_PART_TREE=$(cd "$(dirname "$0")/../.." && pwd) exec bash "$C" "$@"
+  TOP=$(git -C "$(dirname "$0")" rev-parse --show-toplevel) || exit 1
+  [ -d "$TOP/re/emu/lane" ] || { echo "no re/emu/lane under $TOP"; exit 1; }
+  QUIET_PART_COPY=1 QUIET_PART_TREE=$TOP exec bash "$C" "$@"
 fi
 EMU=$1; IMG=$2; TB=$3; RUN=$4
 T=$QUIET_PART_TREE
