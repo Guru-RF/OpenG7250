@@ -166,12 +166,31 @@ class A1_50OnTheRadioClock(unittest.TestCase):
     def test_on_time_passes_and_notes_the_times(self):
         ctx = run(M.t_a1_50, Radio(), observe=True)
         self.assertEqual((oks(ctx), ctx.parts), ([True] * 5, []))
-        self.assertTrue(any("B's write at t = 58 s: 35: sent 58.0" in n for n in ctx.notes))
+        self.assertTrue(any("B's write at t = 58 s: 35: reached the radio 58.0" in n for n in ctx.notes))
 
     def test_a_session_ended_before_60_s_fails(self):
         ctx = run(M.t_a1_50, Radio(idle=57.0), observe=True)
         self.assertIn(False, oks(ctx))
         self.assertEqual(ctx.parts, [])
+
+    def test_a_reply_lost_in_a_borrow_is_a_part_not_a_fail(self):
+        # fw 9 Dec (count of 866f0f1d): A's first reply lost in a borrow, the bench's t = 0 about 2 s after the
+        # radio's; B's write at the bench's 58 s reaches the radio 60 s after its reply to A and is rightly taken
+        r = Radio(borrow_at={1}, late=0.0)
+        orig = r.send
+
+        def send(who, data):
+            rep, dt = orig(who, data)
+            if r.n == 1:  # executed at once, the reply lost: the stored reply 2.1 s later
+                r.t += 2.1
+                dt += 2.1
+            return rep, dt
+        r.send = send
+        ctx = run(M.t_a1_50, r, observe=True)  # the repeat at the bench's 4 s is 6.1 s after the execution: 33 too
+        self.assertEqual(len(ctx.parts), 2)
+        self.assertIn("the same request at t = 4 s", ctx.parts[0])
+        self.assertIn("B's write at t = 58 s", ctx.parts[1])
+        self.assertNotIn(False, oks(ctx))
 
     def test_the_bench_late_past_60_s_is_a_part(self):
         ctx = run(M.t_a1_50, Radio(drift=1.04), observe=True)  # 58 s of pauses are 60.3 s of radio time
