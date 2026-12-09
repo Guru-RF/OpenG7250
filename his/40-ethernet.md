@@ -89,5 +89,13 @@ not hardware evidence.
   reset it by MODE bit 7 (the software reset, §7.1.1) instead of a CLOSE, and
   count the datagram as lost. These rules are the safe assumption, not a fact
   (`90-needs-hardware.md`).
+  After a software reset (MODE bit 7, self-clearing) the host may access the
+  chip 12–19 ms after the command (typical 15; table 10-6, p36; VERIFIED,
+  datasheet). Whether that reset also resets the PHY, so that the Ethernet
+  link drops and is negotiated again, and for how long, is **not known**:
+  CH394DS1 does not say, and the PHY has its own reset bit (PHY_CFG bit 7,
+  table 7-6, pp13–14). New firmware therefore MUST treat the link as down
+  after a software reset until PHY_CFG bit 0 shows it up again
+  (`90-needs-hardware.md`).
 - Network behaviour (addressing, ports, protocols) is defined by the product
   spec, not here.
