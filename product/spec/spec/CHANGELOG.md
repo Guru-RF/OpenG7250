@@ -116,6 +116,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0131 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0131 (accepted 2026-12-09): an RF off write that keeps failing at an unkey enters the fault
+  state with `INTERNAL_ERROR`; the bias goes to 0 and PB14 low at once, ahead of RF gone; RF gone
+  counts from there, then SEND and the relays as usual; the write stays owed and the transmit
+  enable is never written meanwhile (A3.9a item 1c; Table B8-3 code 19; T-A3-80).
 - 0130 accepted by ON8ST on 2026-12-09 (proposal (a)).
 - 0130 (accepted 2026-12-09): `GET_STATS` gains `rx_lost` (DDC0 packets skipped by B11.7's loss
   rule) and `rx_late` (late sample-ready services); Table M-6 holds 48 names; B11.7 points to

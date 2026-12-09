@@ -1,6 +1,7 @@
 # 0131 — An RF off that keeps failing at an unkey
 
-- Status: proposed 2026-12-08 (not accepted). From fw-m2's question K2a, relayed by the openg7250
+- Status: accepted (ON8ST, 2026-12-09, "akkoord met al je voorstellen": (a), relayed by the
+  openg7250 session); proposed 2026-12-08. From fw-m2's question K2a, relayed by the openg7250
   session; reading by this session the same day.
 - Date: 2026-12-08
 - Builds on: A3.9a items 1, 1a, 1b and 4 (RF gone, its bound `t_reset_wait`, the order at an
@@ -30,7 +31,7 @@ and the T/R relay at a time bound while RF may still be present switches relays 
 A3.9a exists to prevent. The bias and PB14 do not depend on the FPGA bus, and A3.6 already puts
 them at their safe levels first when the firmware cannot trust its peripherals.
 
-## Decision (proposed default, (a))
+## Decision ((a), accepted 2026-12-09)
 
 1. A failed RF off write is `INTERNAL_ERROR` (Table B8-3 code 19, class 2), as a failed DAC write
    is (A3.5): the fault state is entered at the first failure, with its log entry (`rf-off`).
