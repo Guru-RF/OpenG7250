@@ -647,8 +647,9 @@ run does not offer is skipped with `fixture:<name>`.
   `--pwr-cr3 HEX` (supply configuration locked at power-on), `--no-address`
   (do not wait for a network address), env `G7250_NO_FIXED_PORTS=1` (no fixed
   source ports for hosts[0], for runs without spec tests that need them).
-- `ctrl.set {absent|silent}`: in both states the Main's interlink receives no
-  bytes (no Control unit is emulated in product runs).
+- `ctrl.set {present|absent|silent}`: present is the state at power-on and the
+  put-back; in all three states the Main's interlink receives no bytes (no
+  Control unit is emulated in product runs).
 
 The agent inside the emulator is `models/csharp/G7250BenchAgent.cs` (SPI1
 observer with latch inputs, pin reads, input driving, emulated time).

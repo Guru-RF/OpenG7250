@@ -33,13 +33,13 @@ hw.observe, hw.trace, hw.input, ctrl.set, time.scale, eth.frame, model.state, mo
 power.cycle, power.cut, reset.wdt, link.set, the dhcp.* calls, net.endpoint, net.log, key.log, rf.log, eth.log,
 arp.peer, ip.conflict, net.inject, time.wait, sock.log, gpio.force, dac.force, time.advance, console.log, vendor.install, ch394.mac, icmp.unreach,
 flash.log, flash.timing, flash.fault, flash.ecc (with bus_fault), slot.corrupt, ch394.silent, macraw.fail,
-flash.dump, flash.fill, reset.flags, cpu.fault (with on_write and next_boot), ram.cut, rx.signal, sensor.raw, fpga.frame, fpga.rx, supply.sim, sensor.set and
+flash.dump, flash.fill, reset.flags, cpu.fault (with on_write and next_boot), ram.cut, rx.signal, sensor.raw, fpga.frame, fpga.rx, supply.sim, sensor.set, pa_dac.fail and
 store.map. `docs/FIXTURES.md` gives each call's arguments, answer, refusals and limits in bench-interface
 text; `docs/PRODUCT-RUNNER.md` has the runner's side. For an uncounted trial of
 proposed decisions the endpoint also gives `emulator.proposed` and, when the run is told, `emulator.build_pwr2`; for
 fw's measurement image (its BUILD.txt's marker line) `emulator.measurement_build`.
 
-Self-checks: `tests/baseline/m1_smoke.sh` runs 57 steps, the checks without an emulator and the fakebench
+Self-checks: `tests/baseline/m1_smoke.sh` runs 59 steps, the checks without an emulator and the fakebench
 self-tests (83 T-EMU tests, `tests/fakebench`) on our own test firmware.
 
 ## Not modelled (the run notes and each model's "Not modelled" section)

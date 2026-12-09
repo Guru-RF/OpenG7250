@@ -1085,7 +1085,7 @@ class FixtureServer:
         self.image_dir = None                 # store.map: the image folder (the runner sets it from the ELF's path)
         self.supply_sim = None                # supply.sim: "mismatch" or "timeout" from the next power-on, until null
         self.supply_boots = []                # (t_wall, boot, result) of each power-on that started with it
-        self.ctrl_state = "absent"
+        self.ctrl_state = "present"           # ctrl.set: present (the boot's state, the put-back), absent or silent
         self.trace_pins = []
         self.stop = False
         threading.Thread(target=self._accept, daemon=True).start()
@@ -1570,9 +1570,9 @@ class FixtureServer:
             return {"ok": True, "value": {"fields": fields}}
         if op == "ctrl.set":
             st = args.get("state")
-            if st not in ("absent", "silent"):
-                return {"ok": False, "error": "state must be absent|silent"}
-            self.ctrl_state = st   # both: no bytes on the Main's interlink RX
+            if st not in ("present", "absent", "silent") or set(args) - {"state"}:
+                return {"ok": False, "error": "state must be present|absent|silent"}
+            self.ctrl_state = st   # all three: no Control unit emulated, no bytes on the Main's interlink RX
             return {"ok": True}
         if op.startswith("dhcp."):
             br = self.bridge_getter() if self.bridge_getter else None

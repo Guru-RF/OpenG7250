@@ -106,6 +106,8 @@ echo "[2zi] G7250_RENODE_EXTRA: allowed Renode settings before start, recorded, 
 python3 tests/baseline/renode_extra_check.py >/dev/null 2>&1 && ok renode_extra || bad renode_extra
 echo "[2zn] G7250_BREAK_SYMBOLS: entry hooks by symbol (legacy and v0 mangling), registers and stack read only, never a counted run (no emulator)"
 python3 tests/baseline/break_symbols_check.py >/dev/null 2>&1 && ok break_symbols || bad break_symbols
+echo "[2zo] ctrl.set present: the boot's state and the put-back beside absent and silent, refusals (no emulator)"
+python3 tests/baseline/ctrl_set_check.py >/dev/null 2>&1 && ok ctrl_set || bad ctrl_set
 echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"

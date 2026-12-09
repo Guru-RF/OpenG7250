@@ -51,10 +51,11 @@ answers "fixture not offered: <name>".
 
 ## `ctrl.set`
 
-- Arguments: `state` "absent" or "silent".
+- Arguments: `state` "present" (the state at power-on, and the put-back at a test's end), "absent" or "silent".
 - Answer: `ok` true, no value.
-- Refusals: "state must be absent|silent".
-- Limits: Not delivered: no Control unit is emulated; in both states the Main's interlink receives no bytes.
+- Refusals: "state must be present|absent|silent" (another state, no state, or another argument).
+- Limits: Not delivered: no Control unit is emulated; in all three states the Main's interlink receives no bytes,
+  so "present" is the boot's state by name only (a Control unit that answers is not modelled).
 
 ## `time.scale`
 
