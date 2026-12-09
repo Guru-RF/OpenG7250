@@ -10,9 +10,9 @@ from testbench import core, mgmt, t_mgmt as M
 
 
 class Radio:
-    def __init__(self, borrow_at=(), late=0.0, idle=60.0, drift=1.0):
+    def __init__(self, borrow_at=(), late=0.0, idle=60.0, cost=0.0):
         self.t, self.n, self.borrow_at, self.late = 0.0, 0, set(borrow_at), late
-        self.idle, self.drift = idle, drift  # the radio's idle time; radio s per s the bench pauses
+        self.idle, self.cost = idle, cost  # the radio's idle time; radio s each request takes, answered at once
         self.stored, self.spent, self.owner, self.last_write = {}, set(), None, None
 
     def exec_(self, who, data):
@@ -37,6 +37,7 @@ class Radio:
     def send(self, who, data):
         """One request as a host sends it: n counts them; one in borrow_at is answered after a retransmission."""
         self.n += 1
+        self.t += self.cost
         if self.n in self.borrow_at:
             self.t += self.late
             return self.exec_(who, data), 0.6 + self.late
@@ -92,7 +93,7 @@ def run(test, radio, observe=False):
         return r
 
     def pause(s):
-        radio.t += s * radio.drift
+        radio.t += s
         clock.t += s
     clock.t = 0.0
     stack = [mock.patch.object(M, "radio_t", lambda ctx: radio.t)] if observe else []
@@ -173,7 +174,7 @@ class A1_50OnTheRadioClock(unittest.TestCase):
         self.assertIn(False, oks(ctx))
         self.assertEqual(ctx.parts, [])
 
-    def test_a_reply_lost_in_a_borrow_is_a_part_not_a_fail(self):
+    def test_a_reply_lost_in_a_borrow_is_still_judged(self):
         # fw 9 Dec (count of 866f0f1d): A's first reply lost in a borrow, the bench's t = 0 about 2 s after the
         # radio's; B's write at the bench's 58 s reaches the radio 60 s after its reply to A and is rightly taken
         r = Radio(borrow_at={1}, late=0.0)
@@ -186,14 +187,17 @@ class A1_50OnTheRadioClock(unittest.TestCase):
                 dt += 2.1
             return rep, dt
         r.send = send
-        ctx = run(M.t_a1_50, r, observe=True)  # the repeat at the bench's 4 s is 6.1 s after the execution: 33 too
-        self.assertEqual(len(ctx.parts), 2)
-        self.assertIn("the same request at t = 4 s", ctx.parts[0])
-        self.assertIn("B's write at t = 58 s", ctx.parts[1])
-        self.assertNotIn(False, oks(ctx))
+        ctx = run(M.t_a1_50, r, observe=True)  # timed from A's first send: the repeat and B's writes still in time
+        self.assertEqual((oks(ctx), ctx.parts), ([True] * 5, []))
 
-    def test_the_bench_late_past_60_s_is_a_part(self):
-        ctx = run(M.t_a1_50, Radio(drift=1.04), observe=True)  # 58 s of pauses are 60.3 s of radio time
+    def test_drift_between_the_pauses_is_taken_out(self):
+        # emu 9 Dec: B's '58 s' write reached the radio 62.19 s after A's reply; timed on the radio's clock now
+        ctx = run(M.t_a1_50, Radio(cost=1.5), observe=True)  # pauses alone would put B's '58 s' at 62.5 s
+        self.assertEqual((oks(ctx), ctx.parts), ([True] * 5, []))
+        self.assertTrue(any("58 s: 35: reached the radio 56.500 to 59.500" in n for n in ctx.notes))
+
+    def test_b_carried_past_60_s_by_its_own_borrow_is_a_part(self):
+        ctx = run(M.t_a1_50, Radio(borrow_at={4}, late=2.4), observe=True)
         self.assertEqual(len(ctx.parts), 1)
         self.assertIn("after t = 60 s of the radio's clock", ctx.parts[0])
         self.assertNotIn(False, oks(ctx))

@@ -482,6 +482,18 @@ def radio_t(ctx) -> float | None:
     return None if t is None else t / 1e6
 
 
+def wait_until(ctx, ref: float | None, at_s: float, fallback_s: float) -> None:
+    """Pause until at_s s of radio time after ref on the radio's own clock (hw.observe), so the pauses do not add up
+    the requests' and the borrows' time between them (emu 9 Dec, count of 866f0f1d: B's '58 s' write reached the radio
+    62.19 s after A's reply); without hw.observe a pause of fallback_s as before."""
+    now = radio_t(ctx)
+    if ref is None or now is None:
+        radio_pause(fallback_s)
+        return
+    if at_s - (now - ref) > 0:
+        radio_pause(at_s - (now - ref))
+
+
 def b_write(ctx, b: Mgmt, s: bytes, t_a):
     """B's SET_CONFIG with the radio's clock read before it is sent and after its reply. t_a: (before A's first send,
     after A's reply), the bounds of the radio's reply to A (a reply lost in a borrow is answered again from the stored
@@ -536,7 +548,7 @@ def t_a1_50(ctx):
         t_a = (t_first, radio_t(ctx))  # the radio's reply to A lies between (fw 9 Dec: one lost in a borrow)
         if not ctx.eq("A's SET_CONFIG at t = 0: 0", r1["status"] if r1 else None, 0):
             return
-        radio_pause(4.0)
+        wait_until(ctx, t_a[0], 4.0, 4.0)  # from A's first send: the repeat never later than 4 s after the execution
         r2, late = sent_as_host(a, data, "A's repeat", FLASH_WINDOW_S)
         t2 = radio_t(ctx)
         hi = None if t2 is None or t_first is None else t2 - t_first  # the latest arrival from the earliest execution
@@ -547,13 +559,13 @@ def t_a1_50(ctx):
             borrow_part(ctx, label, "after t = 5 s, when its stored reply had expired (33 is then right)")
         else:
             ctx.eq(label, ((r2 or {}).get("status"), (r2 or {}).get("id")), (0, r1.get("id")))
-        radio_pause(26.0)
+        wait_until(ctx, t_a[0], 30.0, 26.0)  # B's busy writes timed from the earliest reply: never late
         judge_b(ctx, "B's write at t = 30 s: 35", True, *b_write(ctx, b, s, t_a))
-        radio_pause(28.0)
+        wait_until(ctx, t_a[0], 58.0, 28.0)
         if not judge_b(ctx, "B's write at t = 58 s: 35", True, *b_write(ctx, b, s, t_a)):
             b.authed("END_WRITE_SESSION", s)
             return
-        radio_pause(3.0)
+        wait_until(ctx, t_a[1], 61.0, 3.0)  # the accepted write timed from the latest reply: never early
         judge_b(ctx, "B's write at t = 61 s (60 s from t = 0, not from the repeat at 4 s): accepted (0)", False,
                 *b_write(ctx, b, s, t_a))
         b.authed("END_WRITE_SESSION", s)
