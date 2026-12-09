@@ -99,7 +99,7 @@ HOST0_FIXED = (1024, 7250)
 NO_FIXED = os.environ.get("G7250_NO_FIXED_PORTS") == "1"
 # power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
 # v1.11 to come), and named in the endpoint's fixture_options
-CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut")
+CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut", "pa_dac.fail")
 FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx", "sensor.set")}
 # sensor.set takes raw (tb ee60839: the bench sends {name, raw} where fixture_options lists "raw", converting with the
 # endpoint's sensor_conv {name: [scale, offset]}). No sensor_conv is given: no run's calibration set has one yet (P-SEN-1
@@ -1019,7 +1019,9 @@ class FixtureServer:
                # tb's shape (2026-12-08, T-A3-62): an MCU reset that keeps RAM at the n-th image write into a range
                "ram.cut",
                # tb's shape (2026-12-08, T-B11-17): DDC0 samples carrying their own index at the base rate
-               "rx.signal"] + (
+               "rx.signal",
+               # tb's shape (2026-12-08, T-A3-79, spec 05dcf2b): an SPI2 mode fault at a PA DAC channel's next word
+               "pa_dac.fail"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else []) + (
                # diagnostics only (2026-12-06, the clock-slowdown watch item): the guest's executed instructions
@@ -1208,7 +1210,7 @@ class FixtureServer:
         if op == "sock.log" and args.get("action") in ("read", "stop"):
             self.fx_records.append({"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep})
             return
-        if op in ("flash.ecc", "flash.fill", "log.corrupt", "cpu.fault", "ram.cut", "ip.conflict", "macraw.fail"):
+        if op in ("flash.ecc", "flash.fill", "log.corrupt", "cpu.fault", "ram.cut", "pa_dac.fail", "ip.conflict", "macraw.fail"):
             v = {"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep}
             if op == "flash.fill":
                 v["after"] = self.fill_after         # number of flash.log entries before it
@@ -2066,7 +2068,7 @@ class FixtureServer:
                 if not r or not r.startswith("ok "):
                     return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
                 return {"ok": True, "value": {"cleared": r[3:].strip() == "1"}}
-            r = agent.ask("ramcut clear" if op == "ram.cut" else "fault clear")
+            r = agent.ask({"ram.cut": "ramcut clear", "pa_dac.fail": "padacfail clear"}.get(op, "fault clear"))
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             was = r[3:].strip() or None
@@ -2214,6 +2216,26 @@ class FixtureServer:
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": {"from": "0x%08X" % a, "to": "0x%08X" % b, "after_writes": n, "drop": drop,
                                           "reset": rs, "state": "armed", "armed_at_us": int(r.split()[1])}}
+        if op == "pa_dac.fail":
+            # {when: key|next, channel?: 1} arms one (tb's shape, 2026-12-08, T-A3-79; fw-m3's driver answer); {read: true};
+            # {clear: true}. The armed channel's next SPI2 word (when key: the first after the next key 1) fails: MODF from
+            # the image's first status read after the word's first byte, the word never latched
+            if args.get("read"):
+                if set(args) != {"read"} or args["read"] is not True:
+                    return {"ok": False, "error": "read must be true and alone"}
+                r = agent.ask("padacfail read") if agent else None
+                if not r or not r.startswith("ok "):
+                    return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+                return {"ok": True, "value": json.loads(r[3:])}
+            when, ch = args.get("when"), args.get("channel", 1)
+            if set(args) - {"when", "channel"} or when not in ("key", "next"):
+                return {"ok": False, "error": "when must be key or next (and channel 1..8), no other argument"}
+            if not isinstance(ch, int) or isinstance(ch, bool) or not 1 <= ch <= 8:
+                return {"ok": False, "error": "channel must be an integer 1..8"}
+            r = agent.ask("padacfail arm %s %d" % (when, ch)) if agent else None
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {"when": when, "channel": ch, "state": "armed", "armed_at_us": int(r.split()[1])}}
         if op == "cpu.fault":
             # {at_us | in_us, mode?: any|thread|handler, exception?, within_us?, faultmask?: 1} arms one;
             # {read: true} gives the record

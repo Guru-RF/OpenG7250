@@ -137,7 +137,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 }
                 if(ev != null) Send("ev " + ev);
             }
-            if(number == 0 && keyLogOn) KeyCheck();
+            if(number == 0 && (keyLogOn || pdfMode == 1)) KeyCheck();
             if(number == 0 && rfLogOn) RfCheck();
         }
 
@@ -337,6 +337,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             bool bias = BiasNonzero();
             lock(sync)
             {
+                if(k == 1) PdfKey();
                 lastKey = k;
                 if(!keyLogOn) return;
                 if(keyLog.Count >= KeyCap) { keyLogDropped++; return; }
@@ -1307,7 +1308,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 shadow[pn] = new uint[] { machine.SystemBus.ReadDoubleWord(b), machine.SystemBus.ReadDoubleWord(b + 4),
                                           machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
                 machine.SystemBus.SetHookBeforePeripheralWrite<uint>((Antmicro.Renode.Peripherals.Bus.IBusPeripheral)gp,
-                    (value, offset) => { if(portHooksActive || (keyLogOn && pn == 0) || (rfLogOn && RfPort(pn))) PortWrite(pn, offset, value); return value; });
+                    (value, offset) => { if(portHooksActive || ((keyLogOn || pdfMode == 1) && pn == 0) || (rfLogOn && RfPort(pn))) PortWrite(pn, offset, value); return value; });
             }
             portsHooked = true;
         }
@@ -1375,7 +1376,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private void PortWrite(int port, long offset, uint value)
         {
             PortWriteInner(port, offset, value);
-            if(port == 0 && keyLogOn) KeyCheck();
+            if(port == 0 && (keyLogOn || pdfMode == 1)) KeyCheck();
             if(rfLogOn && RfPort(port)) RfCheck();
         }
 
@@ -1519,6 +1520,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             System.Threading.Interlocked.Increment(ref resetCount);
             FaultAtReset();
             RcAtReset();
+            PdfAtReset();
             string cause = "software";
             IPeripheral wd;
             if(machine.TryGetByName("sysbus.watchdog", out wd))
@@ -2317,6 +2319,160 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
 
+        // ---- pa_dac.fail (2026-12-08, tb's shape for T-A3-79, spec 05dcf2b; fw-m3's driver answer) ----
+        // An armed channel's next SPI2 word fails: at the image's first byte of a word for that channel (the channel is
+        // known only from that byte), SPI2's status shows MODF (mode fault) from the next status read on, the rest of
+        // the word does not reach the DAC (SPI2 shut until MODF ends: the image clears the flag, turns SPI2 off, or the
+        // MCU resets) and the word is never latched, even if the latch line pulses (latch_pulsed). when "key": the
+        // first such word after the next key 1 (key.log's key); "next": the next such word. One firing per arm; an
+        // unfired arm is kept over an MCU reset; a power cycle ends it (the fields as built: state cleared).
+        private int pdfMode;                 // 0 not armed, 1 key, 2 next
+        private int pdfChannel = 1;
+        private bool pdfKeySeen, pdfModf, pdfLatchPulsed, pdfHooked;
+        private string pdfState = "cleared";
+        private long pdfFiredUs = -1, pdfArmedUs = -1;
+        private string pdfWrite = "null";
+
+        private static int PdfReverse4(int v)
+        {
+            return ((v & 1) << 3) | ((v & 2) << 1) | ((v & 4) >> 1) | ((v & 8) >> 3);
+        }
+
+        private object PaPlant() { IPeripheral p; return machine.TryGetByName("sysbus.spi2.pa", out p) ? p : null; }
+
+        private void PdfPlant(string method, bool on)
+        {
+            var pa = PaPlant();
+            var mi = pa == null ? null : pa.GetType().GetMethod(method);
+            if(mi != null) mi.Invoke(pa, new object[] { on });
+        }
+
+        // SPI2's status read shows MODF while it is set; a write of the flag's clear bit, or of the enable bit 0, ends it
+        // (RM0468: SPI_CR1 0x00 SPE bit 0, SPI_SR 0x14 MODF bit 9, SPI_IFCR 0x18 MODFC bit 9)
+        private bool PdfHook()
+        {
+            if(pdfHooked) return true;
+            IPeripheral spi;
+            if(!machine.TryGetByName("sysbus.spi2", out spi)) return false;
+            var bp = spi as Antmicro.Renode.Peripherals.Bus.IBusPeripheral;
+            if(bp == null) return false;
+            machine.SystemBus.SetHookAfterPeripheralRead<uint>(bp, (value, offset) => (offset == 0x14 && pdfModf) ? value | 0x200u : value);
+            machine.SystemBus.SetHookBeforePeripheralWrite<uint>(bp, (value, offset) =>
+            {
+                if(pdfModf && ((offset == 0x18 && (value & 0x200u) != 0) || (offset == 0x00 && (value & 1u) == 0))) PdfModfOff();
+                return value;
+            });
+            pdfHooked = true;
+            return true;
+        }
+
+        private void PdfModfOff()
+        {
+            pdfModf = false;
+            PdfPlant("SetSpiBlocked", false);
+        }
+
+        // the PA plant (CPU thread), at the first byte of a word: true when the arm fires on it
+        public bool PaDacFirstByte(int raw)
+        {
+            ulong t;
+            int ch = PdfReverse4((raw >> 2) & 0xF);
+            lock(sync)
+            {
+                if(pdfMode == 0 || ch != pdfChannel || (pdfMode == 1 && !pdfKeySeen)) return false;
+                t = NowUs();
+                pdfMode = 0; pdfKeySeen = false; pdfState = "fired"; pdfFiredUs = (long)t; pdfModf = true; pdfLatchPulsed = false;
+                // only the word's first byte went in: bits 9..8 of the value, not the value (null); raw that byte
+                pdfWrite = "{\"channel\": " + ch + ", \"value\": null, \"raw\": \"" + (raw & 0xFF).ToString("X2") + "\", \"t_us\": " + t + "}";
+            }
+            this.Log(LogLevel.Info, "pa_dac.fail: fired on channel {0} (byte 0x{1:X2}) at {2} us: MODF set", ch, raw & 0xFF, t);
+            ExternalEvent("\"kind\": \"pa_dac_fail\", \"channel\": " + ch + ", \"value\": null, \"raw\": \"" + (raw & 0xFF).ToString("X2") + "\"", false);
+            return true;
+        }
+
+        // the PA plant (CPU thread): the latch line pulsed for the failed word (not latched)
+        public void PaDacFailLatch()
+        {
+            lock(sync) { if(pdfState == "fired") pdfLatchPulsed = true; }
+            this.Log(LogLevel.Info, "pa_dac.fail: the latch line pulsed for the failed word (not latched)");
+        }
+
+        // CPU thread: key.log's key rising
+        private void PdfKey()
+        {
+            if(pdfMode == 1) pdfKeySeen = true;
+        }
+
+        private void PdfAtReset()
+        {
+            lock(sync) { pdfModf = false; pdfKeySeen = false; }
+            PdfPlant("SetSpiBlocked", false);
+            if(pdfMode != 0) PdfPlant("SetFailWatch", true);     // the plant's own reset keeps it; said again
+        }
+
+        private string PdfRecord()
+        {
+            return "{\"state\": \"" + pdfState + "\", \"when\": " + (pdfMode == 1 ? "\"key\"" : pdfMode == 2 ? "\"next\"" : "null")
+                + ", \"channel\": " + pdfChannel + ", \"armed_at_us\": " + (pdfArmedUs < 0 ? "null" : pdfArmedUs.ToString())
+                + ", \"fired_at_us\": " + (pdfFiredUs < 0 ? "null" : pdfFiredUs.ToString()) + ", \"write\": " + pdfWrite
+                + ", \"latch_pulsed\": " + (pdfState == "fired" ? (pdfLatchPulsed ? "true" : "false") : "null")
+                + ", \"modf\": " + (pdfModf ? "true" : "false") + "}";
+        }
+
+        // padacfail arm <key|next> <channel 1..8> | read | clear
+        private string PaDacFailCommand(string[] w)
+        {
+            if(PaPlant() == null) return "err no PA DAC model";
+            if(w.Length == 2 && w[1] == "read") { lock(sync) return "ok " + PdfRecord(); }
+            if(w.Length == 2 && w[1] == "clear")
+            {
+                string was;
+                lock(sync) { was = pdfState; pdfMode = 0; pdfKeySeen = false; pdfModf = false; pdfState = "cleared"; }
+                PdfPlant("SetFailWatch", false);
+                PdfPlant("SetSpiBlocked", false);
+                this.Log(LogLevel.Info, "pa_dac.fail: cleared (was {0})", was);
+                return "ok " + was;
+            }
+            int ch;
+            if(w.Length != 4 || w[1] != "arm" || (w[2] != "key" && w[2] != "next")
+               || !int.TryParse(w[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out ch) || ch < 1 || ch > 8)
+                return "err usage: padacfail arm <key|next> <channel 1..8> | read | clear";
+            if(PowerOff) return "err the supply is cut";
+            ulong t = 0;
+            bool hooked = false;
+            var done = new ManualResetEventSlim(false);
+            // in a synced state (as ram.cut): the bus hooks and the plant's watch set between two instructions
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                try
+                {
+                    hooked = PdfHook();
+                    if(hooked)
+                    {
+                        // when key: port A's shadow from the bus and its exact hooks, as key.log's start (the key needs
+                        // chain A's latch and PA10 seen while key.log is off)
+                        HookPorts();
+                        ulong b = 0x58020000UL;
+                        var v = new uint[] { machine.SystemBus.ReadDoubleWord(b), machine.SystemBus.ReadDoubleWord(b + 4),
+                                             machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
+                        lock(sync)
+                        {
+                            if(!keyLogOn) { shadow[0] = v; lastKey = KeyNow(); }
+                            t = NowUs();
+                            pdfMode = w[2] == "key" ? 1 : 2; pdfChannel = ch; pdfKeySeen = false; pdfState = "armed";
+                            pdfArmedUs = (long)t; pdfFiredUs = -1; pdfWrite = "null"; pdfLatchPulsed = false;
+                        }
+                        PdfPlant("SetFailWatch", true);
+                    }
+                }
+                finally { done.Set(); }
+            });
+            if(!done.Wait(30000)) return "err emulator not ready (no synced state in 30 s)";
+            if(!hooked) return "err no SPI2";
+            this.Log(LogLevel.Info, "pa_dac.fail: armed when {0} channel {1} at {2} us", w[2], ch, t);
+            return "ok " + t;
+        }
+
         // ramcut arm <from> <to> <after_writes> <0|1> | read | clear
         private string RamCutCommand(string[] w)
         {
@@ -2610,6 +2766,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "insn": return "ok " + NowUs() + " " + Instructions();   // insn.count (diagnostics only)
                     case "fault": return FaultCommand(w);
                     case "ramcut": return RamCutCommand(w);
+                    case "padacfail": return PaDacFailCommand(w);
                     case "ft": return FlashTiming(w);
                     case "sockwrites":     // sock.log writes: "sockwrites 0|1"
                     {

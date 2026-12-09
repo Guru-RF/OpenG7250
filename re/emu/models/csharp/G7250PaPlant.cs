@@ -57,6 +57,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             for(int i = 0; i < dac.Length; i++) { dac[i] = 0; written[i] = false; held[i] = false; }
             nbytes = 0;
+            sinceLatch = 0; spiBlocked = false; failDiscard = false;   // failWatch kept (an unfired pa_dac.fail arm)
             Publish();
         }
 
@@ -90,11 +91,40 @@ namespace Antmicro.Renode.Peripherals.SPI
         private readonly bool[] imageWritten = new bool[9];
         public double Idd { get { return ComputeIdd(); } }
 
+        // pa_dac.fail (2026-12-08, T-A3-79): with the watch on, the first byte of each word (the first byte after a latch
+        // edge, a failed word or a reset) goes to the bench agent, which may fire the arm on it: then SPI2 is shut (as
+        // MODF shuts it: no later byte reaches the DAC until the agent ends MODF) and the word is not latched, even if the
+        // latch line pulses. The watch is kept over an MCU reset (an unfired arm is), the fields as built at power-on.
+        private bool failWatch, spiBlocked, failDiscard;
+        private int sinceLatch;
+        public void SetFailWatch(bool on) { failWatch = on; }
+        public void SetSpiBlocked(bool on) { spiBlocked = on; }
+
         public byte Transmit(byte data)
         {
+            if(spiBlocked) return 0;
+            if(failDiscard) { failDiscard = false; sinceLatch = 0; }   // a new word after the failed one
+            bool first = sinceLatch == 0;
             word[nbytes & 1] = data;   // keep the last two bytes of the word
             nbytes++;
+            sinceLatch++;
+            if(first && failWatch && AgentFirstByte(data)) { failWatch = false; failDiscard = true; spiBlocked = true; }
             return 0;
+        }
+
+        private object Agent()
+        {
+            IPeripheral ag;
+            return machine != null && machine.TryGetByName("sysbus.spi1.agent", out ag) ? ag : null;
+        }
+
+        private bool AgentFirstByte(byte data)
+        {
+            var ag = Agent();
+            var m = ag == null ? null : ag.GetType().GetMethod("PaDacFirstByte");
+            if(m == null) return false;
+            try { return (bool)m.Invoke(ag, new object[] { (int)data }); }
+            catch(Exception) { return false; }
         }
 
         public void FinishTransmission() { }
@@ -109,7 +139,15 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             if(number == 0)
             {
-                if(value && !ldPrev && nbytes >= 2)
+                if(value && !ldPrev && (failDiscard || spiBlocked))
+                {
+                    // the failed word: not latched (pa_dac.fail)
+                    failDiscard = false; sinceLatch = 0;
+                    var ag = Agent();
+                    var m = ag == null ? null : ag.GetType().GetMethod("PaDacFailLatch");
+                    if(m != null) { try { m.Invoke(ag, new object[0]); } catch(Exception) { } }
+                }
+                else if(value && !ldPrev && nbytes >= 2)
                 {
                     byte hi = word[(nbytes - 2) & 1], lo = word[(nbytes - 1) & 1];
                     int ch = Reverse4((hi >> 2) & 0xF);
@@ -125,6 +163,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     }
                     this.Log(LogLevel.Debug, "DAC ch {0} = {1}, Idd {2:F3} A", ch, val, ComputeIdd());
                     nbytes = 0;
+                    sinceLatch = 0;
                     Publish();
                 }
                 ldPrev = value;

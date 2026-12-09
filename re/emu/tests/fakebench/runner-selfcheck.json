@@ -764,6 +764,21 @@
    "timeout_s": 120
   },
   {
+   "id": "T-EMU-84",
+   "title": "pa_dac.fail for tb's T-A3-79: the armed channel's first byte fires; MODF from the next status read (a driver checking before each byte stops, no latch); the word never latched, a lax driver's latch pulse noted (latch_pulsed); the flag clear ends MODF; one firing per arm; when key waits for key 1; a clear ends an unfired arm; hw.trace pa_dac_fail; refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "pa_dac.fail",
+    "hw.observe",
+    "hw.trace"
+   ],
+   "timeout_s": 300
+  },
+  {
    "id": "T-EMU-74",
    "title": "sock.log writes: every image write to Sn_MR, Sn_PORT and the buffer sizes (a rewrite included) with boot, kept over a power cycle; OPEN with rxbuf and txbuf",
    "reqs": [

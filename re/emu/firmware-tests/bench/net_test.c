@@ -25,9 +25,14 @@ static void out_pin(int port, int pin, int level)
 #define T_TXDR (*(volatile uint8_t *)(SPI2 + 0x20))
 #define T_RXDR (*(volatile uint8_t *)(SPI2 + 0x30))
 
-/* one word to the bias DAC on SPI2 (T-EMU-72), latched by a PB12 rising edge */
-static void dac_word(uint8_t hi, uint8_t lo)
+/* one word to the bias DAC on SPI2 (T-EMU-72), latched by a PB12 rising edge. As fw's driver (T-EMU-84, pa_dac.fail):
+ * before each byte the status is read until there is room, and an error flag (MODF, bit 9) ends the write with 1, the
+ * rest of the word not written and the latch not pulsed; lax 1 writes on and pulses the latch anyway (a driver that
+ * ignores the error). 0 when the word went. */
+#define T_IFCR REG(SPI2 + 0x18)
+static uint32_t dac_word_x(uint8_t hi, uint8_t lo, int lax)
 {
+    uint32_t err = 0;
     if(!(T_CR1 & 1u))
     {
         T_CFG1 = 7u | (3u << 28);
@@ -38,13 +43,17 @@ static void dac_word(uint8_t hi, uint8_t lo)
     out_pin(B, 12, 0);
     for(int i = 0; i < 2; i++)
     {
-        for(int n = 0; n < 100000 && !(T_SR & (1u << 1)); n++) {}
+        uint32_t sr = 0;
+        for(int n = 0; n < 100000; n++) { sr = T_SR; if(sr & ((1u << 1) | (1u << 9))) break; }
+        if(sr & (1u << 9)) { err = 1; if(!lax) return err; }
         T_TXDR = i ? lo : hi;
         for(int n = 0; n < 100000 && !(T_SR & (1u << 0)); n++) {}
         (void)T_RXDR;
     }
     out_pin(B, 12, 1);
+    return err;
 }
+static void dac_word(uint8_t hi, uint8_t lo) { (void)dac_word_x(hi, lo, 0); }
 
 #define SPI1 0x40013000u
 #define A_CR1  REG(SPI1 + 0x00)
@@ -156,8 +165,10 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   Fc text   the text (printable bytes, at most 120) written to the console as one line (T-EMU-77: rf.log
  *             standby from a console line) -> 0
  *   Fb c h l  one bias DAC word on SPI2 (channel c, value h << 8 | l, the BU2506FV word: bit-reversed channel
- *             << 2 | value bits 9..8, then bits 7..0), latched by a PB12 rising edge (T-EMU-72: dac.force hold)
- *             -> the two bytes sent
+ *             << 2 | value bits 9..8, then bits 7..0), latched by a PB12 rising edge (T-EMU-72: dac.force hold);
+ *             an optional 4th byte bit 0: lax (write on and latch after a status error, T-EMU-84)
+ *             -> the two bytes sent, then 1 if a status error (MODF) ended or marked the write, else 0
+ *   Fm        SPI2's MODF cleared through its flag clear bit -> the status before, the status after
  *   Fq        IR (0x15), UIPR (0x28..0x2B), UPORTR (0x2C..0x2D), then IR bit 6 (UNREACH) cleared
  *             (T-EMU-71: icmp.unreach) -> IR before, UIPR, UPORTR, IR after
  *   FU        UsageFault enabled (SHCSR USGFAULTENA) -> SHCSR
@@ -420,8 +431,15 @@ static uint16_t command(uint8_t *d, uint16_t len)
     {
         uint8_t c = d[2] & 0xF, r = (uint8_t)(((c & 1) << 3) | ((c & 2) << 1) | ((c & 4) >> 1) | ((c & 8) >> 3));
         uint8_t hi = (uint8_t)((r << 2) | (d[3] & 3)), lo = d[4];
-        dac_word(hi, lo);
-        put_be(&d[2], hi); put_be(&d[6], lo);
+        uint32_t e = dac_word_x(hi, lo, len >= 6 && (d[5] & 1));
+        put_be(&d[2], hi); put_be(&d[6], lo); put_be(&d[10], e);
+        return 14;
+    }
+    if(d[1] == 'm')
+    {
+        uint32_t a = T_SR;
+        T_IFCR = 1u << 9;
+        put_be(&d[2], a); put_be(&d[6], T_SR);
         return 10;
     }
     if(d[1] == 'q')
@@ -708,7 +726,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r' || data[1] == 'd')) len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r' || data[1] == 'd' || data[1] == 'm')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port

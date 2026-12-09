@@ -660,6 +660,31 @@ answers "fixture not offered: <name>".
   with the same step. off: the tone again (the platform's, or fpga.rx's). The setting outlives a power cycle (n
   from 0 again); it ends with the test's emulator. T-EMU-82.
 
+## `pa_dac.fail`
+
+- Arguments: `when` "key" or "next", `channel` 1..8 (default 1, the PA drive); or `read` true alone; or `clear`
+  true alone.
+- Answer: an arm `{when, channel, state: "armed", armed_at_us}`; a read `{state ("armed", "fired" or "cleared"),
+  when (null once fired or cleared), channel, armed_at_us, fired_at_us, write, latch_pulsed, modf}`, `write`
+  `{channel, value, raw, t_us}` of the failed word (null before a firing), `latch_pulsed` true when the image still
+  pulsed the latch line for the failed word (null unless fired), `modf` whether SPI2's status shows the mode fault
+  now; a clear `{cleared, state_before}`.
+- Refusals: "when must be key or next (and channel 1..8), no other argument"; "channel must be an integer 1..8";
+  "read must be true and alone"; "clear must be true and alone"; "the supply is cut"; "emulator not ready".
+- Limits: Limit: tb's shape (2026-12-08, T-A3-79, spec 05dcf2b) with the emulator's three changes, agreed by tb and
+  fw-m3 (their driver sends a word as two bytes and checks the status error flags before each byte, not in its end
+  wait). The emulator learns a word's channel only from its first byte, so the arm fires there: from the image's
+  next SPI2 status read on the status shows MODF, and no later byte reaches the DAC until MODF ends (the image writes
+  the flag's clear bit, turns SPI2 off, or the MCU resets): a driver that checks before each byte stops before
+  byte 2, its write returns the error and it does not pulse the latch. The word is never latched, even if the latch
+  line pulses (`latch_pulsed`, a bench note). `value` is null when only the first byte went in (the usual case),
+  `raw` that byte as hex (as hw.trace pa_dac raw). when "key": the first word for the channel after the next key 1
+  (key.log's key: chain A's latched bit 7 with its output enable); a word already under way at the key does not
+  count. when "next": the channel's next word, whatever causes it. One firing per arm; a new arm replaces an unfired
+  one. An unfired arm is kept over an MCU reset (the key wait starts again); a power cycle ends it (read: cleared).
+  Each arm, firing, latch pulse and clear is in the emulator log; hw.trace has `{kind: "pa_dac_fail", channel,
+  value, raw}` at the failed byte. T-EMU-84.
+
 ## `log.corrupt`
 
 - Arguments: `seq` (integer >= 0, an entry number of the kept log ring).

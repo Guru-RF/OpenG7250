@@ -97,7 +97,7 @@ NOTES = []      # lines for the result's reason, also of a test that passes
 UNDO = []
 # an arm of power.cut, flash.fault or cpu.fault registers its clear (first among the undos, so a cut
 # armed for the next power-on is gone before an undo that power-cycles)
-ARMS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut")
+ARMS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut", "pa_dac.fail")
 
 
 def undo_push(name, fn, first=False):
@@ -1725,6 +1725,114 @@ def run_test(tid, ep):
         bad = [ctl.op("rx.signal", kind="ramp"), ctl.op("rx.signal", kind="counter", phase=0), ctl.op("rx.signal")]
         out.append(check("refused: kind ramp, an extra argument, no kind", all(b.get("ok") is False for b in bad), str(bad)))
         return out
+    if tid == "T-EMU-84":
+        # pa_dac.fail (2026-12-08, tb's shape for T-A3-79, fw-m3's driver answer): net_test's Fb reads SPI2's status
+        # before each byte and ends the write on MODF (bit 9) without the latch, as fw's driver; lax writes on and
+        # latches anyway. The armed channel's first byte fires: MODF from the next status read, the word not latched
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 49))
+
+        def cmd(payload, wait=40.0):
+            sk.settimeout(10.0)       # long: a resent Fb would write a second word
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def fb(ch, v, lax=False):
+            d = cmd(b"Fb" + bytes([ch, v >> 8, v & 0xFF] + ([1] if lax else [])))
+            return int.from_bytes(d[10:14], "big") if d and len(d) >= 14 else None
+
+        def fm():
+            d = cmd(b"Fm")
+            return (int.from_bytes(d[2:6], "big"), int.from_bytes(d[6:10], "big")) if d and len(d) >= 10 else (None, None)
+
+        def ch_now():
+            return ((ctl.op("hw.observe").get("value") or {}).get("pa_dac") or {}).get("ch") or [None] * 8
+
+        def rd():
+            return ctl.op("pa_dac.fail", read=True).get("value") or {}
+
+        A = 0
+        out = []
+        r1 = ctl.op("hw.trace", action="start")
+        f = (r1.get("value") or {}).get("file")
+        e0 = fb(1, 0x100)                                    # a drive word before any arm: latched
+        a = ctl.op("pa_dac.fail", when="next")
+        out.append(check("arm when next: answered {when: next, channel: 1 (default), state: armed}",
+                         a.get("ok") and (a.get("value") or {}).get("when") == "next" and a["value"].get("channel") == 1
+                         and a["value"].get("state") == "armed" and e0 == 0, "%s e0 %s" % (a, e0)))
+        e1 = fb(2, 5)
+        s1 = rd()
+        e2 = fb(1, 0x155)
+        s2, c2 = rd(), ch_now()
+        out.append(check("another channel's word goes (error 0, still armed); the drive word's first byte fires: the "
+                         "driver sees MODF before byte 2 (error 1), the DAC keeps 0x100, read fired with write {channel 1, "
+                         "value null, raw 21}, latch_pulsed false, modf true",
+                         e1 == 0 and s1.get("state") == "armed" and e2 == 1 and c2[0] == 0x100 and c2[1] == 5
+                         and s2.get("state") == "fired" and isinstance(s2.get("fired_at_us"), int)
+                         and (s2.get("write") or {}).get("channel") == 1 and s2["write"].get("value") is None
+                         and s2["write"].get("raw") == "21" and s2.get("latch_pulsed") is False and s2.get("modf") is True,
+                         "e1 %s e2 %s %s ch %s" % (e1, e2, s2, c2)))
+        e3 = fb(2, 7)
+        m0, m1 = fm()
+        e4 = fb(1, 0x155)
+        c4 = ch_now()
+        out.append(check("while MODF is set every word fails at its first status read (channel 2 keeps 5); the flag "
+                         "clear ends it (status bit 9 set before, clear after); one firing per arm: the next drive word "
+                         "goes and latches 0x155",
+                         e3 == 1 and m0 is not None and m0 & 0x200 and not m1 & 0x200 and e4 == 0
+                         and c4[0] == 0x155 and c4[1] == 5, "e3 %s m %s %s e4 %s ch %s" % (e3, m0, m1, e4, c4)))
+        a2 = ctl.op("pa_dac.fail", when="next", channel=1)
+        e5 = fb(1, 0x0AA, lax=True)
+        s5, c5 = rd(), ch_now()
+        fm()
+        out.append(check("a driver that ignores the error (lax: byte 2 written, latch pulsed): the word is still not "
+                         "latched (0x155 kept), latch_pulsed true",
+                         a2.get("ok") and e5 == 1 and s5.get("state") == "fired" and s5.get("latch_pulsed") is True
+                         and c5[0] == 0x155, "%s e5 %s %s ch %s" % (a2, e5, s5, c5)))
+        a3 = ctl.op("pa_dac.fail", when="key", channel=1)
+        e6 = fb(1, 0x011)
+        s6 = rd()
+        cmd(b"Fa" + bytes([0x81]))
+        cmd(b"Fg" + bytes([A, 10, 0]))                        # key 1 (chain A bit 7, output enabled)
+        e7 = fb(1, 0x022)
+        s7, c7 = rd(), ch_now()
+        fm()
+        cmd(b"Fa" + bytes([0x00]))                            # key 0
+        out.append(check("when key: a drive word before the key goes (0x011 latched, still armed); the first after "
+                         "key 1 fails (0x011 kept), fired_at_us after the arm",
+                         a3.get("ok") and e6 == 0 and s6.get("state") == "armed" and e7 == 1 and s7.get("state") == "fired"
+                         and c7[0] == 0x011 and (s7.get("fired_at_us") or 0) > (a3.get("value") or {}).get("armed_at_us", 1 << 62),
+                         "%s e6 %s %s e7 %s %s ch %s" % (a3, e6, s6, e7, s7, c7)))
+        a4 = ctl.op("pa_dac.fail", when="next", channel=2)
+        cl = ctl.op("pa_dac.fail", clear=True)
+        e8 = fb(2, 9)
+        s8 = rd()
+        out.append(check("a clear ends an unfired arm ({cleared: true, state_before: armed}); the word then goes; read "
+                         "state cleared",
+                         a4.get("ok") and cl.get("ok") and (cl.get("value") or {}).get("cleared") is True and e8 == 0
+                         and s8.get("state") == "cleared" and ch_now()[1] == 9, "%s %s e8 %s %s" % (a4, cl, e8, s8)))
+        ctl.op("hw.trace", action="stop")
+        evs = [json.loads(l) for l in open(f)] if f and os.path.isfile(f) else []
+        pf = [e for e in evs if e.get("kind") == "pa_dac_fail"]
+        out.append(check("hw.trace: one pa_dac_fail event per firing (3), channel 1, value null, raw 21 at the first",
+                         len(pf) == 3 and all(e.get("channel") == 1 and e.get("value") is None for e in pf)
+                         and pf[0].get("raw") == "21" and isinstance(pf[0].get("t_us"), int), json.dumps(pf)))
+        bad = [ctl.op("pa_dac.fail", when="later"), ctl.op("pa_dac.fail", when="next", channel=9),
+               ctl.op("pa_dac.fail", when="next", channel=True), ctl.op("pa_dac.fail", when="next", at_us=5),
+               ctl.op("pa_dac.fail", read=True, channel=1), ctl.op("pa_dac.fail")]
+        out.append(check("refused: when later, channel 9, channel true, an extra argument, read with another argument, "
+                         "no when", all(b.get("ok") is False for b in bad), str(bad)))
+        return out
+
     if tid == "T-EMU-83":
         # tb's T-A1-104 and T-A1-106 (2026-12-08): hw.trace pa_dac carries raw (the two bytes as shifted in),
         # hw.observe pa_dac.bias_nonzero_ever (a bias channel 2, 7 or 8 latched non-zero since power-on); the endpoint

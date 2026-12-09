@@ -28,7 +28,7 @@ models, each with its own document and a self-test on our own test firmware (`fi
 | The bench agent: hw.observe, hw.trace, fault injection, time control | `G7250BenchAgent.cs` | `docs/PRODUCT-RUNNER.md` |
 | A DMA request source for the DMA self-test only (test scaffolding, never in a product boot) | `G7250BenchReq.cs` | `docs/DMA-model.md` |
 
-The bench reaches all of it through the endpoint (format `g7250-endpoint` minor 12) and 59 fixtures (60 where the runner knows the log ring, G7250_LOG_RING, as in product runs: log.corrupt):
+The bench reaches all of it through the endpoint (format `g7250-endpoint` minor 12) and 60 fixtures (61 where the runner knows the log ring, G7250_LOG_RING, as in product runs: log.corrupt):
 hw.observe, hw.trace, hw.input, ctrl.set, time.scale, eth.frame, model.state, model.poweron, model.timebase, net.broadcast, net.hosts, net.outside,
 power.cycle, power.cut, reset.wdt, link.set, the dhcp.* calls, net.endpoint, net.log, key.log, rf.log, eth.log,
 arp.peer, ip.conflict, net.inject, time.wait, sock.log, gpio.force, dac.force, time.advance, console.log, vendor.install, ch394.mac, icmp.unreach,
@@ -40,7 +40,7 @@ proposed decisions the endpoint also gives `emulator.proposed` and, when the run
 fw's measurement image (its BUILD.txt's marker line) `emulator.measurement_build`.
 
 Self-checks: `tests/baseline/m1_smoke.sh` runs 57 steps, the checks without an emulator and the fakebench
-self-tests (82 T-EMU tests, `tests/fakebench`) on our own test firmware.
+self-tests (83 T-EMU tests, `tests/fakebench`) on our own test firmware.
 
 ## Not modelled (the run notes and each model's "Not modelled" section)
 
