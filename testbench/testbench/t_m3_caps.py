@@ -886,13 +886,22 @@ def standby_ages(ev: list, t: int) -> list:
     return [e["value"] for e in sorted(ev, key=lambda e: e["t_us"]) if e["kind"] == "standby" and e["t_us"] >= t]
 
 
+def standby_timing(ev: list, t: int, start_us) -> str:
+    """For a standby not found after the mark: every standby event of rf.log with its time from the mark, and the
+    start's t_us against the mark (whether the two share one clock)."""
+    sb = [(e["t_us"] - t, e.get("value")) for e in sorted(ev, key=lambda e: e["t_us"]) if e["kind"] == "standby"]
+    last = max((e["t_us"] for e in ev), default=None)
+    return (f"rf.log start t_us {start_us}, mark {t}; standby events (t_us from the mark, age): {sb or 'none'}; "
+            f"{len(ev)} events, the last at {None if last is None else last - t} us from the mark")
+
+
 def unarmed_standby(ctx: Ctx) -> None:
     """T-A3-13 where TX is locked (openg7250, 8 Dec): an owner session with PA enable and no arm, the flood, no C&C
     packet from the owner for 1.4 s of radio time, then rf.log's standby judged (judge_standby: 1100 ms, 1101 ms on
     the emulator; a null age a part). The keyed timeout and the SWR UNKEY need a key: parts (M4)."""
     rates = []
     with Host(ctx.net) as h:
-        ctx.fixture("rf.log", action="start")
+        start_us = (ctx.fixture("rf.log", action="start") or {}).get("t_us")
         try:
             h.start(pa=True)
             h.recv_alive(0.3)  # keepalives: the session must not end before the mark (count of 9b9011f: start to mark
@@ -902,6 +911,11 @@ def unarmed_standby(ctx: Ctx) -> None:
                 radio_pause(1.4)  # no C&C from the owner: the watchdog's radio time
             rates.append(fl.mbps)
             ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
+            if rf_offers(ctx, "standby") and not standby_ages(ev, t):
+                radio_pause(0.5)  # the emulator adds the standby at its console line's end: read once more
+                ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
+                if not standby_ages(ev, t):
+                    ctx.notes.append(standby_timing(ev, t, start_us))
             if rf_offers(ctx, "standby"):
                 judge_standby(ctx, standby_ages(ev, t))
             else:

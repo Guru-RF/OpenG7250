@@ -48,6 +48,8 @@ class Unarmed(unittest.TestCase):
 
         def fixture(op, **a):
             calls.append((op, a.get("action")))
+            if a.get("action") == "start":
+                return {"t_us": 7}
             return {"events": events} if a.get("action") == "read" else {}
         rec = bytearray(0x40)
         rec[0x20] = tx_bit << 4
@@ -81,6 +83,21 @@ class Unarmed(unittest.TestCase):
         src = inspect.getsource(C.unarmed_standby)
         self.assertLess(src.index("t = mark(ctx)"), src.index("h.keepalive()"))
         self.assertLess(src.index("h.keepalive()"), src.index("with Flood(ctx)"))
+
+    def test_no_standby_after_the_mark_reads_again_and_notes_the_timing(self):
+        # count of 3f4508ed: 'age None' after 469e51c; the timing of every standby event goes into the notes
+        ctx, calls, _ = self.run_locked([{"t_us": 60, "kind": "standby", "value": 1_000_000},
+                                         {"t_us": 90, "kind": "rf", "value": 0}])
+        self.assertEqual(calls.count(("rf.log", "read")), 2)
+        self.assertEqual([c["ok"] for c in ctx.checks], [False])
+        note = next(n for n in ctx.notes if "standby events" in n)
+        self.assertIn("start t_us 7, mark 100", note)
+        self.assertIn("(-40, 1000000)", note)
+        self.assertIn("the last at -10 us", note)
+
+    def test_found_at_once_reads_once(self):
+        _, calls, _ = self.run_locked([{"t_us": 1_200_000, "kind": "standby", "value": 1_050_000}])
+        self.assertEqual(calls.count(("rf.log", "read")), 1)
 
     def test_whole_so_no_pass_on_the_emulator(self):
         from testbench import t_m3_caps as C
