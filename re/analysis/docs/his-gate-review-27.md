@@ -50,3 +50,20 @@ rules.
 **1cc7d87e: CLEARED**, with nits N1 and N2 for emu to take or leave. It has
 no hardware fact beyond CH394DS1 V1.2, no stock behaviour, and the tags are
 justified.
+
+## Diff check of the nits, 1cc7d87e..9a8a3715
+
+One commit, 9a8a3715, with the on8st noreply address as author and committer.
+It touches HIS 40 (+4 −1) and the HIS 90 F2-Q6 row. The diff is in
+`.work/clean-room/r27/nits.diff`.
+
+- **N1: taken.** Check (c) now records bit 0 from the first allowed access
+  on, so it shows whether the bit reads 1 first and then drops.
+- **N2: taken.** HIS 40's not-known and the HIS 90 known-now cell now ask
+  whether the software reset restores PHY_CFG bits 6–3 (p14). Check (c) sets
+  a mode through those bits before the reset and reads them back after it.
+- One remark, not blocking: in check (c), pick a mode other than the
+  default that still gives a link, not 110 (power-down). Otherwise bit 0
+  no longer measures the link after the reset.
+
+**his/next-ch394send 1cc7d87e..9a8a3715: CLEARED.**
