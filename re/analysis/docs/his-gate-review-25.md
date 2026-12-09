@@ -122,3 +122,17 @@ diff is in `.work/clean-room/r25/fix.diff`.
 **34af54b7: not cleared yet, one finding (R1).** With R1 fixed in the HIS 90
 row, and no other change, 3b642b2c..fix is CLEARED on a diff check of that
 one cell.
+
+## Diff check of R1, 34af54b7..8de5214c
+
+One commit, 8de5214c, with the on8st noreply address as author and committer.
+It changes one line, the HIS 90 F2-Q6 row, and the only change is the
+wording. "SEND does ARP first in UDP mode" is now "SEND gets the peer's MAC
+by ARP when needed (HIGH)", as in HIS 40. The diff is in
+`.work/clean-room/r25/r1.diff`.
+
+**his/next-ch394send 0fee9341..8de5214c (3b642b2c, 34af54b7, 8de5214c):
+CLEARED.** It has no hardware fact beyond CH394DS1 V1.2 and our own marked
+arithmetic, no stock behaviour, and the tags are justified. The MUST rules
+are safe assumptions with an exit. The F2-Q6 check stays within the step
+rule.
