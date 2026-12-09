@@ -46,7 +46,14 @@ class Gaps(unittest.TestCase):
         ts = [12.950000, 13.001001]
         self.assertEqual(t_b9.gaps_us(ts), [51_001])
         self.assertTrue(max(t_b9.gaps_us(ts)) <= t_b9.unkeyed_limit_us(True, False))
-        self.assertFalse(51_002 <= t_b9.unkeyed_limit_us(True, False))
+        self.assertEqual(t_b9.unkeyed_limit_us(True, False), 51_002)
+
+    def test_two_stamp_ticks_over_51_ms(self):
+        # count of fw 866f0f1d: 'largest gap 51.002 ms', one tick at each end of the gap
+        ts = [20.000000, 20.051002]
+        self.assertEqual(t_b9.gaps_us(ts), [51_002])
+        self.assertTrue(max(t_b9.gaps_us(ts)) <= t_b9.unkeyed_limit_us(True, False))
+        self.assertFalse(51_003 <= t_b9.unkeyed_limit_us(True, False))
 
     def test_host_clock_bound(self):
         self.assertEqual(t_b9.unkeyed_limit_us(False, True), 60_000)

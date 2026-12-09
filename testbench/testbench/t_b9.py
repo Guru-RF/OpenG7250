@@ -59,13 +59,14 @@ def status_times(ctx, label, h: Host, got, logged) -> list[float] | None:
     return None
 
 
-STAMP_US = 1  # net.log stamps are whole us: a gap between two of them is off by up to one stamp tick
+STAMP_US = 1  # net.log stamps are whole us
+STAMP_TICKS = 2  # a gap between two stamps: off by up to one tick at each end (count of fw 866f0f1d: 51.002 ms)
 
 
 def unkeyed_limit_us(logged: bool, model: bool) -> int:
-    """T-B9-01's unkeyed bound: 50 ms + 1 ms on the radio's clock (net.log) plus one stamp tick (two whole-us stamps
-    put a 51.000 ms gap at 51.001, count of 3f4508ed); 50 ms + 10 ms on the host's (a scheduler)."""
-    return 50_000 + (1_000 + STAMP_US if logged and not model else 10_000)
+    """T-B9-01's unkeyed bound: 50 ms + 1 ms on the radio's clock (net.log) plus two stamp ticks, one at each end of
+    a gap (counts of 3f4508ed and 866f0f1d: 51.001 and 51.002 ms); 50 ms + 10 ms on the host's (a scheduler)."""
+    return 50_000 + (1_000 + STAMP_TICKS * STAMP_US if logged and not model else 10_000)
 
 
 def gaps_us(ts: list[float]) -> list[int]:
@@ -89,7 +90,7 @@ def zero_faults(pk: bytes, fill: int) -> list[str]:
 def t_b9_01(ctx: Ctx):
     """High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms)
     on an input change (B9.4; record status_rates). Unkeyed: 1 s of status packets, every gap at most 50 ms (+1 ms on
-    the radio's clock and one 1 us stamp tick, +10 ms on the host's) and about 20 per second. Keyed (TX unlocked): 0.3 s at most 1 ms apart
+    the radio's clock and two 1 us stamp ticks, +10 ms on the host's) and about 20 per second. Keyed (TX unlocked): 0.3 s at most 1 ms apart
     (+0.1 ms on the radio's clock; on the host's the count). An input change: none in v1.0 (bytes 4 [0]-[2] are 0,
     byte 5 is not read): a part."""
     from .t_emu_a3 import arm, up
