@@ -10,8 +10,9 @@ from testbench import core, mgmt, t_mgmt as M
 
 
 class Radio:
-    def __init__(self, borrow_at=(), late=0.0):
+    def __init__(self, borrow_at=(), late=0.0, idle=60.0, drift=1.0):
         self.t, self.n, self.borrow_at, self.late = 0.0, 0, set(borrow_at), late
+        self.idle, self.drift = idle, drift  # the radio's idle time; radio s per s the bench pauses
         self.stored, self.spent, self.owner, self.last_write = {}, set(), None, None
 
     def exec_(self, who, data):
@@ -23,7 +24,7 @@ class Radio:
         self.spent.add(ch)
         st = 0
         if b"SET" in data:
-            if self.owner not in (None, who) and self.t - self.last_write < 60.0:
+            if self.owner not in (None, who) and self.t - self.last_write < self.idle:
                 st = 35
             else:
                 self.owner, self.last_write = who, self.t
@@ -74,7 +75,7 @@ class Clock:
 clock = Clock()
 
 
-def run(test, radio):
+def run(test, radio, observe=False):
     ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}})
     fakes = iter([Fake(radio, "A"), Fake(radio, "B")])
     chs = iter(range(1, 100))
@@ -91,15 +92,26 @@ def run(test, radio):
         return r
 
     def pause(s):
-        radio.t += s
+        radio.t += s * radio.drift
         clock.t += s
     clock.t = 0.0
+    stack = [mock.patch.object(M, "radio_t", lambda ctx: radio.t)] if observe else []
+    for p in stack:
+        p.start()
+    try:
+        _run(ctx, test, fakes, challenge, signed, send, pause)
+    finally:
+        for p in stack:
+            p.stop()
+    return ctx
+
+
+def _run(ctx, test, fakes, challenge, signed, send, pause):
     with mock.patch.object(M, "m", lambda ctx: next(fakes)), mock.patch.object(M, "secret_of", lambda ctx: b"s"), \
             mock.patch.object(M, "req_retransmit", challenge), mock.patch.object(M, "signed_once", signed), \
             mock.patch.object(mgmt, "send_retransmit", send), mock.patch.object(M, "radio_pause", pause), \
             mock.patch.object(M, "time", clock):
         test(ctx)
-    return ctx
 
 
 def oks(ctx):
@@ -144,6 +156,28 @@ class A1_50(unittest.TestCase):
         r.exec_ = lambda who, data: {"status": 33, "id": 9, "payload": b""} if r.n == 2 else orig(who, data)
         ctx = run(M.t_a1_50, r)
         self.assertIn(False, oks(ctx))
+
+
+class A1_50OnTheRadioClock(unittest.TestCase):
+    """Count of fw 866f0f1d: 'B's write at t = 58 s: got 0, want 35'. With hw.observe B's writes are placed on the
+    radio's clock from A's reply: sent before 60 s and answered 0 fails (the firmware's); sent at or after 60 s (the
+    bench late) is a part."""
+
+    def test_on_time_passes_and_notes_the_times(self):
+        ctx = run(M.t_a1_50, Radio(), observe=True)
+        self.assertEqual((oks(ctx), ctx.parts), ([True] * 5, []))
+        self.assertTrue(any("B's write at t = 58 s: 35: sent 58.0" in n for n in ctx.notes))
+
+    def test_a_session_ended_before_60_s_fails(self):
+        ctx = run(M.t_a1_50, Radio(idle=57.0), observe=True)
+        self.assertIn(False, oks(ctx))
+        self.assertEqual(ctx.parts, [])
+
+    def test_the_bench_late_past_60_s_is_a_part(self):
+        ctx = run(M.t_a1_50, Radio(drift=1.04), observe=True)  # 58 s of pauses are 60.3 s of radio time
+        self.assertEqual(len(ctx.parts), 1)
+        self.assertIn("after t = 60 s of the radio's clock", ctx.parts[0])
+        self.assertNotIn(False, oks(ctx))
 
 
 if __name__ == "__main__":

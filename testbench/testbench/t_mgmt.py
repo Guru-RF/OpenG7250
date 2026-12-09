@@ -471,20 +471,64 @@ def borrow_part(ctx, label: str, why: str) -> None:
     ctx.no_pass = True
 
 
+IDLE_S = 60.0  # A1.10: the write session ends after 60 s idle, counted from the reply to the holder's last request
+
+
+def radio_t(ctx) -> float | None:
+    """The radio's clock now in s (hw.observe t_us), None where the endpoint has no hw.observe."""
+    if "hw.observe" not in ctx.endpoint.get("fixtures", []):
+        return None
+    t = (ctx.fixture("hw.observe") or {}).get("t_us")
+    return None if t is None else t / 1e6
+
+
+def b_write(ctx, b: Mgmt, s: bytes, t_a: float | None):
+    """B's SET_CONFIG with the radio's clock read before it is sent and after its reply, both from A's reply t_a:
+    (reply, sent_s, back_s, retransmitted); the times None without hw.observe."""
+    t0 = radio_t(ctx)
+    r, late = borrowed(lambda: b.authed("SET_CONFIG", s, REGION_0))
+    t1 = radio_t(ctx)
+    rel = lambda t: None if t is None or t_a is None else t - t_a
+    return r, rel(t0), rel(t1), late
+
+
+def judge_b(ctx, label: str, busy: bool, r, sent_s, back_s, late) -> bool:
+    """B's write against A's 60 s idle time in the radio's clock: busy (35) when it reached the radio before 60 s,
+    accepted (0) after. Where the radio's clock shows the write may have reached it on the other side of 60 s (sent
+    and answered on two sides, or sent on the wrong side: the bench was late or early), the answer the other side
+    allows is a part, not a fail; without hw.observe a retransmission near the bound decides (borrowed). Returns
+    whether the test goes on."""
+    st = r["status"] if r else None
+    if sent_s is not None:
+        ctx.notes.append(f"{label}: sent {sent_s:.3f} s, answered {back_s:.3f} s of radio time after A's reply")
+        other = (st == 0 and back_s >= IDLE_S) if busy else (st == 35 and sent_s < IDLE_S)
+        if other:
+            borrow_part(ctx, label, f"{'after' if busy else 'before'} t = {IDLE_S:g} s of the radio's clock "
+                        f"(sent {sent_s:.3f} s, answered {back_s:.3f} s after A's reply; {st} is then right)")
+            return False
+    elif busy and late and st == 0:
+        borrow_part(ctx, label, f"after t = {IDLE_S:g} s, when the write session was free (0 is then right)")
+        return False
+    ctx.eq(label, st, 35 if busy else 0)
+    return True
+
+
 @test("T-A1-50")
 def t_a1_50(ctx):
     """Host A opens the write session with an authenticated SET_CONFIG at t = 0 and repeats the same request (same id,
     command and payload) at t = 4 s, answered from the stored reply; a write from host B gets 35 before t = 60 s (at
     30 s and 58 s) and is accepted after the 60 s idle time counted from t = 0 (at 61 s), not from the repeat (A1.4,
-    A1.10). Times in radio time, from A's reply (the execution came before it). Every request retransmitted as A1.4's
-    host does: a DHCP borrow (A1.11, at most 2 s) takes a datagram, not the test. Where a retransmission was needed
-    near a bound (the repeat, up to 2.5 s late, may pass t = 5 s; B's write at 58 s may pass 60 s), an answer the bound
-    allows then is a part, not a fail."""
+    A1.10). Times in radio time, from A's reply (the idle time runs from the reply, A1.10); with hw.observe each of
+    B's writes is placed on the radio's clock (sent and answered, from A's reply) and noted. Every request
+    retransmitted as A1.4's host does: a DHCP borrow (A1.11, at most 2 s) takes a datagram, not the test. Where the
+    radio's clock (or, without it, a retransmission) shows a request may have reached the radio on the other side of a
+    bound (the repeat past t = 5 s, B's write at 58 s past 60 s), the answer that side allows is a part, not a fail."""
     s = secret_of(ctx)
     with m(ctx) as a, m(ctx) as b:
         ch = challenge_of(ctx, a)
         data = signed_once(a, "SET_CONFIG", s, REGION_0, ch, a.next_id())
         r1, _ = sent_as_host(a, data, "A's SET_CONFIG", FLASH_WINDOW_S)
+        t_a = radio_t(ctx)
         if not ctx.eq("A's SET_CONFIG at t = 0: 0", r1["status"] if r1 else None, 0):
             return
         radio_pause(4.0)
@@ -495,20 +539,14 @@ def t_a1_50(ctx):
         else:
             ctx.eq(label, ((r2 or {}).get("status"), (r2 or {}).get("id")), (0, r1.get("id")))
         radio_pause(26.0)
-        r, _ = borrowed(lambda: b.authed("SET_CONFIG", s, REGION_0))
-        ctx.eq("B's write at t = 30 s: 35", r["status"] if r else None, 35)
+        judge_b(ctx, "B's write at t = 30 s: 35", True, *b_write(ctx, b, s, t_a))
         radio_pause(28.0)
-        r, late = borrowed(lambda: b.authed("SET_CONFIG", s, REGION_0))
-        label = "B's write at t = 58 s: 35"
-        if late and (r or {}).get("status") == 0:
-            borrow_part(ctx, label, "after t = 60 s, when the write session was free (0 is then right)")
+        if not judge_b(ctx, "B's write at t = 58 s: 35", True, *b_write(ctx, b, s, t_a)):
             b.authed("END_WRITE_SESSION", s)
             return
-        ctx.eq(label, r["status"] if r else None, 35)
         radio_pause(3.0)
-        r = b.authed("SET_CONFIG", s, REGION_0)
-        ctx.eq("B's write at t = 61 s (60 s from t = 0, not from the repeat at 4 s): accepted (0)",
-               r["status"] if r else None, 0)
+        judge_b(ctx, "B's write at t = 61 s (60 s from t = 0, not from the repeat at 4 s): accepted (0)", False,
+                *b_write(ctx, b, s, t_a))
         b.authed("END_WRITE_SESSION", s)
 
 
