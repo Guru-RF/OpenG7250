@@ -110,7 +110,7 @@
 | 0106 | 0106 — Encodings of the other Annex P values | 2 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0107 | 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip | 2 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8); network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0108 | 0108 — The fields of a stop packet | 2 | 3 | network-interface: B5 Session, ownership and watchdog; network-interface: B7 P2 field table; network-interface: Session, ownership, watchdog (B5) |  |
-| 0109 | 0109 — Closing M4 | 2 | 0 |  | closing M4: design note §6, M4 row |
+| 0109 | 0109 — Closing M4 | 2 | 1 | network-interface: Annex P — Pending hardware parameters | closing M4: design note §6, M4 row |
 | 0110 | 0110 — The stream reason on a slow link | 1 | 3 | network-interface: B5 Session, ownership and watchdog; network-interface: B8 G7250 register map; network-interface: Session, ownership, watchdog (B5) |  |
 | 0111 | 0111 — The radio's own subnet while link-local | 1 | 4 | network-interface: A1 Management channel; network-interface: B11 Error handling and robustness; network-interface: Error handling (B11); network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0112 | 0112 — The bias in a measurement build | 3 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
@@ -130,7 +130,7 @@
 | 0126 | 0126 — `SET_CONFIG` while armed, with no item that disarms | 1 | 3 | network-interface: A1 Management channel; network-interface: B2 Transport; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0127 | 0127 — The ATU latches and the SEND contact in the unkeyed RF-path test | 1 | 5 | network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0128 | 0128 — The 50 MHz step of P-PWR-2 in a measurement build | 1 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
-| 0129 | 0129 — An emulator-only test build that keys | 1 | 0 |  | proposed, not applied |
+| 0129 | 0129 — An emulator-only test build that keys | 1 | 1 | network-interface: Annex P — Pending hardware parameters |  |
 | 0130 | 0130 — RX loss counters in `GET_STATS` | 1 | 0 |  | proposed, not applied |
 | 0131 | 0131 — An RF off that keeps failing at an unkey | 1 | 0 |  | proposed, not applied |
 | 0132 | 0132 — A bound on stopping the streams | 1 | 0 |  | proposed, not applied |

@@ -1,6 +1,7 @@
 # 0129 — An emulator-only test build that keys
 
-- Status: proposed 2026-12-08 (not accepted). From fw-m3's S2-6 (the keyed emulator tests of the
+- Status: accepted (ON8ST, 2026-12-09, "akkoord met al je voorstellen": (a), relayed by the
+  openg7250 session); proposed 2026-12-08. From fw-m3's S2-6 (the keyed emulator tests of the
   run-time TX path), relayed by the openg7250 session; reading by this session the same day.
 - Date: 2026-12-08
 - Builds on: 0035 and 0096 (transmit locked until the set holds the freeze rule), 0094 (b) (board
@@ -41,7 +42,7 @@ therefore needed, and it must hold however the image reaches the chip, an SWD fl
 not for a conformance test." That line is about the radio drills. It does not speak of an
 emulator test build, but it is close enough to need a reading.
 
-## Decision (proposed default, (a))
+## Decision ((a), accepted 2026-12-09)
 
 1. **The build is allowed, on the emulator only.** A test build with simulated board values and
    simulated HIS pin facts may key on the emulator. Its rules follow 0104 item 4: the feature is

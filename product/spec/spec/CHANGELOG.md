@@ -116,6 +116,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0129 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0129 (accepted 2026-12-09): an emulator-only test build may key on simulated board values and
+  HIS pin facts, guarded by the emulator's identity in the key path, a header mark and a start
+  log line, never in `out/`, a release or a measurement build; its keyed emulator runs count for
+  0109 item 1 only; drill F3's line is read as radio only (Annex P "Emulator keying build").
 - 0105 addendum (ON8ST, 2026-12-07, "(1)"): a measurement build is shown by discovery byte 23
   non-zero and its start lines "measurement build: P-RF-2 ... P-RF-3 ..." and "measurement build:
   chain A bits ..." through `READ_LOG`, not by a version string ending in `-measure`, which no

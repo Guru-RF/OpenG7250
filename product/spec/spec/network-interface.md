@@ -4380,6 +4380,15 @@ is a fact, a drill result or a build value, no data in a set. A set holds unit i
 or an id marked "—" in a `SET_CALIBRATION` gets 48 (A1.12 item 1). P-SEN-3 and P-RF-2 ("unit or
 board") are unit values until a spec change marks them board.
 
+**Emulator keying build** (0129). A test build that holds simulated board values and simulated
+HIS pin facts MAY key on the emulator only. It is never in `out/` or `SHA256SUMS` and never a
+release or a measurement build, which have no path to it. It keys only while the emulator's
+identity is present, checked in the key path itself; with the identity absent it keys nothing and
+logs why. Its image header marks it a test image and its start log names it; the boot and update
+paths refuse it outside the emulator where they can; the FPGA gate stays closed. Its keyed
+emulator runs count for 0109 item 1, each named in `analysis/m4-evidence.md`, never for item 2.
+Drill F3's "not for a conformance test" speaks of the radio only.
+
 **Measurement build** (0105). The keyed steps of a unit's calibration (the values of Table P-1
 measured with RF on) run only with a measurement build: built from the same sources with one
 build switch a release never sets, discovery byte 23 (beta version) non-zero, logging at every
@@ -4597,7 +4606,7 @@ F3 passes if (0), (2) and (3) hold for every start. If (4) counts none in 200 cu
 shows that cuts are survived but not that a double ECC error is: it says so, and P-SYS-10
 stays unset until a cut or the fixed case below produces one; ON8ST then decides whether to
 accept that or to raise the count. Test builds are accepted for a radio drill (as for F1 and
-F2), not for a conformance test.
+F2), not for a conformance test on the radio; the emulator keying build is 0129's (above).
 
 **Open (0076): a fixed case for F3.** Whether programming a flash word a second time without
 an erase, in a test build and in a sector of the non-live generation, leaves a word whose data

@@ -156,3 +156,15 @@ Section 3's table stays on the reference model (70476ff). Per test (emu's list, 
 
 The catalogue's needs-radio T-B10 tests are not in an emulator run; they count on the reference
 model (section 3).
+
+## 7. Keyed emulator runs on the 0129 build (from 2026-12-09)
+
+0129 (accepted 2026-12-09) lets fw build an emulator-only test build that keys (`emu-keys`).
+Its keyed emulator runs count for 0109 item 1, as the reference model's runs on simulated Annex P
+values do; never for item 2, which needs a release build on the radio after 0093. Each run is
+named here with: the fw commit, the `emu-keys` feature, the simulated values used (board values
+and HIS pin facts), and that a release build differs only by the feature.
+
+| Run | fw commit | Simulated values | Tests | Result |
+|---|---|---|---|---|
+| — | none yet | — | — | — |
