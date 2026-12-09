@@ -84,6 +84,32 @@ given here (stock timing).
   gap of unknown length, handled as a loss), it may be torn, and no flag is
   assumed to report it. Firmware counts its own late services (DRDY edges seen
   against blocks read). Radio check: `90-needs-hardware.md` (F4-Q6).
+- **Counting DRDY in hardware (F4-Q7):** PE10's functions in the ST datasheet
+  are TIM1_CH2N, DFSDM1_DATIN4, UART7_CTS, OCTOSPIM_P1_IO7, FMC_D7/FMC_AD7 and
+  EVENTOUT, with COMP2_INM as an additional function (DS13311 Rev 5, Table 8,
+  p74, and Table 9, p105; VERIFIED, datasheet). TIM1_CH2N is the complementary
+  output of TIM1's channel 2 (DS13311 §3.31.1, p44: complementary PWM outputs;
+  input capture on the four channels), so no timer input channel or external
+  trigger takes PE10 as a pin function (HIGH: the datasheet calls the CHxN
+  outputs; it does not say in so many words that they cannot capture). EXTI10
+  cannot start a DMA transfer: DMAMUX1's trigger inputs hold EXTI0 only, and
+  DMAMUX2's the EXTI0 and EXTI2 muxes (RM0468 Rev 3, Table 119, p674, and
+  Table 122, p675; VERIFIED). The one documented path is COMP2. PE10 is
+  COMP2_INM1, selected by INMSEL = 110 in COMP_CFGR2 (RM0468 Table 273, p1260;
+  p1271). COMP2's output reaches TIM2's external trigger (ETR2) and TI4, and
+  TIM3's TI1, among others (Table 94, p555), so TIM2 could count it without the
+  CPU. The other comparator input must then be a pin, COMP2_INP1 (PE9) or
+  COMP2_INP2 (PE11) (INPSEL, p1271), not an internal reference. All VERIFIED
+  (RM0468). PE9 is the FPGA bus STB, which the MCU pulses (above), so it gives no
+  fixed level. **PE11's board connection is not known.** In analog mode PE10's
+  Schmitt trigger is off and its input data bit reads 0 (RM0468 §11.3.13, p516;
+  VERIFIED), so with DRDY on COMP2, EXTI10 sees no edge. The firmware would then
+  take DRDY from COMP2's interrupt or from the counter. So a hardware count of
+  DRDY edges is possible only through COMP2 with a fixed level on PE11, and that
+  is **not known**. Until a radio check settles it, new firmware counts DRDY
+  edges in software (EXTI10), and edges while interrupts are masked (as over a flash
+  erase) are not all counted: the EXTI pending bit holds one edge, not a count
+  (HIGH). Radio check: `90-needs-hardware.md` (F4-Q7).
 
 ## Timing / data
 - **NCO:** 32-bit phase words, f × 2³² / f_clk (formula VERIFIED), with
