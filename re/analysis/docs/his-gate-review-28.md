@@ -80,3 +80,27 @@ Fix:
 **0122e427: findings W1** (window mode's PB0 and PB2) **and nits N1 to N3.**
 Nothing in it is stock behaviour or a leak. With W1 fixed, a diff check is
 enough to clear it.
+
+## Diff check of the fix, 0122e427..f5140969
+
+One commit, f5140969, with the on8st noreply address as author and committer.
+It touches HIS 80 (+26 −21) and the HIS 90 F4-Q7 row. The diff is in
+`.work/clean-room/r28/fix.diff`.
+
+- **W1: fixed.** COMP2's other input is PE9, PE11 or, with WINMODE, COMP1's
+  PB0 or PB2. It is always a pin, and the citations are p1272, p1261, p1269
+  and p1260, as checked. No other HIS section names PE11, PB0 or PB2
+  (`git grep -w` over `his/` at f5140969), so "board connections not known"
+  is right. The HIS 90 photo and resistance step names all three, and the
+  count step covers the direct and the WINMODE route.
+- **N1: fixed.** Table 9 p104, §3.31.1 p45.
+- **N2: fixed.** DS13311 is the H725's datasheet; the H735's is not
+  checked, pointing to HIS 10.
+- **N3: fixed.** COMP2's output goes to TIM2 inside the MCU only, with no
+  COMP2_OUT pin. PE9 and the HIS 85 safe-state pins stay as the safe state
+  leaves them.
+- **Questions 1 and 2: taken.** The TIM1 statement now cites Figure 373,
+  p1556, and the pending-bit statement cites §20.6.20, EXTI_CPUPR1, p765.
+  Both are now VERIFIED, as the review allowed.
+
+**his/next-ch394send 9a8a3715..f5140969 (0122e427, f5140969): CLEARED.**
