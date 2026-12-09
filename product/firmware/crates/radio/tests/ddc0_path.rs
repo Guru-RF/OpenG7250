@@ -305,6 +305,7 @@ fn a_retune_waits_for_the_safe_state_and_a_rate_change_drops_the_partial_packet(
     let out = r.take_out();
     assert_eq!((out[0].seq, out[0].first), (5, first), "the next number, no skip");
     assert!(!r.lost, "no byte 30 bit [0] for a resume");
+    assert_eq!(r.d.rx_lost(), 0, "a retune and a rate change are no loss for GET_STATS rx_lost (0130; T-B11-18)");
 }
 
 #[test]
@@ -590,6 +591,7 @@ fn packets_the_ch394_does_not_take_are_lost_whole_the_gap_shows_in_the_sequence_
     let got: Vec<(u32, i32)> = r.take_out().iter().map(|o| (o.seq, o.first)).collect();
     let s = SAMPLES as i32;
     assert_eq!(got, [(0, 0), (1, s), (4, 4 * s), (5, 5 * s)], "whole packets lost, their numbers skipped");
+    assert_eq!(r.d.rx_lost(), 2, "GET_STATS rx_lost: the two packets out of the numbers (0130; T-B11-18)");
     // As p2.rs: the flag goes into the next status packet and is taken (B11.7).
     use g7250_radio::telemetry::{status_packet, StatusInputs};
     let mut flag = lost;
@@ -624,5 +626,6 @@ fn samples_the_full_ring_drops_cost_the_packet_they_fall_in_and_show_as_a_gap_b1
     let got: Vec<(u32, i32)> = r.take_out().iter().map(|o| (o.seq, o.first)).collect();
     assert_eq!(got, [(3, 536), (4, 536 + s)], "number 2 skipped; the next packet starts with the first sample after the loss");
     assert!(!r.lost, "one loss, one report: not again where it is handed over");
+    assert_eq!(r.d.rx_lost(), 1, "GET_STATS rx_lost: number 2 (0130; T-B11-18)");
     // The rounding for longer losses (several packets' worth) is pinned in ddc.rs's tests.
 }

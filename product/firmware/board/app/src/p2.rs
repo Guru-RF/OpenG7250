@@ -1187,6 +1187,11 @@ impl P2 {
         let _ = duc(|f| f.push(p, now));
     }
 
+    /// DDC0 packets skipped by B11.7's loss rule since power-on (Table M-6 rx_lost, 0130).
+    pub fn rx_lost(&self) -> u64 {
+        self.ddc0.rx_lost()
+    }
+
     /// DUC I&Q packets dropped while keyed in CW, and samples dropped from the FIFO by depth or
     /// age (Table M-6 duc_cw_drop, duc_fifo_drop).
     pub fn duc_drops(&self) -> (u64, u64) {
