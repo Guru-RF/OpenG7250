@@ -73,6 +73,18 @@ facts can only come from the radio (`90-needs-hardware.md`).
   Whether the stage that runs before 0x08020000 writes AXI SRAM at
   0x2401FF80–0x2401FFFF is **not known**. Measurement in
   `90-needs-hardware.md`.
+- **Undefined space in a peripheral's block (decision 0129):** an access to a
+  reserved area of the memory map gives a bus error, but an access to undefined
+  space inside a peripheral's address block returns zeros (ST RM0468 Rev 3,
+  Table 7 "Register boundary addresses", note 1, p139; VERIFIED). The PWR block
+  is 0x58024800–0x58024BFF (Table 7, p134) and its registers end at offset
+  0x028 (§6.8.10, PWR register map, pp294–296; VERIFIED), so a 32-bit read of
+  0x58024BFC (offset 0x3FC) returns 0 on the Main, with no bus error and no
+  side effect. RM0468 is written for the H72x/H73x family, so this holds for an
+  H725 and an H735 alike (HIGH: the note is family-wide; not read on a unit).
+  The emulator answers 0x4737454D there, which the product uses to tell it from
+  the radio (decision 0129; re/emu `docs/PRODUCT-RUNNER.md`). That value is the
+  emulator's, not a hardware fact.
 
 ## Image placement (platform constraint)
 - The bootloader occupies 0x08000000–0x0801FFFF and is not part of the

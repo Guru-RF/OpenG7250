@@ -192,6 +192,25 @@ above).
   unknown values until RESET goes low or each output is written. RESET (like
   REVERSE) has an internal pull-up (12.5 to 37.5 kΩ), so an undriven PB14 reads
   as RESET high.
+- **RESET and the 0 words, each alone (decision 0131):** RESET low sets every
+  output latch low, so all eight outputs go to VrefL (datasheet, "Power-on
+  operation" and the pin table, which says RESET "fixes the output voltage to
+  the lower reference level for all channels"; VERIFIED). A bias channel
+  written 0 also gives VrefL (code 0, above; VERIFIED), so either step alone
+  gives the same bias output. They differ in what follows. RESET does not clear
+  the shift register (datasheet; VERIFIED), and each LD high loads the shift
+  register into the addressed channel's latch (datasheet, "LD input";
+  VERIFIED). So after RESET goes high again the outputs stay at VrefL only until
+  the next LD, which latches whatever word the shift register then holds. A
+  written 0 holds until the next word for that channel. Whether a word latched
+  while RESET is still low reaches its output is **not known**: the pin table
+  says RESET fixes the outputs, the text only that the latches turn low when
+  RESET falls. The safe-state order above (PB14 low, the 0 words for channels
+  2, 7 and 8, then PB14 high) leaves the bias outputs at VrefL in either case.
+  On the BU2506FV, VrefL is pin 1, VSS, the lower-reference input (pin table;
+  HIGH, with the part MEDIUM), so the bias outputs sit at the board's VSS. That
+  VrefL on channels 2, 7 and 8 means no PA bias current is HIGH (it is the
+  value this spec makes the "not transmitting" bias), not measured.
 - **For the product** (safety): drive PB14 low as the first RF-section step and
   hold it as "Safe state at reset" says. The window from power-on until then
   is a known exposure: the bias outputs (channels 2, 7, 8) are unknown. A board
