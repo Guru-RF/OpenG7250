@@ -86,22 +86,40 @@ pub enum Take {
 /// CLOSE or reopen a socket after a SEND until it has ended (SEND_OK or TIMEOUT; TIMEOUT is a
 /// lost datagram), and with neither within the firmware's bound, a software reset of the chip
 /// instead of a CLOSE, the datagram counted as lost. `udp_send` returns before the datagram
-/// leaves, so a management reply may still be under way when DHCP falls due. Counted from the
-/// first pass that found a send under way; a send that ends resets the count.
+/// leaves, so a management reply may still be under way when DHCP falls due.
+///
+/// The bound counts per SEND, from the SEND itself (fw-m2's B1 and B2 on fb569f9d): the board
+/// notes each SEND it makes on socket 7 ([`Self::note_send`], with `Ch394::sends`), and a SEND
+/// it did not note counts from the first pass that finds it under way. A new SEND (another
+/// count) starts the bound again, so a chain of short SENDs, each ending, is never taken for one
+/// that does not end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TakeGate {
-    since: Option<u64>,
+    /// The SEND watched (its `Ch394::sends` count) and when it was made, or first found.
+    since: Option<(u32, u64)>,
 }
 
 impl TakeGate {
-    /// `send_under_way`: the last SEND on socket 7 has not ended (`Ch394::send_done` false).
-    pub fn may_take(&mut self, send_under_way: bool, now: u64) -> Take {
+    /// SEND number `seq` (`Ch394::sends` after it) was made on socket 7 at `now`.
+    pub fn note_send(&mut self, seq: u32, now: u64) {
+        self.since = Some((seq, now));
+    }
+
+    /// `send_under_way`: the last SEND on socket 7 has not ended (`Ch394::send_done` false);
+    /// `seq`: `Ch394::sends` for socket 7 now.
+    pub fn may_take(&mut self, send_under_way: bool, seq: u32, now: u64) -> Take {
         if !send_under_way {
             self.since = None;
             return Take::Now;
         }
-        let since = *self.since.get_or_insert(now);
-        if now.saturating_sub(since) >= SEND_END_MS {
+        let at = match self.since {
+            Some((s, at)) if s == seq => at,
+            _ => {
+                self.since = Some((seq, now));
+                now
+            }
+        };
+        if now.saturating_sub(at) >= SEND_END_MS {
             self.since = None;
             return Take::ChipStuck;
         }

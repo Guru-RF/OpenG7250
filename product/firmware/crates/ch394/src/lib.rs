@@ -185,11 +185,14 @@ pub struct Ch394<S> {
     /// Datagrams handed to the chip and lost ([HIS] HIS 40, `8de5214c`): a SEND ended by
     /// TIMEOUT, or one still under way at a software reset.
     pub lost: [u32; SOCKETS as usize],
+    /// SENDs issued per socket (wrapping): a caller that watches a socket's last SEND tells a
+    /// new one from the same one still under way (fw-m2's B2 on fb569f9d).
+    pub sends: [u32; SOCKETS as usize],
 }
 
 impl<S: SpiDevice> Ch394<S> {
     pub fn new(spi: S) -> Self {
-        Self { spi, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize] }
+        Self { spi, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize] }
     }
 
     /// The software reset, MODE bit 7 ([HIS] HIS 40: CH394DS1 V1.2 §7.1.1), for a chip that does
@@ -198,6 +201,9 @@ impl<S: SpiDevice> Ch394<S> {
     /// their reset values (socket buffers 2 KiB each, as `buf_kib` is set back to): the caller
     /// sets the chip up again. How long the reset takes is not in the HIS.
     pub fn soft_reset(&mut self) -> Result<u32, Error<S::Error>> {
+        // The reset first: a failed write resets nothing and counts nothing (fw-m2's nit on
+        // fb569f9d), and the caller says so.
+        self.write(bsb::COMMON, common::MR, &[0x80])?;
         let mut n = 0;
         for s in 0..SOCKETS as usize {
             if core::mem::take(&mut self.pending[s]) {
@@ -206,7 +212,6 @@ impl<S: SpiDevice> Ch394<S> {
             }
         }
         self.buf_kib = [2; SOCKETS as usize];
-        self.write(bsb::COMMON, common::MR, &[0x80])?;
         Ok(n)
     }
 
@@ -470,6 +475,7 @@ impl<S: SpiDevice> Ch394<S> {
         self.write(bsb::sock_reg(0), sock::TX_WR, &wr.wrapping_add(frame.len() as u16).to_be_bytes())?;
         self.command(0, sock::CR_SEND)?;
         self.pending[0] = true;
+        self.sends[0] = self.sends[0].wrapping_add(1);
         Ok(())
     }
 
@@ -542,6 +548,7 @@ impl<S: SpiDevice> Ch394<S> {
         self.write(bsb::sock_reg(n), sock::TX_WR, &wr.wrapping_add(data.len() as u16).to_be_bytes())?;
         self.command(n, sock::CR_SEND)?;
         self.pending[n as usize] = true;
+        self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
         match previous {
             Err(Error::SendTimeout) => Err(Error::SendTimeout),
             _ => Ok(()),

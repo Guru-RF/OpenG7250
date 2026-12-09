@@ -472,33 +472,64 @@ fn socket_7_is_not_closed_while_a_send_is_under_way_and_past_send_end_ms_the_chi
     // neither within the firmware's bound, the software reset instead of a CLOSE.
     // No send under way: the socket may be taken at once.
     let mut g = TakeGate::default();
-    assert_eq!(g.may_take(false, 1_000), Take::Now);
-    // A send under way: wait, pass after pass, up to SEND_END_MS from the first pass that found
-    // it; an unanswered ARP (about 1.8 to 2.0 s, HIS 40) is still waited out.
-    assert_eq!(g.may_take(true, 2_000), Take::Wait);
-    assert_eq!(g.may_take(true, 2_002), Take::Wait);
-    assert_eq!(g.may_take(true, 2_000 + 2_000), Take::Wait, "an ARP of 2.0 s ends before the bound");
-    assert_eq!(g.may_take(true, 2_000 + SEND_END_MS - 1), Take::Wait);
+    assert_eq!(g.may_take(false, 0, 1_000), Take::Now);
+    // SEND 1 found under way, not noted: wait, pass after pass, up to SEND_END_MS from the first
+    // look; an unanswered ARP (about 1.8 to 2.0 s, HIS 40) is still waited out.
+    assert_eq!(g.may_take(true, 1, 2_000), Take::Wait);
+    assert_eq!(g.may_take(true, 1, 2_002), Take::Wait);
+    assert_eq!(g.may_take(true, 1, 2_000 + 2_000), Take::Wait, "an ARP of 2.0 s ends before the bound");
+    assert_eq!(g.may_take(true, 1, 2_000 + SEND_END_MS - 1), Take::Wait);
     // It ends: taken now, and the next wait starts from nothing.
-    assert_eq!(g.may_take(false, 2_000 + SEND_END_MS - 1), Take::Now);
-    assert_eq!(g.may_take(true, 9_000), Take::Wait);
-    assert_eq!(g.may_take(false, 9_003), Take::Now);
-    // A send that never ends (no SEND_OK, no TIMEOUT): the chip is not responding at SEND_END_MS,
+    assert_eq!(g.may_take(false, 1, 2_000 + SEND_END_MS - 1), Take::Now);
+    assert_eq!(g.may_take(true, 2, 9_000), Take::Wait);
+    assert_eq!(g.may_take(false, 2, 9_003), Take::Now);
+    // A SEND that never ends (no SEND_OK, no TIMEOUT): the chip is not responding at SEND_END_MS,
     // never a CLOSE; the next wait starts fresh.
-    assert_eq!(g.may_take(true, 20_000), Take::Wait);
-    assert_eq!(g.may_take(true, 20_000 + SEND_END_MS - 1), Take::Wait);
-    assert_eq!(g.may_take(true, 20_000 + SEND_END_MS), Take::ChipStuck);
-    assert_eq!(g.may_take(true, 20_001 + SEND_END_MS), Take::Wait);
-    // Pass after pass with a send under way: Wait until exactly SEND_END_MS, never Now.
+    assert_eq!(g.may_take(true, 3, 20_000), Take::Wait);
+    assert_eq!(g.may_take(true, 3, 20_000 + SEND_END_MS - 1), Take::Wait);
+    assert_eq!(g.may_take(true, 3, 20_000 + SEND_END_MS), Take::ChipStuck);
+    assert_eq!(g.may_take(true, 3, 20_001 + SEND_END_MS), Take::Wait);
+    // Pass after pass with one SEND under way: Wait until exactly SEND_END_MS, never Now.
     let mut g = TakeGate::default();
     let mut t = 40_000;
     let end = loop {
-        match g.may_take(true, t) {
+        match g.may_take(true, 7, t) {
             Take::Wait => t += 2,
             other => break other,
         }
     };
     assert_eq!((end, t), (Take::ChipStuck, 40_000 + SEND_END_MS));
+
+    // fw-m2's B1 on fb569f9d: a SEND the board notes counts from the SEND, not from the first
+    // look. A DHCP REQUEST at 100 000, the give-back first tried when the client stops listening
+    // (WAIT_MS later): stuck at SEND_END_MS from the REQUEST, not WAIT_MS + SEND_END_MS.
+    let mut g = TakeGate::default();
+    g.note_send(11, 100_000);
+    assert_eq!(g.may_take(true, 11, 100_000 + WAIT_MS), Take::Wait);
+    assert_eq!(g.may_take(true, 11, 100_000 + SEND_END_MS - 1), Take::Wait);
+    assert_eq!(g.may_take(true, 11, 100_000 + SEND_END_MS), Take::ChipStuck);
+    // A noted SEND that ends is taken at once.
+    let mut g = TakeGate::default();
+    g.note_send(12, 200_000);
+    assert_eq!(g.may_take(false, 12, 200_000 + WAIT_MS), Take::Now);
+
+    // fw-m2's B2: a chain of SENDs, each ending before the next, while every look finds one
+    // under way (management replies faster than passes): never stuck, however long it lasts.
+    let mut g = TakeGate::default();
+    let mut seq = 100u32;
+    let mut t = 300_000u64;
+    while t < 300_000 + 4 * SEND_END_MS {
+        seq += 1;
+        g.note_send(seq, t);
+        assert_eq!(g.may_take(true, seq, t + 1), Take::Wait, "at {t}");
+        t += 50;
+    }
+    // A SEND not noted but counted (another seq) restarts the bound at the first look too.
+    let mut g = TakeGate::default();
+    assert_eq!(g.may_take(true, 1, 500_000), Take::Wait);
+    assert_eq!(g.may_take(true, 2, 500_000 + SEND_END_MS - 1), Take::Wait, "a new SEND: from here");
+    assert_eq!(g.may_take(true, 2, 500_000 + SEND_END_MS), Take::Wait);
+    assert_eq!(g.may_take(true, 2, 500_000 + 2 * SEND_END_MS - 1), Take::ChipStuck);
     // The bound lies above the longest unanswered ARP of HIS 40 (about 2.0 s).
     #[allow(clippy::assertions_on_constants)]
     const _: () = assert!(SEND_END_MS > 2_000);

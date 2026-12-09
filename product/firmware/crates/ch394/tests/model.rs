@@ -269,6 +269,7 @@ fn no_close_or_reopen_before_a_send_ends_a_timeout_is_lost_and_a_reset_counts_th
     d.hold_sendok = true;
     let mut c = Ch394::new(Dev(d));
     c.udp_send(7, [10, 0, 0, 1], 5000, &[1]).unwrap();
+    assert_eq!(c.sends, [0, 0, 0, 0, 0, 0, 0, 1], "one SEND counted, on its socket (fw-m2's B2)");
     assert_eq!(c.udp_close(7), Err(Error::SendUnderWay), "no CLOSE while the SEND is under way");
     assert_eq!(c.udp_open(7, 68), Err(Error::SendUnderWay), "nor a re-open, which closes first");
     let d = c.release().0;
@@ -304,6 +305,14 @@ fn no_close_or_reopen_before_a_send_ends_a_timeout_is_lost_and_a_reset_counts_th
     c.udp_send(7, [10, 0, 0, 1], 5000, &[4]).unwrap();
     assert_eq!(c.udp_close(7), Ok(()));
     assert_eq!(c.lost[7], 0);
+    // A send refused (Busy) is no SEND and not counted.
+    let mut d = c.release().0;
+    d.hold_sendok = true;
+    let mut c = Ch394::new(Dev(d));
+    c.udp_open(7, 7251).unwrap();
+    c.udp_send(7, [10, 0, 0, 1], 5000, &[5]).unwrap();
+    assert_eq!(c.udp_send(7, [10, 0, 0, 1], 5000, &[6]), Err(Error::Busy));
+    assert_eq!(c.sends[7], 1);
 }
 
 #[test]

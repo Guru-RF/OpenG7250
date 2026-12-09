@@ -548,6 +548,9 @@ async fn claim_link_local(chip: &mut Chip, claim: &mut ipv4ll::Claim) -> NetConf
 static UNPROBED_CLAIMS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// The link-local address in use is unprobed (`IDENTIFY` tag 24).
 static LL_UNPROBED_NOW: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// A software reset of the CH394 was made ([`reset_chip`]): the net loop takes the link as down
+/// until PHY_CFG bit 0 shows it up ([HIS] HIS 40, `1cc7d87e`).
+static CHIP_RESET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// An unprobed link-local claim (0057): counted, flagged for IDENTIFY, and the console line of
 /// A1.11 once per claim (not an A3.5 fault; IP_CONFLI still guards the address).
@@ -590,12 +593,24 @@ async fn close_sent(chip: &mut Chip, n: u8) -> bool {
 /// responding; it is reset by MODE bit 7 (the software reset) instead of a CLOSE, and the
 /// datagram is counted lost (`Ch394::lost`). Then set up as it was: socket buffers, INT#
 /// sources, the MAC address if the firmware had set it, address, netmask and gateway; every
-/// socket closed (the caller opens them). How long the reset takes is not in the HIS: the
-/// 200 ms of the power-on bring-up, then the version register as there.
+/// socket closed (the caller opens them). HIS 40 (`1cc7d87e`): the chip may be accessed 12-19 ms
+/// after the reset command (MODE bit 7 clears itself); the 200 ms of the power-on bring-up are
+/// waited, then the version register as there. Whether the reset drops the Ethernet link is not
+/// known, so the link counts as down until PHY_CFG bit 0 shows it up ([`CHIP_RESET`], the net
+/// loop's link check).
 async fn reset_chip(chip: &mut Chip) {
     let mac = chip.mac().ok();
     let ip = chip.ip_config().ok();
-    let lost = chip.soft_reset().unwrap_or(0);
+    let lost = match chip.soft_reset() {
+        Ok(n) => n,
+        Err(e) => {
+            // Nothing was reset or counted (fw-m2's nit on fb569f9d): said as such. The sockets'
+            // re-open then fails and says so too.
+            println!("net: FAULT CH394 not responding, and its software reset could not be written ({:?})", e);
+            return;
+        }
+    };
+    CHIP_RESET.store(true, core::sync::atomic::Ordering::Relaxed);
     println!(
         "net: FAULT CH394 not responding (a SEND ended neither by SEND_OK nor by TIMEOUT within {} ms): software reset, {} datagram(s) lost",
         g7250_radio::dhcp_client::SEND_END_MS,
@@ -672,7 +687,7 @@ async fn configure(chip: &mut Chip, mac: [u8; 6], want: NetConfig, claim: &mut i
 fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &mut [TakeGate; 2], stuck: &mut bool, cfg: &mut NetConfig, p2: &mut crate::p2::P2, buf: &mut [u8], now: u64) -> bool {
     if !*borrowed {
         let under_way = matches!(chip.send_done(SOCK_MGMT), Ok(false));
-        match gates[0].may_take(under_way, now) {
+        match gates[0].may_take(under_way, chip.sends[SOCK_MGMT as usize], now) {
             Take::Now => {}
             Take::Wait => return false,
             Take::ChipStuck => {
@@ -697,9 +712,17 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &m
                     // Its last SEND has ended (the gate above): the open's CLOSE goes ahead.
                     *borrowed = chip.udp_open(SOCK_MGMT, dhcp::CLIENT_PORT).is_ok();
                 }
+                // Not lent (the open failed): the message would leave from 7251, where no reply
+                // can come (fw-m2's P1 on fb569f9d); the client retries at its next interval.
+                if !*borrowed {
+                    continue;
+                }
                 let mut b = [0u8; dhcp::MSG_LEN];
                 let n = msg.encode(c.xid, c.mac(), &mut b);
-                let _ = chip.udp_send(SOCK_MGMT, to, dhcp::SERVER_PORT, &b[..n]);
+                if chip.udp_send(SOCK_MGMT, to, dhcp::SERVER_PORT, &b[..n]).is_ok() {
+                    // The give-back's bound counts from this SEND (fw-m2's B1 on fb569f9d).
+                    gates[1].note_send(chip.sends[SOCK_MGMT as usize], now);
+                }
             }
             DhcpAction::Use(new) if new == c.link_local() && new != *cfg => relink = true,
             DhcpAction::Use(new) => {
@@ -724,10 +747,10 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &m
         match chip.udp_open(SOCK_MGMT, m::PORT) {
             Ok(()) => {
                 *borrowed = false;
-                let _ = gates[1].may_take(false, now);
+                let _ = gates[1].may_take(false, 0, now);
             }
             Err(ChError::SendUnderWay) => {
-                if gates[1].may_take(true, now) == Take::ChipStuck {
+                if gates[1].may_take(true, chip.sends[SOCK_MGMT as usize], now) == Take::ChipStuck {
                     *stuck = true;
                 }
             }
@@ -1487,7 +1510,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     p2.sync_faults(&mut chip, Instant::now().as_millis());
                     if let Some(n) = reply {
                         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
-                        let _ = chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]);
+                        if chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]).is_ok() {
+                            // A borrow's bound counts from this SEND (fw-m2's B1, B2 on fb569f9d).
+                            take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
+                        }
                         // The repeat window counts from the reply, after the flash work (0069).
                         server.reply_sent((d.src_ip, d.src_port), Instant::now().as_millis());
                     }
@@ -1645,6 +1671,17 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             return;
                         }
                         continue;
+                    }
+                }
+                // [HIS] HIS 40 (`1cc7d87e`): after a software reset the link counts as down until
+                // PHY_CFG bit 0 shows it up again (whether the reset drops it is not known): as a
+                // link loss here, so a session ends (B5.8), and the check below brings it up.
+                if CHIP_RESET.swap(false, core::sync::atomic::Ordering::Relaxed) {
+                    let down = g7250_ch394::Link { up: false, mbit_100: false, full_duplex: false };
+                    if last_link != down {
+                        println!("net: link taken as down after the CH394 software reset, until PHY_CFG shows it up");
+                        last_link = down;
+                        p2.set_link(down);
                     }
                 }
                 if let Ok(l) = chip.link() {
