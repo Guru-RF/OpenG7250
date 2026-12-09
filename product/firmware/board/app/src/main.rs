@@ -737,8 +737,9 @@ fn keep_time(op: &mut dyn FnMut()) {
 }
 
 const _: () = assert!(console::CORE_HZ == g7250_safety::timekeep::CYCLES_PER_US * 1_000_000);
-// The flash limit is inside the span timekeep trusts the cycle counter for.
-const _: () = assert!((g7250_board::flash::LIMIT_MS as u64) * 1000 < g7250_safety::timekeep::MAX_SPAN_US as u64);
+// The flash limit and the wait for a late end after it (until the watchdog at most) are inside
+// the span timekeep trusts the cycle counter for.
+const _: () = assert!(((g7250_board::flash::LIMIT_MS + wdg::TIMEOUT_MS) as u64) * 1000 < g7250_safety::timekeep::MAX_SPAN_US as u64);
 
 /// Signalled by the flash driver after every erase or program.
 static FLASH_ENDED: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ()> = embassy_sync::signal::Signal::new();

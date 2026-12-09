@@ -10,8 +10,10 @@
 //!
 //! Erase and program run from RAM with interrupts masked: the CPU cannot fetch from the bank
 //! while it is erased or programmed (vector table and handlers are in it), and a sector erase can
-//! outlast the 2 s IWDG, so the routines refresh it on every poll. `board/check-ramfunc.sh` checks
-//! that they are in RAM and never branch to flash.
+//! outlast the 2 s IWDG, so the routines refresh it on every poll, up to the limit (`LIMIT_MS`).
+//! Past it the operation has failed, and the routine waits on for its end without refreshing:
+//! a late end is answered 55 at once, an end that never comes is the watchdog reset (0081).
+//! `board/check-ramfunc.sh` checks that they are in RAM and never branch to flash.
 //!
 //! Reads are fault-tolerant (R0): a flash word left half-programmed or half-erased by a power
 //! loss can carry an invalid ECC, and a CPU read of it returns a bus error (RM0468, flash ECC:
@@ -307,17 +309,26 @@ unsafe fn wait_and_lock(clear_bits: u32, pins: &RamPins, s: &mut g7250_safety::t
     unsafe {
         let mut sr = rd(FLASH_SR1 as *const u32);
         let t0 = rd(DWT_CYCCNT as *const u32);
+        let mut gave_up = false;
         while sr & SR_BUSY != 0 {
-            wr(IWDG1_KR as *mut u32, 0xAAAA);
-            // A3.6b during flash work (0066 addendum (a)): a sample where the IWDG is fed.
-            if pins.on {
-                s.sample(rd(DWT_CYCCNT as *const u32), sample_pins(pins), HOLD_CYCLES);
-            }
-            if rd(DWT_CYCCNT as *const u32).wrapping_sub(t0) > LIMIT_CYCLES {
-                sr = TIMEOUT;
-                break;
+            // Past the limit the operation has failed (0065 point 2), but it is still running: the
+            // wait goes on here, in RAM and masked, without feeding the IWDG (fw-m2's F-T1). An
+            // operation that ends late is answered 55 right after its end (0081 point 1); one that
+            // never ends is the stall path of B2.3, the watchdog reset (0081 point 2). Nothing
+            // is fetched from flash and no next operation starts while it is busy: what the
+            // hardware's stall on a flash fetch gave implicitly, now explicit.
+            if !gave_up {
+                wr(IWDG1_KR as *mut u32, 0xAAAA);
+                // A3.6b during flash work (0066 addendum (a)): a sample where the IWDG is fed.
+                if pins.on {
+                    s.sample(rd(DWT_CYCCNT as *const u32), sample_pins(pins), HOLD_CYCLES);
+                }
+                gave_up = rd(DWT_CYCCNT as *const u32).wrapping_sub(t0) > LIMIT_CYCLES;
             }
             sr = rd(FLASH_SR1 as *const u32);
+        }
+        if gave_up {
+            sr = TIMEOUT;
         }
         wr(IWDG1_KR as *mut u32, 0xAAAA);
         let cr = rd(FLASH_CR1 as *const u32) & !clear_bits;

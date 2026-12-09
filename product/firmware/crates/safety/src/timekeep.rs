@@ -18,12 +18,14 @@ pub const HALF: u32 = 32_768;
 /// Core cycles per tick (the application asserts it against the core clock).
 pub const CYCLES_PER_US: u32 = 64;
 /// The longest masked span the cycle counter is trusted for, us: the flash limit (board
-/// flash.rs `LIMIT_MS`, 8 s; the application asserts it is below) with margin. A cycle span
+/// flash.rs `LIMIT_MS`, 8 s) and the wait for a late end after it, which lasts until the 2 s
+/// watchdog at most (flash.rs, fw-m2's F-T1), with margin; the application asserts the sum is
+/// below. A cycle span
 /// beyond it (a counter that runs faster than 64 MHz, as an emulator's may: T-A1-85 on
 /// 3f4508ed) is taken as this long, so the time can jump ahead by at most about this much and
 /// never by a whole wrap; a counter that wrapped gives a span too short, never one that goes
 /// back (the result is never below the 16-bit count since the mark).
-pub const MAX_SPAN_US: u32 = 8_500_000;
+pub const MAX_SPAN_US: u32 = 10_500_000;
 
 /// What the time driver and the core offer; the board implements it on the registers.
 pub trait Clock {
@@ -200,7 +202,8 @@ mod tests {
 
     #[test]
     fn every_start_phase_with_lengths_up_to_8_s() {
-        let lens = [0, 580, 30_000, 32_700, 32_768, 33_000, 65_000, 65_536, 66_000, 98_304, 1_100_000, 1_120_000, 2_200_000, 3_999_999, 8_000_000];
+        // Up to 8 s, and a late end up to the 2 s watchdog after it (flash.rs, F-T1).
+        let lens = [0, 580, 30_000, 32_700, 32_768, 33_000, 65_000, 65_536, 66_000, 98_304, 1_100_000, 1_120_000, 2_200_000, 3_999_999, 8_000_000, 8_100_000, 9_999_000];
         for phase in 0..65_536u64 {
             for l in lens {
                 one(40 * HC + phase * US, l * US, 8, 0);
@@ -286,7 +289,7 @@ mod tests {
         // At 64 MHz the bound changes nothing: every span up to the flash limit stays exact
         // (the cases above with skew 0).
         #[allow(clippy::assertions_on_constants)]
-        const _: () = assert!(MAX_SPAN_US > 8_000_000 + 2 * HALF);
+        const _: () = assert!(MAX_SPAN_US > 10_000_000 + 2 * HALF);
     }
 
     #[test]
