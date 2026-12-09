@@ -134,11 +134,41 @@ def t_a1_14(ctx):
         ctx.eq("same id, other command: executed", r3[0]["cmd"] if r3 else None, CMD["IDENTIFY"])
 
 
+TRACKED = 16  # A1.10 (0133): the per-source limit tracked for at least 16 sources
+TRACKED_EVERY_S = 0.2  # 5 requests per second each: 80 per second in all, under the total cap of 100 (A1.10)
+
+
 @test("T-A1-26", whole=True)
 def t_a1_26(ctx):
     """A1.10 S4: at most 20 replies per second per source; the excess counted in GET_STATS
-    (mg_rate_drop, Table M-6). 45 requests are under the 2 KB of Table B2-2."""
+    (mg_rate_drop, Table M-6). 45 requests are under the 2 KB of Table B2-2. 0133: the limit is tracked for at least
+    16 sources, so 16 sources each under 20 per second (5 per second, 80 in all, under the total cap of 100) lose no
+    reply and mg_rate_drop does not rise (the sources not tracked would share one window of 20)."""
     burst(ctx, 45)
+    tracked_sources(ctx)
+
+
+def tracked_sources(ctx) -> None:
+    from .mgmt import stats
+    socks = open_sources(ctx, 0, TRACKED)
+    try:
+        if len(socks) < TRACKED:
+            ctx.part(f"{TRACKED} sources each under 20 per second answered (0133): the port range binds {len(socks)}")
+            return
+        radio_pause(1.1)  # the burst's window over
+        with m(ctx) as c:
+            d0 = (stats(c) or {}).get("mg_rate_drop")
+        counts = flood_per(socks, "GET_STATS", 1.0, TRACKED_EVERY_S)
+        sent = round(1.0 / TRACKED_EVERY_S)
+        with m(ctx) as c:
+            d1 = (stats(c) or {}).get("mg_rate_drop")
+        short = [(i, n) for i, n in enumerate(counts) if n < sent]
+        ctx.eq(f"{TRACKED} sources at {sent} per second each: every request answered (A1.10 tracks at least {TRACKED} "
+               "sources; 0133): (source, replies) short", short, [])
+        ctx.eq("and mg_rate_drop does not rise", None if d0 is None or d1 is None else d1 - d0, 0)
+    finally:
+        for c in socks:
+            c.close()
 
 
 def burst(ctx, sent: int):
@@ -586,8 +616,14 @@ def open_sources(ctx, idx: int, most: int) -> list[Mgmt]:
 
 def flood(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1) -> int:
     """Each socket sends `cmd` every `every` s for `secs` (unpaced); the replies are drained and counted."""
+    return sum(flood_per(socks, cmd, secs, every))
+
+
+def flood_per(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1) -> list[int]:
+    """flood, the replies counted per socket (in the order of socks)."""
     import select
-    t0, n, k = time.monotonic(), 0, 0
+    t0, k = time.monotonic(), 0
+    counts = {id(c.s): 0 for c in socks}
     while time.monotonic() - t0 < secs + 0.3:
         if time.monotonic() - t0 < secs and time.monotonic() - t0 >= k * every:
             for c in socks:
@@ -596,8 +632,8 @@ def flood(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1) ->
         r, _, _ = select.select([c.s for c in socks], [], [], 0.01)
         for sk in r:
             sk.recvfrom(4096)
-            n += 1
-    return n
+            counts[id(sk)] += 1
+    return [counts[id(c.s)] for c in socks]
 
 
 def reply_peak(ctx, label: str, logged: bool, since_us: int, cap: int, n: int):
@@ -633,8 +669,11 @@ def outside_burst(ctx, logged: bool, now, cap: int, label: str) -> None:
             ctx.part(f"{label}: no outside host entry binds")
             return
         t = now()
-        n = flood(outside, "IDENTIFY")
+        per = flood_per(outside, "IDENTIFY")
+        n = sum(per)
         label = f"{label}: identification from {len(outside)} outside sources at 10 per second"
+        ctx.notes.append(f"{label}: replies per source {per} (0133: at least 16 tracked, the rest share one window of "
+                         "20 per second; the total cap decides which)")
         got = arrivals(netlog_read(ctx), hosts[idx].get("ip", ""), t) if logged else None
         if got == 0:  # net.outside promises they reach the radio: none did, so nothing of the firmware's to judge
             ctx.part(f"{label}: none of the requests from {hosts[idx].get('ip')} reached the radio (net.log, port 7251; "

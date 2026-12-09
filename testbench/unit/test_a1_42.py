@@ -35,7 +35,8 @@ class Phases(unittest.TestCase):
             caps.append(cap)
             ctx.check(label, True, "")
         with mock.patch.object(M, "open_sources", lambda ctx, idx, most: [mock.Mock() for _ in range(most)]), \
-                mock.patch.object(M, "flood", lambda socks, cmd: 0), mock.patch.object(M, "reply_peak", peak), \
+                mock.patch.object(M, "flood", lambda socks, cmd: 0), \
+                mock.patch.object(M, "flood_per", lambda socks, cmd: [0] * len(socks)), mock.patch.object(M, "reply_peak", peak), \
                 mock.patch.object(M, "cap_drops", lambda ctx: next(drops)), mock.patch.object(M, "radio_pause", lambda s: None), \
                 mock.patch.object(M, "secret_of", lambda ctx: b"s"), mock.patch.object(t_a2, "netlog_start", lambda ctx: False), \
                 mock.patch.object(t_setip, "base", lambda ctx, s: calls.append("base") or base_ok), \
