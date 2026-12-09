@@ -208,9 +208,13 @@ above).
   RESET falls. The safe-state order above (PB14 low, the 0 words for channels
   2, 7 and 8, then PB14 high) leaves the bias outputs at VrefL in either case.
   On the BU2506FV, VrefL is pin 1, VSS, the lower-reference input (pin table;
-  HIGH, with the part MEDIUM), so the bias outputs sit at the board's VSS. That
-  VrefL on channels 2, 7 and 8 means no PA bias current is HIGH (it is the
-  value this spec makes the "not transmitting" bias), not measured.
+  HIGH, with the part MEDIUM); the datasheet allows VrefL from 0 to 1.5 V
+  (Electrical Characteristics, VrefL setting range; VERIFIED). So the bias
+  outputs sit at VrefL, pin 1's voltage; what the board ties pin 1 to is not
+  known (0 V likely, not checked). That VrefL on channels 2, 7 and 8 means no PA
+  bias current is PROBABLE (the factory firmware writes them 0 outside
+  transmit), not measured (`90-needs-hardware.md`, the SPI2 DAC row). The MUST
+  above (bias 0 whenever not transmitting) stands.
 - **For the product** (safety): drive PB14 low as the first RF-section step and
   hold it as "Safe state at reset" says. The window from power-on until then
   is a known exposure: the bias outputs (channels 2, 7, 8) are unknown. A board
