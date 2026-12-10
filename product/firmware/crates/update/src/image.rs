@@ -26,6 +26,9 @@ pub enum Check {
     Integrity,
     /// Stack pointer outside RAM, or entry point outside the slot.
     Vectors,
+    /// A test image (header `marks`, `MARK_TEST_IMAGE`: the emulator keying build) without the
+    /// emulator's identity (0129 (a) item 2): never started or taken by an update on a radio.
+    TestImage,
 }
 
 impl Check {
@@ -39,6 +42,7 @@ impl Check {
             Check::Slot => "slot",
             Check::Integrity => "integrity",
             Check::Vectors => "vectors",
+            Check::TestImage => "test-image",
         }
     }
 }
@@ -78,6 +82,19 @@ pub fn check<F: FlashIo>(io: &mut F, kind: header::Kind, region: Range, ram: Ran
     let pc = u32::from_le_bytes([vec[4], vec[5], vec[6], vec[7]]);
     if !(sp > ram.start && sp <= ram.end) || pc & 1 == 0 || !region.contains_span(pc & !1, 2) {
         return Err(Check::Vectors);
+    }
+    Ok(h)
+}
+
+/// [`check`], and then a test-marked image refused unless `on_emulator` (the emulator's identity
+/// read now, `g7250_safety::emu_keys::may_key`; 0129 (a) item 2: "the boot and update paths refuse
+/// it outside the emulator where they can"). The boot stage at a start, a verify and the judgement
+/// of the other slot use this one. A release image carries no mark, so it never changes their
+/// answer.
+pub fn check_for<F: FlashIo>(io: &mut F, kind: header::Kind, region: Range, ram: Range, poll: &mut dyn FnMut(), on_emulator: bool) -> Result<Header, Check> {
+    let h = check(io, kind, region, ram, poll)?;
+    if h.test_image() && !on_emulator {
+        return Err(Check::TestImage);
     }
     Ok(h)
 }

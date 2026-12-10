@@ -22,8 +22,8 @@ pub mod counters;
 pub mod cw;
 pub mod drive;
 pub mod facts_in_force;
-/// The emulator keying build's guard (0129 (a)): that build and the host tests only.
-#[cfg(any(test, feature = "emu-keys"))]
+/// The emulator keying build's guard (0129 (a)), and the emulator's identity, which the boot stage
+/// and the update path read in every build to refuse a test-marked image without it.
 pub mod emu_keys;
 pub mod f1;
 pub mod kept;

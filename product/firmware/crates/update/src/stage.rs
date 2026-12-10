@@ -94,6 +94,9 @@ pub struct Running {
     pub trial: bool,
     /// RAM an application may put its initial stack in (as the boot stage checks it).
     pub app_ram: Range,
+    /// The emulator's identity is present (`image::check_for`): only then is a test-marked image
+    /// taken (0129 (a) item 2).
+    pub on_emulator: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -423,7 +426,7 @@ impl Stager {
         if hash != o.sha256 {
             return Err("hash");
         }
-        let h = image::check(io, header::Kind::Application, other.range(), run.app_ram, &mut || {}).map_err(|c| c.word())?;
+        let h = image::check_for(io, header::Kind::Application, other.range(), run.app_ram, &mut || {}, run.on_emulator).map_err(|c| c.word())?;
         let slot_ok = o.target_slot == 0 || o.target_slot == slot_code(other);
         if h.length != o.length || h.fw_version != o.version || !slot_ok {
             return Err("header");

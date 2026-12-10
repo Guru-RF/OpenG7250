@@ -44,7 +44,7 @@ fn offer(img: &[u8], version: u32) -> Offer {
 }
 
 fn running(slot: Slot, version: u32) -> Running {
-    Running { slot, version, hw_revision: 0, trial: false, app_ram: RAM }
+    Running { slot, version, hw_revision: 0, trial: false, app_ram: RAM, on_emulator: false }
 }
 
 /// As the boot stage: the image check of the slot (A1.8; 0067).
@@ -1201,4 +1201,28 @@ fn after_a_verify_without_activate_only_update_status_for_10_min_abandons_the_up
     assert!(!g.abandoned(7_000 + stage::ABANDON_MS - 1));
     assert!(g.abandoned(7_000 + stage::ABANDON_MS));
     assert_eq!(g.abandon_due(), Some(7_000 + stage::ABANDON_MS));
+}
+
+#[test]
+fn a_test_marked_image_is_refused_off_the_emulator_at_a_start_and_a_verify_and_taken_on_it_0129() {
+    // 0129 (a) item 2: the boot and update paths refuse a test image outside the emulator.
+    let mut v = image(Slot::B, V2, 3000, 7);
+    v[HEADER_OFFSET as usize + 30] = header::MARK_TEST_IMAGE;
+    header::seal(&mut v).unwrap();
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &v);
+    // The image check of A1.8 alone takes it; check_for refuses it without the identity.
+    assert!(crate::image::check(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}).is_ok());
+    let off = crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, false);
+    assert_eq!(off.err(), Some(crate::image::Check::TestImage));
+    assert_eq!(crate::image::Check::TestImage.word(), "test-image");
+    assert!(crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, true).is_ok(), "on the emulator");
+    // An unmarked image: the same answer either way.
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &image(Slot::B, V2, 3000, 8));
+    for e in [false, true] {
+        assert!(crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, e).is_ok());
+    }
+    // The stager's verify uses check_for with Running::on_emulator, false in every test run here.
+    assert!(!running(Slot::A, V1).on_emulator);
 }

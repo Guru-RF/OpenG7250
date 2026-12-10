@@ -74,7 +74,7 @@ fn offer(p: &Package) -> Offer {
 /// UPDATE_BEGIN, every block, UPDATE_VERIFY, as the board drives them (board update.rs), with
 /// `run` running; `image` is what is sent.
 fn stage_and_verify(p: &Package, image: &[u8], run: Slot) -> Result<[u8; 32], Refusal> {
-    let run = Running { slot: run, version: 0, hw_revision: 0, trial: false, app_ram: APP_RAM };
+    let run = Running { slot: run, version: 0, hw_revision: 0, trial: false, app_ram: APP_RAM, on_emulator: false };
     let mut store = Store::open(Mem::new(), Writer::Application { running: run.slot }).map_err(|_| Refusal::VerifyFailed)?;
     assert!(STORE.start >= AREA.start && STORE.end <= AREA.end);
     let mut io = Mem::new();

@@ -1067,7 +1067,7 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
             }
         }
         if code.contains("emu_keys::") && path.contains("board/") {
-            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/emu_keys.rs"), "{} uses the emulator keying build's guard: {code}", f.display());
+            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/emu_keys.rs") || path.ends_with("board/common/src/emulator.rs"), "{} uses the emulator keying build's guard: {code}", f.display());
         }
     }
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
@@ -1116,11 +1116,34 @@ fn only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_star
     assert!(!boot.contains("with_marks") && !boot.contains("MARK_TEST_IMAGE"), "the boot stage is never a test image");
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
-        if code.contains("MARK_TEST_IMAGE") || code.contains("with_marks(") {
+        // Host test files may mark synthetic images (crates/update/src/tests.rs).
+        if (code.contains("MARK_TEST_IMAGE") || code.contains("with_marks(")) && !path.ends_with("/tests.rs") {
             assert!(path.ends_with("crates/layout/src/header.rs") || path.ends_with("board/app/src/main.rs"), "{} marks an image: {code}", f.display());
         }
     }
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
     assert!(net.contains("#[cfg(feature=\"emu-keys\")]{println!(\"app:TESTemu-keysbuild:"), "the start line, printed");
     assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-keysbuild:"), "and logged");
+}
+
+#[test]
+fn the_boot_stage_and_the_update_path_refuse_a_test_image_without_the_emulator_identity_0129() {
+    // 0129 (a) item 2: "the boot and update paths refuse it outside the emulator where they can".
+    // Every start, verify and judgement of an application slot goes through image::check_for with
+    // the identity read now (g7250_board::emulator::present); image::check alone remains only for
+    // the boot stage's own version (mgmt_init.rs).
+    let raw = |p: &str| -> String { std::fs::read_to_string(firmware_root().join(p)).unwrap().split_whitespace().collect() };
+    assert!(raw("board/boot/src/main.rs").contains("image::check_for(&mutio,Kind::Application,s.range(),APP_RAM,&mutsafe::boot_poll,g7250_board::emulator::present());"));
+    let upd = raw("board/app/src/update.rs");
+    assert!(upd.contains("image::check_for(&mutio,ImageKind::Application,other.range(),APP_RAM,&mut||{},g7250_board::emulator::present());"));
+    assert!(upd.contains("on_emulator:g7250_board::emulator::present()"));
+    assert!(raw("crates/update/src/stage.rs").contains("image::check_for(io,header::Kind::Application,other.range(),run.app_ram,&mut||{},run.on_emulator)"));
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("image::check(") && !path.contains("crates/update/src") {
+            assert!(path.ends_with("board/app/src/mgmt_init.rs") && code.contains("ImageKind::BootStage"), "{} checks an application image without check_for: {code}", f.display());
+        }
+    }
+    let em = raw("board/common/src/emulator.rs");
+    assert!(em.contains("g7250_safety::emu_keys::may_key(w)"), "the identity judged by the one host-tested rule");
 }
