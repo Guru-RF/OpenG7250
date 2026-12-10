@@ -421,6 +421,15 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
   late packets each following the one before, is a counter restart (a new session or a radio
   reset, B2.7): the new number becomes the reference and the block starts again. Only bit 0 is
   called an overrun.
+- Unintended loss and planned skips (B11.7, 0130). Each skip is judged by the High Priority
+  status packets on either side of it: with byte 30 bit 0 set in one of them it is an
+  unintended loss (its numbers are packets lost); with bit 0 clear before and after, a planned
+  skip (a retune, a rate change, a key or an unkey). `p2 session` counts the two apart (and
+  skips after the last status packet as not judged), reads `GET_STATS` `rx_lost` (Table M-6)
+  before the start and after the stop, and prints the radio's rise beside its own unintended
+  count: "agree", or "differ by N" (the radio also counts losses outside the numbers this host
+  saw). It judges nothing. JSON: `ddc_unintended_lost`, `ddc_planned_skipped`,
+  `rx_lost_before`, `rx_lost_after` and the gap counts.
 - After a stop (B5.4, 0132): the radio may send stream packets for up to 100 ms after it
   receives the stop (DDC0, High Priority status, wideband, microphone). The stop reads the
   socket until 110 ms after it went out (10 ms on the way) and drops them without a word: no

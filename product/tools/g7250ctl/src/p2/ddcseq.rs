@@ -17,6 +17,11 @@
 //! own rate command has settled (`measure rxlevel`, `measure rx`: the command, 300 ms of packets
 //! dropped, `STREAM_STATUS` read), and never changes the rate during a capture.
 //!
+//! Each skip is also judged (B11.7, 0130): by the High Priority status packets on either side of
+//! it, an unintended loss when one of them has byte 30 bit 0 set (its numbers are packets lost,
+//! what the radio counts in `GET_STATS` `rx_lost`), else a planned skip. `rx_lost_line` puts the
+//! host's count beside the radio's.
+//!
 //! The counter restarts at a new session or a radio reset (B2.7). A large backward jump, or
 //! `RESYNC_RUN` late packets in sequence with each other, is taken as such a restart: the new
 //! number becomes the reference, counted under `restarts`, and the block starts again.
@@ -60,6 +65,18 @@ pub struct Tracker {
     pub restarts: u64,
     /// High Priority status packets with byte 30 bit 0 set (a DDC FIFO overrun).
     pub overrun_flags: u64,
+    /// Skips judged a loss the radio did not intend (B11.7, 0130): a status packet next to them
+    /// (`status`) had byte 30 bit 0 set. Their numbers are packets lost, as `rx_lost` counts them.
+    pub unintended_gaps: u64,
+    pub unintended_lost: u64,
+    /// Skips judged planned: the status packet after them had bit 0 clear (a retune, a rate
+    /// change, a key or an unkey; B11.7). Their numbers need not be packets lost.
+    pub planned_gaps: u64,
+    pub planned_skipped: u64,
+    /// Skips seen since the last status packet, not judged yet: (gaps, numbers).
+    pending: (u64, u64),
+    /// The last status packet had bit 0 set: skips seen before the next one are unintended.
+    flag_open: bool,
 }
 
 impl Tracker {
@@ -92,25 +109,89 @@ impl Tracker {
         }
         self.gaps += 1;
         self.lost += d as u64;
+        if self.flag_open {
+            self.unintended_gaps += 1;
+            self.unintended_lost += d as u64;
+        } else {
+            self.pending.0 += 1;
+            self.pending.1 += d as u64;
+        }
         Step::Skip { lost: d }
     }
 
+    /// A High Priority status packet. Byte 30 bit 0 comes on the status packet after the loss,
+    /// which can reach the host before or after the DDC0 packet that shows the skip; status
+    /// packets come every 50 ms, a DDC0 packet every 5 ms or less. So a skip is judged by the
+    /// status packets on either side of it: bit 0 set in either makes it unintended, bit 0
+    /// clear in the one before and the one after makes it planned.
     pub fn status(&mut self, h: &HpStatus) {
-        self.overrun_flags += (h.fifo_flags & 1) as u64;
+        let flag = h.fifo_flags & 1 != 0;
+        self.overrun_flags += flag as u64;
+        let (g, n) = std::mem::take(&mut self.pending);
+        if flag {
+            self.unintended_gaps += g;
+            self.unintended_lost += n;
+        } else {
+            self.planned_gaps += g;
+            self.planned_skipped += n;
+        }
+        self.flag_open = flag;
+    }
+
+    /// Skips seen after the last status packet, not judged: (gaps, numbers).
+    pub fn undecided(&self) -> (u64, u64) {
+        self.pending
     }
 
     /// "N sequence gaps (M numbers skipped), L late, R counter restarts, K overrun flags (byte 30
-    /// bit 0)".
+    /// bit 0)", then how the gaps were judged.
     pub fn text(&self) -> String {
-        format!(
+        let mut t = format!(
             "{} sequence gaps ({} numbers skipped), {} late, {} counter restarts, {} overrun flags (byte 30 bit 0)",
             self.gaps, self.lost, self.late, self.restarts, self.overrun_flags
-        )
+        );
+        if self.gaps > 0 {
+            t.push_str(&format!(
+                "; unintended loss {} gaps ({} packets), planned skips {} gaps ({} numbers)",
+                self.unintended_gaps, self.unintended_lost, self.planned_gaps, self.planned_skipped
+            ));
+            if self.pending.0 > 0 {
+                t.push_str(&format!(", {} gaps not judged (no status packet after them)", self.pending.0));
+            }
+        }
+        t
     }
 
     /// Anything other than a clean stream: a gap, a late packet, a restart or an overrun flag.
     pub fn eventful(&self) -> bool {
         self.gaps + self.late + self.restarts + self.overrun_flags > 0
+    }
+}
+
+/// `rx_lost` of a `GET_STATS` reply (Table M-6, 0130); `None` if it is not there or the reply
+/// does not decode.
+pub fn rx_lost_of(stats_payload: &[u8]) -> Option<u64> {
+    g7250_proto::mgmt::payload::stats(stats_payload).map_while(Result::ok).find(|(n, _)| *n == b"rx_lost").map(|(_, v)| v)
+}
+
+/// The radio's count against the host's: `rx_lost` read before and after a stream against the
+/// packets this host judged lost without intent (`Tracker::unintended_lost`). Equal is
+/// "agree". They can differ for packets lost at the start or end of the stream, outside the
+/// numbers this host saw, and for a skip the host judged otherwise; the line says so and judges
+/// nothing.
+pub fn rx_lost_line(host: u64, before: Option<u64>, after: Option<u64>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) if a >= b => {
+            let radio = a - b;
+            let verdict = if radio == host {
+                "agree".to_string()
+            } else {
+                format!("differ by {} (the radio counts losses outside the numbers seen here too)", radio.abs_diff(host))
+            };
+            format!("unintended DDC0 loss: {host} packets here, GET_STATS rx_lost +{radio} on the radio: {verdict}")
+        }
+        (Some(b), Some(a)) => format!("unintended DDC0 loss: {host} packets here; GET_STATS rx_lost went back from {b} to {a} (a radio start between the reads), not compared"),
+        _ => format!("unintended DDC0 loss: {host} packets here; GET_STATS rx_lost not read before and after the stream, not compared"),
     }
 }
 
@@ -178,7 +259,67 @@ mod tests {
         assert_eq!(b.samples, [vec![(3, -3); 4], vec![(4, -4); 4]].concat(), "no sample from before the skip");
         b.ddc(&pkt(17, 5));
         assert!(b.full());
-        assert_eq!(b.tracker.text(), "1 sequence gaps (3 numbers skipped), 0 late, 0 counter restarts, 0 overrun flags (byte 30 bit 0)");
+        assert_eq!(
+            b.tracker.text(),
+            "1 sequence gaps (3 numbers skipped), 0 late, 0 counter restarts, 0 overrun flags (byte 30 bit 0); unintended loss 0 gaps (0 packets), planned skips 1 gaps (3 numbers)"
+        );
+    }
+
+    /// B11.7, 0130: a skip with byte 30 bit 0 is an unintended loss, whether the flagged status
+    /// packet comes before the DDC0 packet that shows the skip or after it; a skip with the
+    /// status after it clear is planned (a retune, a rate change, a key, an unkey). They are
+    /// counted apart.
+    #[test]
+    fn unintended_loss_and_planned_skips_are_counted_apart() {
+        let mut t = Tracker::default();
+        t.ddc(100);
+        t.status(&hp(0));
+        // A retune: 2 numbers skipped, the next status clear.
+        t.ddc(103);
+        t.status(&hp(0));
+        // An overrun shown before its flag: 3 packets lost, the next status flagged.
+        t.ddc(107);
+        t.status(&hp(1));
+        // An overrun whose flag came first: 1 packet lost.
+        t.ddc(109);
+        t.status(&hp(0));
+        // A key and an unkey: 1 number each, statuses clear (bit 2, DUC underflow, is not bit 0).
+        t.ddc(111);
+        t.status(&hp(0b100));
+        t.ddc(113);
+        t.status(&hp(0));
+        assert_eq!((t.gaps, t.lost), (5, 8));
+        assert_eq!((t.unintended_gaps, t.unintended_lost), (2, 4));
+        assert_eq!((t.planned_gaps, t.planned_skipped), (3, 4));
+        assert_eq!(t.overrun_flags, 1);
+        // A skip with no status after it yet is not judged.
+        t.ddc(120);
+        assert_eq!(t.undecided(), (1, 6));
+        assert!(t.text().ends_with("unintended loss 2 gaps (4 packets), planned skips 3 gaps (4 numbers), 1 gaps not judged (no status packet after them)"), "{}", t.text());
+        t.status(&hp(1));
+        assert_eq!((t.unintended_gaps, t.unintended_lost, t.undecided()), (3, 10, (0, 0)));
+    }
+
+    /// The report's comparison with the radio's own count (Table M-6 `rx_lost`, 0130).
+    #[test]
+    fn unintended_loss_against_rx_lost() {
+        assert_eq!(rx_lost_line(4, Some(10), Some(14)), "unintended DDC0 loss: 4 packets here, GET_STATS rx_lost +4 on the radio: agree");
+        assert_eq!(
+            rx_lost_line(4, Some(10), Some(17)),
+            "unintended DDC0 loss: 4 packets here, GET_STATS rx_lost +7 on the radio: differ by 3 (the radio counts losses outside the numbers seen here too)"
+        );
+        assert!(rx_lost_line(2, Some(0), Some(0)).ends_with("differ by 2 (the radio counts losses outside the numbers seen here too)"));
+        assert!(rx_lost_line(0, Some(9), Some(3)).contains("went back from 9 to 3"));
+        assert!(rx_lost_line(0, None, Some(3)).ends_with("not read before and after the stream, not compared"));
+
+        let mut reply = vec![0u8; 200];
+        let mut at = 0;
+        for (n, v) in [(&b"duc_fifo_drop"[..], 1u64), (b"rx_lost", 42), (b"rx_late", 2)] {
+            at = g7250_proto::mgmt::payload::stat(&mut reply, at, n, v).unwrap();
+        }
+        reply.truncate(at);
+        assert_eq!(rx_lost_of(&reply), Some(42));
+        assert_eq!(rx_lost_of(&reply[..at - 17]), None, "rx_late and rx_lost cut off: the entry is not there");
     }
 
     #[test]
