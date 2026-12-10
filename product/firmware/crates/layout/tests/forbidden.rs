@@ -547,6 +547,34 @@ fn vendored_embassy_keeps_time_patch() {
     }
 }
 
+/// The console's load line (mgmt::LoadReport) costs the net loop time on the pass that prints it
+/// (openg7250's (p3), 10 Dec; 0054): it prints only on a pass that handled nothing (after the
+/// handled branch's continue), inside the span idle_pass_max_us measures, and only once the
+/// console is buffered (set before main's first await after the net task is spawned, so the net
+/// task never runs on a blocking console).
+#[test]
+fn the_load_line_prints_on_an_idle_pass_inside_its_measured_span_on_a_buffered_console_0054() {
+    let root = firmware_root().join("board/app/src");
+    let net = std::fs::read_to_string(root.join("net.rs")).unwrap();
+    const PRINT: &str = "println!(\"net: {}\", g7250_radio::mgmt::LoadReport(&server.stats));";
+    assert_eq!(net.matches("mgmt::LoadReport(").count(), 1, "one load line");
+    let print = net.find(PRINT).expect("the load line's println");
+    let handled = net[..print].rfind("if handled {").expect("the handled branch before it");
+    let branch_end = handled + net[handled..].find("\n                }").expect("its end");
+    assert!(net[handled..branch_end].contains("continue;"), "the handled branch ends the pass");
+    assert!(branch_end < print, "the load line is not in the handled branch");
+    let measured = net.find("idle_pass_max_us = idle_pass_max_us.max(crate::since(pass_start).as_micros());").expect("the idle pass measured");
+    assert!(print < measured, "the load line inside the measured idle pass");
+    let sleep = measured + net[measured..].find("embassy_futures::yield_now().await;").expect("the idle sleep after it");
+    assert!(!net[measured..sleep].contains("println!"), "nothing printed after the measurement, before the sleep");
+    let main = std::fs::read_to_string(root.join("main.rs")).unwrap();
+    let spawn = main.find("spawner.spawn(net::run(").expect("the net task spawned");
+    let buffered = main.find("console::set_buffered(true);").expect("the console buffered");
+    assert!(spawn < buffered, "spawned, then buffered, in main's one stretch");
+    assert!(!main[spawn..buffered].contains(".await"), "no await between: the net task's first pass sees a buffered console");
+    assert_eq!(main.matches("console::set_buffered(").count(), 1, "buffered once, never unbuffered again by main");
+}
+
 /// After a CH394 software reset the session ends before anything more goes to the owner (fw-m4 on
 /// 0132; [HIS] HIS 40 `1cc7d87e`): net.rs takes the link as down (chip_reset_link_down) at the top
 /// of every pass, right after recover_chip, and right before every p2.tick (status packets,

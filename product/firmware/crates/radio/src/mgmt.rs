@@ -58,6 +58,10 @@ pub struct Stats {
     pub takeovers: u64,
     /// The longest net-loop pass that handled a P2 packet since start, µs (0054 margin).
     pub net_busy_pass_max_us: u64,
+    /// The longest net-loop pass that handled nothing since start, µs, from its start to the
+    /// idle sleep, the console's load line included: how long a 1027 packet arriving meanwhile
+    /// waits for its read (0054).
+    pub idle_pass_max_us: u64,
     /// The longest stretch between two checks of port 1027 while a session runs, µs (B2.3
     /// "High Priority bursts": under 2 ms; 0054; session::GapMeter).
     pub hp_gap_max_us: u64,
@@ -144,7 +148,7 @@ const FAULT_NAMES: [(&[u8], Option<usize>); 8] = [
 /// This firmware's own `GET_STATS` names, after Table M-6, in this order: the 1027 read gap first
 /// (0054). With Table M-6 they leave at least [`STATS_ROOM_FREE`] bytes of the reply free, so all
 /// are in every reply and a new Table M-6 name fails a test instead of pushing one out.
-pub const OWN_NAMES: [&[u8]; 12] = [
+pub const OWN_NAMES: [&[u8]; 13] = [
     b"hp_gap_max_us",
     b"mgmt_requests",
     b"mgmt_replies",
@@ -153,6 +157,7 @@ pub const OWN_NAMES: [&[u8]; 12] = [
     b"mg_auth_failures",
     b"disc_answered",
     b"busy_pass_max_us",
+    b"idle_pass_max_us",
     b"net_send_dropped",
     b"tx_check_1st_us",
     b"resets_low_power",
@@ -352,6 +357,7 @@ impl Stats {
             self.mgmt_auth_failures,
             self.discovery_answered,
             self.net_busy_pass_max_us,
+            self.idle_pass_max_us,
             self.net_send_dropped,
             self.tx_check_first_us,
             self.resets[4],
@@ -577,6 +583,7 @@ impl<W: logring::Words> Server<W> {
                     cw_speed_clamped: 0,
                     takeovers: 0,
                     net_busy_pass_max_us: 0,
+                    idle_pass_max_us: 0,
                     hp_gap_max_us: 0,
                     net_send_dropped: 0,
                     ll_unprobed: 0,
