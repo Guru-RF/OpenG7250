@@ -141,9 +141,62 @@ const FAULT_NAMES: [(&[u8], Option<usize>); 8] = [
     (b"fault_19", None),
 ];
 
-/// Steps of the net loop timed for `GET_STATS` (`step_<name>_us`): the loop's tick, the DHCP
-/// client, one datagram (read and handled) of each P2 socket, discovery, management, and inside
-/// the P2 handler the session events and the slowest single register-packet send.
+/// This firmware's own `GET_STATS` names, after Table M-6, in this order: the 1027 read gap first
+/// (0054). With Table M-6 they leave at least [`STATS_ROOM_FREE`] bytes of the reply free, so all
+/// are in every reply and a new Table M-6 name fails a test instead of pushing one out.
+pub const OWN_NAMES: [&[u8]; 12] = [
+    b"hp_gap_max_us",
+    b"mgmt_requests",
+    b"mgmt_replies",
+    b"mg_drop_source",
+    b"mgmt_repeats",
+    b"mg_auth_failures",
+    b"disc_answered",
+    b"busy_pass_max_us",
+    b"net_send_dropped",
+    b"tx_check_1st_us",
+    b"resets_low_power",
+    b"console_dropped",
+];
+
+/// The least room `GET_STATS` leaves free in A1.4's reply of 1400 bytes (openg7250, 10 Dec).
+pub const STATS_ROOM_FREE: usize = 100;
+
+/// The per-second loads of the tasks (wakes, busy us), on the console's load line
+/// ([`LoadReport`]) with the step maxima; no longer in `GET_STATS` (the reply had no room).
+pub const LOAD_NAMES: [&[u8]; 10] = [
+    b"wake_net_ps",
+    b"wake_txpath_ps",
+    b"wake_wdog_ps",
+    b"wake_console_ps",
+    b"wake_main_ps",
+    b"busy_net_us_ps",
+    b"busy_txpath_usps",
+    b"busy_wdog_us_ps",
+    b"busy_cons_us_ps",
+    b"busy_main_us_ps",
+];
+
+/// The console's load line: every step maximum ([`STEP_NAMES`]) and every per-second load
+/// ([`LOAD_NAMES`]) as `name=value`, after "load". The net task prints it once at start and every
+/// 60 s; these values were in `GET_STATS` up to fw/v2-m1 d1b59d7d.
+pub struct LoadReport<'a>(pub &'a Stats);
+
+impl core::fmt::Display for LoadReport<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("load")?;
+        let s = self.0;
+        for (n, v) in STEP_NAMES.iter().zip(s.steps).chain(LOAD_NAMES.iter().zip(s.load_values())) {
+            write!(f, " {}={}", core::str::from_utf8(n).unwrap_or("?"), v)?;
+        }
+        Ok(())
+    }
+}
+
+/// Steps of the net loop timed for the console's load line (`step_<name>_us`, [`LoadReport`]):
+/// the loop's tick, the DHCP client, one datagram (read and handled) of each P2 socket,
+/// discovery, management, and inside the P2 handler the session events and the slowest single
+/// register-packet send.
 pub const STEPS: usize = 11;
 pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_tick_us",
@@ -288,42 +341,40 @@ impl Stats {
         ]
     }
 
+    /// The values of [`OWN_NAMES`], in its order.
+    fn own_values(&self) -> [u64; OWN_NAMES.len()] {
+        [
+            self.hp_gap_max_us,
+            self.mgmt_requests,
+            self.mgmt_replies,
+            self.mgmt_dropped_source,
+            self.mgmt_repeats,
+            self.mgmt_auth_failures,
+            self.discovery_answered,
+            self.net_busy_pass_max_us,
+            self.net_send_dropped,
+            self.tx_check_first_us,
+            self.resets[4],
+            self.console_dropped,
+        ]
+    }
+
+    /// The values of [`LOAD_NAMES`], in its order: wakes per second, then busy us per second.
+    fn load_values(&self) -> [u64; LOAD_NAMES.len()] {
+        let (w, b) = (self.wakes_per_s, self.busy_us_per_s);
+        [w[0], w[1], w[2], w[3], w[4], b[0], b[1], b[2], b[3], b[4]]
+    }
+
     fn encode(&self, out: &mut [u8]) -> usize {
         let mut at = 0;
-        // Table M-6 first; it always fits (at most 48 names of at most 25 bytes, Table M-1).
+        // Table M-6 first (Table M-1), then this firmware's own (OWN_NAMES). Together they leave
+        // at least STATS_ROOM_FREE bytes of A1.4's reply free (a host test pins it), so every name
+        // is in every reply; the step maxima and the per-second loads are on the console
+        // ([`LoadReport`]), not here.
         for (n, v) in self.table_m6() {
             at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
         }
-        // Then this firmware's own; one that does not fit is left out.
-        let items: [(&[u8], u64); 22] = [
-            // First after Table M-6, so that it always fits: the 1027 read gap (0054).
-            (b"hp_gap_max_us", self.hp_gap_max_us),
-            (b"mgmt_requests", self.mgmt_requests),
-            (b"mgmt_replies", self.mgmt_replies),
-            (b"mg_drop_source", self.mgmt_dropped_source),
-            (b"mgmt_repeats", self.mgmt_repeats),
-            (b"mg_auth_failures", self.mgmt_auth_failures),
-            (b"disc_answered", self.discovery_answered),
-            (b"busy_pass_max_us", self.net_busy_pass_max_us),
-            (b"net_send_dropped", self.net_send_dropped),
-            (b"tx_check_1st_us", self.tx_check_first_us),
-            (b"resets_low_power", self.resets[4]),
-            (b"wake_net_ps", self.wakes_per_s[0]),
-            (b"wake_txpath_ps", self.wakes_per_s[1]),
-            (b"wake_wdog_ps", self.wakes_per_s[2]),
-            (b"wake_console_ps", self.wakes_per_s[3]),
-            (b"wake_main_ps", self.wakes_per_s[4]),
-            (b"busy_net_us_ps", self.busy_us_per_s[0]),
-            (b"busy_txpath_usps", self.busy_us_per_s[1]),
-            (b"busy_wdog_us_ps", self.busy_us_per_s[2]),
-            (b"busy_cons_us_ps", self.busy_us_per_s[3]),
-            (b"busy_main_us_ps", self.busy_us_per_s[4]),
-            (b"console_dropped", self.console_dropped),
-        ];
-        for (n, v) in items {
-            at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
-        }
-        for (n, v) in STEP_NAMES.iter().zip(self.steps) {
+        for (n, v) in OWN_NAMES.iter().zip(self.own_values()) {
             at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
         }
         at

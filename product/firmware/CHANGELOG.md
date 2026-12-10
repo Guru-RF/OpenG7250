@@ -35,6 +35,18 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
 
 ### Control, telemetry and status (M2)
 
+- `GET_STATS` lists Table M-6 (48 names, 0130) and this firmware's own 12 (`mgmt::OWN_NAMES`), all
+  in every reply, with at least 100 bytes of A1.4's 1400 free (a host test fails a new name that
+  would take that room). Moved to the console's load line (`net: load ...`, once at start and
+  every 60 s; `mgmt::LoadReport`), no longer in `GET_STATS`: the 11 step maxima `step_tick_us`,
+  `step_dhcp_us`, `step_hp_us`, `step_ddc_us`, `step_duc_us`, `step_duc_iq_us`, `step_reg_us`,
+  `step_disc_us`, `step_mgmt_us`, `step_events_us`, `step_send_us`, and the 10 per-second loads
+  `wake_net_ps`, `wake_txpath_ps`, `wake_wdog_ps`, `wake_console_ps`, `wake_main_ps`,
+  `busy_net_us_ps`, `busy_txpath_usps`, `busy_wdog_us_ps`, `busy_cons_us_ps`, `busy_main_us_ps`.
+  Up to d1b59d7d the reply had no room for 14 of them (`busy_cons_us_ps`, `busy_main_us_ps`,
+  `console_dropped` and every step), left out silently. No name was renamed; g7250ctl shows
+  `GET_STATS` names generically, so it needs no change (openg7250, 10 Dec).
+
 - The ADC1 metering inputs read into the High Priority status packet, which is built and tested
   per byte (B9.2, B9.3, Table B9-1; 3714097, 4b65ea1). The status rates of B9.4 (d6c40ad).
 - The telemetry registers computed from the raw words through the pending P-SEN-1 laws (B9.5;

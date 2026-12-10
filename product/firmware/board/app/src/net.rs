@@ -141,7 +141,7 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
 /// the trial's 10 s confirmation (tried once a second). The trial's 60 s and the 10 min update
 /// abandonment wake it at their own time (0073 point 2).
 const IDLE_MAX_MS: u64 = 1000;
-/// Record the time of a pass step (GET_STATS step_*_us).
+/// Record the time of a pass step (the console's load line, step_*_us).
 fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
     steps[i] = steps[i].max(crate::since(t).as_micros());
 }
@@ -208,6 +208,8 @@ const _: () = assert!(g7250_radio::session::RX_BUF == 1444);
 const BUF_RX_KIB: [u8; 8] = g7250_proto::sockets::RX_KB;
 const BUF_TX_KIB: [u8; 8] = g7250_proto::sockets::TX_KB;
 const SOCK_MGMT: u8 = crate::p2::S7251;
+/// The console's load line (`g7250_radio::mgmt::LoadReport`): every 60 s, and once at start.
+const LOAD_REPORT_MS: u64 = 60_000;
 
 /// SPI device over the HAL bus with a GPIO chip select.
 ///
@@ -1008,9 +1010,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // margin of 0054 (High Priority packets 1 ms apart, two held by the CH394) needs every busy
     // pass well under 2 ms.
     let mut busy_pass_max_us: u64 = 0;
-    // The longest time of each step of a pass, us (GET_STATS step_*_us; STEP_NAMES), and the
-    // High Priority packets read (GET_STATS hp_rx; 0058).
+    // The longest time of each step of a pass, us (the console's load line, step_*_us; STEP_NAMES),
+    // and the High Priority packets read (GET_STATS hp_rx; 0058).
     let mut steps = [0u64; g7250_radio::mgmt::STEPS];
+    // When the console's load line is next due (0: at the first idle pass, so once at start).
+    let mut next_load_ms: u64 = 0;
     let mut hp_rx: u64 = 0;
     // Unprobed link-local claims already written to the log.
     let mut unprobed_logged: u32 = 0;
@@ -1334,6 +1338,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 steps[9] = p2.max_events_us;
                 steps[10] = p2.max_send_us;
                 server.stats.steps = steps;
+                // The step maxima and the per-second loads, on the console once at start and every
+                // 60 s (no longer in GET_STATS, which had no room for them; openg7250, 10 Dec).
+                let now_load = Instant::now().as_millis();
+                if now_load >= next_load_ms {
+                    next_load_ms = now_load + LOAD_REPORT_MS;
+                    println!("net: {}", g7250_radio::mgmt::LoadReport(&server.stats));
+                }
                 if unprobed != unprobed_logged {
                     unprobed_logged = unprobed;
                     server.log.push(Instant::now().as_millis(), format_args!("link-local {} used without a complete RFC 3927 probe ({} times)", ip_str(cfg.ip).as_str(), unprobed));
