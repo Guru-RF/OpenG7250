@@ -1133,10 +1133,10 @@ fn the_boot_stage_and_the_update_path_refuse_a_test_image_without_the_emulator_i
     // the identity read now (g7250_board::emulator::present); image::check alone remains only for
     // the boot stage's own version (mgmt_init.rs).
     let raw = |p: &str| -> String { std::fs::read_to_string(firmware_root().join(p)).unwrap().split_whitespace().collect() };
-    assert!(raw("board/boot/src/main.rs").contains("image::check_for(&mutio,Kind::Application,s.range(),APP_RAM,&mutsafe::boot_poll,g7250_board::emulator::present());"));
+    assert!(raw("board/boot/src/main.rs").contains("image::check_for(&mutio,Kind::Application,s.range(),APP_RAM,&mutsafe::boot_poll,g7250_board::emulator::present);"), "the boot stage asks only for a marked image (gate review 39, N1)");
     let upd = raw("board/app/src/update.rs");
-    assert!(upd.contains("image::check_for(&mutio,ImageKind::Application,other.range(),APP_RAM,&mut||{},g7250_board::emulator::present());"));
-    assert!(upd.contains("on_emulator:g7250_board::emulator::present()"));
+    assert!(upd.contains("image::check_for(&mutio,ImageKind::Application,other.range(),APP_RAM,&mut||{},g7250_board::emulator::present);"));
+    assert!(upd.contains("on_emulator:g7250_board::emulator::present}"), "a function, called only for a marked image");
     assert!(raw("crates/update/src/stage.rs").contains("image::check_for(io,header::Kind::Application,other.range(),run.app_ram,&mut||{},run.on_emulator)"));
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();

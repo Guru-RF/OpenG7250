@@ -94,9 +94,9 @@ pub struct Running {
     pub trial: bool,
     /// RAM an application may put its initial stack in (as the boot stage checks it).
     pub app_ram: Range,
-    /// The emulator's identity is present (`image::check_for`): only then is a test-marked image
-    /// taken (0129 (a) item 2).
-    pub on_emulator: bool,
+    /// Whether the emulator's identity is present, asked only for a test-marked image
+    /// (`image::check_for`; 0129 (a) item 2; gate review 39, N1).
+    pub on_emulator: fn() -> bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

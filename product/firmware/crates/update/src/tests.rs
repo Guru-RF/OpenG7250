@@ -44,7 +44,7 @@ fn offer(img: &[u8], version: u32) -> Offer {
 }
 
 fn running(slot: Slot, version: u32) -> Running {
-    Running { slot, version, hw_revision: 0, trial: false, app_ram: RAM, on_emulator: false }
+    Running { slot, version, hw_revision: 0, trial: false, app_ram: RAM, on_emulator: || false }
 }
 
 /// As the boot stage: the image check of the slot (A1.8; 0067).
@@ -1213,16 +1213,15 @@ fn a_test_marked_image_is_refused_off_the_emulator_at_a_start_and_a_verify_and_t
     s.install(Slot::B.range().start, &v);
     // The image check of A1.8 alone takes it; check_for refuses it without the identity.
     assert!(crate::image::check(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}).is_ok());
-    let off = crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, false);
+    let off = crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, || false);
     assert_eq!(off.err(), Some(crate::image::Check::TestImage));
     assert_eq!(crate::image::Check::TestImage.word(), "test-image");
-    assert!(crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, true).is_ok(), "on the emulator");
+    assert!(crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, || true).is_ok(), "on the emulator");
     // An unmarked image: the same answer either way.
     let mut s = Sim::new();
     s.install(Slot::B.range().start, &image(Slot::B, V2, 3000, 8));
-    for e in [false, true] {
-        assert!(crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, e).is_ok());
-    }
+    // An unmarked image never asks for the identity (gate review 39, N1).
+    assert!(crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, || panic!("asked")).is_ok());
     // The stager's verify uses check_for with Running::on_emulator, false in every test run here.
-    assert!(!running(Slot::A, V1).on_emulator);
+    assert!(!(running(Slot::A, V1).on_emulator)());
 }

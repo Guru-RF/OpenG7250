@@ -86,14 +86,14 @@ pub fn check<F: FlashIo>(io: &mut F, kind: header::Kind, region: Range, ram: Ran
     Ok(h)
 }
 
-/// [`check`], and then a test-marked image refused unless `on_emulator` (the emulator's identity
+/// [`check`], and then a test-marked image refused unless `on_emulator()` (the emulator's identity
 /// read now, `g7250_safety::emu_keys::may_key`; 0129 (a) item 2: "the boot and update paths refuse
 /// it outside the emulator where they can"). The boot stage at a start, a verify and the judgement
-/// of the other slot use this one. A release image carries no mark, so it never changes their
-/// answer.
-pub fn check_for<F: FlashIo>(io: &mut F, kind: header::Kind, region: Range, ram: Range, poll: &mut dyn FnMut(), on_emulator: bool) -> Result<Header, Check> {
+/// of the other slot use this one. `on_emulator` is called only for a marked image (gate review
+/// 39, N1), so a release, whose images carry no mark, never reads the identity word.
+pub fn check_for<F: FlashIo>(io: &mut F, kind: header::Kind, region: Range, ram: Range, poll: &mut dyn FnMut(), on_emulator: impl FnOnce() -> bool) -> Result<Header, Check> {
     let h = check(io, kind, region, ram, poll)?;
-    if h.test_image() && !on_emulator {
+    if h.test_image() && !on_emulator() {
         return Err(Check::TestImage);
     }
     Ok(h)

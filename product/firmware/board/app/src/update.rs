@@ -81,7 +81,7 @@ impl BoardUpdate {
     pub fn new(mut store: Option<&mut NvStore>, slot: Slot) -> Self {
         let rec = store.as_deref_mut().and_then(|s| boot::load(s).ok().flatten());
         let state = boot::state(rec, slot);
-        let run = Running { slot, version: g7250_board::FW_VERSION, hw_revision: 0, trial: state == UpdateState::Trial, app_ram: APP_RAM, on_emulator: g7250_board::emulator::present() };
+        let run = Running { slot, version: g7250_board::FW_VERSION, hw_revision: 0, trial: state == UpdateState::Trial, app_ram: APP_RAM, on_emulator: g7250_board::emulator::present };
         TRIAL_PENDING.store(run.trial, Ordering::Relaxed);
         let mut u = BoardUpdate { stager: Stager::new(), run, state, other: 0, other_version: 0, other_failed: None };
         u.judge(store);
@@ -93,7 +93,7 @@ impl BoardUpdate {
         let other = self.run.slot.other();
         let open = store.and_then(|s| boot::staging_open(s).ok().flatten()) == Some(other);
         let mut io = RawFlash::new(Writer::Application { running: self.run.slot });
-        let c = image::check_for(&mut io, ImageKind::Application, other.range(), APP_RAM, &mut || {}, g7250_board::emulator::present());
+        let c = image::check_for(&mut io, ImageKind::Application, other.range(), APP_RAM, &mut || {}, g7250_board::emulator::present);
         self.other = boot::integrity(open, &c);
         self.other_version = if self.other == 1 { c.map_or(0, |h| h.fw_version) } else { 0 };
         self.other_failed = c.err().map(|e| e.word());
