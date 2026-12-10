@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Table M-1 `GET_STATS`: the firmware's own entries after Table M-6 are not part of the
+  interface; they are optional and may change, be renamed or be absent between versions, and a
+  host relies on none of them, as "MAY add" already implies (fw moving its own diagnostics to a
+  console line) (2026-12-10).
 - B5.8: a link down for any cause, a CH394 reset included, reads `LINK_STATUS` speed 0 with
   refusal reason 1, as "goes down or renegotiates below 100 Mbit/s" already holds; speed 0 tells
   it from a slow link (fw-m2 on 9ce407a0) (2026-12-10).
