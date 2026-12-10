@@ -685,11 +685,15 @@ fn no_wideband_packet_is_sent_while_wideband_is_not_offered_b6_10_b() {
 
 #[test]
 fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
+    let mut bias_words = 0;
     // fw-m2's review of the TX path, F1: the PA DAC's driver writes DAC channel 1, the drive, and
     // nothing else (a bias write must record safe::DAC_BIAS_LAST, which the TX path check reads).
-    // pa_dac:: is named only in main.rs, by its install line and by write_drive; pa_dac.rs has no
-    // public function that takes a channel, and builds its one word for DRIVE_CHANNEL.
-    let calls = ["pa_dac::install(", "pa_dac::write_drive("];
+    // pa_dac:: is named only in main.rs, by its install line, by write_drive and by
+    // write_bias_zero (A3.9a item 1c, 0131: code 0 to the bias channels only, called once, in
+    // BoardSequence::bias_safe after PB14 low, which records the 0s in safe::DAC_BIAS_LAST);
+    // pa_dac.rs has no public function that takes a channel or a bias code, and builds its words
+    // for DRIVE_CHANNEL or, with code 0, for keyseq::FACTS.bias_channels.
+    let calls = ["pa_dac::install(", "pa_dac::write_drive(", "pa_dac::write_bias_zero()"];
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
         for (i, _) in code.match_indices("pa_dac::") {
@@ -699,10 +703,20 @@ fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
         if path.ends_with("board/app/src/pa_dac.rs") {
             assert!(!code.contains("channel:"), "pa_dac.rs takes a channel: {code}");
             for (i, _) in code.match_indices("pa_dac_word(") {
-                assert!(code[i + 12..].starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,"), "pa_dac.rs writes a channel other than the drive: {code}");
+                let rest = &code[i + 12..];
+                assert!(rest.starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,") || rest.starts_with("ch, 0)"), "pa_dac.rs writes a channel other than the drive, or a bias code other than 0: {code}");
+            }
+            if code.contains("pa_dac_word(ch, 0)") {
+                bias_words += 1;
             }
         }
     }
+    assert_eq!(bias_words, 1, "one bias word, code 0");
+    let pa: String = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap().split_whitespace().collect();
+    assert!(pa.contains("forching7250_safety::keyseq::FACTS.bias_channels{ok&=g7250_safety::keyseq::pa_dac_word(ch,0).is_some_and(write_word);}"), "the bias words are code 0 to FACTS.bias_channels, nothing else");
+    let main_c: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    assert_eq!(main_c.matches("pa_dac::write_bias_zero()").count(), 1, "write_bias_zero has one caller");
+    assert!(main_c.contains("fnbias_safe(&mutself){safe::KeySequence.bias_safe();let_=pa_dac::write_bias_zero();forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}}"), "PB14 low first, then the bias 0 writes, recorded in DAC_BIAS_LAST");
     let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     assert!(main_rs.contains("pa_dac::write_drive("), "the scan sees main.rs's drive writes");
     let pa_dac = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap();
@@ -745,7 +759,7 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
     // outside their own modules, write_drive and shift_then only as pa_dac::write_drive( and
     // spi1::shift_then(; in pa_dac.rs, SPI2's registers only read (the TXC wait), one transfer,
     // and that transfer only of the one word pa_dac_word builds for the drive channel.
-    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "shift_then", "chain_a_latch_pulse"];
+    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "write_bias_zero", "write_word", "shift_then", "chain_a_latch_pulse"];
     const RAW: &[&str] = &["unsafe", "write_volatile", "ptr::", ".modify(", ".write(", "txdr", "blocking_transfer", "blocking_read", "as_ptr", "write_value"];
     let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let (mut writes, mut words, mut word_built) = (0, 0, 0);
@@ -764,6 +778,9 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
                 assert!(compact[..i].ends_with("pa_dac::") && compact[i + 11..].starts_with('('), "{} names write_drive other than as pa_dac::write_drive(: {code}", f.display());
                 drive_calls += 1;
             }
+        }
+        if !path.ends_with("board/app/src/pa_dac.rs") {
+            assert!(!compact.contains("write_word"), "{} names pa_dac's write_word: {code}", f.display());
         }
         if !path.ends_with("board/app/src/spi1.rs") {
             for (i, _) in compact.match_indices("shift_then") {
@@ -796,7 +813,9 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
     }
     assert_eq!(writes, 1, "pa_dac.rs makes exactly one SPI2 transfer");
     assert_eq!(word_built, 1, "pa_dac.rs builds its word once, from pa_dac_word for the drive channel");
-    assert_eq!(words, 2, "pa_dac.rs's word is built and sent, nothing else (no second binding, no change)");
+    // The drive word: built (let Some(word)) and handed on (write_word(word)); write_word's
+    // parameter (word:) and its one transfer (&word): nothing else (no second binding, no change).
+    assert_eq!(words, 4, "pa_dac.rs's word is built, handed to write_word and sent, nothing else");
     assert!(drive_calls >= 1 && shift_calls >= 1, "the scan sees main.rs's drive writes and the SPI1 calls");
 }
 

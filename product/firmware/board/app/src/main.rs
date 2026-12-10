@@ -167,6 +167,25 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
         }
         safe::KeySequence.unkey_step(s);
     }
+    /// A3.9a item 1c (0131; T-A3-80): at the first RF off that failed while RF was on, PB14 low
+    /// first (HIS 85 S1's order), then the bias DAC channels 2, 7, 8 to 0, recorded in
+    /// safe::DAC_BIAS_LAST, which the TX path check reads (F1). A failed bias write leaves PB14
+    /// low: every output then reads VrefL.
+    ///
+    /// PB14 stays low here, by item 1c and Table A3-6b (its safe level in the fault state). [HIS]
+    /// HIS 85 ("RESET and the 0 words, each alone", his/next a2409b1c): either step alone gives
+    /// VrefL; its write order ends with PB14 high, because RESET does not clear the shift register
+    /// (the first LD after RESET is released latches the word it holds); that last step is not
+    /// taken on this path: RESET held low keeps every output at VrefL whatever a later LD latches,
+    /// and the 0 words leave the shift register holding a 0 for whenever RESET is released later,
+    /// by the safe state's lifting, not by this path (coordinator, 10 Dec).
+    fn bias_safe(&mut self) {
+        safe::KeySequence.bias_safe();
+        let _ = pa_dac::write_bias_zero();
+        for b in &safe::DAC_BIAS_LAST {
+            b.store(0, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
     fn rf_off(&mut self) -> bool {
         // The drive to 0 first (HIS 85), then RF off at the FPGA: the transmit bits off through
         // the one 0x01 builder, the DDC0 reader paused around it (rx::key_frame; I2; F3), with

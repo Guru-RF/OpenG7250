@@ -63,6 +63,13 @@ impl g7250_safety::keyseq::SeqActuator for KeySequence {
             drive(port, pin, high);
         }
     }
+    /// A3.9a item 1c (0131): PB14 low, its safe level, at once. The bias channels' 0 writes are
+    /// the PA DAC owner's (board/app/src/pa_dac.rs), after this.
+    fn bias_safe(&mut self) {
+        for (port, pin, high) in g7250_safety::keyseq::bias_safe_writes() {
+            drive(port, pin, high);
+        }
+    }
 }
 
 /// One rising edge of SPI1 chain A's latch PA11 (idle high; [HIS] HIS 85), for the relays' frame

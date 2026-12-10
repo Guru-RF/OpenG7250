@@ -151,6 +151,18 @@ pub fn safe_level_writes(s: UnkeyStep) -> impl Iterator<Item = (Port, u8, bool)>
     })
 }
 
+/// The pin write of A3.9a item 1c's bias step (0131): PB14, the PA DAC reset, low, its safe level.
+/// The bias channels' 0 writes go with it on the board (`pa_dac::write_bias_zero`).
+pub fn bias_safe_writes() -> impl Iterator<Item = (Port, u8, bool)> {
+    let (p, n) = FACTS.dac_reset;
+    match safe_state::rule(p, n).map(|r| r.action) {
+        Some(safe_state::Action::DriveLow) => Some((p, n, false)),
+        Some(safe_state::Action::DriveHigh) => Some((p, n, true)),
+        _ => None,
+    }
+    .into_iter()
+}
+
 /// DAC channel 1 of the SPI2 PA DAC is the drive level ([HIS] HIS 85 "SPI2", channel map; an
 /// 8-channel 10-bit DAC).
 pub const DRIVE_CHANNEL: u8 = 1;
@@ -523,6 +535,11 @@ pub trait SeqActuator {
         self.unkey_step(UnkeyStep::RfOff);
         true
     }
+    /// A3.9a item 1c (0131): PB14 (the PA DAC reset) low and the bias DAC channels 2, 7, 8 to 0,
+    /// their safe levels of Table A3-6b, at once, ahead of RF gone: called once, at the first RF
+    /// off that failed while RF was on. PB14 low first (HIS 85 S1's order; whether one alone is
+    /// enough is asked of emu as a HIS question, so both are done).
+    fn bias_safe(&mut self);
 }
 
 /// Why a key sequence did not end with RF.
@@ -587,8 +604,9 @@ pub struct UnkeyRun {
     gone: Option<crate::relays::RfGoneBy>,
     /// The bound was reported (once).
     bound_told: bool,
-    /// RF off failed while RF was on: it is tried again at each pass, and nothing else moves
-    /// until it succeeds (fw-m2's K2: no T/R move with the FPGA's transmit enable still on).
+    /// RF off failed while RF was on: it is tried again at each pass. The bias went safe at the
+    /// first failure, and RF gone counts from then (A3.9a item 1c, 0131); nothing else moves
+    /// until RF is gone (fw-m2's K2: no T/R move under RF).
     rf_off_failed: bool,
     /// The last forward reading since the unkey (fw-m2's K3a): a pass without one goes by it.
     last_mw: Option<u32>,
@@ -630,10 +648,11 @@ impl UnkeyRun {
     /// The unkey at `now_us`: RF off now, the rest at once or once RF is gone. `rf_was_on`: the key
     /// sequence reached its RF step since the last unkey. Nothing new while one is pending (a
     /// fault entry during the wait unkeys again: the wait goes on as it was). False when RF off
-    /// failed while RF was on (the board raises INTERNAL_ERROR; fw-m2's K2): the run then tries RF
-    /// off again at each pass and moves nothing else until it succeeds; its wait for RF gone
-    /// counts from that success. Without RF on, a failed RF off changes nothing (no transmit bits
-    /// were set).
+    /// failed while RF was on (the board raises INTERNAL_ERROR with `rf-off`; A3.9a item 1c, 0131):
+    /// the bias goes safe at once ([`SeqActuator::bias_safe`]), RF gone counts from that moment,
+    /// and the run tries RF off again at each pass, also past its end (owed). Without RF on, a
+    /// failed RF off changes nothing (no transmit bits were set: every unkey of a build whose FPGA
+    /// gate is closed).
     pub fn start(&mut self, a: &mut impl SeqActuator, now_us: u64, timing: Option<&crate::relays::Timing>, rf_was_on: bool) -> bool {
         if self.pending() {
             return true;
@@ -645,6 +664,11 @@ impl UnkeyRun {
         if !rf_was_on {
             self.finish(a);
             return true;
+        }
+        if !off {
+            // A3.9a item 1c (0131): the bias safe at once, before anything else; RF gone counts
+            // from here. INTERNAL_ERROR is the board's (the false below).
+            a.bias_safe();
         }
         self.since_us = Some(now_us);
         self.gone = Some(timing.map_or(crate::relays::RfGoneBy::Guard { t_rf_off_us: crate::relays::T_RESET_WAIT_US as u32 }, |t| t.rf_gone));
@@ -661,7 +685,7 @@ impl UnkeyRun {
     /// With a reading at or above `P_rf_off` at `t_reset_wait`, [`UnkeyPoll::AtBound`] is told
     /// once and the run waits on (fw-m2's K3).
     pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64, fwd_mw: Option<u32>) -> UnkeyPoll {
-        let (Some(mut t0), Some(g)) = (self.since_us, self.gone) else {
+        let (Some(t0), Some(g)) = (self.since_us, self.gone) else {
             // RF off owed past an ended run (fw-m2's N1): tried again until it succeeds.
             if self.rf_off_owed && a.rf_off() {
                 self.rf_off_owed = false;
@@ -672,34 +696,29 @@ impl UnkeyRun {
             self.last_mw = fwd_mw;
         }
         let reading = self.last_mw;
-        if self.rf_off_failed {
-            if !a.rf_off() {
-                // The retry has no end of its own (no permit, no receive frame, a bus that keeps
-                // refusing). In threshold mode RF measured gone (below P_rf_off) ends it: no RF is
-                // present, so the T/R lines may go back (fw-m2's K2a). Guard mode: spec is asked.
-                if let (crate::relays::RfGoneBy::Threshold { p_rf_off_mw, .. }, Some(p)) = (g, reading)
-                    && p < p_rf_off_mw
-                {
-                    self.finish(a);
-                    // RF off is still owed: the builder keeps the transmit bits until it succeeds.
-                    self.rf_off_owed = true;
-                    return UnkeyPoll::Ended;
-                }
-                return UnkeyPoll::Waiting;
-            }
+        // A failed RF off is tried again at each pass (A3.9a item 1c: it stays owed). The bias went
+        // safe at the first failure, and RF gone counts from that moment (`since_us`, 0131): in
+        // guard mode `t_rf_off` after it, in threshold mode a reading below `P_rf_off` (fw-m2's
+        // K2a), never the sensor-lost rule, which needs RF off done. A later success moves
+        // nothing: RF gone already counts from the earlier moment.
+        let failing = self.rf_off_failed && !a.rf_off();
+        if !failing {
             self.rf_off_failed = false;
-            self.since_us = Some(now_us);
-            t0 = now_us;
         }
         let gone = match g {
             crate::relays::RfGoneBy::Guard { t_rf_off_us } => now_us >= t0 + t_rf_off_us as u64,
             crate::relays::RfGoneBy::Threshold { p_rf_off_mw, t_rf_off_us } => match reading {
                 Some(p) => p < p_rf_off_mw,
-                None => now_us >= t0 + t_rf_off_us as u64,
+                None => !failing && now_us >= t0 + t_rf_off_us as u64,
             },
         };
         if gone {
             self.finish(a);
+            if failing {
+                // RF off is still owed: the builder keeps the transmit bits until it succeeds,
+                // and no key (so no transmit-enable write) is taken meanwhile (fw-m2's N1).
+                self.rf_off_owed = true;
+            }
             return UnkeyPoll::Ended;
         }
         if let (Some(p), false) = (reading, self.bound_told)
@@ -788,6 +807,9 @@ mod tests {
         }
         fn unkey_step(&mut self, s: UnkeyStep) {
             self.log.push(std::format!("{s:?}"));
+        }
+        fn bias_safe(&mut self) {
+            self.log.push("bias_safe".into());
         }
     }
 
@@ -899,6 +921,9 @@ mod tests {
         fn unkey_step(&mut self, s: UnkeyStep) {
             self.seq.unkey_step(s);
         }
+        fn bias_safe(&mut self) {
+            self.seq.bias_safe();
+        }
         fn rf_off(&mut self) -> bool {
             self.seq.unkey_step(UnkeyStep::RfOff);
             if self.fails > 0 {
@@ -910,25 +935,45 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_rf_off_while_rf_was_on_blocks_the_rest_until_it_succeeds_k2() {
+    fn a_failed_rf_off_while_rf_was_on_takes_the_bias_safe_and_rf_gone_counts_from_it_k2_t_a3_80() {
+        // A3.9a item 1c (0131): RF off fails at the unkey; the bias goes safe at once, nothing else
+        // moves until RF is gone, and in guard mode RF gone is t_rf_off after the bias.
         let guard = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
         let mut a = FailOff { fails: 2, ..Default::default() };
         let mut u = UnkeyRun::new();
-        assert!(!u.start(&mut a, 0, Some(&guard), true), "told: the board raises INTERNAL_ERROR");
-        // Past t_rf_off, but RF off has not reached the FPGA: tried again, nothing else moves.
-        assert_eq!(u.poll(&mut a, 50_000, None), UnkeyPoll::Waiting);
-        assert_eq!(a.seq.log, ["RfOff", "RfOff"]);
-        // It succeeds at 60 ms: the wait for RF gone counts from there.
-        assert_eq!(u.poll(&mut a, 60_000, None), UnkeyPoll::Waiting);
-        assert_eq!(u.poll(&mut a, 79_999, None), UnkeyPoll::Waiting);
-        assert_eq!(a.seq.log, ["RfOff", "RfOff", "RfOff"]);
-        assert_eq!(u.poll(&mut a, 80_000, None), UnkeyPoll::Ended);
-        assert_eq!(a.seq.log[3..], REST);
-        // Without RF on, a failed RF off changes nothing: the whole sequence at once.
+        assert!(!u.start(&mut a, 5_000, Some(&guard), true), "told: the board raises INTERNAL_ERROR rf-off");
+        assert_eq!(a.seq.log, ["RfOff", "bias_safe"], "the bias safe at once, right after the failed RF off");
+        // Before t_rf_off from the bias: RF off tried again, nothing else moves.
+        assert_eq!(u.poll(&mut a, 24_999, None), UnkeyPoll::Waiting);
+        assert_eq!(a.seq.log, ["RfOff", "bias_safe", "RfOff"]);
+        // RF off succeeds at 24.999 ms + 1: it moves nothing; RF gone still counts from the bias.
+        assert_eq!(u.poll(&mut a, 25_000, None), UnkeyPoll::Ended, "t_rf_off after the bias (5 ms + 20 ms)");
+        assert_eq!(a.seq.log[4..], REST);
+        assert!(!u.rf_off_owed(), "it succeeded on the last pass");
+        // Still failing at t_rf_off after the bias: the rest follows, RF off stays owed.
+        let mut a = FailOff { fails: u32::MAX, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&guard), true);
+        assert_eq!(u.poll(&mut a, 19_999, None), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, 20_000, None), UnkeyPoll::Ended);
+        assert_eq!(a.seq.log[a.seq.log.len() - 5..], REST);
+        assert!(u.rf_off_owed());
+        let bias = a.seq.log.iter().position(|l| l == "bias_safe").unwrap();
+        let send = a.seq.log.iter().position(|l| l == "SendReleased").unwrap();
+        assert!(bias < send, "the bias safe before SEND is released");
+        assert_eq!(a.seq.log.iter().filter(|l| *l == "bias_safe").count(), 1, "once");
+        // Without RF on, a failed RF off changes nothing: the whole sequence at once, no bias step
+        // (every unkey while the FPGA gate is closed).
         let mut a = FailOff { fails: 1, ..Default::default() };
         let mut u = UnkeyRun::new();
         assert!(u.start(&mut a, 0, Some(&guard), false));
         assert_eq!(a.seq.log[1..], REST);
+        assert!(!u.rf_off_owed());
+        // RF off that succeeds at once: no bias step ahead of RF gone (item 4's order).
+        let mut a = FailOff { fails: 0, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        assert!(u.start(&mut a, 0, Some(&guard), true));
+        assert_eq!(a.seq.log, ["RfOff"]);
     }
 
     #[test]
@@ -941,18 +986,25 @@ mod tests {
         assert_eq!(u.poll(&mut a, 10_000, Some(800)), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 50_000, None), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 60_000, Some(500)), UnkeyPoll::Waiting);
-        assert!(a.seq.log.iter().all(|l| l == "RfOff"), "nothing but RF off tried again");
+        assert!(a.seq.log.iter().all(|l| l == "RfOff" || l == "bias_safe"), "nothing but RF off tried again, after the bias");
         // A reading below P_rf_off: RF is gone, the rest follows although RF off never succeeded.
         assert_eq!(u.poll(&mut a, 70_000, Some(499)), UnkeyPoll::Ended);
         assert_eq!(a.seq.log[a.seq.log.len() - 5..], REST);
         assert!(!u.pending());
-        // Guard mode: no reading decides, the retry goes on (spec asked).
-        let guard = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
+        assert!(u.rf_off_owed());
+        // Threshold mode with no reading at all: the sensor-lost rule needs RF off done, so the
+        // failing retry waits on (item 1c: a reading below P_rf_off); a reading at or above
+        // P_rf_off at t_reset_wait is told once (item 1a stays).
         let mut a = FailOff { fails: u32::MAX, ..Default::default() };
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&guard), true);
-        assert_eq!(u.poll(&mut a, 10_000_000, Some(0)), UnkeyPoll::Waiting);
+        u.start(&mut a, 0, Some(&thr), true);
+        assert_eq!(u.poll(&mut a, 10_000_000, None), UnkeyPoll::Waiting);
         assert!(u.pending());
+        let mut a = FailOff { fails: u32::MAX, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&thr), true);
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, Some(900)), UnkeyPoll::AtBound { fwd_mw: 900 });
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US + 1, Some(900)), UnkeyPoll::Waiting);
     }
 
     #[test]
@@ -1108,6 +1160,9 @@ mod tests {
         }
         fn unkey_step(&mut self, s: UnkeyStep) {
             self.log.push(std::format!("{s:?}"));
+        }
+        fn bias_safe(&mut self) {
+            self.log.push("bias_safe".into());
         }
     }
 

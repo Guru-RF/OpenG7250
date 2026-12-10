@@ -69,11 +69,29 @@ pub fn install(spi2: Peri<'static, peripherals::SPI2>, sck: Peri<'static, periph
 /// the code is above 1023, if interrupts are masked (the caller is inside a critical section:
 /// refused, so no caller holds off DRDY for the word), if nothing was installed, or if the
 /// transfer did not end within [`TXC_WAIT_US`]. Only the
-/// drive channel: the bias channels (2, 7, 8) go through a path that records what it writes in
-/// `safe::DAC_BIAS_LAST`, which the TX path check reads (fw-m2's review of the TX path, F1), and
-/// no other channel is written at all. Called only from main.rs (crates/layout/tests/forbidden.rs).
+/// drive channel: the bias channels (2, 7, 8) are written only with code 0, by
+/// [`write_bias_zero`], whose caller records them in `safe::DAC_BIAS_LAST`, which the TX path
+/// check reads (fw-m2's review of the TX path, F1), and no other channel is written at all.
+/// Called only from main.rs (crates/layout/tests/forbidden.rs).
 pub fn write_drive(code: u16) -> bool {
     let Some(word) = g7250_safety::keyseq::pa_dac_word(g7250_safety::keyseq::DRIVE_CHANNEL, code) else { return false };
+    write_word(word)
+}
+
+/// A3.9a item 1c (0131; T-A3-80): the bias channels (2, 7, 8, `keyseq::FACTS.bias_channels`) to
+/// code 0, their safe level, and nothing else: one word each, each with its LD pulse. Called only
+/// by main.rs's `BoardSequence::bias_safe`, after PB14 is low, which records the 0s in
+/// `safe::DAC_BIAS_LAST` (crates/layout/tests/forbidden.rs). False if any word failed.
+pub fn write_bias_zero() -> bool {
+    let mut ok = true;
+    for ch in g7250_safety::keyseq::FACTS.bias_channels {
+        ok &= g7250_safety::keyseq::pa_dac_word(ch, 0).is_some_and(write_word);
+    }
+    ok
+}
+
+/// One word, then one LD pulse (the drive word or a bias 0 word: the only two callers).
+fn write_word(word: [u8; 2]) -> bool {
     if crate::interrupts_masked() {
         return false;
     }

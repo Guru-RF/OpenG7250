@@ -227,6 +227,12 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2); in threshold mode a reading below
   `P_rf_off` ends that retry (RF measured gone; fw-m2's K2a). Unreachable today.
+- A3.9a item 1c (0131, T-A3-80): an RF off that fails while RF was on raises INTERNAL_ERROR
+  `rf-off` (was `rf_off`) and takes the bias safe at once, PB14 low then the bias DAC channels
+  2, 7, 8 to 0 (`pa_dac::write_bias_zero`, code 0 only, its one caller recording
+  `DAC_BIAS_LAST`); RF gone counts from that moment, in guard mode `t_rf_off` after it (was:
+  after RF off succeeded), then SEND, T/R and chain A; the write stays owed. Unreachable today
+  (every unkey here follows no RF step).
 - RF off still owed when K2a ends the run (the builder keeps the transmit bits) is tried again at
   each pass until it succeeds, the bits cleared only then, and no key is taken meanwhile (fw-m2's
   N1 on K2a). Unreachable today.
