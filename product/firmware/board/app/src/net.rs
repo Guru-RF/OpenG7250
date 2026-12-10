@@ -110,6 +110,11 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
         server.log.push(now, format_args!("flash operation failed: {how} (FLASH_SR1 {sr:#010x})"));
         crate::fault::raise_internal(g7250_safety::fault::internal::FLASH);
     }
+    // The emulator keying build (0129 (a) item 2): a key refused without the emulator's identity.
+    #[cfg(feature = "emu-keys")]
+    if crate::emu_keys::take_not_keyed() {
+        server.log.push(now, format_args!("TEST {}", g7250_safety::emu_keys::NOT_KEYED));
+    }
     if let Some(c) = crate::fault::take_cleared() {
         server.log.push(now, format_args!("fault {c} cleared by the owner (FAULT_CLEAR)"));
     }

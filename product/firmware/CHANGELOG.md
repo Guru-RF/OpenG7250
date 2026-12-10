@@ -227,6 +227,12 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2); in threshold mode a reading below
   `P_rf_off` ends that retry (RF measured gone; fw-m2's K2a). Unreachable today.
+- emu-keys's key-path guard (0129 (a) item 2; S2-6, step B3): `BoardRf::key` reads the emulator's
+  identity word at every key, before the key sequence (`g7250_safety::emu_keys::may_key`; a 32-bit
+  read of 0x58024BFC, PWR undefined space, 0 on the Main, [HIS] HIS 10, his/next a2409b1c; the
+  emulator answers 0x4737454D). Absent: nothing keys, the safe state is re-applied, and the net
+  task logs "TEST emu-keys: no emulator identity ...". T-A3-80's RF-off word (0x58024BF8) is read
+  by the same module. Only in the emu-keys build.
 - The emulator keying build, `emu-keys` (0129 (a); S2-6, step B1): the feature in the app, safety
   and radio crates, refused with `measurement` and with `emulator-fpga-bus`; build.sh builds it
   as a check only, nothing of it in out/ or SHA256SUMS; its log lines carry the TEST mark. A

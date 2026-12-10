@@ -16,6 +16,8 @@ mod mgmt_init;
 mod nv;
 mod once;
 mod pa_dac;
+#[cfg(feature = "emu-keys")]
+mod emu_keys;
 mod spi1;
 mod rx;
 mod telemetry;
@@ -226,6 +228,16 @@ impl Keyer for BoardRf {
         // Nor while RF off is still owed from an ended run (fw-m2's N1 on K2a): the builder still
         // holds the transmit bits until RF off reaches the FPGA.
         if unkey_run(|u| u.pending() || u.rf_off_owed()) {
+            return false;
+        }
+        // The emulator keying build (0129 (a) item 2): keys only with the emulator's identity
+        // present, read here at every key, not only at boot (an SWD flash passes neither boot nor
+        // update). Absent: nothing keys, the safe state is re-applied, and the log says why.
+        #[cfg(feature = "emu-keys")]
+        if !g7250_safety::emu_keys::may_key(emu_keys::identity_word()) {
+            println!("app: TEST {}", g7250_safety::emu_keys::NOT_KEYED);
+            emu_keys::note_not_keyed();
+            safe::reassert();
             return false;
         }
         let latched = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().may_key());

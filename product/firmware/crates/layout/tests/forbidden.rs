@@ -1020,3 +1020,34 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
     assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\")"), "its log lines must carry the TEST mark");
 }
+
+#[test]
+fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
+    // 0129 (a) item 2: the emulator keying build keys only with the emulator's identity present,
+    // checked in the key path itself (BoardRf::key) at every key, before the key sequence runs;
+    // absent, it keys nothing, re-applies the safe state and logs why. The board's two reads live
+    // in emu_keys.rs, a module only the emu-keys build has; the addresses are named only in the
+    // safety crate's emu_keys.rs.
+    // The raw text, whitespace removed (code_lines blanks string literals, which these name).
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
+    let key = main_rs.find("fnkey(&mutself,_permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
+    let body = &main_rs[key..];
+    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);emu_keys::note_not_keyed();safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
+    let run = body.find("run_key(").expect("the key sequence");
+    assert!(check < run, "the identity is checked before the key sequence");
+    assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 1, "read once, by the key path");
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        for a in ["0x58024BFC", "0x5802_4BFC", "0x58024BF8", "0x5802_4BF8", "0x4737454D", "0x4737_454D"] {
+            if code.contains(a) {
+                assert!(path.ends_with("crates/safety/src/emu_keys.rs"), "{} names the emulator's words: {code}", f.display());
+            }
+        }
+        if code.contains("emu_keys::") && path.contains("board/") {
+            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/emu_keys.rs"), "{} uses the emulator keying build's guard: {code}", f.display());
+        }
+    }
+    let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("#[cfg(feature=\"emu-keys\")]ifcrate::emu_keys::take_not_keyed(){server.log.push(now,format_args!(\"TEST{}\",g7250_safety::emu_keys::NOT_KEYED));}"), "the refusal is logged");
+}
