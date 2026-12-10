@@ -135,5 +135,5 @@
 | 0131 | 0131 — An RF off that keeps failing at an unkey | 1 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0132 | 0132 — A bound on stopping the streams | 1 | 3 | network-interface: B5 Session, ownership and watchdog; network-interface: Session, ownership, watchdog (B5); network-interface: Streams (B6) |  |
 | 0133 | 0133 — How many destinations or sources a per-address limit tracks | 1 | 2 | network-interface: A1 Management channel; network-interface: B4 Capability block |  |
-| 0134 | 0134 — An emulator-only DDC0 test build | 1 | 0 |  | proposed, not applied |
+| 0134 | 0134 — An emulator-only DDC0 test build | 1 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Error handling (B11) |  |
 

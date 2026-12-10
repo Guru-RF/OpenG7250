@@ -1,6 +1,7 @@
 # 0134 — An emulator-only DDC0 test build
 
-- Status: proposed 2026-12-10 (not accepted). From fw-m4's note, relayed by the openg7250
+- Status: accepted (ON8ST, 2026-12-10, (a), relayed by the openg7250 session); proposed
+  2026-12-10. From fw-m4's note, relayed by the openg7250
   session; reading by this session the same day.
 - Date: 2026-12-10
 - Builds on: 0042 (DDC0 not offered until the FPGA configuration frame is understood), 0060
@@ -38,7 +39,7 @@ Clean room: the simulated frame and the bus permit's timing come only from what 
 states (HIS 80, including what it records as observed on the emulator), passed through the gate.
 No product-side session reads the emulator, its sources or a capture to get them.
 
-## Decision (proposed default, (a))
+## Decision ((a), accepted 2026-12-10)
 
 1. **The build is allowed, on the emulator only.** An `emu-ddc0` feature, the build's own
    (0104 item 4), never in `out/`, never in `SHA256SUMS`, never a release or a measurement build,
