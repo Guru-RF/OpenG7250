@@ -1187,3 +1187,17 @@ fn a_dropped_key_run_is_never_reasserted_and_the_net_task_wakes_at_the_settles_e
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
     assert!(net.contains("letdue=crate::key_due_ms().map_or(due,|t|due.min(t.max(now+1)));"), "the wake at the settle's end");
 }
+
+#[test]
+fn the_emulator_image_folder_has_its_own_emu_sums_file_never_the_releases_name_b4b9290() {
+    // Spec b4b9290 (Annex P "Emulator test builds"): each emulator image folder has its own sums
+    // file, named EMU-SHA256SUMS so it is never taken for the release's SHA256SUMS.
+    let build = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
+    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).collect();
+    assert!(code.iter().any(|l| l.contains("(cd \"$eout\" && shasum -a 256 ") && l.trim_end().ends_with("> EMU-SHA256SUMS)")), "out-emu-keys/ writes EMU-SHA256SUMS");
+    for l in &code {
+        if l.contains("$eout") {
+            assert!(!l.contains("> SHA256SUMS") && !l.contains("$eout/SHA256SUMS"), "out-emu-keys/ names a sums file as the release's: {l}");
+        }
+    }
+}

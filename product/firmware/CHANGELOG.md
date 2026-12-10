@@ -232,6 +232,8 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
   the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
   Reached only with complete pin facts: never in a release or measurement build.
+- out-emu-keys/'s sums file is EMU-SHA256SUMS (spec b4b9290, Annex P "Emulator test builds"),
+  never named as the release's SHA256SUMS; a guard checks it.
 - fw-m2's review of 1f205077: K1, the emu-keys missing-identity branch no longer re-applies the
   safe state while a key run is under way (as the Err branch): the key path's unkey puts the pins
   back in order and the bias record to 0 first; K2, the net task wakes when a key's settle ends
