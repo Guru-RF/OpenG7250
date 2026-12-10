@@ -232,6 +232,11 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
   the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
   Reached only with complete pin facts: never in a release or measurement build.
+- The emulator keying images (0129 (a); coordinator, 10 Dec): `build.sh --emu-keys-image` (or
+  G7250_EMU_KEYS_IMAGE=1) writes out-emu-keys/: both slots, a merged boot-plus-slot-A ELF for
+  the emulator, BUILD.txt (`emu_keys_build: true`) and its own SHA256SUMS, after the image checks
+  of out/ and the product text check refusing each; never in out/ or its SHA256SUMS (out/BUILD.txt
+  is checked for the marker), reproducible with --repro.
 - The boot stage and the update path refuse a test-marked image without the emulator's identity
   (0129 (a) item 2; S2-6, step B5): `g7250_update::image::check_for` (the A1.8 check, then
   `Check::TestImage`, log word `test-image`) at every start (boot stage), verify (`Running::
