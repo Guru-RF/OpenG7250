@@ -74,8 +74,12 @@ def judge_counters(ctx, payload: bytes):
     missing = [n for n in COUNTERS if n not in names]
     ctx.check("every name of Table M-6 is listed", not missing, f"missing {missing}")
     ctx.eq("they come first, in the order of the table", names[:len(COUNTERS)], COUNTERS)
-    ctx.all_of("every name has at most 16 ASCII characters", names, lambda n: 1 <= len(n) <= 16 and n.isascii() and "�" not in n)
-    ctx.eq("no name listed twice", len(names), len(set(names)))
+    # the entries after Table M-6 are the firmware's own, optional, and may change between versions: a host relies on
+    # none of them, so only Table M-6's names are judged (Table M-1, spec c36e5d0)
+    m6 = [n for n in names if n in COUNTERS]
+    ctx.all_of("every name of Table M-6 has at most 16 ASCII characters", m6,
+               lambda n: 1 <= len(n) <= 16 and n.isascii() and "�" not in n)
+    ctx.eq("no name of Table M-6 listed twice", len(m6), len(set(m6)))
     return dict(got)
 
 

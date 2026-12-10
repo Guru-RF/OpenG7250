@@ -3,7 +3,7 @@ start; a forced RX overrun raises rx_lost by the packets skipped in the sequence
 late read of the sample-ready signal raises rx_late by one per late read and rx_lost by the packets skipped; a DDC0
 retune, a rate change and, where the TX path runs, a key and an unkey raise neither.
 
-Fixtures (testlist format, emu/bench e272bf8e): `rx.overrun {ms}` (the DDC0 socket's TX_FSR at 0 for ms, so whole
+Fixtures (testlist format, emu/bench e272bf8e): `rx.overrun {ms}` (the DDC0 socket's Sn_TX_FS at 0 for ms, so whole
 packets are lost) and `rx.late {count, delay_us}` (no DRDY edge for delay_us in each of the next count gaps, each a
 loss of unknown length counted by estimate). Both reach the image only on the emu-ddc0 build (0134). Without one, its
 case is a part.

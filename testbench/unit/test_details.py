@@ -28,7 +28,8 @@ class Counters(unittest.TestCase):
         self.assertTrue(failed(COUNTERS[:-1]))  # one left out
         self.assertTrue(failed(["own"] + COUNTERS))  # an own one first
         self.assertTrue(failed(COUNTERS[1:] + COUNTERS[:1]))  # another order
-        self.assertTrue(failed(COUNTERS, ["a_name_of_more_than_16"]))
+        # an own entry after Table M-6 is the firmware's: not judged (Table M-1, spec c36e5d0)
+        self.assertEqual(failed(COUNTERS, ["a_name_of_more_than_16"]), [])
         self.assertTrue(failed(COUNTERS, ["hp_rx"]))  # twice
         self.assertTrue(failed(COUNTERS, [f"own_counter_{i:03}" for i in range(30)]))  # more than 1400 bytes
 
