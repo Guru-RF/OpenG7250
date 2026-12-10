@@ -48,6 +48,28 @@ pub struct RxCal {
     pub rates: [Option<RateFrame>; 4],
 }
 
+/// The emulator DDC0 build's simulated P-RX-2 (0134 (a) item 2; Annex P "Emulator DDC0 build"):
+/// a value of the build, never of a calibration set, in no other build. Its source is the cleared
+/// HIS 80 and the emulator model's behaviour as cleared by gate review 36 (0134 H2 to H6), never
+/// the radio's:
+/// - H3: the model takes byte 23 bits 0-1 as the rate index, which `config_frame` writes;
+/// - H4: byte 0, bytes 9-18 and the tuning words are ignored by the model, so byte 0, bytes 9-18,
+///   the other receive word and the word at offset 19 are 0 (the build's frame: byte 23 per H3,
+///   all other bytes 0). The DDC0 word at offset 1 is the host's (B3.8), as in every build; the
+///   model records it and ignores it;
+/// - H5: the first value of a sample is I, then Q, so no flag;
+/// - H6: no frame value transmits; byte 0 is 0, so the transmit enable is clear whatever it is.
+///
+/// 384 kS/s is not offered (P-NET-1, as in every build); 192, 96 and 48 are.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+pub const EMULATOR_PRX2: RxCal = RxCal {
+    flags: 0,
+    ddc0_offset: 1,
+    other_word: [0; 4],
+    word_19: [0; 4],
+    rates: [None, Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] }), Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] }), Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] })],
+};
+
 /// The rate of each rate index ([HIS] HIS 80), kS/s.
 pub const RATE_KSPS: [u16; 4] = [384, 192, 96, 48];
 
@@ -219,6 +241,30 @@ impl ConfigFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_emulator_prx2_frame_is_byte_23_and_the_hosts_word_and_never_transmits_0134() {
+        // 0134 H2 to H6: per offered rate, byte 23 the rate index (H3), the DDC0 word the host's,
+        // every other byte 0 (H4), samples I then Q (H5), byte 0 clear of any transmit bit (H6).
+        let p = BusPermit::for_test();
+        let c = EMULATOR_PRX2;
+        assert_eq!(c.rate_mask(), 0b0111, "192, 96, 48 kS/s; not 384 (P-NET-1)");
+        assert_eq!(c.sample(5, -6), (5, -6), "I then Q, no swap, no inversion");
+        let word = 0x0ECB_1C2A;
+        for (idx, ksps) in [(1u8, 192u16), (2, 96), (3, 48)] {
+            let f = config_frame(&p, &c, ksps, word).unwrap();
+            let mut want = [0u8; 24];
+            want[1..5].copy_from_slice(&word.to_be_bytes());
+            want[23] = idx;
+            assert_eq!(f, want, "{ksps} kS/s");
+            // Through the one builder, with every byte-0 bit as a possible transmit enable: the
+            // receive frame is taken and byte 0 holds none of them.
+            let mut b = ConfigFrame::new();
+            let r = b.receive(&p, &c, ksps, word).expect("taken");
+            assert_eq!(r[0], 0);
+        }
+        assert_eq!(config_frame(&p, &c, 384, word), None);
+    }
 
     fn entry(idx: u8, b0: u8, fill: u8) -> [u8; 12] {
         let mut e = [fill; 12];

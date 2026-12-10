@@ -273,7 +273,12 @@ impl P2 {
             println!("p2: calibration not taken while armed or keyed");
         }
         g7250_radio::record::apply_tx(&mut self.regs.record, self.tx.record_tx_bit1(), self.tx.record_tx_bit4());
+        #[cfg(not(feature = "emu-ddc0"))]
         self.set_rx_cal(g7250_radio::calset::rx_cal_of_set(set));
+        // The emulator DDC0 build (0134 (a) item 2): its simulated P-RX-2 is a value of the build,
+        // never of the set; the set's P-RX-2 is not read.
+        #[cfg(feature = "emu-ddc0")]
+        self.set_rx_cal(Some(g7250_safety::rx_frame::EMULATOR_PRX2));
         g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
         crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
