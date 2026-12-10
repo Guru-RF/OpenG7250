@@ -83,9 +83,9 @@ pub struct P2 {
     /// The network key path (B10.1, B10.5, B10.10; behind the calibration gate).
     pub key: KeyPath,
     /// The DDC0 stream (B6): frame state, port 1035 counter, the packet being filled.
+    /// The DDC0 stream engine; it also keeps byte 30 bit 0 (Ddc0::take_overrun), cleared at a
+    /// session end (fw-m4's F1).
     ddc0: g7250_radio::ddc::Ddc0,
-    /// A DDC0 packet or samples were lost since the last status packet (B11.7: byte 30 bit 0).
-    rx_overrun: bool,
     seq_status: u32,
     /// Port 7250 sequence numbers per destination (B2.7; 0051): the session's counter for the
     /// owner's register destination, and one for every answer to a non-owner (NOT_OWNER and
@@ -197,7 +197,6 @@ impl P2 {
             addr_of_mut!((*p).tx).write(tx);
             addr_of_mut!((*p).key).write(KeyPath::new());
             addr_of_mut!((*p).ddc0).write(g7250_radio::ddc::Ddc0::new());
-            addr_of_mut!((*p).rx_overrun).write(false);
             addr_of_mut!((*p).seq_status).write(0);
             addr_of_mut!((*p).seq7250).write(regmap::Port7250Seq::default());
             addr_of_mut!((*p).unasked).write(g7250_radio::unasked::Unasked::new());
@@ -239,7 +238,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -1069,7 +1068,7 @@ impl P2 {
                 let ddc_samples = if g7250_safety::fpga_gate::permit().is_some() { crate::rx::RING.len() / g7250_radio::ddc::SAMPLE_BYTES } else { 0 };
                 let b = g7250_radio::telemetry::status_packet(&g7250_radio::telemetry::StatusInputs {
                     seq: self.seq_status,
-                    ddc_lost: core::mem::take(&mut self.rx_overrun),
+                    ddc_lost: self.ddc0.take_overrun(),
                     duc_underflow,
                     ddc_samples: ddc_samples as u32,
                     duc_samples: duc_samples.min(u32::MAX as u64) as u32,
@@ -1100,13 +1099,13 @@ impl P2 {
         let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
         let owner = self.session.owner();
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };
+        // The loss result stays in Ddc0 for the next status packet (Ddc0::take_overrun).
         // SAFETY: the tick is the ring's only consumer.
-        let lost = unsafe {
+        let _ = unsafe {
             self.ddc0.pass(&mut board, &crate::rx::RING, &cal, want, rf_safe, |p| {
                 owner.is_some_and(|o| chip.udp_send(S1035, o.0, o.1, p).is_ok())
             })
         };
-        self.rx_overrun |= lost;
     }
 
     /// Unkey and drop the arm with `MAINTENANCE` (Table A3-1 event 11) before flash work or a
