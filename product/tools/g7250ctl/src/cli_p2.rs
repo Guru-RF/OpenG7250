@@ -218,16 +218,14 @@ pub fn run(json: bool, policy: Policy, cmd: &P2Cmd) -> Outcome {
             r.map(|_| exit::OK)
         }
         P2Cmd::Session { target, seconds, rate, freq, setup_gap, trace } => {
-            let radio = target.radio()?;
-            let rx_lost_before = rx_lost(&sock, radio);
-            let probe = sock.try_clone().map_err(|e| (exit::ERROR, e.to_string()))?;
             let mut s = target.session(sock)?;
+            let rx_lost_before = s.rx_lost();
             s.setup_gap = Duration::from_millis(*setup_gap);
             let r = session_run(&mut s, *seconds, *rate, *freq, *trace);
             let stop = s.stop();
             let mut report = r.map_err(|e| (exit::ERROR, e.to_string()))?;
             stop.map_err(|e| (exit::ERROR, format!("stop not sent: {e}")))?;
-            report.rx_lost = (rx_lost_before, rx_lost(&probe, radio));
+            report.rx_lost = (rx_lost_before, s.rx_lost());
             report.print(json, &s.registers);
             if report.registers == 0 && report.hp == 0 {
                 return Err((exit::NO_REPLY, "no packet from the radio during the session".into()));
@@ -262,15 +260,6 @@ struct Report {
     fill: Option<u32>,
     /// `GET_STATS` `rx_lost` before the start and after the stop (Table M-6, 0130).
     rx_lost: (Option<u64>, Option<u64>),
-}
-
-/// `GET_STATS` `rx_lost` (Table M-6, 0130) over `sock`; `None` without an answer or the name.
-fn rx_lost(sock: &std::net::UdpSocket, radio: Radio) -> Option<u64> {
-    let mut c = transport::Client::with_socket(sock.try_clone().ok()?).ok()?;
-    c.policy.interval = Duration::from_millis(150);
-    c.policy.retransmits = 2;
-    let a = g7250ctl::reads::call(&mut c, radio.addr(7251), g7250_proto::mgmt::Command::GetStats, &[]).ok()?;
-    g7250ctl::p2::ddcseq::rx_lost_of(&a.payload)
 }
 
 impl Report {

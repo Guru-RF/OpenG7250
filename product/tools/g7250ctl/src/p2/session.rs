@@ -384,6 +384,10 @@ pub struct Session {
     stopped_at: Option<Instant>,
     /// The stream packets after the last stop (0132).
     pub after_stop: AfterStop,
+    /// The DDC0 sequence numbers and status flags of every packet handed on since the last
+    /// start, whoever reads them (B11.7, 0130): its unintended loss is what `GET_STATS` `rx_lost`
+    /// counts over the session.
+    pub ddc_seq: super::ddcseq::Tracker,
 }
 
 impl Session {
@@ -415,7 +419,25 @@ impl Session {
             drained: std::collections::VecDeque::new(),
             stopped_at: None,
             after_stop: AfterStop::default(),
+            ddc_seq: super::ddcseq::Tracker::default(),
         }
+    }
+
+    /// `GET_STATS` `rx_lost` (Table M-6, 0130), read over this session's socket; `None` without
+    /// an answer or the name. For before the start and after the stop: while the session runs
+    /// its socket is the stream's.
+    pub fn rx_lost(&self) -> Option<u64> {
+        let mut c = crate::transport::Client::with_socket(self.sock.try_clone().ok()?).ok()?;
+        c.policy.interval = Duration::from_millis(150);
+        c.policy.retransmits = 2;
+        let a = crate::reads::call(&mut c, self.radio.addr(7251), g7250_proto::mgmt::Command::GetStats, &[]).ok()?;
+        super::ddcseq::rx_lost_of(&a.payload)
+    }
+
+    /// The session's unintended DDC0 loss against `rx_lost` read before the start (`before`)
+    /// and now, after the stop (`ddcseq::rx_lost_line`).
+    pub fn rx_lost_line(&self, before: Option<u64>) -> String {
+        super::ddcseq::rx_lost_line(self.ddc_seq.unintended_lost, before, self.rx_lost())
     }
 
     /// A stream packet read after the stop, later than `STOP_BOUND`: a radio fault (B5.4, 0132),
@@ -552,6 +574,7 @@ impl Session {
             self.stopped_at = None;
         }
         self.drained.clear();
+        self.ddc_seq = super::ddcseq::Tracker::default();
         // The registers of an earlier session are not this one's: its TX_ARM_TOKEN is void (the
         // radio issues a new one at every session end; an arm with the old one gets BAD_TOKEN).
         self.registers.clear();
@@ -810,8 +833,16 @@ impl Session {
         r
     }
 
-    /// What every datagram goes through: register values kept, and the takeover check.
+    /// What every datagram goes through: register values kept, the takeover check, and the DDC0
+    /// sequence and status flags counted (`ddc_seq`).
     fn take(&mut self, i: Incoming) -> io::Result<Incoming> {
+        match &i {
+            Incoming::Ddc(d) => {
+                self.ddc_seq.ddc(d.seq);
+            }
+            Incoming::HpStatus(h) => self.ddc_seq.status(h),
+            _ => {}
+        }
         if let Incoming::Registers(pairs) = &i {
             self.registers.extend(pairs.iter().copied());
             // fw/v2's notice to the old owner: TX_ARM_STATE alone, drop reason 4. Its value need
@@ -1108,6 +1139,76 @@ mod tests {
         let (p, after) = s.after_stop.first_late.unwrap();
         assert_eq!(p, port::DDC0_IQ);
         assert!(after > STOP_BOUND, "logged as late: {after:?}");
+    }
+
+    /// Radio ports on loopback at one offset, bound in the order asked.
+    fn bind_ports(ports: &[u16]) -> (Radio, Vec<UdpSocket>) {
+        'next: for _ in 0..100 {
+            let first = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let offset = first.local_addr().unwrap().port().wrapping_sub(ports[0]);
+            let mut socks = vec![first];
+            for p in &ports[1..] {
+                match UdpSocket::bind(("127.0.0.1", p.wrapping_add(offset))) {
+                    Ok(s) => socks.push(s),
+                    Err(_) => continue 'next,
+                }
+            }
+            return (Radio { ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), offset }, socks);
+        }
+        panic!("no free port set");
+    }
+
+    /// A High Priority status packet (B9.2) with byte 30 as given.
+    fn hp_status(seq: u32, fifo_flags: u8) -> Vec<u8> {
+        let mut p = vec![0u8; 60];
+        p[0..4].copy_from_slice(&seq.to_be_bytes());
+        p[30] = fifo_flags;
+        p
+    }
+
+    /// measure rx, rxlevel and p2 session (0130): the session counts every DDC0 packet and
+    /// status flag it hands on, and puts its unintended loss beside `GET_STATS` `rx_lost` read
+    /// before the start and after the stop.
+    #[test]
+    fn the_sessions_unintended_loss_against_rx_lost() {
+        let (radio, socks) = bind_ports(&[port::DDC0_IQ, port::HP_STATUS, port::HIGH_PRIORITY, 7251]);
+        let [ddc, status, _hp, mgmt]: [UdpSocket; 4] = socks.try_into().unwrap();
+        // The management port: GET_STATS answers rx_lost 10, then 13.
+        let answers = std::thread::spawn(move || {
+            mgmt.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut b = [0u8; 2048];
+            for rx_lost in [10u64, 13] {
+                let (_, from) = mgmt.recv_from(&mut b).unwrap();
+                let id = u32::from_be_bytes(b[8..12].try_into().unwrap());
+                let command = u16::from_be_bytes(b[12..14].try_into().unwrap());
+                let mut stats = [0u8; 64];
+                let n = g7250_proto::mgmt::payload::stat(&mut stats, 0, b"rx_lost", rx_lost).unwrap();
+                let mut out = [0u8; 256];
+                let len = g7250_proto::mgmt::build_reply(&mut out, id, command, g7250_proto::mgmt::Status::Ok, &stats[..n]).unwrap();
+                mgmt.send_to(&out[..len], from).unwrap();
+            }
+        });
+        let mut s = Session::new(UdpSocket::bind("127.0.0.1:0").unwrap(), radio);
+        s.setup_gap = Duration::ZERO;
+        let before = s.rx_lost();
+        assert_eq!(before, Some(10));
+        s.start(Setup { hw_timer: true, ddc0_rate: Some(48), ddc0_hz: 7_100_000 }).unwrap();
+        let to = s.local_addr().unwrap();
+        // Packets 0 and 1, a retune skip of 2 (status clear), then 3 packets lost with bit 0.
+        ddc.send_to(&ddc0(0), to).unwrap();
+        ddc.send_to(&ddc0(1), to).unwrap();
+        ddc.send_to(&ddc0(4), to).unwrap();
+        status.send_to(&hp_status(0, 0), to).unwrap();
+        ddc.send_to(&ddc0(8), to).unwrap();
+        status.send_to(&hp_status(1, 1), to).unwrap();
+        ddc.send_to(&ddc0(9), to).unwrap();
+        status.send_to(&hp_status(2, 0), to).unwrap();
+        s.pump(Instant::now() + Duration::from_millis(300), &mut |_| {}).unwrap();
+        s.stop().unwrap();
+        assert_eq!((s.ddc_seq.planned_gaps, s.ddc_seq.planned_skipped), (1, 2));
+        assert_eq!((s.ddc_seq.unintended_gaps, s.ddc_seq.unintended_lost), (1, 3));
+        assert_eq!(s.rx_lost_line(before), "unintended DDC0 loss: 3 packets here, GET_STATS rx_lost +3 on the radio: agree");
+        answers.join().unwrap();
     }
 
     /// A late stream packet still in the socket at the next start is the old session's: counted

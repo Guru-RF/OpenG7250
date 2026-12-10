@@ -429,7 +429,9 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
   before the start and after the stop, and prints the radio's rise beside its own unintended
   count: "agree", or "differ by N" (the radio also counts losses outside the numbers this host
   saw). It judges nothing. JSON: `ddc_unintended_lost`, `ddc_planned_skipped`,
-  `rx_lost_before`, `rx_lost_after` and the gap counts.
+  `rx_lost_before`, `rx_lost_after` and the gap counts. `measure rx` (also in its result file,
+  as a `#` line) and `measure rxlevel` print the same line after their stop, from the session's
+  own count of every DDC0 packet it took, not only those of the capture blocks.
 - After a stop (B5.4, 0132): the radio may send stream packets for up to 100 ms after it
   receives the stop (DDC0, High Priority status, wideband, microphone). The stop reads the
   socket until 110 ms after it went out (10 ms on the way) and drops them without a word: no

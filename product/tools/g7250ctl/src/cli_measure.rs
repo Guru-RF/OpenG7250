@@ -768,7 +768,7 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
     //    and a pass, the stored set is written with the candidate (every other entry kept).
     let measured = rx_measure(policy, target, &params, a);
     let verdict = match &measured {
-        Ok((results, rf)) => Some(rx::evaluate(results, a.f0, a.delta, rf)),
+        Ok((results, rf, _)) => Some(rx::evaluate(results, a.f0, a.delta, rf)),
         Err(_) => None,
     };
     let keep = a.keep && verdict.as_ref().is_some_and(|v| v.pass);
@@ -783,13 +783,16 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
         None
     };
 
-    let (results, _) = measured.map_err(|e| (e.0, format!("{}; the stored calibration set is unchanged; the candidate stays in RAM until the next reset or calibration write (`g7250ctl restart ADDR --secret-file F` ends it)", e.1)))?;
+    let (results, _, rx_lost) = measured.map_err(|e| (e.0, format!("{}; the stored calibration set is unchanged; the candidate stays in RAM until the next reset or calibration write (`g7250ctl restart ADDR --secret-file F` ends it)", e.1)))?;
     let verdict = verdict.expect("measured");
     for l in &verdict.lines {
         println!("{l}");
     }
     let mut pass = verdict.pass;
     let mut lines = verdict.lines.clone();
+    // The radio's count of DDC0 loss beside this host's (0130); it judges nothing.
+    println!("{rx_lost}");
+    lines.push(rx_lost);
     if let Some(p) = previous {
         let (ok, l) = match rx::compare(&p, &results) {
             Ok(l) => (true, l),
@@ -816,10 +819,11 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
 /// The session part: the forward word idle with DDC0 off, then per rate: tune (the frame is
 /// written), check DDC0 runs, and capture the tone above and below, watching the forward word
 /// and TX_STATE throughout (1.2-a).
-fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) -> Result<(Vec<RateResult>, rx::RfWatch), (u8, String)> {
+fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) -> Result<(Vec<RateResult>, rx::RfWatch, String), (u8, String)> {
     let io = |e: std::io::Error| (exit::ERROR, e.to_string());
     let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     let mut s = target.session(sock)?;
+    let rx_lost_before = s.rx_lost();
     let mut rf = rx::RfWatch::default();
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: a.f0 }).map_err(io)?;
     rf.filled = g7250ctl::measure::capture::status_fill(&mut s).map_err(io)?.is_none_or(|f| f >> 5 & 1 == 1);
@@ -914,7 +918,7 @@ fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) 
     }
     s.stop().map_err(io)?;
     eprintln!("forward word: idle {}..{}, during the run {}..{}", rf.idle.min, rf.idle.max, rf.run.min, rf.run.max);
-    Ok((results, rf))
+    Ok((results, rf, s.rx_lost_line(rx_lost_before)))
 }
 
 struct PwrArgs<'a> {
@@ -1216,6 +1220,7 @@ fn rxlevel_cmd(policy: Policy, target: &Target, out: &std::path::Path, f0: u64, 
     let io = |e: std::io::Error| (exit::ERROR, e.to_string());
     let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     let mut s = target.session(sock)?;
+    let rx_lost_before = s.rx_lost();
     s.start(Setup { hw_timer: true, ddc0_rate: rates.first().copied(), ddc0_hz: f0 }).map_err(io)?;
     let mut say = |m: &str| {
         eprint!("{m}");
@@ -1233,6 +1238,8 @@ fn rxlevel_cmd(policy: Policy, target: &Target, out: &std::path::Path, f0: u64, 
     for l in rxlevel::summary(&rows) {
         println!("{l}");
     }
+    // The radio's count of DDC0 loss beside this host's (0130); it judges nothing.
+    println!("{}", s.rx_lost_line(rx_lost_before));
     println!("{} rows written to {}", rows.len(), out.display());
     Ok(exit::OK)
 }
