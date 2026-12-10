@@ -1141,17 +1141,25 @@ fn emu_ddc0_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     assert!(lib.contains("#[cfg(all(feature = \"emulator-fpga-bus\", feature = \"measurement\"))]\ncompile_error!("), "refused with measurement");
     assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "refused with emu-keys");
     let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
-    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).filter(|l| l.contains("emu-ddc0") || l.contains("emulator-fpga-bus")).collect();
+    // build.sh's code with its shell comments cut where the shell starts one (shell_code; fw's N1),
+    // and every line that names the build: the feature, its folder out-emu-ddc0, its target dirs and
+    // the variables holding them ($ed, $dout, $dea, $deb, $da, $db; fw's N2).
+    let all: Vec<&str> = build.lines().map(shell_code).collect();
+    const NAMES: [&str; 9] = ["emu-ddc0", "emulator-fpga-bus", "out-emu-ddc0", "\"$ed", "$dout", "$dea", "$deb", "\"$da", "\"$db"];
+    let code: Vec<&str> = all.iter().copied().filter(|l| NAMES.iter().any(|n| l.contains(n))).collect();
     assert!(code.iter().any(|l| l.contains("--features emu-ddc0 --target-dir target/emu-ddc0")), "build.sh builds it on its own");
+    // Such a line may read out/'s release images (to compare and to pair with the boot stage), and
+    // nothing else of out/: it never writes into out/ or its SHA256SUMS. Its own sums are
+    // out-emu-ddc0/'s, EMU-SHA256SUMS (spec b4b9290).
+    const READS: [&str; 3] = ["\"$out/g7250-app-a.elf\"", "\"$out/g7250-boot.bin\"", "\"$out/g7250-boot.elf\""];
     for l in &code {
-        // Its own sums are out-emu-ddc0/'s ($dout), never out/'s.
-        // Its own sums are out-emu-ddc0/'s ($dout), as EMU-SHA256SUMS, never out/'s SHA256SUMS.
-        assert!(!l.contains("$out") && !l.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS"), "build.sh puts emu-ddc0 into out/: {l}");
+        let rest = READS.iter().fold(l.to_string(), |r, x| r.replace(x, ""));
+        assert!(!rest.contains("$out") && !rest.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS"), "build.sh puts emu-ddc0 into out/: {l}");
     }
-    assert!(!build.lines().map(|l| l.split('#').next().unwrap()).any(|l| l.contains("$out") && l.contains("target/emu-ddc0")), "nothing of target/emu-ddc0 reaches out/");
+    assert!(!all.iter().any(|l| l.contains("$out") && l.contains("target/emu-ddc0")), "nothing of target/emu-ddc0 reaches out/");
     // Annex P "Emulator test builds" (spec b4b9290): each emulator folder's sums file is
     // EMU-SHA256SUMS, written in that folder only; no emulator folder holds a SHA256SUMS.
-    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).collect();
+    let code = all;
     for dir in ["$eout", "$dout"] {
         let sums: Vec<&&str> = code.iter().filter(|l| l.contains(&format!("(cd \"{dir}\" && shasum"))).collect();
         assert_eq!(sums.len(), 1, "one sums line for {dir}");

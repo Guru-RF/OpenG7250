@@ -55,9 +55,11 @@ pub struct RxCal {
 /// - H3: the model takes byte 23 bits 0-1 as the rate index, which `config_frame` writes;
 /// - H4: byte 0, bytes 9-18 and the tuning words are ignored by the model, so byte 0, bytes 9-18,
 ///   the other receive word and the word at offset 19 are 0 (the build's frame: byte 23 per H3,
-///   all other bytes 0: P-RX-2's own bytes, spec 2660af7). The DDC0 word at offset 1 is the
-///   host's (B3.8), as in every build, written again at each retune (T-B11-17 judges that path);
-///   the model records it and ignores it;
+///   all other bytes 0: P-RX-2's own bytes, spec 2660af7). The host's DDC0 tuning word (B3.8)
+///   goes to the offset this simulated P-RX-2 names, offset 1: the build's choice; on the radio
+///   P-RX-2 says which of offsets 1 and 5 is DDC0 ([HIS] HIS 80 F4-Q3; gate review 43 W1). It is
+///   written again at each retune (T-B11-17 judges that path); the model records it and ignores
+///   it;
 /// - H5: the first value of a sample is I, then Q, so no flag;
 /// - H6: no frame value transmits; byte 0 is 0, so the transmit enable is clear whatever it is.
 ///

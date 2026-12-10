@@ -290,6 +290,11 @@ pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(w, "trigger = test build only: app feature emu-keys (simulated board values and pin facts; keys only with the emulator's identity present)")?;
     writeln!(w, "release = no such feature and no path to it; never a measurement build; no image of it in out/ or SHA256SUMS")?;
     writeln!(w)?;
+    writeln!(w, "[emu_ddc0]")?;
+    writeln!(w, "# The emulator DDC0 build (0134 (a) item 1): its feature is the build's own, outside the network interface.")?;
+    writeln!(w, "trigger = test build only: app feature emu-ddc0 (the emulator bus permit and a simulated P-RX-2; the FPGA bus gate opens only with the emulator's identity present)")?;
+    writeln!(w, "release = no such feature and no path to it; never a measurement build; no image of it in out/ or SHA256SUMS")?;
+    writeln!(w)?;
     writeln!(w, "[c3_payload]")?;
     writeln!(w, "# {} bytes; an item of all ones is \"not tightened\" (the built-in value).", LIMITS_LEN)?;
     writeln!(w, "lost = 0  u8 (1 = C-3 lost)")?;
