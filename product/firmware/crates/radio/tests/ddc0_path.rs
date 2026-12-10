@@ -383,6 +383,62 @@ fn no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_the_first_pass_sends_n
     }
 }
 
+/// B11.7 (spec f4f38b4): a ring overflow that the key or unkey sequence's own clear discards (the
+/// key frame stopped the reader while the sequence held the net task, its settle) is a planned
+/// discard: no byte 30 bit [0], no rx_lost, the number still skips. The same overflow absorbed
+/// by any other clear (a frame write at a retune, the Idle path at a stop) stays an unintended
+/// loss: bit [0] and rx_lost, as the packets the lost samples would have filled.
+#[test]
+fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_loss_f4f38b4() {
+    // At 192 kS/s (4 per DRDY) the ring holds 64 DRDYs: 74 without a pass drop 10 (40 samples).
+    // Returns the number of the last packet sent before it.
+    let overflow = |r: &mut Radio| -> u32 {
+        r.stream(1);
+        r.tick();
+        assert!(!r.lost);
+        let last = r.take_out().last().map(|o| o.seq).expect("a packet before the overflow");
+        r.drdy(74);
+        last
+    };
+
+    // The key sequence's hold: armed, the key frame stops the reader (keyseq::write_key_frame),
+    // and the next pass clears the ring and restarts it.
+    let mut r = streaming();
+    let last = overflow(&mut r);
+    let before = r.d.rx_lost();
+    r.armed = true;
+    r.fake.reader_stop();
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 4, "the reader is back");
+    assert!(r.ring.is_empty());
+    assert!(!r.lost, "a planned discard: no byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), before, "and no rx_lost");
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!(out[0].first, first, "the next packet starts after the pause");
+    assert!(out[0].seq >= last + 2, "the number still skips: {last} then {}", out[0].seq);
+
+    // The same overflow, absorbed by a retune's frame write: an unintended loss.
+    let mut r = streaming();
+    overflow(&mut r);
+    let before = r.d.rx_lost();
+    r.cnc(A, CnC::HighPriority, &hp(true, W2));
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W2 }));
+    assert!(r.lost, "byte 30 bit [0] for the overflow");
+    assert_eq!(r.d.rx_lost(), before + 1, "40 lost samples: one packet's worth");
+
+    // And absorbed by the stop's clear (the Idle path): a loss too.
+    let mut r = streaming();
+    overflow(&mut r);
+    let before = r.d.rx_lost();
+    r.cnc(A, CnC::HighPriority, &hp(false, W1));
+    r.tick();
+    assert!(r.lost);
+    assert_eq!(r.d.rx_lost(), before + 1);
+}
+
 #[test]
 fn after_a_stop_the_reader_comes_back_without_a_new_frame() {
     // The engine streams at once when the frame in the FPGA is the set-up in force; the reader

@@ -259,6 +259,14 @@ impl Ddc0 {
         self.packer.reset();
     }
 
+    /// A ring overflow that a clear other than the key or unkey sequence's absorbs (a frame
+    /// write, the Idle path): still an unintended loss, byte 30 bit [0] (by the drop count in
+    /// [`Ddc0::pass`]) and rx_lost, as the packets the lost samples would have filled, rounded up
+    /// (B11.7, spec f4f38b4; f63c927). The skip itself comes with the frame's or the resume's.
+    fn absorbed_loss(&mut self, samples: usize) {
+        self.lost_packets = self.lost_packets.saturating_add(samples.div_ceil(SAMPLES) as u64);
+    }
+
     /// Table M-6 `rx_lost` (decision 0130): the packets an unintended loss took out of the
     /// sequence numbers since power-on (see `lost_packets`). Kept over a stop, a session end and a counter restart (B2.7 resets only the
     /// sequence number); 0 at every start, as the other counters of the table.
@@ -351,8 +359,9 @@ impl Ddc0 {
             Step::WriteFrame(w) => {
                 board.reader_stop();
                 // SAFETY: the caller is the only consumer.
-                let cleared = unsafe { ring.clear() };
-                self.frame_cleared(cleared);
+                let (waiting, absorbed) = unsafe { ring.clear_counted() };
+                self.frame_cleared(waiting + absorbed);
+                self.absorbed_loss(absorbed);
                 if board.write_frame(w) {
                     self.frame_written(w);
                     if let Some(i) = cal.rate_index(w.ksps) {
@@ -365,11 +374,12 @@ impl Ddc0 {
                     board.reader_stop();
                 }
                 // SAFETY: as above.
-                let cleared = unsafe { ring.clear() };
+                let (waiting, absorbed) = unsafe { ring.clear_counted() };
+                self.absorbed_loss(absorbed);
                 if want.is_some() {
                     // A new set-up waits for the safe state: what is cleared now is discarded at
                     // the host's command too, and counts when its frame is written.
-                    self.frame_cleared(cleared);
+                    self.frame_cleared(waiting + absorbed);
                 } else {
                     // DDC0 does not run (B6.7): nothing waits to be counted into a frame's skip.
                     self.discarded = 0;
@@ -388,8 +398,16 @@ impl Ddc0 {
                         // the Idle path, so no packet holds samples from both sides of the pause
                         // (B11.7; fw-m2's check of K1).
                         // SAFETY: the caller is the only consumer.
-                        let cleared = unsafe { ring.clear() };
-                        self.frame_cleared(cleared);
+                        let (waiting, absorbed) = unsafe { ring.clear_counted() };
+                        self.frame_cleared(waiting + absorbed);
+                        // A ring overflow while the key or unkey sequence held the net task (its
+                        // settle), which this clear of that sequence discards, is a planned
+                        // discard: no byte 30 bit [0] and no rx_lost; the number still skips
+                        // (B11.7, spec f4f38b4). The reader is off, so no DRDY drops meanwhile:
+                        // the drops seen up to now are this clear's.
+                        if absorbed > 0 {
+                            self.dropped_seen = ring.dropped();
+                        }
                         self.reader_was_off(fresh);
                         board.reader_start(samples_per_drdy(i));
                     }
@@ -820,6 +838,18 @@ impl<const N: usize> Ring<N> {
     /// # Safety
     /// As for `take`.
     pub unsafe fn clear(&self) -> usize {
+        // SAFETY: as for this function.
+        let (waiting, lost) = unsafe { self.clear_counted() };
+        waiting + lost
+    }
+
+    /// [`Ring::clear`], with the samples that waited and the samples lost among them apart: a
+    /// loss the clear absorbs is still a loss unless the clear is the key or unkey sequence's own
+    /// (B11.7, spec f4f38b4; [`Ddc0::pass`]).
+    ///
+    /// # Safety
+    /// As for `take`.
+    pub unsafe fn clear_counted(&self) -> (usize, usize) {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let head = self.head.load(Acquire);
         let waiting = (head + Self::SPAN - self.tail.load(Relaxed)) % Self::SPAN / SAMPLE_BYTES;
@@ -834,7 +864,7 @@ impl<const N: usize> Ring<N> {
         }
         self.gap_tail.store(gh, Release);
         let full = if self.gap_full.swap(false, Acquire) { self.gap_full_samples.swap(0, Relaxed) as usize } else { 0 };
-        waiting + lost + full
+        (waiting, lost + full)
     }
 }
 
