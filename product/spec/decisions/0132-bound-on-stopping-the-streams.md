@@ -35,6 +35,11 @@ includes the one-second watchdog itself.
 3. T-B6-14's text names the bound: no stream packet later than 100 ms after the stop; T-B5-08
    points to it.
 
+Note (2026-12-10, fw-m4's reading): the A2.4 packets to an old owner after a takeover (the three
+copies of the last `TX_ARM_STATE` and the repeated `TAKEOVER` notice, up to 5 s) are not
+"register pushes to the owner's destination": they go to a host that is no longer the owner, and
+A2.4 requires them. The 100 ms bound does not cut them short.
+
 ## Alternatives considered
 
 - (b) 250 ms, the bench's grace: looser than any stream needs.
