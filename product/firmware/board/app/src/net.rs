@@ -921,6 +921,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     server.network_up(Instant::now().as_millis());
     // A measurement build logs its kind and check 0.7's values once per start, for ctl's
     // preflight (provisional_rf::start_lines; FORBID text, never in a release).
+    // The emulator keying build names itself once per start (0129 (a) item 2: "its start log
+    // names it"), so a host and the log show which build runs.
+    #[cfg(feature = "emu-keys")]
+    {
+        println!("app: TEST emu-keys build: simulated board values and pin facts; keys only with the emulator's identity");
+        server.log.push(Instant::now().as_millis(), format_args!("TEST emu-keys build: simulated board values and pin facts; keys only with the emulator's identity"));
+    }
     #[cfg(feature = "measurement")]
     for l in g7250_radio::provisional_rf::start_lines() {
         println!("app: {}", l.as_str());

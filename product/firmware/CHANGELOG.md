@@ -232,6 +232,13 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
   the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
   Reached only with complete pin facts: never in a release or measurement build.
+- The emulator keying build's marks (0129 (a) item 2; S2-6, step B4): header byte 30 `marks`, bit 0
+  `MARK_TEST_IMAGE`, set at compile time by the emu-keys app alone (`IMAGE_MARKS`; the image CRC
+  covers it); g7250-imgtool refuses a marked image for a first install and a package
+  (`not_a_test_image`); its start line "TEST emu-keys build: ..." is printed and logged once, and
+  "emu-keys build:" joins `NOT_RELEASE` and check-no-test-text.py's FORBID; discovery byte 23 is
+  set as for a measurement build. build.sh checks the emu-keys image is refused, by text and by
+  its mark, in its own target dir.
 - The key sequence over passes (fw's F2 on 70b03154, fw-m2's B-2; as the unkey since F3):
   `keyseq::KeyRun` takes the checks, `pins_out`, `BiasAndChainA` and `TrAndRxAttenuator` at once
   and the rest once the settle (`key_settle_us`) has passed, at a later pass; the net task never

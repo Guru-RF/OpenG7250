@@ -535,8 +535,13 @@ const SLOT_RANGE: Range = SLOT.range();
 
 #[unsafe(link_section = ".image_header")]
 #[used]
-static HEADER: [u8; header::HEADER_LEN] =
-    header::to_bytes(&Header::unsealed(Kind::Application, SLOT_RANGE.start, FW_VERSION, FW_BETA, env!("G7250_REV")));
+static HEADER: [u8; header::HEADER_LEN] = header::to_bytes(
+    &Header::unsealed(Kind::Application, SLOT_RANGE.start, FW_VERSION, FW_BETA, env!("G7250_REV")).with_marks(IMAGE_MARKS),
+);
+
+/// The header's marks: the emulator keying build marks its image a test image (0129 (a) item 2),
+/// set here at compile time so no sealing step can leave it out; every other build: none.
+const IMAGE_MARKS: u8 = if cfg!(feature = "emu-keys") { header::MARK_TEST_IMAGE } else { 0 };
 
 /// The watchdog is refreshed from its own task, so a stalled executor resets the MCU.
 const WDG_PET: Duration = Duration::from_millis(250);
@@ -752,7 +757,7 @@ async fn main(spawner: Spawner) {
 
     // Discovery byte 23 (B3.5): non-zero on a beta build, and on a measurement build whatever
     // FW_BETA (0105 addendum: byte 23 and the start lines show a measurement build).
-    let id = g7250_proto::discovery::Identity { mac: [0; 6], fw_major: FW_MAJOR, fw_minor: FW_MINOR, beta: FW_BETA || cfg!(feature = "measurement"), num_ddc: 1 };
+    let id = g7250_proto::discovery::Identity { mac: [0; 6], fw_major: FW_MAJOR, fw_minor: FW_MINOR, beta: FW_BETA || cfg!(feature = "measurement") || cfg!(feature = "emu-keys"), num_ddc: 1 };
     let pins = net::NetPins { spi: p.SPI6, sck: p.PG13, mosi: p.PG14, miso: p.PG12, cs: p.PG15, rst: p.PB5, rx_dma: p.BDMA_CH0, tx_dma: p.BDMA_CH1, int: p.PC13, int_exti: p.EXTI13 };
     // In a static, not in the network task's future (once.rs; board/check-stack.py).
     static MGMT: once::Once<mgmt_init::MgmtInit> = once::Once::new();

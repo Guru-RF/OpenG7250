@@ -179,6 +179,23 @@ echo "== check build: the emulator keying build (0129 (a); never a release, noth
 # Simulated board values and pin facts; keys only with the emulator's identity present. Built as
 # a check only, in its own target dir; no image of it goes into out/ or SHA256SUMS.
 (cd board && cargo build --release -p g7250-app --features emu-keys --target-dir target/emu-keys)
+# Its image carries the TEST mark and its start line (0129 (a) item 2), and its header marks it a
+# test image: the product text check refuses it, and the first-install tool refuses it for its
+# header mark. Sealed in its own target dir; nothing of it goes into out/.
+ek=board/target/emu-keys/thumbv7em-none-eabihf/release/g7250-app
+python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$ek"
+$tool seal app-a "$ek" --bin "$ek.bin"
+if $tool first-install "$ek.fi" "$out/g7250-boot.bin" "$ek.bin" > "$ek.fi.txt" 2>&1; then
+  echo "the first-install tool takes the test-marked image" >&2
+  exit 1
+fi
+if ! grep -q "marks it a test image" "$ek.fi.txt"; then
+  cat "$ek.fi.txt" >&2
+  echo "the first-install tool refused the test-marked image for another reason than its header mark" >&2
+  exit 1
+fi
+rm -f "$ek.fi" "$ek.fi.txt"
+echo "emu-keys: its image is marked a test image and refused for a first install, as expected"
 
 echo "== F1 test image (HIS 90 step 4; never a product image; on no radio without ON8ST's go at F1)"
 # Built on its own (target/f1): its cortex-m-rt has no set-vtor, and building it with the other

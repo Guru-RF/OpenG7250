@@ -653,7 +653,8 @@ fn a_measurement_build_reads_non_zero_in_discovery_byte_23_whatever_fw_beta() {
     // (proto discovery.rs), set once, in main.rs: a release with FW_BETA false must still give a
     // measurement build a non-zero byte 23.
     let src = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
-    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\"),"), "byte 23 from FW_BETA or the measurement feature");
+    // The emulator keying build too (0129 (a) item 2: a host shows which build runs).
+    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\") || cfg!(feature = \"emu-keys\"),"), "byte 23 from FW_BETA, the measurement feature or the emulator keying build");
     assert_eq!(src.matches("discovery::Identity {").count(), 1, "one discovery identity");
     for e in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
         let f = e.unwrap().path();
@@ -1101,4 +1102,25 @@ fn release_and_measurement_builds_keep_both_main_rs_locks_only_emu_keys_replaces
     assert!(keyseq.contains("pubusecrate::facts_in_force::IN_FORCE;"));
     let freeze: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/freeze.rs")).unwrap().split_whitespace().collect();
     assert!(freeze.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstBUILD_HOLDS:&[&str]=&[];"), "a release holds no part of the rule");
+}
+
+#[test]
+fn only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_start_0129() {
+    // 0129 (a) item 2: the emulator keying build's image header marks it a test image, and its
+    // start log names it. The mark is set at compile time from the feature alone (IMAGE_MARKS), the
+    // boot stage never sets it, and only the header, the image tool and the app name it.
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(main_rs.contains("constIMAGE_MARKS:u8=ifcfg!(feature=\"emu-keys\"){header::MARK_TEST_IMAGE}else{0};"), "the mark from the feature alone");
+    assert!(main_rs.contains(".with_marks(IMAGE_MARKS),"), "the app's header carries it");
+    let boot: String = std::fs::read_to_string(firmware_root().join("board/boot/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(!boot.contains("with_marks") && !boot.contains("MARK_TEST_IMAGE"), "the boot stage is never a test image");
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("MARK_TEST_IMAGE") || code.contains("with_marks(") {
+            assert!(path.ends_with("crates/layout/src/header.rs") || path.ends_with("board/app/src/main.rs"), "{} marks an image: {code}", f.display());
+        }
+    }
+    let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("#[cfg(feature=\"emu-keys\")]{println!(\"app:TESTemu-keysbuild:"), "the start line, printed");
+    assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-keysbuild:"), "and logged");
 }
