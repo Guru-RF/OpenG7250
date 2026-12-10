@@ -334,6 +334,55 @@ fn a_stop_ends_ddc0_and_a_restart_starts_its_counter_at_zero() {
     assert_eq!((out[0].seq, out[0].first), (0, first), "counter from 0, no sample from before the stop");
 }
 
+/// Decision 0132 (B5.4 "Bound on the stop"; T-B6-14, T-B5-08): no DDC0 packet later than 100 ms
+/// after the stop. The firmware's longest path from the stop's receipt to its last DDC0 packet:
+/// the stop waits in the 1027 socket at most until the next check of 1027 (at least every 2 ms
+/// while a session runs, B2.3 "High Priority bursts", 0054; GET_STATS hp_gap_max_us), and the
+/// session ends inside that read, before any later send. So the first pass after it sends
+/// nothing: not the partial packet, and not the samples still waiting in the ring, whatever their
+/// number. No sample is counted lost either (rx_lost, 0130, f63c927). The same holds when the
+/// watchdog's standby or a link loss ends the session (B5.6, B5.8): the session tick that ends it
+/// runs before the pass. The board sends a DDC0 packet only to `Session::owner`, which the end
+/// clears at once.
+#[test]
+fn no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_the_first_pass_sends_nothing_0132() {
+    use g7250_radio::session::EndReason;
+    for end in [EndReason::Stop, EndReason::Watchdog, EndReason::LinkDown] {
+        let mut r = streaming();
+        r.stream(2);
+        r.take_out();
+        // A partial packet in the packer and a full packet's worth waiting in the ring.
+        r.drdy(30);
+        r.tick();
+        r.drdy(62);
+        assert!(r.ring.len() / SAMPLE_BYTES >= SAMPLES, "{end:?}: a whole packet waits");
+        let lost_before = r.d.rx_lost();
+        let ev = match end {
+            EndReason::Stop => r.cnc(A, CnC::HighPriority, &hp(false, W1)),
+            _ => {
+                r.now += 1_100;
+                let e = r.s.tick(r.now, true, end != EndReason::LinkDown).expect("the session ends");
+                r.d.session_event(&e);
+                vec![e]
+            }
+        };
+        assert!(matches!(ev.as_slice(), [Event::Ended { reason, .. }] if *reason == end), "{end:?}: {ev:?}");
+        assert_eq!((r.s.owner(), r.s.register_destination()), (None, None), "{end:?}: no destination left for a stream or a push");
+        // The first pass after the end, with a DRDY still coming: nothing goes out (the rig's send
+        // would panic without an owner), and the reader is off.
+        r.drdy(1);
+        r.tick();
+        assert!(r.take_out().is_empty(), "{end:?}: no packet after the end");
+        assert_eq!(r.fake.per_drdy, 0, "{end:?}: the reader is off");
+        assert!(r.ring.is_empty(), "{end:?}: the waiting samples are discarded");
+        r.drdy(200);
+        r.tick();
+        assert!(r.take_out().is_empty(), "{end:?}: and none later");
+        assert!(!r.lost, "{end:?}: a stop is no loss (no byte 30 bit 0)");
+        assert_eq!(r.d.rx_lost(), lost_before, "{end:?}: nor a count in rx_lost");
+    }
+}
+
 #[test]
 fn after_a_stop_the_reader_comes_back_without_a_new_frame() {
     // The engine streams at once when the frame in the FPGA is the set-up in force; the reader
