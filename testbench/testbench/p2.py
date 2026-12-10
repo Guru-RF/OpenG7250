@@ -595,6 +595,25 @@ def radio_pause(s: float):
         time.sleep(min(0.02, s - w) if w < s else 0.02)
 
 
+LOSS_FLAG_WAIT_S = 1.0  # at most this long (radio time) for the status packet that carries a forced loss's flag
+
+
+def loss_flagged(got) -> bool:
+    """A High Priority status packet with byte 30 bit [0] (B11.7's unintended loss) among recv() tuples."""
+    return any(p == PORT_DDC and len(d) > 30 and d[30] & 1 for p, d, _ in got)
+
+
+def take_loss_flag(h: "Host", got, limit_s: float = LOSS_FLAG_WAIT_S) -> list:
+    """After a forced loss: the session kept (recv_alive) until a status packet carrying byte 30 bit [0] has come,
+    or limit_s, so the flag is taken in this session and cannot reach the next test's first status packet, whatever
+    the firmware does with a flag left at a stop (fw-m4's F1, 10 Dec). The datagrams received meanwhile."""
+    more: list = []
+    e = Elapsed(limit_s)
+    while not loss_flagged(got + more) and e.more():
+        more += h.recv_alive(0.05)
+    return more
+
+
 STOP_BOUND_S = 0.1  # B5.4 "Bound on the stop" (0132): no stream packet later than 100 ms after the stop is received
 DELIVERY_S = 0.01  # the way from the radio to the host's socket: a packet sent at the bound arrives up to this much later
 

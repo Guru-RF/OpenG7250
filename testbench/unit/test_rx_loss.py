@@ -16,13 +16,17 @@ class Skipped(unittest.TestCase):
 
 
 class H:
-    def __init__(self, seqs):
-        self.seqs = seqs
+    def __init__(self, seqs, flag_after=0):
+        self.seqs, self.flag_after, self.calls = seqs, flag_after, 0
 
     def recv_alive(self, s, port=None):
-        if port == p2.PORT_DDC0:
-            return [(p2.PORT_DDC0, struct.pack(">I", n) + bytes(4), 0.0) for n in self.seqs]
-        return []
+        """The forced window: its DDC0 packets; then status packets, byte 30 bit [0] from call flag_after on."""
+        self.calls += 1
+        status = [(p2.PORT_DDC, bytes(30) + bytes([1 if self.calls > self.flag_after else 0]) + bytes(29), 0.0)]
+        if self.calls == 2:  # the window after the fixture
+            return [(p2.PORT_DDC0, struct.pack(">I", n) + bytes(4), 0.0) for n in self.seqs] + \
+                (status if self.flag_after <= 1 else [])
+        return status
 
 
 class Forced(unittest.TestCase):
@@ -47,6 +51,70 @@ class Forced(unittest.TestCase):
     def test_without_the_fixture_a_part(self):
         ctx = self.go([], {}, {}, [], lambda n: {})
         self.assertEqual((ctx.checks, len(ctx.parts)), ([], 1))
+
+
+class LossFlag(unittest.TestCase):
+    """fw-m4 F1: after a forced loss the session is kept until the status packet carrying byte 30 bit [0] has come,
+    so the flag cannot reach the next test's first status packet."""
+
+    def test_waits_for_the_flagged_status(self):
+        h = H([1, 3], flag_after=4)
+        more = p2.take_loss_flag(h, [], limit_s=5)
+        self.assertTrue(p2.loss_flagged(more))
+        self.assertEqual(h.calls, 5)
+
+    def test_no_wait_when_already_in_the_window(self):
+        h = H([1, 3])
+        got = [(p2.PORT_DDC, bytes(30) + b"\x01" + bytes(29), 0.0)]
+        self.assertEqual(p2.take_loss_flag(h, got), [])
+        self.assertEqual(h.calls, 0)
+
+    def test_forced_takes_the_flag_before_the_counters(self):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rx.overrun"]})
+        h = H([1, 2, 4], flag_after=3)
+        vals = iter([{"rx_lost": 0, "rx_late": 0}, {"rx_lost": 1, "rx_late": 0}])
+        with mock.patch.object(R, "counters", lambda ctx: next(vals)), mock.patch.object(ctx, "fixture", lambda *a, **k: {}):
+            R.forced(ctx, h, "case", "rx.overrun", {"ms": 50}, lambda n: {"rx_lost": n, "rx_late": 0})
+        self.assertGreaterEqual(h.calls, 4)  # the window, then status until the flagged one, then 0.1 s
+        self.assertEqual([c["ok"] for c in ctx.checks], [True])
+
+
+class T_B11_05(unittest.TestCase):
+    def test_the_flag_taken_before_the_stop(self):
+        from testbench import t_b5_more as B
+        order = []
+
+        class Host5:
+            def __init__(self, *a):
+                self.n = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def start(self):
+                order.append("start")
+
+            def recv(self, s, port=None):
+                order.append("recv")
+                return [(p2.PORT_DDC0, struct.pack(">I", n) + bytes(1440), 0.0) for n in (1, 2, 5)] + \
+                    [(p2.PORT_DDC, bytes(60), 0.0)]  # the window: the gap, no flag yet
+
+            def recv_alive(self, s, port=None):
+                order.append("alive")
+                self.n += 1
+                return [(p2.PORT_DDC, bytes(30) + bytes([self.n >= 2]) + bytes(29), 0.0)]
+
+            def stop(self):
+                order.append("stop")
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rx.overrun"]})
+        with mock.patch.object(B, "Host", Host5), mock.patch.object(p2, "ddc0_offered", lambda c, h: True), \
+                mock.patch.object(ctx, "fixture", lambda *a, **k: {}):
+            B.t_b11_05(ctx)
+        self.assertEqual(order[-3:], ["alive", "alive", "stop"])
+        self.assertEqual([c["ok"] for c in ctx.checks], [True, True, True])
 
 
 class Registered(unittest.TestCase):

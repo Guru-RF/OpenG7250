@@ -900,13 +900,14 @@ def t_b11_05(ctx: Ctx):
     if "rx.overrun" not in ctx.endpoint.get("fixtures", []):
         from .core import PartSkip
         raise PartSkip("a forced RX overrun: needs rx.overrun (emulator, the emu-ddc0 build) or the radio under load")
-    from .p2 import need_ddc0
+    from .p2 import need_ddc0, take_loss_flag
     with Host(ctx.net) as h:
         need_ddc0(ctx, h, emu_build=True)  # rx.overrun answers ok false with no DDC0 socket open
         h.start()
         h.recv(0.1)
         ctx.fixture("rx.overrun", ms=50)
         got = h.recv(0.5)
+        got += take_loss_flag(h, got)  # the flag taken in this session before the stop (fw-m4 F1)
         dd = [d for p, d, _ in got if p == PORT_DDC0]
         st = [d for p, d, _ in got if p == PORT_DDC]
         ctx.check("only whole DDC0 packets (1444 bytes)", all(len(d) == 1444 for d in dd), f"{len(dd)} packets")

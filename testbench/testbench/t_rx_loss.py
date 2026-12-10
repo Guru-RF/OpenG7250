@@ -13,7 +13,8 @@ GPL-3.0-or-later, (c) 2026 ON8ST.
 from __future__ import annotations
 
 from .core import Ctx, test
-from .p2 import PORT_DDC, PORT_DDC0, PORT_HP, Host, ddc_specific, high_priority, need_ddc0, need_record, wait_reachable
+from .p2 import (PORT_DDC, PORT_DDC0, PORT_HP, Host, ddc_specific, high_priority, need_ddc0, need_record, take_loss_flag,
+                 wait_reachable)
 
 LISTEN_S = 0.6
 
@@ -46,7 +47,9 @@ def forced(ctx, h: Host, label: str, fixture: str, args: dict, want) -> None:
     c0 = counters(ctx)
     h.recv_alive(0.1)
     ctx.fixture(fixture, **args)
-    n = skipped(seqs_of(h.recv_alive(LISTEN_S, PORT_DDC0)))
+    got = h.recv_alive(LISTEN_S)
+    n = skipped(seqs_of(got))
+    take_loss_flag(h, got)  # byte 30 bit [0] taken in this session, not the next test's (fw-m4 F1)
     h.recv_alive(0.1)
     ctx.eq(f"{label}: rx_lost and rx_late raised as B11.7 counts ({n} packets skipped in the sequence numbers)",
            delta(c0, counters(ctx)), want(n))
