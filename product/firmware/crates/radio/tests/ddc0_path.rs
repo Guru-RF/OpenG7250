@@ -481,6 +481,72 @@ fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_los
     assert_eq!(r.fake.hold, None);
 }
 
+/// DDC0 during a key sequence that runs over passes (fw-m3's 1f205077: no spin in the net task;
+/// fw-m4's settle note, part 2). While armed the pass writes no frame (rf_safe false), and over
+/// a settle's length of passes the ring drains as usual: no loss, consecutive numbers. The key
+/// frame then stops the reader; the next pass discards the ring and the partial packet and skips
+/// at least one number without byte 30 bit [0] and without rx_lost (B11.7, spec 7421728,
+/// f4f38b4). A stalled pass during the hold that overruns the ring before the key frame's clear is
+/// a slow pass, not the hold's own discard: the hold's mark was taken by the first pass after it,
+/// so the overflow is bit [0] and rx_lost (fw-m2's P1).
+#[test]
+fn ddc0_during_a_key_sequence_over_passes_drains_then_skips_once_at_the_key_frame() {
+    let hold_then_settle = |r: &mut Radio| -> u32 {
+        r.stream(1);
+        r.tick();
+        let last = r.take_out().last().map(|o| o.seq).expect("a packet before the key");
+        r.armed = true;
+        // BiasAndChainA: rx::hold_begins (nothing lost yet).
+        r.fake.hold = Some(unsafe { r.ring.lost_waiting() });
+        last
+    };
+
+    let mut r = streaming();
+    let last = hold_then_settle(&mut r);
+    let frames = r.fake.frames.len();
+    let lost_before = r.d.rx_lost();
+    // The settle over passes: 40 passes of 16 DRDYs (about 13 ms at 48 kHz), each with its pass.
+    for _ in 0..40 {
+        r.drdy(16);
+        r.tick();
+    }
+    let out = r.take_out();
+    assert!(!out.is_empty());
+    for (k, o) in out.iter().enumerate() {
+        assert_eq!(o.seq, last + 1 + k as u32, "consecutive numbers while the key sequence runs over passes");
+    }
+    assert!(!r.lost, "no loss during the settle");
+    assert_eq!(r.fake.frames.len(), frames, "no frame write while armed (rf_safe false)");
+    // The key frame (keyseq::write_key_frame, FpgaTxEnable): the reader stopped and left off.
+    let before_key = out.last().unwrap().seq;
+    r.drdy(10);
+    r.fake.reader_stop();
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 4, "the pass restarts the reader");
+    assert!(r.ring.is_empty());
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!(out[0].first, first, "the next packet starts after the key frame's pause");
+    assert!(out[0].seq >= before_key + 2, "at least one number skipped: {before_key} then {}", out[0].seq);
+    assert!(!r.lost, "a planned discard: no byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), lost_before, "and no rx_lost");
+
+    // The twin: one stalled pass during the hold overruns the ring (64 DRDYs fit, 10 dropped: 40
+    // samples) right before the key frame's clear.
+    let mut r = streaming();
+    hold_then_settle(&mut r);
+    r.drdy(16);
+    r.tick();
+    assert_eq!(r.fake.hold, None, "the mark was taken by the first pass after it");
+    let lost_before = r.d.rx_lost();
+    r.drdy(74);
+    r.fake.reader_stop();
+    r.tick();
+    assert!(r.lost, "a slow pass's overflow: byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), lost_before + 1, "and rx_lost, one packet's worth");
+}
+
 #[test]
 fn after_a_stop_the_reader_comes_back_without_a_new_frame() {
     // The engine streams at once when the frame in the FPGA is the set-up in force; the reader
