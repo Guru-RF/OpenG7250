@@ -6,7 +6,8 @@ SPI2 (as product runs load it) and, in the bench agent's place on SPI1, a stub t
   value: 600}; channel 8 value 0 gives {kind: "pa_dac", channel: 8, value: 0};
 - bytes with no LD edge give no event;
 - the DAC reset line going low gives {kind: "pa_dac_reset"};
-- the plant's own state follows (GetDacWord 2 = 600 before the reset).
+- the plant's own state follows (GetDacWord 2 = 600 before the reset);
+- each pa_dac event also carries raw, the two bytes as shifted in (four hex digits, since 5bd93089).
 Skips (named) without the pinned Renode.
 
   python3 tests/baseline/pa_dac_trace_check.py
@@ -85,9 +86,13 @@ with tempfile.TemporaryDirectory() as d:
     except subprocess.TimeoutExpired:
         out = ""
 m = re.search(r"EVENTS\[(.*?)\]", out)
-ev = m.group(1).split("|") if m and m.group(1) else []
+ev_raw = m.group(1).split("|") if m and m.group(1) else []
+# raw (since 5bd93089, tb): the two bytes as shifted in, four hex digits; checked here, then left out of the comparisons
+raws = [re.search(r', "raw": "([0-9A-F]{4})"', e) for e in ev_raw if '"kind": "pa_dac",' in e]
+ev = [re.sub(r', "raw": "[0-9A-F]{4}"', "", e) for e in ev_raw]
 w2 = re.search(r"MARK word2\s+(\S+)", out)
 check("the stub got the events", m is not None, out[-600:])
+check("each pa_dac event carries raw, four hex digits", raws and all(raws), ev_raw)
 check("channel 2 value 600 latched: one pa_dac event", '"kind": "pa_dac", "channel": 2, "value": 600' in ev, ev)
 check("channel 8 value 0 latched: one pa_dac event", '"kind": "pa_dac", "channel": 8, "value": 0' in ev, ev)
 check("bytes with no LD edge: no event", not any('"channel": 7' in e for e in ev), ev)
