@@ -2727,7 +2727,11 @@ B4.4 **When the record is sent** (0003 §2):
    tracks this limit for at least 4 destinations; a destination it does not track, while every
    tracked one had an unasked record less than 1 s before, is treated as if it had one too: the
    record is left out and the host reads it with `CAP_REQUEST`; a tracked entry older than 1 s is
-   free for a new destination (0133). A
+   free for a new destination (0133). The radio MAY in addition keep one shared entry for the
+   destinations it does not track, as A1.10's shared window: then one of them gets the record if
+   no untracked destination had one less than 1 s before, so at most one record per second goes
+   to all of them together. Either way a record left out is not sent later, and each destination
+   gets at most one per second (T-B4-15). A
    `CAP_REQUEST` answer never suppresses it and it uses up no `CAP_REQUEST` allowance, so a
    host that reads the record before its run bit (B5.1 step 2) still gets the unasked record at
    its session start (0022 §49; §73 item 8). A General packet while no session runs (set-up

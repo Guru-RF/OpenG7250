@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B4.4 item 2 and 0133: at least 4 tracked destinations stays the floor; the radio may add one
+  shared entry for the untracked ones (at most one record per second to all of them together);
+  a record left out is not sent later; each destination at most once per second (fw-m2's U1 on
+  4b00083e) (2026-12-10).
 - B11.7: "holds the reading off" means the key or unkey sequence itself has stopped the reading;
   an overflow while the reading still runs, a slow pass during the settle included, is an
   unintended loss (byte 30 bit [0], `rx_lost`) (fw-m4's reading of f4f38b4 with fw-m3 1f205077)
