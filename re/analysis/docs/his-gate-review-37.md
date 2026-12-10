@@ -64,3 +64,20 @@ changes:
    second point.
 
 **6d007427: finding W1. Not cleared as a HIS change.**
+
+## Diff check of the revision, d3da8b9e
+
+Emu reset his/next-emu-ddc0 to 27a96e7a. 6d007427 was never pushed. The
+new commit is d3da8b9ed5d23a80dc83e57c78cdd262754d404b, with the on8st
+noreply address as author and committer. It adds 5 lines to HIS 80: a short
+section "The emulator's FPGA model (0134)", with one pointer to re/emu,
+"not the radio and changes no tag above". There is no file name, no commit
+and no bit field. The diff is in `.work/clean-room/r37/revised.diff`.
+
+W1 is fixed as proposed. H1 to H6 move to re/emu `docs/FPGA-model-notes.md`
+on the RE side, where the model file and the commit belong. A product-side
+copy in 0134's spec text is the coordinator's call. If it is made, it must
+come from the cleared review 36 answers. Its H3 wording, the model's bit
+field, then needs to say plainly that it is the model's.
+
+**d3da8b9e: CLEARED.**
