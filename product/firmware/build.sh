@@ -35,19 +35,26 @@ cd "$here"
 # merged boot-plus-slot-A ELF for the emulator, its own BUILD.txt (marker emu_keys_build: true)
 # and its own SHA256SUMS: the image checks of out/ on both, each refused as a product image (TEST
 # text) and for a first install (its header mark). Reproducible as out/ (--repro).
+#
+# --emu-ddc0-image (also G7250_EMU_DDC0_IMAGE=1): likewise the emulator DDC0 build (0134 (a); never
+# a release, never in out/ or its SHA256SUMS) for both slots in out-emu-ddc0/, with a merged
+# boot-plus-slot-A ELF, its own BUILD.txt (marker emu_ddc0_build: true) and its own SHA256SUMS.
 repro=0
 for a in "$@"; do
   case "$a" in
     --repro) repro=1 ;;
     --measurement-image) G7250_MEASUREMENT_IMAGE=1 ;;
     --emu-keys-image) G7250_EMU_KEYS_IMAGE=1 ;;
-    *) echo "build.sh: unknown argument $a (--repro, --measurement-image, --emu-keys-image)" >&2; exit 2 ;;
+    --emu-ddc0-image) G7250_EMU_DDC0_IMAGE=1 ;;
+    *) echo "build.sh: unknown argument $a (--repro, --measurement-image, --emu-keys-image, --emu-ddc0-image)" >&2; exit 2 ;;
   esac
 done
 G7250_MEASUREMENT_IMAGE=${G7250_MEASUREMENT_IMAGE:-0}
 export G7250_MEASUREMENT_IMAGE
 G7250_EMU_KEYS_IMAGE=${G7250_EMU_KEYS_IMAGE:-0}
 export G7250_EMU_KEYS_IMAGE
+G7250_EMU_DDC0_IMAGE=${G7250_EMU_DDC0_IMAGE:-0}
+export G7250_EMU_DDC0_IMAGE
 if [ "$repro" = 1 ]; then
   if [ -n "$(git status --porcelain --untracked-files=no -- . 2>/dev/null)" ]; then
     echo "build.sh --repro builds the committed tree: commit or stash the changes to tracked files in $here first" >&2
@@ -68,7 +75,7 @@ if [ "$repro" = 1 ]; then
   echo "== --repro: building $rev in $dir"
   # The copy has no .git: the revision comes from here.
   G7250_REV="$rev" G7250_REPRO=1 sh "$dir/${prefix}build.sh"
-  rm -rf "$here/out" "$here/out-measurement" "$here/out-emu-keys"
+  rm -rf "$here/out" "$here/out-measurement" "$here/out-emu-keys" "$here/out-emu-ddc0"
   cp -R "$dir/${prefix}out" "$here/out"
   echo "== --repro: out/ copied back to $here/out"
   if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
@@ -78,6 +85,10 @@ if [ "$repro" = 1 ]; then
   if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
     cp -R "$dir/${prefix}out-emu-keys" "$here/out-emu-keys"
     echo "== --repro: out-emu-keys/ copied back to $here/out-emu-keys"
+  fi
+  if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
+    cp -R "$dir/${prefix}out-emu-ddc0" "$here/out-emu-ddc0"
+    echo "== --repro: out-emu-ddc0/ copied back to $here/out-emu-ddc0"
   fi
   exit 0
 fi
@@ -272,9 +283,80 @@ fi
 
 echo "== check build: the emulator DDC0 build (0134 (a); never a release, nothing of it in out/)"
 # The emulator bus permit only while the emulator's identity is present, read in the bus path; the
-# FPGA DUC closed. Built as a check only, in its own target dir; no image of it goes into out/ or
-# SHA256SUMS.
+# FPGA DUC closed. Built as a check in its own target dir; no image of it goes into out/ or
+# SHA256SUMS. As emu-keys: the TEST mark and its start line, and a header that marks it a test
+# image, so the product text check and the first-install tool refuse it.
 (cd board && cargo build --release -p g7250-app --features emu-ddc0 --target-dir target/emu-ddc0)
+ed=board/target/emu-ddc0/thumbv7em-none-eabihf/release/g7250-app
+python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$ed"
+$tool seal app-a "$ed" --bin "$ed.bin"
+if $tool first-install "$ed.fi" "$out/g7250-boot.bin" "$ed.bin" > "$ed.fi.txt" 2>&1; then
+  echo "the first-install tool takes the emu-ddc0 image" >&2
+  exit 1
+fi
+if ! grep -q "marks it a test image" "$ed.fi.txt"; then
+  cat "$ed.fi.txt" >&2
+  echo "the first-install tool refused the emu-ddc0 image for another reason than its header mark" >&2
+  exit 1
+fi
+rm -f "$ed.fi" "$ed.fi.txt"
+echo "emu-ddc0: its image is marked a test image and refused for a first install, as expected"
+dout="$here/out-emu-ddc0"
+rm -rf "$dout"
+if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
+  echo "== emulator DDC0 images (0134 (a); never a release): out-emu-ddc0/, both slots"
+  mkdir -p "$dout"
+  (cd board && cargo build --release -p g7250-app --features emu-ddc0,slot-b --target-dir target/emu-ddc0-slot-b)
+  da=g7250-app-a-emu-ddc0
+  db=g7250-app-b-emu-ddc0
+  dea="$dout/$da.elf"
+  deb="$dout/$db.elf"
+  cp "$ed" "$dea"
+  cp board/target/emu-ddc0-slot-b/thumbv7em-none-eabihf/release/g7250-app "$deb"
+  cp "$out/g7250-boot.elf" "$dout/g7250-boot.elf"
+  sh board/check-ramfunc.sh "$dea"
+  sh board/check-ramfunc.sh "$deb"
+  python3 board/check-faultmask.py "$dout/g7250-boot.elf" "$dea" "$deb"
+  python3 board/check-kept-ram.py "$dout/g7250-boot.elf" "$dea" "$deb"
+  python3 board/check-stack.py "$dout/g7250-boot.elf" "$dea" "$deb"
+  python3 board/check-dtcm.py 12288 "$dea" "$deb"
+  python3 board/check-fault-vectors.py "$dout/g7250-boot.elf" "$dea" "$deb"
+  python3 board/check-safe-margin.py --reset "$dout/g7250-boot.elf" --fault "$dout/g7250-boot.elf" "$dea" "$deb"
+  # The product check refuses each (the TEST mark and "emu-ddc0 build:").
+  for m in "$dea" "$deb"; do
+    if python3 board/check-no-test-text.py "$m" > "$dout/no-test-text.txt" 2>&1; then
+      echo "$m: the product image check takes the emulator DDC0 image" >&2
+      exit 1
+    fi
+    echo "check-no-test-text: $(basename "$m") is refused as a product image, as expected"
+  done
+  rm -f "$dout/no-test-text.txt"
+  $tool seal app-a "$dea" --bin "$dout/$da.bin"
+  $tool seal app-b "$deb" --bin "$dout/$db.bin"
+  $tool check app-a "$dea"
+  $tool check app-b "$deb"
+  # Boot stage plus slot A, for the emulator.
+  $tool merge "$dout/merged-emu-ddc0.elf" "$dout/g7250-boot.elf" "$dea"
+  (cd "$dout" && python3 "$here/board/check-size.py" boot g7250-boot.elf app "$da.elf" app "$db.elf" > size.txt) || { cat "$dout/size.txt"; exit 1; }
+  cat "$dout/size.txt"
+  {
+    echo "G7250 EMULATOR DDC0 images (0134 (a)): never a release, never on a radio. The emulator bus"
+    echo "permit and a simulated P-RX-2 from the cleared HIS 80 and the emulator model's behaviour"
+    echo "(gate review 36; 0134 H1 to H6), never the radio's; the bus gate opens only with the"
+    echo "emulator's identity present; the FPGA DUC closed; the header marks them test images, which"
+    echo "the boot stage, the update path and the first-install tool refuse off the emulator."
+    echo "emu_ddc0_build: true"
+    echo "revision:  $G7250_REV"
+    echo "built in:  $here"
+    echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
+    echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
+  } > "$dout/BUILD.txt"
+  if ! grep -qx "emu_ddc0_build: true" "$dout/BUILD.txt"; then
+    echo "$dout/BUILD.txt: no marker" >&2
+    exit 1
+  fi
+  (cd "$dout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf merged-emu-ddc0.elf "$da.elf" "$da.bin" "$db.elf" "$db.bin" > SHA256SUMS)
+fi
 
 echo "== F1 test image (HIS 90 step 4; never a product image; on no radio without ON8ST's go at F1)"
 # Built on its own (target/f1): its cortex-m-rt has no set-vtor, and building it with the other
@@ -431,6 +513,11 @@ if grep -q "$mk" "$out/BUILD.txt"; then
   echo "$out/BUILD.txt: carries the emulator keying marker" >&2
   exit 1
 fi
+# Nor the emulator DDC0 build's (0134 (a); out-emu-ddc0/ does).
+if grep -q "emu_ddc0_build" "$out/BUILD.txt"; then
+  echo "$out/BUILD.txt: carries the emulator DDC0 marker" >&2
+  exit 1
+fi
 (cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg f1/g7250-f1.elf > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
@@ -451,4 +538,8 @@ fi
 if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
   echo "== out-emu-keys/ (never a release, never on a radio)"
   cat "$eout/SHA256SUMS"
+fi
+if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
+  echo "== out-emu-ddc0/ (never a release, never on a radio)"
+  cat "$dout/SHA256SUMS"
 fi

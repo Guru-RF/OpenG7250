@@ -43,8 +43,8 @@ pub fn target(name: &str) -> Option<(Kind, Range)> {
 
 /// Text that only a test or measurement build holds: board/check-no-test-text.py's MARK and
 /// FORBID list (a host test keeps the two equal). An input that holds any is refused.
-pub const NOT_RELEASE: [&[u8]; 8] =
-    [b"TEST ", b"compaction (forced)", b"measurement flag", b"RF path test", b"rf-path test", b"ATU latches written", b"measurement build:", b"emu-keys build:"];
+pub const NOT_RELEASE: [&[u8]; 9] =
+    [b"TEST ", b"compaction (forced)", b"measurement flag", b"RF path test", b"rf-path test", b"ATU latches written", b"measurement build:", b"emu-keys build:", b"emu-ddc0 build:"];
 
 /// The first-install file (0028 Decision 1): `boot` (a sealed boot stage image) from
 /// 0x08020000, 0xFF to the end of the boot stage's sector, then `app` (a sealed slot A image).

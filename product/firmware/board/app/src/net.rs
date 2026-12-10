@@ -953,6 +953,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         println!("app: TEST emu-keys build: simulated board values and pin facts; keys only with the emulator's identity");
         server.log.push(Instant::now().as_millis(), format_args!("TEST emu-keys build: simulated board values and pin facts; keys only with the emulator's identity"));
     }
+    // The emulator DDC0 build likewise (0134 (a) item 3).
+    #[cfg(feature = "emu-ddc0")]
+    {
+        println!("app: TEST emu-ddc0 build: emulator bus permit and simulated P-RX-2 (0134 H1 to H6: byte 23 the rate index, P-RX-2's other bytes 0); the FPGA bus gate opens only with the emulator's identity");
+        server.log.push(Instant::now().as_millis(), format_args!("TEST emu-ddc0 build: emulator bus permit and simulated P-RX-2 (0134 H1 to H6: byte 23 the rate index, P-RX-2's other bytes 0); the FPGA bus gate opens only with the emulator's identity"));
+    }
     #[cfg(feature = "measurement")]
     for l in g7250_radio::provisional_rf::start_lines() {
         println!("app: {}", l.as_str());

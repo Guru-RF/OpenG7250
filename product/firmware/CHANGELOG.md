@@ -232,6 +232,22 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
   the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
   Reached only with complete pin facts: never in a release or measurement build.
+- The emulator DDC0 build (0134 (a); fw-m4): the feature `emu-ddc0` (it sets the safety crate's
+  `emulator-fpga-bus`; refused with measurement and with emu-keys; never in out/ or SHA256SUMS;
+  c5b0b692). The bus permit is `fpga_gate::EMULATOR` (0134 H1) only while the emulator's identity is
+  present, read in `fpga_gate::permit` at every bus access; absent, the gate stays closed and the
+  build logs why once (227058ce). Its simulated P-RX-2 `rx_frame::EMULATOR_PRX2` (0134 H2-H6;
+  spec 96780c9, 2660af7): 192, 96 and 48 kS/s, byte 23 the rate index, P-RX-2's other bytes 0, the
+  host's DDC0 word at offset 1 (c0a7cb2e). As emu-keys (B4, B5): header mark `MARK_TEST_IMAGE`
+  (`IMAGE_MARKS`), the start line "TEST emu-ddc0 build: ..." in `NOT_RELEASE` and FORBID, discovery
+  byte 23 non-zero, refused by the product image check, for a first install, at boot and in an
+  update off the emulator; `build.sh --emu-ddc0-image` (or G7250_EMU_DDC0_IMAGE=1) writes
+  out-emu-ddc0/ with both slots, merged-emu-ddc0.elf, its own BUILD.txt (marker
+  `emu_ddc0_build: true`) and SHA256SUMS.
+- B11.7's planned discard (spec f4f38b4; fw-m4): a ring overflow that the key or unkey sequence's
+  own clear absorbs is no loss (no byte 30 bit 0, no `rx_lost`) when it happened after the hold
+  began (`rx::hold_begins` at BiasAndChainA and the unkey's RF off; fw-m2's P1); any other absorbed
+  overflow stays bit 0 plus `rx_lost` (6b266ad7, 87b176a3).
 - The emulator keying images (0129 (a); coordinator, 10 Dec): `build.sh --emu-keys-image` (or
   G7250_EMU_KEYS_IMAGE=1) writes out-emu-keys/: both slots, a merged boot-plus-slot-A ELF for
   the emulator, BUILD.txt (`emu_keys_build: true`) and its own SHA256SUMS, after the image checks

@@ -722,7 +722,7 @@ fn a_measurement_build_reads_non_zero_in_discovery_byte_23_whatever_fw_beta() {
     // measurement build a non-zero byte 23.
     let src = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     // The emulator keying build too (0129 (a) item 2: a host shows which build runs).
-    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\") || cfg!(feature = \"emu-keys\"),"), "byte 23 from FW_BETA, the measurement feature or the emulator keying build");
+    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\") || cfg!(feature = \"emu-keys\") || cfg!(feature = \"emu-ddc0\"),"), "byte 23 from FW_BETA, the measurement feature or an emulator build (emu-keys, emu-ddc0)");
     assert_eq!(src.matches("discovery::Identity {").count(), 1, "one discovery identity");
     for e in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
         let f = e.unwrap().path();
@@ -1222,7 +1222,8 @@ fn only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_star
     // start log names it. The mark is set at compile time from the feature alone (IMAGE_MARKS), the
     // boot stage never sets it, and only the header, the image tool and the app name it.
     let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
-    assert!(main_rs.contains("constIMAGE_MARKS:u8=ifcfg!(feature=\"emu-keys\"){header::MARK_TEST_IMAGE}else{0};"), "the mark from the feature alone");
+    // The emulator DDC0 build marks its image too (0134 (a) item 3).
+    assert!(main_rs.contains("constIMAGE_MARKS:u8=ifcfg!(any(feature=\"emu-keys\",feature=\"emu-ddc0\")){header::MARK_TEST_IMAGE}else{0};"), "the mark from the features alone");
     assert!(main_rs.contains(".with_marks(IMAGE_MARKS),"), "the app's header carries it");
     let boot: String = std::fs::read_to_string(firmware_root().join("board/boot/src/main.rs")).unwrap().split_whitespace().collect();
     assert!(!boot.contains("with_marks") && !boot.contains("MARK_TEST_IMAGE"), "the boot stage is never a test image");
@@ -1236,6 +1237,10 @@ fn only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_star
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
     assert!(net.contains("#[cfg(feature=\"emu-keys\")]{println!(\"app:TESTemu-keysbuild:"), "the start line, printed");
     assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-keysbuild:"), "and logged");
+    assert!(net.contains("#[cfg(feature=\"emu-ddc0\")]{println!(\"app:TESTemu-ddc0build:"), "the emu-ddc0 start line, printed");
+    assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-ddc0build:"), "and logged");
+    let check = std::fs::read_to_string(firmware_root().join("board/check-no-test-text.py")).unwrap();
+    assert!(check.contains("b\"emu-keys build:\", b\"emu-ddc0 build:\"]"), "both start lines are product-image FORBID text");
 }
 
 #[test]
