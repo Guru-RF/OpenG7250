@@ -547,6 +547,40 @@ fn vendored_embassy_keeps_time_patch() {
     }
 }
 
+/// After a CH394 software reset the session ends before anything more goes to the owner (fw-m4 on
+/// 0132; [HIS] HIS 40 `1cc7d87e`): net.rs takes the link as down (chip_reset_link_down) at the top
+/// of every pass, right after recover_chip, and right before every p2.tick (status packets,
+/// pushes, DDC0); the flag is taken nowhere else. The board loop is not host-tested, so its order
+/// is checked here as text.
+#[test]
+fn after_a_ch394_reset_the_session_ends_before_any_send_0132() {
+    const CHECK: &str = "chip_reset_link_down(p2, &mut last_link);";
+    let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
+    let lines: Vec<&str> = net.lines().map(str::trim).collect();
+    let code = |i: usize| !lines[i].is_empty() && !lines[i].starts_with("//");
+    // The code line before `from`, skipping comments and blank lines.
+    let before = |from: usize| (0..from).rev().find(|&i| code(i)).map(|i| lines[i]);
+    let mut ticks = 0;
+    for (i, l) in lines.iter().enumerate() {
+        if l.starts_with("p2.tick(") {
+            ticks += 1;
+            assert_eq!(before(i), Some(CHECK), "net.rs line {}: p2.tick without the reset check right before it", i + 1);
+        }
+        if l.starts_with("if !recover_chip(") {
+            let after: Vec<&str> = lines[i + 1..].iter().copied().filter(|l| !l.is_empty() && !l.starts_with("//")).take(4).collect();
+            assert!(after.contains(&CHECK), "net.rs line {}: recover_chip without the reset check after it: {after:?}", i + 1);
+        }
+        if *l == "let pass_start = Instant::now();" {
+            let after = lines[i + 1..].iter().copied().find(|l| !l.is_empty() && !l.starts_with("//"));
+            assert_eq!(after, Some(CHECK), "net.rs line {}: the pass does not start with the reset check", i + 1);
+        }
+    }
+    assert_eq!(ticks, 2, "net.rs ticks P2 in two places, both checked");
+    assert_eq!(net.matches("let pass_start = Instant::now();").count(), 1, "the one pass start, checked above");
+    assert_eq!(net.matches("CHIP_RESET.swap(").count(), 1, "the flag is taken only by chip_reset_link_down");
+    assert!(net.matches("if !recover_chip(").count() >= 1);
+}
+
 /// The CH394's retry time RTIME (0x0019-0x001A) and count RCN (0x001B) stay at their reset values
 /// (200 ms, 8): [HIS] HIS 40 (`8de5214c`) puts an unanswered ARP at about 1.8 to 2.0 s from them,
 /// and `g7250_radio::dhcp_client::SEND_END_MS` (2.5 s) is set above that (gate review 26 N2). No
