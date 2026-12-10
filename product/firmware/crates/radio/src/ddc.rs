@@ -154,9 +154,18 @@ pub struct Ddc0 {
     fresh: bool,
     /// Packets missing from the sequence numbers by an unintended loss since power-on (Table M-6
     /// `rx_lost`, decision 0130; T-B11-18), each with byte 30 bit [0]: those
-    /// [`Ddc0::samples_lost`] skips (a counted or an estimated loss) and those the CH394Q did not
-    /// take in [`Ddc0::pass`] (numbered and dropped whole, a gap of one: T-B11-05's overrun). Not
-    /// the skips at a host's command or at a key frame.
+    /// [`Ddc0::samples_lost`] skips (a counted or an estimated loss) and those `send` reports lost
+    /// in [`Ddc0::pass`] (numbered and dropped whole, a gap of one: T-B11-05's overrun; every
+    /// unintended loss, spec f63c927). The board's `send` is the CH394Q's `udp_send` on port 1035,
+    /// which fails in three ways, each one packet lost:
+    /// - `TooLarge`: the socket's free transmit buffer is too small, and this packet is dropped;
+    /// - `Busy`: the previous SEND on 1035 has not ended (an ARP under way), and this packet is
+    ///   dropped;
+    /// - `SendTimeout`: this packet went out, but the previous one was lost to an unanswered ARP,
+    ///   so the gap is at the previous number, not this one.
+    /// No owner never happens here: the session's end turns `want` to `None` in the same pass
+    /// (the stream status comes from the live session), so no packet is packed for nobody (the
+    /// ddc0_path test of 0132). The skips at a host's command or at a key frame are not counted.
     lost_packets: u64,
 }
 
