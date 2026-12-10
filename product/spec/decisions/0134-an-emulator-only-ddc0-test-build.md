@@ -94,7 +94,11 @@ not settle.
   counted, not used. The build's frame keeps its transmit enable cleared all the same.
 
 So the build's simulated frame holds the rate index in byte 23 by H3 and leaves the other bytes
-at 0, the transmit enable included; its bus permit is a timing the emulator accepts by H1.
+of P-RX-2 at 0, the transmit enable included; its bus permit is a timing the emulator accepts by
+H1. "The other bytes" are P-RX-2's own (byte 0, bytes 9-18, the other tuning words): the host's
+DDC0 tuning word (B6.8) stays at offset 1 as in any build and is written again at each retune,
+recorded by the model with no effect on the samples (H4). So a retune still makes the frame
+write, and its planned discard, that T-B11-17 judges (note of 2026-12-10, fw-m4 on c0a7cb2e).
 
 ## Alternatives considered
 
