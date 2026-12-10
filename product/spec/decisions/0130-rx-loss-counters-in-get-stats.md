@@ -11,6 +11,10 @@
 - Question for ON8ST: may a host see how often the radio lost DDC0 samples, and how often a late
   sample-ready read was the cause, as two new `GET_STATS` counters (yes = (a))?
 
+Applied (2026-12-09, at acceptance, 6e2c58d): Table M-6 `rx_lost` and `rx_late` (48 names), a
+pointer in B11.7, test T-B11-18. Since then: `rx_lost` counts every unintended DDC0 packet loss
+with byte 30 bit [0], the full CH394Q buffer's included (f63c927).
+
 ## Context
 
 B11.7 tells a host that a loss happened (byte 30 bit [0]) and how large it was (the gap in the
@@ -65,8 +69,7 @@ of both; Table M-6's row says so.
 
 ## Consequences
 
-- If accepted: the spec text above; `GET_STATS` lists 48 names. Until then the count is visible
-  nowhere over the interface (as (d)), and fw keeps it internal.
+- Applied as above: `GET_STATS` lists 48 names; the count is visible to a host.
 
 ## Sources
 

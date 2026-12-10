@@ -4096,7 +4096,9 @@ B11.7 **Overruns.**
   the stop are discarded without a skip. Samples the radio discards itself on a host's command or in its
   own key and unkey sequence (for example at a DDC0 retune, B6.8, a rate change, B6.5, or the
   FPGA write at a key or an unkey, A3.9a item 4; also samples that overflow a buffer while that
-  sequence holds the reading off, when a planned clear of the sequence then discards them) are
+  sequence holds the reading off, when a planned clear of the sequence then discards them; "holds
+  the reading off" means the sequence itself has stopped the reading, so an overflow while the
+  reading still runs, a slow pass during the settle included, is an unintended loss) are
   handled the same way, packet dropped
   and sequence number advanced, but do not set byte 30 bit [0], which marks a loss the radio did
   not intend. There the sequence number MUST advance by at least one; the count of the loss rule
@@ -4417,7 +4419,10 @@ or an id marked "—" in a `SET_CALIBRATION` gets 48 (A1.12 item 1). P-SEN-3 and
 board") are unit values until a spec change marks them board.
 
 **Emulator test builds** (0129, 0134). Two test builds may run on the emulator only. The rules
-below hold for both; each paragraph after them adds its own.
+below hold for both; each paragraph after them adds its own. They cover only these two builds:
+a measurement build (below) is not an emulator test build, and its images go to a folder of
+their own outside `out/` with that folder's own `SHA256SUMS`, which is not the release's. The name
+of an emulator build's sums file is fw's choice; the spec names none.
 - **Never a product.** Each is a feature of the build itself (0104 item 4), named by fw beside
   the store map. Its image goes to a folder of its own outside `out/`, with its own sums file,
   and is never in `out/` or in the release's `SHA256SUMS`. It is never a release or a
@@ -4450,7 +4455,7 @@ the TX path" run on it until a release build keys.
 **Emulator DDC0 build** (0134). The `emu-ddc0` feature MAY run DDC0 on the emulator, before
 P-RX-2 is set. It holds two simulated values, the FPGA bus permit and a simulated P-RX-2 frame,
 from the cleared HIS ([HIS] HIS 80) together with the emulator model's behaviour as cleared by
-gate review 36 (gate/review-2 a941c809; the product-side copy, points H1 to H6, is in 0134). That
+gate review 36 (gate/review-2 37dce61a; the product-side copy, points H1 to H6, is in 0134). That
 behaviour is the model's, not the radio's. The frame has its transmit enable cleared. The bus gate
 opens only with the emulator's identity present, checked in the bus path; the FPGA DUC stays
 closed. Its runs are emulator evidence for the DDC0 stream tests (T-B11-05, T-B11-17, T-B11-18),

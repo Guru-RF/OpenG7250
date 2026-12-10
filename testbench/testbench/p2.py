@@ -684,7 +684,8 @@ def ddc0_offered(ctx, h: "Host") -> bool:
 
 
 EMU_DDC0 = ("needs DDC0 offered (record streams bit 0): on the emulator the emu-ddc0 build (Annex P \"Emulator DDC0 "
-            "build\"; 0134); this image does not offer DDC0")
+            "build\"; 0134); this image does not offer DDC0, or the emulator's identity was absent at start (READ_LOG: "
+            "TEST emu-ddc0: no emulator identity)")  # fw-m2, 10 Dec: bit 0 is fixed when set_rx_cal runs
 
 
 def need_ddc0(ctx, h: "Host", emu_build: bool = False):

@@ -10,6 +10,8 @@
 - Question for ON8ST: may the spec bound the stop of the outgoing streams at 100 ms from the
   stop's receipt (yes = (a))?
 
+Applied (2026-12-09, at acceptance, 6a4617f): B5.4 "Bound on the stop"; T-B6-14 and T-B5-08.
+
 ## Context
 
 T-B6-14 says clearing the run bit "stops all streams within a defined time" (B6). B5.4 says the
@@ -55,8 +57,7 @@ A2.4 requires them. The 100 ms bound does not cut them short.
 
 ## Consequences
 
-- If accepted: the text above. Until then the bench keeps its 250 ms grace, which any radio
-  within (a) passes.
+- Applied as above. The bench's 250 ms grace is replaced by the 100 ms bound.
 
 ## Sources
 

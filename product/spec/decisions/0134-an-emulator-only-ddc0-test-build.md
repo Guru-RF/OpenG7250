@@ -13,6 +13,11 @@
   and a simulated P-RX-2 taken from the cleared HIS, under 0129's guards, so that the DDC0 tests
   of B11.7 run on the emulator before the radio days (yes = (a))?
 
+Applied (2026-12-10, at acceptance, ad7bb34): Annex P "Emulator DDC0 build"; T-B11-05, -17 and
+-18 name the build. Since then: the simulated values' source and the copy H1 to H6 (96780c9), the
+frame's zero bytes (2660af7), and the rules shared with 0129 under "Emulator test builds"
+(b4b9290, bfa28b0).
+
 ## Context
 
 DDC0 is offered on no image of the firmware today. Two things are missing:
@@ -59,7 +64,7 @@ No product-side session reads the emulator, its sources or a capture to get them
    (and the other DDC0 tests that judge the stream, not the air), each run named with the
    commit, the feature and the simulated values. They never count for P-RX-2, for T-B6-28 or
    for any test that needs the radio's own frame or the air (T-B3-15's frequency, T-B6-08).
-5. **Spec text, if accepted:** Annex P gains an "Emulator DDC0 build" paragraph like the
+5. **Spec text:** Annex P gains an "Emulator DDC0 build" paragraph like the
    "Emulator keying build"; T-B11-05, -17 and -18 name the build for their emulator run.
 
 ## Source of the simulated values (2026-12-10)
@@ -67,7 +72,7 @@ No product-side session reads the emulator, its sources or a capture to get them
 HIS 80 cannot hold the emulator's FPGA model: emulator behaviour stays out of the HIS (gate
 review 37; his/next d3da8b9e holds only a pointer). Item 2's "from the cleared HIS 80" therefore
 reads: from the cleared HIS 80 together with the emulator model's behaviour as cleared by gate
-review 36 (gate/review-2 a941c809), from the emulator session's answers to fw-m4 (10 December
+review 36 (gate/review-2 37dce61a), from the emulator session's answers to fw-m4 (10 December
 2026, emu/bench 3d17b074), relayed by the openg7250 session. The emulator itself, its sources and
 its captures are not read by this session.
 
@@ -96,8 +101,10 @@ not settle.
 So the build's simulated frame holds the rate index in byte 23 by H3 and leaves the other bytes
 of P-RX-2 at 0, the transmit enable included; its bus permit is a timing the emulator accepts by
 H1. "The other bytes" are P-RX-2's own (byte 0, bytes 9-18, the other tuning words): the host's
-DDC0 tuning word (B6.8) stays at offset 1 as in any build and is written again at each retune,
-recorded by the model with no effect on the samples (H4). So a retune still makes the frame
+DDC0 tuning word (B6.8) goes to the offset the simulated P-RX-2 names, offset 1 (the build's
+choice; on the radio P-RX-2 says which of offsets 1 and 5 is DDC0's, a unit value, [HIS] HIS 80
+F4-Q3), and is written again at each retune, recorded by the model with no effect on the samples
+(H4). So a retune still makes the frame
 write, and its planned discard, that T-B11-17 judges (note of 2026-12-10, fw-m4 on c0a7cb2e).
 
 ## Alternatives considered
@@ -136,13 +143,12 @@ cannot be built, and (c) is the fallback until it does.
 
 ## Consequences
 
-- If (a) is accepted: the spec text of item 5; `analysis/r1.0-status.md` names the build's runs
-  for M1's emulator column. Until a decision, DDC0 stays offered on no image (0042), and the three
-  tests stay on the reference model.
+- Applied as above. The build's runs are listed in `analysis/r1.0-status.md`; until a run is
+  counted, the three tests stay on the reference model for M1's emulator column.
 
 ## Sources
 
-- Gate review 36 (gate/review-2 a941c809): the emulator session's answers to fw-m4 on DDC0
+- Gate review 36 (gate/review-2 37dce61a): the emulator session's answers to fw-m4 on DDC0
   (10 December 2026, points 2, 5, 7, 8, 9), relayed by the openg7250 session; gate review 37 (no
   emulator behaviour in the HIS; his/next d3da8b9e).
 - Spec B2.3, B6.1, B11.7, Annex P (P-RX-2, "Emulator keying build"); Annex X3 T-B11-05, T-B11-17,

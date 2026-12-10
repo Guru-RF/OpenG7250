@@ -13,6 +13,12 @@
 - Question for ON8ST: may fw build an emulator-only test build that keys on simulated values, with
   the guards below, and do its keyed emulator runs count for item 1 of 0109 (yes = (a))?
 
+Applied (2026-12-09, at acceptance, 9a15d57): Annex P "Emulator keying build" and drill F3's line;
+`analysis/m4-test-needs.md` section 1 (E-BUILD, E-PINS, E-GO); `analysis/m4-evidence.md` section 7.
+Since then: the rules shared with 0134 under Annex P "Emulator test builds", `emu-keys` named, and
+the emulator tests that need the TX path naming it (b4b9290, bfa28b0); section 7's simulated
+values and pin facts (1657c2c, 2aa22ac).
+
 ## Context
 
 The keyed tests of M3 and M4 on the emulator (T-A3-21, -69, -70, -71, -75, -76, T-B10-13; T-B10-02,
@@ -93,9 +99,8 @@ emulator test build, but it is close enough to need a reading.
 
 ## Consequences
 
-- If accepted: `analysis/m4-evidence.md` gains a section for the keyed emulator runs on the test
-  build; `analysis/m4-test-needs.md` section 1 points to this decision for E-BUILD, E-PINS and
-  E-GO on the emulator. No spec text and no test text change.
+- Applied as above. The keyed emulator runs on the build are listed in `analysis/m4-evidence.md`
+  section 7; none yet.
 
 ## Sources
 
