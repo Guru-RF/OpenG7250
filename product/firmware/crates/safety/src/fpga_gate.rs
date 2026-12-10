@@ -70,11 +70,73 @@ impl BusPermit {
     }
 }
 
-/// The bus permit of this build, if any.
+/// The bus permit of this build, if any. Every FPGA bus access takes one, the DRDY interrupt's
+/// included, so this is the bus path itself.
+///
+/// The emulator DDC0 build (feature `emulator-fpga-bus`, set only by the app's `emu-ddc0`; 0134
+/// (a) items 2 and 3): [`EMULATOR`], and only while the emulator's identity is present, read here
+/// at every call, as 0129 reads it in the key path. The Main reads 0 there ([HIS] HIS 10), so the
+/// gate stays closed on a radio however the image got there (an SWD flash goes past the boot and
+/// update checks). Absent, the gate stays closed and [`closed_for_identity_first`] tells the
+/// build to log why. While [`EMULATOR`] is `None` (until HIS 80 states the emulator's bus
+/// timing) nothing is read and the gate is closed as in every other build.
 pub fn permit() -> Option<BusPermit> {
-    let p = if cfg!(feature = "emulator-fpga-bus") { EMULATOR } else { CLEARED };
-    p.map(|params| BusPermit { params, _sealed: () })
+    #[cfg(feature = "emulator-fpga-bus")]
+    {
+        emulator_permit(EMULATOR, identity_word)
+    }
+    #[cfg(not(feature = "emulator-fpga-bus"))]
+    {
+        CLEARED.map(|params| BusPermit { params, _sealed: () })
+    }
 }
+
+/// The emulator DDC0 build's permit, given its parameters and the identity read (0134 (a) item
+/// 3). The identity is read only when there are parameters to open the gate with.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+fn emulator_permit(params: Option<BusParams>, read_identity: impl FnOnce() -> u32) -> Option<BusPermit> {
+    let params = params?;
+    if crate::emu_keys::may_key(read_identity()) {
+        Some(BusPermit { params, _sealed: () })
+    } else {
+        CLOSED_FOR_IDENTITY.store(true, core::sync::atomic::Ordering::Relaxed);
+        None
+    }
+}
+
+/// The word at the emulator's identity address ([`crate::emu_keys::IDENTITY_ADDR`]; [HIS] HIS 10:
+/// undefined space that reads 0 on the Main, with no bus error).
+#[cfg(all(feature = "emulator-fpga-bus", target_os = "none"))]
+fn identity_word() -> u32 {
+    // SAFETY: a 32-bit read of undefined space inside the PWR block, which reads 0 on the Main
+    // and faults nothing ([HIS] HIS 10); the emulator answers its identity there (0129).
+    unsafe { core::ptr::read_volatile(crate::emu_keys::IDENTITY_ADDR as *const u32) }
+}
+
+/// A host build of the feature (its tests): never the emulator.
+#[cfg(all(feature = "emulator-fpga-bus", not(target_os = "none")))]
+fn identity_word() -> u32 {
+    0
+}
+
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+static CLOSED_FOR_IDENTITY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+static CLOSED_REPORTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// True once, the first time it is asked after the gate stayed closed for a missing identity: the
+/// emulator DDC0 build then logs [`NO_IDENTITY`] (0134 (a) item 3: "the build logs why"), once per
+/// start, not once per DRDY.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+pub fn closed_for_identity_first() -> bool {
+    use core::sync::atomic::Ordering::Relaxed;
+    CLOSED_FOR_IDENTITY.load(Relaxed) && !CLOSED_REPORTED.swap(true, Relaxed)
+}
+
+/// The log line of a gate kept closed for a missing identity, logged as "TEST " followed by this
+/// text (board/check-no-test-text.py: never in a release image).
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+pub const NO_IDENTITY: &str = "emu-ddc0: no emulator identity: FPGA bus gate closed";
 
 /// Commands that MUST NOT be sent ([HIS] HIS 80).
 pub const FORBIDDEN_COMMANDS: [u8; 4] = [0x05, 0x06, 0x09, 0x0A];
@@ -99,6 +161,26 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_emulator_ddc0_permit_needs_its_parameters_and_the_emulators_identity_0134() {
+        // 0134 (a) items 2 and 3. The test values below are only this test's.
+        let params = BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 1, strobe_ns: 1, turnaround_ns: 1, drdy_rising: true };
+        // No parameters (EMULATOR None until HIS 80 states the emulator's timing): no read at all.
+        assert!(emulator_permit(None, || panic!("no identity read without parameters")).is_none());
+        assert!(!closed_for_identity_first(), "nothing to log: the gate is closed by its parameters");
+        // The Main reads 0 there ([HIS] HIS 10), and any other word: closed, logged once.
+        for word in [0, 1, crate::emu_keys::IDENTITY ^ 1, u32::MAX] {
+            assert!(emulator_permit(Some(params), || word).is_none(), "{word:#x}");
+        }
+        assert!(closed_for_identity_first(), "logged");
+        assert!(!closed_for_identity_first(), "once per start, not once per DRDY");
+        // The emulator's identity: open, with the parameters given.
+        assert_eq!(emulator_permit(Some(params), || crate::emu_keys::IDENTITY).map(|p| p.params), Some(params));
+        // In this build (no emulator-fpga-bus in the plain host tests) and in every image today,
+        // EMULATOR is None: the gate is closed.
+        assert!(EMULATOR.is_none());
+    }
 
     #[test]
     fn gate_holds_by_default() {

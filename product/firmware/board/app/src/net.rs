@@ -110,6 +110,13 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
         server.log.push(now, format_args!("flash operation failed: {how} (FLASH_SR1 {sr:#010x})"));
         crate::fault::raise_internal(g7250_safety::fault::internal::FLASH);
     }
+    // The emulator DDC0 build (0134 (a) item 3): the FPGA bus gate kept closed without the
+    // emulator's identity, once per start.
+    #[cfg(feature = "emu-ddc0")]
+    if g7250_safety::fpga_gate::closed_for_identity_first() {
+        println!("net: TEST {}", g7250_safety::fpga_gate::NO_IDENTITY);
+        server.log.push(now, format_args!("TEST {}", g7250_safety::fpga_gate::NO_IDENTITY));
+    }
     // The emulator keying build (0129 (a) item 2): a key refused without the emulator's identity.
     #[cfg(feature = "emu-keys")]
     if crate::emu_keys::take_not_keyed() {
