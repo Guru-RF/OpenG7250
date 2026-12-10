@@ -13,6 +13,11 @@
   and a simulated P-RX-2 taken from the cleared HIS, under 0129's guards, so that the DDC0 tests
   of B11.7 run on the emulator before the radio days (yes = (a))?
 
+Applied (2026-12-10, at acceptance, ad7bb34): Annex P "Emulator DDC0 build"; T-B11-05, -17 and
+-18 name the build. Since then: the simulated values' source and the copy H1 to H6 (96780c9), the
+frame's zero bytes (2660af7), and the rules shared with 0129 under "Emulator test builds"
+(b4b9290, bfa28b0).
+
 ## Context
 
 DDC0 is offered on no image of the firmware today. Two things are missing:
@@ -59,7 +64,7 @@ No product-side session reads the emulator, its sources or a capture to get them
    (and the other DDC0 tests that judge the stream, not the air), each run named with the
    commit, the feature and the simulated values. They never count for P-RX-2, for T-B6-28 or
    for any test that needs the radio's own frame or the air (T-B3-15's frequency, T-B6-08).
-5. **Spec text, if accepted:** Annex P gains an "Emulator DDC0 build" paragraph like the
+5. **Spec text:** Annex P gains an "Emulator DDC0 build" paragraph like the
    "Emulator keying build"; T-B11-05, -17 and -18 name the build for their emulator run.
 
 ## Source of the simulated values (2026-12-10)
@@ -136,9 +141,8 @@ cannot be built, and (c) is the fallback until it does.
 
 ## Consequences
 
-- If (a) is accepted: the spec text of item 5; `analysis/r1.0-status.md` names the build's runs
-  for M1's emulator column. Until a decision, DDC0 stays offered on no image (0042), and the three
-  tests stay on the reference model.
+- Applied as above. The build's runs are listed in `analysis/r1.0-status.md`; until a run is
+  counted, the three tests stay on the reference model for M1's emulator column.
 
 ## Sources
 

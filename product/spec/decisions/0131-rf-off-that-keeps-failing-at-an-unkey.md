@@ -13,6 +13,9 @@
   radio take the PA bias and PB14 to their safe levels at once, before RF is known gone, and then
   end the unkey within the bound of item 1a (yes = (a))?
 
+Applied (2026-12-09, at acceptance, 4533a7a): A3.9a item 1c, Table B8-3 code 19, test T-A3-80.
+Since then: the bias first, the fault entry right after and before SEND is released (44d715b).
+
 ## Context
 
 At an unkey the firmware first writes RF off to the FPGA, waits for RF gone (A3.9a item 1:
@@ -73,8 +76,8 @@ leakage); if the HIS shows they do not, this decision is opened again.
 
 ## Consequences
 
-- If accepted: the text and test above. Until then the radio does not key on the air (the freeze
-  rule holds), so the path is built and tested on the emulator only.
+- Applied as above. Until the freeze rule holds the radio does not key on the air, so the path
+  is run on the emulator only (`emu-keys`, 0129).
 
 ## Sources
 

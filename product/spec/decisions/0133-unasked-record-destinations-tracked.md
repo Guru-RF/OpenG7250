@@ -14,6 +14,9 @@
 - Extended 2026-12-09 to the management channel's per-source limit (A1.10), from fw-m2's review
   R1 and R2, relayed by the openg7250 session.
 
+Applied (2026-12-09, at acceptance, 2c788eb): B4.4 item 2 (at least 4 destinations) and A1.10 (at
+least 16 sources, the shared window).
+
 ## Context
 
 B4.4 item 2 leaves the unasked record out "only if an unasked record went to the same
@@ -71,8 +74,7 @@ whole channel in any case.
 
 ## Consequences
 
-- If accepted: the two sentences above. Until then fw keeps 5e7b888a's behaviour and builds the
-  shared window, both (a).
+- Applied as above. fw's 5e7b888a and its shared window conform.
 
 ## Sources
 
