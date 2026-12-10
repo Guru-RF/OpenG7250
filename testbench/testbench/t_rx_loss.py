@@ -58,6 +58,8 @@ def t_b11_18(ctx: Ctx):
     the packets skipped and leaves rx_late; a forced late read of the sample-ready signal raises rx_late by one per
     late read and rx_lost by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and
     an unkey raise neither (B11.7; Table M-6; 0130)."""
+    with Host(ctx.net) as h:
+        need_ddc0(ctx, h, emu_build=True)  # first: off the emu-ddc0 build nothing of it runs (spec ad7bb34)
     if "power.cycle" in ctx.endpoint.get("fixtures", []):
         ctx.fixture("power.cycle")
         wait_reachable(ctx, "T-B11-18: after a start", 40)
@@ -67,7 +69,7 @@ def t_b11_18(ctx: Ctx):
         ctx.check("GET_STATS lists rx_lost and rx_late", None not in c.values(), f"{c}")
         ctx.part("rx_lost and rx_late at 0 after a start: needs power.cycle")
     with Host(ctx.net) as h:
-        need_ddc0(ctx, h)
+        need_ddc0(ctx, h, emu_build=True)
         from .t_b6_ddc import offered_rates
         rates = offered_rates(need_record(ctx, h))
         h.start(rate=rates[-1])

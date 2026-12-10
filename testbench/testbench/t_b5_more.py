@@ -900,7 +900,9 @@ def t_b11_05(ctx: Ctx):
     if "rx.overrun" not in ctx.endpoint.get("fixtures", []):
         from .core import PartSkip
         raise PartSkip("a forced RX overrun: needs rx.overrun (emulator, the emu-ddc0 build) or the radio under load")
+    from .p2 import need_ddc0
     with Host(ctx.net) as h:
+        need_ddc0(ctx, h, emu_build=True)  # rx.overrun answers ok false with no DDC0 socket open
         h.start()
         h.recv(0.1)
         ctx.fixture("rx.overrun", ms=50)
@@ -1017,7 +1019,7 @@ def t_b11_17(ctx: Ctx):
     (rx.signal {kind: counter}); without it they are a part."""
     from .p2 import need_ddc0, need_record
     with Host(ctx.net) as h:
-        need_ddc0(ctx, h)
+        need_ddc0(ctx, h, emu_build=True)
         mask = need_record(ctx, h).get(0x10, 0)
         rates = [r for r, b in ((48, 0), (96, 1), (192, 2), (384, 3)) if mask >> b & 1]
         start = 192 if 192 in rates else (rates[0] if rates else 192)  # an offered rate, so each change below is real

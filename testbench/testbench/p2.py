@@ -683,10 +683,18 @@ def ddc0_offered(ctx, h: "Host") -> bool:
     return bool(need_record(ctx, h)[0x0C] & 1)
 
 
-def need_ddc0(ctx, h: "Host"):
-    """A test that needs DDC0 to stream cannot be decided before P-RX-2: blocked, not failed."""
+EMU_DDC0 = ("needs DDC0 offered (record streams bit 0): on the emulator the emu-ddc0 build (Annex P \"Emulator DDC0 "
+            "build\"; 0134); this image does not offer DDC0")
+
+
+def need_ddc0(ctx, h: "Host", emu_build: bool = False):
+    """A test that needs DDC0 to stream cannot be decided before P-RX-2: blocked, not failed. `emu_build`: a row
+    that names the emu-ddc0 build for its emulator run (T-B11-05, -17, -18; spec ad7bb34): on the emulator a skip
+    naming that build (it waits for a build, not a value); elsewhere blocked as before."""
     if not ddc0_offered(ctx, h):
-        from .core import Blocked
+        from .core import Blocked, Skip
+        if emu_build and ctx.kind == "emulator":
+            raise Skip(EMU_DDC0)
         raise Blocked(PENDING_RX)
 
 
