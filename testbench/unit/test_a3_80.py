@@ -1,0 +1,92 @@
+"""T-A3-80 (A3.9a item 1c, 0131; spec 44d715b's order): an RF off that keeps failing. The order on a synthetic
+trace (the bias and PB14 at the first failure, the fault entry after the bias and before SEND, SEND t_rf_off after
+the bias in guard mode, then T/R and chain A to receive), the rf-off log entry, and the skips until the endpoint
+lists rf_off.fail and the image keys. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+import unittest
+from unittest import mock
+
+from testbench import core, t_m3_faults as F, trace as T
+
+FAIL = 1_000_000  # us: the first failure (rf_off.fail first_t_us)
+
+
+def ev(t, kind, **k):
+    return dict(t_us=t, kind=kind, **k)
+
+
+def trace(bias_at=FAIL + 20, pb14_at=FAIL + 25, send_at=FAIL + 20 + 30_000, tr_at=None, keyed_after=False):
+    """Keyed (bias on, SEND set, T/R at TX) before the failure; then the bias, PB14, SEND and T/R as given."""
+    tr_at = send_at + 100 if tr_at is None else tr_at
+    out = [ev(10, "pa_dac", channel=c, value=500) for c in (2, 7, 8)]
+    out += [ev(11, "gpio", pin="PB14", level=1)]
+    out += [ev(12, "spi", bus="SPI1", data="80"), ev(13, "gpio", pin="PA11", level=1)]
+    out += [ev(14, "gpio", pin=p, level=1 - v) for p, v in T.TR_RX.items()]
+    out += [ev(bias_at, "pa_dac", channel=c, value=0) for c in (2, 7, 8)]
+    out += [ev(pb14_at, "gpio", pin="PB14", level=0)]
+    out += [ev(send_at - 1, "spi", bus="SPI1", data="00"), ev(send_at, "gpio", pin="PA11", level=0)]
+    out += [ev(tr_at, "gpio", pin=p, level=v) for p, v in T.TR_RX.items()]
+    if keyed_after:
+        out += [ev(tr_at + 10, "spi", bus="SPI1", data="80"), ev(tr_at + 11, "gpio", pin="PA11", level=1)]
+    return out
+
+
+def judge(events, fault_ms=1000, t_rf_off=30_000):
+    return {n.split(" (")[0].split(":")[0]: ok for n, ok, _ in T.rf_off_fail_order(events, FAIL, fault_ms, t_rf_off)}
+
+
+class Order(unittest.TestCase):
+    def test_item_1c_in_order(self):
+        self.assertTrue(all(judge(trace()).values()), judge(trace()))
+
+    def test_bias_late_fails_the_fault_order(self):
+        # the bias written 2 ms after the failure, after the fault entry at 1000 ms
+        r = judge(trace(bias_at=FAIL + 2_000, pb14_at=FAIL + 2_005, send_at=FAIL + 2_000 + 30_000))
+        self.assertFalse(r["INTERNAL_ERROR logged"])
+
+    def test_fault_after_send_fails(self):
+        self.assertFalse(judge(trace(), fault_ms=1_031)["INTERNAL_ERROR logged"])
+
+    def test_send_before_t_rf_off_fails(self):
+        self.assertFalse(judge(trace(send_at=FAIL + 20 + 20_000))["guard mode"])
+
+    def test_no_log_entry_fails(self):
+        self.assertFalse(judge(trace(), fault_ms=None)["INTERNAL_ERROR logged"])
+
+    def test_chain_a_keyed_again_fails(self):
+        self.assertFalse(judge(trace(keyed_after=True))["then the T/R lines at their RX levels and chain A with SEND clear"])
+
+    def test_pb14_never_low_fails(self):
+        ev_ = [e for e in trace() if not (e.get("pin") == "PB14" and e.get("level") == 0)]
+        self.assertFalse(judge(ev_)["the bias channels 2, 7, 8 at 0 and PB14 low at the first failure"])
+
+    def test_log_entry(self):
+        self.assertEqual(F.rf_off_entry([(5, 900, "tx key"), (6, 1000, "fault 19 rf-off"), (7, 1001, "rf-off")]), 1000)
+        self.assertIsNone(F.rf_off_entry([(5, 900, "tx key")]))
+
+
+class Skips(unittest.TestCase):
+    def ctx(self, fixtures, trace_file=None):
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": fixtures})
+        c.trace_file = trace_file
+        return c
+
+    def test_without_the_fixture(self):
+        with self.assertRaises(core.Skip) as e:
+            F.t_a3_80(self.ctx(["hw.trace", "hw.observe"]))
+        self.assertIn("rf_off.fail", str(e.exception))
+
+    def test_an_image_that_does_not_key(self):
+        ctx = self.ctx(["rf_off.fail", "hw.trace", "hw.observe"], trace_file="t.jsonl")
+        host = mock.MagicMock()
+        with mock.patch.object(F, "Host", lambda net: host), mock.patch("testbench.t_emu_a3.tx_path", lambda c, h: False):
+            with self.assertRaises(core.Skip) as e:
+                F.t_a3_80(ctx)
+        self.assertIn("0129", str(e.exception))
+
+    def test_no_transmit_enable_count_judged(self):
+        import inspect
+        self.assertNotIn("fpga_tx_enable_writes", inspect.getsource(F.t_a3_80))
+
+
+if __name__ == "__main__":
+    unittest.main()

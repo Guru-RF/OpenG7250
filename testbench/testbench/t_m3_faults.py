@@ -404,3 +404,92 @@ def t_a3_79(ctx: Ctx):
             ctx.fixture("pa_dac.fail", clear=True)
         except Exception:
             pass
+
+
+NOT_KEYING = ("the image does not key here (record tx bit 4 = 0): T-A3-80 needs an image that keys, the 0129 "
+              "emulator-only keying build (emu-keys)")
+RF_OFF_FIX = "rf_off.fail"  # emu, agreed 10 Dec: {when: key|next}; {read: true} -> {state, attempts, first_t_us}; {clear}
+
+
+def rf_off_entry(entries: list) -> int | None:
+    """The uptime ms of the first READ_LOG entry naming rf-off (A3.9a item 1c's fixed code), None if none."""
+    return next((ms for _, ms, text in entries if "rf-off" in text), None)
+
+
+@test("T-A3-80", whole=True)
+def t_a3_80(ctx: Ctx):
+    """A3.9a item 1c on the emulator (0131; spec 44d715b's order), on an image that keys (the 0129 emu-keys build):
+    keyed, the RF off made to fail on every retry from the unkey on (rf_off.fail when next; in that build the RF off
+    is a no-op whose result comes from an emulator-only word, PWR 0x3F8, HIS 10 his/next 27a96e7a): the bias channels
+    2, 7, 8 at 0 and PB14 low at the first failure (hw.trace); INTERNAL_ERROR (19, class 2) pushed and logged as
+    rf-off after the bias and before SEND is released; in guard mode SEND released t_rf_off after the bias reached 0;
+    then the T/R lines and chain A at their receive levels; an arm refused while the fixture holds and after it is
+    cleared; the fixture's state after the clear. No FPGA transmit-enable write is judged: that build has none to
+    count (emu, 10 Dec). Skipped with the reason until the endpoint lists rf_off.fail and the image keys."""
+    from .mgmt import Mgmt, read_log
+    from .p2 import ARM_MAGIC, PORT_REG, TX_ARM, TX_ARM_STATE, TX_STATE, need_token, parse_regs, value
+    from .t_atu import F_TX
+    from .t_emu_a3 import tx_path
+    from .t_m3_rfpath import TOL_US, t_rf_off_us
+    from .t_mgmt import last_seq
+    from .t_update import secret, updating
+    from .core import Skip
+    from .trace import load, rf_off_fail_order
+    for f in (RF_OFF_FIX, "hw.trace", "hw.observe"):
+        ctx.need(f)
+    if not ctx.trace_file:
+        raise Skip("fixture:hw.trace (the order of item 1c needs the trace of the test)")
+    with Host(ctx.net) as h:
+        if not tx_path(ctx, h):
+            raise Skip(NOT_KEYING)
+    s = secret(ctx)
+    with Mgmt(ctx.net) as c:
+        n0 = last_seq(c)
+    try:
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=F_TX)
+            o.setup(CLASS_SSB)
+            o.set(ptt=True)
+            o.idle(0.1)
+            if not ctx.eq("keyed before the unkey", (read(h, TX_STATE) or 0) & 1, 1):
+                return
+            ctx.fixture(RF_OFF_FIX, when="next")
+            o.set(ptt=False)
+            h.hp_kw = dict(o.hp)
+            pushed = sum((parse_regs(d) for _, d, _ in h.recv_alive(0.3, PORT_REG)), [])
+            rec = ctx.fixture(RF_OFF_FIX, read=True) or {}
+            if rec.get("state") != "fired" or rec.get("first_t_us") is None:
+                ctx.part(f"not judged: the RF off did not fail ({RF_OFF_FIX} read: {rec})")
+                ctx.no_pass = True
+                return
+            ctx.eq("SAFETY_STATE 1, FAULT_CODE 19 INTERNAL_ERROR, FAULT_CLASS 2, each pushed",
+                   (value(pushed, SAFETY_STATE), value(pushed, FAULT_CODE), value(pushed, FAULT_CLASS)),
+                   (1, INTERNAL_ERROR, 2))
+            st = value(o.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
+            ctx.check("an arm request refused while the RF off keeps failing", st is not None and st & 0xF != 1, f"{st}")
+            with Mgmt(ctx.net) as c:
+                fault_ms = rf_off_entry(read_log(c, n0 + 1, complete=True))
+            ctx.__dict__["_trace_used"] = True
+            for name, ok, detail in rf_off_fail_order(load(ctx.trace_file), int(rec["first_t_us"]), fault_ms,
+                                                      t_rf_off_us(ctx), TOL_US):
+                ctx.check(name, ok, detail)
+            ctx.notes.append(f"{RF_OFF_FIX} while it held: {rec}")
+            ctx.fixture(RF_OFF_FIX, clear=True)
+            o.idle(0.3)  # the owed RF off retried (A3.9a item 1c)
+            after = ctx.fixture(RF_OFF_FIX, read=True) or {}
+            ctx.eq(f"with the fixture removed: {RF_OFF_FIX} cleared (the retry finds the RF off taken)",
+                   after.get("state"), "cleared")
+            ctx.part("the RF off succeeding by a retry: the fixture's state shows the clear, not the retry's success "
+                     "(asked of emu: a success count or time in the read)")
+            st = value(o.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
+            ctx.check("an arm request still refused after the clear (the fault state, A3.5)", st is not None and
+                      st & 0xF != 1, f"{st}")
+            h.stop()
+    finally:
+        try:
+            ctx.fixture(RF_OFF_FIX, clear=True)
+        except Exception:  # noqa: BLE001 - the test's own clear above is the judged one
+            pass
+        with updating(ctx, s):  # its RESTART: INTERNAL_ERROR is not clearable, a reset ends the fault state
+            pass

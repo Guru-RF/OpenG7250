@@ -273,3 +273,86 @@ def key_order_0088(events: list[dict], since_t_us: int = 0) -> tuple[bool, str]:
     if None in (bias, oe, tr):
         return False, "not every step in the trace: " + detail
     return bias <= tr and oe <= tr, detail
+
+
+# ---- A3.9a item 1c (0131; T-A3-80): an RF off that keeps failing, its order on the trace ----
+SEND_BIT = 0x80  # chain A bit 7: the key signal (SEND) on the emulator (key.log; HIS 85)
+
+
+def chain_a_frames(events: list[dict], since_t_us: int = 0) -> list[tuple[int, int]]:
+    """(t_us of the latch edge, byte) of each chain A frame latched from since_t_us on: the last SPI1 transfer of one
+    byte before an edge of the chain A latch line (as check_safe reads it)."""
+    out, last = [], None
+    for e in sorted(events, key=_t):
+        if e.get("kind") == "spi" and e.get("bus") == "SPI1":
+            last = e
+        elif e.get("kind") == "gpio" and e.get("pin") == CHAIN_A_LATCH and last is not None and _t(e) >= since_t_us:
+            data = bytes.fromhex(last.get("data", ""))
+            if len(data) == 1:
+                out.append((_t(e), data[0]))
+    return out
+
+
+def bias_zero_at(events: list[dict], since_t_us: int) -> int | None:
+    """The first time from since_t_us on at which every bias channel (2, 7, 8) is at 0, the state carried from before
+    since_t_us (a channel never written counts as 0)."""
+    val = {c: 0 for c in BIAS_CHANNELS}
+    for e in sorted(events, key=_t):
+        if e.get("kind") == "pa_dac" and e.get("channel") in BIAS_CHANNELS:
+            val[e["channel"]] = e.get("value") or 0
+        if _t(e) >= since_t_us and not any(val.values()):
+            return max(_t(e), since_t_us)
+    return None
+
+
+def pin_level_at(events: list[dict], pin: str, level, since_t_us: int) -> int | None:
+    """The first time from since_t_us on at which pin is at level, the state carried from before since_t_us."""
+    cur = None
+    for e in sorted(events, key=_t):
+        if e.get("kind") == "gpio" and e.get("pin") == pin:
+            cur = _lvl(e)
+        if _t(e) >= since_t_us and cur == level:
+            return max(_t(e), since_t_us)
+    return None
+
+
+def tr_at_rx(events: list[dict], since_t_us: int) -> int | None:
+    """The first time from since_t_us on at which every T/R line is at its RX level (HIS 85)."""
+    cur: dict = {}
+    for e in sorted(events, key=_t):
+        if e.get("kind") == "gpio" and e.get("pin") in TR_RX:
+            cur[e["pin"]] = _lvl(e)
+        if _t(e) >= since_t_us and all(cur.get(p) == v for p, v in TR_RX.items()):
+            return max(_t(e), since_t_us)
+    return None
+
+
+def rf_off_fail_order(events: list[dict], fail_us: int, fault_ms: int | None, t_rf_off_us: int,
+                      tol_us: int = 0) -> list[tuple[str, bool, str]]:
+    """T-A3-80 from the trace (A3.9a item 1c; spec 44d715b's order): the bias (channels 2, 7, 8) at 0 and PB14 low at
+    the first failure (fail_us, the fixture's first_t_us); the fault entry (READ_LOG uptime fault_ms, whole ms, read on
+    the trace's clock since boot) after the bias and before SEND is released; in guard mode SEND released t_rf_off
+    after the bias reached 0, not before (tol_us in the image's favour); then the T/R lines and chain A at their
+    receive levels. (name, ok, detail) each."""
+    bias = bias_zero_at(events, fail_us)
+    pb14 = pin_level_at(events, "PB14", 0, fail_us)
+    send = next((t for t, b in chain_a_frames(events, fail_us) if not b & SEND_BIT), None)
+    tr = tr_at_rx(events, send) if send is not None else None
+    after = [b for t, b in chain_a_frames(events, send)] if send is not None else []
+    rel = lambda t: None if t is None else t - fail_us
+    out = [("the bias channels 2, 7, 8 at 0 and PB14 low at the first failure (from the failure, us)",
+            None not in (bias, pb14), f"bias 0 at +{rel(bias)}, PB14 low at +{rel(pb14)}, SEND released at +{rel(send)}")]
+    if fault_ms is None:
+        out.append(("INTERNAL_ERROR logged (rf-off) after the bias, before SEND is released", False,
+                    "no rf-off entry in READ_LOG"))
+    else:
+        lo, hi = fault_ms * 1000, fault_ms * 1000 + 999  # the entry's true time lies in its whole ms
+        ok = bias is not None and send is not None and bias <= hi and lo <= send
+        out.append(("INTERNAL_ERROR logged (rf-off) after the bias, before SEND is released", ok,
+                    f"entry at {fault_ms} ms, bias 0 at {bias} us, SEND released at {send} us (trace clock)"))
+    out.append((f"guard mode: SEND released t_rf_off ({t_rf_off_us / 1000:g} ms) after the bias reached 0, not before",
+                None not in (bias, send) and send - bias >= t_rf_off_us - tol_us,
+                f"{None if None in (bias, send) else (send - bias) / 1000} ms"))
+    out.append(("then the T/R lines at their RX levels and chain A with SEND clear", tr is not None and not any(
+        b & SEND_BIT for b in after), f"T/R at RX at +{rel(tr)}; chain A frames after: {[hex(b) for b in after[:4]]}"))
+    return out
