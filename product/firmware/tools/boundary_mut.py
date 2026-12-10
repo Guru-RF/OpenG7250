@@ -15,9 +15,15 @@ one whose cargo test process tree goes above MEM_LIMIT_KB resident ("killed: mem
 bound can make a test loop allocate without end). The peak resident size of each mutant's tree is
 kept, and the run's peak and the mutants that hit the cap are printed at the end.
 
-usage: boundary_mut.py list|run <crate>... [--out FILE]
+With --ops logic, the second operator set instead (coordinator, 10 Dec; fw-m2's list of the TX
+path's logic without a comparison): && and || swapped, a ! dropped, a match arm's true or false
+flipped, | and & swapped (bitwise and pattern alternatives; a swap that does not compile counts as
+a build error), and an Option's .or(..) dropped.
+
+usage: boundary_mut.py list|run <crate>... [--out FILE] [--features F] [--ops boundary|logic] [--files a.rs,b.rs]
   <crate>: a folder name under crates/ (safety, radio, store, update, proto, layout).
   list: the sites. run: every mutant, its result (the tests that kill it), and the counts.
+  --files: only these files of the crates (by file name).
 """
 import os
 import re
@@ -33,6 +39,19 @@ FLIP = {"<": "<=", "<=": "<", ">": ">=", ">=": ">"}
 # A comparison operator with spaces around it (the code's style); not <<, >>, ->, =>, generics.
 OP = re.compile(r"(?<=[\w)\]]) (<=|>=|<|>) (?=[\w(&*!-])")
 RANGE = re.compile(r"[(]([\w. ]+?)(\.\.=)([\w. ]+?)[)]")
+# The second operator set (--ops logic). A binary && or || between operands, spaced as the code's
+# style (a closure's || follows "(" or ", ", so it is not matched).
+LOGIC = re.compile(r"(?<=[\w)\]?]) (&&|\|\|) (?=[\w(&*!-])")
+SWAP = {"&&": "||", "||": "&&", "|": "&", "&": "|"}
+# A ! before an operand: not != and not a macro (name!), nor #![..].
+NOT = re.compile(r"(?<![\w)\]!#])!(?=[\w(])")
+# A match arm whose value is a bool literal.
+ARM = re.compile(r"=> (true|false)\b")
+# A bitwise | or & (or a pattern's |), spaced on both sides: not || or &&, not a closure's |x|
+# nor a reference &x.
+BIT = re.compile(r"(?<=[\w)\]]) (\||&) (?=[\w(!-])")
+# An Option's .or( (not .or_else).
+OR = re.compile(r"\.or\(")
 
 
 def rust_files(crate):
@@ -50,6 +69,60 @@ def rust_files(crate):
 def package(crate):
     t = open(os.path.join(ROOT, "crates", crate, "Cargo.toml")).read()
     return re.search(r'^name\s*=\s*"([^"]+)"', t, re.M).group(1)
+
+
+def code_spans(s):
+    """The end of the file's non-test code (its #[cfg(test)] module, if any), and a function that
+    tells whether a match at `at` lies in code (not in a comment)."""
+    end = s.find("#[cfg(test)]")
+    end = len(s) if end < 0 else end
+
+    def in_code(at):
+        a = s.rfind("\n", 0, at) + 1
+        b = s.find("\n", at)
+        text = s[a:b if b >= 0 else len(s)]
+        code = text.split("//")[0]
+        return not text.lstrip().startswith("//") and at - a < len(code)
+
+    return end, in_code
+
+
+def logic_sites(path):
+    """The second operator set's mutants (--ops logic), as sites() gives them."""
+    s = open(path).read()
+    end, in_code = code_spans(s)
+
+    def line_of(at):
+        a = s.rfind("\n", 0, at) + 1
+        b = s.find("\n", at)
+        return s.count("\n", 0, at) + 1, s[a:b if b >= 0 else len(s)].strip()
+
+    out = []
+    for rx, kind in ((LOGIC, "logic"), (BIT, "bit")):
+        for m in rx.finditer(s, 0, end):
+            if in_code(m.start(1)):
+                op = m.group(1)
+                ln, text = line_of(m.start())
+                out.append((m.start(1), m.end(1), SWAP[op], f"{op} -> {SWAP[op]}", ln, text))
+    for m in NOT.finditer(s, 0, end):
+        if in_code(m.start()):
+            ln, text = line_of(m.start())
+            out.append((m.start(), m.start() + 1, "", "! dropped", ln, text))
+    for m in ARM.finditer(s, 0, end):
+        if in_code(m.start(1)):
+            v = m.group(1)
+            ln, text = line_of(m.start())
+            out.append((m.start(1), m.end(1), "false" if v == "true" else "true", f"arm {v} -> {'false' if v == 'true' else 'true'}", ln, text))
+    for m in OR.finditer(s, 0, end):
+        if not in_code(m.start()):
+            continue
+        depth, i = 1, m.end()
+        while i < len(s) and depth:
+            depth += {"(": 1, ")": -1}.get(s[i], 0)
+            i += 1
+        ln, text = line_of(m.start())
+        out.append((m.start(), i, "", ".or(..) dropped", ln, text))
+    return sorted(out)
 
 
 def sites(path):
@@ -183,12 +256,24 @@ def main(argv):
         k = argv.index("--features")
         FEATURES[:] = ["--features", argv[k + 1]]
         argv = argv[:k] + argv[k + 2:]
+    find = sites
+    if "--ops" in argv:
+        k = argv.index("--ops")
+        ops, argv = argv[k + 1], argv[:k] + argv[k + 2:]
+        if ops not in ("boundary", "logic"):
+            raise SystemExit(__doc__)
+        find = logic_sites if ops == "logic" else sites
+    only = None
+    if "--files" in argv:
+        k = argv.index("--files")
+        only, argv = set(argv[k + 1].split(",")), argv[:k] + argv[k + 2:]
     if len(argv) < 2 or argv[0] not in ("list", "run"):
         raise SystemExit(__doc__)
     todo = []
     for crate in argv[1:]:
         for p in rust_files(crate):
-            todo += [(crate, p, *x) for x in sites(p)]
+            if only is None or os.path.basename(p) in only:
+                todo += [(crate, p, *x) for x in find(p)]
     if argv[0] == "list":
         for _crate, p, _a, _b, _new, what, ln, text in todo:
             print(f"{os.path.relpath(p, ROOT)}:{ln}: {what}  {text[:110]}")
