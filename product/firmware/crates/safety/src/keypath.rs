@@ -722,6 +722,14 @@ impl KeyPath {
     /// break-in, keyed includes the hang delay.
     fn tx_frequency(&mut self, w: u32, tx: &mut TxCore, rf: &mut impl RfActuator) {
         let hz = phase_to_hz(w);
+        // A key under way on the board (fw's F2) set its relays for the TX state of the frequency
+        // it started at: a DUC0 that needs another TX state (or none) gives it up, the board
+        // unkeying at once (RF never came on), as a waiting edge is refused (A3.9a item 3).
+        if self.tx_hz.and_then(|h| self.state_of(h)) != self.state_of(hz)
+            && let Some(s) = self.key_wait.take()
+        {
+            self.give_up_key(s, tx, rf);
+        }
         // A3.9a item 3: during a wait, a DUC0 that needs another TX state (or none) refuses it.
         if self.relay_wait.is_some() {
             match self.state_of(hz) {
@@ -1223,7 +1231,7 @@ impl KeyPath {
 
     /// `ATU_TUNE` in force: 1 while a cycle runs.
     pub fn atu_tune_in_force(&self) -> u32 {
-        (self.source == Some(Source::Atu) || self.relay_wait == Some(Source::Atu)) as u32
+        (self.source == Some(Source::Atu) || self.relay_wait == Some(Source::Atu) || self.key_wait == Some(Source::Atu)) as u32
     }
 
     /// An owner's `ATU_TUNE` write (Table B8-2; A3.9b item 1). `BUSY`, `NOT_OWNER` come before
@@ -1247,6 +1255,13 @@ impl KeyPath {
                 self.cancel_relay_wait();
                 Ok(AtuWrite::Aborted)
             }
+            // Aborted while its key is under way on the board (fw's F2): given up, the board
+            // unkeys at once (RF never came on), the cycle ends not tuned.
+            0 if self.key_wait == Some(Source::Atu) => {
+                self.key_wait = None;
+                self.give_up_key(Source::Atu, tx, rf);
+                Ok(AtuWrite::Aborted)
+            }
             0 => Ok(AtuWrite::Nothing),
             1 => {
                 self.tripped = 0;
@@ -1256,11 +1271,12 @@ impl KeyPath {
                 if tx.state() != ArmState::Armed {
                     return Err(WriteReject::NotArmed);
                 }
-                if self.source == Some(Source::Atu) || self.relay_wait == Some(Source::Atu) || self.atu_last_end.is_some_and(|e| now.saturating_sub(e) < ATU_REPEAT_MS) {
+                if self.source == Some(Source::Atu) || self.relay_wait == Some(Source::Atu) || self.key_wait == Some(Source::Atu) || self.atu_last_end.is_some_and(|e| now.saturating_sub(e) < ATU_REPEAT_MS) {
                     return Ok(AtuWrite::NoOp);
                 }
-                // An edge waiting for the relays counts as keyed (A3.9a item 3; T-A3-56).
-                if self.source.is_some() || self.relay_wait.is_some() || ctx.keyed_by_other {
+                // An edge waiting for the relays counts as keyed (A3.9a item 3; T-A3-56), and so
+                // does a key under way on the board (fw's F2).
+                if self.source.is_some() || self.relay_wait.is_some() || self.key_wait.is_some() || ctx.keyed_by_other {
                     return Err(WriteReject::Keyed);
                 }
                 // A3.9b item 2: through the relays to the TX state of the TX frequency in force,
@@ -1269,7 +1285,9 @@ impl KeyPath {
                 self.atu_state = ATU_TUNING;
                 self.atu_tuned = false;
                 self.atu_since = now;
-                if !self.key_or_wait(Source::Atu, now, tx, ctx, rf) && self.relay_wait != Some(Source::Atu) {
+                // Started also when its key is under way on the board (fw's F2): it goes on at the
+                // next pass (poll_relays), or is given up there.
+                if !self.key_or_wait(Source::Atu, now, tx, ctx, rf) && self.relay_wait != Some(Source::Atu) && self.key_wait != Some(Source::Atu) {
                     (self.atu_state, self.atu_tuned, self.atu_since) = before;
                     return Err(WriteReject::NotKeyable);
                 }
@@ -1319,6 +1337,14 @@ impl KeyPath {
             // request, not latched, and applies (T-A3-30).
             None if self.relay_wait.is_some() => {
                 self.refuse_relay_wait();
+                Ok(())
+            }
+            // A key under way on the board (fw's F2; the T/R lines already in TX): refused as a
+            // waiting edge is, the board unkeying at once (RF never came on), then applied.
+            None if self.key_wait.is_some() => {
+                if let Some(s) = self.key_wait.take() {
+                    self.give_up_key(s, tx, rf);
+                }
                 Ok(())
             }
             None => Ok(()),
@@ -1669,6 +1695,100 @@ mod tests {
         assert_eq!(rf.log, ["key", "unkey"]);
         k.poll_relays(2, &mut tx, &ctx(), &mut rf);
         assert_eq!(rf.log.len(), 2, "nothing more after the drop");
+    }
+
+    #[test]
+    fn a_tune_cycle_under_way_goes_on_at_the_next_pass_without_a_request_held_f2() {
+        // The logic sweep of 3d730c04 (keypath.rs, poll_key_wait's `Source::Atu => true`): a tune
+        // cycle has no request bit; it runs until aborted, so a pass goes on with it.
+        let (mut tx, mut k, mut rf) = atu_path();
+        rf.pending = 1;
+        k.atu_tune(1, 0, &mut tx, &ctx(), &mut rf).unwrap();
+        assert!(k.keyed().is_none(), "under way");
+        k.poll_relays(2, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Atu), "keyed at the next pass");
+        assert!(!rf.log.contains(&"unkey"), "never given up: {:?}", rf.log);
+    }
+
+    #[test]
+    fn a_key_under_way_counts_as_keyed_for_atu_tune_and_is_given_up_by_an_abort_a_retune_or_a_path_change_f2() {
+        // A tune cycle under way on the board: in force, a second write a no-op; aborted, the board
+        // unkeys at once and the cycle ends failed (A3.9b items 1, 6), nothing goes on after it.
+        let (mut tx, mut k, mut rf) = atu_path();
+        rf.pending = 5;
+        assert_eq!(k.atu_tune(1, 0, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        assert_eq!((k.keyed(), k.atu_tune_in_force(), k.atu_state(&tx)), (None, 1, 2), "under way");
+        assert_eq!(k.atu_tune(1, 1, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::NoOp));
+        assert_eq!(k.atu_tune(0, 2, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Aborted));
+        assert_eq!(rf.log, ["key", "unkey"]);
+        assert_eq!((k.atu_tune_in_force(), k.atu_state(&tx)), (0, 4));
+        assert!(tx.keyed().is_none());
+        k.poll_relays(4, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log.len(), 2, "nothing after the abort");
+        // A PTT key under way counts as keyed: ATU_TUNE gets KEYED (A3.9a item 3; T-A3-56).
+        let under_way = |hz: u64| {
+            let (mut tx, mut k, mut rf) = atu_path();
+            k.on_high_priority(Requests { duc0: Some(word(hz)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+            rf.pending = 5;
+            k.on_high_priority(Requests { ptt: true, duc0: Some(word(hz)), ..Default::default() }, 1, &mut tx, &ctx(), &mut rf);
+            assert!(k.keyed().is_none() && tx.keyed().is_some(), "under way");
+            (tx, k, rf)
+        };
+        let (mut tx, mut k, mut rf) = under_way(14_100_000);
+        assert_eq!(k.atu_tune(1, 2, &mut tx, &ctx(), &mut rf), Err(WriteReject::Keyed));
+        assert_eq!(rf.log, ["key"], "the key goes on");
+        // A DUC0 in the same TX state goes on with it; one in another state gives it up.
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_200_000)), ..Default::default() }, 3, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log, ["key"], "same state: goes on");
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(7_100_000)), ..Default::default() }, 4, &mut tx, &ctx(), &mut rf);
+        assert_eq!(&rf.log[..2], ["key", "unkey"], "another state: given up");
+        assert!(k.keyed().is_none() && tx.keyed().is_none());
+        // An RF-path change gives it up and applies.
+        let (mut tx, mut k, mut rf) = under_way(14_100_000);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
+        assert_eq!(rf.log, ["key", "unkey"]);
+        assert!(tx.keyed().is_none());
+        k.poll_relays(6, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log.len(), 2, "nothing after the change");
+    }
+
+    #[test]
+    fn a_ptt_key_with_the_cw_request_held_does_not_feed_the_keyer_direct_or_under_way() {
+        // The logic sweep of 3d730c04 (keypath.rs, `cwx_ready = !...cwx_request()` at the key, on the
+        // direct path and on the path of a key under way, F2): with CW selected and break-in clear
+        // the keyer feeds a PTT transmission only once the CW request was 0 after the key, so a
+        // paddle held at the key starts no element.
+        let held = Requests { ptt: true, cwx: true, dot: true, ..Default::default() };
+        for pending in [0, 1] {
+            let (mut tx, mut k, mut rf) = path();
+            k.on_duc_specific(&duc(CW, 20, 0));
+            rf.pending = pending;
+            k.on_high_priority(held, 0, &mut tx, &ctx(), &mut rf);
+            k.poll_relays(2, &mut tx, &ctx(), &mut rf);
+            assert_eq!(k.keyed(), Some(Source::Ptt), "pending {pending}");
+            k.on_high_priority(held, 4, &mut tx, &ctx(), &mut rf);
+            k.tick(6, 500, 300_000, &mut tx, &mut rf);
+            assert!(!rf.log.contains(&"on"), "pending {pending}: the held paddle starts no element: {:?}", rf.log);
+        }
+    }
+
+    #[test]
+    fn a_stale_release_gives_a_key_under_way_up_t_b11_16_f2() {
+        // The logic sweep of 3d730c04 (keypath.rs, keyed_by's `.or(self.key_wait)`): a stale packet's
+        // PTT 0 releases a key under way as it releases a keyed one (B11.6a), so the board unkeys.
+        let (mut tx, mut k, mut rf) = path();
+        for n in 1..=3 {
+            k.on_high_priority(nptt(n, false), n as u64, &mut tx, &ctx(), &mut rf);
+        }
+        rf.pending = 5;
+        k.on_high_priority(nptt(4, true), 100, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none() && tx.keyed().is_some(), "under way");
+        k.on_high_priority(nptt(6, true), 110, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(nptt(5, false), 120, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log, ["key", "unkey"], "given up at the stale release");
+        assert!(tx.keyed().is_none());
+        k.poll_relays(122, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log.len(), 2, "nothing goes on after it");
     }
 
     #[test]

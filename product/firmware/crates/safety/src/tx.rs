@@ -929,6 +929,9 @@ mod tests {
         assert_eq!(check_keyed_timeout(500), Ok(500));
         assert_eq!(check_keyed_timeout(501), Err(WriteReject::BadValue));
         assert_eq!(check_mode_class(0), Err(WriteReject::BadValue));
+        // Both ends of 1-4 (the boundary sweep of 3d730c04: tx.rs's range had no test at its ends).
+        assert_eq!(check_mode_class(1), Ok(1));
+        assert_eq!(check_mode_class(4), Ok(4));
         assert_eq!(check_mode_class(3), Ok(3));
         assert_eq!(check_mode_class(5), Err(WriteReject::BadValue));
     }
