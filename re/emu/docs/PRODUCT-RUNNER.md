@@ -395,6 +395,14 @@ test is listed as such. A `time.advance` has its own limit (the advance plus 60 
 time, so a 10 s wait took 12.7 s and was noted in every count's T-A1-100 without being slow). Checked without an
 emulator by tests/baseline/slow_calls_check.py.
 
+## Shifted bursts: not evidence
+Each test's `emulator.bursts` lists the bursts of datagrams the bridge delivered, with the largest delivery shift in
+emulated time (the host could not hand them over at their own spacing). Two rules make a pass or fail an error with a
+reason starting "not evidence": for T-B5-20, a burst the bench names in its checks shifted by more than 200 us; and
+(since 2026-12-10, the coordinator) for T-B3-36, any burst of 3 datagrams or more shifted by more than 1000 us, since
+its 1 s burst window and its 60 s store-write gap are judged on radio times (SHIFT_LIMIT_ALL_US in testlist_run.py;
+tests/baseline/shift_all_check.py).
+
 ## Format v1.9 fixtures
 
 `flash.dump`, `flash.fill` (docs/FLASH-model.md), and:

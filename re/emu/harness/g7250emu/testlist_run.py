@@ -83,6 +83,11 @@ def shift_bursts(tdir):
 # A test whose judged burst had a datagram shifted by more than its limit is "not
 # evidence" (status error), not pass or fail.
 SHIFT_LIMIT_US = {"T-B5-20": 200}
+# tests whose bench names no burst in its checks but judges timing on the datagrams' radio times: any burst of the test
+# (3 datagrams or more) shifted past the limit makes a pass or fail "not evidence" (an error). T-B3-36 (2026-12-10, the
+# coordinator): its 20 Set IPs within 1 s and its 60 s store-write gap (a 0.4 ms margin was seen) are judged on radio
+# times, and under the soft part's load the burst's delivery shifted by 27 to 30 ms
+SHIFT_LIMIT_ALL_US = {"T-B3-36": 1000}
 _BURST = re.compile(r"\[burst ([^,\]]+), host wall ([0-9.]+)-([0-9.]+)\]")
 
 
@@ -110,6 +115,17 @@ def judged_bursts(entry, tdir):
         out[n] = {"host_wall": [t0, t1], "count": len(sel), "dropped": sum(e["dir"] == "dropped" for e in sel),
                   "max_shift_us": max([abs(int(e.get("shift_us", 0))) for e in sel] or [0])}
     return out
+
+
+def shift_all_verdict(tid, e, bursts):
+    """SHIFT_LIMIT_ALL_US: a pass or fail of a listed test becomes an error ("not evidence") when any burst of 3
+    datagrams or more was delivered shifted past the test's limit in emulated time. Changes e in place."""
+    lim = SHIFT_LIMIT_ALL_US.get(tid)
+    worst = max([b["max_shift_us"] for b in bursts if b.get("count", 0) >= 3] or [0])
+    if lim is not None and worst > lim and e.get("status") in ("pass", "fail"):
+        e["reason"] = ("not evidence: datagram delivery shifted by up to %d us in emulated time in a burst of the test "
+                       "(> %d us); bench: %s %s" % (worst, lim, e.get("status"), e.get("reason") or ""))
+        e["status"] = "error"
 
 
 BOOT_WALL_TIMEOUT = 180.0     # host seconds for the image to bring up its address
@@ -638,6 +654,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
             em = e.setdefault("emulator", {})
             em["max_delivery_shift_us"] = max(b["max_shift_us"] for b in bursts)
             em["bursts"] = [b for b in bursts if b["count"] >= 3 or b["max_shift_us"] or b["dropped"]]
+            shift_all_verdict(t["id"], e, bursts)
         if flash_note:
             e.setdefault("emulator", {}).setdefault("not_modelled", []).append(flash_note)
             e["reason"] = flash_note + ("; bench: %s" % e["reason"] if e.get("reason") else "")

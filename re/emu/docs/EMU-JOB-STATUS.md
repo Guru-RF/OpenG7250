@@ -39,7 +39,7 @@ text; `docs/PRODUCT-RUNNER.md` has the runner's side. For an uncounted trial of
 proposed decisions the endpoint also gives `emulator.proposed` and, when the run is told, `emulator.build_pwr2`; for
 fw's measurement image (its BUILD.txt's marker line) `emulator.measurement_build`.
 
-Self-checks: `tests/baseline/m1_smoke.sh` runs 62 steps, the checks without an emulator and the fakebench
+Self-checks: `tests/baseline/m1_smoke.sh` runs 63 steps, the checks without an emulator and the fakebench
 self-tests (84 T-EMU tests, `tests/fakebench`) on our own test firmware.
 
 ## Not modelled (the run notes and each model's "Not modelled" section)
@@ -74,7 +74,7 @@ Per model, each document's "Not modelled" section has the rest; the main ones:
 ## How a counted run goes (since 2026-12-01)
 
 - Two parts, both through rgate on m5cmini:
-  - the quiet part: the timing tests (lane/timing_tests.json v8, 9 tests), --quiet host, at most 15 minutes a
+  - the quiet part: the timing tests (lane/timing_tests.json v9, 10 tests), --quiet host, at most 15 minutes a
     run and 60 a day;
   - the soft part: everything else as a plain job on 3 or 4 lanes, with the soft spoil rule (a test is repeated
     only on an error, a crash, or a verdict that moved against the previous counted run, under load).

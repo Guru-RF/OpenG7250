@@ -1,8 +1,8 @@
 {
  "format": "g7250-timing-tests",
- "version": 8,
- "date": "2026-12-05",
- "bench": "3f9f6f5",
+ "version": 9,
+ "date": "2026-12-10",
+ "bench": "c11b2b6",
  "rule": "The operator's rule of 2026-11-30 17:40: --quiet host only for the tests that measure time. A counted run is two parts: 'quiet' (these tests, rgate --quiet host) and 'soft' (every other test of the list, rgate --quiet soft, which does not hold the host). A test counts only in its own part. Only a check judged on the host clock can change its verdict under host load: a check judged in emulated time (net.log, sock.log, dhcp.log t_us, uptime, time.wait, time.advance, 'radio time') keeps it, since the radio's clock slows with the host. So the quiet part is group H (a time judged on the host clock) and group B (judged in emulated time, but what the bench sends is paced by host-clock loops). The other tests of the rule as written (fault paths, safe state, DHCP, time limits in emulated time) are in the soft part. Group N (a negative check whose window ran on the host clock, which a loaded host can pass falsely) was quiet in version 1 (bench 56a7e9c) and is soft since tb held those windows for radio time (scaled by the emulated-to-wall ratio, a wall cap a part with no pass): tb f47e7bc (T-A1-90, T-A1-101) and d8c45cc (the other 14 and T-A1-60). Version 3 (bench e020cbc): T-B6-27 and the new T-B11-08 hold a negative check on a host-clock window again (group N), so they are quiet until tb holds those windows for radio time too. Version 4 (bench 6daa00a): tb holds T-B6-27's and T-B11-08's negatives for radio time (2912fc6), so they are soft again; the quiet part is H and B. Version 5 (bench ee60839): T-B5-23 (T-B5-20's cases under load) places its bursts in emulated time but paces its load (a DUC I&Q stream and management reads) on the host clock: group B, quiet. Version 6 (bench dfc96d7, the B5 and B11 bodies): T-B5-12 judges 'at most once per 100 ms' from host receive times (group H); T-B5-03, -06, -08, -09, -13, -19, T-B11-01 and -12 hold a negative count over a 0.2 to 0.4 s host window after a radio_wait (group N), quiet until tb holds those windows for radio time, as in 2912fc6. Version 7 (bench 7008865): tb holds the 8 group-N windows of version 6 for radio time (none_for, collect_for), so they are soft again; T-B5-12 stays quiet (group H).",
  "wall_from": "fw-de0c2e0-9490-s4 (wall_s per test, s)",
  "quiet": [
@@ -68,6 +68,13 @@
    "wall_s": null,
    "check": "at most once per 100 ms (50 run requests in 1 s: 6 to 11 answers, none closer than 90 ms); no High Priority status packet",
    "clock": "host receive times in a 1 s host loop; a 0.3 s host window"
+  },
+  {
+   "id": "T-B9-01",
+   "group": "H",
+   "wall_s": 5.6,
+   "check": "unkeyed: every gap between High Priority status packets at most 50 ms + 1.002",
+   "clock": "the status packets' gaps; under the soft part's load one gap was 52.002 ms (73a5ed6f count, 2026-12-10): into the quiet part (the coordinator)"
   }
  ],
  "moved_to_soft": [
