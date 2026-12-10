@@ -602,4 +602,58 @@ mod tests {
         assert!(j.contains(r#""duc_fifo_drop":22,"rx_lost":1234,"rx_late":7,"cw_speed_clamped":25"#), "{j}");
         assert!(j.starts_with(r#"{"mg_not_request":0,"#) && j.ends_with(r#""trip_count":47,"fw_own_timer":5}"#), "{j}");
     }
+
+    /// Table M-1's bounds on the names themselves, not on one test reply: every name of Table
+    /// M-6 is ASCII and at most 16 characters, so the table fits its 1200 bytes even with every
+    /// counter at the largest size (1 + 16 + 8 = 25 bytes).
+    #[test]
+    fn table_m6_names_keep_to_their_bounds() {
+        for n in TABLE_M6 {
+            assert!(n.is_ascii() && !n.is_empty() && n.len() <= 16, "{n}");
+        }
+        assert!(TABLE_M6.len() * 25 <= 1200);
+        let mut seen = TABLE_M6.to_vec();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 48, "no name twice");
+    }
+
+    /// A `GET_STATS` reply filled with the firmware's own counters to exactly 1400 bytes after
+    /// the 48 names of Table M-6: ctl decodes it to the last byte and shows every counter.
+    #[test]
+    fn stats_view_of_a_full_1400_byte_reply() {
+        let mut reply = vec![0u8; 1400];
+        let mut at = 0;
+        for n in TABLE_M6 {
+            at = g7250_proto::mgmt::payload::stat(&mut reply, at, n.as_bytes(), 0).unwrap();
+        }
+        // Counters of up to 25 bytes, the last sized to end on byte 1400 (10 to 25 bytes left).
+        let mut own = Vec::new();
+        while at < 1400 {
+            let left = 1400 - at;
+            let size = if left > 25 { 25.min(left - 10) } else { left };
+            let name: String = format!("fw{}_", own.len()).chars().chain(std::iter::repeat('x')).take(size - 9).collect();
+            at = g7250_proto::mgmt::payload::stat(&mut reply, at, name.as_bytes(), u64::MAX - own.len() as u64).unwrap();
+            own.push(name);
+        }
+        assert_eq!(at, 1400);
+        let entries: Vec<(String, u64)> = g7250_proto::mgmt::payload::stats(&reply)
+            .map(|e| e.map(|(n, v)| (String::from_utf8_lossy(n).into_owned(), v)).unwrap())
+            .collect();
+        assert_eq!(entries.len(), 48 + own.len());
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names[..48], TABLE_M6);
+        assert_eq!(names[48..], own.iter().map(String::as_str).collect::<Vec<_>>()[..]);
+        let last = own.last().unwrap();
+        let last_value = u64::MAX - (own.len() as u64 - 1);
+
+        let h = stats_human(&entries);
+        assert_eq!(h.lines().count(), entries.len(), "{h}");
+        assert_eq!(h.lines().next_back().unwrap(), format!("{last:<16}  {last_value}"), "{h}");
+        assert!(h.lines().any(|l| l == format!("{:<16}  0", "rx_late")), "{h}");
+
+        let j = stats_json(&entries);
+        assert!(j.contains(r#""duc_fifo_drop":0,"rx_lost":0,"rx_late":0,"#), "{j}");
+        assert!(j.ends_with(&format!(r#""{last}":{last_value}}}"#)), "{j}");
+    }
 }
