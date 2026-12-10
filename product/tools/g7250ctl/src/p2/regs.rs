@@ -178,7 +178,8 @@ pub fn stream_reason(code: u8) -> &'static str {
         5 => "data format not offered",
         6 => "time stamp or VITA-49 requested",
         7 => "wideband parameters not offered",
-        8 => "link below 100 Mbit/s",
+        // A link that is down counts as below 100 Mbit/s (B5.8); LINK_STATUS's speed tells which.
+        8 => "link down or below 100 Mbit/s",
         9 => "run bit clear",
         10 => "update in progress",
         11 => "VNA mode requested",
@@ -227,12 +228,33 @@ pub fn write_outcome(addr: u16, asked: u32, a: &super::session::WriteAnswer, why
     Ok(format!("{name} {asked}: in force ({shown})"))
 }
 
+/// `LINK_STATUS` for a person (Table B8-2; B5.8, spec b57999f). A link that is down, for any
+/// cause (a CH394 reset by the firmware included), reads speed 0 with refusal reason 1; speed 0
+/// is what tells it from a slow link. So reason 1 says "link down" at speed 0, and "link below
+/// 100 Mbit/s" only with a real speed under 100.
+pub fn link_status(v: u32) -> String {
+    let speed = v & 0xFFFF;
+    let reason = v >> 24;
+    let mut s = if speed == 0 { "link down".to_string() } else { format!("{speed} Mbit/s{}", if v & 1 << 16 != 0 { " full duplex" } else { "" }) };
+    match reason {
+        0 => {}
+        1 if speed == 0 => s.push_str(", session refused: link down"),
+        1 if speed < 100 => s.push_str(", session refused: link below 100 Mbit/s"),
+        1 => s.push_str(", session refused (reason 1, link below 100 Mbit/s, at a speed not below it)"),
+        r => s.push_str(&format!(", session refused (reason {r}, reserved)")),
+    }
+    if v & 1 << 17 != 0 {
+        s.push_str(", non-default P2 port not honoured");
+    }
+    s
+}
+
 /// One line on a register value, decoded where Table B8-2 gives a layout.
 pub fn describe(addr: u16, v: u32) -> String {
     let stream = |b: u8| format!("{}{}", if b & 0x80 != 0 { "running" } else { "stopped" }, if b & 0x7F != 0 { format!(" ({})", stream_reason(b & 0x7F)) } else { String::new() });
     match addr {
         STREAM_STATUS => format!("DDC0 {}, DUC0 {}", stream(v as u8), stream((v >> 8) as u8)),
-        LINK_STATUS => format!("{} Mbit/s{}{}", v & 0xFFFF, if v & 1 << 16 != 0 { " full duplex" } else { "" }, if v >> 24 == 1 { ", session refused: link below 100 Mbit/s" } else { "" }),
+        LINK_STATUS => link_status(v),
         WRITE_STATUS => format!("0x{:04x} rejected: {} (count {})", v >> 16, write_reject(v as u8), (v >> 8) as u8),
         TX_ARM_STATE => format!(
             "{}; last reject {}; last drop {}; generation {}",
@@ -332,6 +354,22 @@ mod tests {
         assert_eq!(describe(ANT_STATE, 2), "connector 2");
         assert_eq!((parse("ant_select"), is_read_only(ANT_SELECT)), (Some(0x0501), false));
         assert_eq!(describe(ANT_SELECT, 0), "none selected (0 until P-ANT-1)");
+    }
+
+    /// B5.8 (spec b57999f): refusal reason 1 at speed 0 is a link down (any cause, a CH394 reset
+    /// included), never a speed fault; "below 100 Mbit/s" only with a real speed.
+    #[test]
+    fn link_status_tells_a_link_down_from_a_slow_link() {
+        let full = 1 << 16;
+        assert_eq!(describe(LINK_STATUS, 1 << 24), "link down, session refused: link down");
+        assert!(!describe(LINK_STATUS, 1 << 24).contains("100 Mbit/s"));
+        assert_eq!(describe(LINK_STATUS, 1 << 24 | 10), "10 Mbit/s, session refused: link below 100 Mbit/s");
+        assert_eq!(describe(LINK_STATUS, 1 << 24 | full | 10), "10 Mbit/s full duplex, session refused: link below 100 Mbit/s");
+        assert_eq!(describe(LINK_STATUS, full | 100), "100 Mbit/s full duplex");
+        assert_eq!(describe(LINK_STATUS, 0), "link down");
+        assert_eq!(describe(LINK_STATUS, 1 << 17 | full | 100), "100 Mbit/s full duplex, non-default P2 port not honoured");
+        assert_eq!(describe(LINK_STATUS, 2 << 24 | 100), "100 Mbit/s, session refused (reason 2, reserved)");
+        assert_eq!(describe(STREAM_STATUS, 8 << 8 | 8), "DDC0 stopped (link down or below 100 Mbit/s), DUC0 stopped (link down or below 100 Mbit/s)");
     }
 
     #[test]
