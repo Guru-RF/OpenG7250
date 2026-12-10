@@ -84,6 +84,56 @@ class LogicSites(unittest.TestCase):
             self.assertNotIn("!=", o)
 
 
+TEST_ITEM_FIRST = """pub struct P(u8);
+
+impl P {
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        P(if 1 < 2 { 0 } else { 1 })
+    }
+}
+
+#[cfg(test)]
+pub static HOOK: u8 = 0;
+
+pub fn after(x: u8) -> bool {
+    x < 3 && x > 0
+}
+
+#[cfg(test)]
+mod tests {
+    fn t(x: u8) -> bool { x < 9 && !false }
+}
+"""
+
+
+class TestOnlyItems(unittest.TestCase):
+    """fw-m4, 10 Dec: a #[cfg(test)] item before the test module does not end the crate's code."""
+
+    def sites(self, find):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".rs", delete=False) as f:
+            f.write(TEST_ITEM_FIRST)
+        try:
+            return [(TEST_ITEM_FIRST[a:b], w, ln) for a, b, _n, w, ln, _t in find(f.name)]
+        finally:
+            os.unlink(f.name)
+
+    def test_the_code_after_a_test_only_item_is_mutated_and_the_item_and_module_are_not(self):
+        b = self.sites(bm.sites)
+        # after(): x < 3 and x > 0, line 14; not for_test's 1 < 2 (line 6), not the module's x < 9.
+        self.assertEqual([(o, ln) for o, _w, ln in b], [("<", 14), (">", 14)])
+        l = self.sites(bm.logic_sites)
+        self.assertEqual([(o, ln) for o, _w, ln in l], [("&&", 14)])
+
+    def test_the_test_module_is_where_the_crates_code_ends(self):
+        self.assertEqual(bm.non_test_end(TEST_ITEM_FIRST), TEST_ITEM_FIRST.index("#[cfg(test)]\nmod tests"))
+        self.assertEqual(bm.non_test_end("fn f() {}\n"), len("fn f() {}\n"))
+        spans = bm.test_items(TEST_ITEM_FIRST, bm.non_test_end(TEST_ITEM_FIRST))
+        self.assertEqual(len(spans), 2, "the constructor and the static")
+        self.assertTrue(TEST_ITEM_FIRST[spans[1][0]:spans[1][1]].endswith("= 0;"))
+
+
 class Watch(unittest.TestCase):
     def test_a_tree_above_the_memory_cap_is_killed_and_the_mutant_counts_as_killed(self):
         t0 = time.monotonic()
