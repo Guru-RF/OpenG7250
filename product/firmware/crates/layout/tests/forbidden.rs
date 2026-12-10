@@ -602,17 +602,17 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
     }
 }
 
-/// fw-m2's P1 on 6b266ad7 (B11.7, spec f4f38b4): the key and unkey sequences mark the start of
-/// their hold for the DDC0 ring (rx::hold_begins), before anything else of the key's first step
-/// (BiasAndChainA) and of the unkey's RF off, so only a ring overflow after it is called that
-/// sequence's planned discard. The board is not host-tested, so this is text.
+/// Spec b7d6d47: a ring overflow is never the key or unkey sequence's planned discard, so the
+/// sequences leave no mark for the DDC0 ring: 87b176a3's mark (its function, its two main.rs
+/// calls, the board trait's method and the ring's count of waiting losses) is gone and stays gone,
+/// anywhere in board/ and crates/ (code only: comments and string literals are not code).
 #[test]
-fn the_key_and_unkey_sequences_mark_their_hold_for_ddc0_f4f38b4() {
-    let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
-    let code: String = main_rs.lines().map(|l| l.split("//").next().unwrap()).collect::<String>().split_whitespace().collect();
-    assert!(code.contains("ifs==KeyStep::BiasAndChainA{rx::hold_begins();}matchs{"), "the key's first step begins with the mark, right before the steps");
-    assert!(code.contains("ifs==UnkeyStep::RfOff{rx::hold_begins();"), "the unkey's RF off begins with the mark");
-    assert_eq!(code.matches("rx::hold_begins()").count(), 2, "marked there and nowhere else");
+fn the_key_and_unkey_sequences_leave_no_ring_mark_anywhere_b7d6d47() {
+    for (f, code) in code_lines() {
+        for name in ["hold_begins", "hold_mark", "HOLD_MARK", "lost_waiting"] {
+            assert!(!code.contains(name), "{} keeps the hold mark ({name}): {code}", f.display());
+        }
+    }
 }
 
 /// The CH394's retry time RTIME (0x0019-0x001A) and count RCN (0x001B) stay at their reset values

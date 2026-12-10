@@ -46,19 +46,6 @@ pub static RING: Ring<RING_BYTES> = Ring::new();
 static PER_DRDY: AtomicU8 = AtomicU8::new(0);
 /// The handler's own count of late services ([HIS] HIS 80, F4-Q6; ddc::DrdyWatch).
 static WATCH: DrdyWatch = DrdyWatch::new();
-/// The mark of the key or unkey sequence's hold ([`hold_begins`]): the samples lost before it;
-/// `u32::MAX`: none.
-static HOLD_MARK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
-
-/// The key or unkey sequence's hold begins (main.rs: the key's first step, BiasAndChainA, and the
-/// unkey's RF off): the samples the ring has lost so far are noted, so that only a ring overflow
-/// after it counts as that sequence's planned discard (B11.7, spec f4f38b4; fw-m2's P1 on
-/// 6b266ad7; ddc::RxBoard::hold_mark). Thread mode, in the net task, the ring's consumer.
-pub fn hold_begins() {
-    // SAFETY: the net task is the ring's only consumer, and the key sequence runs in it.
-    let lost = unsafe { RING.lost_waiting() };
-    HOLD_MARK.store(lost.min(u32::MAX as usize - 1) as u32, Ordering::Relaxed);
-}
 
 /// Turn the reader on for `per_drdy` samples per DRDY (after the frame for that rate is
 /// written), with the bus open.
@@ -221,10 +208,5 @@ impl g7250_radio::ddc::RxBoard for Board<'_> {
 
     fn reader_on(&self) -> bool {
         on()
-    }
-
-    fn hold_mark(&mut self) -> Option<usize> {
-        let m = HOLD_MARK.swap(u32::MAX, Ordering::Relaxed);
-        (m != u32::MAX).then_some(m as usize)
     }
 }

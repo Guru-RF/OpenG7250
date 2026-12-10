@@ -21,8 +21,6 @@ struct Fake {
     per_drdy: usize,
     refuse: bool,
     next: i32,
-    /// The key or unkey sequence's hold mark (rx::hold_begins), taken by the next pass.
-    hold: Option<usize>,
 }
 
 impl RxBoard for Fake {
@@ -41,9 +39,6 @@ impl RxBoard for Fake {
     }
     fn reader_on(&self) -> bool {
         self.per_drdy != 0
-    }
-    fn hold_mark(&mut self) -> Option<usize> {
-        self.hold.take()
     }
 }
 
@@ -80,7 +75,7 @@ impl Radio {
         Radio {
             s: Session::new(),
             d: Ddc0::new(),
-            fake: Fake { frames: vec![], per_drdy: 0, refuse: false, next: 0, hold: None },
+            fake: Fake { frames: vec![], per_drdy: 0, refuse: false, next: 0 },
             ring: Ring::new(),
             // 48, 96 and 192 kS/s have a frame (index 1-3); 384 does not (P-NET-1).
             cal: RxCal { flags: 0, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [None, r, r, r] },
@@ -396,14 +391,12 @@ fn no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_the_first_pass_sends_n
 #[test]
 fn a_ring_overflow_absorbed_by_any_clear_is_a_loss_the_key_frames_pause_alone_is_not_b7d6d47() {
     // At 192 kS/s (4 per DRDY) the ring holds 64 DRDYs: 74 without a pass drop 10 (40 samples).
-    // Returns the number of the last packet sent before it. The key or unkey sequence's hold, if
-    // any, begins right before the overflow (rx::hold_begins: nothing lost yet).
+    // Returns the number of the last packet sent before it.
     let overflow = |r: &mut Radio| -> u32 {
         r.stream(1);
         r.tick();
         assert!(!r.lost);
         let last = r.take_out().last().map(|o| o.seq).expect("a packet before the overflow");
-        r.fake.hold = Some(unsafe { r.ring.lost_waiting() });
         r.drdy(74);
         last
     };
@@ -469,8 +462,6 @@ fn a_ring_overflow_absorbed_by_any_clear_is_a_loss_the_key_frames_pause_alone_is
     r.tick();
     r.take_out();
     r.drdy(74);
-    r.fake.hold = Some(unsafe { r.ring.lost_waiting() });
-    assert_eq!(r.fake.hold, Some(40));
     r.drdy(10);
     let before = r.d.rx_lost();
     r.armed = true;
@@ -478,22 +469,6 @@ fn a_ring_overflow_absorbed_by_any_clear_is_a_loss_the_key_frames_pause_alone_is
     r.tick();
     assert!(r.lost, "byte 30 bit [0] for both overflows");
     assert_eq!(r.d.rx_lost(), before + 1, "rx_lost for all 80 samples: one packet's worth");
-    // The same without a mark (no hold seen, the board's default): all of it a loss.
-    let mut r = streaming();
-    r.stream(1);
-    r.tick();
-    r.take_out();
-    r.drdy(74);
-    let before = r.d.rx_lost();
-    r.fake.reader_stop();
-    r.tick();
-    assert!(r.lost);
-    assert_eq!(r.d.rx_lost(), before + 1);
-    // A mark is taken by the pass after it: it does not outlive its hold.
-    let mut r = streaming();
-    r.fake.hold = Some(0);
-    r.tick();
-    assert_eq!(r.fake.hold, None);
 }
 
 /// DDC0 during a key sequence that runs over passes (fw-m3's 1f205077: no spin in the net task;
@@ -501,9 +476,9 @@ fn a_ring_overflow_absorbed_by_any_clear_is_a_loss_the_key_frames_pause_alone_is
 /// a settle's length of passes the ring drains as usual: no loss, consecutive numbers. The key
 /// frame then stops the reader; the next pass discards the ring and the partial packet and skips
 /// at least one number without byte 30 bit [0] and without rx_lost (B11.7, spec 7421728,
-/// f4f38b4). A stalled pass during the hold that overruns the ring before the key frame's clear is
-/// a slow pass, not the hold's own discard: the hold's mark was taken by the first pass after it,
-/// so the overflow is bit [0] and rx_lost (fw-m2's P1).
+/// f4f38b4). A stalled pass during the sequence that overruns the ring before the key frame's
+/// clear ran with the reader on, so it is an unintended loss: bit [0] and rx_lost (spec
+/// b7d6d47).
 #[test]
 fn ddc0_during_a_key_sequence_over_passes_drains_then_skips_once_at_the_key_frame() {
     let hold_then_settle = |r: &mut Radio| -> u32 {
@@ -511,8 +486,6 @@ fn ddc0_during_a_key_sequence_over_passes_drains_then_skips_once_at_the_key_fram
         r.tick();
         let last = r.take_out().last().map(|o| o.seq).expect("a packet before the key");
         r.armed = true;
-        // BiasAndChainA: rx::hold_begins (nothing lost yet).
-        r.fake.hold = Some(unsafe { r.ring.lost_waiting() });
         last
     };
 
@@ -547,13 +520,12 @@ fn ddc0_during_a_key_sequence_over_passes_drains_then_skips_once_at_the_key_fram
     assert!(!r.lost, "a planned discard: no byte 30 bit [0]");
     assert_eq!(r.d.rx_lost(), lost_before, "and no rx_lost");
 
-    // The twin: one stalled pass during the hold overruns the ring (64 DRDYs fit, 10 dropped: 40
-    // samples) right before the key frame's clear.
+    // The twin: one stalled pass during the sequence overruns the ring (64 DRDYs fit, 10 dropped:
+    // 40 samples) right before the key frame's clear.
     let mut r = streaming();
     hold_then_settle(&mut r);
     r.drdy(16);
     r.tick();
-    assert_eq!(r.fake.hold, None, "the mark was taken by the first pass after it");
     let lost_before = r.d.rx_lost();
     r.drdy(74);
     r.fake.reader_stop();

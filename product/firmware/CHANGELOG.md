@@ -260,10 +260,15 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - Each emulator folder's sums file is EMU-SHA256SUMS (out-emu-keys/ and out-emu-ddc0/), never
   SHA256SUMS, so it is never taken for the release's (Annex P "Emulator test builds", spec
   b4b9290); a layout test pins it.
-- B11.7's planned discard (spec f4f38b4; fw-m4): a ring overflow that the key or unkey sequence's
-  own clear absorbs is no loss (no byte 30 bit 0, no `rx_lost`) when it happened after the hold
-  began (`rx::hold_begins` at BiasAndChainA and the unkey's RF off; fw-m2's P1); any other absorbed
-  overflow stays bit 0 plus `rx_lost` (6b266ad7, 87b176a3).
+- B11.7's planned discard (spec f4f38b4, narrowed by b7d6d47; fw-m4): the key or unkey
+  sequence's own discard is the pause with the reader stopped, the skip of at least one number
+  without byte 30 bit 0. A ring overflow happens only while the reader runs, so whichever clear
+  absorbs it, the key frame's included, it is an unintended loss: bit 0 plus `rx_lost` (7fcc8bab).
+  87b176a3's hold mark (`rx::hold_begins` at BiasAndChainA and the unkey's RF off,
+  `RxBoard::hold_mark`, `Ring::lost_waiting`), which called an overflow after the sequence began a
+  planned discard (fw-m2's P1), is removed: under b7d6d47 no overflow is planned, and since
+  fw-m3's 1f205077 the key sequence no longer holds the net task (6b266ad7, 87b176a3; removed in
+  the commit after 7fcc8bab).
 - The emulator keying images (0129 (a); coordinator, 10 Dec): `build.sh --emu-keys-image` (or
   G7250_EMU_KEYS_IMAGE=1) writes out-emu-keys/: both slots, a merged boot-plus-slot-A ELF for
   the emulator, BUILD.txt (`emu_keys_build: true`) and its own sums file, after the image checks

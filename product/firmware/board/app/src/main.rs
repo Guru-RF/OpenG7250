@@ -262,9 +262,6 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
         // The emulator keying build logs each step in the order taken (T-A3-80).
         #[cfg(feature = "emu-keys")]
         emu_keys::note_step(g7250_safety::emu_keys::Step::of_key(s));
-        if s == KeyStep::BiasAndChainA {
-            rx::hold_begins(); // The hold begins: a later ring overflow is planned (f4f38b4; P1).
-        }
         match s {
             KeyStep::BiasAndChainA => {
                 // PB14 still low: the bias channels 0 first, so the shift register holds a 0 for
@@ -328,7 +325,6 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
             emu_keys::note_step(g7250_safety::emu_keys::Step::of_unkey(s));
         }
         if s == UnkeyStep::RfOff {
-            rx::hold_begins(); // The hold begins: a later ring overflow is planned (f4f38b4; P1).
             if let Some(code) = drive_writer(|w| w.at_unkey()) {
                 // A failed write is covered by the safe state: PB14 goes low at the end of this
                 // sequence (pins_back), and every output then reads VrefL.
