@@ -358,7 +358,7 @@ for Linux, macOS and Windows.
 |---|---|---|
 | `discover [--wait s] [--broadcast addr]… [--p2]` | find G7250s on the local network: `IDENTIFY` to 255.255.255.255:7251 and any `--broadcast` address; `--p2` uses P2 discovery on port 1024 and lists any P2 radio, a radio with byte 23 set marked "TEST BUILD, not a release" (JSON `test_build`) (done, M1) | A1.5, B3.2 |
 | `info <addr>` | model, MAC, firmware versions (running slot, other slot, boot stage), update state, owner, every tag of Table M-2 (done, M1) | A1.5 |
-| `stats <addr>` | the `GET_STATS` counters (done, M1) | A1.7, B11 |
+| `stats <addr>` | the `GET_STATS` counters, every name in reply order: the 48 of Table M-6 first (`rx_lost`, `rx_late` among them, 0130), then the firmware's own, which may change between versions and are not judged (done, M1) | A1.7, B11, Table M-6 |
 | `caps <addr> [--raw]` | the P2 capability record: `CAP_REQUEST` to the register port 7250, read-only, starts no session (done, M6) | B4, B8.1 |
 | `set-secret <addr> [--generate file]` | set the first management secret, in the window after the first start or a factory reset (done, M3) | A1.10 |
 | `change-secret <addr> --new-secret-file f \| --generate f` | change the secret, masked (done, M3) | A1.10 |
@@ -397,7 +397,8 @@ key flag, record `tx` bit 4, and an accepted arm. A key is capped at 2 s. It end
 clear and PA enable clear on every path. Dropping a session unkeys it and sends a stop.
 - `p2 regs <host> REG...` reads read-only registers without a session: it writes them, and
   the radio answers with the value in force (B8.4a, B8.5). It refuses any register that a
-  write would change.
+  write would change. `LINK_STATUS` reads "link down" at speed 0 and "below 100 Mbit/s" only
+  for a real speed (B5.8); bit 17 is named.
 - `p2 antenna <host> <connector>` (0099; Table B8-2) writes `ANT_SELECT` 0x0501 in a session
   of its own, then shows `ANT_STATE`.
   - Until P-ANT-1 is set (record `antennas` bit 8) the radio refuses it with `READ_ONLY` and
@@ -407,7 +408,8 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
     session starts from the default antenna of P-ANT-1.
 - `p2 session <host> [--seconds S] [--rate KSPS] [--freq HZ] [--trace]` runs a receive-only
   session and shows what came in: the register pushes, the High Priority status and the DDC0
-  packets. It never arms.
+  packets, with the skips counted as unintended loss or planned skips and the unintended count
+  beside `GET_STATS` `rx_lost` (below, "Unintended loss and planned skips"). It never arms.
 - DDC0 sequence numbers (B11.7, spec 568d4f0). Consecutive numbers mean contiguous samples. A
   skip is a gap, never an error: the radio dropped those packets, for an overrun (High Priority
   status byte 30 bit 0 set) or for samples it discarded at a DDC0 retune or rate change (bit 0
@@ -455,7 +457,9 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
     a release (discovery byte 23 = N)": an emulator test build (Annex P), a measurement build
     or a beta, whose start lines in `READ_LOG` name which;
   - the capability record;
-  - registers without a session (link, safety state, TX state);
+  - registers without a session (link, safety state, TX state); `LINK_STATUS` speed 0 reads
+    "link down", any cause (a CH394 reset included), and "below 100 Mbit/s" only for a real
+    speed under 100 (B5.8);
   - a 2 s receive session (status rate, the unasked record, the token, WATCHDOG_STATE);
   - the arm refusal.
 
@@ -893,7 +897,9 @@ its own confirmation.
 - `measure rx <host> --secret-file F --params FILE --f0 HZ [--delta HZ] --backup FILE
   [--result FILE] [--compare FILE] [--keep] [--meter --rf-off-mw MW]` is the T-B6-28 confirmation of a candidate P-RX-2
   (Annex P "P-RX-2 route", 0060). It never arms or keys. The candidate values come from the
-  logic capture on the radio, not from this tool.
+  logic capture on the radio, not from this tool. After the verdict, one line (also a `#` line
+  of the result file) puts the session's unintended DDC0 loss beside `GET_STATS` `rx_lost`
+  ("agree" or "differ by N"; 0130).
   1. The stored calibration set is read and saved to `--backup` (the file must not exist). With
      record `streams` bit 0 = 0 while the stored set already holds a P-RX-2, the run is refused
      here: on fw/v2 DDC0 needs P-RX-2 and the FPGA bus permit together, so the closed bus gate
@@ -1058,6 +1064,8 @@ its own confirmation.
     overload, a sample at 90 % of full scale or more, or a tone away from the generator's
     offset; the `note` column says which. The summary per rate shows the mean and spread; the
     fit is offline.
+  - After the summary, one line puts the session's unintended DDC0 loss beside `GET_STATS`
+    `rx_lost` read before the start and after the stop ("agree" or "differ by N"; 0130).
   - `--iq DIR` makes a new folder and keeps each capture there as `LABEL-KSPSk.txt`, one
     `I Q` line per sample in 24-bit counts.
 - `measure pwr <host> --out FILE.csv --freq HZ... --drive N... [--key --power-limit-mw MW]

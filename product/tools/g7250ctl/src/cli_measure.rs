@@ -166,7 +166,8 @@ pub enum MeasureCmd {
     /// generator's level and frequency (`LABEL dbm=-73 hz=14001000`) or `LABEL off`. At every
     /// rate DDC0 is tuned to --f0 and captured; one CSV row per point and rate holds the raw
     /// values and the tone's level, so that the level at ADC full scale can be fitted offline.
-    /// Runs a receive-only session; never arms or keys; writes nothing to the radio.
+    /// Runs a receive-only session; never arms or keys; writes nothing to the radio. After the
+    /// stop it prints the session's unintended DDC0 loss beside GET_STATS rx_lost (0130).
     #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure rxlevel HOST --out rxlevel.csv --f0 HZ --iq rxlevel-iq")]
     Rxlevel {
         #[command(flatten)]
@@ -197,7 +198,8 @@ pub enum MeasureCmd {
     /// DELTA and then F0 - DELTA, and measures the offset, the image and the level. The store is
     /// written only with --keep after a pass; the candidate ends at the next reset or calibration
     /// write. Never arms or keys. Needs the prx2-candidate test build, the FPGA bus permit, and
-    /// the radio session set-up of HIS 90.
+    /// the radio session set-up of HIS 90. After the verdict it prints (and puts in the result
+    /// file) the session's unintended DDC0 loss beside GET_STATS rx_lost (0130).
     #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure rx HOST --secret-file F --params cand.txt --f0 HZ --backup rx-backup.txt --result rx-1.txt --meter --rf-off-mw MW\n  g7250ctl measure rx HOST --secret-file F --params cand.txt --f0 HZ --backup rx-backup-2.txt --result rx-2.txt --compare rx-1.txt")]
     Rx {
         #[command(flatten)]

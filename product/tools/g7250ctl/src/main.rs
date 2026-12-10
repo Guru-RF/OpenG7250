@@ -66,7 +66,9 @@ enum Cmd {
         /// Management port to send to (A1.3: 7251).
         #[arg(long, default_value_t = mgmt::PORT)]
         port: u16,
-        /// Use P2 discovery on port 1024 (B3.2) instead; lists any P2 radio.
+        /// Use P2 discovery on port 1024 (B3.2) instead; lists any P2 radio. A radio with
+        /// discovery byte 23 set is marked "TEST BUILD, not a release" (an emulator test build, a
+        /// measurement build or a beta; JSON `test_build`).
         #[arg(long)]
         p2: bool,
         /// Discovery port for --p2 (B3.1: 1024); replies are taken only from this port.
@@ -105,7 +107,9 @@ enum Cmd {
         /// Radio address, `host` or `host:port` (port 7251 by default).
         addr: String,
     },
-    /// Show the packet, error and gap counters (GET_STATS; A1.7, B11).
+    /// Show the packet, error and gap counters (GET_STATS; A1.7, B11): every name the radio
+    /// sends, in reply order, the 48 of Table M-6 first (rx_lost and rx_late among them, 0130).
+    /// The names after them are the firmware's own and may change between versions.
     #[command(after_help = "Example (RUNBOOK):\n  g7250ctl stats ADDR")]
     Stats {
         /// Radio address, `host` or `host:port` (port 7251 by default).
@@ -211,7 +215,9 @@ enum Cmd {
     },
     /// Read-only first-power-up check of a radio (or emulator): management, P2 discovery, the
     /// capability record, registers, a receive session, WATCHDOG_STATE and the arm refusal; one
-    /// pass, note or STOP line each. Never arms or keys.
+    /// pass, note or STOP line each. A test build (discovery byte 23 set) gets a note; LINK_STATUS
+    /// says "link down" at speed 0 and "below 100 Mbit/s" only for a real speed (B5.8). Never arms
+    /// or keys.
     #[command(after_help = "Example (RUNBOOK):\n  g7250ctl check HOST")]
     Check {
         #[command(flatten)]

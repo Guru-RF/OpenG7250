@@ -96,7 +96,9 @@ pub enum P2Cmd {
         #[arg(value_parser = clap::value_parser!(u8).range(1..))]
         connector: u8,
     },
-    /// Read read-only registers (Table B8-2), without a session (B8.4a, B8.5).
+    /// Read read-only registers (Table B8-2), without a session (B8.4a, B8.5). LINK_STATUS reads
+    /// "link down" at speed 0 (any cause, a CH394 reset included) and "below 100 Mbit/s" only
+    /// for a real speed under 100 (B5.8).
     Regs {
         #[command(flatten)]
         target: Target,
@@ -118,8 +120,12 @@ pub enum P2Cmd {
         mode: String,
     },
     /// Run a receive-only session for a while (B5): set-up packets, run, keepalive, stop.
-    /// Shows the registers pushed, the High Priority status and the DDC0 packets. Never arms
-    /// or keys.
+    /// Shows the registers pushed, the High Priority status and the DDC0 packets. DDC0 skips are
+    /// counted apart: an unintended loss (byte 30 bit 0 in a status packet next to the skip) or
+    /// a planned skip (a retune, a rate change, a key); the unintended count is put beside
+    /// GET_STATS rx_lost read before and after ("agree" or "differ by N"; B11.7, 0130). Stream
+    /// packets up to 110 ms after the stop are dropped quietly, later ones are a radio fault
+    /// (0132). Never arms or keys.
     #[command(after_help = "Example (RUNBOOK):\n  g7250ctl p2 session HOST --seconds 70")]
     Session {
         #[command(flatten)]
