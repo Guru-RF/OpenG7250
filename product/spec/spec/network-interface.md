@@ -4420,6 +4420,21 @@ paths refuse it outside the emulator where they can; the FPGA gate stays closed.
 emulator runs count for 0109 item 1, each named in `analysis/m4-evidence.md`, never for item 2.
 Drill F3's "not for a conformance test" speaks of the radio only.
 
+**Emulator DDC0 build** (0134). A test build with the `emu-ddc0` feature MAY run DDC0 on the
+emulator only, before P-RX-2 is set. It is never in `out/` or `SHA256SUMS` and never a release or
+a measurement build, which have no path to it; the product image check refuses an image that
+holds it. It holds two simulated values, taken only from what the cleared HIS states
+([HIS] HIS 80): the FPGA bus permit, as the HIS states the bus timing for the emulator, and a
+simulated P-RX-2 frame from the 0x01 bytes the HIS records, with its transmit enable cleared
+whatever the HIS records for it. The frame is a value of the build and never enters a
+calibration set. The bus gate opens only while the emulator's identity is present, checked in
+the bus path itself; with it absent the gate stays closed and the build logs why. Its image
+header marks it a test image and its start log names it; the boot and update paths refuse it
+outside the emulator where they can; the FPGA DUC stays closed. Its runs are emulator evidence
+for the DDC0 stream tests (T-B11-05, T-B11-17, T-B11-18), each named with the commit, the feature
+and the simulated values; never for P-RX-2, T-B6-28 or a test that needs the radio's own frame
+or the air.
+
 **Measurement build** (0105). The keyed steps of a unit's calibration (the values of Table P-1
 measured with RF on) run only with a measurement build: built from the same sources with one
 build switch a release never sets, discovery byte 23 (beta version) non-zero, logging at every
@@ -5193,7 +5208,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B11-02 | A truncated High Priority packet with PTT set does not key (B11.3). |
 | T-B11-03 | Unknown command bytes on port 1024 get no reply and change nothing (B11.4). |
 | T-B11-04 | Packets with arbitrary or repeated sequence numbers are accepted; gaps on ports 1027 and 1029 are counted in `GET_STATS`. On port 1029, numbers 10, 11, 14, 13, 15 give one gap; 0xFFFFFFFF then 0 gives none; on port 1027, numbering 0xFFFFFFFF then 1 gives none (B11.6; 0078). |
-| T-B11-05 | Under forced RX overrun only whole DDC0 packets are lost, the gap shows in the sequence numbers, and status byte 30 bit [0] is set (B11.7). |
+| T-B11-05 | Under forced RX overrun only whole DDC0 packets are lost, the gap shows in the sequence numbers, and status byte 30 bit [0] is set (B11.7). On the emulator, on the `emu-ddc0` build (Annex P "Emulator DDC0 build"; 0134). |
 | T-B11-06 | DUC I&Q arriving faster than 192 ksps loses whole packets only (B11.7). |
 | T-B11-07 | A DDC0 frequency outside `rx_range` is tuned without refusal (B6.8). |
 | T-B11-08 | Datagrams to port 1028 and other closed ports get no reply from the firmware; whether the CH394Q sends ICMP is recorded (B11.9). |
@@ -5205,8 +5220,8 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B11-14 | Numbered packets 1, 2: unnumbered rule still applies (a PTT edge 5 ms after a packet with PTT 1 is ignored); after 3 the mode is numbered and a duplicate of 2 is discarded and counted; a single packet with number 0 after 3 is discarded (B11.6a). |
 | T-B11-15 | In numbered mode after 1000 a host restarts at 1: packets 1 to 4 are discarded and counted, packet 5 resynchronises (logged, counted) and its PTT 0→1 does not key, a later edge keys under the 10 ms rule; a packet older by more than 2¹⁶ resynchronises at once; a 0→1 edge in a discarded packet never keys (B11.6a). |
 | T-B11-16 | In numbered mode while keyed by PTT, an older packet with PTT 0 is discarded but unkeys (`TX_STATE` reason 1, arm kept); later accepted packets with PTT 1 do not key; an accepted PTT 0 and then 1 keys (B11.6a). |
-| T-B11-17 | While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8). |
-| T-B11-18 | On the emulator: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130). |
+| T-B11-17 | While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. On the emulator, on the `emu-ddc0` build (Annex P "Emulator DDC0 build"; 0134), with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8). |
+| T-B11-18 | On the emulator, on the `emu-ddc0` build (Annex P "Emulator DDC0 build"; 0134): after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130). |
 
 ---
 

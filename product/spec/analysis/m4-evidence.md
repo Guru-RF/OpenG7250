@@ -168,3 +168,23 @@ and HIS pin facts), and that a release build differs only by the feature.
 | Run | fw commit | Simulated values | Tests | Result |
 |---|---|---|---|---|
 | — | none yet | — | — | — |
+
+Simulated values of the `emu-keys` build. The Annex P values are tb's table of simulated values
+of the reference model, shared with this build (tb/v1.1 c11b2b6; fw-m3's build values checked
+against it on 2026-12-10). It holds the calibration-set values (P-SEN-1 to -6, P-PWR-1 to -5,
+P-RF-2, P-RF-3, P-TIM-1, P-TIM-2, P-RX-2) and the board values the build holds: P-RF-1 (each
+`tx_band` entry its own relay state), P-RF-4 (attenuator steps 0, 10 and 20 dB, start 0 dB),
+P-ANT-1 (default antenna 1, valid 1 to 2, the default again at every start and for another
+host) and P-ATU-1 (tune power 10 W, tune time 11 s); P-RF-5, P-TX-1 and P-SYS-9 have no
+simulated value. A run named in the table above cites the table's commit, not a copy here. Two
+things the table leaves out, because the model has no pins and no chain A word, come from fw-m3
+(2026-12-10):
+- **Chain A TX filter bits:** band *i* gets bit `min(i, 6)` (`CHAIN_A_BITS`), so bands 6 to 9
+  share bit 6. A band change between two of them moves no chain A relay in this build, and a run
+  shows nothing on chain A for it. Tests that judge a relay change on chain A (T-A3-75, T-A3-76,
+  T-B10-32, T-B10-39) must use a change that involves a band below 6, or one of bands 6 to 9
+  against a band below 6; a change among bands 6 to 9 judges only that no relay moved. On the
+  radio each band has its own measured bit (0.7-1, step 3b).
+- **The simulated HIS pin facts** (E-PINS: which T/R line is SEND, the chain B TX bits, the
+  transmit enable's bits in configuration byte 0, PA10): not yet listed; fw-m3 to state them
+  for the first run.

@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "96b075a9",
-  "sha256_of_inputs": "1bedcdd1faa6b2771ee93dba936a1a612e5fa31d174259b6a347e6b0a5c6c1c6"
+  "sha256_of_inputs": "fca4c85c2059d14907f996f51c36ee2868c25baf039e5904bdf9f118fd264aba"
  },
  "his": {
   "commit": "069ea0b"
@@ -8976,7 +8976,7 @@
    "id": "T-B11-05",
    "origin": "spec",
    "part": "A-B",
-   "title": "Under forced RX overrun only whole DDC0 packets are lost, the gap shows in the sequence numbers, and status byte 30 bit [0] is set (B11.7).",
+   "title": "Under forced RX overrun only whole DDC0 packets are lost, the gap shows in the sequence numbers, and status byte 30 bit [0] is set (B11.7). On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134).",
    "reqs": [
     "B11",
     "B11.7"
@@ -9213,7 +9213,7 @@
    "id": "T-B11-17",
    "origin": "spec",
    "part": "A-B",
-   "title": "While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8).",
+   "title": "While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134), with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8).",
    "reqs": [
     "B11",
     "B11.7",
@@ -9240,7 +9240,7 @@
    "id": "T-B11-18",
    "origin": "spec",
    "part": "A-B",
-   "title": "On the emulator: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130).",
+   "title": "On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134): after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130).",
    "reqs": [
     "B11",
     "B11.7"

@@ -122,6 +122,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0134 accepted by ON8ST on 2026-12-10 (proposal (a)).
+- 0134 (accepted 2026-12-10): an emulator-only DDC0 test build (`emu-ddc0`) under 0129's rules,
+  with the bus permit and a simulated P-RX-2 frame from the cleared HIS 80, its transmit enable
+  cleared, the emulator's identity checked in the bus path; its runs are emulator evidence for
+  T-B11-05, -17 and -18 (Annex P "Emulator DDC0 build").
 - 0133 accepted by ON8ST on 2026-12-09 (proposal (a)).
 - 0133 (accepted 2026-12-09): the unasked record's 1 s limit tracks at least 4 destinations, a
   further one while all are within 1 s is left out (B4.4 item 2); the management channel's
