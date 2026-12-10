@@ -23,6 +23,67 @@ GROW = "import time\nb=[]\nwhile True:\n    b.append(bytearray(20*1024*1024)); t
 GROW_IN_CHILD = f"import subprocess,sys\nsubprocess.run([sys.executable,'-c',{GROW!r}])"
 
 
+SAMPLE = """pub fn f(a: bool, b: bool, x: u8, o: Option<u8>) -> bool {
+    let c = a && b || !a; // a && b in a comment stays
+    let m = x & 0x0F | 0x80;
+    let g = o.or(Some(1)).or(None);
+    let h = o.map(|v| v + 1).unwrap_or_else(|| 0);
+    assert!(x != 3);
+    let k = match x { 0 => true, 1 | 2 => false, _ => c };
+    k && !(m > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    fn t() -> bool { true && !false }
+}
+"""
+
+
+class LogicSites(unittest.TestCase):
+    """The second operator set (--ops logic; coordinator, 10 Dec)."""
+
+    def sites(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".rs", delete=False) as f:
+            f.write(SAMPLE)
+        try:
+            return [(SAMPLE[a:b], new, what) for a, b, new, what, _ln, _t in bm.logic_sites(f.name)], f.name
+        finally:
+            os.unlink(f.name)
+
+    def test_each_operator_of_the_set_is_found_with_its_replacement(self):
+        got, _ = self.sites()
+        whats = [w for _o, _n, w in got]
+        # && and || swapped: the code's (not the comment's, not the test module's).
+        self.assertEqual(whats.count("&& -> ||"), 2)
+        self.assertEqual(whats.count("|| -> &&"), 1)
+        # A ! dropped: !a and !(m > 0), not != nor assert!.
+        self.assertEqual(whats.count("! dropped"), 2)
+        # Bitwise | and & swapped, and the pattern's 1 | 2.
+        self.assertEqual(whats.count("& -> |"), 1)
+        self.assertEqual(whats.count("| -> &"), 2)
+        # Match arms' bools flipped.
+        self.assertEqual(whats.count("arm true -> false"), 1)
+        self.assertEqual(whats.count("arm false -> true"), 1)
+        # Each .or(..) dropped whole, nested parentheses included; not .unwrap_or_else.
+        ors = [o for o, _n, w in got if w == ".or(..) dropped"]
+        self.assertEqual(ors, [".or(Some(1))", ".or(None)"])
+        for o, n, w in got:
+            if w.endswith("dropped"):
+                self.assertEqual(n, "")
+
+    def test_closures_comments_macros_and_the_test_module_are_left_alone(self):
+        got, _ = self.sites()
+        olds = [o for o, _n, _w in got]
+        self.assertEqual(len(got), 12, got)
+        # The closure's || and |v| are not operators.
+        self.assertNotIn("|v|", olds)
+        for o, _n, w in got:
+            self.assertNotIn("assert", o)
+            self.assertNotIn("!=", o)
+
+
 class Watch(unittest.TestCase):
     def test_a_tree_above_the_memory_cap_is_killed_and_the_mutant_counts_as_killed(self):
         t0 = time.monotonic()
