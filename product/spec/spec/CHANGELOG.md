@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P "Emulator DDC0 build" and 0134: gate review 36's clearance cited as gate/review-2
+  37dce61a (not a941c809, review 37's); the host's DDC0 tuning word goes to the offset the
+  simulated P-RX-2 names, offset 1 by the build's choice, since HIS 80 F4-Q3 leaves offset 1 or 5
+  open (gate review 43, W1 and N1) (2026-12-10).
 - Annex P "Emulator test builds": the shared rules cover only the two emulator builds; a
   measurement build's images go to their own folder outside `out/` with that folder's own
   `SHA256SUMS`, not the release's; an emulator build's sums file name is fw's choice (fw's note

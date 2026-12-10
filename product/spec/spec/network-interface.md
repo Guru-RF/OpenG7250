@@ -4453,7 +4453,7 @@ the TX path" run on it until a release build keys.
 **Emulator DDC0 build** (0134). The `emu-ddc0` feature MAY run DDC0 on the emulator, before
 P-RX-2 is set. It holds two simulated values, the FPGA bus permit and a simulated P-RX-2 frame,
 from the cleared HIS ([HIS] HIS 80) together with the emulator model's behaviour as cleared by
-gate review 36 (gate/review-2 a941c809; the product-side copy, points H1 to H6, is in 0134). That
+gate review 36 (gate/review-2 37dce61a; the product-side copy, points H1 to H6, is in 0134). That
 behaviour is the model's, not the radio's. The frame has its transmit enable cleared. The bus gate
 opens only with the emulator's identity present, checked in the bus path; the FPGA DUC stays
 closed. Its runs are emulator evidence for the DDC0 stream tests (T-B11-05, T-B11-17, T-B11-18),
