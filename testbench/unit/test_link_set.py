@@ -98,5 +98,21 @@ class T_B5_12(unittest.TestCase):
         self.assertEqual(order[-1], "link 100")
 
 
+class LinkDownSpeed0(unittest.TestCase):
+    """B5.8, spec b57999f: a link down for any cause, a CH394 reset by the firmware included, is LINK_STATUS speed 0
+    with refusal reason 1: accepted, not a speed fault."""
+
+    def test_speed_10_reason_1(self):
+        self.assertTrue(B.slow_link_status_ok(10 | 1 << 24, 10))
+
+    def test_speed_0_reason_1_is_a_link_down(self):
+        self.assertTrue(B.slow_link_status_ok(0 | 1 << 24, 10))
+
+    def test_another_speed_or_reason_fails(self):
+        self.assertFalse(B.slow_link_status_ok(100 | 1 << 24, 10))
+        self.assertFalse(B.slow_link_status_ok(10, 10))  # reason 0
+        self.assertFalse(B.slow_link_status_ok(None, 10))
+
+
 if __name__ == "__main__":
     unittest.main()

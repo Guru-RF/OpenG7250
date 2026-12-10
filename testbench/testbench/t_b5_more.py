@@ -456,6 +456,12 @@ def t_b4_16(ctx: Ctx):
         link(ctx, 100)
 
 
+def slow_link_status_ok(ls, mbit: int) -> bool:
+    """LINK_STATUS on a link below 100 Mbit/s: refusal reason 1, speed `mbit`; a link down for any cause (a CH394
+    reset by the firmware included) reads speed 0 with reason 1 (B5.8; spec b57999f), which is no speed fault."""
+    return ls is not None and ls >> 24 & 0xFF == 1 and ls & 0xFFFF in (mbit, 0)
+
+
 @test("T-B5-09")
 def t_b5_09(ctx: Ctx):
     """On a 10 Mbit/s link discovery is answered, no stream starts, and LINK_STATUS gives the reason."""
@@ -468,8 +474,9 @@ def t_b5_09(ctx: Ctx):
             got = collect_for(ctx, h, 0.4, what="the 10 Mbit/s window")  # 0.4 s of radio time
             ctx.eq("no stream starts (no DDC0, no status packet; 0.4 s of radio time)", [p for p, _, _ in got if p in (PORT_DDC0, PORT_DDC)], [])
             ls = next((find(pr, LINK_STATUS) for _, pr in reg_answers(got) if find(pr, LINK_STATUS) is not None), None)
-            ctx.eq("LINK_STATUS: speed 10, refusal reason 1 (link below 100 Mbit/s)",
-                   None if ls is None else (ls & 0xFFFF, ls >> 24 & 0xFF), (10, 1))
+            ctx.check("LINK_STATUS: refusal reason 1, speed 10 (or 0 while the link is down, B5.8; spec b57999f)",
+                      slow_link_status_ok(ls, 10), "no LINK_STATUS" if ls is None else
+                      f"speed {ls & 0xFFFF}, reason {ls >> 24 & 0xFF}")
             h.stop()
     finally:
         link(ctx, 100)
