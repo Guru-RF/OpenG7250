@@ -71,13 +71,51 @@ def package(crate):
     return re.search(r'^name\s*=\s*"([^"]+)"', t, re.M).group(1)
 
 
+# The test module: #[cfg(test)] followed by `mod tests` (fw-m4, 10 Dec). Other #[cfg(test)] items
+# before it (a test-only constructor, a test hook) are skipped on their own; the code after them
+# is the crate's and is mutated.
+TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([\w:]+\))?\s+)?mod tests\b")
+TEST_ITEM = re.compile(r"#\[cfg\(test\)\]")
+
+
+def non_test_end(s):
+    """Where the file's non-test code ends: at its test module, or at the end of the file."""
+    m = TEST_MOD.search(s)
+    return m.start() if m else len(s)
+
+
+def test_items(s, end):
+    """The spans of the #[cfg(test)] items before `end` (not the test module): from the attribute
+    to the item's end, its closing brace at depth 0 or its `;` before any brace."""
+    spans = []
+    for m in TEST_ITEM.finditer(s, 0, end):
+        i, depth = m.end(), 0
+        while i < len(s):
+            c = s[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            elif c == ";" and depth == 0:
+                i += 1
+                break
+            i += 1
+        spans.append((m.start(), i))
+    return spans
+
+
 def code_spans(s):
-    """The end of the file's non-test code (its #[cfg(test)] module, if any), and a function that
-    tells whether a match at `at` lies in code (not in a comment)."""
-    end = s.find("#[cfg(test)]")
-    end = len(s) if end < 0 else end
+    """The end of the file's non-test code (its test module, if any), and a function that tells
+    whether a match at `at` lies in code (not in a comment, not in a #[cfg(test)] item)."""
+    end = non_test_end(s)
+    tests = test_items(s, end)
 
     def in_code(at):
+        if any(a <= at < b for a, b in tests):
+            return False
         a = s.rfind("\n", 0, at) + 1
         b = s.find("\n", at)
         text = s[a:b if b >= 0 else len(s)]
@@ -128,8 +166,7 @@ def logic_sites(path):
 def sites(path):
     """(start, end, replacement, what, line, text) of each mutant in the file's non-test code."""
     s = open(path).read()
-    end = s.find("#[cfg(test)]")
-    end = len(s) if end < 0 else end
+    end, in_code = code_spans(s)
     out = []
 
     def line_of(at):
@@ -140,15 +177,15 @@ def sites(path):
     for m in OP.finditer(s, 0, end):
         a, ln, text = line_of(m.start())
         code = text.split("//")[0]
-        if text.lstrip().startswith("//") or m.start() - a >= len(code):
-            continue  # a comment, or the part of the line after //
+        if not in_code(m.start(1)):
+            continue  # a comment, the part of the line after //, or a #[cfg(test)] item
         if "impl<" in code or "where" in code.split():
             continue  # generics
         op = m.group(1)
         out.append((m.start(1), m.start(1) + len(op), FLIP[op], f"{op} -> {FLIP[op]}", ln, text.strip()))
     for m in RANGE.finditer(s, 0, end):
         a, ln, text = line_of(m.start())
-        if text.lstrip().startswith("//"):
+        if not in_code(m.start(2)):
             continue
         out.append((m.start(2), m.end(2), "..", "upper bound ..= -> ..", ln, text.strip()))
         out.append((m.start(1), m.end(1), m.group(1) + " + 1", "lower bound +1", ln, text.strip()))
