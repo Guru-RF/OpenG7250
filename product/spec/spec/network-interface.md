@@ -4425,11 +4425,12 @@ Drill F3's "not for a conformance test" speaks of the radio only.
 **Emulator DDC0 build** (0134). A test build with the `emu-ddc0` feature MAY run DDC0 on the
 emulator only, before P-RX-2 is set. It is never in `out/` or `SHA256SUMS` and never a release or
 a measurement build, which have no path to it; the product image check refuses an image that
-holds it. It holds two simulated values, taken only from what the cleared HIS states
-([HIS] HIS 80): the FPGA bus permit, as the HIS states the bus timing for the emulator, and a
-simulated P-RX-2 frame from the 0x01 bytes the HIS records, with its transmit enable cleared
-whatever the HIS records for it. The frame is a value of the build and never enters a
-calibration set. The bus gate opens only while the emulator's identity is present, checked in
+holds it. It holds two simulated values, the FPGA bus permit and a simulated P-RX-2 frame. Their
+source is the cleared HIS ([HIS] HIS 80) together with the emulator model's behaviour as cleared
+by gate review 36 (gate/review-2 a941c809; the product-side copy, points H1 to H6, is in 0134).
+That behaviour is the model's, not the radio's: the build MUST NOT carry any of it to a radio
+build, and where HIS 80 calls a point unknown the radio's behaviour stays unknown. The frame has
+its transmit enable cleared, is a value of the build and never enters a calibration set. The bus gate opens only while the emulator's identity is present, checked in
 the bus path itself; with it absent the gate stays closed and the build logs why. Its image
 header marks it a test image and its start log names it; the boot and update paths refuse it
 outside the emulator where they can; the FPGA DUC stays closed. Its runs are emulator evidence

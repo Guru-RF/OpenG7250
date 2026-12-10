@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P "Emulator DDC0 build" and 0134: the simulated bus permit and P-RX-2 frame come from the
+  cleared HIS 80 together with the emulator model's behaviour as cleared by gate review 36, never
+  carried to a radio build; 0134 holds the product-side copy H1 to H6, byte 23's bit field marked
+  as the model's (gate review 37) (2026-12-10).
 - B11.7: a buffer overflow while the key or unkey sequence holds the reading off, absorbed by a
   planned clear of that sequence, is part of the planned discard: skip at least one, no byte 30
   bit [0], not counted in `rx_lost` (fw-m4's question) (2026-12-10).

@@ -62,6 +62,40 @@ No product-side session reads the emulator, its sources or a capture to get them
 5. **Spec text, if accepted:** Annex P gains an "Emulator DDC0 build" paragraph like the
    "Emulator keying build"; T-B11-05, -17 and -18 name the build for their emulator run.
 
+## Source of the simulated values (2026-12-10)
+
+HIS 80 cannot hold the emulator's FPGA model: emulator behaviour stays out of the HIS (gate
+review 37; his/next d3da8b9e holds only a pointer). Item 2's "from the cleared HIS 80" therefore
+reads: from the cleared HIS 80 together with the emulator model's behaviour as cleared by gate
+review 36 (gate/review-2 a941c809), from the emulator session's answers to fw-m4 (10 December
+2026, emu/bench 3d17b074), relayed by the openg7250 session. The emulator itself, its sources and
+its captures are not read by this session.
+
+Product-side copy, in bench-interface terms. Each point is the model's behaviour, not the
+radio's; the build never carries it to a radio build. "Model's choice" marks a point HIS 80 does
+not settle.
+
+- **H1, the bus** (point 2). A byte is latched on STB rising, as a command with CMD high, as data
+  with CMD low (that edge is the model's choice; HIS 80 gives the polarity, MEDIUM). No bus timing
+  is modelled or checked: any set-up, strobe width or turnaround works on the emulator, so the
+  build's bus permit proves nothing about the radio's timing, which stays open (HIS 80 F4-Q1).
+- **H2, the 0x01 frame** (point 5). 0x01 followed by up to 64 data bytes, closed by the next
+  command; the model keeps the last frame and acts on one byte only, byte 23.
+- **H3, the rate index** (point 5). Byte 23, bits 0-1, gives 8, 4, 2 or 1 samples a block for 0
+  to 3. This bit field is the model's choice: HIS 80 says only that byte 23 is most likely the
+  rate index (MEDIUM).
+- **H4, the other bytes** (points 5, 7). Byte 0, bytes 9-18 and the tuning words at offsets 1, 5
+  and 19 are recorded and change nothing. A retune changes the recorded word, not the samples;
+  the samples' frequency is a bench setting.
+- **H5, the samples** (point 8). The first value of a sample is I, the second Q, each 24-bit
+  big-endian (HIS 80, MEDIUM); no frame bit swaps or inverts them. Which value is I is the
+  model's choice: HIS 80 says it is not known.
+- **H6, no transmit** (point 9). No frame value makes the model report transmit; TX writes are
+  counted, not used. The build's frame keeps its transmit enable cleared all the same.
+
+So the build's simulated frame holds the rate index in byte 23 by H3 and leaves the other bytes
+at 0, the transmit enable included; its bus permit is a timing the emulator accepts by H1.
+
 ## Alternatives considered
 
 - (b) No build: T-B11-05, -17 and -18 run on the reference model until the radio days, and on the
@@ -104,6 +138,9 @@ cannot be built, and (c) is the fallback until it does.
 
 ## Sources
 
+- Gate review 36 (gate/review-2 a941c809): the emulator session's answers to fw-m4 on DDC0
+  (10 December 2026, points 2, 5, 7, 8, 9), relayed by the openg7250 session; gate review 37 (no
+  emulator behaviour in the HIS; his/next d3da8b9e).
 - Spec B2.3, B6.1, B11.7, Annex P (P-RX-2, "Emulator keying build"); Annex X3 T-B11-05, T-B11-17,
   T-B11-18, T-B6-28; decisions 0035, 0042, 0060, 0104, 0109, 0129, 0130; [HIS] HIS 80 (F4-Q1);
   fw-m4's note relayed by the openg7250 session (2026-12-10).
