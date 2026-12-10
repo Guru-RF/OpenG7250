@@ -58,9 +58,13 @@ pub struct Stats {
     pub takeovers: u64,
     /// The longest net-loop pass that handled a P2 packet since start, µs (0054 margin).
     pub net_busy_pass_max_us: u64,
-    /// The longest net-loop pass that handled nothing since start, µs, from its start to the
-    /// idle sleep, the console's load line included: how long a 1027 packet arriving meanwhile
-    /// waits for its read (0054).
+    /// The longest net-loop pass that goes on to the idle sleep since start, µs, from its start to
+    /// that sleep, the console's load line included: how long a 1027 packet arriving meanwhile
+    /// waits for its read (0054). Such a pass handled nothing in the main receive step
+    /// (`handled` false), but may have read and handled 1027 packets in read_hp, which counts
+    /// here too (conservative for 0054; fw-m2's I1 on 3d0414fa). Passes that leave by `continue`
+    /// before the measurement (recover_chip after a CH394 reset, relink, a reconfiguration) are
+    /// not measured (fw-m2's I2).
     pub idle_pass_max_us: u64,
     /// The longest stretch between two checks of port 1027 while a session runs, µs (B2.3
     /// "High Priority bursts": under 2 ms; 0054; session::GapMeter).
@@ -377,11 +381,21 @@ impl Stats {
         // at least STATS_ROOM_FREE bytes of A1.4's reply free (a host test pins it), so every name
         // is in every reply; the step maxima and the per-second loads are on the console
         // ([`LoadReport`]), not here.
+        // Every entry fits by construction: Table M-6 and OWN_NAMES leave STATS_ROOM_FREE of the
+        // reply free, which the host test get_stats_lists_every_name_with_room_to_spare_and_the_
+        // load_line_has_the_rest pins (every name in the reply, in order). An entry that did not
+        // fit would be left out, never write past the reply; debug_assert makes that a failure in
+        // every debug build and host test instead of a silent gap (fw-m2's S2 on 9fa8e8de; "a
+        // counter of Table M-6 never" missing). A release does not stop the radio over it.
         for (n, v) in self.table_m6() {
-            at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
+            let next = mgmt::payload::stat(out, at, n, v);
+            debug_assert!(next.is_some(), "a Table M-6 entry did not fit the GET_STATS reply");
+            at = next.unwrap_or(at);
         }
         for (n, v) in OWN_NAMES.iter().zip(self.own_values()) {
-            at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
+            let next = mgmt::payload::stat(out, at, n, v);
+            debug_assert!(next.is_some(), "an own GET_STATS entry did not fit the reply");
+            at = next.unwrap_or(at);
         }
         at
     }

@@ -1010,7 +1010,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // margin of 0054 (High Priority packets 1 ms apart, two held by the CH394) needs every busy
     // pass well under 2 ms.
     let mut busy_pass_max_us: u64 = 0;
-    // The longest pass that handled nothing (GET_STATS idle_pass_max_us; 0054).
+    // The longest pass that goes on to the idle sleep (GET_STATS idle_pass_max_us; 0054).
     let mut idle_pass_max_us: u64 = 0;
     // The longest time of each step of a pass, us (the console's load line, step_*_us; STEP_NAMES),
     // and the High Priority packets read (GET_STATS hp_rx; 0058).
@@ -1721,9 +1721,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         p2.set_link(l); // a session ends on link loss or < 100 Mbit/s (B5.8)
                     }
                 }
-                // The longest pass that handled nothing, from its start to here, the console's
-                // load line included: a 1027 packet that arrives meanwhile waits at most this long
-                // for its read (0054; GET_STATS idle_pass_max_us; openg7250's (p3), 10 Dec).
+                // The longest pass that goes on to the idle sleep, from its start to here, the
+                // console's load line included: a 1027 packet that arrives meanwhile waits at most
+                // this long for its read (0054; GET_STATS idle_pass_max_us; openg7250's (p3), 10
+                // Dec). Its main receive step handled nothing, but read_hp's 1027 handling counts
+                // here too (conservative; fw-m2's I1). Passes that left by continue above
+                // (recover_chip, relink, a reconfiguration) are not measured (fw-m2's I2).
                 idle_pass_max_us = idle_pass_max_us.max(crate::since(pass_start).as_micros());
                 server.stats.idle_pass_max_us = idle_pass_max_us;
                 // Idle: sleep until the CH394 signals a received datagram (INT# low), at most

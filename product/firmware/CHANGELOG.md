@@ -37,9 +37,11 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
 
 - `GET_STATS` lists Table M-6 (48 names, 0130) and this firmware's own 13 (`mgmt::OWN_NAMES`), all
   in every reply, with at least 100 bytes of A1.4's 1400 free (a host test fails a new name that
-  would take that room). New among them: `idle_pass_max_us`, the longest net-loop pass that
-  handled nothing, from its start to the idle sleep, the load line below included: how long a
-  1027 packet arriving meanwhile waits for its read (0054; layout check
+  would take that room). New among them: `idle_pass_max_us`, the longest net-loop pass that goes
+  on to the idle sleep, from its start to that sleep, the load line below included: how long a
+  1027 packet arriving meanwhile waits for its read. Its main receive step handled nothing, but
+  read_hp's 1027 handling counts in it too (conservative); passes that leave by `continue` before
+  it (recover_chip, relink, a reconfiguration) are not measured (0054; layout check
   `the_load_line_prints_on_an_idle_pass_inside_its_measured_span_on_a_buffered_console_0054`). Moved to the console's load line (`net: load ...`, once at start and
   every 60 s; `mgmt::LoadReport`), no longer in `GET_STATS`: the 11 step maxima `step_tick_us`,
   `step_dhcp_us`, `step_hp_us`, `step_ddc_us`, `step_duc_us`, `step_duc_iq_us`, `step_reg_us`,

@@ -138,7 +138,8 @@ pub struct P2 {
     /// Event pushes waiting for their packet: one per step, at most one per 1 ms (B9.4).
     event_batch: g7250_radio::pushed::Events,
     /// The longest session-event handling and the longest single register-packet send, us
-    /// (GET_STATS step_events_us, step_send_us).
+    /// (step_events_us, step_send_us on the console's load line, mgmt::LoadReport; no longer in
+    /// GET_STATS since 9fa8e8de).
     pub max_events_us: u64,
     pub max_send_us: u64,
     /// Takeovers since start (`GET_STATS`; A2.4), and the log limit: one entry per second per
