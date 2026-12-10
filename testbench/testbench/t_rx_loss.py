@@ -3,9 +3,9 @@ start; a forced RX overrun raises rx_lost by the packets skipped in the sequence
 late read of the sample-ready signal raises rx_late by one per late read and rx_lost by the packets skipped; a DDC0
 retune, a rate change and, where the TX path runs, a key and an unkey raise neither.
 
-Fixtures (proposed to emu through openg7250, 10 Dec 2026): `rx.overrun {ms}` (T-B11-05's: the CH394's transmit buffer
-of the DDC0 socket full for ms, so whole packets are lost) and `rx.late {count, delay_us}` (the next `count` services
-of the sample-ready signal come delay_us late, each a loss of unknown length counted by estimate). Without one, its
+Fixtures (testlist format, emu/bench e272bf8e): `rx.overrun {ms}` (the DDC0 socket's TX_FSR at 0 for ms, so whole
+packets are lost) and `rx.late {count, delay_us}` (no DRDY edge for delay_us in each of the next count gaps, each a
+loss of unknown length counted by estimate). Both reach the image only on the emu-ddc0 build (0134). Without one, its
 case is a part.
 
 GPL-3.0-or-later, (c) 2026 ON8ST.
@@ -41,7 +41,7 @@ def seqs_of(got) -> list[int]:
 def forced(ctx, h: Host, label: str, fixture: str, args: dict, want) -> None:
     """One forced loss: the counters before and after, against want(skipped) -> {rx_lost, rx_late}."""
     if fixture not in ctx.endpoint.get("fixtures", []):
-        ctx.part(f"{label}: needs the fixture {fixture} (proposed to emu, 10 Dec)")
+        ctx.part(f"{label}: needs the fixture {fixture} (emulator, the emu-ddc0 build)")
         return
     c0 = counters(ctx)
     h.recv_alive(0.1)

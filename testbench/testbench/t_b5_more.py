@@ -887,13 +887,12 @@ def t_b5_19(ctx: Ctx):
 @test("T-B11-05")
 def t_b11_05(ctx: Ctx):
     """Under forced RX overrun only whole DDC0 packets are lost, the gap shows in the sequence numbers, and status byte
-    30 bit [0] is set (B11.7). The testlist format defines no fixture that forces an RX overrun (the CH394Q's socket
-    transmit buffer full), so nothing of it runs on the model or the emulator yet; with one, the body judges whole
-    packets, the sequence gap and byte 30 bit [0]."""
+    30 bit [0] is set (B11.7). The overrun: rx.overrun {ms} (testlist format, emu/bench e272bf8e: the DDC0 socket's
+    TX_FSR at 0 for ms), on the emu-ddc0 build (0134) where DDC0 runs; the body judges whole packets, the sequence gap
+    and byte 30 bit [0]."""
     if "rx.overrun" not in ctx.endpoint.get("fixtures", []):
         from .core import PartSkip
-        raise PartSkip("a forced RX overrun: no fixture of the testlist format forces one (the CH394Q's transmit "
-                       "buffer full); needs one defined (emulator) or the radio under load")
+        raise PartSkip("a forced RX overrun: needs rx.overrun (emulator, the emu-ddc0 build) or the radio under load")
     with Host(ctx.net) as h:
         h.start()
         h.recv(0.1)
