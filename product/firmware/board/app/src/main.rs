@@ -185,6 +185,11 @@ pub fn take_bias_zero_failed() -> bool {
     BIAS_ZERO_FAILED.swap(false, core::sync::atomic::Ordering::Relaxed)
 }
 
+/// When a key under way ends its settle, ms (KEY_RUN), for the net task's wake (fw-m2's K2).
+pub fn key_due_ms() -> Option<u64> {
+    cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get().settle_end_us()).map(|us| us.div_ceil(1000))
+}
+
 /// The key sequence under way, carried over passes (keyseq::KeyRun; fw's F2 on 70b03154).
 static KEY_RUN: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::keyseq::KeyRun>> =
     cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::keyseq::KeyRun::new()));
@@ -439,11 +444,18 @@ impl Keyer for BoardRf {
         // update). Absent: nothing keys, the safe state is re-applied, and the log says why.
         #[cfg(feature = "emu-keys")]
         if !g7250_safety::emu_keys::may_key(emu_keys::identity_word()) {
-            cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).set(g7250_safety::keyseq::KeyRun::new()));
+            let was_pending = cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).replace(g7250_safety::keyseq::KeyRun::new())).pending();
             if emu_keys::note_not_keyed() {
                 println!("app: TEST {}", g7250_safety::emu_keys::NOT_KEYED);
             }
-            safe::reassert();
+            // As the Err branch below (fw-m2's K1 on 1f205077): a run under way is left to the
+            // key path's unkey (key_pending is now false, so it gives the key up at once), which
+            // puts the pins back in order and the bias record at 0 before the check resumes; a
+            // reassert here would end the TX path check's pause while DAC_BIAS_LAST still holds
+            // the codes.
+            if !was_pending {
+                safe::reassert();
+            }
             return false;
         }
         // The transmit bias of this key (P-PWR-5 of the calibration; 0112), for its bias step.

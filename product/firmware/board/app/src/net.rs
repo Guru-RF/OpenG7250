@@ -1788,6 +1788,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     let due = if p2.sensors_regular() { due.min(now + g7250_radio::telemetry::pending::SENSOR_READ_MS) } else { due };
                     // A waiting Set IP store write (0121).
                     let due = set_ip_writes.due_at().map_or(due, |t| due.min(t.max(now + 1)));
+                    // A key under way: wake when its settle ends, so the key lands at that pass
+                    // (fw-m2's K2; B10.5's key latency).
+                    let due = crate::key_due_ms().map_or(due, |t| due.min(t.max(now + 1)));
                     crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();

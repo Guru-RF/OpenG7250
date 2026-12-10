@@ -1095,12 +1095,12 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"measurement\"))]\ncompile_error!("), "emu-keys refused with measurement");
     assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "emu-keys refused with emulator-fpga-bus");
     let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
-    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).filter(|l| l.contains("emu-keys")).collect();
+    let code: Vec<&str> = build.lines().map(shell_code).filter(|l| l.contains("emu-keys")).collect();
     assert!(code.iter().any(|l| l.contains("--features emu-keys --target-dir target/emu-keys")), "build.sh builds it on its own");
     for l in &code {
         assert!(!l.contains("$out") && !l.contains("SHA256SUMS"), "build.sh puts emu-keys into out/: {l}");
     }
-    assert!(!build.lines().map(|l| l.split('#').next().unwrap()).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
+    assert!(!build.lines().map(shell_code).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
     let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
     assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\", \"emu-ddc0\", \"emulator-fpga-bus\")"), "its log lines must carry the TEST mark");
 }
@@ -1172,7 +1172,7 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
     let key = main_rs.find("fnkey(&mutself,permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
     let body = &main_rs[key..];
-    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).set(g7250_safety::keyseq::KeyRun::new()));ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
+    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){letwas_pending=cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).replace(g7250_safety::keyseq::KeyRun::new())).pending();ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}").expect("the identity check in BoardRf::key");
     let run = body.find("run.start(&g7250_safety::keyseq::IN_FORCE,").expect("the key sequence");
     assert!(check < run, "the identity is checked before the key sequence");
     assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 2, "read by the key path and by relay_state");
@@ -1301,4 +1301,54 @@ fn the_emu_keys_step_log_is_never_compiled_into_a_release_or_measurement_build_t
             }
         }
     }
+}
+
+#[test]
+fn a_dropped_key_run_is_never_reasserted_and_the_net_task_wakes_at_the_settles_end_k1_k2() {
+    // fw-m2's review of 1f205077: K1, no reassert while a key run was under way (in the
+    // identity branch, as in the Err branch); K2, the net task's wake includes the settle's end.
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    let id = main_rs.find("if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){letwas_pending=").expect("the identity branch");
+    let body = &main_rs[id..id + main_rs[id..].find("returnfalse;}").unwrap()];
+    assert!(body.contains("if!was_pending{safe::reassert();}") && body.matches("safe::reassert(").count() == 1, "reassert only without a run under way: {body}");
+    assert!(main_rs.contains("Err(_)=>{if!was_pending{safe::reassert();}false}"), "the Err branch likewise");
+    let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("letdue=crate::key_due_ms().map_or(due,|t|due.min(t.max(now+1)));"), "the wake at the settle's end");
+}
+
+#[test]
+fn the_emulator_image_folder_has_its_own_emu_sums_file_never_the_releases_name_b4b9290() {
+    // Spec b4b9290 (Annex P "Emulator test builds"): each emulator image folder has its own sums
+    // file, named EMU-SHA256SUMS so it is never taken for the release's SHA256SUMS.
+    let build = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
+    let code: Vec<&str> = build.lines().map(shell_code).collect();
+    assert!(code.iter().any(|l| l.contains("(cd \"$eout\" && shasum -a 256 ") && l.trim_end().ends_with("> EMU-SHA256SUMS)")), "out-emu-keys/ writes EMU-SHA256SUMS");
+    // Every line that names the folder, by its variable or its name (fw's N2 on 20fd60e6).
+    for l in &code {
+        if l.contains("$eout") || l.contains("out-emu-keys") {
+            assert!(!l.contains("> SHA256SUMS") && !l.contains("$eout/SHA256SUMS"), "out-emu-keys/ names a sums file as the release's: {l}");
+        }
+    }
+}
+
+/// A shell line without its comment: cut at a '#' at the line's start or after whitespace only, so
+/// a '#' inside code (sed 's#a#b#', ${#var}) does not end the line (fw's N1 on 20fd60e6). For
+/// build.sh's guards; fw-m4's out-emu-ddc0/ guard can use the same.
+fn shell_code(l: &str) -> &str {
+    let b = l.as_bytes();
+    for (i, c) in b.iter().enumerate() {
+        if *c == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()) {
+            return &l[..i];
+        }
+    }
+    l
+}
+
+#[test]
+fn shell_code_cuts_a_comment_only_where_the_shell_starts_one() {
+    assert_eq!(shell_code("# all comment"), "");
+    assert_eq!(shell_code("echo a # comment"), "echo a ");
+    assert_eq!(shell_code("sed 's#a#b#' x"), "sed 's#a#b#' x");
+    assert_eq!(shell_code("n=${#var} # c"), "n=${#var} ");
+    assert_eq!(shell_code("plain"), "plain");
 }

@@ -33,7 +33,8 @@ cd "$here"
 # --emu-keys-image (also G7250_EMU_KEYS_IMAGE=1): besides out/, the emulator keying build (0129
 # (a); never a release, never in out/ or its SHA256SUMS) for both slots in out-emu-keys/, with a
 # merged boot-plus-slot-A ELF for the emulator, its own BUILD.txt (marker emu_keys_build: true)
-# and its own EMU-SHA256SUMS: the image checks of out/ on both, each refused as a product image (TEST
+# and its own sums file EMU-SHA256SUMS (spec b4b9290, Annex P "Emulator test builds"; never named
+# as the release's): the image checks of out/ on both, each refused as a product image (TEST
 # text) and for a first install (its header mark). Reproducible as out/ (--repro).
 #
 # --emu-ddc0-image (also G7250_EMU_DDC0_IMAGE=1): likewise the emulator DDC0 build (0134 (a); never

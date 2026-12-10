@@ -1461,6 +1461,8 @@ mod tests {
         /// How many more keys answer "under way" (fw's F2), and whether one is.
         pending: u32,
         under_way: bool,
+        /// The board drops a run under way at the next key (the emulator's identity gone).
+        drop_run: bool,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -1471,6 +1473,10 @@ mod tests {
     impl Keyer for Rf {
         fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
             self.log.push("key");
+            if self.drop_run {
+                self.under_way = false;
+                return false;
+            }
             self.under_way = self.pending > 0;
             if self.under_way {
                 self.pending -= 1;
@@ -1663,6 +1669,24 @@ mod tests {
         assert_eq!(rf.log, ["key", "unkey"]);
         k.poll_relays(2, &mut tx, &ctx(), &mut rf);
         assert_eq!(rf.log.len(), 2, "nothing more after the drop");
+    }
+
+    #[test]
+    fn a_run_the_board_drops_mid_settle_is_given_up_and_unkeyed_at_once_k1() {
+        // fw-m2's K1 on 1f205077: the board drops its run (the emulator's identity gone, without
+        // re-applying the safe state); the key path then unkeys at once, so the pins go back in
+        // order and the bias record to 0 before the TX path check resumes.
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 5;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log, ["key"]);
+        rf.drop_run = true;
+        k.poll_relays(2, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log, ["key", "key", "unkey"], "given up at that pass");
+        assert!(k.keyed().is_none() && tx.keyed().is_none());
+        assert_eq!(k.tx_state() & 1, 0);
+        k.poll_relays(4, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log.len(), 3, "nothing after");
     }
 
     #[test]
