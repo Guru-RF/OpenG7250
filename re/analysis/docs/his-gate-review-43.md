@@ -99,3 +99,23 @@ diffs are in `.work/clean-room/r43/` (`fix-fw.diff`, `merge-e672f935.diff`).
 **fw/v2-m4 92aea5a7..25b5f69d: CLEARED.** Review 43 is closed in spec and
 fw. tb/v1.1's copy of the 0134 note follows with tb's next import from
 spec/draft, and gets a check in the review of that import.
+
+## Diff check of tb's copy, tb/v1.1 bf1ce28..0731ef2
+
+One commit, 0731ef2f, with the on8st noreply address as author and
+committer. It is product/spec imported from spec/draft b7d6d47. The diff is
+in `.work/clean-room/r43/tb-copy.diff`.
+
+- The 0134 note's lines 101–107 in tb match spec 5361119 word for word. tb's
+  0134 and network-interface.md do not differ from b7d6d47 at all.
+- "as in any build" and "as in every build" appear nowhere in tb's product
+  or testbench trees (`git grep` at 0731ef2).
+- tb's own offset-1 texts describe only the simulated P-RX-2: refmodel
+  `simulated-values.md`, `prx2.rs` and `t_mgmt.simulated_prx2`. The
+  receive-word check in `t_p2.py` says "offset 1 or 5; HIS 80".
+- What b7d6d47 adds beyond 5361119 is spec B11.7 wording: "holds the
+  reading off" means the sequence itself stopped the reading. No hardware
+  content.
+
+**tb/v1.1 bf1ce28..0731ef2: CLEARED. Review 43 is closed in spec, fw and
+tb.**
