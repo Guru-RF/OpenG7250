@@ -547,6 +547,23 @@ fn vendored_embassy_keeps_time_patch() {
     }
 }
 
+/// B5.8 in the board (9ce407a0): P2::cnc ends a running session on a down link right after the
+/// short-packet discard, before the High Priority order filter (hp_before_session) or the session
+/// layer acts on the packet. The board is not host-tested; the sweep of 10 Dec (B1: the call
+/// removed) survived every host test, so the order is checked here as text.
+#[test]
+fn p2_cnc_ends_the_session_on_a_down_link_before_the_packet_acts_b5_8() {
+    let p2: String = std::fs::read_to_string(firmware_root().join("board/app/src/p2.rs")).unwrap().split_whitespace().collect();
+    let cnc = p2.find("pubfncnc(&mutself,chip:&mutChip,from:Addr,kind:CnC,p:&[u8],now:u64){").expect("P2::cnc");
+    let body = &p2[cnc..];
+    let short = body.find("ifself.session.discard_short(kind,p){return;}").expect("the short-packet discard");
+    let end = body.find("if!self.link_ok{ifletSome(e)=self.session.end_on_link_down(){self.events(chip,&[e],now);}}").expect("the end on a down link");
+    let hp = body.find("hp_before_session(").expect("the High Priority order filter");
+    let on_cnc = body.find("self.session.on_cnc(").expect("the session layer");
+    assert!(short < end && end < hp && hp < on_cnc, "discard, end on a down link, then the filter and the session layer");
+    assert_eq!(p2.matches("end_on_link_down(").count(), 1, "one caller");
+}
+
 /// The console's load line (mgmt::LoadReport) costs the net loop time on the pass that prints it
 /// (openg7250's (p3), 10 Dec; 0054): it prints only on a pass that handled nothing (after the
 /// handled branch's continue), inside the span idle_pass_max_us measures, and only once the
