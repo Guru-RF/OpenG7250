@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P: the two emulator test builds (0129, 0134) carry the same rules under "Emulator test
+  builds": refused by the product image check, a folder of their own outside `out/` with their
+  own sums file and never in the release's `SHA256SUMS`, never built together, the guard in
+  their own path, simulated values never in a calibration set or a radio build, the evidence
+  line, and drill F3's radio-only reading for both; `emu-keys` named; the "needs the TX path"
+  emulator tests name it (fw-m2's side-by-side review) (2026-12-10).
 - Table M-1 `GET_STATS`: the firmware's own entries after Table M-6 are not part of the
   interface; they are optional and may change, be renamed or be absent between versions, and a
   host relies on none of them, as "MAY add" already implies (fw moving its own diagnostics to a

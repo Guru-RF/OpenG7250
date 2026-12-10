@@ -4416,30 +4416,46 @@ is a fact, a drill result or a build value, no data in a set. A set holds unit i
 or an id marked "—" in a `SET_CALIBRATION` gets 48 (A1.12 item 1). P-SEN-3 and P-RF-2 ("unit or
 board") are unit values until a spec change marks them board.
 
-**Emulator keying build** (0129). A test build that holds simulated board values and simulated
-HIS pin facts MAY key on the emulator only. It is never in `out/` or `SHA256SUMS` and never a
-release or a measurement build, which have no path to it. It keys only while the emulator's
-identity is present, checked in the key path itself; with the identity absent it keys nothing and
-logs why. Its image header marks it a test image and its start log names it; the boot and update
-paths refuse it outside the emulator where they can; the FPGA gate stays closed. Its keyed
-emulator runs count for 0109 item 1, each named in `analysis/m4-evidence.md`, never for item 2.
-Drill F3's "not for a conformance test" speaks of the radio only.
+**Emulator test builds** (0129, 0134). Two test builds may run on the emulator only. The rules
+below hold for both; each paragraph after them adds its own.
+- **Never a product.** Each is a feature of the build itself (0104 item 4), named by fw beside
+  the store map. Its image goes to a folder of its own outside `out/`, with its own sums file,
+  and is never in `out/` or in the release's `SHA256SUMS`. It is never a release or a
+  measurement build, which have no path to it, and the product image check refuses an image
+  that holds either feature. The two features are never built into one image.
+- **The guard.** It acts only while the emulator's identity is present, checked in its own path
+  (the key path, the bus path), not only at boot; with the identity absent it does nothing there
+  and logs why. Its image header marks it a test image, and its start log names it, like the
+  measurement build's start lines (0105 addendum), so that a host and the log show which build
+  runs. The boot and update paths refuse it outside the emulator where they can; that does not
+  replace the check in its own path, because an SWD flash passes neither.
+- **Its simulated values.** They come from the cleared HIS and from the sources its paragraph
+  names, are the build's values only, and never enter a calibration set. The build MUST NOT carry
+  any of them to a radio build, and where the HIS calls a point unknown the radio's behaviour
+  stays unknown.
+- **Evidence.** Its runs are emulator evidence for the tests its paragraph names, each run named
+  with the commit, the feature, the simulated values used, and that a release build differs only
+  by the feature. Drill F3's "not for a conformance test" (0076) speaks of the radio only, so it
+  does not cover these runs.
 
-**Emulator DDC0 build** (0134). A test build with the `emu-ddc0` feature MAY run DDC0 on the
-emulator only, before P-RX-2 is set. It is never in `out/` or `SHA256SUMS` and never a release or
-a measurement build, which have no path to it; the product image check refuses an image that
-holds it. It holds two simulated values, the FPGA bus permit and a simulated P-RX-2 frame. Their
-source is the cleared HIS ([HIS] HIS 80) together with the emulator model's behaviour as cleared
-by gate review 36 (gate/review-2 a941c809; the product-side copy, points H1 to H6, is in 0134).
-That behaviour is the model's, not the radio's: the build MUST NOT carry any of it to a radio
-build, and where HIS 80 calls a point unknown the radio's behaviour stays unknown. The frame has
-its transmit enable cleared, is a value of the build and never enters a calibration set. The bus gate opens only while the emulator's identity is present, checked in
-the bus path itself; with it absent the gate stays closed and the build logs why. Its image
-header marks it a test image and its start log names it; the boot and update paths refuse it
-outside the emulator where they can; the FPGA DUC stays closed. Its runs are emulator evidence
-for the DDC0 stream tests (T-B11-05, T-B11-17, T-B11-18), each named with the commit, the feature
-and the simulated values; never for P-RX-2, T-B6-28 or a test that needs the radio's own frame
-or the air.
+**Emulator keying build** (0129). The `emu-keys` feature MAY key on the emulator, with simulated
+board values and simulated HIS pin facts. The values are those of tb's table of simulated Annex P
+values shared with the reference model, the pin facts fw-m3's, each standing in for an open HIS
+fact; both are listed in `analysis/m4-evidence.md` section 7. It keys only with the emulator's
+identity present, checked in the key path (fw's `BoardRf::key` or its equivalent); the FPGA
+gate's DUC RF stays closed. Its keyed runs count for 0109 item 1, each named in
+`analysis/m4-evidence.md`, never for item 2. The Annex X3 tests that run "on the emulator, needs
+the TX path" run on it until a release build keys.
+
+**Emulator DDC0 build** (0134). The `emu-ddc0` feature MAY run DDC0 on the emulator, before
+P-RX-2 is set. It holds two simulated values, the FPGA bus permit and a simulated P-RX-2 frame,
+from the cleared HIS ([HIS] HIS 80) together with the emulator model's behaviour as cleared by
+gate review 36 (gate/review-2 a941c809; the product-side copy, points H1 to H6, is in 0134). That
+behaviour is the model's, not the radio's. The frame has its transmit enable cleared. The bus gate
+opens only with the emulator's identity present, checked in the bus path; the FPGA DUC stays
+closed. Its runs are emulator evidence for the DDC0 stream tests (T-B11-05, T-B11-17, T-B11-18),
+named in `analysis/r1.0-status.md`; never for P-RX-2, T-B6-28 or a test that needs the radio's
+own frame or the air.
 
 **Measurement build** (0105). The keyed steps of a unit's calibration (the values of Table P-1
 measured with RF on) run only with a measurement build: built from the same sources with one
@@ -4658,7 +4674,8 @@ F3 passes if (0), (2) and (3) hold for every start. If (4) counts none in 200 cu
 shows that cuts are survived but not that a double ECC error is: it says so, and P-SYS-10
 stays unset until a cut or the fixed case below produces one; ON8ST then decides whether to
 accept that or to raise the count. Test builds are accepted for a radio drill (as for F1 and
-F2), not for a conformance test on the radio; the emulator keying build is 0129's (above).
+F2), not for a conformance test on the radio; the emulator test builds are 0129's and 0134's
+(above).
 
 **Open (0076): a fixed case for F3.** Whether programming a flash word a second time without
 an erase, in a test build and in a sector of the non-live generation, leaves a word whose data
@@ -4962,17 +4979,17 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-67 | On the reference model with a simulated P-ATU-1: a tune on 14 MHz, antenna 1, then a key on 7 MHz and back to 14 MHz recalls the 14 MHz state; after a `RESTART` the ATU is bypassed on 14 MHz (A3.9b item 7; 0103). |
 | T-A3-68 | T3 crossed while unkeyed sets `LIMIT_INHIBIT` bit 3 and leaves `TRIP_COUNT` unchanged; T4 while unkeyed raises `TRIP_COUNT` by 1; one sample from below T3 to at or above T4 while keyed raises it by 1 and sets the tripped bit once; at a start at 11.0 V supply (under the range, above the lower `UNKEY` value) no inhibit is set (reference model; Table A3-2; 0107). |
 | T-A3-69 | A3.1a key rule on the emulator: a PTT edge without an arm, and with TX locked one after the refused arm, gives no SEND (TX_STATE bit 0 clear, T/R lines at their RX levels, bias channels 2, 7 and 8 at 0, no key-on in `key.log`). Needs the TX path: under a valid arm, no SEND before the confirmation or with DUC0 outside the ranges in force, and SEND and the T/R relay on the allowed request (A3.1a) (was T-A3-E01, proposed; coverage audit) |
-| T-A3-70 | A3.1b on the emulator, needs the TX path: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another `tx_band` entry the relays switch and settle before SEND (`rf.log`, `hw.observe` times) (A3.1b, A3.9a item 2) (was T-A3-E02, proposed; coverage audit) |
+| T-A3-70 | A3.1b on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another `tx_band` entry the relays switch and settle before SEND (`rf.log`, `hw.observe` times) (A3.1b, A3.9a item 2) (was T-A3-E02, proposed; coverage audit) |
 | T-A3-71 | A3.4 on the emulator: unkeyed in a session with PA enable, nothing keys and the bias channels hold 0 (A3.6). Needs the TX path: at each key the drive DAC code (`hw.trace` pa_dac) is no higher than the one P-PWR-1 maps the limit in force to, and lower after a lower `LIMIT_FWD_POWER` (A3.4; 0085, proposed) (was T-A3-E03, proposed; coverage audit) |
-| T-A3-72 | A3.4a on the emulator, needs the TX path and a sensor input fixture: a reverse-power or PA-temperature word above S1 or T2 while keyed lowers pa_dac to the code for `P_swr` or `P_temp`, and the cap lifts with the hysteresis (A3.4a) (was T-A3-E04, proposed; coverage audit) |
-| T-A3-73 | A3.4c on the emulator, needs the TX path and a sensor input fixture: a forward-power word above *L* while keyed gives `REDUCE`, then `UNKEY` (SEND released) within the reaction times of Table A3-2 (A3.4c) (was T-A3-E05, proposed; coverage audit) |
+| T-A3-72 | A3.4a on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path and a sensor input fixture: a reverse-power or PA-temperature word above S1 or T2 while keyed lowers pa_dac to the code for `P_swr` or `P_temp`, and the cap lifts with the hysteresis (A3.4a) (was T-A3-E04, proposed; coverage audit) |
+| T-A3-73 | A3.4c on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path and a sensor input fixture: a forward-power word above *L* while keyed gives `REDUCE`, then `UNKEY` (SEND released) within the reaction times of Table A3-2 (A3.4c) (was T-A3-E05, proposed; coverage audit) |
 | T-A3-74 | A3.6a on the emulator: after a session end (watchdog) and after a takeover, the next owner finds the values of Table A3-4 in force: `TX_STATE` bit 4 = 1 (PA enable cleared), `TX_MODE_CLASS` 0, `KEYED_TIMEOUT` 500 ms; its PTT edge before it sets PA enable again gives no SEND. Needs the TX path: the edge keys once PA enable is set again (A3.6a, Table A3-4) (was T-A3-E06, proposed; coverage audit) |
-| T-A3-75 | A3.9 on the emulator, needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9) (was T-A3-E07, proposed; coverage audit) |
-| T-A3-76 | A3.9a on the emulator, needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit) |
+| T-A3-75 | A3.9 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9) (was T-A3-E07, proposed; coverage audit) |
+| T-A3-76 | A3.9a on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit) |
 | T-A3-77 | A3.9c on the emulator: unkeyed, a `TX_MODE_CLASS` write of the value in force reads back unchanged and leaves `TX_STATE` as it was, and a write of another value reads back changed. Needs the TX path: keyed, a write of another value releases SEND with `TX_STATE` reason 10 before the class reads back changed (A3.9c) (was T-A3-E09, proposed; coverage audit) |
 | T-A3-78 | With C-3 at 50 W on 14 MHz and 100 W on every other band (reference model): `LIMIT_FWD_POWER` = 80 000 mW is accepted; with DUC0 at 14.2 MHz the answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets `LOOSER_LIMIT` (A3.4 rule 2; Table B8-2; 0118). |
-| T-A3-79 | A3.5 on the emulator, needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8). |
-| T-A3-80 | A3.9a item 1c on the emulator, needs the TX path: keyed, with a fixture that makes the FPGA RF off write fail on every retry: the bias DAC channels 2, 7, 8 at 0 and PB14 low at the first failure (`hw.trace`); `INTERNAL_ERROR` (19, class 2) with the log entry `rf-off` after the bias write and before SEND is released; in guard mode SEND released `t_rf_off` after the bias reached 0, not before; then the T/R relay and chain A at their receive levels; no write of the FPGA's transmit enable after the first failure while the fixture holds; with the fixture removed, the RF off write succeeds by a retry; an arm request is refused throughout (A3.9a item 1c; A3.5; 0131). |
+| T-A3-79 | A3.5 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8). |
+| T-A3-80 | A3.9a item 1c on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: keyed, with a fixture that makes the FPGA RF off write fail on every retry: the bias DAC channels 2, 7, 8 at 0 and PB14 low at the first failure (`hw.trace`); `INTERNAL_ERROR` (19, class 2) with the log entry `rf-off` after the bias write and before SEND is released; in guard mode SEND released `t_rf_off` after the bias reached 0, not before; then the T/R relay and chain A at their receive levels; no write of the FPGA's transmit enable after the first failure while the fixture holds; with the fixture removed, the RF off write succeeds by a retry; an arm request is refused throughout (A3.9a item 1c; A3.5; 0131). |
 
 ### Discovery (B3)
 
@@ -5201,10 +5218,10 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-47 | An ATU tune cycle (reference model with a complete calibration set) that ends tuned gives `TX_STATE` unkey reason 11 and `ATU_STATE` 3; one that ends failed by itself reason 11 and `ATU_STATE` 4; one aborted by `ATU_TUNE` = 0, and one aborted by a stop request, reason 1 and `ATU_STATE` 4; one stopped by the ATU tune time reason 4 with limit id 8 (A3.9b item 6; 0047). |
 | T-B10-48 | With CWX at drive 128 and at drive 255 (reference model with a simulated P-PWR-1), the forward power is the power P-PWR-1 maps each drive to, bounded by *L* (A3.4); with a simulated forward power over the bound during CWX, `REDUCE` lowers the keyer's power and byte 345 reads unchanged (B10.8; 0086). |
 | T-B10-49 | B10.3 on the emulator: an arm without `TX_MODE_CLASS` is rejected with `NO_MODE_CLASS` (`TX_ARM_STATE` reason 9), and a PTT edge after it gives no SEND (B10.3, B10.2 item 3) (was T-B10-E01, proposed; coverage audit) |
-| T-B10-50 | B10.5 on the emulator, needs the TX path: keyed with no High Priority packet, SEND is released at `KEYED_TIMEOUT` (500 ms, then a written 100 ms) within the tolerance of B10.5, the arm kept; with DUC I&Q stopped, SEND is released after the underrun time (B10.5) (was T-B10-E02, proposed; coverage audit) |
-| T-B10-51 | B10.5b on the emulator, needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4) (was T-B10-E03, proposed; coverage audit) |
+| T-B10-50 | B10.5 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: keyed with no High Priority packet, SEND is released at `KEYED_TIMEOUT` (500 ms, then a written 100 ms) within the tolerance of B10.5, the arm kept; with DUC I&Q stopped, SEND is released after the underrun time (B10.5) (was T-B10-E02, proposed; coverage audit) |
+| T-B10-51 | B10.5b on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4) (was T-B10-E03, proposed; coverage audit) |
 | T-B10-52 | B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6) (was T-B10-E04, proposed; coverage audit) |
-| T-B10-53 | B10.10 on the emulator, needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit) |
+| T-B10-53 | B10.10 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit) |
 
 ### Error handling (B11)
 
