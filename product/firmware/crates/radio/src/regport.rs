@@ -23,6 +23,7 @@ use g7250_safety::keypath::{KeyPath, Keyer};
 use g7250_safety::tx::{ArmContext, KeyContext, TxCore};
 
 /// What became of a register packet (the board counts the drops).
+#[allow(clippy::large_enum_variant)] // no heap in this no_std firmware: no Box; the size is accepted
 pub enum Received {
     /// From outside the subnet in force: no answer (B11.15; counted by [`OwnSubnet`]).
     Outside,
@@ -65,11 +66,10 @@ impl<R: Keyer> Dispatch<'_, R> {
             reggate::Before::From7250 => return Received::From7250,
             reggate::Before::Handle => {}
         }
-        if !owner {
-            if let Some(n) = self.notices.old_owner_packet(from, now) {
+        if !owner
+            && let Some(n) = self.notices.old_owner_packet(from, now) {
                 notice(n);
             }
-        }
         let mut c = WriteCtx { from_owner: owner, busy: self.busy, tx: &mut *self.tx, rf: &mut *self.rf, arm: self.arm, key: self.key, path: &mut *self.path, now };
         let ans = self.regs.handle(p, &mut c);
         Received::Handled { owner, ans }

@@ -413,7 +413,7 @@ fn no_gpio_by_port_and_pin_from_outside_the_safe_state_crate_and_no_gpio_block_b
         }
         for st in t.split(';') {
             let st = st.split_whitespace().collect::<std::vec::Vec<_>>().join(" ");
-            let st = st.trim_start_matches(|c: char| c == '}' || c == '{' || c == ' ');
+            let st = st.trim_start_matches(['}', '{', ' ']);
             let stmt = st.starts_with("use ") || st.contains(" use ") || st.starts_with("pub use ") || st.contains("extern crate ");
             let names = st.contains("pac") || st.contains("gpio") || st.contains("Gpio");
             if stmt && names && st.contains(" as ") {
@@ -557,7 +557,7 @@ fn p2_cnc_ends_the_session_on_a_down_link_before_the_packet_acts_b5_8() {
     // Bounded at cnc's closing brace (fw-m2's N1): a call moved into a later function fails.
     let body = fn_body(&p2, "pubfncnc(&mutself,chip:&mutChip,from:Addr,kind:CnC,p:&[u8],now:u64)");
     let short = body.find("ifself.session.discard_short(kind,p){return;}").expect("the short-packet discard");
-    let end = body.find("if!self.link_ok{ifletSome(e)=self.session.end_on_link_down(){self.events(chip,&[e],now);}}").expect("the end on a down link");
+    let end = body.find("if!self.link_ok&&letSome(e)=self.session.end_on_link_down(){self.events(chip,&[e],now);}").expect("the end on a down link");
     let hp = body.find("hp_before_session(").expect("the High Priority order filter");
     let on_cnc = body.find("self.session.on_cnc(").expect("the session layer");
     assert!(short < end && end < hp && hp < on_cnc, "discard, end on a down link, then the filter and the session layer");

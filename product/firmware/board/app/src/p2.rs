@@ -714,8 +714,8 @@ impl P2 {
     /// pushes to that destination went between (0059).
     fn send_record_part(&mut self, chip: &mut Chip, p: g7250_radio::unasked::Part) {
         let mut pairs: heapless::Vec<Pair, { g7250_radio::unasked::PART }> = heapless::Vec::new();
-        for i in p.at..p.end {
-            let _ = pairs.push((i as u16, self.regs.record[i]));
+        for (k, &v) in self.regs.record[p.at..p.end].iter().enumerate() {
+            let _ = pairs.push(((p.at + k) as u16, v));
         }
         self.send_regs(chip, p.dest, &pairs);
     }
@@ -860,11 +860,10 @@ impl P2 {
         // session, before the High Priority order filter or anything else acts on it (fw-m4 on
         // 73a5ed6f: after a CH394 reset the first pass read the owner's packet before its tick,
         // with the session still running). Session::on_cnc ends it too, for its own callers.
-        if !self.link_ok {
-            if let Some(e) = self.session.end_on_link_down() {
+        if !self.link_ok
+            && let Some(e) = self.session.end_on_link_down() {
                 self.events(chip, &[e], now);
             }
-        }
         let first_general = kind == CnC::General && self.session.owner() == Some(from);
         // The owner's High Priority packet while its session runs, before the session layer
         // (session::hp_before_session; B11.6a, B5.6; 0108 (a)): a stop goes through the order
@@ -926,20 +925,18 @@ impl P2 {
         if kind == CnC::General && self.session.owner() == Some(from) {
             self.phase_encoding();
         }
-        if kind == CnC::General && self.session.owner() == Some(from) && self.foreign_port(self.session.general) {
-            if let Some(dest) = self.session.register_destination() {
+        if kind == CnC::General && self.session.owner() == Some(from) && self.foreign_port(self.session.general)
+            && let Some(dest) = self.session.register_destination() {
                 let p = [(regmap::addr::LINK_STATUS, self.regs.link_status)];
                 self.send_regs(chip, dest, &p);
             }
-        }
-        if first_general {
-            if let Some(g) = self.session.general {
+        if first_general
+            && let Some(g) = self.session.general {
                 self.regs.watchdog_written = Some(g.timer);
                 // The unasked record at the owner's first General packet of the session
                 // (B4.4 item 2), if not sent at the start: from the next tick.
                 self.unasked.mark_due();
             }
-        }
     }
 
     /// A datagram on 7250 (B8).

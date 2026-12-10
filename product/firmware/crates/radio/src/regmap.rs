@@ -78,7 +78,7 @@ pub type Pair = (u16, u32);
 /// Iterate the pairs of a host packet: bytes 4.., trailing incomplete pair ignored, padding
 /// pairs (address 0xFFFF, or 0x0000 with 0x00000000) skipped (B8.1).
 pub fn pairs(p: &[u8]) -> impl Iterator<Item = Pair> + '_ {
-    p.get(4..).unwrap_or(&[]).chunks_exact(6).filter_map(|c| {
+    p.get(4..).unwrap_or(&[]).as_chunks::<6>().0.iter().filter_map(|c| {
         let a = u16::from_be_bytes([c[0], c[1]]);
         let v = u32::from_be_bytes([c[2], c[3], c[4], c[5]]);
         if a == 0xFFFF || (a == 0 && v == 0) { None } else { Some((a, v)) }

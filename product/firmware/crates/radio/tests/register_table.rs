@@ -7,6 +7,7 @@
 //!   record's `tlm_desc` does not list it (B8 "Every telemetry register exists only if the HIS
 //!   confirms the sensor ... not reported as 0"; B8.4 "an address of an absent group"; T-B9-06);
 //! - an address the table does not define answers UNKNOWN_ADDRESS (B8.4).
+//!
 //! The table is read from the spec copy, so an address the spec adds that the firmware does not
 //! answer fails here.
 

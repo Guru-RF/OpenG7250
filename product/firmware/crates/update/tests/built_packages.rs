@@ -11,6 +11,7 @@
 //!   before the block was framed) UPDATE_VERIFY refuses it;
 //! - the build's test packages (bad hardware id, kind, entry vector) pass UPDATE_BEGIN and fail
 //!   UPDATE_VERIFY on their image check.
+//!
 //! Without G7250_PKG_DIR (a plain `cargo test`) there is nothing to check, and it says so.
 
 use g7250_layout::{Range, STORE, Slot, Writer};
@@ -76,7 +77,7 @@ fn offer(p: &Package) -> Offer {
 fn stage_and_verify(p: &Package, image: &[u8], run: Slot) -> Result<[u8; 32], Refusal> {
     let run = Running { slot: run, version: 0, hw_revision: 0, trial: false, app_ram: APP_RAM };
     let mut store = Store::open(Mem::new(), Writer::Application { running: run.slot }).map_err(|_| Refusal::VerifyFailed)?;
-    assert!(STORE.start >= AREA.start && STORE.end <= AREA.end);
+    const { assert!(STORE.start >= AREA.start && STORE.end <= AREA.end) };
     let mut io = Mem::new();
     let mut g = Stager::new();
     let n = g.begin(&offer(p), &run, 0)?;

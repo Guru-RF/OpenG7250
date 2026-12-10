@@ -273,6 +273,7 @@ impl Table {
 
 /// A sensor law of P-SEN-6 (0102 point 4): from the raw word to milli-units (m°C, mA).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // no heap in this no_std firmware: no Box; the size is accepted
 pub enum SenLaw {
     /// value = `offset` + x × `scale` / 10⁶: offset in milli-units, scale in 10⁻⁶ milli-units per
     /// count.
@@ -348,9 +349,9 @@ pub fn decode_p_sen_6(mut b: &[u8]) -> Result<PSen6, BadPSen6> {
                     return Err(BadPSen6);
                 }
                 let mut t = Table { points: [(0, 0); TABLE_MAX], n };
-                for i in 0..n {
+                for p in &mut t.points[..n] {
                     let v = take(&mut b, 6)?;
-                    t.points[i] = (u16::from_be_bytes([v[0], v[1]]), i32_of(&v[2..]));
+                    *p = (u16::from_be_bytes([v[0], v[1]]), i32_of(&v[2..]));
                 }
                 if t.points[..n].windows(2).any(|w| w[1].0 <= w[0].0) {
                     return Err(BadPSen6);
@@ -432,7 +433,7 @@ fn isqrt(v: u128) -> u128 {
         return v;
     }
     let mut x = v;
-    let mut y = (x + 1) / 2;
+    let mut y = x.div_ceil(2);
     while y < x {
         x = y;
         y = (x + v / x) / 2;
@@ -517,11 +518,10 @@ impl Registers {
         if v.rev_mw.is_some() {
             r.sensor_valid |= valid::REV_POWER;
         }
-        if let (Some(f), Some(rv), Some(p_min)) = (v.fwd_mw, v.rev_mw, cal.p_min_mw) {
-            if f > p_min {
+        if let (Some(f), Some(rv), Some(p_min)) = (v.fwd_mw, v.rev_mw, cal.p_min_mw)
+            && f > p_min {
                 r.swr = swr_x1000(f, rv);
             }
-        }
         r
     }
 
@@ -745,9 +745,9 @@ mod tests {
         let i = StatusInputs { seq: u32::MAX, ddc_lost: true, duc_underflow: true, ddc_samples: u32::MAX, duc_samples: u32::MAX, raw: Some(Raw { fwd: 4095, rev: 4095, pa_current: 4095, pa_temp: 4095, supply: 4095 }) };
         let b = status_packet(&i);
         let filled = [0, 1, 2, 3, 14, 15, 22, 23, 30, 31, 32, 35, 36, 49, 50];
-        for n in 0..60 {
+        for (n, &v) in b[..60].iter().enumerate() {
             if !filled.contains(&n) {
-                assert_eq!(b[n], 0, "byte {n}");
+                assert_eq!(v, 0, "byte {n}");
             }
         }
         assert_eq!(b[30] & !0x05, 0, "byte 30 bits [1], [3]-[7]");
@@ -879,7 +879,7 @@ mod tests {
         for q in 0..4_000u64 {
             let t = q / 4;
             if c.due(t, false, [(q % 2) as u8, 0]) {
-                assert!(last.is_none_or(|l| t >= l + 1), "{t} after {last:?}");
+                assert!(last.is_none_or(|l| t > l), "{t} after {last:?}");
                 last = Some(t);
             }
         }
@@ -927,7 +927,7 @@ mod tests {
         assert_eq!(pending::COUPLER, 0, "P-SEN-1: coupler not reported");
         assert_eq!(pending::SENSOR_PLAUSIBLE_MS, None, "P-SEN-2: no plausibility judgement");
         assert_eq!(pending::PA_TEMP_TAU_MS, None, "P-SEN-4");
-        assert!(pending::SENSOR_READ_MS <= 10, "B9.4: fast registers every 10 ms");
+        const { assert!(pending::SENSOR_READ_MS <= 10, "B9.4: fast registers every 10 ms") };
     }
 
     /// Test constants (not measured values): a power law with full scale at 100 W, linear supply

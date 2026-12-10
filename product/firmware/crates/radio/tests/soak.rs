@@ -14,6 +14,7 @@
 //!   the arm never takes, the ATU state stays unknown (5);
 //! - the safe side of the pending limits: no cap, no unkey, no fault, no inhibit;
 //! - every counter only rises: the management statistics, TRIP_COUNT, the B11.6a counters.
+//!
 //! Bounded (the step count is fixed), so it stays in the suite.
 
 mod common;

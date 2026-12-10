@@ -185,7 +185,7 @@ impl PSen1 {
         crate::telemetry::SensorCal {
             fwd: (self.filled & 0b0001 != 0).then(|| law(s[0], s[1])),
             rev: (self.filled & 0b0010 != 0).then(|| law(s[2], s[3])),
-            supply_mv: (self.filled & 0b1000 != 0).then(|| Linear { num: (self.supply_c / 1000) as i32, den: self.n as i32, offset: 0 }),
+            supply_mv: (self.filled & 0b1000 != 0).then_some(Linear { num: (self.supply_c / 1000) as i32, den: self.n as i32, offset: 0 }),
             ..crate::telemetry::SensorCal::PENDING
         }
     }
@@ -467,8 +467,11 @@ pub mod p4 {
         if u32_at(v, 0) == 0 || u == 0 || u > 500_000 { Err(Bad) } else { Ok(()) }
     }
 
+    /// A Table P-1 value's checker: `Ok` when the value is valid for its id.
+    pub type Checker = fn(&[u8]) -> Result<(), Bad>;
+
     /// The checker of a Table P-1 (formerly P-4) id, `None` for an id not in Table P-1 (formerly P-4).
-    pub fn checker(id: &[u8]) -> Option<fn(&[u8]) -> Result<(), Bad>> {
+    pub fn checker(id: &[u8]) -> Option<Checker> {
         Some(match id {
             b"P-RF-2" => p_rf_2,
             b"P-RF-3" => p_rf_3,
@@ -523,7 +526,7 @@ pub fn p_sen_2(v: &[u8]) -> Result<heapless::Vec<SensorTiming, 16>, Bad> {
     p4::p_sen_2(v)?;
     let be = |a: &[u8]| u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
     let mut out = heapless::Vec::new();
-    for e in v[1..].chunks_exact(14) {
+    for e in v[1..].as_chunks::<14>().0 {
         out.push(SensorTiming { kind: e[0], index: e[1], read_period_us: be(&e[2..]), response_us: be(&e[6..]), detect_ms: be(&e[10..]) }).map_err(|_| Bad)?;
     }
     Ok(out)

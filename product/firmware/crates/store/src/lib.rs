@@ -327,7 +327,7 @@ pub enum Judged {
 
 /// Room kept in the live sector for C-3 state records (A1.6 "Keeping the judgment": "The store
 /// MUST always have room"): two, so that a second one fits after a first left the sector full.
-const STATE_ROOM: u32 = 2 * (((HEADER + 4 + LIMITS_LEN) as u32 + FLASH_WORD - 1) / FLASH_WORD) * FLASH_WORD;
+const STATE_ROOM: u32 = 2 * ((HEADER + 4 + LIMITS_LEN) as u32).div_ceil(FLASH_WORD) * FLASH_WORD;
 
 /// Flash access for the store: addresses are absolute. The board implements it on the HAL flash
 /// driver (erase from RAM, watchdog refreshed); tests on a RAM model with write-once words.
@@ -373,7 +373,7 @@ pub enum Error<E> {
 }
 
 fn padded(len: usize) -> u32 {
-    (((HEADER + len) as u32 + FLASH_WORD - 1) / FLASH_WORD) * FLASH_WORD
+    ((HEADER + len) as u32).div_ceil(FLASH_WORD) * FLASH_WORD
 }
 
 #[derive(Clone, Copy)]
@@ -509,12 +509,11 @@ impl<F: FlashIo> Store<F> {
             (None, false) => (Limits::BUILTIN, Judged::Factory),
         };
         for g in [Some(o), (!committed).then_some(l)].into_iter().flatten() {
-            if let (true, Some((n, _))) = (g.failed, g.begin) {
-                if n > threshold {
+            if let (true, Some((n, _))) = (g.failed, g.begin)
+                && n > threshold {
                     v = v.stricter(&g.limits.unwrap_or(Limits::LOST));
                     j = Judged::FailedGeneration;
                 }
-            }
         }
         self.limits = v;
         self.judged = j;
@@ -568,16 +567,15 @@ impl<F: FlashIo> Store<F> {
                     }
                 }
                 Kind::Limits => {
-                    if let Some(l) = s.payload::<LIMITS_LEN>(&f)?.and_then(|p| Limits::decode(&p)) {
-                        if limits_seq.is_none_or(|q| f.seq > q) {
+                    if let Some(l) = s.payload::<LIMITS_LEN>(&f)?.and_then(|p| Limits::decode(&p))
+                        && limits_seq.is_none_or(|q| f.seq > q) {
                             limits_seq = Some(f.seq);
                             g.limits = Some(l);
                         }
-                    }
                 }
                 Kind::LimitsState => {
-                    if let Some(p) = s.payload::<{ 4 + LIMITS_LEN }>(&f)? {
-                        if let Some(l) = Limits::decode(&p[4..]) {
+                    if let Some(p) = s.payload::<{ 4 + LIMITS_LEN }>(&f)?
+                        && let Some(l) = Limits::decode(&p[4..]) {
                             let n = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
                             g.max_number = g.max_number.max(n);
                             g.state_max = Some(g.state_max.map_or(n, |m| m.max(n)));
@@ -586,7 +584,6 @@ impl<F: FlashIo> Store<F> {
                                 g.state_newest = Some(l);
                             }
                         }
-                    }
                 }
                 _ => {}
             }
@@ -649,7 +646,7 @@ impl<F: FlashIo> Store<F> {
     pub fn free(&self) -> u32 {
         let room = self.room();
         let kept = FLASH_WORD + STATE_ROOM;
-        if room > kept { room - kept } else { 0 }
+        room.saturating_sub(kept)
     }
 
     /// Bytes not yet written in the live sector, the word kept for the mark included.
@@ -1092,11 +1089,10 @@ impl<F: FlashIo> Store<F> {
         for k in Kind::DATA {
             if let Some((_, _, p)) = new.filter(|n| n.0 == k) {
                 size += padded(p.len());
-            } else if keep(k) {
-                if let Some(f) = self.newest(k)? {
+            } else if keep(k)
+                && let Some(f) = self.newest(k)? {
                     size += padded(f.len as usize);
                 }
-            }
         }
         let g = self.number.max(self.generation).wrapping_add(1);
         let commit_at = r.start + size;
@@ -1212,7 +1208,7 @@ mod tests {
             *e == SimErr::Ecc
         }
         fn program(&mut self, addr: u32, data: &[u8]) -> Result<(), SimErr> {
-            if addr % FLASH_WORD != 0 || data.len() % FLASH_WORD as usize != 0 || !STORE.contains_span(addr, data.len() as u32) {
+            if !addr.is_multiple_of(FLASH_WORD) || !data.len().is_multiple_of(FLASH_WORD as usize) || !STORE.contains_span(addr, data.len() as u32) {
                 return Err(SimErr::Rule("alignment or range"));
             }
             for (i, w) in data.chunks(FLASH_WORD as usize).enumerate() {
@@ -1796,9 +1792,7 @@ mod tests {
         s.compact().unwrap();
         let mut io = s.release();
         let o = (STORE_SECTORS[0].start - STORE.start) as usize / 32;
-        for w in o..o + 12 {
-            io.bad[w] = true;
-        }
+        io.bad[o..o + 12].fill(true);
         assert!(!Store::open(io, APP).unwrap().fell_back());
     }
 

@@ -163,6 +163,7 @@ pub struct Ddc0 {
     ///   dropped;
     /// - `SendTimeout`: this packet went out, but the previous one was lost to an unanswered ARP,
     ///   so the gap is at the previous number, not this one.
+    ///
     /// No owner never happens here: the session's end turns `want` to `None` in the same pass
     /// (the stream status comes from the live session), so no packet is packed for nobody (the
     /// ddc0_path test of 0132). The skips at a host's command or at a key frame are not counted.
@@ -243,7 +244,7 @@ impl Ddc0 {
     /// with the next sequence number of port 1035; a packet counts whether or not it leaves, so
     /// a lost packet shows as a gap (B2.7). A trailing part of a sample is ignored.
     pub fn samples(&mut self, cal: &g7250_safety::rx_frame::RxCal, raw: &[u8], mut send: impl FnMut(&[u8; LEN])) {
-        for s in raw.chunks_exact(6) {
+        for s in raw.as_chunks::<6>().0 {
             let (i, q) = cal.sample(s24(&s[0..3]), s24(&s[3..6]));
             if let Some(p) = self.packer.push(i, q, self.seq) {
                 send(p);
@@ -395,8 +396,8 @@ impl Ddc0 {
             Step::Stream => {
                 // The frame in force is the set-up wanted, but the reader may be off: after a
                 // stop, a standby or a refusal DDC0 resumes without a new frame (B5.4; T-B5-17).
-                if !board.reader_on() {
-                    if let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
+                if !board.reader_on()
+                    && let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
                         // Only when the reader starts: a frame with no P-RX-2 rate keeps it off,
                         // and would else skip a number every pass (fw-m2 N4; a lax test board).
                         // What the ring still holds was read before the reader stopped (a key
@@ -418,7 +419,6 @@ impl Ddc0 {
                         self.reader_was_off(fresh);
                         board.reader_start(samples_per_drdy(i));
                     }
-                }
                 // The samples in order, with each loss where it fell (B11.7).
                 // SAFETY: as above.
                 unsafe {
@@ -640,7 +640,7 @@ impl<const N: usize> Default for Ring<N> {
 }
 
 impl<const N: usize> Ring<N> {
-    const WHOLE: () = assert!(N > 0 && N % SAMPLE_BYTES == 0 && N <= usize::MAX / 4);
+    const WHOLE: () = assert!(N > 0 && N.is_multiple_of(SAMPLE_BYTES) && N <= usize::MAX / 4);
     /// The counters run modulo 2N (see `head`).
     const SPAN: usize = 2 * N;
 
@@ -698,7 +698,7 @@ impl<const N: usize> Ring<N> {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let head = self.head.load(Relaxed);
         let used = (head + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN;
-        if data.len() % SAMPLE_BYTES != 0 || data.len() > N - used {
+        if !data.len().is_multiple_of(SAMPLE_BYTES) || data.len() > N - used {
             self.dropped.fetch_add(1, Relaxed);
             // A part of a sample counts as a lost sample.
             self.note_loss(head, data.len().div_ceil(SAMPLE_BYTES) as u32);
@@ -920,7 +920,7 @@ mod tests {
         assert_eq!(samples_in_ms(MAX_PER_DRDY, TICK_MS * RING_TICKS), 1690);
         assert_eq!(samples_in_ms(samples_per_drdy(1), TICK_MS * RING_TICKS), 845);
         // One whole packet's worth of samples fits too, so a packet never waits on the ring.
-        assert!(SAMPLES <= RING_SAMPLES);
+        const { assert!(SAMPLES <= RING_SAMPLES) };
         assert_eq!(samples_per_drdy(0), MAX_PER_DRDY);
         // 384 kS/s is 8 samples per DRDY at the nominal DRDY rate (HIS 80).
         assert_eq!(DRDY_HZ as usize * MAX_PER_DRDY, 384_000);

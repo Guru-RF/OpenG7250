@@ -636,12 +636,11 @@ impl Session {
         // without (B5.2), unless carried over below.
         let mut ddc = if takeover { self.ddc } else { None };
         self.duc_setup = None;
-        if restart {
-            if let Some((_, g, d)) = self.last_owner {
+        if restart
+            && let Some((_, g, d)) = self.last_owner {
                 general = g.map(|g| General { timer: false, pa_enable: false, ..g });
                 ddc = d;
             }
-        }
         if let Some(k) = kept {
             if let Some(g) = k.general {
                 general = Some(g);

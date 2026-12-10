@@ -41,13 +41,11 @@ pub fn boot_stage<F: FlashIo>(s: &mut Store<F>, valid: impl Fn(Slot) -> bool) ->
     let rec = load(s).ok().flatten();
     let open = staging_open(s).ok().flatten();
     let choice = select::choose(rec, open, &valid);
-    if let Some(new) = select::record_for(rec, choice) {
-        if save(s, &new).is_err() {
-            if let (Choice::Trial(_), Some(r)) = (choice, rec) {
+    if let Some(new) = select::record_for(rec, choice)
+        && save(s, &new).is_err()
+            && let (Choice::Trial(_), Some(r)) = (choice, rec) {
                 return select::choose(Some(BootRecord { trial: None, ..r }), open, &valid);
             }
-        }
-    }
     choice
 }
 

@@ -5,6 +5,7 @@
 //! - P-ATU-1: `ATU_STATE` 5 (unknown), `ATU_TUNE` 1 rejected with `NOT_CALIBRATED`;
 //! - P-ANT-1: `ANT_STATE` 0 (unknown), read-only;
 //! - P-SEN-1: `TLM_*` 0, `SENSOR_VALID` 0, read-only; record `coupler` 0.
+//!
 //! The latch strobes behind P-ATU-1 and P-ANT-1 (PD13, PG2, PG5) are held inactive by the safe
 //! state and never pulsed; that is tested in g7250-safety (safe_state.rs) and by the `forbidden`
 //! source scan (g7250-layout).

@@ -735,7 +735,7 @@ impl<W: logring::Words> Server<W> {
         match self.net_up_ms {
             Some(t0) if !secret_set && !self.window_used => {
                 let end = t0 + FIRST_SECRET_WINDOW_MS;
-                if now_ms < end { (true, ((end - now_ms + 999) / 1000) as u16) } else { (false, 0) }
+                if now_ms < end { (true, (end - now_ms).div_ceil(1000) as u16) } else { (false, 0) }
             }
             _ => (false, 0),
         }
@@ -875,18 +875,15 @@ impl<W: logring::Words> Server<W> {
     /// For the write-session holder's own request that refreshed the session, the 60 s idle time
     /// runs again from the reply (A1.10; 0077 point 2).
     pub fn reply_sent(&mut self, src: Addr, now_ms: u64) {
-        if core::mem::take(&mut self.writer_executing) {
-            if let Some((h, t)) = self.writer.as_mut() {
-                if *h == src {
+        if core::mem::take(&mut self.writer_executing)
+            && let Some((h, t)) = self.writer.as_mut()
+                && *h == src {
                     *t = (*t).max(now_ms);
                 }
-            }
-        }
-        if let Some(i) = self.repeat.iter().enumerate().filter_map(|(i, s)| s.filter(|s| s.addr == src).map(|s| (i, s.at_ms))).max_by_key(|x| x.1).map(|x| x.0) {
-            if let Some(s) = self.repeat[i].as_mut() {
+        if let Some(i) = self.repeat.iter().enumerate().filter_map(|(i, s)| s.filter(|s| s.addr == src).map(|s| (i, s.at_ms))).max_by_key(|x| x.1).map(|x| x.0)
+            && let Some(s) = self.repeat[i].as_mut() {
                 s.at_ms = s.at_ms.max(now_ms);
             }
-        }
     }
 
     /// The reply just built for `src` (the newest in the repeat cache) becomes `status` with no

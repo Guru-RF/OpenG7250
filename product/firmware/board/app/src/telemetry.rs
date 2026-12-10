@@ -167,7 +167,7 @@ fn convert(c: u8) -> Option<u16> {
     if !wait(CONVERSION_US, || adc.isr().read().eoc()) {
         return None;
     }
-    Some(adc.dr().read().rdata() as u16)
+    Some(adc.dr().read().rdata())
 }
 
 /// The latest reading, new if the last one is `SENSOR_READ_MS` old; `None` while ADC1 is not
