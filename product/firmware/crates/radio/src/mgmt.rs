@@ -809,10 +809,10 @@ impl<W: logring::Words> Server<W> {
         let cmd = req.command.unwrap();
         // 0125: any request but RF_PATH_TEST and the reads ends a test state, whatever its answer.
         #[cfg(feature = "measurement")]
-        if crate::rf_path_test::ends_test_state(cmd) {
-            if let Some(o) = ctx.rf_path.as_deref_mut() {
-                self.rf_path_state.end(o);
-            }
+        if crate::rf_path_test::ends_test_state(cmd)
+            && let Some(o) = ctx.rf_path.as_deref_mut()
+        {
+            self.rf_path_state.end(o);
         }
         // 0105, 0125: a release does not know SET_MEASUREMENT_FLAG nor RF_PATH_TEST: 16, as any
         // unknown command. Their handlers and state are in a measurement build only (feature

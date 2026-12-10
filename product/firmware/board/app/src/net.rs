@@ -1297,10 +1297,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 // ended here if a session runs (or a fault holds), whichever packet
                                 // started it in this pass.
                                 #[cfg(feature = "measurement")]
-                                if let Some(o) = rf_out.as_deref_mut() {
-                                    if server.rf_path_end_if(p2.session.running(), crate::fault::now().active(), o) {
-                                        println!("net: RF path test ended (session start or fault)");
-                                    }
+                                if let Some(o) = rf_out.as_deref_mut()
+                                    && server.rf_path_end_if(p2.session.running(), crate::fault::now().active(), o)
+                                {
+                                    println!("net: RF path test ended (session start or fault)");
                                 }
                                 p2.register_packet(&mut chip, from, &rx[..d.len], now)
                             }

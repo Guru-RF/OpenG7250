@@ -118,7 +118,7 @@ pub fn rf_path_chain_a_enabled(on: bool) {
 pub fn rf_path_tr_lines(tx: bool) {
     use g7250_safety::safe_state::{TR_LINES, TR_TX_LEVELS, TX_PATH_PINS};
     for (k, &(port, pin)) in TR_LINES.iter().enumerate() {
-        let rx = TX_PATH_PINS.iter().find(|p| p.0 == port && p.1 == pin).map_or(false, |p| p.2);
+        let rx = TX_PATH_PINS.iter().find(|p| p.0 == port && p.1 == pin).is_some_and(|p| p.2);
         drive(port, pin, if tx { TR_TX_LEVELS[k] } else { rx });
     }
 }
