@@ -610,7 +610,7 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
 fn the_key_and_unkey_sequences_mark_their_hold_for_ddc0_f4f38b4() {
     let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     let code: String = main_rs.lines().map(|l| l.split("//").next().unwrap()).collect::<String>().split_whitespace().collect();
-    assert!(code.contains("useg7250_safety::keyseq::{IN_FORCE,KeyStep};ifs==KeyStep::BiasAndChainA{rx::hold_begins();}matchs{"), "the key's first step begins with the mark");
+    assert!(code.contains("ifs==KeyStep::BiasAndChainA{rx::hold_begins();}matchs{"), "the key's first step begins with the mark, right before the steps");
     assert!(code.contains("ifs==UnkeyStep::RfOff{rx::hold_begins();"), "the unkey's RF off begins with the mark");
     assert_eq!(code.matches("rx::hold_begins()").count(), 2, "marked there and nowhere else");
 }
@@ -800,7 +800,7 @@ fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
     assert_eq!(main_c.matches("pa_dac::write_bias_zero()").count(), 3, "write_bias_zero has three callers");
     assert!(main_c.contains("KeyStep::BiasAndChainA=>{if!pa_dac::write_bias_zero(){returnfalse;}KEYED_BUSES.store(true,core::sync::atomic::Ordering::Relaxed);safe::KeySequence.key_step(s);"), "the key writes the 0s before PB14 is released");
     assert!(main_c.contains("ifs==UnkeyStep::TrBiasChainABack&&KEYED_BUSES.swap(false,core::sync::atomic::Ordering::Relaxed){if!pa_dac::write_bias_zero(){bias_zero_failed();}forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}"), "the unkey writes the 0s after its pins (PB14 low), recorded");
-    assert!(main_c.contains("fnbias_safe(&mutself){safe::KeySequence.bias_safe();if!pa_dac::write_bias_zero(){bias_zero_failed();}forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}}"), "PB14 low first, then the bias 0 writes, recorded in DAC_BIAS_LAST");
+    assert!(main_c.contains("fnbias_safe(&mutself){#[cfg(feature=)]emu_keys::note_step(g7250_safety::emu_keys::Step::BiasSafe);safe::KeySequence.bias_safe();if!pa_dac::write_bias_zero(){bias_zero_failed();}forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}}"), "PB14 low first, then the bias 0 writes, recorded in DAC_BIAS_LAST");
     let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     assert!(main_rs.contains("pa_dac::write_drive("), "the scan sees main.rs's drive writes");
     let pa_dac = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap();
@@ -1263,4 +1263,31 @@ fn the_boot_stage_and_the_update_path_refuse_a_test_image_without_the_emulator_i
     }
     let em = raw("board/common/src/emulator.rs");
     assert!(em.contains("g7250_safety::emu_keys::may_key(w)"), "the identity judged by the one host-tested rule");
+}
+
+#[test]
+fn the_emu_keys_step_log_is_never_compiled_into_a_release_or_measurement_build_t_a3_80() {
+    // Coordinator, 10 Dec: the step queue (T-A3-80) is emu-keys only. In the safety crate every item
+    // of it is behind cfg(any(test, feature = "emu-keys")); on the board every use is behind
+    // cfg(feature = "emu-keys") (or in the module only emu-keys has), within the few lines above it.
+    let safety = std::fs::read_to_string(firmware_root().join("crates/safety/src/emu_keys.rs")).unwrap();
+    let lines: Vec<&str> = safety.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if ["pub enum Step", "pub struct StepQueue", "impl Step", "impl StepQueue", "impl Default for StepQueue", "pub enum Logged", "pub const STEP_QUEUE_LEN"].iter().any(|k| t.starts_with(k)) {
+            let above: Vec<&str> = lines[..i].iter().rev().take(4).copied().collect();
+            assert!(above.iter().any(|a| a.trim() == "#[cfg(any(test, feature = \"emu-keys\"))]"), "emu_keys.rs line {}: {t} is not behind the emu-keys cfg", i + 1);
+        }
+    }
+    for f in ["board/app/src/main.rs", "board/app/src/net.rs"] {
+        let src = std::fs::read_to_string(firmware_root().join(f)).unwrap();
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            let code = l.split("//").next().unwrap();
+            if ["note_step(", "note_rf_off(", "note_rf_off_result(", "drain_steps("].iter().any(|k| code.contains(k)) {
+                let above: Vec<&str> = lines[..i].iter().rev().take(6).copied().collect();
+                assert!(above.iter().any(|a| a.trim() == "#[cfg(feature = \"emu-keys\")]"), "{f} line {}: the step log is not behind the emu-keys cfg: {}", i + 1, l.trim());
+            }
+        }
+    }
 }

@@ -245,6 +245,8 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
     }
     fn pins_back(&mut self) {
         safe::KeySequence.pins_back();
+        #[cfg(feature = "emu-keys")]
+        emu_keys::note_step(g7250_safety::emu_keys::Step::PinsBack);
     }
     /// The A3.9a key steps (M4 S2-6; coordinator, 10 Dec), reached only with complete pin facts
     /// (`keyseq::IN_FORCE`: the emulator keying build's simulated ones; a release's and a
@@ -252,6 +254,9 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
     /// sequence, and `run_key` unkeys.
     fn key_step(&mut self, s: g7250_safety::keyseq::KeyStep) -> bool {
         use g7250_safety::keyseq::{IN_FORCE, KeyStep};
+        // The emulator keying build logs each step in the order taken (T-A3-80).
+        #[cfg(feature = "emu-keys")]
+        emu_keys::note_step(g7250_safety::emu_keys::Step::of_key(s));
         if s == KeyStep::BiasAndChainA {
             rx::hold_begins(); // The hold begins: a later ring overflow is planned (f4f38b4; P1).
         }
@@ -311,6 +316,12 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
     }
     fn unkey_step(&mut self, s: g7250_safety::keyseq::UnkeyStep) {
         use g7250_safety::keyseq::UnkeyStep;
+        #[cfg(feature = "emu-keys")]
+        if s == UnkeyStep::RfOff {
+            emu_keys::note_rf_off();
+        } else {
+            emu_keys::note_step(g7250_safety::emu_keys::Step::of_unkey(s));
+        }
         if s == UnkeyStep::RfOff {
             rx::hold_begins(); // The hold begins: a later ring overflow is planned (f4f38b4; P1).
             if let Some(code) = drive_writer(|w| w.at_unkey()) {
@@ -357,6 +368,8 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
     /// and the 0 words leave the shift register holding a 0 for whenever RESET is released later,
     /// by the safe state's lifting, not by this path (coordinator, 10 Dec).
     fn bias_safe(&mut self) {
+        #[cfg(feature = "emu-keys")]
+        emu_keys::note_step(g7250_safety::emu_keys::Step::BiasSafe);
         safe::KeySequence.bias_safe();
         if !pa_dac::write_bias_zero() {
             bias_zero_failed();
@@ -376,7 +389,9 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
         #[cfg(feature = "emu-keys")]
         {
             emu_keys::note_noop(emu_keys::Noop::RfOff);
-            g7250_safety::emu_keys::rf_off_took(emu_keys::rf_off_word())
+            let took = g7250_safety::emu_keys::rf_off_took(emu_keys::rf_off_word());
+            emu_keys::note_rf_off_result(took);
+            took
         }
         #[cfg(not(feature = "emu-keys"))]
         rx::key_frame(false)

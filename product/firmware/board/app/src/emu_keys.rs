@@ -4,17 +4,17 @@
 //! emulator's identity word, read at every key by `BoardRf::key`, and T-A3-80's RF-off word, read
 //! by the no-op RF off. Only in the emu-keys build (main.rs's `mod` line). Both addresses are
 //! undefined space inside the PWR block: a 32-bit read returns 0 on the Main, with no bus error
-//! (VERIFIED), and has no side effect (HIGH) ([HIS] HIS 10, his/next a2409b1c).
+//! (VERIFIED), and has no side effect (HIGH) ([HIS] HIS 10, his/next d3da8b9e).
 
 /// The word at `g7250_safety::emu_keys::IDENTITY_ADDR`.
 pub fn identity_word() -> u32 {
     // SAFETY: an aligned 32-bit read of undefined space inside the PWR block ([HIS] HIS 10,
-    // a2409b1c: reads 0 on the Main with no bus error, VERIFIED; no side effect, HIGH).
+    // d3da8b9e: reads 0 on the Main with no bus error, VERIFIED; no side effect, HIGH).
     unsafe { core::ptr::read_volatile(g7250_safety::emu_keys::IDENTITY_ADDR as *const u32) }
 }
 
 /// The word at `g7250_safety::emu_keys::RF_OFF_FAIL_ADDR` (PWR offset 0x3F8: reads 0 on the Main,
-/// [HIS] HIS 10, his/next 27a96e7a).
+/// [HIS] HIS 10, his/next d3da8b9e).
 pub fn rf_off_word() -> u32 {
     // SAFETY: as identity_word.
     unsafe { core::ptr::read_volatile(g7250_safety::emu_keys::RF_OFF_FAIL_ADDR as *const u32) }
@@ -75,4 +75,44 @@ pub fn note_noop(n: Noop) {
 /// The no-op steps taken since the last call.
 pub fn take_noops() -> u8 {
     NOOPS.swap(0, core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The steps taken since the net task's last pass, in order (T-A3-80; g7250_safety::emu_keys::
+/// StepQueue, host-tested).
+static STEPS: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::emu_keys::StepQueue>> =
+    cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::emu_keys::StepQueue::new()));
+/// RF off has failed and not yet taken: its failed retries are not logged again.
+static RF_OFF_FAILING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A step taken now.
+pub fn note_step(s: g7250_safety::emu_keys::Step) {
+    cortex_m::interrupt::free(|cs| {
+        let c = STEPS.borrow(cs);
+        let mut q = c.get();
+        q.push(s);
+        c.set(q);
+    });
+}
+
+/// The RF off step, taken now: logged unless a failed RF off is being retried.
+pub fn note_rf_off() {
+    if !RF_OFF_FAILING.load(core::sync::atomic::Ordering::Relaxed) {
+        note_step(g7250_safety::emu_keys::Step::RfOff);
+    }
+}
+
+/// RF off's result: its first failure is logged, a retry that takes logs rf-off.
+pub fn note_rf_off_result(took: bool) {
+    let failing = RF_OFF_FAILING.swap(!took, core::sync::atomic::Ordering::Relaxed);
+    match (took, failing) {
+        (false, false) => note_step(g7250_safety::emu_keys::Step::RfOffFailed),
+        (true, true) => note_step(g7250_safety::emu_keys::Step::RfOff),
+        _ => {}
+    }
+}
+
+/// The steps in order, then an overflow entry if any (the net task, before the pass's faults).
+pub fn drain_steps(f: impl FnMut(g7250_safety::emu_keys::Logged)) {
+    let mut q = cortex_m::interrupt::free(|cs| STEPS.borrow(cs).take());
+    q.drain(f);
 }

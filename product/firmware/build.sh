@@ -259,8 +259,10 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
   $tool seal app-b "$eb" --bin "$eout/$nb.bin"
   $tool check app-a "$ea"
   $tool check app-b "$eb"
-  # Boot stage plus slot A, for the emulator (as test/g7250-compact.elf).
-  $tool merge "$eout/g7250-emu.elf" "$eout/g7250-boot.elf" "$ea"
+  # Boot stage plus slot A, for the emulator (as test/g7250-compact.elf); its name is the
+  # coordinator's (10 Dec): no product-side file carries the emulator repository's name.
+  nm=merged-emu-keys
+  $tool merge "$eout/$nm.elf" "$eout/g7250-boot.elf" "$ea"
   (cd "$eout" && python3 "$here/board/check-size.py" boot g7250-boot.elf app "$na.elf" app "$nb.elf" > size.txt) || { cat "$eout/size.txt"; exit 1; }
   cat "$eout/size.txt"
   {
@@ -278,7 +280,7 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
     echo "$eout/BUILD.txt: no marker" >&2
     exit 1
   fi
-  (cd "$eout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf g7250-emu.elf "$na.elf" "$na.bin" "$nb.elf" "$nb.bin" > SHA256SUMS)
+  (cd "$eout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf "$nm.elf" "$na.elf" "$na.bin" "$nb.elf" "$nb.bin" > SHA256SUMS)
 fi
 
 echo "== check build: the emulator DDC0 build (0134 (a); never a release, nothing of it in out/)"
