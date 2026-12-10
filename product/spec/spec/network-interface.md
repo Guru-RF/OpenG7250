@@ -4417,7 +4417,10 @@ or an id marked "—" in a `SET_CALIBRATION` gets 48 (A1.12 item 1). P-SEN-3 and
 board") are unit values until a spec change marks them board.
 
 **Emulator test builds** (0129, 0134). Two test builds may run on the emulator only. The rules
-below hold for both; each paragraph after them adds its own.
+below hold for both; each paragraph after them adds its own. They cover only these two builds:
+a measurement build (below) is not an emulator test build, and its images go to a folder of
+their own outside `out/` with that folder's own `SHA256SUMS`, which is not the release's. The name
+of an emulator build's sums file is fw's choice; the spec names none.
 - **Never a product.** Each is a feature of the build itself (0104 item 4), named by fw beside
   the store map. Its image goes to a folder of its own outside `out/`, with its own sums file,
   and is never in `out/` or in the release's `SHA256SUMS`. It is never a release or a

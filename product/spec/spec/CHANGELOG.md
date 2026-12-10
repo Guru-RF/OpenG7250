@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P "Emulator test builds": the shared rules cover only the two emulator builds; a
+  measurement build's images go to their own folder outside `out/` with that folder's own
+  `SHA256SUMS`, not the release's; an emulator build's sums file name is fw's choice (fw's note
+  N3 on b4b9290) (2026-12-10).
 - Annex P: the two emulator test builds (0129, 0134) carry the same rules under "Emulator test
   builds": refused by the product image check, a folder of their own outside `out/` with their
   own sums file and never in the release's `SHA256SUMS`, never built together, the guard in
