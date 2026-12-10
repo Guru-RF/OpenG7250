@@ -164,7 +164,8 @@ and the test that checks it.
 - A 32 to an authenticated command means no secret is set (the tool always sends the HMAC;
   A1.10, 0080): the text points to `set-secret` in the first-secret window. In the installer
   the secret is kept in RAM, so a wrong secret there gets 33, as elsewhere. `stats` lists the
-  counters the radio sends, `mg_auth_required` (0080) included; it keeps no list of names.
+  counters the radio sends, `mg_auth_required` (0080) and `rx_lost` and `rx_late` (0130)
+  included; it keeps no list of names.
 - A 33 to a retransmitted request with flash work (other than those that end in a reset,
   which A1.4 covers) says that the radio may have restarted during the work. Flash work that
   never ends gets no reply and ends in a watchdog reset with the store as before (B2.3; 0081).

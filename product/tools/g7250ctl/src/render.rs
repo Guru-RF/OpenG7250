@@ -550,4 +550,56 @@ mod tests {
         }
         assert_eq!(status_text(2), "unknown status code");
     }
+
+    /// The 48 names of Table M-6 in table order (0074, 0080, 0130).
+    const TABLE_M6: [&str; 48] = [
+        "mg_not_request", "mg_rate_drop", "mg_cap_drop", "mg_auth_required", "disc_rate_drop", "disc_src1024",
+        "setip_ignored", "gen1024_ignored", "cap_rate_drop", "notowner_drop", "reg7250_drop", "takeovers",
+        "icmp_unreach", "hp_rx", "hp_stale", "hp_resync", "hp_release", "gap_1027", "gap_1029", "duc_foreign",
+        "duc_not_tx", "duc_cw_drop", "duc_fifo_drop", "rx_lost", "rx_late", "cw_speed_clamped", "cw_hang_clamped",
+        "ll_unprobed", "drop_1024", "drop_1025", "drop_1026", "drop_1027", "drop_1029", "drop_7250", "drop_7251",
+        "fault_2", "fault_3", "fault_9", "fault_10", "fault_16", "fault_17", "fault_18", "fault_19", "reset_unknown",
+        "reset_software", "reset_watchdog", "reset_pin", "trip_count",
+    ];
+
+    /// A `GET_STATS` reply with the 48 names of Table M-6 and one of the firmware's own after
+    /// them: the stats view shows and logs every one in reply order, `rx_lost` and `rx_late`
+    /// (0130) right after `duc_fifo_drop`.
+    #[test]
+    fn stats_view_of_a_48_name_reply() {
+        let mut reply = vec![0u8; 1400];
+        let mut at = 0;
+        for (i, n) in TABLE_M6.iter().enumerate() {
+            let v = match *n {
+                "rx_lost" => 1234,
+                "rx_late" => 7,
+                _ => i as u64,
+            };
+            at = g7250_proto::mgmt::payload::stat(&mut reply, at, n.as_bytes(), v).unwrap();
+        }
+        assert!(at <= 1200, "Table M-6 fits its 1200 bytes: {at}");
+        at = g7250_proto::mgmt::payload::stat(&mut reply, at, b"fw_own_timer", 5).unwrap();
+        reply.truncate(at);
+        let entries: Vec<(String, u64)> = g7250_proto::mgmt::payload::stats(&reply)
+            .map(|e| e.map(|(n, v)| (String::from_utf8_lossy(n).into_owned(), v)).unwrap())
+            .collect();
+        assert_eq!(entries.len(), 49);
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names[..48], TABLE_M6);
+        assert_eq!(names[22..25], ["duc_fifo_drop", "rx_lost", "rx_late"]);
+
+        let h = stats_human(&entries);
+        let lines: Vec<&str> = h.lines().collect();
+        assert_eq!(lines.len(), 49, "{h}");
+        // Names aligned to the longest (16 characters), then two spaces.
+        let line = |n: &str, v: u64| format!("{n:<16}  {v}");
+        assert_eq!(lines[22], line("duc_fifo_drop", 22), "{h}");
+        assert_eq!(lines[23], line("rx_lost", 1234), "{h}");
+        assert_eq!(lines[24], line("rx_late", 7), "{h}");
+        assert_eq!(lines[48], line("fw_own_timer", 5), "{h}");
+
+        let j = stats_json(&entries);
+        assert!(j.contains(r#""duc_fifo_drop":22,"rx_lost":1234,"rx_late":7,"cw_speed_clamped":25"#), "{j}");
+        assert!(j.starts_with(r#"{"mg_not_request":0,"#) && j.ends_with(r#""trip_count":47,"fw_own_timer":5}"#), "{j}");
+    }
 }
