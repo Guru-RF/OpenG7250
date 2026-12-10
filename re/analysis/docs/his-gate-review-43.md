@@ -56,3 +56,24 @@ is the spec's.
 **Findings W1 and N1.** Everything else is cleared: no other hardware fact
 beyond his/next d3da8b9e, and no stock behaviour. With W1 fixed in spec,
 the tb copy and the rx_frame.rs doc, a diff check is enough.
+
+## Diff check of the spec fix, bfa28b0..5361119
+
+Two commits, with the on8st noreply address as author and committer. The
+diff is in `.work/clean-room/r43/fix-spec.diff`.
+
+- **53611192: W1 fixed in spec.** The 0134 note now reads "goes to the
+  offset the simulated P-RX-2 names, offset 1 (the build's choice; on the
+  radio P-RX-2 says which of offsets 1 and 5 is DDC0's, a unit value, [HIS]
+  HIS 80 F4-Q3)". The CHANGELOG records it.
+- **53611192: N1 fixed.** 0134 and Annex P now cite review 36 as 37dce61a.
+- **96923eba:** "Applied" lines for decisions 0129–0134, with their
+  acceptance commits. Housekeeping, no hardware content.
+
+**spec/draft bfa28b0..5361119: CLEARED.**
+
+Still open for review 43:
+- the tb/v1.1 copy of 0134, at its next sync from spec/draft;
+- fw-m4's `rx_frame.rs` lines 58–59, "as in every build".
+
+Each gets a diff check when it comes.
