@@ -118,10 +118,18 @@ fn identity_word() -> u32 {
     unsafe { core::ptr::read_volatile(crate::emu_keys::IDENTITY_ADDR as *const u32) }
 }
 
-/// A host build of the feature (its tests): never the emulator.
+/// A host build of the feature (its tests): never the emulator, unless a test of this module sets
+/// the word (`tests::HOST_IDENTITY`, per test thread), so that a test reaches `permit`'s open path.
 #[cfg(all(feature = "emulator-fpga-bus", not(target_os = "none")))]
 fn identity_word() -> u32 {
-    0
+    #[cfg(test)]
+    {
+        tests::HOST_IDENTITY.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        0
+    }
 }
 
 /// Whether the gate stayed closed for a missing identity, and whether that was reported.
@@ -182,6 +190,24 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "emulator-fpga-bus")]
+    std::thread_local! {
+        /// The word `identity_word` reads in this module's host tests, per test thread.
+        pub(super) static HOST_IDENTITY: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    }
+
+    /// The emulator DDC0 build's own path (feature emulator-fpga-bus; 0134 (a) item 3): `permit`
+    /// opens with EMULATOR only while the emulator's identity reads; the Main's 0 keeps it closed.
+    /// (The mutation sweep of 25b5f69d: `permit`'s body as `None` survived without it.)
+    #[cfg(feature = "emulator-fpga-bus")]
+    #[test]
+    fn permit_opens_with_the_emulators_identity_only_in_the_emulator_ddc0_build_0134() {
+        HOST_IDENTITY.with(|c| c.set(crate::emu_keys::IDENTITY));
+        assert_eq!(permit().map(|p| p.params), EMULATOR, "open, with the emulator's parameters");
+        HOST_IDENTITY.with(|c| c.set(0));
+        assert!(permit().is_none(), "closed with the Main's 0");
+    }
 
     #[test]
     fn the_emulator_ddc0_permit_needs_its_parameters_and_the_emulators_identity_0134() {
