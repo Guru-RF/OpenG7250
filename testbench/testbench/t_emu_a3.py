@@ -30,6 +30,11 @@ from .t_atu import F_TX, read
 
 M4 = "needs the TX path (M4): the image does not key on the emulator yet (no run-time calibration set, key sequence, " \
      "relay or pa_dac drive)"
+# the rows that name the emu-keys build (spec b4b9290: "on the emu-keys build until a release build keys"):
+# T-A3-70, -72, -73, -75, -76, -79, -80, T-B10-50, -51, -53
+EMU_KEYS = ("needs an image that keys: on the emulator the emu-keys build (Annex P \"Emulator test builds\"; 0129) until "
+            "a release build keys (M4)")
+LOCKED = "; this image does not key (record tx bit 4 = 0)"  # added where the record was read
 RX_TR = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # the T/R lines at their RX levels (testlist-format, key.log)
 BIAS = (2, 7, 8)  # the PA DAC bias channels (testlist-format, key.log bias_nonzero)
 EDGE_S = 0.1  # radio s after an edge before "no SEND" is judged
@@ -142,7 +147,7 @@ def t_a3_e01(ctx: Ctx):
 def t_a3_e02(ctx: Ctx):
     """A3.1b: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another tx_band entry the relays
     switch and settle before SEND (hw.trace and hw.observe times). Every half moves a relay or asserts SEND."""
-    raise Skip("the band relays following DDC0, and their switch and settle before SEND: " + M4)
+    raise Skip("the band relays following DDC0, and their switch and settle before SEND: " + EMU_KEYS)
 
 
 @test("T-A3-71", whole=True)  # the keyed half is an M4 part: no pass until it lights up
@@ -165,14 +170,14 @@ def t_a3_e04(ctx: Ctx):
     """A3.4a fold-back caps: a reverse-power or PA-temperature word above S1 or T2 (sensor.set {name, raw} or
     sensor.raw, raw from the calibration set the bench writes) lowers pa_dac to the code for P_swr or P_temp while
     keyed, and the cap lifts with the hysteresis. Every half is a pa_dac move under a key."""
-    raise Skip("the fold-back cap on pa_dac while keyed (sensor.set or sensor.raw): " + M4)
+    raise Skip("the fold-back cap on pa_dac while keyed (sensor.set or sensor.raw): " + EMU_KEYS)
 
 
 @test("T-A3-73")
 def t_a3_e05(ctx: Ctx):
     """A3.4c: a forward-power word above L while keyed gives REDUCE, then UNKEY (SEND released) within the reaction
     times of Table A3-2, from hw.observe times. Every half needs a key."""
-    raise Skip("REDUCE and UNKEY after a forward-power word above L while keyed (sensor.set or sensor.raw): " + M4)
+    raise Skip("REDUCE and UNKEY after a forward-power word above L while keyed (sensor.set or sensor.raw): " + EMU_KEYS)
 
 
 @test("T-A3-74")  # the register half is judged now: a pass with the keyed half (M4) as a part
@@ -218,14 +223,14 @@ def t_a3_e07(ctx: Ctx):
     """A3.9: keyed, a DUC0 retune to another tx_band entry releases SEND before any relay moves, with TX_STATE
     reason 6; an Alex word or attenuator change while keyed writes no relay. Every half needs a key."""
     raise Skip("SEND released before the relays on a keyed retune (reason 6), no relay write from an Alex word or "
-               "attenuator change while keyed: " + M4)
+               "attenuator change while keyed: " + EMU_KEYS)
 
 
 @test("T-A3-76")
 def t_a3_e08(ctx: Ctx):
     """A3.9a: over a band change SEND released, t_rf_off (P-RF-3, simulated), the relays, t_settle (P-RF-2,
     simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes. Every half needs a key."""
-    raise Skip("the relay switching sequence over a band change, 1000 random retunes: " + M4)
+    raise Skip("the relay switching sequence over a band change, 1000 random retunes: " + EMU_KEYS)
 
 
 @test("T-A3-77")  # the unkeyed half is judged now: a pass with the keyed half (M4) as a part

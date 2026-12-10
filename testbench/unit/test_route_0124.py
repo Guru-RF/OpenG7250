@@ -238,7 +238,7 @@ class Batch4(unittest.TestCase):
         with mock.patch.object(t_m3_atu, "Owner", O):
             with self.assertRaises(Skip) as cm:
                 e.keyed_owner(ctx_for(False), mock.Mock(), e.WHAT_53)
-        self.assertIn(e.M4, str(cm.exception))
+        self.assertIn(e.EMU_KEYS, str(cm.exception))  # spec b4b9290: the row names the emu-keys build
         self.assertTrue(str(cm.exception).startswith(e.WHAT_53))
 
 

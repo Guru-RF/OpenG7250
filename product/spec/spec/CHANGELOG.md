@@ -7,6 +7,26 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P: the two emulator test builds (0129, 0134) carry the same rules under "Emulator test
+  builds": refused by the product image check, a folder of their own outside `out/` with their
+  own sums file and never in the release's `SHA256SUMS`, never built together, the guard in
+  their own path, simulated values never in a calibration set or a radio build, the evidence
+  line, and drill F3's radio-only reading for both; `emu-keys` named; the "needs the TX path"
+  emulator tests name it (fw-m2's side-by-side review) (2026-12-10).
+- Table M-1 `GET_STATS`: the firmware's own entries after Table M-6 are not part of the
+  interface; they are optional and may change, be renamed or be absent between versions, and a
+  host relies on none of them, as "MAY add" already implies (fw moving its own diagnostics to a
+  console line) (2026-12-10).
+- B5.8: a link down for any cause, a CH394 reset included, reads `LINK_STATUS` speed 0 with
+  refusal reason 1, as "goes down or renegotiates below 100 Mbit/s" already holds; speed 0 tells
+  it from a slow link (fw-m2 on 9ce407a0) (2026-12-10).
+- Annex P "Emulator DDC0 build" and 0134: the simulated bus permit and P-RX-2 frame come from the
+  cleared HIS 80 together with the emulator model's behaviour as cleared by gate review 36, never
+  carried to a radio build; 0134 holds the product-side copy H1 to H6, byte 23's bit field marked
+  as the model's (gate review 37) (2026-12-10).
+- B11.7: a buffer overflow while the key or unkey sequence holds the reading off, absorbed by a
+  planned clear of that sequence, is part of the planned discard: skip at least one, no byte 30
+  bit [0], not counted in `rx_lost` (fw-m4's question) (2026-12-10).
 - A3.9a item 1c and T-A3-80: the bias and PB14 go safe first, at the failure; the fault entry
   with `INTERNAL_ERROR` follows right after, at the latest before SEND is released (fw-m2 on
   fw-m3's 11229ad9) (2026-12-10).

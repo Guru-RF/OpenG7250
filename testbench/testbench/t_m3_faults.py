@@ -13,6 +13,7 @@ from .core import Ctx, RadioClock, test
 from .p2 import Host, wait_reachable, write_status
 from .t_atu import read, tx_state
 from .t_m3_atu import CLASS_SSB, Owner
+from .t_emu_a3 import EMU_KEYS, LOCKED
 
 SAFETY_STATE, FAULT_CODE, FAULT_FLAGS, FAULT_CLASS, TRIP_COUNT, FAULT_CLEAR = (0x0210, 0x0211, 0x0212, 0x0213, 0x0214,
                                                                              0x0215)
@@ -392,9 +393,14 @@ def t_a3_79(ctx: Ctx):
     pushed), the bias 0 and SEND released, at the key no RF, the fault in READ_LOG, an arm refused and a PTT edge not
     keying, RX on, FAULT_CLEAR 19 NOT_CLEARABLE, SAFETY_STATE 0 after a RESTART without the fixture (Table B8-3 code
     19; B10.8)."""
+    from .core import Skip
+    from .t_emu_a3 import EMU_KEYS, tx_path
     from .t_update import secret
     for f in ("pa_dac.fail", "hw.observe"):
         ctx.need(f)
+    with Host(ctx.net) as h:
+        if not tx_path(ctx, h) and not ctx.__dict__.get("_flag_route"):
+            raise Skip("the PA drive DAC write failing at a key and at a drive change: " + EMU_KEYS + LOCKED)
     s = secret(ctx)
     try:
         dac_fail_case(ctx, s, "key", "the drive write failing at the key")
@@ -406,8 +412,7 @@ def t_a3_79(ctx: Ctx):
             pass
 
 
-NOT_KEYING = ("the image does not key here (record tx bit 4 = 0): T-A3-80 needs an image that keys, the 0129 "
-              "emulator-only keying build (emu-keys)")
+NOT_KEYING = "an RF off that keeps failing at an unkey: " + EMU_KEYS + LOCKED
 RF_OFF_FIX = "rf_off.fail"  # emu, agreed 10 Dec: {when: key|next}; {read: true} -> {state, attempts, first_t_us}; {clear}
 
 

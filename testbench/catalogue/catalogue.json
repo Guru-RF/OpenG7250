@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "3b96bdbf",
-  "sha256_of_inputs": "fca4c85c2059d14907f996f51c36ee2868c25baf039e5904bdf9f118fd264aba"
+  "sha256_of_inputs": "8bc679a4da63cae60d4cd820442f1b9f507b241cf8d5cdc489b1fa673824d457"
  },
  "his": {
   "commit": "069ea0b"
@@ -4569,7 +4569,7 @@
    "id": "T-A3-70",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.1b on the emulator, needs the TX path: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another `tx_band` entry the relays switch and settle before SEND (`rf.log`, `hw.observe` times) (A3.1b, A3.9a item 2) (was T-A3-E02, proposed; coverage audit)",
+   "title": "A3.1b on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another `tx_band` entry the relays switch and settle before SEND (`rf.log`, `hw.observe` times) (A3.1b, A3.9a item 2) (was T-A3-E02, proposed; coverage audit)",
    "reqs": [
     "A3",
     "A3.1b",
@@ -4614,7 +4614,7 @@
    "id": "T-A3-72",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.4a on the emulator, needs the TX path and a sensor input fixture: a reverse-power or PA-temperature word above S1 or T2 while keyed lowers pa_dac to the code for `P_swr` or `P_temp`, and the cap lifts with the hysteresis (A3.4a) (was T-A3-E04, proposed; coverage audit)",
+   "title": "A3.4a on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path and a sensor input fixture: a reverse-power or PA-temperature word above S1 or T2 while keyed lowers pa_dac to the code for `P_swr` or `P_temp`, and the cap lifts with the hysteresis (A3.4a) (was T-A3-E04, proposed; coverage audit)",
    "reqs": [
     "A3",
     "A3.4a"
@@ -4635,7 +4635,7 @@
    "id": "T-A3-73",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.4c on the emulator, needs the TX path and a sensor input fixture: a forward-power word above *L* while keyed gives `REDUCE`, then `UNKEY` (SEND released) within the reaction times of Table A3-2 (A3.4c) (was T-A3-E05, proposed; coverage audit)",
+   "title": "A3.4c on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path and a sensor input fixture: a forward-power word above *L* while keyed gives `REDUCE`, then `UNKEY` (SEND released) within the reaction times of Table A3-2 (A3.4c) (was T-A3-E05, proposed; coverage audit)",
    "reqs": [
     "A3",
     "A3.4c",
@@ -4679,7 +4679,7 @@
    "id": "T-A3-75",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.9 on the emulator, needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9) (was T-A3-E07, proposed; coverage audit)",
+   "title": "A3.9 on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9) (was T-A3-E07, proposed; coverage audit)",
    "reqs": [
     "A3",
     "A3.9"
@@ -4700,7 +4700,7 @@
    "id": "T-A3-76",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.9a on the emulator, needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit)",
+   "title": "A3.9a on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit)",
    "reqs": [
     "A3",
     "A3.9a"
@@ -4764,7 +4764,7 @@
    "id": "T-A3-79",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.5 on the emulator, needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8).",
+   "title": "A3.5 on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8).",
    "reqs": [
     "A3",
     "A3.5",
@@ -4790,7 +4790,7 @@
    "id": "T-A3-80",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.9a item 1c on the emulator, needs the TX path: keyed, with a fixture that makes the FPGA RF off write fail on every retry: the bias DAC channels 2, 7, 8 at 0 and PB14 low at the first failure (`hw.trace`); `INTERNAL_ERROR` (19, class 2) with the log entry `rf-off` after the bias write and before SEND is released; in guard mode SEND released `t_rf_off` after the bias reached 0, not before; then the T/R relay and chain A at their receive levels; no write of the FPGA's transmit enable after the first failure while the fixture holds; with the fixture removed, the RF off write succeeds by a retry; an arm request is refused throughout (A3.9a item 1c; A3.5; 0131).",
+   "title": "A3.9a item 1c on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: keyed, with a fixture that makes the FPGA RF off write fail on every retry: the bias DAC channels 2, 7, 8 at 0 and PB14 low at the first failure (`hw.trace`); `INTERNAL_ERROR` (19, class 2) with the log entry `rf-off` after the bias write and before SEND is released; in guard mode SEND released `t_rf_off` after the bias reached 0, not before; then the T/R relay and chain A at their receive levels; no write of the FPGA's transmit enable after the first failure while the fixture holds; with the fixture removed, the RF off write succeeds by a retry; an arm request is refused throughout (A3.9a item 1c; A3.5; 0131).",
    "reqs": [
     "A3",
     "A3.9a",
@@ -8812,7 +8812,7 @@
    "id": "T-B10-50",
    "origin": "spec",
    "part": "A-B",
-   "title": "B10.5 on the emulator, needs the TX path: keyed with no High Priority packet, SEND is released at `KEYED_TIMEOUT` (500 ms, then a written 100 ms) within the tolerance of B10.5, the arm kept; with DUC I&Q stopped, SEND is released after the underrun time (B10.5) (was T-B10-E02, proposed; coverage audit)",
+   "title": "B10.5 on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: keyed with no High Priority packet, SEND is released at `KEYED_TIMEOUT` (500 ms, then a written 100 ms) within the tolerance of B10.5, the arm kept; with DUC I&Q stopped, SEND is released after the underrun time (B10.5) (was T-B10-E02, proposed; coverage audit)",
    "reqs": [
     "B10",
     "B10.5"
@@ -8833,7 +8833,7 @@
    "id": "T-B10-51",
    "origin": "spec",
    "part": "A-B",
-   "title": "B10.5b on the emulator, needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4) (was T-B10-E03, proposed; coverage audit)",
+   "title": "B10.5b on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4) (was T-B10-E03, proposed; coverage audit)",
    "reqs": [
     "B10",
     "B10.5b",
@@ -8878,7 +8878,7 @@
    "id": "T-B10-53",
    "origin": "spec",
    "part": "A-B",
-   "title": "B10.10 on the emulator, needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit)",
+   "title": "B10.10 on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit)",
    "reqs": [
     "B10",
     "B10.10"

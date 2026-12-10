@@ -12,7 +12,7 @@ from .core import Blocked, Ctx, Skip, test
 from .p2 import KEYED_TIMEOUT, PORT_DISC, PORT_DUC, TX_ARM_STATE, TX_STATE, Host, general, value
 from .t_atu import F_TX, read
 from .t_cw import on_route
-from .t_emu_a3 import CONTROL, M4, RX_TR, arm, key_log_on, no_send, ptt_edge, release, tr_levels, tx_path, up
+from .t_emu_a3 import CONTROL, EMU_KEYS, LOCKED, M4, RX_TR, arm, key_log_on, no_send, ptt_edge, release, tr_levels, tx_path, up
 
 NO_MODE_CLASS = 9  # TX_ARM_STATE reject reason [15:8] (Table B8-3)
 SR_RATE, SR_SIZE, SR_TX_NOT_CALIBRATED = 3, 4, 14  # STREAM_STATUS reasons (Table B8-3)
@@ -45,7 +45,7 @@ def keyed_owner(ctx, h: Host, what: str, mode_class: int = 1, cw_opts: int = 0):
     try:
         o.setup(mode_class, cw_opts=cw_opts)
     except Blocked:
-        raise Skip(f"{what}: {M4}")
+        raise Skip(f"{what}: {EMU_KEYS}{LOCKED}")
     return o
 
 
@@ -145,7 +145,7 @@ def t_b10_e03(ctx: Ctx):
         try:
             cw.setup(IAMBIC, 20)
         except Blocked:
-            raise Skip(f"{WHAT_51}: {M4}")
+            raise Skip(f"{WHAT_51}: {EMU_KEYS}{LOCKED}")
         try:
             log = cw.play([(0, DOT), (30, 0)], 200)  # one dot; the log ends inside the 500 ms hang delay
             ctx.check("break-in: the dot keyed (key.log: a key-on, the T/R lines out of RX and the bias up before it)",
