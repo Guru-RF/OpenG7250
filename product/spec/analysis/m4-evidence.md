@@ -168,3 +168,11 @@ and HIS pin facts), and that a release build differs only by the feature.
 | Run | fw commit | Simulated values | Tests | Result |
 |---|---|---|---|---|
 | — | none yet | — | — | — |
+
+Simulated values of the `emu-keys` build, as fw-m3 states them (2026-12-10):
+- **Chain A TX filter bits:** band *i* gets bit `min(i, 6)` (`CHAIN_A_BITS`), so bands 6 to 9
+  share bit 6. A band change between two of them moves no chain A relay in this build, and a run
+  shows nothing on chain A for it. Tests that judge a relay change on chain A (T-A3-75, T-A3-76,
+  T-B10-32, T-B10-39) must use a change that involves a band below 6, or one of bands 6 to 9
+  against a band below 6; a change among bands 6 to 9 judges only that no relay moved. On the
+  radio each band has its own measured bit (0.7-1, step 3b).
