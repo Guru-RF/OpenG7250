@@ -1027,12 +1027,12 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"measurement\"))]\ncompile_error!("), "emu-keys refused with measurement");
     assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "emu-keys refused with emulator-fpga-bus");
     let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
-    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).filter(|l| l.contains("emu-keys")).collect();
+    let code: Vec<&str> = build.lines().map(shell_code).filter(|l| l.contains("emu-keys")).collect();
     assert!(code.iter().any(|l| l.contains("--features emu-keys --target-dir target/emu-keys")), "build.sh builds it on its own");
     for l in &code {
         assert!(!l.contains("$out") && !l.contains("SHA256SUMS"), "build.sh puts emu-keys into out/: {l}");
     }
-    assert!(!build.lines().map(|l| l.split('#').next().unwrap()).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
+    assert!(!build.lines().map(shell_code).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
     let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
     assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\")"), "its log lines must carry the TEST mark");
 }
@@ -1193,11 +1193,34 @@ fn the_emulator_image_folder_has_its_own_emu_sums_file_never_the_releases_name_b
     // Spec b4b9290 (Annex P "Emulator test builds"): each emulator image folder has its own sums
     // file, named EMU-SHA256SUMS so it is never taken for the release's SHA256SUMS.
     let build = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
-    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).collect();
+    let code: Vec<&str> = build.lines().map(shell_code).collect();
     assert!(code.iter().any(|l| l.contains("(cd \"$eout\" && shasum -a 256 ") && l.trim_end().ends_with("> EMU-SHA256SUMS)")), "out-emu-keys/ writes EMU-SHA256SUMS");
+    // Every line that names the folder, by its variable or its name (fw's N2 on 20fd60e6).
     for l in &code {
-        if l.contains("$eout") {
+        if l.contains("$eout") || l.contains("out-emu-keys") {
             assert!(!l.contains("> SHA256SUMS") && !l.contains("$eout/SHA256SUMS"), "out-emu-keys/ names a sums file as the release's: {l}");
         }
     }
+}
+
+/// A shell line without its comment: cut at a '#' at the line's start or after whitespace only, so
+/// a '#' inside code (sed 's#a#b#', ${#var}) does not end the line (fw's N1 on 20fd60e6). For
+/// build.sh's guards; fw-m4's out-emu-ddc0/ guard can use the same.
+fn shell_code(l: &str) -> &str {
+    let b = l.as_bytes();
+    for (i, c) in b.iter().enumerate() {
+        if *c == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()) {
+            return &l[..i];
+        }
+    }
+    l
+}
+
+#[test]
+fn shell_code_cuts_a_comment_only_where_the_shell_starts_one() {
+    assert_eq!(shell_code("# all comment"), "");
+    assert_eq!(shell_code("echo a # comment"), "echo a ");
+    assert_eq!(shell_code("sed 's#a#b#' x"), "sed 's#a#b#' x");
+    assert_eq!(shell_code("n=${#var} # c"), "n=${#var} ");
+    assert_eq!(shell_code("plain"), "plain");
 }
