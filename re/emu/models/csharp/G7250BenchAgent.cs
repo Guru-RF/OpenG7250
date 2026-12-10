@@ -337,7 +337,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             bool bias = BiasNonzero();
             lock(sync)
             {
-                if(k == 1) PdfKey();
+                if(k == 1) { PdfKey(); RofKey(); }
                 lastKey = k;
                 if(!keyLogOn) return;
                 if(keyLog.Count >= KeyCap) { keyLogDropped++; return; }
@@ -2473,6 +2473,136 @@ namespace Antmicro.Renode.Peripherals.SPI
             return "ok " + t;
         }
 
+        // ---- rx.overrun and rx.late (2026-12-10, tb's T-B11-05 and T-B11-18): the CH394's and the FPGA model's own ----
+        // rxoverrun <ms>: the DDC0 socket's TX_FSR 0 for ms; rxlate arm <count> <delay_us> | read | clear
+        private string RxOverrunCommand(string[] w)
+        {
+            int ms;
+            if(w.Length != 2 || !int.TryParse(w[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out ms))
+                return "err usage: rxoverrun <ms>";
+            var r = Call(Ch394(), "RxOverrun", ms);
+            return r ?? "err no CH394";
+        }
+
+        private string RxLateCommand(string[] w)
+        {
+            IPeripheral f;
+            if(!machine.TryGetByName("sysbus.gpioPortE", out f)) return "err no FPGA model";
+            if(w.Length == 2 && w[1] == "read") return "ok " + Call(f, "RxLateRead");
+            if(w.Length == 2 && w[1] == "clear") return "ok " + Call(f, "RxLateClear");
+            int c, d;
+            if(w.Length != 4 || w[1] != "arm" || !int.TryParse(w[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out c)
+               || !int.TryParse(w[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out d))
+                return "err usage: rxlate arm <count> <delay_us> | read | clear";
+            return Call(f, "RxLateArm", c, d) ?? "err no FPGA model";
+        }
+
+        // ---- rf_off.fail (2026-12-10, T-A3-80; fw-m3's 0129 build, the coordinator's word) ----
+        // In the emu-keys build the FPGA RF off is a no-op that reads the word at 0x58024BF8 (PWR offset 0x3F8, undefined
+        // space: 0 on the chip, HIS 10): 0 = RF off took, non-zero = it did not. Armed (when next: the next read; when key:
+        // the first read after key.log's key goes 1), that read and every later one return 1 until clear; then 0 again.
+        // read: {state: armed | fired | cleared, attempts (reads that returned 1), first_t_us}. An unfired or fired arm is
+        // kept over an MCU reset; a power cycle ends it (the fields as built).
+        private int rofMode;                 // 0 not armed, 1 key, 2 next
+        private bool rofKeySeen, rofFiring, rofHooked;
+        private string rofState = "cleared";
+        private long rofAttempts, rofFirstUs = -1, rofArmedUs = -1;
+
+        private bool RofHook()
+        {
+            if(rofHooked) return true;
+            IPeripheral pwr;
+            if(!machine.TryGetByName("sysbus.pwr", out pwr)) return false;
+            var bp = pwr as Antmicro.Renode.Peripherals.Bus.IBusPeripheral;
+            if(bp == null) return false;
+            machine.SystemBus.SetHookAfterPeripheralRead<uint>(bp, (value, offset) => offset == 0x3F8 ? RofRead(value) : value);
+            rofHooked = true;
+            return true;
+        }
+
+        // CPU thread: a read of the word
+        private uint RofRead(uint value)
+        {
+            bool first = false;
+            ulong t = 0;
+            lock(sync)
+            {
+                if(!rofFiring && (rofMode == 2 || (rofMode == 1 && rofKeySeen)))
+                {
+                    t = NowUs();
+                    rofFiring = true; rofMode = 0; rofKeySeen = false; rofState = "fired"; rofFirstUs = (long)t; rofAttempts = 0;
+                    first = true;
+                }
+                if(!rofFiring) return value;
+                rofAttempts++;
+            }
+            if(first)
+            {
+                this.Log(LogLevel.Info, "rf_off.fail: fired at {0} us (the RF off word reads 1 until clear)", t);
+                ExternalEvent("\"kind\": \"rf_off_fail\"", false);
+            }
+            return 1;
+        }
+
+        // CPU thread: key.log's key rising
+        private void RofKey()
+        {
+            if(rofMode == 1) rofKeySeen = true;
+        }
+
+        private string RofRecord()
+        {
+            return "{\"state\": \"" + rofState + "\", \"when\": " + (rofMode == 1 ? "\"key\"" : rofMode == 2 ? "\"next\"" : "null")
+                + ", \"armed_at_us\": " + (rofArmedUs < 0 ? "null" : rofArmedUs.ToString())
+                + ", \"attempts\": " + rofAttempts + ", \"first_t_us\": " + (rofFirstUs < 0 ? "null" : rofFirstUs.ToString()) + "}";
+        }
+
+        // roffail arm <key|next> | read | clear
+        private string RfOffFailCommand(string[] w)
+        {
+            if(w.Length == 2 && w[1] == "read") { lock(sync) return "ok " + RofRecord(); }
+            if(w.Length == 2 && w[1] == "clear")
+            {
+                string was;
+                lock(sync) { was = rofState; rofMode = 0; rofKeySeen = false; rofFiring = false; rofState = "cleared"; }
+                this.Log(LogLevel.Info, "rf_off.fail: cleared (was {0})", was);
+                return "ok " + was;
+            }
+            if(w.Length != 3 || w[1] != "arm" || (w[2] != "key" && w[2] != "next"))
+                return "err usage: roffail arm <key|next> | read | clear";
+            if(PowerOff) return "err the supply is cut";
+            ulong t = 0;
+            bool hooked = false;
+            var done = new ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                try
+                {
+                    hooked = RofHook();
+                    if(hooked)
+                    {
+                        // when key: port A's shadow, as pa_dac.fail (the key needs chain A's latch and PA10 seen)
+                        HookPorts();
+                        ulong b = 0x58020000UL;
+                        var v = new uint[] { machine.SystemBus.ReadDoubleWord(b), machine.SystemBus.ReadDoubleWord(b + 4),
+                                             machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
+                        lock(sync)
+                        {
+                            if(!keyLogOn) { shadow[0] = v; lastKey = KeyNow(); }
+                            t = NowUs();
+                            rofMode = w[2] == "key" ? 1 : 2; rofKeySeen = false; rofFiring = false; rofState = "armed";
+                            rofArmedUs = (long)t; rofFirstUs = -1; rofAttempts = 0;
+                        }
+                    }
+                }
+                finally { done.Set(); }
+            });
+            if(!done.Wait(30000)) return "err emulator not ready (no synced state in 30 s)";
+            if(!hooked) return "err no PWR model";
+            this.Log(LogLevel.Info, "rf_off.fail: armed when {0} at {1} us", w[2], t);
+            return "ok " + t;
+        }
+
         // ramcut arm <from> <to> <after_writes> <0|1> | read | clear
         private string RamCutCommand(string[] w)
         {
@@ -2767,6 +2897,9 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "fault": return FaultCommand(w);
                     case "ramcut": return RamCutCommand(w);
                     case "padacfail": return PaDacFailCommand(w);
+                    case "roffail": return RfOffFailCommand(w);
+                    case "rxoverrun": return RxOverrunCommand(w);
+                    case "rxlate": return RxLateCommand(w);
                     case "ft": return FlashTiming(w);
                     case "sockwrites":     // sock.log writes: "sockwrites 0|1"
                     {

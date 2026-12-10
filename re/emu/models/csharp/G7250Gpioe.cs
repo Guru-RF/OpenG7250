@@ -65,9 +65,21 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         private ulong cBase, cBlock;
         private int cStep = 1, cIdx;
         private readonly double toneHzDefault, amplitudeDefault;
+        private readonly IMachine machine;
+        // rx.late (2026-12-10, tb's T-B11-18; B11.7, HIS 80 F4-Q6): each of the next lateLeft late services is a gap of
+        // lateDelayUs in which no DRDY edge reaches PE10 while the FPGA's blocks run on (their samples lost), then one
+        // edge (the late one: the image reads the newest block, HYPOTHESIS, HIS 80 F4-Q6 not known), then at least one
+        // normal period before the next gap. The gap ends at the first DRDY tick at or after its end (whole periods).
+        // Kept over an MCU reset (the FPGA side); ended by a power cycle (the fields as built) or by clear.
+        private int lateLeft, lateFired;
+        private ulong edgeCount;            // DRDY edges that reached PE10 (DrdyCount counts the FPGA's blocks)
+        private ulong lateDelayUs, lateGapEndUs;
+        private bool lateInGap, lateNeedNormal;
+        private double NowUs() { return machine == null ? 0 : machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds; }
 
         public G7250GpioeFpga(IMachine machine, long drdyRate = 48000, double rxToneHz = 1000.0, double rxAmplitude = 0.01)
         {
+            this.machine = machine;
             for(int i = 0; i < 16; i++) { pins[i] = new GPIO(); conn[i] = pins[i]; }
             Connections = conn;
             toneHz = toneHzDefault = rxToneHz;
@@ -77,13 +89,58 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                                   workMode: WorkMode.Periodic, eventEnabled: true);
             drdy.LimitReached += () =>
             {
-                lock(sync) { drdyCount++; cBlock = cBase; cBase += 8; cStep = 1 << RateIndex; cIdx = 0; }
-                pins[10].Set(true); pins[10].Set(false);
+                bool edge = true;
+                string ev = null;
+                lock(sync)
+                {
+                    drdyCount++; cBlock = cBase; cBase += 8; cStep = 1 << RateIndex; cIdx = 0;
+                    if(lateInGap)
+                    {
+                        if((ulong)NowUs() >= lateGapEndUs) { lateInGap = false; lateFired++; lateLeft--; lateNeedNormal = true; }
+                        else edge = false;
+                    }
+                    else if(lateNeedNormal) lateNeedNormal = false;
+                    else if(lateLeft > 0)
+                    {
+                        lateInGap = true; lateGapEndUs = (ulong)NowUs() + lateDelayUs; edge = false;
+                        ev = "\"kind\": \"rx_late\", \"delay_us\": " + lateDelayUs;
+                    }
+                }
+                if(ev != null) TraceEvt(ev);
+                if(edge) { lock(sync) edgeCount++; pins[10].Set(true); pins[10].Set(false); }
             };
             Reset();
         }
 
         public long Size { get { return 0x400; } }
+
+        // rx.late: arm, read, clear (the fixture server through the agent)
+        public string RxLateArm(int count, int delayUs)
+        {
+            lock(sync)
+            {
+                if(lateLeft > 0) return "err rx.late is armed already (clear it first)";
+                if(count < 1 || count > 100) return "err count must be 1 to 100";
+                if(delayUs < 1 || delayUs > 1000000) return "err delay_us must be 1 to 1000000";
+                lateLeft = count; lateFired = 0; lateDelayUs = (ulong)delayUs; lateInGap = false; lateNeedNormal = false;
+                return "ok " + (ulong)NowUs();
+            }
+        }
+        public string RxLateRead() { lock(sync) return "{\"armed\": " + (lateLeft > 0 ? "true" : "false") + ", \"fired\": " + lateFired + "}"; }
+        public string RxLateClear()
+        {
+            lock(sync) { string was = lateLeft > 0 ? "armed" : "not armed"; lateLeft = 0; lateInGap = false; lateNeedNormal = false; return was; }
+        }
+
+        private void TraceEvt(string body)
+        {
+            IPeripheral ag;
+            if(machine == null || !machine.TryGetByName("sysbus.spi1.agent", out ag)) return;
+            var m = ag.GetType().GetMethod("ExternalEvent");
+            if(m == null) return;
+            try { m.Invoke(ag, new object[] { body, false }); }
+            catch(Exception) { }
+        }
         public IReadOnlyDictionary<int, IGPIO> Connections { get; private set; }
 
         // ---- harness / test-bench access (interface observations only) ----
@@ -98,6 +155,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         public ulong ForbiddenCommands { get { return forbidden; } }
         public ulong CommandCount(int code) { return code >= 0 && code < 256 ? cmdCount[code] : 0; }
         public ulong DrdyCount { get { return drdyCount; } }
+        public ulong EdgeCount { get { return edgeCount; } }
         public void SetVersion(int major, int minor, int patch) { version[0] = (byte)major; version[1] = (byte)minor; version[2] = (byte)patch; }
         public void SetStatusByte(int index, int value) { if(index >= 0 && index < status.Length) status[index] = (byte)value; }
         public void SetRxTone(double hz, double fullScaleFraction) { toneHz = hz; amplitude = fullScaleFraction; }

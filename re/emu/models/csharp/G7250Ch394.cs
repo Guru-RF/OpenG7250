@@ -153,6 +153,37 @@ namespace Antmicro.Renode.Peripherals.SPI
         // socket's receive buffer at radio ports 1024..1027 (the C and C ports, tb's B5.6 rule), the last 16 kept
         private readonly Dictionary<string, List<ulong>> ccRx = new Dictionary<string, List<ulong>>();
 
+        // rx.overrun (2026-12-10, tb's T-B11-05 and T-B11-18): for ms of radio time the DDC0 socket (the open UDP socket
+        // with source port 1035) shows TX_FSR 0, and a SEND on it in the window sends nothing (net.log "dropped",
+        // reason "tx buffer full (rx.overrun)"); afterwards the true free space again
+        public const int Ddc0Port = 1035;
+        private ulong overrunUntilUs;
+        private bool Overrun(int n)
+        {
+            var r = sreg[n];
+            return overrunUntilUs != 0 && r[0x03] == 0x22 && U16(r, 0x04) == Ddc0Port && NowUs() < overrunUntilUs;
+        }
+        // the self-check's hooks (tests/baseline/rx_overrun_check.py, the model alone): socket n as UDP open on a port, its
+        // transmit free size as the image reads it, and a SEND of len bytes
+        public void TestUdpOpen(int n, int port) { lock(sync) { sreg[n][0x03] = 0x22; P16(sreg[n], 0x04, port); } }
+        public int TestTxFree(int n) { lock(sync) return (ReadSocket(n, 0x20) << 8) | ReadSocket(n, 0x21); }
+        public void TestSend(int n, int len) { lock(sync) { var r = sreg[n]; P16(r, 0x24, (U16(r, 0x24) + len) & 0xFFFF); Send(n); } }
+        public string RxOverrun(int ms)
+        {
+            if(ms < 1 || ms > 60000) return "err ms must be 1 to 60000";
+            int s = -1;
+            ulong t;
+            lock(sync)
+            {
+                for(int i = 0; i < Sockets; i++) if(sreg[i][0x03] == 0x22 && U16(sreg[i], 0x04) == Ddc0Port) { s = i; break; }
+                if(s < 0) return "err no DDC0 socket open";
+                t = NowUs();
+                overrunUntilUs = t + (ulong)ms * 1000UL;
+            }
+            TraceEvt("\"kind\": \"rx_overrun\", \"ms\": " + ms + ", \"socket\": " + s);    // outside the lock (the agent's own)
+            return "ok " + t + " " + s;
+        }
+
         // the latest such delivery from peer at or before t_us, -1 if none since this emulator start (the agent asks)
         public long CcLastBefore(string peer, ulong tUs)
         {
@@ -297,6 +328,17 @@ namespace Antmicro.Renode.Peripherals.SPI
         public void HpLogStart() { lock(sync) { hpLog.Clear(); hpLogDropped = 0; hpLogOn = true; } }
         public void HpLogStop() { lock(sync) hpLogOn = false; }
         public string HpLogRead(int from) { lock(sync) return Page(hpLog, from, hpLogDropped, NowUs(), "hp"); }
+
+        // a trace event through the bench agent (hw.trace), as the link events
+        private void TraceEvt(string body)
+        {
+            IPeripheral ag;
+            if(machine == null || !machine.TryGetByName("sysbus.spi1.agent", out ag)) return;
+            var m = ag.GetType().GetMethod("ExternalEvent");
+            if(m == null) return;
+            try { m.Invoke(ag, new object[] { body, false }); }
+            catch(Exception) { }
+        }
 
         // link changes as trace events (hw.trace kind "link"), through the bench agent
         private void LinkEvent()
@@ -638,7 +680,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             {
                 case 0x20: case 0x21:
                 {
-                    int free = Math.Max(0, BufSize(n, true) - ((U16(r, 0x24) - U16(r, 0x22)) & 0xFFFF));
+                    int free = Overrun(n) ? 0 : Math.Max(0, BufSize(n, true) - ((U16(r, 0x24) - U16(r, 0x22)) & 0xFFFF));
                     return (byte)(a == 0x20 ? free >> 8 : free);
                 }
                 case 0x26: case 0x27:
@@ -734,6 +776,13 @@ namespace Antmicro.Renode.Peripherals.SPI
                 return;
             }
             if(r[0x03] != 0x22) return;
+            if(Overrun(n))
+            {
+                // rx.overrun: the DDC0 socket's buffer shows no space; a SEND in the window sends nothing
+                dropped++;
+                NetRecord("dropped", n, U16(r, 0x04), Ip(r, 0x0C) + ":" + U16(r, 0x10), data, 0, len, "tx buffer full (rx.overrun)");
+                return;
+            }
             if(!linkUp) { dropped++; return; }                        // no link: the datagram is lost
             var frame = new byte[8 + len];
             frame[0] = r[0x04]; frame[1] = r[0x05];                        // source port

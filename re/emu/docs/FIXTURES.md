@@ -686,6 +686,52 @@ answers "fixture not offered: <name>".
   Each arm, firing, latch pulse and clear is in the emulator log; hw.trace has `{kind: "pa_dac_fail", channel,
   value, raw}` at the failed byte. T-EMU-84.
 
+## `rx.overrun`
+
+- Arguments: `ms` (integer 1..60000, radio time).
+- Answer: `{}`.
+- Refusals: "ms must be an integer 1..60000, no other argument"; "no DDC0 socket open"; "emulator not ready".
+- Limits: Limit: tb's shape (2026-12-10, T-B11-05, T-B11-18), worded as the emulator does it. For `ms` of radio
+  time from the call, the network chip shows the DDC0 socket (the open UDP socket whose source port is 1035) with no
+  free transmit space, and a send on that socket in the window sends nothing: net.log has one entry "dropped" with
+  reason "tx buffer full (rx.overrun)". After `ms` the true free space shows again. That whole DDC0 packets are lost is
+  the image's reaction (it skips a packet when no space shows, or sends and loses it); the emulator gives the chip's
+  state only. No DDC0 socket at the call: refused. hw.trace has `{kind: "rx_overrun", ms, socket}` at the start. DDC0
+  streams only from P-RX-2 on; before that no socket is open.
+
+## `rx.late`
+
+- Arguments: `count` (integer 1..100) and `delay_us` (integer 1..1000000); or `read` true alone; or `clear` true
+  alone.
+- Answer: an arm `{}`; a read `{armed, fired}` (armed: late services left; fired: those done); a clear `{cleared,
+  state_before}`.
+- Refusals: "count must be an integer 1..100 and delay_us 1..1000000, no other argument"; "rx.late is armed already
+  (clear it first)"; "read must be true and alone"; "clear must be true and alone"; "emulator not ready".
+- Limits: Limit: tb's shape (2026-12-10, T-B11-18; B11.7, HIS 80 F4-Q6), worded as the emulator does it: the
+  emulator cannot delay the image's own service, only what it services, the FPGA's sample-ready edges. Each of the
+  next `count` late services is a gap: for `delay_us` no sample-ready edge reaches the processor while the FPGA's
+  sample blocks run on (their samples are lost), then one edge, the late one; at least one normal period follows
+  before the next gap. A gap ends at the first sample-ready tick at or after its end (whole periods). After a late edge
+  the image reads the newest block: the emulator's choice (HYPOTHESIS), since HIS 80 F4-Q6 says the real behaviour is
+  not known; with rx.signal's counter the gap shows in the sample index. One arm at a time; kept over an MCU reset
+  (the FPGA side); a power cycle or a clear ends it. hw.trace has `{kind: "rx_late", delay_us}` at each gap's start.
+  As rx.overrun, it shows only once DDC0 runs.
+
+## `rf_off.fail`
+
+- Arguments: `when` "key" or "next"; or `read` true alone; or `clear` true alone.
+- Answer: an arm `{}`; a read `{state ("armed", "fired" or "cleared"), attempts, first_t_us}`; a clear `{cleared,
+  state_before}`.
+- Refusals: "when must be key or next, no other argument"; "read must be true and alone"; "clear must be true and
+  alone"; "the supply is cut"; "emulator not ready".
+- Limits: Limit: T-A3-80 with fw-m3's 0129 build (the coordinator's and fw-m3's shape, 2026-12-10): in that build the
+  FPGA RF off is a no-op that reads the RF off word (docs/PRODUCT-RUNNER.md, "Emulator identity"): 0 means the RF off
+  took, non-zero that it did not. when "next": from the next read of the word; when "key": from the first read after
+  the next key 1 (key.log's key). From then on every read returns 1 until a clear; then 0 again. `attempts` counts the
+  reads that returned 1, `first_t_us` is the emulated time of the first (null before). A fired or unfired arm is kept
+  over an MCU reset; a power cycle ends it (read: cleared). hw.trace has `{kind: "rf_off_fail"}` at the first failing
+  read. Images other than that build never read the word, so the arm never fires there.
+
 ## `log.corrupt`
 
 - Arguments: `seq` (integer >= 0, an entry number of the kept log ring).

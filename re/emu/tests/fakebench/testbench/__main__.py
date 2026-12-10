@@ -1725,6 +1725,76 @@ def run_test(tid, ep):
         bad = [ctl.op("rx.signal", kind="ramp"), ctl.op("rx.signal", kind="counter", phase=0), ctl.op("rx.signal")]
         out.append(check("refused: kind ramp, an extra argument, no kind", all(b.get("ok") is False for b in bad), str(bad)))
         return out
+    if tid == "T-EMU-85":
+        # the emulator identity (decision 0129) and rf_off.fail (T-A3-80, the RF off word; 2026-12-10): net_test's Fk reads
+        # a 32-bit word; 0x58024BFC is the identity word, 0x58024BF8 the RF off word (0, and 1 while rf_off.fail has fired);
+        # rx.overrun is refused with no DDC0 socket (net_test opens none on 1035); rx.late arms, reads and clears
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 50))
+
+        def word(a):
+            p = b"Fk" + a.to_bytes(4, "big")
+            sk.settimeout(2.0)
+            t0 = time.time()
+            while time.time() - t0 < 30.0:
+                sk.sendto(p, addr(c))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == b"Fk" and len(d) >= 6:
+                    return int.from_bytes(d[2:6], "big")
+            return None
+
+        out = []
+        out.append(check("the identity word reads 0x4737454D", word(0x58024BFC) == 0x4737454D))
+        out.append(check("the RF off word reads 0 before any arm", word(0x58024BF8) == 0))
+        r0 = ctl.op("rf_off.fail", read=True).get("value") or {}
+        out.append(check("rf_off.fail read before an arm: state cleared, attempts 0, first_t_us null",
+                         r0 == {"state": "cleared", "attempts": 0, "first_t_us": None}, json.dumps(r0)))
+        tr = (ctl.op("hw.trace", action="start").get("value") or {}).get("file")
+        a = ctl.op("rf_off.fail", when="next")
+        r1 = ctl.op("rf_off.fail", read=True).get("value") or {}
+        w1, w2, w3 = word(0x58024BF8), word(0x58024BF8), word(0x58024BF8)
+        r2 = ctl.op("rf_off.fail", read=True).get("value") or {}
+        out.append(check("when next: armed; then every read of the word returns 1; read: fired, attempts 3, first_t_us set",
+                         a.get("ok") and r1.get("state") == "armed" and (w1, w2, w3) == (1, 1, 1) and r2.get("state") == "fired"
+                         and r2.get("attempts") == 3 and isinstance(r2.get("first_t_us"), int), "%s %s %s %s" % (a, r1, (w1, w2, w3), r2)))
+        out.append(check("the identity word is unchanged meanwhile", word(0x58024BFC) == 0x4737454D))
+        cl = ctl.op("rf_off.fail", clear=True)
+        w4 = word(0x58024BF8)
+        r3 = ctl.op("rf_off.fail", read=True).get("value") or {}
+        out.append(check("clear: {cleared true, state_before fired}; the word reads 0 again; read: cleared",
+                         cl.get("value") == {"cleared": True, "state_before": "fired"} and w4 == 0 and r3.get("state") == "cleared",
+                         "%s %s %s" % (cl, w4, r3)))
+        k = ctl.op("rf_off.fail", when="key")
+        w5 = word(0x58024BF8)
+        r4 = ctl.op("rf_off.fail", read=True).get("value") or {}
+        cl2 = ctl.op("rf_off.fail", clear=True)
+        out.append(check("when key with no key 1: the word stays 0, state armed; a clear ends the unfired arm",
+                         k.get("ok") and w5 == 0 and r4.get("state") == "armed"
+                         and cl2.get("value") == {"cleared": True, "state_before": "armed"}, "%s %s %s %s" % (k, w5, r4, cl2)))
+        ctl.op("hw.trace", action="stop")
+        evs = [json.loads(l) for l in open(tr)] if tr and os.path.isfile(tr) else []
+        rf = [e for e in evs if e.get("kind") == "rf_off_fail"]
+        out.append(check("hw.trace: one rf_off_fail event (the first failing read)", len(rf) == 1, json.dumps(rf)))
+        ov = ctl.op("rx.overrun", ms=10)
+        out.append(check("rx.overrun with no DDC0 socket open: ok false, no DDC0 socket open",
+                         ov.get("ok") is False and "no DDC0 socket" in (ov.get("error") or ""), json.dumps(ov)))
+        la = ctl.op("rx.late", count=1, delay_us=500)
+        lb = ctl.op("rx.late", count=1, delay_us=500)
+        ctl.op("time.wait", us=20000)
+        lr = ctl.op("rx.late", read=True).get("value") or {}
+        lc = ctl.op("rx.late", clear=True)
+        out.append(check("rx.late: an arm ok, a second while armed refused; after 20 ms fired 1, armed false; clear answers",
+                         la.get("ok") and lb.get("ok") is False and lr == {"armed": False, "fired": 1} and lc.get("ok"),
+                         "%s %s %s %s" % (la, lb, lr, lc)))
+        bad = [ctl.op("rf_off.fail", when="later"), ctl.op("rf_off.fail", when="next", x=1), ctl.op("rf_off.fail"),
+               ctl.op("rx.late", count=0, delay_us=5), ctl.op("rx.overrun", ms=0)]
+        out.append(check("refused: when later, an extra argument, no when, count 0, ms 0", all(b.get("ok") is False for b in bad), str(bad)))
+        return out
+
     if tid == "T-EMU-84":
         # pa_dac.fail (2026-12-08, tb's shape for T-A3-79, fw-m3's driver answer): net_test's Fb reads SPI2's status
         # before each byte and ends the write on MODF (bit 9) without the latch, as fw's driver; lax writes on and

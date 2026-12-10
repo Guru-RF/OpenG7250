@@ -808,6 +808,23 @@
     "time.wait"
    ],
    "timeout_s": 180
+  },
+  {
+   "id": "T-EMU-85",
+   "title": "the emulator identity word (decision 0129) and rf_off.fail on the RF off word (T-A3-80): the identity reads 0x4737454D; the RF off word 0, 1 on every read after an arm when next until clear; when key waits for key 1; read state, attempts, first_t_us; hw.trace rf_off_fail; rx.overrun refused with no DDC0 socket; rx.late arm, one at a time, fired after its gap, clear; refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "rf_off.fail",
+    "rx.overrun",
+    "rx.late",
+    "hw.trace",
+    "time.wait"
+   ],
+   "timeout_s": 300
   }
  ]
 }

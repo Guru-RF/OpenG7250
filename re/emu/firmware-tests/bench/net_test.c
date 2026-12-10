@@ -158,6 +158,8 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FY        one MACRAW frame read from socket 0 (none: zeros) -> RX_RSR before, the 2-byte length
  *             header, ethertype << 16 | ARP op, ARP sender IP
  *   FZ        IR (0x15), then its bit 7 (CONFLICT) cleared -> IR before, IR after
+ *   Fk a      the 32-bit word at address a (four bytes, big-endian) -> the word (T-EMU-85: the emulator identity
+ *             and the RF off word, PWR offsets 0x3FC and 0x3F8)
  *   Fs n r t  socket n's Sn_RXBUF_SIZE = r and Sn_TXBUF_SIZE = t, two single writes (T-EMU-74: sock.log
  *             writes) -> 0
  *   Fg p n l  pin n of port p (0 = A) driven as an output at level l (T-EMU-73: rf.log) -> 0
@@ -655,6 +657,7 @@ static uint16_t command(uint8_t *d, uint16_t len)
         a = (rd8(0x0002, 1) >> 4) & 1u; wr8(0x0002, 1, 0x10); b = n;
     }
     else if(d[1] == 'Z') { a = rd8(0x0015, 0); wr8(0x0015, 0, 0x80); b = rd8(0x0015, 0); }
+    else if(d[1] == 'k' && len >= 6) { a = REG(get_be(&d[2])); }
     else if(d[1] == 'U') { REG(0xE000ED24u) |= (len >= 3 && d[2] == 'b') ? 1u << 17 : 1u << 18; a = REG(0xE000ED24u); }
     else if(d[1] == 'T' && len >= 4)
     {
@@ -726,7 +729,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r' || data[1] == 'd' || data[1] == 'm')) len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r' || data[1] == 'd' || data[1] == 'm' || data[1] == 'k')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port
