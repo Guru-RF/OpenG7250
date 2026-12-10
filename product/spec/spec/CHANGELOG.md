@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.7: "holds the reading off" means the key or unkey sequence itself has stopped the reading;
+  an overflow while the reading still runs, a slow pass during the settle included, is an
+  unintended loss (byte 30 bit [0], `rx_lost`) (fw-m4's reading of f4f38b4 with fw-m3 1f205077)
+  (2026-12-10).
 - Annex P "Emulator DDC0 build" and 0134: gate review 36's clearance cited as gate/review-2
   37dce61a (not a941c809, review 37's); the host's DDC0 tuning word goes to the offset the
   simulated P-RX-2 names, offset 1 by the build's choice, since HIS 80 F4-Q3 leaves offset 1 or 5

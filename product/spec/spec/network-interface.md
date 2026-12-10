@@ -4096,7 +4096,9 @@ B11.7 **Overruns.**
   the stop are discarded without a skip. Samples the radio discards itself on a host's command or in its
   own key and unkey sequence (for example at a DDC0 retune, B6.8, a rate change, B6.5, or the
   FPGA write at a key or an unkey, A3.9a item 4; also samples that overflow a buffer while that
-  sequence holds the reading off, when a planned clear of the sequence then discards them) are
+  sequence holds the reading off, when a planned clear of the sequence then discards them; "holds
+  the reading off" means the sequence itself has stopped the reading, so an overflow while the
+  reading still runs, a slow pass during the settle included, is an unintended loss) are
   handled the same way, packet dropped
   and sequence number advanced, but do not set byte 30 bit [0], which marks a loss the radio did
   not intend. There the sequence number MUST advance by at least one; the count of the loss rule
