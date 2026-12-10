@@ -15,5 +15,8 @@ emulator-fpga-bus = []
 # Measurement build only (0105): an arm without the calibration set while the operator's
 # measurement flag is set, with the provisional values. A release never sets it.
 measurement = []
+# Emulator keying build only (app feature emu-keys; 0129 (a)): simulated board values and pin
+# facts (emu_keys.rs). Not with measurement or emulator-fpga-bus (lib.rs). A release never sets it.
+emu-keys = []
 
 [dependencies]

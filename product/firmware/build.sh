@@ -170,6 +170,11 @@ $tool seal app-a "$out/test/g7250-app-a-fill.elf"
 $tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
 python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-fill.elf"
 
+echo "== check build: the emulator keying build (0129 (a); never a release, nothing of it in out/)"
+# Simulated board values and pin facts; keys only with the emulator's identity present. Built as
+# a check only, in its own target dir; no image of it goes into out/ or SHA256SUMS.
+(cd board && cargo build --release -p g7250-app --features emu-keys --target-dir target/emu-keys)
+
 echo "== F1 test image (HIS 90 step 4; never a product image; on no radio without ON8ST's go at F1)"
 # Built on its own (target/f1): its cortex-m-rt has no set-vtor, and building it with the other
 # members would unify that feature in (board/f1/Cargo.toml). Programmed by SWD from 0x08020000,

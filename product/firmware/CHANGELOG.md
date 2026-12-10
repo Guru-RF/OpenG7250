@@ -227,6 +227,10 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2); in threshold mode a reading below
   `P_rf_off` ends that retry (RF measured gone; fw-m2's K2a). Unreachable today.
+- The emulator keying build, `emu-keys` (0129 (a); S2-6, step B1): the feature in the app, safety
+  and radio crates, refused with `measurement` and with `emulator-fpga-bus`; build.sh builds it
+  as a check only, nothing of it in out/ or SHA256SUMS; its log lines carry the TEST mark. A
+  guard test keeps every other feature and build from reaching it. Nothing in it yet.
 - A3.9a item 1c (0131, T-A3-80): an RF off that fails while RF was on raises INTERNAL_ERROR
   `rf-off` (was `rf_off`) and takes the bias safe at once, PB14 low then the bias DAC channels
   2, 7, 8 to 0 (`pa_dac::write_bias_zero`, code 0 only, its one caller recording

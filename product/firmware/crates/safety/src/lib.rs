@@ -5,6 +5,13 @@
 //! rejected with `NOT_CALIBRATED` until the measured values are in the spec).
 #![cfg_attr(not(test), no_std)]
 
+// 0129 (a): the emulator keying build is never a measurement build, and keeps the FPGA gate closed
+// (no DUC RF): emulator-fpga-bus opens the bus parameters.
+#[cfg(all(feature = "emu-keys", feature = "measurement"))]
+compile_error!("emu-keys is never a measurement build (0129 (a))");
+#[cfg(all(feature = "emu-keys", feature = "emulator-fpga-bus"))]
+compile_error!("emu-keys keeps the FPGA gate closed (0129 (a)): not with emulator-fpga-bus");
+
 pub mod fault;
 pub mod fpga_gate;
 pub mod freeze;

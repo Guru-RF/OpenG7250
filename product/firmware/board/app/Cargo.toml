@@ -27,6 +27,10 @@ test-fill-store = []
 # Test build for the T-B6-28 confirmation (Annex P "P-RX-2 route"; 0060): take a P-RX-2
 # candidate set (source "p-rx-2-candidate") into RAM, never the store (never in a product image).
 prx2-candidate = ["g7250-radio/prx2-candidate"]
+# Emulator keying build (0129 (a); Annex P "Emulator keying build"; never a release or a
+# measurement build, never in out/ or SHA256SUMS): simulated board values and pin facts, keys
+# only with the emulator's identity present ([HIS] HIS 10), the FPGA gate closed.
+emu-keys = ["g7250-safety/emu-keys", "g7250-radio/emu-keys"]
 
 [dependencies]
 g7250-board = { workspace = true }

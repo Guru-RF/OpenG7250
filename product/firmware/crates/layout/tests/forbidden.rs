@@ -973,3 +973,50 @@ fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
         assert!(!body[..cs].contains(".modify("), "{f}: every read-modify-write inside the critical section");
     }
 }
+
+#[test]
+fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_0129() {
+    // 0129 (a), item 1: the emulator keying build's feature is the build's own; a release and a
+    // measurement build have no such feature and no path to it, and nothing of it is in out/ or
+    // SHA256SUMS. So emu-keys is named, outside comments, only by its three definitions; no other
+    // feature, default or dependency line turns it on; the safety crate refuses it with
+    // measurement and with emulator-fpga-bus (the FPGA gate stays closed); build.sh builds it in
+    // its own target dir and copies nothing of it into out/.
+    let root = firmware_root();
+    let want = [
+        ("board/app/Cargo.toml", "emu-keys = [\"g7250-safety/emu-keys\", \"g7250-radio/emu-keys\"]"),
+        ("crates/safety/Cargo.toml", "emu-keys = []"),
+        ("crates/radio/Cargo.toml", "emu-keys = [\"g7250-safety/emu-keys\"]"),
+    ];
+    let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
+    for d in ["crates", "board", "tools"] {
+        for e in std::fs::read_dir(root.join(d)).unwrap() {
+            let t = e.unwrap().path().join("Cargo.toml");
+            if t.is_file() {
+                tomls.push(t);
+            }
+        }
+    }
+    let mut seen = 0;
+    for t in tomls.iter().filter(|t| t.is_file()) {
+        let rel = t.strip_prefix(&root).unwrap().to_string_lossy().to_string();
+        let text = std::fs::read_to_string(t).unwrap();
+        for line in text.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| l.contains("emu-keys")) {
+            assert!(want.iter().any(|(f, l)| rel == *f && line == *l), "{rel} names emu-keys outside its definition: {line}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 3, "the three definitions");
+    let lib = std::fs::read_to_string(root.join("crates/safety/src/lib.rs")).unwrap();
+    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"measurement\"))]\ncompile_error!("), "emu-keys refused with measurement");
+    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "emu-keys refused with emulator-fpga-bus");
+    let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
+    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).filter(|l| l.contains("emu-keys")).collect();
+    assert!(code.iter().any(|l| l.contains("--features emu-keys --target-dir target/emu-keys")), "build.sh builds it on its own");
+    for l in &code {
+        assert!(!l.contains("$out") && !l.contains("SHA256SUMS"), "build.sh puts emu-keys into out/: {l}");
+    }
+    assert!(!build.lines().map(|l| l.split('#').next().unwrap()).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
+    let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
+    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\")"), "its log lines must carry the TEST mark");
+}
