@@ -771,6 +771,31 @@ fn the_flash_wait_feeds_the_watchdog_up_to_the_limit_only_b2_3_y() {
     assert_eq!(in_loop.matches("wr(IWDG1_KR").count(), 1, "one feed in the loop");
 }
 
+/// once.rs's two allows of clippy::mut_from_ref (openg7250, 10 Dec) stand only on Once::init and
+/// Once::init_in_place, and each is sound as argued there: the value is in an UnsafeCell, and the
+/// function's first statement is the one-shot guard (taken.swap, a stop on a second call) before
+/// any access to the cell. No other mut_from_ref allow in the board.
+#[test]
+fn once_hands_out_its_mut_reference_once_from_an_unsafe_cell() {
+    let once = board_code("app/src/once.rs");
+    assert!(once.contains("pubstructOnce<T>{taken:AtomicBool,v:UnsafeCell<MaybeUninit<T>>,}"), "the value in an UnsafeCell");
+    const GUARD: &str = "ifself.taken.swap(true,Ordering::AcqRel){panic!();}";
+    for sig in ["#[allow(clippy::mut_from_ref)]pubfninit(&'staticself,v:T)->&'staticmutT", "#[allow(clippy::mut_from_ref)]pubunsafefninit_in_place(&'staticself,fill:implFnOnce(*mutT))->&'staticmutT"] {
+        let body = fn_body(&once, sig);
+        assert!(body.starts_with(&format!("{{{GUARD}")), "{sig}: the guard first: {body}");
+        let cell = body.find("self.v.get()").expect("the cell");
+        assert!(body.find(GUARD).is_some_and(|g| g < cell), "{sig}: the guard before the cell");
+        assert_eq!(body.matches("self.v.get()").count(), 1, "{sig}: one access");
+    }
+    // Every .rs of the board workspace and the host crates (files() skips vendored code).
+    let mut all = Vec::new();
+    files(&firmware_root().join("board"), &mut all);
+    files(&firmware_root().join("crates"), &mut all);
+    let allows: usize = all.iter().filter(|f| f.extension().is_some_and(|e| e == "rs")).map(|f| code_of(&std::fs::read_to_string(f).unwrap()).matches("clippy::mut_from_ref").count()).sum();
+    assert_eq!(allows, 2, "the two allows of once.rs, no other");
+    assert_eq!(once.matches("#[allow(clippy::mut_from_ref)]").count(), 2);
+}
+
 /// The console's load line (mgmt::LoadReport) costs the net loop time on the pass that prints it
 /// (openg7250's (p3), 10 Dec; 0054): it prints only on a pass that handled nothing (after the
 /// handled branch's continue), inside the span idle_pass_max_us measures, and only once the
