@@ -361,8 +361,10 @@ impl Ddc0 {
         let mut lost = false;
         let mut unsent = 0u64;
         let fresh = self.fresh;
-        // Taken every pass, so a mark never outlives the hold it was left for.
-        let hold = board.hold_mark();
+        // Taken every pass, so a mark never outlives the hold it was left for. No longer used: a
+        // ring overflow is never the sequence's planned discard (spec b7d6d47); the mark goes in
+        // the next commit.
+        let _hold = board.hold_mark();
         match self.step(want, rf_safe) {
             Step::WriteFrame(w) => {
                 board.reader_stop();
@@ -408,20 +410,12 @@ impl Ddc0 {
                         // SAFETY: the caller is the only consumer.
                         let (waiting, absorbed) = unsafe { ring.clear_counted() };
                         self.frame_cleared(waiting + absorbed);
-                        // A ring overflow while the key or unkey sequence held the net task (its
-                        // settle), which this clear of that sequence discards, is a planned
-                        // discard: no byte 30 bit [0] and no rx_lost; the number still skips
-                        // (B11.7, spec f4f38b4). Only what was lost after the hold began (its
-                        // mark) is: an overflow from a slow pass before it stays a loss, bit 0
-                        // and rx_lost (fw-m2's P1). No mark (no hold seen): all of it a loss.
-                        let unplanned = hold.map_or(absorbed, |before| before.min(absorbed));
-                        if unplanned > 0 {
-                            self.absorbed_loss(unplanned);
-                        } else if absorbed > 0 {
-                            // The reader is off, so no DRDY drops meanwhile: the drops seen up to
-                            // now are this clear's, and planned.
-                            self.dropped_seen = ring.dropped();
-                        }
+                        // A ring overflow this clear absorbs happened while the reader ran, so it is
+                        // never the key or unkey sequence's planned discard: byte 30 bit [0] (the
+                        // drop count) and rx_lost, as at every other clear. The sequence's own
+                        // discard is the pause with the reader stopped: the skip of at least one
+                        // number below, without bit [0] (B11.7, spec b7d6d47; 7421728).
+                        self.absorbed_loss(absorbed);
                         self.reader_was_off(fresh);
                         board.reader_start(samples_per_drdy(i));
                     }

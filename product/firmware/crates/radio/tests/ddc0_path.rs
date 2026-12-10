@@ -388,13 +388,13 @@ fn no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_the_first_pass_sends_n
     }
 }
 
-/// B11.7 (spec f4f38b4): a ring overflow that the key or unkey sequence's own clear discards (the
-/// key frame stopped the reader while the sequence held the net task, its settle) is a planned
-/// discard: no byte 30 bit [0], no rx_lost, the number still skips. The same overflow absorbed
-/// by any other clear (a frame write at a retune, the Idle path at a stop) stays an unintended
-/// loss: bit [0] and rx_lost, as the packets the lost samples would have filled.
+/// B11.7 (spec b7d6d47, which narrows f4f38b4): a ring overflow happens only while the reader
+/// runs, so whichever clear absorbs it (the key or unkey frame's, a frame write at a retune, the
+/// Idle path at a stop) it is an unintended loss: byte 30 bit [0] and rx_lost, as the packets the
+/// lost samples would have filled. The key frame's own pause, with the reader stopped, is the
+/// sequence's planned discard: the number skips at least once, without bit [0] (7421728).
 #[test]
-fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_loss_f4f38b4() {
+fn a_ring_overflow_absorbed_by_any_clear_is_a_loss_the_key_frames_pause_alone_is_not_b7d6d47() {
     // At 192 kS/s (4 per DRDY) the ring holds 64 DRDYs: 74 without a pass drop 10 (40 samples).
     // Returns the number of the last packet sent before it. The key or unkey sequence's hold, if
     // any, begins right before the overflow (rx::hold_begins: nothing lost yet).
@@ -408,8 +408,8 @@ fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_los
         last
     };
 
-    // The key sequence's hold: armed, the key frame stops the reader (keyseq::write_key_frame),
-    // and the next pass clears the ring and restarts it.
+    // The key sequence: armed, the key frame stops the reader (keyseq::write_key_frame), and the
+    // next pass clears the ring and restarts it. The overflow before it is a loss.
     let mut r = streaming();
     let last = overflow(&mut r);
     let before = r.d.rx_lost();
@@ -418,13 +418,29 @@ fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_los
     r.tick();
     assert_eq!(r.fake.per_drdy, 4, "the reader is back");
     assert!(r.ring.is_empty());
-    assert!(!r.lost, "a planned discard: no byte 30 bit [0]");
-    assert_eq!(r.d.rx_lost(), before, "and no rx_lost");
+    assert!(r.lost, "the overflow ran with the reader on: byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), before + 1, "and rx_lost, 40 samples: one packet's worth");
+    r.lost = false;
     let first = r.fake.next;
     r.stream(1);
     let out = r.take_out();
     assert_eq!(out[0].first, first, "the next packet starts after the pause");
     assert!(out[0].seq >= last + 2, "the number still skips: {last} then {}", out[0].seq);
+    // The key frame's pause alone (no overflow): the skip, no bit [0], no rx_lost.
+    let mut r = streaming();
+    r.stream(1);
+    r.tick();
+    let last = r.take_out().last().map(|o| o.seq).unwrap();
+    let before = r.d.rx_lost();
+    r.armed = true;
+    r.drdy(10);
+    r.fake.reader_stop();
+    r.tick();
+    r.stream(1);
+    let out = r.take_out();
+    assert!(out[0].seq >= last + 2, "the pause skips: {last} then {}", out[0].seq);
+    assert!(!r.lost, "the sequence's own discard: no byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), before, "and no rx_lost");
 
     // The same overflow, absorbed by a retune's frame write: an unintended loss.
     let mut r = streaming();
@@ -445,10 +461,9 @@ fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_los
     assert!(r.lost);
     assert_eq!(r.d.rx_lost(), before + 1);
 
-    // fw-m2's P1: 'planned' is by when the overflow happened. A slow pass overflows the ring
-    // (40 samples lost), then the key sequence's hold begins (its mark: 40 lost already) and the
-    // ring overflows again (40 more); the key frame's clear absorbs both. The 40 before the
-    // mark stay a loss (bit 0, rx_lost +1); only the 40 after it are planned.
+    // An overflow before the key sequence began and one after it (with the reader still running)
+    // are both losses (spec b7d6d47, which replaces fw-m2's P1 split by the hold's mark): the key
+    // frame's clear absorbs 80 samples, bit 0 and one packet's worth in rx_lost.
     let mut r = streaming();
     r.stream(1);
     r.tick();
@@ -461,8 +476,8 @@ fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_los
     r.armed = true;
     r.fake.reader_stop();
     r.tick();
-    assert!(r.lost, "byte 30 bit [0] for the slow pass's overflow");
-    assert_eq!(r.d.rx_lost(), before + 1, "rx_lost for the 40 lost before the hold only");
+    assert!(r.lost, "byte 30 bit [0] for both overflows");
+    assert_eq!(r.d.rx_lost(), before + 1, "rx_lost for all 80 samples: one packet's worth");
     // The same without a mark (no hold seen, the board's default): all of it a loss.
     let mut r = streaming();
     r.stream(1);
