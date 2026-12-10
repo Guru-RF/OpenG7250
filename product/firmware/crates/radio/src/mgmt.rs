@@ -58,6 +58,14 @@ pub struct Stats {
     pub takeovers: u64,
     /// The longest net-loop pass that handled a P2 packet since start, µs (0054 margin).
     pub net_busy_pass_max_us: u64,
+    /// The longest net-loop pass that goes on to the idle sleep since start, µs, from its start to
+    /// that sleep, the console's load line included: how long a 1027 packet arriving meanwhile
+    /// waits for its read (0054). Such a pass handled nothing in the main receive step
+    /// (`handled` false), but may have read and handled 1027 packets in read_hp, which counts
+    /// here too (conservative for 0054; fw-m2's I1 on 3d0414fa). Passes that leave by `continue`
+    /// before the measurement (recover_chip after a CH394 reset, relink, a reconfiguration) are
+    /// not measured (fw-m2's I2).
+    pub idle_pass_max_us: u64,
     /// The longest stretch between two checks of port 1027 while a session runs, µs (B2.3
     /// "High Priority bursts": under 2 ms; 0054; session::GapMeter).
     pub hp_gap_max_us: u64,
@@ -141,9 +149,63 @@ const FAULT_NAMES: [(&[u8], Option<usize>); 8] = [
     (b"fault_19", None),
 ];
 
-/// Steps of the net loop timed for `GET_STATS` (`step_<name>_us`): the loop's tick, the DHCP
-/// client, one datagram (read and handled) of each P2 socket, discovery, management, and inside
-/// the P2 handler the session events and the slowest single register-packet send.
+/// This firmware's own `GET_STATS` names, after Table M-6, in this order: the 1027 read gap first
+/// (0054). With Table M-6 they leave at least [`STATS_ROOM_FREE`] bytes of the reply free, so all
+/// are in every reply and a new Table M-6 name fails a test instead of pushing one out.
+pub const OWN_NAMES: [&[u8]; 13] = [
+    b"hp_gap_max_us",
+    b"mgmt_requests",
+    b"mgmt_replies",
+    b"mg_drop_source",
+    b"mgmt_repeats",
+    b"mg_auth_failures",
+    b"disc_answered",
+    b"busy_pass_max_us",
+    b"idle_pass_max_us",
+    b"net_send_dropped",
+    b"tx_check_1st_us",
+    b"resets_low_power",
+    b"console_dropped",
+];
+
+/// The least room `GET_STATS` leaves free in A1.4's reply of 1400 bytes (openg7250, 10 Dec).
+pub const STATS_ROOM_FREE: usize = 100;
+
+/// The per-second loads of the tasks (wakes, busy us), on the console's load line
+/// ([`LoadReport`]) with the step maxima; no longer in `GET_STATS` (the reply had no room).
+pub const LOAD_NAMES: [&[u8]; 10] = [
+    b"wake_net_ps",
+    b"wake_txpath_ps",
+    b"wake_wdog_ps",
+    b"wake_console_ps",
+    b"wake_main_ps",
+    b"busy_net_us_ps",
+    b"busy_txpath_usps",
+    b"busy_wdog_us_ps",
+    b"busy_cons_us_ps",
+    b"busy_main_us_ps",
+];
+
+/// The console's load line: every step maximum ([`STEP_NAMES`]) and every per-second load
+/// ([`LOAD_NAMES`]) as `name=value`, after "load". The net task prints it once at start and every
+/// 60 s; these values were in `GET_STATS` up to fw/v2-m1 d1b59d7d.
+pub struct LoadReport<'a>(pub &'a Stats);
+
+impl core::fmt::Display for LoadReport<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("load")?;
+        let s = self.0;
+        for (n, v) in STEP_NAMES.iter().zip(s.steps).chain(LOAD_NAMES.iter().zip(s.load_values())) {
+            write!(f, " {}={}", core::str::from_utf8(n).unwrap_or("?"), v)?;
+        }
+        Ok(())
+    }
+}
+
+/// Steps of the net loop timed for the console's load line (`step_<name>_us`, [`LoadReport`]):
+/// the loop's tick, the DHCP client, one datagram (read and handled) of each P2 socket,
+/// discovery, management, and inside the P2 handler the session events and the slowest single
+/// register-packet send.
 pub const STEPS: usize = 11;
 pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_tick_us",
@@ -288,43 +350,52 @@ impl Stats {
         ]
     }
 
+    /// The values of [`OWN_NAMES`], in its order.
+    fn own_values(&self) -> [u64; OWN_NAMES.len()] {
+        [
+            self.hp_gap_max_us,
+            self.mgmt_requests,
+            self.mgmt_replies,
+            self.mgmt_dropped_source,
+            self.mgmt_repeats,
+            self.mgmt_auth_failures,
+            self.discovery_answered,
+            self.net_busy_pass_max_us,
+            self.idle_pass_max_us,
+            self.net_send_dropped,
+            self.tx_check_first_us,
+            self.resets[4],
+            self.console_dropped,
+        ]
+    }
+
+    /// The values of [`LOAD_NAMES`], in its order: wakes per second, then busy us per second.
+    fn load_values(&self) -> [u64; LOAD_NAMES.len()] {
+        let (w, b) = (self.wakes_per_s, self.busy_us_per_s);
+        [w[0], w[1], w[2], w[3], w[4], b[0], b[1], b[2], b[3], b[4]]
+    }
+
     fn encode(&self, out: &mut [u8]) -> usize {
         let mut at = 0;
-        // Table M-6 first; it always fits (at most 48 names of at most 25 bytes, Table M-1).
+        // Table M-6 first (Table M-1), then this firmware's own (OWN_NAMES). Together they leave
+        // at least STATS_ROOM_FREE bytes of A1.4's reply free (a host test pins it), so every name
+        // is in every reply; the step maxima and the per-second loads are on the console
+        // ([`LoadReport`]), not here.
+        // Every entry fits by construction: Table M-6 and OWN_NAMES leave STATS_ROOM_FREE of the
+        // reply free, which the host test get_stats_lists_every_name_with_room_to_spare_and_the_
+        // load_line_has_the_rest pins (every name in the reply, in order). An entry that did not
+        // fit would be left out, never write past the reply; debug_assert makes that a failure in
+        // every debug build and host test instead of a silent gap (fw-m2's S2 on 9fa8e8de; "a
+        // counter of Table M-6 never" missing). A release does not stop the radio over it.
         for (n, v) in self.table_m6() {
-            at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
+            let next = mgmt::payload::stat(out, at, n, v);
+            debug_assert!(next.is_some(), "a Table M-6 entry did not fit the GET_STATS reply");
+            at = next.unwrap_or(at);
         }
-        // Then this firmware's own; one that does not fit is left out.
-        let items: [(&[u8], u64); 22] = [
-            // First after Table M-6, so that it always fits: the 1027 read gap (0054).
-            (b"hp_gap_max_us", self.hp_gap_max_us),
-            (b"mgmt_requests", self.mgmt_requests),
-            (b"mgmt_replies", self.mgmt_replies),
-            (b"mg_drop_source", self.mgmt_dropped_source),
-            (b"mgmt_repeats", self.mgmt_repeats),
-            (b"mg_auth_failures", self.mgmt_auth_failures),
-            (b"disc_answered", self.discovery_answered),
-            (b"busy_pass_max_us", self.net_busy_pass_max_us),
-            (b"net_send_dropped", self.net_send_dropped),
-            (b"tx_check_1st_us", self.tx_check_first_us),
-            (b"resets_low_power", self.resets[4]),
-            (b"wake_net_ps", self.wakes_per_s[0]),
-            (b"wake_txpath_ps", self.wakes_per_s[1]),
-            (b"wake_wdog_ps", self.wakes_per_s[2]),
-            (b"wake_console_ps", self.wakes_per_s[3]),
-            (b"wake_main_ps", self.wakes_per_s[4]),
-            (b"busy_net_us_ps", self.busy_us_per_s[0]),
-            (b"busy_txpath_usps", self.busy_us_per_s[1]),
-            (b"busy_wdog_us_ps", self.busy_us_per_s[2]),
-            (b"busy_cons_us_ps", self.busy_us_per_s[3]),
-            (b"busy_main_us_ps", self.busy_us_per_s[4]),
-            (b"console_dropped", self.console_dropped),
-        ];
-        for (n, v) in items {
-            at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
-        }
-        for (n, v) in STEP_NAMES.iter().zip(self.steps) {
-            at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
+        for (n, v) in OWN_NAMES.iter().zip(self.own_values()) {
+            let next = mgmt::payload::stat(out, at, n, v);
+            debug_assert!(next.is_some(), "an own GET_STATS entry did not fit the reply");
+            at = next.unwrap_or(at);
         }
         at
     }
@@ -526,6 +597,7 @@ impl<W: logring::Words> Server<W> {
                     cw_speed_clamped: 0,
                     takeovers: 0,
                     net_busy_pass_max_us: 0,
+                    idle_pass_max_us: 0,
                     hp_gap_max_us: 0,
                     net_send_dropped: 0,
                     ll_unprobed: 0,
@@ -663,7 +735,7 @@ impl<W: logring::Words> Server<W> {
         match self.net_up_ms {
             Some(t0) if !secret_set && !self.window_used => {
                 let end = t0 + FIRST_SECRET_WINDOW_MS;
-                if now_ms < end { (true, ((end - now_ms + 999) / 1000) as u16) } else { (false, 0) }
+                if now_ms < end { (true, (end - now_ms).div_ceil(1000) as u16) } else { (false, 0) }
             }
             _ => (false, 0),
         }
@@ -803,18 +875,15 @@ impl<W: logring::Words> Server<W> {
     /// For the write-session holder's own request that refreshed the session, the 60 s idle time
     /// runs again from the reply (A1.10; 0077 point 2).
     pub fn reply_sent(&mut self, src: Addr, now_ms: u64) {
-        if core::mem::take(&mut self.writer_executing) {
-            if let Some((h, t)) = self.writer.as_mut() {
-                if *h == src {
+        if core::mem::take(&mut self.writer_executing)
+            && let Some((h, t)) = self.writer.as_mut()
+                && *h == src {
                     *t = (*t).max(now_ms);
                 }
-            }
-        }
-        if let Some(i) = self.repeat.iter().enumerate().filter_map(|(i, s)| s.filter(|s| s.addr == src).map(|s| (i, s.at_ms))).max_by_key(|x| x.1).map(|x| x.0) {
-            if let Some(s) = self.repeat[i].as_mut() {
+        if let Some(i) = self.repeat.iter().enumerate().filter_map(|(i, s)| s.filter(|s| s.addr == src).map(|s| (i, s.at_ms))).max_by_key(|x| x.1).map(|x| x.0)
+            && let Some(s) = self.repeat[i].as_mut() {
                 s.at_ms = s.at_ms.max(now_ms);
             }
-        }
     }
 
     /// The reply just built for `src` (the newest in the repeat cache) becomes `status` with no

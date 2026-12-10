@@ -73,13 +73,12 @@ fn renewal_at_t1_unicast_then_rebinding_at_t2_broadcast() {
     let mut t = 500_000 + WAIT_MS;
     let mut got = None;
     while t < 1_000_000 {
-        if let Action::Send { to, .. } = c.poll(t) {
-            if to == [255; 4] {
+        if let Action::Send { to, .. } = c.poll(t)
+            && to == [255; 4] {
                 got = Some(t);
                 break;
             }
             // Renewing again: no answer.
-        }
         t += 1000;
     }
     assert!(got.unwrap() >= 875_000, "rebinding only from T2");
@@ -192,7 +191,7 @@ fn one_borrow_lasts_at_most_2_s_decision_0041() {
     assert!(!c.listening(), "abandoned 1.78 s after the first send");
     assert!(matches!(c.state, State::Init { .. }), "retried at the next interval");
     assert_eq!(WAIT_MS + RETURN_MS, BORROW_TARGET_MS);
-    assert!(BORROW_TARGET_MS + 200 <= BORROW_MS, "200 ms under the bound of 0041");
+    const { assert!(BORROW_TARGET_MS + 200 <= BORROW_MS, "200 ms under the bound of 0041") };
 }
 
 #[test]
@@ -227,19 +226,17 @@ fn the_management_socket_is_free_at_least_4_s_between_borrows() {
     let (mut borrowed_at, mut free_since) = (None::<u64>, 10_000u64);
     let mut t = 10_000;
     while t < 400_000 {
-        if let Action::Send { .. } = c.poll(t) {
-            if borrowed_at.is_none() {
+        if let Action::Send { .. } = c.poll(t)
+            && borrowed_at.is_none() {
                 assert!(t - free_since >= 4_000, "borrow at {} only {} ms after the last", t, t - free_since);
                 borrowed_at = Some(t);
             }
-        }
-        if let Some(b) = borrowed_at {
-            if !c.listening() {
+        if let Some(b) = borrowed_at
+            && !c.listening() {
                 assert!(t - b <= WAIT_MS, "borrow from {} to {}", b, t);
                 borrowed_at = None;
                 free_since = t;
             }
-        }
         t += 10;
     }
 }

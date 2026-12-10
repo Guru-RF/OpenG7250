@@ -46,6 +46,10 @@ macro_rules! fault_vector {
         /// A processor fault vector (A3.6 "Unexpected stop of the firmware"): a stack of known
         /// value first, then the pins, then [`fault_entry`] with the vector number.
         /// On a flash word of its own with its literal (`.fault_text` in the memory scripts).
+        ///
+        /// # Safety
+        /// Never called by code: the processor enters it as an exception handler (the vector
+        /// table), with any stack; it sets its own stack first and does not return.
         #[unsafe(no_mangle)]
         #[unsafe(naked)]
         #[unsafe(link_section = concat!(".text.g7250_fault_vector_", stringify!($vector)))]

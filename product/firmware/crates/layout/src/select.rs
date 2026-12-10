@@ -94,16 +94,14 @@ impl BootRecord {
 /// The last valid record in an append-only area (erased flash reads 0xFF).
 pub fn last_record(area: &[u8]) -> Option<BootRecord> {
     let mut best: Option<BootRecord> = None;
-    for chunk in area.chunks_exact(RECORD_LEN) {
-        let arr: &[u8; RECORD_LEN] = chunk.try_into().ok()?;
+    for arr in area.as_chunks::<RECORD_LEN>().0 {
         if arr.iter().all(|&x| x == 0xFF) {
             break; // end of the written part
         }
-        if let Some(r) = BootRecord::parse(arr) {
-            if best.is_none_or(|b| r.seq > b.seq) {
+        if let Some(r) = BootRecord::parse(arr)
+            && best.is_none_or(|b| r.seq > b.seq) {
                 best = Some(r);
             }
-        }
     }
     best
 }

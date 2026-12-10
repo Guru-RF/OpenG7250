@@ -651,6 +651,34 @@ fn a_frame_write_that_fails_and_goes_back_drops_the_partial_packet_and_skips() {
 }
 
 #[test]
+fn a_loss_right_before_a_session_end_does_not_reach_the_next_session_s_first_status_packet_f1() {
+    // fw-m4's F1: byte 30 bit [0] (DDC0 data lost since the last status packet, B11.7) was taken
+    // only by a status packet, so a loss right before a stop showed in the next session's first
+    // one. Ddc0 now keeps the flag and clears it at Event::Ended (B11.7, B2.7).
+    let mut r = streaming();
+    r.send_ok = false;
+    r.stream(1);
+    r.send_ok = true;
+    assert!(r.d.take_overrun(), "within a session the next status packet reports the loss");
+    assert!(!r.d.take_overrun(), "and the one after it is clear");
+    // A loss, then the owner's stop: the session ends and its loss with it.
+    r.send_ok = false;
+    r.stream(1);
+    r.send_ok = true;
+    let ev = r.cnc(A, CnC::HighPriority, &hp(false, W2));
+    assert!(matches!(ev.as_slice(), [Event::Ended { .. }]), "{ev:?}");
+    assert!(!r.d.take_overrun(), "no bit 0 carried past the stop");
+    // The same at a watchdog end.
+    let mut r = streaming();
+    r.send_ok = false;
+    r.stream(1);
+    r.send_ok = true;
+    r.watchdog();
+    assert!(!r.s.running());
+    assert!(!r.d.take_overrun(), "no bit 0 carried past the watchdog's end");
+}
+
+#[test]
 fn lost_data_is_reported_and_a_refused_frame_is_tried_again() {
     let mut r = streaming();
     // A full ring drops DRDYs (256 samples fit): reported once, on the next pass (B11.7).

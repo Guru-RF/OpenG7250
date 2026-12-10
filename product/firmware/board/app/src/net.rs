@@ -150,11 +150,10 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
         if codes & (1 << c) != 0 {
             server.log.push(now, format_args!("fault {} entered (class {}): TX locked until reset, RX goes on", c, g7250_safety::fault::class_of(c)));
             // 0089 (a) point 3: INTERNAL_ERROR names the check that raised it.
-            if c == g7250_safety::fault::code::INTERNAL_ERROR {
-                if let Some(which) = crate::fault::take_internal() {
+            if c == g7250_safety::fault::code::INTERNAL_ERROR
+                && let Some(which) = crate::fault::take_internal() {
                     server.log.push(now, format_args!("internal error {which}"));
                 }
-            }
             if c == g7250_safety::fault::code::TX_PATH_NOT_BLOCKED {
                 match crate::fault::detail() {
                     Some(m) => match m.what {
@@ -173,7 +172,7 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
 /// the trial's 10 s confirmation (tried once a second). The trial's 60 s and the 10 min update
 /// abandonment wake it at their own time (0073 point 2).
 const IDLE_MAX_MS: u64 = 1000;
-/// Record the time of a pass step (GET_STATS step_*_us).
+/// Record the time of a pass step (the console's load line, step_*_us).
 fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
     steps[i] = steps[i].max(crate::since(t).as_micros());
 }
@@ -231,6 +230,7 @@ const _: () = assert!(g7250_radio::session::RX_BUF == 1444);
 /// - 1027 sends 2 KiB: wideband data from M2 (1028-byte packets, 0036); 1026 sends nothing
 ///   (no microphone stream in v1.0, 0031); 7250 sends 2 KiB (one register packet of up to
 ///   1444 bytes at a time: a send waits for the previous one on the same socket).
+///
 /// Table B2-2 (0053), from g7250_proto::sockets, which checks the powers of two and the
 /// 16 + 16 KB and is host-tested against the table (B2.3-m).
 ///
@@ -240,6 +240,8 @@ const _: () = assert!(g7250_radio::session::RX_BUF == 1444);
 const BUF_RX_KIB: [u8; 8] = g7250_proto::sockets::RX_KB;
 const BUF_TX_KIB: [u8; 8] = g7250_proto::sockets::TX_KB;
 const SOCK_MGMT: u8 = crate::p2::S7251;
+/// The console's load line (`g7250_radio::mgmt::LoadReport`): every 60 s, and once at start.
+const LOAD_REPORT_MS: u64 = 60_000;
 
 /// SPI device over the HAL bus with a GPIO chip select.
 ///
@@ -388,7 +390,10 @@ pub fn ip_str(ip: Ip) -> heapless::String<16> {
 /// a group address), derive a locally administered one from the MCU's 96-bit unique ID (RM0468, "Unique
 /// device ID register", 0x1FF1E800) and write it to the chip.
 /// Returns the address in use and, for a derived one, the CH394 value rejected.
-fn mac_or_derived(chip: &mut Chip) -> Result<([u8; 6], Option<[u8; 6]>), ChError<spi::Error>> {
+/// The MAC address in use, and the CH394's own when it was rejected and one derived instead.
+type MacInUse = ([u8; 6], Option<[u8; 6]>);
+
+fn mac_or_derived(chip: &mut Chip) -> Result<MacInUse, ChError<spi::Error>> {
     let m = chip.mac()?;
     if netcfg::usable_mac(m) {
         return Ok((m, None));
@@ -657,11 +662,10 @@ async fn reset_chip(chip: &mut Chip) {
     }
     let _ = chip.set_buffers(BUF_RX_KIB, BUF_TX_KIB);
     let _ = chip.enable_recv_interrupts(0xFF);
-    if let Some(m) = mac {
-        if chip.mac().ok() != Some(m) {
+    if let Some(m) = mac
+        && chip.mac().ok() != Some(m) {
             let _ = chip.write(g7250_ch394::bsb::COMMON, g7250_ch394::common::SHAR, &m);
         }
-    }
     if let Some((ip, mask, gw)) = ip {
         let _ = chip.set_ip(ip, mask, gw);
     }
@@ -748,11 +752,10 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &m
     }
     let mut relink = false;
     let mut actions: heapless::Vec<DhcpAction, 2> = heapless::Vec::new();
-    if *borrowed {
-        if let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, buf) {
+    if *borrowed
+        && let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, buf) {
             let _ = actions.push(c.on_reply(&buf[..d.len], now));
         }
-    }
     let _ = actions.push(c.poll(now));
     for a in actions {
         match a {
@@ -1053,9 +1056,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // margin of 0054 (High Priority packets 1 ms apart, two held by the CH394) needs every busy
     // pass well under 2 ms.
     let mut busy_pass_max_us: u64 = 0;
-    // The longest time of each step of a pass, us (GET_STATS step_*_us; STEP_NAMES), and the
-    // High Priority packets read (GET_STATS hp_rx; 0058).
+    // The longest pass that goes on to the idle sleep (GET_STATS idle_pass_max_us; 0054).
+    let mut idle_pass_max_us: u64 = 0;
+    // The longest time of each step of a pass, us (the console's load line, step_*_us; STEP_NAMES),
+    // and the High Priority packets read (GET_STATS hp_rx; 0058).
     let mut steps = [0u64; g7250_radio::mgmt::STEPS];
+    // When the console's load line is next due (0: at the first idle pass, so once at start).
+    let mut next_load_ms: u64 = 0;
     let mut hp_rx: u64 = 0;
     // Unprobed link-local claims already written to the log.
     let mut unprobed_logged: u32 = 0;
@@ -1379,6 +1386,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 steps[9] = p2.max_events_us;
                 steps[10] = p2.max_send_us;
                 server.stats.steps = steps;
+                // The step maxima and the per-second loads, on the console once at start and every
+                // 60 s (no longer in GET_STATS, which had no room for them; openg7250, 10 Dec).
+                let now_load = Instant::now().as_millis();
+                if now_load >= next_load_ms {
+                    next_load_ms = now_load + LOAD_REPORT_MS;
+                    println!("net: {}", g7250_radio::mgmt::LoadReport(&server.stats));
+                }
                 if unprobed != unprobed_logged {
                     unprobed_logged = unprobed;
                     server.log.push(Instant::now().as_millis(), format_args!("link-local {} used without a complete RFC 3927 probe ({} times)", ip_str(cfg.ip).as_str(), unprobed));
@@ -1746,13 +1760,20 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     }
                 }
                 chip_reset_link_down(p2, &mut last_link);
-                if let Ok(l) = chip.link() {
-                    if l != last_link {
+                if let Ok(l) = chip.link()
+                    && l != last_link {
                         println!("net: link {} Mbit/s", l.speed());
                         last_link = l;
                         p2.set_link(l); // a session ends on link loss or < 100 Mbit/s (B5.8)
                     }
-                }
+                // The longest pass that goes on to the idle sleep, from its start to here, the
+                // console's load line included: a 1027 packet that arrives meanwhile waits at most
+                // this long for its read (0054; GET_STATS idle_pass_max_us; openg7250's (p3), 10
+                // Dec). Its main receive step handled nothing, but read_hp's 1027 handling counts
+                // here too (conservative; fw-m2's I1). Passes that left by continue above
+                // (recover_chip, relink, a reconfiguration) are not measured (fw-m2's I2).
+                idle_pass_max_us = idle_pass_max_us.max(crate::since(pass_start).as_micros());
+                server.stats.idle_pass_max_us = idle_pass_max_us;
                 // Idle: sleep until the CH394 signals a received datagram (INT# low), at most
                 // 2 ms for the housekeeping. Yield once first: with INT# held low (a datagram
                 // left unread on purpose) the wait returns at once, and the other tasks (the

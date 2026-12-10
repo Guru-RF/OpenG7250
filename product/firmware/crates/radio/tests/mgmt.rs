@@ -1460,6 +1460,53 @@ fn get_stats_lists_table_m6_first_t_a1_95() {
     assert_eq!((v("mg_rate_drop"), v("drop_7251"), v("mg_cap_drop")), (25 - answered, 25 - answered, 0));
 }
 
+/// GET_STATS lists every name the firmware lists (Table M-6, then OWN_NAMES), and leaves at least
+/// STATS_ROOM_FREE bytes of A1.4's 1400 free, so a new Table M-6 name fails here instead of
+/// pushing an entry out of the reply; the step maxima and the per-second loads are on the console's
+/// load line, not in the reply (openg7250, 10 Dec: up to d1b59d7d 14 entries never fit).
+#[test]
+fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest() {
+    use g7250_radio::mgmt::{LOAD_NAMES, LoadReport, OWN_NAMES, STATS_ROOM_FREE, STEP_NAMES};
+    let mut s = Server::new();
+    let mut w = World::new();
+    // Every counter at its largest: the entries are fixed size (name length, name, u64), so the
+    // values change nothing, but this is the worst case asked for.
+    s.stats.hp_gap_max_us = u64::MAX;
+    s.stats.console_dropped = u64::MAX;
+    s.stats.steps = [u64::MAX; g7250_radio::mgmt::STEPS];
+    s.stats.wakes_per_s = [u64::MAX; 5];
+    s.stats.busy_us_per_s = [u64::MAX; 5];
+    let r = w.call(&mut s, HOST, &req(1, Command::GetStats, &[]), 0).unwrap();
+    let names: Vec<Vec<u8>> = mgmt::payload::stats(&r.2).map(|e| e.unwrap().0.to_vec()).collect();
+    let listed: Vec<Vec<u8>> = s.stats.table_m6().iter().map(|(n, _)| n.to_vec()).chain(OWN_NAMES.iter().map(|n| n.to_vec())).collect();
+    assert_eq!(names, listed, "every name the firmware lists, in order, none left out");
+    assert_eq!(names.len(), 48 + OWN_NAMES.len());
+    let len = mgmt::HEADER_LEN + r.2.len();
+    assert!(len + STATS_ROOM_FREE <= mgmt::MAX_REPLY, "{len} bytes leave fewer than {STATS_ROOM_FREE} of {} free", mgmt::MAX_REPLY);
+    assert_eq!(r.2.len(), listed.iter().map(|n| 1 + n.len() + 8).sum::<usize>());
+    for n in STEP_NAMES.iter().chain(LOAD_NAMES.iter()) {
+        assert!(!names.iter().any(|k| k == n), "{} is on the console, not in GET_STATS", String::from_utf8_lossy(n));
+    }
+    // The console's load line: every step maximum and per-second load, name=value.
+    s.stats.steps[0] = 123;
+    s.stats.wakes_per_s[1] = 7;
+    s.stats.busy_us_per_s[4] = 456;
+    let line = format!("{}", LoadReport(&s.stats));
+    assert!(line.starts_with("load "), "{line}");
+    for n in STEP_NAMES.iter().chain(LOAD_NAMES.iter()) {
+        let n = String::from_utf8_lossy(n);
+        assert_eq!(line.matches(&format!(" {n}=")).count(), 1, "{n} once in: {line}");
+    }
+    for (n, v) in [("step_tick_us", 123u64), ("wake_txpath_ps", 7), ("busy_main_us_ps", 456)] {
+        assert!(line.contains(&format!(" {n}={v}")), "{n}={v} in: {line}");
+    }
+    // At its longest (every value u64::MAX) it fits the console's 2048-byte ring with room.
+    s.stats.steps = [u64::MAX; g7250_radio::mgmt::STEPS];
+    s.stats.wakes_per_s = [u64::MAX; 5];
+    s.stats.busy_us_per_s = [u64::MAX; 5];
+    assert!(format!("net: {}", LoadReport(&s.stats)).len() < 1024);
+}
+
 /// Decision 0130: rx_lost and rx_late are names of Table M-6, right after duc_fifo_drop, and
 /// GET_STATS reports the values the board copies in (B11.7; HIS 80 F4-Q6).
 #[test]

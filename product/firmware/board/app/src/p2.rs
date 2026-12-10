@@ -83,9 +83,9 @@ pub struct P2 {
     /// The network key path (B10.1, B10.5, B10.10; behind the calibration gate).
     pub key: KeyPath,
     /// The DDC0 stream (B6): frame state, port 1035 counter, the packet being filled.
+    /// The DDC0 stream engine; it also keeps byte 30 bit 0 (Ddc0::take_overrun), cleared at a
+    /// session end (fw-m4's F1).
     ddc0: g7250_radio::ddc::Ddc0,
-    /// A DDC0 packet or samples were lost since the last status packet (B11.7: byte 30 bit 0).
-    rx_overrun: bool,
     seq_status: u32,
     /// Port 7250 sequence numbers per destination (B2.7; 0051): the session's counter for the
     /// owner's register destination, and one for every answer to a non-owner (NOT_OWNER and
@@ -138,7 +138,8 @@ pub struct P2 {
     /// Event pushes waiting for their packet: one per step, at most one per 1 ms (B9.4).
     event_batch: g7250_radio::pushed::Events,
     /// The longest session-event handling and the longest single register-packet send, us
-    /// (GET_STATS step_events_us, step_send_us).
+    /// (step_events_us, step_send_us on the console's load line, mgmt::LoadReport; no longer in
+    /// GET_STATS since 9fa8e8de).
     pub max_events_us: u64,
     pub max_send_us: u64,
     /// Takeovers since start (`GET_STATS`; A2.4), and the log limit: one entry per second per
@@ -196,7 +197,6 @@ impl P2 {
             addr_of_mut!((*p).tx).write(tx);
             addr_of_mut!((*p).key).write(KeyPath::new());
             addr_of_mut!((*p).ddc0).write(g7250_radio::ddc::Ddc0::new());
-            addr_of_mut!((*p).rx_overrun).write(false);
             addr_of_mut!((*p).seq_status).write(0);
             addr_of_mut!((*p).seq7250).write(regmap::Port7250Seq::default());
             addr_of_mut!((*p).unasked).write(g7250_radio::unasked::Unasked::new());
@@ -238,7 +238,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -719,8 +719,8 @@ impl P2 {
     /// pushes to that destination went between (0059).
     fn send_record_part(&mut self, chip: &mut Chip, p: g7250_radio::unasked::Part) {
         let mut pairs: heapless::Vec<Pair, { g7250_radio::unasked::PART }> = heapless::Vec::new();
-        for i in p.at..p.end {
-            let _ = pairs.push((i as u16, self.regs.record[i]));
+        for (k, &v) in self.regs.record[p.at..p.end].iter().enumerate() {
+            let _ = pairs.push(((p.at + k) as u16, v));
         }
         self.send_regs(chip, p.dest, &pairs);
     }
@@ -861,6 +861,14 @@ impl P2 {
         if self.session.discard_short(kind, p) {
             return;
         }
+        // B5.8: a packet on a link that is down (or below 100 Mbit/s) first ends the running
+        // session, before the High Priority order filter or anything else acts on it (fw-m4 on
+        // 73a5ed6f: after a CH394 reset the first pass read the owner's packet before its tick,
+        // with the session still running). Session::on_cnc ends it too, for its own callers.
+        if !self.link_ok
+            && let Some(e) = self.session.end_on_link_down() {
+                self.events(chip, &[e], now);
+            }
         let first_general = kind == CnC::General && self.session.owner() == Some(from);
         // The owner's High Priority packet while its session runs, before the session layer
         // (session::hp_before_session; B11.6a, B5.6; 0108 (a)): a stop goes through the order
@@ -922,20 +930,18 @@ impl P2 {
         if kind == CnC::General && self.session.owner() == Some(from) {
             self.phase_encoding();
         }
-        if kind == CnC::General && self.session.owner() == Some(from) && self.foreign_port(self.session.general) {
-            if let Some(dest) = self.session.register_destination() {
+        if kind == CnC::General && self.session.owner() == Some(from) && self.foreign_port(self.session.general)
+            && let Some(dest) = self.session.register_destination() {
                 let p = [(regmap::addr::LINK_STATUS, self.regs.link_status)];
                 self.send_regs(chip, dest, &p);
             }
-        }
-        if first_general {
-            if let Some(g) = self.session.general {
+        if first_general
+            && let Some(g) = self.session.general {
                 self.regs.watchdog_written = Some(g.timer);
                 // The unasked record at the owner's first General packet of the session
                 // (B4.4 item 2), if not sent at the start: from the next tick.
                 self.unasked.mark_due();
             }
-        }
     }
 
     /// A datagram on 7250 (B8).
@@ -1064,7 +1070,7 @@ impl P2 {
                 let ddc_samples = if g7250_safety::fpga_gate::permit().is_some() { crate::rx::RING.len() / g7250_radio::ddc::SAMPLE_BYTES } else { 0 };
                 let b = g7250_radio::telemetry::status_packet(&g7250_radio::telemetry::StatusInputs {
                     seq: self.seq_status,
-                    ddc_lost: core::mem::take(&mut self.rx_overrun),
+                    ddc_lost: self.ddc0.take_overrun(),
                     duc_underflow,
                     ddc_samples: ddc_samples as u32,
                     duc_samples: duc_samples.min(u32::MAX as u64) as u32,
@@ -1095,13 +1101,13 @@ impl P2 {
         let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
         let owner = self.session.owner();
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };
+        // The loss result stays in Ddc0 for the next status packet (Ddc0::take_overrun).
         // SAFETY: the tick is the ring's only consumer.
-        let lost = unsafe {
+        let _ = unsafe {
             self.ddc0.pass(&mut board, &crate::rx::RING, &cal, want, rf_safe, |p| {
                 owner.is_some_and(|o| chip.udp_send(S1035, o.0, o.1, p).is_ok())
             })
         };
-        self.rx_overrun |= lost;
     }
 
     /// Unkey and drop the arm with `MAINTENANCE` (Table A3-1 event 11) before flash work or a

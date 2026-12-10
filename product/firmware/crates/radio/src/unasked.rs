@@ -17,9 +17,18 @@ pub const PART: usize = 70;
 pub const WINDOW_MS: u64 = 40;
 /// At most one unasked record per 1 s per destination (B4.4 item 2).
 pub const SPACING_MS: u64 = 1000;
-/// Destinations whose last record time is kept, as A1.4's hosts. With all of them used within
-/// the last [`SPACING_MS`], a record to yet another destination is held, not sent: no entry is
-/// evicted that could still hold one back (T-B4-15).
+/// Destinations whose last record time is kept in a slot of their own, as A1.4's hosts. No slot
+/// is evicted while it could still keep its destination's record back (T-B4-15). A destination
+/// with no slot free shares one more entry with the others that have none (fw-m2's U1 on
+/// 5e7b888a, as 13fca427 did for the reply limits): its record goes if no record went to a
+/// destination without a slot within the last [`SPACING_MS`], so each destination still gets at
+/// most one per second.
+///
+/// The one deviation from B4.4 item 2's "left out only if [a record] went to the same destination
+/// ... less than 1 s before": with all slots used within 1 s, a second destination without a slot
+/// within the same second is left out (not sent later) although it had no record. No finite table
+/// meets "only if" and "at most once per second per destination" for any number of hosts; this
+/// keeps the second, the safe side. A spec line for B4.4 is asked (openg7250, 10 Dec).
 pub const DESTS: usize = 4;
 
 /// One part to send: record registers `at..end` (ascending addresses) to `dest`.
@@ -39,13 +48,17 @@ pub struct Unasked {
     /// The last record's time per destination, up to [`DESTS`] (B4.4 item 2: per destination;
     /// one slot let a takeover ping-pong A, B, A send to A again at once, T-B4-15).
     last: [Option<(Addr, u64)>; DESTS],
+    /// The last record to a destination that had no slot, and its time (see [`DESTS`]). Only one
+    /// is needed: such records go at most once per [`SPACING_MS`] in all, so the one it forgets
+    /// is always more than 1 s old.
+    shared: Option<(Addr, u64)>,
     /// The next part: destination, first register, time of the first part.
     next: Option<(Addr, usize, u64)>,
 }
 
 impl Unasked {
     pub const fn new() -> Self {
-        Self { due: false, sent: false, last: [None; DESTS], next: None }
+        Self { due: false, sent: false, last: [None; DESTS], shared: None, next: None }
     }
 
     /// A session started: not sent yet in it.
@@ -75,18 +88,29 @@ impl Unasked {
             if self.sent {
                 return None;
             }
-            // The slot of this destination; else a free one; else the oldest that is more than
-            // 1 s old. None: this destination within 1 s, or every slot another's within 1 s
-            // (held).
-            let slot = match self.last.iter().position(|l| l.is_some_and(|(a, _)| a == dest)) {
-                Some(i) => self.last[i].is_some_and(|(_, t)| apart(t, now, SPACING_MS)).then_some(i),
-                None => self.last.iter().position(Option::is_none).or_else(|| {
+            // This destination's record without a slot within 1 s: left out, whatever slot is
+            // free now.
+            if self.shared.is_some_and(|(a, t)| a == dest && !apart(t, now, SPACING_MS)) {
+                return None;
+            }
+            // The slot of this destination (left out within 1 s of its record there); else a free
+            // one; else the oldest that is more than 1 s old; else the shared entry, if no
+            // destination without a slot had a record within 1 s; else left out (not sent later).
+            let free = || {
+                self.last.iter().position(Option::is_none).or_else(|| {
                     (0..DESTS).filter(|&i| self.last[i].is_some_and(|(_, t)| apart(t, now, SPACING_MS))).min_by_key(|&i| self.last[i].map_or(0, |(_, t)| t))
-                }),
+                })
             };
-            let slot = slot?;
+            match self.last.iter().position(|l| l.is_some_and(|(a, _)| a == dest)) {
+                Some(i) if !self.last[i].is_some_and(|(_, t)| apart(t, now, SPACING_MS)) => return None,
+                Some(i) => self.last[i] = Some((dest, now)),
+                None => match free() {
+                    Some(i) => self.last[i] = Some((dest, now)),
+                    None if self.shared.is_none_or(|(_, t)| apart(t, now, SPACING_MS)) => self.shared = Some((dest, now)),
+                    None => return None,
+                },
+            }
             self.sent = true;
-            self.last[slot] = Some((dest, now));
             return self.part(dest, 0, now, dest_now);
         }
         let (d, at, first) = self.next.take()?;
@@ -164,15 +188,15 @@ mod tests {
         all(&mut u, Some(B), 602, 2);
         u.session_started();
         u.mark_due();
-        assert_eq!(u.tick(Some(A), 1000), None, "A again 1 s after its own record, B's between: still held (per destination)");
+        assert_eq!(u.tick(Some(A), 1000), None, "A again 1 s after its own record, B's between: still left out (per destination)");
         u.session_started();
         u.mark_due();
         assert_eq!(u.tick(Some(A), 1001), Some(Part { dest: A, at: 0, end: 70 }), "more than 1 s after A's record");
         all(&mut u, Some(A), 1003, 2);
-        // The same destination again: held within 1 s of its record, sent after it.
+        // The same destination again: left out within 1 s of its record (not sent later), sent after it.
         u.session_started();
         u.mark_due();
-        assert_eq!(u.tick(Some(A), 2001), None, "1 s exactly: still held (more than 1 s, ratelimit::apart)");
+        assert_eq!(u.tick(Some(A), 2001), None, "1 s exactly: still left out (more than 1 s, ratelimit::apart)");
         u.session_started();
         u.mark_due();
         assert_eq!(u.tick(Some(A), 2002), Some(Part { dest: A, at: 0, end: 70 }), "after 1 s");
@@ -211,31 +235,36 @@ mod tests {
             for h in &hosts {
                 let ts: std::vec::Vec<u64> = got.iter().filter(|(d, _)| d == h).map(|&(_, t)| t).collect();
                 assert!(ts.windows(2).all(|w| w[1] - w[0] > SPACING_MS), "{n} hosts every {every} ms: {h:?} at {ts:?}");
-                if n <= DESTS || every * n as u64 > SPACING_MS {
-                    assert!(!ts.is_empty(), "{n} hosts every {every} ms: {h:?} got none");
-                }
+                // Four slots and the shared entry: five destinations each get a record (U1).
+                assert!(!ts.is_empty(), "{n} hosts every {every} ms: {h:?} got none");
             }
         }
         // Two hosts every 200 ms: each gets one record per 1.2 s (the first session after its 1 s).
         let got = ping_pong(&[A, B], 200, 3000);
         assert_eq!(got, std::vec![(A, 0), (B, 200), (A, 1200), (B, 1400), (A, 2400), (B, 2600)]);
-        // All slots used within 1 s by other destinations: the next one is held, none evicted.
+        // All slots used within 1 s by other destinations: none is evicted; a 5th destination goes
+        // through the shared entry (fw-m2's U1), a 6th within the same second is left out (the one
+        // deviation, see DESTS), and each still gets at most one record a second.
         let mut u = Unasked::new();
-        for i in 0..DESTS as u8 {
+        let rec = |u: &mut Unasked, d: Addr, t: u64| {
             u.session_started();
             u.mark_due();
-            assert!(u.tick(Some(([10, 0, 0, i], 1)), 10 * i as u64).is_some());
-            while u.tick(Some(([10, 0, 0, i], 1)), 10 * i as u64).is_some() {}
+            let first = u.tick(Some(d), t).is_some();
+            while u.tick(Some(d), t).is_some() {}
+            first
+        };
+        let d = |i: u8| ([10, 0, 0, i], 1u16);
+        for i in 0..DESTS as u8 {
+            assert!(rec(&mut u, d(i), 10 * i as u64));
         }
-        u.session_started();
-        u.mark_due();
-        assert_eq!(u.tick(Some(([10, 0, 0, 9], 1)), 500), None, "a 5th destination within 1 s of all four: held");
-        u.session_started();
-        u.mark_due();
-        assert_eq!(u.tick(Some(([10, 0, 0, 0], 1)), 900), None, "the first still held: its slot was not evicted");
-        u.session_started();
-        u.mark_due();
-        assert!(u.tick(Some(([10, 0, 0, 9], 1)), 1001).is_some(), "the oldest slot more than 1 s old: taken");
+        assert!(rec(&mut u, d(9), 500), "a 5th destination within 1 s of all four: sent (shared)");
+        assert!(!rec(&mut u, d(8), 600), "a 6th within the same second: left out");
+        assert!(!rec(&mut u, d(0), 900), "the first: its own slot within 1 s, not evicted");
+        assert!(!rec(&mut u, d(9), 900), "the 5th again within 1 s: left out");
+        assert!(rec(&mut u, d(8), 1001), "the oldest slot more than 1 s old: the 6th takes it");
+        assert!(!rec(&mut u, d(9), 1011), "the 5th, its shared record 511 ms ago: left out though a slot frees");
+        assert!(rec(&mut u, d(9), 1501), "the 5th more than 1 s after its record: sent");
+        assert!(!rec(&mut u, d(9), 2400), "and again not within 1 s of that");
     }
 
     #[test]

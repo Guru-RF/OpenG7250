@@ -413,7 +413,7 @@ fn no_gpio_by_port_and_pin_from_outside_the_safe_state_crate_and_no_gpio_block_b
         }
         for st in t.split(';') {
             let st = st.split_whitespace().collect::<std::vec::Vec<_>>().join(" ");
-            let st = st.trim_start_matches(|c: char| c == '}' || c == '{' || c == ' ');
+            let st = st.trim_start_matches(['}', '{', ' ']);
             let stmt = st.starts_with("use ") || st.contains(" use ") || st.starts_with("pub use ") || st.contains("extern crate ");
             let names = st.contains("pac") || st.contains("gpio") || st.contains("Gpio");
             if stmt && names && st.contains(" as ") {
@@ -545,6 +545,283 @@ fn vendored_embassy_keeps_time_patch() {
         let calls: Vec<_> = flash.lines().filter(|l| l.contains(call) && !l.contains("fn ")).collect();
         assert!(calls.len() == 1 && calls[0].contains("masked(|s|"), "{calls:?}");
     }
+}
+
+/// B5.8 in the board (9ce407a0): P2::cnc ends a running session on a down link right after the
+/// short-packet discard, before the High Priority order filter (hp_before_session) or the session
+/// layer acts on the packet. The board is not host-tested; the sweep of 10 Dec (B1: the call
+/// removed) survived every host test, so the order is checked here as text.
+#[test]
+fn p2_cnc_ends_the_session_on_a_down_link_before_the_packet_acts_b5_8() {
+    let p2 = board_code("app/src/p2.rs");
+    // Bounded at cnc's closing brace (fw-m2's N1): a call moved into a later function fails.
+    let body = fn_body(&p2, "pubfncnc(&mutself,chip:&mutChip,from:Addr,kind:CnC,p:&[u8],now:u64)");
+    let short = body.find("ifself.session.discard_short(kind,p){return;}").expect("the short-packet discard");
+    let end = body.find("if!self.link_ok&&letSome(e)=self.session.end_on_link_down(){self.events(chip,&[e],now);}").expect("the end on a down link");
+    let hp = body.find("hp_before_session(").expect("the High Priority order filter");
+    let on_cnc = body.find("self.session.on_cnc(").expect("the session layer");
+    assert!(short < end && end < hp && hp < on_cnc, "discard, end on a down link, then the filter and the session layer");
+    assert_eq!(p2.matches("end_on_link_down(").count(), 1, "one caller");
+}
+
+/// The board-only rows of the re-audit (.work's reaudit-built-untested, 7-8 Dec) that are order or
+/// presence in board code, pinned as text (openg7250, 10 Dec); the rest (flash and watchdog timing,
+/// CH394 behaviour) stay bench rows. Each reads one board file with its whitespace removed.
+fn board_code(file: &str) -> String {
+    code_of(&std::fs::read_to_string(firmware_root().join("board").join(file)).unwrap())
+}
+
+/// Code only, whitespace removed: each line's comment cut off, so that a comment never satisfies
+/// a check. String-aware (fw-m2's D1 on d27e217a): a "//" inside a string literal is kept, and a
+/// string may run over lines (its escapes, \" included, are followed). A character literal '"'
+/// would confuse it; the board files hold none (a test below checks).
+fn code_of(src: &str) -> String {
+    let mut out = String::new();
+    let (mut in_str, mut esc) = (false, false);
+    for line in src.lines() {
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+            } else if c == '/' && chars.peek() == Some(&'/') {
+                break;
+            } else if c == '"' {
+                in_str = true;
+            }
+            if !c.is_whitespace() {
+                out.push(c);
+            }
+        }
+        // A backslash at the line's end continues the string; the escape ends with the line.
+        esc = false;
+    }
+    out
+}
+
+/// The block that opens at the first '{' at or after `from` in whitespace-free code (code_of), up
+/// to its matching '}' (fw-m2's N1 on 58b33fc3: a check bounded at the file's end would pass a
+/// call moved into a later function). Braces inside string literals do not count (fw-m2's D1 on
+/// d27e217a), so a format string never shifts the match.
+fn block_at(code: &str, from: usize) -> &str {
+    let open = from + code[from..].find('{').expect("a block");
+    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+    for (i, c) in code[open..].char_indices() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &code[open..open + i + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("no closing brace for the block at {open}");
+}
+
+/// The body of the function whose signature (whitespace-free) starts with `sig`.
+fn fn_body<'a>(code: &'a str, sig: &str) -> &'a str {
+    block_at(code, code.find(sig).unwrap_or_else(|| panic!("{sig}")))
+}
+
+#[test]
+fn block_at_ends_at_the_matching_brace_and_not_at_the_file_s_end() {
+    let code = "fna(){if x{y();}format!(\"{}\",z);}fnb(){later();}";
+    assert_eq!(fn_body(code, "fna("), "{if x{y();}format!(\"{}\",z);}");
+    assert!(!fn_body(code, "fna(").contains("later()"), "a later function is outside");
+}
+
+#[test]
+fn board_code_and_block_at_read_strings_whole_d1() {
+    // fw-m2's D1 on d27e217a: a "//" or a lone brace inside a string literal is no comment and
+    // no block edge; a string may run over two lines; an escaped quote stays inside it.
+    let src = "fn a() { // a comment\n    let u = \"http://x { y\";\n    log(\"two\n lines // kept\", \"q\\\" }\");\n    end(); // cut\n}\nfn b() { later(); }\n";
+    let code = code_of(src);
+    assert_eq!(code, "fna(){letu=\"http://x{y\";log(\"twolines//kept\",\"q\\\"}\");end();}fnb(){later();}");
+    let a = fn_body(&code, "fna(");
+    assert!(a.ends_with("end();}") && !a.contains("later()"), "{a}");
+    // The board files hold no character literal '"', which would confuse the string tracking.
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs", "common/src/flash.rs"] {
+        let s = std::fs::read_to_string(firmware_root().join("board").join(f)).unwrap();
+        assert!(!s.contains("'\"'") && !s.contains("'\\\"'"), "{f}: a character literal '\"'");
+    }
+}
+
+/// B2.3-q: read_hp counts a High Priority datagram (GET_STATS hp_rx) right after it is read from
+/// 1027, before the P2 handler acts on it, so every datagram read is counted, acted on or not.
+#[test]
+fn read_hp_counts_each_datagram_right_after_its_read_before_it_acts_b2_3_q() {
+    let net = board_code("app/src/net.rs");
+    let body = fn_body(&net, "fnread_hp(");
+    let recv = body.find("chip.udp_recv(crate::p2::S1027,").expect("the read of 1027");
+    let count = body.find("*hp_rx+=1;").expect("the count");
+    let act = body.find("p2.cnc(chip,").expect("the P2 handler");
+    assert!(recv < count && count < act, "read, count, then act");
+    assert_eq!(net.matches("*hp_rx+=1;").count(), 1, "counted in one place");
+}
+
+/// B2.3-t: a management request's store writes (its effects) come before its reply is sent, and
+/// the reply's time is noted after the send (A1.6: stored before it counts; 0069).
+#[test]
+fn a_management_request_s_store_writes_come_before_its_reply_b2_3_t() {
+    let all = board_code("app/src/net.rs");
+    let net = fn_body(&all, "pubasyncfnrun(");
+    // The request's own block: from its read of socket 7 to that block's closing brace.
+    let at = net.find("ifletOk(Some(d))=chip.udp_recv(SOCK_MGMT,&mutmrx)").expect("the management read");
+    let req = block_at(net, at);
+    let effects = req.find("foreinserver.take_effects(){").expect("the effects loop in the request's block");
+    let reply = req.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply in it");
+    let sent = req.find("server.reply_sent((d.src_ip,d.src_port),").expect("the reply's time in it");
+    assert!(effects < reply && reply < sent, "effects, reply, then its time");
+    assert_eq!(all.matches("server.take_effects()").count(), 1);
+    assert_eq!(all.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,").count(), 1, "one management reply");
+}
+
+/// B2.3-ad: the update trial's limit and the stager's abandonment are looked at in the pass before
+/// the management socket is read, so a queued request never comes before them.
+#[test]
+fn the_trial_limit_and_the_abandonment_come_before_the_management_read_b2_3_ad() {
+    let all = board_code("app/src/net.rs");
+    let run = fn_body(&all, "pubasyncfnrun(");
+    // The pass: the loop block that starts with pass_start, to its closing brace.
+    let pass = block_at(run, run.find("loop{letpass_start=Instant::now();").expect("the pass loop"));
+    let limit = pass.find("crate::trial_limit();").expect("the trial limit in the pass");
+    let abandon = pass.find("mgmt.update.stager.abandoned(").expect("the abandonment in the pass");
+    let read = pass.find("ifletOk(Some(d))=chip.udp_recv(SOCK_MGMT,&mutmrx){").expect("the management read in the pass");
+    assert!(limit < read && abandon < read, "both before the read");
+}
+
+/// B3.1-a: socket 0 (port 1024, discovery) stays open while running: it is closed only by the
+/// link-local probe (claim_link_local, twice) and by close_all on re-addressing, and every CLOSE
+/// goes through close_sent (HIS 40).
+#[test]
+fn socket_0_is_closed_only_by_the_probe_and_close_all_b3_1_a() {
+    let mut udp_close = 0;
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs"] {
+        udp_close += board_code(f).matches("udp_close(").count();
+    }
+    let net = board_code("app/src/net.rs");
+    assert_eq!(udp_close, 1, "one CLOSE in the app, in close_sent");
+    assert!(fn_body(&net, "asyncfnclose_sent(").contains("chip.udp_close(n)"), "the CLOSE is close_sent's");
+    assert_eq!(net.matches("close_sent(chip,0)").count(), 2, "socket 0 by name: the probe's two");
+    assert_eq!(fn_body(&net, "asyncfnclaim_link_local(").matches("close_sent(chip,0)").count(), 2, "both in claim_link_local");
+    // fw-m2's D2 on d27e217a: an open closes first, so socket 0's opens are pinned too.
+    // macraw_open (socket 0 in MACRAW): only in claim_link_local.
+    let mut macraw = 0;
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs"] {
+        macraw += board_code(f).matches("macraw_open(").count();
+    }
+    assert_eq!(macraw, 1, "one macraw_open in the app");
+    assert_eq!(fn_body(&net, "asyncfnclaim_link_local(").matches("chip.macraw_open()").count(), 1, "in claim_link_local");
+    // P2::open (socket 0 with the other P2 sockets) stands only where every socket is closed:
+    // after reset_chip in recover_chip, after close_all in relink, and in run once at bring-up
+    // (before the pass loop) and otherwise each after a close_all since the previous one.
+    const OPEN: &str = "crate::p2::P2::open(";
+    assert_eq!(net.matches(OPEN).count(), 6, "six P2::open in net.rs");
+    let rec = fn_body(&net, "asyncfnrecover_chip(");
+    assert!(rec.find("reset_chip(chip).await;").is_some_and(|r| rec.find(OPEN).is_some_and(|o| r < o)), "recover_chip: after the reset");
+    let rel = fn_body(&net, "asyncfnrelink(");
+    assert!(rel.find("close_all(chip).await;").is_some_and(|c| rel.find(OPEN).is_some_and(|o| c < o)), "relink: after close_all");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    let opens: Vec<usize> = run.match_indices(OPEN).map(|(i, _)| i).collect();
+    assert_eq!(opens.len(), 4, "four in run");
+    let pass = run.find("loop{letpass_start=Instant::now();").expect("the pass loop");
+    assert!(opens[0] < pass, "the first at bring-up, before the pass loop");
+    for w in opens.windows(2) {
+        assert!(run[w[0]..w[1]].contains("close_all(&mutchip).await;"), "every later P2::open after a close_all since the previous one");
+    }
+}
+
+/// B3.9-d: an accepted Set IP is logged with its address and the sender, "Set IP <ip> from
+/// <ip>:<port>" (T-B3-25).
+#[test]
+fn an_accepted_set_ip_is_logged_with_the_sender_b3_9_d() {
+    let all = board_code("app/src/net.rs");
+    let run = fn_body(&all, "pubasyncfnrun(");
+    assert_eq!(run.matches("server.log.push(now,format_args!(\"SetIP{}from{}:{}\",ip_str(ip).as_str(),ip_str(d.src_ip).as_str(),d.src_port));").count(), 1, "in the net task");
+}
+
+/// B2.3-y: during flash work the RAM wait loop feeds the IWDG at every poll up to the limit, and
+/// past it no more (fw-m2's F-T1; 0081): the feed and the limit test sit together under !gave_up
+/// inside the BSY loop.
+#[test]
+fn the_flash_wait_feeds_the_watchdog_up_to_the_limit_only_b2_3_y() {
+    let flash = board_code("common/src/flash.rs");
+    // The BSY loop's own block, to its closing brace.
+    let in_loop = block_at(&flash, flash.find("whilesr&SR_BUSY!=0{").expect("the BSY loop"));
+    assert!(in_loop.contains("if!gave_up{wr(IWDG1_KRas*mutu32,0xAAAA);gave_up=rd(DWT_CYCCNTas*constu32).wrapping_sub(t0)>LIMIT_CYCLES;}"), "the feed and the limit under !gave_up");
+    assert_eq!(in_loop.matches("wr(IWDG1_KR").count(), 1, "one feed in the loop");
+}
+
+/// once.rs's two allows of clippy::mut_from_ref (openg7250, 10 Dec) stand only on Once::init and
+/// Once::init_in_place, and each is sound as argued there: the value is in an UnsafeCell, and the
+/// function's first statement is the one-shot guard (taken.swap, a stop on a second call) before
+/// any access to the cell. No other mut_from_ref allow in the board.
+#[test]
+fn once_hands_out_its_mut_reference_once_from_an_unsafe_cell() {
+    let once = board_code("app/src/once.rs");
+    assert!(once.contains("pubstructOnce<T>{taken:AtomicBool,v:UnsafeCell<MaybeUninit<T>>,}"), "the value in an UnsafeCell");
+    const GUARD: &str = "ifself.taken.swap(true,Ordering::AcqRel){panic!();}";
+    for sig in ["#[allow(clippy::mut_from_ref)]pubfninit(&'staticself,v:T)->&'staticmutT", "#[allow(clippy::mut_from_ref)]pubunsafefninit_in_place(&'staticself,fill:implFnOnce(*mutT))->&'staticmutT"] {
+        let body = fn_body(&once, sig);
+        assert!(body.starts_with(&format!("{{{GUARD}")), "{sig}: the guard first: {body}");
+        let cell = body.find("self.v.get()").expect("the cell");
+        assert!(body.find(GUARD).is_some_and(|g| g < cell), "{sig}: the guard before the cell");
+        assert_eq!(body.matches("self.v.get()").count(), 1, "{sig}: one access");
+    }
+    // Every .rs of the board workspace and the host crates (files() skips vendored code).
+    let mut all = Vec::new();
+    files(&firmware_root().join("board"), &mut all);
+    files(&firmware_root().join("crates"), &mut all);
+    let allows: usize = all.iter().filter(|f| f.extension().is_some_and(|e| e == "rs")).map(|f| code_of(&std::fs::read_to_string(f).unwrap()).matches("clippy::mut_from_ref").count()).sum();
+    assert_eq!(allows, 2, "the two allows of once.rs, no other");
+    assert_eq!(once.matches("#[allow(clippy::mut_from_ref)]").count(), 2);
+}
+
+/// The console's load line (mgmt::LoadReport) costs the net loop time on the pass that prints it
+/// (openg7250's (p3), 10 Dec; 0054): it prints only on a pass that handled nothing (after the
+/// handled branch's continue), inside the span idle_pass_max_us measures, and only once the
+/// console is buffered (set before main's first await after the net task is spawned, so the net
+/// task never runs on a blocking console).
+#[test]
+fn the_load_line_prints_on_an_idle_pass_inside_its_measured_span_on_a_buffered_console_0054() {
+    let root = firmware_root().join("board/app/src");
+    let net = std::fs::read_to_string(root.join("net.rs")).unwrap();
+    const PRINT: &str = "println!(\"net: {}\", g7250_radio::mgmt::LoadReport(&server.stats));";
+    assert_eq!(net.matches("mgmt::LoadReport(").count(), 1, "one load line");
+    let print = net.find(PRINT).expect("the load line's println");
+    let handled = net[..print].rfind("if handled {").expect("the handled branch before it");
+    let branch_end = handled + net[handled..].find("\n                }").expect("its end");
+    assert!(net[handled..branch_end].contains("continue;"), "the handled branch ends the pass");
+    assert!(branch_end < print, "the load line is not in the handled branch");
+    let measured = net.find("idle_pass_max_us = idle_pass_max_us.max(crate::since(pass_start).as_micros());").expect("the idle pass measured");
+    assert!(print < measured, "the load line inside the measured idle pass");
+    let sleep = measured + net[measured..].find("embassy_futures::yield_now().await;").expect("the idle sleep after it");
+    assert!(!net[measured..sleep].contains("println!"), "nothing printed after the measurement, before the sleep");
+    let main = std::fs::read_to_string(root.join("main.rs")).unwrap();
+    let spawn = main.find("spawner.spawn(net::run(").expect("the net task spawned");
+    let buffered = main.find("console::set_buffered(true);").expect("the console buffered");
+    assert!(spawn < buffered, "spawned, then buffered, in main's one stretch");
+    assert!(!main[spawn..buffered].contains(".await"), "no await between: the net task's first pass sees a buffered console");
+    assert_eq!(main.matches("console::set_buffered(").count(), 1, "buffered once, never unbuffered again by main");
 }
 
 /// After a CH394 software reset the session ends before anything more goes to the owner (fw-m4 on

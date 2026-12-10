@@ -168,6 +168,9 @@ pub struct Datagram {
 /// reads (0x00, 0xFF).
 pub const W5500_VERSION: u8 = 0x04;
 
+/// Address, netmask and gateway, as [`Ch394::set_ip`] takes them ([`Ch394::ip_config`]).
+pub type IpConfig = ([u8; 4], [u8; 4], [u8; 4]);
+
 pub struct Ch394<S> {
     spi: S,
     /// Socket buffer size in KiB per socket, RX and TX (default 2 KiB each, W5500 section 4.2).
@@ -217,7 +220,7 @@ impl<S: SpiDevice> Ch394<S> {
 
     /// The address, netmask and gateway the chip holds (SIPR, SUBR, GAR), as [`Self::set_ip`]
     /// takes them: to set them again after [`Self::soft_reset`].
-    pub fn ip_config(&mut self) -> Result<([u8; 4], [u8; 4], [u8; 4]), Error<S::Error>> {
+    pub fn ip_config(&mut self) -> Result<IpConfig, Error<S::Error>> {
         let (mut ip, mut mask, mut gw) = ([0u8; 4], [0u8; 4], [0u8; 4]);
         self.read(bsb::COMMON, common::SIPR, &mut ip)?;
         self.read(bsb::COMMON, common::SUBR, &mut mask)?;

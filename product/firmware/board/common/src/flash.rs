@@ -121,7 +121,10 @@ fn ram_pins() -> RamPins {
 /// The samples of the last flash operation, for the TX path check (taken by
 /// [`take_samples`]): a mismatch held for 10 ms (pin index, bit 7 = the configuration, else the
 /// pin level), and a run still open at the end (cycles before the end, index).
-static SAMPLES: cortex_m::interrupt::Mutex<core::cell::Cell<Option<(Option<u8>, Option<(u32, u8)>)>>> = cortex_m::interrupt::Mutex::new(core::cell::Cell::new(None));
+static SAMPLES: cortex_m::interrupt::Mutex<core::cell::Cell<Option<Samples>>> = cortex_m::interrupt::Mutex::new(core::cell::Cell::new(None));
+/// The wait-loop samples of a flash operation: the mismatch held for 10 ms (pin index, bit 7 =
+/// the configuration), and the run still open at the end (cycles before the end, index).
+pub type Samples = (Option<u8>, Option<(u32, u8)>);
 /// Called when a flash operation ends (the application wakes its TX path check); 0 = none.
 static ON_END: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -158,7 +161,7 @@ pub fn on_operation_end(f: fn()) {
 }
 
 /// The wait-loop samples of the flash operations since the last call, if any.
-pub fn take_samples() -> Option<(Option<u8>, Option<(u32, u8)>)> {
+pub fn take_samples() -> Option<Samples> {
     cortex_m::interrupt::free(|cs| SAMPLES.borrow(cs).take())
 }
 
@@ -244,6 +247,7 @@ pub enum FlashError {
 /// One instance (never inlined): `board/check-faultmask.py` checks that nothing between `cpsid f`
 /// and `cpsie f` calls or branches out of it.
 #[inline(never)]
+#[allow(clippy::result_unit_err)] // the error says only "not valid"; check-faultmask.py pins the body
 pub fn read_tolerant(addr: u32, buf: &mut [u8]) -> Result<(), ()> {
     use core::ptr::{read_volatile as rd, write_volatile as wr};
     // SAFETY: on-chip flash, always mapped; the SCB and FLASH registers are the core's and the
@@ -386,10 +390,11 @@ impl FlashIo for RawFlash {
 
     fn program(&mut self, addr: u32, data: &[u8]) -> Result<(), FlashError> {
         FlashGuard::check(self.writer, Op::Program, addr, data.len() as u32).map_err(|_| FlashError::Guard)?;
-        for (k, chunk) in data.chunks_exact(FLASH_WORD as usize).enumerate() {
+        // Whole flash words only (the guard above checks the length).
+        for (k, chunk) in data.as_chunks::<{ FLASH_WORD as usize }>().0.iter().enumerate() {
             let mut w = [0u32; 8];
-            for (i, b) in chunk.chunks_exact(4).enumerate() {
-                w[i] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            for (i, b) in chunk.as_chunks::<4>().0.iter().enumerate() {
+                w[i] = u32::from_le_bytes(*b);
             }
             let a = addr + k as u32 * FLASH_WORD;
             cycle_counter_on();

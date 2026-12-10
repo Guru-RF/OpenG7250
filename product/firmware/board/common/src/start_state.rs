@@ -56,8 +56,8 @@ pub fn capture() -> StartState {
         ccr: rd(SCB_CCR),
         nvic_iser: [0; 8],
     };
-    for i in 0..8 {
-        s.nvic_iser[i] = rd(NVIC_ISER + 4 * i as u32);
+    for (i, w) in s.nvic_iser.iter_mut().enumerate() {
+        *w = rd(NVIC_ISER + 4 * i as u32);
     }
     s
 }

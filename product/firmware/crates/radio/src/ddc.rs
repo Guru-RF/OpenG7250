@@ -168,6 +168,11 @@ pub struct Ddc0 {
     /// (the stream status comes from the live session), so no packet is packed for nobody (the
     /// ddc0_path test of 0132). The skips at a host's command or at a key frame are not counted.
     lost_packets: u64,
+    /// DDC0 data lost since the last status packet took it (byte 30 bit [0], B11.7): set by
+    /// [`Ddc0::pass`], taken by [`Ddc0::take_overrun`], and cleared at a session end, so that a
+    /// loss of one session never shows in the next session's first status packet (B11.7, B2.7;
+    /// fw-m4's F1).
+    overrun: bool,
 }
 
 impl Default for Ddc0 {
@@ -178,7 +183,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0 }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -327,6 +332,8 @@ impl Ddc0 {
         use crate::session::Event;
         if let Event::Ended { .. } = *e {
             self.packer.reset();
+            // A loss of the ended session is not the next session's (fw-m4's F1).
+            self.overrun = false;
         }
         // The 1035 counter as B2.7 says (Event::restarts_counters).
         if e.restarts_counters() {
@@ -434,7 +441,14 @@ impl Ddc0 {
             self.dropped_seen = dropped;
             lost = true;
         }
+        self.overrun |= lost;
         lost
+    }
+
+    /// Byte 30 bit [0] of the next status packet (B11.7): DDC0 data lost since the last one,
+    /// taken (cleared) by that packet. A session end clears it ([`Ddc0::session_event`]).
+    pub fn take_overrun(&mut self) -> bool {
+        core::mem::take(&mut self.overrun)
     }
 }
 

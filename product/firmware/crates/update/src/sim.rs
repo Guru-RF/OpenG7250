@@ -109,7 +109,7 @@ impl FlashIo for Sim {
         *e == SimErr::Ecc
     }
     fn program(&mut self, addr: u32, data: &[u8]) -> Result<(), SimErr> {
-        if addr % FLASH_WORD != 0 || data.len() % FLASH_WORD as usize != 0 || !APPLICATION_AREA.contains_span(addr, data.len() as u32) {
+        if !addr.is_multiple_of(FLASH_WORD) || !data.len().is_multiple_of(FLASH_WORD as usize) || !APPLICATION_AREA.contains_span(addr, data.len() as u32) {
             return Err(SimErr::Rule("alignment or range"));
         }
         for (i, w) in data.chunks(FLASH_WORD as usize).enumerate() {
@@ -132,7 +132,7 @@ impl FlashIo for Sim {
         Ok(())
     }
     fn erase_sector(&mut self, addr: u32) -> Result<(), SimErr> {
-        if (addr - APPLICATION_AREA.start) % SECTOR_SIZE != 0 || !APPLICATION_AREA.contains_span(addr, SECTOR_SIZE) {
+        if !(addr - APPLICATION_AREA.start).is_multiple_of(SECTOR_SIZE) || !APPLICATION_AREA.contains_span(addr, SECTOR_SIZE) {
             return Err(SimErr::Rule("erase not a sector of the application area"));
         }
         let o = (addr - APPLICATION_AREA.start) as usize;

@@ -183,8 +183,20 @@ $tool first-install "$out/g7250-first-install.bin" "$out/g7250-boot.bin" "$out/g
 python3 board/check-no-test-text.py "$out/g7250-first-install.bin"
 # Update packages, one per slot (A1.8; 0043): Table M-4 header, then the sealed image.
 # Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
-$tool package app-a "$out/g7250-app-a.bin" "$out"
-$tool package app-b "$out/g7250-app-b.bin" "$out"
+# Each package's name as the tool that wrote it prints it ("<dir>/<name>: package, ..."), for the
+# explicit list of release files below (SHA256SUMS; no glob takes a stray file in).
+# The tool's own lines stay in the build log (fw-m2's R2 on b190eb39).
+said_a=$($tool package app-a "$out/g7250-app-a.bin" "$out")
+echo "$said_a"
+said_b=$($tool package app-b "$out/g7250-app-b.bin" "$out")
+echo "$said_b"
+pkg_a=$(echo "$said_a" | sed -n 's#^.*/\(g7250-[0-9.]*-slot-a\.g7pk\): package,.*$#\1#p')
+pkg_b=$(echo "$said_b" | sed -n 's#^.*/\(g7250-[0-9.]*-slot-b\.g7pk\): package,.*$#\1#p')
+if [ -z "$pkg_a" ] || [ -z "$pkg_b" ] || [ ! -f "$out/$pkg_a" ] || [ ! -f "$out/$pkg_b" ]; then
+  echo "g7250-imgtool package: no package name read back (slot A '$pkg_a', slot B '$pkg_b')" >&2
+  exit 1
+fi
+echo "packages: $pkg_a, $pkg_b"
 # The store map of this build, next to its packages (0104 point 1): for the
 # emulator's fixtures only; the radio never reads it.
 cargo run --quiet -p g7250-store --example store_map > "$out/g7250-store-map.txt"
@@ -523,10 +535,31 @@ if grep -q "emu_ddc0_build" "$out/BUILD.txt"; then
   echo "$out/BUILD.txt: carries the emulator DDC0 marker" >&2
   exit 1
 fi
-(cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg f1/g7250-f1.elf > SHA256SUMS)
+# The product image check once more, on every image of out/ as it now is, right before its sums:
+# a step after the first check (line "no test-build text" above, the test and measurement builds)
+# that wrote into out/ would be caught here (openg7250, 10 Dec; G2 of the emu-keys path review).
+echo "== product image check, again, on out/ before its SHA256SUMS"
+python3 board/check-no-test-text.py "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf" \
+  "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out/g7250-first-install.bin"
+# The release files by name, no glob (G1): a stray .bin, .g7pk or test .pkg in out/ is then not
+# listed, and the exact-contents check below fails on it. The order and the "./" forms are those
+# the globs gave, so SHA256SUMS is byte for byte what it was.
+release_files="BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf"
+release_files="$release_files ./g7250-app-a.bin ./g7250-app-b.bin ./g7250-boot.bin ./g7250-first-install.bin"
+release_files="$release_files ./$pkg_a ./$pkg_b g7250-store-map.txt"
+release_files="$release_files test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf"
+for case in bad-entry bad-hw bad-kind; do
+  for slot in a b; do
+    release_files="$release_files test/g7250-test-$case-$slot.pkg"
+  done
+done
+release_files="$release_files f1/g7250-f1.elf"
+(cd "$out" && shasum -a 256 $release_files > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
-present=$(cd "$out" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)
+# Only out/'s own SHA256SUMS is left out: a SHA256SUMS in out/test or out/f1 would be a stray
+# file and must fail here (fw-m2's R1 on b190eb39).
+present=$(cd "$out" && find . -type f ! -path ./SHA256SUMS | sed 's#^\./##' | sort)
 if [ "$listed" != "$present" ]; then
   echo "out/ and SHA256SUMS differ (listed, then present):" >&2
   echo "$listed" >&2

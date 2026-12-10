@@ -75,7 +75,7 @@ pub fn is_link_local(ip: Ip) -> bool {
 pub fn valid_mask(mask: Ip) -> bool {
     let m = u32_of(mask);
     let ones = m.leading_ones();
-    ones >= 1 && ones <= 30 && m.count_ones() == ones
+    (1..=30).contains(&ones) && m.count_ones() == ones
 }
 
 /// A usable unicast host address in its subnet.
