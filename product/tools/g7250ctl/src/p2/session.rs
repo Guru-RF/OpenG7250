@@ -299,6 +299,34 @@ pub const DROP_TAKEOVER: u8 = 4;
 pub const DRAIN_MAX: usize = 32;
 pub const DRAIN_TIME: Duration = Duration::from_millis(2);
 
+/// The radio sends no stream packet later than 100 ms after it receives the stop (B5.4, 0132);
+/// 10 ms more for the way the stop and the packet take.
+pub const STOP_BOUND: Duration = Duration::from_millis(110);
+
+/// The stream packets that came after the last stop (B5.4, 0132). None of them reaches a caller
+/// or a count of loss.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AfterStop {
+    /// Within `STOP_BOUND`: allowed, dropped without a word.
+    pub quiet: u64,
+    /// Later than `STOP_BOUND`: a radio fault, logged once per stop.
+    pub late: u64,
+    /// The first late one: its radio port and how long after the stop it was read.
+    pub first_late: Option<(u16, Duration)>,
+}
+
+/// The radio port of a stream packet (B5.4, 0132: DDC0, wideband, microphone, High Priority
+/// status). Register packets are not taken as one: on port 7250 a push cannot be told from an
+/// answer, and A2.4's notices to an old owner come after a stop too.
+fn stream_port(i: &Incoming) -> Option<u16> {
+    match i {
+        Incoming::Registers(_) => None,
+        Incoming::HpStatus(_) => Some(port::HP_STATUS),
+        Incoming::Ddc(_) => Some(port::DDC0_IQ),
+        Incoming::Other { port, .. } => Some(*port),
+    }
+}
+
 /// How long after this session's TX_ARM write a lone TX_ARM_STATE counts as its answer, not a
 /// takeover notice.
 pub const ARM_ANSWER: Duration = Duration::from_secs(1);
@@ -352,6 +380,10 @@ pub struct Session {
     buf: Vec<u8>,
     /// Datagrams taken before a due keepalive, handed on in order by recv.
     drained: std::collections::VecDeque<Incoming>,
+    /// When the last stop went out, until the next start.
+    stopped_at: Option<Instant>,
+    /// The stream packets after the last stop (0132).
+    pub after_stop: AfterStop,
 }
 
 impl Session {
@@ -381,6 +413,22 @@ impl Session {
             taken_over: false,
             buf: vec![0u8; 2048],
             drained: std::collections::VecDeque::new(),
+            stopped_at: None,
+            after_stop: AfterStop::default(),
+        }
+    }
+
+    /// A stream packet read after the stop, later than `STOP_BOUND`: a radio fault (B5.4, 0132),
+    /// logged at the first of each stop, counted, and not handed on.
+    fn late_after_stop(&mut self, radio_port: u16) {
+        let after = self.stopped_at.map_or(Duration::ZERO, |t| t.elapsed());
+        self.after_stop.late += 1;
+        if self.after_stop.first_late.is_none() {
+            self.after_stop.first_late = Some((radio_port, after));
+            eprintln!(
+                "radio fault: a stream packet from port {radio_port} came {} ms after the stop, later than the 100 ms of B5.4 (0132) and 10 ms on the way",
+                after.as_millis()
+            );
         }
     }
 
@@ -492,6 +540,17 @@ impl Session {
         // A new session numbers its High Priority packets from 1 again (B11.6a).
         self.hp_next = 1;
         self.cleared_until = None;
+        // What came after the last stop's bound and is still in the socket: a stream packet there
+        // is late (0132) and not the new session's; register packets there are the old session's.
+        if self.stopped_at.is_some() {
+            for _ in 0..1024 {
+                let Some(i) = self.waiting()? else { break };
+                if let Some(p) = stream_port(&i) {
+                    self.late_after_stop(p);
+                }
+            }
+            self.stopped_at = None;
+        }
         self.drained.clear();
         // The registers of an earlier session are not this one's: its TX_ARM_TOKEN is void (the
         // radio issues a new one at every session end; an arm with the old one gets BAD_TOKEN).
@@ -524,6 +583,13 @@ impl Session {
     /// Priority number (B11.6a). The radio applies none of its other fields (0108); sending the
     /// state in force keeps the packet honest for any reader of it, and a radio from before 0108
     /// still finds the state this host ran with at a restart.
+    ///
+    /// The radio may go on sending stream packets for up to 100 ms after it receives the stop,
+    /// and they take up to 10 ms on the way (B5.4, 0132). `stop` reads them until `STOP_BOUND`
+    /// after the stop and drops them without a word (`after_stop.quiet`): no error, nothing
+    /// handed on, nothing counted as lost. Register packets read meanwhile are kept for `recv`.
+    /// A stream packet read later (by `recv`, or still waiting at the next `start`) is a radio
+    /// fault (`after_stop.late`, logged).
     pub fn stop(&mut self) -> io::Result<()> {
         // Taken over: the session is the other host's now, and a run-clear packet would take it.
         if self.taken_over {
@@ -533,7 +599,24 @@ impl Session {
         self.hp.ptt = false;
         self.keying = false;
         self.running = false;
-        self.send_hp()
+        self.send_hp()?;
+        self.stopped_at = Some(self.last_cc);
+        self.after_stop = AfterStop::default();
+        let until = self.last_cc + STOP_BOUND;
+        let mut buf = std::mem::take(&mut self.buf);
+        let r = loop {
+            match recv_from_radio(&self.sock, self.radio, until, &mut buf) {
+                Ok(Some(i)) if stream_port(&i).is_some() => self.after_stop.quiet += 1,
+                Ok(Some(i)) => match self.take(i) {
+                    Ok(i) => self.drained.push_back(i),
+                    Err(e) => break Err(e),
+                },
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
+        self.buf = buf;
+        r
     }
 
     /// Step attenuator ADC0 in dB (High Priority byte 1443; 0101): sent at once while
@@ -694,6 +777,14 @@ impl Session {
             let r = recv_from_radio(&self.sock, self.radio, step, &mut buf);
             self.buf = buf;
             if let Some(i) = r? {
+                // After the stop's bound, a stream packet is a radio fault (0132), not data.
+                if !self.running
+                    && self.stopped_at.is_some()
+                    && let Some(p) = stream_port(&i)
+                {
+                    self.late_after_stop(p);
+                    continue;
+                }
                 return self.take(i).map(Some);
             }
         }
@@ -956,5 +1047,84 @@ mod tests {
         let mut next = 0xFFFF_FFFE;
         let seq: Vec<u32> = (0..4).map(|_| next_hp_number(&mut next)).collect();
         assert_eq!(seq, vec![0xFFFF_FFFE, 0xFFFF_FFFF, 1, 2], "after 0xFFFFFFFF comes 1 (B11.6a)");
+    }
+
+    /// A radio on loopback: its DDC0 port, and its High Priority port at the same offset, which
+    /// takes the stop.
+    fn radio_ports() -> (Radio, UdpSocket, UdpSocket) {
+        for _ in 0..100 {
+            let ddc = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let offset = ddc.local_addr().unwrap().port().wrapping_sub(port::DDC0_IQ);
+            if let Ok(hp) = UdpSocket::bind(("127.0.0.1", port::HIGH_PRIORITY.wrapping_add(offset))) {
+                return (Radio { ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), offset }, ddc, hp);
+            }
+        }
+        panic!("no free port pair");
+    }
+
+    /// A DDC0 packet with no samples (B6.4): number, 24 bits, count 0.
+    fn ddc0(seq: u32) -> Vec<u8> {
+        let mut p = vec![0u8; 16];
+        p[0..4].copy_from_slice(&seq.to_be_bytes());
+        p[12..14].copy_from_slice(&24u16.to_be_bytes());
+        p
+    }
+
+    /// The radio side: wait for the stop on the High Priority port, then send one DDC0 packet
+    /// at each of `after` (from the stop's receipt).
+    fn stream_after_stop(hp: UdpSocket, ddc: UdpSocket, to: SocketAddr, after: &'static [u64]) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            hp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut b = [0u8; 2048];
+            let (n, _) = hp.recv_from(&mut b).unwrap();
+            assert_eq!(b[4] & 1, 0, "the stop: run clear ({n} bytes)");
+            let t0 = Instant::now();
+            for (i, ms) in after.iter().enumerate() {
+                if let Some(d) = (t0 + Duration::from_millis(*ms)).checked_duration_since(Instant::now()) {
+                    std::thread::sleep(d);
+                }
+                ddc.send_to(&ddc0(1000 + i as u32), to).unwrap();
+            }
+        })
+    }
+
+    /// 0132: a stream packet 50 ms after the stop is within the bound (100 ms, 10 ms on the way)
+    /// and dropped without a word; one 150 ms after it is a radio fault, logged and counted.
+    /// Neither is handed on, so neither can count as a loss or a gap, and neither is an error.
+    #[test]
+    fn stream_packets_after_the_stop_50_ms_quiet_150_ms_a_radio_fault() {
+        let (radio, ddc, hp) = radio_ports();
+        let mut s = Session::new(UdpSocket::bind("127.0.0.1:0").unwrap(), radio);
+        let radio_side = stream_after_stop(hp, ddc, s.local_addr().unwrap(), &[50, 150]);
+        let t = Instant::now();
+        s.stop().expect("the stop and the packet 50 ms after it: no error");
+        assert!(t.elapsed() >= STOP_BOUND, "stop reads until the bound");
+        assert_eq!(s.after_stop, AfterStop { quiet: 1, late: 0, first_late: None });
+        assert!(s.drained.is_empty(), "nothing handed on");
+
+        assert_eq!(s.recv(Instant::now() + Duration::from_millis(300)).unwrap(), None, "the late packet is not data");
+        radio_side.join().unwrap();
+        assert_eq!((s.after_stop.quiet, s.after_stop.late), (1, 1));
+        let (p, after) = s.after_stop.first_late.unwrap();
+        assert_eq!(p, port::DDC0_IQ);
+        assert!(after > STOP_BOUND, "logged as late: {after:?}");
+    }
+
+    /// A late stream packet still in the socket at the next start is the old session's: counted
+    /// as a radio fault there, and never handed to the new session.
+    #[test]
+    fn a_late_stream_packet_waiting_at_the_next_start_is_not_the_new_sessions() {
+        let (radio, ddc, hp) = radio_ports();
+        let mut s = Session::new(UdpSocket::bind("127.0.0.1:0").unwrap(), radio);
+        s.setup_gap = Duration::ZERO;
+        let radio_side = stream_after_stop(hp, ddc, s.local_addr().unwrap(), &[150]);
+        s.stop().unwrap();
+        radio_side.join().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        s.start(Setup { hw_timer: true, ddc0_rate: Some(48), ddc0_hz: 7_100_000 }).unwrap();
+        assert_eq!((s.after_stop.quiet, s.after_stop.late), (0, 1));
+        assert_eq!(s.after_stop.first_late.map(|l| l.0), Some(port::DDC0_IQ));
+        assert!(s.drained.is_empty() && s.stopped_at.is_none());
+        s.running = false;
     }
 }

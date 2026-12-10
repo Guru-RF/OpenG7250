@@ -421,6 +421,14 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
   late packets each following the one before, is a counter restart (a new session or a radio
   reset, B2.7): the new number becomes the reference and the block starts again. Only bit 0 is
   called an overrun.
+- After a stop (B5.4, 0132): the radio may send stream packets for up to 100 ms after it
+  receives the stop (DDC0, High Priority status, wideband, microphone). The stop reads the
+  socket until 110 ms after it went out (10 ms on the way) and drops them without a word: no
+  error, not handed on, not counted as lost. A stream packet read later is a radio fault: the
+  first per stop is logged on stderr ("radio fault: a stream packet from port P came N ms
+  after the stop"), the rest are counted. One still waiting at the next start is not the new
+  session's. Register packets are not taken as stream packets: on port 7250 a push cannot be
+  told from an answer, and A2.4's notices to an old owner come after a stop too.
 - `p2 frontend <host> [--att DB] [--preamp on|off]` (0101; Table B7-2, Table B8-2) sets the
   receive front end in a session of its own, then shows `FRONTEND_STATE` 0x0601.
   - `--att` goes in High Priority byte 1443 (0-31 dB). Once P-RF-4 is set the radio applies
