@@ -43,8 +43,8 @@ pub fn target(name: &str) -> Option<(Kind, Range)> {
 
 /// Text that only a test or measurement build holds: board/check-no-test-text.py's MARK and
 /// FORBID list (a host test keeps the two equal). An input that holds any is refused.
-pub const NOT_RELEASE: [&[u8]; 7] =
-    [b"TEST ", b"compaction (forced)", b"measurement flag", b"RF path test", b"rf-path test", b"ATU latches written", b"measurement build:"];
+pub const NOT_RELEASE: [&[u8]; 8] =
+    [b"TEST ", b"compaction (forced)", b"measurement flag", b"RF path test", b"rf-path test", b"ATU latches written", b"measurement build:", b"emu-keys build:"];
 
 /// The first-install file (0028 Decision 1): `boot` (a sealed boot stage image) from
 /// 0x08020000, 0xFF to the end of the boot stage's sector, then `app` (a sealed slot A image).
@@ -57,6 +57,9 @@ pub fn first_install(boot: &[u8], app: &[u8]) -> Result<Vec<u8>, String> {
     let (bl, al) = (b.length as usize, a.length as usize);
     if bl > BOOT_STAGE.len() as usize || al > SLOT_A.len() as usize || BOOT_STAGE.end != SLOT_A.start {
         return Err("the images do not fit their regions".into());
+    }
+    for (what, hdr) in [("boot stage", &b), ("slot A", &a)] {
+        not_a_test_image(what, hdr)?;
     }
     for (what, img, n) in [("boot stage", boot, bl), ("slot A", app, al)] {
         if img.len() != n {
@@ -73,6 +76,15 @@ pub fn first_install(boot: &[u8], app: &[u8]) -> Result<Vec<u8>, String> {
     out[..bl].copy_from_slice(boot);
     out.extend_from_slice(app);
     Ok(out)
+}
+
+/// An image whose header marks it a test image (`header::MARK_TEST_IMAGE`: the emulator keying
+/// build, 0129 (a) item 2) is never a first install or a package (fw's note on B4).
+pub fn not_a_test_image(what: &str, hdr: &header::Header) -> Result<(), String> {
+    if hdr.test_image() {
+        return Err(format!("{what}: its header marks it a test image (marks {:#04x}): not a release image", hdr.marks));
+    }
+    Ok(())
 }
 
 /// RAM the images may use (AXI SRAM, board/*/memory*.x).
@@ -263,6 +275,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 return Err("a package carries an application image".into());
             }
             let hdr = header::validate(&file, kind, region, RAM).map_err(|e| format!("{path}: {e:?}"))?;
+            not_a_test_image(path, &hdr)?;
             let b = package(&file[..hdr.length as usize], hdr.fw_version, region);
             let out = &format!("{dir}/{}", package_name(hdr.fw_version, region));
             std::fs::write(out, &b).map_err(|e| format!("{out}: {e}"))?;
@@ -357,6 +370,39 @@ mod tests {
 
     fn sealed(kind: Kind, region: Range, n: usize, fill: u8) -> Vec<u8> {
         sealed_rev(kind, region, n, fill, "test", b"")
+    }
+
+    /// As [`sealed`], with header marks.
+    fn sealed_marked(kind: Kind, region: Range, n: usize, fill: u8, marks: u8) -> Vec<u8> {
+        let mut b = sealed(kind, region, n, fill);
+        b[g7250_layout::HEADER_OFFSET as usize + 30] = marks;
+        header::seal(&mut b).unwrap();
+        b
+    }
+
+    #[test]
+    fn a_test_marked_image_is_never_a_first_install_or_a_package_and_the_crc_covers_the_mark_0129() {
+        let boot = sealed(Kind::BootStage, BOOT_STAGE, 3000, 0x11);
+        let app = sealed(Kind::Application, SLOT_A, 5000, 0x22);
+        assert!(first_install(&boot, &app).is_ok());
+        let marked_app = sealed_marked(Kind::Application, SLOT_A, 5000, 0x22, header::MARK_TEST_IMAGE);
+        let marked_boot = sealed_marked(Kind::BootStage, BOOT_STAGE, 3000, 0x11, header::MARK_TEST_IMAGE);
+        let e = first_install(&boot, &marked_app).unwrap_err();
+        assert!(e.contains("slot A") && e.contains("test image"), "{e}");
+        let e = first_install(&marked_boot, &app).unwrap_err();
+        assert!(e.contains("boot stage") && e.contains("test image"), "{e}");
+        let h = header::validate(&marked_app, Kind::Application, SLOT_A, RAM).unwrap();
+        assert!(h.test_image() && not_a_test_image("x", &h).is_err());
+        assert!(not_a_test_image("x", &header::validate(&app, Kind::Application, SLOT_A, RAM).unwrap()).is_ok());
+        // The image CRC covers the marks byte: clearing it after sealing breaks the image.
+        let mut cleared = marked_app.clone();
+        cleared[g7250_layout::HEADER_OFFSET as usize + 30] = 0;
+        assert_eq!(header::validate(&cleared, Kind::Application, SLOT_A, RAM).unwrap_err(), header::Invalid::BadCrc);
+        // to_bytes and parse carry it.
+        let hb = header::to_bytes(&Header::unsealed(Kind::Application, SLOT_A.start, 1, false, "r").with_marks(header::MARK_TEST_IMAGE));
+        assert_eq!(hb[30], header::MARK_TEST_IMAGE);
+        assert!(Header::parse(&hb).unwrap().test_image());
+        assert_eq!(Header::unsealed(Kind::Application, SLOT_A.start, 1, false, "r").marks, 0, "unmarked unless the build marks it");
     }
 
     #[test]

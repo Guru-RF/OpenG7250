@@ -174,10 +174,10 @@ fn only_the_key_path_calls_the_rf_hooks() {
     // and atu_recall do not; they are called only by g7250_safety::keypath, between a successful
     // key and the unkey (atu_recall at the key, after the permit). drive_level (M4 S2-3) is given
     // just before a key, after the permit, and at every keyed pass; relay_state (S2-5) when the
-    // key path commands the relays; key_timing (S2-4) just before a key, after the permit; unkey_poll (F3) at every pass. Any other caller would bypass
+    // key path commands the relays; key_timing (S2-4) just before a key, after the permit; unkey_poll (F3) at every pass; key_pending (fw's F2) after a key that answered false. Any other caller would bypass
     // the key path. Every method of the Keyer trait is in the list, so a new hook cannot go
     // unscanned (fw-m2's audit of bc2f62f, A5).
-    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll"];
+    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll", "key_pending"];
     let keypath = std::fs::read_to_string(firmware_root().join("crates/safety/src/keypath.rs")).unwrap();
     let start = keypath.find("pub trait Keyer").expect("the Keyer trait");
     let body = &keypath[start..start + keypath[start..].find("\n}\n").expect("the end of the Keyer trait")];
@@ -721,7 +721,8 @@ fn a_measurement_build_reads_non_zero_in_discovery_byte_23_whatever_fw_beta() {
     // (proto discovery.rs), set once, in main.rs: a release with FW_BETA false must still give a
     // measurement build a non-zero byte 23.
     let src = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
-    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\"),"), "byte 23 from FW_BETA or the measurement feature");
+    // The emulator keying build too (0129 (a) item 2: a host shows which build runs).
+    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\") || cfg!(feature = \"emu-keys\"),"), "byte 23 from FW_BETA, the measurement feature or the emulator keying build");
     assert_eq!(src.matches("discovery::Identity {").count(), 1, "one discovery identity");
     for e in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
         let f = e.unwrap().path();
@@ -1160,8 +1161,8 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
     let key = main_rs.find("fnkey(&mutself,permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
     let body = &main_rs[key..];
-    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
-    let run = body.find("run_key(").expect("the key sequence");
+    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).set(g7250_safety::keyseq::KeyRun::new()));ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
+    let run = body.find("run.start(&g7250_safety::keyseq::IN_FORCE,").expect("the key sequence");
     assert!(check < run, "the identity is checked before the key sequence");
     assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 2, "read by the key path and by relay_state");
     // Gate review 32, W1: relay_state writes chain A's simulated frame (SPI1 and PA11) only after
@@ -1178,7 +1179,7 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
             }
         }
         if code.contains("emu_keys::") && path.contains("board/") {
-            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/emu_keys.rs"), "{} uses the emulator keying build's guard: {code}", f.display());
+            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/emu_keys.rs") || path.ends_with("board/common/src/emulator.rs"), "{} uses the emulator keying build's guard: {code}", f.display());
         }
     }
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
@@ -1201,7 +1202,11 @@ fn release_and_measurement_builds_keep_both_main_rs_locks_only_emu_keys_replaces
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]const_:()=assert!(EMU_KEYS_KEY_PATH_CHECKS_IDENTITY&&g7250_safety::freeze::build_holds_its_part()&&g7250_safety::keyseq::IN_FORCE.complete(),"), "emu-keys's own assertion");
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]constEMU_KEYS_KEY_PATH_CHECKS_IDENTITY:bool=true;"));
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word())"), "and the check it names is in BoardRf::key");
-    assert!(main_rs.contains("g7250_safety::keyseq::run_key(&g7250_safety::keyseq::IN_FORCE,"), "the board keys with the facts in force");
+    assert!(main_rs.contains("run.start(&g7250_safety::keyseq::IN_FORCE,timing.as_ref(),&mutBoardSequence,"), "the board keys with the facts in force");
+    // fw-m2's N2: the HIS's RX-attenuator fact cannot land while TrAndRxAttenuator writes no chain B
+    // frame (an unconditional assertion, in every build).
+    let at = main_rs.find("const_:()=assert!(g7250_safety::keyseq::FACTS.rx_attenuator_tx.is_none(),").expect("the N2 assertion");
+    assert!(!main_rs[..at].ends_with(")]"), "the N2 assertion is not behind a cfg");
     // The safety crate: IN_FORCE is the HIS's FACTS outside emu-keys.
     let facts: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/facts_in_force.rs")).unwrap().split_whitespace().collect();
     assert!(facts.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstIN_FORCE:PinFacts=crate::keyseq::FACTS;"));
@@ -1209,4 +1214,48 @@ fn release_and_measurement_builds_keep_both_main_rs_locks_only_emu_keys_replaces
     assert!(keyseq.contains("pubusecrate::facts_in_force::IN_FORCE;"));
     let freeze: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/freeze.rs")).unwrap().split_whitespace().collect();
     assert!(freeze.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstBUILD_HOLDS:&[&str]=&[];"), "a release holds no part of the rule");
+}
+
+#[test]
+fn only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_start_0129() {
+    // 0129 (a) item 2: the emulator keying build's image header marks it a test image, and its
+    // start log names it. The mark is set at compile time from the feature alone (IMAGE_MARKS), the
+    // boot stage never sets it, and only the header, the image tool and the app name it.
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(main_rs.contains("constIMAGE_MARKS:u8=ifcfg!(feature=\"emu-keys\"){header::MARK_TEST_IMAGE}else{0};"), "the mark from the feature alone");
+    assert!(main_rs.contains(".with_marks(IMAGE_MARKS),"), "the app's header carries it");
+    let boot: String = std::fs::read_to_string(firmware_root().join("board/boot/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(!boot.contains("with_marks") && !boot.contains("MARK_TEST_IMAGE"), "the boot stage is never a test image");
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        // Host test files may mark synthetic images (crates/update/src/tests.rs).
+        if (code.contains("MARK_TEST_IMAGE") || code.contains("with_marks(")) && !path.ends_with("/tests.rs") {
+            assert!(path.ends_with("crates/layout/src/header.rs") || path.ends_with("board/app/src/main.rs"), "{} marks an image: {code}", f.display());
+        }
+    }
+    let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("#[cfg(feature=\"emu-keys\")]{println!(\"app:TESTemu-keysbuild:"), "the start line, printed");
+    assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-keysbuild:"), "and logged");
+}
+
+#[test]
+fn the_boot_stage_and_the_update_path_refuse_a_test_image_without_the_emulator_identity_0129() {
+    // 0129 (a) item 2: "the boot and update paths refuse it outside the emulator where they can".
+    // Every start, verify and judgement of an application slot goes through image::check_for with
+    // the identity read now (g7250_board::emulator::present); image::check alone remains only for
+    // the boot stage's own version (mgmt_init.rs).
+    let raw = |p: &str| -> String { std::fs::read_to_string(firmware_root().join(p)).unwrap().split_whitespace().collect() };
+    assert!(raw("board/boot/src/main.rs").contains("image::check_for(&mutio,Kind::Application,s.range(),APP_RAM,&mutsafe::boot_poll,g7250_board::emulator::present);"), "the boot stage asks only for a marked image (gate review 39, N1)");
+    let upd = raw("board/app/src/update.rs");
+    assert!(upd.contains("image::check_for(&mutio,ImageKind::Application,other.range(),APP_RAM,&mut||{},g7250_board::emulator::present);"));
+    assert!(upd.contains("on_emulator:g7250_board::emulator::present}"), "a function, called only for a marked image");
+    assert!(raw("crates/update/src/stage.rs").contains("image::check_for(io,header::Kind::Application,other.range(),run.app_ram,&mut||{},run.on_emulator)"));
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("image::check(") && !path.contains("crates/update/src") {
+            assert!(path.ends_with("board/app/src/mgmt_init.rs") && code.contains("ImageKind::BootStage"), "{} checks an application image without check_for: {code}", f.display());
+        }
+    }
+    let em = raw("board/common/src/emulator.rs");
+    assert!(em.contains("g7250_safety::emu_keys::may_key(w)"), "the identity judged by the one host-tested rule");
 }

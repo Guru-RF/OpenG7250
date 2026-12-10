@@ -232,12 +232,40 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
   the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
   Reached only with complete pin facts: never in a release or measurement build.
+- The emulator keying images (0129 (a); coordinator, 10 Dec): `build.sh --emu-keys-image` (or
+  G7250_EMU_KEYS_IMAGE=1) writes out-emu-keys/: both slots, a merged boot-plus-slot-A ELF for
+  the emulator, BUILD.txt (`emu_keys_build: true`) and its own SHA256SUMS, after the image checks
+  of out/ and the product text check refusing each; never in out/ or its SHA256SUMS (out/BUILD.txt
+  is checked for the marker), reproducible with --repro.
+- The boot stage and the update path refuse a test-marked image without the emulator's identity
+  (0129 (a) item 2; S2-6, step B5): `g7250_update::image::check_for` (the A1.8 check, then
+  `Check::TestImage`, log word `test-image`) at every start (boot stage), verify (`Running::
+  on_emulator`) and judgement of the other slot, the identity read by `g7250_board::emulator::
+  present` (HIS 10: 0 on the Main). `g7250_safety::emu_keys` is in every build for this. A
+  release image carries no mark, so their answers are unchanged.
+- The emulator keying build's marks (0129 (a) item 2; S2-6, step B4): header byte 30 `marks`, bit 0
+  `MARK_TEST_IMAGE`, set at compile time by the emu-keys app alone (`IMAGE_MARKS`; the image CRC
+  covers it); g7250-imgtool refuses a marked image for a first install and a package
+  (`not_a_test_image`); its start line "TEST emu-keys build: ..." is printed and logged once, and
+  "emu-keys build:" joins `NOT_RELEASE` and check-no-test-text.py's FORBID; discovery byte 23 is
+  set as for a measurement build. build.sh checks the emu-keys image is refused, by text and by
+  its mark, in its own target dir.
+- The key sequence over passes (fw's F2 on 70b03154, fw-m2's B-2; as the unkey since F3):
+  `keyseq::KeyRun` takes the checks, `pins_out`, `BiasAndChainA` and `TrAndRxAttenuator` at once
+  and the rest once the settle (`key_settle_us`) has passed, at a later pass; the net task never
+  spins, so it reads port 1027 (B2.3, 0054) and the other tasks run. `Keyer::key_pending` tells
+  the key path; it keeps the edge (`key_wait`), the core keeping the transmission, `TX_STATE`
+  bit 0 clear, and at each pass (`poll_relays`) asks the core again (the request still asserted,
+  the key rule holding) and the board goes on; a release, a refusal, an unkey or a drop gives it
+  up and the board unkeys at once (RF never came on). `run_key` is `KeyRun` at once.
 - The A3.9a key steps (S2-6; coordinator, 10 Dec), for every build, reached only with complete
   pin facts (`keyseq::IN_FORCE`; a release's and a measurement build's are incomplete, so
   `run_key` takes no step and nothing moves): `BiasAndChainA` writes the bias channels 0 while
-  PB14 is low, then PB14 high and PA10 low (`keyseq::key_level_writes`), then chain A's frame
-  with bit 7 set (`ChainALatch::key_frame`); `TrAndRxAttenuator` the T/R lines at their TX
-  levels; `Settle` waits `keyseq::key_settle_us`; `Send`, `RfDelay` and the transmit enable go
+  PB14 is low, then PB14 high and PA10 low (`keyseq::key_level_writes`), chain A still holding
+  the relays' TX frame with bit 7 clear; `TrAndRxAttenuator` moves the T/R elements together
+  (coordinator, 10 Dec): the T/R lines at their TX levels, then chain A's frame with bit 7 set
+  (`ChainALatch::key_frame`; PA11 and chain A moved to this step in `keyseq::key_moves`); a
+  compile-time assertion keeps the HIS's RX-attenuator fact from landing without chain B's write; `Settle` waits `keyseq::key_settle_us`; `Send`, `RfDelay` and the transmit enable go
   through the FPGA, no-ops logged in emu-keys (the gate closed; SEND on the FPGA), with no path
   elsewhere; `Rf` writes the drive first. After a key reached its bias step, the unkey's
   `TrBiasChainABack` writes the bias channels 0 and chain A's frame with bit 7 clear. In emu-keys

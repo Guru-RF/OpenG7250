@@ -29,16 +29,25 @@ cd "$here"
 # SHA256SUMS (docs/radio-day-build.md section 4). No image with the boot stage and no update
 # package: route (a1) of the spec's checklist 4.5 writes only the running slot's range over SWD.
 # out/ and its SHA256SUMS stay the same with or without it.
+#
+# --emu-keys-image (also G7250_EMU_KEYS_IMAGE=1): besides out/, the emulator keying build (0129
+# (a); never a release, never in out/ or its SHA256SUMS) for both slots in out-emu-keys/, with a
+# merged boot-plus-slot-A ELF for the emulator, its own BUILD.txt (marker emu_keys_build: true)
+# and its own SHA256SUMS: the image checks of out/ on both, each refused as a product image (TEST
+# text) and for a first install (its header mark). Reproducible as out/ (--repro).
 repro=0
 for a in "$@"; do
   case "$a" in
     --repro) repro=1 ;;
     --measurement-image) G7250_MEASUREMENT_IMAGE=1 ;;
-    *) echo "build.sh: unknown argument $a (--repro, --measurement-image)" >&2; exit 2 ;;
+    --emu-keys-image) G7250_EMU_KEYS_IMAGE=1 ;;
+    *) echo "build.sh: unknown argument $a (--repro, --measurement-image, --emu-keys-image)" >&2; exit 2 ;;
   esac
 done
 G7250_MEASUREMENT_IMAGE=${G7250_MEASUREMENT_IMAGE:-0}
 export G7250_MEASUREMENT_IMAGE
+G7250_EMU_KEYS_IMAGE=${G7250_EMU_KEYS_IMAGE:-0}
+export G7250_EMU_KEYS_IMAGE
 if [ "$repro" = 1 ]; then
   if [ -n "$(git status --porcelain --untracked-files=no -- . 2>/dev/null)" ]; then
     echo "build.sh --repro builds the committed tree: commit or stash the changes to tracked files in $here first" >&2
@@ -59,12 +68,16 @@ if [ "$repro" = 1 ]; then
   echo "== --repro: building $rev in $dir"
   # The copy has no .git: the revision comes from here.
   G7250_REV="$rev" G7250_REPRO=1 sh "$dir/${prefix}build.sh"
-  rm -rf "$here/out" "$here/out-measurement"
+  rm -rf "$here/out" "$here/out-measurement" "$here/out-emu-keys"
   cp -R "$dir/${prefix}out" "$here/out"
   echo "== --repro: out/ copied back to $here/out"
   if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
     cp -R "$dir/${prefix}out-measurement" "$here/out-measurement"
     echo "== --repro: out-measurement/ copied back to $here/out-measurement"
+  fi
+  if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
+    cp -R "$dir/${prefix}out-emu-keys" "$here/out-emu-keys"
+    echo "== --repro: out-emu-keys/ copied back to $here/out-emu-keys"
   fi
   exit 0
 fi
@@ -183,6 +196,79 @@ echo "== check build: the emulator keying build (0129 (a); never a release, noth
 # Simulated board values and pin facts; keys only with the emulator's identity present. Built as
 # a check only, in its own target dir; no image of it goes into out/ or SHA256SUMS.
 (cd board && cargo build --release -p g7250-app --features emu-keys --target-dir target/emu-keys)
+# Its image carries the TEST mark and its start line (0129 (a) item 2), and its header marks it a
+# test image: the product text check refuses it, and the first-install tool refuses it for its
+# header mark. Sealed in its own target dir; nothing of it goes into out/.
+ek=board/target/emu-keys/thumbv7em-none-eabihf/release/g7250-app
+python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$ek"
+$tool seal app-a "$ek" --bin "$ek.bin"
+if $tool first-install "$ek.fi" "$out/g7250-boot.bin" "$ek.bin" > "$ek.fi.txt" 2>&1; then
+  echo "the first-install tool takes the test-marked image" >&2
+  exit 1
+fi
+if ! grep -q "marks it a test image" "$ek.fi.txt"; then
+  cat "$ek.fi.txt" >&2
+  echo "the first-install tool refused the test-marked image for another reason than its header mark" >&2
+  exit 1
+fi
+rm -f "$ek.fi" "$ek.fi.txt"
+echo "emu-keys: its image is marked a test image and refused for a first install, as expected"
+eout="$here/out-emu-keys"
+rm -rf "$eout"
+if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
+  echo "== emulator keying images (0129 (a); never a release): out-emu-keys/, both slots"
+  mkdir -p "$eout"
+  (cd board && cargo build --release -p g7250-app --features emu-keys,slot-b --target-dir target/emu-keys-slot-b)
+  na=g7250-app-a-emu-keys
+  nb=g7250-app-b-emu-keys
+  ea="$eout/$na.elf"
+  eb="$eout/$nb.elf"
+  cp "$ek" "$ea"
+  cp board/target/emu-keys-slot-b/thumbv7em-none-eabihf/release/g7250-app "$eb"
+  cp "$out/g7250-boot.elf" "$eout/g7250-boot.elf"
+  sh board/check-ramfunc.sh "$ea"
+  sh board/check-ramfunc.sh "$eb"
+  python3 board/check-faultmask.py "$eout/g7250-boot.elf" "$ea" "$eb"
+  python3 board/check-kept-ram.py "$eout/g7250-boot.elf" "$ea" "$eb"
+  python3 board/check-stack.py "$eout/g7250-boot.elf" "$ea" "$eb"
+  python3 board/check-dtcm.py 12288 "$ea" "$eb"
+  python3 board/check-fault-vectors.py "$eout/g7250-boot.elf" "$ea" "$eb"
+  python3 board/check-safe-margin.py --reset "$eout/g7250-boot.elf" --fault "$eout/g7250-boot.elf" "$ea" "$eb"
+  # The product check refuses each (the TEST mark and "emu-keys build:"): never taken for a
+  # product image.
+  for m in "$ea" "$eb"; do
+    if python3 board/check-no-test-text.py "$m" > "$eout/no-test-text.txt" 2>&1; then
+      echo "$m: the product image check takes the emulator keying image" >&2
+      exit 1
+    fi
+    echo "check-no-test-text: $(basename "$m") is refused as a product image, as expected"
+  done
+  rm -f "$eout/no-test-text.txt"
+  $tool seal app-a "$ea" --bin "$eout/$na.bin"
+  $tool seal app-b "$eb" --bin "$eout/$nb.bin"
+  $tool check app-a "$ea"
+  $tool check app-b "$eb"
+  # Boot stage plus slot A, for the emulator (as test/g7250-compact.elf).
+  $tool merge "$eout/g7250-emu.elf" "$eout/g7250-boot.elf" "$ea"
+  (cd "$eout" && python3 "$here/board/check-size.py" boot g7250-boot.elf app "$na.elf" app "$nb.elf" > size.txt) || { cat "$eout/size.txt"; exit 1; }
+  cat "$eout/size.txt"
+  {
+    echo "G7250 EMULATOR KEYING images (0129 (a)): never a release, never on a radio. Simulated board"
+    echo "values (the reference model's, tb/v1.1 7e7ea26) and pin facts; key only with the emulator's"
+    echo "identity present; the header marks them test images, which the boot stage, the update path and"
+    echo "the first-install tool refuse off the emulator."
+    echo "emu_keys_build: true"
+    echo "revision:  $G7250_REV"
+    echo "built in:  $here"
+    echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
+    echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
+  } > "$eout/BUILD.txt"
+  if ! grep -qx "emu_keys_build: true" "$eout/BUILD.txt"; then
+    echo "$eout/BUILD.txt: no marker" >&2
+    exit 1
+  fi
+  (cd "$eout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf g7250-emu.elf "$na.elf" "$na.bin" "$nb.elf" "$nb.bin" > SHA256SUMS)
+fi
 
 echo "== check build: the emulator DDC0 build (0134 (a); never a release, nothing of it in out/)"
 # The emulator bus permit only while the emulator's identity is present, read in the bus path; the
@@ -339,6 +425,12 @@ if grep -q "measurement_build" "$out/BUILD.txt"; then
   echo "$out/BUILD.txt: carries the measurement marker" >&2
   exit 1
 fi
+# Nor the emulator keying build's (0129 (a); out-emu-keys/ does).
+mk=emu_keys_build
+if grep -q "$mk" "$out/BUILD.txt"; then
+  echo "$out/BUILD.txt: carries the emulator keying marker" >&2
+  exit 1
+fi
 (cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg f1/g7250-f1.elf > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
@@ -355,4 +447,8 @@ cat "$out/SHA256SUMS"
 if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
   echo "== out-measurement/ (never a release)"
   cat "$mout/SHA256SUMS"
+fi
+if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
+  echo "== out-emu-keys/ (never a release, never on a radio)"
+  cat "$eout/SHA256SUMS"
 fi

@@ -123,7 +123,8 @@ fn main() -> ! {
             return ok;
         }
         let mut io = RawFlash::new(Writer::BootStage);
-        let r = image::check(&mut io, Kind::Application, s.range(), APP_RAM, &mut safe::boot_poll);
+        // A test-marked image starts only with the emulator's identity present (0129 (a) item 2).
+        let r = image::check_for(&mut io, Kind::Application, s.range(), APP_RAM, &mut safe::boot_poll, g7250_board::emulator::present);
         if let Err(e) = r {
             note(format_args!("boot: slot {} refused: {}", slot_name(s), e.word()));
         }

@@ -26,10 +26,9 @@ pub mod counters;
 pub mod cw;
 pub mod drive;
 pub mod facts_in_force;
-/// The emulator keying build's guard (0129 (a)): that build and the host tests only. The emulator
-/// DDC0 build (0134 (a), feature emulator-fpga-bus) reads the same identity in the bus path
-/// (fpga_gate::permit).
-#[cfg(any(test, feature = "emu-keys", feature = "emulator-fpga-bus"))]
+/// The emulator keying build's guard (0129 (a)), and the emulator's identity, which the boot stage
+/// and the update path read in every build to refuse a test-marked image without it. The emulator
+/// DDC0 build (0134 (a)) reads the same identity in the bus path (fpga_gate::permit).
 pub mod emu_keys;
 pub mod f1;
 pub mod kept;
