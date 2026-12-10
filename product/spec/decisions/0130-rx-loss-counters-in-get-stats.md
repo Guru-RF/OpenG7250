@@ -43,6 +43,11 @@ The places the spec has:
    packets skipped and `rx_late` by the late reads; a retune or rate change while running raises
    neither (B11.7, T-B11-05, T-B11-17).
 
+Note (2026-12-10, fw-m4's question on 78623d8f): "B11.7's loss rule" in item 1 covers both of
+B11.7's unintended RX losses that set byte 30 bit [0]: a DDC0 packet dropped whole at a full
+CH394Q transmit buffer, and the skip for samples lost before packing. `rx_lost` counts the packets
+of both; Table M-6's row says so.
+
 ## Alternatives considered
 
 - (b) A register in Table B8-2, read and pushed on change: heavier, and a push per loss adds
