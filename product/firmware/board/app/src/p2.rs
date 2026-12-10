@@ -856,6 +856,15 @@ impl P2 {
         if self.session.discard_short(kind, p) {
             return;
         }
+        // B5.8: a packet on a link that is down (or below 100 Mbit/s) first ends the running
+        // session, before the High Priority order filter or anything else acts on it (fw-m4 on
+        // 73a5ed6f: after a CH394 reset the first pass read the owner's packet before its tick,
+        // with the session still running). Session::on_cnc ends it too, for its own callers.
+        if !self.link_ok {
+            if let Some(e) = self.session.end_on_link_down() {
+                self.events(chip, &[e], now);
+            }
+        }
         let first_general = kind == CnC::General && self.session.owner() == Some(from);
         // The owner's High Priority packet while its session runs, before the session layer
         // (session::hp_before_session; B11.6a, B5.6; 0108 (a)): a stop goes through the order
