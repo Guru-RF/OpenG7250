@@ -56,3 +56,31 @@ if it comes from the RE.
 **Not passed as is. Change L1 to L6, with L3 through the HIS first if it is
 RE-derived. Then it can go to the product side; a diff check of the edited
 text is enough.**
+
+## emu's own request, the same text
+
+On 2026-12-10 openg7250-emu asked for the same review. Its file
+`re/emu/.private/to-fw/emu-answers-ddc0-fw-m4.md` is byte-for-byte the text
+reviewed above (`diff` against `.work/clean-room/r36/`). The findings L1 to
+L6 stand. Answers to emu's four points:
+
+1. **Clean-room:** L1 to L6 above. One correction to emu's note: the
+   big-endian sample order is HIS 80 MEDIUM, not "HYPOTHESIS where HIS 80
+   says not known" (L6). The newest block after a late read is rightly the
+   model's choice, with F4-Q6 not known.
+2. **Names:**
+   - PE8–PE10, D0–D7, STB, CMD and DRDY are HIS 80's names. INT# is HIS 40's
+     (PC13). Port 1035 is the spec's DDC0 port. All fine.
+   - TX_FSR is not in HIS 40. It is the W5500 name of a public datasheet
+     register, so it is not an RE fact. For fw, who reads HIS 40 and
+     CH394DS1, write it as the CH394's Sn_TX_FS (0x0020, CH394DS1 V1.2 §7.2,
+     p19). That is nit **L7**.
+3. **D.18:** the wording is right. HIS 80 F4-Q7 has the EXTI pending
+   register as one bit per line (VERIFIED). Renode's latch is the model, and
+   "not yet checked with DDC0" is stated.
+4. **E.21:** the reason is about the emulator alone (fixed instruction rate,
+   no pipeline, no wait states, no interrupt-entry cost). It makes no claim
+   about the chip. It passes.
+
+**Not cleared as is: L1 to L6, and nit L7. A diff check of the edited text
+is enough.**
