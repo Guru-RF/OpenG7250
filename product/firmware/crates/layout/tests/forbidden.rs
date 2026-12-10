@@ -879,6 +879,33 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
     }
 }
 
+/// fw-m4's R1 note (coordinator, 10 Dec): the bus path does no u64 divide and switches D0-D7 with
+/// one MODER read-modify-write each way. board/app/src/fpga.rs waits only the permit's cycle
+/// counts (`BusPermit::waits`, worked out with the permit's constant), and `drive` and `release`
+/// each change GPIOE's MODER once, through fpga_gate's masks (host-tested on all 32 bits). The
+/// core clock the counts use is the board's: fpga_gate's CORE_HZ equals board/common's HSI_HZ.
+#[test]
+fn the_fpga_bus_waits_the_permits_cycles_and_switches_d0_d7_together() {
+    let code: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/fpga.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    for no in ["u64", "1_000_000_000", "wait_ns(", "CPU_HZ"] {
+        assert!(!code.contains(no), "fpga.rs works a wait out at run time ({no})");
+    }
+    let body = |f: &str| {
+        let at = code.find(f).unwrap_or_else(|| panic!("{f} in fpga.rs"));
+        let rest = &code[at..];
+        &rest[..rest[f.len()..].find("fn").map_or(rest.len(), |e| e + f.len())]
+    };
+    let d = body("fndrive(&self,byte:u8){");
+    assert_eq!(d.matches("moder().modify(").count(), 1, "drive: one MODER write");
+    assert!(d.contains("g.moder().modify(|w|w.0=moder_d0_d7_out(w.0));"), "drive: D0-D7 out together");
+    let r = body("fnrelease(&self){");
+    assert_eq!(r.matches("moder().modify(").count(), 1, "release: one MODER write");
+    assert!(r.contains("g.moder().modify(|w|w.0=moder_d0_d7_in(w.0));"), "release: D0-D7 in together");
+    let gate = std::fs::read_to_string(firmware_root().join("crates/safety/src/fpga_gate.rs")).unwrap();
+    let console = std::fs::read_to_string(firmware_root().join("board/common/src/console.rs")).unwrap();
+    assert!(gate.contains("pub const CORE_HZ: u32 = 64_000_000;") && console.contains("pub const HSI_HZ: u32 = 64_000_000;"), "the waits count the board's core clock");
+}
+
 /// Spec b7d6d47: a ring overflow is never the key or unkey sequence's planned discard, so the
 /// sequences leave no mark for the DDC0 ring: 87b176a3's mark (its function, its two main.rs
 /// calls, the board trait's method and the ring's count of waiting losses) is gone and stays gone,

@@ -41,6 +41,46 @@ pub struct BusParams {
     /// The DRDY (PE10) edge that marks new samples: rising (HIS 80) if true.
     pub drdy_rising: bool,
 }
+/// The core clock the bus waits are counted in: SYSCLK is the HSI, 64 MHz, no PLL
+/// (board/common console.rs `HSI_HZ`; crates/layout/tests/forbidden.rs pins the two equal).
+pub const CORE_HZ: u32 = 64_000_000;
+
+/// A wait of `ns` in core cycles, as the board's busy-wait counts it: `ns * CORE_HZ / 1e9 + 1`,
+/// the same rounding the board's wait used before the permit carried the counts, so the bus
+/// timing a permit states is kept exactly.
+pub const fn wait_cycles(ns: u32) -> u32 {
+    ((ns as u64 * CORE_HZ as u64) / 1_000_000_000 + 1) as u32
+}
+
+/// The permit's waits in core cycles, worked out once from its parameters when the permit's
+/// constant is built (at compile time), so the DRDY interrupt does no u64 divide per service
+/// (fw-m4's R1 note; coordinator, 10 Dec).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusWaits {
+    pub setup: u32,
+    pub strobe: u32,
+    pub turnaround: u32,
+}
+
+impl BusWaits {
+    pub const fn of(p: &BusParams) -> BusWaits {
+        BusWaits { setup: wait_cycles(p.setup_ns), strobe: wait_cycles(p.strobe_ns), turnaround: wait_cycles(p.turnaround_ns) }
+    }
+}
+
+/// GPIOE MODER with D0-D7 (PE0-PE7, MODER bits 0-15) all outputs (0b01 each), every other pin's
+/// bits exactly as they are: one read-modify-write switches the eight data pins together, as
+/// [HIS] HIS 80 (his/next d3da8b9e, "Bus cycle", F4-Q1) describes the MCU switching "D0-D7 to
+/// inputs" and back as one direction change of the bus.
+pub const fn moder_d0_d7_out(moder: u32) -> u32 {
+    (moder & !0xFFFF) | 0x5555
+}
+
+/// GPIOE MODER with D0-D7 all inputs (0b00 each), every other pin's bits as they are.
+pub const fn moder_d0_d7_in(moder: u32) -> u32 {
+    moder & !0xFFFF
+}
+
 // The 0x01 frame values (byte 0, bytes 9-18, the DDC0 tuning word, the I/Q order and the
 // spectral inversion) are per unit: they are P-RX-2 in the unit's calibration set, not in this
 // image (0060; rx_frame.rs).
@@ -65,14 +105,32 @@ pub const EMULATOR: Option<BusParams> = Some(BusParams { strobe_active_high: tru
 #[derive(Debug)]
 pub struct BusPermit {
     pub params: BusParams,
+    /// `params`' waits in core cycles ([`BusWaits::of`]), built with the permit's constant.
+    pub waits: BusWaits,
     _sealed: (),
 }
+
+/// The radio's permit's parameters with their waits, worked out at compile time (every build but
+/// the emulator DDC0 build, and the host tests).
+#[cfg(any(test, not(feature = "emulator-fpga-bus")))]
+const CLEARED_PERMIT: Option<(BusParams, BusWaits)> = match CLEARED {
+    Some(p) => Some((p, BusWaits::of(&p))),
+    None => None,
+};
+
+/// The emulator DDC0 build's, likewise.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+const EMULATOR_PERMIT: Option<(BusParams, BusWaits)> = match EMULATOR {
+    Some(p) => Some((p, BusWaits::of(&p))),
+    None => None,
+};
 
 impl BusPermit {
     /// A permit for host tests of code that needs one (the frame layout); never in a build.
     #[cfg(test)]
     pub(crate) fn for_test() -> BusPermit {
-        BusPermit { params: BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true }, _sealed: () }
+        let params = BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true };
+        BusPermit { params, waits: BusWaits::of(&params), _sealed: () }
     }
 }
 
@@ -88,21 +146,21 @@ impl BusPermit {
 pub fn permit() -> Option<BusPermit> {
     #[cfg(feature = "emulator-fpga-bus")]
     {
-        emulator_permit(EMULATOR, identity_word, &CLOSED)
+        emulator_permit(EMULATOR_PERMIT, identity_word, &CLOSED)
     }
     #[cfg(not(feature = "emulator-fpga-bus"))]
     {
-        CLEARED.map(|params| BusPermit { params, _sealed: () })
+        CLEARED_PERMIT.map(|(params, waits)| BusPermit { params, waits, _sealed: () })
     }
 }
 
 /// The emulator DDC0 build's permit, given its parameters and the identity read (0134 (a) item
 /// 3). The identity is read only when there are parameters to open the gate with.
 #[cfg(any(test, feature = "emulator-fpga-bus"))]
-fn emulator_permit(params: Option<BusParams>, read_identity: impl FnOnce() -> u32, closed: &ClosedReport) -> Option<BusPermit> {
-    let params = params?;
+fn emulator_permit(permit: Option<(BusParams, BusWaits)>, read_identity: impl FnOnce() -> u32, closed: &ClosedReport) -> Option<BusPermit> {
+    let (params, waits) = permit?;
     if crate::emu_keys::may_key(read_identity()) {
-        Some(BusPermit { params, _sealed: () })
+        Some(BusPermit { params, waits, _sealed: () })
     } else {
         closed.closed.store(true, core::sync::atomic::Ordering::Relaxed);
         None
@@ -191,6 +249,43 @@ impl Command {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_d0_d7_direction_changes_bits_0_to_15_only_every_other_bit_kept_on_all_32() {
+        // fw-m4's R1 note (coordinator, 10 Dec): one MODER read-modify-write each way. Every bit
+        // 16-31 (PE8-PE15: CMD, STB, DRDY and the rest) comes through exactly; bits 0-15 become
+        // 01 per pin (output) or 00 (input).
+        let mut patterns = std::vec![0u32, u32::MAX, 0xA5A5_A5A5, 0x5A5A_5A5A, 0x0001_5555, 0xFFFF_0000];
+        for b in 0..32 {
+            patterns.push(1 << b);
+            patterns.push(!(1u32 << b));
+        }
+        for m in patterns {
+            let (o, i) = (moder_d0_d7_out(m), moder_d0_d7_in(m));
+            for b in 16..32 {
+                assert_eq!(o >> b & 1, m >> b & 1, "out: bit {b} of {m:#010x} kept");
+                assert_eq!(i >> b & 1, m >> b & 1, "in: bit {b} of {m:#010x} kept");
+            }
+            for pin in 0..8 {
+                assert_eq!(o >> (2 * pin) & 0b11, 0b01, "out: PE{pin} an output, from {m:#010x}");
+                assert_eq!(i >> (2 * pin) & 0b11, 0b00, "in: PE{pin} an input, from {m:#010x}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_permits_waits_are_its_parameters_in_core_cycles_as_the_board_counted_them() {
+        // The same rounding as the board's former wait_ns: ns * 64 MHz / 1e9 + 1.
+        assert_eq!(wait_cycles(0), 1);
+        assert_eq!(wait_cycles(15), 1);
+        assert_eq!(wait_cycles(16), 2);
+        assert_eq!(wait_cycles(1_000), 65);
+        assert_eq!(wait_cycles(u32::MAX), ((u32::MAX as u64 * 64_000_000) / 1_000_000_000 + 1) as u32);
+        let p = BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 30, strobe_ns: 100, turnaround_ns: 1_000, drdy_rising: true };
+        assert_eq!(BusWaits::of(&p), BusWaits { setup: 2, strobe: 7, turnaround: 65 });
+        assert_eq!(EMULATOR_PERMIT, EMULATOR.map(|e| (e, BusWaits::of(&e))));
+        assert_eq!(CLEARED_PERMIT, None);
+    }
+
     #[cfg(feature = "emulator-fpga-bus")]
     std::thread_local! {
         /// The word `identity_word` reads in this module's host tests, per test thread.
@@ -220,12 +315,12 @@ mod tests {
         assert!(!report.first(), "nothing to log: the gate is closed by its parameters");
         // The Main reads 0 there ([HIS] HIS 10), and any other word: closed, logged once.
         for word in [0, 1, crate::emu_keys::IDENTITY ^ 1, u32::MAX] {
-            assert!(emulator_permit(Some(params), || word, &report).is_none(), "{word:#x}");
+            assert!(emulator_permit(Some((params, BusWaits::of(&params))), || word, &report).is_none(), "{word:#x}");
         }
         assert!(report.first(), "logged");
         assert!(!report.first(), "once per start, not once per DRDY");
         // The emulator's identity: open, with the parameters given.
-        assert_eq!(emulator_permit(Some(params), || crate::emu_keys::IDENTITY, &report).map(|p| p.params), Some(params));
+        assert_eq!(emulator_permit(Some((params, BusWaits::of(&params))), || crate::emu_keys::IDENTITY, &report).map(|p| p.params), Some(params));
         // The emulator's parameters (0134 H1): active-high strobes, DRDY rising, no timing.
         assert_eq!(EMULATOR, Some(BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true }));
     }

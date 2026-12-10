@@ -13,15 +13,17 @@
 
 use embassy_stm32::pac;
 use embassy_stm32::pac::gpio::vals::{Moder, Ot, Ospeedr, Pupdr};
-use g7250_safety::fpga_gate::{BusPermit, Command, FORBIDDEN_COMMANDS};
+use g7250_safety::fpga_gate::{BusPermit, Command, FORBIDDEN_COMMANDS, moder_d0_d7_in, moder_d0_d7_out};
 
 const CMD: usize = 8;
 const STB: usize = 9;
 const DRDY: usize = 10;
-const CPU_HZ: u32 = 64_000_000;
 
-fn wait_ns(ns: u32) {
-    cortex_m::asm::delay(((ns as u64 * CPU_HZ as u64) / 1_000_000_000 + 1) as u32);
+/// A busy wait of `cycles` core cycles: one of the permit's waits (`BusPermit::waits`), worked out
+/// from its parameters when the permit's constant was built, so no u64 divide runs on the bus
+/// path (fw-m4's R1 note; the DRDY interrupt does one bus cycle per sample byte).
+fn wait(cycles: u32) {
+    cortex_m::asm::delay(cycles);
 }
 
 pub struct Bus<'p> {
@@ -98,20 +100,20 @@ impl<'p> Bus<'p> {
                 if byte & (1 << n) != 0 { w.set_bs(n, true) } else { w.set_br(n, true) }
             }
         });
-        wait_ns(self.p.params.turnaround_ns);
-        for n in 0..8 {
-            g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
-        }
-        wait_ns(self.p.params.setup_ns);
+        wait(self.p.waits.turnaround);
+        // D0-D7 to outputs together, one read-modify-write: [HIS] HIS 80 (his/next d3da8b9e, "Bus
+        // cycle", F4-Q1) has the MCU switch D0-D7 as one direction change. Every other pin of
+        // GPIOE keeps its mode (fpga_gate::moder_d0_d7_out, host-tested on all 32 bits).
+        g.moder().modify(|w| w.0 = moder_d0_d7_out(w.0));
+        wait(self.p.waits.setup);
     }
 
     /// Stop driving D0-D7 and wait the turnaround before the FPGA may drive them.
     fn release(&self) {
         let g = pac::GPIOE;
-        for n in 0..8 {
-            g.moder().modify(|w| w.set_moder(n, Moder::INPUT));
-        }
-        wait_ns(self.p.params.turnaround_ns);
+        // D0-D7 to inputs together, one read-modify-write ([HIS] HIS 80, d3da8b9e, as `drive`).
+        g.moder().modify(|w| w.0 = moder_d0_d7_in(w.0));
+        wait(self.p.waits.turnaround);
     }
 
     fn pulse(&self, with_cmd: bool) {
@@ -120,7 +122,7 @@ impl<'p> Bus<'p> {
             self.set(CMD, p.cmd_active_high);
         }
         self.set(STB, p.strobe_active_high);
-        wait_ns(p.strobe_ns);
+        wait(self.p.waits.strobe);
         self.set(STB, !p.strobe_active_high);
         if with_cmd {
             self.set(CMD, !p.cmd_active_high);
@@ -152,12 +154,13 @@ impl<'p> Bus<'p> {
     pub fn read(&self, out: &mut [u8]) {
         let g = pac::GPIOE;
         let p = self.p.params;
+        let w = self.p.waits;
         for b in out.iter_mut() {
             self.set(STB, p.strobe_active_high);
-            wait_ns(p.strobe_ns);
+            wait(w.strobe);
             *b = g.idr().read().0 as u8;
             self.set(STB, !p.strobe_active_high);
-            wait_ns(p.setup_ns);
+            wait(w.setup);
         }
     }
 
