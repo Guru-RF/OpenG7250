@@ -664,6 +664,9 @@ fn a_c3_loosening_is_logged_with_old_new_and_source_t_a1_28() {
 }
 
 #[test]
+// This build holds no board value: not the emulator keying build, whose simulated ones a full set
+// calibrates (0129 (a); calset's the_emulator_keying_builds_simulated_board_values_decode_..._0129).
+#[cfg(not(feature = "emu-keys"))]
 fn a_set_with_every_unit_value_of_the_freeze_rule_is_stored_but_this_build_answers_tx_calibrated_0_m4_step_1() {
     // A1.12 item 3, 0094 (b): the reply's byte 32 is record tx bit 4 as the set gives it. A set
     // with a valid value of each of the 8 unit values of the freeze rule is taken, but this build

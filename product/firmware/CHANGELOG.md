@@ -227,6 +227,14 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2); in threshold mode a reading below
   `P_rf_off` ends that retry (RF measured gone; fw-m2's K2a). Unreachable today.
+- emu-keys's simulated values (0129 (a); S2-6, step B2): the board values of the freeze rule
+  (`calset::values::BUILD_P_*`), the reference model's simulated ones byte for byte (tb/v1.1
+  7e7ea26); `freeze::BUILD_HOLDS` every board id, P-RF-1, P-RF-5, P-TX-1 and P-SYS-9 by name;
+  P-RF-4 (0, 10, 20 dB) and P-ANT-1 (default 1) simulated; the pin facts the board keys with,
+  `keyseq::IN_FORCE` (the HIS's `FACTS` in every other build), complete with simulated ones
+  (`emu_keys::FACTS`: SEND on the FPGA, a no-op); chain A bits per band simulated. The two
+  main.rs locks stay as they are in release and measurement builds; emu-keys has its own
+  assertion that the key path checks the identity. Unit values still come from the stored set.
 - emu-keys's key-path guard (0129 (a) item 2; S2-6, step B3): `BoardRf::key` reads the emulator's
   identity word at every key, before the key sequence (`g7250_safety::emu_keys::may_key`; a 32-bit
   read of 0x58024BFC, PWR undefined space, 0 on the Main, [HIS] HIS 10, his/next a2409b1c; the

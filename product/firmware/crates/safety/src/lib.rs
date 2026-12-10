@@ -21,6 +21,7 @@ pub mod rx_frame;
 pub mod counters;
 pub mod cw;
 pub mod drive;
+pub mod facts_in_force;
 /// The emulator keying build's guard (0129 (a)): that build and the host tests only.
 #[cfg(any(test, feature = "emu-keys"))]
 pub mod emu_keys;

@@ -1051,3 +1051,29 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
     assert!(net.contains("#[cfg(feature=\"emu-keys\")]ifcrate::emu_keys::take_not_keyed(){server.log.push(now,format_args!(\"TEST{}\",g7250_safety::emu_keys::NOT_KEYED));}"), "the refusal is logged");
 }
+
+#[test]
+fn release_and_measurement_builds_keep_both_main_rs_locks_only_emu_keys_replaces_them_0129() {
+    // Coordinator, 10 Dec (0129 (a)): the two compile-time locks of main.rs stay as they are for
+    // every release and measurement build; only the emulator keying build leaves them out, with an
+    // assertion of its own that the key path checks the emulator's identity. So each lock is behind
+    // exactly cfg(not(feature = "emu-keys")), nothing else gates it, and the emu-keys assertion and
+    // its identity check are both there.
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    for lock in ["!MEASURED.complete_for_tx(),\"calibratedbuild:firstwritetheA3.9akeysequence", "!g7250_safety::freeze::build_holds_its_part(),\"thebuildholdsitspartofthefreezerule"] {
+        assert_eq!(main_rs.matches(lock).count(), 1, "the lock is there once: {lock}");
+        let at = main_rs.find(lock).unwrap();
+        assert!(main_rs[..at].ends_with("#[cfg(not(feature=\"emu-keys\"))]const_:()=assert!("), "the lock is gated by not(emu-keys) alone: {lock}");
+    }
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]const_:()=assert!(EMU_KEYS_KEY_PATH_CHECKS_IDENTITY&&g7250_safety::freeze::build_holds_its_part()&&g7250_safety::keyseq::IN_FORCE.complete(),"), "emu-keys's own assertion");
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]constEMU_KEYS_KEY_PATH_CHECKS_IDENTITY:bool=true;"));
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word())"), "and the check it names is in BoardRf::key");
+    assert!(main_rs.contains("g7250_safety::keyseq::run_key(&g7250_safety::keyseq::IN_FORCE,"), "the board keys with the facts in force");
+    // The safety crate: IN_FORCE is the HIS's FACTS outside emu-keys.
+    let facts: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/facts_in_force.rs")).unwrap().split_whitespace().collect();
+    assert!(facts.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstIN_FORCE:PinFacts=crate::keyseq::FACTS;"));
+    let keyseq: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/keyseq.rs")).unwrap().split_whitespace().collect();
+    assert!(keyseq.contains("pubusecrate::facts_in_force::IN_FORCE;"));
+    let freeze: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/freeze.rs")).unwrap().split_whitespace().collect();
+    assert!(freeze.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstBUILD_HOLDS:&[&str]=&[];"), "a release holds no part of the rule");
+}

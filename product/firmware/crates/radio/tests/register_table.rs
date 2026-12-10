@@ -71,8 +71,13 @@ fn every_register_of_the_spec_table_answers_with_its_class_b8() {
         }
     }
     // This build's absent registers: PA temperature sensors 1-3 and a separate supply current
-    // (HIS-11), and group 6 until P-RF-4 (0101).
-    assert_eq!(absent, [0x0301, 0x0302, 0x0303, 0x0305, 0x0600, 0x0601]);
+    // (HIS-11), and group 6 until P-RF-4 (0101). The emulator keying build holds a simulated
+    // P-RF-4 (0129 (a)), so group 6 is present there.
+    if cfg!(feature = "emu-keys") {
+        assert_eq!(absent, [0x0301, 0x0302, 0x0303, 0x0305]);
+    } else {
+        assert_eq!(absent, [0x0301, 0x0302, 0x0303, 0x0305, 0x0600, 0x0601]);
+    }
     // Every address the table does not define, over the whole map: UNKNOWN_ADDRESS (no value).
     let defined = |a: u16| regs.iter().any(|(f, l, _)| (*f..=*l).contains(&a));
     for a in 0x0000..=0x0FFFu16 {

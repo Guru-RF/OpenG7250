@@ -15,6 +15,21 @@
 //! space: 0 (the Main, and the emulator without the fixture) means RF off took; non-zero (emu's
 //! `rf_off.fail`) means it did not.
 
+/// The emulator keying build's pin facts: the HIS's ([`crate::keyseq::FACTS`]) where it gives them
+/// (PB14, the bias channels, PA10, chain A's bit 7, the T/R lines' TX levels), and SIMULATED where
+/// it does not (0129 (a): "simulated HIS pin facts"; coordinator, 10 Dec): PA10 per key (HIS
+/// question 3), the RX attenuator during TX, SEND on the FPGA (a logged no-op step; no pin, no
+/// step-table change on HIS 85's HYPOTHESIS), the FPGA's transmit enable as byte 0 bit 0 (a no-op
+/// step, the gate closed), and a bias settle of 1 ms (HIS-12). None is a fact of the radio.
+pub const FACTS: crate::keyseq::PinFacts = crate::keyseq::PinFacts {
+    chain_a_oe_per_key: Some(true),
+    rx_attenuator_tx: Some(()),
+    send: Some(crate::keyseq::SendLine::Fpga),
+    fpga_tx_enable: Some(crate::keyseq::FpgaTxEnable { frame_byte: 0, bits: Some(0x01) }),
+    bias_settle_us: Some(1_000),
+    ..crate::keyseq::FACTS
+};
+
 /// The emulator's identity word's address: PWR block 0x58024800-0x58024BFF, offset 0x3FC.
 pub const IDENTITY_ADDR: usize = 0x5802_4BFC;
 /// What the emulator answers there: "G7EM", little-endian ('M' 'E' '7' 'G' from bit 0). The Main
@@ -43,6 +58,20 @@ pub const NOT_KEYED: &str = "emu-keys: no emulator identity at 0x58024BFC: not k
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_simulated_facts_complete_the_his_facts_and_keep_every_his_fact_0129() {
+        use crate::keyseq::{FACTS as HIS, PinFacts};
+        assert!(FACTS.complete());
+        assert!(!HIS.complete());
+        // Every fact the HIS gives is kept as it is.
+        assert_eq!((FACTS.dac_reset, FACTS.bias_channels, FACTS.chain_a_oe, FACTS.chain_a_tx_bit, FACTS.tr_tx_levels), (HIS.dac_reset, HIS.bias_channels, HIS.chain_a_oe, HIS.chain_a_tx_bit, HIS.tr_tx_levels));
+        assert_eq!(FACTS.fpga_tx_enable.map(|e| e.frame_byte), HIS.fpga_tx_enable.map(|e| e.frame_byte), "byte 0, as HIS 80");
+        // SEND on the FPGA: no pin (coordinator, 10 Dec).
+        assert_eq!(FACTS.send, Some(crate::keyseq::SendLine::Fpga));
+        assert!(crate::keyseq::moves_exactly_the_key_sequence_pins(&FACTS));
+        let _: PinFacts = FACTS;
+    }
 
     #[test]
     fn only_the_emulators_identity_lets_a_key_go_on_0129() {

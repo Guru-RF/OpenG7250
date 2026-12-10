@@ -56,7 +56,19 @@ pub const FREEZE_RULE: [(&str, Held); 22] = [
 
 /// The parameters of the freeze rule this build holds: board values, facts and drill results,
 /// each added by a spec change that fixes it in Table P-1 (0094 (b) point 3). None yet.
+#[cfg(not(feature = "emu-keys"))]
 pub const BUILD_HOLDS: &[&str] = &[];
+
+/// The emulator keying build (0129 (a)): every board id of the freeze rule, SIMULATED. The values
+/// are the reference model's simulated ones (tb/v1.1 7e7ea26, encodings::simulated, byte for
+/// byte: g7250_radio::calset::values's BUILD_P_* in this build); P-RF-1, P-RF-5, P-TX-1 and
+/// P-SYS-9 are held by name with no value, P-RF-4 and P-ANT-1 by simulated values of this build
+/// (coordinator, 10 Dec; spec names them in m4-evidence section 7). Never a unit's values.
+#[cfg(feature = "emu-keys")]
+pub const BUILD_HOLDS: &[&str] = &[
+    "P-RF-1", "P-RF-3", "P-RF-4", "P-RF-5", "P-PWR-2", "P-PWR-3", "P-PWR-4", "P-TIM-1", "P-TIM-2", "P-SEN-2", "P-SEN-4", "P-TX-1", "P-ATU-1", "P-ANT-1",
+    "P-SYS-9",
+];
 
 const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -144,12 +156,26 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "emu-keys"))]
     fn this_build_holds_no_part_of_the_rule_so_no_set_sets_bit_4() {
         assert!(BUILD_HOLDS.is_empty());
         assert!(!build_holds_its_part());
         // Whatever the stored set holds.
         assert!(!tx_calibrated(|_| true, BUILD_HOLDS));
         assert_eq!(first_missing(|_| true, BUILD_HOLDS), Some("P-RF-1"));
+    }
+
+    #[test]
+    #[cfg(feature = "emu-keys")]
+    fn the_emulator_keying_build_holds_every_board_id_simulated_0129() {
+        let mut want = build_ids();
+        let mut got = BUILD_HOLDS.to_vec();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "exactly the build's part of the rule");
+        assert!(build_holds_its_part());
+        assert!(!tx_calibrated(|_| false, BUILD_HOLDS), "a set holding nothing still calibrates nothing");
+        assert!(tx_calibrated(|_| true, BUILD_HOLDS), "with every unit value in the stored set");
     }
 
     #[test]

@@ -417,7 +417,7 @@ pub const fn moves_exactly_the_key_sequence_pins(facts: &PinFacts) -> bool {
 }
 
 const _: () = assert!(
-    moves_exactly_the_key_sequence_pins(&FACTS),
+    moves_exactly_the_key_sequence_pins(&FACTS) && moves_exactly_the_key_sequence_pins(&IN_FORCE),
     "the key and unkey steps (keyseq::key_moves, unkey_moves, send_moves with FACTS.send) move a pin outside the safe state, or the pins they move outside the TX path check that the watchdog holds are not exactly safe_state::KEY_SEQUENCE_PINS"
 );
 
@@ -518,6 +518,11 @@ pub const FACTS: PinFacts = PinFacts {
     // HIS 85 "Keying": not known (a radio check; HIS-12).
     bias_settle_us: None,
 };
+
+/// The pin facts the board keys with ([`crate::facts_in_force`]): [`FACTS`] in every build but the
+/// emulator keying build. Chosen outside this file, which holds no feature-dependent code (the
+/// drive law's test).
+pub use crate::facts_in_force::IN_FORCE;
 
 /// What runs the steps on the board: the pin writes of each step, and the TX path check's pause
 /// around them (`board/common/src/safe.rs` `pins_out` and `pins_back`; 0088).

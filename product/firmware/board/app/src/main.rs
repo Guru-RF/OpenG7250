@@ -45,6 +45,7 @@ use g7250_safety::tx::{KeyPermit, MEASURED, RfActuator, TxCore};
 /// assertion below stops a build with a complete calibration set until the sequence is in.
 pub struct BoardRf;
 
+#[cfg(not(feature = "emu-keys"))]
 const _: () = assert!(
     !MEASURED.complete_for_tx(),
     "calibrated build: first write the A3.9a key sequence in BoardRf::key (safe::pins_out() before its first pin) and the unkey sequence in BoardRf::unkey (safe::pins_back() after its last), drive DAC channel 1 from KeyPath::drive_in_force() every pass (0085, 0086), and make g7250_safety::safe_state::KEY_SEQUENCE_PINS list exactly the safety pins outside the TX path check that the written key and unkey sequences move, no more and no fewer (the watchdog task's hold check leaves those out under safe::tx_check_paused()); g7250_safety::keyseq checks this at compile time against its step table (key_moves, unkey_moves, send_moves), so write the pins through that table; and keep the unkey's RF off (UnkeyStep::RfOff: rx::key_frame(false), after the drive to 0) and RF gone (UnkeyStep::RfGone: keyseq::UnkeyRun with the relays' timing, judged at each pass by Keyer::unkey_poll, before SEND, the T/R lines and the bias move back) in the written sequences (fw-m2's F3)"
@@ -54,10 +55,25 @@ const _: () = assert!(
 // calibration from the stored set, needs the build to hold its part of the freeze rule (the board
 // values, P-TX-1, P-SYS-9; A1.12 item 3, 0094 (b)). While it holds none, no stored set can
 // calibrate this build. A build that holds them must have the key sequence first, as above.
+#[cfg(not(feature = "emu-keys"))]
 const _: () = assert!(
     !g7250_safety::freeze::build_holds_its_part(),
     "the build holds its part of the freeze rule (g7250_safety::freeze::BUILD_HOLDS): a stored set can now calibrate it, so first write the A3.9a key sequence in BoardRf::key and BoardRf::unkey, as the assertion above says, and remove both assertions only under review (M4 step 2)"
 );
+
+// The emulator keying build (0129 (a); coordinator, 10 Dec): it holds simulated board values and
+// pin facts, so the two locks above do not apply to it (they stay as they are in every release
+// and measurement build, crates/layout/tests/forbidden.rs). In their place: the key path must
+// check the emulator's identity before the key sequence (0129 item 2), and the build must hold
+// the simulated part of the freeze rule and complete pin facts, as nothing else would key.
+#[cfg(feature = "emu-keys")]
+const _: () = assert!(
+    EMU_KEYS_KEY_PATH_CHECKS_IDENTITY && g7250_safety::freeze::build_holds_its_part() && g7250_safety::keyseq::IN_FORCE.complete(),
+    "the emulator keying build keys only with the emulator's identity checked in BoardRf::key (0129 (a) item 2)"
+);
+/// Set by hand next to the check in BoardRf::key: forbidden.rs checks that the check is there.
+#[cfg(feature = "emu-keys")]
+const EMU_KEYS_KEY_PATH_CHECKS_IDENTITY: bool = true;
 
 /// P-RF-2 and P-RF-3 as the key path's relays hold them, given just before each key
 /// (Keyer::key_timing; M4 S2-4): run_key judges B10.5's key latency with it.
@@ -66,10 +82,22 @@ static KEY_TIMING: cortex_m::interrupt::Mutex<core::cell::Cell<Option<g7250_safe
 /// Each `tx_band` entry's SPI1 chain A TX low-pass bit (P-RF-1; [HIS] HIS 85): a release holds none
 /// (P-RF-1 not measured), so no relay frame is ever written and no key passes ChainALatch; a
 /// measurement build holds check 0.7's confirmed bits (0123).
-#[cfg(not(feature = "measurement"))]
+#[cfg(not(any(feature = "measurement", feature = "emu-keys")))]
 const CHAIN_A_BITS: [Option<u8>; g7250_radio::record::TX_BANDS.len()] = [None; g7250_radio::record::TX_BANDS.len()];
 #[cfg(feature = "measurement")]
 const CHAIN_A_BITS: [Option<u8>; g7250_radio::record::TX_BANDS.len()] = g7250_radio::provisional_rf::CHAIN_A_BIT;
+/// The emulator keying build (0129 (a)): SIMULATED P-RF-1 (each tx_band entry its own relay state,
+/// as the reference model): band i's TX low-pass bit min(i, 6). Never a fact of the radio.
+#[cfg(feature = "emu-keys")]
+const CHAIN_A_BITS: [Option<u8>; g7250_radio::record::TX_BANDS.len()] = {
+    let mut b = [None; g7250_radio::record::TX_BANDS.len()];
+    let mut i = 0;
+    while i < b.len() {
+        b[i] = Some(if i < 6 { i as u8 } else { 6 });
+        i += 1;
+    }
+    b
+};
 
 /// Whether chain A holds the frame of the relays' TX state (g7250_safety::keyseq::ChainALatch,
 /// host-tested; M4 S2-5).
@@ -242,7 +270,7 @@ impl Keyer for BoardRf {
         }
         let latched = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().may_key());
         let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
-        let keyed = latched && g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, timing.as_ref(), &mut BoardSequence).is_ok();
+        let keyed = latched && g7250_safety::keyseq::run_key(&g7250_safety::keyseq::IN_FORCE, timing.as_ref(), &mut BoardSequence).is_ok();
         if !keyed {
             safe::reassert();
         }

@@ -70,7 +70,12 @@ pub struct AntParams {
 }
 
 /// P-ANT-1 of this build: pending (Annex P). Until it is set, `ANT_SELECT` is read-only and 0.
+#[cfg(not(feature = "emu-keys"))]
 pub const P_ANT_1: Option<AntParams> = None;
+/// The emulator keying build (0129 (a)): SIMULATED, the reference model's default antenna 1
+/// (tb/v1.1 7e7ea26; HIS-08 gives the real one). Never a release.
+#[cfg(feature = "emu-keys")]
+pub const P_ANT_1: Option<AntParams> = Some(AntParams { default: 1 });
 
 /// A parsed register pair.
 pub type Pair = (u16, u32);
@@ -847,6 +852,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn non_owner_unknown_read_only_padding() {
         let mut m = map();
         let mut tx = TxCore::new(1, &MEASURED);
@@ -975,6 +983,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn ant_select_read_only_until_p_ant_1_then_a_connector_kept_for_the_same_host_0099() {
         let mut m = map();
         let mut tx = TxCore::new(1, &MEASURED);
@@ -1021,6 +1032,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn group_6_is_absent_before_p_rf_4_and_rx_preamp_takes_0_or_1_0101() {
         let mut m = map();
         let mut tx = TxCore::new(1, &MEASURED);

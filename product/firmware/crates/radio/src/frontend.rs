@@ -18,7 +18,12 @@ pub struct RfSteps {
 }
 
 /// P-RF-4 of this build: pending. Until it is set, byte 1443 is ignored and group 6 is absent.
+#[cfg(not(feature = "emu-keys"))]
 pub const P_RF_4: Option<RfSteps> = None;
+/// The emulator keying build (0129 (a)): SIMULATED, the reference model's steps 0, 10, 20 dB
+/// (tb/v1.1 7e7ea26, refmodel FE_STEPS_DB; HIS-07 gives the real ones). Never a release.
+#[cfg(feature = "emu-keys")]
+pub const P_RF_4: Option<RfSteps> = Some(RfSteps { steps_db: &[0, 10, 20] });
 
 /// The step nearest to `req_db`; the higher attenuation on a tie (0101 point 1).
 pub fn nearest_step(steps: &[u8], req_db: u8) -> Option<u8> {
@@ -253,6 +258,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn before_p_rf_4_byte_1443_is_ignored_and_group_6_absent_0101() {
         let mut f = FrontEnd::new(P_RF_4);
         assert!(!f.present());
@@ -303,6 +311,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn byte_1443_in_a_cw_gap_ends_the_hang_delay_and_applies_while_an_element_defers_it_b7_2() {
         // Table B7-2 byte 1443 (0101; A3.9, A3.4d; PLAN 22): an RF-path change, deferred while
         // keyed, and in a gap between CW elements it ends the hang delay (reason 6). The key

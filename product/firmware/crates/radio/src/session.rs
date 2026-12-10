@@ -1049,6 +1049,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn the_p2_pass_reads_at_most_one_datagram_between_two_checks_of_1027() {
         // 0054: between two checks of 1027 at most one datagram, whatever its socket.
         let mut since = 0;
