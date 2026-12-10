@@ -149,8 +149,13 @@ python3 board/check-no-test-text.py "$out/g7250-first-install.bin"
 # Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
 # Each package's name as the tool that wrote it prints it ("<dir>/<name>: package, ..."), for the
 # explicit list of release files below (SHA256SUMS; no glob takes a stray file in).
-pkg_a=$($tool package app-a "$out/g7250-app-a.bin" "$out" | sed -n 's#^.*/\(g7250-[0-9.]*-slot-a\.g7pk\): package,.*$#\1#p')
-pkg_b=$($tool package app-b "$out/g7250-app-b.bin" "$out" | sed -n 's#^.*/\(g7250-[0-9.]*-slot-b\.g7pk\): package,.*$#\1#p')
+# The tool's own lines stay in the build log (fw-m2's R2 on b190eb39).
+said_a=$($tool package app-a "$out/g7250-app-a.bin" "$out")
+echo "$said_a"
+said_b=$($tool package app-b "$out/g7250-app-b.bin" "$out")
+echo "$said_b"
+pkg_a=$(echo "$said_a" | sed -n 's#^.*/\(g7250-[0-9.]*-slot-a\.g7pk\): package,.*$#\1#p')
+pkg_b=$(echo "$said_b" | sed -n 's#^.*/\(g7250-[0-9.]*-slot-b\.g7pk\): package,.*$#\1#p')
 if [ -z "$pkg_a" ] || [ -z "$pkg_b" ] || [ ! -f "$out/$pkg_a" ] || [ ! -f "$out/$pkg_b" ]; then
   echo "g7250-imgtool package: no package name read back (slot A '$pkg_a', slot B '$pkg_b')" >&2
   exit 1
@@ -348,7 +353,9 @@ release_files="$release_files f1/g7250-f1.elf"
 (cd "$out" && shasum -a 256 $release_files > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
-present=$(cd "$out" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)
+# Only out/'s own SHA256SUMS is left out: a SHA256SUMS in out/test or out/f1 would be a stray
+# file and must fail here (fw-m2's R1 on b190eb39).
+present=$(cd "$out" && find . -type f ! -path ./SHA256SUMS | sed 's#^\./##' | sort)
 if [ "$listed" != "$present" ]; then
   echo "out/ and SHA256SUMS differ (listed, then present):" >&2
   echo "$listed" >&2
