@@ -196,7 +196,7 @@ or `power.cut` starts a new emulator):
 - ended by it: net.log and key.log. They live in the emulator's CH394; a read after the power
   cycle sees the new emulator's log, which is off until started again. The runner's own net-log.jsonl
   and eth-log.jsonl per test hold every boot.
-- net-log.jsonl per emulator (since 2026-12-09): the first 100000 entries and the last 100000; between them,
+- net-log.jsonl and eth-log.jsonl per emulator (since 2026-12-09): the first 100000 entries and the last 100000; between them,
   when more came, one entry `{"dir": "gap", "dropped": N, ...}` (t_us that of the last dropped entry). Before, a
   flat cap of 200000 dropped every entry after it (a flood test lost the rest of its log).
 

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""The CH394 model's runner log (net-log.jsonl) keeps its head and tail (2026-12-09; the flood tests filled the old flat
-cap of 200000 entries and lost every later datagram). In Renode, the CH394 model alone (no bridge, no network, the
-processor halted; skipped without the pinned Renode). Holds when, with the caps set small (RunHead 3, RunTail 4):
+"""The CH394 model's runner logs (net-log.jsonl, and eth-log.jsonl the same day) keep their head and tail (2026-12-09;
+the flood tests filled the old flat cap of 200000 entries and lost every later datagram). In Renode, the CH394 model
+alone (no bridge, no network, the processor halted; skipped without the pinned Renode).
+Holds when, with the caps set small (RunHead 3, RunTail 4):
 - below the head cap a read gives every entry, dropped 0, no gap entry;
 - past both caps a read gives the first 3 entries, one entry of dir "gap" with dropped 3, then the last 4 entries in
   order; the page's dropped is 3 and its count 8;
 - reading from an index past the head gives the rest from there;
-- the defaults are 100000 and 100000.
+- the defaults are 100000 and 100000;
+- the eth.log runner log (EthRunFill, EthRunRead) behaves the same with the same caps.
 
   python3 tests/baseline/runlog_cap_check.py
 """
@@ -40,7 +42,9 @@ lines = ['mach create "main"', "machine LoadPlatformDescription @platforms/g7250
          "%s RunHead 3" % C, "%s RunTail 4" % C,
          "%s RunLogFill 2" % C, 'echo "MARK below"', "%s RunLogRead 0" % C,
          "%s RunLogFill 8" % C, 'echo "MARK past"', "%s RunLogRead 0" % C,
-         'echo "MARK from5"', "%s RunLogRead 5" % C, "quit", ""]
+         'echo "MARK from5"', "%s RunLogRead 5" % C,
+         "%s EthRunFill 2" % C, 'echo "MARK ethbelow"', "%s EthRunRead 0" % C,
+         "%s EthRunFill 8" % C, 'echo "MARK ethpast"', "%s EthRunRead 0" % C, "quit", ""]
 with tempfile.TemporaryDirectory() as d:
     p = os.path.join(d, "s.resc")
     open(p, "w").write("\n".join(lines))
@@ -90,5 +94,12 @@ check("the gap entry says dropped 3", len(g) == 1 and g[0].get("dropped") == 3, 
 check("the page: count 8, dropped 3", q is not None and q["count"] == 8 and q["dropped"] == 3, q and {k: q[k] for k in ("count", "dropped")})
 f = page("from5")
 check("from index 5: the last three", f is not None and [(e.get("dir"), e.get("n")) for e in f["entries"]] == want[5:], f)
+eb = page("ethbelow")
+check("eth.log runner log below the head cap: both entries, no gap",
+      eb is not None and eb["count"] == 2 and eb["dropped"] == 0 and [e["dir"] for e in eb["entries"]] == ["fill", "fill"], eb)
+ep = page("ethpast")
+eg = [(e.get("dir"), e.get("n")) for e in (ep or {}).get("entries", [])]
+check("eth.log runner log past both caps: head 3, one gap entry (dropped 3), the last 4 in order",
+      eg == want and ep["dropped"] == 3 and [e for e in ep["entries"] if e.get("dir") == "gap"][0].get("dropped") == 3, eg)
 print("runlog_cap_check: %s" % ("ok" if ok else "FAIL"))
 sys.exit(0 if ok else 1)

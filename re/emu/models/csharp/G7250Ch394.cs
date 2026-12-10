@@ -173,13 +173,39 @@ namespace Antmicro.Renode.Peripherals.SPI
         private readonly List<string> ethLog = new List<string>();
         private bool ethLogOn;
         private int ethLogDropped;
+        // ethRun keeps its head and tail as the net.log runner log does (2026-12-09): the first RunHead entries, then
+        // the last RunTail, one "gap" entry between them once entries were dropped
         private readonly List<string> ethRun = new List<string>();
+        private readonly Queue<string> ethTail = new Queue<string>();
         private int ethRunDropped;
+        private ulong ethGapUs;
+        private void EthRunAdd(string e, ulong tUs)
+        {
+            if(ethRun.Count < RunHead) { ethRun.Add(e); return; }
+            ethTail.Enqueue(e);
+            if(ethTail.Count > RunTail) { ethTail.Dequeue(); ethRunDropped++; ethGapUs = tUs; }
+        }
+        private List<string> EthRunView()
+        {
+            if(ethTail.Count == 0) return ethRun;
+            var all = new List<string>(ethRun.Count + ethTail.Count + 1);
+            all.AddRange(ethRun);
+            if(ethRunDropped > 0)
+                all.Add("{\"t_us\": " + ethGapUs + ", \"dir\": \"gap\", \"dropped\": " + ethRunDropped
+                    + ", \"note\": \"the runner log keeps the first " + RunHead + " and the last " + RunTail + " entries\"}");
+            all.AddRange(ethTail);
+            return all;
+        }
+        // the self-check's fill for the eth runner log, as RunLogFill
+        public void EthRunFill(int n)
+        {
+            lock(sync) for(int i = 0; i < n; i++) { ulong t = NowUs(); EthRunAdd("{\"t_us\": " + t + ", \"dir\": \"fill\", \"n\": " + i + "}", t); }
+        }
         private readonly bool macrawLenHeader = Environment.GetEnvironmentVariable("G7250_MACRAW_LEN_HEADER") == "1";
         public string EthLogStart() { lock(sync) { ethLog.Clear(); ethLogDropped = 0; ethLogOn = true; return "{\"t_us\": " + NowUs() + "}"; } }
         public string EthLogRead(int from) { lock(sync) return Page(ethLog, from, ethLogDropped, NowUs(), "entries"); }
         public string EthLogStop(int from) { lock(sync) { ethLogOn = false; return Page(ethLog, from, ethLogDropped, NowUs(), "entries"); } }
-        public string EthRunRead(int from) { lock(sync) return Page(ethRun, from, ethRunDropped, NowUs(), "entries"); }
+        public string EthRunRead(int from) { lock(sync) return Page(EthRunView(), from, ethRunDropped, NowUs(), "entries"); }
 
         private static string Mac(byte[] b, int o)
         {
@@ -190,7 +216,8 @@ namespace Antmicro.Renode.Peripherals.SPI
         private void EthRecord(string dir, byte[] f, int off, int len, string reason = null)
         {
             var sb = new System.Text.StringBuilder();
-            sb.Append("{\"t_us\": " + NowUs() + ", \"dir\": \"" + dir + "\", \"len\": " + len);
+            ulong tNow = NowUs();
+            sb.Append("{\"t_us\": " + tNow + ", \"dir\": \"" + dir + "\", \"len\": " + len);
             if(len >= 14)
             {
                 int et = (f[off + 12] << 8) | f[off + 13];
@@ -211,7 +238,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(dir != "from_radio" && curWall > 0) sb.Append(", \"t_wall\": " + curWall.ToString("F6", System.Globalization.CultureInfo.InvariantCulture));
             sb.Append("}");
             string e = sb.ToString();
-            if(ethRun.Count >= 200000) ethRunDropped++; else ethRun.Add(e);
+            EthRunAdd(e, tNow);
             if(!ethLogOn) return;
             if(ethLog.Count >= LogCap) { ethLogDropped++; return; }
             ethLog.Add(e);
