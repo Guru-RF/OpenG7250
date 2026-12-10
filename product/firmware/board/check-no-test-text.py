@@ -3,7 +3,7 @@
 # Copyright (C) 2026 ON8ST
 """No test text in a product image: the bytes an ELF loads (PT_LOAD segments, file part)
 hold no "TEST " string and none of FORBID. Test builds mark their output with "TEST "
-(test-compact-at-start, test-fill-store, prx2-candidate); a product image must hold none of it.
+(test-compact-at-start, test-fill-store, prx2-candidate, emu-keys); a product image must hold none of it.
 FORBID holds text that only a test or measurement path may log, even where the code that holds
 it is shared (0104: a release build never logs a forced compaction).
 
@@ -23,7 +23,7 @@ import sys
 
 MARK = b"TEST "
 FORBID = [b"compaction (forced)", b"measurement flag", b"RF path test", b"rf-path test", b"ATU latches written", b"measurement build:"]  # 0125, 0127: RF_PATH_TEST; a measurement build's start lines (provisional_rf::start_lines)
-TEST_FEATURES = ("test-compact-at-start", "test-fill-store", "prx2-candidate")
+TEST_FEATURES = ("test-compact-at-start", "test-fill-store", "prx2-candidate", "emu-keys")
 CFG = re.compile(r'#\[cfg\(|\bcfg!\(')
 FEATURE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')
 STR = r'"((?:[^"\\]|\\.)*)"'

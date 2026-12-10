@@ -707,30 +707,105 @@ pub mod values {
     /// P-PWR-2 of this build (0094 (b) item 3, 0095's encoding of Table P-1 (formerly P-3)): the bytes Table P-1
     /// fixes by a spec change, decoded with [`super::PPwr2::decode`] as the reference model does;
     /// `None` until the measurements (LIMIT_SWR and LIMIT_PA_TEMP read 0 until then, item 5).
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_PWR_2: Option<&[u8]> = None;
 
     /// P-SEN-2 and P-SEN-3 of this build (board values, 0094 (b); Table P-1's encodings, decoded by
     /// super::p_sen_2 and super::p_sen_3): `None` until measured, so the plausibility row and
     /// "RF while not keyed" have no values (Annex P pending; TX stays disabled).
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_SEN_2: Option<&[u8]> = None;
 
     /// P-TIM-2 of this build (a board value, 0094 (b) item 3; Table P-1's encoding, checked by
     /// `super::p4::p_tim_2`): the DUC FIFO capacity and the underrun time. `None` until measured
     /// (HIS-18), so no calibration has an underrun time and none is complete.
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_TIM_2: Option<&[u8]> = None;
     pub const BUILD_P_SEN_3: Option<&[u8]> = None;
 
     /// The other board values of the freeze rule with an encoding in Table P-1 (0106), in the
     /// build once a spec change fixes them (0094 (b) item 3): `None` until measured.
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_RF_3: Option<&[u8]> = None;
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_PWR_3: Option<&[u8]> = None;
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_PWR_4: Option<&[u8]> = None;
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_SEN_4: Option<&[u8]> = None;
     /// P-ATU-1 of this build (0122 (b), a board value): `None` until HIS-08's latch meanings are
     /// confirmed and fixed in Table P-1, so the ATU stays bypassed, its latches unwritten,
     /// `ATU_STATE` 5 and TX locked (0032).
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_ATU_1: Option<&[u8]> = None;
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_TIM_1: Option<&[u8]> = None;
+
+    /// The emulator keying build (0129 (a)): the board values SIMULATED, the reference model's
+    /// (tb/v1.1 7e7ea26, product/refmodel/src/encodings.rs `simulated`, byte for byte, so the bench
+    /// and this build agree; coordinator, 10 Dec). Placeholders that only decode and stay inside
+    /// every rule; none is a unit's value and none comes from the HIS. Never a release or a
+    /// measurement build (crates/safety/src/lib.rs).
+    #[cfg(feature = "emu-keys")]
+    mod simulated {
+        const fn be(x: u32) -> [u8; 4] {
+            x.to_be_bytes()
+        }
+        const fn p_pwr_2() -> [u8; 60] {
+            // S1 2.0, S2 3.0, P_min 1 W; T1-T4 50, 60, 70, 80 degC, hysteresis 5 degC; supply UNKEY
+            // 10.5 V, REDUCE 11.73 V, over-voltage 15.87 V; P_swr = P_temp 50 W; P_ssb_mean 25 W;
+            // 50 MHz 90 W (encodings.rs, "P-PWR-2").
+            let v = [2000u32, 3000, 1000, 50_000, 60_000, 70_000, 80_000, 5_000, 10_500, 11_730, 15_870, 50_000, 50_000, 25_000, 90_000];
+            let mut out = [0u8; 60];
+            let mut i = 0;
+            while i < 15 {
+                let b = be(v[i]);
+                out[4 * i] = b[0];
+                out[4 * i + 1] = b[1];
+                out[4 * i + 2] = b[2];
+                out[4 * i + 3] = b[3];
+                i += 1;
+            }
+            out
+        }
+        pub const P_PWR_2: [u8; 60] = p_pwr_2();
+        /// Guard time (mode 1), t_rf_off 30 ms.
+        pub const P_RF_3: [u8; 9] = [1, 0, 0, 0, 0, 0, 0, 0x75, 0x30];
+        /// 5.0 % margin.
+        pub const P_PWR_3: [u8; 2] = [0, 50];
+        /// Flag 0, time 0.
+        pub const P_PWR_4: [u8; 5] = [0, 0, 0, 0, 0];
+        /// One sensor (kind 2 PA temperature, index 0): 1000 us, 2000 us, 5 ms.
+        pub const P_SEN_2: [u8; 15] = [1, 2, 0, 0, 0, 0x03, 0xE8, 0, 0, 0x07, 0xD0, 0, 0, 0, 5];
+        /// Temperature filter 5 s.
+        pub const P_SEN_4: [u8; 4] = [0, 0, 0x13, 0x88];
+        /// DUC-to-coupler delay 10 ns.
+        pub const P_TIM_1: [u8; 4] = [0, 0, 0, 10];
+        /// FIFO 9600 samples; underrun 75 ms.
+        pub const P_TIM_2: [u8; 8] = [0, 0, 0x25, 0x80, 0, 0x01, 0x24, 0xF8];
+        /// P-ATU-1 has no encoding (0122 (b)); the model's tune power 10 W and tune time 11 s, as
+        /// two u32, held so the build carries a value (the ATU's latches stay unwritten:
+        /// BoardRf::atu_step fails every cycle).
+        pub const P_ATU_1: [u8; 8] = [0, 0, 0x27, 0x10, 0, 0, 0, 11];
+    }
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_PWR_2: Option<&[u8]> = Some(&simulated::P_PWR_2);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_SEN_2: Option<&[u8]> = Some(&simulated::P_SEN_2);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_TIM_2: Option<&[u8]> = Some(&simulated::P_TIM_2);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_RF_3: Option<&[u8]> = Some(&simulated::P_RF_3);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_PWR_3: Option<&[u8]> = Some(&simulated::P_PWR_3);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_PWR_4: Option<&[u8]> = Some(&simulated::P_PWR_4);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_SEN_4: Option<&[u8]> = Some(&simulated::P_SEN_4);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_ATU_1: Option<&[u8]> = Some(&simulated::P_ATU_1);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_TIM_1: Option<&[u8]> = Some(&simulated::P_TIM_1);
 }
 
 /// The safety core's [`g7250_safety::tx::Measured`] from a stored set as `SET_CALIBRATION` gave
@@ -1310,6 +1385,29 @@ mod tests {
         assert!(holds_board_value(&set(&[("P-RF-1", &[1])])[8..]), "a board design fact");
     }
 
+    #[test]
+    #[cfg(feature = "emu-keys")]
+    fn the_emulator_keying_builds_simulated_board_values_decode_and_its_set_calibrates_it_0129() {
+        // 0129 (a): every board id of the freeze rule held, each value the build carries valid
+        // (Table P-1's encodings, decoded as the reference model's), so a stored set holding every
+        // unit value calibrates this build (record tx bit 4, Measured complete) and gives relays.
+        use g7250_safety::freeze::{FREEZE_RULE, Held, BUILD_HOLDS};
+        for (id, held) in FREEZE_RULE {
+            if held == Held::Build {
+                assert!(BUILD_HOLDS.contains(&id), "{id}");
+                assert_ne!(values::build_value_ok(id), Some(false), "{id}: its simulated value decodes");
+                assert!(values::build_holds(id), "{id}");
+            }
+        }
+        let full = set_owned(&freeze_unit_values());
+        assert!(values::tx_bit_4(&full[8..]));
+        let m = measured_of_set(&full);
+        assert!(m.complete_for_tx());
+        assert_eq!(m.underrun_ms, Some(75), "P-TIM-2's 75 ms");
+        assert!(relays_of_set(&full).is_some(), "P-RF-2 of the set and the build's P-RF-3");
+        assert!(!measured_of_set(&set_owned(&freeze_unit_values()[1..])).complete_for_tx(), "a unit value missing: not calibrated");
+    }
+
     /// A valid value of each unit value of the freeze rule (Table P-1's encodings). P-ATU-1 is a
     /// board value since 0122 (b).
     fn freeze_unit_values() -> std::vec::Vec<(&'static str, std::vec::Vec<u8>)> {
@@ -1351,9 +1449,11 @@ mod tests {
         let full = set_owned(&vals);
         assert!(accepted(&full[8..]), "every value decodes (P-ATU-1 is a board value since 0122)");
         assert!(tx_bit_4_with(&full[8..], &build), "the set's part and the build's part");
-        // This build holds no part: no set sets bit 4.
-        assert!(BUILD_HOLDS.is_empty());
-        assert!(!tx_bit_4(&full[8..]));
+        // This build holds no part: no set sets bit 4 (the emulator keying build holds it all).
+        if !cfg!(feature = "emu-keys") {
+            assert!(BUILD_HOLDS.is_empty());
+            assert!(!tx_bit_4(&full[8..]));
+        }
         // Each unit value missing in turn.
         for i in 0..vals.len() {
             let mut less = vals.clone();
@@ -1396,8 +1496,10 @@ mod tests {
         assert_eq!(measured_with(&[], &build, Some(&tim2(4096, 20_000))), Measured::NONE);
         assert_eq!(measured_with(&[0u8; 5], &build, Some(&tim2(4096, 20_000))), Measured::NONE);
         // This build: NONE whatever the set holds (BUILD_HOLDS empty, BUILD_P_TIM_2 None).
-        assert_eq!(measured_of_set(&full), Measured::NONE);
-        assert!(values::BUILD_P_TIM_2.is_none());
+        if !cfg!(feature = "emu-keys") {
+            assert_eq!(measured_of_set(&full), Measured::NONE);
+            assert!(values::BUILD_P_TIM_2.is_none());
+        }
     }
 
     #[test]
@@ -1436,9 +1538,9 @@ mod tests {
         for id in &build_ids {
             if let Some(ok) = values::build_value_ok(id) {
                 assert_eq!(BUILD_HOLDS.contains(id), ok, "{id}: BUILD_HOLDS and its BUILD_P_* constant");
-                assert!(!ok, "{id}: no board value in this build yet");
+                assert_eq!(ok, cfg!(feature = "emu-keys"), "{id}: no board value in this build yet (the emulator keying build: each, simulated)");
             }
-            assert!(!values::build_holds(id), "{id}");
+            assert_eq!(values::build_holds(id), cfg!(feature = "emu-keys"), "{id}");
         }
         // The judgement: listed and, where the build carries a value, that value valid.
         let all = &build_ids[..];
@@ -1460,8 +1562,8 @@ mod tests {
         let m = measured_judged(&full, |_| true, every, Some(&tim2));
         assert!(m.complete_for_tx());
         assert_eq!(m.underrun_ms, Some(20));
-        // This build: the reply's source is NONE.
-        assert!(!measured_of_set(&full).complete_for_tx());
+        // This build: the reply's source is NONE (the emulator keying build: complete).
+        assert_eq!(measured_of_set(&full).complete_for_tx(), cfg!(feature = "emu-keys"));
     }
 
     #[test]
@@ -1484,9 +1586,11 @@ mod tests {
             assert!(!accepted(&set(&[("P-ATU-1", atu)])[8..]));
         }
         // The build's side: listed and carrying a value; this build carries none (HIS-08).
-        assert_eq!(values::BUILD_P_ATU_1, None);
-        assert_eq!(values::build_value_ok("P-ATU-1"), Some(false));
-        assert!(!values::build_holds("P-ATU-1"));
+        if !cfg!(feature = "emu-keys") {
+            assert_eq!(values::BUILD_P_ATU_1, None);
+            assert_eq!(values::build_value_ok("P-ATU-1"), Some(false));
+            assert!(!values::build_holds("P-ATU-1"));
+        }
         // The full set of unit values and a build holding its whole part, P-ATU-1 included: bit 4.
         let all_build: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
         let full = set_owned(&freeze_unit_values());
@@ -1532,8 +1636,10 @@ mod tests {
         let r = p_sen_3(&[&50u32.to_be_bytes()[..], &1_500u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat()).unwrap();
         assert_eq!(r, g7250_safety::limits::RfNotKeyed { threshold_mw: 50, t_blank_ms: 2, min_gap_ms: 20 });
         assert!(p_sen_3(&[0u8; 12]).is_err(), "times of 0");
-        // This build holds neither yet.
-        assert!(values::BUILD_P_SEN_2.is_none() && values::BUILD_P_SEN_3.is_none());
+        // This build holds neither yet (the emulator keying build: P-SEN-2 simulated; P-SEN-3 is
+        // a unit value, from the set).
+        assert_eq!(values::BUILD_P_SEN_2.is_some(), cfg!(feature = "emu-keys"));
+        assert!(values::BUILD_P_SEN_3.is_none());
     }
 
     #[test]
@@ -1585,6 +1691,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn p_sen_3s_threshold_at_or_below_the_builds_p_rf_off_in_mode_0_only_0119_t_a1_107() {
         let p3 = |mw: u32| [&mw.to_be_bytes()[..], &1_500u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat();
         let rf3 = |mode: u8, p: u32| { let mut v = std::vec![mode]; v.extend_from_slice(&p.to_be_bytes()); v.extend_from_slice(&20_000u32.to_be_bytes()); v };
@@ -1614,6 +1723,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn the_board_gets_its_relays_from_the_set_and_the_build_and_the_first_key_waits_t_settle_m4_step_3_point_1() {
         use g7250_safety::keypath::{KeyPath, Keyer, Requests};
         use g7250_safety::relays::{PathState, RX_UNKNOWN};
@@ -1662,6 +1774,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn the_relay_timing_from_p_rf_2_of_the_set_and_p_rf_3_of_the_build_m4_step_3() {
         use g7250_safety::relays::{RfGoneBy, Timing};
         let rf2 = |t: u32, re: u8| { let mut v = t.to_be_bytes().to_vec(); v.push(re); v };

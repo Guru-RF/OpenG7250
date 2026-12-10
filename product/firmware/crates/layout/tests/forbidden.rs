@@ -740,11 +740,15 @@ fn no_wideband_packet_is_sent_while_wideband_is_not_offered_b6_10_b() {
 
 #[test]
 fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
+    let mut bias_words = 0;
     // fw-m2's review of the TX path, F1: the PA DAC's driver writes DAC channel 1, the drive, and
     // nothing else (a bias write must record safe::DAC_BIAS_LAST, which the TX path check reads).
-    // pa_dac:: is named only in main.rs, by its install line and by write_drive; pa_dac.rs has no
-    // public function that takes a channel, and builds its one word for DRIVE_CHANNEL.
-    let calls = ["pa_dac::install(", "pa_dac::write_drive("];
+    // pa_dac:: is named only in main.rs, by its install line, by write_drive and by
+    // write_bias_zero (A3.9a item 1c, 0131: code 0 to the bias channels only, called once, in
+    // BoardSequence::bias_safe after PB14 low, which records the 0s in safe::DAC_BIAS_LAST);
+    // pa_dac.rs has no public function that takes a channel or a bias code, and builds its words
+    // for DRIVE_CHANNEL or, with code 0, for keyseq::FACTS.bias_channels.
+    let calls = ["pa_dac::install(", "pa_dac::write_drive(", "pa_dac::write_bias_zero()", "pa_dac::write_bias(bias)"];
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
         for (i, _) in code.match_indices("pa_dac::") {
@@ -754,10 +758,35 @@ fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
         if path.ends_with("board/app/src/pa_dac.rs") {
             assert!(!code.contains("channel:"), "pa_dac.rs takes a channel: {code}");
             for (i, _) in code.match_indices("pa_dac_word(") {
-                assert!(code[i + 12..].starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,"), "pa_dac.rs writes a channel other than the drive: {code}");
+                let rest = &code[i + 12..];
+                assert!(rest.starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,") || rest.starts_with("ch, 0)") || rest.starts_with("ch, code)"), "pa_dac.rs writes a channel other than the drive or a bias channel: {code}");
+            }
+            if code.contains("pa_dac_word(ch, 0)") {
+                bias_words += 1;
             }
         }
     }
+    assert_eq!(bias_words, 1, "one bias 0 word");
+    // The transmit bias (S2-6; coordinator, 10 Dec): the permit's codes to FACTS.bias_channels
+    // only, called once, at BiasAndChainA after PB14 high, recorded in DAC_BIAS_LAST before the
+    // result is looked at.
+    let pa_c: String = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap().split_whitespace().collect();
+    assert!(pa_c.contains("for(ch,code)ing7250_safety::keyseq::FACTS.bias_channels.into_iter().zip(codes){ok&=g7250_safety::keyseq::pa_dac_word(ch,code).is_some_and(write_word);}"), "the bias words: the codes to FACTS.bias_channels, nothing else");
+    assert_eq!(pa_c.matches("pa_dac_word(ch,code)").count(), 1);
+    let main_k: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    assert_eq!(main_k.matches("pa_dac::write_bias(").count(), 1, "write_bias has one caller");
+    assert!(main_k.contains("safe::KeySequence.key_step(s);letbias=cortex_m::interrupt::free(|cs|KEY_BIAS.borrow(cs).get());for(b,c)insafe::DAC_BIAS_LAST.iter().zip(bias){b.store(c,core::sync::atomic::Ordering::Relaxed);}if!pa_dac::write_bias(bias){returnfalse;}"), "after PB14 high, recorded first");
+    assert!(main_k.contains("cortex_m::interrupt::free(|cs|KEY_BIAS.borrow(cs).set(permit.bias()));"), "the codes are this key's permit's");
+    let pa: String = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap().split_whitespace().collect();
+    assert!(pa.contains("forching7250_safety::keyseq::FACTS.bias_channels{ok&=g7250_safety::keyseq::pa_dac_word(ch,0).is_some_and(write_word);}"), "the bias words are code 0 to FACTS.bias_channels, nothing else");
+    let main_c: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    // Three callers, each writing 0 behind PB14 low or before PB14 is released: A3.9a item 1c's
+    // bias_safe; the key's BiasAndChainA before PB14 high (the shift register then holds a 0 for
+    // the first LD, HIS 85); the unkey's TrBiasChainABack after a key reached its bias step.
+    assert_eq!(main_c.matches("pa_dac::write_bias_zero()").count(), 3, "write_bias_zero has three callers");
+    assert!(main_c.contains("KeyStep::BiasAndChainA=>{if!pa_dac::write_bias_zero(){returnfalse;}KEYED_BUSES.store(true,core::sync::atomic::Ordering::Relaxed);safe::KeySequence.key_step(s);"), "the key writes the 0s before PB14 is released");
+    assert!(main_c.contains("ifs==UnkeyStep::TrBiasChainABack&&KEYED_BUSES.swap(false,core::sync::atomic::Ordering::Relaxed){if!pa_dac::write_bias_zero(){bias_zero_failed();}forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}"), "the unkey writes the 0s after its pins (PB14 low), recorded");
+    assert!(main_c.contains("fnbias_safe(&mutself){safe::KeySequence.bias_safe();if!pa_dac::write_bias_zero(){bias_zero_failed();}forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}}"), "PB14 low first, then the bias 0 writes, recorded in DAC_BIAS_LAST");
     let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     assert!(main_rs.contains("pa_dac::write_drive("), "the scan sees main.rs's drive writes");
     let pa_dac = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap();
@@ -800,7 +829,7 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
     // outside their own modules, write_drive and shift_then only as pa_dac::write_drive( and
     // spi1::shift_then(; in pa_dac.rs, SPI2's registers only read (the TXC wait), one transfer,
     // and that transfer only of the one word pa_dac_word builds for the drive channel.
-    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "shift_then", "chain_a_latch_pulse"];
+    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "write_bias_zero", "write_bias", "write_word", "shift_then", "chain_a_latch_pulse"];
     const RAW: &[&str] = &["unsafe", "write_volatile", "ptr::", ".modify(", ".write(", "txdr", "blocking_transfer", "blocking_read", "as_ptr", "write_value"];
     let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let (mut writes, mut words, mut word_built) = (0, 0, 0);
@@ -819,6 +848,9 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
                 assert!(compact[..i].ends_with("pa_dac::") && compact[i + 11..].starts_with('('), "{} names write_drive other than as pa_dac::write_drive(: {code}", f.display());
                 drive_calls += 1;
             }
+        }
+        if !path.ends_with("board/app/src/pa_dac.rs") {
+            assert!(!compact.contains("write_word"), "{} names pa_dac's write_word: {code}", f.display());
         }
         if !path.ends_with("board/app/src/spi1.rs") {
             for (i, _) in compact.match_indices("shift_then") {
@@ -851,7 +883,9 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
     }
     assert_eq!(writes, 1, "pa_dac.rs makes exactly one SPI2 transfer");
     assert_eq!(word_built, 1, "pa_dac.rs builds its word once, from pa_dac_word for the drive channel");
-    assert_eq!(words, 2, "pa_dac.rs's word is built and sent, nothing else (no second binding, no change)");
+    // The drive word: built (let Some(word)) and handed on (write_word(word)); write_word's
+    // parameter (word:) and its one transfer (&word): nothing else (no second binding, no change).
+    assert_eq!(words, 4, "pa_dac.rs's word is built, handed to write_word and sent, nothing else");
     assert!(drive_calls >= 1 && shift_calls >= 1, "the scan sees main.rs's drive writes and the SPI1 calls");
 }
 
@@ -1008,4 +1042,114 @@ fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
         let cs = body.find("cortex_m::interrupt::free(|_|{").expect("its configuration in a critical section");
         assert!(!body[..cs].contains(".modify("), "{f}: every read-modify-write inside the critical section");
     }
+}
+
+#[test]
+fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_0129() {
+    // 0129 (a), item 1: the emulator keying build's feature is the build's own; a release and a
+    // measurement build have no such feature and no path to it, and nothing of it is in out/ or
+    // SHA256SUMS. So emu-keys is named, outside comments, only by its three definitions; no other
+    // feature, default or dependency line turns it on; the safety crate refuses it with
+    // measurement and with emulator-fpga-bus (the FPGA gate stays closed); build.sh builds it in
+    // its own target dir and copies nothing of it into out/.
+    let root = firmware_root();
+    let want = [
+        ("board/app/Cargo.toml", "emu-keys = [\"g7250-safety/emu-keys\", \"g7250-radio/emu-keys\"]"),
+        ("crates/safety/Cargo.toml", "emu-keys = []"),
+        ("crates/radio/Cargo.toml", "emu-keys = [\"g7250-safety/emu-keys\"]"),
+    ];
+    let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
+    for d in ["crates", "board", "tools"] {
+        for e in std::fs::read_dir(root.join(d)).unwrap() {
+            let t = e.unwrap().path().join("Cargo.toml");
+            if t.is_file() {
+                tomls.push(t);
+            }
+        }
+    }
+    let mut seen = 0;
+    for t in tomls.iter().filter(|t| t.is_file()) {
+        let rel = t.strip_prefix(&root).unwrap().to_string_lossy().to_string();
+        let text = std::fs::read_to_string(t).unwrap();
+        for line in text.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| l.contains("emu-keys")) {
+            assert!(want.iter().any(|(f, l)| rel == *f && line == *l), "{rel} names emu-keys outside its definition: {line}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 3, "the three definitions");
+    let lib = std::fs::read_to_string(root.join("crates/safety/src/lib.rs")).unwrap();
+    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"measurement\"))]\ncompile_error!("), "emu-keys refused with measurement");
+    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "emu-keys refused with emulator-fpga-bus");
+    let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
+    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).filter(|l| l.contains("emu-keys")).collect();
+    assert!(code.iter().any(|l| l.contains("--features emu-keys --target-dir target/emu-keys")), "build.sh builds it on its own");
+    for l in &code {
+        assert!(!l.contains("$out") && !l.contains("SHA256SUMS"), "build.sh puts emu-keys into out/: {l}");
+    }
+    assert!(!build.lines().map(|l| l.split('#').next().unwrap()).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
+    let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
+    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\")"), "its log lines must carry the TEST mark");
+}
+
+#[test]
+fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
+    // 0129 (a) item 2: the emulator keying build keys only with the emulator's identity present,
+    // checked in the key path itself (BoardRf::key) at every key, before the key sequence runs;
+    // absent, it keys nothing, re-applies the safe state and logs why. The board's two reads live
+    // in emu_keys.rs, a module only the emu-keys build has; the addresses are named only in the
+    // safety crate's emu_keys.rs.
+    // The raw text, whitespace removed (code_lines blanks string literals, which these name).
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
+    let key = main_rs.find("fnkey(&mutself,permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
+    let body = &main_rs[key..];
+    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
+    let run = body.find("run_key(").expect("the key sequence");
+    assert!(check < run, "the identity is checked before the key sequence");
+    assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 2, "read by the key path and by relay_state");
+    // Gate review 32, W1: relay_state writes chain A's simulated frame (SPI1 and PA11) only after
+    // the identity check, which comes right before the transfer.
+    let relay = main_rs.find("fnrelay_state(&mutself,state:g7250_safety::relays::PathState){").expect("BoardRf::relay_state");
+    let rbody = &main_rs[relay..];
+    let rcheck = rbody.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){return;}letok=spi1::shift_then(frame,safe::chain_a_latch_pulse);").expect("the identity check right before relay_state's SPI1 transfer");
+    assert!(rcheck < rbody.find("spi1::shift_then(").unwrap() + 1, "before the transfer");
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        for a in ["0x58024BFC", "0x5802_4BFC", "0x58024BF8", "0x5802_4BF8", "0x4737454D", "0x4737_454D"] {
+            if code.contains(a) {
+                assert!(path.ends_with("crates/safety/src/emu_keys.rs"), "{} names the emulator's words: {code}", f.display());
+            }
+        }
+        if code.contains("emu_keys::") && path.contains("board/") {
+            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/emu_keys.rs"), "{} uses the emulator keying build's guard: {code}", f.display());
+        }
+    }
+    let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("#[cfg(feature=\"emu-keys\")]ifcrate::emu_keys::take_not_keyed(){server.log.push(now,format_args!(\"TEST{}\",g7250_safety::emu_keys::NOT_KEYED));}"), "the refusal is logged");
+}
+
+#[test]
+fn release_and_measurement_builds_keep_both_main_rs_locks_only_emu_keys_replaces_them_0129() {
+    // Coordinator, 10 Dec (0129 (a)): the two compile-time locks of main.rs stay as they are for
+    // every release and measurement build; only the emulator keying build leaves them out, with an
+    // assertion of its own that the key path checks the emulator's identity. So each lock is behind
+    // exactly cfg(not(feature = "emu-keys")), nothing else gates it, and the emu-keys assertion and
+    // its identity check are both there.
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    for lock in ["!MEASURED.complete_for_tx(),\"calibratedbuild:firstwritetheA3.9akeysequence", "!g7250_safety::freeze::build_holds_its_part(),\"thebuildholdsitspartofthefreezerule"] {
+        assert_eq!(main_rs.matches(lock).count(), 1, "the lock is there once: {lock}");
+        let at = main_rs.find(lock).unwrap();
+        assert!(main_rs[..at].ends_with("#[cfg(not(feature=\"emu-keys\"))]const_:()=assert!("), "the lock is gated by not(emu-keys) alone: {lock}");
+    }
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]const_:()=assert!(EMU_KEYS_KEY_PATH_CHECKS_IDENTITY&&g7250_safety::freeze::build_holds_its_part()&&g7250_safety::keyseq::IN_FORCE.complete(),"), "emu-keys's own assertion");
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]constEMU_KEYS_KEY_PATH_CHECKS_IDENTITY:bool=true;"));
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word())"), "and the check it names is in BoardRf::key");
+    assert!(main_rs.contains("g7250_safety::keyseq::run_key(&g7250_safety::keyseq::IN_FORCE,"), "the board keys with the facts in force");
+    // The safety crate: IN_FORCE is the HIS's FACTS outside emu-keys.
+    let facts: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/facts_in_force.rs")).unwrap().split_whitespace().collect();
+    assert!(facts.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstIN_FORCE:PinFacts=crate::keyseq::FACTS;"));
+    let keyseq: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/keyseq.rs")).unwrap().split_whitespace().collect();
+    assert!(keyseq.contains("pubusecrate::facts_in_force::IN_FORCE;"));
+    let freeze: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/freeze.rs")).unwrap().split_whitespace().collect();
+    assert!(freeze.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstBUILD_HOLDS:&[&str]=&[];"), "a release holds no part of the rule");
 }

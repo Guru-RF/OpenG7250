@@ -13,6 +13,9 @@ prx2-candidate = []
 # Measurement build only (app feature measurement; 0105): the log text of the measurement
 # flag. A release image holds none of it. The key path's flag with it (as the app sets both).
 measurement = ["g7250-safety/measurement"]
+# Emulator keying build only (app feature emu-keys; 0129 (a)): the build's simulated board values
+# (calset.rs). A release image holds none of it.
+emu-keys = ["g7250-safety/emu-keys"]
 
 [dependencies]
 g7250-proto = { path = "../proto" }

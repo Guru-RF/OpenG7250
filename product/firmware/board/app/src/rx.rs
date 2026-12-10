@@ -136,10 +136,12 @@ fn write_config(permit: &g7250_safety::fpga_gate::BusPermit, f: &[u8; 24]) -> bo
 /// (none in this build: the FPGA bus gate is closed) or when the builder refuses (the HIS gives
 /// no transmit bits). Called by the unkey's RF off (F3) and, once written, the key step
 /// `FpgaTxEnable` (S2 item 4).
+// Not called in the emulator keying build, whose FPGA steps are no-ops (main.rs fpga_step).
+#[cfg_attr(feature = "emu-keys", allow(dead_code))]
 pub fn key_frame(tx_on: bool) -> bool {
     let Some(permit) = g7250_safety::fpga_gate::permit() else { return false };
     // The builder takes the change only once its frame is on the bus (fw-m2's K2), so after a
-    // failed RF off it still holds the transmit bits, as the FPGA does.
+    // failed RF off it still holds the transmit bits, as the FPGA must be assumed to.
     CONFIG.lock(|c| {
         let mut b = c.get();
         let frame = if tx_on {
@@ -158,6 +160,8 @@ pub fn key_frame(tx_on: bool) -> bool {
 /// The bus and the reader for a key step's 0x01 write. The reader is stopped and left off: the
 /// DDC0 pass (p2.rs ddc0_pass, ddc::Ddc0::pass) restarts it at its next pass and counts the gap as
 /// a planned discard, at least one number skipped, no byte 30 bit 0 (spec 7421728; fw-m2's K1).
+// Not called in the emulator keying build, whose FPGA steps are no-ops (main.rs fpga_step).
+#[cfg_attr(feature = "emu-keys", allow(dead_code))]
 struct KeyBus<'a> {
     permit: &'a g7250_safety::fpga_gate::BusPermit,
 }

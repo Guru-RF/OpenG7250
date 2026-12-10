@@ -79,6 +79,8 @@ fn atu_state_is_read_only() {
 }
 
 #[test]
+// P-ANT-1 pending in this build: not the emulator keying build's simulated one (0129 (a)).
+#[cfg(not(feature = "emu-keys"))]
 fn antenna_reads_unknown_and_is_read_only() {
     let (mut m, mut tx) = (map(), TxCore::new(1, &MEASURED));
     assert_eq!(m.read(ANT_STATE, &tx), Some(0), "P-ANT-1: 0 unknown");

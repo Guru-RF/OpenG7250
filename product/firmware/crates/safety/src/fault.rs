@@ -37,9 +37,9 @@ pub mod internal {
     /// A PA DAC drive write (DAC channel 1, SPI2) that failed while keying (spec 5fdd109; fw-m2's
     /// review of the TX path, F2): the fault entry unkeys and drops the arm (A3.5).
     pub const PA_DAC: &str = "pa_dac";
-    /// RF off (the FPGA's transmit bits off) that did not reach the FPGA while RF was on (fw-m2's
-    /// K2): the unkey moves nothing else until it does.
-    pub const RF_OFF: &str = "rf_off";
+    /// RF off (the FPGA's transmit bits off) that did not reach the FPGA while RF was on: A3.9a
+    /// item 1c's log entry, `rf-off` (0131; T-A3-80).
+    pub const RF_OFF: &str = "rf-off";
 }
 
 /// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,
@@ -262,7 +262,7 @@ mod tests {
             assert!(may_raise(c), "{c}");
         }
         // The check codes are short, fixed, one word (the form of `restart: stop <code>`).
-        for k in [internal::FLASH, internal::LIMITS] {
+        for k in [internal::FLASH, internal::LIMITS, internal::RF_OFF] {
             assert!(!k.is_empty() && k.len() <= 12 && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'), "{k}");
         }
     }

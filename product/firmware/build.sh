@@ -82,6 +82,11 @@ cargo test --quiet
 echo "== host tests of the measurement build (0105)"
 cargo test --quiet -p g7250-safety --features measurement
 cargo test --quiet -p g7250-radio --features measurement
+# The emulator keying build (0129 (a); never a release, nothing of it in out/) likewise: its
+# simulated values and its tests behind the feature `emu-keys` (fw-m2's review of 84f3e0ba, T1).
+echo "== host tests of the emulator keying build (0129 (a))"
+cargo test --quiet -p g7250-safety --features emu-keys
+cargo test --quiet -p g7250-radio --features emu-keys
 
 # One revision for every image of this build; the build scripts rerun when it changes.
 if [ -z "${G7250_REV:-}" ]; then
@@ -169,6 +174,11 @@ sh board/check-ramfunc.sh "$out/test/g7250-app-a-fill.elf"
 $tool seal app-a "$out/test/g7250-app-a-fill.elf"
 $tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
 python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-fill.elf"
+
+echo "== check build: the emulator keying build (0129 (a); never a release, nothing of it in out/)"
+# Simulated board values and pin facts; keys only with the emulator's identity present. Built as
+# a check only, in its own target dir; no image of it goes into out/ or SHA256SUMS.
+(cd board && cargo build --release -p g7250-app --features emu-keys --target-dir target/emu-keys)
 
 echo "== F1 test image (HIS 90 step 4; never a product image; on no radio without ON8ST's go at F1)"
 # Built on its own (target/f1): its cortex-m-rt has no set-vtor, and building it with the other

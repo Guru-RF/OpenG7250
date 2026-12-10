@@ -227,6 +227,53 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2); in threshold mode a reading below
   `P_rf_off` ends that retry (RF measured gone; fw-m2's K2a). Unreachable today.
+- The transmit bias at the key (S2-6; coordinator, 10 Dec): `BiasAndChainA` writes this key's
+  `KeyPermit::bias` (P-PWR-5 of the calibration, 0112) to DAC channels 2, 7, 8 after the 0 words
+  and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
+  the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
+  Reached only with complete pin facts: never in a release or measurement build.
+- The A3.9a key steps (S2-6; coordinator, 10 Dec), for every build, reached only with complete
+  pin facts (`keyseq::IN_FORCE`; a release's and a measurement build's are incomplete, so
+  `run_key` takes no step and nothing moves): `BiasAndChainA` writes the bias channels 0 while
+  PB14 is low, then PB14 high and PA10 low (`keyseq::key_level_writes`), then chain A's frame
+  with bit 7 set (`ChainALatch::key_frame`); `TrAndRxAttenuator` the T/R lines at their TX
+  levels; `Settle` waits `keyseq::key_settle_us`; `Send`, `RfDelay` and the transmit enable go
+  through the FPGA, no-ops logged in emu-keys (the gate closed; SEND on the FPGA), with no path
+  elsewhere; `Rf` writes the drive first. After a key reached its bias step, the unkey's
+  `TrBiasChainABack` writes the bias channels 0 and chain A's frame with bit 7 clear. In emu-keys
+  RF off is a no-op whose result is the emulator's RF-off word (T-A3-80). The bias codes
+  (P-PWR-5) follow in their own commit; until then the bias stays 0.
+- emu-keys: `BoardRf::relay_state` writes chain A's simulated frame (SPI1, the PA11 edge) only
+  once the emulator's identity is seen, so no simulated pin fact moves an RF pin outside the
+  identity check (gate review 32, W1); chain A stays not latched until then. Bands 6 to 9 share
+  the simulated chain A bit 6 (D3). build.sh runs the emu-keys host tests (T1).
+- emu-keys's simulated values (0129 (a); S2-6, step B2): the board values of the freeze rule
+  (`calset::values::BUILD_P_*`), the reference model's simulated ones byte for byte (tb/v1.1
+  7e7ea26); `freeze::BUILD_HOLDS` every board id, P-RF-1, P-RF-5, P-TX-1 and P-SYS-9 by name;
+  P-RF-4 (0, 10, 20 dB) and P-ANT-1 (default 1) simulated; the pin facts the board keys with,
+  `keyseq::IN_FORCE` (the HIS's `FACTS` in every other build), complete with simulated ones
+  (`emu_keys::FACTS`: SEND on the FPGA, a no-op); chain A bits per band simulated. The two
+  main.rs locks stay as they are in release and measurement builds; emu-keys has its own
+  assertion that the key path checks the identity. Unit values still come from the stored set.
+- emu-keys's key-path guard (0129 (a) item 2; S2-6, step B3): `BoardRf::key` reads the emulator's
+  identity word at every key, before the key sequence (`g7250_safety::emu_keys::may_key`; a 32-bit
+  read of 0x58024BFC, PWR undefined space, 0 on the Main, [HIS] HIS 10, his/next a2409b1c; the
+  emulator answers 0x4737454D). Absent: nothing keys, the safe state is re-applied, and the net
+  task logs "TEST emu-keys: no emulator identity ...". T-A3-80's RF-off word (0x58024BF8) is read
+  by the same module. Only in the emu-keys build.
+- The emulator keying build, `emu-keys` (0129 (a); S2-6, step B1): the feature in the app, safety
+  and radio crates, refused with `measurement` and with `emulator-fpga-bus`; build.sh builds it
+  as a check only, nothing of it in out/ or SHA256SUMS; its log lines carry the TEST mark. A
+  guard test keeps every other feature and build from reaching it. Nothing in it yet.
+- A3.9a item 1c (0131, T-A3-80): an RF off that fails while RF was on raises INTERNAL_ERROR
+  `rf-off` (was `rf_off`) and takes the bias safe at once, PB14 low then the bias DAC channels
+  2, 7, 8 to 0 (`pa_dac::write_bias_zero`, code 0 only, its one caller recording
+  `DAC_BIAS_LAST`); RF gone counts from that moment, in guard mode `t_rf_off` after it (was:
+  after RF off succeeded), then SEND, T/R and chain A; the write stays owed. Unreachable today
+  (every unkey here follows no RF step).
+- RF off still owed when K2a ends the run (the builder keeps the transmit bits) is tried again at
+  each pass until it succeeds, the bits cleared only then, and no key is taken meanwhile (fw-m2's
+  N1 on K2a). Unreachable today.
 - A key or unkey's own 0x01 write leaves the DDC0 reader off for the DDC0 pass to restart, so the
   gap shows as a planned discard: the partial packet dropped, at least one number skipped, no byte
   30 bit 0 (spec 7421728; fw-m2's K1); radio test `key_frame_discard.rs` runs it through

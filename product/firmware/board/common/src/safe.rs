@@ -41,9 +41,11 @@ pub fn pins_back() {
 }
 
 /// The board's side of the A3.9a key and unkey sequences (g7250_safety::keyseq; M4 S2-2), run by
-/// `keyseq::run_key` and `run_unkey`. No key step is written yet: each one refuses, so a key
-/// sequence that got past `keyseq::FACTS` (it does not: FactsPending) would run the whole unkey
-/// sequence at once and key nothing. An unkey step puts its pins back at their safe levels
+/// `keyseq::run_key` and `run_unkey`. A key step writes its pins (`keyseq::key_level_writes` for
+/// the facts in force, `keyseq::IN_FORCE`); `run_key` takes no step while those facts are
+/// incomplete (FactsPending), which they are in every release and measurement build, so there
+/// nothing moves. The steps' bus parts (the PA DAC, chain A's frame, the FPGA) are the app's
+/// (main.rs `BoardSequence`). An unkey step puts its pins back at their safe levels
 /// (`keyseq::safe_level_writes`), and `pins_back` re-applies the whole safe state, which ends
 /// the TX path check's pause.
 pub struct KeySequence;
@@ -55,11 +57,21 @@ impl g7250_safety::keyseq::SeqActuator for KeySequence {
     fn pins_back(&mut self) {
         reassert();
     }
-    fn key_step(&mut self, _s: g7250_safety::keyseq::KeyStep) -> bool {
-        false
+    fn key_step(&mut self, s: g7250_safety::keyseq::KeyStep) -> bool {
+        for (port, pin, high) in g7250_safety::keyseq::key_level_writes(&g7250_safety::keyseq::IN_FORCE, s) {
+            drive(port, pin, high);
+        }
+        true
     }
     fn unkey_step(&mut self, s: g7250_safety::keyseq::UnkeyStep) {
         for (port, pin, high) in g7250_safety::keyseq::safe_level_writes(s) {
+            drive(port, pin, high);
+        }
+    }
+    /// A3.9a item 1c (0131): PB14 low, its safe level, at once. The bias channels' 0 writes are
+    /// the PA DAC owner's (board/app/src/pa_dac.rs), after this.
+    fn bias_safe(&mut self) {
+        for (port, pin, high) in g7250_safety::keyseq::bias_safe_writes() {
             drive(port, pin, high);
         }
     }
