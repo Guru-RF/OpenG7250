@@ -1,0 +1,58 @@
+# HIS gate review 43 — clean-room check of tb/v1.1 12fa0ca..4a5c0b5, spec/draft c36e5d0..bfa28b0, fw/v2-m3 20fd60e6..b106127d
+
+Asked by openg7250 on 2026-12-10. The question: do these ranges carry any
+hardware fact beyond his/next d3da8b9e?
+
+All commits have the on8st noreply address as author and committer. The
+diffs are in `.work/clean-room/r43/`.
+
+| Range | What | Result |
+| --- | --- | --- |
+| fw/v2-m3 b106127d | forbidden.rs: `shell_code` cuts a shell comment only where the shell starts one; build.sh guards use it | ours |
+| spec/draft b4b92905, bfa28b0a | Annex P "Emulator test builds": the shared rules of the 0129 and 0134 builds; the emu-keys build named in the "needs the TX path" tests | spec; the guard, the test-image mark and "the HIS's unknowns stay unknown" restate what reviews 32 to 42 cleared |
+| tb/v1.1 4a5c0b59 m4-evidence | the E-PINS list | same as review 39's list: each simulated fact with the HIS fact and tag it stands in for, cleared |
+| tb/v1.1 4a5c0b59 0134 "Source of the simulated values" | H1 to H6 | faithful to review 36's cleared answers (v2): the latch edge, byte 23 bits 0–1 and which value is I each marked "the model's choice"; big-endian HIS 80 MEDIUM; "emulator behaviour stays out of the HIS" (review 37) |
+| spec/draft 2660af74 and its tb copy | "the host's DDC0 tuning word (B6.8) stays at offset 1 **as in any build**" | **W1** |
+| tb/v1.1 test code | emu-keys skips, T-A3-80 wording | ours |
+
+## W1 — "offset 1 as in any build" states which word is DDC0
+
+The 0134 note (spec/draft 2660af74, `decisions/0134…md` line 99, and the tb
+copy) says the host's DDC0 tuning word "stays at offset 1 as in any build".
+
+That is not so:
+- HIS 80 F4-Q3 leaves it open: "offsets 1 and 5 each set a receive-path
+  tuning frequency", and which one is DDC0 is not known.
+- The spec's own Annex P makes it a unit value. P-RX-2 holds "which tuning
+  word (offset 1 or 5) is DDC0".
+- In the emu-ddc0 build, offset 1 is the simulated P-RX-2's choice
+  (`EMULATOR_PRX2.ddc0_offset: 1`). In a release it is whatever the unit's
+  P-RX-2 says.
+
+Written as "as in any build", it reads as a fact about the radio that the
+HIS does not give.
+
+**Fix (spec, and its tb copy):** "the host's DDC0 tuning word goes to the
+offset the simulated P-RX-2 names, offset 1 (the build's choice; on the
+radio P-RX-2 says which of offsets 1 and 5 is DDC0, HIS 80 F4-Q3)". It is
+still written again at each retune, so T-B11-17's path stands.
+
+The same phrase is in fw/v2-m4's `crates/safety/src/rx_frame.rs` doc of
+`EMULATOR_PRX2`, lines 58–59: "The DDC0 word at offset 1 is the host's
+(B3.8), **as in every build**". That came in c0a7cb2e and its follow-up, and
+**review 41 missed it**. Same fix there (fw-m4), and review 41's record is
+corrected by this note.
+
+"384 kS/s is not offered (P-NET-1, as in every build)" is right: that one
+is the spec's.
+
+## Nit
+
+- **N1:** 0134 and Annex P cite "gate review 36 (gate/review-2 a941c809)".
+  a941c809 is review 37's diff check. Review 36's clearance of the v2
+  answers is 37dce61a; both are on origin. Cite 37dce61a for review 36, or
+  cite both.
+
+**Findings W1 and N1.** Everything else is cleared: no other hardware fact
+beyond his/next d3da8b9e, and no stock behaviour. With W1 fixed in spec,
+the tb copy and the rx_frame.rs doc, a diff check is enough.
