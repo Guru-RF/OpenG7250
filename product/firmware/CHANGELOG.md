@@ -227,6 +227,10 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2); in threshold mode a reading below
   `P_rf_off` ends that retry (RF measured gone; fw-m2's K2a). Unreachable today.
+- emu-keys: `BoardRf::relay_state` writes chain A's simulated frame (SPI1, the PA11 edge) only
+  once the emulator's identity is seen, so no simulated pin fact moves an RF pin outside the
+  identity check (gate review 32, W1); chain A stays not latched until then. Bands 6 to 9 share
+  the simulated chain A bit 6 (D3). build.sh runs the emu-keys host tests (T1).
 - emu-keys's simulated values (0129 (a); S2-6, step B2): the board values of the freeze rule
   (`calset::values::BUILD_P_*`), the reference model's simulated ones byte for byte (tb/v1.1
   7e7ea26); `freeze::BUILD_HOLDS` every board id, P-RF-1, P-RF-5, P-TX-1 and P-SYS-9 by name;

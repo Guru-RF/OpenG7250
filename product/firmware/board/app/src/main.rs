@@ -86,8 +86,11 @@ static KEY_TIMING: cortex_m::interrupt::Mutex<core::cell::Cell<Option<g7250_safe
 const CHAIN_A_BITS: [Option<u8>; g7250_radio::record::TX_BANDS.len()] = [None; g7250_radio::record::TX_BANDS.len()];
 #[cfg(feature = "measurement")]
 const CHAIN_A_BITS: [Option<u8>; g7250_radio::record::TX_BANDS.len()] = g7250_radio::provisional_rf::CHAIN_A_BIT;
-/// The emulator keying build (0129 (a)): SIMULATED P-RF-1 (each tx_band entry its own relay state,
-/// as the reference model): band i's TX low-pass bit min(i, 6). Never a fact of the radio.
+/// The emulator keying build (0129 (a)): SIMULATED P-RF-1: band i's TX low-pass bit min(i, 6). Chain
+/// A has seven filter bits for ten tx_band entries, so bands 6 to 9 share bit 6: a relay change
+/// between two of them latches the same frame and shows nothing on chain A in this build (fw-m2's
+/// review of 84f3e0ba, D3; the reference model gives each entry its own state). Never a fact of
+/// the radio.
 #[cfg(feature = "emu-keys")]
 const CHAIN_A_BITS: [Option<u8>; g7250_radio::record::TX_BANDS.len()] = {
     let mut b = [None; g7250_radio::record::TX_BANDS.len()];
@@ -297,6 +300,14 @@ impl Keyer for BoardRf {
             f
         });
         if let Some(frame) = frame {
+            // The emulator keying build (gate review 32, W1; fw-m2): its chain A bits are simulated,
+            // so no frame goes out (no SPI1 transfer, no PA11 edge) until the emulator's identity
+            // is seen, as for every other emu-keys pin move. on_state left chain A not latched, so
+            // a key cannot follow, and the first relay change after the identity is seen writes it.
+            #[cfg(feature = "emu-keys")]
+            if !g7250_safety::emu_keys::may_key(emu_keys::identity_word()) {
+                return;
+            }
             let ok = spi1::shift_then(frame, safe::chain_a_latch_pulse);
             cortex_m::interrupt::free(|cs| {
                 let c = CHAIN_A.borrow(cs);

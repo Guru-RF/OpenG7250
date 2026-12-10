@@ -1036,7 +1036,13 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
     let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);emu_keys::note_not_keyed();safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
     let run = body.find("run_key(").expect("the key sequence");
     assert!(check < run, "the identity is checked before the key sequence");
-    assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 1, "read once, by the key path");
+    assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 2, "read by the key path and by relay_state");
+    // Gate review 32, W1: relay_state writes chain A's simulated frame (SPI1 and PA11) only after
+    // the identity check, which comes right before the transfer.
+    let relay = main_rs.find("fnrelay_state(&mutself,state:g7250_safety::relays::PathState){").expect("BoardRf::relay_state");
+    let rbody = &main_rs[relay..];
+    let rcheck = rbody.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){return;}letok=spi1::shift_then(frame,safe::chain_a_latch_pulse);").expect("the identity check right before relay_state's SPI1 transfer");
+    assert!(rcheck < rbody.find("spi1::shift_then(").unwrap() + 1, "before the transfer");
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
         for a in ["0x58024BFC", "0x5802_4BFC", "0x58024BF8", "0x5802_4BF8", "0x4737454D", "0x4737_454D"] {
