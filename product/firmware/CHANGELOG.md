@@ -227,6 +227,11 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2); in threshold mode a reading below
   `P_rf_off` ends that retry (RF measured gone; fw-m2's K2a). Unreachable today.
+- The transmit bias at the key (S2-6; coordinator, 10 Dec): `BiasAndChainA` writes this key's
+  `KeyPermit::bias` (P-PWR-5 of the calibration, 0112) to DAC channels 2, 7, 8 after the 0 words
+  and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
+  the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
+  Reached only with complete pin facts: never in a release or measurement build.
 - The A3.9a key steps (S2-6; coordinator, 10 Dec), for every build, reached only with complete
   pin facts (`keyseq::IN_FORCE`; a release's and a measurement build's are incomplete, so
   `run_key` takes no step and nothing moves): `BiasAndChainA` writes the bias channels 0 while

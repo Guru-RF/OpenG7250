@@ -179,6 +179,10 @@ pub fn take_bias_zero_failed() -> bool {
     BIAS_ZERO_FAILED.swap(false, core::sync::atomic::Ordering::Relaxed)
 }
 
+/// The transmit bias of the key in progress (KeyPermit::bias, P-PWR-5), set by BoardRf::key before
+/// the key sequence, written at its BiasAndChainA step (M4 S2-6).
+static KEY_BIAS: cortex_m::interrupt::Mutex<core::cell::Cell<[u16; 3]>> = cortex_m::interrupt::Mutex::new(core::cell::Cell::new([0; 3]));
+
 /// A key step reached its bias step (the bias channels and chain A's frame written): the unkey then
 /// writes them back (BoardSequence::unkey_step). Never set in a release: its keys take no step.
 static KEYED_BUSES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -246,6 +250,16 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
                 // PB14 high, PA10 low (chain A's outputs: the relays latched the TX state's frame,
                 // bit 7 clear, S2-5).
                 safe::KeySequence.key_step(s);
+                // The transmit bias (P-PWR-5, this key's permit) into channels 2, 7, 8, recorded in
+                // DAC_BIAS_LAST first, so the record never shows less than may have been written;
+                // the unkey writes the 0s and records them.
+                let bias = cortex_m::interrupt::free(|cs| KEY_BIAS.borrow(cs).get());
+                for (b, c) in safe::DAC_BIAS_LAST.iter().zip(bias) {
+                    b.store(c, core::sync::atomic::Ordering::Relaxed);
+                }
+                if !pa_dac::write_bias(bias) {
+                    return false;
+                }
                 // The T/R bit: the same frame with bit 7 set, latched.
                 let Some(frame) = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().key_frame(IN_FORCE.chain_a_tx_bit)) else { return false };
                 spi1::shift_then(frame, safe::chain_a_latch_pulse)
@@ -367,7 +381,7 @@ impl RfActuator for BoardRf {
 }
 
 impl Keyer for BoardRf {
-    fn key(&mut self, _permit: &KeyPermit<'_>) -> bool {
+    fn key(&mut self, permit: &KeyPermit<'_>) -> bool {
         // The A3.9a key sequence (M4 S2-2): run_key calls safe::pins_out() before it moves the
         // first TX-side pin, and judges the key latency with the relays' timing the key path gave
         // just before (key_timing; None without relays: FactsPending). It keys with the facts in
@@ -393,6 +407,8 @@ impl Keyer for BoardRf {
             safe::reassert();
             return false;
         }
+        // The transmit bias of this key (P-PWR-5 of the calibration; 0112), for its bias step.
+        cortex_m::interrupt::free(|cs| KEY_BIAS.borrow(cs).set(permit.bias()));
         let latched = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().may_key());
         let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
         let keyed = latched && g7250_safety::keyseq::run_key(&g7250_safety::keyseq::IN_FORCE, timing.as_ref(), &mut BoardSequence).is_ok();

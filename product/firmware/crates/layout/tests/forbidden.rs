@@ -693,7 +693,7 @@ fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
     // BoardSequence::bias_safe after PB14 low, which records the 0s in safe::DAC_BIAS_LAST);
     // pa_dac.rs has no public function that takes a channel or a bias code, and builds its words
     // for DRIVE_CHANNEL or, with code 0, for keyseq::FACTS.bias_channels.
-    let calls = ["pa_dac::install(", "pa_dac::write_drive(", "pa_dac::write_bias_zero()"];
+    let calls = ["pa_dac::install(", "pa_dac::write_drive(", "pa_dac::write_bias_zero()", "pa_dac::write_bias(bias)"];
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
         for (i, _) in code.match_indices("pa_dac::") {
@@ -704,14 +704,24 @@ fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
             assert!(!code.contains("channel:"), "pa_dac.rs takes a channel: {code}");
             for (i, _) in code.match_indices("pa_dac_word(") {
                 let rest = &code[i + 12..];
-                assert!(rest.starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,") || rest.starts_with("ch, 0)"), "pa_dac.rs writes a channel other than the drive, or a bias code other than 0: {code}");
+                assert!(rest.starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,") || rest.starts_with("ch, 0)") || rest.starts_with("ch, code)"), "pa_dac.rs writes a channel other than the drive or a bias channel: {code}");
             }
             if code.contains("pa_dac_word(ch, 0)") {
                 bias_words += 1;
             }
         }
     }
-    assert_eq!(bias_words, 1, "one bias word, code 0");
+    assert_eq!(bias_words, 1, "one bias 0 word");
+    // The transmit bias (S2-6; coordinator, 10 Dec): the permit's codes to FACTS.bias_channels
+    // only, called once, at BiasAndChainA after PB14 high, recorded in DAC_BIAS_LAST before the
+    // result is looked at.
+    let pa_c: String = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap().split_whitespace().collect();
+    assert!(pa_c.contains("for(ch,code)ing7250_safety::keyseq::FACTS.bias_channels.into_iter().zip(codes){ok&=g7250_safety::keyseq::pa_dac_word(ch,code).is_some_and(write_word);}"), "the bias words: the codes to FACTS.bias_channels, nothing else");
+    assert_eq!(pa_c.matches("pa_dac_word(ch,code)").count(), 1);
+    let main_k: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    assert_eq!(main_k.matches("pa_dac::write_bias(").count(), 1, "write_bias has one caller");
+    assert!(main_k.contains("safe::KeySequence.key_step(s);letbias=cortex_m::interrupt::free(|cs|KEY_BIAS.borrow(cs).get());for(b,c)insafe::DAC_BIAS_LAST.iter().zip(bias){b.store(c,core::sync::atomic::Ordering::Relaxed);}if!pa_dac::write_bias(bias){returnfalse;}"), "after PB14 high, recorded first");
+    assert!(main_k.contains("cortex_m::interrupt::free(|cs|KEY_BIAS.borrow(cs).set(permit.bias()));"), "the codes are this key's permit's");
     let pa: String = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap().split_whitespace().collect();
     assert!(pa.contains("forching7250_safety::keyseq::FACTS.bias_channels{ok&=g7250_safety::keyseq::pa_dac_word(ch,0).is_some_and(write_word);}"), "the bias words are code 0 to FACTS.bias_channels, nothing else");
     let main_c: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
@@ -764,7 +774,7 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
     // outside their own modules, write_drive and shift_then only as pa_dac::write_drive( and
     // spi1::shift_then(; in pa_dac.rs, SPI2's registers only read (the TXC wait), one transfer,
     // and that transfer only of the one word pa_dac_word builds for the drive channel.
-    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "write_bias_zero", "write_word", "shift_then", "chain_a_latch_pulse"];
+    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "write_bias_zero", "write_bias", "write_word", "shift_then", "chain_a_latch_pulse"];
     const RAW: &[&str] = &["unsafe", "write_volatile", "ptr::", ".modify(", ".write(", "txdr", "blocking_transfer", "blocking_read", "as_ptr", "write_value"];
     let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let (mut writes, mut words, mut word_built) = (0, 0, 0);
@@ -1036,7 +1046,7 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
     // The raw text, whitespace removed (code_lines blanks string literals, which these name).
     let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
-    let key = main_rs.find("fnkey(&mutself,_permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
+    let key = main_rs.find("fnkey(&mutself,permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
     let body = &main_rs[key..];
     let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
     let run = body.find("run_key(").expect("the key sequence");
