@@ -77,3 +77,25 @@ Still open for review 43:
 - fw-m4's `rx_frame.rs` lines 58–59, "as in every build".
 
 Each gets a diff check when it comes.
+
+## Diff check of fw-m4's fix, fw/v2-m4 92aea5a7..25b5f69d
+
+Two commits, with the on8st noreply address as author and committer. The
+diffs are in `.work/clean-room/r43/` (`fix-fw.diff`, `merge-e672f935.diff`).
+
+- **25b5f69d: W1 fixed in fw.** `EMULATOR_PRX2`'s doc in
+  `crates/safety/src/rx_frame.rs` now reads "goes to the offset this
+  simulated P-RX-2 names, offset 1: the build's choice; on the radio P-RX-2
+  says which of offsets 1 and 5 is DDC0 ([HIS] HIS 80 F4-Q3; gate review 43
+  W1)". This also closes the slip in review 41.
+- **25b5f69d, the rest:**
+  - the build.sh guards use `shell_code` (b106127d);
+  - the store map gains an `[emu_ddc0]` section, as `[emu_keys]` has.
+
+  Both are ours.
+- **e672f935:** the merge of fw/v2-m3 b106127d, which is cleared above. Its
+  build.sh and forbidden.rs resolutions are build plumbing only.
+
+**fw/v2-m4 92aea5a7..25b5f69d: CLEARED.** Review 43 is closed in spec and
+fw. tb/v1.1's copy of the 0134 note follows with tb's next import from
+spec/draft, and gets a check in the review of that import.
