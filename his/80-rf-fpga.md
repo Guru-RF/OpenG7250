@@ -145,3 +145,8 @@ given here (stock timing).
   they sit in the status byte (byte 0) is PROBABLE. Which physical receive path each of offsets
   1 and 5 drives, and the transmit role of offset 19, need a capture on the
   radio including transmit (`90-needs-hardware.md`).
+
+## The emulator's FPGA model (0134)
+
+The emulator's FPGA model, for an emulator-only build (0134), is described in
+re/emu; it is not the radio and changes no tag above.
