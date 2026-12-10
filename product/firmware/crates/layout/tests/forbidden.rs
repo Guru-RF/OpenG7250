@@ -568,20 +568,62 @@ fn p2_cnc_ends_the_session_on_a_down_link_before_the_packet_acts_b5_8() {
 /// presence in board code, pinned as text (openg7250, 10 Dec); the rest (flash and watchdog timing,
 /// CH394 behaviour) stay bench rows. Each reads one board file with its whitespace removed.
 fn board_code(file: &str) -> String {
-    let src = std::fs::read_to_string(firmware_root().join("board").join(file)).unwrap();
-    // Code only: each line's comment cut off, so that a comment never satisfies a check.
-    src.lines().map(|l| l.split("//").next().unwrap()).collect::<String>().split_whitespace().collect()
+    code_of(&std::fs::read_to_string(firmware_root().join("board").join(file)).unwrap())
 }
 
-/// The block that opens at the first '{' at or after `from` in whitespace-free code, up to its
-/// matching '}' (fw-m2's N1 on 58b33fc3: a check bounded at the file's end would pass a call moved
-/// into a later function). Braces inside the code's format strings come in pairs ("{}"), so they
-/// cancel out.
+/// Code only, whitespace removed: each line's comment cut off, so that a comment never satisfies
+/// a check. String-aware (fw-m2's D1 on d27e217a): a "//" inside a string literal is kept, and a
+/// string may run over lines (its escapes, \" included, are followed). A character literal '"'
+/// would confuse it; the board files hold none (a test below checks).
+fn code_of(src: &str) -> String {
+    let mut out = String::new();
+    let (mut in_str, mut esc) = (false, false);
+    for line in src.lines() {
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+            } else if c == '/' && chars.peek() == Some(&'/') {
+                break;
+            } else if c == '"' {
+                in_str = true;
+            }
+            if !c.is_whitespace() {
+                out.push(c);
+            }
+        }
+        // A backslash at the line's end continues the string; the escape ends with the line.
+        esc = false;
+    }
+    out
+}
+
+/// The block that opens at the first '{' at or after `from` in whitespace-free code (code_of), up
+/// to its matching '}' (fw-m2's N1 on 58b33fc3: a check bounded at the file's end would pass a
+/// call moved into a later function). Braces inside string literals do not count (fw-m2's D1 on
+/// d27e217a), so a format string never shifts the match.
 fn block_at(code: &str, from: usize) -> &str {
     let open = from + code[from..].find('{').expect("a block");
-    let mut depth = 0usize;
+    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
     for (i, c) in code[open..].char_indices() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
         match c {
+            '"' => in_str = true,
             '{' => depth += 1,
             '}' => {
                 depth -= 1;
@@ -605,6 +647,22 @@ fn block_at_ends_at_the_matching_brace_and_not_at_the_file_s_end() {
     let code = "fna(){if x{y();}format!(\"{}\",z);}fnb(){later();}";
     assert_eq!(fn_body(code, "fna("), "{if x{y();}format!(\"{}\",z);}");
     assert!(!fn_body(code, "fna(").contains("later()"), "a later function is outside");
+}
+
+#[test]
+fn board_code_and_block_at_read_strings_whole_d1() {
+    // fw-m2's D1 on d27e217a: a "//" or a lone brace inside a string literal is no comment and
+    // no block edge; a string may run over two lines; an escaped quote stays inside it.
+    let src = "fn a() { // a comment\n    let u = \"http://x { y\";\n    log(\"two\n lines // kept\", \"q\\\" }\");\n    end(); // cut\n}\nfn b() { later(); }\n";
+    let code = code_of(src);
+    assert_eq!(code, "fna(){letu=\"http://x{y\";log(\"twolines//kept\",\"q\\\"}\");end();}fnb(){later();}");
+    let a = fn_body(&code, "fna(");
+    assert!(a.ends_with("end();}") && !a.contains("later()"), "{a}");
+    // The board files hold no character literal '"', which would confuse the string tracking.
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs", "common/src/flash.rs"] {
+        let s = std::fs::read_to_string(firmware_root().join("board").join(f)).unwrap();
+        assert!(!s.contains("'\"'") && !s.contains("'\\\"'"), "{f}: a character literal '\"'");
+    }
 }
 
 /// B2.3-q: read_hp counts a High Priority datagram (GET_STATS hp_rx) right after it is read from
@@ -665,6 +723,31 @@ fn socket_0_is_closed_only_by_the_probe_and_close_all_b3_1_a() {
     assert!(fn_body(&net, "asyncfnclose_sent(").contains("chip.udp_close(n)"), "the CLOSE is close_sent's");
     assert_eq!(net.matches("close_sent(chip,0)").count(), 2, "socket 0 by name: the probe's two");
     assert_eq!(fn_body(&net, "asyncfnclaim_link_local(").matches("close_sent(chip,0)").count(), 2, "both in claim_link_local");
+    // fw-m2's D2 on d27e217a: an open closes first, so socket 0's opens are pinned too.
+    // macraw_open (socket 0 in MACRAW): only in claim_link_local.
+    let mut macraw = 0;
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs"] {
+        macraw += board_code(f).matches("macraw_open(").count();
+    }
+    assert_eq!(macraw, 1, "one macraw_open in the app");
+    assert_eq!(fn_body(&net, "asyncfnclaim_link_local(").matches("chip.macraw_open()").count(), 1, "in claim_link_local");
+    // P2::open (socket 0 with the other P2 sockets) stands only where every socket is closed:
+    // after reset_chip in recover_chip, after close_all in relink, and in run once at bring-up
+    // (before the pass loop) and otherwise each after a close_all since the previous one.
+    const OPEN: &str = "crate::p2::P2::open(";
+    assert_eq!(net.matches(OPEN).count(), 6, "six P2::open in net.rs");
+    let rec = fn_body(&net, "asyncfnrecover_chip(");
+    assert!(rec.find("reset_chip(chip).await;").is_some_and(|r| rec.find(OPEN).is_some_and(|o| r < o)), "recover_chip: after the reset");
+    let rel = fn_body(&net, "asyncfnrelink(");
+    assert!(rel.find("close_all(chip).await;").is_some_and(|c| rel.find(OPEN).is_some_and(|o| c < o)), "relink: after close_all");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    let opens: Vec<usize> = run.match_indices(OPEN).map(|(i, _)| i).collect();
+    assert_eq!(opens.len(), 4, "four in run");
+    let pass = run.find("loop{letpass_start=Instant::now();").expect("the pass loop");
+    assert!(opens[0] < pass, "the first at bring-up, before the pass loop");
+    for w in opens.windows(2) {
+        assert!(run[w[0]..w[1]].contains("close_all(&mutchip).await;"), "every later P2::open after a close_all since the previous one");
+    }
 }
 
 /// B3.9-d: an accepted Set IP is logged with its address and the sender, "Set IP <ip> from
