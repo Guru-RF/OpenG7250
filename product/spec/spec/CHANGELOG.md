@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B5.8: a link down for any cause, a CH394 reset included, reads `LINK_STATUS` speed 0 with
+  refusal reason 1, as "goes down or renegotiates below 100 Mbit/s" already holds; speed 0 tells
+  it from a slow link (fw-m2 on 9ce407a0) (2026-12-10).
 - Annex P "Emulator DDC0 build" and 0134: the simulated bus permit and P-RX-2 frame come from the
   cleared HIS 80 together with the emulator model's behaviour as cleared by gate review 36, never
   carried to a radio build; 0134 holds the product-side copy H1 to H6, byte 23's bit field marked

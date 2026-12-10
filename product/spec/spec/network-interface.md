@@ -3049,7 +3049,10 @@ during a session, the session MUST end: unkey, disarm (`LINK_DOWN`, Table A3-1 e
 streams stop, and `LINK_STATUS` gives the speed and refusal reason 1. A later return to
 100 Mbit/s allows a new session; nothing restarts by itself: the next High Priority packet
 with run = 1 from the last owner restarts its session with its RX-side settings (B5.4; 0022
-§16, §78).
+§16, §78). A link that is down, for whatever cause (a CH394 reset by the firmware included),
+counts as below 100 Mbit/s: `LINK_STATUS` reads speed 0 with refusal reason 1, and no other
+reason exists for it. Speed 0 is what tells a link down from a slow link (speed 10); a host
+SHOULD read the speed field before it reports a speed fault.
 
 B5.9 **Transmit bit.** High Priority byte 4 bit [1] has no effect unless TX is armed (0015;
 B10). Bits [2]–[7] never key the G7250 (0007 sub-decision 1 rule 4; Annex X2, C5).
