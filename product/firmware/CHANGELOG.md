@@ -232,11 +232,20 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
   the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
   Reached only with complete pin facts: never in a release or measurement build.
+- emu-keys's step log (T-A3-80; spec 2aa22ac; coordinator, 10 Dec): each key and unkey step
+  `BoardSequence` takes goes into a 16-entry FIFO (`emu_keys::StepQueue`, host-tested), drained by
+  the net task in order into READ_LOG as "TEST emu-keys step: NAME" before the same pass's fault
+  entries; a full queue gives one overflow entry. Names: bias-and-chain-a, tr-and-rx-att, settle,
+  send, rf-delay, rf; rf-off, rf-off-failed (first failure only; a retry that takes logs rf-off),
+  bias-safe, rf-gone, send-released, tr-bias-chain-a-back, deferred, pins-back. Emu-keys only.
 - The emulator keying images (0129 (a); coordinator, 10 Dec): `build.sh --emu-keys-image` (or
   G7250_EMU_KEYS_IMAGE=1) writes out-emu-keys/: both slots, a merged boot-plus-slot-A ELF for
   the emulator, BUILD.txt (`emu_keys_build: true`) and its own SHA256SUMS, after the image checks
   of out/ and the product text check refusing each; never in out/ or its SHA256SUMS (out/BUILD.txt
   is checked for the marker), reproducible with --repro.
+- Boot stages built before 89f8af03 do not refuse a test-marked image (fw-m2's review of B4 and
+  B5, N2): none was released, and the first-install file and update packages already refuse a
+  marked image (B4), so no such boot stage can start one by those routes.
 - The boot stage and the update path refuse a test-marked image without the emulator's identity
   (0129 (a) item 2; S2-6, step B5): `g7250_update::image::check_for` (the A1.8 check, then
   `Check::TestImage`, log word `test-image`) at every start (boot stage), verify (`Running::

@@ -8,7 +8,7 @@
 //! at every key (0129 item 2), not only at boot: an SWD flash of the test image onto a radio passes
 //! neither boot nor update. The identity is a 32-bit read of [`IDENTITY_ADDR`], undefined space
 //! inside the PWR block: it reads 0 on the Main, with no bus error ([HIS] HIS 10, his/next
-//! a2409b1c), and the emulator answers [`IDENTITY`] there (0129; emu's PWR model).
+//! d3da8b9e), and the emulator answers [`IDENTITY`] there (0129; emu's PWR model).
 //!
 //! T-A3-80's fixture (0131; coordinator, 10 Dec): in this build the RF off step is a no-op (the
 //! FPGA gate stays closed), and it reports the word at [`RF_OFF_FAIL_ADDR`], the same undefined
@@ -36,7 +36,7 @@ pub const IDENTITY_ADDR: usize = 0x5802_4BFC;
 /// reads 0.
 pub const IDENTITY: u32 = 0x4737_454D;
 /// T-A3-80's RF-off word: PWR block offset 0x3F8, beside the identity word; undefined space that
-/// reads 0 on the Main, as 0x3FC does ([HIS] HIS 10, his/next 27a96e7a, gate review 33).
+/// reads 0 on the Main, as 0x3FC does ([HIS] HIS 10, his/next d3da8b9e, gate review 33).
 pub const RF_OFF_FAIL_ADDR: usize = 0x5802_4BF8;
 
 /// Whether a key may go on, given the word read at [`IDENTITY_ADDR`] just before it: only the
@@ -56,6 +56,158 @@ pub const fn rf_off_took(rf_off_word: u32) -> bool {
 /// board/check-no-test-text.py's source check looks; never in a release image.
 pub const NOT_KEYED: &str = "emu-keys: no emulator identity at 0x58024BFC: not keyed";
 
+/// One step of the key or unkey sequence as the emulator keying build logs it, in the order taken,
+/// for T-A3-80 (spec 2aa22ac: the order of the logged steps; coordinator, 10 Dec). Emu-keys only.
+#[cfg(any(test, feature = "emu-keys"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    BiasAndChainA,
+    TrAndRxAtt,
+    Settle,
+    Send,
+    RfDelay,
+    Rf,
+    RfOff,
+    /// The RF off write did not take (T-A3-80's fixture): logged at its first failure; retries
+    /// that fail are not logged again, a retry that takes logs `rf-off`.
+    RfOffFailed,
+    /// A3.9a item 1c: PB14 low, then the bias DAC channels 2, 7, 8 to 0.
+    BiasSafe,
+    RfGone,
+    SendReleased,
+    /// The T/R lines, the bias, chain A to receive and chain B disabled.
+    TrBiasChainABack,
+    Deferred,
+    PinsBack,
+}
+
+#[cfg(any(test, feature = "emu-keys"))]
+impl Step {
+    /// Every step, in the key's order then the unkey's.
+    pub const ALL: [Step; 14] = [
+        Step::BiasAndChainA,
+        Step::TrAndRxAtt,
+        Step::Settle,
+        Step::Send,
+        Step::RfDelay,
+        Step::Rf,
+        Step::RfOff,
+        Step::RfOffFailed,
+        Step::BiasSafe,
+        Step::RfGone,
+        Step::SendReleased,
+        Step::TrBiasChainABack,
+        Step::Deferred,
+        Step::PinsBack,
+    ];
+
+    /// The name in the log entry "TEST emu-keys step: NAME" (coordinator, 10 Dec).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Step::BiasAndChainA => "bias-and-chain-a",
+            Step::TrAndRxAtt => "tr-and-rx-att",
+            Step::Settle => "settle",
+            Step::Send => "send",
+            Step::RfDelay => "rf-delay",
+            Step::Rf => "rf",
+            Step::RfOff => "rf-off",
+            Step::RfOffFailed => "rf-off-failed",
+            Step::BiasSafe => "bias-safe",
+            Step::RfGone => "rf-gone",
+            Step::SendReleased => "send-released",
+            Step::TrBiasChainABack => "tr-bias-chain-a-back",
+            Step::Deferred => "deferred",
+            Step::PinsBack => "pins-back",
+        }
+    }
+
+    /// The key step as logged.
+    pub const fn of_key(s: crate::keyseq::KeyStep) -> Self {
+        use crate::keyseq::KeyStep as K;
+        match s {
+            K::BiasAndChainA => Step::BiasAndChainA,
+            K::TrAndRxAttenuator => Step::TrAndRxAtt,
+            K::Settle => Step::Settle,
+            K::Send => Step::Send,
+            K::RfDelay => Step::RfDelay,
+            K::Rf => Step::Rf,
+        }
+    }
+
+    /// The unkey step as logged.
+    pub const fn of_unkey(s: crate::keyseq::UnkeyStep) -> Self {
+        use crate::keyseq::UnkeyStep as U;
+        match s {
+            U::RfOff => Step::RfOff,
+            U::RfGone => Step::RfGone,
+            U::SendReleased => Step::SendReleased,
+            U::TrBiasChainABack => Step::TrBiasChainABack,
+            U::DeferredApplied => Step::Deferred,
+        }
+    }
+}
+
+/// The step queue's length (coordinator, 10 Dec).
+#[cfg(any(test, feature = "emu-keys"))]
+pub const STEP_QUEUE_LEN: usize = 16;
+
+/// What the queue gives back, in order.
+#[cfg(any(test, feature = "emu-keys"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Logged {
+    Step(Step),
+    /// Steps were taken while the queue was full: how many, logged once, after the steps kept.
+    Overflow(u16),
+}
+
+/// A FIFO of the steps taken since the net task's last pass: filled by the board's sequence,
+/// drained in order into the log ring by the net task, before that pass's fault entries.
+#[cfg(any(test, feature = "emu-keys"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepQueue {
+    buf: [Step; STEP_QUEUE_LEN],
+    head: usize,
+    len: usize,
+    lost: u16,
+}
+
+#[cfg(any(test, feature = "emu-keys"))]
+impl StepQueue {
+    pub const fn new() -> Self {
+        Self { buf: [Step::PinsBack; STEP_QUEUE_LEN], head: 0, len: 0, lost: 0 }
+    }
+
+    /// A step taken now. When full, the step is counted as lost.
+    pub fn push(&mut self, s: Step) {
+        if self.len == STEP_QUEUE_LEN {
+            self.lost = self.lost.saturating_add(1);
+            return;
+        }
+        self.buf[(self.head + self.len) % STEP_QUEUE_LEN] = s;
+        self.len += 1;
+    }
+
+    /// Every step in the order taken, then one overflow entry if any was lost; empty after.
+    pub fn drain(&mut self, mut f: impl FnMut(Logged)) {
+        while self.len > 0 {
+            f(Logged::Step(self.buf[self.head]));
+            self.head = (self.head + 1) % STEP_QUEUE_LEN;
+            self.len -= 1;
+        }
+        if self.lost > 0 {
+            f(Logged::Overflow(self.lost));
+            self.lost = 0;
+        }
+    }
+}
+
+#[cfg(any(test, feature = "emu-keys"))]
+impl Default for StepQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +224,51 @@ mod tests {
         assert_eq!(FACTS.send, Some(crate::keyseq::SendLine::Fpga));
         assert!(crate::keyseq::moves_exactly_the_key_sequence_pins(&FACTS));
         let _: PinFacts = FACTS;
+    }
+
+    #[test]
+    fn the_step_queue_gives_the_steps_back_in_order_and_an_overflow_once_t_a3_80() {
+        let mut q = StepQueue::new();
+        let mut got = std::vec::Vec::new();
+        q.drain(|l| got.push(l));
+        assert!(got.is_empty(), "empty");
+        // T-A3-80's unkey with RF off failing: the order taken.
+        let unkey = [Step::RfOff, Step::RfOffFailed, Step::BiasSafe, Step::RfGone, Step::SendReleased, Step::TrBiasChainABack, Step::Deferred, Step::PinsBack];
+        for s in unkey {
+            q.push(s);
+        }
+        q.drain(|l| got.push(l));
+        assert_eq!(got, unkey.map(Logged::Step));
+        // Full: 16 kept in order, the rest counted, one overflow entry after them.
+        let mut got = std::vec::Vec::new();
+        for i in 0..20 {
+            q.push(Step::ALL[i % Step::ALL.len()]);
+        }
+        q.drain(|l| got.push(l));
+        assert_eq!(got.len(), STEP_QUEUE_LEN + 1);
+        for (i, l) in got[..STEP_QUEUE_LEN].iter().enumerate() {
+            assert_eq!(*l, Logged::Step(Step::ALL[i % Step::ALL.len()]));
+        }
+        assert_eq!(got[STEP_QUEUE_LEN], Logged::Overflow(4));
+        // Drained: nothing left, no overflow again; the ring wraps.
+        let mut got = std::vec::Vec::new();
+        q.push(Step::Send);
+        q.drain(|l| got.push(l));
+        assert_eq!(got, [Logged::Step(Step::Send)]);
+    }
+
+    #[test]
+    fn the_step_names_are_the_agreed_ones_each_once_and_every_sequence_step_has_one_t_a3_80() {
+        let names: std::vec::Vec<&str> = Step::ALL.iter().map(|s| s.name()).collect();
+        assert_eq!(names, ["bias-and-chain-a", "tr-and-rx-att", "settle", "send", "rf-delay", "rf", "rf-off", "rf-off-failed", "bias-safe", "rf-gone", "send-released", "tr-bias-chain-a-back", "deferred", "pins-back"]);
+        for k in crate::keyseq::KEY_ORDER {
+            assert!(Step::ALL.contains(&Step::of_key(k)));
+        }
+        for u in crate::keyseq::UNKEY_ORDER {
+            assert!(Step::ALL.contains(&Step::of_unkey(u)));
+        }
+        let key: std::vec::Vec<Step> = crate::keyseq::KEY_ORDER.iter().map(|k| Step::of_key(*k)).collect();
+        assert_eq!(key[..], Step::ALL[..6], "the key's order");
     }
 
     #[test]

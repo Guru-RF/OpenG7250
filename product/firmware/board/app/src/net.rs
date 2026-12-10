@@ -115,6 +115,13 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
     if crate::emu_keys::take_not_keyed() {
         server.log.push(now, format_args!("TEST {}", g7250_safety::emu_keys::NOT_KEYED));
     }
+    // Its key and unkey steps in the order taken (T-A3-80; coordinator, 10 Dec), before this
+    // pass's fault entries, so the log's order is the order taken.
+    #[cfg(feature = "emu-keys")]
+    crate::emu_keys::drain_steps(|l| match l {
+        g7250_safety::emu_keys::Logged::Step(s) => server.log.push(now, format_args!("TEST emu-keys step: {}", s.name())),
+        g7250_safety::emu_keys::Logged::Overflow(n) => server.log.push(now, format_args!("TEST emu-keys step: {} more not logged (queue full)", n)),
+    });
     // Its FPGA steps, no-ops with the gate closed (0129 (a); coordinator, 10 Dec), each logged.
     #[cfg(feature = "emu-keys")]
     {
