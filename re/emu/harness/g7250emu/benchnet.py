@@ -916,13 +916,23 @@ def env_time_scale():
 def slow_limit(op, args):
     """The wall time over which a fixture call is noted as slow in the result (only a note, never a status). A
     time.advance blocks by design for the advance asked: its limit is the bench's own wall timeout for it, the advance
-    plus 60 s and at least 120 s (tb, 2026-12-02), so a normal advance is not noted and a stalled one still is."""
+    plus 60 s and at least 120 s (tb, 2026-12-02), so a normal advance is not noted and a stalled one still is. A
+    time.wait gets SLOW_CALL_S plus twice its wait (2026-12-10)."""
     if op == "time.advance":
         try:
             us = int((args or {}).get("us", 0))
         except (TypeError, ValueError):
             us = 0
         return max(120.0, us / 1e6 + 60.0)
+    if op == "time.wait":
+        # time.wait (2026-12-10): it waits for its us of emulated time, which takes longer in wall time when the
+        # emulator runs below real time (about 0.79 here: 10 s took 12.7 s in every count's T-A1-100); its limit is
+        # SLOW_CALL_S plus twice the wait, so a wait at half speed is not noted and a stalled one still is
+        try:
+            us = int((args or {}).get("us", 0))
+        except (TypeError, ValueError):
+            us = 0
+        return SLOW_CALL_S + 2.0 * max(0, us) / 1e6
     return SLOW_CALL_S
 SLOW_ASK_S = 1.0        # an agent request that took longer is named with it
 

@@ -386,7 +386,10 @@ which took 4 to 10 s on a loaded host and can take longer. So that such a wait d
 every call over 10 s is in the result: `emulator.slow_fixture_calls` of its test (wait, the parts of a
 power cycle, agent requests over 1 s inside the call, the 1-minute load), a line in its `reason` also
 when it passes, and a count `slow_fixture_calls` for the run. A call not answered at the end of the
-test is listed as such. Checked without an emulator by tests/baseline/slow_calls_check.py.
+test is listed as such. A `time.advance` has its own limit (the advance plus 60 s, at least 120 s), and a
+`time.wait` 10 s plus twice its wait (2026-12-10: it waits in emulated time, which here runs at about 0.79 of real
+time, so a 10 s wait took 12.7 s and was noted in every count's T-A1-100 without being slow). Checked without an
+emulator by tests/baseline/slow_calls_check.py.
 
 ## Format v1.9 fixtures
 

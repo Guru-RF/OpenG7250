@@ -88,6 +88,10 @@ check("slow_limit: time.advance 2 s gets 120 s, 100 s gets 160 s, other calls SL
       benchnet.slow_limit("time.advance", {"us": 2_000_000}) == 120.0 and benchnet.slow_limit("time.advance", {"us": 100_000_000}) == 160.0
       and benchnet.slow_limit("power.cycle", {}) == benchnet.SLOW_CALL_S and benchnet.slow_limit("time.advance", {"us": "x"}) == 120.0)
 t3 = time.time()
+check("slow_limit: time.wait 10 s gets SLOW_CALL_S + 20 s, a bad us SLOW_CALL_S (2026-12-10)",
+      benchnet.slow_limit("time.wait", {"us": 10_000_000}) == benchnet.SLOW_CALL_S + 20.0
+      and benchnet.slow_limit("time.wait", {"us": "x"}) == benchnet.SLOW_CALL_S
+      and benchnet.slow_limit("time.wait", {"us": -5}) == benchnet.SLOW_CALL_S)
 call("time.advance", args={"us": 2_000_000})
 check("a time.advance over SLOW_CALL_S but inside its own limit is not noted", srv.slow_since(t3) == [], str(srv.slow_since(t3)))
 t4 = time.time()
