@@ -1195,22 +1195,31 @@ fn the_emulator_image_folder_has_its_own_emu_sums_file_never_the_releases_name_b
     let build = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
     let code: Vec<&str> = build.lines().map(shell_code).collect();
     assert!(code.iter().any(|l| l.contains("(cd \"$eout\" && shasum -a 256 ") && l.trim_end().ends_with("> EMU-SHA256SUMS)")), "out-emu-keys/ writes EMU-SHA256SUMS");
-    // Every line that names the folder, by its variable or its name (fw's N2 on 20fd60e6).
+    // Every line that names the folder, by its variable or its name (fw's N2 on 20fd60e6), with
+    // fw-m4's form (fw-m2's S1 on b106127d): EMU-SHA256SUMS taken out, no SHA256SUMS may be left,
+    // whatever the redirect, path or tee; and no bare cd into the folder on its own line, after
+    // which a later line's plain name would write there (S2).
     for l in &code {
         if l.contains("$eout") || l.contains("out-emu-keys") {
-            assert!(!l.contains("> SHA256SUMS") && !l.contains("$eout/SHA256SUMS"), "out-emu-keys/ names a sums file as the release's: {l}");
+            assert!(!l.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS"), "out-emu-keys/ names a sums file as the release's: {l}");
+            assert!(!l.trim_start().starts_with("cd "), "a bare cd into out-emu-keys/: {l}");
         }
     }
 }
 
 /// A shell line without its comment: cut at a '#' at the line's start or after whitespace only, so
-/// a '#' inside code (sed 's#a#b#', ${#var}) does not end the line (fw's N1 on 20fd60e6). For
-/// build.sh's guards; fw-m4's out-emu-ddc0/ guard can use the same.
+/// a '#' inside code (sed 's#a#b#', ${#var}) does not end the line (fw's N1 on 20fd60e6), and never
+/// inside single or double quotes (fw-m2's S3 on b106127d). For build.sh's guards; fw-m4's
+/// out-emu-ddc0/ guard takes the same at its merge.
 fn shell_code(l: &str) -> &str {
     let b = l.as_bytes();
+    let (mut single, mut double) = (false, false);
     for (i, c) in b.iter().enumerate() {
-        if *c == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()) {
-            return &l[..i];
+        match *c {
+            b'\'' if !double => single = !single,
+            b'"' if !single && (i == 0 || b[i - 1] != b'\\') => double = !double,
+            b'#' if !single && !double && (i == 0 || b[i - 1].is_ascii_whitespace()) => return &l[..i],
+            _ => {}
         }
     }
     l
@@ -1223,4 +1232,29 @@ fn shell_code_cuts_a_comment_only_where_the_shell_starts_one() {
     assert_eq!(shell_code("sed 's#a#b#' x"), "sed 's#a#b#' x");
     assert_eq!(shell_code("n=${#var} # c"), "n=${#var} ");
     assert_eq!(shell_code("plain"), "plain");
+    // Inside quotes a hash is not a comment (S3).
+    assert_eq!(shell_code("echo \"a # b\" # c"), "echo \"a # b\" ");
+    assert_eq!(shell_code("echo 'a # b' x"), "echo 'a # b' x");
+    assert_eq!(shell_code("echo \"it's # in\" # out"), "echo \"it's # in\" ");
+    assert_eq!(shell_code("echo \"a \\\" # still in\" # out"), "echo \"a \\\" # still in\" ");
+}
+
+#[test]
+fn the_sums_guard_refuses_every_form_of_writing_the_releases_name_into_out_emu_keys_s1_s2() {
+    // fw-m2's S1 and S2 on b106127d: the form above refuses these lines, each naming the folder.
+    let bad = [
+        "  shasum -a 256 x > \"$eout/SHA256SUMS\"",
+        "  shasum -a 256 x >\"$eout\"/SHA256SUMS",
+        "  (cd \"$eout\" && shasum -a 256 x > ./SHA256SUMS)",
+        "  shasum -a 256 x | tee \"$here/out-emu-keys/SHA256SUMS\"",
+        "  cd \"$eout\"",
+        "cd out-emu-keys",
+    ];
+    for l in bad {
+        let c = shell_code(l);
+        let refused = c.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS") || c.trim_start().starts_with("cd ");
+        assert!(refused, "not refused: {l}");
+    }
+    let good = "  (cd \"$eout\" && shasum -a 256 BUILD.txt > EMU-SHA256SUMS)";
+    assert!(!shell_code(good).replace("EMU-SHA256SUMS", "").contains("SHA256SUMS") && !shell_code(good).trim_start().starts_with("cd "));
 }
