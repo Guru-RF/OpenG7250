@@ -665,6 +665,12 @@ impl KeyRun {
         self.settle_end_us.is_some()
     }
 
+    /// When the settle ends, while pending: the net task wakes then, so the key lands at the pass
+    /// right after it, not up to a sleep later (fw-m2's K2 on 1f205077; B10.5's bound).
+    pub const fn settle_end_us(&self) -> Option<u64> {
+        self.settle_end_us
+    }
+
     /// A key at `now_us`: while one is pending, it goes on ([`KeyRun::poll`]); else the checks of
     /// [`run_key`] (nothing at all when they fail), then the first two steps, and the settle's end.
     pub fn start(&mut self, facts: &PinFacts, timing: Option<&crate::relays::Timing>, a: &mut impl SeqActuator, now_us: u64) -> Result<KeyProgress, KeyStop> {
@@ -1695,6 +1701,7 @@ mod tests {
         assert!(!r.pending());
         assert_eq!(r.start(&f, Some(&t), &mut a, 1_000), Ok(KeyProgress::Pending));
         assert!(r.pending());
+        assert_eq!(r.settle_end_us(), Some(1_000 + settle), "the net task wakes then (K2)");
         assert_eq!(a.log, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator"]);
         // Passes before the settle's end take nothing.
         assert_eq!(r.poll(&mut a, 1_000 + settle - 1), Ok(KeyProgress::Pending));

@@ -1049,7 +1049,7 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
     let key = main_rs.find("fnkey(&mutself,permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
     let body = &main_rs[key..];
-    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).set(g7250_safety::keyseq::KeyRun::new()));ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
+    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){letwas_pending=cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).replace(g7250_safety::keyseq::KeyRun::new())).pending();ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}").expect("the identity check in BoardRf::key");
     let run = body.find("run.start(&g7250_safety::keyseq::IN_FORCE,").expect("the key sequence");
     assert!(check < run, "the identity is checked before the key sequence");
     assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 2, "read by the key path and by relay_state");
@@ -1173,4 +1173,17 @@ fn the_emu_keys_step_log_is_never_compiled_into_a_release_or_measurement_build_t
             }
         }
     }
+}
+
+#[test]
+fn a_dropped_key_run_is_never_reasserted_and_the_net_task_wakes_at_the_settles_end_k1_k2() {
+    // fw-m2's review of 1f205077: K1, no reassert while a key run was under way (in the
+    // identity branch, as in the Err branch); K2, the net task's wake includes the settle's end.
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    let id = main_rs.find("if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){letwas_pending=").expect("the identity branch");
+    let body = &main_rs[id..id + main_rs[id..].find("returnfalse;}").unwrap()];
+    assert!(body.contains("if!was_pending{safe::reassert();}") && body.matches("safe::reassert(").count() == 1, "reassert only without a run under way: {body}");
+    assert!(main_rs.contains("Err(_)=>{if!was_pending{safe::reassert();}false}"), "the Err branch likewise");
+    let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("letdue=crate::key_due_ms().map_or(due,|t|due.min(t.max(now+1)));"), "the wake at the settle's end");
 }

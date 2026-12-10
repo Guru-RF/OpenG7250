@@ -232,6 +232,11 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
   the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
   Reached only with complete pin facts: never in a release or measurement build.
+- fw-m2's review of 1f205077: K1, the emu-keys missing-identity branch no longer re-applies the
+  safe state while a key run is under way (as the Err branch): the key path's unkey puts the pins
+  back in order and the bias record to 0 first; K2, the net task wakes when a key's settle ends
+  (`KeyRun::settle_end_us`, `key_due_ms`), so the key lands at that pass, not up to a sleep later
+  (B10.5).
 - emu-keys's step log (T-A3-80; spec 2aa22ac; coordinator, 10 Dec): each key and unkey step
   `BoardSequence` takes goes into a 16-entry FIFO (`emu_keys::StepQueue`, host-tested), drained by
   the net task in order into READ_LOG as "TEST emu-keys step: NAME" before the same pass's fault
