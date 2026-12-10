@@ -658,10 +658,15 @@ fn board_code_and_block_at_read_strings_whole_d1() {
     assert_eq!(code, "fna(){letu=\"http://x{y\";log(\"twolines//kept\",\"q\\\"}\");end();}fnb(){later();}");
     let a = fn_body(&code, "fna(");
     assert!(a.ends_with("end();}") && !a.contains("later()"), "{a}");
-    // The board files hold no character literal '"', which would confuse the string tracking.
-    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs", "common/src/flash.rs"] {
+    // What code_of does not follow, refused in the board files it reads (fw-m2's D3 on
+    // dc502c27): a character literal '"', '{' or '}', a raw string r"..." or r#"..."#, and a block
+    // comment. None is there today; one added later fails here first.
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs", "app/src/once.rs", "common/src/flash.rs"] {
         let s = std::fs::read_to_string(firmware_root().join("board").join(f)).unwrap();
-        assert!(!s.contains("'\"'") && !s.contains("'\\\"'"), "{f}: a character literal '\"'");
+        for bad in ["'\"'", "'\\\"'", "'{'", "'}'", "r\"", "r#\"", "/*"] {
+            let hit = s.match_indices(bad).any(|(i, _)| !bad.starts_with('r') || !s[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+            assert!(!hit, "{f}: {bad} (code_of does not follow it)");
+        }
     }
 }
 
