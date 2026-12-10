@@ -33,12 +33,14 @@ cd "$here"
 # --emu-keys-image (also G7250_EMU_KEYS_IMAGE=1): besides out/, the emulator keying build (0129
 # (a); never a release, never in out/ or its SHA256SUMS) for both slots in out-emu-keys/, with a
 # merged boot-plus-slot-A ELF for the emulator, its own BUILD.txt (marker emu_keys_build: true)
-# and its own SHA256SUMS: the image checks of out/ on both, each refused as a product image (TEST
+# and its own EMU-SHA256SUMS: the image checks of out/ on both, each refused as a product image (TEST
 # text) and for a first install (its header mark). Reproducible as out/ (--repro).
 #
 # --emu-ddc0-image (also G7250_EMU_DDC0_IMAGE=1): likewise the emulator DDC0 build (0134 (a); never
 # a release, never in out/ or its SHA256SUMS) for both slots in out-emu-ddc0/, with a merged
-# boot-plus-slot-A ELF, its own BUILD.txt (marker emu_ddc0_build: true) and its own SHA256SUMS.
+# boot-plus-slot-A ELF, its own BUILD.txt (marker emu_ddc0_build: true) and its own sums file.
+# Each emulator folder names its sums file EMU-SHA256SUMS, never SHA256SUMS (Annex P "Emulator test
+# builds", spec b4b9290), so it is never taken for the release's.
 repro=0
 for a in "$@"; do
   case "$a" in
@@ -280,7 +282,7 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
     echo "$eout/BUILD.txt: no marker" >&2
     exit 1
   fi
-  (cd "$eout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf "$nm.elf" "$na.elf" "$na.bin" "$nb.elf" "$nb.bin" > SHA256SUMS)
+  (cd "$eout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf "$nm.elf" "$na.elf" "$na.bin" "$nb.elf" "$nb.bin" > EMU-SHA256SUMS)
 fi
 
 echo "== check build: the emulator DDC0 build (0134 (a); never a release, nothing of it in out/)"
@@ -357,7 +359,7 @@ if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
     echo "$dout/BUILD.txt: no marker" >&2
     exit 1
   fi
-  (cd "$dout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf merged-emu-ddc0.elf "$da.elf" "$da.bin" "$db.elf" "$db.bin" > SHA256SUMS)
+  (cd "$dout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf merged-emu-ddc0.elf "$da.elf" "$da.bin" "$db.elf" "$db.bin" > EMU-SHA256SUMS)
 fi
 
 echo "== F1 test image (HIS 90 step 4; never a product image; on no radio without ON8ST's go at F1)"
@@ -539,9 +541,9 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
 fi
 if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
   echo "== out-emu-keys/ (never a release, never on a radio)"
-  cat "$eout/SHA256SUMS"
+  cat "$eout/EMU-SHA256SUMS"
 fi
 if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
   echo "== out-emu-ddc0/ (never a release, never on a radio)"
-  cat "$dout/SHA256SUMS"
+  cat "$dout/EMU-SHA256SUMS"
 fi

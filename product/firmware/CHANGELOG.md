@@ -249,14 +249,17 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   byte 23 non-zero, refused by the product image check, for a first install, at boot and in an
   update off the emulator; `build.sh --emu-ddc0-image` (or G7250_EMU_DDC0_IMAGE=1) writes
   out-emu-ddc0/ with both slots, merged-emu-ddc0.elf, its own BUILD.txt (marker
-  `emu_ddc0_build: true`) and SHA256SUMS.
+  `emu_ddc0_build: true`) and EMU-SHA256SUMS.
+- Each emulator folder's sums file is EMU-SHA256SUMS (out-emu-keys/ and out-emu-ddc0/), never
+  SHA256SUMS, so it is never taken for the release's (Annex P "Emulator test builds", spec
+  b4b9290); a layout test pins it.
 - B11.7's planned discard (spec f4f38b4; fw-m4): a ring overflow that the key or unkey sequence's
   own clear absorbs is no loss (no byte 30 bit 0, no `rx_lost`) when it happened after the hold
   began (`rx::hold_begins` at BiasAndChainA and the unkey's RF off; fw-m2's P1); any other absorbed
   overflow stays bit 0 plus `rx_lost` (6b266ad7, 87b176a3).
 - The emulator keying images (0129 (a); coordinator, 10 Dec): `build.sh --emu-keys-image` (or
   G7250_EMU_KEYS_IMAGE=1) writes out-emu-keys/: both slots, a merged boot-plus-slot-A ELF for
-  the emulator, BUILD.txt (`emu_keys_build: true`) and its own SHA256SUMS, after the image checks
+  the emulator, BUILD.txt (`emu_keys_build: true`) and its own sums file, after the image checks
   of out/ and the product text check refusing each; never in out/ or its SHA256SUMS (out/BUILD.txt
   is checked for the marker), reproducible with --repro.
 - Boot stages built before 89f8af03 do not refuse a test-marked image (fw-m2's review of B4 and

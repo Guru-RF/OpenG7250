@@ -1145,9 +1145,19 @@ fn emu_ddc0_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     assert!(code.iter().any(|l| l.contains("--features emu-ddc0 --target-dir target/emu-ddc0")), "build.sh builds it on its own");
     for l in &code {
         // Its own sums are out-emu-ddc0/'s ($dout), never out/'s.
-        assert!(!l.contains("$out") && (!l.contains("SHA256SUMS") || l.contains("(cd \"$dout\" && shasum")), "build.sh puts emu-ddc0 into out/: {l}");
+        // Its own sums are out-emu-ddc0/'s ($dout), as EMU-SHA256SUMS, never out/'s SHA256SUMS.
+        assert!(!l.contains("$out") && !l.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS"), "build.sh puts emu-ddc0 into out/: {l}");
     }
     assert!(!build.lines().map(|l| l.split('#').next().unwrap()).any(|l| l.contains("$out") && l.contains("target/emu-ddc0")), "nothing of target/emu-ddc0 reaches out/");
+    // Annex P "Emulator test builds" (spec b4b9290): each emulator folder's sums file is
+    // EMU-SHA256SUMS, written in that folder only; no emulator folder holds a SHA256SUMS.
+    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).collect();
+    for dir in ["$eout", "$dout"] {
+        let sums: Vec<&&str> = code.iter().filter(|l| l.contains(&format!("(cd \"{dir}\" && shasum"))).collect();
+        assert_eq!(sums.len(), 1, "one sums line for {dir}");
+        assert!(sums[0].trim_end().ends_with("> EMU-SHA256SUMS)"), "{dir}: its sums file is EMU-SHA256SUMS: {}", sums[0]);
+        assert!(!code.iter().any(|l| l.contains(&format!("{dir}/SHA256SUMS"))), "{dir} holds no SHA256SUMS");
+    }
 }
 
 #[test]
