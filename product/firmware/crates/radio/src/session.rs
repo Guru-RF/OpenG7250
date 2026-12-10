@@ -864,6 +864,48 @@ mod tests {
     }
 
     #[test]
+    fn the_timer_pa_enable_and_ptt_bits_read_as_set_only_when_set_sweep_10_dec() {
+        // The logic sweep of 10 Dec: | for & in these bit reads survived every test (each bit then
+        // read as always set: Rust's & binds before !=), and && for || in start's PTT. Each bit
+        // here is read clear with every other bit of its byte set, then set.
+        // General byte 38 bit 0 (the hardware timer, B5.6) and byte 58 bit 0 (PA enable, B10.10).
+        let mut p = std::vec![0u8; 60];
+        p[38] = 0xFE;
+        p[58] = 0xFE;
+        let g = General::parse(&p);
+        assert!(!g.timer && !g.pa_enable, "bit 0 clear: neither");
+        p[38] = 0x01;
+        p[58] = 0x01;
+        let g = General::parse(&p);
+        assert!(g.timer && g.pa_enable, "bit 0 set: both");
+        // High Priority byte 4 bit 1 (PTT), bit 0 run: the start packet (Session::start) and the
+        // owner's later packets (on_cnc) read PTT only when its bit is set.
+        let mut run_no_ptt = hp(true);
+        run_no_ptt[4] = 0xFD;
+        let mut run_ptt = hp(true);
+        run_ptt[4] = 0x03;
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &run_no_ptt, 0, true);
+        assert!(s.running() && !s.ptt, "the start packet without PTT");
+        s.on_cnc(A, CnC::HighPriority, &run_no_ptt, 5, true);
+        assert!(!s.ptt, "the owner's packet without PTT");
+        s.on_cnc(A, CnC::HighPriority, &run_ptt, 10, true);
+        assert!(s.ptt, "with PTT");
+        s.on_cnc(A, CnC::HighPriority, &run_no_ptt, 15, true);
+        assert!(!s.ptt, "and without again");
+        // A takeover by another host's General packet starts a session with no PTT: only a High
+        // Priority packet carries it, whatever the General packet's byte 4 holds.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &run_ptt, 0, true);
+        assert!(s.ptt);
+        let mut g = general(false, 0);
+        g[4] = 0x02;
+        s.on_cnc(B, CnC::General, &g, 5, true);
+        assert_eq!(s.owner(), Some(B), "taken over");
+        assert!(!s.ptt, "a General packet's byte 4 is no PTT");
+    }
+
+    #[test]
     fn the_ddc0_phase_word_follows_the_owner_and_is_kept_as_an_rx_setting() {
         let mut s = Session::new();
         assert_eq!(s.ddc0_word, None);
