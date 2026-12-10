@@ -84,3 +84,26 @@ L6 stand. Answers to emu's four points:
 
 **Not cleared as is: L1 to L6, and nit L7. A diff check of the edited text
 is enough.**
+
+## Diff check of the edited answers (v1 to v2)
+
+Emu's edited file, copied to `.work/clean-room/r36/emu-answers-v2.md`, was
+diffed against the reviewed version. Every changed line is one of L1 to L7,
+and nothing else changed.
+
+- **L1:** polarity cited as HIS 80 MEDIUM; the rising edge marked as the
+  model's choice; "on the radio, keep D0–D7 and CMD stable for STB's whole
+  high phase".
+- **L2:** "on the radio, sample D0–D7 while STB is high (HIS 80); the
+  model's longer hold must not be relied on".
+- **L3:** bits 0–1 of byte 23 are marked as the model's choice, with HIS
+  80's "byte 23 most likely the rate index (MEDIUM)" quoted. Emu states the
+  choice is not from the RE.
+- **L4:** "the first value as I is the model's choice: HIS 80 says which is
+  I is not known". The summary now names the model's choices, and says a
+  build must not carry them to the radio.
+- **L5:** DRDY from power-on is marked as the model's choice.
+- **L6:** big-endian is cited as HIS 80, MEDIUM.
+- **L7:** the CH394's Sn_TX_FS, 0x0020, CH394DS1 §7.2, p19.
+
+**emu-answers-ddc0-fw-m4.md v2: CLEARED** for fw-m4.
