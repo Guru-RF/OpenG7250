@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.7: a buffer overflow while the key or unkey sequence holds the reading off, absorbed by a
+  planned clear of that sequence, is part of the planned discard: skip at least one, no byte 30
+  bit [0], not counted in `rx_lost` (fw-m4's question) (2026-12-10).
 - A3.9a item 1c and T-A3-80: the bias and PB14 go safe first, at the failure; the fault entry
   with `INTERNAL_ERROR` follows right after, at the latest before SEND is released (fw-m2 on
   fw-m3's 11229ad9) (2026-12-10).
