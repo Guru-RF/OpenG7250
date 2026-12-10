@@ -1144,7 +1144,8 @@ fn emu_ddc0_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).filter(|l| l.contains("emu-ddc0") || l.contains("emulator-fpga-bus")).collect();
     assert!(code.iter().any(|l| l.contains("--features emu-ddc0 --target-dir target/emu-ddc0")), "build.sh builds it on its own");
     for l in &code {
-        assert!(!l.contains("$out") && !l.contains("SHA256SUMS"), "build.sh puts emu-ddc0 into out/: {l}");
+        // Its own sums are out-emu-ddc0/'s ($dout), never out/'s.
+        assert!(!l.contains("$out") && (!l.contains("SHA256SUMS") || l.contains("(cd \"$dout\" && shasum")), "build.sh puts emu-ddc0 into out/: {l}");
     }
     assert!(!build.lines().map(|l| l.split('#').next().unwrap()).any(|l| l.contains("$out") && l.contains("target/emu-ddc0")), "nothing of target/emu-ddc0 reaches out/");
 }
