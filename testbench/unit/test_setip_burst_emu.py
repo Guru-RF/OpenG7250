@@ -167,6 +167,16 @@ class CatalogueNeeds(unittest.TestCase):
         for n in ("net.endpoint", "flash.log", "time.advance"):
             self.assertIn(n, row["needs"])
 
+    def test_timeout_covers_its_own_waits(self):
+        # count of 13fca427: the runner's default 30 s cut it twice ('timeout: 30.0 s emulated')
+        import json
+        from pathlib import Path
+        from testbench import t_setip as S
+        cat = json.loads((Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
+        row = next(t for t in cat["tests"] if t["id"] == "T-B3-36")
+        waits = 2 * (S.SETIP_GAP_S + 1) + 3 * S.MOVE_S + 2 * 40  # two advances, three moves, a RESTART's move and reach
+        self.assertGreaterEqual(row.get("timeout_s", 30), waits + 20)
+
 
 if __name__ == "__main__":
     unittest.main()

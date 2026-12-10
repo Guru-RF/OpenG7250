@@ -627,6 +627,9 @@ RFLOG_ALSO = {"T-A1-29", "T-A3-13", "T-B10-13", "T-B10-39", "T-B10-40", "T-B11-1
 # Tests that need more than the 30 s default (radio time; the emulator runner enforces it in
 # emulated time with a wall cap of 30 x timeout_s + 120 s).
 TIMEOUTS: dict[str, int] = {
+    # two time.advance of 61 s (0121's 60 s Set IP spacing + 1), three moves of up to 10 s (MOVE_S), a RESTART's move
+    # and reach of up to 40 s each, the burst and the session: 247 s, with margin (count of 13fca427: 30 s cut it)
+    "T-B3-36": 300,
     # a real package is about 275 blocks, two datagrams each at 18 per second: 30 s per update
     "T-A1-34": 700, "T-A1-46": 1400, "T-A1-82": 1500, "T-A1-68": 900, "T-A1-09": 900, "T-A1-84": 600, "T-A1-83": 900,
     "T-A1-77": 900,  # a complete update to the confirmed trial boot, then an aborted one (as T-A1-83, -09)

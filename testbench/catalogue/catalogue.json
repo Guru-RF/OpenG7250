@@ -5487,7 +5487,8 @@
    "tx_part": false,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
-   ]
+   ],
+   "timeout_s": 300
   },
   {
    "id": "T-B4-01",
