@@ -185,6 +185,30 @@ things the table leaves out, because the model has no pins and no chain A word, 
   T-B10-32, T-B10-39) must use a change that involves a band below 6, or one of bands 6 to 9
   against a band below 6; a change among bands 6 to 9 judges only that no relay moved. On the
   radio each band has its own measured bit (0.7-1, step 3b).
-- **The simulated HIS pin facts** (E-PINS: which T/R line is SEND, the chain B TX bits, the
-  transmit enable's bits in configuration byte 0, PA10): not yet listed; fw-m3 to state them
-  for the first run.
+- **The simulated HIS pin facts** (E-PINS), as fw-m3 states them (fw/v2-m3 89f8af03, against
+  the HIS at his/next 27a96e7a; relayed by the openg7250 session, 2026-12-10). In `emu-keys` the
+  key sequence's facts are `emu_keys::FACTS`; in a release build each of them is absent, so the
+  release keys nothing until the HIS settles them. Each stands in for one open HIS fact:
+  1. PA10 enabled at each key and disabled at each unkey (`chain_a_oe_per_key`). Stands in for
+     HIS 85: raising PA10 drops all of chain A's outputs together (HYPOTHESIS; HIS question 3).
+  2. The RX attenuator during TX left as it is, no chain B write (`rx_attenuator_tx`). Stands in
+     for HIS 85: chain B's preamplifier and attenuator selectors at their transmit value while
+     transmitting (PROBABLE; the chain B bit meanings MEDIUM to HYPOTHESIS). A compile-time check
+     stops a release fact without the write.
+  3. SEND as a logged step with no pin (`SendLine::Fpga`). Stands in for HIS 85: one of PC7, PF6,
+     PH11 is likely the rear SEND output, which one is open (HYPOTHESIS).
+  4. The FPGA transmit enable as byte 0, bits 0x01, a logged step with the bus gate closed
+     (`fpga_tx_enable`). Stands in for HIS 80: the configuration frame carries a transmit enable
+     (PROBABLE), in byte 0 (PROBABLE), its bits not known.
+  5. The bias settle time 1 ms (`bias_settle_us`). Stands in for HIS 85: not known (HIS-12, a
+     radio check; A3.9a item 4).
+
+  Kept from the HIS, not simulated: PB14 and the bias DAC channels 2, 7, 8 (VERIFIED); PA10 and
+  chain A bit 7 as the T/R bit (bit 7 set in transmit, PROBABLE); the T/R line levels in
+  transmit, PF4 low and PF6, PC7, PH11 high (PROBABLE).
+
+  Also simulated, outside those facts: the chain A filter bits above (P-RF-1); the RF delay
+  (DUC-specific byte 13) a no-op, so SEND to RF is 0 on the emulator; the RF off write a no-op
+  whose result is an emulator word the T-A3-80 fixture sets. Tests that judge SEND's pin, the RF
+  delay or the bias settle on the emulator judge only the order of the logged steps, not a pin
+  or a time from the HIS.
