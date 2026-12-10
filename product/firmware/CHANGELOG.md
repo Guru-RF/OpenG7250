@@ -227,6 +227,17 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2); in threshold mode a reading below
   `P_rf_off` ends that retry (RF measured gone; fw-m2's K2a). Unreachable today.
+- The A3.9a key steps (S2-6; coordinator, 10 Dec), for every build, reached only with complete
+  pin facts (`keyseq::IN_FORCE`; a release's and a measurement build's are incomplete, so
+  `run_key` takes no step and nothing moves): `BiasAndChainA` writes the bias channels 0 while
+  PB14 is low, then PB14 high and PA10 low (`keyseq::key_level_writes`), then chain A's frame
+  with bit 7 set (`ChainALatch::key_frame`); `TrAndRxAttenuator` the T/R lines at their TX
+  levels; `Settle` waits `keyseq::key_settle_us`; `Send`, `RfDelay` and the transmit enable go
+  through the FPGA, no-ops logged in emu-keys (the gate closed; SEND on the FPGA), with no path
+  elsewhere; `Rf` writes the drive first. After a key reached its bias step, the unkey's
+  `TrBiasChainABack` writes the bias channels 0 and chain A's frame with bit 7 clear. In emu-keys
+  RF off is a no-op whose result is the emulator's RF-off word (T-A3-80). The bias codes
+  (P-PWR-5) follow in their own commit; until then the bias stays 0.
 - emu-keys: `BoardRf::relay_state` writes chain A's simulated frame (SPI1, the PA11 edge) only
   once the emulator's identity is seen, so no simulated pin fact moves an RF pin outside the
   identity check (gate review 32, W1); chain A stays not latched until then. Bands 6 to 9 share

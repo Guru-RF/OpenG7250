@@ -259,7 +259,7 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   or above `P_rf_off`.
   K2: the 0x01 builder takes a change only once its frame is on the bus (`rx.rs`: receive and
   key frames), and RF off reports its result (`SeqActuator::rf_off`); a failed RF off while RF was
-  on raises INTERNAL_ERROR ("rf_off") and the run retries it at each pass, moving nothing else
+  on raises INTERNAL_ERROR ("rf-off") and the run retries it at each pass, moving nothing else
   until it succeeds (no T/R move with the FPGA's transmit enable on); the wait counts from then.
   K2a: the retry has no end of its own; in threshold mode a reading below `P_rf_off` (RF measured
   gone) ends it and the rest follows. Guard mode, 0131 (a) accepted (A3.9a item 1c, T-A3-80):

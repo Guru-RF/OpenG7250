@@ -285,6 +285,11 @@ pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(w, "trigger = test build only: test/g7250-compact.elf (app feature test-compact-at-start) compacts once at every start")?;
     writeln!(w, "release = no forcing path; a release build never logs (forced)")?;
     writeln!(w)?;
+    writeln!(w, "[emu_keys]")?;
+    writeln!(w, "# The emulator keying build (0129 (a) item 1): its feature is the build's own, outside the network interface.")?;
+    writeln!(w, "trigger = test build only: app feature emu-keys (simulated board values and pin facts; keys only with the emulator's identity present)")?;
+    writeln!(w, "release = no such feature and no path to it; never a measurement build; no image of it in out/ or SHA256SUMS")?;
+    writeln!(w)?;
     writeln!(w, "[c3_payload]")?;
     writeln!(w, "# {} bytes; an item of all ones is \"not tightened\" (the built-in value).", LIMITS_LEN)?;
     writeln!(w, "lost = 0  u8 (1 = C-3 lost)")?;
@@ -2957,7 +2962,7 @@ mod tests {
         // The text names those places.
         let mut m = std::string::String::new();
         write_map(&mut m).unwrap();
-        for l in ["number_second_place = sector start + 16", "commit_address = sector start + 20", "commit_word = commit_address + 16", "c3_record = commit_address - 64", "sector0 = 0x080C0000-0x080E0000", "[forced]", "trigger = test build only: test/g7250-compact.elf (app feature test-compact-at-start)", "release = no forcing path"] {
+        for l in ["number_second_place = sector start + 16", "commit_address = sector start + 20", "commit_word = commit_address + 16", "c3_record = commit_address - 64", "sector0 = 0x080C0000-0x080E0000", "[forced]", "trigger = test build only: test/g7250-compact.elf (app feature test-compact-at-start)", "release = no forcing path", "[emu_keys]", "trigger = test build only: app feature emu-keys"] {
             assert!(m.contains(l), "{l}");
         }
         // T-A1-92 (6ef35ed's count): the room a record may use ends before the kept room at the

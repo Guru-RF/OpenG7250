@@ -80,7 +80,9 @@ pub fn write_drive(code: u16) -> bool {
 
 /// A3.9a item 1c (0131; T-A3-80): the bias channels (2, 7, 8, `keyseq::FACTS.bias_channels`) to
 /// code 0, their safe level, and nothing else: one word each, each with its LD pulse. Called only
-/// by main.rs's `BoardSequence::bias_safe`, after PB14 is low, which records the 0s in
+/// by main.rs's `BoardSequence`: `bias_safe` after PB14 is low, the key's `BiasAndChainA` before
+/// PB14 is released (the shift register then holds a 0 for the first LD, [HIS] HIS 85), and the
+/// unkey's `TrBiasChainABack` after PB14 is low again; the 0s are recorded in
 /// `safe::DAC_BIAS_LAST` (crates/layout/tests/forbidden.rs). False if any word failed.
 pub fn write_bias_zero() -> bool {
     let mut ok = true;

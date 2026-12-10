@@ -715,8 +715,13 @@ fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
     let pa: String = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap().split_whitespace().collect();
     assert!(pa.contains("forching7250_safety::keyseq::FACTS.bias_channels{ok&=g7250_safety::keyseq::pa_dac_word(ch,0).is_some_and(write_word);}"), "the bias words are code 0 to FACTS.bias_channels, nothing else");
     let main_c: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
-    assert_eq!(main_c.matches("pa_dac::write_bias_zero()").count(), 1, "write_bias_zero has one caller");
-    assert!(main_c.contains("fnbias_safe(&mutself){safe::KeySequence.bias_safe();let_=pa_dac::write_bias_zero();forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}}"), "PB14 low first, then the bias 0 writes, recorded in DAC_BIAS_LAST");
+    // Three callers, each writing 0 behind PB14 low or before PB14 is released: A3.9a item 1c's
+    // bias_safe; the key's BiasAndChainA before PB14 high (the shift register then holds a 0 for
+    // the first LD, HIS 85); the unkey's TrBiasChainABack after a key reached its bias step.
+    assert_eq!(main_c.matches("pa_dac::write_bias_zero()").count(), 3, "write_bias_zero has three callers");
+    assert!(main_c.contains("KeyStep::BiasAndChainA=>{if!pa_dac::write_bias_zero(){returnfalse;}KEYED_BUSES.store(true,core::sync::atomic::Ordering::Relaxed);safe::KeySequence.key_step(s);"), "the key writes the 0s before PB14 is released");
+    assert!(main_c.contains("ifs==UnkeyStep::TrBiasChainABack&&KEYED_BUSES.swap(false,core::sync::atomic::Ordering::Relaxed){if!pa_dac::write_bias_zero(){bias_zero_failed();}forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}"), "the unkey writes the 0s after its pins (PB14 low), recorded");
+    assert!(main_c.contains("fnbias_safe(&mutself){safe::KeySequence.bias_safe();if!pa_dac::write_bias_zero(){bias_zero_failed();}forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}}"), "PB14 low first, then the bias 0 writes, recorded in DAC_BIAS_LAST");
     let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     assert!(main_rs.contains("pa_dac::write_drive("), "the scan sees main.rs's drive writes");
     let pa_dac = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap();
@@ -1033,7 +1038,7 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
     let key = main_rs.find("fnkey(&mutself,_permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
     let body = &main_rs[key..];
-    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);emu_keys::note_not_keyed();safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
+    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
     let run = body.find("run_key(").expect("the key sequence");
     assert!(check < run, "the identity is checked before the key sequence");
     assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 2, "read by the key path and by relay_state");

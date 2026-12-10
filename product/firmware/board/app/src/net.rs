@@ -115,6 +115,19 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
     if crate::emu_keys::take_not_keyed() {
         server.log.push(now, format_args!("TEST {}", g7250_safety::emu_keys::NOT_KEYED));
     }
+    // Its FPGA steps, no-ops with the gate closed (0129 (a); coordinator, 10 Dec), each logged.
+    #[cfg(feature = "emu-keys")]
+    {
+        let n = crate::emu_keys::take_noops();
+        for s in crate::emu_keys::Noop::ALL {
+            if n & (1 << s as u8) != 0 {
+                server.log.push(now, format_args!("TEST emu-keys: {} (simulated: a no-op step, the FPGA gate closed)", s.text()));
+            }
+        }
+    }
+    if crate::take_bias_zero_failed() {
+        server.log.push(now, format_args!("PA DAC bias 0 write failed (channels 2, 7, 8); PB14 low keeps them at VrefL"));
+    }
     if let Some(c) = crate::fault::take_cleared() {
         server.log.push(now, format_args!("fault {c} cleared by the owner (FAULT_CLEAR)"));
     }

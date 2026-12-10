@@ -163,6 +163,31 @@ pub fn bias_safe_writes() -> impl Iterator<Item = (Port, u8, bool)> {
     .into_iter()
 }
 
+/// The pin writes of a key step, as (port, pin, level), for `facts` (complete: `run_key` takes no
+/// step otherwise). `BiasAndChainA`: PB14 high (the DAC's RESET released; the board writes the
+/// bias channels 0 before it, so the first LD latches a 0, [HIS] HIS 85 "RESET and the 0 words")
+/// and PA10 low (chain A's outputs enabled, a frame with bit 7 clear latched before: the relays',
+/// S2-5). `TrAndRxAttenuator`: each T/R line at its TX level (HIS 85 "Keying", PROBABLE). The
+/// other steps move no pin (buses, a wait). Each pin is one of [`key_moves`]'s for its step.
+pub fn key_level_writes(facts: &PinFacts, s: KeyStep) -> impl Iterator<Item = (Port, u8, bool)> {
+    let mut out: [Option<(Port, u8, bool)>; 4] = [None; 4];
+    match s {
+        KeyStep::BiasAndChainA => {
+            out[0] = Some((facts.dac_reset.0, facts.dac_reset.1, true));
+            out[1] = Some((facts.chain_a_oe.0, facts.chain_a_oe.1, false));
+        }
+        KeyStep::TrAndRxAttenuator => {
+            if let Some(levels) = facts.tr_tx_levels {
+                for (i, l) in levels.iter().enumerate() {
+                    out[i] = Some((safe_state::TR_LINES[i].0, safe_state::TR_LINES[i].1, *l));
+                }
+            }
+        }
+        _ => {}
+    }
+    out.into_iter().flatten()
+}
+
 /// DAC channel 1 of the SPI2 PA DAC is the drive level ([HIS] HIS 85 "SPI2", channel map; an
 /// 8-channel 10-bit DAC).
 pub const DRIVE_CHANNEL: u8 = 1;
@@ -285,16 +310,37 @@ pub fn chain_a_frame(state: crate::relays::PathState, bits: &[Option<u8>]) -> Op
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChainALatch {
     ok: bool,
+    /// The frame [`ChainALatch::on_state`] gave last (the TX state's, bit 7 clear).
+    frame: Option<u8>,
 }
 
 impl ChainALatch {
     pub const fn new() -> Self {
-        Self { ok: false }
+        Self { ok: false, frame: None }
     }
     /// The relays were commanded to `state`: the frame to latch, if any.
     pub fn on_state(&mut self, state: crate::relays::PathState, bits: &[Option<u8>]) -> Option<u8> {
         self.ok = false;
-        chain_a_frame(state, bits)
+        self.frame = chain_a_frame(state, bits);
+        self.frame
+    }
+    /// The key's chain A frame (the `BiasAndChainA` step, after PA10 low): the latched TX state's
+    /// frame with the T/R bit (`tx_bit`, bit 7: HIS 85, set in transmit) set; `None` unless that
+    /// frame was latched.
+    pub const fn key_frame(&self, tx_bit: u8) -> Option<u8> {
+        match (self.ok, self.frame) {
+            (true, Some(f)) => Some(f | 1 << tx_bit),
+            _ => None,
+        }
+    }
+    /// The unkey's chain A frame (`TrBiasChainABack`, after PA10 high): the same frame with the T/R
+    /// bit clear, so chain A holds a frame with bit 7 clear before PA10 is enabled again (HIS 85:
+    /// output enable inactive until such a frame is latched).
+    pub const fn unkey_frame(&self, tx_bit: u8) -> Option<u8> {
+        match self.frame {
+            Some(f) => Some(f & !(1 << tx_bit)),
+            None => None,
+        }
     }
     /// The board latched the frame [`ChainALatch::on_state`] gave (`ok`), or failed to.
     pub fn latched(&mut self, ok: bool) {
@@ -1554,6 +1600,53 @@ mod tests {
         assert!(!l.may_key());
         assert_eq!(l.on_state(PathState::Tx(1), &bits), None);
         assert!(!l.may_key());
+    }
+
+    #[test]
+    fn the_key_frame_sets_the_t_r_bit_only_on_a_latched_tx_frame_and_the_unkey_frame_clears_it() {
+        use crate::relays::PathState;
+        let bits = [Some(3), None];
+        let mut l = ChainALatch::new();
+        assert_eq!((l.key_frame(7), l.unkey_frame(7)), (None, None), "nothing at start");
+        l.on_state(PathState::Tx(0), &bits);
+        assert_eq!(l.key_frame(7), None, "not before the board reports it latched");
+        assert_eq!(l.unkey_frame(7), Some(0x08));
+        l.latched(true);
+        assert_eq!(l.key_frame(7), Some(0x88), "bit 7 set, the band's bit kept");
+        assert_eq!(l.unkey_frame(7), Some(0x08), "bit 7 clear");
+        l.latched(false);
+        assert_eq!(l.key_frame(7), None, "a failed transfer: no key frame");
+        l.on_state(PathState::Rx(1), &bits);
+        l.latched(true);
+        assert_eq!((l.key_frame(7), l.unkey_frame(7)), (None, None), "a receive state holds no TX frame");
+    }
+
+    #[test]
+    fn each_key_step_writes_only_its_own_pins_the_bias_reset_released_pa10_low_and_the_t_r_lines_at_tx() {
+        let f = PinFacts { rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(FpgaTxEnable { frame_byte: 0, bits: Some(0x01) }), chain_a_oe_per_key: Some(true), bias_settle_us: Some(1_000), ..FACTS };
+        for s in KEY_ORDER {
+            for (p, n, high) in key_level_writes(&f, s) {
+                assert!(key_moves(s).pins.contains(&(p, n)), "{s:?} writes P{p:?}{n}, not one of its pins");
+                // Each write leaves the pin's safe level: what the unkey puts back.
+                let safe = safe_state::rule(p, n).map(|r| r.action);
+                assert!(matches!((safe, high), (Some(safe_state::Action::DriveLow), true) | (Some(safe_state::Action::DriveHigh), false)), "{s:?}: P{p:?}{n} to {high}, its safe level {safe:?}");
+            }
+        }
+        let bias: std::vec::Vec<_> = key_level_writes(&f, KeyStep::BiasAndChainA).collect();
+        assert_eq!(bias, [(f.dac_reset.0, f.dac_reset.1, true), (f.chain_a_oe.0, f.chain_a_oe.1, false)], "PB14 released, PA10 enabled");
+        let tr: std::vec::Vec<_> = key_level_writes(&f, KeyStep::TrAndRxAttenuator).collect();
+        let levels = f.tr_tx_levels.unwrap();
+        assert_eq!(tr, (0..4).map(|i| (safe_state::TR_LINES[i].0, safe_state::TR_LINES[i].1, levels[i])).collect::<std::vec::Vec<_>>());
+        for s in [KeyStep::Settle, KeyStep::Send, KeyStep::RfDelay, KeyStep::Rf] {
+            assert_eq!(key_level_writes(&f, s).count(), 0, "{s:?} moves no pin");
+        }
+        // The unkey puts every one of them back (TrBiasChainABack's safe levels).
+        let back: std::vec::Vec<_> = safe_level_writes(UnkeyStep::TrBiasChainABack).map(|(p, n, _)| (p, n)).collect();
+        for s in KEY_ORDER {
+            for (p, n, _) in key_level_writes(&f, s) {
+                assert!(back.contains(&(p, n)), "P{p:?}{n} not put back at the unkey");
+            }
+        }
     }
 
     #[test]

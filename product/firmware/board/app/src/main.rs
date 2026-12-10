@@ -166,6 +166,55 @@ fn drive_failed() {
     fault::raise_internal(g7250_safety::fault::internal::PA_DAC);
 }
 
+/// A bias 0 write that failed (fw-m2's review of 11229ad9, A2): logged by the net task. PB14 is
+/// low at both callers, so the outputs read VrefL anyway; the next key writes the 0s again first.
+static BIAS_ZERO_FAILED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn bias_zero_failed() {
+    BIAS_ZERO_FAILED.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a bias 0 write failed since the last call (net.rs logs it).
+pub fn take_bias_zero_failed() -> bool {
+    BIAS_ZERO_FAILED.swap(false, core::sync::atomic::Ordering::Relaxed)
+}
+
+/// A key step reached its bias step (the bias channels and chain A's frame written): the unkey then
+/// writes them back (BoardSequence::unkey_step). Never set in a release: its keys take no step.
+static KEYED_BUSES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The key and unkey steps that go through the FPGA (behind the bus gate, which stays closed).
+#[derive(Clone, Copy)]
+enum FpgaStep {
+    Send,
+    SendReleased,
+    RfDelay,
+    TxEnable,
+}
+
+/// An FPGA step. The emulator keying build: a no-op, logged (0129 (a): the gate stays closed, no
+/// DUC RF; SEND simulated on the FPGA, coordinator, 10 Dec). Every other build: only the transmit
+/// enable has a path (rx::key_frame, refused while the gate is closed and HIS 80 gives no bits);
+/// SEND on the FPGA and the RF delay have none, so they fail (no build without emu-keys reaches
+/// them: its facts are incomplete).
+fn fpga_step(s: FpgaStep) -> bool {
+    #[cfg(feature = "emu-keys")]
+    {
+        emu_keys::note_noop(match s {
+            FpgaStep::Send => emu_keys::Noop::Send,
+            FpgaStep::SendReleased => emu_keys::Noop::SendReleased,
+            FpgaStep::RfDelay => emu_keys::Noop::RfDelay,
+            FpgaStep::TxEnable => emu_keys::Noop::TxEnable,
+        });
+        true
+    }
+    #[cfg(not(feature = "emu-keys"))]
+    match s {
+        FpgaStep::TxEnable => rx::key_frame(true),
+        FpgaStep::Send | FpgaStep::SendReleased | FpgaStep::RfDelay => false,
+    }
+}
+
 /// The board's key and unkey sequences: safe::KeySequence's pins, with DAC channel 1 (the drive)
 /// written on SPI2 (pa_dac.rs) at the RF step, before RF, and set to 0 first at RF off, as
 /// keyseq::DriveWriter says (M4 S2-3; HIS 85: the drive goes first). A drive write that fails
@@ -180,30 +229,91 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
     fn pins_back(&mut self) {
         safe::KeySequence.pins_back();
     }
+    /// The A3.9a key steps (M4 S2-6; coordinator, 10 Dec), reached only with complete pin facts
+    /// (`keyseq::IN_FORCE`: the emulator keying build's simulated ones; a release's and a
+    /// measurement build's are incomplete, so `run_key` takes no step there). False stops the
+    /// sequence, and `run_key` unkeys.
     fn key_step(&mut self, s: g7250_safety::keyseq::KeyStep) -> bool {
-        if s == g7250_safety::keyseq::KeyStep::Rf {
-            let code = drive_writer(|w| w.before_rf());
-            if !pa_dac::write_drive(code) {
-                drive_failed();
-                return false;
+        use g7250_safety::keyseq::{IN_FORCE, KeyStep};
+        match s {
+            KeyStep::BiasAndChainA => {
+                // PB14 still low: the bias channels 0 first, so the shift register holds a 0 for
+                // the first LD after RESET is released ([HIS] HIS 85 "RESET and the 0 words").
+                if !pa_dac::write_bias_zero() {
+                    return false;
+                }
+                KEYED_BUSES.store(true, core::sync::atomic::Ordering::Relaxed);
+                // PB14 high, PA10 low (chain A's outputs: the relays latched the TX state's frame,
+                // bit 7 clear, S2-5).
+                safe::KeySequence.key_step(s);
+                // The T/R bit: the same frame with bit 7 set, latched.
+                let Some(frame) = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().key_frame(IN_FORCE.chain_a_tx_bit)) else { return false };
+                spi1::shift_then(frame, safe::chain_a_latch_pulse)
+            }
+            // The T/R lines to their TX levels. The RX attenuator during TX (chain B, byte 59):
+            // its bits are MEDIUM to HYPOTHESIS (HIS 85); no frame is written (the emulator keying
+            // build's fact is simulated as "no change").
+            KeyStep::TrAndRxAttenuator => safe::KeySequence.key_step(s),
+            // t_settle from the last relay change, the bias settle inside it (keyseq::key_settle_us,
+            // within B10.5's bound: run_key checked). A bounded wait in the net task; interrupts
+            // stay enabled (DRDY, the TX path check).
+            KeyStep::Settle => {
+                let Some(t) = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get()) else { return false };
+                let Some(us) = g7250_safety::keyseq::key_settle_us(&IN_FORCE, &t) else { return false };
+                let end = Instant::now() + embassy_time::Duration::from_micros(us);
+                while Instant::now() < end {}
+                true
+            }
+            KeyStep::Send => fpga_step(FpgaStep::Send),
+            KeyStep::RfDelay => fpga_step(FpgaStep::RfDelay),
+            KeyStep::Rf => {
+                let code = drive_writer(|w| w.before_rf());
+                if !pa_dac::write_drive(code) {
+                    drive_failed();
+                    return false;
+                }
+                fpga_step(FpgaStep::TxEnable)
             }
         }
-        safe::KeySequence.key_step(s)
     }
     fn unkey_step(&mut self, s: g7250_safety::keyseq::UnkeyStep) {
-        if s == g7250_safety::keyseq::UnkeyStep::RfOff {
+        use g7250_safety::keyseq::UnkeyStep;
+        if s == UnkeyStep::RfOff {
             if let Some(code) = drive_writer(|w| w.at_unkey()) {
                 // A failed write is covered by the safe state: PB14 goes low at the end of this
                 // sequence (pins_back), and every output then reads VrefL.
                 let _ = pa_dac::write_drive(code);
             }
         }
+        if s == UnkeyStep::SendReleased {
+            let _ = fpga_step(FpgaStep::SendReleased);
+        }
         safe::KeySequence.unkey_step(s);
+        // Only after a key reached its bias step (never in a release, whose keys take no step):
+        // the bias channels 0 behind PB14 low (HIS 85: 0 whenever not transmitting), and chain A's
+        // frame with bit 7 clear behind PA10 high, so the next PA10 low shows no T/R bit.
+        if s == UnkeyStep::TrBiasChainABack && KEYED_BUSES.swap(false, core::sync::atomic::Ordering::Relaxed) {
+            if !pa_dac::write_bias_zero() {
+                bias_zero_failed();
+            }
+            for b in &safe::DAC_BIAS_LAST {
+                b.store(0, core::sync::atomic::Ordering::Relaxed);
+            }
+            let back = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().unkey_frame(g7250_safety::keyseq::IN_FORCE.chain_a_tx_bit));
+            if let Some(frame) = back {
+                let _ = spi1::shift_then(frame, safe::chain_a_latch_pulse);
+            }
+        }
     }
     /// A3.9a item 1c (0131; T-A3-80): at the first RF off that failed while RF was on, PB14 low
     /// first (HIS 85 S1's order), then the bias DAC channels 2, 7, 8 to 0, recorded in
-    /// safe::DAC_BIAS_LAST, which the TX path check reads (F1). A failed bias write leaves PB14
-    /// low: every output then reads VrefL.
+    /// safe::DAC_BIAS_LAST, which the TX path check reads (F1). The bias goes first and the fault
+    /// with INTERNAL_ERROR `rf-off` follows at the next pass, before SEND is released, as item 1c
+    /// says (spec 44d715b). A failed bias write is logged (bias_zero_failed) and leaves PB14 low,
+    /// so every output still reads VrefL whatever the DAC's latches hold: DAC_BIAS_LAST records 0,
+    /// the outputs' level. A word that failed partway may leave a partial word in the shift
+    /// register, which the first LD after RESET is released would latch: the next key writes the
+    /// 0 words again before it releases RESET (BiasAndChainA).
     ///
     /// PB14 stays low here, by item 1c and Table A3-6b (its safe level in the fault state). [HIS]
     /// HIS 85 ("RESET and the 0 words, each alone", his/next a2409b1c): either step alone gives
@@ -214,7 +324,9 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
     /// by the safe state's lifting, not by this path (coordinator, 10 Dec).
     fn bias_safe(&mut self) {
         safe::KeySequence.bias_safe();
-        let _ = pa_dac::write_bias_zero();
+        if !pa_dac::write_bias_zero() {
+            bias_zero_failed();
+        }
         for b in &safe::DAC_BIAS_LAST {
             b.store(0, core::sync::atomic::Ordering::Relaxed);
         }
@@ -225,6 +337,14 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
         // its result (K2). Refused in this build: no bus permit (the gate is closed); every unkey
         // here follows no RF step, so the result changes nothing.
         self.unkey_step(g7250_safety::keyseq::UnkeyStep::RfOff);
+        // The emulator keying build: RF off is a no-op with the gate closed, its result the
+        // emulator's RF-off word (T-A3-80's fixture; 0 took).
+        #[cfg(feature = "emu-keys")]
+        {
+            emu_keys::note_noop(emu_keys::Noop::RfOff);
+            g7250_safety::emu_keys::rf_off_took(emu_keys::rf_off_word())
+        }
+        #[cfg(not(feature = "emu-keys"))]
         rx::key_frame(false)
     }
 }
@@ -250,9 +370,10 @@ impl Keyer for BoardRf {
     fn key(&mut self, _permit: &KeyPermit<'_>) -> bool {
         // The A3.9a key sequence (M4 S2-2): run_key calls safe::pins_out() before it moves the
         // first TX-side pin, and judges the key latency with the relays' timing the key path gave
-        // just before (key_timing; None without relays: FactsPending). In this build it moves
-        // none: keyseq::FACTS is incomplete (FactsPending), and safe::KeySequence refuses every
-        // key step besides. Not keyed, the safe state is re-applied, as before.
+        // just before (key_timing; None without relays: FactsPending). It keys with the facts in
+        // force (keyseq::IN_FORCE): in a release and a measurement build the HIS's, incomplete
+        // (FactsPending), so it moves none; only the emulator keying build's simulated ones are
+        // complete (BoardSequence's key steps). Not keyed, the safe state is re-applied, as before.
         // A key needs chain A to hold the frame of the relays' TX state (M4 S2-5): else nothing.
         // No key while an unkey waits for RF to be gone (F3): and no reassert either, which would
         // move the T/R lines back while RF may still be present (HIS 85).
@@ -266,8 +387,9 @@ impl Keyer for BoardRf {
         // update). Absent: nothing keys, the safe state is re-applied, and the log says why.
         #[cfg(feature = "emu-keys")]
         if !g7250_safety::emu_keys::may_key(emu_keys::identity_word()) {
-            println!("app: TEST {}", g7250_safety::emu_keys::NOT_KEYED);
-            emu_keys::note_not_keyed();
+            if emu_keys::note_not_keyed() {
+                println!("app: TEST {}", g7250_safety::emu_keys::NOT_KEYED);
+            }
             safe::reassert();
             return false;
         }
