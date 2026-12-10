@@ -235,9 +235,11 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - The A3.9a key steps (S2-6; coordinator, 10 Dec), for every build, reached only with complete
   pin facts (`keyseq::IN_FORCE`; a release's and a measurement build's are incomplete, so
   `run_key` takes no step and nothing moves): `BiasAndChainA` writes the bias channels 0 while
-  PB14 is low, then PB14 high and PA10 low (`keyseq::key_level_writes`), then chain A's frame
-  with bit 7 set (`ChainALatch::key_frame`); `TrAndRxAttenuator` the T/R lines at their TX
-  levels; `Settle` waits `keyseq::key_settle_us`; `Send`, `RfDelay` and the transmit enable go
+  PB14 is low, then PB14 high and PA10 low (`keyseq::key_level_writes`), chain A still holding
+  the relays' TX frame with bit 7 clear; `TrAndRxAttenuator` moves the T/R elements together
+  (coordinator, 10 Dec): the T/R lines at their TX levels, then chain A's frame with bit 7 set
+  (`ChainALatch::key_frame`; PA11 and chain A moved to this step in `keyseq::key_moves`); a
+  compile-time assertion keeps the HIS's RX-attenuator fact from landing without chain B's write; `Settle` waits `keyseq::key_settle_us`; `Send`, `RfDelay` and the transmit enable go
   through the FPGA, no-ops logged in emu-keys (the gate closed; SEND on the FPGA), with no path
   elsewhere; `Rf` writes the drive first. After a key reached its bias step, the unkey's
   `TrBiasChainABack` writes the bias channels 0 and chain A's frame with bit 7 clear. In emu-keys

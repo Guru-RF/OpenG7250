@@ -71,6 +71,12 @@ const _: () = assert!(
     EMU_KEYS_KEY_PATH_CHECKS_IDENTITY && g7250_safety::freeze::build_holds_its_part() && g7250_safety::keyseq::IN_FORCE.complete(),
     "the emulator keying build keys only with the emulator's identity checked in BoardRf::key (0129 (a) item 2)"
 );
+// fw-m2's review of 70b03154, N2: TrAndRxAttenuator writes no chain B frame (the RX attenuator
+// during TX, byte 59). The HIS's fact for it must not land without that write.
+const _: () = assert!(
+    g7250_safety::keyseq::FACTS.rx_attenuator_tx.is_none(),
+    "RX_ATTENUATOR_TX_NEEDS_A_WRITE: keyseq::FACTS.rx_attenuator_tx is set: first write chain B's TX frame in BoardSequence's TrAndRxAttenuator step"
+);
 /// Set by hand next to the check in BoardRf::key: forbidden.rs checks that the check is there.
 #[cfg(feature = "emu-keys")]
 const EMU_KEYS_KEY_PATH_CHECKS_IDENTITY: bool = true;
@@ -180,7 +186,9 @@ pub fn take_bias_zero_failed() -> bool {
 }
 
 /// The transmit bias of the key in progress (KeyPermit::bias, P-PWR-5), set by BoardRf::key before
-/// the key sequence, written at its BiasAndChainA step (M4 S2-6).
+/// the key sequence, written at its BiasAndChainA step (M4 S2-6). It keeps the last permit's codes
+/// after the unkey (fw-m2's review of f6dee213, B-1): only a key's BiasAndChainA reads it, and
+/// every key sets it first; the DAC itself is back at 0 (TrBiasChainABack).
 static KEY_BIAS: cortex_m::interrupt::Mutex<core::cell::Cell<[u16; 3]>> = cortex_m::interrupt::Mutex::new(core::cell::Cell::new([0; 3]));
 
 /// A key step reached its bias step (the bias channels and chain A's frame written): the unkey then
@@ -197,7 +205,8 @@ enum FpgaStep {
 }
 
 /// An FPGA step. The emulator keying build: a no-op, logged (0129 (a): the gate stays closed, no
-/// DUC RF; SEND simulated on the FPGA, coordinator, 10 Dec). Every other build: only the transmit
+/// DUC RF; SEND simulated on the FPGA, coordinator, 10 Dec). The emulator's FPGA models no RF delay
+/// (DUC byte 13), so on the emulator the time from SEND to RF is 0 (fw-m2's review, N1). Every other build: only the transmit
 /// enable has a path (rx::key_frame, refused while the gate is closed and HIS 80 gives no bits);
 /// SEND on the FPGA and the RF delay have none, so they fail (no build without emu-keys reaches
 /// them: its facts are incomplete).
@@ -260,14 +269,21 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
                 if !pa_dac::write_bias(bias) {
                     return false;
                 }
-                // The T/R bit: the same frame with bit 7 set, latched.
+                // Chain A keeps the relays' TX frame, bit 7 clear (a key needs it latched): its T/R
+                // bit moves with the T/R lines, at the next step.
+                true
+            }
+            // The T/R elements together (coordinator, 10 Dec; A3.9a item 4): the T/R lines to their
+            // TX levels, then chain A's frame with its T/R bit 7 set ([HIS] HIS 85, 27a96e7a: set
+            // in transmit, PROBABLE), latched. The RX attenuator during TX (chain B, byte 59): its
+            // bits are MEDIUM to HYPOTHESIS (HIS 85); no frame is written (the emulator keying
+            // build's fact is simulated as "no change"; the HIS fact cannot land without its write,
+            // the assertion RX_ATTENUATOR_TX_NEEDS_A_WRITE below).
+            KeyStep::TrAndRxAttenuator => {
+                safe::KeySequence.key_step(s);
                 let Some(frame) = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().key_frame(IN_FORCE.chain_a_tx_bit)) else { return false };
                 spi1::shift_then(frame, safe::chain_a_latch_pulse)
             }
-            // The T/R lines to their TX levels. The RX attenuator during TX (chain B, byte 59):
-            // its bits are MEDIUM to HYPOTHESIS (HIS 85); no frame is written (the emulator keying
-            // build's fact is simulated as "no change").
-            KeyStep::TrAndRxAttenuator => safe::KeySequence.key_step(s),
             // t_settle from the last relay change, the bias settle inside it (keyseq::key_settle_us,
             // within B10.5's bound: run_key checked). A bounded wait in the net task; interrupts
             // stay enabled (DRDY, the TX path check).
@@ -442,6 +458,8 @@ impl Keyer for BoardRf {
             // so no frame goes out (no SPI1 transfer, no PA11 edge) until the emulator's identity
             // is seen, as for every other emu-keys pin move. on_state left chain A not latched, so
             // a key cannot follow, and the first relay change after the identity is seen writes it.
+            // A frame held back here is not resent when the identity appears: keys stay refused
+            // until the next relay change (fw-m2's review of 7809537c, W1-a).
             #[cfg(feature = "emu-keys")]
             if !g7250_safety::emu_keys::may_key(emu_keys::identity_word()) {
                 return;

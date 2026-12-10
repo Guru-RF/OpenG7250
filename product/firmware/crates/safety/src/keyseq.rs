@@ -29,11 +29,13 @@ use crate::safe_state::{self, Port};
 /// One step of the key sequence (A3.9a item 4), in the order of [`KEY_ORDER`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStep {
-    /// PB14 released, the transmit bias (P-PWR-5) into DAC channels 2, 7, 8; SPI1 chain A's
-    /// frame (the band's TX low-pass bit and bit 7) latched and its output enable PA10 low.
+    /// PB14 released, the transmit bias (P-PWR-5) into DAC channels 2, 7, 8; SPI1 chain A's output
+    /// enable PA10 low, chain A holding the relays' TX frame (the band's TX low-pass bit, bit 7
+    /// clear: a key needs it latched, `ChainALatch::may_key`).
     BiasAndChainA,
-    /// The T/R lines to their TX levels and the RX attenuator during TX (byte 59) to its TX
-    /// position.
+    /// The T/R elements together (coordinator, 10 Dec; A3.9a item 4): the T/R lines to their TX
+    /// levels, chain A's frame with its T/R bit 7 set latched (PA11), and the RX attenuator during
+    /// TX (byte 59) to its TX position.
     TrAndRxAttenuator,
     /// `t_settle` (P-RF-2) from the last relay change, the bias settle time inside it (HIS-12).
     Settle,
@@ -86,19 +88,26 @@ pub struct Moves {
 }
 
 const NOTHING: Moves = Moves { pins: &[], buses: &[] };
-const BIAS_AND_CHAIN_A: [(Port, u8); 3] = [safe_state::PA_DAC_RESET, safe_state::CHAIN_A_OE, safe_state::CHAIN_A_LATCH];
-const TR_AND_RX_ATTENUATOR: [(Port, u8); 6] =
-    [safe_state::TR_LINES[0], safe_state::TR_LINES[1], safe_state::TR_LINES[2], safe_state::TR_LINES[3], safe_state::CHAIN_B_OE, safe_state::CHAIN_B_LATCH];
+const BIAS_AND_CHAIN_A: [(Port, u8); 2] = [safe_state::PA_DAC_RESET, safe_state::CHAIN_A_OE];
+const TR_AND_RX_ATTENUATOR: [(Port, u8); 7] = [
+    safe_state::TR_LINES[0],
+    safe_state::TR_LINES[1],
+    safe_state::TR_LINES[2],
+    safe_state::TR_LINES[3],
+    safe_state::CHAIN_A_LATCH,
+    safe_state::CHAIN_B_OE,
+    safe_state::CHAIN_B_LATCH,
+];
 const ALL_BACK: [(Port, u8); 9] = [
     BIAS_AND_CHAIN_A[0],
     BIAS_AND_CHAIN_A[1],
-    BIAS_AND_CHAIN_A[2],
     TR_AND_RX_ATTENUATOR[0],
     TR_AND_RX_ATTENUATOR[1],
     TR_AND_RX_ATTENUATOR[2],
     TR_AND_RX_ATTENUATOR[3],
     TR_AND_RX_ATTENUATOR[4],
     TR_AND_RX_ATTENUATOR[5],
+    TR_AND_RX_ATTENUATOR[6],
 ];
 /// The deferred RF-path changes (A3.1b): chain A's filter bits, chain B, the ATU latches.
 const DEFERRED: [(Port, u8); 6] =
@@ -107,8 +116,8 @@ const DEFERRED: [(Port, u8); 6] =
 /// What a key step moves, SEND aside ([`send_moves`]: it depends on [`PinFacts::send`]).
 pub const fn key_moves(s: KeyStep) -> Moves {
     match s {
-        KeyStep::BiasAndChainA => Moves { pins: &BIAS_AND_CHAIN_A, buses: &[Bus::Spi2PaDac, Bus::Spi1ChainA] },
-        KeyStep::TrAndRxAttenuator => Moves { pins: &TR_AND_RX_ATTENUATOR, buses: &[Bus::Spi1ChainB] },
+        KeyStep::BiasAndChainA => Moves { pins: &BIAS_AND_CHAIN_A, buses: &[Bus::Spi2PaDac] },
+        KeyStep::TrAndRxAttenuator => Moves { pins: &TR_AND_RX_ATTENUATOR, buses: &[Bus::Spi1ChainA, Bus::Spi1ChainB] },
         KeyStep::Settle | KeyStep::Send | KeyStep::RfDelay => NOTHING,
         KeyStep::Rf => Moves { pins: &[], buses: &[Bus::Fpga] },
     }
@@ -167,8 +176,9 @@ pub fn bias_safe_writes() -> impl Iterator<Item = (Port, u8, bool)> {
 /// step otherwise). `BiasAndChainA`: PB14 high (the DAC's RESET released; the board writes the
 /// bias channels 0 before it, so the first LD latches a 0, [HIS] HIS 85 "RESET and the 0 words")
 /// and PA10 low (chain A's outputs enabled, a frame with bit 7 clear latched before: the relays',
-/// S2-5). `TrAndRxAttenuator`: each T/R line at its TX level (HIS 85 "Keying", PROBABLE). The
-/// other steps move no pin (buses, a wait). Each pin is one of [`key_moves`]'s for its step.
+/// S2-5). `TrAndRxAttenuator`: each T/R line at its TX level (HIS 85 "Keying", PROBABLE); the
+/// board latches chain A's T/R bit in the same step (PA11, a pulse, not a level). The other steps
+/// move no pin (buses, a wait). Each pin is one of [`key_moves`]'s for its step.
 pub fn key_level_writes(facts: &PinFacts, s: KeyStep) -> impl Iterator<Item = (Port, u8, bool)> {
     let mut out: [Option<(Port, u8, bool)>; 4] = [None; 4];
     match s {

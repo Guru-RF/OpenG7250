@@ -1090,6 +1090,10 @@ fn release_and_measurement_builds_keep_both_main_rs_locks_only_emu_keys_replaces
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]constEMU_KEYS_KEY_PATH_CHECKS_IDENTITY:bool=true;"));
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word())"), "and the check it names is in BoardRf::key");
     assert!(main_rs.contains("g7250_safety::keyseq::run_key(&g7250_safety::keyseq::IN_FORCE,"), "the board keys with the facts in force");
+    // fw-m2's N2: the HIS's RX-attenuator fact cannot land while TrAndRxAttenuator writes no chain B
+    // frame (an unconditional assertion, in every build).
+    let at = main_rs.find("const_:()=assert!(g7250_safety::keyseq::FACTS.rx_attenuator_tx.is_none(),").expect("the N2 assertion");
+    assert!(!main_rs[..at].ends_with(")]"), "the N2 assertion is not behind a cfg");
     // The safety crate: IN_FORCE is the HIS's FACTS outside emu-keys.
     let facts: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/facts_in_force.rs")).unwrap().split_whitespace().collect();
     assert!(facts.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstIN_FORCE:PinFacts=crate::keyseq::FACTS;"));
