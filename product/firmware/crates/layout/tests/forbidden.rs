@@ -1088,7 +1088,51 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     }
     assert!(!build.lines().map(|l| l.split('#').next().unwrap()).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
     let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
-    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\")"), "its log lines must carry the TEST mark");
+    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\", \"emu-ddc0\", \"emulator-fpga-bus\")"), "its log lines must carry the TEST mark");
+}
+
+#[test]
+fn emu_ddc0_is_its_own_build_and_never_reaches_a_release_or_measurement_build_0134() {
+    // 0134 (a), item 1, as 0129 for emu-keys: the emulator DDC0 build's feature is the build's own.
+    // emu-ddc0 is named, outside comments, only by its definition in the app, and the safety
+    // crate's emulator-fpga-bus only by its own definition and that one line: no other feature,
+    // default or dependency turns either on. The safety crate refuses emulator-fpga-bus with
+    // measurement and with emu-keys; build.sh builds emu-ddc0 in its own target dir and copies
+    // nothing of it into out/; the product image check knows both as test features.
+    let root = firmware_root();
+    let want = [
+        ("board/app/Cargo.toml", "emu-ddc0 = [\"g7250-safety/emulator-fpga-bus\"]"),
+        ("crates/safety/Cargo.toml", "emulator-fpga-bus = []"),
+    ];
+    let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
+    for d in ["crates", "board", "tools"] {
+        for e in std::fs::read_dir(root.join(d)).unwrap() {
+            let t = e.unwrap().path().join("Cargo.toml");
+            if t.is_file() {
+                tomls.push(t);
+            }
+        }
+    }
+    let mut seen = 0;
+    for t in tomls.iter().filter(|t| t.is_file()) {
+        let rel = t.strip_prefix(&root).unwrap().to_string_lossy().to_string();
+        let text = std::fs::read_to_string(t).unwrap();
+        for line in text.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| l.contains("emu-ddc0") || l.contains("emulator-fpga-bus")) {
+            assert!(want.iter().any(|(f, l)| rel == *f && line == *l), "{rel} names emu-ddc0 or emulator-fpga-bus outside its definition: {line}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 2, "the two definitions");
+    let lib = std::fs::read_to_string(root.join("crates/safety/src/lib.rs")).unwrap();
+    assert!(lib.contains("#[cfg(all(feature = \"emulator-fpga-bus\", feature = \"measurement\"))]\ncompile_error!("), "refused with measurement");
+    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "refused with emu-keys");
+    let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
+    let code: Vec<&str> = build.lines().map(|l| l.split('#').next().unwrap()).filter(|l| l.contains("emu-ddc0") || l.contains("emulator-fpga-bus")).collect();
+    assert!(code.iter().any(|l| l.contains("--features emu-ddc0 --target-dir target/emu-ddc0")), "build.sh builds it on its own");
+    for l in &code {
+        assert!(!l.contains("$out") && !l.contains("SHA256SUMS"), "build.sh puts emu-ddc0 into out/: {l}");
+    }
+    assert!(!build.lines().map(|l| l.split('#').next().unwrap()).any(|l| l.contains("$out") && l.contains("target/emu-ddc0")), "nothing of target/emu-ddc0 reaches out/");
 }
 
 #[test]

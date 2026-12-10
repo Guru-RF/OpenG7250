@@ -87,6 +87,10 @@ cargo test --quiet -p g7250-radio --features measurement
 echo "== host tests of the emulator keying build (0129 (a))"
 cargo test --quiet -p g7250-safety --features emu-keys
 cargo test --quiet -p g7250-radio --features emu-keys
+# The emulator DDC0 build (0134 (a); never a release, nothing of it in out/) likewise: its bus-path
+# identity check behind the safety crate's emulator-fpga-bus.
+echo "== host tests of the emulator DDC0 build (0134 (a))"
+cargo test --quiet -p g7250-safety --features emulator-fpga-bus
 
 # One revision for every image of this build; the build scripts rerun when it changes.
 if [ -z "${G7250_REV:-}" ]; then
@@ -179,6 +183,12 @@ echo "== check build: the emulator keying build (0129 (a); never a release, noth
 # Simulated board values and pin facts; keys only with the emulator's identity present. Built as
 # a check only, in its own target dir; no image of it goes into out/ or SHA256SUMS.
 (cd board && cargo build --release -p g7250-app --features emu-keys --target-dir target/emu-keys)
+
+echo "== check build: the emulator DDC0 build (0134 (a); never a release, nothing of it in out/)"
+# The emulator bus permit only while the emulator's identity is present, read in the bus path; the
+# FPGA DUC closed. Built as a check only, in its own target dir; no image of it goes into out/ or
+# SHA256SUMS.
+(cd board && cargo build --release -p g7250-app --features emu-ddc0 --target-dir target/emu-ddc0)
 
 echo "== F1 test image (HIS 90 step 4; never a product image; on no radio without ON8ST's go at F1)"
 # Built on its own (target/f1): its cortex-m-rt has no set-vtor, and building it with the other

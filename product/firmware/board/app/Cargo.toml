@@ -31,6 +31,10 @@ prx2-candidate = ["g7250-radio/prx2-candidate"]
 # measurement build, never in out/ or SHA256SUMS): simulated board values and pin facts, keys
 # only with the emulator's identity present ([HIS] HIS 10), the FPGA gate closed.
 emu-keys = ["g7250-safety/emu-keys", "g7250-radio/emu-keys"]
+# Emulator DDC0 build (0134 (a); never a release or a measurement build, never in out/ or
+# SHA256SUMS): the emulator bus permit (fpga_gate::EMULATOR, from the cleared HIS 80) only while the
+# emulator's identity is present ([HIS] HIS 10), read in the bus path; the FPGA DUC closed.
+emu-ddc0 = ["g7250-safety/emulator-fpga-bus"]
 
 [dependencies]
 g7250-board = { workspace = true }
