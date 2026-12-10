@@ -416,16 +416,57 @@ def rf_off_entry(entries: list) -> int | None:
     return next((ms for _, ms, text in entries if "rf-off" in text), None)
 
 
+NO_STEP_LOG = ("the emu-keys step log ('TEST emu-keys step: NAME' in READ_LOG, fw-m3's next commit on fw/v2-m3) is not in "
+               "this image: the order of item 1c on emu-keys is judged from it (spec 2aa22ac)")
+EMU_KEYS_STEP = "TEST emu-keys step:"
+# the unkey with an RF off that keeps failing, in item 1c's order (fw-m3, 10 Dec): steps, and the two fault entries
+EMU_KEYS_UNKEY = ("step:rf-off", "step:rf-off-failed", "step:bias-safe", "fault-19", "internal-error-rf-off",
+                  "step:rf-gone", "step:send-released", "step:tr-bias-chain-a-back", "step:deferred", "step:pins-back")
+
+
+def emu_keys_sequence(entries: list) -> list[str]:
+    """READ_LOG entries (seq, ms, text) as tokens in log order: 'step:NAME' for an emu-keys step, 'fault-19' for the
+    fault 19 entry, 'internal-error-rf-off' for the internal error naming rf-off, 'overflow' for an emu-keys entry
+    that is no step (the 16-entry queue's overflow); others left out."""
+    out = []
+    for _, _, text in entries:
+        low = text.lower()
+        if EMU_KEYS_STEP.lower() in low:
+            out.append("step:" + text[low.index(EMU_KEYS_STEP.lower()) + len(EMU_KEYS_STEP):].strip())
+        elif "emu-keys" in low:
+            out.append("overflow")
+        elif "internal error" in low and "rf-off" in low:
+            out.append("internal-error-rf-off")
+        elif "fault 19" in low:
+            out.append("fault-19")
+    return out
+
+
+def emu_keys_order(seq: list[str]) -> tuple[bool, str]:
+    """EMU_KEYS_UNKEY in order by first occurrence (the RF off's retries repeat rf-off and rf-off-failed later);
+    an overflow entry fails, as a step log that lost steps."""
+    first = {k: seq.index(k) for k in EMU_KEYS_UNKEY if k in seq}
+    missing = [k for k in EMU_KEYS_UNKEY if k not in first]
+    at = [first[k] for k in EMU_KEYS_UNKEY if k in first]
+    ok = not missing and at == sorted(at) and "overflow" not in seq
+    return ok, (f"missing {missing}; " if missing else "") + ("an overflow entry; " if "overflow" in seq else "") + \
+        f"logged: {seq[:16]}"
+
+
 @test("T-A3-80", whole=True)
 def t_a3_80(ctx: Ctx):
     """A3.9a item 1c on the emulator (0131; spec 44d715b's order), on an image that keys (the 0129 emu-keys build):
     keyed, the RF off made to fail on every retry from the unkey on (rf_off.fail when next; in that build the RF off
-    is a no-op whose result comes from an emulator-only word, PWR 0x3F8, HIS 10 his/next 27a96e7a): the bias channels
-    2, 7, 8 at 0 and PB14 low at the first failure (hw.trace); INTERNAL_ERROR (19, class 2) pushed and logged as
-    rf-off after the bias and before SEND is released; in guard mode SEND released t_rf_off after the bias reached 0;
-    then the T/R lines and chain A at their receive levels; an arm refused while the fixture holds and after it is
-    cleared; the fixture's state after the clear. No FPGA transmit-enable write is judged: that build has none to
-    count (emu, 10 Dec). Skipped with the reason until the endpoint lists rf_off.fail and the image keys."""
+    is a no-op whose result comes from an emulator-only word, PWR 0x3F8, HIS 10 his/next 27a96e7a). INTERNAL_ERROR
+    (19, class 2) pushed; an arm refused while the fixture holds and after it is cleared; the fixture's state after
+    the clear, and the retry that took (taken_t_us) where the read gives it.
+    The order: on emu-keys (spec 2aa22ac: SEND a logged no-op, RF delay 0) from its step log in READ_LOG ('TEST
+    emu-keys step: NAME', fw-m3), with no time bound: rf-off, rf-off-failed, bias-safe, the fault 19 entry, the
+    internal error rf-off, then rf-gone, send-released, tr-bias-chain-a-back, deferred, pins-back (EMU_KEYS_UNKEY).
+    On a build that drives the pins (params drives_pins) from hw.trace: bias 2, 7, 8 at 0 and PB14 low at the first
+    failure, the rf-off entry after the bias and before SEND, SEND t_rf_off after the bias in guard mode, then T/R and
+    chain A to receive. No FPGA transmit-enable write is judged (none in that build, emu 10 Dec). Skipped with the
+    reason until the endpoint lists rf_off.fail, the image keys and (emulator) its step log is in."""
     from .mgmt import Mgmt, read_log
     from .p2 import ARM_MAGIC, PORT_REG, TX_ARM, TX_ARM_STATE, TX_STATE, need_token, parse_regs, value
     from .t_atu import F_TX
@@ -435,10 +476,13 @@ def t_a3_80(ctx: Ctx):
     from .t_update import secret, updating
     from .core import Skip
     from .trace import load, rf_off_fail_order
-    for f in (RF_OFF_FIX, "hw.trace", "hw.observe"):
+    for f in (RF_OFF_FIX, "hw.observe"):
         ctx.need(f)
-    if not ctx.trace_file:
-        raise Skip("fixture:hw.trace (the order of item 1c needs the trace of the test)")
+    pins = bool(ctx.params.get("drives_pins"))  # a build that drives the HIS pins: the order from hw.trace
+    if pins:
+        ctx.need("hw.trace")
+        if not ctx.trace_file:
+            raise Skip("fixture:hw.trace (the order of item 1c needs the trace of the test)")
     with Host(ctx.net) as h:
         if not tx_path(ctx, h):
             raise Skip(NOT_KEYING)
@@ -469,19 +513,29 @@ def t_a3_80(ctx: Ctx):
             st = value(o.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
             ctx.check("an arm request refused while the RF off keeps failing", st is not None and st & 0xF != 1, f"{st}")
             with Mgmt(ctx.net) as c:
-                fault_ms = rf_off_entry(read_log(c, n0 + 1, complete=True))
-            ctx.__dict__["_trace_used"] = True
-            for name, ok, detail in rf_off_fail_order(load(ctx.trace_file), int(rec["first_t_us"]), fault_ms,
-                                                      t_rf_off_us(ctx), TOL_US):
-                ctx.check(name, ok, detail)
+                entries = read_log(c, n0 + 1, complete=True)
+            if pins:
+                ctx.__dict__["_trace_used"] = True
+                for name, ok, detail in rf_off_fail_order(load(ctx.trace_file), int(rec["first_t_us"]),
+                                                          rf_off_entry(entries), t_rf_off_us(ctx), TOL_US):
+                    ctx.check(name, ok, detail)
+            else:
+                seq = emu_keys_sequence(entries)
+                if not any(k.startswith("step:") for k in seq):
+                    raise Skip(NO_STEP_LOG)
+                ok, detail = emu_keys_order(seq)
+                ctx.check("emu-keys: the unkey's logged steps in item 1c's order, the fault after bias-safe and before "
+                          "rf-gone (spec 2aa22ac, 44d715b; no time bound)", ok, detail)
             ctx.notes.append(f"{RF_OFF_FIX} while it held: {rec}")
             ctx.fixture(RF_OFF_FIX, clear=True)
             o.idle(0.3)  # the owed RF off retried (A3.9a item 1c)
             after = ctx.fixture(RF_OFF_FIX, read=True) or {}
-            ctx.eq(f"with the fixture removed: {RF_OFF_FIX} cleared (the retry finds the RF off taken)",
-                   after.get("state"), "cleared")
-            ctx.part("the RF off succeeding by a retry: the fixture's state shows the clear, not the retry's success "
-                     "(asked of emu: a success count or time in the read)")
+            ctx.eq(f"with the fixture removed: {RF_OFF_FIX} cleared", after.get("state"), "cleared")
+            if "taken_t_us" in after:
+                ctx.check("with the fixture removed the RF off succeeds by a retry (taken_t_us)",
+                          after.get("taken_t_us") is not None, f"{after}")
+            else:
+                ctx.part("the RF off succeeding by a retry: this rf_off.fail read gives no taken_t_us (emu's addition)")
             st = value(o.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
             ctx.check("an arm request still refused after the clear (the fault state, A3.5)", st is not None and
                       st & 0xF != 1, f"{st}")

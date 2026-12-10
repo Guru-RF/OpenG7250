@@ -64,6 +64,48 @@ class Order(unittest.TestCase):
         self.assertIsNone(F.rf_off_entry([(5, 900, "tx key")]))
 
 
+STEP = lambda n: "TEST emu-keys step: " + n
+ITEM_1C = [STEP("rf-off"), STEP("rf-off-failed"), STEP("bias-safe"), "fault 19 entered (class 2)",
+           "internal error rf-off", STEP("rf-gone"), STEP("send-released"), STEP("tr-bias-chain-a-back"),
+           STEP("deferred"), STEP("pins-back")]
+
+
+def log(texts):
+    return [(i, 1000 + i, t) for i, t in enumerate(texts)]
+
+
+class EmuKeys(unittest.TestCase):
+    """fw-m3, 10 Dec: emu-keys logs 'TEST emu-keys step: NAME' per step; T-A3-80's order with no time bound."""
+
+    def judge(self, texts):
+        return F.emu_keys_order(F.emu_keys_sequence(log(texts)))[0]
+
+    def test_item_1c_in_order(self):
+        self.assertTrue(self.judge(ITEM_1C))
+
+    def test_retries_repeat_later_and_other_lines_pass(self):
+        self.assertTrue(self.judge(["session start"] + ITEM_1C[:6] + [STEP("rf-off"), STEP("rf-off-failed")]
+                                   + ITEM_1C[6:]))
+
+    def test_fault_before_bias_safe_fails(self):
+        t = ITEM_1C[:2] + ITEM_1C[3:5] + [ITEM_1C[2]] + ITEM_1C[5:]
+        self.assertFalse(self.judge(t))
+
+    def test_send_released_before_rf_gone_fails(self):
+        t = ITEM_1C[:5] + [ITEM_1C[6], ITEM_1C[5]] + ITEM_1C[7:]
+        self.assertFalse(self.judge(t))
+
+    def test_a_missing_step_fails(self):
+        self.assertFalse(self.judge([x for x in ITEM_1C if x != STEP("deferred")]))
+
+    def test_an_overflow_entry_fails(self):
+        self.assertFalse(self.judge(ITEM_1C + ["TEST emu-keys: 3 steps lost (queue full)"]))
+
+    def test_tokens(self):
+        self.assertEqual(F.emu_keys_sequence(log(ITEM_1C))[:5],
+                         ["step:rf-off", "step:rf-off-failed", "step:bias-safe", "fault-19", "internal-error-rf-off"])
+
+
 class Skips(unittest.TestCase):
     def ctx(self, fixtures, trace_file=None):
         c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": fixtures})
@@ -76,7 +118,7 @@ class Skips(unittest.TestCase):
         self.assertIn("rf_off.fail", str(e.exception))
 
     def test_an_image_that_does_not_key(self):
-        ctx = self.ctx(["rf_off.fail", "hw.trace", "hw.observe"], trace_file="t.jsonl")
+        ctx = self.ctx(["rf_off.fail", "hw.observe"])
         host = mock.MagicMock()
         with mock.patch.object(F, "Host", lambda net: host), mock.patch("testbench.t_emu_a3.tx_path", lambda c, h: False):
             with self.assertRaises(core.Skip) as e:
