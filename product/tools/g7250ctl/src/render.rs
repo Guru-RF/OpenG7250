@@ -332,6 +332,13 @@ pub fn stats_json(entries: &[(String, u64)]) -> String {
     o.end()
 }
 
+/// What discovery byte 23 says of the build, for a person (B3.5; Annex P): non-zero is a test
+/// build, an emulator test build (`emu-keys`, `emu-ddc0`), a measurement build or a beta, and
+/// never a release; which one only its start lines in `READ_LOG` name. `None` for 0, a release.
+pub fn test_build(beta: u8) -> Option<String> {
+    (beta != 0).then(|| format!("TEST BUILD, not a release (discovery byte 23 = {beta})"))
+}
+
 pub fn p2_human(from: std::net::SocketAddr, r: &discovery_host::Reply) -> String {
     format!(
         "{:<21} {}  board {}{}  P2 {}.{}  fw {}.{}{}  {}  ddc {}",
@@ -343,7 +350,7 @@ pub fn p2_human(from: std::net::SocketAddr, r: &discovery_host::Reply) -> String
         r.p2_version % 10,
         r.fw_code / 10,
         r.fw_code % 10,
-        if r.beta != 0 { " beta" } else { "" },
+        test_build(r.beta).map(|t| format!("  {t}")).unwrap_or_default(),
         if r.status == discovery_host::STATUS_IN_USE { "in use" } else { "available" },
         r.num_ddc
     )
@@ -357,6 +364,7 @@ pub fn p2_json(from: std::net::SocketAddr, r: &discovery_host::Reply) -> String 
         .raw("p2_version", r.p2_version)
         .raw("fw_code", r.fw_code)
         .raw("beta", r.beta != 0)
+        .raw("test_build", r.beta != 0)
         .s("status", if r.status == discovery_host::STATUS_IN_USE { "in_use" } else { "available" })
         .raw("num_ddc", r.num_ddc)
         .raw("phase_word", r.phase_word)
@@ -549,6 +557,23 @@ mod tests {
             }
         }
         assert_eq!(status_text(2), "unknown status code");
+    }
+
+    /// Discovery byte 23 set (an emulator test build, Annex P; a measurement build; a beta): the
+    /// listing says TEST BUILD plainly and the JSON `test_build` true; byte 23 = 0 is a release
+    /// and gets no such mark.
+    #[test]
+    fn discovery_byte_23_marks_a_test_build_never_a_release() {
+        let from: std::net::SocketAddr = "192.168.1.20:1024".parse().unwrap();
+        let r = |beta| discovery_host::Reply { status: discovery_host::STATUS_AVAILABLE, mac: [2, 0, 0, 0, 0, 0xaa], board_type: 200, p2_version: 44, fw_code: 1, num_ddc: 1, phase_word: 1, endian_modes: 0, beta };
+        let test = p2_human(from, &r(1));
+        assert!(test.contains("fw 0.1  TEST BUILD, not a release (discovery byte 23 = 1)  available"), "{test}");
+        assert!(p2_human(from, &r(0x80)).contains("TEST BUILD, not a release (discovery byte 23 = 128)"));
+        let release = p2_human(from, &r(0));
+        assert!(!release.contains("TEST") && !release.contains("beta") && release.contains("fw 0.1  available"), "{release}");
+        assert!(p2_json(from, &r(1)).contains(r#""beta":true,"test_build":true"#));
+        assert!(p2_json(from, &r(0)).contains(r#""beta":false,"test_build":false"#));
+        assert_eq!(test_build(0), None);
     }
 
     /// The 48 names of Table M-6 in table order (0074, 0080, 0130).

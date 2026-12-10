@@ -356,7 +356,7 @@ for Linux, macOS and Windows.
 
 | Command | What it does | Spec |
 |---|---|---|
-| `discover [--wait s] [--broadcast addr]… [--p2]` | find G7250s on the local network: `IDENTIFY` to 255.255.255.255:7251 and any `--broadcast` address; `--p2` uses P2 discovery on port 1024 and lists any P2 radio (done, M1) | A1.5, B3.2 |
+| `discover [--wait s] [--broadcast addr]… [--p2]` | find G7250s on the local network: `IDENTIFY` to 255.255.255.255:7251 and any `--broadcast` address; `--p2` uses P2 discovery on port 1024 and lists any P2 radio, a radio with byte 23 set marked "TEST BUILD, not a release" (JSON `test_build`) (done, M1) | A1.5, B3.2 |
 | `info <addr>` | model, MAC, firmware versions (running slot, other slot, boot stage), update state, owner, every tag of Table M-2 (done, M1) | A1.5 |
 | `stats <addr>` | the `GET_STATS` counters (done, M1) | A1.7, B11 |
 | `caps <addr> [--raw]` | the P2 capability record: `CAP_REQUEST` to the register port 7250, read-only, starts no session (done, M6) | B4, B8.1 |
@@ -440,7 +440,9 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 - `check <host>` is the read-only first power-up check of the open firmware on a radio. It runs
   the no-keying parts of `tests/live.rs` and prints one pass, note or STOP line each:
   - IDENTIFY (image, update state, owner);
-  - P2 discovery, with the same MAC;
+  - P2 discovery, with the same MAC; with discovery byte 23 set, a note line "TEST BUILD, not
+    a release (discovery byte 23 = N)": an emulator test build (Annex P), a measurement build
+    or a beta, whose start lines in `READ_LOG` name which;
   - the capability record;
   - registers without a session (link, safety state, TX state);
   - a 2 s receive session (status rate, the unasked record, the token, WATCHDOG_STATE);

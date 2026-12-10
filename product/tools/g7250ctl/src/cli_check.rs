@@ -122,6 +122,9 @@ fn steps(policy: Policy, target: &Target, r: &mut Report) -> Result<(), (u8, Str
             Some(f) => {
                 r.check(f.reply.is_g7250(), format!("P2 discovery: {}", render::p2_human(f.from, &f.reply)));
                 r.check(f.reply.mac == mac, "P2 discovery MAC equals the management MAC");
+                if let Some(t) = render::test_build(f.reply.beta) {
+                    r.add(Level::Note, format!("{t}: an emulator test build, a measurement build or a beta; its start lines in READ_LOG name which"));
+                }
             }
         },
     }
