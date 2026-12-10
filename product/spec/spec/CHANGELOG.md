@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.9a item 1c and T-A3-80: the bias and PB14 go safe first, at the failure; the fault entry
+  with `INTERNAL_ERROR` follows right after, at the latest before SEND is released (fw-m2 on
+  fw-m3's 11229ad9) (2026-12-10).
 - Table M-6 `rx_lost` and T-B11-18: `rx_lost` counts every unintended DDC0 packet loss with byte
   30 bit [0], the packets dropped at a full CH394Q transmit buffer included, as 0130's "B11.7's
   loss rule" covers both RX bullets (fw-m4's question) (2026-12-10).
