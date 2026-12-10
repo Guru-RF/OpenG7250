@@ -79,12 +79,12 @@ facts can only come from the radio (`90-needs-hardware.md`).
   Table 7 "Register boundary addresses", note 1, p139; VERIFIED). The PWR block
   is 0x58024800–0x58024BFF (Table 7, p134) and its registers end at offset
   0x028 (§6.8.10, PWR register map, Table 45, p294; VERIFIED), so a 32-bit
-  read of 0x58024BFC (offset 0x3FC) returns 0 on the Main, with no bus error.
-  That such a read has no side effect is HIGH (the note says only that it
-  returns zeros). RM0468 is written for the H72x/H73x family, so this holds for
-  an H725 and an H735 alike (HIGH: the note is family-wide; not read on a
-  unit). What the emulator answers there is decision 0129's and re/emu's, not
-  part of this spec.
+  read of 0x58024BFC (offset 0x3FC) or of 0x58024BF8 (offset 0x3F8) returns
+  0 on the Main, with no bus error. That such a read has no side effect is HIGH
+  (the note says only that it returns zeros). RM0468 is written for the
+  H72x/H73x family, so this holds for an H725 and an H735 alike (HIGH: the note
+  is family-wide; not read on a unit). What the emulator answers at either
+  offset is decision 0129's and re/emu's, not part of this spec.
 
 ## Image placement (platform constraint)
 - The bootloader occupies 0x08000000–0x0801FFFF and is not part of the
