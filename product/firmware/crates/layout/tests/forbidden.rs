@@ -553,15 +553,139 @@ fn vendored_embassy_keeps_time_patch() {
 /// removed) survived every host test, so the order is checked here as text.
 #[test]
 fn p2_cnc_ends_the_session_on_a_down_link_before_the_packet_acts_b5_8() {
-    let p2: String = std::fs::read_to_string(firmware_root().join("board/app/src/p2.rs")).unwrap().split_whitespace().collect();
-    let cnc = p2.find("pubfncnc(&mutself,chip:&mutChip,from:Addr,kind:CnC,p:&[u8],now:u64){").expect("P2::cnc");
-    let body = &p2[cnc..];
+    let p2 = board_code("app/src/p2.rs");
+    // Bounded at cnc's closing brace (fw-m2's N1): a call moved into a later function fails.
+    let body = fn_body(&p2, "pubfncnc(&mutself,chip:&mutChip,from:Addr,kind:CnC,p:&[u8],now:u64)");
     let short = body.find("ifself.session.discard_short(kind,p){return;}").expect("the short-packet discard");
     let end = body.find("if!self.link_ok{ifletSome(e)=self.session.end_on_link_down(){self.events(chip,&[e],now);}}").expect("the end on a down link");
     let hp = body.find("hp_before_session(").expect("the High Priority order filter");
     let on_cnc = body.find("self.session.on_cnc(").expect("the session layer");
     assert!(short < end && end < hp && hp < on_cnc, "discard, end on a down link, then the filter and the session layer");
     assert_eq!(p2.matches("end_on_link_down(").count(), 1, "one caller");
+}
+
+/// The board-only rows of the re-audit (.work's reaudit-built-untested, 7-8 Dec) that are order or
+/// presence in board code, pinned as text (openg7250, 10 Dec); the rest (flash and watchdog timing,
+/// CH394 behaviour) stay bench rows. Each reads one board file with its whitespace removed.
+fn board_code(file: &str) -> String {
+    let src = std::fs::read_to_string(firmware_root().join("board").join(file)).unwrap();
+    // Code only: each line's comment cut off, so that a comment never satisfies a check.
+    src.lines().map(|l| l.split("//").next().unwrap()).collect::<String>().split_whitespace().collect()
+}
+
+/// The block that opens at the first '{' at or after `from` in whitespace-free code, up to its
+/// matching '}' (fw-m2's N1 on 58b33fc3: a check bounded at the file's end would pass a call moved
+/// into a later function). Braces inside the code's format strings come in pairs ("{}"), so they
+/// cancel out.
+fn block_at(code: &str, from: usize) -> &str {
+    let open = from + code[from..].find('{').expect("a block");
+    let mut depth = 0usize;
+    for (i, c) in code[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &code[open..open + i + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("no closing brace for the block at {open}");
+}
+
+/// The body of the function whose signature (whitespace-free) starts with `sig`.
+fn fn_body<'a>(code: &'a str, sig: &str) -> &'a str {
+    block_at(code, code.find(sig).unwrap_or_else(|| panic!("{sig}")))
+}
+
+#[test]
+fn block_at_ends_at_the_matching_brace_and_not_at_the_file_s_end() {
+    let code = "fna(){if x{y();}format!(\"{}\",z);}fnb(){later();}";
+    assert_eq!(fn_body(code, "fna("), "{if x{y();}format!(\"{}\",z);}");
+    assert!(!fn_body(code, "fna(").contains("later()"), "a later function is outside");
+}
+
+/// B2.3-q: read_hp counts a High Priority datagram (GET_STATS hp_rx) right after it is read from
+/// 1027, before the P2 handler acts on it, so every datagram read is counted, acted on or not.
+#[test]
+fn read_hp_counts_each_datagram_right_after_its_read_before_it_acts_b2_3_q() {
+    let net = board_code("app/src/net.rs");
+    let body = fn_body(&net, "fnread_hp(");
+    let recv = body.find("chip.udp_recv(crate::p2::S1027,").expect("the read of 1027");
+    let count = body.find("*hp_rx+=1;").expect("the count");
+    let act = body.find("p2.cnc(chip,").expect("the P2 handler");
+    assert!(recv < count && count < act, "read, count, then act");
+    assert_eq!(net.matches("*hp_rx+=1;").count(), 1, "counted in one place");
+}
+
+/// B2.3-t: a management request's store writes (its effects) come before its reply is sent, and
+/// the reply's time is noted after the send (A1.6: stored before it counts; 0069).
+#[test]
+fn a_management_request_s_store_writes_come_before_its_reply_b2_3_t() {
+    let all = board_code("app/src/net.rs");
+    let net = fn_body(&all, "pubasyncfnrun(");
+    // The request's own block: from its read of socket 7 to that block's closing brace.
+    let at = net.find("ifletOk(Some(d))=chip.udp_recv(SOCK_MGMT,&mutmrx)").expect("the management read");
+    let req = block_at(net, at);
+    let effects = req.find("foreinserver.take_effects(){").expect("the effects loop in the request's block");
+    let reply = req.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply in it");
+    let sent = req.find("server.reply_sent((d.src_ip,d.src_port),").expect("the reply's time in it");
+    assert!(effects < reply && reply < sent, "effects, reply, then its time");
+    assert_eq!(all.matches("server.take_effects()").count(), 1);
+    assert_eq!(all.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,").count(), 1, "one management reply");
+}
+
+/// B2.3-ad: the update trial's limit and the stager's abandonment are looked at in the pass before
+/// the management socket is read, so a queued request never comes before them.
+#[test]
+fn the_trial_limit_and_the_abandonment_come_before_the_management_read_b2_3_ad() {
+    let all = board_code("app/src/net.rs");
+    let run = fn_body(&all, "pubasyncfnrun(");
+    // The pass: the loop block that starts with pass_start, to its closing brace.
+    let pass = block_at(run, run.find("loop{letpass_start=Instant::now();").expect("the pass loop"));
+    let limit = pass.find("crate::trial_limit();").expect("the trial limit in the pass");
+    let abandon = pass.find("mgmt.update.stager.abandoned(").expect("the abandonment in the pass");
+    let read = pass.find("ifletOk(Some(d))=chip.udp_recv(SOCK_MGMT,&mutmrx){").expect("the management read in the pass");
+    assert!(limit < read && abandon < read, "both before the read");
+}
+
+/// B3.1-a: socket 0 (port 1024, discovery) stays open while running: it is closed only by the
+/// link-local probe (claim_link_local, twice) and by close_all on re-addressing, and every CLOSE
+/// goes through close_sent (HIS 40).
+#[test]
+fn socket_0_is_closed_only_by_the_probe_and_close_all_b3_1_a() {
+    let mut udp_close = 0;
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs"] {
+        udp_close += board_code(f).matches("udp_close(").count();
+    }
+    let net = board_code("app/src/net.rs");
+    assert_eq!(udp_close, 1, "one CLOSE in the app, in close_sent");
+    assert!(fn_body(&net, "asyncfnclose_sent(").contains("chip.udp_close(n)"), "the CLOSE is close_sent's");
+    assert_eq!(net.matches("close_sent(chip,0)").count(), 2, "socket 0 by name: the probe's two");
+    assert_eq!(fn_body(&net, "asyncfnclaim_link_local(").matches("close_sent(chip,0)").count(), 2, "both in claim_link_local");
+}
+
+/// B3.9-d: an accepted Set IP is logged with its address and the sender, "Set IP <ip> from
+/// <ip>:<port>" (T-B3-25).
+#[test]
+fn an_accepted_set_ip_is_logged_with_the_sender_b3_9_d() {
+    let all = board_code("app/src/net.rs");
+    let run = fn_body(&all, "pubasyncfnrun(");
+    assert_eq!(run.matches("server.log.push(now,format_args!(\"SetIP{}from{}:{}\",ip_str(ip).as_str(),ip_str(d.src_ip).as_str(),d.src_port));").count(), 1, "in the net task");
+}
+
+/// B2.3-y: during flash work the RAM wait loop feeds the IWDG at every poll up to the limit, and
+/// past it no more (fw-m2's F-T1; 0081): the feed and the limit test sit together under !gave_up
+/// inside the BSY loop.
+#[test]
+fn the_flash_wait_feeds_the_watchdog_up_to_the_limit_only_b2_3_y() {
+    let flash = board_code("common/src/flash.rs");
+    // The BSY loop's own block, to its closing brace.
+    let in_loop = block_at(&flash, flash.find("whilesr&SR_BUSY!=0{").expect("the BSY loop"));
+    assert!(in_loop.contains("if!gave_up{wr(IWDG1_KRas*mutu32,0xAAAA);gave_up=rd(DWT_CYCCNTas*constu32).wrapping_sub(t0)>LIMIT_CYCLES;}"), "the feed and the limit under !gave_up");
+    assert_eq!(in_loop.matches("wr(IWDG1_KR").count(), 1, "one feed in the loop");
 }
 
 /// The console's load line (mgmt::LoadReport) costs the net loop time on the pass that prints it
