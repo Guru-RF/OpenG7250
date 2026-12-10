@@ -239,6 +239,9 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
     /// sequence, and `run_key` unkeys.
     fn key_step(&mut self, s: g7250_safety::keyseq::KeyStep) -> bool {
         use g7250_safety::keyseq::{IN_FORCE, KeyStep};
+        if s == KeyStep::BiasAndChainA {
+            rx::hold_begins(); // The hold begins: a later ring overflow is planned (f4f38b4; P1).
+        }
         match s {
             KeyStep::BiasAndChainA => {
                 // PB14 still low: the bias channels 0 first, so the shift register holds a 0 for
@@ -293,6 +296,7 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
     fn unkey_step(&mut self, s: g7250_safety::keyseq::UnkeyStep) {
         use g7250_safety::keyseq::UnkeyStep;
         if s == UnkeyStep::RfOff {
+            rx::hold_begins(); // The hold begins: a later ring overflow is planned (f4f38b4; P1).
             if let Some(code) = drive_writer(|w| w.at_unkey()) {
                 // A failed write is covered by the safe state: PB14 goes low at the end of this
                 // sequence (pins_back), and every output then reads VrefL.

@@ -307,6 +307,12 @@ pub trait RxBoard {
     fn reader_start(&mut self, per_drdy: usize);
     fn reader_stop(&mut self);
     fn reader_on(&self) -> bool;
+    /// The mark the key or unkey sequence left at the start of its hold, taken (and so cleared):
+    /// the samples already lost then ([`Ring::lost_waiting`]). `None`: no hold began since the
+    /// last pass. A board with no key sequence has none.
+    fn hold_mark(&mut self) -> Option<usize> {
+        None
+    }
 }
 
 /// The set-up DDC0 should run with: `Some` only while the DDC0 byte of `STREAM_STATUS` is
@@ -355,6 +361,8 @@ impl Ddc0 {
         let mut lost = false;
         let mut unsent = 0u64;
         let fresh = self.fresh;
+        // Taken every pass, so a mark never outlives the hold it was left for.
+        let hold = board.hold_mark();
         match self.step(want, rf_safe) {
             Step::WriteFrame(w) => {
                 board.reader_stop();
@@ -403,9 +411,15 @@ impl Ddc0 {
                         // A ring overflow while the key or unkey sequence held the net task (its
                         // settle), which this clear of that sequence discards, is a planned
                         // discard: no byte 30 bit [0] and no rx_lost; the number still skips
-                        // (B11.7, spec f4f38b4). The reader is off, so no DRDY drops meanwhile:
-                        // the drops seen up to now are this clear's.
-                        if absorbed > 0 {
+                        // (B11.7, spec f4f38b4). Only what was lost after the hold began (its
+                        // mark) is: an overflow from a slow pass before it stays a loss, bit 0
+                        // and rx_lost (fw-m2's P1). No mark (no hold seen): all of it a loss.
+                        let unplanned = hold.map_or(absorbed, |before| before.min(absorbed));
+                        if unplanned > 0 {
+                            self.absorbed_loss(unplanned);
+                        } else if absorbed > 0 {
+                            // The reader is off, so no DRDY drops meanwhile: the drops seen up to
+                            // now are this clear's, and planned.
                             self.dropped_seen = ring.dropped();
                         }
                         self.reader_was_off(fresh);
@@ -672,6 +686,26 @@ impl<const N: usize> Ring<N> {
     /// DRDYs dropped because the ring was full.
     pub fn dropped(&self) -> u32 {
         self.dropped.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The samples lost and not yet taken: the loss queue's and an overflow's (what
+    /// [`Ring::clear_counted`] would return as lost now). Marks the start of the key or unkey
+    /// sequence's hold (fw-m2's P1 on 6b266ad7; spec f4f38b4): only what is lost after it counts as
+    /// the sequence's planned discard.
+    ///
+    /// # Safety
+    /// As for `take`: the consumer's side.
+    pub unsafe fn lost_waiting(&self) -> usize {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed};
+        let gh = self.gap_head.load(Acquire);
+        let mut gt = self.gap_tail.load(Relaxed);
+        let mut lost = 0usize;
+        while gt != gh {
+            lost += self.gap_samples[gt as usize % GAPS].load(Relaxed) as usize;
+            gt = gt.wrapping_add(1);
+        }
+        let full = if self.gap_full.load(Acquire) { self.gap_full_samples.load(Relaxed) as usize } else { 0 };
+        lost + full
     }
 
     /// Put one DRDY's samples in, whole or not at all (counted in `dropped`). Bytes that are not

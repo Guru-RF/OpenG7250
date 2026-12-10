@@ -21,6 +21,8 @@ struct Fake {
     per_drdy: usize,
     refuse: bool,
     next: i32,
+    /// The key or unkey sequence's hold mark (rx::hold_begins), taken by the next pass.
+    hold: Option<usize>,
 }
 
 impl RxBoard for Fake {
@@ -39,6 +41,9 @@ impl RxBoard for Fake {
     }
     fn reader_on(&self) -> bool {
         self.per_drdy != 0
+    }
+    fn hold_mark(&mut self) -> Option<usize> {
+        self.hold.take()
     }
 }
 
@@ -75,7 +80,7 @@ impl Radio {
         Radio {
             s: Session::new(),
             d: Ddc0::new(),
-            fake: Fake { frames: vec![], per_drdy: 0, refuse: false, next: 0 },
+            fake: Fake { frames: vec![], per_drdy: 0, refuse: false, next: 0, hold: None },
             ring: Ring::new(),
             // 48, 96 and 192 kS/s have a frame (index 1-3); 384 does not (P-NET-1).
             cal: RxCal { flags: 0, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [None, r, r, r] },
@@ -391,12 +396,14 @@ fn no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_the_first_pass_sends_n
 #[test]
 fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_loss_f4f38b4() {
     // At 192 kS/s (4 per DRDY) the ring holds 64 DRDYs: 74 without a pass drop 10 (40 samples).
-    // Returns the number of the last packet sent before it.
+    // Returns the number of the last packet sent before it. The key or unkey sequence's hold, if
+    // any, begins right before the overflow (rx::hold_begins: nothing lost yet).
     let overflow = |r: &mut Radio| -> u32 {
         r.stream(1);
         r.tick();
         assert!(!r.lost);
         let last = r.take_out().last().map(|o| o.seq).expect("a packet before the overflow");
+        r.fake.hold = Some(unsafe { r.ring.lost_waiting() });
         r.drdy(74);
         last
     };
@@ -437,6 +444,41 @@ fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_los
     r.tick();
     assert!(r.lost);
     assert_eq!(r.d.rx_lost(), before + 1);
+
+    // fw-m2's P1: 'planned' is by when the overflow happened. A slow pass overflows the ring
+    // (40 samples lost), then the key sequence's hold begins (its mark: 40 lost already) and the
+    // ring overflows again (40 more); the key frame's clear absorbs both. The 40 before the
+    // mark stay a loss (bit 0, rx_lost +1); only the 40 after it are planned.
+    let mut r = streaming();
+    r.stream(1);
+    r.tick();
+    r.take_out();
+    r.drdy(74);
+    r.fake.hold = Some(unsafe { r.ring.lost_waiting() });
+    assert_eq!(r.fake.hold, Some(40));
+    r.drdy(10);
+    let before = r.d.rx_lost();
+    r.armed = true;
+    r.fake.reader_stop();
+    r.tick();
+    assert!(r.lost, "byte 30 bit [0] for the slow pass's overflow");
+    assert_eq!(r.d.rx_lost(), before + 1, "rx_lost for the 40 lost before the hold only");
+    // The same without a mark (no hold seen, the board's default): all of it a loss.
+    let mut r = streaming();
+    r.stream(1);
+    r.tick();
+    r.take_out();
+    r.drdy(74);
+    let before = r.d.rx_lost();
+    r.fake.reader_stop();
+    r.tick();
+    assert!(r.lost);
+    assert_eq!(r.d.rx_lost(), before + 1);
+    // A mark is taken by the pass after it: it does not outlive its hold.
+    let mut r = streaming();
+    r.fake.hold = Some(0);
+    r.tick();
+    assert_eq!(r.fake.hold, None);
 }
 
 #[test]

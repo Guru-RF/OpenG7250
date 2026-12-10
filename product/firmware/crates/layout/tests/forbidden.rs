@@ -602,6 +602,19 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
     }
 }
 
+/// fw-m2's P1 on 6b266ad7 (B11.7, spec f4f38b4): the key and unkey sequences mark the start of
+/// their hold for the DDC0 ring (rx::hold_begins), before anything else of the key's first step
+/// (BiasAndChainA) and of the unkey's RF off, so only a ring overflow after it is called that
+/// sequence's planned discard. The board is not host-tested, so this is text.
+#[test]
+fn the_key_and_unkey_sequences_mark_their_hold_for_ddc0_f4f38b4() {
+    let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
+    let code: String = main_rs.lines().map(|l| l.split("//").next().unwrap()).collect::<String>().split_whitespace().collect();
+    assert!(code.contains("useg7250_safety::keyseq::{IN_FORCE,KeyStep};ifs==KeyStep::BiasAndChainA{rx::hold_begins();}matchs{"), "the key's first step begins with the mark");
+    assert!(code.contains("ifs==UnkeyStep::RfOff{rx::hold_begins();"), "the unkey's RF off begins with the mark");
+    assert_eq!(code.matches("rx::hold_begins()").count(), 2, "marked there and nowhere else");
+}
+
 /// The CH394's retry time RTIME (0x0019-0x001A) and count RCN (0x001B) stay at their reset values
 /// (200 ms, 8): [HIS] HIS 40 (`8de5214c`) puts an unanswered ARP at about 1.8 to 2.0 s from them,
 /// and `g7250_radio::dhcp_client::SEND_END_MS` (2.5 s) is set above that (gate review 26 N2). No
