@@ -55,5 +55,23 @@ class Registered(unittest.TestCase):
         self.assertTrue(core.REGISTRY["T-B11-18"].whole)
 
 
+class CatalogueRow(unittest.TestCase):
+    """Spec's cross-check of the 44d715b import: T-B11-18 needs both forced losses and has a TX half; T-A3-80 needs
+    hw.trace and rf_off.fail."""
+
+    def rows(self):
+        import json
+        from pathlib import Path
+        cat = json.loads((Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
+        return {t["id"]: t for t in cat["tests"]}
+
+    def test_t_b11_18(self):
+        r = self.rows()["T-B11-18"]
+        self.assertEqual((sorted(r["needs"]), r["tx_part"]), (["rx.late", "rx.overrun"], True))
+
+    def test_t_a3_80(self):
+        self.assertTrue({"hw.trace", "rf_off.fail"} <= set(self.rows()["T-A3-80"]["needs"]))
+
+
 if __name__ == "__main__":
     unittest.main()

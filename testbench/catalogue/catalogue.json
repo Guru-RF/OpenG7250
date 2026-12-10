@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "f4d1f0aa",
-  "sha256_of_inputs": "6aec3914cac4cc91fb87c085fe27d51f3c1b36e12d6ca8b8f33fe11040b37475"
+  "commit": "58433669",
+  "sha256_of_inputs": "1bedcdd1faa6b2771ee93dba936a1a612e5fa31d174259b6a347e6b0a5c6c1c6"
  },
  "his": {
   "commit": "069ea0b"
@@ -4790,7 +4790,7 @@
    "id": "T-A3-80",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.9a item 1c on the emulator, needs the TX path: keyed, with a fixture that makes the FPGA RF off write fail on every retry: `INTERNAL_ERROR` (19, class 2) with the log entry `rf-off` at the first failure; the bias DAC channels 2, 7, 8 at 0 and PB14 low before SEND is released (`hw.trace`); in guard mode SEND released `t_rf_off` after the bias reached 0, not before; then the T/R relay and chain A at their receive levels; no write of the FPGA's transmit enable after the first failure while the fixture holds; with the fixture removed, the RF off write succeeds by a retry; an arm request is refused throughout (A3.9a item 1c; A3.5; 0131).",
+   "title": "A3.9a item 1c on the emulator, needs the TX path: keyed, with a fixture that makes the FPGA RF off write fail on every retry: the bias DAC channels 2, 7, 8 at 0 and PB14 low at the first failure (`hw.trace`); `INTERNAL_ERROR` (19, class 2) with the log entry `rf-off` after the bias write and before SEND is released; in guard mode SEND released `t_rf_off` after the bias reached 0, not before; then the T/R relay and chain A at their receive levels; no write of the FPGA's transmit enable after the first failure while the fixture holds; with the fixture removed, the RF off write succeeds by a retry; an arm request is refused throughout (A3.9a item 1c; A3.5; 0131).",
    "reqs": [
     "A3",
     "A3.9a",
@@ -4800,7 +4800,9 @@
    "target": "emulator",
    "also": [],
    "needs": [
-    "hw.observe"
+    "hw.observe",
+    "hw.trace",
+    "rf_off.fail"
    ],
    "pending": [
     "P-RF-3"
@@ -9238,7 +9240,7 @@
    "id": "T-B11-18",
    "origin": "spec",
    "part": "A-B",
-   "title": "On the emulator: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun (as T-B11-05) raises `rx_lost` by the packets skipped in the sequence numbers and leaves `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130).",
+   "title": "On the emulator: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130).",
    "reqs": [
     "B11",
     "B11.7"
@@ -9246,10 +9248,15 @@
    "scope": "v1.0",
    "target": "emulator",
    "also": [],
-   "needs": [],
+   "needs": [
+    "rx.overrun",
+    "rx.late"
+   ],
    "pending": [],
-   "tx_part": false,
-   "notes": []
+   "tx_part": true,
+   "notes": [
+    "the key and unkey half needs the TX path (M4, or the 0129 keying build)"
+   ]
   },
   {
    "id": "T-C2-01",
@@ -12806,8 +12813,6 @@
    "part": "A-B",
    "title": "FPGA bus ([HIS] HIS 80) during a session: no command 0x05, 0x06, 0x09 or 0x0A; a 0x01 frame only with the RF section in the safe state (B6.1; 0042); D0-D7 back to outputs only after STB is low. Needs hw.trace with PE0-PE10.",
    "reqs": [
-    "B6.1",
-    "0042",
     "HIS 80"
    ],
    "needs": [

@@ -143,6 +143,7 @@ CAL_SET = ([f"P-RF-{i}" for i in range(1, 6)] + [f"P-PWR-{i}" for i in range(1, 
 ECC_LIMIT = ("it shows a double ECC error only in the flash flags and cannot deliver the bus fault the chip "
              "gives on the read")
 OVERRIDES: dict[str, dict] = {
+    "T-B11-18": {"tx_part": True, "notes": ["the key and unkey half needs the TX path (M4, or the 0129 keying build)"]},
     "T-B11-17": {"target": "emulator", "also": ["host"], "pending": ["P-RX-2"],
          "notes": ["DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
                    "the samples (no packet across a gap or of two rates, the skips) need rx.signal counter at the 384 ksps "
@@ -498,7 +499,7 @@ BENCH_TESTS = [
      "no socket.", ["B2.3", "Table B2-1", "0008", "0017", "A1.11", "0041"], ["sock.log", "power.cycle"]),
     ("T-B6-L01", "FPGA bus ([HIS] HIS 80) during a session: no command 0x05, 0x06, 0x09 or 0x0A; a "
      "0x01 frame only with the RF section in the safe state (B6.1; 0042); D0-D7 back to outputs "
-     "only after STB is low. Needs hw.trace with PE0-PE10.", ["B6.1", "0042", "HIS 80"], ["hw.trace"]),
+     "only after STB is low. Needs hw.trace with PE0-PE10.", ["HIS 80"], ["hw.trace"]),  # B6.1, 0042: context only (spec, 10 Dec)
     ("T-B10-L11", "TX frozen: the HIS 85 safe state is held, traced from power-on, through idle, "
      "a session with PTT held, a takeover, a watchdog standby and a power cycle: no T/R line "
      "leaves its RX level, chain A bit 7 is never set, bias channels 2, 7, 8 are never non-zero, "
@@ -614,6 +615,8 @@ NEEDS_ADD = {
     "T-A3-66": ["power.cycle"],
     "T-A3-68": ["power.cycle"],
     "T-B3-36": ["net.endpoint", "flash.log", "time.advance"],  # the emulator's way (EmuState); emu builds no state.dump
+    "T-A3-80": ["hw.trace", "rf_off.fail"],  # bias DAC and PB14 order from hw.trace; the failing RF off (emu, 10 Dec)
+    "T-B11-18": ["rx.overrun", "rx.late"],  # the two forced losses (emu, 10 Dec)
     "T-B10-13": ["rf.log"],
     "T-B10-39": ["rf.log"],
     "T-B10-40": ["rf.log"],

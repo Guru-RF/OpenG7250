@@ -2033,10 +2033,12 @@ relay of A3.9.
    bit 4 = 1), not delayed to the end of the unkey.
 
    **1c. An RF off that keeps failing** (0131). If the FPGA write that turns RF off at an unkey
-   fails, the G7250 MUST enter the fault state with `INTERNAL_ERROR` (Table B8-3 code 19, class
-   2) at the first failure and log it (`rf-off`), and MUST then take the PA bias (DAC channels 2,
-   7, 8) to 0 and PB14 (the PA DAC reset) low, their safe levels of Table A3-6b, at once, before
-   RF is known gone: here the bias is the means of ending RF, the one exception to item 4's order.
+   fails, the G7250 MUST take the PA bias (DAC channels 2, 7, 8) to 0 and PB14 (the PA DAC reset)
+   low, their safe levels of Table A3-6b, at once at the first failure, before RF is known gone:
+   here the bias is the means of ending RF, the one exception to item 4's order. It MUST enter the
+   fault state with `INTERNAL_ERROR` (Table B8-3 code 19, class 2) and log it (`rf-off`) right
+   after, at the latest before SEND is released; the bias comes first, so that the fault entry's
+   own work never delays it.
    RF gone then counts from that moment: `t_rf_off` after the bias is at its safe level where
    the hardware uses the guard time, or a reading below `P_rf_off` where it uses the threshold.
    Then SEND is released and the T/R relay and chain A return as in item 4. The bound of item 1a
@@ -4352,7 +4354,7 @@ in this order (Table M-1). Every counter other than `fault_<code>`, `reset_<caus
 | `duc_not_tx` | DUC I&Q packets from the owner discarded while record `tx` bit 1 or 4 is 0 | B10.7 (0039) |
 | `duc_cw_drop` | DUC I&Q packets received while keyed in CW, dropped | B10.5b item 3 |
 | `duc_fifo_drop` | DUC I&Q samples dropped from the FIFO (depth or age) | B10.7 (0022 §63) |
-| `rx_lost` | DDC0 packets skipped in the sequence numbers by B11.7's loss rule (a counted or an estimated loss, byte 30 bit [0] set); not the skips at a host's command or in the key and unkey sequence | B11.7 (0130); T-B11-18 |
+| `rx_lost` | DDC0 packets lost without intent, each with byte 30 bit [0] set (B11.7): those dropped whole at a full CH394Q transmit buffer, and those skipped in the sequence numbers for samples lost before packing (counted or estimated); not the skips at a host's command or in the key and unkey sequence | B11.7 (0130); T-B11-18 |
 | `rx_late` | late services of the sample-ready signal, each a loss of unknown length counted by estimate ([HIS] HIS 80 F4-Q6) | B11.7 (0130); T-B11-18 |
 | `cw_speed_clamped` | DUC-specific packets with keyer speed above 60 | B10.5a |
 | `cw_hang_clamped` | DUC-specific packets with hang delay above 2000 ms | B10.5b |
@@ -4949,7 +4951,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-77 | A3.9c on the emulator: unkeyed, a `TX_MODE_CLASS` write of the value in force reads back unchanged and leaves `TX_STATE` as it was, and a write of another value reads back changed. Needs the TX path: keyed, a write of another value releases SEND with `TX_STATE` reason 10 before the class reads back changed (A3.9c) (was T-A3-E09, proposed; coverage audit) |
 | T-A3-78 | With C-3 at 50 W on 14 MHz and 100 W on every other band (reference model): `LIMIT_FWD_POWER` = 80 000 mW is accepted; with DUC0 at 14.2 MHz the answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets `LOOSER_LIMIT` (A3.4 rule 2; Table B8-2; 0118). |
 | T-A3-79 | A3.5 on the emulator, needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8). |
-| T-A3-80 | A3.9a item 1c on the emulator, needs the TX path: keyed, with a fixture that makes the FPGA RF off write fail on every retry: `INTERNAL_ERROR` (19, class 2) with the log entry `rf-off` at the first failure; the bias DAC channels 2, 7, 8 at 0 and PB14 low before SEND is released (`hw.trace`); in guard mode SEND released `t_rf_off` after the bias reached 0, not before; then the T/R relay and chain A at their receive levels; no write of the FPGA's transmit enable after the first failure while the fixture holds; with the fixture removed, the RF off write succeeds by a retry; an arm request is refused throughout (A3.9a item 1c; A3.5; 0131). |
+| T-A3-80 | A3.9a item 1c on the emulator, needs the TX path: keyed, with a fixture that makes the FPGA RF off write fail on every retry: the bias DAC channels 2, 7, 8 at 0 and PB14 low at the first failure (`hw.trace`); `INTERNAL_ERROR` (19, class 2) with the log entry `rf-off` after the bias write and before SEND is released; in guard mode SEND released `t_rf_off` after the bias reached 0, not before; then the T/R relay and chain A at their receive levels; no write of the FPGA's transmit enable after the first failure while the fixture holds; with the fixture removed, the RF off write succeeds by a retry; an arm request is refused throughout (A3.9a item 1c; A3.5; 0131). |
 
 ### Discovery (B3)
 
@@ -5204,7 +5206,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B11-15 | In numbered mode after 1000 a host restarts at 1: packets 1 to 4 are discarded and counted, packet 5 resynchronises (logged, counted) and its PTT 0→1 does not key, a later edge keys under the 10 ms rule; a packet older by more than 2¹⁶ resynchronises at once; a 0→1 edge in a discarded packet never keys (B11.6a). |
 | T-B11-16 | In numbered mode while keyed by PTT, an older packet with PTT 0 is discarded but unkeys (`TX_STATE` reason 1, arm kept); later accepted packets with PTT 1 do not key; an accepted PTT 0 and then 1 keys (B11.6a). |
 | T-B11-17 | While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8). |
-| T-B11-18 | On the emulator: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun (as T-B11-05) raises `rx_lost` by the packets skipped in the sequence numbers and leaves `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130). |
+| T-B11-18 | On the emulator: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130). |
 
 ---
 
