@@ -13,7 +13,8 @@ pub fn identity_word() -> u32 {
     unsafe { core::ptr::read_volatile(g7250_safety::emu_keys::IDENTITY_ADDR as *const u32) }
 }
 
-/// The word at `g7250_safety::emu_keys::RF_OFF_FAIL_ADDR`.
+/// The word at `g7250_safety::emu_keys::RF_OFF_FAIL_ADDR` (PWR offset 0x3F8: reads 0 on the Main,
+/// [HIS] HIS 10, his/next 27a96e7a).
 pub fn rf_off_word() -> u32 {
     // SAFETY: as identity_word.
     unsafe { core::ptr::read_volatile(g7250_safety::emu_keys::RF_OFF_FAIL_ADDR as *const u32) }

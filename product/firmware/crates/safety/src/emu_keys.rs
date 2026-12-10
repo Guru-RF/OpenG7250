@@ -35,7 +35,8 @@ pub const IDENTITY_ADDR: usize = 0x5802_4BFC;
 /// What the emulator answers there: "G7EM", little-endian ('M' 'E' '7' 'G' from bit 0). The Main
 /// reads 0.
 pub const IDENTITY: u32 = 0x4737_454D;
-/// T-A3-80's RF-off word: PWR block offset 0x3F8, beside the identity word.
+/// T-A3-80's RF-off word: PWR block offset 0x3F8, beside the identity word; undefined space that
+/// reads 0 on the Main, as 0x3FC does ([HIS] HIS 10, his/next 27a96e7a, gate review 33).
 pub const RF_OFF_FAIL_ADDR: usize = 0x5802_4BF8;
 
 /// Whether a key may go on, given the word read at [`IDENTITY_ADDR`] just before it: only the
