@@ -79,3 +79,9 @@ Seen and fine:
 **84f3e0ba: finding W1** (relay_state writes the simulated chain A bits
 before the identity check). Otherwise there is no hardware fact beyond HIS
 a2409b1c and no stock behaviour. With W1 fixed, a diff check is enough.
+
+## Diff check of W1
+
+fw-m3's 7809537c fixes W1 with fix (a): relay_state checks the identity
+right before its SPI1 transfer, and forbidden.rs pins the check. See review
+34, `his-gate-review-34.md`. **84f3e0ba with 7809537c: CLEARED.**
