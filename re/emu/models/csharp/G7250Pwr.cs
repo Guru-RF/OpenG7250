@@ -4,6 +4,7 @@
 //
 //   - CR1 (0x00, reset 0xF000C000; DBP and the other bits stored), CSR1 (0x04),
 //     CR2 (0x08), CR3 (0x0C), CPUCR (0x10), D3CR (0x18), WKUPCR/FR/EPR (0x20-0x28)
+//   - 0x3FC: the emulator identity word 0x4737454D ("G7EM"; undefined space, so 0 on the chip)
 //   - CR3 reset value 0x00000006 (SMPSEN | LDOEN: the SMPS supplies the LDO)
 //   - supply configuration write-once: the first write after power-on sets
 //     SMPSLEVEL, SMPSEXTHP, SMPSEN, LDOEN and BYPASS; later writes leave them
@@ -55,6 +56,8 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         }
 
         public long Size { get { return 0x400; } }
+        // the identity word at 0x58024BFC: "G7EM" (0x4737454D); 0 on the real chip
+        public const uint EmulatorId = 0x4737454D;
         public bool SupplyLocked { get { return supplyLocked; } }
         public bool SupplyValid { get { return supplyValid; } }
         public string SupplySim { get { return supplySim; } }
@@ -118,6 +121,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                     case 0x20: return wkupcr;
                     case 0x24: return 0;
                     case 0x28: return wkupepr;
+                    // emulator identity (2026-12-10, fw-m3's decision 0129): offset 0x3FC, undefined in the PWR block, reads
+                    // 0 on the chip (RM0468 Rev 3, Table 7 note 1: undefined space in a peripheral returns zeros) and
+                    // EmulatorId here, so the image can tell the emulator from the radio with a read that is safe on both
+                    case 0x3FC: return EmulatorId;
                     default: return 0;
                 }
             }

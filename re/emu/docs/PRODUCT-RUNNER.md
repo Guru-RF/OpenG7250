@@ -18,6 +18,13 @@ never imports it. The result's `testbench.commit` is the bench's own commit: a
 `git archive`), else the commit of the git work tree it belongs to; "unknown"
 if neither applies.
 
+## Emulator identity (the image's side, decision 0129)
+
+A 32-bit read of 0x58024BFC (PWR block, offset 0x3FC) returns 0x4737454D ("G7EM") on the emulator in every run,
+from power-on, and 0 on the radio: the offset is undefined in the PWR block, and undefined space in a peripheral
+reads zeros on the chip (RM0468 Rev 3, Table 7 note 1, p139; HIS 10). The read has no side effect on either. Writes
+there are ignored. The value never changes and is not a fixture; tests/baseline/emulator_id_check.py holds it.
+
 ## Boot (reset path)
 
 On the radio, 0x08000000–0x0801FFFF holds the vendor bootloader (never written,

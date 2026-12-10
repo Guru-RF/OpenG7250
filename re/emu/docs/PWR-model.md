@@ -25,6 +25,10 @@ his/10 ("SMPS supplies the LDO", MEDIUM).
   next power-on, as the MCU would not reach a valid core voltage.
 - ACTVOS follows D3CR.VOS; D3CR.VOSRDY is set while ACTVOSRDY is.
 - CR1 (reset 0xF000C000), CR2, CPUCR, WKUPCR, WKUPEPR are stored.
+- Emulator identity (2026-12-10, fw-m3's decision 0129): offset 0x3FC (address 0x58024BFC) reads 0x4737454D
+  ("G7EM") and ignores writes. The offset is undefined in the PWR block, and undefined space in a peripheral reads
+  zeros on the chip (RM0468 Rev 3, Table 7 note 1, p139), so the same 32-bit read gives 0 on the radio. Every other
+  undefined offset reads 0 here too.
 - `SetSupplySim(result)` (the bench's `supply.sim`, 2026-11-30), set in the monitor before the core runs at
   a power-on: "mismatch" makes the first supply write lock another valid configuration (the reset value, or
   SMPSLEVEL 01 when the image wrote the reset value), so CR3 reads back other supply bits than written;
