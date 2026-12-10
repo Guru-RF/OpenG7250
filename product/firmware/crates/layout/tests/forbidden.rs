@@ -581,6 +581,27 @@ fn after_a_ch394_reset_the_session_ends_before_any_send_0132() {
     assert!(net.matches("if !recover_chip(").count() >= 1);
 }
 
+/// The other half of the order (fw-m4 on 0132, after fw's 73a5ed6f): once net.rs has taken the
+/// link down, the session ends in `P2::tick` before it sends anything. The first statement of
+/// `P2::tick` is the session tick (it ends the session on a down link, B5.8, and on the watchdog,
+/// B5.6). Every send in `tick` comes after it: the unasked record, the takeover notices, the
+/// status packet, the pushes and the DDC0 pass. The board is not host-tested, so this is text.
+#[test]
+fn p2_tick_ends_the_session_before_its_first_send_0132() {
+    let p2 = std::fs::read_to_string(firmware_root().join("board/app/src/p2.rs")).unwrap();
+    let start = p2.find("    pub fn tick(&mut self, chip: &mut Chip, now: u64) {").expect("P2::tick");
+    let body = &p2[start..];
+    let end = body.find("\n    }\n").expect("the end of P2::tick");
+    let body = &body[..end];
+    let first = body.lines().skip(1).map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//"));
+    assert_eq!(first, Some("if let Some(e) = self.session.tick(now, self.regs.watchdog_effective(), self.link_ok) {"), "P2::tick starts with the session tick");
+    let session_tick = body.find("self.session.tick(").unwrap();
+    for send in ["self.unasked.tick(", "self.notices.due(", "chip.udp_send(", "self.push_changed(", "self.push_telemetry(", "self.ddc0_pass("] {
+        let at = body.find(send).unwrap_or_else(|| panic!("{send} in P2::tick"));
+        assert!(at > session_tick, "{send} before the session tick in P2::tick");
+    }
+}
+
 /// The CH394's retry time RTIME (0x0019-0x001A) and count RCN (0x001B) stay at their reset values
 /// (200 ms, 8): [HIS] HIS 40 (`8de5214c`) puts an unanswered ARP at about 1.8 to 2.0 s from them,
 /// and `g7250_radio::dhcp_client::SEND_END_MS` (2.5 s) is set above that (gate review 26 N2). No
