@@ -228,6 +228,7 @@ fn every_c3(c: &Config) -> bool {
 
 /// What the board must do after a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // no heap in this no_std firmware: no Box; the size is accepted
 pub enum Effect {
     /// Unkey and drop the arm (`MAINTENANCE`, Table A3-1 event 11) before any flash work of this
     /// request: a `SET_CONFIG` while armed (A1.6; B2.3 "Flash work", 0055). First in the list.
@@ -491,11 +492,10 @@ impl<W: Words> Server<W> {
         }
         // Write session (A1.10): one holder; RESTART is exempt and neither opens nor refreshes it.
         if cmd != Command::Restart {
-            if let Some((h, t)) = self.writer {
-                if h != src && now.saturating_sub(t) < WRITE_SESSION_MS {
+            if let Some((h, t)) = self.writer
+                && h != src && now.saturating_sub(t) < WRITE_SESSION_MS {
                     return (Status::Busy, 0);
                 }
-            }
             self.writer = Some((src, now));
             self.writer_executing = true;
         }
@@ -846,17 +846,15 @@ impl<W: Words> Server<W> {
             if !netcfg::valid_host(a, k) {
                 return (Status::InvalidConfig, 0);
             }
-            if let Some(g) = m.gateway {
-                if g != [0; 4] && !netcfg::in_subnet(a, k, g) {
+            if let Some(g) = m.gateway
+                && g != [0; 4] && !netcfg::in_subnet(a, k, g) {
                     return (Status::InvalidConfig, 0);
                 }
-            }
         }
-        if let Some(n) = m.allow_count {
-            if m.allow[..n as usize].iter().any(|(_, len)| *len > 32) {
+        if let Some(n) = m.allow_count
+            && m.allow[..n as usize].iter().any(|(_, len)| *len > 32) {
                 return (Status::InvalidConfig, 0);
             }
-        }
         let mut b = [0u8; 256];
         let Some(n) = m.encode(&mut b) else { return (Status::InvalidConfig, 0) };
         let Some(r) = config_reply(&b[..n], p) else { return (Status::TooLarge, 0) };

@@ -181,8 +181,11 @@ mod tests {
     const MAC: [u8; 6] = [2, 0, 0, 0, 0x72, 0x50];
     const OTHER: [u8; 6] = [2, 0, 0, 0, 0x11, 0x22];
 
+    /// (time, frame) of every send, and the claim's time and configuration.
+    type Run = (Vec<(u64, [u8; FRAME_LEN])>, Option<(u64, NetConfig)>);
+
     /// Run the claim 1 ms at a time; returns (time, frame) of every send and the claim time.
-    fn run(c: &mut Claim, from: u64, to: u64, mut inject: impl FnMut(u64, &Claim) -> Option<[u8; FRAME_LEN]>) -> (Vec<(u64, [u8; FRAME_LEN])>, Option<(u64, NetConfig)>) {
+    fn run(c: &mut Claim, from: u64, to: u64, mut inject: impl FnMut(u64, &Claim) -> Option<[u8; FRAME_LEN]>) -> Run {
         let mut sent = Vec::new();
         for t in from..to {
             if let Some(f) = inject(t, c) {

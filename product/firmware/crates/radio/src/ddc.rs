@@ -152,6 +152,27 @@ pub struct Ddc0 {
     /// The next frame starts or resumes the stream: after a reset, a stop (DDC0 not running) or
     /// a counter restart. Its frame skips no number (B11.7, spec 5c48f8e; B2.7).
     fresh: bool,
+    /// Packets missing from the sequence numbers by an unintended loss since power-on (Table M-6
+    /// `rx_lost`, decision 0130; T-B11-18), each with byte 30 bit [0]: those
+    /// [`Ddc0::samples_lost`] skips (a counted or an estimated loss) and those `send` reports lost
+    /// in [`Ddc0::pass`] (numbered and dropped whole, a gap of one: T-B11-05's overrun; every
+    /// unintended loss, spec f63c927). The board's `send` is the CH394Q's `udp_send` on port 1035,
+    /// which fails in three ways, each one packet lost:
+    /// - `TooLarge`: the socket's free transmit buffer is too small, and this packet is dropped;
+    /// - `Busy`: the previous SEND on 1035 has not ended (an ARP under way), and this packet is
+    ///   dropped;
+    /// - `SendTimeout`: this packet went out, but the previous one was lost to an unanswered ARP,
+    ///   so the gap is at the previous number, not this one.
+    ///
+    /// No owner never happens here: the session's end turns `want` to `None` in the same pass
+    /// (the stream status comes from the live session), so no packet is packed for nobody (the
+    /// ddc0_path test of 0132). The skips at a host's command or at a key frame are not counted.
+    lost_packets: u64,
+    /// DDC0 data lost since the last status packet took it (byte 30 bit [0], B11.7): set by
+    /// [`Ddc0::pass`], taken by [`Ddc0::take_overrun`], and cleared at a session end, so that a
+    /// loss of one session never shows in the next session's first status packet (B11.7, B2.7;
+    /// fw-m4's F1).
+    overrun: bool,
 }
 
 impl Default for Ddc0 {
@@ -162,7 +183,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -223,7 +244,7 @@ impl Ddc0 {
     /// with the next sequence number of port 1035; a packet counts whether or not it leaves, so
     /// a lost packet shows as a gap (B2.7). A trailing part of a sample is ignored.
     pub fn samples(&mut self, cal: &g7250_safety::rx_frame::RxCal, raw: &[u8], mut send: impl FnMut(&[u8; LEN])) {
-        for s in raw.chunks_exact(6) {
+        for s in raw.as_chunks::<6>().0 {
             let (i, q) = cal.sample(s24(&s[0..3]), s24(&s[3..6]));
             if let Some(p) = self.packer.push(i, q, self.seq) {
                 send(p);
@@ -240,7 +261,23 @@ impl Ddc0 {
     pub fn samples_lost(&mut self, lost: u32) {
         let packets = (self.packer.n + lost as usize).div_ceil(SAMPLES);
         self.seq = self.seq.wrapping_add(packets as u32);
+        self.lost_packets = self.lost_packets.saturating_add(packets as u64);
         self.packer.reset();
+    }
+
+    /// A ring overflow that a clear other than the key or unkey sequence's absorbs (a frame
+    /// write, the Idle path): still an unintended loss, byte 30 bit [0] (by the drop count in
+    /// [`Ddc0::pass`]) and rx_lost, as the packets the lost samples would have filled, rounded up
+    /// (B11.7, spec f4f38b4; f63c927). The skip itself comes with the frame's or the resume's.
+    fn absorbed_loss(&mut self, samples: usize) {
+        self.lost_packets = self.lost_packets.saturating_add(samples.div_ceil(SAMPLES) as u64);
+    }
+
+    /// Table M-6 `rx_lost` (decision 0130): the packets an unintended loss took out of the
+    /// sequence numbers since power-on (see `lost_packets`). Kept over a stop, a session end and a counter restart (B2.7 resets only the
+    /// sequence number); 0 at every start, as the other counters of the table.
+    pub fn rx_lost(&self) -> u64 {
+        self.lost_packets
     }
 
     /// The frame in force streams again after the reader was off. Not `fresh` (DDC0 ran on): a new
@@ -295,6 +332,8 @@ impl Ddc0 {
         use crate::session::Event;
         if let Event::Ended { .. } = *e {
             self.packer.reset();
+            // A loss of the ended session is not the next session's (fw-m4's F1).
+            self.overrun = false;
         }
         // The 1035 counter as B2.7 says (Event::restarts_counters).
         if e.restarts_counters() {
@@ -322,13 +361,15 @@ impl Ddc0 {
         mut send: impl FnMut(&[u8; LEN]) -> bool,
     ) -> bool {
         let mut lost = false;
+        let mut unsent = 0u64;
         let fresh = self.fresh;
         match self.step(want, rf_safe) {
             Step::WriteFrame(w) => {
                 board.reader_stop();
                 // SAFETY: the caller is the only consumer.
-                let cleared = unsafe { ring.clear() };
-                self.frame_cleared(cleared);
+                let (waiting, absorbed) = unsafe { ring.clear_counted() };
+                self.frame_cleared(waiting + absorbed);
+                self.absorbed_loss(absorbed);
                 if board.write_frame(w) {
                     self.frame_written(w);
                     if let Some(i) = cal.rate_index(w.ksps) {
@@ -341,11 +382,12 @@ impl Ddc0 {
                     board.reader_stop();
                 }
                 // SAFETY: as above.
-                let cleared = unsafe { ring.clear() };
+                let (waiting, absorbed) = unsafe { ring.clear_counted() };
+                self.absorbed_loss(absorbed);
                 if want.is_some() {
                     // A new set-up waits for the safe state: what is cleared now is discarded at
                     // the host's command too, and counts when its frame is written.
-                    self.frame_cleared(cleared);
+                    self.frame_cleared(waiting + absorbed);
                 } else {
                     // DDC0 does not run (B6.7): nothing waits to be counted into a frame's skip.
                     self.discarded = 0;
@@ -354,8 +396,8 @@ impl Ddc0 {
             Step::Stream => {
                 // The frame in force is the set-up wanted, but the reader may be off: after a
                 // stop, a standby or a refusal DDC0 resumes without a new frame (B5.4; T-B5-17).
-                if !board.reader_on() {
-                    if let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
+                if !board.reader_on()
+                    && let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
                         // Only when the reader starts: a frame with no P-RX-2 rate keeps it off,
                         // and would else skip a number every pass (fw-m2 N4; a lax test board).
                         // What the ring still holds was read before the reader stopped (a key
@@ -364,17 +406,29 @@ impl Ddc0 {
                         // the Idle path, so no packet holds samples from both sides of the pause
                         // (B11.7; fw-m2's check of K1).
                         // SAFETY: the caller is the only consumer.
-                        let cleared = unsafe { ring.clear() };
-                        self.frame_cleared(cleared);
+                        let (waiting, absorbed) = unsafe { ring.clear_counted() };
+                        self.frame_cleared(waiting + absorbed);
+                        // A ring overflow while the key or unkey sequence held the net task (its
+                        // settle), which this clear of that sequence discards, is a planned
+                        // discard: no byte 30 bit [0] and no rx_lost; the number still skips
+                        // (B11.7, spec f4f38b4). The reader is off, so no DRDY drops meanwhile:
+                        // the drops seen up to now are this clear's.
+                        if absorbed > 0 {
+                            self.dropped_seen = ring.dropped();
+                        }
                         self.reader_was_off(fresh);
                         board.reader_start(samples_per_drdy(i));
                     }
-                }
                 // The samples in order, with each loss where it fell (B11.7).
                 // SAFETY: as above.
                 unsafe {
                     ring.take_with_gaps(|piece| match piece {
-                        Piece::Bytes(s) => self.samples(cal, s, |p| lost |= !send(p)),
+                        Piece::Bytes(s) => self.samples(cal, s, |p| {
+                            if !send(p) {
+                                lost = true;
+                                unsent += 1;
+                            }
+                        }),
                         // Reported once, by the drop count below, at the first pass after the
                         // drop (byte 30 bit [0]); here the stream skips it (B11.7).
                         Piece::Lost(n) => self.samples_lost(n),
@@ -382,12 +436,20 @@ impl Ddc0 {
                 };
             }
         }
+        self.lost_packets = self.lost_packets.saturating_add(unsent);
         let dropped = ring.dropped();
         if dropped != self.dropped_seen {
             self.dropped_seen = dropped;
             lost = true;
         }
+        self.overrun |= lost;
         lost
+    }
+
+    /// Byte 30 bit [0] of the next status packet (B11.7): DDC0 data lost since the last one,
+    /// taken (cleared) by that packet. A session end clears it ([`Ddc0::session_event`]).
+    pub fn take_overrun(&mut self) -> bool {
+        core::mem::take(&mut self.overrun)
     }
 }
 
@@ -435,7 +497,15 @@ pub const fn late_services_in_ms(ms: u64) -> usize {
 /// the nominal period, rounded up, in blocks (the missed ones and the one read now; at least
 /// two). The caller records the loss ([`Ring::push_lost`]): the packet it falls in is dropped,
 /// the numbers skipped, byte 30 bit [0] set (B11.7). Times are microseconds, modulo 2^32;
-/// u32 arithmetic only (no library divide in the handler).
+/// u32 arithmetic only (no library divide in the handler). The count of late services is Table
+/// M-6 `rx_late` (decision 0130).
+///
+/// Edges are not counted, in hardware or here ([HIS] HIS 80 and HIS 90, F4-Q7): no timer input
+/// takes PE10 and EXTI10 starts no DMA. The one hardware path, COMP2 (PE10 is COMP2_INM1) into
+/// TIM2, needs a fixed level on PE11, PB0 or PB2, which is not known (a radio check). It would
+/// also take EXTI10's edges away, since PE10 in analog mode shows none. While interrupts are
+/// masked (a flash erase), EXTI10 keeps one pending bit, not a count. So a masked span shows
+/// here as one late service, and its blocks are estimated from the time.
 pub struct DrdyWatch {
     last_us: core::sync::atomic::AtomicU32,
     running: core::sync::atomic::AtomicBool,
@@ -570,7 +640,7 @@ impl<const N: usize> Default for Ring<N> {
 }
 
 impl<const N: usize> Ring<N> {
-    const WHOLE: () = assert!(N > 0 && N % SAMPLE_BYTES == 0 && N <= usize::MAX / 4);
+    const WHOLE: () = assert!(N > 0 && N.is_multiple_of(SAMPLE_BYTES) && N <= usize::MAX / 4);
     /// The counters run modulo 2N (see `head`).
     const SPAN: usize = 2 * N;
 
@@ -628,7 +698,7 @@ impl<const N: usize> Ring<N> {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let head = self.head.load(Relaxed);
         let used = (head + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN;
-        if data.len() % SAMPLE_BYTES != 0 || data.len() > N - used {
+        if !data.len().is_multiple_of(SAMPLE_BYTES) || data.len() > N - used {
             self.dropped.fetch_add(1, Relaxed);
             // A part of a sample counts as a lost sample.
             self.note_loss(head, data.len().div_ceil(SAMPLE_BYTES) as u32);
@@ -782,6 +852,18 @@ impl<const N: usize> Ring<N> {
     /// # Safety
     /// As for `take`.
     pub unsafe fn clear(&self) -> usize {
+        // SAFETY: as for this function.
+        let (waiting, lost) = unsafe { self.clear_counted() };
+        waiting + lost
+    }
+
+    /// [`Ring::clear`], with the samples that waited and the samples lost among them apart: a
+    /// loss the clear absorbs is still a loss unless the clear is the key or unkey sequence's own
+    /// (B11.7, spec f4f38b4; [`Ddc0::pass`]).
+    ///
+    /// # Safety
+    /// As for `take`.
+    pub unsafe fn clear_counted(&self) -> (usize, usize) {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let head = self.head.load(Acquire);
         let waiting = (head + Self::SPAN - self.tail.load(Relaxed)) % Self::SPAN / SAMPLE_BYTES;
@@ -796,7 +878,7 @@ impl<const N: usize> Ring<N> {
         }
         self.gap_tail.store(gh, Release);
         let full = if self.gap_full.swap(false, Acquire) { self.gap_full_samples.swap(0, Relaxed) as usize } else { 0 };
-        waiting + lost + full
+        (waiting, lost + full)
     }
 }
 
@@ -838,7 +920,7 @@ mod tests {
         assert_eq!(samples_in_ms(MAX_PER_DRDY, TICK_MS * RING_TICKS), 1690);
         assert_eq!(samples_in_ms(samples_per_drdy(1), TICK_MS * RING_TICKS), 845);
         // One whole packet's worth of samples fits too, so a packet never waits on the ring.
-        assert!(SAMPLES <= RING_SAMPLES);
+        const { assert!(SAMPLES <= RING_SAMPLES) };
         assert_eq!(samples_per_drdy(0), MAX_PER_DRDY);
         // 384 kS/s is 8 samples per DRDY at the nominal DRDY rate (HIS 80).
         assert_eq!(DRDY_HZ as usize * MAX_PER_DRDY, 384_000);
@@ -1499,7 +1581,39 @@ mod tests {
             assert_eq!(out.len(), 1, "({k}, {lost})");
             assert_eq!(u32::from_be_bytes([out[0][0], out[0][1], out[0][2], out[0][3]]), 7 + skipped, "({k}, {lost}): the gap");
             assert_eq!(s24(&out[0][16..19]), first, "({k}, {lost}): nothing of the dropped packet, nothing lost");
+            assert_eq!(d.rx_lost(), skipped as u64, "({k}, {lost}): Table M-6 rx_lost counts the skip (0130)");
         }
+    }
+
+    #[test]
+    fn rx_lost_counts_only_the_loss_rule_skips_and_is_kept_over_a_counter_restart_0130() {
+        // Decision 0130: rx_lost counts the packets B11.7's loss rule skips, not the skips at a
+        // host's command (a retune, a rate change). A packet the CH394Q does not take counts in
+        // Ddc0::pass (see the ddc0_path test).
+        let c = cal(0);
+        let mut d = Ddc0::new();
+        assert_eq!(d.rx_lost(), 0, "0 at every start");
+        d.frame_written(A);
+        run(&mut d, &c, &raw(0, 100));
+        d.samples_lost(SAMPLES as u32);
+        assert_eq!(d.rx_lost(), 2, "the dropped packet and the one the loss would have filled");
+        // A retune and a rate change while running skip numbers, but at the host's command.
+        let seq = d.seq;
+        run(&mut d, &c, &raw(0, 50));
+        d.frame_written(Setup { word: A.word + 1, ..A });
+        d.frame_written(Setup { ksps: 96, ..A });
+        assert!(d.seq > seq, "the command skips");
+        assert_eq!(d.rx_lost(), 2, "no count for a skip at the host's command");
+        // A packet packed and numbered is no loss here.
+        let seq = d.seq;
+        let mut sent = 0;
+        d.samples(&c, &raw(0, SAMPLES as i32), |_| sent += 1);
+        assert_eq!((sent, d.seq, d.rx_lost()), (1, seq + 1, 2));
+        // A counter restart (B2.7) resets the number, not the count.
+        d.reset_seq();
+        assert_eq!((d.seq, d.rx_lost()), (0, 2));
+        d.samples_lost(1);
+        assert_eq!(d.rx_lost(), 3);
     }
 
     #[test]

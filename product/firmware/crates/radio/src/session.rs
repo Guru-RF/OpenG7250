@@ -573,6 +573,14 @@ impl Session {
         if self.discard_short(kind, p) {
             return ev;
         }
+        // B5.8: no session on a link that is down or below 100 Mbit/s. A packet that arrives on
+        // such a link ends the running session first, whoever sent it (not only at the next
+        // tick), and is then handled as with no owner: a run request is refused, a set-up packet
+        // kept; so neither the owner's packets nor a takeover act on a down link (fw-m4 on
+        // 73a5ed6f: the first pass after a CH394 reset read the owner's packet before its tick).
+        if !link_ok {
+            self.end(EndReason::LinkDown, &mut ev);
+        }
         let run = kind == CnC::HighPriority && p[4] & 0x01 != 0;
         match self.owner {
             Some(o) if o == from => {
@@ -628,12 +636,11 @@ impl Session {
         // without (B5.2), unless carried over below.
         let mut ddc = if takeover { self.ddc } else { None };
         self.duc_setup = None;
-        if restart {
-            if let Some((_, g, d)) = self.last_owner {
+        if restart
+            && let Some((_, g, d)) = self.last_owner {
                 general = g.map(|g| General { timer: false, pa_enable: false, ..g });
                 ddc = d;
             }
-        }
         if let Some(k) = kept {
             if let Some(g) = k.general {
                 general = Some(g);
@@ -675,6 +682,16 @@ impl Session {
             self.ptt = false;
             let _ = ev.push(Event::Ended { owner: o, reason });
         }
+    }
+
+    /// B5.8: the link is down or below 100 Mbit/s: the running session ends with `LinkDown` now
+    /// (as [`Session::tick`] would). For the caller that acts on a packet before
+    /// [`Session::on_cnc`] (the High Priority order filter), so nothing acts with a session on a
+    /// down link.
+    pub fn end_on_link_down(&mut self) -> Option<Event> {
+        let mut ev = heapless::Vec::<Event, 2>::new();
+        self.end(EndReason::LinkDown, &mut ev);
+        ev.first().copied()
     }
 
     /// Call often (every few ms). `timer_effective`: General byte 38 bit [0] OR armed, enabled
@@ -843,6 +860,48 @@ mod tests {
         let mut p = hp(run);
         p[9..13].copy_from_slice(&word.to_be_bytes());
         p
+    }
+
+    #[test]
+    fn the_timer_pa_enable_and_ptt_bits_read_as_set_only_when_set_sweep_10_dec() {
+        // The logic sweep of 10 Dec: | for & in these bit reads survived every test (each bit then
+        // read as always set: Rust's & binds before !=), and && for || in start's PTT. Each bit
+        // here is read clear with every other bit of its byte set, then set.
+        // General byte 38 bit 0 (the hardware timer, B5.6) and byte 58 bit 0 (PA enable, B10.10).
+        let mut p = std::vec![0u8; 60];
+        p[38] = 0xFE;
+        p[58] = 0xFE;
+        let g = General::parse(&p);
+        assert!(!g.timer && !g.pa_enable, "bit 0 clear: neither");
+        p[38] = 0x01;
+        p[58] = 0x01;
+        let g = General::parse(&p);
+        assert!(g.timer && g.pa_enable, "bit 0 set: both");
+        // High Priority byte 4 bit 1 (PTT), bit 0 run: the start packet (Session::start) and the
+        // owner's later packets (on_cnc) read PTT only when its bit is set.
+        let mut run_no_ptt = hp(true);
+        run_no_ptt[4] = 0xFD;
+        let mut run_ptt = hp(true);
+        run_ptt[4] = 0x03;
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &run_no_ptt, 0, true);
+        assert!(s.running() && !s.ptt, "the start packet without PTT");
+        s.on_cnc(A, CnC::HighPriority, &run_no_ptt, 5, true);
+        assert!(!s.ptt, "the owner's packet without PTT");
+        s.on_cnc(A, CnC::HighPriority, &run_ptt, 10, true);
+        assert!(s.ptt, "with PTT");
+        s.on_cnc(A, CnC::HighPriority, &run_no_ptt, 15, true);
+        assert!(!s.ptt, "and without again");
+        // A takeover by another host's General packet starts a session with no PTT: only a High
+        // Priority packet carries it, whatever the General packet's byte 4 holds.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &run_ptt, 0, true);
+        assert!(s.ptt);
+        let mut g = general(false, 0);
+        g[4] = 0x02;
+        s.on_cnc(B, CnC::General, &g, 5, true);
+        assert_eq!(s.owner(), Some(B), "taken over");
+        assert!(!s.ptt, "a General packet's byte 4 is no PTT");
     }
 
     #[test]
@@ -1394,6 +1453,47 @@ mod tests {
         assert!(!s.running());
         s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
         assert_eq!(s.tick(10, true, false), Some(Event::Ended { owner: A, reason: EndReason::LinkDown }));
+    }
+
+    #[test]
+    fn a_packet_on_a_down_link_ends_the_session_before_it_acts_b5_8() {
+        // fw-m4 on 73a5ed6f: after a CH394 reset the link counts as down, and the first pass may
+        // read the owner's packet before its tick. The packet ends the session (LinkDown) and
+        // acts as with no owner; nothing of it is applied to a session.
+        // The owner's run packet: ended, then refused (no new start on a down link).
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 5, false);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::LinkDown }, Event::Refused { from: A }]);
+        assert!(!s.running());
+        assert_eq!(s.last_cnc_ms, 0, "the packet fed no watchdog");
+        // The owner's General packet: ended, then kept as set-up (B5.1a), not applied to a session.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(A, CnC::General, &general(false, 1031), 5, false);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::LinkDown }]);
+        assert!(!s.running() && s.general.is_none(), "nothing applied to a session");
+        // Another host's run packet on a down link: no takeover, the session ends, the start is
+        // refused.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 5, false);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::LinkDown }, Event::Refused { from: B }]);
+        assert_eq!(s.owner(), None);
+        // The owner's stop on a down link: one end, LinkDown (the link went first).
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(false), 5, false);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::LinkDown }]);
+        // end_on_link_down, the board's call before the High Priority filter: once, then nothing.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        assert_eq!(s.end_on_link_down(), Some(Event::Ended { owner: A, reason: EndReason::LinkDown }));
+        assert_eq!(s.end_on_link_down(), None);
+        assert_eq!(s.tick(10, true, false), None, "the tick finds no session to end");
+        // With the link up again a run packet starts as after any LinkDown end (B5.4 restart).
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 20, true);
+        assert!(matches!(e.as_slice(), [Event::Started { owner: A, restart: true, .. }]), "{e:?}");
     }
 
     #[test]

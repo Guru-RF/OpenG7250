@@ -19,7 +19,7 @@ const V2: u32 = header::version(1, 0, 2);
 fn image(slot: Slot, version: u32, len: usize, seed: u8) -> Vec<u8> {
     let mut v: Vec<u8> = (0..len).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect();
     v[0..4].copy_from_slice(&0x2401_0000u32.to_le_bytes());
-    v[4..8].copy_from_slice(&((slot.range().start + 0x501) as u32).to_le_bytes());
+    v[4..8].copy_from_slice(&(slot.range().start + 0x501).to_le_bytes());
     let h = header::to_bytes(&Header::unsealed(ImgKind::Application, slot.range().start, version, false, "test"));
     let o = HEADER_OFFSET as usize;
     v[o..o + h.len()].copy_from_slice(&h);
@@ -375,7 +375,6 @@ fn blocks_crc_order_repeat_and_verify() {
     let mut copy = s.clone();
     let mut st = Store::open(&mut copy, Writer::Application { running: Slot::A }).unwrap();
     assert_eq!(g.activate(&mut st, &run, 0), Err(Refusal::VerifyFailed)); // before verify
-    drop(st);
     assert_eq!(g.verify(&mut s, &run, 0), Ok(o.sha256));
     assert_eq!(g.status(), (2, 3, 3));
 }
@@ -708,7 +707,6 @@ fn verify_names_the_first_failed_check_t_a1_88() {
         assert_eq!(g.status().0, 1, "{word}: the transfer stays in progress");
         let mut st = Store::open(&mut s, Writer::Application { running: Slot::A }).unwrap();
         assert_eq!(g.activate(&mut st, &run, 3), Err(Refusal::VerifyFailed), "{word}");
-        drop(st);
         assert_eq!(s.mem, before, "{word}: nothing written");
         // The boot stage reaches the same result from the slot alone, except for the header
         // check, which needs the package: there the image itself is good.
@@ -1065,7 +1063,6 @@ fn store_full_during_a_transfer_64_and_a_verify_that_makes_room_t_a1_88() {
     let e = s.borrow().erases;
     assert!(g.verify_marked(Some(&mut st), &mut io, &run, 400_003).is_ok());
     assert_eq!((s.borrow().erases - e, g.take_room_made(), g.verify_failure()), (1, true, None));
-    drop(st);
     assert_eq!(tag9(&mut s.borrow_mut(), Slot::B), 1);
 }
 
@@ -1086,7 +1083,6 @@ fn a_verify_whose_mark_cannot_be_written_discards_the_transfer_0043() {
     assert_eq!(g.verify_marked(Some(&mut st), &mut io, &run, 2), Err(Refusal::VerifyFailed));
     // A write failure: discarded, a new UPDATE_BEGIN accepted (A1.8 "Write failure").
     assert_eq!((g.phase(), g.verify_failure()), (Phase::Failed, None));
-    drop(st);
     s.borrow_mut().power_on();
     assert_eq!(tag9(&mut s.borrow_mut(), Slot::B), 0);
 }

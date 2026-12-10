@@ -31,12 +31,10 @@ pub fn packet(k: usize, block: &[i16; SAMPLES], buf: &mut [u8; LEN]) {
 /// The packets of one frame, in order ([`packet`]).
 pub fn frame(samples: &[i16; FRAME], mut send: impl FnMut(&[u8; LEN])) {
     let mut buf = [0u8; LEN];
-    for (k, block) in samples.chunks_exact(SAMPLES).enumerate() {
-        // chunks_exact: every block is SAMPLES long.
-        if let Ok(b) = block.try_into() {
-            packet(k, b, &mut buf);
-            send(&buf);
-        }
+    // as_chunks: every block is SAMPLES long (FRAME is a multiple of it).
+    for (k, block) in samples.as_chunks::<SAMPLES>().0.iter().enumerate() {
+        packet(k, block, &mut buf);
+        send(&buf);
     }
 }
 

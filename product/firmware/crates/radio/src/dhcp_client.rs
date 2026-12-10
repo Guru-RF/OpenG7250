@@ -279,13 +279,12 @@ impl Client {
         // A static address kept for a change into DHCP mode, with no lease in time: the
         // link-local address, an address change with the probe; an exchange still running is
         // abandoned, and DHCP goes on trying (0082).
-        if let Some(t) = self.keep_until {
-            if self.lease.is_none() && now >= t {
+        if let Some(t) = self.keep_until
+            && self.lease.is_none() && now >= t {
                 self.keep_until = None;
                 self.state = State::Init { attempt: 1, next_ms: now + BACKOFF_MS[0] };
                 return Action::Use(self.link_local);
             }
-        }
         match self.state {
             State::Init { attempt, next_ms } if now >= next_ms => {
                 self.xid = self.xid.wrapping_add(1);

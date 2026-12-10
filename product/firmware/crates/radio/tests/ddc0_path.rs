@@ -305,6 +305,7 @@ fn a_retune_waits_for_the_safe_state_and_a_rate_change_drops_the_partial_packet(
     let out = r.take_out();
     assert_eq!((out[0].seq, out[0].first), (5, first), "the next number, no skip");
     assert!(!r.lost, "no byte 30 bit [0] for a resume");
+    assert_eq!(r.d.rx_lost(), 0, "a retune and a rate change are no loss for GET_STATS rx_lost (0130; T-B11-18)");
 }
 
 #[test]
@@ -331,6 +332,111 @@ fn a_stop_ends_ddc0_and_a_restart_starts_its_counter_at_zero() {
     r.stream(1);
     let out = r.take_out();
     assert_eq!((out[0].seq, out[0].first), (0, first), "counter from 0, no sample from before the stop");
+}
+
+/// Decision 0132 (B5.4 "Bound on the stop"; T-B6-14, T-B5-08): no DDC0 packet later than 100 ms
+/// after the stop. The firmware's longest path from the stop's receipt to its last DDC0 packet:
+/// the stop waits in the 1027 socket at most until the next check of 1027 (at least every 2 ms
+/// while a session runs, B2.3 "High Priority bursts", 0054; GET_STATS hp_gap_max_us), and the
+/// session ends inside that read, before any later send. So the first pass after it sends
+/// nothing: not the partial packet, and not the samples still waiting in the ring, whatever their
+/// number. No sample is counted lost either (rx_lost, 0130, f63c927). The same holds when the
+/// watchdog's standby or a link loss ends the session (B5.6, B5.8): the session tick that ends it
+/// runs before the pass. The board sends a DDC0 packet only to `Session::owner`, which the end
+/// clears at once.
+#[test]
+fn no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_the_first_pass_sends_nothing_0132() {
+    use g7250_radio::session::EndReason;
+    for end in [EndReason::Stop, EndReason::Watchdog, EndReason::LinkDown] {
+        let mut r = streaming();
+        r.stream(2);
+        r.take_out();
+        // A partial packet in the packer and a full packet's worth waiting in the ring.
+        r.drdy(30);
+        r.tick();
+        r.drdy(62);
+        assert!(r.ring.len() / SAMPLE_BYTES >= SAMPLES, "{end:?}: a whole packet waits");
+        let lost_before = r.d.rx_lost();
+        let ev = match end {
+            EndReason::Stop => r.cnc(A, CnC::HighPriority, &hp(false, W1)),
+            _ => {
+                r.now += 1_100;
+                let e = r.s.tick(r.now, true, end != EndReason::LinkDown).expect("the session ends");
+                r.d.session_event(&e);
+                vec![e]
+            }
+        };
+        assert!(matches!(ev.as_slice(), [Event::Ended { reason, .. }] if *reason == end), "{end:?}: {ev:?}");
+        assert_eq!((r.s.owner(), r.s.register_destination()), (None, None), "{end:?}: no destination left for a stream or a push");
+        // The first pass after the end, with a DRDY still coming: nothing goes out (the rig's send
+        // would panic without an owner), and the reader is off.
+        r.drdy(1);
+        r.tick();
+        assert!(r.take_out().is_empty(), "{end:?}: no packet after the end");
+        assert_eq!(r.fake.per_drdy, 0, "{end:?}: the reader is off");
+        assert!(r.ring.is_empty(), "{end:?}: the waiting samples are discarded");
+        r.drdy(200);
+        r.tick();
+        assert!(r.take_out().is_empty(), "{end:?}: and none later");
+        assert!(!r.lost, "{end:?}: a stop is no loss (no byte 30 bit 0)");
+        assert_eq!(r.d.rx_lost(), lost_before, "{end:?}: nor a count in rx_lost");
+    }
+}
+
+/// B11.7 (spec f4f38b4): a ring overflow that the key or unkey sequence's own clear discards (the
+/// key frame stopped the reader while the sequence held the net task, its settle) is a planned
+/// discard: no byte 30 bit [0], no rx_lost, the number still skips. The same overflow absorbed
+/// by any other clear (a frame write at a retune, the Idle path at a stop) stays an unintended
+/// loss: bit [0] and rx_lost, as the packets the lost samples would have filled.
+#[test]
+fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_loss_f4f38b4() {
+    // At 192 kS/s (4 per DRDY) the ring holds 64 DRDYs: 74 without a pass drop 10 (40 samples).
+    // Returns the number of the last packet sent before it.
+    let overflow = |r: &mut Radio| -> u32 {
+        r.stream(1);
+        r.tick();
+        assert!(!r.lost);
+        let last = r.take_out().last().map(|o| o.seq).expect("a packet before the overflow");
+        r.drdy(74);
+        last
+    };
+
+    // The key sequence's hold: armed, the key frame stops the reader (keyseq::write_key_frame),
+    // and the next pass clears the ring and restarts it.
+    let mut r = streaming();
+    let last = overflow(&mut r);
+    let before = r.d.rx_lost();
+    r.armed = true;
+    r.fake.reader_stop();
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 4, "the reader is back");
+    assert!(r.ring.is_empty());
+    assert!(!r.lost, "a planned discard: no byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), before, "and no rx_lost");
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!(out[0].first, first, "the next packet starts after the pause");
+    assert!(out[0].seq >= last + 2, "the number still skips: {last} then {}", out[0].seq);
+
+    // The same overflow, absorbed by a retune's frame write: an unintended loss.
+    let mut r = streaming();
+    overflow(&mut r);
+    let before = r.d.rx_lost();
+    r.cnc(A, CnC::HighPriority, &hp(true, W2));
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W2 }));
+    assert!(r.lost, "byte 30 bit [0] for the overflow");
+    assert_eq!(r.d.rx_lost(), before + 1, "40 lost samples: one packet's worth");
+
+    // And absorbed by the stop's clear (the Idle path): a loss too.
+    let mut r = streaming();
+    overflow(&mut r);
+    let before = r.d.rx_lost();
+    r.cnc(A, CnC::HighPriority, &hp(false, W1));
+    r.tick();
+    assert!(r.lost);
+    assert_eq!(r.d.rx_lost(), before + 1);
 }
 
 #[test]
@@ -447,6 +553,34 @@ fn a_frame_write_that_fails_and_goes_back_drops_the_partial_packet_and_skips() {
         r.fake.refuse = false;
     });
     assert_eq!(r.fake.frames.len(), frames, "W2 was never written");
+}
+
+#[test]
+fn a_loss_right_before_a_session_end_does_not_reach_the_next_session_s_first_status_packet_f1() {
+    // fw-m4's F1: byte 30 bit [0] (DDC0 data lost since the last status packet, B11.7) was taken
+    // only by a status packet, so a loss right before a stop showed in the next session's first
+    // one. Ddc0 now keeps the flag and clears it at Event::Ended (B11.7, B2.7).
+    let mut r = streaming();
+    r.send_ok = false;
+    r.stream(1);
+    r.send_ok = true;
+    assert!(r.d.take_overrun(), "within a session the next status packet reports the loss");
+    assert!(!r.d.take_overrun(), "and the one after it is clear");
+    // A loss, then the owner's stop: the session ends and its loss with it.
+    r.send_ok = false;
+    r.stream(1);
+    r.send_ok = true;
+    let ev = r.cnc(A, CnC::HighPriority, &hp(false, W2));
+    assert!(matches!(ev.as_slice(), [Event::Ended { .. }]), "{ev:?}");
+    assert!(!r.d.take_overrun(), "no bit 0 carried past the stop");
+    // The same at a watchdog end.
+    let mut r = streaming();
+    r.send_ok = false;
+    r.stream(1);
+    r.send_ok = true;
+    r.watchdog();
+    assert!(!r.s.running());
+    assert!(!r.d.take_overrun(), "no bit 0 carried past the watchdog's end");
 }
 
 #[test]
@@ -590,6 +724,7 @@ fn packets_the_ch394_does_not_take_are_lost_whole_the_gap_shows_in_the_sequence_
     let got: Vec<(u32, i32)> = r.take_out().iter().map(|o| (o.seq, o.first)).collect();
     let s = SAMPLES as i32;
     assert_eq!(got, [(0, 0), (1, s), (4, 4 * s), (5, 5 * s)], "whole packets lost, their numbers skipped");
+    assert_eq!(r.d.rx_lost(), 2, "GET_STATS rx_lost: the two packets out of the numbers (0130; T-B11-18)");
     // As p2.rs: the flag goes into the next status packet and is taken (B11.7).
     use g7250_radio::telemetry::{status_packet, StatusInputs};
     let mut flag = lost;
@@ -624,5 +759,6 @@ fn samples_the_full_ring_drops_cost_the_packet_they_fall_in_and_show_as_a_gap_b1
     let got: Vec<(u32, i32)> = r.take_out().iter().map(|o| (o.seq, o.first)).collect();
     assert_eq!(got, [(3, 536), (4, 536 + s)], "number 2 skipped; the next packet starts with the first sample after the loss");
     assert!(!r.lost, "one loss, one report: not again where it is handed over");
+    assert_eq!(r.d.rx_lost(), 1, "GET_STATS rx_lost: number 2 (0130; T-B11-18)");
     // The rounding for longer losses (several packets' worth) is pinned in ddc.rs's tests.
 }

@@ -324,13 +324,12 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
         } else {
             emu_keys::note_step(g7250_safety::emu_keys::Step::of_unkey(s));
         }
-        if s == UnkeyStep::RfOff {
-            if let Some(code) = drive_writer(|w| w.at_unkey()) {
+        if s == UnkeyStep::RfOff
+            && let Some(code) = drive_writer(|w| w.at_unkey()) {
                 // A failed write is covered by the safe state: PB14 goes low at the end of this
                 // sequence (pins_back), and every output then reads VrefL.
                 let _ = pa_dac::write_drive(code);
             }
-        }
         if s == UnkeyStep::SendReleased {
             let _ = fpga_step(FpgaStep::SendReleased);
         }
@@ -825,7 +824,7 @@ async fn main(spawner: Spawner) {
         // Here too, not only in the network task, so that it also holds when the network never
         // comes up.
         trial_limit();
-        if n % 10 == 0 {
+        if n.is_multiple_of(10) {
             println!("app: alive {} s", Instant::now().as_secs());
         }
         wakes::note(wakes::Task::Main, crate::since(t0).as_micros());

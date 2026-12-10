@@ -1430,8 +1430,8 @@ fn the_write_that_ends_the_lost_state_logs_each_band_from_0_w_0072() {
 /// drop_7251, not in mg_cap_drop (T-A1-26; 0074).
 #[test]
 fn get_stats_lists_table_m6_first_t_a1_95() {
-    const M6: [&str; 46] = [
-        "mg_not_request", "mg_rate_drop", "mg_cap_drop", "mg_auth_required", "disc_rate_drop", "disc_src1024", "setip_ignored", "gen1024_ignored", "cap_rate_drop", "notowner_drop", "reg7250_drop", "takeovers", "icmp_unreach", "hp_rx", "hp_stale", "hp_resync", "hp_release", "gap_1027", "gap_1029", "duc_foreign", "duc_not_tx", "duc_cw_drop", "duc_fifo_drop", "cw_speed_clamped", "cw_hang_clamped", "ll_unprobed", "drop_1024", "drop_1025", "drop_1026", "drop_1027", "drop_1029", "drop_7250", "drop_7251", "fault_2", "fault_3", "fault_9", "fault_10", "fault_16", "fault_17", "fault_18", "fault_19", "reset_unknown", "reset_software", "reset_watchdog", "reset_pin", "trip_count",
+    const M6: [&str; 48] = [
+        "mg_not_request", "mg_rate_drop", "mg_cap_drop", "mg_auth_required", "disc_rate_drop", "disc_src1024", "setip_ignored", "gen1024_ignored", "cap_rate_drop", "notowner_drop", "reg7250_drop", "takeovers", "icmp_unreach", "hp_rx", "hp_stale", "hp_resync", "hp_release", "gap_1027", "gap_1029", "duc_foreign", "duc_not_tx", "duc_cw_drop", "duc_fifo_drop", "rx_lost", "rx_late", "cw_speed_clamped", "cw_hang_clamped", "ll_unprobed", "drop_1024", "drop_1025", "drop_1026", "drop_1027", "drop_1029", "drop_7250", "drop_7251", "fault_2", "fault_3", "fault_9", "fault_10", "fault_16", "fault_17", "fault_18", "fault_19", "reset_unknown", "reset_software", "reset_watchdog", "reset_pin", "trip_count",
     ];
     let stats = |w: &mut World, s: &mut Server, id: u32, now: u64| {
         let r = w.call(s, HOST, &req(id, Command::GetStats, &[]), now).unwrap();
@@ -1442,11 +1442,11 @@ fn get_stats_lists_table_m6_first_t_a1_95() {
     let mut w = World::new();
     let got = stats(&mut w, &mut s, 1, 0);
     let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(&names[..46], &M6[..], "Table M-6 first, in its order");
-    assert!(got[..46].iter().all(|(n, v)| *v == 0 && n.len() <= 16), "{got:?}");
-    assert!(names.len() > 46, "the firmware's own after them");
-    assert_eq!(names[46], "hp_gap_max_us", "the 1027 read gap first after them, so it always fits (0054)");
-    assert!(!names[46..].iter().any(|n| M6.contains(n)), "no name twice");
+    assert_eq!(&names[..48], &M6[..], "Table M-6 first, in its order");
+    assert!(got[..48].iter().all(|(n, v)| *v == 0 && n.len() <= 16), "{got:?}");
+    assert!(names.len() > 48, "the firmware's own after them");
+    assert_eq!(names[48], "hp_gap_max_us", "the 1027 read gap first after them, so it always fits (0054)");
+    assert!(!names[48..].iter().any(|n| M6.contains(n)), "no name twice");
     // Every name, the firmware's own too, at most 16 ASCII characters (Table M-1 GET_STATS).
     let long: Vec<_> = names.iter().filter(|n| n.len() > 16 || !n.is_ascii()).collect();
     assert!(long.is_empty(), "{long:?}");
@@ -1458,6 +1458,70 @@ fn get_stats_lists_table_m6_first_t_a1_95() {
     let got = stats(&mut w, &mut s, 200, 5000);
     let v = |n: &str| got.iter().find(|(k, _)| k == n).unwrap().1;
     assert_eq!((v("mg_rate_drop"), v("drop_7251"), v("mg_cap_drop")), (25 - answered, 25 - answered, 0));
+}
+
+/// GET_STATS lists every name the firmware lists (Table M-6, then OWN_NAMES), and leaves at least
+/// STATS_ROOM_FREE bytes of A1.4's 1400 free, so a new Table M-6 name fails here instead of
+/// pushing an entry out of the reply; the step maxima and the per-second loads are on the console's
+/// load line, not in the reply (openg7250, 10 Dec: up to d1b59d7d 14 entries never fit).
+#[test]
+fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest() {
+    use g7250_radio::mgmt::{LOAD_NAMES, LoadReport, OWN_NAMES, STATS_ROOM_FREE, STEP_NAMES};
+    let mut s = Server::new();
+    let mut w = World::new();
+    // Every counter at its largest: the entries are fixed size (name length, name, u64), so the
+    // values change nothing, but this is the worst case asked for.
+    s.stats.hp_gap_max_us = u64::MAX;
+    s.stats.console_dropped = u64::MAX;
+    s.stats.steps = [u64::MAX; g7250_radio::mgmt::STEPS];
+    s.stats.wakes_per_s = [u64::MAX; 5];
+    s.stats.busy_us_per_s = [u64::MAX; 5];
+    let r = w.call(&mut s, HOST, &req(1, Command::GetStats, &[]), 0).unwrap();
+    let names: Vec<Vec<u8>> = mgmt::payload::stats(&r.2).map(|e| e.unwrap().0.to_vec()).collect();
+    let listed: Vec<Vec<u8>> = s.stats.table_m6().iter().map(|(n, _)| n.to_vec()).chain(OWN_NAMES.iter().map(|n| n.to_vec())).collect();
+    assert_eq!(names, listed, "every name the firmware lists, in order, none left out");
+    assert_eq!(names.len(), 48 + OWN_NAMES.len());
+    let len = mgmt::HEADER_LEN + r.2.len();
+    assert!(len + STATS_ROOM_FREE <= mgmt::MAX_REPLY, "{len} bytes leave fewer than {STATS_ROOM_FREE} of {} free", mgmt::MAX_REPLY);
+    assert_eq!(r.2.len(), listed.iter().map(|n| 1 + n.len() + 8).sum::<usize>());
+    for n in STEP_NAMES.iter().chain(LOAD_NAMES.iter()) {
+        assert!(!names.iter().any(|k| k == n), "{} is on the console, not in GET_STATS", String::from_utf8_lossy(n));
+    }
+    // The console's load line: every step maximum and per-second load, name=value.
+    s.stats.steps[0] = 123;
+    s.stats.wakes_per_s[1] = 7;
+    s.stats.busy_us_per_s[4] = 456;
+    let line = format!("{}", LoadReport(&s.stats));
+    assert!(line.starts_with("load "), "{line}");
+    for n in STEP_NAMES.iter().chain(LOAD_NAMES.iter()) {
+        let n = String::from_utf8_lossy(n);
+        assert_eq!(line.matches(&format!(" {n}=")).count(), 1, "{n} once in: {line}");
+    }
+    for (n, v) in [("step_tick_us", 123u64), ("wake_txpath_ps", 7), ("busy_main_us_ps", 456)] {
+        assert!(line.contains(&format!(" {n}={v}")), "{n}={v} in: {line}");
+    }
+    // At its longest (every value u64::MAX) it fits the console's 2048-byte ring with room.
+    s.stats.steps = [u64::MAX; g7250_radio::mgmt::STEPS];
+    s.stats.wakes_per_s = [u64::MAX; 5];
+    s.stats.busy_us_per_s = [u64::MAX; 5];
+    assert!(format!("net: {}", LoadReport(&s.stats)).len() < 1024);
+}
+
+/// Decision 0130: rx_lost and rx_late are names of Table M-6, right after duc_fifo_drop, and
+/// GET_STATS reports the values the board copies in (B11.7; HIS 80 F4-Q6).
+#[test]
+fn get_stats_reports_rx_lost_and_rx_late_after_duc_fifo_drop_0130() {
+    let mut s = Server::new();
+    s.stats.duc_fifo_drop = 3;
+    s.stats.rx_lost = 7;
+    s.stats.rx_late = 2;
+    let t = s.stats.table_m6();
+    let at = t.iter().position(|(n, _)| *n == b"duc_fifo_drop").unwrap();
+    assert_eq!(&t[at..at + 3], &[(&b"duc_fifo_drop"[..], 3), (&b"rx_lost"[..], 7), (&b"rx_late"[..], 2)]);
+    let mut w = World::new();
+    let r = w.call(&mut s, HOST, &req(1, Command::GetStats, &[]), 0).unwrap();
+    let got: Vec<(Vec<u8>, u64)> = mgmt::payload::stats(&r.2).map(|e| e.unwrap()).map(|(n, v)| (n.to_vec(), v)).collect();
+    assert!(got.contains(&(b"rx_lost".to_vec(), 7)) && got.contains(&(b"rx_late".to_vec(), 2)), "{got:?}");
 }
 
 /// Every reason line this firmware writes before a commanded reset is one the boot stage takes as

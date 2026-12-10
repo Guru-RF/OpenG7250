@@ -47,11 +47,10 @@ impl Pushed {
     pub fn due(&self, now: &[Pair]) -> heapless::Vec<Pair, { TRACKED.len() }> {
         let mut out = heapless::Vec::new();
         for (i, t) in TRACKED.iter().enumerate() {
-            if let (Some(last), Some(&(_, v))) = (self.last[i], now.iter().find(|p| p.0 == *t)) {
-                if v != last {
+            if let (Some(last), Some(&(_, v))) = (self.last[i], now.iter().find(|p| p.0 == *t))
+                && v != last {
                     let _ = out.push((*t, v));
                 }
-            }
         }
         out
     }

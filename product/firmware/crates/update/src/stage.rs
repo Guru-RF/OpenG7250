@@ -27,7 +27,7 @@ pub const BLOCK: u32 = 512;
 const PER_SECTOR: u32 = SECTOR_SIZE / BLOCK;
 const SECTORS: usize = (SLOT_A.len() / SECTOR_SIZE) as usize;
 const BLOCKS: usize = (SLOT_A.len() / BLOCK) as usize;
-const _: () = assert!(SLOT_A.len() == SLOT_B.len() && SLOT_A.len() % SECTOR_SIZE == 0);
+const _: () = assert!(SLOT_A.len() == SLOT_B.len() && SLOT_A.len().is_multiple_of(SECTOR_SIZE));
 /// Flash bytes of one staging mark record in the store.
 const MARK: u32 = FLASH_WORD;
 /// An update with no update command other than `UPDATE_STATUS` for this long is abandoned (A1.8).
@@ -252,6 +252,7 @@ impl Stager {
     /// for many marks; should it run out, the block makes room again (its one erase, 0069), takes
     /// nothing and gets 64: the transfer goes on, and the block sent again is taken (0067
     /// addendum). A 64 restarts the 10-minute timer.
+    #[allow(clippy::too_many_arguments)] // the block's own fields and the two stores; a struct would only move them
     pub fn block_marked<S: FlashIo, F: FlashIo>(
         &mut self,
         store: Option<&mut Store<S>>,
@@ -356,7 +357,7 @@ impl Stager {
             // The first block of a sector always starts the sector anew, so that every block
             // sent again in order (0067: what a host does after a failed verify) replaces all:
             // if it were skipped as unchanged, a later changed block would erase it.
-            if n % PER_SECTOR != 0 && io.read(run.slot.other().range().start + n * BLOCK, b).is_ok() && b == data {
+            if !n.is_multiple_of(PER_SECTOR) && io.read(run.slot.other().range().start + n * BLOCK, b).is_ok() && b == data {
                 return Ok(()); // the slot holds these bytes already
             }
             self.prepared[sector] = false;

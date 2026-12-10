@@ -323,7 +323,7 @@ impl Config {
                     if v.len() % 5 != 0 || v.len() / 5 > MAX_ALLOW {
                         return Err(Bad);
                     }
-                    for (i, e) in v.chunks_exact(5).enumerate() {
+                    for (i, e) in v.as_chunks::<5>().0.iter().enumerate() {
                         c.allow[i] = ([e[0], e[1], e[2], e[3]], e[4]);
                     }
                     c.allow_count = Some((v.len() / 5) as u8);

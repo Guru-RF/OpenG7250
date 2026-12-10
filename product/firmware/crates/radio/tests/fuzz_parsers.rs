@@ -331,7 +331,7 @@ fn port_7250_incomplete_pairs_are_ignored_and_the_record_is_still_answered_after
     // B8.1: bytes 4.. in whole 6-byte pairs, a trailing incomplete pair ignored; so a packet
     // without one whole pair gets no answer pairs. After any bytes a CAP_REQUEST still gets the
     // record (B4.4).
-    let mut r = Rng(0x7250_B8);
+    let mut r = Rng(0x0072_50B8);
     let mut m = RegMap::new(build(&Params { fw_version: 1, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None }));
     let mut tx = TxCore::new(1, &MEASURED);
     let mut k = KeyPath::new();
@@ -367,7 +367,7 @@ fn port_7251_dropped_frames_get_no_reply_answers_echo_the_id_and_identify_still_
     // so is a frame that is not a request (counted in drop_7251); everything else that is
     // answered echoes the request id. After any bytes the server is not stuck: IDENTIFY from a
     // new host is answered with status 0.
-    let mut r = Rng(0x7251_A1);
+    let mut r = Rng(0x0072_51A1);
     let mut s = Server::new();
     let secret = [7u8; 32];
     let mut seeds: Vec<Vec<u8>> = Vec::new();

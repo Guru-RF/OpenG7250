@@ -166,7 +166,7 @@ fn patch(file: &mut [u8], flat: &Flat, region: Range, at: usize, len: usize) {
     panic!("header not inside one segment");
 }
 
-pub fn seal_elf(file: &mut Vec<u8>, kind: Kind, region: Range) -> Result<Vec<u8>, String> {
+pub fn seal_elf(file: &mut [u8], kind: Kind, region: Range) -> Result<Vec<u8>, String> {
     let mut flat = flatten(file, region)?;
     let h = g7250_layout::HEADER_OFFSET as usize;
     let hdr = header::Header::parse(flat.bytes.get(h..).ok_or("image shorter than its header")?).ok_or("no header")?;
@@ -230,17 +230,16 @@ pub fn bad_image(image: &mut [u8], region: Range, case: &str) -> Option<header::
 
 fn run(args: &[String]) -> Result<(), String> {
     let usage = "usage: g7250-imgtool <seal|check> <boot|app-a|app-b> <elf> [--bin <out>] | merge <out> <elf>... | first-install <out.bin> <boot.bin> <app-a.bin> | package <app-a|app-b> <bin> <out-dir> | test-package <app-a|app-b> <bin> <out> <bad-hw|bad-kind|bad-entry>";
-    if let [c, out, boot, app] = args {
-        if c == "first-install" {
+    if let [c, out, boot, app] = args
+        && c == "first-install" {
             let read = |p: &String| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
             let b = first_install(&read(boot)?, &read(app)?)?;
             std::fs::write(out, &b).map_err(|e| format!("{out}: {e}"))?;
             println!("{out}: first install, {} bytes from {:#010x} (boot stage, 0xFF to {:#010x}, slot A)", b.len(), BOOT_STAGE.start, SLOT_A.start);
             return Ok(());
         }
-    }
-    if let [c, out, ins @ ..] = args {
-        if c == "merge" {
+    if let [c, out, ins @ ..] = args
+        && c == "merge" {
             let files: Vec<Vec<u8>> =
                 ins.iter().map(|p| std::fs::read(p).map_err(|e| format!("{p}: {e}"))).collect::<Result<_, _>>()?;
             if files.is_empty() {
@@ -251,7 +250,6 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{out}: merged {} images", files.len());
             return Ok(());
         }
-    }
     let (cmd, tgt, path) = match args {
         [c, t, p, ..] => (c.as_str(), t.as_str(), p.as_str()),
         _ => return Err(usage.into()),
@@ -302,11 +300,10 @@ fn run(args: &[String]) -> Result<(), String> {
         "seal" => {
             let bytes = seal_elf(&mut file, kind, region)?;
             std::fs::write(path, &file).map_err(|e| format!("{path}: {e}"))?;
-            if let [_, _, _, flag, out] = args {
-                if flag == "--bin" {
+            if let [_, _, _, flag, out] = args
+                && flag == "--bin" {
                     std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
                 }
-            }
             println!("{path}: sealed, {} bytes", bytes.len());
         }
         _ => return Err(usage.into()),
