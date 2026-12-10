@@ -635,6 +635,24 @@ async fn reset_chip(chip: &mut Chip) {
     }
 }
 
+/// [HIS] HIS 40 (`1cc7d87e`): after a software reset the link counts as down until PHY_CFG bit 0
+/// shows it up again (whether the reset drops it is not known): as a link loss, so a session ends
+/// (B5.8), and the loop's link check brings it up. Called at the top of every net-loop pass,
+/// right after [`recover_chip`] and before every `p2.tick`, so that after a reset from any path
+/// (it takes 200 ms to 1.2 s, and the chip's waiting datagrams, a stop among them, are lost) the
+/// session has ended before anything more goes to the owner: no status packet, push or DDC0
+/// packet after the reset (fw-m4 on 0132). `crates/layout/tests/forbidden.rs` checks the order.
+fn chip_reset_link_down(p2: &mut crate::p2::P2, last_link: &mut g7250_ch394::Link) {
+    if CHIP_RESET.swap(false, core::sync::atomic::Ordering::Relaxed) {
+        let down = g7250_ch394::Link { up: false, mbit_100: false, full_duplex: false };
+        if *last_link != down {
+            println!("net: link taken as down after the CH394 software reset, until PHY_CFG shows it up");
+            *last_link = down;
+            p2.set_link(down);
+        }
+    }
+}
+
 /// After [`reset_chip`] in normal running: the P2 and management sockets open again, at the
 /// address in use; socket 7 is no longer lent to DHCP.
 async fn recover_chip(chip: &mut Chip, borrowed: &mut bool) -> bool {
@@ -1000,6 +1018,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut woke = Instant::now();
     loop {
         let pass_start = Instant::now();
+        // A CH394 reset in the last pass, from any path: the session ends first (fw-m4 on 0132).
+        chip_reset_link_down(p2, &mut last_link);
         // Console bytes into the USART FIFO (never waits): the loop may not yield for a while.
         g7250_board::console::pump();
         // B11.15: the subnet is the address and netmask in force this pass.
@@ -1041,6 +1061,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             }
         }
         let t = Instant::now();
+        chip_reset_link_down(p2, &mut last_link);
         p2.tick(&mut chip, Instant::now().as_millis());
         step(&mut steps, 0, t);
         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
@@ -1059,6 +1080,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 if !recover_chip(&mut chip, &mut dhcp_borrowed).await {
                     return;
                 }
+                // The session ends now, before the next pass's first send (fw-m4 on 0132).
+                chip_reset_link_down(p2, &mut last_link);
                 continue;
             }
             step(&mut steps, 1, t);
@@ -1283,6 +1306,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     }
                 }
                 let t = Instant::now();
+                chip_reset_link_down(p2, &mut last_link);
                 p2.tick(&mut chip, Instant::now().as_millis());
                 step(&mut steps, 0, t);
                 handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
@@ -1673,17 +1697,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         continue;
                     }
                 }
-                // [HIS] HIS 40 (`1cc7d87e`): after a software reset the link counts as down until
-                // PHY_CFG bit 0 shows it up again (whether the reset drops it is not known): as a
-                // link loss here, so a session ends (B5.8), and the check below brings it up.
-                if CHIP_RESET.swap(false, core::sync::atomic::Ordering::Relaxed) {
-                    let down = g7250_ch394::Link { up: false, mbit_100: false, full_duplex: false };
-                    if last_link != down {
-                        println!("net: link taken as down after the CH394 software reset, until PHY_CFG shows it up");
-                        last_link = down;
-                        p2.set_link(down);
-                    }
-                }
+                chip_reset_link_down(p2, &mut last_link);
                 if let Ok(l) = chip.link() {
                     if l != last_link {
                         println!("net: link {} Mbit/s", l.speed());
