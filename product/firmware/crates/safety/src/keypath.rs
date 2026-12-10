@@ -165,6 +165,13 @@ pub trait Keyer: RfActuator {
     /// Every pass (`KeyPath::tick`), with the time and the forward power of the last sample: the
     /// board carries on an unkey that waits for RF to be gone (`keyseq::UnkeyRun`; fw-m2's F3).
     fn unkey_poll(&mut self, _now_ms: u64, _fwd_mw: Option<u32>) {}
+    /// A key sequence is under way (fw's F2 on 70b03154; `keyseq::KeyRun`): [`Keyer::key`]
+    /// answered false because its settle runs over passes. The key path keeps the edge as a
+    /// pending key and calls `key` again with a new permit at each pass (`KeyPath::poll_relays`),
+    /// or `unkey` when it gives the key up. Default: never.
+    fn key_pending(&self) -> bool {
+        false
+    }
 }
 
 /// Antenna connectors whose tuned ATU states are kept (record `antennas` [7:0] = 2; 0103).
@@ -213,6 +220,10 @@ pub struct KeyPath {
     relay_out: Option<crate::relays::PathState>,
     /// The source whose edge waits for the relays (A3.9a item 3).
     relay_wait: Option<Source>,
+    /// A key whose sequence is under way on the board ([`Keyer::key_pending`]; fw's F2): its
+    /// source, until the board reports the PA keyed, the key is given up, or it fails. `TX_STATE`
+    /// bit 0 stays 0 meanwhile; the core holds the transmission (`TxCore::tx_request`).
+    key_wait: Option<Source>,
     /// The receive state of the DDC0 frequency in force (P-RF-1's filter plan,
     /// the caller's mapping; [`KeyPath::rx_state_changed`]): where the relays return after each
     /// unkey (A3.9a item 4), and the state a receive change commands while unkeyed (A3.1b).
@@ -317,6 +328,7 @@ impl KeyPath {
             relays: None,
             relay_out: None,
             relay_wait: None,
+            key_wait: None,
             rx_state: None,
             last_fwd_mw: None,
             prev: Requests::default(),
@@ -541,7 +553,10 @@ impl KeyPath {
     /// relays if the core refuses it.
     fn key_through_relays(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         let keyed = self.try_key(s, now, tx, &KeyContext { rf_path_ready: true, ..*ctx }, rf);
+        // A key under way on the board is not refused (fw's F2): the relays hear of it when it
+        // is given up (Self::give_up_key).
         if !keyed
+            && self.key_wait.is_none()
             && let Some(r) = self.relays.as_mut()
         {
             r.not_keyed();
@@ -580,7 +595,8 @@ impl KeyPath {
     }
 
     pub fn poll_relays(&mut self, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
-        let out = self.poll_relays_inner(now, tx, ctx, rf);
+        let pending = self.poll_key_wait(now, tx, ctx, rf);
+        let out = self.poll_relays_inner(now, tx, ctx, rf) || pending;
         self.sync_relays(rf);
         out
     }
@@ -638,6 +654,44 @@ impl KeyPath {
     }
 
     /// A waiting edge ends without a key (not latched); a waiting tune cycle ends failed.
+    /// A key under way on the board, at a pass (fw's F2): it goes on while its request is still
+    /// asserted and the key rule holds now (a new permit, `TxCore::tx_request`), as a waiting edge
+    /// does (A3.9a item 3); else it is given up. Returns true if `TX_STATE` changed.
+    fn poll_key_wait(&mut self, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        let Some(s) = self.key_wait.take() else { return false };
+        let before = self.tx_state();
+        let still = match s {
+            Source::Ptt => self.req.ptt,
+            Source::Cwx => self.req.cwx_request(),
+            Source::Atu => true,
+            Source::Key => false,
+        };
+        // Through the relays, as at the edge: they were in place and settled when it started.
+        let ctx = if self.relays.is_some() { KeyContext { rf_path_ready: true, ..*ctx } } else { *ctx };
+        let keyed = still && self.try_key(s, now, tx, &ctx, rf);
+        if !keyed && self.key_wait.is_none() {
+            // Released, refused by the rule, or failed on the board: given up.
+            self.give_up_key(s, tx, rf);
+        } else if keyed && s == Source::Ptt {
+            self.cwx_ready = !self.req.cwx_request();
+        }
+        self.tx_state() != before
+    }
+
+    /// A key under way given up (fw's F2): the board unkeys (RF never came on, so at once), the
+    /// core ends the transmission, the relays hear the key did not happen, and a tune cycle's wait
+    /// ends (A3.9b item 6).
+    fn give_up_key(&mut self, s: Source, tx: &mut TxCore, rf: &mut impl RfActuator) {
+        rf.unkey();
+        tx.unkeyed();
+        if let Some(r) = self.relays.as_mut() {
+            r.not_keyed();
+        }
+        if s == Source::Atu {
+            self.atu_wait_ended(self.now_ms);
+        }
+    }
+
     fn cancel_relay_wait(&mut self) {
         if let Some(s) = self.relay_wait.take() {
             if let Some(r) = self.relays.as_mut() {
@@ -763,6 +817,9 @@ impl KeyPath {
     }
 
     fn unkey(&mut self, why: UnkeyReason, tx: &mut TxCore, rf: &mut impl RfActuator) {
+        if let Some(s) = self.key_wait.take() {
+            self.give_up_key(s, tx, rf);
+        }
         self.atu_ended();
         // RF commanded up to now ends here: "RF while not keyed" blanks t_blank from this moment
         // (A3.9a item 6). A CW transmission in its hang delay has no element on, so its RF ended
@@ -852,10 +909,15 @@ impl KeyPath {
         };
         self.outside = false;
         if keyed {
+            self.key_wait = None;
             self.source = Some(s);
             self.keyed_at = now;
             self.last_unkey = 0;
             self.limit_id = 0;
+        } else if rf.key_pending() {
+            // The board's key sequence runs over passes: the core keeps the transmission, and the
+            // key goes on at the next pass (poll_relays), or is given up (fw's F2).
+            self.key_wait = Some(s);
         } else {
             tx.unkeyed();
         }
@@ -991,7 +1053,7 @@ impl KeyPath {
         // Stale packets (B11.6a): a discarded packet has no effect, the keyed timeout runs on,
         // except that a 0 of the request the radio is keyed by releases it (reason 1, arm kept).
         // A key waiting under A3.9a item 3 (relays settling) counts as keyed here too.
-        let keyed_by = match self.source.or(self.relay_wait) {
+        let keyed_by = match self.source.or(self.relay_wait).or(self.key_wait) {
             Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
             Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
             _ => None,
@@ -1316,6 +1378,13 @@ impl KeyPath {
         }
         self.atu_ended();
         self.cancel_relay_wait();
+        // A key under way: TxCore::drop has unkeyed the board already (the core held the
+        // transmission), so only the relays and the wait are left to end (fw's F2).
+        if self.key_wait.take().is_some()
+            && let Some(r) = self.relays.as_mut()
+        {
+            r.not_keyed();
+        }
         if self.source.is_some() {
             self.relays_unkey();
         }
@@ -1389,16 +1458,28 @@ mod tests {
         timings: std::vec::Vec<(usize, Option<crate::relays::Timing>)>,
         /// Each pass's unkey poll: the time and the forward power given (F3).
         unkey_polls: std::vec::Vec<(u64, Option<u32>)>,
+        /// How many more keys answer "under way" (fw's F2), and whether one is.
+        pending: u32,
+        under_way: bool,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
             self.log.push("unkey");
+            self.under_way = false;
         }
     }
     impl Keyer for Rf {
         fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
             self.log.push("key");
+            self.under_way = self.pending > 0;
+            if self.under_way {
+                self.pending -= 1;
+                return false;
+            }
             true
+        }
+        fn key_pending(&self) -> bool {
+            self.under_way
         }
         fn cw_element(&mut self, on: bool) {
             self.log.push(if on { "on" } else { "off" });
@@ -1527,6 +1608,61 @@ mod tests {
         k.on_high_priority(ptt(true), 150, &mut tx, &ctx(), &mut rf);
         assert!(k.keyed().is_none());
         assert_eq!(rf.log.len(), 2);
+    }
+
+    #[test]
+    fn a_key_under_way_goes_on_at_the_next_pass_with_bit_0_clear_meanwhile_f2() {
+        // fw's F2: the board's key sequence settles over passes; the edge is kept, the core holds
+        // the transmission, and the next pass keys it with a new permit.
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 2;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.tx_state() & 1, 0, "not keyed yet");
+        assert!(k.keyed().is_none() && tx.keyed().is_some(), "the core holds the transmission");
+        assert!(!k.poll_relays(2, &mut tx, &ctx(), &mut rf), "still under way: TX_STATE unchanged");
+        assert_eq!(k.tx_state() & 1, 0);
+        assert!(k.poll_relays(4, &mut tx, &ctx(), &mut rf), "keyed at the third key call");
+        assert_eq!(k.tx_state() & 0xF01, 0x101);
+        assert_eq!(rf.log, ["key", "key", "key"]);
+        // Keyed now: a pass asks nothing more of the board.
+        k.poll_relays(6, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log.len(), 3);
+        // The release unkeys as for any key.
+        k.on_high_priority(ptt(false), 8, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log, ["key", "key", "key", "unkey"]);
+    }
+
+    #[test]
+    fn a_key_under_way_is_given_up_at_a_release_a_refusal_or_a_drop_and_the_board_unkeys_f2() {
+        // Released while under way: the next pass gives it up; the board unkeys, the core too.
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 5;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(ptt(false), 2, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(4, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log, ["key", "unkey"]);
+        assert!(k.keyed().is_none() && tx.keyed().is_none());
+        assert_eq!(k.tx_state() & 1, 0);
+        k.poll_relays(6, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log.len(), 2, "given up once, nothing after");
+        // The key rule fails while under way (here the frequency leaves the ranges): given up.
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 5;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        let mut bad = ctx();
+        bad.freq_in_range = false;
+        k.poll_relays(2, &mut tx, &bad, &mut rf);
+        assert_eq!(rf.log, ["key", "unkey"]);
+        assert!(tx.keyed().is_none());
+        // A drop while under way: the core unkeys the board (TxCore::drop), the wait ends.
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 5;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        tx.drop(crate::tx::DropReason::HostDisarm, &mut rf);
+        k.arm_dropped();
+        assert_eq!(rf.log, ["key", "unkey"]);
+        k.poll_relays(2, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.log.len(), 2, "nothing more after the drop");
     }
 
     #[test]

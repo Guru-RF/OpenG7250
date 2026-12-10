@@ -232,6 +232,14 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   and PB14 high (`pa_dac::write_bias`, its one caller), recorded in `safe::DAC_BIAS_LAST` before
   the result is looked at; a failed write stops the key (run_key unkeys: the 0s written back).
   Reached only with complete pin facts: never in a release or measurement build.
+- The key sequence over passes (fw's F2 on 70b03154, fw-m2's B-2; as the unkey since F3):
+  `keyseq::KeyRun` takes the checks, `pins_out`, `BiasAndChainA` and `TrAndRxAttenuator` at once
+  and the rest once the settle (`key_settle_us`) has passed, at a later pass; the net task never
+  spins, so it reads port 1027 (B2.3, 0054) and the other tasks run. `Keyer::key_pending` tells
+  the key path; it keeps the edge (`key_wait`), the core keeping the transmission, `TX_STATE`
+  bit 0 clear, and at each pass (`poll_relays`) asks the core again (the request still asserted,
+  the key rule holding) and the board goes on; a release, a refusal, an unkey or a drop gives it
+  up and the board unkeys at once (RF never came on). `run_key` is `KeyRun` at once.
 - The A3.9a key steps (S2-6; coordinator, 10 Dec), for every build, reached only with complete
   pin facts (`keyseq::IN_FORCE`; a release's and a measurement build's are incomplete, so
   `run_key` takes no step and nothing moves): `BiasAndChainA` writes the bias channels 0 while

@@ -174,10 +174,10 @@ fn only_the_key_path_calls_the_rf_hooks() {
     // and atu_recall do not; they are called only by g7250_safety::keypath, between a successful
     // key and the unkey (atu_recall at the key, after the permit). drive_level (M4 S2-3) is given
     // just before a key, after the permit, and at every keyed pass; relay_state (S2-5) when the
-    // key path commands the relays; key_timing (S2-4) just before a key, after the permit; unkey_poll (F3) at every pass. Any other caller would bypass
+    // key path commands the relays; key_timing (S2-4) just before a key, after the permit; unkey_poll (F3) at every pass; key_pending (fw's F2) after a key that answered false. Any other caller would bypass
     // the key path. Every method of the Keyer trait is in the list, so a new hook cannot go
     // unscanned (fw-m2's audit of bc2f62f, A5).
-    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll"];
+    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll", "key_pending"];
     let keypath = std::fs::read_to_string(firmware_root().join("crates/safety/src/keypath.rs")).unwrap();
     let start = keypath.find("pub trait Keyer").expect("the Keyer trait");
     let body = &keypath[start..start + keypath[start..].find("\n}\n").expect("the end of the Keyer trait")];
@@ -1048,8 +1048,8 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
     let key = main_rs.find("fnkey(&mutself,permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
     let body = &main_rs[key..];
-    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
-    let run = body.find("run_key(").expect("the key sequence");
+    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).set(g7250_safety::keyseq::KeyRun::new()));ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}safe::reassert();returnfalse;}").expect("the identity check in BoardRf::key");
+    let run = body.find("run.start(&g7250_safety::keyseq::IN_FORCE,").expect("the key sequence");
     assert!(check < run, "the identity is checked before the key sequence");
     assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 2, "read by the key path and by relay_state");
     // Gate review 32, W1: relay_state writes chain A's simulated frame (SPI1 and PA11) only after
@@ -1089,7 +1089,7 @@ fn release_and_measurement_builds_keep_both_main_rs_locks_only_emu_keys_replaces
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]const_:()=assert!(EMU_KEYS_KEY_PATH_CHECKS_IDENTITY&&g7250_safety::freeze::build_holds_its_part()&&g7250_safety::keyseq::IN_FORCE.complete(),"), "emu-keys's own assertion");
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]constEMU_KEYS_KEY_PATH_CHECKS_IDENTITY:bool=true;"));
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word())"), "and the check it names is in BoardRf::key");
-    assert!(main_rs.contains("g7250_safety::keyseq::run_key(&g7250_safety::keyseq::IN_FORCE,"), "the board keys with the facts in force");
+    assert!(main_rs.contains("run.start(&g7250_safety::keyseq::IN_FORCE,timing.as_ref(),&mutBoardSequence,"), "the board keys with the facts in force");
     // fw-m2's N2: the HIS's RX-attenuator fact cannot land while TrAndRxAttenuator writes no chain B
     // frame (an unconditional assertion, in every build).
     let at = main_rs.find("const_:()=assert!(g7250_safety::keyseq::FACTS.rx_attenuator_tx.is_none(),").expect("the N2 assertion");

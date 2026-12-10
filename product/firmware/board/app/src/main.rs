@@ -185,6 +185,10 @@ pub fn take_bias_zero_failed() -> bool {
     BIAS_ZERO_FAILED.swap(false, core::sync::atomic::Ordering::Relaxed)
 }
 
+/// The key sequence under way, carried over passes (keyseq::KeyRun; fw's F2 on 70b03154).
+static KEY_RUN: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::keyseq::KeyRun>> =
+    cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::keyseq::KeyRun::new()));
+
 /// The transmit bias of the key in progress (KeyPermit::bias, P-PWR-5), set by BoardRf::key before
 /// the key sequence, written at its BiasAndChainA step (M4 S2-6). It keeps the last permit's codes
 /// after the unkey (fw-m2's review of f6dee213, B-1): only a key's BiasAndChainA reads it, and
@@ -287,13 +291,9 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
             // t_settle from the last relay change, the bias settle inside it (keyseq::key_settle_us,
             // within B10.5's bound: run_key checked). A bounded wait in the net task; interrupts
             // stay enabled (DRDY, the TX path check).
-            KeyStep::Settle => {
-                let Some(t) = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get()) else { return false };
-                let Some(us) = g7250_safety::keyseq::key_settle_us(&IN_FORCE, &t) else { return false };
-                let end = Instant::now() + embassy_time::Duration::from_micros(us);
-                while Instant::now() < end {}
-                true
-            }
+            // The settle has passed by the time this step is taken: keyseq::KeyRun waits it over
+            // passes, never in a spin (fw's F2), so the net task reads port 1027 meanwhile.
+            KeyStep::Settle => true,
             KeyStep::Send => fpga_step(FpgaStep::Send),
             KeyStep::RfDelay => fpga_step(FpgaStep::RfDelay),
             KeyStep::Rf => {
@@ -386,6 +386,9 @@ impl RfActuator for BoardRf {
         // safe state and clearing PINS_OUT) once RF is gone, judged at each pass by unkey_poll
         // with the relays' timing (keyseq::UnkeyRun; fw-m2's F3). Without an RF step since the
         // last unkey (every unkey in this build) the whole sequence runs at once, as before.
+        // A key sequence under way is given up first (fw's F2): RF never came on, so the unkey
+        // below runs whole, at once.
+        cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).set(g7250_safety::keyseq::KeyRun::new()));
         let rf_was_on = drive_writer(|w| w.rf_reached());
         let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
         // RF off that did not reach the FPGA while RF was on: INTERNAL_ERROR, and the run tries it
@@ -417,6 +420,7 @@ impl Keyer for BoardRf {
         // update). Absent: nothing keys, the safe state is re-applied, and the log says why.
         #[cfg(feature = "emu-keys")]
         if !g7250_safety::emu_keys::may_key(emu_keys::identity_word()) {
+            cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).set(g7250_safety::keyseq::KeyRun::new()));
             if emu_keys::note_not_keyed() {
                 println!("app: TEST {}", g7250_safety::emu_keys::NOT_KEYED);
             }
@@ -427,11 +431,35 @@ impl Keyer for BoardRf {
         cortex_m::interrupt::free(|cs| KEY_BIAS.borrow(cs).set(permit.bias()));
         let latched = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().may_key());
         let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
-        let keyed = latched && g7250_safety::keyseq::run_key(&g7250_safety::keyseq::IN_FORCE, timing.as_ref(), &mut BoardSequence).is_ok();
-        if !keyed {
-            safe::reassert();
+        // The key sequence over passes (keyseq::KeyRun; fw's F2): started here, or gone on with
+        // while its settle runs (the key path calls again at each pass with a new permit).
+        let mut run = cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get());
+        let was_pending = run.pending();
+        let out = if latched {
+            run.start(&g7250_safety::keyseq::IN_FORCE, timing.as_ref(), &mut BoardSequence, Instant::now().as_micros())
+        } else {
+            // Chain A no longer holds the TX frame: a run under way is given up (the key path then
+            // unkeys); a new key takes nothing.
+            run.abandon();
+            Err(g7250_safety::keyseq::KeyStop::FactsPending)
+        };
+        cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).set(run));
+        match out {
+            Ok(g7250_safety::keyseq::KeyProgress::Keyed) => true,
+            // Under way: pins out, the T/R elements in TX, no RF; nothing re-applied.
+            Ok(g7250_safety::keyseq::KeyProgress::Pending) => false,
+            // Not keyed: the safe state is re-applied, as before, unless a run was under way, whose
+            // unkey (the key path's, at once: no RF step) puts every pin back in order.
+            Err(_) => {
+                if !was_pending {
+                    safe::reassert();
+                }
+                false
+            }
         }
-        keyed
+    }
+    fn key_pending(&self) -> bool {
+        cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get().pending())
     }
     /// The CW waveform goes through the DUC on the FPGA bus, which stays closed (fpga_gate):
     /// nothing to write. Never called, since `key` never reports keyed.

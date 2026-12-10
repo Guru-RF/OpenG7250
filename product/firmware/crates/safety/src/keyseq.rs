@@ -626,21 +626,92 @@ pub enum KeyStop {
 /// or with a key latency over B10.5's bound once the bias settle time joins it
 /// ([`within_key_latency`]), nothing at all either (M4 S2-4).
 pub fn run_key(facts: &PinFacts, timing: Option<&crate::relays::Timing>, a: &mut impl SeqActuator) -> Result<(), KeyStop> {
-    let Some(t) = timing else { return Err(KeyStop::FactsPending) };
-    if !facts.complete() {
-        return Err(KeyStop::FactsPending);
+    let mut run = KeyRun::new();
+    match run.start(facts, timing, a, 0)? {
+        KeyProgress::Keyed => Ok(()),
+        // At once: the settle taken as over (the host tests' actuators wait nothing).
+        KeyProgress::Pending => run.poll(a, u64::MAX).map(|_| ()),
     }
-    if !within_key_latency(facts, t) {
-        return Err(KeyStop::LatencyOver);
+}
+
+/// Where a key sequence carried over passes stands ([`KeyRun`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProgress {
+    /// The settle is running: the key goes on at a later pass.
+    Pending,
+    /// Every step taken: the PA is keyed.
+    Keyed,
+}
+
+/// The key sequence carried over passes (fw's F2 on 70b03154, fw-m2's B-2; as [`UnkeyRun`] since
+/// F3): [`KeyRun::start`] takes the checks of [`run_key`], `pins_out`, `BiasAndChainA` and
+/// `TrAndRxAttenuator`, and notes when the settle ends ([`key_settle_us`] from now); each later
+/// [`KeyRun::poll`] answers `Pending` until then, and then takes `Settle`, `Send`, `RfDelay` and
+/// `Rf`. The net task never spins on it, so it reads port 1027 and every other task runs (B2.3,
+/// 0054). A failed step unkeys at once (`run_unkey`), as in [`run_key`]. A key that is given up
+/// while pending ([`KeyRun::abandon`]) leaves its caller to unkey: RF never came on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyRun {
+    settle_end_us: Option<u64>,
+}
+
+impl KeyRun {
+    pub const fn new() -> Self {
+        Self { settle_end_us: None }
     }
-    a.pins_out();
-    for s in KEY_ORDER {
-        if !a.key_step(s) {
-            run_unkey(a);
-            return Err(KeyStop::Step(s));
+
+    /// A key sequence is under way: its settle has not ended yet.
+    pub const fn pending(&self) -> bool {
+        self.settle_end_us.is_some()
+    }
+
+    /// A key at `now_us`: while one is pending, it goes on ([`KeyRun::poll`]); else the checks of
+    /// [`run_key`] (nothing at all when they fail), then the first two steps, and the settle's end.
+    pub fn start(&mut self, facts: &PinFacts, timing: Option<&crate::relays::Timing>, a: &mut impl SeqActuator, now_us: u64) -> Result<KeyProgress, KeyStop> {
+        if self.pending() {
+            return self.poll(a, now_us);
         }
+        let Some(t) = timing else { return Err(KeyStop::FactsPending) };
+        if !facts.complete() {
+            return Err(KeyStop::FactsPending);
+        }
+        if !within_key_latency(facts, t) {
+            return Err(KeyStop::LatencyOver);
+        }
+        let Some(settle) = key_settle_us(facts, t) else { return Err(KeyStop::FactsPending) };
+        a.pins_out();
+        for s in [KeyStep::BiasAndChainA, KeyStep::TrAndRxAttenuator] {
+            if !a.key_step(s) {
+                run_unkey(a);
+                return Err(KeyStop::Step(s));
+            }
+        }
+        self.settle_end_us = Some(now_us.saturating_add(settle));
+        self.poll(a, now_us)
     }
-    Ok(())
+
+    /// A pass at `now_us` of a pending key: `Pending` before the settle's end; then the remaining
+    /// steps, `Keyed`, or a failed step's unkey. Not pending: `Err(FactsPending)`, nothing taken.
+    pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64) -> Result<KeyProgress, KeyStop> {
+        let Some(end) = self.settle_end_us else { return Err(KeyStop::FactsPending) };
+        if now_us < end {
+            return Ok(KeyProgress::Pending);
+        }
+        self.settle_end_us = None;
+        for s in [KeyStep::Settle, KeyStep::Send, KeyStep::RfDelay, KeyStep::Rf] {
+            if !a.key_step(s) {
+                run_unkey(a);
+                return Err(KeyStop::Step(s));
+            }
+        }
+        Ok(KeyProgress::Keyed)
+    }
+
+    /// Give a pending key up (its request ended, the key rule failed, an unkey or a drop came):
+    /// nothing more is taken; the caller unkeys (RF never came on, so at once).
+    pub fn abandon(&mut self) {
+        self.settle_end_us = None;
+    }
 }
 
 /// Run the unkey sequence: every step of [`UNKEY_ORDER`] in order, then `pins_back`.
@@ -1610,6 +1681,64 @@ mod tests {
         assert!(!l.may_key());
         assert_eq!(l.on_state(PathState::Tx(1), &bits), None);
         assert!(!l.may_key());
+    }
+
+    #[test]
+    fn a_key_run_settles_over_passes_never_in_a_spin_and_keeps_run_keys_order_f2() {
+        // fw's F2: the first two steps at once, then Pending until t_settle (or the bias settle,
+        // the longer) has passed, then the rest; the steps' order is run_key's.
+        let f = known();
+        let t = timing(10_000, 20_000);
+        let settle = key_settle_us(&f, &t).unwrap();
+        let mut a = Rec::default();
+        let mut r = KeyRun::new();
+        assert!(!r.pending());
+        assert_eq!(r.start(&f, Some(&t), &mut a, 1_000), Ok(KeyProgress::Pending));
+        assert!(r.pending());
+        assert_eq!(a.log, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator"]);
+        // Passes before the settle's end take nothing.
+        assert_eq!(r.poll(&mut a, 1_000 + settle - 1), Ok(KeyProgress::Pending));
+        assert_eq!(r.start(&f, Some(&t), &mut a, 1_000 + settle - 1), Ok(KeyProgress::Pending), "a key while pending goes on, nothing new");
+        assert_eq!(a.log.len(), 3);
+        assert_eq!(r.poll(&mut a, 1_000 + settle), Ok(KeyProgress::Keyed));
+        assert!(!r.pending());
+        let order: std::vec::Vec<std::string::String> = KEY_ORDER.iter().map(|s| std::format!("{s:?}")).collect();
+        assert_eq!(a.log[1..], order[..], "run_key's order");
+        // Not pending: poll takes nothing.
+        assert_eq!(r.poll(&mut a, u64::MAX), Err(KeyStop::FactsPending));
+        assert_eq!(a.log.len(), 7);
+    }
+
+    #[test]
+    fn a_key_run_unkeys_at_a_failed_step_and_abandon_leaves_the_unkey_to_the_caller_f2() {
+        let f = known();
+        let t = timing(10_000, 20_000);
+        // A step that fails after the settle: the whole unkey at once.
+        let mut a = Rec { fail_at: Some(KeyStep::Send), ..Default::default() };
+        let mut r = KeyRun::new();
+        assert_eq!(r.start(&f, Some(&t), &mut a, 0), Ok(KeyProgress::Pending));
+        assert_eq!(r.poll(&mut a, u64::MAX), Err(KeyStop::Step(KeyStep::Send)));
+        assert_eq!(a.log.last().map(|s| s.as_str()), Some("pins_back"));
+        assert!(!r.pending());
+        // A step that fails before the settle: the same, no pending run left.
+        let mut a = Rec { fail_at: Some(KeyStep::TrAndRxAttenuator), ..Default::default() };
+        let mut r = KeyRun::new();
+        assert_eq!(r.start(&f, Some(&t), &mut a, 0), Err(KeyStop::Step(KeyStep::TrAndRxAttenuator)));
+        assert!(!r.pending());
+        assert_eq!(a.log.last().map(|s| s.as_str()), Some("pins_back"));
+        // Given up while pending: nothing more is taken; the caller's unkey follows.
+        let mut a = Rec::default();
+        let mut r = KeyRun::new();
+        r.start(&f, Some(&t), &mut a, 0).unwrap();
+        r.abandon();
+        assert!(!r.pending());
+        assert_eq!(r.poll(&mut a, u64::MAX), Err(KeyStop::FactsPending));
+        assert_eq!(a.log, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator"]);
+        // The checks fail: nothing at all, as run_key.
+        let mut a = Rec::default();
+        assert_eq!(KeyRun::new().start(&FACTS, Some(&t), &mut a, 0), Err(KeyStop::FactsPending));
+        assert_eq!(KeyRun::new().start(&f, None, &mut a, 0), Err(KeyStop::FactsPending));
+        assert!(a.log.is_empty());
     }
 
     #[test]
