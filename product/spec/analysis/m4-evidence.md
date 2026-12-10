@@ -165,9 +165,15 @@ values do; never for item 2, which needs a release build on the radio after 0093
 named here with: the fw commit, the `emu-keys` feature, the simulated values used (board values
 and HIS pin facts), and that a release build differs only by the feature.
 
-| Run | fw commit | Simulated values | Tests | Result |
-|---|---|---|---|---|
-| — | none yet | — | — | — |
+One row per run, filled from the run's report (Annex P "Emulator test builds": commit, feature,
+simulated values, and that a release build differs only by the feature):
+
+| Run (date, counted or not) | Image: fw commit, feature | Simulated values: tb table commit; pin facts fw commit | Bench (tb) and emulator (emu) commits | Rows judged | Result (pass, part, fail, skip per row) | Evidence for | Not evidence for |
+|---|---|---|---|---|---|---|---|
+| — | none yet | — | — | — | — | 0109 item 1 (the keyed emulator tests) | 0109 item 2; any value measured on the radio; the release build's own key path on the radio |
+
+A release build differs from the run's image only by the `emu-keys` feature: each row states it,
+or names what else differs.
 
 Simulated values of the `emu-keys` build. The Annex P values are tb's table of simulated values
 of the reference model, shared with this build (tb/v1.1 c11b2b6; fw-m3's build values checked
