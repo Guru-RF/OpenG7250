@@ -199,6 +199,25 @@ fn only_the_key_path_calls_the_rf_hooks() {
 }
 
 #[test]
+fn the_ctrl_link_usart_is_never_named_so_the_link_stays_silent_and_idle_his_70() {
+    // [HIS] HIS 70 (decision 0023; ON8ST's V2.0.1 check: the way back to stock needs it): the
+    // Main must not transmit on USART2 (PD5 TX, PD6 RX, AF7, the CTRL cable to the Control) and
+    // must keep PD5 at the idle level or high-impedance. No code of the app, the boot stage or
+    // the crates names USART2, its clock select or its pins, so nothing enables, configures or
+    // writes it, and no pin of the link is taken; PD5 is set only by the safe state's rule (an
+    // input with pull-up, safe_state.rs pd5_is_never_driven_low), which names it as (D, 5).
+    const WORDS: &[&str] = &["USART2", "usart2", "Usart2", "usart234578", "Usart234578", "PD5", "PD6"];
+    let mut seen = 0;
+    for (f, code) in code_lines() {
+        seen += 1;
+        for w in WORDS {
+            assert!(!code.contains(w), "{} names {w}: {code}", f.display());
+        }
+    }
+    assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+}
+
+#[test]
 fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     // docs/tx-lock-audit.md: the RF control pins of [HIS] HIS 85 (ports A, C, D, F, G, H and
     // B14) are written only by board/common/src/safe.rs, at their safe-state levels; the RF
@@ -734,6 +753,22 @@ fn link_local_answers_only_after_its_probe_and_announcements_t_a1_71() {
     let start = run.find("configure(&mutchip,mac,start_cfg,&mutclaim).await").expect("the start-up configure");
     assert!(start < run.find("crate::p2::P2::open(&mutchip)").expect("the first P2 open"));
     assert!(start < run.find("chip.udp_open(SOCK_MGMT,m::PORT)").expect("the first management open"));
+    // fw-m2's N1 on 1264299c: configure is called at start-up and at three more sites (Set IP,
+    // SET_CONFIG's network change, the C-4 fall-back); each of those closes every socket first
+    // and opens P2 and the management port only after configure (with its claim) returns.
+    let sites: Vec<usize> = run.match_indices("configure(&mutchip,mac,").map(|(i, _)| i).collect();
+    assert_eq!(sites.len(), 4, "start-up and three re-addressings");
+    assert_eq!(sites[0], start, "the first is the start-up one");
+    let reopen = "ifcrate::p2::P2::open(&mutchip).is_err()||chip.udp_open(SOCK_MGMT,m::PORT).is_err(){";
+    for (k, &at) in sites.iter().enumerate().skip(1) {
+        let before = &run[sites[k - 1]..at];
+        let close = before.rfind("close_all(&mutchip).await;").expect("close_all before the re-addressing");
+        assert!(!before[close..].contains("P2::open(") && !before[close..].contains("udp_open(SOCK_MGMT,m::PORT)"), "site {k}: nothing reopened between close_all and configure");
+        let end = sites.get(k + 1).copied().unwrap_or(run.len());
+        let after = &run[at..end];
+        let open = after.find(reopen).expect("the reopen after configure");
+        assert!(!after[..open].contains("P2::open(") && !after[..open].contains("udp_open(SOCK_MGMT,m::PORT)"), "site {k}: the reopen is the first open after configure");
+    }
 }
 
 /// T-A1-38: a commanded reset or a SET_CONFIG while armed unkeys and drops the arm before the
