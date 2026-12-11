@@ -254,6 +254,29 @@ fn pc2_pa8_pc8_and_ph13_stay_at_their_reset_state_and_fpga_command_0x0b_is_never
 }
 
 #[test]
+fn only_the_session_start_the_first_general_and_the_catch_up_touch_the_unasked_record_t_b4_07() {
+    // T-B4-07 (B4.4 item 2): the unasked record goes once per session, also when the host's
+    // CAP_REQUEST was answered less than 1 s before the start: the CAP_REQUEST answer (regport's
+    // route and send_regs) never touches the unasked record's limiter, whose spacing counts only
+    // its own records. In p2.rs the unasked record is reached only by these calls (the session
+    // start, the first General's mark, the per-tick parts, the catch-up and the pending check).
+    let p2 = board_code("app/src/p2.rs");
+    let mut calls: Vec<String> = p2
+        .match_indices("self.unasked.")
+        .map(|(i, _)| p2[i + "self.unasked.".len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect())
+        .collect();
+    calls.sort();
+    calls.dedup();
+    assert_eq!(calls, ["catch_up", "mark_due", "pending", "session_started", "tick"], "the unasked record's callers");
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("unasked") && path.contains("board/") {
+            assert!(path.ends_with("board/app/src/p2.rs"), "{} names the unasked record: {code}", f.display());
+        }
+    }
+}
+
+#[test]
 fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     // docs/tx-lock-audit.md: the RF control pins of [HIS] HIS 85 (ports A, C, D, F, G, H and
     // B14) are written only by board/common/src/safe.rs, at their safe-state levels; the RF
