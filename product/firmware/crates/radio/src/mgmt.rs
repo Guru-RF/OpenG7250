@@ -32,6 +32,8 @@ const CHALLENGE_MS: u64 = 10_000;
 pub const FIRST_SECRET_WINDOW_MS: u64 = 300_000;
 const AUTH_FAIL_WINDOW_MS: u64 = 10_000;
 const AUTH_FAIL_LIMIT: u8 = 5;
+/// A1.10 (spec 93c8f569): at least 16 addresses tracked for the failure limit.
+const AUTH_FAIL_HOSTS: usize = 16;
 
 /// `GET_STATS` counters (Table M-1: name, u64): first those of Table M-6 in its order, every one
 /// also at 0 (0074), then this firmware's own.
@@ -460,18 +462,53 @@ struct Challenge {
     at_ms: u64,
 }
 
+/// The authentication failures of one source address: the times of its last
+/// `AUTH_FAIL_LIMIT`, oldest first (`count` of them are real, up to the limit).
 #[derive(Clone, Copy)]
 struct AuthFail {
     ip: [u8; 4],
     count: u8,
-    last_ms: u64,
+    at_ms: [u64; AUTH_FAIL_LIMIT as usize],
+}
+
+impl AuthFail {
+    const fn new(ip: [u8; 4]) -> Self {
+        AuthFail { ip, count: 0, at_ms: [0; AUTH_FAIL_LIMIT as usize] }
+    }
+
+    fn last_ms(&self) -> u64 {
+        self.at_ms[AUTH_FAIL_LIMIT as usize - 1]
+    }
+
+    /// Under 34: its last five failures within 10 s, and less than 10 s since the last. A time
+    /// that steps back reads as within the window (T-A1-85).
+    fn limited(&self, now: u64) -> bool {
+        self.count >= AUTH_FAIL_LIMIT && self.last_ms().saturating_sub(self.at_ms[0]) < AUTH_FAIL_WINDOW_MS && now.saturating_sub(self.last_ms()) < AUTH_FAIL_WINDOW_MS
+    }
+
+    /// No failure in the last 10 s: it can neither hold a 34 nor be part of five within 10 s
+    /// with a next one, so its entry is free for another address.
+    fn quiet(&self, now: u64) -> bool {
+        self.count == 0 || now.saturating_sub(self.last_ms()) >= AUTH_FAIL_WINDOW_MS
+    }
+
+    fn push(&mut self, now: u64) {
+        self.at_ms.rotate_left(1);
+        self.at_ms[AUTH_FAIL_LIMIT as usize - 1] = now;
+        self.count = (self.count + 1).min(AUTH_FAIL_LIMIT);
+    }
 }
 
 /// The management server; `W` is the memory of its log ring (the board: RAM kept over a reset).
 pub struct Server<W = [u64; logring::WORDS]> {
     repeat: [Option<Stored>; HOSTS],
     challenges: [Option<Challenge>; HOSTS],
-    fails: [Option<AuthFail>; HOSTS],
+    /// A1.10 (spec 93c8f569): the failures of the tracked addresses; an entry is taken over only
+    /// when free (`AuthFail::quiet`), so one under 34 is never evicted while its 34 holds.
+    fails: [Option<AuthFail>; AUTH_FAIL_HOSTS],
+    /// The one shared entry of the untracked addresses (its `ip` unused): their failures while
+    /// no entry is free.
+    fails_shared: AuthFail,
     per_source: RateLimit<16>,
     identify_all: RateLimit<1>,
     identify_off_subnet: RateLimit<1>,
@@ -574,7 +611,8 @@ impl<W: logring::Words> Server<W> {
         unsafe {
             addr_of_mut!((*p).repeat).write([None; HOSTS]);
             addr_of_mut!((*p).challenges).write([None; HOSTS]);
-            addr_of_mut!((*p).fails).write([None; HOSTS]);
+            addr_of_mut!((*p).fails).write([None; AUTH_FAIL_HOSTS]);
+            addr_of_mut!((*p).fails_shared).write(AuthFail::new([0; 4]));
             addr_of_mut!((*p).per_source).write(RateLimit::new(20, 100));
             addr_of_mut!((*p).identify_all).write(RateLimit::new(u16::MAX, 50));
             addr_of_mut!((*p).identify_off_subnet).write(RateLimit::new(u16::MAX, 10));
@@ -658,7 +696,7 @@ impl<W: logring::Words> Server<W> {
     /// pattern names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_command: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, #[cfg(feature = "measurement")] rf_path_state: _, #[cfg(feature = "measurement")] atu_latches: _, used_challenge: _, effects: _, log: _ } = s;
+        let Server { repeat: _, challenges: _, fails: _, fails_shared: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_command: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, #[cfg(feature = "measurement")] rf_path_state: _, #[cfg(feature = "measurement")] atu_latches: _, used_challenge: _, effects: _, log: _ } = s;
     }
 
     /// Every pass (0125): the test state of `RF_PATH_TEST` ends 2 s after its last request. True
@@ -757,18 +795,34 @@ impl<W: logring::Words> Server<W> {
         best
     }
 
+    /// A1.10: 34 after 5 failures from one address within 10 s (its last five, the newest less
+    /// than 10 s after the oldest), until 10 s have passed without a failure from it. An address
+    /// with no entry is under the shared entry's 34: 5 failures of untracked addresses within
+    /// 10 s put every untracked address under 34 until 10 s pass without an untracked failure
+    /// (spec 93c8f569). A time that steps back reads as within the window (T-A1-85).
     fn auth_limited(&self, ip: [u8; 4], now: u64) -> bool {
-        self.fails.iter().flatten().any(|f| f.ip == ip && f.count >= AUTH_FAIL_LIMIT && now.saturating_sub(f.last_ms) < AUTH_FAIL_WINDOW_MS)
+        match self.fails.iter().flatten().find(|f| f.ip == ip) {
+            Some(f) => f.limited(now),
+            None => self.fails_shared.limited(now),
+        }
     }
 
+    /// A failure from `ip`: to its entry; else to a free one (empty, or `AuthFail::quiet`), which
+    /// starts from the shared entry's failures (the address may have had some there, so it never
+    /// escapes a 34 by taking an entry, the shape of 13fca427's shared window); else, with no
+    /// entry free, to the shared entry (spec 93c8f569).
     fn auth_failed(&mut self, ip: [u8; 4], now: u64) {
         self.stats.mgmt_auth_failures += 1;
-        let i = Self::lru_slot(&self.fails, |f| f.ip == ip, |f| f.last_ms);
-        let f = match self.fails[i] {
-            Some(f) if f.ip == ip && now.saturating_sub(f.last_ms) < AUTH_FAIL_WINDOW_MS => AuthFail { ip, count: f.count.saturating_add(1), last_ms: now },
-            _ => AuthFail { ip, count: 1, last_ms: now },
+        let i = match self.fails.iter().position(|f| f.is_some_and(|f| f.ip == ip)) {
+            Some(i) => Some(i),
+            None => self.fails.iter().position(|f| f.is_none()).or_else(|| self.fails.iter().position(|f| f.is_some_and(|f| f.quiet(now)))).inspect(|&i| {
+                self.fails[i] = Some(AuthFail { ip, ..self.fails_shared });
+            }),
         };
-        self.fails[i] = Some(f);
+        match i {
+            Some(i) => self.fails[i].as_mut().unwrap().push(now),
+            None => self.fails_shared.push(now),
+        }
     }
 
     /// Handle one datagram from `src`; returns the reply length in `out`, or `None` for no reply.
@@ -809,10 +863,10 @@ impl<W: logring::Words> Server<W> {
         let cmd = req.command.unwrap();
         // 0125: any request but RF_PATH_TEST and the reads ends a test state, whatever its answer.
         #[cfg(feature = "measurement")]
-        if crate::rf_path_test::ends_test_state(cmd) {
-            if let Some(o) = ctx.rf_path.as_deref_mut() {
-                self.rf_path_state.end(o);
-            }
+        if crate::rf_path_test::ends_test_state(cmd)
+            && let Some(o) = ctx.rf_path.as_deref_mut()
+        {
+            self.rf_path_state.end(o);
         }
         // 0105, 0125: a release does not know SET_MEASUREMENT_FLAG nor RF_PATH_TEST: 16, as any
         // unknown command. Their handlers and state are in a measurement build only (feature

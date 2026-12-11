@@ -383,13 +383,14 @@ fn no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_the_first_pass_sends_n
     }
 }
 
-/// B11.7 (spec b7d6d47, which narrows f4f38b4): a ring overflow happens only while the reader
-/// runs, so whichever clear absorbs it (the key or unkey frame's, a frame write at a retune, the
-/// Idle path at a stop) it is an unintended loss: byte 30 bit [0] and rx_lost, as the packets the
-/// lost samples would have filled. The key frame's own pause, with the reader stopped, is the
-/// sequence's planned discard: the number skips at least once, without bit [0] (7421728).
+/// B11.7 (spec b7d6d47, which narrows f4f38b4): a ring overflow while DDC0 streams, absorbed by
+/// the key or unkey frame's clear or by a frame write at a retune, is an unintended loss: byte 30
+/// bit [0] and rx_lost, as the packets the lost samples would have filled. The key frame's own
+/// pause, with the reader stopped, is the sequence's planned discard: the number skips at least
+/// once, without bit [0] (7421728). Absorbed by a stop of DDC0 (the Idle path) it is no loss
+/// (spec d8a4468e): no bit [0], no rx_lost, and the resume skips nothing.
 #[test]
-fn a_ring_overflow_absorbed_by_any_clear_is_a_loss_the_key_frames_pause_alone_is_not_b7d6d47() {
+fn a_ring_overflow_absorbed_by_a_key_frame_or_retune_clear_is_a_loss_by_a_stop_none_b7d6d47_d8a4468e() {
     // At 192 kS/s (4 per DRDY) the ring holds 64 DRDYs: 74 without a pass drop 10 (40 samples).
     // Returns the number of the last packet sent before it.
     let overflow = |r: &mut Radio| -> u32 {
@@ -445,14 +446,24 @@ fn a_ring_overflow_absorbed_by_any_clear_is_a_loss_the_key_frames_pause_alone_is
     assert!(r.lost, "byte 30 bit [0] for the overflow");
     assert_eq!(r.d.rx_lost(), before + 1, "40 lost samples: one packet's worth");
 
-    // And absorbed by the stop's clear (the Idle path): a loss too.
+    // Absorbed by the stop's clear (the Idle path): no loss (B11.7, Table M-6 rx_lost; spec
+    // d8a4468e): no byte 30 bit [0] now or at the resume, no rx_lost, and the run after it
+    // starts its counter at 0 (B2.7) with nothing skipped.
     let mut r = streaming();
     overflow(&mut r);
     let before = r.d.rx_lost();
     r.cnc(A, CnC::HighPriority, &hp(false, W1));
     r.tick();
-    assert!(r.lost);
-    assert_eq!(r.d.rx_lost(), before + 1);
+    assert!(r.ring.is_empty());
+    assert!(!r.lost, "a stop is no loss: no byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), before, "and no rx_lost");
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    assert!(!r.lost, "nor at the resume");
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!(out[0].seq, 0, "the run after the stop starts at 0 (B2.7), nothing skipped");
+    assert_eq!(r.d.rx_lost(), before);
 
     // An overflow before the key sequence began and one after it (with the reader still running)
     // are both losses (spec b7d6d47, which replaces fw-m2's P1 split by the hold's mark): the key

@@ -658,10 +658,15 @@ fn board_code_and_block_at_read_strings_whole_d1() {
     assert_eq!(code, "fna(){letu=\"http://x{y\";log(\"twolines//kept\",\"q\\\"}\");end();}fnb(){later();}");
     let a = fn_body(&code, "fna(");
     assert!(a.ends_with("end();}") && !a.contains("later()"), "{a}");
-    // The board files hold no character literal '"', which would confuse the string tracking.
-    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs", "common/src/flash.rs"] {
+    // What code_of does not follow, refused in the board files it reads (fw-m2's D3 on
+    // dc502c27): a character literal '"', '{' or '}', a raw string r"..." or r#"..."#, and a block
+    // comment. None is there today; one added later fails here first.
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/main.rs", "app/src/once.rs", "common/src/flash.rs"] {
         let s = std::fs::read_to_string(firmware_root().join("board").join(f)).unwrap();
-        assert!(!s.contains("'\"'") && !s.contains("'\\\"'"), "{f}: a character literal '\"'");
+        for bad in ["'\"'", "'\\\"'", "'{'", "'}'", "r\"", "r#\"", "/*"] {
+            let hit = s.match_indices(bad).any(|(i, _)| !bad.starts_with('r') || !s[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+            assert!(!hit, "{f}: {bad} (code_of does not follow it)");
+        }
     }
 }
 
@@ -693,6 +698,65 @@ fn a_management_request_s_store_writes_come_before_its_reply_b2_3_t() {
     assert!(effects < reply && reply < sent, "effects, reply, then its time");
     assert_eq!(all.matches("server.take_effects()").count(), 1);
     assert_eq!(all.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,").count(), 1, "one management reply");
+}
+
+/// T-A1-71 (A1.11; 0048, 0049): after a successful probe the radio sends the announcements, and
+/// only then answers discovery and IDENTIFY on the link-local address (fw-m2's G4 on the A1 gap
+/// list). The probe and announcement timing is the host's (ipv4ll's t_a1_70 tests); the order is
+/// the board's: claim_link_local returns only from the claim's Claimed (after the last
+/// announcement, which has left the chip before the address is set) or from the unprobed path
+/// (T-A1-76), no socket opens inside it or inside configure, and the P2 and management sockets
+/// open only after it returns (relink; the start-up configure in run). Socket 0's other opens are
+/// pinned by D2's check.
+#[test]
+fn link_local_answers_only_after_its_probe_and_announcements_t_a1_71() {
+    let all = board_code("app/src/net.rs");
+    let claim = fn_body(&all, "asyncfnclaim_link_local(");
+    assert_eq!(claim.matches("returnc;").count(), 2, "two ways out of the claim");
+    let claimed = block_at(claim, claim.find("ipv4ll::Action::Claimed(c)=>{").expect("the claim's Claimed arm"));
+    let close = claimed.find("close_sent(chip,0).await;").expect("the last announcement has left");
+    let set = claimed.find("chip.set_ip(c.ip,c.mask,c.gateway)").expect("the address set");
+    let ret = claimed.find("returnc;").expect("returned from Claimed");
+    assert!(close < set && set < ret, "announced, address set, then returned");
+    let unprobed = block_at(claim, claim.find("ifletErr(e)=open{").expect("the unprobed path (T-A1-76)"));
+    assert!(unprobed.contains("unprobed(c.ip);") && unprobed.contains("returnc;"), "the unprobed path says so and returns");
+    let configure = fn_body(&all, "asyncfnconfigure(");
+    for (name, body) in [("claim_link_local", claim), ("configure", configure)] {
+        assert!(!body.contains("P2::open(") && !body.contains("udp_open(SOCK_MGMT,m::PORT)"), "{name} opens no P2 or management socket");
+    }
+    let close_mgmt = configure.find("close_sent(chip,SOCK_MGMT).await;").expect("the management socket closed before the claim");
+    assert!(close_mgmt < configure.find("claim_link_local(chip,claim).await").expect("configure's claim"));
+    let relink = fn_body(&all, "asyncfnrelink(");
+    let c = relink.find("claim_link_local(chip,claim).await").expect("relink's claim");
+    assert!(c < relink.find("crate::p2::P2::open(chip)").expect("relink's P2 open"));
+    assert!(c < relink.find("chip.udp_open(SOCK_MGMT,m::PORT)").expect("relink's management open"));
+    let run = fn_body(&all, "pubasyncfnrun(");
+    let start = run.find("configure(&mutchip,mac,start_cfg,&mutclaim).await").expect("the start-up configure");
+    assert!(start < run.find("crate::p2::P2::open(&mutchip)").expect("the first P2 open"));
+    assert!(start < run.find("chip.udp_open(SOCK_MGMT,m::PORT)").expect("the first management open"));
+}
+
+/// T-A1-38: a commanded reset or a SET_CONFIG while armed unkeys and drops the arm before the
+/// reply, and the pushes of that (TX_STATE from sync_tx_state, TX_ARM_STATE) leave before the
+/// reply: disarm_with flushes them, and one still within B9.4's 1 ms of the last event packet
+/// goes after a 1 ms wait, before the management reply's send.
+#[test]
+fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1_38() {
+    let p2 = board_code("app/src/p2.rs");
+    let disarm = fn_body(&p2, "pubfndisarm_with(");
+    let arm = disarm.find("self.event_batch.add(&[(regmap::addr::TX_ARM_STATE,").expect("TX_ARM_STATE pushed");
+    let state = disarm.find("self.sync_tx_state(chip,now);").expect("TX_STATE pushed");
+    let flush = disarm.find("self.flush_events(chip,now);").expect("disarm_with flushes");
+    assert!(arm < flush && state < flush, "both added, then flushed");
+    assert!(fn_body(&p2, "fnsync_tx_state(").contains("self.event_batch.add(&[(regmap::addr::TX_STATE,"), "sync_tx_state pushes TX_STATE");
+    assert!(fn_body(&p2, "pubfnflush_before_reply(").contains("self.flush_events(chip,now);"));
+    let net = board_code("app/src/net.rs");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,Instant::now().as_millis());").expect("the unkey before flash work");
+    let wait = run.find("ifp2.events_waiting(){Timer::after_millis(1).await;p2.flush_before_reply(&mutchip,Instant::now().as_millis());}").expect("the 1 ms wait and the flush");
+    let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
+    assert!(disarmed < wait && wait < reply, "unkey, its pushes, then the reply");
+    assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
 }
 
 /// B2.3-ad: the update trial's limit and the stager's abandonment are looked at in the pass before

@@ -1342,10 +1342,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 // ended here if a session runs (or a fault holds), whichever packet
                                 // started it in this pass.
                                 #[cfg(feature = "measurement")]
-                                if let Some(o) = rf_out.as_deref_mut() {
-                                    if server.rf_path_end_if(p2.session.running(), crate::fault::now().active(), o) {
-                                        println!("net: RF path test ended (session start or fault)");
-                                    }
+                                if let Some(o) = rf_out.as_deref_mut()
+                                    && server.rf_path_end_if(p2.session.running(), crate::fault::now().active(), o)
+                                {
+                                    println!("net: RF path test ended (session start or fault)");
                                 }
                                 p2.register_packet(&mut chip, from, &rx[..d.len], now)
                             }
@@ -1594,6 +1594,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // its cause (0104 point 2).
                     log_compactions(mgmt, server);
                     p2.sync_faults(&mut chip, Instant::now().as_millis());
+                    // T-A1-38: the pushes of an unkey (TX_STATE, TX_ARM_STATE) leave before the
+                    // reply; one still within B9.4's 1 ms of the last event packet goes after it.
+                    if p2.events_waiting() {
+                        Timer::after_millis(1).await;
+                        p2.flush_before_reply(&mut chip, Instant::now().as_millis());
+                    }
                     if let Some(n) = reply {
                         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                         if chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]).is_ok() {
