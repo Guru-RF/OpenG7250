@@ -766,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn every_tx_request_rejected_not_calibrated() {
+    fn every_tx_request_rejected_not_calibrated_t_b4_18() {
         let mut c = TxCore::new(7, &MEASURED);
         let mut rf = Rf::default();
         let v = c.token() ^ ARM_MAGIC;
@@ -784,6 +784,12 @@ mod tests {
         assert_eq!(b.write_tx_arm(vb, &ok_ctx(), &mut rf), ArmOutcome::Rejected(Refusal::Arm(ArmReject::TxNotImplemented)));
         assert_eq!((b.arm_state_reg() >> 8) & 0xFF, 11);
         assert!(!b.record_tx_bit4());
+        // T-B4-18: 11 precedes 12 with both failing (bit 1 clear and no complete set).
+        let mut both = TxCore::new(7, &MEASURED).not_implemented();
+        let vb = both.token() ^ ARM_MAGIC;
+        assert_eq!(both.write_tx_arm(vb, &ok_ctx(), &mut rf), ArmOutcome::Rejected(Refusal::Arm(ArmReject::TxNotImplemented)), "11 before 12");
+        assert_eq!((both.arm_state_reg() >> 8) & 0xFF, 11);
+        assert!(!both.record_tx_bit4());
         for s in [Source::Ptt, Source::Cwx, Source::Key, Source::Atu] {
             assert_eq!(c.tx_request(s, &key_ctx()).unwrap_err(), Refusal::NotCalibrated);
         }

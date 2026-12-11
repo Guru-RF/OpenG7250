@@ -338,6 +338,20 @@ mod tests {
     }
 
     #[test]
+    fn unused_bits_the_calibration_block_and_the_version_1_1_words_t_b4_10_t_b4_12() {
+        // T-B4-10: unused bits and entries are 0. T-B4-12: cap_version 1.1, cap_length 207, mgmt
+        // 0x1C530001, regmap_version 1.0; status_fill and clock_ref from the record itself.
+        let r = rec();
+        assert_eq!((r[0x01], r[0x02], r[0x03], r[0x52]), (0x0001_0001, 207, 0x0001_0000, 0x1C53_0001));
+        assert_eq!(r[0x20] >> 5, 0, "tx bits 5-31");
+        assert_eq!(r[0x53] >> 7, 0, "streams bits 7-31");
+        assert_eq!(r[0x54], 100, "link: 100 Mbit/s, nothing else");
+        assert_eq!(r[0xB9], crate::telemetry::STATUS_FILL, "status_fill");
+        assert_eq!(r[0xBA], 0, "clock_ref");
+        assert!(r[0x59..0xB9].iter().all(|&v| v == 0), "the cal_power block with no set");
+    }
+
+    #[test]
     fn bands_table_a3_0() {
         let r = rec();
         assert_eq!(r[0x21], 10);

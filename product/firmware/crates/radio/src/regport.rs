@@ -168,6 +168,12 @@ mod tests {
 
         /// One register packet through the dispatch and its route, as P2::register_packet does.
         fn register(&mut self, from: Addr, pairs: &[Pair], now: u64) -> (Option<bool>, Dest) {
+            let (owner, r) = self.register_on(from, pairs, now, true, 0);
+            (owner, r.dest)
+        }
+
+        /// [`Self::register`] with the link state given: the whole route.
+        fn register_on(&mut self, from: Addr, pairs: &[Pair], now: u64, link_ok: bool, link_status: u32) -> (Option<bool>, Route) {
             let mut p = std::vec![0u8, 0, 0, 1];
             for (a, v) in pairs {
                 p.extend_from_slice(&a.to_be_bytes());
@@ -175,8 +181,8 @@ mod tests {
             }
             let mut d = Dispatch { session: &self.session, subnet: &mut self.subnet, notices: &mut self.notices, regs: &mut self.regs, tx: &mut self.tx, rf: &mut Rf, path: &mut self.path, arm: ArmContext::default(), key: KeyContext::default(), busy: false };
             match d.receive(from, &p, now, |_| {}) {
-                Received::Handled { owner, ans } => (Some(owner), route(&self.session, &mut self.refused, &mut self.limits, owner, from, &ans, true, 0, now).dest),
-                _ => (None, Dest::Nothing),
+                Received::Handled { owner, ans } => (Some(owner), route(&self.session, &mut self.refused, &mut self.limits, owner, from, &ans, link_ok, link_status, now)),
+                _ => (None, Route { extra: None, dest: Dest::Nothing }),
             }
         }
 
@@ -191,6 +197,35 @@ mod tests {
             self.session.on_cnc(A, CnC::HighPriority, &hp, now, true);
             assert!(self.session.running() && self.session.owner() == Some(A));
         }
+    }
+
+    #[test]
+    fn a_cap_request_on_a_slow_link_gets_the_record_and_the_status_pair_under_their_limits_t_b4_16_t_b5_12() {
+        // T-B4-16, T-B5-12 (B5.8; B4.4): on a link that is not up at 100 Mbit/s a CAP_REQUEST is
+        // answered with the record and with LINK_STATUS and STREAM_STATUS; the status pair at
+        // most once per 100 ms per source and 10 per second in total. On a good link, no pair.
+        use crate::regmap::addr::{LINK_STATUS, STREAM_STATUS};
+        let slow = 10 | 1 << 24;
+        let pair = Some([(LINK_STATUS, slow), (STREAM_STATUS, SlowLinkAnswer::STREAM_STATUS)]);
+        let mut r = Radio::new();
+        let (_, at) = r.register_on(B, &[(CAP_REQUEST, 1)], 100, false, slow);
+        assert_eq!(at, Route { extra: pair, dest: Dest::Other(B) }, "the record and the pair");
+        let (_, at) = r.register_on(B, &[(CAP_REQUEST, 1)], 150, false, slow);
+        assert_eq!(at.extra, None, "50 ms later: no pair");
+        let (_, at) = r.register_on(B, &[(CAP_REQUEST, 1)], 1_201, false, slow);
+        assert_eq!(at, Route { extra: pair, dest: Dest::Other(B) }, "a second later: both again");
+        // Twelve other sources within one second: the pair at most 10 times in total.
+        let mut r = Radio::new();
+        let mut pairs = 0;
+        for k in 0..12u8 {
+            let (_, at) = r.register_on(([192, 168, 1, 100 + k], 40000), &[(CAP_REQUEST, 1)], 5_000 + 50 * k as u64, false, slow);
+            pairs += at.extra.is_some() as u32;
+        }
+        assert_eq!(pairs, 10, "10 per second in total");
+        // A good link: the record alone.
+        let mut r = Radio::new();
+        let (_, at) = r.register_on(B, &[(CAP_REQUEST, 1)], 100, true, 100);
+        assert_eq!(at, Route { extra: None, dest: Dest::Other(B) });
     }
 
     #[test]
