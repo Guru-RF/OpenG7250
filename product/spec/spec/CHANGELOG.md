@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A1.9 and T-A1-49 (on 976e69e1): an arm during a commanded reset's wait gets `IN_FAULT` over P2
+  once "RF while not keyed" has tripped (RF above its threshold after `t_blank`, A3.9a item 6),
+  as B10.2 item 3 orders `IN_FAULT` before `MAINTENANCE`; `MAINTENANCE` before that, and over
+  TCI throughout (part C order: item 5 before item 1) (tb on T-A1-49) (2026-12-12).
 - A1.12 item 1: the rules that join a set value to the build's board values are listed in full:
   beside 0119's P-SEN-3 rule, a set P-RF-2 `t_settle` keeps `t_rf_off` + `t_settle` at or below
   98.75 ms (Table P-1 P-RF-3) and `t_rf_off` + `t_settle` + 1.25 ms at or below the build's
