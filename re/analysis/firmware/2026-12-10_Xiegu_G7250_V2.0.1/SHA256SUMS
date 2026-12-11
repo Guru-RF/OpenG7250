@@ -1,0 +1,8 @@
+# Xiegu G7250 firmware V2.0.1 ("December 2026" per its guide), public, from the Xiegu download page
+# (https://xiegu.eu, the G7250 product page, Downloads tab). The vendor files are NOT in the repository:
+# download them there and check them with `shasum -a 256 -c SHA256SUMS` in this folder.
+# The pack holds the V2.0.1 guide cited in his/15-stock-recovery.md:
+#   G7250_V2.0.1_Firmware_Upgrade_Guide_EN.pdf (inside the zip)
+#   sha256 960284c2ea0c4c1ee2fca7967a646e56cd9fc1917d265ad613dc3da2a8218576
+0460d7fd9621218e2dc2e590701fb4e429f29d59e1a34d9d86e631e8b65cd9b5  G7250_UpdatePack_261210001_Release.zip
+6d341949d8aeed2139aa3d592742516e4fd0c10b1df229dfd71475bb9899d88b  G7250_V2.0.1_Firmware_Upgrade_Guide_Pileup.pdf
