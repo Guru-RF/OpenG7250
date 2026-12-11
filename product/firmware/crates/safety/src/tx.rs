@@ -937,6 +937,17 @@ mod tests {
     }
 
     #[test]
+    fn the_boot_counters_half_keeps_the_next_boot_from_repeating_a_long_boots_last_token_b10_2_item_5() {
+        // The measurement-feature logic sweep of e48fa6fb (tx.rs:292, the high half's mask `&` as
+        // `|`): with the boot counter's half lost, boot 0's token after 0x79B9 tokens (K's low
+        // half, ORed with the sequence) would equal boot 1's first token. The real high halves
+        // differ (B10.2 item 5).
+        let mut a = Tokens::new(0);
+        let last = (0..0x79B9).map(|_| a.next_token()).last().unwrap();
+        assert_ne!(Tokens::new(1).next_token(), last);
+    }
+
+    #[test]
     fn the_forbidden_values_are_skipped_where_the_generator_meets_them_b10_2_item_5() {
         // The logic sweep of 3d730c04 (tx.rs:294, each `&&` as `||`): for the boot counters whose
         // mixed high half makes a raw value give 0, 0xFFFFFFFF or ARM_MAGIC, the generator reaches
@@ -961,6 +972,18 @@ mod tests {
                 prev = x;
             }
         }
+    }
+
+    #[test]
+    fn set_measurement_sets_the_flag_only_in_a_measurement_build_and_clears_it_0105() {
+        // The measurement-feature logic sweep of e48fa6fb (tx.rs:372, `on && MEASUREMENT_BUILD` as
+        // `||`): a release never takes the flag; a measurement build takes it and a write of 0
+        // clears it again (0105).
+        let mut tx = TxCore::new(1, &MEASURED);
+        assert_eq!(tx.set_measurement(true), TxCore::MEASUREMENT_BUILD);
+        assert_eq!(tx.measurement_active(), TxCore::MEASUREMENT_BUILD);
+        assert!(!tx.set_measurement(false));
+        assert!(!tx.measurement_active(), "cleared by a write of 0");
     }
 
     #[test]
