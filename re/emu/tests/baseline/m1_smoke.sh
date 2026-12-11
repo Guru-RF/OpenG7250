@@ -116,6 +116,10 @@ echo "[2zr] rx.overrun, rx.late, rf_off.fail: the fixture server's forms and ref
 python3 tests/baseline/rx_fixtures_check.py >/dev/null 2>&1 && ok rx_fixtures || bad rx_fixtures
 echo "[2zs] the any-burst shift limit: a shifted burst makes T-B3-36's pass or fail an error, not evidence (no emulator)"
 python3 tests/baseline/shift_all_check.py >/dev/null 2>&1 && ok shift_all || bad shift_all
+echo "[2zt] lane/mklist.py --emu-build: only a marked emulator test build, absent packages left out, the runner's note (no emulator)"
+python3 tests/baseline/emu_build_check.py >/dev/null 2>&1 && ok emu_build || bad emu_build
+echo "[2zu] the lanes' port spans free before a multi-lane run starts, a holder named (no emulator)"
+python3 tests/baseline/span_free_check.py >/dev/null 2>&1 && ok span_free || bad span_free
 echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"

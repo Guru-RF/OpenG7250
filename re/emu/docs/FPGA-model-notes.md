@@ -37,6 +37,22 @@ these notes describe the emulator, not the hardware. Text unchanged below;
 paths are relative to `re/emu/`. Current state: `docs/EMU-JOB-STATUS.md` (D2)
 and `docs/D2-action-plan.md`.
 
+## For an emulator-only DDC0 build (0134, fw-m4's H1 to H6), 2026-12-10
+
+What `models/csharp/G7250Gpioe.cs` (emu/bench e272bf8e and later) does with the FPGA bus. These are the model's
+choices, not hardware facts (gate review 37: they stay out of HIS; HIS 80 points here). A build must not carry any of
+them to the radio. The same facts, in bench-interface terms, went to fw-m4 in the DDC0 answers (gate review 36).
+- **H1, bus timing:** the model acts on the levels at the moment the MCU writes them; it takes any data set-up, STB
+  width and turnaround, and checks none.
+- **H2, DDC0's frequency word:** the model acts on neither offset 1 nor offset 5; its samples come from the bench
+  (fpga.rx's tone, or rx.signal's counter), whatever the words hold.
+- **H3, the 0x01 bytes per rate index:** the model ignores byte 0 and bytes 9-18 at every rate index; it takes bits
+  0-1 of byte 23 as the rate index and answers all four (0 to 3: 8, 4, 2 or 1 samples per DRDY).
+- **H4, the other words:** the second receive word and the word at offset 19 are ignored.
+- **H5, I/Q swap or spectral inversion:** none; no frame bit changes the sample order or the spectrum.
+- **H6, transmit:** the model takes no bit of byte 0, or of any other frame byte, as transmit; it has no transmit
+  model.
+
 ## Emulator status (g7250-emu, now `re/emu/`) — MODELLED (2026-11-19)
 
 > `g7250-emu` and `g7250-base` below are historical names; see `docs/REPO_LAYOUT.md`, "Historical names".

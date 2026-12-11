@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as d:
         open(os.path.join(t, "local.config"), "w").write("lane_port_base = %d\nlane_gate = %d\n" % ((10000, 17500, 25000)[k - 1], 10 + k))
         trees.append(t)
     env = dict(os.environ, G7250_MULTI_LANE_CMD=fake, G7250_LANE_GATE="99", G7250_LANE_LOGS=os.path.join(d, "logs"),
-               G7250_LANE_PORT_BASE="32500")
+               G7250_LANE_PORT_BASE="32500", G7250_SPAN_CHECK="0")   # the span probe: span_free_check.py
     ml = os.path.join(trees[0], "lane", "multi_lane.sh")
     roots = [os.path.join(d, "tree%d" % k) for k in range(1, 4)]
 

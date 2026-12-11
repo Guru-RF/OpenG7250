@@ -3670,7 +3670,7 @@ def run_test(tid, ep):
         i1 = ctl.op("hw.input", pin="PH6", level=1)
         tr = ctl.op("hw.trace", action="start", pins=["PH6"])
         s1 = state()
-        moved = sorted(x for x in s1 if isinstance(s0, dict) and s0.get(x) != s1.get(x)) if isinstance(s1, dict) else []
+        moved = sorted(x for x in s1 if s0.get(x) != s1.get(x)) if s0 is not None and s1 is not None else []
         po = ctl.op("model.poweron", peripheral="sysbus.spi1.agent")
         v = po.get("value") or {}
         s2 = state()
@@ -3729,9 +3729,19 @@ def run_test(tid, ep):
         sk.bind((h["bind"], h["ports"][0] + 30))
         sk.settimeout(1.0)
 
+        errs = []
+
         def state():
-            r = ctl.op("model.state", peripheral="sysbus.spi6")
-            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+            # the fields, or None (2026-12-10: a failed answer was compared as if it were state, so the check passed
+            # when two error answers differed and failed when they were equal; now up to 3 tries, each error named)
+            for _ in range(3):
+                r = ctl.op("model.state", peripheral="sysbus.spi6")
+                f = (r.get("value") or {}).get("fields") if r.get("ok") else None
+                if isinstance(f, dict) and f:
+                    return f
+                errs.append(str(r)[:200])
+                time.sleep(1.0)
+            return None
 
         def answered(n, limit_s=60.0):
             got, t0 = 0, time.time()
@@ -3753,7 +3763,9 @@ def run_test(tid, ep):
         v = po.get("value") or {}
         ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
         return [check("net_test answered 5 requests through SPI6", got >= 5, "%d" % got),
-                check("they moved SPI6's state", len(moved) >= 1, " ".join(moved[:10])),
+                check("model.state answered SPI6's fields before and after (failed tries named)",
+                      s0 is not None and s1 is not None, " | ".join(errs[:3])),
+                check("they moved SPI6's state", len(moved) >= 1, " ".join(moved[:10]) + (" | failed tries: %s" % " | ".join(errs[:3]) if errs else "")),
                 check("model.poweron: SPI6 is the same as built (its lines low)", po.get("ok") and v.get("same"), str(po)[:600])]
     if tid == "T-EMU-60":
         # GPIOE's power-on reset (model.poweron, 2026-12-02; the in-process reset study): its data-ready timer pulses

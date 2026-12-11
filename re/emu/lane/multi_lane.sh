@@ -44,6 +44,24 @@ if [ -n "$FULL" ]; then
     [ -n "$G7250_MULTI_LANE_CMD" ] || [ -d "$d/.private/tb-$TB/testbench/testbench" ] || { echo "lane $k: no bench extract .private/tb-$TB in $t (lane/tb_extract.sh $TB)"; exit 2; }
   done
 fi
+# every lane's port span free before any lane starts (2026-12-11, the coordinator: a count's lane 4 met its span bound by
+# another process and gave 52 tests a runner error); a busy span is waited for up to G7250_SPAN_WAIT_S (default 600 s),
+# its holder named (lsof, as far as this user sees), then the run refuses to start rather than lose a lane
+WAIT=${G7250_SPAN_WAIT_S:-600}
+if [ "${G7250_SPAN_CHECK:-1}" != 0 ]; then   # 0: no probe (tests/baseline/multi_lane_check.py, whose fake trees have no runner)
+  k=0
+  for t in "$@"; do
+    k=$((k+1)); d="$t"; [ -f "$d/re/emu/lane/lib.sh" ] && d="$d/re/emu"
+    w=0
+    while :; do
+      r=$(cd "$d" && env -u G7250_LANE_PORT_BASE python3 lane/span_free.py 2>&1)
+      case "$r" in free*) echo "lane $k: port span $r"; break;; esac
+      echo "lane $k: port span $r (waited ${w} s)"
+      [ "$w" -ge "$WAIT" ] && { echo "lane $k: span still busy after ${WAIT} s: not started (no lane is)"; exit 3; }
+      sleep 30; w=$((w+30))
+    done
+  done
+fi
 S="$R/$P-multi.txt"
 : > "$S"
 sampler "$R/$P-host5s.txt"

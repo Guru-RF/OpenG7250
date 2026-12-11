@@ -1,4 +1,4 @@
-"""mklist.py <tb commit> <image folder> <out json> [ids...] [--lanes N --times <result.json> [--fixed-lane K]]
+"""mklist.py <tb commit> <image folder> <out json> [ids...] [--lanes N --times <result.json> [--fixed-lane K]] [--emu-build]
           [--part quiet|soft [--timing <file>]]
 The bench's emulator list (python3 -m testbench list --target emulator --include-also --implemented, run in
 .private/tb-<tb commit>/testbench) with the image folder's package params set in every test (package_slot_a,
@@ -17,7 +17,11 @@ only the timing tests of --timing (default lane/timing_tests.json) for "quiet", 
 list, each lane's part list and the manifest carry "run_part": the part, the rgate mode it is run under ("quiet
 host" or "quiet soft"), the timing file and its ids. lane/full_cmp.py names the part and its mode, and compares a part
 only over its own tests: a test counts only in its own part. A timing id not in the bench's list is printed, not an
-error (the bench may not list it for the emulator)."""
+error (the bench may not list it for the emulator).With --emu-build (2026-12-10, the coordinator; spec Annex P): an emulator test build's evidence run, never a count. The
+folder's BUILD.txt must mark the build (emu_keys_build: true or emu_ddc0_build: true); its absent package files leave
+their parameters out, the list carries emu_build {note, packages_absent}, and the runner puts "no packages: emulator test
+build (Annex P)" in front of each row's reason that names a missing package parameter.
+"""
 import json
 import os
 import re
@@ -131,6 +135,7 @@ def add_also(d, tbdir):
 
 
 PART_MODE = {"quiet": "quiet host", "soft": "quiet soft"}
+EMU_BUILD_NOTE = "no packages: emulator test build (Annex P)"
 TIMING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "timing_tests.json")
 
 
@@ -209,9 +214,30 @@ def split(d, n, times_path, fixed_lane, out, tbdir):
     print("manifest -> %s-manifest.json" % base)
 
 
+def emu_build_params(F, P):
+    """--emu-build (2026-12-10, the coordinator; spec Annex P "Emulator test builds"): evidence runs of an emulator test
+    build only, never a count. The folder's BUILD.txt must mark one (an exact line emu_keys_build: true or
+    emu_ddc0_build: true; a release folder never has it), else SystemExit. The product's packaging refuses a marked
+    image, so its package files are absent: each missing one leaves its parameter out of P (changed in place), and the
+    bench skips the rows that need it. Returns (the parameters left out, the marker's name)."""
+    bt = os.path.join(F, "BUILD.txt")
+    marks = [l.strip() for l in open(bt)] if os.path.isfile(bt) else []
+    kind = [m.split(":")[0] for m in marks if m in ("emu_keys_build: true", "emu_ddc0_build: true")]
+    if not kind:
+        raise SystemExit("--emu-build: %s has no BUILD.txt line emu_keys_build: true or emu_ddc0_build: true; not an "
+                         "emulator test build (never for a count)" % F)
+    absent = sorted(k for k, v in P.items() if not os.path.isfile(os.path.join(F, v)))
+    for k in absent:
+        del P[k]
+    return absent, kind[0]
+
+
 def main():
     a = sys.argv[1:]
     opt = {}
+    emu_build = "--emu-build" in a
+    if emu_build:
+        a.remove("--emu-build")
     for k in ("--lanes", "--times", "--fixed-lane", "--part", "--timing"):
         if k in a:
             i = a.index(k)
@@ -233,6 +259,10 @@ def main():
     for k in ("hw", "kind", "entry"):
         for s in "ab":
             P["package_bad_%s_%s" % (k, s)] = "g7250-test-bad-%s-%s.pkg" % (k, s)
+    absent = []
+    if emu_build:
+        absent, kind = emu_build_params(F, P)
+        print("--emu-build: %s; %s: left out %s" % (kind, EMU_BUILD_NOTE, ", ".join(absent) or "none"))
     for v in P.values():
         assert os.path.isfile(os.path.join(F, v)), v
     d = json.load(open(raw))
@@ -245,6 +275,8 @@ def main():
     if ids:
         d["tests"] = [t for t in d["tests"] if t["id"] in ids]
     mark_cpu_fault(d)
+    if emu_build:
+        d["emu_build"] = {"note": EMU_BUILD_NOTE, "packages_absent": absent}
     for t in d["tests"]:
         p = t.setdefault("params", {})
         for k, v in P.items():

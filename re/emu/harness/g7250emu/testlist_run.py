@@ -117,6 +117,17 @@ def judged_bursts(entry, tdir):
     return out
 
 
+def emu_build_reason(spec, e):
+    """An emulator test build's evidence run (the list's emu_build, lane/mklist.py --emu-build): a row whose reason names a
+    package parameter the folder lacks (tb: "needs params.package_...", "needs a real package (params.package_...)")
+    gets the run's note in front ("no packages: emulator test build (Annex P)"). Changes e in place."""
+    eb = spec.get("emu_build") if isinstance(spec, dict) else None
+    if not eb or "params.package" not in (e.get("reason") or ""):
+        return
+    if not e["reason"].startswith(eb["note"]):
+        e["reason"] = "%s; %s" % (eb["note"], e["reason"])
+
+
 def shift_all_verdict(tid, e, bursts):
     """SHIFT_LIMIT_ALL_US: a pass or fail of a listed test becomes an error ("not evidence") when any burst of 3
     datagrams or more was delivered shifted past the test's limit in emulated time. Changes e in place."""
@@ -655,6 +666,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
             em["max_delivery_shift_us"] = max(b["max_shift_us"] for b in bursts)
             em["bursts"] = [b for b in bursts if b["count"] >= 3 or b["max_shift_us"] or b["dropped"]]
             shift_all_verdict(t["id"], e, bursts)
+        emu_build_reason(spec, e)
         if flash_note:
             e.setdefault("emulator", {}).setdefault("not_modelled", []).append(flash_note)
             e["reason"] = flash_note + ("; bench: %s" % e["reason"] if e.get("reason") else "")
@@ -744,6 +756,8 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         "finished": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "results": results, "summary": summary,
         **({"notes": sorted(run_notes)} if run_notes else {}),
+        # an emulator test build's evidence run (lane/mklist.py --emu-build, Annex P): never a count; packages absent
+        **({"emu_build": spec["emu_build"]} if spec.get("emu_build") else {}),
     }
     out_path = out_path or os.path.join(root, "result.json")
     json.dump(result, open(out_path, "w"), indent=2)

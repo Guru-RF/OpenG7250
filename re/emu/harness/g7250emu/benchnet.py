@@ -63,6 +63,59 @@ PORT_BASES = (10000, 17500, 25000, 32500, 12500, 15000, 20250, 28250)
 LANE_PORT_ENV = "G7250_LANE_PORT_BASE"
 
 
+def span_of(b):
+    """(first, last) port a Bridge on base b binds or probes."""
+    return b + CONNECT_OFF + 1024, b + HOST_OFF + HOST_PORTS - 1
+
+
+def span_holders(lo, hi, most=5):
+    """Who binds a UDP port in lo..hi (2026-12-11, the coordinator, after a count's lane 4 met its span bound by another
+    process): "<command> pid <pid> (<user>) UDP <port>" for up to most sockets, from lsof; a process of another user may
+    not be visible to this one, which the answer then says. Never raises."""
+    import subprocess
+    out = []
+    try:
+        # UDP only (the Bridge binds and probes UDP), and only sockets whose own (local) port lies in the span: lsof's
+        # range also matches a socket by its remote port
+        r = subprocess.run(["lsof", "-n", "-P", "-iUDP:%d-%d" % (lo, hi)], capture_output=True, text=True, timeout=10)
+        lines = r.stdout.splitlines()[1:]
+    except (OSError, subprocess.SubprocessError):
+        lines = []
+    for ln in lines:
+        f = ln.split()
+        if len(f) < 9:
+            continue
+        port = f[8].split("->")[0].rsplit(":", 1)[-1]
+        if port.isdigit() and lo <= int(port) <= hi:
+            out.append("%s pid %s (%s) UDP %s" % (f[0], f[1], f[2], port))
+    if not out:
+        return "holder not visible to this user (lsof shows none)"
+    return "; ".join(out[:most]) + (" (and %d more)" % (len(out) - most) if len(out) > most else "")
+
+
+def base_free(b):
+    """True when every port a Bridge on base b binds is free now (a probe: each socket bound, then all closed)."""
+    got = []
+    try:
+        for p in SPEC_PORTS:
+            for kind, off in (("connect", CONNECT_OFF), ("limited", LIMITED_OFF), ("directed", DIRECTED_OFF), ("former", FORMER_OFF)):
+                if kind in ("limited", "directed") and p not in (1024, 7251):
+                    continue
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                got.append(s)
+                s.bind(("127.0.0.1", b + off + p))
+        for port in range(b + HOST_OFF, b + HOST_OFF + HOST_PORTS):
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            got.append(s)
+            s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        for s in got:
+            s.close()
+
+
 def lane_bases():
     """The bases this Bridge may take: the lane's own (G7250_LANE_PORT_BASE), or all of PORT_BASES in order."""
     v = os.environ.get(LANE_PORT_ENV)
@@ -253,8 +306,9 @@ class Bridge:
         if self.base is None:
             self.close()
             if pinned:
+                lo, hi = span_of(bases[0])
                 raise RuntimeError("the lane's port base %d is in use (%s): a port of its span %d-%d is bound by another "
-                                   "process" % (bases[0], LANE_PORT_ENV, bases[0] + CONNECT_OFF + 1024, bases[0] + HOST_OFF + 299))
+                                   "process: %s" % (bases[0], LANE_PORT_ENV, lo, hi, span_holders(lo, hi)))
             raise RuntimeError("no free local port base (tried %s): a port of every span is in use" %
                                ", ".join(str(b) for b in PORT_BASES))
         threading.Thread(target=self._accept, daemon=True).start()

@@ -696,8 +696,9 @@ answers "fixture not offered: <name>".
   free transmit space, and a send on that socket in the window sends nothing: net.log has one entry "dropped" with
   reason "tx buffer full (rx.overrun)". After `ms` the true free space shows again. That whole DDC0 packets are lost is
   the image's reaction (it skips a packet when no space shows, or sends and loses it); the emulator gives the chip's
-  state only. No DDC0 socket at the call: refused. hw.trace has `{kind: "rx_overrun", ms, socket}` at the start. DDC0
-  streams only from P-RX-2 on; before that no socket is open.
+  state only. No DDC0 socket at the call: refused. hw.trace has `{kind: "rx_overrun", ms, socket}` at the start. The
+  image opens its port-1035 socket at start, so the arm is taken even while DDC0 does not stream (before P-RX-2); then
+  nothing is sent and nothing is lost.
 
 ## `rx.late`
 
