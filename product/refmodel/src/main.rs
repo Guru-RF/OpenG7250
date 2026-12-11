@@ -147,7 +147,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "seq.set", "rx.signal", "net.log", "flash.log", "net.drop"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "seq.set", "token.set", "rx.signal", "net.log", "flash.log", "net.drop"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -515,6 +515,22 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                     ok(J::obj(vec![]))
                 }
                 _ => err("seq.set: port 1035, 1025 or 7250 and a value 0 to 0xFFFFFFFF"),
+            }
+        }
+        "token.set" => {
+            // model only (T-B8-17): {boot_counter?, n?, read?} sets the stored boot counter (the next start increments
+            // it) and the per-boot counter (the next token is made from n + 1), B10.2 item 5; the reply gives the values
+            // in force and the current TX_ARM_TOKEN; read (or no field) changes nothing
+            let num = |k: &str| args.get(k).map(|v| v.as_f64().filter(|x| (0.0..=4_294_967_295.0).contains(x) && x.fract() == 0.0));
+            let known = ["boot_counter", "n", "read"];
+            let (b, n) = (num("boot_counter"), num("n"));
+            let other = match &args { J::Obj(m) => m.iter().any(|(k, _)| !known.contains(&k.as_str())), _ => false };
+            if other || b == Some(None) || n == Some(None) {
+                err("token.set: boot_counter and n 0 to 0xFFFFFFFF, read true; no other field")
+            } else {
+                r.set_token_counters(b.flatten().map(|x| x as u32), n.flatten().map(|x| x as u32));
+                ok(J::obj(vec![("boot_counter", J::Num(r.cfg.boot_counter as f64)), ("n", J::Num(r.token_n as f64)),
+                               ("token", J::Num(r.token as f64))]))
             }
         }
         "duc.fifo" => {

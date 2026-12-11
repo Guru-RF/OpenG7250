@@ -1295,7 +1295,17 @@ impl Radio {
         *c = c.wrapping_add(1);
         v
     }
-    fn new_token(&mut self) {
+    /// model fixture token.set (T-B8-17): the stored boot counter (the next start increments it) and the per-boot
+    /// counter (the next token is made from n + 1); None leaves one as it is
+    pub fn set_token_counters(&mut self, boot_counter: Option<u32>, n: Option<u32>) {
+        if let Some(b) = boot_counter {
+            self.cfg.boot_counter = b;
+        }
+        if let Some(n) = n {
+            self.token_n = n;
+        }
+    }
+    pub fn new_token(&mut self) {
         // B10.2 item 5: boot counter in the upper half, a per-boot counter in the lower half.
         loop {
             self.token_n = self.token_n.wrapping_add(1);

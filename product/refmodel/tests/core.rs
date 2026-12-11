@@ -962,3 +962,28 @@ fn status_sequence_rolls_over_after_0xffffffff_b2_7() {
     assert!(seqs.len() >= 4, "{seqs:?}");
     assert_eq!(seqs[..4], [0xFFFF_FFFE, 0xFFFF_FFFF, 0, 1], "{seqs:?}");
 }
+
+#[test]
+fn forced_token_values_b10_2_item_5() {
+    // T-B8-17's model fixture token.set (Radio::set_token_counters): a) the 16-bit part of the boot counter wraps at the
+    // start, b) the whole counter wraps, c) the candidate 0xFFFFFFFF and d) ARM_MAGIC are skipped; the first token after
+    // a reset differs from the last before
+    use g7250_refmodel::codes::ARM_MAGIC;
+    let mut r = Radio::new(Config::default(), 0);
+    for (bc, n, before) in [(0xFFFFu32, 0u32, 0xFFFF_0001u32), (0xFFFF_FFFF, 0, 0xFFFF_0001)] {
+        r.set_token_counters(Some(bc), Some(n));
+        r.new_token();
+        assert_eq!(r.token, before);
+        r.reset("software", Some("restart: restart"));
+        assert_eq!(r.cfg.boot_counter, bc.wrapping_add(1));
+        assert_eq!(r.token, 0x0000_0001);
+        assert_ne!(r.token, before);
+    }
+    r.set_token_counters(Some(0xFFFF), Some(0xFFFE));
+    r.new_token();
+    assert_eq!(r.token, 0xFFFF_0000, "0xFFFFFFFF skipped");
+    r.set_token_counters(Some(0x4737), Some(0x5457));
+    r.new_token();
+    assert_eq!(r.token, ARM_MAGIC + 1, "ARM_MAGIC skipped");
+    assert_ne!(r.token, ARM_MAGIC);
+}
