@@ -794,6 +794,53 @@ fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1
     assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
 }
 
+/// A1.9 steps 2-5 on the board (fw-m2's G1, G2, B1 and T1 on 18f98451; spec 976e69e1): a
+/// commanded reset accepted while RF is not gone holds its reply before the reply's send and takes
+/// the reset out of `after`; the wait runs a pass every ms; at RF gone the held reply goes out,
+/// then 20 ms, then RF gone is judged again right before the reset (a key started meanwhile is
+/// unkeyed and waited for); a refusal ends the reset; RF gone counts the key run and both keyed
+/// states; arms get MAINTENANCE while a reset is under way.
+#[test]
+fn a_commanded_reset_holds_its_reply_until_rf_gone_and_judges_it_again_before_the_reset_t_a1_29() {
+    let gone = "crate::rf_gone_for_reset(p2.key.keyed().is_some()||p2.tx.keyed().is_some())";
+    let net = board_code("app/src/net.rs");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    // The hold, in the request block, before the one reply send.
+    let handle = run.find("server.handle((d.src_ip,d.src_port)").expect("the request block");
+    let flag = handle + run[handle..].find("p2.reset_under_way=server.reset_under_way();").expect("the reset flag after a request");
+    let cond = run.find(&format!("&&!{gone}{{server.hold_reset_reply((d.src_ip,d.src_port));")).expect("the hold, on RF not gone");
+    let hold = block_at(run, cond);
+    for step in ["reset_wait=Some((r,Instant::now().as_millis(),false));", "reply=None;", "after.retain(|l|!matches!(l,Later::Reset(_)));"] {
+        assert!(hold.contains(step), "the hold block: {step}");
+    }
+    let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
+    assert!(handle < flag && flag < cond && cond < reply, "request, flag, hold, then the reply send");
+    // The wait, judged at each pass.
+    let at = run.find("ifletSome((reason,since,replied))=reset_wait").expect("the wait");
+    let wait = block_at(run, at);
+    let release = wait.find("server.release_reset_reply(&mutmtx)").expect("the held reply released");
+    let settle = wait.find("Timer::after_millis(20).await;").expect("20 ms for the reply");
+    let again = wait.find(&format!("if{gone}{{crate::safe_reset(mgmt,reason);}}")).expect("RF gone judged again right before the reset");
+    let rewait = wait.find("p2.disarm_for_maintenance(&mutchip,now);").expect("a key started meanwhile unkeyed");
+    let anew = wait.find("reset_wait=Some((reason,now,true));").expect("waited for anew, the reply out");
+    assert!(release < settle && settle < again && again < rewait && rewait < anew, "release, 20 ms, judge again, else unkey and wait");
+    let refuse = wait.find("letrefused=server.refuse_reset(now,&mutmtx);p2.reset_under_way=server.reset_under_way();").expect("a refusal ends the reset and the arm block");
+    assert!(wait[refuse..].contains("ifletSome((to,n))=refused{"), "the 59 sent only when a reply was held");
+    assert!(run.contains("letdue=ifreset_wait.is_some(){due.min(now+1)}else{due};"), "a pass every ms while waiting");
+    assert_eq!(run.matches("crate::safe_reset(mgmt,reason);").count(), 2, "the wait and the unheld reset of `after` only");
+    // RF gone counts the unkey run, the RF off owed, the key run and both keyed states.
+    let main = board_code("app/src/main.rs");
+    let f = fn_body(&main, "pubfnrf_gone_for_reset(keyed:bool)");
+    for part in ["unkey_run(|u|(u.pending(),u.rf_off_owed()))", "KEY_RUN.borrow(cs).get().pending()", "g7250_radio::mgmt::rf_gone_for_reset(pending,owed,key_run,keyed)"] {
+        assert!(f.contains(part), "rf_gone_for_reset: {part}");
+    }
+    assert_eq!(net.matches("crate::rf_gone_for_reset(").count(), net.matches(gone).count() + 1, "every call passes both keyed states (one through `keyed`)");
+    assert!(run.contains("letkeyed=p2.key.keyed().is_some()||p2.tx.keyed().is_some();"));
+    // Arms get MAINTENANCE while a reset is under way (spec 976e69e1).
+    let p2 = board_code("app/src/p2.rs");
+    assert!(fn_body(&p2, "fnarm_ctx(").contains("maintenance:g7250_radio::mgmt::arm_maintenance(self.update_in_progress,self.trial,self.reset_under_way),"));
+}
+
 /// T-A1-30: a C-3 change while armed and keyed unkeys and drops the arm, applies the limit and
 /// then replies: the key path and the persistent limit registers get the new configuration
 /// before the management reply's send.
