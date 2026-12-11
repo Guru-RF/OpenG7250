@@ -1654,6 +1654,90 @@ fn factory_reset_is_executed_once_logged_and_blocks_the_other_resets() {
     assert!(s.take_effects().is_empty(), "nothing else executed");
 }
 
+/// A second host on the subnet.
+const HOST2: ([u8; 4], u16) = ([192, 168, 1, 6], 50001);
+
+/// An authenticated request's bytes, to send again as a repeat (A1.4).
+fn authed_bytes(w: &mut World, s: &mut Server, src: ([u8; 4], u16), id: u32, cmd: Command, now: u64) -> Vec<u8> {
+    let ch = w.call(s, src, &req(id, Command::GetChallenge, &[]), now).unwrap().2;
+    let ch: [u8; 16] = ch.try_into().unwrap();
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, id + 1, cmd, &[], Some((w.secret.as_ref().unwrap(), &ch))).unwrap();
+    b[..n].to_vec()
+}
+
+#[test]
+fn the_wait_for_rf_gone_replies_at_rf_gone_and_refuses_at_t_reset_wait_t_a1_29_t_a1_36() {
+    // A1.9 step 2: RF gone at any time within the wait gives the reply; the bound, 2 s from the
+    // unkey (or the receipt), with RF still present refuses with 59.
+    use g7250_radio::mgmt::{reset_wait, ResetWait, T_RESET_WAIT_MS};
+    assert_eq!(T_RESET_WAIT_MS, 2_000);
+    assert_eq!(reset_wait(100, 100, true), ResetWait::Reply, "not keyed: RF gone at once");
+    assert_eq!(reset_wait(100, 100, false), ResetWait::Wait);
+    assert_eq!(reset_wait(100, 2_099, false), ResetWait::Wait, "1 ms before the bound");
+    assert_eq!(reset_wait(100, 2_099, true), ResetWait::Reply);
+    assert_eq!(reset_wait(100, 2_100, false), ResetWait::Refuse, "at the bound");
+    assert_eq!(reset_wait(100, 2_100, true), ResetWait::Reply, "RF gone wins at the bound too");
+    assert_eq!(reset_wait(100, 50, false), ResetWait::Wait, "a clock before the start never refuses");
+}
+
+#[test]
+fn a_reset_reply_held_for_rf_gone_answers_a_repeat_with_1_then_goes_out_with_status_0_t_a1_49_t_a1_51() {
+    // A1.9 steps 2-3 (G1): the reply of an accepted RESTART waits until RF is gone; a repeat of
+    // it meanwhile gets 1, not stored; a second reset 1 or 35; at RF gone the stored reply (0)
+    // goes out, and a repeat from then on gets it.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let r = authed_bytes(&mut w, &mut s, HOST, 10, Command::Restart, 1000);
+    assert_eq!(w.call(&mut s, HOST, &r, 1001).unwrap().1, Status::Ok, "built, not yet sent");
+    s.hold_reset_reply(HOST);
+    assert!(s.reset_held());
+    assert_eq!(w.call(&mut s, HOST, &r, 1100).unwrap().1, Status::InProgress, "a repeat during the wait");
+    assert_eq!(w.call(&mut s, HOST, &r, 1200).unwrap().1, Status::InProgress, "not stored: again 1");
+    assert_eq!(authed(&mut w, &mut s, HOST2, 20, Command::Restart, &[], 1300).0, Status::InProgress, "a second RESTART");
+    assert_eq!(authed(&mut w, &mut s, HOST2, 30, Command::FactoryReset, &[], 1400).0, Status::Busy);
+    let mut out = [0u8; mgmt::MAX_REPLY];
+    let (to, n) = s.release_reset_reply(&mut out).unwrap();
+    assert_eq!(to, HOST);
+    let rep = mgmt::parse_reply(&out[..n]).unwrap();
+    assert_eq!((rep.status, rep.header.request_id), (Some(Status::Ok), 11));
+    assert!(!s.reset_held());
+    assert_eq!(w.call(&mut s, HOST, &r, 1500).unwrap().1, Status::Ok, "a repeat after step 3: the stored reply");
+    assert_eq!(authed(&mut w, &mut s, HOST2, 40, Command::Restart, &[], 1600).0, Status::InProgress, "the reset still under way");
+    assert!(s.release_reset_reply(&mut out).is_none(), "released once");
+}
+
+#[test]
+fn a_reset_refused_for_rf_present_answers_59_stores_it_and_ends_the_reset_t_a1_36_t_a1_41_t_a1_51() {
+    // A1.9 "RF not gone" (G2; 0022 §59): no reset; the reply is 59, also for a repeat (§87
+    // item 3); the reset is no longer under way, so a later commanded reset is executed (and
+    // follows the same rule), logged; a FACTORY_RESET refused changes nothing of Table A1-4 (the
+    // board resets nothing, its effect is not carried out).
+    for cmd in [Command::Restart, Command::FactoryReset] {
+        let mut s = Server::new();
+        let mut w = World::new();
+        w.secret = Some([7; 32]);
+        let r = authed_bytes(&mut w, &mut s, HOST, 10, cmd, 1000);
+        assert_eq!(w.call(&mut s, HOST, &r, 1001).unwrap().1, Status::Ok);
+        s.take_effects();
+        s.hold_reset_reply(HOST);
+        assert_eq!(authed(&mut w, &mut s, HOST2, 20, Command::Restart, &[], 1500).0, Status::InProgress, "{cmd:?}: under way");
+        let mut out = [0u8; mgmt::MAX_REPLY];
+        let (to, n) = s.refuse_reset(3001, &mut out).unwrap();
+        assert_eq!(to, HOST);
+        let rep = mgmt::parse_reply(&out[..n]).unwrap();
+        assert_eq!((rep.status, rep.payload.len(), rep.header.request_id), (Some(Status::RfPresent), 0, 11), "{cmd:?}");
+        assert!(!s.reset_held());
+        assert_eq!(w.call(&mut s, HOST, &r, 3100).unwrap().1, Status::RfPresent, "{cmd:?}: its repeat gets 59");
+        assert!(log_texts(&mut w, &mut s, 3200).iter().any(|t| t == "reset refused: RF present"), "{cmd:?}");
+        // HOST2's RESTART, answered 1 and not stored, retried: a new commanded reset, executed.
+        assert_eq!(authed(&mut w, &mut s, HOST2, 50, Command::Restart, &[], 3300).0, Status::Ok, "{cmd:?}: a new reset");
+        assert_eq!(s.take_effects().as_slice(), &[Effect::Restart(g7250_radio::mgmt::Reason::Restart)]);
+        assert!(s.refuse_reset(3400, &mut out).is_none(), "{cmd:?}: nothing held");
+    }
+}
+
 #[test]
 fn switch_level_to_the_active_level_is_0_and_to_level_2_is_56() {
     // A2.5a step 1: target already active, 0 and no change; level 2 before G6, 56.

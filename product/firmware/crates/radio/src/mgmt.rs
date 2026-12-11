@@ -499,6 +499,33 @@ impl AuthFail {
     }
 }
 
+/// `t_reset_wait` (A1.9 step 2; A3.9a item 1a), ms.
+pub const T_RESET_WAIT_MS: u64 = 2_000;
+
+/// A commanded reset's wait for RF gone (A1.9 step 2), at a pass.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResetWait {
+    /// RF not gone yet, within `t_reset_wait`: the reply waits.
+    Wait,
+    /// RF gone: reply (status 0), relays, reset (steps 3-5).
+    Reply,
+    /// `t_reset_wait` over with RF still present: status 59, no reset ("RF not gone").
+    Refuse,
+}
+
+/// The wait of A1.9 step 2 at `now_ms`, begun at `since_ms` (the unkey, which comes in the same
+/// pass as the command's receipt, or the receipt if the radio was not keyed): RF gone first,
+/// at any time; else the bound.
+pub fn reset_wait(since_ms: u64, now_ms: u64, rf_gone: bool) -> ResetWait {
+    if rf_gone {
+        ResetWait::Reply
+    } else if now_ms.saturating_sub(since_ms) >= T_RESET_WAIT_MS {
+        ResetWait::Refuse
+    } else {
+        ResetWait::Wait
+    }
+}
+
 /// The management server; `W` is the memory of its log ring (the board: RAM kept over a reset).
 pub struct Server<W = [u64; logring::WORDS]> {
     repeat: [Option<Stored>; HOSTS],
@@ -529,6 +556,9 @@ pub struct Server<W = [u64; logring::WORDS]> {
     more: bool,
     /// A commanded reset is under way (A1.9 "One commanded reset at a time").
     reset_pending: bool,
+    /// The accepted commanded reset whose reply waits for RF gone (A1.9 step 2): its host and
+    /// request id. A repeat of it meanwhile gets status 1, not stored (step 3).
+    reset_held: Option<(Addr, u32)>,
     /// The operator's measurement flag (0105): its cap in mW PEP, 0 with no flag; and whether a
     /// flag has been set since the start (the first one is at most 5 W). RAM only.
     #[cfg(feature = "measurement")]
@@ -674,6 +704,7 @@ impl<W: logring::Words> Server<W> {
             addr_of_mut!((*p).own).write(None);
             addr_of_mut!((*p).more).write(false);
             addr_of_mut!((*p).reset_pending).write(false);
+            addr_of_mut!((*p).reset_held).write(None);
             #[cfg(feature = "measurement")]
             addr_of_mut!((*p).measurement_cap).write(0);
             #[cfg(feature = "measurement")]
@@ -696,7 +727,7 @@ impl<W: logring::Words> Server<W> {
     /// pattern names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let Server { repeat: _, challenges: _, fails: _, fails_shared: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_command: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, #[cfg(feature = "measurement")] rf_path_state: _, #[cfg(feature = "measurement")] atu_latches: _, used_challenge: _, effects: _, log: _ } = s;
+        let Server { repeat: _, challenges: _, fails: _, fails_shared: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, reset_held: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_command: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, #[cfg(feature = "measurement")] rf_path_state: _, #[cfg(feature = "measurement")] atu_latches: _, used_challenge: _, effects: _, log: _ } = s;
     }
 
     /// Every pass (0125): the test state of `RF_PATH_TEST` ends 2 s after its last request. True
@@ -895,6 +926,11 @@ impl<W: logring::Words> Server<W> {
                 return None;
             }
             self.stats.mgmt_repeats += 1;
+            // A1.9 step 3: a repeat of the accepted commanded reset during steps 1-2 (its reply
+            // waits for RF gone) gets 1, not stored; after step 3 the stored reply.
+            if self.reset_held == Some((src, s.id)) {
+                return self.reply(out, s.id, s.command, Status::InProgress, &[]);
+            }
             out[..s.len as usize].copy_from_slice(&s.reply[..s.len as usize]);
             self.stats.mgmt_replies += 1;
             return Some(s.len as usize);
@@ -938,6 +974,48 @@ impl<W: logring::Words> Server<W> {
             && let Some(s) = self.repeat[i].as_mut() {
                 s.at_ms = s.at_ms.max(now_ms);
             }
+    }
+
+    /// A1.9 step 2: the reply just built for `src`, a commanded reset's (status 0, stored), waits
+    /// until RF is gone. Until [`Self::release_reset_reply`] or [`Self::refuse_reset`] a repeat
+    /// of it gets 1, not stored, and the reset stays under way (a second one gets 1 or 35).
+    pub fn hold_reset_reply(&mut self, src: Addr) {
+        self.reset_held = self.newest_stored(src).and_then(|i| self.repeat[i]).map(|s| (src, s.id));
+    }
+
+    /// RF is gone (A1.9 step 3): the held reply goes out now, `out` gets it; a repeat from now
+    /// on gets the stored reply. Returns its host and length.
+    pub fn release_reset_reply(&mut self, out: &mut [u8; mgmt::MAX_REPLY]) -> Option<(Addr, usize)> {
+        let (src, id) = self.reset_held.take()?;
+        let s = self.repeat.iter().flatten().find(|s| s.addr == src && s.id == id)?;
+        out[..s.len as usize].copy_from_slice(&s.reply[..s.len as usize]);
+        Some((src, s.len as usize))
+    }
+
+    /// RF not gone within `t_reset_wait` (A1.9 "RF not gone"; 0022 §59): no reset. The held
+    /// reply becomes status 59 with no payload, in `out` and in the store, so that its repeat
+    /// gets 59; the reset is no longer under way, so a later commanded reset follows the same
+    /// rule; logged. Returns its host and length.
+    pub fn refuse_reset(&mut self, now_ms: u64, out: &mut [u8; mgmt::MAX_REPLY]) -> Option<(Addr, usize)> {
+        let (src, id) = self.reset_held.take()?;
+        self.reset_pending = false;
+        self.log.push(now_ms, format_args!("reset refused: RF present"));
+        let i = self.repeat.iter().position(|s| s.is_some_and(|s| s.addr == src && s.id == id))?;
+        let mut st = self.repeat[i]?;
+        let len = mgmt::build_reply(out, st.id, st.command, Status::RfPresent, &[]).ok()?;
+        st.len = len as u16;
+        st.reply[..len].copy_from_slice(&out[..len]);
+        self.repeat[i] = Some(st);
+        Some((src, len))
+    }
+
+    /// Whether a commanded reset's reply waits for RF gone ([`Self::hold_reset_reply`]).
+    pub fn reset_held(&self) -> bool {
+        self.reset_held.is_some()
+    }
+
+    fn newest_stored(&self, src: Addr) -> Option<usize> {
+        self.repeat.iter().enumerate().filter_map(|(i, s)| s.filter(|s| s.addr == src).map(|s| (i, s.at_ms))).max_by_key(|x| x.1).map(|x| x.0)
     }
 
     /// The reply just built for `src` (the newest in the repeat cache) becomes `status` with no

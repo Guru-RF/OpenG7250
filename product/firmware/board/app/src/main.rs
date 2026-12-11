@@ -160,6 +160,13 @@ fn unkey_run<R>(f: impl FnOnce(&mut g7250_safety::keyseq::UnkeyRun) -> R) -> R {
     r
 }
 
+/// RF is gone for a commanded reset (A1.9 step 2): no unkey run waits for RF gone and no RF off
+/// is still owed from an ended run (the FPGA would still hold its transmit bits). Not keyed since
+/// the start: gone at once.
+pub fn rf_gone_for_reset() -> bool {
+    !unkey_run(|u| u.pending() || u.rf_off_owed())
+}
+
 /// A drive write that failed while keying (at the RF step or while keyed): an internal error, so
 /// the fault entry unkeys, drops the arm (reason 6 FAULT, unkey reason 5), releases SEND and
 /// TUNER and refuses arm requests until a reset (spec 5fdd109; A3.5; fw-m2's review of the TX

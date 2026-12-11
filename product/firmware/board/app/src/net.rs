@@ -1060,6 +1060,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut unprobed_logged: u32 = 0;
     // When the loop last woke from a sleep (idle wakes, GET_STATS).
     let mut woke = Instant::now();
+    // A commanded reset whose reply waits for RF gone (A1.9 step 2; fw-m2's G1, G2): its reason
+    // and the start of the wait (the unkey, in the pass of the command's receipt).
+    let mut reset_wait: Option<(g7250_radio::mgmt::Reason, u64)> = None;
     loop {
         let pass_start = Instant::now();
         // A CH394 reset in the last pass, from any path: the session ends first (fw-m4 on 0132).
@@ -1160,12 +1163,58 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // one that fell due during the flash work of the previous request acts first (0073 point
         // 2). The trial's 60 s (A1.8): as in the main task.
         crate::trial_limit();
+        // A commanded reset waiting for RF gone (A1.9 step 2), at each pass, while the key path's
+        // passes run the unkey and RX goes on: RF gone, the held reply (0) goes out, then the
+        // relays and the reset (steps 3-5); at t_reset_wait with RF still present, no reset: 59,
+        // RF_NOT_KEYED entered or kept, logged ("RF not gone"; fw-m2's G1, G2).
+        // Not while socket 7 is lent to DHCP (at most 2 s; 0041): the reply goes on socket 7.
+        if let Some((reason, since)) = reset_wait
+            && !dhcp_borrowed
+        {
+            let now = Instant::now().as_millis();
+            match g7250_radio::mgmt::reset_wait(since, now, crate::rf_gone_for_reset()) {
+                g7250_radio::mgmt::ResetWait::Wait => {}
+                g7250_radio::mgmt::ResetWait::Reply => {
+                    reset_wait = None;
+                    if let Some((to, n)) = server.release_reset_reply(&mut mtx) {
+                        if chip.udp_send(SOCK_MGMT, to.0, to.1, &mtx[..n]).is_ok() {
+                            take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
+                        }
+                        server.reply_sent(to, Instant::now().as_millis());
+                    }
+                    Timer::after_millis(20).await; // let the reply leave the CH394
+                    crate::safe_reset(mgmt, reason);
+                }
+                g7250_radio::mgmt::ResetWait::Refuse => {
+                    reset_wait = None;
+                    let _ = crate::fault::raise(g7250_safety::fault::code::RF_NOT_KEYED);
+                    println!("net: reset refused: RF present (not gone within t_reset_wait)");
+                    if reason == g7250_radio::mgmt::Reason::UpdateAbandoned {
+                        server.log.push(now, format_args!("restart after an abandoned update refused: RF present"));
+                    }
+                    if let Some((to, n)) = server.refuse_reset(now, &mut mtx) {
+                        if chip.udp_send(SOCK_MGMT, to.0, to.1, &mtx[..n]).is_ok() {
+                            take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
+                        }
+                        server.reply_sent(to, Instant::now().as_millis());
+                    }
+                }
+            }
+        }
         // An update without an update command for 10 min is abandoned (A1.8; T-A1-34, T-A1-46):
         // staging discarded, logged, restart into the running image (no RF in this build).
+        // It follows A1.9's rule without a reply (T-A1-37): with RF not gone it waits as a
+        // commanded reset does (reset_wait above), and at t_reset_wait it does not restart: logged,
+        // the radio stays in the update state and in fault.
         if mgmt.update.stager.abandoned(Instant::now().as_millis()) {
             mgmt.update.stager.abort(Instant::now().as_millis());
             println!("net: update abandoned (10 min); restarting into the running image");
-            crate::safe_reset(mgmt, g7250_radio::mgmt::Reason::UpdateAbandoned);
+            if crate::rf_gone_for_reset() {
+                crate::safe_reset(mgmt, g7250_radio::mgmt::Reason::UpdateAbandoned);
+            }
+            if reset_wait.is_none() {
+                reset_wait = Some((g7250_radio::mgmt::Reason::UpdateAbandoned, Instant::now().as_millis()));
+            }
         }
         match chip.udp_recv(SOCK_DISCOVERY, &mut rx) {
             // General packet on 1024: byte 4 = 0x00 (B11.4; Table B11-1).
@@ -1598,6 +1647,19 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         Timer::after_millis(1).await;
                         p2.flush_before_reply(&mut chip, Instant::now().as_millis());
                     }
+                    // A1.9 step 2 (fw-m2's G1): a commanded reset accepted while RF is not gone (an
+                    // unkey above still waiting for it) holds its reply until RF is gone, or
+                    // until t_reset_wait refuses it with 59; the passes go on meanwhile (above).
+                    let reset = after.iter().find_map(|l| if let Later::Reset(r) = l { Some(*r) } else { None });
+                    if let Some(r) = reset
+                        && reply.is_some()
+                        && !crate::rf_gone_for_reset()
+                    {
+                        server.hold_reset_reply((d.src_ip, d.src_port));
+                        reset_wait = Some((r, Instant::now().as_millis()));
+                        reply = None;
+                        after.retain(|l| !matches!(l, Later::Reset(_)));
+                    }
                     if let Some(n) = reply {
                         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                         if chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]).is_ok() {
@@ -1671,7 +1733,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             }
                             Later::Reset(reason) => {
                                 // Commanded reset (A1.9): unkeyed and disarmed (above, before the
-                                // reply), RF gone (never keyed in this build), reply sent, relays to
+                                // reply), RF gone (else the reply waits: reset_wait), reply sent, relays to
                                 // the A3.6 state, then the reset. A factory reset writes the items of
                                 // Table A1-4 only now, between steps 4 and 5 (A1.6a).
                                 Timer::after_millis(20).await; // let the reply leave the CH394
@@ -1816,6 +1878,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // A key under way: wake when its settle ends, so the key lands at that pass
                     // (fw-m2's K2; B10.5's key latency).
                     let due = crate::key_due_ms().map_or(due, |t| due.min(t.max(now + 1)));
+                    // A commanded reset waiting for RF gone: a pass every ms (A1.9 step 2).
+                    let due = if reset_wait.is_some() { due.min(now + 1) } else { due };
                     crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
