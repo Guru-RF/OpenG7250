@@ -511,10 +511,19 @@ pub const fn late_services_in_ms(ms: u64) -> usize {
 /// also take EXTI10's edges away, since PE10 in analog mode shows none. While interrupts are
 /// masked (a flash erase), EXTI10 keeps one pending bit, not a count. So a masked span shows
 /// here as one late service, and its blocks are estimated from the time.
+///
+/// It also keeps the longest time between two services of one run ([`DrdyWatch::gap_max_us`],
+/// `GET_STATS` `drdy_gap_max_us`; openg7250's go, 11 Dec). That time less the DRDY period is the
+/// most one service came after its due time, whatever held it off: interrupts masked, an
+/// interrupt of the same or higher priority, a flash operation, or the handler of the service
+/// before it. That covers more than a count of masked spans. On the emulator, whose DRDY period
+/// is fixed, it is exact to the 1 µs tick. On the radio it bounds the latency spread that
+/// [`DRDY_LATENCY_JITTER_MEASURED_NS`] waits for at the first permit build.
 pub struct DrdyWatch {
     last_us: core::sync::atomic::AtomicU32,
     running: core::sync::atomic::AtomicBool,
     late: core::sync::atomic::AtomicU32,
+    gap_max_us: core::sync::atomic::AtomicU32,
 }
 
 /// What the DRDY interrupt does with the block it read ([`DrdyWatch::on_drdy`]).
@@ -541,6 +550,7 @@ impl DrdyWatch {
             last_us: core::sync::atomic::AtomicU32::new(0),
             running: core::sync::atomic::AtomicBool::new(false),
             late: core::sync::atomic::AtomicU32::new(0),
+            gap_max_us: core::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -560,6 +570,10 @@ impl DrdyWatch {
             return Service::Skip;
         }
         let dt_us = now_us.wrapping_sub(last);
+        // The interrupt is the only writer: a load and a store, no read-modify-write loop.
+        if dt_us > self.gap_max_us.load(Relaxed) {
+            self.gap_max_us.store(dt_us, Relaxed);
+        }
         if dt_us <= DRDY_LATE_AFTER_US {
             return Service::Take;
         }
@@ -571,6 +585,13 @@ impl DrdyWatch {
     /// Late services seen since power-on.
     pub fn late_services(&self) -> u32 {
         self.late.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The longest time between two services of one run since power-on, µs; 0 before the
+    /// second service. A start's first service has no service before it in its run, so the
+    /// reader's pause is never counted.
+    pub fn gap_max_us(&self) -> u32 {
+        self.gap_max_us.load(core::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -1646,6 +1667,37 @@ mod tests {
         assert_eq!(w.on_drdy(1_000_000), Skip);
         assert_eq!(w.on_drdy(1_000_021), Take);
         assert_eq!(w.late_services(), 4);
+    }
+
+    #[test]
+    fn drdy_gap_max_us_is_the_longest_time_between_two_services_of_one_run() {
+        // GET_STATS drdy_gap_max_us (openg7250's go, 11 Dec): less the DRDY period, the most a
+        // service came after its due time, late or not; a start's pause never counts.
+        use Service::{Lost, Skip, Take};
+        let w = DrdyWatch::new();
+        assert_eq!(w.gap_max_us(), 0, "none before the first service");
+        assert_eq!(w.on_drdy(1_000), Skip);
+        assert_eq!(w.gap_max_us(), 0, "the first service of a run has no service before it");
+        assert_eq!(w.on_drdy(1_021), Take);
+        assert_eq!(w.gap_max_us(), 21);
+        assert_eq!(w.on_drdy(1_052), Take, "held off 10 µs, still on time");
+        assert_eq!(w.gap_max_us(), 31, "an on-time service raises it too");
+        assert_eq!(w.on_drdy(1_073), Take);
+        assert_eq!(w.gap_max_us(), 31, "a shorter gap keeps the maximum");
+        assert!(matches!(w.on_drdy(1_073 + 45), Lost(_)));
+        assert_eq!(w.gap_max_us(), 45, "a late service's gap");
+        // The reader stopped for a second and started again: its pause is not a gap.
+        w.restart();
+        assert_eq!(w.on_drdy(2_000_000), Skip);
+        assert_eq!(w.on_drdy(2_000_021), Take);
+        assert_eq!(w.gap_max_us(), 45, "kept over a restart; the pause not counted");
+        // Across the wrap of the microsecond counter: 22 µs, not 2^32 - 22.
+        w.restart();
+        assert_eq!(w.on_drdy(u32::MAX - 10), Skip);
+        assert_eq!(w.on_drdy(11), Take);
+        assert_eq!(w.gap_max_us(), 45, "22 µs across the wrap");
+        assert!(matches!(w.on_drdy(11 + 60), Lost(_)));
+        assert_eq!(w.gap_max_us(), 60);
     }
 
     #[test]

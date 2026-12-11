@@ -75,6 +75,12 @@ pub fn late_services() -> u32 {
     WATCH.late_services()
 }
 
+/// The longest time between two DRDY services of one run since power-on, µs: GET_STATS
+/// drdy_gap_max_us (ddc::DrdyWatch::gap_max_us; net.rs copies it).
+pub fn gap_max_us() -> u32 {
+    WATCH.gap_max_us()
+}
+
 /// Bound to EXTI15_10 after embassy's EXTI handler (net.rs).
 pub struct DrdyHandler;
 

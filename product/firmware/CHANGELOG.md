@@ -51,6 +51,10 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   Up to d1b59d7d the reply had no room for 14 of them (`busy_cons_us_ps`, `busy_main_us_ps`,
   `console_dropped` and every step), left out silently. No name was renamed; g7250ctl shows
   `GET_STATS` names generically, so it needs no change (openg7250, 10 Dec).
+  New own entry after `console_dropped`: `drdy_gap_max_us`, the longest time between two DRDY
+  services of one run since power-on (ddc::DrdyWatch). Less the DRDY period, it is the most a
+  service was held off, by masked interrupts, another interrupt, flash work or the service
+  before it (openg7250's go, 11 Dec; emu-ddc0 trial on 92aea5a7). 0 while DDC0 never ran.
 
 - The ADC1 metering inputs read into the High Priority status packet, which is built and tested
   per byte (B9.2, B9.3, Table B9-1; 3714097, 4b65ea1). The status rates of B9.4 (d6c40ad).
