@@ -429,6 +429,33 @@ def t_a1_17(ctx):
         ctx.eq("the region unchanged: 0", (get_config(c).get(6) or b"\x00")[:1], b"\x00")
 
 
+@test("T-A1-32")
+def t_a1_32(ctx):
+    """A region change while a P2 session runs and TX is armed gets status 57 (A1.6 C-6; A3.2: refused while armed or
+    keyed): the arm and the region stay. The level-2 half (status 50 while armed on level 2) comes after G6: a part,
+    since this version has no level 2."""
+    from .p2 import TX_ARM_STATE, Host
+    from .t_atu import read
+    from .t_b10_more import armed_owner
+    from .t_dhcpmode import set_config
+    from .t_store import get_config
+    s = secret_of(ctx)
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h)
+        try:
+            ctx.eq("a region change (tag 6 = 1) while a P2 session runs and TX is armed: 57",
+                   set_config(ctx, s, (6, b"\x01")), 57)
+            h.keepalive(**o.hp)
+            st = read(h, TX_ARM_STATE)
+            ctx.eq("still armed (TX_ARM_STATE [3:0] = 1)", None if st is None else st & 0xF, 1)
+        finally:
+            h.stop()
+    with m(ctx) as c:
+        ctx.eq("the region unchanged: 0", (get_config(c).get(6) or b"\x00")[:1], b"\x00")
+    ctx.part("on level 2 while armed: status 50: after G6 (this version has no level 2)")
+    ctx.no_pass = True
+
+
 REGION_0 = config_tlv((6, b"\x00"))  # a SET_CONFIG that changes nothing: the region at its value (C-6)
 
 
