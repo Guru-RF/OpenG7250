@@ -57,11 +57,16 @@ def flag_route(ctx) -> bool:
     return route
 
 
-def route_or_block(ctx, rec) -> None:
+def route_or_block(ctx, rec, h=None) -> None:
     """Before an owner session that arms: TX unlocked (record tx bit 4 = 1), nothing to do; on the measurement-build
     route the flag set first (it clears at every session end); else Blocked with the pending reason, as before."""
     if (rec[0x20] >> 4) & 1:
         return
+    if h is not None and ctx.kind == "emulator":  # tb's simulated set written first (once per run), the record again
+        from .p2 import need_record
+        from .t_emu_a3 import emu_calibrate
+        if emu_calibrate(ctx) == 0 and (need_record(ctx, h)[0x20] >> 4) & 1:
+            return
     if not ctx.__dict__.get("_flag_route"):
         from .core import Blocked
         from .t_cw import pending_reason
@@ -945,7 +950,7 @@ def atu_owner(ctx, h, arm: bool = True):
         setup(ctx, h)
         return
     from .p2 import need_record
-    route_or_block(ctx, need_record(ctx, h))
+    route_or_block(ctx, need_record(ctx, h), h)
     h.start(pa=True)
     h.keepalive(duc0_hz=F_TX)
     h.recv(0.3, PORT_REG)

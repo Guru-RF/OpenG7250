@@ -551,6 +551,12 @@ def run_one(tid: str, ctx: Ctx) -> dict:
         ctx.clear_armed("at the test end")
     except Exception as e:  # noqa: BLE001 - the result is already judged; say what was not cleared
         ctx.notes.append(f"at the test end: the clears did not run: {type(e).__name__}: {e}")
+    if "_emu_cal" in ctx.__dict__:  # the calibration set a keyed row wrote on the emulator (t_emu_a3.emu_calibrate)
+        try:
+            from .t_emu_a3 import emu_uncalibrate
+            emu_uncalibrate(ctx)
+        except Exception as e:  # noqa: BLE001 - the result is already judged; say what was not cleared
+            ctx.notes.append(f"at the test end: the calibration set not cleared: {type(e).__name__}: {e}")
     used = ctx.__dict__.get("_trace_used", False)
     if ctx.__dict__.get("_trace_path"):
         try:  # v1.3: dropped events make the trace checks incomplete

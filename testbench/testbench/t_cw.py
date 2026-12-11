@@ -148,7 +148,7 @@ class Cw:
         ctx, h = self.ctx, self.h
         ctx.need("key.log")
         from .t_b10_more import route_or_block
-        route_or_block(ctx, need_record(ctx, h))  # the measurement-build route sets the flag here
+        route_or_block(ctx, need_record(ctx, h), h)  # the measurement-build route sets the flag here
         self.opts, self.speed, self.weight = opts, speed, weight
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))

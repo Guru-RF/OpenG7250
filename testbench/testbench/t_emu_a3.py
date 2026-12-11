@@ -40,9 +40,66 @@ BIAS = (2, 7, 8)  # the PA DAC bias channels (testlist-format, key.log bias_nonz
 EDGE_S = 0.1  # radio s after an edge before "no SEND" is judged
 
 
+EMU_CAL_REFUSED = "_emu_cal_refused"  # the endpoint's own key (kept by reread_endpoint): a build that refused the set
+
+
+def emu_calibrate(ctx) -> int | None:
+    """On the emulator, before a keyed row finds TX locked: tb's simulated calibration set written with SET_CALIBRATION
+    (fw-m3: the image's unit values come only from a stored set, A1.12 item 3; an empty emulator store means
+    NOT_CALIBRATED), as the reference model's cal.plant gives it its set. 57 while another session still runs is retried
+    after its watchdog. Cleared again at the test end (emu_uncalibrate, from the runner), so the TX-locked rows that
+    follow find the store empty. A build that refuses it is noted once and not asked again; the row goes on to its own
+    skip. The status, or None where nothing was written (not an emulator)."""
+    if ctx.kind != "emulator":
+        return None
+    if EMU_CAL_REFUSED in ctx.endpoint:
+        return ctx.endpoint[EMU_CAL_REFUSED]
+    if "_emu_cal" in ctx.__dict__:
+        return ctx.__dict__["_emu_cal"]
+    st = cal_write(ctx, "SET_CALIBRATION")
+    ctx.__dict__["_emu_cal"] = st
+    if st == 0:
+        ctx.notes.append("the emulator's calibration store: tb's simulated set written with SET_CALIBRATION for this row "
+                         "(fw-m3, A1.12 item 3), cleared at its end")
+    else:
+        ctx.endpoint[EMU_CAL_REFUSED] = st
+        ctx.notes.append(f"the emulator's calibration store: SET_CALIBRATION of tb's simulated set answered {st}, so TX "
+                         "stays locked on this build (not asked again in this run)")
+    return st
+
+
+def cal_write(ctx, cmd: str) -> int | None:
+    """SET_CALIBRATION (tb's simulated set) or CLEAR_CALIBRATION, with 57 retried after a session's watchdog."""
+    from .mgmt import Mgmt, authed_retransmit
+    from .p2 import radio_pause
+    from .t_mgmt import secret_of, simulated_set
+    s, r = secret_of(ctx), None
+    with Mgmt(ctx.net) as c:
+        for _ in range(4):
+            r = authed_retransmit(c, cmd, s, simulated_set() if cmd == "SET_CALIBRATION" else b"")
+            if not r or r.get("status") != 57:
+                break
+            radio_pause(0.6)  # a P2 session still running: its watchdog ends it in a radio second
+        c.authed("END_WRITE_SESSION", s)
+    return None if r is None else r.get("status")
+
+
+def emu_uncalibrate(ctx) -> None:
+    """At the test end (the runner): the set this row wrote cleared again (CLEAR_CALIBRATION)."""
+    if ctx.__dict__.pop("_emu_cal", None) == 0:
+        st = cal_write(ctx, "CLEAR_CALIBRATION")
+        if st != 0:
+            ctx.notes.append(f"at the test end: CLEAR_CALIBRATION of the set this row wrote answered {st}")
+
+
 def tx_path(ctx, h: Host) -> bool:
-    """Record tx bit 4: TX unlocked (a calibration set in force)."""
-    return bool(need_record(ctx, h)[0x20] >> 4 & 1)
+    """Record tx bit 4: TX unlocked (a calibration set in force). On the emulator with TX locked, tb's simulated set is
+    written first (emu_calibrate, once per run) and the record read again."""
+    if need_record(ctx, h)[0x20] >> 4 & 1:
+        return True
+    if emu_calibrate(ctx) == 0:
+        return bool(need_record(ctx, h)[0x20] >> 4 & 1)
+    return False
 
 
 def up(h: Host, pa: bool = True, mode_class: int | None = None, **hp) -> list:

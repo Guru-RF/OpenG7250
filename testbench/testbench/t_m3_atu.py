@@ -36,7 +36,7 @@ class Owner:
     def setup(self, mode_class: int, cw_opts: int = 0, arm: bool = True, hang: int = 0):
         ctx, h = self.ctx, self.h
         from .t_b10_more import route_or_block
-        route_or_block(ctx, need_record(ctx, h))  # the measurement-build route sets the flag here (0124)
+        route_or_block(ctx, need_record(ctx, h), h)  # the measurement-build route sets the flag here (0124)
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))
         h.send(PORT_DUC, duc_specific(cw=cw_opts, speed=20, weight=50, hang=hang))  # a keyer speed in range (B10.5a)
