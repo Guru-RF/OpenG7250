@@ -74,3 +74,148 @@ fn a_restart_after_a_watchdog_standby_needs_no_run_edge_and_keeps_the_rx_setting
     s.on_cnc(A, CnC::General, &general(true, 7000), 1_600, true);
     assert_eq!(s.general.map(|g| g.timer), Some(true));
 }
+
+/// DDC0's STREAM_STATUS byte from the session's state, as the board computes it (192 ksps offered,
+/// DDC0 built, link up, no update).
+fn ddc0_byte(s: &Session) -> u8 {
+    crate::stream::ddc0(&crate::stream::DdcInputs { link_ok: true, running: s.running(), general: s.general, ddc: s.ddc, rates: 0b0100, ddc0_built: true, update: false })
+}
+
+/// A General packet with the hardware timer, phase words and, if `pa`, PA enable.
+fn general_pa(pa: bool) -> std::vec::Vec<u8> {
+    let mut g = general(true, 7000);
+    g[37] = 1 << 3;
+    g[58] = pa as u8;
+    g
+}
+
+/// A DUC-specific packet with break-in and 20 WPM.
+fn duc_pkt() -> std::vec::Vec<u8> {
+    let mut d = std::vec![0u8; 60];
+    d[5] = 0x80;
+    d[9] = 20;
+    d
+}
+
+#[test]
+fn after_an_address_change_the_resent_set_up_makes_ddc0_stream_pa_and_duc_in_force_t_b5_16() {
+    // T-B5-16 (B5.4 item 3): after the address change's end, a run alone gives DDC0 reason 1, PA
+    // disabled and no DUC set-up (Table A3-4); after the host resends General (with the phase-word
+    // bit its discovery asks for) and DDC-specific, DDC0 streams and PA enable is in force.
+    let mut s = Session::new();
+    s.on_cnc(A, CnC::General, &general_pa(true), 0, true);
+    s.on_cnc(A, CnC::DdcSpecific, &ddc_pkt(), 1, true);
+    s.on_cnc(A, CnC::DucSpecific, &duc_pkt(), 2, true);
+    s.on_cnc(A, CnC::HighPriority, &hp(true), 3, true);
+    assert_eq!(ddc0_byte(&s), crate::stream::RUNNING);
+    assert_eq!(s.address_changed(), Some(A));
+    s.on_cnc(A, CnC::HighPriority, &hp(true), 10, true);
+    assert_eq!(ddc0_byte(&s), 1, "reason 1");
+    assert!(!s.general.is_some_and(|g| g.pa_enable), "PA disabled");
+    assert!(s.duc_setup.is_none(), "the DUC settings of Table A3-4");
+    s.on_cnc(A, CnC::General, &general_pa(true), 20, true);
+    s.on_cnc(A, CnC::DdcSpecific, &ddc_pkt(), 21, true);
+    s.on_cnc(A, CnC::DucSpecific, &duc_pkt(), 22, true);
+    assert_eq!(ddc0_byte(&s), crate::stream::RUNNING, "DDC0 streams");
+    assert!(s.general.is_some_and(|g| g.pa_enable && g.timer), "PA enable and the timer in force");
+    // The DUC-specific packet resent in the running session goes to the key path
+    // (p2.rs: key.on_duc_specific), not to duc_setup, which holds only the set-up kept before a
+    // start; that hand-over is the board's.
+}
+
+#[test]
+fn after_a_standby_or_a_link_loss_pa_and_the_duc_set_up_read_cleared_t_b5_17() {
+    // T-B5-17 (Table A3-4): PA enable and the DUC set-up (CW select among it) were set; after a
+    // watchdog standby and after a link loss, the restart keeps DDC0's set-up but not them, and the
+    // timer bit is clear until a General packet sets it.
+    for link_loss in [false, true] {
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::General, &general_pa(true), 0, true);
+        s.on_cnc(A, CnC::DdcSpecific, &ddc_pkt(), 1, true);
+        s.on_cnc(A, CnC::DucSpecific, &duc_pkt(), 2, true);
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 3, true);
+        assert!(s.general.is_some_and(|g| g.pa_enable) && s.duc_setup.is_some(), "set before");
+        if link_loss {
+            assert!(matches!(s.tick(10, true, false), Some(Event::Ended { reason: EndReason::LinkDown, .. })));
+        } else {
+            assert!(matches!(s.tick(1_500, true, true), Some(Event::Ended { reason: EndReason::Watchdog, .. })));
+        }
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 2_000, true);
+        assert!(s.running(), "link loss {link_loss}");
+        assert!(!s.general.is_some_and(|g| g.pa_enable), "link loss {link_loss}: PA enable cleared");
+        assert!(s.duc_setup.is_none(), "link loss {link_loss}: DUC set-up (CW select) cleared");
+        assert!(!s.general.is_some_and(|g| g.timer), "link loss {link_loss}: WATCHDOG_DISABLED until a General");
+        assert_eq!(s.ddc.map(|d| d.rate_ksps), Some(192), "link loss {link_loss}: DDC0 set-up kept");
+    }
+}
+
+#[test]
+fn after_a_standby_another_hosts_run_alone_gets_reason_1_and_none_of_the_first_hosts_settings_t_b5_18() {
+    // T-B5-18 (B5.4 item 3): A's session ends by a watchdog standby; a run bit alone from B gives
+    // DDC0 reason 1 and none of A's RX settings (DDC set-up, phase word).
+    let mut s = Session::new();
+    s.on_cnc(A, CnC::General, &general_pa(false), 0, true);
+    s.on_cnc(A, CnC::DdcSpecific, &ddc_pkt(), 1, true);
+    s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, 0x0123_4567), 2, true);
+    assert!(matches!(s.tick(1_500, true, true), Some(Event::Ended { reason: EndReason::Watchdog, .. })));
+    s.on_cnc(B, CnC::HighPriority, &hp(true), 1_600, true);
+    assert_eq!(s.owner(), Some(B));
+    assert_eq!(ddc0_byte(&s), 1, "reason 1");
+    assert_eq!((s.ddc, s.general), (None, None), "A's settings not used for B");
+    assert_ne!(s.ddc0_word, Some(0x0123_4567), "A's frequency not used for B");
+}
+
+#[test]
+fn a_refused_byte_39_still_counts_for_byte_38_and_another_sources_general_does_not_t_b5_14() {
+    // T-B5-14 (B5.1): a General packet whose byte 39 is refused (a format not offered) still sets
+    // the hardware timer of byte 38; a General with bit [0] set from another source before A's run
+    // does not count for A's session.
+    let mut s = Session::new();
+    let mut g = general(true, 7000);
+    g[39] = 0x02;
+    s.on_cnc(A, CnC::General, &g, 0, true);
+    s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
+    assert!(s.general.is_some_and(|g| g.timer), "byte 38 counts");
+    assert!(!crate::stream::format_offered(0x02), "byte 39 refused");
+    let mut s = Session::new();
+    s.on_cnc(B, CnC::General, &general(true, 7000), 0, true);
+    s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
+    assert_eq!(s.owner(), Some(A));
+    assert!(!s.general.is_some_and(|g| g.timer), "B's General is not A's");
+}
+
+#[test]
+fn host_bs_kept_set_up_is_gone_after_as_session_start_t_b5_15() {
+    // T-B5-15 (B5.1a): B's set-up packets (PA enable, DUC) without a run; A then starts: none of B's
+    // set-up is in A's session, and after A's session ends B's run alone carries none of it either.
+    let mut s = Session::new();
+    s.on_cnc(B, CnC::General, &general_pa(true), 0, true);
+    s.on_cnc(B, CnC::DucSpecific, &duc_pkt(), 1, true);
+    s.on_cnc(A, CnC::HighPriority, &hp(true), 10, true);
+    assert_eq!(s.owner(), Some(A));
+    assert!(s.duc_setup.is_none() && s.general.is_none(), "B's set-up not in A's session");
+    s.on_cnc(A, CnC::HighPriority, &hp(false), 20, true);
+    s.on_cnc(B, CnC::HighPriority, &hp(true), 30, true);
+    assert_eq!(s.owner(), Some(B));
+    assert!(s.duc_setup.is_none() && !s.general.is_some_and(|g| g.pa_enable), "discarded at A's start");
+}
+
+#[test]
+fn with_c_and_c_every_900_ms_the_session_stays_and_ends_within_1100_ms_of_the_last_t_b5_10() {
+    // T-B5-10 (B5.6): C&C every 900 ms over ten periods keeps the session; after the last one the
+    // watchdog standby comes within 1100 ms.
+    let mut s = Session::new();
+    s.on_cnc(A, CnC::General, &general(true, 7000), 0, true);
+    s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+    let mut last = 0;
+    for k in 1..=10u64 {
+        for t in (last + 50..last + 900).step_by(50) {
+            assert_eq!(s.tick(t, true, true), None, "at {t}");
+        }
+        last = 900 * k;
+        s.on_cnc(A, CnC::HighPriority, &hp(true), last, true);
+        assert!(s.running(), "period {k}");
+    }
+    let ended = (last + 1..=last + 1_100).find(|&t| s.tick(t, true, true).is_some());
+    assert!(ended.is_some_and(|t| t - last <= 1_100), "standby within 1100 ms: {ended:?}");
+}
