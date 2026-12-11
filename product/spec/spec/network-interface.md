@@ -4097,7 +4097,9 @@ B11.7 **Overruns.**
   bit [0] cleared, a session end that keeps the counters, B2.7) the counter goes on by one per
   packet sent, with no skip, as B2.7 states: the host learns of the stop from its own command,
   `STREAM_STATUS` or the session end, not from the numbers; samples of a packet left partial at
-  the stop are discarded without a skip. Samples the radio discards itself on a host's command or in its
+  the stop, and samples the radio's buffers hold or take in until the reading stops, are discarded
+  without a skip, without byte 30 bit [0] and without counting in `rx_lost`: a stop is no loss.
+  Samples the radio discards itself on a host's command or in its
   own key and unkey sequence (for example at a DDC0 retune, B6.8, a rate change, B6.5, or the
   FPGA write at a key or an unkey, A3.9a item 4; also samples that overflow a buffer while that
   sequence holds the reading off, when a planned clear of the sequence then discards them; "holds
@@ -4365,7 +4367,7 @@ in this order (Table M-1). Every counter other than `fault_<code>`, `reset_<caus
 | `duc_not_tx` | DUC I&Q packets from the owner discarded while record `tx` bit 1 or 4 is 0 | B10.7 (0039) |
 | `duc_cw_drop` | DUC I&Q packets received while keyed in CW, dropped | B10.5b item 3 |
 | `duc_fifo_drop` | DUC I&Q samples dropped from the FIFO (depth or age) | B10.7 (0022 §63) |
-| `rx_lost` | DDC0 packets lost without intent, each with byte 30 bit [0] set (B11.7): those dropped whole at a full CH394Q transmit buffer, and those skipped in the sequence numbers for samples lost before packing (counted or estimated); not the skips at a host's command or in the key and unkey sequence | B11.7 (0130); T-B11-18 |
+| `rx_lost` | DDC0 packets lost without intent, each with byte 30 bit [0] set (B11.7): those dropped whole at a full CH394Q transmit buffer, and those skipped in the sequence numbers for samples lost before packing (counted or estimated); not the skips at a host's command or in the key and unkey sequence, nor samples discarded at a stop of DDC0 (B11.7) | B11.7 (0130); T-B11-18 |
 | `rx_late` | late services of the sample-ready signal, each a loss of unknown length counted by estimate ([HIS] HIS 80 F4-Q6) | B11.7 (0130); T-B11-18 |
 | `cw_speed_clamped` | DUC-specific packets with keyer speed above 60 | B10.5a |
 | `cw_hang_clamped` | DUC-specific packets with hang delay above 2000 ms | B10.5b |

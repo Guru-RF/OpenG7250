@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.7 and Table M-6 `rx_lost`: samples discarded at a stop of DDC0 (a stop, a refusal, byte 7
+  bit [0] cleared), the buffers' content included, set no byte 30 bit [0] and do not count in
+  `rx_lost`, as the resume skips nothing (5c48f8e) (fw-m2's M2) (2026-12-11).
 - B4.4 item 2 and 0133: at least 4 tracked destinations stays the floor; the radio may add one
   shared entry for the untracked ones (at most one record per second to all of them together);
   a record left out is not sent later; each destination at most once per second (fw-m2's U1 on

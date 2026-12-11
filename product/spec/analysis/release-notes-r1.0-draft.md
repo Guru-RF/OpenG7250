@@ -188,7 +188,8 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   mean contiguous samples. A loss the radio did not intend skips the number and sets High Priority
   status byte 30 bit [0], and `GET_STATS` counts it (`rx_lost`, `rx_late`; 0130). A retune, a rate
   change, a key or an unkey may drop the packet it falls in and skip the number without bit [0].
-  A resume after a stop goes on without a skip. No DDC0 packet holds samples of two rates.
+  A resume after a stop goes on without a skip, and samples dropped at the stop set no bit [0]
+  and count in no counter. No DDC0 packet holds samples of two rates.
 - After a stop or the watchdog's standby no stream packet is sent later than 100 ms (B5.4; 0132).
 - `LINK_STATUS` speed 0 means the link is down, for whatever cause; refusal reason 1 covers both a
   link down and a slow link (B5.8). Read the speed before reporting a speed fault.
