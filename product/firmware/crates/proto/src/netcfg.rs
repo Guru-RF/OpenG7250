@@ -397,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn a_c1_change_closes_the_sockets_only_for_another_address_t_a1_86() {
+    fn a_c1_change_closes_the_sockets_only_for_another_address_t_a1_86_t_a1_100() {
         let st = NetConfig { mode: Mode::Static, ip: [192, 168, 1, 20], mask: [255, 255, 255, 0], gateway: [192, 168, 1, 1] };
         let ll = link_local([2, 0, 0, 0, 0x72, 0x50], 0);
         // DHCP (or its link-local fall-back) in use, the stored mode still DHCP: a gateway

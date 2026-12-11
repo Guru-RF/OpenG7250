@@ -1130,7 +1130,7 @@ mod tests {
     }
 
     #[test]
-    fn busy_comes_before_not_owner_and_both_before_the_address_check_b8_4_t_b8_10() {
+    fn busy_comes_before_not_owner_and_both_before_the_address_check_b8_4_t_b8_10_t_a1_23() {
         // B8.4: "BUSY takes precedence over every other reason; then NOT_OWNER" (0022 §10). An
         // unknown address from a non-owner is NOT_OWNER, so it falls under the NOT_OWNER limit
         // (B8.5); during an update every write is BUSY, the owner's and a non-owner's.

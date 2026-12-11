@@ -24,7 +24,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_confirmation_starts_only_before_the_limit() {
+    fn a_confirmation_starts_only_before_the_limit_t_a1_68() {
         assert!(may_start(59_999, 0) && !expired(59_999), "59.999 s counts");
         assert!(!may_start(60_000, 0) && expired(60_000), "60.000 s does not");
         // Never after it, as after an erase that ended long past it; also if the network came up

@@ -19,6 +19,8 @@ struct Model {
     /// The next block finds the store full (64, once).
     full: bool,
     room: bool,
+    /// UPDATE_ABORTs passed on to the stager (whose first abort starts the 10-minute rule).
+    aborts: u32,
 }
 
 impl Updater for Model {
@@ -76,6 +78,7 @@ impl Updater for Model {
         Ok(())
     }
     fn abort(&mut self, _: u64) -> bool {
+        self.aborts += 1;
         self.received = 0;
         self.count = 0;
         self.verified = false;
@@ -556,7 +559,7 @@ fn authenticated_with_secret_and_challenge_reaches_the_command() {
 }
 
 #[test]
-fn first_secret_window_t_a1_16() {
+fn first_secret_window_t_a1_04_t_a1_16() {
     // T-A1-16 (A1.10): the window closes 300 s after network up; a restart inside it opens it again
     // for 300 s.
     let mut s = Server::new();
@@ -605,7 +608,7 @@ fn authed(w: &mut World, s: &mut Server, src: ([u8; 4], u16), id: u32, cmd: Comm
 }
 
 #[test]
-fn first_secret_only_in_the_window() {
+fn first_secret_only_in_the_window_t_a1_04() {
     use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
     let mut w = World::new();
@@ -1046,7 +1049,7 @@ fn block(n: u32, data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn update_commands_through_the_updater() {
+fn update_commands_through_the_updater_t_a1_84() {
     let mut s = Server::new();
     let mut w = World::new();
     w.secret = Some([7; 32]);
@@ -1311,7 +1314,7 @@ fn update_write_failure_is_55_and_logged_and_begin_in_trial_is_58() {
 }
 
 #[test]
-fn update_abort_with_no_update_state_needs_no_restart_t_a1_80() {
+fn update_abort_with_no_update_state_needs_no_restart_t_a1_80_t_a1_82() {
     // A1.8 (0074): UPDATE_ABORT with no UPDATE_BEGIN accepted since the start gets 0 with
     // restart needed 0, also in a trial image before confirmation, changes nothing and is
     // logged.
@@ -1323,6 +1326,15 @@ fn update_abort_with_no_update_state_needs_no_restart_t_a1_80() {
         let (st, p) = authed(&mut w, &mut s, HOST, 10, Command::UpdateAbort, &[], 1000);
         assert_eq!((st, p), (Status::Ok, vec![0]), "trial {trial}");
         assert!(!w.up.began && w.up.received == 0, "nothing changed");
+        // T-A1-80: the stager is not called (so no 10-minute restart starts), UPDATE_STATUS stays
+        // idle, no effect (RX and the P2 session go on).
+        assert_eq!(w.up.aborts, 0, "no abort reaches the stager: no 10-minute rule");
+        assert_eq!(w.up.status().0, 0, "UPDATE_STATUS idle");
+        assert!(s.take_effects().is_empty(), "no effect");
+        // With no transfer, a malformed UPDATE_BLOCK, UPDATE_VERIFY or UPDATE_ACTIVATE gets 17.
+        assert_eq!(authed(&mut w, &mut s, HOST, 12, Command::UpdateBlock, &[0; 3], 1_100).0, Status::Malformed, "trial {trial}");
+        assert_eq!(authed(&mut w, &mut s, HOST, 14, Command::UpdateVerify, &[1], 1_200).0, Status::Malformed, "trial {trial}");
+        assert_eq!(authed(&mut w, &mut s, HOST, 16, Command::UpdateActivate, &[0, 0], 1_300).0, Status::Malformed, "trial {trial}");
         let (_, log) = authed(&mut w, &mut s, HOST, 20, Command::ReadLog, &[0, 0, 0, 0], 2000);
         let log = String::from_utf8_lossy(&log);
         assert!(log.contains("update abort by 192.168.1.5:50000: no update state"), "logged: {log}");
@@ -1335,6 +1347,11 @@ fn update_abort_with_no_update_state_needs_no_restart_t_a1_80() {
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::UpdateBegin, &package(1300, 2), 3000).0, Status::Ok);
     let (st, p) = authed(&mut w, &mut s, HOST, 40, Command::UpdateAbort, &[], 4000);
     assert_eq!((st, p), (Status::Ok, vec![1]));
+    // T-A1-82: a second abort gets 0 too (the stager's second abort has no effect and does not
+    // delay its 10-minute rule: update tests refused_commands_and_a_second_abort_never_delay_the_restart).
+    let (st, p) = authed(&mut w, &mut s, HOST, 50, Command::UpdateAbort, &[], 120_000);
+    assert_eq!((st, p), (Status::Ok, vec![1]), "the second abort");
+    assert_eq!(w.up.aborts, 2);
 }
 
 #[test]
@@ -1460,7 +1477,7 @@ fn t_a1_76_get_stats_has_ll_unprobed() {
 }
 
 #[test]
-fn reasons_before_a_commanded_reset_0068() {
+fn reasons_before_a_commanded_reset_0068_t_a1_91() {
     let last = |r: Reason| {
         let mut s = Server::new();
         s.log.push(1, format_args!("before"));

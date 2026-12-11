@@ -309,7 +309,7 @@ fn a_rollback_target_starts_as_a_trial_and_a_failed_one_returns() {
 }
 
 #[test]
-fn begin_checks_in_order_and_writes_nothing() {
+fn begin_checks_in_order_and_writes_nothing_t_a1_06() {
     let (mut s, _) = installed(false);
     let b = image(Slot::B, V2, 2600, 9);
     let run = running(Slot::A, V1);
@@ -405,7 +405,9 @@ fn verify_refuses_a_wrong_hash_and_an_image_for_the_wrong_slot() {
 }
 
 #[test]
-fn abort_and_abandonment() {
+fn abort_and_abandonment_t_a1_23_t_a1_34_t_a1_46_t_a1_82() {
+    // T-A1-34, -46, -82: the abandonment time is 10 min (A1.8), written out here.
+    assert_eq!(stage::ABANDON_MS, 600_000);
     let (mut s, _) = installed(false);
     let b = image(Slot::B, V2, 1300, 9);
     let run = running(Slot::A, V1);
@@ -427,6 +429,14 @@ fn abort_and_abandonment() {
     // A discarded transfer is never activated; slot B is not bootable.
     assert!(!valid(&mut s, Slot::B));
     assert_eq!(boot(&mut s), Choice::Boot(Slot::A));
+    // T-A1-46: abandoned after a good verify: nothing is activated, the running image boots.
+    let b = image(Slot::B, V2, 2000, 3);
+    let (mut s, mut g) = transferred(&b, offer(&b, V2));
+    assert!(g.verify(&mut s, &run, 10).is_ok());
+    assert_eq!(g.phase(), Phase::Verified);
+    assert!(!g.abandoned(10), "not yet");
+    assert!(g.abandoned(10 + stage::ABANDON_MS), "abandoned 10 min on");
+    assert_eq!(boot(&mut s), Choice::Boot(Slot::A), "the running image boots");
 }
 
 #[test]
@@ -606,7 +616,7 @@ fn no_transfer_in_progress_block_54_verify_and_activate_55() {
 }
 
 #[test]
-fn refused_commands_and_a_second_abort_never_delay_the_restart() {
+fn refused_commands_and_a_second_abort_never_delay_the_restart_t_a1_84() {
     // T-A1-82 (0063 addendum): after UPDATE_ABORT, stray commands every 60 s are refused (block
     // 54, verify and activate 55, begin and ROLLBACK 58, a second abort 0 with no effect), and
     // the restart into the running image still comes 10 min after the reply to the first abort.
@@ -713,6 +723,20 @@ fn verify_names_the_first_failed_check_t_a1_88() {
         let r = image_word(&mut s, Slot::B);
         assert_eq!(r, if word == "header" { None } else { Some(word) });
     }
+    // T-A1-88: only the last block missing: 55 with missing-blocks (not hash); that block alone,
+    // sent then, makes the next verify succeed.
+    let img = good.clone();
+    let (mut s, _) = installed(false);
+    let mut g = Stager::new();
+    let n = g.begin(&offer(&img, V2), &run, 0).unwrap();
+    assert!(n >= 2);
+    for k in 0..n - 1 {
+        g.block(&mut s, &run, k, true, block_of(&img, k), 1).unwrap();
+    }
+    assert_eq!(g.verify(&mut s, &run, 2), Err(Refusal::VerifyFailed));
+    assert_eq!(g.verify_failure(), Some("missing-blocks"));
+    g.block(&mut s, &run, n - 1, true, block_of(&img, n - 1), 3).unwrap();
+    assert_eq!(g.verify(&mut s, &run, 4), Ok(offer(&img, V2).sha256));
     // Hash before everything else: a wrong hash of an image that also fails the image check.
     let wrong = image(Slot::A, V2, 3000, 7);
     let mut of = offer(&wrong, V2);
@@ -825,7 +849,7 @@ fn marked_update(s: &core::cell::RefCell<Sim>, g: &mut Stager, img: &[u8], o: Of
 }
 
 #[test]
-fn tag_9_through_an_update_t_a1_89() {
+fn tag_9_through_an_update_t_a1_89_t_a1_88() {
     let run = running(Slot::A, V1);
     let img = image(Slot::B, V2, 2000, 7);
     let (s, _) = installed(false);
@@ -1088,7 +1112,7 @@ fn a_verify_whose_mark_cannot_be_written_discards_the_transfer_0043() {
 }
 
 #[test]
-fn after_a_write_failure_a_new_begin_is_accepted_t_a1_85() {
+fn after_a_write_failure_a_new_begin_is_accepted_t_a1_85_t_a1_67() {
     // A1.8 "Write failure" (0043): the transfer is discarded (UPDATE_STATUS idle), the update
     // state remains until a restart and its 10-minute rule runs from the last command answered
     // 0 (the 55 does not restart it); unlike after UPDATE_ABORT, a new UPDATE_BEGIN is accepted.
@@ -1104,6 +1128,8 @@ fn after_a_write_failure_a_new_begin_is_accepted_t_a1_85() {
     assert_eq!(g.status().0, 0, "no transfer in progress");
     assert!(g.in_progress(), "the update state remains");
     assert!(!g.abandoned(1_000 + stage::ABANDON_MS - 1) && g.abandoned(1_000 + stage::ABANDON_MS), "10 min from the BEGIN answered 0");
+    // T-A1-67: the running image and the boot record are unchanged: slot A still boots.
+    assert_eq!(boot(&mut s.borrow_mut()), Choice::Boot(Slot::A));
     assert_eq!(g.begin(&offer(&img, V2), &run, 3_000), Ok(offer(&img, V2).length.div_ceil(stage::BLOCK)), "a new BEGIN");
     // After UPDATE_ABORT, by contrast: 58.
     g.abort(4_000);

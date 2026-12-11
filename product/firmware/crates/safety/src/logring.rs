@@ -338,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn kept_over_a_reset_with_the_sequence_going_on() {
+    fn kept_over_a_reset_with_the_sequence_going_on_t_a1_91() {
         for n in [0, 1, 5, 63, 64, 65, 200] {
             let (mut r, kept) = Ring::open(filled(n), false);
             assert!(kept, "{n}");
@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn power_loss_or_a_ring_that_fails_as_a_whole_starts_at_0() {
+    fn power_loss_or_a_ring_that_fails_as_a_whole_starts_at_0_t_a1_91() {
         let (r, kept) = Ring::open(filled(10), true);
         assert!(!kept);
         assert_eq!(r.range(), (0, 0));
