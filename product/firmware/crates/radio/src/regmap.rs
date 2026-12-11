@@ -295,7 +295,8 @@ impl RegMap {
             // Before any session: DDC0, DUC0, microphone and wideband 9, run bit clear (Table B8-3;
             // B8-SS-d). The board computes it again at its first update.
             stream_status: crate::stream::register(9, 9, 9, 9),
-            link_status: 0,
+            // A down link until the first link read: speed 0, refusal reason 1 (B5.8).
+            link_status: 1 << 24,
             write_status: 0,
             reject_counter: 0,
             tx_mode_class: 0,
@@ -731,6 +732,7 @@ mod tests {
     #[test]
     fn link_status_word_and_the_bit_17_latch_b2_3_i() {
         let mut m = map();
+        assert_eq!(m.link_status, 1 << 24, "before the first link read: down, refusal reason 1 (B5.8)");
         m.set_link(true, true, true);
         assert_eq!(m.link_status, 100 | 1 << 16);
         m.set_link(true, false, false);

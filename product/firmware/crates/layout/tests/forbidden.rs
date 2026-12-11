@@ -736,6 +736,29 @@ fn link_local_answers_only_after_its_probe_and_announcements_t_a1_71() {
     assert!(start < run.find("chip.udp_open(SOCK_MGMT,m::PORT)").expect("the first management open"));
 }
 
+/// T-A1-38: a commanded reset or a SET_CONFIG while armed unkeys and drops the arm before the
+/// reply, and the pushes of that (TX_STATE from sync_tx_state, TX_ARM_STATE) leave before the
+/// reply: disarm_with flushes them, and one still within B9.4's 1 ms of the last event packet
+/// goes after a 1 ms wait, before the management reply's send.
+#[test]
+fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1_38() {
+    let p2 = board_code("app/src/p2.rs");
+    let disarm = fn_body(&p2, "pubfndisarm_with(");
+    let arm = disarm.find("self.event_batch.add(&[(regmap::addr::TX_ARM_STATE,").expect("TX_ARM_STATE pushed");
+    let state = disarm.find("self.sync_tx_state(chip,now);").expect("TX_STATE pushed");
+    let flush = disarm.find("self.flush_events(chip,now);").expect("disarm_with flushes");
+    assert!(arm < flush && state < flush, "both added, then flushed");
+    assert!(fn_body(&p2, "fnsync_tx_state(").contains("self.event_batch.add(&[(regmap::addr::TX_STATE,"), "sync_tx_state pushes TX_STATE");
+    assert!(fn_body(&p2, "pubfnflush_before_reply(").contains("self.flush_events(chip,now);"));
+    let net = board_code("app/src/net.rs");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,Instant::now().as_millis());").expect("the unkey before flash work");
+    let wait = run.find("ifp2.events_waiting(){Timer::after_millis(1).await;p2.flush_before_reply(&mutchip,Instant::now().as_millis());}").expect("the 1 ms wait and the flush");
+    let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
+    assert!(disarmed < wait && wait < reply, "unkey, its pushes, then the reply");
+    assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
+}
+
 /// B2.3-ad: the update trial's limit and the stager's abandonment are looked at in the pass before
 /// the management socket is read, so a queued request never comes before them.
 #[test]
