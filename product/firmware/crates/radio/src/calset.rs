@@ -1097,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn sensor_valid_follows_the_record_on_p_sen_1_alone_0095_point_6() {
+    fn sensor_valid_follows_the_record_on_p_sen_1_alone_0095_point_6_t_a1_102() {
         // 0095 point 6 (spec/draft 710bc13): SENSOR_VALID bits 0 and 1 (forward, reverse), and
         // bit 3 (supply) when 'filled' bit 3 is set, are valid on a valid P-SEN-1 alone, as the
         // record carries their constants; bits 2, 5, 7 (PA temperature, PA current) stay invalid
@@ -1123,6 +1123,10 @@ mod tests {
         let regs = |set: &[u8]| Registers::from_reading(Some(&raw), Some(&sensor_cal_of_set(set, Some(4), Some(&raw))));
         assert_eq!(regs(&set_of(0b1011)).sensor_valid, valid::FWD_POWER | valid::REV_POWER | valid::SUPPLY_V);
         assert_eq!(regs(&set_of(0b0011)).sensor_valid, valid::FWD_POWER | valid::REV_POWER, "no supply constant: bit 3 invalid");
+        // T-A1-102: with 'filled' bit 3 clear the record's cal_info keeps it clear and cal_supply_c is 0.
+        let mut rec = [0u32; crate::record::LEN];
+        crate::record::apply_sen(&mut rec, record_cal_of_set(&set_of(0b0011)).as_ref());
+        assert_eq!((rec[87], rec[88]), (4095 << 16 | 1 << 8 | 0b0011 << 1, 0));
         // Table P-1 (formerly P-2) needs the forward and reverse constants: a P-SEN-1 without them is no valid
         // P-SEN-1, so nothing is valid.
         assert_eq!(regs(&set_of(0b1001)).sensor_valid, 0, "no reverse constants: not a valid P-SEN-1");
@@ -1608,6 +1612,15 @@ mod tests {
         assert!(rf_not_keyed_with(&s, Some(&rf3(0, 101))).is_some());
         assert!(rf_not_keyed_with(&s, Some(&rf3(1, 0))).is_some());
         assert!(rf_not_keyed_of_set(&s).is_some(), "this build: not checked");
+        // T-A1-107: a stored P-SEN-3 of 600 mW under a mode-0 P-RF-3 of 500 mW is not held after
+        // the start (so it counts for no tx bit 4); 400 mW is held; mode 1 has no bound. The bit
+        // itself is composed by tx_bit_4_judged from entry_held, with this build's P-RF-3 (none).
+        let b500 = rf3(0, 500);
+        assert!(!entry_held(b"P-SEN-3", &p3(600), values::set_value_encoded, Some(&b500)), "600 mW: not held");
+        assert!(entry_held(b"P-SEN-3", &p3(400), values::set_value_encoded, Some(&b500)), "400 mW: held");
+        assert!(entry_held(b"P-SEN-3", &p3(600), values::set_value_encoded, Some(&rf3(1, 500))), "mode 1: no bound");
+        // ... and the 48 for 600 mW at the write, with 400 mW accepted.
+        assert!(!ok(600, Some(&b500)) && ok(400, Some(&b500)));
         // Other ids are not joined to anything.
         assert!(joins_build(b"P-RF-2", &[0, 0, 0, 10, 0], Some(&b)));
         // The threshold is the value's first 4 bytes: 4 are enough to judge it (boundary

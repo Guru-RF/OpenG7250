@@ -665,7 +665,7 @@ fn change_secret_unmasks_with_the_request_challenge_t_a1_22() {
 }
 
 #[test]
-fn set_config_validated_as_a_whole() {
+fn set_config_validated_as_a_whole_t_a1_28() {
     use g7250_proto::mgmt::payload::Config;
     use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
@@ -709,6 +709,16 @@ fn set_config_validated_as_a_whole() {
         assert_eq!(authed(&mut w, &mut s, HOST, id, Command::SetConfig, &enc(&band(i, l)), 1000 + 1000 * k as u64).0, want, "band {i} limit {l}");
         s.take_effects();
     }
+    // T-A1-28: on every band but 50 MHz a limit up to 100 W is accepted.
+    for i in 0..9 {
+        assert_eq!(authed(&mut w, &mut s, HOST, 100 + 2 * i as u32, Command::SetConfig, &enc(&band(i, 1000)), 20_000 + 1000 * i as u64).0, Status::Ok, "band {i} at 100 W");
+        s.take_effects();
+    }
+    // T-A1-28: no command changes a built-in value: after these writes the looser values still get 49.
+    let c = Config { max_tx_time_ms: Some(400_000), ..Default::default() };
+    assert_eq!(authed(&mut w, &mut s, HOST, 200, Command::SetConfig, &enc(&c), 40_000).0, Status::NotAllowed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 202, Command::SetConfig, &enc(&band(0, 1001)), 41_000).0, Status::NotAllowed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 204, Command::SetConfig, &enc(&band(9, 1)), 42_000).0, Status::NotAllowed);
 }
 
 /// T-A1-28: GET_CONFIG and SET_CONFIG answer every item of Table M-3, so tag 8 holds one TLV
@@ -852,7 +862,7 @@ fn a_set_with_every_unit_value_of_the_freeze_rule_is_stored_but_this_build_answe
 }
 
 #[test]
-fn calibration_refused_during_a_p2_session() {
+fn calibration_refused_during_a_p2_session_t_a1_63() {
     let mut s = Server::new();
     let mut w = World::new();
     w.secret = Some([7; 32]);
@@ -875,6 +885,18 @@ fn calibration_refused_during_a_p2_session() {
     assert_eq!(authed(&mut w, &mut s, HOST, 35, Command::EnterVendorRecovery, &[], 25).0, Status::UpdateInProgress);
     w.armed = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 36, Command::ReturnToStock, &[], 26).0, Status::UpdateInProgress);
+    w.up.began = false;
+    w.armed = true;
+    // T-A1-52 (A1.8a item 6): a foreign UPDATE_BEGIN while armed gets 50 too, and none of the
+    // three drops the arm or touches the TX state (no effect at all).
+    let mut foreign = package(1300, 2);
+    foreign[0] = 1;
+    let _ = s.take_effects();
+    // (A second later: under the 20 replies per second per source, A1.10.)
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::UpdateBegin, &foreign, 1_030).0, Status::Armed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 42, Command::ReturnToStock, &[], 1_031).0, Status::Armed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 44, Command::EnterVendorRecovery, &[], 1_032).0, Status::Armed);
+    assert!(s.take_effects().is_empty(), "a 50 changes nothing");
 }
 
 #[test]
@@ -1389,7 +1411,7 @@ fn cal(id: &[u8], vlen: u16, v: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after() {
+fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after_t_a1_63() {
     // A1.4 "Malformed payload" (0056): no size or structure gives 17 in the framing group, before
     // authentication and every state check; a value not allowed is command-specific, after them.
     let mut s = Server::new();
@@ -1411,7 +1433,9 @@ fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after() {
     w.p2 = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &unknown, 300).0, Status::Armed);
     w.armed = false;
+    let _ = s.take_effects();
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetCalibration, &unknown, 400).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "T-A1-63: an unknown id changes nothing (no store write)");
     // P-ATU-1, a board id since 0122 (b): 48 whatever its bytes; one of Table P-4 must decode
     // (0106): P-RF-2 of 1 byte is 48.
     assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-ATU-1", 1, &[1]), 500).0, Status::InvalidConfig);
@@ -1738,7 +1762,7 @@ fn switch_level_to_the_active_level_is_0_and_to_level_2_is_56() {
 }
 
 #[test]
-fn clear_calibration_refusals_in_order_then_cleared_and_logged() {
+fn clear_calibration_refusals_in_order_then_cleared_and_logged_t_a1_63() {
     // A1.12 item 1 and Table A1-2: 58 during an update, 57 in a P2 session, 50 while armed.
     let mut s = Server::new();
     let mut w = World::new();
@@ -1806,7 +1830,8 @@ fn set_config_refusals_of_the_whole_result_a1_6_c_4() {
 }
 
 #[test]
-fn a_region_change_in_a_p2_session_is_57_before_the_other_codes() {
+fn a_region_change_in_a_p2_session_is_57_before_the_other_codes_t_a1_17_t_a1_65() {
+    // T-A1-17: 57 in a P2 session, not armed. T-A1-65: a region other than 0 outside a session: 48.
     use g7250_proto::mgmt::payload::Config;
     let enc = |c: &Config| {
         let mut b = [0u8; 256];
@@ -2712,6 +2737,36 @@ fn with_no_secret_every_authenticated_command_gets_32_or_17_never_runs_and_the_f
     assert_eq!(s.stats.mg_auth_required, before + 1);
 }
 
+#[test]
+fn while_armed_only_restart_and_factory_reset_drop_the_arm_every_other_request_leaves_it_t_a1_02() {
+    // T-A1-02 (A1.9; A3.2): no request keys or arms (no effect does either); of the commands with
+    // an empty payload, only RESTART and FACTORY_RESET drop the arm (the board unkeys and disarms
+    // on their effect); every other request, with an empty payload, leaves TX_STATE and
+    // TX_ARM_STATE as they are (no disarm, restart or reset effect). SET_CONFIG's items are the
+    // test above (0126); SWITCH_LEVEL has no level 2 in this build.
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    w.secret = Some([7; 32]);
+    w.armed = true;
+    let _ = s.take_effects();
+    let mut t = 0u64;
+    for (i, c) in Command::ALL.iter().copied().enumerate() {
+        let (st, _) = authed(&mut w, &mut s, HOST, 10 + 2 * i as u32, c, &[], t);
+        t += 200;
+        let fx = s.take_effects();
+        let drops = fx.iter().any(|e| matches!(e, Effect::DisarmForMaintenance | Effect::DisarmForAddressChange | Effect::Restart(_) | Effect::FactoryReset));
+        let want = matches!(c, Command::Restart | Command::FactoryReset);
+        assert_eq!(drops, want, "{c:?} ({st:?}): {fx:?}");
+        if want {
+            assert_eq!(st, Status::Ok, "{c:?} is accepted while armed");
+            // The reset ends this server; a new one for the rest, armed as before.
+            s = Server::new();
+            s.network_up(t);
+        }
+    }
+}
+
 /// One authenticated request signed with challenge `ch` and key `key`.
 fn signed(id: u32, cmd: Command, payload: &[u8], key: &[u8; 32], ch: &[u8; 16]) -> Vec<u8> {
     let mut b = [0u8; 1000];
@@ -2891,6 +2946,29 @@ fn a_tag_9_or_10_in_a_build_without_s2_and_t3_is_62_and_get_config_and_get_calib
     let c = Config::decode(&p).unwrap();
     assert_eq!((c.swr_s2_x100, c.pa_temp_t3), (None, None));
     assert_eq!(w.call(&mut s, HOST, &req(51, Command::GetCalibration, &[]), 1_100).unwrap().2, vec![0u8; 37]);
+    // T-A1-96: the reply to an accepted SET_CONFIG holds no tag 9 or 10 either.
+    let (st, p) = authed(&mut w, &mut s, HOST, 60, Command::SetConfig, &enc(&Config { max_tx_time_ms: Some(60_000), ..Default::default() }), 2_000);
+    assert_eq!(st, Status::Ok);
+    assert!(mgmt::tlv::iter(&p).all(|t| !matches!(t.unwrap().0, 9 | 10)), "SET_CONFIG reply: no tag 9 or 10");
+    // T-A1-96: "whatever the calibration set": GET_CONFIG with a set present holds none either.
+    let set = {
+        let mut b = vec![0x11u8; 32];
+        b.extend_from_slice(&1u32.to_be_bytes());
+        b.push(0);
+        b
+    };
+    let id = w.id;
+    let mut rng = |c: &mut [u8; 16]| {
+        *c = [3; 16];
+        true
+    };
+    let mut up = Model::default();
+    let mut ctx = Ctx { config: &w.config, calibration: &set, ..common::ctx(3_000, &id, &mut rng, &mut up) };
+    let mut out = [0u8; mgmt::MAX_REPLY];
+    let n = s.handle(HOST, &req(70, Command::GetConfig, &[]), &mut ctx, &mut out).unwrap();
+    let r = mgmt::parse_reply(&out[..n]).unwrap();
+    assert_eq!(r.status, Some(Status::Ok));
+    assert!(mgmt::tlv::iter(r.payload).all(|t| !matches!(t.unwrap().0, 9 | 10)), "GET_CONFIG with a set: no tag 9 or 10");
 }
 
 #[test]

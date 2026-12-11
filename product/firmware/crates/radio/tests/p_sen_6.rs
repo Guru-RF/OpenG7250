@@ -59,3 +59,22 @@ fn without_a_held_p_sen_6_the_pa_temperature_and_current_stay_invalid() {
         assert_eq!(regs.sensor_valid & (valid::PA_TEMP | valid::PA_CURRENT), 0);
     }
 }
+
+#[test]
+fn a_stored_p_sen_6_with_a_linear_scale_of_0_is_not_held_named_and_its_registers_stay_invalid_t_a1_108() {
+    // T-A1-108 (A1.12 item 2; 0120): a P-SEN-6 this build refuses (PA current linear, scale 0),
+    // written under an earlier build: not held after the start, named among the failing entries,
+    // the PA temperature and current registers invalid in SENSOR_VALID.
+    let mut zero = p_sen_6();
+    let n = zero.len();
+    zero[n - 4..].copy_from_slice(&0i32.to_be_bytes());
+    let stored = set(&[("P-SEN-6", &zero)]);
+    assert!(calset::p_sen_6_of_set(&stored).is_none(), "not held");
+    assert!(calset::failing_entries(&stored[8..]).any(|id| id == b"P-SEN-6"), "named");
+    let raw = Raw { pa_temp: 2000, pa_current: 1000, ..Default::default() };
+    let p6 = calset::p_sen_6_of_set(&stored);
+    let (_, regs) = telemetry::limits_input(Some(&raw), None, p6.as_ref(), None, 0);
+    assert_eq!(regs.sensor_valid & (valid::PA_TEMP | valid::PA_CURRENT), 0);
+    // The same with a scale that is not 0: held (the scale is what this build refuses).
+    assert!(calset::p_sen_6_of_set(&set(&[("P-SEN-6", &p_sen_6())])).is_some());
+}
