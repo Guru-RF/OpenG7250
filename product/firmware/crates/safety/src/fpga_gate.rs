@@ -76,8 +76,9 @@ pub fn permit() -> Option<BusPermit> {
     p.map(|params| BusPermit { params, _sealed: () })
 }
 
-/// Commands that MUST NOT be sent ([HIS] HIS 80).
-pub const FORBIDDEN_COMMANDS: [u8; 4] = [0x05, 0x06, 0x09, 0x0A];
+/// Commands that MUST NOT be sent ([HIS] HIS 80; 0x0B since his/next 7ca84726, gate review 51:
+/// an 8-byte read of factory firmware V2.0.1, meaning unknown).
+pub const FORBIDDEN_COMMANDS: [u8; 5] = [0x05, 0x06, 0x09, 0x0A, 0x0B];
 
 /// The commands this firmware may send, with a permit ([HIS] HIS 80 command table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

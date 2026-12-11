@@ -218,6 +218,42 @@ fn the_ctrl_link_usart_is_never_named_so_the_link_stays_silent_and_idle_his_70()
 }
 
 #[test]
+fn pc2_pa8_pc8_and_ph13_stay_at_their_reset_state_and_fpga_command_0x0b_is_never_sent_his_7ca84726() {
+    // [HIS] his/next 7ca84726 (gate review 51), HIS 85 and HIS 90 for V2.0.1: PC2, PA8, PC8 and
+    // PH13 are pins in use on the board, role unknown; new firmware leaves them at their reset
+    // state (not driven). No product code names them, and the safe-state table has no rule for
+    // them (so it neither drives nor configures them; a rule would have to leave them untouched).
+    const PINS: &[&str] = &["PC2", "PA8", "PC8", "PH13", "pc2", "pa8", "pc8", "ph13"];
+    let mut seen = 0;
+    for (f, code) in code_lines() {
+        seen += 1;
+        // Whole tokens only (PC2, not PC20 nor a longer identifier).
+        for tok in code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            assert!(!PINS.contains(&tok), "{} names {tok}: {code}", f.display());
+        }
+    }
+    assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+    let safe = std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap();
+    let code: String = safe.lines().map(|l| l.split("//").next().unwrap()).collect::<Vec<_>>().join("\n");
+    for (port, pin) in [("C", 2), ("A", 8), ("C", 8), ("H", 13)] {
+        let rule = format!("r({port}, {pin},");
+        if let Some(i) = code.find(&rule) {
+            let line = code[i..].lines().next().unwrap();
+            assert!(line.contains("LeaveUntouched"), "the safe state may list P{port}{pin} only as left untouched: {line}");
+        }
+    }
+    // HIS 80: 0x0B MUST NOT be sent: it is in the forbidden list fpga.rs checks before every
+    // command, no Command has it, and fpga.rs latches a command byte only from a Command.
+    let gate = std::fs::read_to_string(firmware_root().join("crates/safety/src/fpga_gate.rs")).unwrap();
+    assert!(gate.contains("pub const FORBIDDEN_COMMANDS: [u8; 5] = [0x05, 0x06, 0x09, 0x0A, 0x0B];"), "0x0B forbidden");
+    let fpga = board_code("app/src/fpga.rs");
+    let cmd = fn_body(&fpga, "pubfncommand(");
+    assert!(cmd.find("ifFORBIDDEN_COMMANDS.contains(&c.code()){").unwrap() < cmd.find("self.drive(c.code());").unwrap(), "the check before the latch");
+    assert_eq!(fpga.matches("self.drive(").count(), 2, "the command latch and the data write");
+    assert!(fn_body(&fpga, "pubfnwrite(").contains("self.drive(b);"), "the other drive is the data phase");
+}
+
+#[test]
 fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     // docs/tx-lock-audit.md: the RF control pins of [HIS] HIS 85 (ports A, C, D, F, G, H and
     // B14) are written only by board/common/src/safe.rs, at their safe-state levels; the RF

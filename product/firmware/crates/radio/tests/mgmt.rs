@@ -2936,6 +2936,26 @@ fn while_armed_only_restart_and_factory_reset_drop_the_arm_every_other_request_l
     }
 }
 
+#[test]
+fn a_mode_change_that_keeps_the_address_is_answered_and_keeps_the_write_session_t_a1_100() {
+    // T-A1-100 (A1.11; 0082): a SET_CONFIG from the holder that changes static into DHCP mode,
+    // the address held, is answered (0) and the write session stays its own; the lease that then
+    // keeps the address (the same address at the next request) leaves it too.
+    use g7250_proto::mgmt::payload::Config;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let other = ([192, 168, 1, 9], 40_000);
+    let mut b = [0u8; 256];
+    let n = Config { address_mode: Some(0), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetConfig, &b[..n], 0).0, Status::Ok, "answered");
+    assert_eq!(authed(&mut w, &mut s, other, 20, Command::ClearLog, &[], 1_000).0, Status::Busy, "the holder's session stays");
+    // The lease: the same address and netmask at the next requests.
+    let _ = w.call(&mut s, HOST, &req(30, Command::Identify, &[]), 2_000).unwrap();
+    assert_eq!(authed(&mut w, &mut s, other, 40, Command::ClearLog, &[], 3_000).0, Status::Busy, "a same-address lease keeps it");
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::ClearLog, &[], 4_000).0, Status::Ok, "and the holder still holds it");
+}
+
 /// One authenticated request signed with challenge `ch` and key `key`.
 fn signed(id: u32, cmd: Command, payload: &[u8], key: &[u8; 32], ch: &[u8; 16]) -> Vec<u8> {
     let mut b = [0u8; 1000];
