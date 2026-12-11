@@ -156,7 +156,15 @@ pub struct Client {
     pub policy: Policy,
     /// When `Some`, every request is appended here as it ends (off by default).
     pub record: Option<Vec<Sent>>,
+    /// The least time between two sends of this client: the radio answers at most 20 requests
+    /// per second per source, a P2 owner's included (A1.10, B11.14); faster requests are dropped
+    /// and counted (`mg_rate_drop`) and cost a retransmission each.
+    pub min_gap: Duration,
+    last_send: Option<Instant>,
 }
+
+/// `Client::min_gap` by default: 20 requests per second.
+pub const MIN_GAP: Duration = Duration::from_millis(50);
 
 fn random_u32() -> u32 {
     let mut h = RandomState::new().build_hasher();
@@ -178,7 +186,7 @@ impl Client {
 
     pub fn with_socket(sock: UdpSocket) -> io::Result<Client> {
         sock.set_broadcast(true)?;
-        Ok(Client { sock, next_id: random_u32(), policy: Policy::default(), record: None })
+        Ok(Client { sock, next_id: random_u32(), policy: Policy::default(), record: None, min_gap: MIN_GAP, last_send: None })
     }
 
     pub fn socket(&self) -> &UdpSocket {
@@ -266,7 +274,11 @@ impl Client {
     fn exchange_loop(&mut self, to: SocketAddr, code: u16, id: u32, dgram: &[u8], sends: u32) -> Result<Option<Answer>, Error> {
         let mut buf = [0u8; 2048];
         for n in 1..=sends {
+            if let Some(left) = self.last_send.and_then(|t| (t + self.min_gap).checked_duration_since(Instant::now())) {
+                std::thread::sleep(left);
+            }
             self.sock.send_to(dgram, to)?;
+            self.last_send = Some(Instant::now());
             let deadline = Instant::now() + self.policy.interval;
             while let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
                 self.sock.set_read_timeout(Some(left))?;
@@ -343,6 +355,37 @@ mod tests {
         }
         let short = Policy { interval: Duration::from_millis(20), retransmits: 5, flash_window: Duration::from_millis(50), local_port: 0 };
         assert_eq!(short.sends(Command::UpdateBlock), 6, "never fewer than an ordinary request");
+    }
+
+    /// A1.10, B11.14 (r1.0 host notes): the 20 replies per second per source hold for a P2 owner
+    /// too, so a client never sends two requests less than 50 ms apart, even when the radio
+    /// answers at once.
+    #[test]
+    fn requests_keep_to_20_per_second() {
+        let radio = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = radio.local_addr().unwrap();
+        let answers = std::thread::spawn(move || {
+            let mut b = [0u8; 2048];
+            let mut at = Vec::new();
+            for _ in 0..4 {
+                let (n, from) = radio.recv_from(&mut b).unwrap();
+                at.push(Instant::now());
+                let id = u32::from_be_bytes(b[8..12].try_into().unwrap());
+                let mut out = [0u8; 64];
+                let len = g7250_proto::mgmt::build_reply(&mut out, id, u16::from_be_bytes([b[12], b[13]]), g7250_proto::mgmt::Status::Ok, &[]).unwrap();
+                assert!(n >= 18);
+                radio.send_to(&out[..len], from).unwrap();
+            }
+            at
+        });
+        let mut c = Client::on_port(0).unwrap();
+        for _ in 0..4 {
+            c.request(to, Command::GetStats, &[], None).unwrap();
+        }
+        let at = answers.join().unwrap();
+        for w in at.windows(2) {
+            assert!(w[1] - w[0] >= MIN_GAP - Duration::from_millis(2), "{:?}", w[1] - w[0]);
+        }
     }
 
     #[test]

@@ -71,6 +71,8 @@ installed. The musl targets of the static builds are not installed yet.
   (`SET_CONFIG`, `SET_FIRST_SECRET`, `CHANGE_SECRET`, `FACTORY_RESET`, `SET_CALIBRATION`,
   `CLEAR_CALIBRATION`, `UPDATE_BEGIN`, `UPDATE_BLOCK`, `UPDATE_ACTIVATE`, `ROLLBACK`) keeps
   being retransmitted every 500 ms for at least 16 s (0069 item 4).
+- Two sends of one client are at least 50 ms apart: the radio answers at most 20 requests per
+  second per source, a P2 owner's included, and drops the rest (`mg_rate_drop`; A1.10, B11.14).
 - Only a reply from the address the request went to, with the same request id and command,
   is taken; of several copies the first is used.
 - `--interval` and `--retries` change the timing for tests; the 16 s flash-work window stays.
