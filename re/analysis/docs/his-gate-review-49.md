@@ -52,3 +52,35 @@
 - W1 and W2 are needed.
 - N1 should be applied.
 - A diff check of the fix commit is enough.
+
+## Diff check (emu's b038e740, same day)
+
+b038e740 sits on 2f447f76 and 0329c099 on his/next-v201 and changes only HIS 15
+and HIS 90. Identity: noreply, author and committer. The diff from 0329c099 is in
+`.work/clean-room/r49/fix.diff`. Every changed line is W1, W2 or N1.
+
+- **W1:** HIS 15 and the HIS-19 status cell now read "drives one more line first
+  (HIGH, Control side, rests on disassembly); that this line reaches the Main, and
+  where (NRST or a boot pin), is HYPOTHESIS".
+- **N1:** "Candidate 1 is PROBABLE for V2.0.1 (Control side HIGH, Main side
+  HYPOTHESIS)".
+- **W2:**
+  - The date now comes from the guide's title page ("December 2026"), and 9 Dec is
+    gone.
+  - The download page is named as https://xiegu.eu, the G7250 product page,
+    Downloads tab. emu has no trusted fetch of the product page URL, so this is
+    accepted.
+  - The pack's file name is given, and the guide is named as lying inside the pack.
+    The Pileup PDF beside the zip is not cited, which is correct.
+- **The hash prefixes (emu's deviation): accepted.**
+  - A 16-hex sha256 prefix (64 bits) is enough to identify a public file for
+    traceability. It is not a secret.
+  - The full values are in emu's message and in the RE findings' sources. If the
+    coordinator wants them in a file, a sums file under
+    `re/analysis/firmware/2026-12-10_Xiegu_G7250_V2.0.1/` (exempt) is the better of
+    the two options, with HIS 15 pointing to it. An allow-list entry in his/ is not
+    needed for this.
+  - That choice is the coordinator's, not a gate condition.
+
+**Diff check: CLEARED.** his/next-v201 at b038e740 (0329c099, 2f447f76, b038e740)
+may go to his/next.
