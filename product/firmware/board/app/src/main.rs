@@ -160,11 +160,15 @@ fn unkey_run<R>(f: impl FnOnce(&mut g7250_safety::keyseq::UnkeyRun) -> R) -> R {
     r
 }
 
-/// RF is gone for a commanded reset (A1.9 step 2): no unkey run waits for RF gone and no RF off
-/// is still owed from an ended run (the FPGA would still hold its transmit bits). Not keyed since
-/// the start: gone at once.
-pub fn rf_gone_for_reset() -> bool {
-    !unkey_run(|u| u.pending() || u.rf_off_owed())
+/// RF is gone for a commanded reset (A1.9 step 2; `g7250_radio::mgmt::rf_gone_for_reset`): no
+/// unkey run waits for RF gone, no RF off is still owed from an ended run (the FPGA would still
+/// hold its transmit bits), no key sequence is under way and nothing is keyed (`keyed`: the key
+/// path's source or the TX core's transmission; fw-m2's B1 on 18f98451). Not keyed since the
+/// start: gone at once.
+pub fn rf_gone_for_reset(keyed: bool) -> bool {
+    let (pending, owed) = unkey_run(|u| (u.pending(), u.rf_off_owed()));
+    let key_run = cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get().pending());
+    g7250_radio::mgmt::rf_gone_for_reset(pending, owed, key_run, keyed)
 }
 
 /// A drive write that failed while keying (at the RF step or while keyed): an internal error, so

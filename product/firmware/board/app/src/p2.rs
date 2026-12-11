@@ -151,6 +151,9 @@ pub struct P2 {
     pub update_in_progress: bool,
     /// The running image is an unconfirmed trial: arms get `MAINTENANCE` (A1.8; T-A1-24).
     pub trial: bool,
+    /// A commanded reset is under way, from its acceptance until the reset or its 59: arms get
+    /// `MAINTENANCE` (A1.9, spec 976e69e1; fw-m2's B1). Set by the net task from the server.
+    pub reset_under_way: bool,
     /// Last reason-10 answer to a run request during an update (at most one per 100 ms).
     last_update_answer: Option<u64>,
     /// The owner's General packet asks for another frequency encoding than discovery byte 21
@@ -226,6 +229,7 @@ impl P2 {
             addr_of_mut!((*p).dropped_record).write(0);
             addr_of_mut!((*p).update_in_progress).write(false);
             addr_of_mut!((*p).trial).write(false);
+            addr_of_mut!((*p).reset_under_way).write(false);
             addr_of_mut!((*p).last_update_answer).write(None);
             addr_of_mut!((*p).phase_mismatch).write(false);
             addr_of_mut!((*p).notes).write(0);
@@ -238,7 +242,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -444,7 +448,7 @@ impl P2 {
             inhibit: false,
             ptt_bit: self.session.ptt,
             level1_active: true,
-            maintenance: self.update_in_progress || self.trial,
+            maintenance: g7250_radio::mgmt::arm_maintenance(self.update_in_progress, self.trial, self.reset_under_way),
             mode_class_declared: self.regs.tx_mode_class != 0,
         }
     }

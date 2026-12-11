@@ -1853,6 +1853,71 @@ fn a_reset_refused_for_rf_present_answers_59_stores_it_and_ends_the_reset_t_a1_3
 }
 
 #[test]
+fn rf_counts_as_gone_for_a_reset_only_with_nothing_keyed_or_under_way_b1() {
+    // fw-m2's B1 on 18f98451: an arm and a PTT edge read during the wait can start a key after
+    // the unkey; RF is not gone while a key sequence runs or anything is keyed.
+    use g7250_radio::mgmt::rf_gone_for_reset;
+    assert!(rf_gone_for_reset(false, false, false, false));
+    for i in 0..4 {
+        let f = |k: usize| i == k;
+        assert!(!rf_gone_for_reset(f(0), f(1), f(2), f(3)), "only input {i} set");
+    }
+}
+
+#[test]
+fn arms_get_maintenance_from_a_commanded_resets_acceptance_until_its_59_976e69e1() {
+    // spec 976e69e1 (A1.9; fw-m2's B1): from the acceptance of a commanded reset until the reset
+    // or its 59, an arm request is rejected with MAINTENANCE (Table A3-1 event 11); after the 59
+    // the fault state rejects it (IN_FAULT), not this rule.
+    use g7250_radio::mgmt::arm_maintenance;
+    assert!(!arm_maintenance(false, false, false));
+    assert!(arm_maintenance(true, false, false) && arm_maintenance(false, true, false) && arm_maintenance(false, false, true));
+    for cmd in [Command::Restart, Command::FactoryReset] {
+        let mut s = Server::new();
+        let mut w = World::new();
+        w.secret = Some([7; 32]);
+        assert!(!s.reset_under_way());
+        assert_eq!(authed(&mut w, &mut s, HOST, 10, cmd, &[], 1000).0, Status::Ok);
+        assert!(s.reset_under_way(), "{cmd:?}: from its acceptance");
+        s.hold_reset_reply(HOST);
+        assert!(s.reset_under_way(), "{cmd:?}: during the wait");
+        let mut out = [0u8; mgmt::MAX_REPLY];
+        s.refuse_reset(3001, &mut out).unwrap();
+        assert!(!s.reset_under_way(), "{cmd:?}: not after its 59");
+    }
+    // The TX core rejects the arm with MAINTENANCE when the board says so.
+    use g7250_safety::tx::{ArmContext, ArmOutcome, ArmReject, Refusal, RfActuator, TxCore, ARM_MAGIC, MEASURED};
+    struct NoRf;
+    impl RfActuator for NoRf {
+        fn unkey(&mut self) {}
+    }
+    let mut tx = TxCore::new(1, &MEASURED);
+    let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, maintenance: arm_maintenance(false, false, true), ..Default::default() };
+    let v = tx.token() ^ ARM_MAGIC;
+    assert_eq!(tx.write_tx_arm(v, &a, &mut NoRf), ArmOutcome::Rejected(Refusal::Arm(ArmReject::Maintenance)));
+}
+
+#[test]
+fn a_refusal_after_the_reply_went_out_ends_the_reset_with_no_reply_b1() {
+    // fw-m2's B1: the reply (0) went out at RF gone, a key came after it, and RF is still there at
+    // the bound: no reset, no second reply, the reset no longer under way, logged.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let r = authed_bytes(&mut w, &mut s, HOST, 10, Command::Restart, 1000);
+    assert_eq!(w.call(&mut s, HOST, &r, 1001).unwrap().1, Status::Ok);
+    s.take_effects();
+    s.hold_reset_reply(HOST);
+    let mut out = [0u8; mgmt::MAX_REPLY];
+    assert!(s.release_reset_reply(&mut out).is_some());
+    assert_eq!(authed(&mut w, &mut s, HOST2, 20, Command::Restart, &[], 1500).0, Status::InProgress, "still under way");
+    assert!(s.refuse_reset(4000, &mut out).is_none(), "no reply held: none sent");
+    assert_eq!(w.call(&mut s, HOST, &r, 4100).unwrap().1, Status::Ok, "the stored reply stays the 0 that went out");
+    assert!(log_texts(&mut w, &mut s, 4200).iter().any(|t| t == "reset refused: RF present"));
+    assert_eq!(authed(&mut w, &mut s, HOST2, 30, Command::Restart, &[], 4300).0, Status::Ok, "a new reset is executed");
+}
+
+#[test]
 fn switch_level_to_the_active_level_is_0_and_to_level_2_is_56() {
     // A2.5a step 1: target already active, 0 and no change; level 2 before G6, 56.
     let mut s = Server::new();

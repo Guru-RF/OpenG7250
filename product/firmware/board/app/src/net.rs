@@ -1060,9 +1060,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut unprobed_logged: u32 = 0;
     // When the loop last woke from a sleep (idle wakes, GET_STATS).
     let mut woke = Instant::now();
-    // A commanded reset whose reply waits for RF gone (A1.9 step 2; fw-m2's G1, G2): its reason
-    // and the start of the wait (the unkey, in the pass of the command's receipt).
-    let mut reset_wait: Option<(g7250_radio::mgmt::Reason, u64)> = None;
+    // A commanded reset whose reply waits for RF gone (A1.9 step 2; fw-m2's G1, G2): its reason,
+    // the start of the wait (the unkey, in the pass of the command's receipt), and whether its
+    // reply went out already (a key that came after it is unkeyed and waited for again; B1).
+    let mut reset_wait: Option<(g7250_radio::mgmt::Reason, u64, bool)> = None;
     loop {
         let pass_start = Instant::now();
         // A CH394 reset in the last pass, from any path: the session ends first (fw-m4 on 0132).
@@ -1168,31 +1169,49 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // relays and the reset (steps 3-5); at t_reset_wait with RF still present, no reset: 59,
         // RF_NOT_KEYED entered or kept, logged ("RF not gone"; fw-m2's G1, G2).
         // Not while socket 7 is lent to DHCP (at most 2 s; 0041): the reply goes on socket 7.
-        if let Some((reason, since)) = reset_wait
+        if let Some((reason, since, replied)) = reset_wait
             && !dhcp_borrowed
         {
             let now = Instant::now().as_millis();
-            match g7250_radio::mgmt::reset_wait(since, now, crate::rf_gone_for_reset()) {
+            let keyed = p2.key.keyed().is_some() || p2.tx.keyed().is_some();
+            match g7250_radio::mgmt::reset_wait(since, now, crate::rf_gone_for_reset(keyed)) {
                 g7250_radio::mgmt::ResetWait::Wait => {}
                 g7250_radio::mgmt::ResetWait::Reply => {
                     reset_wait = None;
-                    if let Some((to, n)) = server.release_reset_reply(&mut mtx) {
+                    if !replied && let Some((to, n)) = server.release_reset_reply(&mut mtx) {
                         if chip.udp_send(SOCK_MGMT, to.0, to.1, &mtx[..n]).is_ok() {
                             take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
                         }
                         server.reply_sent(to, Instant::now().as_millis());
                     }
                     Timer::after_millis(20).await; // let the reply leave the CH394
-                    crate::safe_reset(mgmt, reason);
+                    // Again right before the reset (fw-m2's B1): the main task runs during the
+                    // 20 ms, and a key started after the unkey (an arm and an edge read during
+                    // the wait) must not be under way at the reset (A1.9: "The reset MUST NOT
+                    // start before RF is gone"; HIS-13). Then unkey and disarm again and wait
+                    // for RF gone anew, the reply already out.
+                    if crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some()) {
+                        crate::safe_reset(mgmt, reason);
+                    }
+                    let now = Instant::now().as_millis();
+                    p2.disarm_for_maintenance(&mut chip, now);
+                    println!("net: keyed again during the reset's wait; unkeyed, waiting for RF gone");
+                    server.log.push(now, format_args!("reset waits again: keyed after the unkey"));
+                    reset_wait = Some((reason, now, true));
                 }
                 g7250_radio::mgmt::ResetWait::Refuse => {
+                    // With the reply out already (B1) no second reply: refuse_reset only ends
+                    // the reset and logs it.
                     reset_wait = None;
                     let _ = crate::fault::raise(g7250_safety::fault::code::RF_NOT_KEYED);
                     println!("net: reset refused: RF present (not gone within t_reset_wait)");
                     if reason == g7250_radio::mgmt::Reason::UpdateAbandoned {
                         server.log.push(now, format_args!("restart after an abandoned update refused: RF present"));
                     }
-                    if let Some((to, n)) = server.refuse_reset(now, &mut mtx) {
+                    let refused = server.refuse_reset(now, &mut mtx);
+                    // After the 59 the fault state rejects an arm (IN_FAULT; spec 976e69e1).
+                    p2.reset_under_way = server.reset_under_way();
+                    if let Some((to, n)) = refused {
                         if chip.udp_send(SOCK_MGMT, to.0, to.1, &mtx[..n]).is_ok() {
                             take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
                         }
@@ -1209,11 +1228,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         if mgmt.update.stager.abandoned(Instant::now().as_millis()) {
             mgmt.update.stager.abort(Instant::now().as_millis());
             println!("net: update abandoned (10 min); restarting into the running image");
-            if crate::rf_gone_for_reset() {
+            if crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some()) {
                 crate::safe_reset(mgmt, g7250_radio::mgmt::Reason::UpdateAbandoned);
             }
             if reset_wait.is_none() {
-                reset_wait = Some((g7250_radio::mgmt::Reason::UpdateAbandoned, Instant::now().as_millis()));
+                reset_wait = Some((g7250_radio::mgmt::Reason::UpdateAbandoned, Instant::now().as_millis(), true));
             }
         }
         match chip.udp_recv(SOCK_DISCOVERY, &mut rx) {
@@ -1563,6 +1582,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // it (Annex P), not the reverse (fw-m2's review of caa25f5). The sync below stays.
                     #[cfg(feature = "measurement")]
                     crate::measurement::sync(p2, server, &mgmt.config);
+                    // Arms get MAINTENANCE from a commanded reset's acceptance on (spec 976e69e1).
+                    p2.reset_under_way = server.reset_under_way();
                     let mut store_failed = false;
                     // Store writes before the reply (A1.6: stored with a check value before it
                     // counts); network changes and resets after it (A1.6, A1.9). Those wait in
@@ -1668,10 +1689,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     let reset = after.iter().find_map(|l| if let Later::Reset(r) = l { Some(*r) } else { None });
                     if let Some(r) = reset
                         && reply.is_some()
-                        && !crate::rf_gone_for_reset()
+                        && !crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some())
                     {
                         server.hold_reset_reply((d.src_ip, d.src_port));
-                        reset_wait = Some((r, Instant::now().as_millis()));
+                        reset_wait = Some((r, Instant::now().as_millis(), false));
                         reply = None;
                         after.retain(|l| !matches!(l, Later::Reset(_)));
                     }

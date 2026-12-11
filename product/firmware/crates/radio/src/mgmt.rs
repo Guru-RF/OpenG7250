@@ -513,6 +513,22 @@ pub enum ResetWait {
     Refuse,
 }
 
+/// RF is gone for a commanded reset (A1.9 step 2; fw-m2's B1 on 18f98451): no unkey run waits
+/// for RF gone, no RF off is still owed, no key sequence is under way and nothing is keyed (the
+/// key path's source and the TX core's transmission, which a key under way holds too). The net
+/// task reads P2 during the wait, so an arm and an edge can start a key after the unkey.
+pub fn rf_gone_for_reset(unkey_pending: bool, rf_off_owed: bool, key_run_pending: bool, keyed: bool) -> bool {
+    !(unkey_pending || rf_off_owed || key_run_pending || keyed)
+}
+
+/// An arm request gets `MAINTENANCE` (Table A3-1 event 11): during an update (A1.8), on an
+/// unconfirmed trial image (A1.8; T-A1-24), and from the acceptance of a commanded reset until
+/// the reset or its 59 (A1.9, spec 976e69e1; fw-m2's B1: no key can start during the wait for RF
+/// gone). After a 59 the fault state rejects it with `IN_FAULT`.
+pub fn arm_maintenance(update_in_progress: bool, trial: bool, reset_under_way: bool) -> bool {
+    update_in_progress || trial || reset_under_way
+}
+
 /// The wait of A1.9 step 2 at `now_ms`, begun at `since_ms` (the unkey, which comes in the same
 /// pass as the command's receipt, or the receipt if the radio was not keyed): RF gone first,
 /// at any time; else the bound.
@@ -992,14 +1008,15 @@ impl<W: logring::Words> Server<W> {
         Some((src, s.len as usize))
     }
 
-    /// RF not gone within `t_reset_wait` (A1.9 "RF not gone"; 0022 §59): no reset. The held
+    /// RF not gone within `t_reset_wait` (A1.9 "RF not gone"; 0022 §59): no reset. The reset is
+    /// no longer under way, so a later commanded reset follows the same rule; logged. A held
     /// reply becomes status 59 with no payload, in `out` and in the store, so that its repeat
-    /// gets 59; the reset is no longer under way, so a later commanded reset follows the same
-    /// rule; logged. Returns its host and length.
+    /// gets 59: returns its host and length. With no reply held (it went out at RF gone and a key
+    /// came after it, fw-m2's B1; or a restart without a reply) only the reset ends: `None`.
     pub fn refuse_reset(&mut self, now_ms: u64, out: &mut [u8; mgmt::MAX_REPLY]) -> Option<(Addr, usize)> {
-        let (src, id) = self.reset_held.take()?;
         self.reset_pending = false;
         self.log.push(now_ms, format_args!("reset refused: RF present"));
+        let (src, id) = self.reset_held.take()?;
         let i = self.repeat.iter().position(|s| s.is_some_and(|s| s.addr == src && s.id == id))?;
         let mut st = self.repeat[i]?;
         let len = mgmt::build_reply(out, st.id, st.command, Status::RfPresent, &[]).ok()?;
@@ -1007,6 +1024,12 @@ impl<W: logring::Words> Server<W> {
         st.reply[..len].copy_from_slice(&out[..len]);
         self.repeat[i] = Some(st);
         Some((src, len))
+    }
+
+    /// A commanded reset is under way: from its acceptance until the reset, or until its 59
+    /// ([`Self::refuse_reset`]) (A1.9; spec 976e69e1: arms get `MAINTENANCE` meanwhile).
+    pub fn reset_under_way(&self) -> bool {
+        self.reset_pending
     }
 
     /// Whether a commanded reset's reply waits for RF gone ([`Self::hold_reset_reply`]).
