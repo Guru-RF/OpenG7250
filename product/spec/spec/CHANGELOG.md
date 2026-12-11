@@ -7,6 +7,18 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A1-52: the row names a foreign `UPDATE_BEGIN`, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY`,
+  as A1.8a item 6 does; a foreign `UPDATE_ACTIVATE` is answered only by the installer, which is
+  never armed or keyed and is itself the update in progress, so it was dropped from the row.
+  T-A1-80: "after an activation" is after the restart the activation causes (A1.9), as the
+  activation's reply is followed by the reset (fw's A1 re-audit) (2026-12-11).
+- B11.7 and Table M-6 `rx_lost`: samples discarded at a stop of DDC0 (a stop, a refusal, byte 7
+  bit [0] cleared), the buffers' content included, set no byte 30 bit [0] and do not count in
+  `rx_lost`, as the resume skips nothing (5c48f8e) (fw-m2's M2) (2026-12-11).
+- B4.4 item 2 and 0133: at least 4 tracked destinations stays the floor; the radio may add one
+  shared entry for the untracked ones (at most one record per second to all of them together);
+  a record left out is not sent later; each destination at most once per second (fw-m2's U1 on
+  4b00083e) (2026-12-10).
 - B11.7: "holds the reading off" means the key or unkey sequence itself has stopped the reading;
   an overflow while the reading still runs, a slow pass during the settle included, is an
   unintended loss (byte 30 bit [0], `rx_lost`) (fw-m4's reading of f4f38b4 with fw-m3 1f205077)
@@ -154,6 +166,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0135 accepted by ON8ST on 2026-12-11 (proposal (a)).
+- 0135 (accepted 2026-12-11): A1.10's authentication-failure limit is tracked for at least 16
+  addresses, an address under status 34 is not evicted while it holds, and untracked addresses
+  share one entry (5 failures within 10 s put every untracked address under 34 until 10 s pass
+  without an untracked failure).
 - 0134 accepted by ON8ST on 2026-12-10 (proposal (a)).
 - 0134 (accepted 2026-12-10): an emulator-only DDC0 test build (`emu-ddc0`) under 0129's rules,
   with the bus permit and a simulated P-RX-2 frame from the cleared HIS 80, its transmit enable

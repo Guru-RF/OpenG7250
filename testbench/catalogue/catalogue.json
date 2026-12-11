@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "0731ef2f",
-  "sha256_of_inputs": "b35f993f74e337cb951a6f44adc477aa6a5d7a46d2a3e0fd1ad50b30b022dcfe"
+  "sha256_of_inputs": "bcba03a77c0a6b854cdcdf3b2ba0007e47a290f7917fff5854f019ccf32e4c13"
  },
  "his": {
   "commit": "069ea0b"
@@ -1111,7 +1111,7 @@
    "id": "T-A1-52",
    "origin": "spec",
    "part": "A-B",
-   "title": "A foreign-image `UPDATE_BEGIN` and `UPDATE_ACTIVATE`, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY` while armed, and while keyed, get status 50 and leave `TX_STATE` and `TX_ARM_STATE` unchanged; during another firmware update they get status 58 (A1.8a item 6).",
+   "title": "A foreign-image `UPDATE_BEGIN`, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY` while armed, and while keyed, get status 50 and leave `TX_STATE` and `TX_ARM_STATE` unchanged; during another firmware update they get status 58 (A1.8a item 6).",
    "reqs": [
     "A1",
     "A1.8a"
@@ -1832,7 +1832,7 @@
    "id": "T-A1-80",
    "origin": "spec",
    "part": "A-B",
-   "title": "With no transfer in progress (after a restart, after `UPDATE_ABORT`, and after an activation): `UPDATE_BLOCK` gets 54, also with a bad CRC; `UPDATE_VERIFY` and `UPDATE_ACTIVATE` get 55; nothing is written and `UPDATE_STATUS` stays idle; with a malformed payload the reply is 17 (reference model or emulator; A1.8 \"No transfer in progress\"; 0063). `UPDATE_ABORT` after a restart and in a trial image before confirmation, with no `UPDATE_BEGIN` since the start: 0 with restart needed 0; RX and the P2 session go on, `UPDATE_STATUS` stays idle, no restart after 10 min, and the trial confirms as usual (0074).",
+   "title": "With no transfer in progress (after a restart, after `UPDATE_ABORT`, and after the restart that an activation causes): `UPDATE_BLOCK` gets 54, also with a bad CRC; `UPDATE_VERIFY` and `UPDATE_ACTIVATE` get 55; nothing is written and `UPDATE_STATUS` stays idle; with a malformed payload the reply is 17 (reference model or emulator; A1.8 \"No transfer in progress\"; 0063). `UPDATE_ABORT` after a restart and in a trial image before confirmation, with no `UPDATE_BEGIN` since the start: 0 with restart needed 0; RX and the P2 session go on, `UPDATE_STATUS` stays idle, no restart after 10 min, and the trial confirms as usual (0074).",
    "reqs": [
     "A1",
     "A1.8",

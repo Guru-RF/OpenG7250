@@ -1019,7 +1019,11 @@ A1.10 **Security on a LAN** (0008, Security):
   until 10 s have passed without a failure from it; each such answer is logged with a count
   (at most one log entry per second per address). Status 34 is sent only for this limit and
   counts against the reply limits above; a request above a reply limit or cap gets no reply
-  at all.
+  at all. The limit is tracked for at least 16 source addresses, and an address under it is not
+  evicted until its 10 s have passed without a failure (0135). While no entry is free, failures
+  from addresses not tracked count together in one shared entry: after 5 of them within 10 s,
+  every untracked address gets status 34 as above until 10 s pass without a failure from any
+  untracked address; a tracked address keeps its own count.
 - One writer at a time: a write session is held by one host (address and port), opened by its
   first authenticated write (an authenticated write whose HMAC verifies opens the session
   whatever its status, except 35 and the replies that come before authentication in Table
@@ -2727,7 +2731,11 @@ B4.4 **When the record is sent** (0003 §2):
    tracks this limit for at least 4 destinations; a destination it does not track, while every
    tracked one had an unasked record less than 1 s before, is treated as if it had one too: the
    record is left out and the host reads it with `CAP_REQUEST`; a tracked entry older than 1 s is
-   free for a new destination (0133). A
+   free for a new destination (0133). The radio MAY in addition keep one shared entry for the
+   destinations it does not track, as A1.10's shared window: then one of them gets the record if
+   no untracked destination had one less than 1 s before, so at most one record per second goes
+   to all of them together. Either way a record left out is not sent later, and each destination
+   gets at most one per second (T-B4-15). A
    `CAP_REQUEST` answer never suppresses it and it uses up no `CAP_REQUEST` allowance, so a
    host that reads the record before its run bit (B5.1 step 2) still gets the unasked record at
    its session start (0022 §49; §73 item 8). A General packet while no session runs (set-up
@@ -4093,7 +4101,9 @@ B11.7 **Overruns.**
   bit [0] cleared, a session end that keeps the counters, B2.7) the counter goes on by one per
   packet sent, with no skip, as B2.7 states: the host learns of the stop from its own command,
   `STREAM_STATUS` or the session end, not from the numbers; samples of a packet left partial at
-  the stop are discarded without a skip. Samples the radio discards itself on a host's command or in its
+  the stop, and samples the radio's buffers hold or take in until the reading stops, are discarded
+  without a skip, without byte 30 bit [0] and without counting in `rx_lost`: a stop is no loss.
+  Samples the radio discards itself on a host's command or in its
   own key and unkey sequence (for example at a DDC0 retune, B6.8, a rate change, B6.5, or the
   FPGA write at a key or an unkey, A3.9a item 4; also samples that overflow a buffer while that
   sequence holds the reading off, when a planned clear of the sequence then discards them; "holds
@@ -4361,7 +4371,7 @@ in this order (Table M-1). Every counter other than `fault_<code>`, `reset_<caus
 | `duc_not_tx` | DUC I&Q packets from the owner discarded while record `tx` bit 1 or 4 is 0 | B10.7 (0039) |
 | `duc_cw_drop` | DUC I&Q packets received while keyed in CW, dropped | B10.5b item 3 |
 | `duc_fifo_drop` | DUC I&Q samples dropped from the FIFO (depth or age) | B10.7 (0022 §63) |
-| `rx_lost` | DDC0 packets lost without intent, each with byte 30 bit [0] set (B11.7): those dropped whole at a full CH394Q transmit buffer, and those skipped in the sequence numbers for samples lost before packing (counted or estimated); not the skips at a host's command or in the key and unkey sequence | B11.7 (0130); T-B11-18 |
+| `rx_lost` | DDC0 packets lost without intent, each with byte 30 bit [0] set (B11.7): those dropped whole at a full CH394Q transmit buffer, and those skipped in the sequence numbers for samples lost before packing (counted or estimated); not the skips at a host's command or in the key and unkey sequence, nor samples discarded at a stop of DDC0 (B11.7) | B11.7 (0130); T-B11-18 |
 | `rx_late` | late services of the sample-ready signal, each a loss of unknown length counted by estimate ([HIS] HIS 80 F4-Q6) | B11.7 (0130); T-B11-18 |
 | `cw_speed_clamped` | DUC-specific packets with keyer speed above 60 | B10.5a |
 | `cw_hang_clamped` | DUC-specific packets with hang delay above 2000 ms | B10.5b |
@@ -4838,7 +4848,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-49 | With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time). |
 | T-A1-50 | Host A opens the write session with an authenticated `SET_CONFIG` at *t* = 0 and repeats the same request (same id, command and payload) at *t* = 4 s, answered from the stored reply; a write from host B gets status 35 before *t* = 60 s and is accepted after the 60 s idle time counted from *t* = 0, not from the repeat (A1.4, A1.10). |
 | T-A1-51 | With forward power decaying slowly after the unkey (reference model), host A's `RESTART` while keyed is accepted: a repeat from A during the wait for RF gone gets status 1, a repeat after the reply gets the stored status 0 reply; a `RESTART` from host B during the wait gets status 1, and B's stored reply of an earlier request is unchanged. With forward power held above `P_rf_off` for `t_reset_wait`, A gets status 59, and both A's repeat and B's retried `RESTART` are answered with status 59; no reset follows (A1.4, A1.9; 0022 §87 item 3). |
-| T-A1-52 | A foreign-image `UPDATE_BEGIN` and `UPDATE_ACTIVATE`, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY` while armed, and while keyed, get status 50 and leave `TX_STATE` and `TX_ARM_STATE` unchanged; during another firmware update they get status 58 (A1.8a item 6). |
+| T-A1-52 | A foreign-image `UPDATE_BEGIN`, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY` while armed, and while keyed, get status 50 and leave `TX_STATE` and `TX_ARM_STATE` unchanged; during another firmware update they get status 58 (A1.8a item 6). |
 | T-A1-53 | Otherwise, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY` get status 56 and change nothing; identification reports that no stock image is retained and that vendor recovery is not supported (A1.5 I-2a, A1.8a items 2, 4; 0028). |
 | T-A1-54 | With the F1 gate passed (reference model), an accepted foreign `UPDATE_BEGIN` ends the P2 session, stops the streams, logs the hand-over with source and target, replies after RF is gone with the one-way warning and hands over to the installer; the secret is still in storage until the first sector erase and is erased with it; with forward power held above `P_rf_off` it gets status 59 and nothing changes (reference model; A1.8a items 3, 6–8). |
 | T-A1-55 | A synthetic opaque image sent with the "foreign image" flag is accepted only if the hardware id matches (else 51) and it fits sectors 1–7 (else 61); a block with a bad CRC gets 53 and is not written; `UPDATE_VERIFY` with a hash that differs from the owner-supplied SHA-256 gets 55; `UPDATE_ACTIVATE` without the flag gets 17, before a good verify 55; with both, the activation is permanent, with no trial boot and no rollback (reference model; A1.8a items 3, 5). |
@@ -4866,7 +4876,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-77 | During a complete update to an image of this firmware (`UPDATE_BEGIN` to the confirmed trial boot), and during an aborted one, flash.log shows no erase or write in sectors 6 and 7 other than store writes or compactions (whole store records of the store format, no erase of the only live store sector), and none outside the staging slot and the store; the staging slot and the store are the sectors `IDENTIFY` tag 25 reports (emulator, flash.log; A1.8 "Slot size and the store"; 0061). |
 | T-A1-78 | `UPDATE_BEGIN` for an image of this firmware, linked for the other slot, with a length one byte more than that slot (its size from `IDENTIFY` tag 25: number of sectors × 128 KiB) gets 61 and nothing is written; with a length equal to the slot size it is accepted; with the wrong hardware id it gets 51 and for the running slot 63, whatever its length; an image both too large and older than the running one, without the downgrade flag, gets 61 (order 51, 56, 63, 61, 52) (emulator or reference model; A1.8; 0043, 0061, 0062). |
 | T-A1-79 | `IDENTIFY` tag 25 is present with length 6; slots A and B and the store do not overlap, lie within sectors 2–7 (never sector 0 or 1) and do not change across restarts and updates of this firmware; the slot named by tag 23 is the one the running image occupies; a reader skips the tag if it does not know it (A1.5; Annex M; 0062). |
-| T-A1-80 | With no transfer in progress (after a restart, after `UPDATE_ABORT`, and after an activation): `UPDATE_BLOCK` gets 54, also with a bad CRC; `UPDATE_VERIFY` and `UPDATE_ACTIVATE` get 55; nothing is written and `UPDATE_STATUS` stays idle; with a malformed payload the reply is 17 (reference model or emulator; A1.8 "No transfer in progress"; 0063). `UPDATE_ABORT` after a restart and in a trial image before confirmation, with no `UPDATE_BEGIN` since the start: 0 with restart needed 0; RX and the P2 session go on, `UPDATE_STATUS` stays idle, no restart after 10 min, and the trial confirms as usual (0074). |
+| T-A1-80 | With no transfer in progress (after a restart, after `UPDATE_ABORT`, and after the restart that an activation causes): `UPDATE_BLOCK` gets 54, also with a bad CRC; `UPDATE_VERIFY` and `UPDATE_ACTIVATE` get 55; nothing is written and `UPDATE_STATUS` stays idle; with a malformed payload the reply is 17 (reference model or emulator; A1.8 "No transfer in progress"; 0063). `UPDATE_ABORT` after a restart and in a trial image before confirmation, with no `UPDATE_BEGIN` since the start: 0 with restart needed 0; RX and the P2 session go on, `UPDATE_STATUS` stays idle, no restart after 10 min, and the trial confirms as usual (0074). |
 | T-A1-81 | `UPDATE_BEGIN` with a wrong magic, or with header version 2, gets 17 and nothing changes; with a readable header and component 2 it gets 56; with component 2 and the wrong hardware id, 51 (order 51, 56, 63, 61, 52) (reference model or emulator; A1.8 "Unreadable or unsupported header"; 0063). |
 | T-A1-82 | After `UPDATE_ABORT`, a stray `UPDATE_BLOCK` (54), `UPDATE_VERIFY` (55), `UPDATE_ACTIVATE` (55), `UPDATE_BEGIN` (58), `ROLLBACK` (58) and a second `UPDATE_ABORT` (0) sent every 60 s do not delay the restart: the radio restarts into the running image 10 min (± 5 s) after the reply to the first `UPDATE_ABORT`, logs it, and RX works afterwards; the same with a `RESTART` after 2 min restarts at once. During a transfer, a block refused with 53 every 60 s does not delay the abandonment either (reference model or emulator; A1.8 "What restarts the timer", "After `UPDATE_ABORT`"; 0063). |
 | T-A1-83 | A power loss during the boot stage's trial-attempt write starts the trial image as a trial at the next start (or the previous image), and one during the self-confirmation write starts the previous image, logged; in each case one bootable image starts and the store is readable (emulator; A1.8 "Torn boot-record writes"; 0064). |

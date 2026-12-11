@@ -55,6 +55,12 @@ whole channel in any case.
 3. T-B4-15 and T-A1-26 are unchanged. No new test: the cases need five owners within 1 s, or
    more management sources than the table holds.
 
+Note (2026-12-10, fw-m2's U1 on fw/v2-m1 4b00083e): item 1's floor stays at least 4 tracked
+destinations. A radio MAY add one shared entry for the untracked ones, as item 2 does for the
+management channel: at most one unasked record per second to all untracked destinations together.
+A record left out is not sent later; each destination still gets at most one per second. B4.4
+item 2 says so.
+
 ## Alternatives considered
 
 - (b) Evict the oldest entry: every new destination gets its record, but a destination can get
