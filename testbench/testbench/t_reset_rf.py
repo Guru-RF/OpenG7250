@@ -1,0 +1,288 @@
+"""Commanded resets while RF is still present after the unkey (A1.9 "Commanded reset", "One commanded reset at a
+time"; A1.6a; A1.4): T-A1-36, T-A1-41, T-A1-49, T-A1-51. On the reference model: an armed owner keyed by PTT, then
+forward power held (sensor.set) so that RF does not go after the unkey the command causes. Status 59 arises only in
+P-RF-3's threshold mode (A1.9 step 2), so the model's build runs in it for these tests (build.prf3 mode0, P_rf_off
+1 W) and is put back after; an endpoint without build.prf3 runs as it is, noted. Each test ends with normal sensors
+and a power cycle (the fault RF_NOT_KEYED is class 2 and not cleared otherwise).
+
+GPL-3.0-or-later, (c) 2026 ON8ST.
+"""
+from __future__ import annotations
+
+import time
+
+from .core import Ctx, RadioClock, test
+from .mgmt import Mgmt, read_log, stats
+from .p2 import TX_ARM_STATE, TX_STATE, Host
+from .t_atu import read
+from .t_mgmt import challenge_of, last_seq, signed_once
+
+HOLD_MW = 5_000  # forward power held: above P_rf_off (1 W here) and the RF-not-keyed threshold
+P_RF_OFF_MW = 1_000
+T_RESET_WAIT_S = 2.0  # A1.9 step 2
+WAIT_S = 3.5  # the bench's wait for a reply that comes at t_reset_wait
+STATUS_IN_PROGRESS, STATUS_BUSY, STATUS_RF_NOT_GONE = 1, 35, 59
+MAINTENANCE = 11  # TX_ARM_STATE drop reason (Table B8-3), also when the reset is refused with 59 (A1.9)
+RF_NOT_KEYED = 10  # FAULT_CODE (Table B8-3)
+FAULT_CODE = 0x0211
+
+
+def needs(ctx, *more):
+    for f in ("sensor.set", "power.cycle") + more:
+        ctx.need(f)
+
+
+def threshold_mode(ctx):
+    """The build's P-RF-3 in threshold mode (mode0, P_rf_off 1 W) where the endpoint offers build.prf3; the value to
+    put back (None where not offered: the endpoint's own mode, noted)."""
+    if "build.prf3" not in ctx.endpoint.get("fixtures", []):
+        ctx.notes.append("no build.prf3: the endpoint's own P-RF-3 mode (status 59 needs the threshold mode, A1.9)")
+        return None
+    prev = (ctx.endpoint.get("model") or {}).get("build_prf3", "mode1")
+    ctx.fixture("build.prf3", value=f"mode0:{P_RF_OFF_MW}")
+    return prev
+
+
+def put_back(ctx, prev):
+    from .t_m3_faults import leave
+    try:
+        if prev is not None:
+            ctx.fixture("build.prf3", value=prev)
+    finally:
+        leave(ctx)  # normal sensors and a power cycle: no fault into the next test
+
+
+def keyed_with_rf(ctx, h: Host):
+    """An armed owner keyed by PTT, then forward power held: RF stays after the unkey."""
+    from .t_m3_faults import sensors
+    from .t_radio_bodies import keyed_owner
+    o = keyed_owner(ctx, h)
+    sensors(ctx, fwd_power_mw=HOLD_MW)
+    return o
+
+
+def signed(ctx, c: Mgmt, s: bytes, cmd: str, payload: bytes = b"") -> bytes:
+    return signed_once(c, cmd, s, payload, challenge_of(ctx, c), c.next_id())
+
+
+def awaited(c: Mgmt, data: bytes, h: Host | None, limit_s: float = WAIT_S, clock=None):
+    """The reply to `data` already sent, waited for up to limit_s of radio time (clock: a RadioClock; host time
+    without one), the owner's session kept meanwhile; (reply or None, seconds waited)."""
+    now = clock.now if clock is not None else time.monotonic
+    t0 = now()
+    while now() - t0 < limit_s:
+        r = c.listen(data, 0.1)
+        if r:
+            return r[0], now() - t0
+        if h is not None:
+            h.keepalive(**getattr(h, "hp_kw", {}))
+    return None, now() - t0
+
+
+def status_of(r) -> int | None:
+    return None if r is None else r.get("status")
+
+
+def arm_word(h: Host):
+    st = read(h, TX_ARM_STATE)
+    return None if st is None else (st & 0xF, st >> 16 & 0xFF)
+
+
+def new_log(c: Mgmt, n0: int) -> list[str]:
+    return [e[2] for e in read_log(c, n0 + 1, complete=True)]
+
+
+def resets(c: Mgmt) -> int | None:
+    return (stats(c) or {}).get("reset_software")
+
+
+def unkeyed_disarmed_fault(ctx, h: Host, label: str) -> None:
+    ts = read(h, TX_STATE)
+    ctx.eq(f"{label}: unkeyed (TX_STATE bit 0)", None if ts is None else ts & 1, 0)
+    ctx.eq(f"{label}: disarmed with MAINTENANCE (TX_ARM_STATE state 0, drop reason 11)", arm_word(h), (0, MAINTENANCE))
+    ctx.eq(f"{label}: the fault state with RF_NOT_KEYED (FAULT_CODE 10)", read(h, FAULT_CODE), RF_NOT_KEYED)
+
+
+@test("T-A1-36", whole=True)
+def t_a1_36(ctx: Ctx):
+    """With forward power held above P_rf_off after the unkey, RESTART while keyed unkeys and disarms, does not reset,
+    logs the event, enters the fault state with RF_NOT_KEYED and replies with status 59 after t_reset_wait (2 s);
+    UPDATE_ACTIVATE (after a verified transfer) and ROLLBACK in the same state get 59 as well (A1.9)."""
+    from .t_update import facts, good_package, secret, updating
+    needs(ctx)
+    s = secret(ctx)
+    prev = threshold_mode(ctx)
+    clock = RadioClock(ctx)
+    try:
+        with Mgmt(ctx.net) as c:
+            n0, r0 = last_seq(c), resets(c)
+        with Host(ctx.net) as h:
+            keyed_with_rf(ctx, h)
+            with Mgmt(ctx.net) as c:
+                data = signed(ctx, c, s, "RESTART")
+                c.post(data)
+                r, dt = awaited(c, data, h, clock=clock)
+            ctx.eq("RESTART while keyed with RF held: status 59", status_of(r), STATUS_RF_NOT_GONE)
+            ctx.check(f"the 59 after t_reset_wait ({T_RESET_WAIT_S:g} s of radio time)", r is not None and
+                      dt >= T_RESET_WAIT_S - 0.1, f"{dt:.2f} s")
+            unkeyed_disarmed_fault(ctx, h, "RESTART")
+        with Mgmt(ctx.net) as c:
+            ctx.eq("no reset (GET_STATS reset_software unchanged)", resets(c), r0)
+            lines = new_log(c, n0)
+        ctx.check("the refusal logged (a new READ_LOG entry naming the reset)", any("reset" in x.lower() for x in lines),
+                  f"{lines[-4:]}")
+        with updating(ctx, s, restart_at_end=False) as u:
+            data = signed(ctx, u.c, s, "ROLLBACK")  # first: a staged update makes ROLLBACK 58 (0064)
+            u.c.post(data)
+            r, dt = awaited(u.c, data, None, clock=clock)
+            if status_of(r) in (55, 58):
+                ctx.part(f"ROLLBACK with RF still present: no image here that ROLLBACK accepts (status {status_of(r)})")
+                ctx.no_pass = True
+            else:
+                ctx.eq("ROLLBACK with RF still present: status 59", status_of(r), STATUS_RF_NOT_GONE)
+            run, other, ver, lay = facts(ctx, u)
+            img, hdr, _ = good_package(ctx, other, ver, 36)
+            st, step = u.full(img, hdr)
+            if ctx.eq(f"an update of slot {other} transferred and verified", (st, step), (0, "verified")):
+                data = signed(ctx, u.c, s, "UPDATE_ACTIVATE", b"\x00")
+                u.c.post(data)
+                r, dt = awaited(u.c, data, None, clock=clock)
+                ctx.eq("UPDATE_ACTIVATE with RF still present: status 59", status_of(r), STATUS_RF_NOT_GONE)
+            u.req("UPDATE_ABORT")
+    finally:
+        put_back(ctx, prev)
+
+
+@test("T-A1-41", whole=True)
+def t_a1_41(ctx: Ctx):
+    """With forward power held above P_rf_off, FACTORY_RESET while keyed gets status 59 and changes nothing of Table
+    A1-4: the secret still works, no first-secret window opens, and C-1, C-2, C-6, C-7 and the TCI port (GET_CONFIG)
+    are unchanged; the attempt is logged (A1.6a). Without RF it restores Table A1-4 only with the reset: a part here
+    (the factory reset itself is T-A1-93's and the store tests')."""
+    from .t_store import get_config
+    from .t_update import secret
+    needs(ctx)
+    s = secret(ctx)
+    prev = threshold_mode(ctx)
+    try:
+        with Mgmt(ctx.net) as c:
+            n0, conf0 = last_seq(c), get_config(c)
+        with Host(ctx.net) as h, Mgmt(ctx.net) as c:
+            keyed_with_rf(ctx, h)
+            data = signed(ctx, c, s, "FACTORY_RESET")
+            c.post(data)
+            r, dt = awaited(c, data, h)
+            ctx.eq("FACTORY_RESET while keyed with RF held: status 59", status_of(r), STATUS_RF_NOT_GONE)
+            # from the same source: its verified FACTORY_RESET holds the write session (A1.10)
+            ok = c.authed("END_WRITE_SESSION", s)
+            ctx.eq("the secret still works (an authenticated END_WRITE_SESSION: 0)", status_of(ok), 0)
+            first = c.req("SET_FIRST_SECRET", bytes(32), timeout=0.5)
+            ctx.check("no first-secret window opened (SET_FIRST_SECRET refused)", first is not None and
+                      first.get("status") != 0, f"{first}")
+            ctx.eq("Table A1-4's configuration unchanged (GET_CONFIG: C-1, C-2, C-6, C-7, the TCI port)",
+                   get_config(c), conf0)
+            lines = new_log(c, n0)
+        ctx.check("the attempt logged (a new READ_LOG entry naming the reset)", any("reset" in x.lower() for x in lines),
+                  f"{lines[-4:]}")
+        ctx.part("without RF, FACTORY_RESET restores Table A1-4 only with the reset: the reset itself is judged by the "
+                 "factory-reset tests (T-A1-93), not repeated here")
+    finally:
+        put_back(ctx, prev)
+
+
+@test("T-A1-49", whole=True)
+def t_a1_49(ctx: Ctx):
+    """With forward power decaying slowly after the unkey, a RESTART while keyed is accepted; during its wait for RF
+    gone a second RESTART from another host gets status 1 and a FACTORY_RESET gets 35; exactly one reset follows
+    (GET_STATS reset_software + 1), and the secret and the configuration of Table A1-4 are unchanged (A1.9). The decay:
+    forward power held during the other host's requests, then set to 0 within t_reset_wait."""
+    from .p2 import wait_reachable
+    from .t_m3_faults import sensors
+    from .t_store import get_config
+    from .t_update import secret
+    needs(ctx, "net.hosts")
+    s = secret(ctx)
+    prev = threshold_mode(ctx)
+    clock = RadioClock(ctx)
+    try:
+        with Mgmt(ctx.net) as c:
+            r0, conf0 = resets(c), get_config(c)
+        with Host(ctx.net) as h, Mgmt(ctx.net) as a, Mgmt(ctx.net, idx=1) as b:
+            keyed_with_rf(ctx, h)
+            data = signed(ctx, a, s, "RESTART")
+            t0 = clock.now()
+            a.post(data)
+            a.listen(data, 0.2)  # nothing yet: the reply waits for RF gone
+            rb = b.authed("RESTART", s)
+            ctx.eq("during the wait: a RESTART from another host gets status 1", status_of(rb), STATUS_IN_PROGRESS)
+            fb = b.authed("FACTORY_RESET", s)
+            ctx.eq("during the wait: a FACTORY_RESET from another host gets status 35", status_of(fb), STATUS_BUSY)
+            ctx.check("both inside t_reset_wait", clock.now() - t0 < T_RESET_WAIT_S - 0.2, f"{clock.now() - t0:.2f} s")
+            sensors(ctx, fwd_power_mw=0)  # the slow decay ends: RF gone
+            r, dt = awaited(a, data, None, clock=clock)
+            ctx.eq("the accepted RESTART's reply once RF is gone: status 0", status_of(r), 0)
+        wait_reachable(ctx, "the RESTART", 40)
+        with Mgmt(ctx.net) as c:
+            r1 = resets(c)
+            ctx.eq("exactly one reset (GET_STATS reset_software + 1)", None if None in (r0, r1) else r1 - r0, 1)
+            ok = c.authed("END_WRITE_SESSION", s)
+            ctx.eq("the secret unchanged (an authenticated END_WRITE_SESSION: 0)", status_of(ok), 0)
+            ctx.eq("the configuration of Table A1-4 unchanged (GET_CONFIG)", get_config(c), conf0)
+    finally:
+        put_back(ctx, prev)
+
+
+@test("T-A1-51", whole=True)
+def t_a1_51(ctx: Ctx):
+    """With forward power decaying slowly, host A's RESTART while keyed is accepted: A's repeat during the wait gets
+    status 1; B's RESTART during the wait gets 1, and B's stored reply of an earlier request is unchanged. With forward
+    power held for t_reset_wait, A gets 59, and both A's repeat and B's retried RESTART are answered with 59; no reset
+    follows (A1.4, A1.9; 0022 §87 item 3). 'A repeat after the reply gets the stored 0' needs a reset that does not
+    follow its reply at once: a part where it does (the reference model)."""
+    from .t_m3_faults import sensors
+    from .t_update import secret
+    needs(ctx, "net.hosts")
+    s = secret(ctx)
+    prev = threshold_mode(ctx)
+    clock = RadioClock(ctx)
+    try:
+        with Mgmt(ctx.net) as c:
+            r0 = resets(c)
+        with Host(ctx.net) as h, Mgmt(ctx.net) as a, Mgmt(ctx.net, idx=1) as b:
+            keyed_with_rf(ctx, h)
+            data = signed(ctx, a, s, "RESTART")
+            t0 = clock.now()
+            a.post(data)
+            a.listen(data, 0.2)
+            rep = a.raw(data, 0.3)  # A's repeat, byte for byte, during the wait
+            ctx.eq("A's repeat during the wait: status 1", status_of(rep[0] if rep else None), STATUS_IN_PROGRESS)
+            # B's earlier request: the GET_CHALLENGE its RESTART uses, the last reply stored for B (A1.4); its repeat
+            # within 5 s gives the same challenge from the stored reply, a new one if executed again
+            from .mgmt import CMD, build
+            cdata = build(CMD["GET_CHALLENGE"], b"", b.next_id())
+            cr = b.raw(cdata, 0.5)
+            ch = cr[0]["payload"] if cr and cr[0].get("status") == 0 else bytes(16)
+            bdata = signed_once(b, "RESTART", s, b"", ch, b.next_id())
+            rb = b.raw(bdata, 0.3)
+            ctx.eq("B's RESTART during the wait: status 1", status_of(rb[0] if rb else None), STATUS_IN_PROGRESS)
+            again = b.raw(cdata, 0.3)
+            ctx.check("B's stored reply unchanged by the status 1: its GET_CHALLENGE repeated within 5 s gets the "
+                      "same challenge (the stored reply; not stored over by the 1)", bool(cr) and bool(again) and
+                      again[0].get("payload") == cr[0].get("payload"),
+                      f"first {cr[0].get('payload') if cr else None}, repeat {again[0].get('payload') if again else None}")
+            ctx.check("all inside t_reset_wait", clock.now() - t0 < T_RESET_WAIT_S - 0.2, f"{clock.now() - t0:.2f} s")
+            r, dt = awaited(a, data, h, clock=clock)
+            ctx.eq("with RF held for t_reset_wait: A gets 59", status_of(r), STATUS_RF_NOT_GONE)
+            rep = a.raw(data, 0.5)
+            ctx.eq("A's repeat after the 59: the stored 59", status_of(rep[0] if rep else None), STATUS_RF_NOT_GONE)
+            bdata = signed(ctx, b, s, "RESTART")  # its retry is a new request (the status 1 was not stored, A1.9)
+            b.post(bdata)
+            rb, _ = awaited(b, bdata, h, clock=clock)
+            ctx.eq("B's retried RESTART after the refusal: 59", status_of(rb), STATUS_RF_NOT_GONE)
+            sensors(ctx, fwd_power_mw=0)
+        with Mgmt(ctx.net) as c:
+            ctx.eq("no reset followed (GET_STATS reset_software unchanged)", resets(c), r0)
+        ctx.part("A's repeat after the 0 reply gets the stored 0 until the reset: the reference model resets as it "
+                 "replies, so no repeat can come in between")
+    finally:
+        put_back(ctx, prev)

@@ -750,7 +750,8 @@
     "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [
     "P-RF-3"
@@ -877,7 +878,8 @@
     "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [
     "P-RF-3"
@@ -1041,7 +1043,8 @@
    ],
    "needs": [
     "net.hosts",
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [],
    "tx_part": true,
@@ -1089,7 +1092,8 @@
    ],
    "needs": [
     "net.hosts",
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [
     "P-RF-3"
