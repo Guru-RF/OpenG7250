@@ -161,3 +161,45 @@ def t_b6_16(ctx: Ctx):
             h.send(PORT_DDC, ddc_specific(rate))
         ctx.eq(f"none of the {len(IGNORED_B6)} ignored rows of Table B6-2 changed the stream", changed, [])
         h.stop()
+
+
+ROLL_FROM = 0xFFFF_FFFD  # three packets before the wrap
+
+
+def rolls_over(seqs: list[int], start: int, n: int = 5) -> list[int] | None:
+    """The run of n sequence numbers from `start` on in a received list (None where `start` is not in it)."""
+    if start not in seqs:
+        return None
+    i = seqs.index(start)
+    return seqs[i:i + n]
+
+
+def wrap_run(start: int, n: int = 5) -> list[int]:
+    return [(start + k) & 0xFFFF_FFFF for k in range(n)]
+
+
+@test("T-B6-07")
+def t_b6_07(ctx: Ctx):
+    """The sequence number rolls over from 0xFFFFFFFF to 0 (B2.7, B6): on the reference model the counter forced near
+    the wrap (seq.set, model only): DDC0 (port 1035) from 0xFFFFFFFD runs 0xFFFFFFFE, 0xFFFFFFFF, 0, 1 with no skip
+    and no restart, DDC0 still running (STREAM_STATUS); the same for the status packets (port 1025). On the emulator
+    a part: the forced counter is the reference model's only (no firmware hook)."""
+    from .core import PartSkip
+    if "seq.set" not in ctx.endpoint.get("fixtures", []):
+        raise PartSkip("the forced counter: reference model only (seq.set; no firmware hook)")
+    with Host(ctx.net) as h:
+        need_ddc0(ctx, h)
+        h.start()
+        h.recv_alive(0.1)
+        ctx.fixture("seq.set", port=PORT_DDC0, value=ROLL_FROM)
+        got = ddc0(h.recv_alive(0.2, PORT_DDC0))
+        run = rolls_over([q for q, _ in got], ROLL_FROM)
+        ctx.eq("DDC0 (1035): from 0xFFFFFFFD on, 0xFFFFFFFE, 0xFFFFFFFF, 0, 1 (rolled over, no skip, no restart)",
+               run, wrap_run(ROLL_FROM))
+        ss = value(h.write([(STREAM_STATUS, 0)]), STREAM_STATUS)
+        ctx.eq("DDC0 still running after the wrap (STREAM_STATUS DDC0 0x80)", None if ss is None else ss & 0xFF, 0x80)
+        ctx.fixture("seq.set", port=PORT_DDC, value=ROLL_FROM)
+        st = [int.from_bytes(d[:4], "big") for p, d, _ in h.recv_alive(0.35, PORT_DDC) if p == PORT_DDC]
+        ctx.eq("status (1025): from 0xFFFFFFFD on, 0xFFFFFFFE, 0xFFFFFFFF, 0, 1", rolls_over(st, ROLL_FROM),
+               wrap_run(ROLL_FROM))
+        h.stop()
