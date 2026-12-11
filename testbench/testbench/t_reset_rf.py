@@ -24,6 +24,12 @@ WAIT_S = 3.5  # the bench's wait for a reply that comes at t_reset_wait
 STATUS_IN_PROGRESS, STATUS_BUSY, STATUS_RF_NOT_GONE = 1, 35, 59
 MAINTENANCE = 11  # TX_ARM_STATE drop reason (Table B8-3), also when the reset is refused with 59 (A1.9)
 RF_NOT_KEYED = 10  # FAULT_CODE (Table B8-3)
+ARM_MAINTENANCE = 8  # TX_ARM_STATE [15:8] arm reject reason MAINTENANCE (as T-A1-24)
+
+
+def arm_reject(st) -> tuple | None:
+    """TX_ARM_STATE as (state [3:0], reject reason [15:8])."""
+    return None if st is None else (st & 0xF, st >> 8 & 0xFF)
 FAULT_CODE = 0x0211
 
 
@@ -193,10 +199,11 @@ def t_a1_41(ctx: Ctx):
 @test("T-A1-49", whole=True)
 def t_a1_49(ctx: Ctx):
     """With forward power decaying slowly after the unkey, a RESTART while keyed is accepted; during its wait for RF
-    gone a second RESTART from another host gets status 1 and a FACTORY_RESET gets 35; exactly one reset follows
-    (GET_STATS reset_software + 1), and the secret and the configuration of Table A1-4 are unchanged (A1.9). The decay:
-    forward power held during the other host's requests, then set to 0 within t_reset_wait."""
-    from .p2 import wait_reachable
+    gone a second RESTART from another host gets status 1 and a FACTORY_RESET gets 35, and an arm request of the owner
+    during the wait gets MAINTENANCE (spec 976e69e1; B10.2 item 3); exactly one reset follows (GET_STATS reset_software
+    + 1), and the secret and the configuration of Table A1-4 are unchanged (A1.9). The decay: forward power held during
+    the other host's requests and the arm, then set to 0 within t_reset_wait."""
+    from .p2 import ARM_MAGIC, TX_ARM, need_token, value, wait_reachable
     from .t_m3_faults import sensors
     from .t_store import get_config
     from .t_update import secret
@@ -208,7 +215,7 @@ def t_a1_49(ctx: Ctx):
         with Mgmt(ctx.net) as c:
             r0, conf0 = resets(c), get_config(c)
         with Host(ctx.net) as h, Mgmt(ctx.net) as a, Mgmt(ctx.net, idx=1) as b:
-            keyed_with_rf(ctx, h)
+            o = keyed_with_rf(ctx, h)
             data = signed(ctx, a, s, "RESTART")
             t0 = clock.now()
             a.post(data)
@@ -219,7 +226,11 @@ def t_a1_49(ctx: Ctx):
             ctx.eq("during the wait: a RESTART from another host gets status 1", status_of(rb), STATUS_IN_PROGRESS)
             fb = b.authed("FACTORY_RESET", s)
             ctx.eq("during the wait: a FACTORY_RESET from another host gets status 35", status_of(fb), STATUS_BUSY)
-            ctx.check("both inside t_reset_wait", clock.now() - t0 < T_RESET_WAIT_S - 0.2, f"{clock.now() - t0:.2f} s")
+            h.keepalive(**dict(o.hp, ptt=False))
+            st = value(h.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
+            ctx.eq("during the wait: the owner's arm request gets MAINTENANCE (TX_ARM_STATE state 0, reject reason 8)",
+                   arm_reject(st), (0, ARM_MAINTENANCE))
+            ctx.check("all three inside t_reset_wait", clock.now() - t0 < T_RESET_WAIT_S - 0.2, f"{clock.now() - t0:.2f} s")
             sensors(ctx, fwd_power_mw=0)  # the slow decay ends: RF gone
             r, dt = awaited(a, data, None, clock=clock)
             ctx.eq("the accepted RESTART's reply once RF is gone: status 0", status_of(r), 0)

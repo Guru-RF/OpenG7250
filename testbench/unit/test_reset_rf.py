@@ -77,6 +77,20 @@ class Reads(unittest.TestCase):
             self.assertTrue(core.REGISTRY[tid].whole, tid)
 
 
+class ArmDuringWait(unittest.TestCase):
+    """spec 976e69e1: T-A1-49's owner arm during the wait for RF gone gets MAINTENANCE (reject reason 8)."""
+    def test_arm_reject(self):
+        self.assertEqual(R.arm_reject(8 << 8), (0, R.ARM_MAINTENANCE))
+        self.assertEqual(R.arm_reject(1), (1, 0))
+        self.assertIsNone(R.arm_reject(None))
+
+    def test_t_a1_49_arms_during_the_wait(self):
+        import inspect
+        src = inspect.getsource(R.t_a1_49)
+        self.assertIn("arm request gets MAINTENANCE", src)
+        self.assertLess(src.index("MAINTENANCE (TX_ARM_STATE"), src.index('"all three inside t_reset_wait"'))
+
+
 class Abandon(unittest.TestCase):
     """T-A1-37: the abandonment logged without its restart."""
     def test_logged_not_made(self):
