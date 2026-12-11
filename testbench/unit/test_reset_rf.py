@@ -73,8 +73,27 @@ class Reads(unittest.TestCase):
 
     def test_registered_whole(self):
         import testbench.__main__  # noqa: F401
-        for tid in ("T-A1-36", "T-A1-41", "T-A1-49", "T-A1-51"):
+        for tid in ("T-A1-36", "T-A1-37", "T-A1-41", "T-A1-49", "T-A1-51"):
             self.assertTrue(core.REGISTRY[tid].whole, tid)
+
+
+class Abandon(unittest.TestCase):
+    """T-A1-37: the abandonment logged without its restart."""
+    def test_logged_not_made(self):
+        self.assertTrue(R.abandon_judgement(["x", "update abandoned: restart not made, RF present (A1.9)"])[0])
+
+    def test_a_restart_fails(self):
+        self.assertFalse(R.abandon_judgement(["update abandoned: restart not made, RF present (A1.9)",
+                                              "restart: update-abandoned", "start after software: log kept"])[0])
+
+    def test_nothing_logged_fails(self):
+        self.assertFalse(R.abandon_judgement(["other"])[0])
+
+    def test_needs_the_clock(self):
+        ctx = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": ["sensor.set", "power.cycle"]})
+        with self.assertRaises(core.Skip) as e:
+            R.t_a1_37(ctx)
+        self.assertIn("time.advance", str(e.exception))
 
 
 if __name__ == "__main__":

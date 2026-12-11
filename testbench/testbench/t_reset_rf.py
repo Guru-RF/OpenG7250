@@ -286,3 +286,63 @@ def t_a1_51(ctx: Ctx):
                  "replies, so no repeat can come in between")
     finally:
         put_back(ctx, prev)
+
+
+ABANDON_NOT_MADE = "restart not made"  # the model's entry: 'update abandoned: restart not made, RF present (A1.9)'
+
+
+def abandon_judgement(lines: list[str]) -> tuple[bool, str]:
+    """T-A1-37's log: a new entry after the deadline that names the restart not made, and no 'restart: update-abandoned'
+    (the start of a restart that should not have happened)."""
+    made = [x for x in lines if x.startswith("restart: update-abandoned")]
+    named = [x for x in lines if "abandon" in x.lower() and x not in made]
+    return bool(named) and not made, f"{lines[-4:]}"
+
+
+@test("T-A1-37", whole=True)
+def t_a1_37(ctx: Ctx):
+    """After UPDATE_BEGIN and 10 min without an update command, with forward power held above P_rf_off, the radio does
+    not restart, logs it and stays in the update state and in fault (A1.8, A1.9 "RF not gone"; reference model). The
+    forward power is held (sensor.set) after UPDATE_BEGIN, unkeyed: RF not keyed puts the radio in fault; then 610 s
+    of radio time pass (time.advance)."""
+    from .t_m3_faults import sensors, state
+    from .t_update import SMALL, advance, facts, image, need_clock, newer, pkg, secret, updating, uptime_s
+    needs(ctx)
+    need_clock(ctx)
+    s = secret(ctx)
+    prev = threshold_mode(ctx)
+    try:
+        with updating(ctx, s, restart_at_end=False) as u:
+            run, other, ver, lay = facts(ctx, u)
+            r = u.begin(pkg(image(SMALL, seed=37), newer(ver), other))
+            if not ctx.eq("UPDATE_BEGIN accepted", status_of(r), 0):
+                return
+            sensors(ctx, fwd_power_mw=HOLD_MW)
+            time.sleep(0.5)
+            with Host(ctx.net) as h:
+                f0 = state(h)
+            in_fault = f0.get("safety") == 1
+            if not in_fault:
+                ctx.part(f"in fault: forward power held after UPDATE_BEGIN did not bring the fault state here ({f0})")
+                ctx.no_pass = True
+            with Mgmt(ctx.net) as c:
+                n0, r0 = last_seq(c), resets(c)
+            up0 = uptime_s(u)
+            advance(ctx, 610)
+            up = uptime_s(u)
+            ctx.check("no restart at the 10-minute deadline with RF present (uptime goes on)",
+                      up is not None and up0 is not None and up >= up0 + 600, f"uptime {up0} -> {up} s")
+            with Mgmt(ctx.net) as c:
+                ctx.eq("no reset (GET_STATS reset_software unchanged)", resets(c), r0)
+                ok, detail = abandon_judgement(new_log(c, n0))
+            ctx.check("logged: the abandonment without the restart (a new READ_LOG entry; no 'restart: update-abandoned')",
+                      ok, detail)
+            ctx.eq("still in the update state: UPDATE_BEGIN gets 58 (A1.8, until a restart)",
+                   status_of(u.begin(pkg(image(SMALL, seed=38), newer(ver), other))), 58)
+            if in_fault:
+                with Host(ctx.net) as h:
+                    f1 = state(h)
+                ctx.eq("still in fault (SAFETY_STATE 1, FAULT_CODE as before)", (f1.get("safety"), f1.get("code")),
+                       (1, f0.get("code")))
+    finally:
+        put_back(ctx, prev)

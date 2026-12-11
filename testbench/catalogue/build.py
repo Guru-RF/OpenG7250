@@ -616,6 +616,7 @@ NEEDS_ADD = {
     "T-A3-68": ["power.cycle"],
     "T-B3-36": ["net.endpoint", "flash.log", "time.advance"],  # the emulator's way (EmuState); emu builds no state.dump
     **{t: ["power.cycle"] for t in ("T-A1-36", "T-A1-41", "T-A1-49", "T-A1-51")},  # the fault cleared at the end
+    "T-A1-37": ["time.advance", "power.cycle"],  # the 10 min by time.advance; the fault cleared at the end
     "T-A3-80": ["hw.trace", "rf_off.fail"],  # bias DAC and PB14 order from hw.trace; the failing RF off (emu, 10 Dec)
     "T-B11-18": ["rx.overrun", "rx.late"],  # the two forced losses (emu, 10 Dec)
     "T-B10-13": ["rf.log"],

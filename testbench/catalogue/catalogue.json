@@ -778,7 +778,9 @@
    ],
    "needs": [
     "time.scale",
-    "sensor.set"
+    "sensor.set",
+    "time.advance",
+    "power.cycle"
    ],
    "pending": [
     "P-RF-3"
