@@ -1316,6 +1316,29 @@ mod tests {
     }
 
     #[test]
+    fn atu_tune_while_not_armed_is_refused_and_does_not_start_after_a_later_arm_t_b10_22() {
+        // T-B10-22 (B10): ATU_TUNE = 1 while not armed: refused (WRITE_STATUS), nothing tuning;
+        // after a later arm, still nothing starts until a new ATU_TUNE.
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut KeysRf);
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 0);
+        assert!(a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "refused: {:?}", a.pairs);
+        assert_ne!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32);
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 10);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed");
+        for t in [20u64, 100, 1_000] {
+            let _ = send_as(&mut m, &mut tx, &mut path, true, &[(CAP_REQUEST, 1)], t);
+            assert!(path.keyed().is_none() && m.atu_state != g7250_safety::keypath::ATU_TUNING as u32, "at {t}: nothing started");
+        }
+    }
+
+    #[test]
     fn a_cap_request_from_another_host_leaves_the_owners_arm_t_b4_05() {
         // T-B4-05 (B4): A armed; B's CAP_REQUEST is answered (the record) and A's arm and
         // TX_ARM_STATE stay as they were.
