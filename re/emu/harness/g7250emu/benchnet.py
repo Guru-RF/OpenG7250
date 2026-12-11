@@ -2275,7 +2275,7 @@ class FixtureServer:
                 if not r or not r.startswith("ok "):
                     return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
                 v = json.loads(r[3:])
-                return {"ok": True, "value": {k: v[k] for k in ("state", "attempts", "first_t_us")}}
+                return {"ok": True, "value": {k: v.get(k) for k in ("state", "attempts", "first_t_us", "taken_t_us")}}
             when = args.get("when")
             if set(args) != {"when"} or when not in ("key", "next"):
                 return {"ok": False, "error": "when must be key or next, no other argument"}

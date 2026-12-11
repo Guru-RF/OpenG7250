@@ -720,15 +720,17 @@ answers "fixture not offered: <name>".
 ## `rf_off.fail`
 
 - Arguments: `when` "key" or "next"; or `read` true alone; or `clear` true alone.
-- Answer: an arm `{}`; a read `{state ("armed", "fired" or "cleared"), attempts, first_t_us}`; a clear `{cleared,
-  state_before}`.
+- Answer: an arm `{}`; a read `{state ("armed", "fired" or "cleared"), attempts, first_t_us, taken_t_us}`; a clear
+  `{cleared, state_before}`.
 - Refusals: "when must be key or next, no other argument"; "read must be true and alone"; "clear must be true and
   alone"; "the supply is cut"; "emulator not ready".
 - Limits: Limit: T-A3-80 with fw-m3's 0129 build (the coordinator's and fw-m3's shape, 2026-12-10): in that build the
   FPGA RF off is a no-op that reads the RF off word (docs/PRODUCT-RUNNER.md, "Emulator identity"): 0 means the RF off
   took, non-zero that it did not. when "next": from the next read of the word; when "key": from the first read after
   the next key 1 (key.log's key). From then on every read returns 1 until a clear; then 0 again. `attempts` counts the
-  reads that returned 1, `first_t_us` is the emulated time of the first (null before). A fired or unfired arm is kept
+  reads that returned 1, `first_t_us` is the emulated time of the first (null before). `taken_t_us` (tb, 2026-12-10):
+  after a clear of a fired arm, the emulated time of the first read of the word (which returns 0: the retry that took);
+  null until then, and null if the arm never fired; a new arm resets both. A fired or unfired arm is kept
   over an MCU reset; a power cycle ends it (read: cleared). hw.trace has `{kind: "rf_off_fail"}` at the first failing
   read. Images other than that build never read the word, so the arm never fires there.
 

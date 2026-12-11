@@ -59,8 +59,10 @@ try:
         ("rx.late", {"clear": True}, "ok armed", "rxlate clear", {"ok": True, "value": {"cleared": True, "state_before": "armed"}}),
         ("rf_off.fail", {"when": "next"}, "ok 9", "roffail arm next", {"ok": True, "value": {}}),
         ("rf_off.fail", {"when": "key"}, "ok 9", "roffail arm key", {"ok": True, "value": {}}),
-        ("rf_off.fail", {"read": True}, 'ok {"state": "fired", "when": null, "armed_at_us": 5, "attempts": 3, "first_t_us": 8}',
-         "roffail read", {"ok": True, "value": {"state": "fired", "attempts": 3, "first_t_us": 8}}),
+        ("rf_off.fail", {"read": True}, 'ok {"state": "fired", "when": null, "armed_at_us": 5, "attempts": 3, "first_t_us": 8, "taken_t_us": null}',
+         "roffail read", {"ok": True, "value": {"state": "fired", "attempts": 3, "first_t_us": 8, "taken_t_us": None}}),
+        ("rf_off.fail", {"read": True}, 'ok {"state": "cleared", "when": null, "armed_at_us": 5, "attempts": 3, "first_t_us": 8, "taken_t_us": 12}',
+         "roffail read", {"ok": True, "value": {"state": "cleared", "attempts": 3, "first_t_us": 8, "taken_t_us": 12}}),
         ("rf_off.fail", {"clear": True}, "ok fired", "roffail clear", {"ok": True, "value": {"cleared": True, "state_before": "fired"}}),
     ]
     for op, args, ans, cmd, want in cases:

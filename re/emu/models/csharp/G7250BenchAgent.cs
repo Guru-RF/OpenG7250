@@ -2507,6 +2507,9 @@ namespace Antmicro.Renode.Peripherals.SPI
         private bool rofKeySeen, rofFiring, rofHooked;
         private string rofState = "cleared";
         private long rofAttempts, rofFirstUs = -1, rofArmedUs = -1;
+        // taken_t_us (tb, 2026-12-10, T-A3-80): after a clear of a fired arm, the first read of the word (0: the retry that took)
+        private long rofTakenUs = -1;
+        private bool rofAwaitTake;
 
         private bool RofHook()
         {
@@ -2533,7 +2536,11 @@ namespace Antmicro.Renode.Peripherals.SPI
                     rofFiring = true; rofMode = 0; rofKeySeen = false; rofState = "fired"; rofFirstUs = (long)t; rofAttempts = 0;
                     first = true;
                 }
-                if(!rofFiring) return value;
+                if(!rofFiring)
+                {
+                    if(rofAwaitTake) { rofAwaitTake = false; rofTakenUs = (long)NowUs(); }
+                    return value;
+                }
                 rofAttempts++;
             }
             if(first)
@@ -2554,7 +2561,8 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             return "{\"state\": \"" + rofState + "\", \"when\": " + (rofMode == 1 ? "\"key\"" : rofMode == 2 ? "\"next\"" : "null")
                 + ", \"armed_at_us\": " + (rofArmedUs < 0 ? "null" : rofArmedUs.ToString())
-                + ", \"attempts\": " + rofAttempts + ", \"first_t_us\": " + (rofFirstUs < 0 ? "null" : rofFirstUs.ToString()) + "}";
+                + ", \"attempts\": " + rofAttempts + ", \"first_t_us\": " + (rofFirstUs < 0 ? "null" : rofFirstUs.ToString())
+                + ", \"taken_t_us\": " + (rofTakenUs < 0 ? "null" : rofTakenUs.ToString()) + "}";
         }
 
         // roffail arm <key|next> | read | clear
@@ -2564,7 +2572,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(w.Length == 2 && w[1] == "clear")
             {
                 string was;
-                lock(sync) { was = rofState; rofMode = 0; rofKeySeen = false; rofFiring = false; rofState = "cleared"; }
+                lock(sync) { was = rofState; rofAwaitTake = rofFiring; rofMode = 0; rofKeySeen = false; rofFiring = false; rofState = "cleared"; }
                 this.Log(LogLevel.Info, "rf_off.fail: cleared (was {0})", was);
                 return "ok " + was;
             }
@@ -2591,7 +2599,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                             if(!keyLogOn) { shadow[0] = v; lastKey = KeyNow(); }
                             t = NowUs();
                             rofMode = w[2] == "key" ? 1 : 2; rofKeySeen = false; rofFiring = false; rofState = "armed";
-                            rofArmedUs = (long)t; rofFirstUs = -1; rofAttempts = 0;
+                            rofArmedUs = (long)t; rofFirstUs = -1; rofAttempts = 0; rofTakenUs = -1; rofAwaitTake = false;
                         }
                     }
                 }

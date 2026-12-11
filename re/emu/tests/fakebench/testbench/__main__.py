@@ -1751,8 +1751,8 @@ def run_test(tid, ep):
         out.append(check("the identity word reads 0x4737454D", word(0x58024BFC) == 0x4737454D))
         out.append(check("the RF off word reads 0 before any arm", word(0x58024BF8) == 0))
         r0 = ctl.op("rf_off.fail", read=True).get("value") or {}
-        out.append(check("rf_off.fail read before an arm: state cleared, attempts 0, first_t_us null",
-                         r0 == {"state": "cleared", "attempts": 0, "first_t_us": None}, json.dumps(r0)))
+        out.append(check("rf_off.fail read before an arm: state cleared, attempts 0, first_t_us and taken_t_us null",
+                         r0 == {"state": "cleared", "attempts": 0, "first_t_us": None, "taken_t_us": None}, json.dumps(r0)))
         tr = (ctl.op("hw.trace", action="start").get("value") or {}).get("file")
         a = ctl.op("rf_off.fail", when="next")
         r1 = ctl.op("rf_off.fail", read=True).get("value") or {}
@@ -1765,15 +1765,18 @@ def run_test(tid, ep):
         cl = ctl.op("rf_off.fail", clear=True)
         w4 = word(0x58024BF8)
         r3 = ctl.op("rf_off.fail", read=True).get("value") or {}
-        out.append(check("clear: {cleared true, state_before fired}; the word reads 0 again; read: cleared",
-                         cl.get("value") == {"cleared": True, "state_before": "fired"} and w4 == 0 and r3.get("state") == "cleared",
-                         "%s %s %s" % (cl, w4, r3)))
+        out.append(check("clear: {cleared true, state_before fired}; the word reads 0 again; read: cleared, attempts 3 kept, "
+                         "taken_t_us the retry that took (after first_t_us)",
+                         cl.get("value") == {"cleared": True, "state_before": "fired"} and w4 == 0 and r3.get("state") == "cleared"
+                         and r3.get("attempts") == 3 and isinstance(r3.get("taken_t_us"), int)
+                         and r3["taken_t_us"] > (r2.get("first_t_us") or 0), "%s %s %s" % (cl, w4, r3)))
         k = ctl.op("rf_off.fail", when="key")
         w5 = word(0x58024BF8)
         r4 = ctl.op("rf_off.fail", read=True).get("value") or {}
         cl2 = ctl.op("rf_off.fail", clear=True)
-        out.append(check("when key with no key 1: the word stays 0, state armed; a clear ends the unfired arm",
-                         k.get("ok") and w5 == 0 and r4.get("state") == "armed"
+        out.append(check("when key with no key 1: the word stays 0, state armed, taken_t_us null again; a clear ends the "
+                         "unfired arm",
+                         k.get("ok") and w5 == 0 and r4.get("state") == "armed" and r4.get("taken_t_us") is None
                          and cl2.get("value") == {"cleared": True, "state_before": "armed"}, "%s %s %s %s" % (k, w5, r4, cl2)))
         ctl.op("hw.trace", action="stop")
         evs = [json.loads(l) for l in open(tr)] if tr and os.path.isfile(tr) else []
