@@ -141,6 +141,15 @@ pub fn first_missing(set_holds: impl Fn(&str) -> bool, build: &[&str]) -> Option
     }).map(|&(id, _)| id)
 }
 
+/// [`first_missing`] with the build's side as a judgement per id, as [`tx_calibrated_by`]: `None`
+/// exactly when [`tx_calibrated_by`] is true.
+pub fn first_missing_by(set_holds: impl Fn(&str) -> bool, build_holds: impl Fn(&str) -> bool) -> Option<&'static str> {
+    FREEZE_RULE.iter().find(|&&(id, held)| match held {
+        Held::Set => !set_holds(id),
+        Held::Build => !build_holds(id),
+    }).map(|&(id, _)| id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +185,22 @@ mod tests {
         assert!(build_holds_its_part());
         assert!(!tx_calibrated(|_| false, BUILD_HOLDS), "a set holding nothing still calibrates nothing");
         assert!(tx_calibrated(|_| true, BUILD_HOLDS), "with every unit value in the stored set");
+    }
+
+    #[test]
+    fn first_missing_by_is_none_exactly_when_tx_calibrated_by_holds_and_names_the_first_gap() {
+        let build = build_ids();
+        let holds = |id: &str| build.contains(&id);
+        assert_eq!(first_missing_by(|_| true, holds), None);
+        assert!(tx_calibrated_by(|_| true, holds));
+        for &(id, held) in &FREEZE_RULE {
+            let (set_ok, build_ok) = (|i: &str| held != Held::Set || i != id, |i: &str| holds(i) && (held != Held::Build || i != id));
+            assert_eq!(first_missing_by(set_ok, build_ok), Some(id), "{id} alone missing");
+            assert!(!tx_calibrated_by(set_ok, build_ok), "{id}");
+        }
+        // Several missing: the first in the rule's order.
+        assert_eq!(first_missing_by(|_| false, |_| false), Some(FREEZE_RULE[0].0));
+        assert_eq!(first_missing_by(|_| false, holds), Some(set_ids()[0]));
     }
 
     #[test]

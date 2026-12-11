@@ -654,6 +654,15 @@ pub mod values {
         )
     }
 
+    /// The first parameter of the freeze rule not held, judged as [`tx_bit_4_judged`] judges it:
+    /// `None` exactly when that is true.
+    pub fn first_missing_judged(set_entries: &[u8], encoded: impl Fn(&str) -> bool, build_holds: impl Fn(&str) -> bool) -> Option<&'static str> {
+        g7250_safety::freeze::first_missing_by(
+            |id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some_and(|v| super::entry_held(id.as_bytes(), v, &encoded, BUILD_P_RF_3)),
+            build_holds,
+        )
+    }
+
     /// Host tests of the mechanism: the build's side by name, and every unit value counted as
     /// it will be once each has an encoding.
     pub fn tx_bit_4_with(set_entries: &[u8], build: &[&str]) -> bool {
@@ -818,6 +827,16 @@ pub mod values {
 /// part of the rule, so it is `NONE` whatever the set holds.
 pub fn measured_of_set(set: &[u8]) -> g7250_safety::tx::Measured {
     measured_by(set, values::build_holds, values::BUILD_P_TIM_2)
+}
+
+/// The first parameter of the freeze rule that the stored set `set` (as [`measured_of_set`] takes
+/// it) and this build leave unheld, `None` when record `tx` bit 4 is 1: for the emulator keying
+/// build's log line (0129 (a): the build holds the board values, the unit values come only from a
+/// stored set, which the bench writes with `SET_CALIBRATION`). An empty or unparsable set holds
+/// no unit value.
+pub fn tx_first_missing(set: &[u8]) -> Option<&'static str> {
+    let entries = payload::parse_set_calibration(set).map(|h| h.entries).unwrap_or(&[]);
+    values::first_missing_judged(entries, values::set_value_encoded, values::build_holds)
 }
 
 /// Host tests of the mechanism: [`measured_of_set`] with the build's part by name, its P-TIM-2
@@ -1409,6 +1428,32 @@ mod tests {
         assert_eq!(m.underrun_ms, Some(75), "P-TIM-2's 75 ms");
         assert!(relays_of_set(&full).is_some(), "P-RF-2 of the set and the build's P-RF-3");
         assert!(!measured_of_set(&set_owned(&freeze_unit_values()[1..])).complete_for_tx(), "a unit value missing: not calibrated");
+    }
+
+    #[test]
+    fn tx_first_missing_names_what_keeps_record_tx_bit_4_at_0_in_every_build_0129() {
+        // An empty or unparsable store holds no unit value: something is always missing.
+        let first_set = g7250_safety::freeze::FREEZE_RULE.iter().find(|e| e.1 == g7250_safety::freeze::Held::Set).unwrap().0;
+        let full = set_owned(&freeze_unit_values());
+        if cfg!(feature = "emu-keys") {
+            // 0129 (a): the board values are the build's, so only the stored set's unit values
+            // can be missing; the set holding all of them calibrates (the emulator bench writes it).
+            assert_eq!(tx_first_missing(&[]), Some(first_set), "an empty emulator store");
+            assert_eq!(tx_first_missing(&[1, 2, 3]), Some(first_set), "unparsable");
+            assert_eq!(tx_first_missing(&full), None);
+            let units = freeze_unit_values();
+            for i in 0..units.len() {
+                let mut less = units.clone();
+                let (id, _) = less.remove(i);
+                assert_eq!(tx_first_missing(&set_owned(&less)), Some(id), "{id} left out");
+                assert!(!measured_of_set(&set_owned(&less)).complete_for_tx());
+            }
+        } else {
+            // No board value in the build: the rule's first board id, whatever the set holds.
+            assert_eq!(tx_first_missing(&[]), Some(g7250_safety::freeze::FREEZE_RULE[0].0));
+            assert_eq!(tx_first_missing(&full), Some("P-RF-1"));
+        }
+        assert_eq!(tx_first_missing(&full).is_none(), measured_of_set(&full).complete_for_tx());
     }
 
     /// A valid value of each unit value of the freeze rule (Table P-1's encodings). P-ATU-1 is a

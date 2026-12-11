@@ -20,6 +20,31 @@ pub fn rf_off_word() -> u32 {
     unsafe { core::ptr::read_volatile(g7250_safety::emu_keys::RF_OFF_FAIL_ADDR as *const u32) }
 }
 
+/// Whether the stored set calibrates TX in this build, for the start log and after every
+/// calibration write (emu's trial of 20fd60e6: the start line's NOT_CALIBRATED comes from the
+/// factory state, before the stored set is read, and nothing said whether the set lifted it).
+/// The build holds the board values (0129 (a)); the unit values come only from a stored set,
+/// which the emulator bench writes with `SET_CALIBRATION`. Text under "emu-keys build:", which
+/// check-no-test-text.py keeps out of every other image; the caller adds the "TEST " marker (its
+/// literal is what the source check reads), and each line with it fits a log entry (72 bytes).
+pub fn tx_line(set: &[u8], out: impl FnOnce(core::fmt::Arguments)) {
+    match g7250_radio::calset::tx_first_missing(set) {
+        None => out(format_args!("emu-keys build: TX calibrated by the stored set")),
+        Some(id) => out(format_args!("emu-keys build: TX NOT_CALIBRATED, stored set lacks {id}")),
+    }
+}
+
+/// The emulator's identity as read now, once per start, so the log shows it before any key; the
+/// key path still reads it at every key (`BoardRf::key`; 0129 (a) item 2).
+pub fn identity_line(out: impl FnOnce(core::fmt::Arguments)) {
+    let w = identity_word();
+    if g7250_safety::emu_keys::may_key(w) {
+        out(format_args!("emu-keys build: identity {w:#010x} present"))
+    } else {
+        out(format_args!("emu-keys build: identity {w:#010x} absent, nothing keys"))
+    }
+}
+
 /// A key refused without the identity, not yet logged: the net task logs it (net.rs, its log
 /// ring), as the fault module's entries.
 static NOT_KEYED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

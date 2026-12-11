@@ -955,6 +955,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     {
         println!("app: TEST emu-keys build: simulated board values and pin facts; keys only with the emulator's identity");
         server.log.push(Instant::now().as_millis(), format_args!("TEST emu-keys build: simulated board values and pin facts; keys only with the emulator's identity"));
+        let set = mgmt.calibration.get(32..).unwrap_or(&[]);
+        crate::emu_keys::tx_line(set, |a| println!("app: TEST {}", a));
+        crate::emu_keys::tx_line(set, |a| server.log.push(Instant::now().as_millis(), format_args!("TEST {}", a)));
+        crate::emu_keys::identity_line(|a| println!("app: TEST {}", a));
+        crate::emu_keys::identity_line(|a| server.log.push(Instant::now().as_millis(), format_args!("TEST {}", a)));
     }
     #[cfg(feature = "measurement")]
     for l in g7250_radio::provisional_rf::start_lines() {
@@ -1552,6 +1557,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             // From the next session on (A1.12 item 3): P-RX-2 of the stored set.
                             p2.calibration_changed(mgmt.calibration.get(32..).unwrap_or(&[]));
                             mgmt.identify.tx_calibrated = p2.tx.record_tx_bit4(); // tag 20
+                            #[cfg(feature = "emu-keys")]
+                            {
+                                let set = mgmt.calibration.get(32..).unwrap_or(&[]);
+                                crate::emu_keys::tx_line(set, |a| println!("app: TEST {}", a));
+                                crate::emu_keys::tx_line(set, |a| server.log.push(Instant::now().as_millis(), format_args!("TEST {}", a)));
+                            }
                         }
                         match r {
                             Ok(None) => {}
