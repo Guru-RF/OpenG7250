@@ -971,16 +971,37 @@ pub fn accepted_with(entries: &[u8], encoded: impl Fn(&str) -> bool, build_p_rf_
 }
 
 /// The rules joining a set value to a board value this build holds (0119; A1.12 items 1 and 3).
-/// Today one: P-SEN-3's threshold at or below the build's `P_rf_off` while the build's P-RF-3 is
-/// in mode 0 (threshold); in mode 1 there is no such bound. While the build holds no valid P-RF-3
-/// the rule is not checked. A value that breaks it gets 48 at the write and is not held at start.
+/// Two: P-SEN-3's threshold at or below the build's `P_rf_off` while the build's P-RF-3 is in mode
+/// 0 (threshold), in mode 1 no such bound; and P-RF-2's `t_settle` within the build's underrun time
+/// ([`keeps_underrun_bound`]). A rule whose board value the build does not hold (valid) is not
+/// checked. A value that breaks one gets 48 at the write and is not held at start.
 pub fn joins_build(id: &[u8], v: &[u8], build_p_rf_3: Option<&[u8]>) -> bool {
+    if id == b"P-RF-2" {
+        return keeps_underrun_bound(v, build_p_rf_3, values::BUILD_P_TIM_2);
+    }
     if id != b"P-SEN-3" || v.len() < 4 {
         return true;
     }
     let Some(rf3) = build_p_rf_3.filter(|r| p4::p_rf_3(r).is_ok()) else { return true };
     let be = |a: &[u8]| u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
     rf3[0] != 0 || be(&v[0..4]) <= be(&rf3[1..5])
+}
+
+/// Table P-4's P-TIM-2 ("underrun time within the bounds of B10.5") joins the set's P-RF-2 to the
+/// build's P-RF-3 and P-TIM-2 (0119 item 1): B10.5's lower bound, the key latency `t_rf_off` +
+/// `t_settle` (A3.9a item 3) plus one DUC packet period (1.25 ms), at most the underrun time, so
+/// that a host that starts its I&Q with the PTT edge is not cut (T-B10-32). The upper bound
+/// (`KEYED_TIMEOUT` in force, at most 500 ms) is P-TIM-2's own encoding and the key path's
+/// `min` (KeyPath::underrun). True for a P-RF-2 that keeps it, and while the build holds no valid
+/// P-RF-3 or P-TIM-2 (not checked then, 0119 item 2); a P-RF-2 that does not decode is judged by
+/// its own encoding, not here.
+pub fn keeps_underrun_bound(p_rf_2: &[u8], build_p_rf_3: Option<&[u8]>, build_p_tim_2: Option<&[u8]>) -> bool {
+    let (Some(rf3), Some(tim2)) = (build_p_rf_3.filter(|r| p4::p_rf_3(r).is_ok()), build_p_tim_2.filter(|t| p4::p_tim_2(t).is_ok())) else { return true };
+    if p4::p_rf_2(p_rf_2).is_err() {
+        return true;
+    }
+    let u32_at = |v: &[u8], at: usize| u32::from_be_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]) as u64;
+    u32_at(rf3, 5) + u32_at(p_rf_2, 0) + 1_250 <= u32_at(tim2, 4)
 }
 
 /// A set entry for a unit value whose encoding Annex P does not fix yet (none today; P-ATU-1 was
@@ -1409,6 +1430,41 @@ mod tests {
         assert!(!holds_board_value(&set(&[("P-PWR-1", &[1]), ("P-RF-2", &[0; 5])])[8..]));
         assert!(holds_board_value(&set(&[("P-PWR-1", &[1]), ("P-TX-1", &[1])])[8..]), "a \"—\" id: never in a set");
         assert!(holds_board_value(&set(&[("P-RF-1", &[1])])[8..]), "a board design fact");
+    }
+
+    #[test]
+    fn p_rf_2_must_keep_the_build_s_underrun_time_above_the_key_latency_plus_1_25_ms_t_b10_32() {
+        // fw's B7-B11 re-audit (T-B10-32, B10.5 "Bounds"; 0119 item 1): t_rf_off + t_settle +
+        // 1.25 ms at most the underrun time; checked only while the build holds P-RF-3 and P-TIM-2.
+        let rf3_guard = [1u8, 0, 0, 0, 0, 0, 0, 0x75, 0x30]; // guard time, t_rf_off 30 ms
+        let rf3_threshold = [0u8, 0, 0, 0x03, 0xE8, 0, 0, 0x75, 0x30]; // 1 W, t_rf_off 30 ms
+        let mut tim2 = [0u8, 0, 0x25, 0x80, 0, 0, 0, 0];
+        tim2[4..].copy_from_slice(&75_000u32.to_be_bytes());
+        let rf2 = |settle_us: u32| {
+            let mut v = std::vec![0u8; 5];
+            v[..4].copy_from_slice(&settle_us.to_be_bytes());
+            v
+        };
+        for rf3 in [&rf3_guard, &rf3_threshold] {
+            assert!(keeps_underrun_bound(&rf2(43_750), Some(rf3), Some(&tim2)), "30 + 43.75 + 1.25 = 75 ms: at the bound");
+            assert!(!keeps_underrun_bound(&rf2(43_751), Some(rf3), Some(&tim2)), "1 us over");
+            assert!(keeps_underrun_bound(&rf2(20_000), Some(rf3), Some(&tim2)), "tb's simulated 20 ms");
+        }
+        assert!(keeps_underrun_bound(&rf2(90_000), None, Some(&tim2)), "no build P-RF-3: not checked");
+        assert!(keeps_underrun_bound(&rf2(90_000), Some(&rf3_guard), None), "no build P-TIM-2: not checked");
+        assert!(keeps_underrun_bound(&rf2(90_000), Some(&rf3_guard), Some(&[0; 8])), "an invalid build P-TIM-2: not checked");
+        assert!(keeps_underrun_bound(&[0, 0, 0, 0, 0], Some(&rf3_guard), Some(&tim2)), "a P-RF-2 that does not decode: its own encoding refuses it");
+        // At the write and at start (A1.12 items 1 and 3), through joins_build: in a build that
+        // holds both board values (emu-keys) a slow P-RF-2 gets 48 and is not held; elsewhere the
+        // rule is not checked.
+        let mut units = freeze_unit_values();
+        units[0] = ("P-RF-2", rf2(50_000));
+        let slow = set_owned(&units);
+        let both = values::BUILD_P_RF_3.is_some() && values::BUILD_P_TIM_2.is_some();
+        assert_eq!(accepted(&slow[8..]), !both, "SET_CALIBRATION: 48 only where the build holds both");
+        assert_eq!(failing_entries(&slow[8..]).any(|id| id == b"P-RF-2"), both, "a stored one not held at start");
+        units[0] = ("P-RF-2", rf2(20_000));
+        assert!(accepted(&set_owned(&units)[8..]), "tb's 20 ms is accepted in every build");
     }
 
     #[test]
