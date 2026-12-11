@@ -1705,7 +1705,7 @@ mod tests {
     }
 
     #[test]
-    fn pa_enable_cleared_and_mode_class_change_unkey_and_never_rekey() {
+    fn pa_enable_cleared_and_mode_class_change_unkey_and_never_rekey_t_b10_25() {
         let mut tx = armed();
         let mut k = KeyPath::new();
         k.set_closed_bands(0); // open, as the board sets it at start
@@ -1716,6 +1716,7 @@ mod tests {
         k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
         assert!(k.pa_enable(false, &mut tx, &mut rf));
         assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::PaDisabled as u32);
+        assert_eq!(tx.state(), crate::tx::ArmState::Armed, "T-B10-25: the arm kept");
         k.pa_enable(true, &mut tx, &mut rf);
         k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
         assert!(k.keyed().is_none());

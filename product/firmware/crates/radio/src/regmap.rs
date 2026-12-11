@@ -1291,6 +1291,30 @@ mod tests {
         m.handle(&packet(p), &mut c)
     }
 
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_key_path_inhibit_refuses_the_arm_with_inhibited_through_the_register_map_t_b10_03() {
+        // T-B10-03 (B10.2 item 3; LIMIT_INHIBIT): the board's ArmContext carries inhibit false
+        // (p2.rs arm_ctx); the register map ORs the key path's live LIMIT_INHIBIT in at the arm
+        // write (regmap.rs's TX_ARM arm). A measurement build's provisional thresholds (0105) put
+        // T3 at 60 C: a PA at 70 C inhibits, and the arm gets INHIBITED (5). (Only the measurement
+        // feature sets thresholds from outside g7250-safety; the suite runs it.)
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_measurement(Some((5_000, 128)));
+        let hot = g7250_safety::limits::Sample { now_ms: 0, pa_temp_mc: Some(70_000), ..Default::default() };
+        path.on_sample(hot, false, &mut tx, &mut KeysRf);
+        assert_ne!(path.limit_inhibit(), 0, "inhibited at 70 C");
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 10);
+        assert_eq!(a.pairs[0].1 & 0xF, 0, "not armed: {:?}", a.pairs);
+        assert_eq!((tx.arm_state_reg() >> 8) & 0xFF, tx::ArmReject::Inhibited as u32, "INHIBITED");
+        assert_eq!(tx.state(), tx::ArmState::Disarmed);
+    }
+
     #[test]
     fn a_cap_request_from_another_host_leaves_the_owners_arm_t_b4_05() {
         // T-B4-05 (B4): A armed; B's CAP_REQUEST is answered (the record) and A's arm and
