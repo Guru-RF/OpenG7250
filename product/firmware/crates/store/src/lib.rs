@@ -2551,6 +2551,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_set_ip_write_held_back_by_its_60_s_leaves_the_stored_address_for_a_restart_t_b3_36() {
+        // T-B3-36 (B3.9; A1.6 C-1; 0121): 20 Set IPs alternating between two addresses within 1 s;
+        // the scheduler lets the first reach the store and holds the newest back for 60 s. A
+        // RESTART inside the 60 s (the waiting write is in RAM only) starts with the address stored
+        // before; without one, 60 s after the write the newest is written and the next start has it.
+        use g7250_proto::netcfg::{Mode, NetConfig, SetIpWrites};
+        let a = NetConfig { mode: Mode::Static, ip: [192, 168, 1, 10], mask: [255, 255, 255, 0], gateway: [0; 4] };
+        let b = NetConfig { ip: [192, 168, 1, 11], ..a };
+        let record = |n: &NetConfig| encoded(&Config { address_mode: Some(1), address: Some(n.ip), netmask: Some(n.mask), gateway: Some(n.gateway), ..Config::factory() });
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        let mut w = SetIpWrites::new();
+        let mut writes = 0;
+        for k in 0..20u64 {
+            let t = 1_000 + 50 * k;
+            if let Some(x) = w.set_ip(t, if k % 2 == 0 { a } else { b }) {
+                s.put(Kind::Config, 1, &record(&x)).unwrap();
+                w.wrote(t);
+                writes += 1;
+            }
+        }
+        assert_eq!(writes, 1, "one store write in the 60 s");
+        let io = s.release();
+        // A RESTART at 30 s: the address stored before (the first, a).
+        let mut r = Store::open(io.clone().power_on(), APP).unwrap();
+        assert_eq!(config_at_start(&mut r).address, Some(a.ip), "the restart inside the 60 s");
+        // No restart: at 61 s the newest (the 20th, b) is written; the next start has it.
+        let mut s = Store::open(io, APP).unwrap();
+        assert_eq!(w.poll(60_999, false), None);
+        let x = w.poll(61_000, false).expect("the newest, 60 s after the write");
+        s.put(Kind::Config, 1, &record(&x)).unwrap();
+        w.wrote(61_000);
+        let mut s = reopen(s);
+        assert_eq!(config_at_start(&mut s).address, Some(b.ip), "60 s after: the last address");
+    }
+
     /// The owner's store with the live sector filled by `put` as far as it goes, and with
     /// `last_word` also its last word (a store written by a firmware that kept no word free).
     fn full_owner_store(last_word: bool) -> Sim {

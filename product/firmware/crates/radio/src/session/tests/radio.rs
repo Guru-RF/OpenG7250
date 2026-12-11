@@ -219,3 +219,23 @@ fn with_c_and_c_every_900_ms_the_session_stays_and_ends_within_1100_ms_of_the_la
     let ended = (last + 1..=last + 1_100).find(|&t| s.tick(t, true, true).is_some());
     assert!(ended.is_some_and(|t| t - last <= 1_100), "standby within 1100 ms: {ended:?}");
 }
+
+#[test]
+fn two_high_priority_packets_back_to_back_end_or_start_the_session_as_the_last_says_t_b5_20() {
+    // T-B5-20 (B2.3 "High Priority bursts"), the session's part: run 1 then 0, and the reverse,
+    // in the same millisecond, from a running and from a stopped session: both are processed, and
+    // the session is as the last packet says. (Every packet at wire speed and hp_rx are the board's.)
+    for running_before in [false, true] {
+        for (first, last) in [(true, false), (false, true)] {
+            let mut s = Session::new();
+            s.on_cnc(A, CnC::General, &general(true, 7000), 0, true);
+            if running_before {
+                s.on_cnc(A, CnC::HighPriority, &hp(true), 5, true);
+                assert!(s.running());
+            }
+            s.on_cnc(A, CnC::HighPriority, &hp(first), 10, true);
+            s.on_cnc(A, CnC::HighPriority, &hp(last), 10, true);
+            assert_eq!(s.running(), last, "running before {running_before}: run {} then {}", first as u8, last as u8);
+        }
+    }
+}
