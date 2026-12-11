@@ -1,7 +1,8 @@
 # 0135 — How many addresses the authentication-failure limit tracks
 
-- Status: proposed 2026-12-11 (not accepted). From fw-m2's note A1, relayed by the openg7250
-  session; reading by this session the same day.
+- Status: accepted (ON8ST, 2026-12-11, (a), relayed by the openg7250 session); proposed
+  2026-12-11. From fw-m2's note A1, relayed by the openg7250 session; reading by this session
+  the same day.
 - Date: 2026-12-11
 - Builds on: A1.10 "Authentication-failure limit and status 34" (0022 §73 item 21), A1.10's
   per-source reply limit and 0133 (bounded tables with a shared entry), B11.14 (flood
@@ -9,6 +10,9 @@
 - Question for ON8ST: may the radio track the authentication-failure limit for a bounded number
   of addresses (at least 16), never evicting an address while its limit holds, with the untracked
   addresses limited together through one shared entry (yes = (a))?
+
+Applied (2026-12-11, at acceptance): A1.10 "Authentication-failure limit and status 34", two
+sentences; T-A1-44 unchanged.
 
 ## Context
 
@@ -58,8 +62,7 @@ fail at once.
 
 ## Consequences
 
-- If accepted: the text above. Until then fw may build (a): it is stricter than today's LRU and
-  within A1.10's "rate-limited".
+- Applied as above. fw builds (a) in place of the least recently used eviction.
 
 ## Sources
 

@@ -161,6 +161,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0135 accepted by ON8ST on 2026-12-11 (proposal (a)).
+- 0135 (accepted 2026-12-11): A1.10's authentication-failure limit is tracked for at least 16
+  addresses, an address under status 34 is not evicted while it holds, and untracked addresses
+  share one entry (5 failures within 10 s put every untracked address under 34 until 10 s pass
+  without an untracked failure).
 - 0134 accepted by ON8ST on 2026-12-10 (proposal (a)).
 - 0134 (accepted 2026-12-10): an emulator-only DDC0 test build (`emu-ddc0`) under 0129's rules,
   with the bus permit and a simulated P-RX-2 frame from the cleared HIS 80, its transmit enable

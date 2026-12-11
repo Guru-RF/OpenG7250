@@ -1019,7 +1019,11 @@ A1.10 **Security on a LAN** (0008, Security):
   until 10 s have passed without a failure from it; each such answer is logged with a count
   (at most one log entry per second per address). Status 34 is sent only for this limit and
   counts against the reply limits above; a request above a reply limit or cap gets no reply
-  at all.
+  at all. The limit is tracked for at least 16 source addresses, and an address under it is not
+  evicted until its 10 s have passed without a failure (0135). While no entry is free, failures
+  from addresses not tracked count together in one shared entry: after 5 of them within 10 s,
+  every untracked address gets status 34 as above until 10 s pass without a failure from any
+  untracked address; a tracked address keeps its own count.
 - One writer at a time: a write session is held by one host (address and port), opened by its
   first authenticated write (an authenticated write whose HMAC verifies opens the session
   whatever its status, except 35 and the replies that come before authentication in Table
