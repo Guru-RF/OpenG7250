@@ -53,5 +53,32 @@ class PushLatency(unittest.TestCase):
         self.assertTrue(REGISTRY["T-B8-01"].whole)
 
 
+class SwrLimits(unittest.TestCase):
+    """T-B8-18: the SWR set by sensor.set and the steps around S1 and S2. No network."""
+    def test_rev_for_gives_the_swr(self):
+        from testbench.t_m3_caps import SWR_FWD_MW, rev_for
+        for s in (1300, 1800, 2200, 2500, 2700):
+            g = (rev_for(s) / SWR_FWD_MW) ** 0.5
+            self.assertAlmostEqual((1 + g) / (1 - g), s / 1000, delta=0.01)
+
+    def test_steps_around_s1_and_s2(self):
+        from testbench.t_m3_caps import S1_X1000, swr_steps
+        steps = swr_steps(3000)
+        for limit, swr, want in steps:
+            if want == "unkey":
+                self.assertGreater(swr, limit)
+            elif want == "cap":
+                self.assertTrue(S1_X1000 < swr < limit < 3000)
+            else:
+                self.assertTrue(1000 < swr < limit < S1_X1000)
+        self.assertEqual([w for _, _, w in steps], ["unkey", "cap", "unkey", "none"])
+        self.assertTrue(S1_X1000 < steps[0][0] < 3000 and steps[2][0] < S1_X1000)
+
+    def test_registered_whole(self):
+        import testbench.__main__  # noqa: F401
+        from testbench import core
+        self.assertTrue(core.REGISTRY["T-B8-18"].whole)
+
+
 if __name__ == "__main__":
     unittest.main()

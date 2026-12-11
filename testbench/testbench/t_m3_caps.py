@@ -1065,3 +1065,93 @@ def t_b11_06(ctx: Ctx):
             o.set(ptt=False)
             o.idle(0.06)
             h.stop()
+
+
+# ---------------- T-B8-18 ----------------
+S1_X1000 = 2_000  # the model's simulated S1 (Table P-3 placeholder, P-PWR-2 pending); S2 is read as LIMIT_SWR in force
+SWR_FWD_MW = 10_000  # forward power while keyed: above P_min, below every power limit
+
+
+def rev_for(swr_x1000: int, fwd_mw: int = SWR_FWD_MW) -> int:
+    """The reverse power that gives SWR swr_x1000 / 1000 at fwd_mw: |G| = (s - 1) / (s + 1), rev = fwd |G|^2."""
+    s = swr_x1000 / 1000
+    return round(fwd_mw * ((s - 1) / (s + 1)) ** 2)
+
+
+def swr_steps(s2: int) -> list[tuple[int, int, str]]:
+    """T-B8-18's writes and the SWR keyed after each: (LIMIT_SWR written, SWR x1000 keyed, the action expected).
+    Between S1 and S2: S2 replaced (SWR above it unkeys), S1 left (SWR between S1 and it caps at P_swr). Below S1:
+    both lowered (SWR above it unkeys; below it nothing)."""
+    mid = (S1_X1000 + s2) // 2
+    low = S1_X1000 * 3 // 4
+    return [(mid, (mid + s2) // 2, "unkey"), (mid, (S1_X1000 + mid) // 2, "cap"),
+            (low, (low + S1_X1000) // 2, "unkey"), (low, (1000 + low) // 2, "none")]
+
+
+def keyed_swr(ctx, o: Owner, swr: int) -> tuple[int, float | None]:
+    """Keyed by PTT with SWR swr while keyed; (TX_STATE bit 0 after 0.3 s, the cap in force); then unkeyed with the
+    sensors normal."""
+    keyed_sensors(ctx, fwd_power_mw=SWR_FWD_MW, rev_power_mw=rev_for(swr))
+    o.set(ptt=True)
+    o.idle(0.3)
+    k = (tx_state(o.h) or 0) & 1
+    cap = (observe(ctx) or {}).get("cap_mw")
+    o.set(ptt=False)
+    o.idle(0.1)
+    keyed_sensors(ctx, fwd_power_mw=0, rev_power_mw=0)
+    return k, cap
+
+
+@test("T-B8-18", whole=True)
+def t_b8_18(ctx: Ctx):
+    """A3.9b item 1, Table B8-2 LIMIT_SWR: a write looser than the persistent S2 is rejected with LOOSER_LIMIT; one
+    between S1 and S2 replaces S2 and leaves S1; one below S1 lowers both (judged keyed, SWR set by sensor.set while
+    keyed: above the S2 in force unkeys, between S1 and S2 caps at P_swr, pa.observe cap_mw; the model's S1 2.0).
+    ATU_TUNE = 1 unarmed from a non-owner gets NOT_OWNER; unarmed from the owner with DUC0 outside the ranges gets
+    NOT_ARMED, not NOT_KEYABLE."""
+    from .p2 import LIMIT_SWR, value, write_status
+    from .t_atu import read
+    from .t_flash import build_without_s2t3
+    for f in ("sensor.set", "pa.observe"):
+        ctx.need(f)
+    if build_without_s2t3(ctx):
+        raise Skip("LIMIT_SWR: the build does not hold S2 (P-PWR-2; 0094): every write gets NOT_CALIBRATED (T-A3-03)")
+    try:
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=F_TX, drive=255)
+            o.setup(CLASS_SSB)
+            s2 = read(h, LIMIT_SWR)
+            if not ctx.check("LIMIT_SWR: the persistent S2 in force at the session start", s2 and s2 > S1_X1000, f"{s2}"):
+                return
+            ans = o.write([(LIMIT_SWR, s2 + 1)])
+            ctx.check(f"LIMIT_SWR {s2 + 1} (looser than S2 {s2}) rejected with LOOSER_LIMIT",
+                      any(a == LIMIT_SWR and r == "LOOSER_LIMIT" for a, _, r in write_status(ans)), f"{write_status(ans)}")
+            for limit, swr, want in swr_steps(s2):
+                ans = o.write([(LIMIT_SWR, limit)])
+                ctx.eq(f"LIMIT_SWR {limit} accepted (no WRITE_STATUS), the answer carries it",
+                       ([w for w in write_status(ans) if w[0] == LIMIT_SWR], value(ans, LIMIT_SWR)), ([], limit))
+                k, cap = keyed_swr(ctx, o, swr)
+                what = {"unkey": "unkeys (above the S2 in force)", "cap": f"stays keyed, capped at P_swr (above S1 {S1_X1000})",
+                        "none": "stays keyed, uncapped (below S1 and S2)"}[want]
+                ctx.eq(f"after LIMIT_SWR {limit}: SWR {swr / 1000:.3f} {what}", (k, cap),
+                       {"unkey": (0, cap), "cap": (1, P_SWR_MW), "none": (1, 0)}[want])
+            o.write([(LIMIT_SWR, 0)])
+            h.stop()
+        # ATU_TUNE precedence (A3.9b item 1): NOT_OWNER before NOT_ARMED, NOT_ARMED before NOT_KEYABLE
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=OUTSIDE_HZ)
+            o.setup(CLASS_SSB, arm=False)
+            with Host(ctx.net) as other:
+                ws = write_status(other.write([(ATU_TUNE, 1)], timeout=0.05, radio=True))
+            ctx.check("ATU_TUNE = 1 unarmed and from a non-owner: NOT_OWNER", any(r == "NOT_OWNER" for _, _, r in ws), f"{ws}")
+            ws = write_status(o.write([(ATU_TUNE, 1)]))
+            ctx.check(f"ATU_TUNE = 1 unarmed from the owner, DUC0 {OUTSIDE_HZ} Hz outside the ranges: NOT_ARMED, not NOT_KEYABLE",
+                      [r for a, _, r in ws if a == ATU_TUNE] == ["NOT_ARMED"], f"{ws}")
+            h.stop()
+    finally:
+        leave(ctx)
+
+
+OUTSIDE_HZ = 12_000_000  # in no TX range of any region (B10.3)

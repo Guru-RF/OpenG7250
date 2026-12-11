@@ -7381,7 +7381,9 @@
    "also": [],
    "needs": [
     "net.hosts",
-    "sensor.set"
+    "sensor.set",
+    "pa.observe",
+    "power.cycle"
    ],
    "pending": [
     "P-PWR-2"
