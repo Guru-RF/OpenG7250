@@ -11,13 +11,15 @@
 //!   and for a request that may do flash work for at least 16 s (0069 item 4);
 //! - a reply counts only if it comes from the address the request went to and echoes the
 //!   request id and the command; anything else (a late copy of an earlier reply among them)
-//!   is ignored, and of several copies of the reply the first is used (0069 item 4).
+//!   is ignored, and of several copies of the reply the first is used (0069 item 4);
+//! - after a status 34 no authenticated request and no `GET_CHALLENGE` goes to that address
+//!   for 10 s, and the user is told why (A1.10, 0135): a request sooner would meet 34 again.
 
 use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use g7250_proto::mgmt::{self, Command, Status};
@@ -161,10 +163,25 @@ pub struct Client {
     /// and counted (`mg_rate_drop`) and cost a retransmission each.
     pub min_gap: Duration,
     last_send: Option<Instant>,
+    /// How long an address that answered status 34 is left alone: no authenticated request and
+    /// no `GET_CHALLENGE` goes to it before this time has passed (A1.10, 0135).
+    pub auth_hold: Duration,
+    /// The addresses that answered status 34, each with the time its hold ends.
+    held: Vec<(IpAddr, Instant)>,
 }
 
 /// `Client::min_gap` by default: 20 requests per second.
 pub const MIN_GAP: Duration = Duration::from_millis(50);
+
+/// `Client::auth_hold` by default. The radio answers status 34 until 10 s pass without an
+/// authentication failure from this address (A1.10, 0135); a request sooner meets 34 again.
+pub const AUTH_HOLD: Duration = Duration::from_secs(10);
+
+/// Whether a request datagram is one the authentication-failure limit refuses with status 34:
+/// an authenticated request or a `GET_CHALLENGE` (A1.10).
+fn under_auth_limit(code: u16, dgram: &[u8]) -> bool {
+    code == Command::GetChallenge as u16 || dgram.get(7).is_some_and(|f| f & mgmt::FLAG_AUTH != 0)
+}
 
 fn random_u32() -> u32 {
     let mut h = RandomState::new().build_hasher();
@@ -186,7 +203,38 @@ impl Client {
 
     pub fn with_socket(sock: UdpSocket) -> io::Result<Client> {
         sock.set_broadcast(true)?;
-        Ok(Client { sock, next_id: random_u32(), policy: Policy::default(), record: None, min_gap: MIN_GAP, last_send: None })
+        Ok(Client { sock, next_id: random_u32(), policy: Policy::default(), record: None, min_gap: MIN_GAP, last_send: None, auth_hold: AUTH_HOLD, held: Vec::new() })
+    }
+
+    /// How long authenticated requests and challenges to `ip` still wait after its status 34.
+    pub fn auth_hold_left(&self, ip: IpAddr) -> Option<Duration> {
+        let now = Instant::now();
+        self.held.iter().find(|(a, _)| *a == ip).and_then(|(_, end)| end.checked_duration_since(now)).filter(|d| !d.is_zero())
+    }
+
+    /// Wait out a hold on `to` before an authenticated request or challenge, and say so.
+    fn wait_auth_hold(&mut self, to: SocketAddr) {
+        if let Some(left) = self.auth_hold_left(to.ip()) {
+            eprintln!(
+                "waiting {:.1} s before the next authenticated request to {}: it answered status 34 (too many authentication failures, A1.10)",
+                left.as_secs_f64(),
+                to.ip()
+            );
+            std::thread::sleep(left);
+        }
+        self.held.retain(|(_, end)| *end > Instant::now());
+    }
+
+    /// A status 34 from `to`: hold its authenticated requests and challenges for `auth_hold`.
+    fn note_status_34(&mut self, to: SocketAddr) {
+        let end = Instant::now() + self.auth_hold;
+        self.held.retain(|(a, _)| *a != to.ip());
+        self.held.push((to.ip(), end));
+        eprintln!(
+            "{} answered status 34: too many authentication failures from this host (A1.10); no authenticated request or challenge goes to it for {} s",
+            to.ip(),
+            self.auth_hold.as_secs()
+        );
     }
 
     pub fn socket(&self) -> &UdpSocket {
@@ -273,7 +321,11 @@ impl Client {
 
     fn exchange_loop(&mut self, to: SocketAddr, code: u16, id: u32, dgram: &[u8], sends: u32) -> Result<Option<Answer>, Error> {
         let mut buf = [0u8; 2048];
+        let limited = under_auth_limit(code, dgram);
         for n in 1..=sends {
+            if limited {
+                self.wait_auth_hold(to);
+            }
             if let Some(left) = self.last_send.and_then(|t| (t + self.min_gap).checked_duration_since(Instant::now())) {
                 std::thread::sleep(left);
             }
@@ -293,6 +345,9 @@ impl Client {
                     continue;
                 }
                 if let Some(a) = matching_code(&buf[..len], from, id, code, n) {
+                    if a.status_code == Status::RateLimited as u16 {
+                        self.note_status_34(to);
+                    }
                     return Ok(Some(a));
                 }
             }
@@ -386,6 +441,50 @@ mod tests {
         for w in at.windows(2) {
             assert!(w[1] - w[0] >= MIN_GAP - Duration::from_millis(2), "{:?}", w[1] - w[0]);
         }
+    }
+
+    /// A1.10, 0135: after a status 34 the next challenge or authenticated request to that radio
+    /// waits the hold out (10 s by default), and the client says so; a plain request does not wait.
+    #[test]
+    fn status_34_holds_authenticated_requests_and_challenges() {
+        assert_eq!(AUTH_HOLD, Duration::from_secs(10));
+        let radio = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = radio.local_addr().unwrap();
+        let answers = std::thread::spawn(move || {
+            let mut b = [0u8; 2048];
+            let mut at = Vec::new();
+            for i in 0..3 {
+                let (_, from) = radio.recv_from(&mut b).unwrap();
+                let code = u16::from_be_bytes([b[12], b[13]]);
+                at.push((Instant::now(), code));
+                let id = u32::from_be_bytes(b[8..12].try_into().unwrap());
+                let status = if i == 0 { Status::RateLimited } else { Status::Ok };
+                let mut out = [0u8; 64];
+                let len = mgmt::build_reply(&mut out, id, code, status, &[]).unwrap();
+                radio.send_to(&out[..len], from).unwrap();
+            }
+            at
+        });
+        let mut c = Client::on_port(0).unwrap();
+        c.auth_hold = Duration::from_millis(400);
+        let a = c.request(to, Command::GetChallenge, &[], None).unwrap();
+        assert_eq!(a.status_code, 34);
+        assert!(c.auth_hold_left(to.ip()).is_some_and(|d| d > Duration::from_millis(300)));
+        c.request(to, Command::GetStats, &[], None).unwrap();
+        c.request(to, Command::GetChallenge, &[], None).unwrap();
+        let at = answers.join().unwrap();
+        assert_eq!(at.iter().map(|x| x.1).collect::<Vec<_>>(), [Command::GetChallenge as u16, Command::GetStats as u16, Command::GetChallenge as u16]);
+        assert!(at[1].0 - at[0].0 < Duration::from_millis(300), "a plain request is not held: {:?}", at[1].0 - at[0].0);
+        assert!(at[2].0 - at[0].0 >= Duration::from_millis(398), "the challenge waits the hold out: {:?}", at[2].0 - at[0].0);
+        assert_eq!(c.auth_hold_left(to.ip()), None);
+
+        // Which requests the hold covers: a challenge and any authenticated request.
+        let (_, plain) = c.build(Command::GetStats, &[], None).unwrap();
+        let (_, signed) = c.build_code(Command::SetConfig as u16, &[], Some((&[7; 32], &[9; 16]))).unwrap();
+        let (_, challenge) = c.build(Command::GetChallenge, &[], None).unwrap();
+        assert!(!under_auth_limit(Command::GetStats as u16, &plain));
+        assert!(under_auth_limit(Command::SetConfig as u16, &signed));
+        assert!(under_auth_limit(Command::GetChallenge as u16, &challenge));
     }
 
     #[test]

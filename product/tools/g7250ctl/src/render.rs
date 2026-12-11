@@ -21,7 +21,7 @@ const STATUS_TEXT: &[(u16, &str)] = &[
     (Status::TooLarge as u16, "too large"),
     (Status::AuthRequired as u16, "authentication required"),
     (Status::AuthFailed as u16, "authentication failed"),
-    (Status::RateLimited as u16, "rate-limited"),
+    (Status::RateLimited as u16, "rate-limited: too many authentication failures from this host, wait 10 s"),
     (Status::Busy as u16, "busy (another writer)"),
     (Status::FirstSecretClosed as u16, "first-secret window closed or secret already set"),
     (Status::InvalidConfig as u16, "invalid configuration"),

@@ -73,6 +73,9 @@ installed. The musl targets of the static builds are not installed yet.
   being retransmitted every 500 ms for at least 16 s (0069 item 4).
 - Two sends of one client are at least 50 ms apart: the radio answers at most 20 requests per
   second per source, a P2 owner's included, and drops the rest (`mg_rate_drop`; A1.10, B11.14).
+- After a status 34 (5 authentication failures from this host within 10 s) the tool sends that
+  radio no authenticated request and no `GET_CHALLENGE` for 10 s, and says so on stderr: the
+  radio answers 34 until 10 s pass without a failure (A1.10, 0135). Plain reads are not held.
 - Only a reply from the address the request went to, with the same request id and command,
   is taken; of several copies the first is used.
 - `--interval` and `--retries` change the timing for tests; the 16 s flash-work window stays.
