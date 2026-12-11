@@ -232,21 +232,44 @@ FLASH_CMDS = {"SET_CONFIG", "SET_FIRST_SECRET", "CHANGE_SECRET", "FACTORY_RESET"
               "UPDATE_BEGIN", "UPDATE_BLOCK", "UPDATE_ACTIVATE", "ROLLBACK"}
 
 
+REPEAT_WINDOW_S = 5.0  # the radio answers a repeat from its stored reply within 5 s (A1.4); later it may execute anew
+RESET_CMDS = {"RESTART", "FACTORY_RESET", "UPDATE_ACTIVATE", "ROLLBACK"}  # commanded resets (A1.9)
+
+
 def send_retransmit(c: "Mgmt", data: bytes, window: float | None = None, what: str = "request"):
     """One request datagram sent as a host does (A1.4): the same bytes, so the same request id,
     every 500 ms, up to 5 retransmissions (a DHCP borrow of at most 2 s is covered, A1.11), or,
     with `window`, for that many seconds (0069). Each wait lasts 500 ms of wall time and, on an
     emulator, also 500 ms of radio time (an erase can run at a fifth of real time); `window` counts
-    radio time. The reply, or None with the reason in c.why."""
+    radio time. The reply, or None with the reason in c.why.
+    fw-m2's review of 7d8d38c: (N1) a reply to a retransmission sent more than 5 s after the first send may be a new
+    execution, not the stored reply (A1.4's repeat window; 33 for an authenticated request, 36 for SET_FIRST_SECRET
+    after a lost 0): it is returned and flagged in c.why (c.late_repeat True). (N2) a commanded reset answered 1 (in
+    progress: the reset waits for RF gone, fw-m3 18f98451) is retransmitted on until its final reply; the 1 is
+    returned only where none came. (N3) a repeat that the radio's 4-host store or an address change has forgotten is
+    executed again, as A1.4 allows: nothing to do here."""
     clock = c.clock if c.clock is not None and c.clock.emu else None
     w0, t0, sends = time.monotonic(), None, 0
     limit = window if window is not None else (1 + RETRANSMITS) * RETRANSMIT_S
     cap = limit * 12 + 60  # wall: the emulator stands still
+    c.late_repeat, pending = False, None
+
+    def final(rep):
+        """The reply to return, or None to retransmit on (N2); c.why set (N1)."""
+        nonlocal pending
+        if rep.get("status") == 1 and what in RESET_CMDS:
+            pending = rep
+            return None
+        since = (clock.now() - t0) if clock is not None and t0 is not None else time.monotonic() - w0
+        c.late_repeat = sends > 1 and since - RETRANSMIT_S > REPEAT_WINDOW_S
+        c.why = (f"{what}: the reply came to a retransmission sent {since - RETRANSMIT_S:.1f} s after the first send, "
+                 f"past the radio's {REPEAT_WINDOW_S:g} s repeat window (A1.4): status {rep.get('status')} may be a new "
+                 "execution, not the stored reply") if c.late_repeat else ""
+        return rep
     while True:
         r = c.raw(data, timeout=RETRANSMIT_S)
         sends += 1
-        if r:
-            c.why = ""
+        if r and final(r[0]) is not None:
             return r[0]
         if clock is not None:  # no reply in 500 ms of wall time: look at the radio's clock
             t_send = clock.now() if t0 is None else t_send_next
@@ -254,8 +277,7 @@ def send_retransmit(c: "Mgmt", data: bytes, window: float | None = None, what: s
                 t0 = t_send  # the first wait is not counted: never shorter than the rule
             while clock.now() - t_send < RETRANSMIT_S and time.monotonic() - w0 < cap:
                 r = c.listen(data, 0.1)
-                if r:
-                    c.why = ""
+                if r and final(r[0]) is not None:
                     return r[0]
             t_send_next = clock.now()
             spent = t_send_next - t0
@@ -264,6 +286,9 @@ def send_retransmit(c: "Mgmt", data: bytes, window: float | None = None, what: s
         done = spent >= limit if window is not None else sends > RETRANSMITS
         wall = time.monotonic() - w0
         if done or wall >= cap:
+            if pending is not None:  # N2: only the 1 came in the window
+                c.why = f"{what}: answered 1 (in progress) and no final reply in {sends} sends over {spent:.1f} s"
+                return pending
             if not done and clock is not None:  # the radio's clock stood still: the bench gave up, not the radio
                 c.why = (f"{what} not answered: the radio's clock advanced only {spent:.1f} s in {wall:.1f} s wall, so the "
                          f"bench's wall cap ({cap:.0f} s) ended the wait after {sends} sends; the radio did not have the "

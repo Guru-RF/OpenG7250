@@ -182,6 +182,40 @@ class HostRule(unittest.TestCase):
         r, sent = self.sends(lambda c: c.req("IDENTIFY"), 99)
         self.assertEqual((r, len(sent)), (None, 1 + mgmt.RETRANSMITS))
 
+    def answers(self, call, replies, step_s=0.5):
+        """raw() gives replies[i] to the i-th send ([] none); time moves step_s per send."""
+        c, sent, t = mgmt.Mgmt(Net()), [], [0.0]
+
+        def raw(data, timeout=0.5, kind="unicast"):
+            sent.append(data)
+            t[0] += step_s
+            rep = replies[len(sent) - 1] if len(sent) <= len(replies) else []
+            return [dict(status=rep, payload=b"")] if rep != [] else []
+        c.raw = raw
+        try:
+            with mock.patch.object(mgmt.time, "monotonic", lambda: t[0]):
+                return call(c), sent, c
+        finally:
+            c.close()
+
+    def test_n2_a_reset_answered_1_retransmitted_to_its_final_reply(self):
+        r, sent, _ = self.answers(lambda c: c.req("RESTART"), [1, 1, 0])
+        self.assertEqual((r["status"], len(sent)), (0, 3))
+        r, sent, c = self.answers(lambda c: c.req("RESTART"), [1] * 9)
+        self.assertEqual(r["status"], 1)
+        self.assertIn("no final reply", c.why)
+        r, sent, _ = self.answers(lambda c: c.req("SET_CONFIG", b"x"), [1])  # not a reset: 1 is the answer
+        self.assertEqual((r["status"], len(sent)), (1, 1))
+
+    def test_n1_a_reply_past_the_repeat_window_flagged(self):
+        r, sent, c = self.answers(lambda c: c.req("SET_FIRST_SECRET", b"x" * 32), [[]] * 13 + [36])
+        self.assertEqual(r["status"], 36)
+        self.assertTrue(c.late_repeat)
+        self.assertIn("repeat window", c.why)
+        r, sent, c = self.answers(lambda c: c.req("SET_FIRST_SECRET", b"x" * 32), [[], [], 0])
+        self.assertFalse(c.late_repeat)
+        self.assertEqual(c.why, "")
+
     def test_a_timeout_given_sends_once(self):
         for call in (lambda c: c.req("IDENTIFY", timeout=0.1), lambda c: c.req("SET_FIRST_SECRET", b"x" * 32, timeout=0.1),
                      lambda c: c.authed("END_WRITE_SESSION", b"s" * 32, challenge=b"c" * 16, timeout=0.1)):

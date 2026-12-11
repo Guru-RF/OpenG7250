@@ -213,7 +213,9 @@ def t_a1_49(ctx: Ctx):
             t0 = clock.now()
             a.post(data)
             a.listen(data, 0.2)  # nothing yet: the reply waits for RF gone
-            rb = b.authed("RESTART", s)
+            # the 1 itself is judged: one send with its own wait (send_retransmit would retransmit on past a reset's 1,
+            # fw-m2 N2, and meet the reset); it must come inside t_reset_wait anyway
+            rb = b.authed("RESTART", s, timeout=0.5)
             ctx.eq("during the wait: a RESTART from another host gets status 1", status_of(rb), STATUS_IN_PROGRESS)
             fb = b.authed("FACTORY_RESET", s)
             ctx.eq("during the wait: a FACTORY_RESET from another host gets status 35", status_of(fb), STATUS_BUSY)
