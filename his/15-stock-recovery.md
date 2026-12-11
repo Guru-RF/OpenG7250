@@ -123,4 +123,6 @@ order of the hardware steps is in `90-needs-hardware.md`.
 The FPGA configures itself from its own configuration flash; the Main firmware
 does not load it (HIGH, **rests on disassembly**). Switching Main firmware does
 not change the FPGA image. New firmware has no reason to access that flash and
-MUST NOT try.
+MUST NOT try. No FPGA image or live configuration-flash code is in either factory
+Main image, V1.0.1 or V2.0.1 (HIGH, **rests on disassembly and a scan**; the device
+on SPI3 is not identified).

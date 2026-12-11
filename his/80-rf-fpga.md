@@ -32,6 +32,7 @@ The RF I/Q front end is an **FPGA reached over an 8-bit parallel bus on GPIOE**
 | 0x04 | RX I/Q read — two signed 24-bit values per sample, 8/4/2/1 per DRDY for rate index 0–3 |
 | 0x05/0x06, 0x09/0x0A | exist (two pulse commands); role unknown. **MUST NOT** be sent |
 | 0x08 | 3-byte FPGA version read |
+| 0x0B | exists in factory firmware V2.0.1: an 8-byte read (HIGH, **rests on disassembly**); meaning unknown; whether every FPGA answers it is not known (the V2.0.1 pack changes no FPGA image). **MUST NOT** be sent |
 
 ## 0x01 frame and DDC0 (F4-Q2)
 

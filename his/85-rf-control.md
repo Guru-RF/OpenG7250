@@ -27,13 +27,17 @@ section, and return to it whenever it is not transmitting.
 | DAC1 OUT1 | PA4 | RF-gain control voltage; safe level unknown | VERIFIED (pin) |
 | PD12 | PD12 | unknown output (TIM4_CH1 capable); keep low | HIGH (pin); role unknown |
 | PA12 | PA12 | unknown output; no safe level known | VERIFIED (output); role unknown |
+| PC2 | PC2 | pin in use, role unknown: an output in factory firmware V2.0.1, analog in V1.0.1 (HYPOTHESIS: an FPGA reset or reconfiguration line). New firmware leaves it at its reset state (not driven) until this HIS gives a role | HIGH (pin in use, **rests on disassembly**); role unknown |
+| PA8, PC8 | PA8, PC8 | pins in use, role unknown: factory firmware V2.0.1 drives and reads them (PC8 open-drain). New firmware leaves them at their reset state (not driven) until this HIS gives a role | HIGH (pins in use, **rests on disassembly**); role unknown |
+| PH13 | PH13 | pin in use, role unknown: driven by the factory firmware. New firmware leaves it at its reset state (not driven) until this HIS gives a role | HIGH (pin in use, **rests on disassembly**); role unknown |
 | CH394 | RST# PB5 | held low (in reset) until the product brings it up (`40-ethernet.md`) | VERIFIED |
 | Main codec | reset PB10 | held in reset unless used (`50-audio.md`) | VERIFIED |
 | USART2 TX | PD5 | idle level, never low (`70-interlink.md`) | VERIFIED (pin) |
 
 The output-enable lines PA10 and PH10 are active low: high disables the
-shift-register outputs (HIGH: interpretation of the power-off writes). The chip type behind
-them is of the 74HC595 kind (HYPOTHESIS).
+shift-register outputs (HIGH: interpretation of the power-off writes). Factory firmware
+V2.0.1 sets the same output-enable levels at power-off (**rests on disassembly**); the tag is
+unchanged. The chip type behind them is of the 74HC595 kind (HYPOTHESIS).
 
 ## SPI1 — filter and switch shift registers (HIGH)
 
@@ -312,7 +316,7 @@ this spec; they must be established by calibration on the radio.
   known: until PB14 is driven low the bias outputs are unknown (see "SPI2"). Chain A's latch edge and idle level are MEDIUM
   (see "SPI1") until then.
 - Function of each T/R line (which is the rear SEND output), of DAC channel 5,
-  of PD12 and of PA12.
+  of PD12, of PA12, and of PC2, PA8, PC8 and PH13 (HIS-20 in `90-needs-hardware.md`).
 - Keying on the radio: the RF effect of each line, the bias and relay settle
   times, and the drive mapping per band (see "Keying").
 - Pin state between reset and the product's GPIO init (and while the bootloader
