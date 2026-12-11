@@ -2434,12 +2434,27 @@ mod tests {
             assert!(s.write_limits(None, lim(30)).is_err());
             s.release().power_on()
         };
-        let bases = [("first", first(), Limits::BUILTIN), ("committed", committed(), lim(50)), ("older commit spoiled", older_commit_spoiled(), lim(50)), ("cut stricter", cut_stricter(), lim(30))];
-        for (name, base, want) in bases {
+        // fw-m2's F2: the same tightening cut cleanly before its commit word (not programmed): the
+        // live values.
+        let cut_before_commit = || {
+            let mut p = Store::open(c3_base(), APP).unwrap();
+            let w = p.io.programs;
+            p.write_limits(None, lim(30)).unwrap();
+            let words = p.io.programs - w;
+            let mut s = Store::open(c3_base(), APP).unwrap();
+            s.io.budget = Some(words - 1);
+            assert!(s.write_limits(None, lim(30)).is_err());
+            s.release().power_on()
+        };
+        // The last flag: whether the start check has something to erase. A generation cut cleanly
+        // before its commit holds only complete records and no secret: nothing stale for the start
+        // check; the next compaction's erase removes it (asserted below by the C-1 compaction cut).
+        let bases = [("first", first(), Limits::BUILTIN, true), ("committed", committed(), lim(50), true), ("older commit spoiled", older_commit_spoiled(), lim(50), true), ("cut stricter", cut_stricter(), lim(30), true), ("cut before commit", cut_before_commit(), lim(50), false)];
+        for (name, base, want, stale_there) in bases {
             let mut s = Store::open(base.clone(), APP).unwrap();
             assert_eq!(s.limits(), want, "{name}: before");
             let live = get(&mut s, Kind::Secret);
-            assert_ne!(s.stale(Kind::Secret, live.as_deref()).unwrap(), Stale::Nothing, "{name}: the start check has something to erase");
+            assert_eq!(s.stale(Kind::Secret, live.as_deref()).unwrap() != Stale::Nothing, stale_there, "{name}: the start check has something to erase");
             for ecc in [false, true] {
                 for at in erase_points() {
                     // By a C-1 compaction: the C-1 record appended, then the compaction's erase cut.
@@ -2455,7 +2470,10 @@ mod tests {
                     let mut s = reopen(s);
                     assert_eq!(s.limits(), want, "{name}: C-1 compaction erase cut at {at} (ecc {ecc})");
                     assert_eq!(get(&mut s, Kind::Config).unwrap(), b"c1 v3", "{name}: the C-1 write kept");
-                    // By the start check.
+                    // By the start check, where it has something to erase.
+                    if !stale_there {
+                        continue;
+                    }
                     let mut s = Store::open(base.clone(), APP).unwrap();
                     s.io.erase_cut = true;
                     s.io.erase_at = Some(at);
@@ -2464,6 +2482,38 @@ mod tests {
                     let s = reopen(s);
                     assert_eq!(s.limits(), want, "{name}: start-check erase cut at {at} (ecc {ecc})");
                 }
+            }
+        }
+        // fw-m2's F1: the first generation itself: sector 7 live as generation 0 after sector 6's
+        // only commit became unreadable (the lost-sector-6 start, T-A1-92); the start check erases
+        // nothing there, and the first C-1 compaction's erase of sector 6 is cut at points: the
+        // built-in values (C-3 never written), the C-1 write kept.
+        let lost6 = {
+            let mut s = Store::open(Sim::new(), APP).unwrap();
+            s.put(Kind::Config, 1, b"config v1").unwrap();
+            s.put(Kind::Secret, 1, &OLD).unwrap();
+            s.replace(Kind::Secret, 1, &NEW).unwrap();
+            let (mut s, _, _) = app_start(s.release());
+            let at = addr_of(&mut s, 0, Kind::Commit);
+            let mut io = s.release();
+            spoil(&mut io, at);
+            let (s, _, checked) = app_start(io);
+            assert_eq!((s.live_sector(), s.generation(), checked), (1, 0, false));
+            s.release()
+        };
+        for ecc in [false, true] {
+            for at in erase_points() {
+                let mut s = Store::open(lost6.clone(), APP).unwrap();
+                s.put(Kind::Config, 1, b"c1 v3").unwrap();
+                s.io.erase_cut = true;
+                s.io.erase_at = Some(at);
+                s.io.ecc_on_cut = ecc;
+                let e = s.io.erased[0];
+                assert!(s.compact().is_err());
+                assert_eq!(s.io.erased[0] - e, 1, "sector 6's erase begun");
+                let mut s = reopen(s);
+                assert_eq!(s.limits(), Limits::BUILTIN, "lost6: erase of sector 6 cut at {at} (ecc {ecc})");
+                assert_eq!(get(&mut s, Kind::Config).unwrap(), b"c1 v3");
             }
         }
     }

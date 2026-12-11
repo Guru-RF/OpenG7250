@@ -349,6 +349,16 @@ mod tests {
         assert_eq!(r[0xB9], crate::telemetry::STATUS_FILL, "status_fill");
         assert_eq!(r[0xBA], 0, "clock_ref");
         assert!(r[0x59..0xB9].iter().all(|&v| v == 0), "the cal_power block with no set");
+        // fw-m2's R1: the words build does not write (the reserved words, the unused RX range
+        // entries 3-4, cal_supply_c with no set) are 0, and the unused bits of level, streams, atu
+        // and atu_range.
+        for i in [0x06, 0x07, 0x18, 0x19, 0x1A, 0x1B, 0x55, 0x56, 0x58] {
+            assert_eq!(r[i], 0, "word {i:#04x}");
+        }
+        assert_eq!(r[0x0B] & !0x11, 0, "level: bits 0 and 4 only");
+        assert_eq!(r[0x0C] >> 2, 0, "streams: bits 2-31");
+        assert_eq!(r[0x1D] >> 4, 0, "atu: bits 4-31");
+        assert_eq!(r[0x1E] >> 24, 0, "atu_range: bits 24-31");
     }
 
     #[test]

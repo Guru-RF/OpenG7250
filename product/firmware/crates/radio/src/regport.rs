@@ -214,6 +214,10 @@ mod tests {
         assert_eq!(at.extra, None, "50 ms later: no pair");
         let (_, at) = r.register_on(B, &[(CAP_REQUEST, 1)], 1_201, false, slow);
         assert_eq!(at, Route { extra: pair, dest: Dest::Other(B) }, "a second later: both again");
+        // The 100 ms bound exactly: 100 ticks after is within it (a tick may be short, apart is
+        // strict), 101 after is not.
+        assert_eq!(r.register_on(B, &[(CAP_REQUEST, 1)], 1_301, false, slow).1.extra, None, "100 ms: held back");
+        assert_eq!(r.register_on(B, &[(CAP_REQUEST, 1)], 1_302, false, slow).1.extra, pair, "101 ms: answered");
         // Twelve other sources within one second: the pair at most 10 times in total.
         let mut r = Radio::new();
         let mut pairs = 0;
