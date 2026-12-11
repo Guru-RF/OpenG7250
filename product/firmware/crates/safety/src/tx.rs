@@ -923,6 +923,47 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_that_issued_few_tokens_is_not_repeated_by_the_next_boot_b10_2_item_5() {
+        // The logic sweep of 3d730c04 (tx.rs:292, the high half's `&` as `|`): the boot counter
+        // must take part in every token, so the next boot's first token never repeats the last
+        // token of a boot that issued only one, two or a few (B10.2 item 5).
+        for boot in [0u32, 41, 0x1234_5678, 0xFFFF_FFFE] {
+            for issued in [1usize, 2, 3, 17] {
+                let mut a = Tokens::new(boot);
+                let last = (0..issued).map(|_| a.next_token()).last().unwrap();
+                assert_ne!(Tokens::new(boot.wrapping_add(1)).next_token(), last, "boot {boot:#x}, {issued} token(s)");
+            }
+        }
+    }
+
+    #[test]
+    fn the_forbidden_values_are_skipped_where_the_generator_meets_them_b10_2_item_5() {
+        // The logic sweep of 3d730c04 (tx.rs:294, each `&&` as `||`): for the boot counters whose
+        // mixed high half makes a raw value give 0, 0xFFFFFFFF or ARM_MAGIC, the generator reaches
+        // it within 2^16 + 1 tokens and must skip it.
+        const K: u32 = 0x9E37_79B9;
+        // K's inverse mod 2^32 (Newton's iteration; K is odd).
+        let mut inv: u32 = K;
+        for _ in 0..5 {
+            inv = inv.wrapping_mul(2u32.wrapping_sub(K.wrapping_mul(inv)));
+        }
+        assert_eq!(K.wrapping_mul(inv), 1);
+        for forbidden in [0u32, 0xFFFF_FFFF, ARM_MAGIC] {
+            let raw = forbidden ^ 0x5A5A_0000;
+            let boot = (raw & 0xFFFF_0000).wrapping_mul(inv);
+            assert_eq!(boot.wrapping_mul(K) & 0xFFFF_0000, raw & 0xFFFF_0000);
+            let mut t = Tokens::new(boot);
+            let mut prev = 0;
+            for _ in 0..=0x1_0001u32 {
+                let x = t.next_token();
+                assert!(x != 0 && x != 0xFFFF_FFFF && x != ARM_MAGIC, "boot {boot:#x}: {x:#x}");
+                assert_ne!(x, prev);
+                prev = x;
+            }
+        }
+    }
+
+    #[test]
     fn register_checks() {
         assert_eq!(check_keyed_timeout(99), Err(WriteReject::BadValue));
         assert_eq!(check_keyed_timeout(100), Ok(100));
