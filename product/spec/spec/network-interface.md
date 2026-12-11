@@ -1167,9 +1167,11 @@ form its calibration set. It is written over this channel only.
    changes nothing. A value of a parameter whose encoding Annex P does not yet fix does not
    decode, whatever its bytes (item 5; Table M-5): the firmware neither stores it nor treats it
    as opaque data. A set value is also checked against a rule that joins it to a board value the
-   build holds; today one: P-SEN-3's threshold at or below `P_rf_off` while the build's P-RF-3 is in
-   mode 0. While the build does not hold that board value, the rule is not checked at the write
-   (0119).
+   build holds. There are three: P-SEN-3's threshold at or below `P_rf_off` while the build's
+   P-RF-3 is in mode 0 (0119); and, for a set P-RF-2, `t_rf_off` (P-RF-3) + `t_settle` at or below
+   98.75 ms (Table P-1 P-RF-3) and `t_rf_off` + `t_settle` + 1.25 ms at or below the build's underrun
+   time (P-TIM-2; B10.5, T-B10-32). While the build does not hold a rule's board value, that rule
+   is not checked at the write (0119).
 2. The set is stored in this firmware's own flash (the store of A1.8, "Store location") with a check value (A1.6 C-4); it is kept by
    `FACTORY_RESET` (Table A1-4) and by updates of this firmware, and lost by a return to stock
    (A1.8a item 3), so a host SHOULD read and keep it before one. Every write is logged with its

@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A1.12 item 1: the rules that join a set value to the build's board values are listed in full:
+  beside 0119's P-SEN-3 rule, a set P-RF-2 `t_settle` keeps `t_rf_off` + `t_settle` at or below
+  98.75 ms (Table P-1 P-RF-3) and `t_rf_off` + `t_settle` + 1.25 ms at or below the build's
+  underrun time (P-TIM-2, B10.5); a set that breaks one gets 48 and a stored one is not held at
+  start (A1.12 item 2) (fw-m3 on 064e6de8) (2026-12-12).
 - B3.5 and T-B3-30: discovery byte 23 is non-zero on every build that is not a release, the
   measurement build (Annex P, which already says so) and the emulator test builds included, as
   Table B3-1 knows only a release (0) and a beta build (non-zero) (fw's B3 to B6 re-audit)
