@@ -1143,6 +1143,9 @@ impl P2 {
     }
 
     /// Unkey and drop the arm with `reason` before a management request's flash work (B2.3).
+    /// The `TX_ARM_STATE` and `TX_STATE` pushes go at once, or, within 1 ms of the last event
+    /// packet (B9.4), from [`P2::flush_before_reply`] before the reply (T-A1-38): a commanded
+    /// reset follows the reply with no P2 step in between, which would lose them.
     pub fn disarm_with(&mut self, reason: DropReason, chip: &mut Chip, now: u64) {
         let mut rf = crate::BoardRf;
         if self.tx.drop(reason, &mut rf) {
@@ -1152,7 +1155,19 @@ impl P2 {
                 self.event_batch.add(&[(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())]);
             }
             self.sync_tx_state(chip, now);
+            self.flush_events(chip, now);
         }
+    }
+
+    /// Event pushes still waiting for B9.4's 1 ms spacing, to an owner that is there: the caller
+    /// waits 1 ms and calls [`P2::flush_before_reply`] (T-A1-38).
+    pub fn events_waiting(&self) -> bool {
+        self.event_batch.waiting() && self.session.register_destination().is_some()
+    }
+
+    /// The waiting event pushes, before a management reply (T-A1-38; B9.4 spacing kept).
+    pub fn flush_before_reply(&mut self, chip: &mut Chip, now: u64) {
+        self.flush_events(chip, now);
     }
 
     /// A DUC I&Q packet on port 1029 (B10.7). It enters the FIFO only from the owner during its

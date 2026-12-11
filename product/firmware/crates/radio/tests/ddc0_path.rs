@@ -386,10 +386,11 @@ fn no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_the_first_pass_sends_n
 /// B11.7 (spec f4f38b4): a ring overflow that the key or unkey sequence's own clear discards (the
 /// key frame stopped the reader while the sequence held the net task, its settle) is a planned
 /// discard: no byte 30 bit [0], no rx_lost, the number still skips. The same overflow absorbed
-/// by any other clear (a frame write at a retune, the Idle path at a stop) stays an unintended
-/// loss: bit [0] and rx_lost, as the packets the lost samples would have filled.
+/// by a frame write at a retune stays an unintended loss: bit [0] and rx_lost, as the packets the
+/// lost samples would have filled. Absorbed by a stop of DDC0 (the Idle path) it is no loss
+/// (spec d8a4468e): no bit [0], no rx_lost, and the resume skips nothing.
 #[test]
-fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_loss_f4f38b4() {
+fn a_ring_overflow_the_key_sequences_clear_or_a_stop_absorbs_is_no_loss_a_retunes_is_f4f38b4_d8a4468e() {
     // At 192 kS/s (4 per DRDY) the ring holds 64 DRDYs: 74 without a pass drop 10 (40 samples).
     // Returns the number of the last packet sent before it.
     let overflow = |r: &mut Radio| -> u32 {
@@ -429,14 +430,24 @@ fn a_ring_overflow_the_key_sequences_clear_absorbs_is_planned_any_other_is_a_los
     assert!(r.lost, "byte 30 bit [0] for the overflow");
     assert_eq!(r.d.rx_lost(), before + 1, "40 lost samples: one packet's worth");
 
-    // And absorbed by the stop's clear (the Idle path): a loss too.
+    // Absorbed by the stop's clear (the Idle path): no loss (B11.7, Table M-6 rx_lost; spec
+    // d8a4468e): no byte 30 bit [0] now or at the resume, no rx_lost, and the run after it
+    // starts its counter at 0 (B2.7) with nothing skipped.
     let mut r = streaming();
     overflow(&mut r);
     let before = r.d.rx_lost();
     r.cnc(A, CnC::HighPriority, &hp(false, W1));
     r.tick();
-    assert!(r.lost);
-    assert_eq!(r.d.rx_lost(), before + 1);
+    assert!(r.ring.is_empty());
+    assert!(!r.lost, "a stop is no loss: no byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), before, "and no rx_lost");
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    assert!(!r.lost, "nor at the resume");
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!(out[0].seq, 0, "the run after the stop starts at 0 (B2.7), nothing skipped");
+    assert_eq!(r.d.rx_lost(), before);
 }
 
 #[test]

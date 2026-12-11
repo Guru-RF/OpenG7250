@@ -201,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn three_probes_then_two_announcements_within_the_section_9_times() {
+    fn three_probes_then_two_announcements_within_the_section_9_times_t_a1_70_t_a1_71() {
         let mut c = Claim::new(MAC, 0);
         let cand = c.candidate().ip;
         let (sent, claimed) = run(&mut c, 0, 20_000, |_, _| None);
@@ -228,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_while_probing_or_announcing_takes_the_next_candidate() {
+    fn a_conflict_while_probing_or_announcing_takes_the_next_candidate_t_a1_70() {
         // Another host answers for the candidate after the first probe.
         let mut c = Claim::new(MAC, 0);
         let first = c.candidate().ip;

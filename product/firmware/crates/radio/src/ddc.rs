@@ -265,8 +265,8 @@ impl Ddc0 {
         self.packer.reset();
     }
 
-    /// A ring overflow that a clear other than the key or unkey sequence's absorbs (a frame
-    /// write, the Idle path): still an unintended loss, byte 30 bit [0] (by the drop count in
+    /// A ring overflow that a clear other than the key or unkey sequence's or a stop's absorbs
+    /// (a frame write, the Idle path while a new set-up waits): still an unintended loss, byte 30 bit [0] (by the drop count in
     /// [`Ddc0::pass`]) and rx_lost, as the packets the lost samples would have filled, rounded up
     /// (B11.7, spec f4f38b4; f63c927). The skip itself comes with the frame's or the resume's.
     fn absorbed_loss(&mut self, samples: usize) {
@@ -383,13 +383,19 @@ impl Ddc0 {
                 }
                 // SAFETY: as above.
                 let (waiting, absorbed) = unsafe { ring.clear_counted() };
-                self.absorbed_loss(absorbed);
                 if want.is_some() {
                     // A new set-up waits for the safe state: what is cleared now is discarded at
-                    // the host's command too, and counts when its frame is written.
+                    // the host's command too, and counts when its frame is written; a ring
+                    // overflow in it is still a loss (byte 30 bit [0], rx_lost).
+                    self.absorbed_loss(absorbed);
                     self.frame_cleared(waiting + absorbed);
                 } else {
-                    // DDC0 does not run (B6.7): nothing waits to be counted into a frame's skip.
+                    // A stop of DDC0 (a stop, a refusal, DDC0 off; B6.7) is no loss: the samples
+                    // the ring held or took in until the reader stopped, and those its overflow
+                    // dropped, are discarded without a skip, without byte 30 bit [0] and without
+                    // rx_lost (B11.7, Table M-6 rx_lost; spec d8a4468e). So the drops seen up to
+                    // now are this stop's, and nothing waits to be counted into a frame's skip.
+                    self.dropped_seen = ring.dropped();
                     self.discarded = 0;
                 }
             }

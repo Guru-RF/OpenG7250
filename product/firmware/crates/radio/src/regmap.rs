@@ -265,14 +265,16 @@ pub const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
 
 impl RegMap {
     /// `LINK_STATUS` from the link (Table B8-2; B5.8): [15:0] the speed in Mbit/s (0 down, 10 or
-    /// 100), bit 16 full duplex, bit 24 the refusal of a link up below 100 Mbit/s; bit 17 kept.
+    /// 100), bit 16 full duplex, bit 24 the session refusal (reason 1) on any link that is not
+    /// up at 100 Mbit/s: one below it, and one down for any cause, the CH394 reset included
+    /// (B5.8: "LINK_STATUS gives the speed and refusal reason 1"); bit 17 kept.
     pub fn set_link(&mut self, up: bool, mbit_100: bool, full_duplex: bool) {
         let speed: u32 = match (up, mbit_100) {
             (false, _) => 0,
             (true, true) => 100,
             (true, false) => 10,
         };
-        let refusal = (up && !mbit_100) as u32;
+        let refusal = !(up && mbit_100) as u32;
         let kept = self.link_status & LINK_PORT_NOT_HONOURED;
         self.link_status = speed | ((full_duplex as u32) << 16) | kept | (refusal << 24);
     }
@@ -298,7 +300,8 @@ impl RegMap {
             // Before any session: DDC0, DUC0, microphone and wideband 9, run bit clear (Table B8-3;
             // B8-SS-d). The board computes it again at its first update.
             stream_status: crate::stream::register(9, 9, 9, 9),
-            link_status: 0,
+            // A down link until the first link read: speed 0, refusal reason 1 (B5.8).
+            link_status: 1 << 24,
             write_status: 0,
             reject_counter: 0,
             tx_mode_class: 0,
@@ -734,12 +737,13 @@ mod tests {
     #[test]
     fn link_status_word_and_the_bit_17_latch_b2_3_i() {
         let mut m = map();
+        assert_eq!(m.link_status, 1 << 24, "before the first link read: down, refusal reason 1 (B5.8)");
         m.set_link(true, true, true);
         assert_eq!(m.link_status, 100 | 1 << 16);
         m.set_link(true, false, false);
         assert_eq!(m.link_status, 10 | 1 << 24, "below 100 Mbit/s: refusal bit 24 (B5.8)");
         m.set_link(false, false, false);
-        assert_eq!(m.link_status, 0);
+        assert_eq!(m.link_status, 1 << 24, "down: speed 0, refusal reason 1 (B5.8)");
         // A non-default port asked for: bit 17, once; kept over a link change.
         assert!(!m.port_not_honoured(false));
         assert!(m.port_not_honoured(true));
@@ -750,6 +754,14 @@ mod tests {
         m.link_session_start();
         assert_eq!(m.link_status, 100);
         assert!(m.port_not_honoured(true), "the next session's General packet sets it again");
+        // The CH394 software reset (net.rs chip_reset_link_down): the link is taken as down,
+        // Link { up: false, mbit_100: false, full_duplex: false }, until PHY_CFG shows it up.
+        // Speed 0 and refusal reason 1 as for any down link (B5.8), bit 17 kept.
+        m.set_link(false, false, false);
+        assert_eq!(m.link_status, 1 << 24 | LINK_PORT_NOT_HONOURED, "after the CH394 reset");
+        // Up again at 100 Mbit/s: the refusal clears.
+        m.set_link(true, true, true);
+        assert_eq!(m.link_status, 100 | 1 << 16 | LINK_PORT_NOT_HONOURED);
     }
 
     #[test]

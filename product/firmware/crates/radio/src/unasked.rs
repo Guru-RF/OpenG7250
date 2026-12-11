@@ -24,11 +24,10 @@ pub const SPACING_MS: u64 = 1000;
 /// destination without a slot within the last [`SPACING_MS`], so each destination still gets at
 /// most one per second.
 ///
-/// The one deviation from B4.4 item 2's "left out only if [a record] went to the same destination
-/// ... less than 1 s before": with all slots used within 1 s, a second destination without a slot
-/// within the same second is left out (not sent later) although it had no record. No finite table
-/// meets "only if" and "at most once per second per destination" for any number of hosts; this
-/// keeps the second, the safe side. A spec line for B4.4 is asked (openg7250, 10 Dec).
+/// As B4.4 item 2 has it since spec dc9f014 (0133): at least four tracked destinations, and the
+/// optional shared entry for the rest, through which one record per second goes to them
+/// together; so with all slots used within 1 s, a second untracked destination within the same
+/// second is left out, and a record left out is not sent later.
 pub const DESTS: usize = 4;
 
 /// One part to send: record registers `at..end` (ascending addresses) to `dest`.
