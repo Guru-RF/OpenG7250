@@ -700,6 +700,42 @@ fn a_management_request_s_store_writes_come_before_its_reply_b2_3_t() {
     assert_eq!(all.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,").count(), 1, "one management reply");
 }
 
+/// T-A1-71 (A1.11; 0048, 0049): after a successful probe the radio sends the announcements, and
+/// only then answers discovery and IDENTIFY on the link-local address (fw-m2's G4 on the A1 gap
+/// list). The probe and announcement timing is the host's (ipv4ll's t_a1_70 tests); the order is
+/// the board's: claim_link_local returns only from the claim's Claimed (after the last
+/// announcement, which has left the chip before the address is set) or from the unprobed path
+/// (T-A1-76), no socket opens inside it or inside configure, and the P2 and management sockets
+/// open only after it returns (relink; the start-up configure in run). Socket 0's other opens are
+/// pinned by D2's check.
+#[test]
+fn link_local_answers_only_after_its_probe_and_announcements_t_a1_71() {
+    let all = board_code("app/src/net.rs");
+    let claim = fn_body(&all, "asyncfnclaim_link_local(");
+    assert_eq!(claim.matches("returnc;").count(), 2, "two ways out of the claim");
+    let claimed = block_at(claim, claim.find("ipv4ll::Action::Claimed(c)=>{").expect("the claim's Claimed arm"));
+    let close = claimed.find("close_sent(chip,0).await;").expect("the last announcement has left");
+    let set = claimed.find("chip.set_ip(c.ip,c.mask,c.gateway)").expect("the address set");
+    let ret = claimed.find("returnc;").expect("returned from Claimed");
+    assert!(close < set && set < ret, "announced, address set, then returned");
+    let unprobed = block_at(claim, claim.find("ifletErr(e)=open{").expect("the unprobed path (T-A1-76)"));
+    assert!(unprobed.contains("unprobed(c.ip);") && unprobed.contains("returnc;"), "the unprobed path says so and returns");
+    let configure = fn_body(&all, "asyncfnconfigure(");
+    for (name, body) in [("claim_link_local", claim), ("configure", configure)] {
+        assert!(!body.contains("P2::open(") && !body.contains("udp_open(SOCK_MGMT,m::PORT)"), "{name} opens no P2 or management socket");
+    }
+    let close_mgmt = configure.find("close_sent(chip,SOCK_MGMT).await;").expect("the management socket closed before the claim");
+    assert!(close_mgmt < configure.find("claim_link_local(chip,claim).await").expect("configure's claim"));
+    let relink = fn_body(&all, "asyncfnrelink(");
+    let c = relink.find("claim_link_local(chip,claim).await").expect("relink's claim");
+    assert!(c < relink.find("crate::p2::P2::open(chip)").expect("relink's P2 open"));
+    assert!(c < relink.find("chip.udp_open(SOCK_MGMT,m::PORT)").expect("relink's management open"));
+    let run = fn_body(&all, "pubasyncfnrun(");
+    let start = run.find("configure(&mutchip,mac,start_cfg,&mutclaim).await").expect("the start-up configure");
+    assert!(start < run.find("crate::p2::P2::open(&mutchip)").expect("the first P2 open"));
+    assert!(start < run.find("chip.udp_open(SOCK_MGMT,m::PORT)").expect("the first management open"));
+}
+
 /// B2.3-ad: the update trial's limit and the stager's abandonment are looked at in the pass before
 /// the management socket is read, so a queued request never comes before them.
 #[test]
