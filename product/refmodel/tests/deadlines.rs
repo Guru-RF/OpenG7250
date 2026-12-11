@@ -63,6 +63,33 @@ fn an_abandoned_update_restarts_at_its_deadline() {
 }
 
 #[test]
+fn an_abandoned_update_does_not_restart_while_rf_is_present_a1_37() {
+    // T-A1-37 (A1.8, A1.9 "RF not gone"): forward power held above P_rf_off at the deadline: no restart, logged, the
+    // update state stays; the 10-minute rule runs again from the deadline, and restarts once RF is gone
+    let mut r = Radio::new(Config::default(), 0);
+    assert_eq!(ask(&mut r, S, 1, FIRST, &SECRET, None).0, st::OK);
+    let c = ask(&mut r, 2 * S, 2, CHALLENGE, &[], None).1;
+    let mut h = vec![0u8];
+    h.extend_from_slice(b"G7PK");
+    h.extend_from_slice(&[1, 1, 0, 0xC8, 0, 0, 9, 0, 0, 1]);
+    h.extend_from_slice(&1000u32.to_be_bytes());
+    h.extend_from_slice(&[0; 32]);
+    h.extend_from_slice(&[0, 0, 2]);
+    assert_eq!(ask(&mut r, 2 * S, 3, BEGIN, &h, Some(&c)).0, st::OK);
+    r.sensors.fwd_mw = 5_000;
+    r.tick(2 * S + 601 * S);
+    assert!(r.update_in_progress);
+    assert_eq!(r.booted_at, 0);
+    assert!(r.log.iter().any(|e| e.2 == "update abandoned: restart not made, RF present (A1.9)"));
+    assert!(!r.log.iter().any(|e| e.2 == "restart: update-abandoned"));
+    r.sensors.fwd_mw = 0;
+    r.tick(2 * S + 1300 * S); // RF gone: 10 min after the first deadline the restart is made
+    assert!(!r.update_in_progress);
+    assert_eq!(r.booted_at, 1202 * S);
+    assert!(r.log.iter().any(|e| e.2 == "restart: update-abandoned"));
+}
+
+#[test]
 fn an_unconfirmed_trial_resets_at_its_deadline() {
     let mut r = Radio::new(Config::default(), 0);
     r.fw.slots[1] = r.fw.slots[0].clone();

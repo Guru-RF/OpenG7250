@@ -312,8 +312,8 @@ impl Mgmt {
             }
         }
         // A1.8: 10 min without an update command other than UPDATE_STATUS: abort as
-        // UPDATE_ABORT does, log it, restart into the running image (a commanded reset; RF is
-        // never present in the model)
+        // UPDATE_ABORT does, log it, restart into the running image (a commanded reset; not while RF
+        // is present, A1.9)
         if r.update_in_progress && self.last_update.map_or(false, |t| now >= t + 600 * S) {
             // at the deadline itself: time.advance jumps past it
             let due = self.last_update.map_or(now, |t| t + 600 * S);
@@ -321,6 +321,18 @@ impl Mgmt {
                 return; // A1.8a item 3: after the first erase the installer waits and never restarts by itself
             }
             let why = if self.inst.is_some() { "restart: installer-abandoned" } else { "restart: update-abandoned" };
+            // A1.8, A1.9 "RF not gone" (0022 §59): if RF is present the restart is not made; the transfer is aborted as
+            // UPDATE_ABORT does, the update state stays (and the fault, if any), it is logged, and the 10-minute rule
+            // runs again from here (as after UPDATE_ABORT). RF present: keyed, an unkey whose RF has not gone, or forward
+            // power at or above P_rf_off (T-A1-37)
+            let rf_present = r.tx.keyed || r.rf.unkey_at.is_some()
+                || r.sensors.seen(false).fwd_mw >= crate::rfpath::P_RF_OFF_MW;
+            if rf_present {
+                self.upd = None;
+                self.last_update = Some(due);
+                r.logf("update abandoned: restart not made, RF present (A1.9)");
+                return;
+            }
             self.upd = None;
             self.last_update = None;
             r.now = due;
