@@ -1734,10 +1734,13 @@ mod tests {
         assert!(holds(&s.io, 0, &NEW) && holds(&s.io, 1, &NEW));
         assert!(!start_check(&mut s), "only the live secret");
         assert_eq!(get(&mut s, Kind::Secret).unwrap(), NEW);
-        // Or the next compaction before any start erases it.
+        // Or the next compaction before any start erases it (a SET_CONFIG that needs one: one
+        // erase for that request).
         let mut s = Store::open(with_secret(), APP).unwrap();
         s.replace(Kind::Secret, 1, &NEW).unwrap();
+        let e = s.io.erases;
         s.compact().unwrap();
+        assert_eq!(s.io.erases - e, 1, "one erase");
         assert!(!holds(&s.io, 0, &OLD) && !holds(&s.io, 1, &OLD));
     }
 
@@ -2310,6 +2313,14 @@ mod tests {
             assert!(s.erase_stale().is_err());
             assert_eq!(reopen(s).limits(), lim(20), "cut {cut}");
         }
+        // T-A1-92: and a cut in N's sector erase, at points through it.
+        for at in [32usize, 256, 1024, SECTOR_SIZE as usize / 2] {
+            let mut s = Store::open(base.clone(), APP).unwrap();
+            s.io.erase_cut = true;
+            s.io.erase_at = Some(at);
+            assert!(s.erase_stale().is_err());
+            assert_eq!(reopen(s).limits(), lim(20), "N's erase cut at {at}");
+        }
         // A failed generation in each sector and none live: both taken.
         let mut s = Store::open(c3_base(), APP).unwrap();
         s.erase_stale().unwrap();
@@ -2334,15 +2345,133 @@ mod tests {
         spoil(&mut io, at);
         let mut s = Store::open(io, APP).unwrap();
         assert_eq!((s.limits(), s.judged()), (lim(40), Judged::Committed));
+        assert_eq!(stale(&mut s), Stale::Unrecognised, "G-1's sector is unrecognised data");
         let w = s.io.programs;
         assert!(start_check(&mut s), "erased as unrecognised data");
         assert_eq!(s.io.programs, w, "no state record for an older generation");
+        // The same with G-1's generation number unreadable in both places (its begin record and
+        // its commit word).
+        let mut s = Store::open(c3_base(), APP).unwrap();
+        s.write_limits(None, lim(40)).unwrap();
+        let older = 1 - s.live_sector();
+        let (b, c) = (addr_of(&mut s, older, Kind::Begin), addr_of(&mut s, older, Kind::Commit));
+        let mut io = s.release();
+        spoil(&mut io, b);
+        spoil(&mut io, c);
+        let mut s = Store::open(io, APP).unwrap();
+        assert_eq!((s.limits(), s.judged()), (lim(40), Judged::Committed), "G's values, TX not closed");
+        assert_eq!(stale(&mut s), Stale::Unrecognised);
+        let w = s.io.programs;
+        assert!(start_check(&mut s));
+        assert_eq!(s.io.programs, w, "no state record");
+        assert_eq!(reopen(s).limits(), lim(40));
         // Foreign data in both sectors: the built-in values.
         let mut io = Sim::new();
         io.mem.fill(0x5A);
         io.written.fill(true);
         let s = Store::open(io, APP).unwrap();
         assert_eq!((s.limits(), s.judged()), (Limits::BUILTIN, Judged::Factory));
+    }
+
+    /// Erase cuts through the start of the other sector, where the records lie, and beyond.
+    fn erase_points() -> impl Iterator<Item = usize> {
+        (32..=2048).step_by(32).chain([SECTOR_SIZE as usize / 2, SECTOR_SIZE as usize - 64])
+    }
+
+    #[test]
+    fn an_erase_cut_by_a_c1_compaction_or_the_start_check_keeps_c3_as_before_t_a1_86() {
+        // T-A1-86 (A1.6 "C-3 at a start"; 0072): a power loss at points during the erase of the
+        // other sector, by a C-1 compaction and by the start check, with the first generation live
+        // (C-3 never written) and with a committed one; the rest left with its commit word
+        // unreadable and its number readable or not (the erase points, with and without a word
+        // left unreadable at the boundary): C-3 as before, never lost, never looser. The same
+        // where that sector held a compaction cut before its commit word with a stricter C-3
+        // record.
+        let first = || {
+            let mut s = Store::open(Sim::new(), APP).unwrap();
+            s.put(Kind::Config, 1, b"c1 v1").unwrap();
+            s.compact().unwrap();
+            s.put(Kind::Config, 1, b"c1 v2").unwrap();
+            s.release()
+        };
+        let committed = || {
+            let mut s = Store::open(c3_base(), APP).unwrap();
+            s.compact().unwrap();
+            s.put(Kind::Config, 1, b"c1 v2").unwrap();
+            s.release()
+        };
+        // A C-3 tightening (lim(30)) into the other sector, cut before its commit word.
+        let cut_stricter = || {
+            let mut p = Store::open(c3_base(), APP).unwrap();
+            let w = p.io.programs;
+            p.write_limits(None, lim(30)).unwrap();
+            let words = p.io.programs - w;
+            let mut s = Store::open(c3_base(), APP).unwrap();
+            s.io.budget = Some(words - 2);
+            assert!(s.write_limits(None, lim(30)).is_err());
+            s.release().power_on()
+        };
+        for (name, base) in [("first", first()), ("committed", committed()), ("cut stricter", cut_stricter())] {
+            let before = Store::open(base.clone(), APP).unwrap().limits();
+            assert_ne!(before, Limits::LOST, "{name}");
+            for ecc in [false, true] {
+                for at in erase_points() {
+                    // By a C-1 compaction.
+                    let mut s = Store::open(base.clone(), APP).unwrap();
+                    s.io.erase_cut = true;
+                    s.io.erase_at = Some(at);
+                    s.io.ecc_on_cut = ecc;
+                    let _ = s.put(Kind::Config, 1, b"c1 v3").and_then(|_| s.compact());
+                    let mut s = reopen(s);
+                    assert_eq!(s.limits(), before, "{name}: C-1 compaction erase cut at {at} (ecc {ecc})");
+                    let c = get(&mut s, Kind::Config);
+                    assert!(c.is_some(), "{name}: the configuration readable");
+                    // By the start check, where it has something to erase.
+                    let mut s = Store::open(base.clone(), APP).unwrap();
+                    if s.stale(Kind::Secret, None).unwrap() != Stale::Nothing {
+                        s.io.erase_cut = true;
+                        s.io.erase_at = Some(at);
+                        s.io.ecc_on_cut = ecc;
+                        assert!(s.erase_stale().is_err());
+                        let s = reopen(s);
+                        assert_eq!(s.limits(), before, "{name}: start-check erase cut at {at} (ecc {ecc})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_compaction_cut_before_its_commit_then_an_unreadable_commit_word_keeps_the_committed_c3_t_a1_87() {
+        // T-A1-87 (A1.6 "C-3 at a start"; 0072): a committed generation with C-3 tightened
+        // (lim(30) over lim(50)); a compaction into the other sector cut before its commit word;
+        // then the committed generation's commit word unreadable: C-3 holds its values (or the
+        // stricter), never the built-in values, never lost.
+        let tightened = || {
+            let mut s = Store::open(c3_base(), APP).unwrap();
+            s.write_limits(None, lim(30)).unwrap();
+            s.release()
+        };
+        let mut p = Store::open(tightened(), APP).unwrap();
+        let live = p.live_sector();
+        let w = p.io.programs;
+        p.compact().unwrap();
+        let words = p.io.programs - w;
+        assert!(words >= 2);
+        for cut in 0..words - 1 {
+            for ecc in [false, true] {
+                let mut io = tightened();
+                io.ecc_on_cut = ecc;
+                let mut s = Store::open(io, APP).unwrap();
+                let commit = addr_of(&mut s, live, Kind::Commit);
+                s.io.budget = Some(cut);
+                assert!(s.compact().is_err());
+                let mut io = s.release().power_on();
+                spoil(&mut io, commit);
+                let s = Store::open(io, APP).unwrap();
+                assert_eq!(s.limits(), lim(30), "compaction cut at {cut} (ecc {ecc}), then the commit word unreadable");
+            }
+        }
     }
 
     /// The owner's store with the live sector filled by `put` as far as it goes, and with
@@ -2604,8 +2733,13 @@ mod tests {
         spoil(&mut io, at);
         let sector6 = io.mem[..SECTOR_SIZE as usize].to_vec();
         // Start 1: sector 7 live as generation 0; nothing erased, sector 6 unchanged.
-        let (mut s, erased, checked) = app_start(io);
+        let (s, erased, checked) = app_start(io);
         assert_eq!((s.live_sector(), s.generation(), erased, checked), (1, 0, [0, 0], false));
+        assert_eq!(s.io.mem[..SECTOR_SIZE as usize], sector6[..]);
+        // A second start with no write between (sector 7 then holding boot counters): the same,
+        // nothing erased and sector 6 unchanged.
+        let (mut s, erased, checked) = app_start(s.release());
+        assert_eq!((s.live_sector(), s.generation(), erased, checked), (1, 0, [0, 0], false), "start 1 again");
         assert_eq!(s.io.mem[..SECTOR_SIZE as usize], sector6[..]);
         // A SET_CONFIG with no C-3 item, answered 0: appended to sector 7.
         s.put(Kind::Config, 1, b"config v2").unwrap();
