@@ -303,7 +303,7 @@ impl Mgmt {
                 let rx = Rx { src: p.src, local_port: p.local_port, to_ip: p.to_ip, data: &p.data };
                 if gone {
                     self.send(r, &rx, st::OK, &[], true, p.cmd, out);
-                    self.reset_now(r, p.after);
+                    self.after_reply(r, Some(p.after));
                 } else {
                     r.logf("commanded reset refused: RF not gone within t_reset_wait (A1.9)");
                     self.send(r, &rx, st::RF_NOT_GONE, &[], true, p.cmd, out);
@@ -921,11 +921,21 @@ impl Mgmt {
             self.last_update = Some(now);
         }
         // A1.9 step 2: a commanded reset with RF still present (it unkeyed above) waits for RF gone before its reply
-        if status == st::OK && matches!(after, Some("RESTART") | Some("FACTORY_RESET")) && (r.rf.unkey_at.is_some() || r.tx.keyed) {
-            self.pending_reset = Some(PendingReset { src: rx.src, local_port: rx.local_port, to_ip: rx.to_ip, data: d.to_vec(),
-                                                     cmd, after: if after == Some("RESTART") { "RESTART" } else { "FACTORY_RESET" },
-                                                     since: now });
-            return;
+        // (RESTART, FACTORY_RESET, and UPDATE_ACTIVATE and ROLLBACK as commanded resets too, A1.9 "Commanded reset":
+        // with RF still present after an unkey they wait as well, and are refused with 59 at t_reset_wait)
+        let commanded = match after {
+            Some("RESTART") => Some("RESTART"),
+            Some("FACTORY_RESET") => Some("FACTORY_RESET"),
+            Some("ACTIVATE") => Some("ACTIVATE"),
+            Some("ROLLBACK") => Some("ROLLBACK"),
+            _ => None,
+        };
+        if status == st::OK && (r.rf.unkey_at.is_some() || r.tx.keyed) {
+            if let Some(a) = commanded {
+                self.pending_reset = Some(PendingReset { src: rx.src, local_port: rx.local_port, to_ip: rx.to_ip,
+                                                         data: d.to_vec(), cmd, after: a, since: now });
+                return;
+            }
         }
         self.send(r, rx, status, &reply_payload, true, cmd, out);
         // the holder's verified request refreshes the 60 s, which do not run until its reply is sent (A1.10, 0077)
@@ -936,6 +946,11 @@ impl Mgmt {
                 }
             }
         }
+        self.after_reply(r, after);
+    }
+
+    /// What a command does after its reply (A1.9 step 5 for the commanded resets; the address change of C-1).
+    fn after_reply(&mut self, r: &mut Radio, after: Option<&str>) {
         match after {
             Some("ADDRESS") => {
                 // the model's sockets stay; DHCP is the address the model was started with; with RF still present the
