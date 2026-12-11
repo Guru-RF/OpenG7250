@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A1.9, B10.2 item 3, part C C5.5.6 item 5, T-A1-49: from the acceptance of a commanded reset
+  until the reset or its status 59, an arm request is rejected with `MAINTENANCE`, the reason the
+  reset itself drops the arm with, as A1.9 lets no reset start with RF present (fw-m2's Q1 on
+  18f98451) (2026-12-11).
 - T-A1-52: the row names a foreign `UPDATE_BEGIN`, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY`,
   as A1.8a item 6 does; a foreign `UPDATE_ACTIVATE` is answered only by the installer, which is
   never armed or keyed and is itself the update in progress, so it was dropped from the row.

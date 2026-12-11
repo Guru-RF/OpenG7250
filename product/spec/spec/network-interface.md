@@ -893,7 +893,10 @@ during a reset is not known (HIS-13). The unkey comes before the reply, so the h
 a reply while the radio still transmits; the reply waits for RF gone, normally `t_rf_off`,
 well below the 500 ms retransmission time of A1.4 (0022 §61). `UPDATE_ACTIVATE`,
 `ROLLBACK` and a foreign `UPDATE_BEGIN` are refused while armed or keyed (A1.8, A1.8a), so for
-them step 1 does not apply.
+them step 1 does not apply. From the acceptance of a commanded reset until the reset, or
+until its refusal with status 59, an arm request is rejected with `MAINTENANCE` (B10.2 item 3;
+part C C5.5.6 item 5), so that no new key can start during the wait for RF gone or after the
+reply; after a status 59 the fault state rejects it (`IN_FAULT`).
 
 **One commanded reset at a time** (0022 §86 item 5). From the acceptance of a commanded reset
 until the reset, or until its refusal with status 59, the G7250 MUST run no second one. A
@@ -3590,8 +3593,8 @@ B10.2 **Arm handshake** (0007, Decision 1, option 1C):
    as set in a General packet of this session, its set-up phase included (else
    `WATCHDOG_DISABLED`; B5.6, B5.1a; 0022 §13, §34);
    the radio is not in fault; no limit inhibit is active; High Priority byte 4 bit [1] is 0 at
-   that moment; level 1 is the active level; no firmware update is in progress and the running
-   image is not an unconfirmed trial boot (else `MAINTENANCE`; A1.8; 0022 §10); a TX mode class
+   that moment; level 1 is the active level; no firmware update is in progress, no commanded reset is under way (A1.9) and the running
+   image is not an unconfirmed trial boot (else `MAINTENANCE`; A1.8, A1.9; 0022 §10); a TX mode class
    has been declared in `TX_MODE_CLASS` for this session (else `NO_MODE_CLASS`) (0007 rule 1);
    and TX is implemented in this firmware, record `tx` bit 1 (else `TX_NOT_IMPLEMENTED`)
    (B4.8; 0020 §8); and the transmit parameters of Annex P are set, record `tx` bit 4, or the measurement flag of
@@ -4845,7 +4848,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-46 | After `UPDATE_ABORT`, and after `UPDATE_VERIFY` without `UPDATE_ACTIVATE`, with only `UPDATE_STATUS` for 10 min, the radio restarts into the running image, logs it, and RX works afterwards (reference model; A1.8). |
 | T-A1-47 | A request whose header declares 18 + *N* (+ 32) above 1000 bytes gets status 19 and is not executed, also when the datagram arrives truncated; a datagram longer than 1000 bytes whose *N* declares less gets status 17 (A1.4). |
 | T-A1-48 | While host A holds the write session, an authenticated `RESTART` from host B whose HMAC verifies is accepted and resets the radio, and the write session is gone afterwards; a `FACTORY_RESET` or `SET_CONFIG` from B in the same state gets status 35 (A1.10). |
-| T-A1-49 | With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time). |
+| T-A1-49 | With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35, and an arm request of the owner during the wait gets `MAINTENANCE`; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time). |
 | T-A1-50 | Host A opens the write session with an authenticated `SET_CONFIG` at *t* = 0 and repeats the same request (same id, command and payload) at *t* = 4 s, answered from the stored reply; a write from host B gets status 35 before *t* = 60 s and is accepted after the 60 s idle time counted from *t* = 0, not from the repeat (A1.4, A1.10). |
 | T-A1-51 | With forward power decaying slowly after the unkey (reference model), host A's `RESTART` while keyed is accepted: a repeat from A during the wait for RF gone gets status 1, a repeat after the reply gets the stored status 0 reply; a `RESTART` from host B during the wait gets status 1, and B's stored reply of an earlier request is unchanged. With forward power held above `P_rf_off` for `t_reset_wait`, A gets status 59, and both A's repeat and B's retried `RESTART` are answered with status 59; no reset follows (A1.4, A1.9; 0022 §87 item 3). |
 | T-A1-52 | A foreign-image `UPDATE_BEGIN`, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY` while armed, and while keyed, get status 50 and leave `TX_STATE` and `TX_ARM_STATE` unchanged; during another firmware update they get status 58 (A1.8a item 6). |
