@@ -449,3 +449,15 @@ fn proposed_0102_tlm_pa_temp_valid_from_the_raw_word() {
         }
     }
 }
+
+#[test]
+fn arm_during_a_commanded_reset_gets_maintenance_a1_9() {
+    // spec 976e69e1 (T-A1-49): from a commanded reset's acceptance until the reset or its 59, an arm gets MAINTENANCE
+    let mut b = B::armed();
+    b.w(&[(reg::TX_ARM, 0)]); // disarmed
+    b.r.reset_pending = true;
+    let st = b.arm();
+    assert_eq!((st & 0xF, st >> 8 & 0xFF), (0, arm::MAINTENANCE as u32));
+    b.r.reset_pending = false;
+    assert_eq!(b.arm() & 0xF, 1);
+}

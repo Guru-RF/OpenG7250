@@ -300,6 +300,7 @@ impl Mgmt {
             let late = now >= p.since + crate::rfpath::T_RESET_WAIT_US;
             if gone || late {
                 self.pending_reset = None;
+                r.reset_pending = false; // the reset now, or its refusal with 59 (then the fault rejects an arm)
                 let rx = Rx { src: p.src, local_port: p.local_port, to_ip: p.to_ip, data: &p.data };
                 if gone {
                     self.send(r, &rx, st::OK, &[], true, p.cmd, out);
@@ -944,6 +945,7 @@ impl Mgmt {
         };
         if status == st::OK && (r.rf.unkey_at.is_some() || r.tx.keyed) {
             if let Some(a) = commanded {
+                r.reset_pending = true; // an arm meanwhile: MAINTENANCE (A1.9, B10.2 item 3; spec 976e69e1)
                 self.pending_reset = Some(PendingReset { src: rx.src, local_port: rx.local_port, to_ip: rx.to_ip,
                                                          data: d.to_vec(), cmd, after: a, since: now });
                 return;

@@ -494,6 +494,9 @@ pub struct Radio {
     pub persistent_limits: [u32; 4],
     pub write_rejects: u8,
     pub update_in_progress: bool,
+    /// A1.9 (spec 976e69e1): a commanded reset accepted and waiting for RF gone (mgmt's pending reset); an arm request
+    /// meanwhile gets MAINTENANCE (B10.2 item 3)
+    pub reset_pending: bool,
     pub link_mbit: u16,
     pub stats: HashMap<String, u64>,
     /// the last log line per port and reason (B11.1: once per second), and per foreign DUC I&Q source (B10.7)
@@ -851,6 +854,7 @@ impl Radio {
             persistent_limits: persistent,
             write_rejects: 0,
             update_in_progress: false,
+            reset_pending: false,
             link_mbit: 100,
             stats: HashMap::new(), // GET_STATS lists the names of Table M-6 at 0 without an entry here
             drop_log: HashMap::new(),
@@ -3529,8 +3533,9 @@ impl Radio {
             arm::INHIBITED
         } else if s.s.hp.ptt {
             arm::PTT_ACTIVE
-        } else if self.update_in_progress || self.fw.trial.is_some() {
-            // an update, and an unconfirmed trial boot (A1.8, 0022 §10)
+        } else if self.update_in_progress || self.fw.trial.is_some() || self.reset_pending {
+            // an update, an unconfirmed trial boot (A1.8, 0022 §10), and a commanded reset under way (A1.9, spec
+            // 976e69e1: from its acceptance until the reset or its refusal with 59)
             arm::MAINTENANCE
         } else if self.mode_class == 0 {
             arm::NO_MODE_CLASS
@@ -3819,6 +3824,7 @@ impl Radio {
     /// (0068, 0078; None: not commanded), `cause` what the reset flags say (power-on, software, watchdog).
     pub fn reset(&mut self, cause: &str, reason: Option<&str>) {
         let mut out = Vec::new();
+        self.reset_pending = false;
         self.meas_clear("reset"); // 0105: held in RAM only
         self.meas_set_since_reset = false;
         self.drop_arm(drop::MAINTENANCE, &mut out);
