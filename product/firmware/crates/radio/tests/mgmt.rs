@@ -519,7 +519,9 @@ fn authenticated_with_secret_and_challenge_reaches_the_command() {
 }
 
 #[test]
-fn first_secret_window() {
+fn first_secret_window_t_a1_16() {
+    // T-A1-16 (A1.10): the window closes 300 s after network up; a restart inside it opens it again
+    // for 300 s.
     let mut s = Server::new();
     assert_eq!(s.window(0, false), (false, 0)); // network not up yet
     s.network_up(1000);
@@ -530,6 +532,12 @@ fn first_secret_window() {
     let mut w = World::new();
     let p = w.call(&mut s, HOST, &req(1, Command::Identify, &[]), 61_000).unwrap().2;
     assert_eq!(Identify::decode(&p).unwrap().window, (true, 240));
+    // A restart at 100 s (inside the window): a new server, network up again at its 2 s.
+    let mut s = Server::new();
+    s.network_up(2_000);
+    assert_eq!(s.window(2_000, false), (true, 300), "open again for 300 s");
+    assert_eq!(s.window(2_000 + FIRST_SECRET_WINDOW_MS - 1, false), (true, 1));
+    assert_eq!(s.window(2_000 + FIRST_SECRET_WINDOW_MS, false), (false, 0), "closed 300 s after this start's network up");
 }
 
 #[test]
@@ -603,7 +611,8 @@ fn write_session_one_holder_restart_exempt() {
 }
 
 #[test]
-fn change_secret_unmasks_with_the_request_challenge() {
+fn change_secret_unmasks_with_the_request_challenge_t_a1_22() {
+    // T-A1-22: the server stores the new secret (Effect::SetSecret), unmasked with the request's challenge.
     use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
     let mut w = World::new();
@@ -1086,9 +1095,16 @@ fn read_log_flag_bit_1_on_every_page_but_the_last_t_a1_97() {
     let p = w.call(&mut s, HOST, &req(200, Command::ReadLog, &first.to_be_bytes()), 2_000).unwrap().2;
     assert_eq!(mgmt::payload::log_entries(&p).count(), 1);
     assert_eq!(w.flags & mgmt::FLAG_MORE, 0);
-    // Every other reply has it clear.
-    w.call(&mut s, HOST, &req(201, Command::Identify, &[]), 2_000).unwrap();
-    assert_eq!(w.flags & mgmt::FLAG_MORE, 0);
+    // Every other reply has it clear: reads, a challenge, an error reply, an authenticated write.
+    for (i, c) in [Command::Identify, Command::GetStats, Command::GetConfig, Command::UpdateStatus, Command::GetChallenge, Command::ClearLog].into_iter().enumerate() {
+        w.flags = 0xFF;
+        w.call(&mut s, HOST, &req(201 + i as u32, c, &[]), 2_100 + 100 * i as u64).unwrap();
+        assert_eq!(w.flags & mgmt::FLAG_MORE, 0, "{c:?}");
+    }
+    w.secret = Some([7; 32]);
+    w.flags = 0xFF;
+    assert_eq!(authed(&mut w, &mut s, HOST, 300, Command::ClearLog, &[], 3_000).0, Status::Ok);
+    assert_eq!(w.flags & mgmt::FLAG_MORE, 0, "an authenticated write");
 }
 
 #[test]
@@ -1119,6 +1135,26 @@ fn an_address_change_ends_the_write_session_and_drops_the_challenges_t_a1_98() {
     assert_eq!(authed(&mut w, &mut s, HOST, 70, Command::ClearLog, &[], 0).0, Status::Ok);
     w.own = [192, 168, 1, 30];
     assert_eq!(authed(&mut w, &mut s, HOST, 80, Command::EndWriteSession, &[], 1_000).0, Status::Ok);
+    // The former holder: its challenge from before the change gets 33, a new one is accepted and
+    // opens a new session (another host then gets 35).
+    let mut s = Server::new();
+    w.own = OWN;
+    assert_eq!(authed(&mut w, &mut s, HOST, 90, Command::ClearLog, &[], 0).0, Status::Ok);
+    let old: [u8; 16] = w.call(&mut s, HOST, &req(92, Command::GetChallenge, &[]), 500).unwrap().2.try_into().unwrap();
+    w.own = [192, 168, 1, 30];
+    assert_eq!(w.call(&mut s, HOST, &signed(93, Command::ClearLog, &[], &[7; 32], &old), 1_000).unwrap().1, Status::AuthFailed, "the old challenge");
+    assert_eq!(authed(&mut w, &mut s, HOST, 100, Command::ClearLog, &[], 2_000).0, Status::Ok, "a new challenge");
+    assert_eq!(authed(&mut w, &mut s, other, 110, Command::ClearLog, &[], 2_500).0, Status::Busy, "the new session is the former holder's");
+    // A renewal with the same address: the challenge and the stored reply stay.
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(120, Command::GetChallenge, &[]), 3_000).unwrap().2.try_into().unwrap();
+    let _ = w.call(&mut s, HOST, &req(121, Command::Identify, &[]), 3_100).unwrap();
+    let d = signed(122, Command::ClearLog, &[], &[7; 32], &ch);
+    assert_eq!(w.call(&mut s, HOST, &d, 3_200).unwrap().1, Status::Ok, "the challenge kept");
+    s.reply_sent(HOST, 3_200);
+    let _ = w.call(&mut s, other, &req(123, Command::Identify, &[]), 3_300).unwrap();
+    let repeats = s.stats.mgmt_repeats;
+    assert_eq!(w.call(&mut s, HOST, &d, 3_400).unwrap().1, Status::Ok);
+    assert_eq!(s.stats.mgmt_repeats, repeats + 1, "the stored reply kept");
 }
 
 #[test]
@@ -2520,14 +2556,21 @@ fn a_repeat_answered_from_the_stored_reply_does_not_refresh_the_write_session_t_
     let b_host = ([192, 168, 1, 9], 40_000);
     let ch = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2;
     let ch: [u8; 16] = ch.try_into().unwrap();
+    // The row's request: an authenticated SET_CONFIG, executed once.
+    use g7250_proto::mgmt::payload::Config;
+    let mut cb = [0u8; 256];
+    let cn = Config { max_tx_time_ms: Some(60_000), ..Default::default() }.encode(&mut cb).unwrap();
     let mut b = [0u8; 1000];
-    let n = mgmt::build_request(&mut b, 2, Command::ClearLog, &[], Some((&[7; 32], &ch))).unwrap();
+    let n = mgmt::build_request(&mut b, 2, Command::SetConfig, &cb[..cn], Some((&[7; 32], &ch))).unwrap();
+    let _ = s.take_effects();
     let first = w.call(&mut s, HOST, &b[..n], 1).unwrap();
     assert_eq!(first.1, Status::Ok);
+    assert!(s.take_effects().iter().any(|e| matches!(e, Effect::SetConfig(..))), "executed");
     s.reply_sent(HOST, 1);
     let again = w.call(&mut s, HOST, &b[..n], 4_000).unwrap();
     assert_eq!((again.0, again.1, &again.2), (first.0, first.1, &first.2), "the stored reply");
     assert_eq!(s.stats.mgmt_repeats, 1);
+    assert!(s.take_effects().is_empty(), "the repeat is not executed again");
     s.reply_sent(HOST, 4_000);
     assert_eq!(authed(&mut w, &mut s, b_host, 30, Command::ClearLog, &[], 59_990).0, Status::Busy, "35 before 60 s");
     assert_eq!(authed(&mut w, &mut s, b_host, 40, Command::ClearLog, &[], 60_000).0, Status::Ok, "60 s from 1, not from 4 000");
@@ -2554,6 +2597,9 @@ fn the_write_session_is_kept_only_by_a_verified_request_of_the_holder_and_end_wr
     let mut bb = [0u8; 1000];
     let n = mgmt::build_request(&mut bb, 23, Command::ClearLog, &[], Some((&[8; 32], &ch))).unwrap();
     assert_eq!(w.call(&mut s, HOST, &bb[..n], 30_101).unwrap().1, Status::AuthFailed);
+    // Other unauthenticated requests: GET_STATS, and a write without a trailer (32).
+    let _ = w.call(&mut s, HOST, &req(24, Command::GetStats, &[]), 30_200);
+    assert_eq!(w.call(&mut s, HOST, &req(25, Command::ClearLog, &[]), 30_300).unwrap().1, Status::AuthRequired);
     assert_eq!(authed(&mut w, &mut s, b_host, 30, Command::ClearLog, &[], 60_001).0, Status::Ok, "idle for 60 s since 1");
     // (c): an invalid SET_CONFIG of the holder gets 48 and holds the session; END_WRITE_SESSION frees it.
     let mut s = Server::new();
@@ -2598,6 +2644,10 @@ fn with_no_secret_every_authenticated_command_gets_32_or_17_never_runs_and_the_f
             // build whose board does not drive the outputs (this World's, rf_on false).
             let rf_path_16 = c == Command::RfPathTest && st == Status::UnknownCommand;
             assert!(matches!(st, Status::AuthRequired | Status::Malformed) || release_16 || rf_path_16,"{c:?} trailer {}: {st:?}", trailer.is_some());
+            // An empty payload is well formed for these (Table M-1): 32, never 17.
+            if [Command::EndWriteSession, Command::FactoryReset, Command::Restart, Command::ClearLog, Command::UpdateVerify, Command::UpdateAbort, Command::Rollback, Command::ClearCalibration].contains(&c) {
+                assert_eq!(st, Status::AuthRequired, "{c:?} trailer {}", trailer.is_some());
+            }
             thirty_twos += (st == Status::AuthRequired) as u32;
             assert!(s.take_effects().is_empty(), "{c:?}: not executed");
             id += 1;
@@ -2607,6 +2657,22 @@ fn with_no_secret_every_authenticated_command_gets_32_or_17_never_runs_and_the_f
     assert!(thirty_twos > 0);
     assert_eq!(s.stats.mgmt_auth_failures, 0, "a 32 is no authentication failure");
     assert_eq!(w.call(&mut s, HOST, &req(id, Command::SetFirstSecret, &[7; 32]), t).unwrap().1, Status::Ok, "the window is still open");
+    // The retransmission of a FACTORY_RESET that arrives after its reset (a new server, no secret):
+    // 32, not executed, counted in mg_auth_required.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    let d = signed(2, Command::FactoryReset, &[], &[7; 32], &ch);
+    assert_eq!(w.call(&mut s, HOST, &d, 10).unwrap().1, Status::Ok);
+    assert!(s.take_effects().iter().any(|e| matches!(e, Effect::FactoryReset)));
+    let mut s = Server::new();
+    w.secret = None;
+    s.network_up(0);
+    let before = s.stats.mg_auth_required;
+    assert_eq!(w.call(&mut s, HOST, &d, 500).unwrap().1, Status::AuthRequired, "the retransmission after the reset");
+    assert!(s.take_effects().is_empty(), "not executed");
+    assert_eq!(s.stats.mg_auth_required, before + 1);
 }
 
 /// One authenticated request signed with challenge `ch` and key `key`.
@@ -2639,6 +2705,9 @@ fn challenges_are_per_host_and_once_a_replay_after_5_s_fails_and_a_failure_is_lo
     let repeats = s.stats.mgmt_repeats;
     assert_eq!(w.call(&mut s, a, &req_a, 3_000).unwrap().1, Status::Ok);
     assert_eq!(s.stats.mgmt_repeats, repeats + 1, "answered from the store");
+    // 4 999 ms after the reply: still the stored reply.
+    assert_eq!(w.call(&mut s, a, &req_a, 5_019).unwrap().1, Status::Ok);
+    assert_eq!(s.stats.mgmt_repeats, repeats + 2, "4 999 ms: answered from the store");
     let fails = s.stats.mgmt_auth_failures;
     assert_eq!(w.call(&mut s, a, &req_a, 5_021).unwrap().1, Status::AuthFailed, "a replay after 5 s");
     assert_eq!(s.stats.mgmt_auth_failures, fails + 1);

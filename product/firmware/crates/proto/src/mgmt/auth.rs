@@ -94,6 +94,21 @@ mod tests {
     }
 
     #[test]
+    fn change_secret_mask_is_the_table_m1_formula_t_a1_22() {
+        // T-A1-22, Table M-1: new XOR HMAC-SHA256(old, "G7NS" ‖ challenge). The expected bytes
+        // were computed outside this crate (Python hmac/hashlib) for old [7; 32], challenge
+        // 00 11 22 .. ff and new 00 01 .. 1f.
+        let old = [7u8; 32];
+        let c: [u8; 16] = core::array::from_fn(|i| (i as u8).wrapping_mul(0x11));
+        let new: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let want = [
+            0xca, 0x7e, 0xf5, 0xd6, 0x22, 0x4a, 0x22, 0x39, 0x20, 0x16, 0xbc, 0x1f, 0xf8, 0x63, 0xad, 0x27,
+            0xff, 0x30, 0xa3, 0x24, 0xf5, 0xc9, 0xe4, 0x92, 0x78, 0xb5, 0x2f, 0x2a, 0x87, 0xea, 0xdf, 0xbe,
+        ];
+        assert_eq!(change_secret_mask(&old, &c, &new), want);
+    }
+
+    #[test]
     fn sha256_abc() {
         assert_eq!(sha256(b"abc")[..4], [0xba, 0x78, 0x16, 0xbf]);
     }
