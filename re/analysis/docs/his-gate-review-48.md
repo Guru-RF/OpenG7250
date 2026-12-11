@@ -86,3 +86,32 @@ NOT (no transmit on USART2) already covers the case without a stock timing.
 - What may pass is listed under Q2, through emu's HIS 15 and HIS 90 change and the
   gate.
 - A diff check of the edited draft is enough.
+
+## Diff check (emu's edit, same day)
+
+I diffed emu's edited file, copied to
+`.work/clean-room/r48/v201-bootloader-findings-v2.md`, against the reviewed copy.
+Emu's own base copy (`v201-findings-r48.md`) is byte-identical to the reviewed
+copy.
+
+- Every changed line is C1 to C5 or the status line. Nothing else changed.
+  - **C1:** answer 3 is now "probably still holds (PROBABLE: Control side FACT,
+    Main-side a and b HYPOTHESIS)".
+  - **C2:** condition (d) is added as asked, and "three" is now "four".
+  - **C3:** the head link is the Control's USART2 on PD5/PD6, AF7. The pin setup,
+    de-initialisation and the update's handle are cited from the V2.0.1 control
+    image, and emu checked them in the disassembly. This matches HIS 70 (USART2
+    PD5/PD6 AF7 on both MCUs, VERIFIED). The baud is now on the C3 line, RE-side.
+  - **C4:** the heading now reads "the V2.0.1 pack's images", and the bootloaders
+    are noted as not covered.
+  - **C5:** the static-search limit is stated.
+- C3's consequence for HIS 15: on V2.0.1 the vendor update reaches the Main over
+  the CTRL link. That is HIS 15 transport candidate 1, HIGH for the Control side
+  (rests on disassembly). The Main side stays HYPOTHESIS: whether the Main
+  bootloader takes the image on its USART2, and where the pulsed line ends. HIS 70
+  rules 1 and 2 (silent, idle link) are now also recovery-path rules. The HIS
+  change may say so without the stock timing.
+
+**Diff check: CLEARED.** The findings may go to the coordinator and ON8ST, with the
+protocol details kept RE-side as listed under Q2. The HIS 15 and HIS 90 change
+comes to the gate as its own review.
