@@ -847,6 +847,41 @@ fn calibration_add_keeps_the_others_and_restore_brings_the_set_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Release notes 5.2 and 5.4 (A1.12 item 2): an owner reads the set to a file before a return
+/// to stock, which loses it, and writes it back from that file after the re-install. The set
+/// comes back byte for byte, and reading it again gives the same file.
+#[test]
+fn a_saved_set_survives_a_return_to_stock() {
+    let (addr, st) = start(State { secret: Some(OLD), ..Default::default() });
+    let entries = [("P-RF-2".to_string(), vec![0, 10]), ("P-SEN-1".to_string(), vec![1, 2])];
+    writes::set_calibration(&mut client(), addr, &secret(OLD), 1_795_305_600, "unit 7, bench 2026-12-11", &entries).unwrap();
+    let original = st.lock().unwrap().calibration.clone().unwrap();
+    let dir = std::env::temp_dir().join(format!("g7250ctl-calstock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("secret");
+    std::fs::write(&key, "11".repeat(32)).unwrap();
+    let f = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(args).output().unwrap();
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let a = addr.to_string();
+    let (code, text) = run(&["calibration", "save", &a, "--out", &f("keep.txt")]);
+    assert_eq!(code, Some(0), "{text}");
+    // The return to stock and the re-install of r1.0: the set is gone.
+    st.lock().unwrap().calibration = None;
+    let (code, text) = run(&["calibration", "restore", &a, "--secret-file", key.to_str().unwrap(), "--from", &f("keep.txt"), "--backup", &f("before.txt")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(st.lock().unwrap().calibration.as_ref(), Some(&original), "the set is back, byte for byte");
+    let before = g7250ctl::calset::parse_backup(&std::fs::read_to_string(f("before.txt")).unwrap()).unwrap();
+    assert!(before.is_none(), "the backup holds the empty set the restore replaced");
+    let (code, text) = run(&["calibration", "save", &a, "--out", &f("again.txt")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(std::fs::read_to_string(f("again.txt")).unwrap(), std::fs::read_to_string(f("keep.txt")).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every place a secret could leak through output: stdout and stderr of each command that takes
 /// one, in text and JSON, the error paths included. No 8-byte run of any secret involved may
 /// appear, as hex in either case or as raw bytes.
