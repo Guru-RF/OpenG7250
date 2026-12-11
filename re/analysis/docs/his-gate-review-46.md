@@ -51,3 +51,21 @@ only.
 
 **Not cleared as is: L1 must change, L2 should.** Everything else passes as
 written. A diff check of the edited pages is enough.
+
+## Diff check of the edits, 1de3e12..0089d31 and 929cd67..d512c0b
+
+One commit on each branch, with the on8st noreply address as author and
+committer, each changing 3 files (+7 −7). The same edits are on both
+branches.
+
+- **L1:** IF2's "Carries" now reads "display and keys; the vendor's update
+  runs through the control unit (its public update guide); OpenG7250 leaves
+  this link untouched". That is HIS 15's documented path and HIS 70's rule.
+  EXT1 in both drawings says "vendor update" in place of "first-install".
+- **L2:** IF7 is now "processor and debug console". HW5 is "Debug UART" in
+  both drawings, and the alt text says "a debug UART".
+
+`git grep` on both commits finds no "serial port" and no "first install"
+left under site/. Nothing else changed.
+
+**openg7250-website 0089d31 and d512c0b: CLEARED.**
