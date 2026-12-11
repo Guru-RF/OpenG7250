@@ -759,6 +759,30 @@ fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1
     assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
 }
 
+/// T-A1-30: a C-3 change while armed and keyed unkeys and drops the arm, applies the limit and
+/// then replies: the key path and the persistent limit registers get the new configuration
+/// before the management reply's send.
+#[test]
+fn a_c3_change_applies_its_limits_before_the_reply_t_a1_30() {
+    let net = board_code("app/src/net.rs");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,Instant::now().as_millis());").expect("the unkey before flash work");
+    let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
+    for call in [
+        "p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));",
+        "p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config,flag));",
+        "p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(&mgmt.config,flag));",
+        "p2.regs.set_persistent_tx_time(g7250_radio::record::max_tx_time_ms(&mgmt.config));",
+        "p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config));",
+    ] {
+        // Once at start-up, once for a management request.
+        assert_eq!(run.matches(call).count(), 2, "{call} twice in run");
+        let at = disarmed + run[disarmed..].find(call).expect("after the unkey");
+        assert!(at < reply, "{call} before the reply");
+        assert!(!run[reply..].contains(call), "{call} not again after the reply");
+    }
+}
+
 /// B2.3-ad: the update trial's limit and the stager's abandonment are looked at in the pass before
 /// the management socket is read, so a queued request never comes before them.
 #[test]

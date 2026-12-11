@@ -1548,6 +1548,21 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // Every compaction of this request (a store write, UPDATE_BEGIN's room), with
                     // its cause (0104 point 2).
                     log_compactions(mgmt, server);
+                    // The new limits reach the key path before the reply (T-A1-30: "applies
+                    // the limit and then replies"; A1.6, A1.9).
+                    // A SET_CONFIG or FACTORY_RESET may have changed the region (A1.6 C-6).
+                    p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
+                    // 0084 (a); under the measurement flag 50 MHz is not closed for its 0 W (0128).
+                    let flag = p2.key.measurement();
+                    p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config, flag));
+                    // With the measurement flag's cap in force: a configuration write under the flag keeps it
+                    // (0105 item 4; key_band_limits).
+                    p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(&mgmt.config, flag));
+                    p2.regs.set_persistent_tx_time(g7250_radio::record::max_tx_time_ms(&mgmt.config)); // C-3 tag 7 (A3.4 rule 2)
+                    p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config)); // C-3 tag 8 (A3.4 rule 2; 0118)
+                    // 0105: the measurement flag of this request, in a measurement build only.
+                    #[cfg(feature = "measurement")]
+                    crate::measurement::sync(p2, server, &mgmt.config);
                     p2.sync_faults(&mut chip, Instant::now().as_millis());
                     // T-A1-38: the pushes of an unkey (TX_STATE, TX_ARM_STATE) leave before the
                     // reply; one still within B9.4's 1 ms of the last event packet goes after it.
@@ -1564,19 +1579,6 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // The repeat window counts from the reply, after the flash work (0069).
                         server.reply_sent((d.src_ip, d.src_port), Instant::now().as_millis());
                     }
-                    // A SET_CONFIG or FACTORY_RESET may have changed the region (A1.6 C-6).
-                    p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
-                    // 0084 (a); under the measurement flag 50 MHz is not closed for its 0 W (0128).
-                    let flag = p2.key.measurement();
-                    p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config, flag));
-                    // With the measurement flag's cap in force: a configuration write under the flag keeps it
-                    // (0105 item 4; key_band_limits).
-                    p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(&mgmt.config, flag));
-                    p2.regs.set_persistent_tx_time(g7250_radio::record::max_tx_time_ms(&mgmt.config)); // C-3 tag 7 (A3.4 rule 2)
-                    p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config)); // C-3 tag 8 (A3.4 rule 2; 0118)
-                    // 0105: the measurement flag of this request, in a measurement build only.
-                    #[cfg(feature = "measurement")]
-                    crate::measurement::sync(p2, server, &mgmt.config);
                     for e in after {
                         match e {
                             Later::ApplyNetwork => {
