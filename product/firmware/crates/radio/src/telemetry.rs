@@ -797,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn status_every_50_ms_from_the_session_start_b9_4() {
+    fn status_every_50_ms_from_the_session_start_b9_4_t_b6_26() {
         let mut c = StatusClock::default();
         c.start(1_000);
         assert!(!c.due(999, false, [0, 0]), "not before the start");

@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn status_is_0x03_for_another_host_or_while_level_2_is_active_t_b3_08_t_b3_28() {
+    fn status_is_0x03_for_another_host_or_while_level_2_is_active() {
         // B3.4 and B3.1 (gap rows B3.1-b, B3.4-c): level 2 active answers 0x03 whoever asks, running or not.
         assert_eq!(reply(&id(), status(false, false))[4], 0x02);
         assert_eq!(reply(&id(), status(true, false))[4], 0x03);

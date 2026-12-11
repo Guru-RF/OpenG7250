@@ -893,6 +893,7 @@ fn a_stop_packet_carrying_another_frequency_is_not_applied_and_the_restart_strea
     r.stream(1);
     r.take_out();
     r.cnc(A, CnC::HighPriority, &hp(false, W2));
+    assert_eq!(r.s.ddc0_word, Some(W1), "the stop packet's W2 is not applied: W1 stays in force");
     r.tick();
     assert!(r.fake.frames.iter().all(|f| f.word == W1), "no frame for the stop packet's W2: {:?}", r.fake.frames);
     r.cnc(A, CnC::HighPriority, &hp(true, W1));

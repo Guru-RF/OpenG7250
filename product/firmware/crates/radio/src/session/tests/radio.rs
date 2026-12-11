@@ -233,9 +233,19 @@ fn two_high_priority_packets_back_to_back_end_or_start_the_session_as_the_last_s
                 s.on_cnc(A, CnC::HighPriority, &hp(true), 5, true);
                 assert!(s.running());
             }
-            s.on_cnc(A, CnC::HighPriority, &hp(first), 10, true);
-            s.on_cnc(A, CnC::HighPriority, &hp(last), 10, true);
-            assert_eq!(s.running(), last, "running before {running_before}: run {} then {}", first as u8, last as u8);
+            let e1 = s.on_cnc(A, CnC::HighPriority, &hp(first), 10, true);
+            let e2 = s.on_cnc(A, CnC::HighPriority, &hp(last), 10, true);
+            let case = format!("running before {running_before}: run {} then {}", first as u8, last as u8);
+            // Each packet's own event: a lost first packet would leave one out.
+            let started = |e: &[Event]| matches!(e, [Event::Started { owner: A, .. }]);
+            let ended = |e: &[Event]| matches!(e, [Event::Ended { owner: A, .. }]);
+            match (running_before, first) {
+                (false, true) => assert!(started(&e1) && ended(&e2), "{case}: {e1:?} {e2:?}"),
+                (true, true) => assert!(e1.is_empty() && ended(&e2), "{case}: {e1:?} {e2:?}"),
+                (false, false) => assert!(e1.is_empty() && started(&e2), "{case}: {e1:?} {e2:?}"),
+                (true, false) => assert!(ended(&e1) && started(&e2), "{case}: {e1:?} {e2:?}"),
+            }
+            assert_eq!(s.running(), last, "{case}");
         }
     }
 }

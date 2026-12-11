@@ -268,6 +268,19 @@ fn only_the_session_start_the_first_general_and_the_catch_up_touch_the_unasked_r
     calls.sort();
     calls.dedup();
     assert_eq!(calls, ["catch_up", "mark_due", "pending", "session_started", "tick"], "the unasked record's callers");
+    // fw-m2's U1: the call sites, not only the names. session_started once, in the Started arm;
+    // mark_due twice: behind the start's General check and in the first-General block; none in
+    // the register (7250) path, where a CAP_REQUEST is answered.
+    assert_eq!(p2.matches("self.unasked.session_started();").count(), 1);
+    assert_eq!(p2.matches("self.unasked.mark_due();").count(), 2);
+    // From the arm's own brace (the pattern's braces come first).
+    let arm = "Event::Started{owner,restart,takeover,same_host}=>{";
+    let started = block_at(&p2, p2.find(arm).expect("the Started arm") + arm.len() - 1);
+    assert!(started.contains("self.unasked.session_started();"), "session_started in the Started arm");
+    assert!(started.contains("ifself.session.general.is_some(){self.unasked.mark_due();}"), "mark_due behind the start's General check");
+    let first_general = block_at(&p2, p2.find("iffirst_general&&letSome(g)=self.session.general{").expect("the first-General block"));
+    assert!(first_general.contains("self.unasked.mark_due();"), "mark_due in the first-General block");
+    assert!(!fn_body(&p2, "pubfnregister_packet(").contains("unasked"), "none in the 7250 register path");
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
         if code.contains("unasked") && path.contains("board/") {

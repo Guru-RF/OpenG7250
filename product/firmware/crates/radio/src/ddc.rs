@@ -966,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn packet_layout_table_b6_1() {
+    fn packet_layout_table_b6_1_t_b6_20() {
         let mut p = Packer::new();
         for k in 0..SAMPLES as i32 - 1 {
             assert!(p.push(k, -k, 7).is_none());

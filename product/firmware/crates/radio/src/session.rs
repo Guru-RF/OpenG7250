@@ -1212,7 +1212,7 @@ mod tests {
     }
 
     #[test]
-    fn run_starts_stop_ends_and_short_packets_are_discarded() {
+    fn run_starts_stop_ends_and_short_packets_are_discarded_t_b3_08_t_b3_28() {
         let mut s = Session::new();
         assert!(s.on_cnc(A, CnC::HighPriority, &hp(true)[..1443], 0, true).is_empty());
         assert_eq!(s.short_discarded, 1);
