@@ -617,6 +617,7 @@ NEEDS_ADD = {
     "T-B3-36": ["net.endpoint", "flash.log", "time.advance"],  # the emulator's way (EmuState); emu builds no state.dump
     **{t: ["power.cycle"] for t in ("T-A1-36", "T-A1-41", "T-A1-49", "T-A1-51")},  # the fault cleared at the end
     "T-A1-37": ["time.advance", "power.cycle"],
+    "T-A1-35": ["power.cycle", "net.endpoint"],  # a lease after a power cycle in DHCP mode; the address read again
     "T-B8-18": ["pa.observe", "power.cycle"],  # the cap at P_swr (pa.observe cap_mw); normal sensors and a power cycle after  # the 10 min by time.advance; the fault cleared at the end
     "T-A3-80": ["hw.trace", "rf_off.fail"],  # bias DAC and PB14 order from hw.trace; the failing RF off (emu, 10 Dec)
     "T-B11-18": ["rx.overrun", "rx.late"],  # the two forced losses (emu, 10 Dec)

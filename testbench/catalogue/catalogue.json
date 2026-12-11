@@ -725,7 +725,9 @@
    ],
    "needs": [
     "sensor.set",
-    "dhcp.server"
+    "dhcp.server",
+    "power.cycle",
+    "net.endpoint"
    ],
    "pending": [
     "P-RF-3"
