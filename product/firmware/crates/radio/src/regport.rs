@@ -233,6 +233,17 @@ mod tests {
     }
 
     #[test]
+    fn a_non_owners_write_is_answered_not_owner_to_the_writer_t_b8_06() {
+        // T-B8-06 (B5.5): while A's session runs, B's write (other than CAP_REQUEST) is answered
+        // NOT_OWNER to B itself, on the non-owner counter; no takeover, no watchdog feed.
+        let mut r = Radio::new();
+        r.start_a(0);
+        let (owner, dest) = r.register(B, &[(TX_ARM_STATE, 1)], 100);
+        assert_eq!((owner, dest), (Some(false), Dest::Other(B)), "to the writer");
+        assert_eq!(r.session.owner(), Some(A), "no takeover");
+    }
+
+    #[test]
     fn a_request_only_packet_without_a_session_starts_none_and_is_answered_to_its_source_t_b4_04() {
         let mut r = Radio::new();
         let (owner, dest) = r.register(B, &[(CAP_REQUEST, 1)], 100);

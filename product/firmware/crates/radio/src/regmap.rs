@@ -1253,6 +1253,96 @@ mod tests {
         assert_eq!(a.pairs.as_slice(), &[(ANT_SELECT, 2)]);
     }
 
+    /// An armed owner, a board that keys when asked, and a tune started (the tune keys): the
+    /// rig of the B7-B11 pass's keyed and armed rows.
+    fn armed_and_keyed() -> (RegMap, TxCore, KeyPath) {
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut KeysRf);
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 0);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed: {:?}", a.pairs);
+        (m, tx, path)
+    }
+
+    struct KeysRf;
+    impl g7250_safety::tx::RfActuator for KeysRf {
+        fn unkey(&mut self) {}
+    }
+    impl Keyer for KeysRf {
+        fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+            true
+        }
+        fn cw_element(&mut self, _on: bool) {}
+        fn atu_step(&mut self, _now: u64) -> Option<bool> {
+            None
+        }
+    }
+
+    fn send_as(m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, owner: bool, p: &[Pair], now: u64) -> Answer {
+        let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let mut rf = KeysRf;
+        let mut c = WriteCtx { from_owner: owner, busy: false, tx, rf: &mut rf, arm, key, path, now };
+        m.handle(&packet(p), &mut c)
+    }
+
+    #[test]
+    fn a_cap_request_from_another_host_leaves_the_owners_arm_t_b4_05() {
+        // T-B4-05 (B4): A armed; B's CAP_REQUEST is answered (the record) and A's arm and
+        // TX_ARM_STATE stay as they were.
+        let (mut m, mut tx, mut path) = armed_and_keyed();
+        let before = tx.arm_state_reg();
+        let a = send_as(&mut m, &mut tx, &mut path, false, &[(CAP_REQUEST, 1)], 100);
+        assert!(a.record_sent, "B gets the record");
+        assert_eq!((tx.state(), tx.arm_state_reg()), (tx::ArmState::Armed, before), "A's arm undisturbed");
+    }
+
+    #[test]
+    fn a_non_owners_tx_arm_is_not_owner_and_leaves_the_owners_arm_state_and_last_reason_t_b8_09() {
+        // T-B8-09 (B8): the owner's failed arm (a wrong token) is reported in TX_ARM_STATE only; a
+        // non-owner's TX_ARM then gets WRITE_STATUS NOT_OWNER and leaves TX_ARM_STATE, its last
+        // reject reason included, as it was; so does a non-owner's TX_ARM while the owner is armed.
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        let wrong = tx.token() ^ tx::ARM_MAGIC ^ 1;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, wrong)], 0);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "an owner's failed arm: TX_ARM_STATE only: {:?}", a.pairs);
+        let failed = tx.arm_state_reg();
+        assert_ne!((failed >> 8) & 0xFF, 0, "a reject reason");
+        let right = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, false, &[(TX_ARM, right)], 10);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::NotOwner as u32));
+        assert_eq!(tx.arm_state_reg(), failed, "TX_ARM_STATE and its last reason unchanged");
+        let (mut m, mut tx, mut path) = armed_and_keyed();
+        let armed = tx.arm_state_reg();
+        let a = send_as(&mut m, &mut tx, &mut path, false, &[(TX_ARM, 0)], 10);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::NotOwner as u32));
+        assert_eq!((tx.state(), tx.arm_state_reg()), (tx::ArmState::Armed, armed));
+    }
+
+    #[test]
+    fn writing_0_to_limit_fwd_power_while_keyed_does_not_stop_rf_t_b8_20() {
+        // T-B8-20 (B8.6): keyed (a tune), 10 000 mW then 0 written to LIMIT_FWD_POWER: the answer
+        // carries the limit in force and RF is not stopped.
+        let (mut m, mut tx, mut path) = armed_and_keyed();
+        m.set_persistent_fwd_power([100_000u32; record::TX_BANDS.len()]);
+        let _ = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 10);
+        assert!(path.keyed().is_some(), "the tune keys");
+        let _ = send_as(&mut m, &mut tx, &mut path, true, &[(LIMIT_FWD_POWER, 10_000)], 20);
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(LIMIT_FWD_POWER, 0)], 30);
+        assert!(a.pairs.iter().any(|p| p.0 == LIMIT_FWD_POWER), "answered: {:?}", a.pairs);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert!(path.keyed().is_some(), "RF not stopped");
+    }
+
     #[test]
     fn limit_fwd_power_is_checked_against_the_loosest_band_and_answered_for_duc0s_band_0118_t_a3_78() {
         // 0118 (a), T-A3-78: C-3 at 50 W on 14 MHz, 100 W on every other band (50 MHz 0 W, its

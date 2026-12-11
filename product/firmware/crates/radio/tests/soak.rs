@@ -475,3 +475,41 @@ fn a_flood_from_another_host_to_every_port_moves_the_session_watchdog_not_by_a_m
     assert_eq!(r.regs.keyed_timeout_ms, 500, "a non-owner's KEYED_TIMEOUT write changes nothing");
     assert_eq!((r.rf.keys, r.tx.state()), (0, ArmState::Disarmed), "a non-owner's arm never takes");
 }
+
+#[test]
+fn a_truncated_high_priority_packet_with_ptt_set_does_not_key_an_armed_radio_t_b11_02() {
+    // T-B11-02 (B11.3): with a calibrated core (a complete Measured, as the regmap tests build it;
+    // no new seam) armed and a board that keys when asked, a High Priority packet cut short with
+    // PTT set does not key; the same edge at full length does (the control).
+    let complete = g7250_safety::tx::Measured {
+        bias_words: Some([0, 0, 0]),
+        drive_map: Some(()),
+        power_detector: Some(()),
+        swr_limits: Some(()),
+        temperature: Some(()),
+        supply: Some(()),
+        rf_off: Some(()),
+        tr_timing: Some(()),
+        underrun_ms: Some(50),
+        reset_ram_kept: Some(()),
+        atu: None,
+    };
+    let o = HOSTS[0];
+    let mut r = Radio::new();
+    r.tx = TxCore::new(1, &complete);
+    r.cnc(o, CnC::General, &general(true), 0);
+    r.cnc(o, CnC::HighPriority, &hp(0, true, false, 0), 1);
+    r.key.pa_enable(true, &mut r.tx, &mut r.rf);
+    let v = r.tx.token() ^ g7250_safety::tx::ARM_MAGIC;
+    let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+    assert_eq!(r.tx.write_tx_arm(v, &a, &mut r.rf), g7250_safety::tx::ArmOutcome::Armed);
+    r.key.arm_confirmed(10);
+    r.cnc(o, CnC::HighPriority, &hp(0, true, false, 0), 20);
+    // PTT set, the packet cut to 10 bytes: discarded whole, no key.
+    r.cnc(o, CnC::HighPriority, &hp(0, true, true, 0)[..10], 30);
+    assert!(r.key.keyed().is_none(), "a truncated packet does not key");
+    assert_eq!(r.tx.state(), ArmState::Armed, "and the arm stands");
+    // Control: the edge at full length keys.
+    r.cnc(o, CnC::HighPriority, &hp(0, true, true, 0), 40);
+    assert!(r.key.keyed().is_some(), "the full packet keys (the control)");
+}
