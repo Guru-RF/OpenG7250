@@ -61,5 +61,11 @@ class PingPong(unittest.TestCase):
         self.assertEqual(t_a2.takeover_notices(got), [4 << 16])
 
 
+class LogFloor(unittest.TestCase):
+    def test_zero_entries_allowed_only_where_locked(self):
+        from testbench.t_a2 import log_floor
+        self.assertEqual((log_floor(True), log_floor(False)), (1, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

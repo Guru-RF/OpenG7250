@@ -764,6 +764,12 @@ def ping_pong_judgement(arms: list, dropped: list) -> list[int]:
     return [i for i, (a, d) in enumerate(zip(arms, dropped)) if a == 1 and not d]
 
 
+def log_floor(unlocked: bool) -> int:
+    """The fewest takeover log entries T-A2-09 accepts: one where arms were taken over (TX unlocked); none where TX is
+    locked (443dcf0c: a locked image accepts no arm, so no takeover of an armed owner is logged)."""
+    return 1 if unlocked else 0
+
+
 @test("T-A2-09", whole=True)
 def t_a2_09(ctx):
     """Two hosts alternating C&C every 50 ms (PING_PONG_TURNS turns): neither can stay armed (each arms at its turn,
@@ -804,8 +810,10 @@ def t_a2_09(ctx):
     turns = PING_PONG_TURNS + 1
     ctx.eq(f"every takeover counted (GET_STATS takeovers + {turns})", None if None in (t0, t1) else t1 - t0, turns)
     most = int(took) + 2  # one entry per started second of the run, its first included
-    ctx.check(f"at most one takeover log entry per second for the pair ({took:.2f} s of radio time: at most {most})",
-              1 <= len(lines) <= most, f"{len(lines)} entries: {lines[:3]}")
+    least = log_floor(unlocked)
+    ctx.check(f"at most one takeover log entry per second for the pair ({took:.2f} s of radio time: at most {most}"
+              + ("" if least else "; 0 allowed where TX is locked: no arm accepted, nothing armed taken over") + ")",
+              least <= len(lines) <= most, f"{len(lines)} entries: {lines[:3]}")
     accepted = sum(1 for x in arms if x == 1)
     if unlocked:
         ctx.check("the arms were accepted at the turns (else nothing to drop)", accepted >= PING_PONG_TURNS // 2,
