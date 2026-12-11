@@ -2046,11 +2046,47 @@ mod tests {
         s.put(Kind::Config, 1, b"c1 again").unwrap();
         let mut s = reopen(s);
         assert_eq!((s.limits(), s.judged()), (lim(50), Judged::Committed));
-        // Loosened back: the store keeps what is written.
+        // Loosened back: the store keeps what is written. A C-1 item with the C-3 write (one
+        // SET_CONFIG with both, T-A1-86): one erase.
+        let e = s.io.erases;
         s.write_limits(Some((Kind::Config, 1, b"c1 new")), lim(80)).unwrap();
+        assert_eq!(s.io.erases - e, 1, "C-1 and C-3 in one SET_CONFIG: one erase");
         let mut s = reopen(s);
         assert_eq!((s.limits(), get(&mut s, Kind::Config).unwrap()), (lim(80), b"c1 new".to_vec()));
         assert!(s.put(Kind::Limits, 1, &lim(1).encode()).is_err(), "never appended");
+    }
+
+    #[test]
+    fn a_cut_boot_counter_or_c1_write_with_c3_never_written_leaves_the_built_in_values_t_a1_86_t_a1_85() {
+        // T-A1-86: a power loss at each word of a boot-counter write or a C-1 write, C-3 never
+        // written: the built-in C-3 values (not lost), also after the start check. T-A1-85: a
+        // configuration write that fails leaves the old configuration to be read back.
+        for (kind, payload) in [(Kind::BootCounter, &8u32.to_le_bytes()[..]), (Kind::Config, &b"c1 new"[..])] {
+            let base = || {
+                let mut s = Store::open(Sim::new(), APP).unwrap();
+                s.put(Kind::Config, 1, b"c1 old").unwrap();
+                s.put(Kind::BootCounter, 1, &7u32.to_le_bytes()).unwrap();
+                s.release()
+            };
+            let mut p = Store::open(base(), APP).unwrap();
+            let w = p.io.programs;
+            p.put(kind, 1, payload).unwrap();
+            let words = p.io.programs - w;
+            assert!(words > 0);
+            for cut in 0..words {
+                let mut s = Store::open(base(), APP).unwrap();
+                s.io.budget = Some(cut);
+                assert!(s.put(kind, 1, payload).is_err(), "{kind:?} cut {cut}");
+                let mut s = reopen(s);
+                assert_eq!(s.limits(), Limits::BUILTIN, "{kind:?} cut {cut}: built-in, not lost");
+                if kind == Kind::Config {
+                    assert_eq!(get(&mut s, Kind::Config).unwrap(), b"c1 old", "cut {cut}: the old configuration read back");
+                }
+                start_check(&mut s);
+                let s = reopen(s);
+                assert_eq!(s.limits(), Limits::BUILTIN, "{kind:?} cut {cut}: after the start check");
+            }
+        }
     }
 
     /// A store with lim(50) committed in generation 1 and config "old".
@@ -2127,6 +2163,17 @@ mod tests {
         let s = Store::open(io, APP).unwrap();
         assert_ne!(s.live_sector(), live);
         assert_eq!((s.limits(), s.judged()), (lim(50), Judged::FailedGeneration), "never the built-in values");
+        // T-A1-87: the commit word and the C-3 record both unreadable, the other sector erased:
+        // C-3 lost (TX closed), never the built-in values.
+        let mut s = Store::open(c3_base(), APP).unwrap();
+        s.erase_stale().unwrap();
+        let live = s.live_sector();
+        let (at_commit, at_c3) = (addr_of(&mut s, live, Kind::Commit), addr_of(&mut s, live, Kind::Limits));
+        let mut io = s.release();
+        spoil(&mut io, at_commit);
+        spoil(&mut io, at_c3);
+        let s = Store::open(io, APP).unwrap();
+        assert_eq!(s.limits(), Limits::LOST, "both unreadable: lost");
         // The begin record unreadable: the commit still makes the generation live.
         let mut s = Store::open(c3_base(), APP).unwrap();
         let at = addr_of_live(&mut s, Kind::Begin);
@@ -2211,6 +2258,16 @@ mod tests {
             reset(&mut s).unwrap();
             let mut s = reopen(s);
             assert_eq!((s.limits(), get(&mut s, Kind::Secret)), (want, None), "lost {lost}");
+            // T-A1-39 (A1.6 "Lost"; 0072): the other items of Table A1-4 restored all the same:
+            // the configuration's other items at their factory values, the boot counter and the
+            // calibration set kept, no old secret in either sector, nothing left to finish.
+            let c = config_at_start(&mut s);
+            let f = Config::factory();
+            assert_eq!(Config { max_tx_time_ms: f.max_tx_time_ms, band_limit: f.band_limit, swr_s2_x100: f.swr_s2_x100, pa_temp_t3: f.pa_temp_t3, ..c }, f, "lost {lost}: the rest factory");
+            assert_eq!(get(&mut s, Kind::BootCounter).unwrap(), 7u32.to_le_bytes());
+            assert_eq!(get(&mut s, Kind::Calibration).unwrap(), [0x3C; 200]);
+            assert!(!holds(&s.io, 0, &OLD) && !holds(&s.io, 1, &OLD), "lost {lost}: no old secret");
+            assert!(!s.wipe_pending().unwrap());
         }
     }
 
