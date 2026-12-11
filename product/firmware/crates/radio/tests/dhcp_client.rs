@@ -26,7 +26,7 @@ fn ll() -> NetConfig {
 }
 
 #[test]
-fn no_server_at_power_on_keeps_trying_with_backoff() {
+fn no_server_at_power_on_keeps_trying_with_backoff_t_a1_66_t_a1_74() {
     let mut c = Client::new(MAC, 100, ll(), None, 0);
     assert_eq!(c.poll(3_999), Action::None);
     let mut sends = vec![];
@@ -195,7 +195,7 @@ fn one_borrow_lasts_at_most_2_s_decision_0041() {
 }
 
 #[test]
-fn the_whole_borrow_close_and_reopen_included_is_at_most_2_s() {
+fn the_whole_borrow_close_and_reopen_included_is_at_most_2_s_t_a1_66() {
     // T-A1-66 (a), 0041: the net loop takes socket 7 at `t0` and sends at once; it polls the
     // client every 2 ms while it borrows (the borrowed path's sleep) and gives the socket back
     // at the first poll that finds the client no longer listening; the reopen then takes at

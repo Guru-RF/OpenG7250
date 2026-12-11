@@ -199,6 +199,25 @@ fn only_the_key_path_calls_the_rf_hooks() {
 }
 
 #[test]
+fn the_ctrl_link_usart_is_never_named_so_the_link_stays_silent_and_idle_his_70() {
+    // [HIS] HIS 70 (decision 0023; ON8ST's V2.0.1 check: the way back to stock needs it): the
+    // Main must not transmit on USART2 (PD5 TX, PD6 RX, AF7, the CTRL cable to the Control) and
+    // must keep PD5 at the idle level or high-impedance. No code of the app, the boot stage or
+    // the crates names USART2, its clock select or its pins, so nothing enables, configures or
+    // writes it, and no pin of the link is taken; PD5 is set only by the safe state's rule (an
+    // input with pull-up, safe_state.rs pd5_is_never_driven_low), which names it as (D, 5).
+    const WORDS: &[&str] = &["USART2", "usart2", "Usart2", "usart234578", "Usart234578", "PD5", "PD6"];
+    let mut seen = 0;
+    for (f, code) in code_lines() {
+        seen += 1;
+        for w in WORDS {
+            assert!(!code.contains(w), "{} names {w}: {code}", f.display());
+        }
+    }
+    assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+}
+
+#[test]
 fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     // docs/tx-lock-audit.md: the RF control pins of [HIS] HIS 85 (ports A, C, D, F, G, H and
     // B14) are written only by board/common/src/safe.rs, at their safe-state levels; the RF
@@ -734,6 +753,22 @@ fn link_local_answers_only_after_its_probe_and_announcements_t_a1_71() {
     let start = run.find("configure(&mutchip,mac,start_cfg,&mutclaim).await").expect("the start-up configure");
     assert!(start < run.find("crate::p2::P2::open(&mutchip)").expect("the first P2 open"));
     assert!(start < run.find("chip.udp_open(SOCK_MGMT,m::PORT)").expect("the first management open"));
+    // fw-m2's N1 on 1264299c: configure is called at start-up and at three more sites (Set IP,
+    // SET_CONFIG's network change, the C-4 fall-back); each of those closes every socket first
+    // and opens P2 and the management port only after configure (with its claim) returns.
+    let sites: Vec<usize> = run.match_indices("configure(&mutchip,mac,").map(|(i, _)| i).collect();
+    assert_eq!(sites.len(), 4, "start-up and three re-addressings");
+    assert_eq!(sites[0], start, "the first is the start-up one");
+    let reopen = "ifcrate::p2::P2::open(&mutchip).is_err()||chip.udp_open(SOCK_MGMT,m::PORT).is_err(){";
+    for (k, &at) in sites.iter().enumerate().skip(1) {
+        let before = &run[sites[k - 1]..at];
+        let close = before.rfind("close_all(&mutchip).await;").expect("close_all before the re-addressing");
+        assert!(!before[close..].contains("P2::open(") && !before[close..].contains("udp_open(SOCK_MGMT,m::PORT)"), "site {k}: nothing reopened between close_all and configure");
+        let end = sites.get(k + 1).copied().unwrap_or(run.len());
+        let after = &run[at..end];
+        let open = after.find(reopen).expect("the reopen after configure");
+        assert!(!after[..open].contains("P2::open(") && !after[..open].contains("udp_open(SOCK_MGMT,m::PORT)"), "site {k}: the reopen is the first open after configure");
+    }
 }
 
 /// T-A1-38: a commanded reset or a SET_CONFIG while armed unkeys and drops the arm before the
@@ -757,6 +792,30 @@ fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1
     let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
     assert!(disarmed < wait && wait < reply, "unkey, its pushes, then the reply");
     assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
+}
+
+/// T-A1-30: a C-3 change while armed and keyed unkeys and drops the arm, applies the limit and
+/// then replies: the key path and the persistent limit registers get the new configuration
+/// before the management reply's send.
+#[test]
+fn a_c3_change_applies_its_limits_before_the_reply_t_a1_30() {
+    let net = board_code("app/src/net.rs");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,Instant::now().as_millis());").expect("the unkey before flash work");
+    let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
+    for call in [
+        "p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));",
+        "p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config,flag));",
+        "p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(&mgmt.config,flag));",
+        "p2.regs.set_persistent_tx_time(g7250_radio::record::max_tx_time_ms(&mgmt.config));",
+        "p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config));",
+    ] {
+        // Once at start-up, once for a management request.
+        assert_eq!(run.matches(call).count(), 2, "{call} twice in run");
+        let at = disarmed + run[disarmed..].find(call).expect("after the unkey");
+        assert!(at < reply, "{call} before the reply");
+        assert!(!run[reply..].contains(call), "{call} not again after the reply");
+    }
 }
 
 /// B2.3-ad: the update trial's limit and the stager's abandonment are looked at in the pass before

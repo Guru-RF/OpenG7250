@@ -32,7 +32,7 @@ const CHALLENGE_MS: u64 = 10_000;
 pub const FIRST_SECRET_WINDOW_MS: u64 = 300_000;
 const AUTH_FAIL_WINDOW_MS: u64 = 10_000;
 const AUTH_FAIL_LIMIT: u8 = 5;
-/// A1.10 (spec 93c8f569): at least 16 addresses tracked for the failure limit.
+/// A1.10 (spec 2faf8fb8): at least 16 addresses tracked for the failure limit.
 const AUTH_FAIL_HOSTS: usize = 16;
 
 /// `GET_STATS` counters (Table M-1: name, u64): first those of Table M-6 in its order, every one
@@ -530,7 +530,7 @@ pub fn reset_wait(since_ms: u64, now_ms: u64, rf_gone: bool) -> ResetWait {
 pub struct Server<W = [u64; logring::WORDS]> {
     repeat: [Option<Stored>; HOSTS],
     challenges: [Option<Challenge>; HOSTS],
-    /// A1.10 (spec 93c8f569): the failures of the tracked addresses; an entry is taken over only
+    /// A1.10 (spec 2faf8fb8): the failures of the tracked addresses; an entry is taken over only
     /// when free (`AuthFail::quiet`), so one under 34 is never evicted while its 34 holds.
     fails: [Option<AuthFail>; AUTH_FAIL_HOSTS],
     /// The one shared entry of the untracked addresses (its `ip` unused): their failures while
@@ -830,7 +830,7 @@ impl<W: logring::Words> Server<W> {
     /// than 10 s after the oldest), until 10 s have passed without a failure from it. An address
     /// with no entry is under the shared entry's 34: 5 failures of untracked addresses within
     /// 10 s put every untracked address under 34 until 10 s pass without an untracked failure
-    /// (spec 93c8f569). A time that steps back reads as within the window (T-A1-85).
+    /// (spec 2faf8fb8). A time that steps back reads as within the window (T-A1-85).
     fn auth_limited(&self, ip: [u8; 4], now: u64) -> bool {
         match self.fails.iter().flatten().find(|f| f.ip == ip) {
             Some(f) => f.limited(now),
@@ -839,15 +839,15 @@ impl<W: logring::Words> Server<W> {
     }
 
     /// A failure from `ip`: to its entry; else to a free one (empty, or `AuthFail::quiet`), which
-    /// starts from the shared entry's failures (the address may have had some there, so it never
-    /// escapes a 34 by taking an entry, the shape of 13fca427's shared window); else, with no
-    /// entry free, to the shared entry (spec 93c8f569).
+    /// starts with no failures, a tracked address keeping its own count; else, with no entry
+    /// free, to the shared entry (A1.10, spec 2faf8fb8; fw-m2's F1 on 6aa6e5e8). An address under
+    /// the shared entry's 34 is refused before it can fail, so it takes no entry while that holds.
     fn auth_failed(&mut self, ip: [u8; 4], now: u64) {
         self.stats.mgmt_auth_failures += 1;
         let i = match self.fails.iter().position(|f| f.is_some_and(|f| f.ip == ip)) {
             Some(i) => Some(i),
             None => self.fails.iter().position(|f| f.is_none()).or_else(|| self.fails.iter().position(|f| f.is_some_and(|f| f.quiet(now)))).inspect(|&i| {
-                self.fails[i] = Some(AuthFail { ip, ..self.fails_shared });
+                self.fails[i] = Some(AuthFail::new(ip));
             }),
         };
         match i {

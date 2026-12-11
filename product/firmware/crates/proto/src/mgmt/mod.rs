@@ -424,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn drops_and_framing_order() {
+    fn drops_and_framing_order_t_a1_13_t_a1_19_t_a1_43_t_a1_47() {
         assert_eq!(check(b"XXXX"), Incoming::Drop);
         let mut r = req(1, &[], 0);
         r[6] = TYPE_REPLY;

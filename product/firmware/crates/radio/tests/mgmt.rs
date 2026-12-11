@@ -19,6 +19,8 @@ struct Model {
     /// The next block finds the store full (64, once).
     full: bool,
     room: bool,
+    /// UPDATE_ABORTs passed on to the stager (whose first abort starts the 10-minute rule).
+    aborts: u32,
 }
 
 impl Updater for Model {
@@ -76,6 +78,7 @@ impl Updater for Model {
         Ok(())
     }
     fn abort(&mut self, _: u64) -> bool {
+        self.aborts += 1;
         self.received = 0;
         self.count = 0;
         self.verified = false;
@@ -329,8 +332,8 @@ fn five_failures_within_10_s_give_34_to_that_address_alone_until_10_s_without_a_
 }
 
 #[test]
-fn a_cycling_address_flood_cannot_lift_a_held_34_and_untracked_failures_share_one_34_until_10_s_without_one_spec_93c8f569() {
-    // A1.10 (spec 93c8f569): at least 16 tracked addresses; one under 34 is never evicted while
+fn a_cycling_address_flood_cannot_lift_a_held_34_and_untracked_failures_share_one_34_until_10_s_without_one_spec_2faf8fb8() {
+    // A1.10 (spec 2faf8fb8): at least 16 tracked addresses; one under 34 is never evicted while
     // its 34 holds; failures from untracked addresses, while no entry is free, count in one
     // shared entry: 5 within 10 s put every untracked address under 34 until 10 s pass without
     // an untracked failure.
@@ -371,6 +374,43 @@ fn a_cycling_address_flood_cannot_lift_a_held_34_and_untracked_failures_share_on
     assert_eq!(w.call(&mut s, new, &req(6, Command::GetChallenge, &[]), 11_949).unwrap().1, Status::RateLimited, "shared 34 held");
     assert_eq!(w.call(&mut s, new, &req(7, Command::GetChallenge, &[]), 11_950).unwrap().1, Status::Ok, "shared 34 ends");
     assert_eq!(w.call(&mut s, flood(30), &req(8, Command::GetChallenge, &[]), 11_960).unwrap().1, Status::Ok, "for every untracked address");
+}
+
+#[test]
+fn an_address_taking_a_quiet_entry_starts_with_its_own_count_not_the_shared_one_spec_2faf8fb8() {
+    // fw-m2's F1/T1 on 6aa6e5e8 (0135: a tracked address keeps its own count): 16 addresses fill
+    // the table, 4 untracked failures go to the shared entry; when an entry has had no failure for
+    // 10 s a new address takes it with no failures, so one failure of its own is no 34 (it would
+    // be with the shared four counted again); its fifth within 10 s is.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut buf = [0u8; 1000];
+    let mut id = 100u32;
+    let mut fail = |s: &mut Server, w: &mut World, src, t: u64| {
+        id += 1;
+        let n = mgmt::build_request(&mut buf, id, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+        w.call(s, src, &buf[..n], t).unwrap().1
+    };
+    let addr = |k: u8| ([192, 168, 1, 100 + k], 40000);
+    for k in 0..16u8 {
+        assert_eq!(fail(&mut s, &mut w, addr(k), 100 * k as u64), Status::AuthFailed, "tracked {k}");
+    }
+    for k in 16..20u8 {
+        assert_eq!(fail(&mut s, &mut w, addr(k), 9_000 + 100 * (k - 16) as u64), Status::AuthFailed, "shared {k}");
+    }
+    // 10.05 s: addr(0)'s entry (last failure at 0) is quiet; a new address takes it.
+    let fresh = ([192, 168, 1, 250], 40000);
+    assert_eq!(fail(&mut s, &mut w, fresh, 10_050), Status::AuthFailed);
+    assert_eq!(w.call(&mut s, fresh, &req(1, Command::GetChallenge, &[]), 10_100).unwrap().1, Status::Ok, "one failure of its own: no 34");
+    // The shared entry still holds four: an untracked address is not limited either.
+    assert_eq!(w.call(&mut s, addr(30), &req(2, Command::GetChallenge, &[]), 10_150).unwrap().1, Status::Ok, "shared: four, no 34");
+    for t in [10_200u64, 10_300, 10_400] {
+        assert_eq!(fail(&mut s, &mut w, fresh, t), Status::AuthFailed);
+    }
+    assert_eq!(w.call(&mut s, fresh, &req(3, Command::GetChallenge, &[]), 10_450).unwrap().1, Status::Ok, "four of its own");
+    assert_eq!(fail(&mut s, &mut w, fresh, 10_500), Status::AuthFailed);
+    assert_eq!(w.call(&mut s, fresh, &req(4, Command::GetChallenge, &[]), 10_550).unwrap().1, Status::RateLimited, "its own fifth within 10 s");
 }
 
 fn auth_required_count(w: &mut World, s: &mut Server, id: u32, now: u64) -> u64 {
@@ -519,7 +559,9 @@ fn authenticated_with_secret_and_challenge_reaches_the_command() {
 }
 
 #[test]
-fn first_secret_window() {
+fn first_secret_window_t_a1_04_t_a1_16() {
+    // T-A1-16 (A1.10): the window closes 300 s after network up; a restart inside it opens it again
+    // for 300 s.
     let mut s = Server::new();
     assert_eq!(s.window(0, false), (false, 0)); // network not up yet
     s.network_up(1000);
@@ -530,6 +572,12 @@ fn first_secret_window() {
     let mut w = World::new();
     let p = w.call(&mut s, HOST, &req(1, Command::Identify, &[]), 61_000).unwrap().2;
     assert_eq!(Identify::decode(&p).unwrap().window, (true, 240));
+    // A restart at 100 s (inside the window): a new server, network up again at its 2 s.
+    let mut s = Server::new();
+    s.network_up(2_000);
+    assert_eq!(s.window(2_000, false), (true, 300), "open again for 300 s");
+    assert_eq!(s.window(2_000 + FIRST_SECRET_WINDOW_MS - 1, false), (true, 1));
+    assert_eq!(s.window(2_000 + FIRST_SECRET_WINDOW_MS, false), (false, 0), "closed 300 s after this start's network up");
 }
 
 #[test]
@@ -560,7 +608,7 @@ fn authed(w: &mut World, s: &mut Server, src: ([u8; 4], u16), id: u32, cmd: Comm
 }
 
 #[test]
-fn first_secret_only_in_the_window() {
+fn first_secret_only_in_the_window_t_a1_04() {
     use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
     let mut w = World::new();
@@ -603,7 +651,8 @@ fn write_session_one_holder_restart_exempt() {
 }
 
 #[test]
-fn change_secret_unmasks_with_the_request_challenge() {
+fn change_secret_unmasks_with_the_request_challenge_t_a1_22() {
+    // T-A1-22: the server stores the new secret (Effect::SetSecret), unmasked with the request's challenge.
     use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
     let mut w = World::new();
@@ -619,7 +668,7 @@ fn change_secret_unmasks_with_the_request_challenge() {
 }
 
 #[test]
-fn set_config_validated_as_a_whole() {
+fn set_config_validated_as_a_whole_t_a1_28() {
     use g7250_proto::mgmt::payload::Config;
     use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
@@ -663,6 +712,16 @@ fn set_config_validated_as_a_whole() {
         assert_eq!(authed(&mut w, &mut s, HOST, id, Command::SetConfig, &enc(&band(i, l)), 1000 + 1000 * k as u64).0, want, "band {i} limit {l}");
         s.take_effects();
     }
+    // T-A1-28: on every band but 50 MHz a limit up to 100 W is accepted.
+    for i in 0..9 {
+        assert_eq!(authed(&mut w, &mut s, HOST, 100 + 2 * i as u32, Command::SetConfig, &enc(&band(i, 1000)), 20_000 + 1000 * i as u64).0, Status::Ok, "band {i} at 100 W");
+        s.take_effects();
+    }
+    // T-A1-28: no command changes a built-in value: after these writes the looser values still get 49.
+    let c = Config { max_tx_time_ms: Some(400_000), ..Default::default() };
+    assert_eq!(authed(&mut w, &mut s, HOST, 200, Command::SetConfig, &enc(&c), 40_000).0, Status::NotAllowed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 202, Command::SetConfig, &enc(&band(0, 1001)), 41_000).0, Status::NotAllowed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 204, Command::SetConfig, &enc(&band(9, 1)), 42_000).0, Status::NotAllowed);
 }
 
 /// T-A1-28: GET_CONFIG and SET_CONFIG answer every item of Table M-3, so tag 8 holds one TLV
@@ -809,7 +868,7 @@ fn a_set_with_every_unit_value_of_the_freeze_rule_is_stored_but_this_build_answe
 }
 
 #[test]
-fn calibration_refused_during_a_p2_session() {
+fn calibration_refused_during_a_p2_session_t_a1_63() {
     let mut s = Server::new();
     let mut w = World::new();
     w.secret = Some([7; 32]);
@@ -832,6 +891,18 @@ fn calibration_refused_during_a_p2_session() {
     assert_eq!(authed(&mut w, &mut s, HOST, 35, Command::EnterVendorRecovery, &[], 25).0, Status::UpdateInProgress);
     w.armed = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 36, Command::ReturnToStock, &[], 26).0, Status::UpdateInProgress);
+    w.up.began = false;
+    w.armed = true;
+    // T-A1-52 (A1.8a item 6): a foreign UPDATE_BEGIN while armed gets 50 too, and none of the
+    // three drops the arm or touches the TX state (no effect at all).
+    let mut foreign = package(1300, 2);
+    foreign[0] = 1;
+    let _ = s.take_effects();
+    // (A second later: under the 20 replies per second per source, A1.10.)
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::UpdateBegin, &foreign, 1_030).0, Status::Armed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 42, Command::ReturnToStock, &[], 1_031).0, Status::Armed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 44, Command::EnterVendorRecovery, &[], 1_032).0, Status::Armed);
+    assert!(s.take_effects().is_empty(), "a 50 changes nothing");
 }
 
 #[test]
@@ -981,7 +1052,7 @@ fn block(n: u32, data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn update_commands_through_the_updater() {
+fn update_commands_through_the_updater_t_a1_84() {
     let mut s = Server::new();
     let mut w = World::new();
     w.secret = Some([7; 32]);
@@ -1089,9 +1160,16 @@ fn read_log_flag_bit_1_on_every_page_but_the_last_t_a1_97() {
     let p = w.call(&mut s, HOST, &req(200, Command::ReadLog, &first.to_be_bytes()), 2_000).unwrap().2;
     assert_eq!(mgmt::payload::log_entries(&p).count(), 1);
     assert_eq!(w.flags & mgmt::FLAG_MORE, 0);
-    // Every other reply has it clear.
-    w.call(&mut s, HOST, &req(201, Command::Identify, &[]), 2_000).unwrap();
-    assert_eq!(w.flags & mgmt::FLAG_MORE, 0);
+    // Every other reply has it clear: reads, a challenge, an error reply, an authenticated write.
+    for (i, c) in [Command::Identify, Command::GetStats, Command::GetConfig, Command::UpdateStatus, Command::GetChallenge, Command::ClearLog].into_iter().enumerate() {
+        w.flags = 0xFF;
+        w.call(&mut s, HOST, &req(201 + i as u32, c, &[]), 2_100 + 100 * i as u64).unwrap();
+        assert_eq!(w.flags & mgmt::FLAG_MORE, 0, "{c:?}");
+    }
+    w.secret = Some([7; 32]);
+    w.flags = 0xFF;
+    assert_eq!(authed(&mut w, &mut s, HOST, 300, Command::ClearLog, &[], 3_000).0, Status::Ok);
+    assert_eq!(w.flags & mgmt::FLAG_MORE, 0, "an authenticated write");
 }
 
 #[test]
@@ -1122,6 +1200,26 @@ fn an_address_change_ends_the_write_session_and_drops_the_challenges_t_a1_98() {
     assert_eq!(authed(&mut w, &mut s, HOST, 70, Command::ClearLog, &[], 0).0, Status::Ok);
     w.own = [192, 168, 1, 30];
     assert_eq!(authed(&mut w, &mut s, HOST, 80, Command::EndWriteSession, &[], 1_000).0, Status::Ok);
+    // The former holder: its challenge from before the change gets 33, a new one is accepted and
+    // opens a new session (another host then gets 35).
+    let mut s = Server::new();
+    w.own = OWN;
+    assert_eq!(authed(&mut w, &mut s, HOST, 90, Command::ClearLog, &[], 0).0, Status::Ok);
+    let old: [u8; 16] = w.call(&mut s, HOST, &req(92, Command::GetChallenge, &[]), 500).unwrap().2.try_into().unwrap();
+    w.own = [192, 168, 1, 30];
+    assert_eq!(w.call(&mut s, HOST, &signed(93, Command::ClearLog, &[], &[7; 32], &old), 1_000).unwrap().1, Status::AuthFailed, "the old challenge");
+    assert_eq!(authed(&mut w, &mut s, HOST, 100, Command::ClearLog, &[], 2_000).0, Status::Ok, "a new challenge");
+    assert_eq!(authed(&mut w, &mut s, other, 110, Command::ClearLog, &[], 2_500).0, Status::Busy, "the new session is the former holder's");
+    // A renewal with the same address: the challenge and the stored reply stay.
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(120, Command::GetChallenge, &[]), 3_000).unwrap().2.try_into().unwrap();
+    let _ = w.call(&mut s, HOST, &req(121, Command::Identify, &[]), 3_100).unwrap();
+    let d = signed(122, Command::ClearLog, &[], &[7; 32], &ch);
+    assert_eq!(w.call(&mut s, HOST, &d, 3_200).unwrap().1, Status::Ok, "the challenge kept");
+    s.reply_sent(HOST, 3_200);
+    let _ = w.call(&mut s, other, &req(123, Command::Identify, &[]), 3_300).unwrap();
+    let repeats = s.stats.mgmt_repeats;
+    assert_eq!(w.call(&mut s, HOST, &d, 3_400).unwrap().1, Status::Ok);
+    assert_eq!(s.stats.mgmt_repeats, repeats + 1, "the stored reply kept");
 }
 
 #[test]
@@ -1219,7 +1317,7 @@ fn update_write_failure_is_55_and_logged_and_begin_in_trial_is_58() {
 }
 
 #[test]
-fn update_abort_with_no_update_state_needs_no_restart_t_a1_80() {
+fn update_abort_with_no_update_state_needs_no_restart_t_a1_80_t_a1_82() {
     // A1.8 (0074): UPDATE_ABORT with no UPDATE_BEGIN accepted since the start gets 0 with
     // restart needed 0, also in a trial image before confirmation, changes nothing and is
     // logged.
@@ -1231,6 +1329,15 @@ fn update_abort_with_no_update_state_needs_no_restart_t_a1_80() {
         let (st, p) = authed(&mut w, &mut s, HOST, 10, Command::UpdateAbort, &[], 1000);
         assert_eq!((st, p), (Status::Ok, vec![0]), "trial {trial}");
         assert!(!w.up.began && w.up.received == 0, "nothing changed");
+        // T-A1-80: the stager is not called (so no 10-minute restart starts), UPDATE_STATUS stays
+        // idle, no effect (RX and the P2 session go on).
+        assert_eq!(w.up.aborts, 0, "no abort reaches the stager: no 10-minute rule");
+        assert_eq!(w.up.status().0, 0, "UPDATE_STATUS idle");
+        assert!(s.take_effects().is_empty(), "no effect");
+        // With no transfer, a malformed UPDATE_BLOCK, UPDATE_VERIFY or UPDATE_ACTIVATE gets 17.
+        assert_eq!(authed(&mut w, &mut s, HOST, 12, Command::UpdateBlock, &[0; 3], 1_100).0, Status::Malformed, "trial {trial}");
+        assert_eq!(authed(&mut w, &mut s, HOST, 14, Command::UpdateVerify, &[1], 1_200).0, Status::Malformed, "trial {trial}");
+        assert_eq!(authed(&mut w, &mut s, HOST, 16, Command::UpdateActivate, &[0, 0], 1_300).0, Status::Malformed, "trial {trial}");
         let (_, log) = authed(&mut w, &mut s, HOST, 20, Command::ReadLog, &[0, 0, 0, 0], 2000);
         let log = String::from_utf8_lossy(&log);
         assert!(log.contains("update abort by 192.168.1.5:50000: no update state"), "logged: {log}");
@@ -1243,6 +1350,11 @@ fn update_abort_with_no_update_state_needs_no_restart_t_a1_80() {
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::UpdateBegin, &package(1300, 2), 3000).0, Status::Ok);
     let (st, p) = authed(&mut w, &mut s, HOST, 40, Command::UpdateAbort, &[], 4000);
     assert_eq!((st, p), (Status::Ok, vec![1]));
+    // T-A1-82: a second abort gets 0 too (the stager's second abort has no effect and does not
+    // delay its 10-minute rule: update tests refused_commands_and_a_second_abort_never_delay_the_restart).
+    let (st, p) = authed(&mut w, &mut s, HOST, 50, Command::UpdateAbort, &[], 120_000);
+    assert_eq!((st, p), (Status::Ok, vec![1]), "the second abort");
+    assert_eq!(w.up.aborts, 2);
 }
 
 #[test]
@@ -1319,7 +1431,7 @@ fn cal(id: &[u8], vlen: u16, v: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after() {
+fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after_t_a1_63() {
     // A1.4 "Malformed payload" (0056): no size or structure gives 17 in the framing group, before
     // authentication and every state check; a value not allowed is command-specific, after them.
     let mut s = Server::new();
@@ -1341,7 +1453,9 @@ fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after() {
     w.p2 = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &unknown, 300).0, Status::Armed);
     w.armed = false;
+    let _ = s.take_effects();
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetCalibration, &unknown, 400).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "T-A1-63: an unknown id changes nothing (no store write)");
     // P-ATU-1, a board id since 0122 (b): 48 whatever its bytes; one of Table P-4 must decode
     // (0106): P-RF-2 of 1 byte is 48.
     assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-ATU-1", 1, &[1]), 500).0, Status::InvalidConfig);
@@ -1366,7 +1480,7 @@ fn t_a1_76_get_stats_has_ll_unprobed() {
 }
 
 #[test]
-fn reasons_before_a_commanded_reset_0068() {
+fn reasons_before_a_commanded_reset_0068_t_a1_91() {
     let last = |r: Reason| {
         let mut s = Server::new();
         s.log.push(1, format_args!("before"));
@@ -1752,7 +1866,7 @@ fn switch_level_to_the_active_level_is_0_and_to_level_2_is_56() {
 }
 
 #[test]
-fn clear_calibration_refusals_in_order_then_cleared_and_logged() {
+fn clear_calibration_refusals_in_order_then_cleared_and_logged_t_a1_63() {
     // A1.12 item 1 and Table A1-2: 58 during an update, 57 in a P2 session, 50 while armed.
     let mut s = Server::new();
     let mut w = World::new();
@@ -1820,7 +1934,8 @@ fn set_config_refusals_of_the_whole_result_a1_6_c_4() {
 }
 
 #[test]
-fn a_region_change_in_a_p2_session_is_57_before_the_other_codes() {
+fn a_region_change_in_a_p2_session_is_57_before_the_other_codes_t_a1_17_t_a1_65() {
+    // T-A1-17: 57 in a P2 session, not armed. T-A1-65: a region other than 0 outside a session: 48.
     use g7250_proto::mgmt::payload::Config;
     let enc = |c: &Config| {
         let mut b = [0u8; 256];
@@ -2607,14 +2722,21 @@ fn a_repeat_answered_from_the_stored_reply_does_not_refresh_the_write_session_t_
     let b_host = ([192, 168, 1, 9], 40_000);
     let ch = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2;
     let ch: [u8; 16] = ch.try_into().unwrap();
+    // The row's request: an authenticated SET_CONFIG, executed once.
+    use g7250_proto::mgmt::payload::Config;
+    let mut cb = [0u8; 256];
+    let cn = Config { max_tx_time_ms: Some(60_000), ..Default::default() }.encode(&mut cb).unwrap();
     let mut b = [0u8; 1000];
-    let n = mgmt::build_request(&mut b, 2, Command::ClearLog, &[], Some((&[7; 32], &ch))).unwrap();
+    let n = mgmt::build_request(&mut b, 2, Command::SetConfig, &cb[..cn], Some((&[7; 32], &ch))).unwrap();
+    let _ = s.take_effects();
     let first = w.call(&mut s, HOST, &b[..n], 1).unwrap();
     assert_eq!(first.1, Status::Ok);
+    assert!(s.take_effects().iter().any(|e| matches!(e, Effect::SetConfig(..))), "executed");
     s.reply_sent(HOST, 1);
     let again = w.call(&mut s, HOST, &b[..n], 4_000).unwrap();
     assert_eq!((again.0, again.1, &again.2), (first.0, first.1, &first.2), "the stored reply");
     assert_eq!(s.stats.mgmt_repeats, 1);
+    assert!(s.take_effects().is_empty(), "the repeat is not executed again");
     s.reply_sent(HOST, 4_000);
     assert_eq!(authed(&mut w, &mut s, b_host, 30, Command::ClearLog, &[], 59_990).0, Status::Busy, "35 before 60 s");
     assert_eq!(authed(&mut w, &mut s, b_host, 40, Command::ClearLog, &[], 60_000).0, Status::Ok, "60 s from 1, not from 4 000");
@@ -2641,6 +2763,9 @@ fn the_write_session_is_kept_only_by_a_verified_request_of_the_holder_and_end_wr
     let mut bb = [0u8; 1000];
     let n = mgmt::build_request(&mut bb, 23, Command::ClearLog, &[], Some((&[8; 32], &ch))).unwrap();
     assert_eq!(w.call(&mut s, HOST, &bb[..n], 30_101).unwrap().1, Status::AuthFailed);
+    // Other unauthenticated requests: GET_STATS, and a write without a trailer (32).
+    let _ = w.call(&mut s, HOST, &req(24, Command::GetStats, &[]), 30_200);
+    assert_eq!(w.call(&mut s, HOST, &req(25, Command::ClearLog, &[]), 30_300).unwrap().1, Status::AuthRequired);
     assert_eq!(authed(&mut w, &mut s, b_host, 30, Command::ClearLog, &[], 60_001).0, Status::Ok, "idle for 60 s since 1");
     // (c): an invalid SET_CONFIG of the holder gets 48 and holds the session; END_WRITE_SESSION frees it.
     let mut s = Server::new();
@@ -2685,6 +2810,10 @@ fn with_no_secret_every_authenticated_command_gets_32_or_17_never_runs_and_the_f
             // build whose board does not drive the outputs (this World's, rf_on false).
             let rf_path_16 = c == Command::RfPathTest && st == Status::UnknownCommand;
             assert!(matches!(st, Status::AuthRequired | Status::Malformed) || release_16 || rf_path_16,"{c:?} trailer {}: {st:?}", trailer.is_some());
+            // An empty payload is well formed for these (Table M-1): 32, never 17.
+            if [Command::EndWriteSession, Command::FactoryReset, Command::Restart, Command::ClearLog, Command::UpdateVerify, Command::UpdateAbort, Command::Rollback, Command::ClearCalibration].contains(&c) {
+                assert_eq!(st, Status::AuthRequired, "{c:?} trailer {}", trailer.is_some());
+            }
             thirty_twos += (st == Status::AuthRequired) as u32;
             assert!(s.take_effects().is_empty(), "{c:?}: not executed");
             id += 1;
@@ -2694,6 +2823,52 @@ fn with_no_secret_every_authenticated_command_gets_32_or_17_never_runs_and_the_f
     assert!(thirty_twos > 0);
     assert_eq!(s.stats.mgmt_auth_failures, 0, "a 32 is no authentication failure");
     assert_eq!(w.call(&mut s, HOST, &req(id, Command::SetFirstSecret, &[7; 32]), t).unwrap().1, Status::Ok, "the window is still open");
+    // The retransmission of a FACTORY_RESET that arrives after its reset (a new server, no secret):
+    // 32, not executed, counted in mg_auth_required.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    let d = signed(2, Command::FactoryReset, &[], &[7; 32], &ch);
+    assert_eq!(w.call(&mut s, HOST, &d, 10).unwrap().1, Status::Ok);
+    assert!(s.take_effects().iter().any(|e| matches!(e, Effect::FactoryReset)));
+    let mut s = Server::new();
+    w.secret = None;
+    s.network_up(0);
+    let before = s.stats.mg_auth_required;
+    assert_eq!(w.call(&mut s, HOST, &d, 500).unwrap().1, Status::AuthRequired, "the retransmission after the reset");
+    assert!(s.take_effects().is_empty(), "not executed");
+    assert_eq!(s.stats.mg_auth_required, before + 1);
+}
+
+#[test]
+fn while_armed_only_restart_and_factory_reset_drop_the_arm_every_other_request_leaves_it_t_a1_02() {
+    // T-A1-02 (A1.9; A3.2): no request keys or arms (no effect does either); of the commands with
+    // an empty payload, only RESTART and FACTORY_RESET drop the arm (the board unkeys and disarms
+    // on their effect); every other request, with an empty payload, leaves TX_STATE and
+    // TX_ARM_STATE as they are (no disarm, restart or reset effect). SET_CONFIG's items are the
+    // test above (0126); SWITCH_LEVEL has no level 2 in this build.
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    w.secret = Some([7; 32]);
+    w.armed = true;
+    let _ = s.take_effects();
+    let mut t = 0u64;
+    for (i, c) in Command::ALL.iter().copied().enumerate() {
+        let (st, _) = authed(&mut w, &mut s, HOST, 10 + 2 * i as u32, c, &[], t);
+        t += 200;
+        let fx = s.take_effects();
+        let drops = fx.iter().any(|e| matches!(e, Effect::DisarmForMaintenance | Effect::DisarmForAddressChange | Effect::Restart(_) | Effect::FactoryReset));
+        let want = matches!(c, Command::Restart | Command::FactoryReset);
+        assert_eq!(drops, want, "{c:?} ({st:?}): {fx:?}");
+        if want {
+            assert_eq!(st, Status::Ok, "{c:?} is accepted while armed");
+            // The reset ends this server; a new one for the rest, armed as before.
+            s = Server::new();
+            s.network_up(t);
+        }
+    }
 }
 
 /// One authenticated request signed with challenge `ch` and key `key`.
@@ -2726,6 +2901,9 @@ fn challenges_are_per_host_and_once_a_replay_after_5_s_fails_and_a_failure_is_lo
     let repeats = s.stats.mgmt_repeats;
     assert_eq!(w.call(&mut s, a, &req_a, 3_000).unwrap().1, Status::Ok);
     assert_eq!(s.stats.mgmt_repeats, repeats + 1, "answered from the store");
+    // 4 999 ms after the reply: still the stored reply.
+    assert_eq!(w.call(&mut s, a, &req_a, 5_019).unwrap().1, Status::Ok);
+    assert_eq!(s.stats.mgmt_repeats, repeats + 2, "4 999 ms: answered from the store");
     let fails = s.stats.mgmt_auth_failures;
     assert_eq!(w.call(&mut s, a, &req_a, 5_021).unwrap().1, Status::AuthFailed, "a replay after 5 s");
     assert_eq!(s.stats.mgmt_auth_failures, fails + 1);
@@ -2872,6 +3050,29 @@ fn a_tag_9_or_10_in_a_build_without_s2_and_t3_is_62_and_get_config_and_get_calib
     let c = Config::decode(&p).unwrap();
     assert_eq!((c.swr_s2_x100, c.pa_temp_t3), (None, None));
     assert_eq!(w.call(&mut s, HOST, &req(51, Command::GetCalibration, &[]), 1_100).unwrap().2, vec![0u8; 37]);
+    // T-A1-96: the reply to an accepted SET_CONFIG holds no tag 9 or 10 either.
+    let (st, p) = authed(&mut w, &mut s, HOST, 60, Command::SetConfig, &enc(&Config { max_tx_time_ms: Some(60_000), ..Default::default() }), 2_000);
+    assert_eq!(st, Status::Ok);
+    assert!(mgmt::tlv::iter(&p).all(|t| !matches!(t.unwrap().0, 9 | 10)), "SET_CONFIG reply: no tag 9 or 10");
+    // T-A1-96: "whatever the calibration set": GET_CONFIG with a set present holds none either.
+    let set = {
+        let mut b = vec![0x11u8; 32];
+        b.extend_from_slice(&1u32.to_be_bytes());
+        b.push(0);
+        b
+    };
+    let id = w.id;
+    let mut rng = |c: &mut [u8; 16]| {
+        *c = [3; 16];
+        true
+    };
+    let mut up = Model::default();
+    let mut ctx = Ctx { config: &w.config, calibration: &set, ..common::ctx(3_000, &id, &mut rng, &mut up) };
+    let mut out = [0u8; mgmt::MAX_REPLY];
+    let n = s.handle(HOST, &req(70, Command::GetConfig, &[]), &mut ctx, &mut out).unwrap();
+    let r = mgmt::parse_reply(&out[..n]).unwrap();
+    assert_eq!(r.status, Some(Status::Ok));
+    assert!(mgmt::tlv::iter(r.payload).all(|t| !matches!(t.unwrap().0, 9 | 10)), "GET_CONFIG with a set: no tag 9 or 10");
 }
 
 #[test]

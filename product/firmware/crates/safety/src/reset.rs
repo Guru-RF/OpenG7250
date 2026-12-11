@@ -119,7 +119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_cause_in_the_order_of_0068() {
+    fn one_cause_in_the_order_of_0068_t_a1_91() {
         for b in 0..128u8 {
             let f = Flags::from_bits(b);
             assert_eq!(f.bits(), b);
