@@ -329,8 +329,8 @@ fn five_failures_within_10_s_give_34_to_that_address_alone_until_10_s_without_a_
 }
 
 #[test]
-fn a_cycling_address_flood_cannot_lift_a_held_34_and_untracked_failures_share_one_34_until_10_s_without_one_spec_93c8f569() {
-    // A1.10 (spec 93c8f569): at least 16 tracked addresses; one under 34 is never evicted while
+fn a_cycling_address_flood_cannot_lift_a_held_34_and_untracked_failures_share_one_34_until_10_s_without_one_spec_2faf8fb8() {
+    // A1.10 (spec 2faf8fb8): at least 16 tracked addresses; one under 34 is never evicted while
     // its 34 holds; failures from untracked addresses, while no entry is free, count in one
     // shared entry: 5 within 10 s put every untracked address under 34 until 10 s pass without
     // an untracked failure.
@@ -371,6 +371,43 @@ fn a_cycling_address_flood_cannot_lift_a_held_34_and_untracked_failures_share_on
     assert_eq!(w.call(&mut s, new, &req(6, Command::GetChallenge, &[]), 11_949).unwrap().1, Status::RateLimited, "shared 34 held");
     assert_eq!(w.call(&mut s, new, &req(7, Command::GetChallenge, &[]), 11_950).unwrap().1, Status::Ok, "shared 34 ends");
     assert_eq!(w.call(&mut s, flood(30), &req(8, Command::GetChallenge, &[]), 11_960).unwrap().1, Status::Ok, "for every untracked address");
+}
+
+#[test]
+fn an_address_taking_a_quiet_entry_starts_with_its_own_count_not_the_shared_one_spec_2faf8fb8() {
+    // fw-m2's F1/T1 on 6aa6e5e8 (0135: a tracked address keeps its own count): 16 addresses fill
+    // the table, 4 untracked failures go to the shared entry; when an entry has had no failure for
+    // 10 s a new address takes it with no failures, so one failure of its own is no 34 (it would
+    // be with the shared four counted again); its fifth within 10 s is.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut buf = [0u8; 1000];
+    let mut id = 100u32;
+    let mut fail = |s: &mut Server, w: &mut World, src, t: u64| {
+        id += 1;
+        let n = mgmt::build_request(&mut buf, id, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+        w.call(s, src, &buf[..n], t).unwrap().1
+    };
+    let addr = |k: u8| ([192, 168, 1, 100 + k], 40000);
+    for k in 0..16u8 {
+        assert_eq!(fail(&mut s, &mut w, addr(k), 100 * k as u64), Status::AuthFailed, "tracked {k}");
+    }
+    for k in 16..20u8 {
+        assert_eq!(fail(&mut s, &mut w, addr(k), 9_000 + 100 * (k - 16) as u64), Status::AuthFailed, "shared {k}");
+    }
+    // 10.05 s: addr(0)'s entry (last failure at 0) is quiet; a new address takes it.
+    let fresh = ([192, 168, 1, 250], 40000);
+    assert_eq!(fail(&mut s, &mut w, fresh, 10_050), Status::AuthFailed);
+    assert_eq!(w.call(&mut s, fresh, &req(1, Command::GetChallenge, &[]), 10_100).unwrap().1, Status::Ok, "one failure of its own: no 34");
+    // The shared entry still holds four: an untracked address is not limited either.
+    assert_eq!(w.call(&mut s, addr(30), &req(2, Command::GetChallenge, &[]), 10_150).unwrap().1, Status::Ok, "shared: four, no 34");
+    for t in [10_200u64, 10_300, 10_400] {
+        assert_eq!(fail(&mut s, &mut w, fresh, t), Status::AuthFailed);
+    }
+    assert_eq!(w.call(&mut s, fresh, &req(3, Command::GetChallenge, &[]), 10_450).unwrap().1, Status::Ok, "four of its own");
+    assert_eq!(fail(&mut s, &mut w, fresh, 10_500), Status::AuthFailed);
+    assert_eq!(w.call(&mut s, fresh, &req(4, Command::GetChallenge, &[]), 10_550).unwrap().1, Status::RateLimited, "its own fifth within 10 s");
 }
 
 fn auth_required_count(w: &mut World, s: &mut Server, id: u32, now: u64) -> u64 {
