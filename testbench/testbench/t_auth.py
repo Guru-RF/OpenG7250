@@ -94,7 +94,7 @@ def after_factory_reset(ctx, s: bytes):
     with Mgmt(ctx.net) as c:
         c.clock = RadioClock(ctx)
         n0 = counted(c)
-        ctx.eq("the retransmission of the FACTORY_RESET after its reset: 32", st_of(c.once("FACTORY_RESET", data, 2.0)), 32)
+        ctx.eq("the retransmission of the FACTORY_RESET after its reset: 32", st_of(send_retransmit(c, data, None, "FACTORY_RESET")), 32)
         ctx.eq("counted in mg_auth_required", None if n0 is None else (counted(c) or 0) - n0, 1)
     return no_secret(ctx, "after a FACTORY_RESET")
 
@@ -105,7 +105,7 @@ def with_secret(ctx, s: bytes):
         c.clock = RadioClock(ctx)
         n0 = counted(c)
         ch = c.challenge()
-        ctx.eq("with a secret: a write without an HMAC trailer: 32", st_of(c.req("END_WRITE_SESSION", timeout=1.0)), 32)
+        ctx.eq("with a secret: a write without an HMAC trailer: 32", st_of(c.req("END_WRITE_SESSION")), 32)
         ctx.eq("then the challenge taken before it still authenticates: 0",
                st_of(c.authed("END_WRITE_SESSION", s, challenge=ch)), 0)
         ctx.eq("a write with a wrong HMAC: 33", st_of(c.authed("END_WRITE_SESSION", s, mangle=True)), 33)

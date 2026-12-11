@@ -170,9 +170,21 @@ class HostRule(unittest.TestCase):
             r, sent = self.sends(call, 4)
             self.assertEqual((r["status"], len(sent), len(set(sent))), (0, 4, 1))  # the same bytes
 
-    def test_not_retransmitted(self):
+    def test_every_request_retransmitted_by_default(self):
+        # T-A1-99 in 1137a46d: a request sent once met the management port closed while the DHCP client borrowed its
+        # socket (A1.11); with no timeout given every request is sent as a host does (A1.4), not only flash work
         for call in (lambda c: c.req("IDENTIFY"), lambda c: c.authed("END_WRITE_SESSION", b"s" * 32, challenge=b"c" * 16),
-                     lambda c: c.req("SET_FIRST_SECRET", b"x" * 32, timeout=0.1)):
+                     lambda c: c.challenge()):
+            r, sent = self.sends(call, 2)
+            self.assertEqual((r is not None, len(sent), len(set(sent))), (True, 2, 1))  # the same bytes
+
+    def test_retransmissions_end_after_five(self):
+        r, sent = self.sends(lambda c: c.req("IDENTIFY"), 99)
+        self.assertEqual((r, len(sent)), (None, 1 + mgmt.RETRANSMITS))
+
+    def test_a_timeout_given_sends_once(self):
+        for call in (lambda c: c.req("IDENTIFY", timeout=0.1), lambda c: c.req("SET_FIRST_SECRET", b"x" * 32, timeout=0.1),
+                     lambda c: c.authed("END_WRITE_SESSION", b"s" * 32, challenge=b"c" * 16, timeout=0.1)):
             r, sent = self.sends(call, 2)
             self.assertEqual((r, len(sent)), (None, 1))
 

@@ -194,11 +194,13 @@ class Mgmt:
         return self.rid
 
     def once(self, cmd: str, data: bytes, timeout: float | None):
-        """One datagram and a wait of `timeout` (0.5 s); a request that may do flash work as 0069
-        tells a host: retransmitted every 500 ms for 16 s (a wait given by the caller stays)."""
-        if timeout is None and cmd in FLASH_CMDS:
-            return send_retransmit(self, data, FLASH_WINDOW_S, cmd)
-        r = self.raw(data, 0.5 if timeout is None else timeout)
+        """With no `timeout`, a request as a host sends it (A1.4): the same datagram every 500 ms, up to 5 times, or for
+        16 s where it may do flash work (0069), so that one that meets the management port closed while the DHCP client
+        borrows its socket (A1.11, up to 2 s; 0041) is resent, not lost (T-A1-99 in 1137a46d). A `timeout` given by the
+        caller: one datagram and that wait (a test that sends once on purpose)."""
+        if timeout is None:
+            return send_retransmit(self, data, FLASH_WINDOW_S if cmd in FLASH_CMDS else None, cmd)
+        r = self.raw(data, timeout)
         return r[0] if r else None
 
     def req(self, cmd: str, payload: bytes = b"", timeout: float | None = None, rid: int | None = None):
@@ -211,11 +213,8 @@ class Mgmt:
     def authed(self, cmd: str, secret: bytes, payload: bytes = b"", challenge: bytes | None = None,
                rid: int | None = None, timeout: float | None = None, mangle: bool = False):
         ch = challenge
-        if ch is None and cmd in FLASH_CMDS:
-            r = req_retransmit(self, "GET_CHALLENGE")
-            ch = r["payload"] if r and r["status"] == 0 else None
-        elif ch is None:
-            ch = self.challenge()
+        if ch is None:
+            ch = self.challenge()  # retransmitted per A1.4 (once())
         if ch is None:
             return None
         msg = build(CMD[cmd], payload, rid if rid is not None else self.next_id(), flags=1)
@@ -339,7 +338,7 @@ class SavedCalibration:
 
     def __init__(self, ctx, c: Mgmt):
         self.ctx, self.c = ctx, c
-        g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION", "no reply on port 7251 within 0.5 s")
+        g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION", f"no reply on port 7251 to the request and {RETRANSMITS} retransmissions 500 ms apart (A1.4)")
         self.set_id, self.date, self.source, self.entries = parse_calibration(g["payload"])
 
     @property

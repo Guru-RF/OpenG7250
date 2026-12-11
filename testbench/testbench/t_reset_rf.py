@@ -176,7 +176,7 @@ def t_a1_41(ctx: Ctx):
             # from the same source: its verified FACTORY_RESET holds the write session (A1.10)
             ok = c.authed("END_WRITE_SESSION", s)
             ctx.eq("the secret still works (an authenticated END_WRITE_SESSION: 0)", status_of(ok), 0)
-            first = c.req("SET_FIRST_SECRET", bytes(32), timeout=0.5)
+            first = c.req("SET_FIRST_SECRET", bytes(32))  # A1.4's retransmission (the DHCP borrow, T-A1-99)
             ctx.check("no first-secret window opened (SET_FIRST_SECRET refused)", first is not None and
                       first.get("status") != 0, f"{first}")
             ctx.eq("Table A1-4's configuration unchanged (GET_CONFIG: C-1, C-2, C-6, C-7, the TCI port)",
