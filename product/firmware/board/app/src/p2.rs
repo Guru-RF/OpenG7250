@@ -1178,6 +1178,12 @@ impl P2 {
         if !self.subnet.admit(g7250_radio::session::SUBNET_1029, from) {
             return;
         }
+        // B11.3: a packet shorter than Table B11-1 is discarded whole with no effect: no
+        // old-owner notice, no gap counter, not the FIFO; counted as a discard on 1029.
+        if p.len() < g7250_radio::duc_fifo::PACKET_LEN {
+            self.duc_iq_ignored += 1;
+            return;
+        }
         if self.session.owner() != Some(from) {
             self.old_owner_packet(chip, from, now);
         } else if let [a, b, c, d, ..] = *p {

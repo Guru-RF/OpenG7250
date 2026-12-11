@@ -277,6 +277,21 @@ fn only_the_session_start_the_first_general_and_the_catch_up_touch_the_unasked_r
 }
 
 #[test]
+fn a_short_duc_iq_packet_is_discarded_before_the_old_owner_notice_and_the_gap_counter_b11_3_t_b11_01() {
+    // B11.3 (T-B11-01): a port-1029 packet shorter than Table B11-1 is discarded whole with no
+    // effect. In p2.rs duc_iq the length check comes after the subnet check (B11.15) and before the
+    // old-owner notice, the gap counter and the FIFO, and it counts the discard and returns.
+    let p2 = board_code("app/src/p2.rs");
+    let body = fn_body(&p2, "pubfnduc_iq(");
+    let subnet = body.find("if!self.subnet.admit(g7250_radio::session::SUBNET_1029,from){").expect("the subnet check");
+    let short = body.find("ifp.len()<g7250_radio::duc_fifo::PACKET_LEN{self.duc_iq_ignored+=1;return;}").expect("the length check, counted, returning");
+    for later in ["self.old_owner_packet(", "self.gaps_1029.on(", "duc(|f|f.push(p,now))"] {
+        let at = body.find(later).unwrap_or_else(|| panic!("{later} in duc_iq"));
+        assert!(subnet < short && short < at, "the length check before {later}");
+    }
+}
+
+#[test]
 fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     // docs/tx-lock-audit.md: the RF control pins of [HIS] HIS 85 (ports A, C, D, F, G, H and
     // B14) are written only by board/common/src/safe.rs, at their safe-state levels; the RF
