@@ -106,7 +106,7 @@
 | 0102 | 0102 — Temperature and current sensor conversion, a new Annex P entry | 2 | 3 | network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: Telemetry (B9) |  |
 | 0103 | 0103 — ATU tuned states: kept in RAM, per band and antenna | 2 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0104 | 0104 — Store faults the bench can aim at: a store map and a compaction log line | 1 | 3 | network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0105 | 0105 — Keyed measurements before the calibration set is complete | 2 | 4 | network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0105 | 0105 — Keyed measurements before the calibration set is complete | 2 | 5 | network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: B3 Discovery; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0106 | 0106 — Encodings of the other Annex P values | 2 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0107 | 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip | 2 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8); network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0108 | 0108 — The fields of a stop packet | 2 | 3 | network-interface: B5 Session, ownership and watchdog; network-interface: B7 P2 field table; network-interface: Session, ownership, watchdog (B5) |  |
@@ -130,11 +130,11 @@
 | 0126 | 0126 — `SET_CONFIG` while armed, with no item that disarms | 1 | 3 | network-interface: A1 Management channel; network-interface: B2 Transport; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0127 | 0127 — The ATU latches and the SEND contact in the unkeyed RF-path test | 1 | 5 | network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0128 | 0128 — The 50 MHz step of P-PWR-2 in a measurement build | 1 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
-| 0129 | 0129 — An emulator-only test build that keys | 1 | 1 | network-interface: Annex P — Pending hardware parameters |  |
+| 0129 | 0129 — An emulator-only test build that keys | 1 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: B3 Discovery |  |
 | 0130 | 0130 — RX loss counters in `GET_STATS` | 1 | 3 | network-interface: Annex M — Management payloads; network-interface: B11 Error handling and robustness; network-interface: Error handling (B11) |  |
 | 0131 | 0131 — An RF off that keeps failing at an unkey | 1 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0132 | 0132 — A bound on stopping the streams | 1 | 3 | network-interface: B5 Session, ownership and watchdog; network-interface: Session, ownership, watchdog (B5); network-interface: Streams (B6) |  |
 | 0133 | 0133 — How many destinations or sources a per-address limit tracks | 1 | 2 | network-interface: A1 Management channel; network-interface: B4 Capability block |  |
-| 0134 | 0134 — An emulator-only DDC0 test build | 1 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Error handling (B11) |  |
+| 0134 | 0134 — An emulator-only DDC0 test build | 1 | 3 | network-interface: Annex P — Pending hardware parameters; network-interface: B3 Discovery; network-interface: Error handling (B11) |  |
 | 0135 | 0135 — How many addresses the authentication-failure limit tracks | 1 | 1 | network-interface: A1 Management channel |  |
 

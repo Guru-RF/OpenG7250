@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B3.5 and T-B3-30: discovery byte 23 is non-zero on every build that is not a release, the
+  measurement build (Annex P, which already says so) and the emulator test builds included, as
+  Table B3-1 knows only a release (0) and a beta build (non-zero) (fw's B3 to B6 re-audit)
+  (2026-12-11).
 - A1.9, B10.2 item 3, part C C5.5.6 item 5, T-A1-49: from the acceptance of a commanded reset
   until the reset or its status 59, an arm request is rejected with `MAINTENANCE`, the reason the
   reset itself drops the arm with, as A1.9 lets no reset start with RF present (fw-m2's Q1 on

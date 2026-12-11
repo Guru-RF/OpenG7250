@@ -2600,7 +2600,9 @@ decimal number with one implied decimal place: 104 is version 10.4 ([P2] Discove
   taken from record field `fw_version` (0003 §1 and §3). The full version, with build number,
   is in `fw_version` (B4). G7250 releases are numbered major.minor with minor 0–9 (after x.9
   comes (x+1).0) plus a 16-bit build number; byte 13 = major × 10 + minor, capped at 255
-  (0020 §15). Byte 23 is non-zero for a beta build ([P2] byte 23).
+  (0020 §15). Byte 23 is non-zero for a beta build ([P2] byte 23) and for every other build that
+  is not a release: the measurement build and the emulator test builds of Annex P (0105, 0129,
+  0134).
 
 B3.6 **MAC address.** Bytes 5–10 MUST hold the MAC address the G7250 uses on the link, MSB
 first ([P2] Discovery reply, "MAC"). The MAC address MUST be unique per unit, because the
@@ -5042,7 +5044,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B3-27 | A discovery from the owner while armed drops the arm with `REDISCOVERY` (B3). |
 | T-B3-28 | A discovery from the owner's IP on another port while armed is answered with 0x03 and does not drop the arm or move the streams (B3). |
 | T-B3-29 | Set IP with the unit's MAC sent to the unicast or directed broadcast address is accepted with the same effects as a broadcast Set IP (B3). |
-| T-B3-30 | Byte 13 equals major × 10 + minor of `fw_version`, capped at 255; byte 23 is non-zero only on a beta build (B3.5). |
+| T-B3-30 | Byte 13 equals major × 10 + minor of `fw_version`, capped at 255; byte 23 is 0 on a release build and non-zero on a beta build, a measurement build and an emulator test build (B3.5; Annex P). |
 | T-B3-31 | 100 discoveries per second from one source get at most 10 replies per second; the excess is counted in `GET_STATS` (B11.14). |
 | T-B3-32 | Set IP with the unit's MAC to the unicast or directed broadcast address from a source outside the radio's subnet is ignored and counted. To 255.255.255.255 from the same source it is accepted where the controller reports the destination; where it does not (P-NET-3), it is ignored and counted too, except while the radio uses a link-local address, when it is accepted (B3.9, B11.15; 0039). |
 | T-B3-33 | A discovery request from source port 1024 gets no reply and is counted; two G7250s on one LAN with a discovery reply injected toward one of them exchange no further datagrams (B3.2). |
