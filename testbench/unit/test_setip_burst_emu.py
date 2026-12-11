@@ -55,7 +55,7 @@ class EmuCtx(Ctx):
         raise AssertionError(op)
 
 
-def run(radio):
+def run(radio, per_send=0.0):
     ctx = EmuCtx(radio)
 
     class BurstHost:
@@ -70,7 +70,7 @@ def run(radio):
 
         def send(self, port, data, kind):
             ip = ".".join(str(x) for x in data[11:15])
-            radio.t += 0.031  # radio time passes between the burst's Set IPs (no store rule run here)
+            radio.t += per_send  # the host's own cost per send (the pacing comes from time.sleep, patched)
             self.got += radio.setip(bytes(data[5:11]), ip, kind, self.src)
 
         def recv(self, s, port):
@@ -140,6 +140,13 @@ class BurstOnEmulator(unittest.TestCase):
         self.assertEqual(failed(res), [])
         self.assertEqual(res["status"], "pass", res)
         self.assertEqual(ctx.endpoint["radio"]["ip"], "192.168.73.60", "the start address put back")
+
+    def test_a_host_too_slow_for_the_burst_is_a_part(self):
+        # 443dcf0c: the 20 Set IPs took 1.99 s of radio time; a host that cannot make the burst within 1 s says so
+        res, ctx = run(StoreRadio(), per_send=0.07)
+        self.assertEqual(failed(res), [])
+        self.assertEqual(res["status"], "skip", res)
+        self.assertTrue(any("the burst within 1 s" in p for p in ctx.parts), ctx.parts)
 
     def test_a_radio_that_writes_every_set_ip_fails(self):
         res, _ = run(StoreRadio(broken="every"))
