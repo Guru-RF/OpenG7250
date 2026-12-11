@@ -460,11 +460,19 @@ struct Challenge {
     at_ms: u64,
 }
 
+/// The authentication failures of one source address: the times of its last
+/// `AUTH_FAIL_LIMIT`, oldest first (`count` of them are real, up to the limit).
 #[derive(Clone, Copy)]
 struct AuthFail {
     ip: [u8; 4],
     count: u8,
-    last_ms: u64,
+    at_ms: [u64; AUTH_FAIL_LIMIT as usize],
+}
+
+impl AuthFail {
+    fn last_ms(&self) -> u64 {
+        self.at_ms[AUTH_FAIL_LIMIT as usize - 1]
+    }
 }
 
 /// The management server; `W` is the memory of its log ring (the board: RAM kept over a reset).
@@ -757,17 +765,25 @@ impl<W: logring::Words> Server<W> {
         best
     }
 
+    /// A1.10: 34 after 5 failures from one address within 10 s (its last five, the newest less
+    /// than 10 s after the oldest), until 10 s have passed without a failure from it. A time
+    /// that steps back reads as within the window (T-A1-85).
     fn auth_limited(&self, ip: [u8; 4], now: u64) -> bool {
-        self.fails.iter().flatten().any(|f| f.ip == ip && f.count >= AUTH_FAIL_LIMIT && now.saturating_sub(f.last_ms) < AUTH_FAIL_WINDOW_MS)
+        self.fails.iter().flatten().any(|f| {
+            f.ip == ip && f.count >= AUTH_FAIL_LIMIT && f.last_ms().saturating_sub(f.at_ms[0]) < AUTH_FAIL_WINDOW_MS && now.saturating_sub(f.last_ms()) < AUTH_FAIL_WINDOW_MS
+        })
     }
 
     fn auth_failed(&mut self, ip: [u8; 4], now: u64) {
         self.stats.mgmt_auth_failures += 1;
-        let i = Self::lru_slot(&self.fails, |f| f.ip == ip, |f| f.last_ms);
-        let f = match self.fails[i] {
-            Some(f) if f.ip == ip && now.saturating_sub(f.last_ms) < AUTH_FAIL_WINDOW_MS => AuthFail { ip, count: f.count.saturating_add(1), last_ms: now },
-            _ => AuthFail { ip, count: 1, last_ms: now },
+        let i = Self::lru_slot(&self.fails, |f| f.ip == ip, |f| f.last_ms());
+        let mut f = match self.fails[i] {
+            Some(f) if f.ip == ip => f,
+            _ => AuthFail { ip, count: 0, at_ms: [0; AUTH_FAIL_LIMIT as usize] },
         };
+        f.at_ms.rotate_left(1);
+        f.at_ms[AUTH_FAIL_LIMIT as usize - 1] = now;
+        f.count = (f.count + 1).min(AUTH_FAIL_LIMIT);
         self.fails[i] = Some(f);
     }
 

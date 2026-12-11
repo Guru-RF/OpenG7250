@@ -286,6 +286,48 @@ fn a_step_back_in_time_panics_nowhere_in_the_server_t_a1_85() {
     assert_eq!(w.call(&mut s, HOST, &req(200, Command::GetChallenge, &[]), 15_000).unwrap().1, Status::RateLimited);
 }
 
+#[test]
+fn five_failures_within_10_s_give_34_to_that_address_alone_until_10_s_without_a_failure_t_a1_44() {
+    // A1.10 "Authentication-failure limit and status 34": after 5 failures (33) from one source
+    // IP address within 10 s, its authenticated requests and GET_CHALLENGE get 34 and are not
+    // executed, until 10 s have passed without a failure from it. Other addresses and the
+    // unauthenticated reads are not limited.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut buf = [0u8; 1000];
+    let other = ([192, 168, 1, 6], 50000);
+    let mut id = 100u32;
+    let mut fail = |s: &mut Server, w: &mut World, src, t: u64| {
+        id += 1;
+        let n = mgmt::build_request(&mut buf, id, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+        w.call(s, src, &buf[..n], t).unwrap().1
+    };
+    // Five failures 3 s apart: never five within 10 s, so no 34.
+    for t in [0u64, 3000, 6000, 9000, 12_000] {
+        assert_eq!(fail(&mut s, &mut w, HOST, t), Status::AuthFailed, "failure at {t}");
+    }
+    assert_eq!(w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 12_100).unwrap().1, Status::Ok, "five failures over 12 s");
+    // Five within 10 s (the last at 40.4 s): 34 for GET_CHALLENGE and an authenticated request.
+    for t in [40_000u64, 40_100, 40_200, 40_300, 40_400] {
+        assert_eq!(fail(&mut s, &mut w, HOST, t), Status::AuthFailed, "failure at {t}");
+    }
+    let failures = s.stats.mgmt_auth_failures;
+    assert_eq!(w.call(&mut s, HOST, &req(2, Command::GetChallenge, &[]), 40_500).unwrap().1, Status::RateLimited);
+    assert_eq!(fail(&mut s, &mut w, HOST, 40_600), Status::RateLimited, "an authenticated request: 34, not 33");
+    assert_eq!(s.stats.mgmt_auth_failures, failures, "a 34 is no new failure");
+    assert!(s.take_effects().is_empty(), "not executed");
+    // That address only, and only its authenticated requests and challenges.
+    assert_eq!(w.call(&mut s, other, &req(3, Command::GetChallenge, &[]), 40_700).unwrap().1, Status::Ok, "another address");
+    assert_eq!(w.call(&mut s, HOST, &req(4, Command::Identify, &[]), 40_800).unwrap().1, Status::Ok, "a read");
+    // Until 10 s without a failure: still 34 just before, a challenge again at 50.4 s.
+    assert_eq!(w.call(&mut s, HOST, &req(5, Command::GetChallenge, &[]), 50_399).unwrap().1, Status::RateLimited);
+    assert_eq!(w.call(&mut s, HOST, &req(6, Command::GetChallenge, &[]), 50_400).unwrap().1, Status::Ok);
+    // One failure after the limit ends does not bring it back, and a good request runs.
+    assert_eq!(fail(&mut s, &mut w, HOST, 50_500), Status::AuthFailed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 7, Command::EndWriteSession, &[], 50_600).0, Status::Ok);
+}
+
 fn auth_required_count(w: &mut World, s: &mut Server, id: u32, now: u64) -> u64 {
     let r = w.call(s, HOST, &req(id, Command::GetStats, &[]), now).unwrap();
     mgmt::payload::stats(&r.2).map(|e| e.unwrap()).find(|(n, _)| *n == b"mg_auth_required").unwrap().1
