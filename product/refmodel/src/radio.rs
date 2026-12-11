@@ -546,6 +546,9 @@ pub struct Radio {
     pub hw: Hw,
     pub scheduled: Vec<(u64, Tx)>,
     pub old_owner_notice: Option<(Host, u16, u64, u64, Vec<u8>)>, // host, dest port, until, last, packet
+    /// A2.4: takeovers are logged at most once per second per pair of hosts, with a count: per pair (lower host
+    /// first) the time of its last entry and the takeovers since, not logged
+    pub takeover_log: HashMap<(Host, Host), (u64, u32)>,
     lim_disc: Limiter<Host>,
     lim_cap: Limiter<Host>,
     lim_notowner: Limiter<Host>,
@@ -874,6 +877,7 @@ impl Radio {
             hw: Hw::default(),
             scheduled: Vec::new(),
             old_owner_notice: None,
+            takeover_log: HashMap::new(),
             lim_disc: Limiter::new(S, 10, 50),
             lim_cap: Limiter::new(S, 1, 10),
             lim_notowner: Limiter::new(100 * MS, 1, usize::MAX),
@@ -2596,7 +2600,18 @@ impl Radio {
         let notice = self.reg_packet_noseq(&pairs);
         self.old_owner_notice = Some((old, old_dest.port(), self.now + 5 * S, 0, notice));
         self.count("takeovers");
-        self.logf(&format!("takeover {old} -> {newhost}"));
+        // A2.4: at most one log entry per second per pair of hosts, with a count (0022 §3)
+        let key = if old <= newhost { (old, newhost) } else { (newhost, old) };
+        let now = self.now;
+        let due = self.takeover_log.get(&key).map_or(true, |(last, _)| now >= last + S);
+        if due {
+            let since = self.takeover_log.get(&key).map_or(0, |(_, n)| *n);
+            self.takeover_log.insert(key, (now, 0));
+            let more = if since > 0 { format!(" (+{since} more since the last entry)") } else { String::new() };
+            self.logf(&format!("takeover {old} -> {newhost}{more}"));
+        } else if let Some(e) = self.takeover_log.get_mut(&key) {
+            e.1 += 1;
+        }
         // TX settings back (A3.6a); RX settings kept (A2.4 step 4)
         self.reset_tx_settings();
         self.keyer.reset();

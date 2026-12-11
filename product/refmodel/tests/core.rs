@@ -920,3 +920,25 @@ fn vendor_install_keeps_the_bench_observers() {
     assert_eq!(r.net_drop, Some((7251, 0x0024, 3)));
     assert_eq!(r.resets, 0); // the radio itself is fresh
 }
+
+#[test]
+fn ping_pong_takeovers_all_counted_logged_once_per_second_per_pair_a2_4() {
+    // T-A2-09: two hosts alternating C&C every 50 ms for 2.5 s: every takeover counted, at most one log entry per
+    // second for the pair (with the count of those not logged), the new owner unarmed each time
+    let mut r = Radio::new(Config::default(), 0);
+    let (a, b) = (host(50000), host(50001));
+    session(&mut r, a, 0);
+    let t0 = stat(&r, "takeovers");
+    let l0 = r.log.len();
+    let mut n = 0u64;
+    for k in 1..=50u64 {
+        let who = if k % 2 == 1 { b } else { a };
+        r.on_datagram(k * 50 * MS, &rx(who, port::HIGH_PRIORITY, &hp(true, false, 14.1e6)));
+        n += 1;
+        assert_eq!(r.arm.state, 0, "the new owner starts unarmed");
+    }
+    assert_eq!(stat(&r, "takeovers") - t0, n, "every takeover counted");
+    let entries: Vec<_> = r.log[l0..].iter().filter(|e| e.2.starts_with("takeover")).collect();
+    assert_eq!(entries.len(), 3, "one entry per second of the pair: at 0.05, 1.05 and 2.05 s: {entries:?}");
+    assert!(entries[1].2.contains("+19 more"), "{:?}", entries[1]);
+}
