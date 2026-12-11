@@ -140,8 +140,10 @@ impl FrontEnd {
 
 /// One owner High Priority packet to the front end and the key path (p2.rs), in A3.9a item 3's
 /// order: byte 1443, a field that arrives with the request, applies first, then the request edge.
-/// A new step while keyed or while an edge waits for the relays is an RF-path change
-/// (`KeyPath::rf_path_change`): in the wait it refuses the waiting edge and applies. Returns
+/// A new step while keyed, while an edge waits for the relays, or while a key is under way on the
+/// board (the TX core holds the transmission; fw-m2's K1 on 05dc5121) is an RF-path change
+/// (`KeyPath::rf_path_change`): in the wait it refuses the waiting edge and applies, and a key
+/// under way is given up (the board unkeys at once) and the step applies. Returns
 /// whether `TX_STATE` changed and whether the applied attenuation changed.
 pub fn high_priority<K: g7250_safety::keypath::Keyer>(
     fe: &mut FrontEnd,
@@ -152,7 +154,7 @@ pub fn high_priority<K: g7250_safety::keypath::Keyer>(
     ctx: &g7250_safety::tx::KeyContext,
     rf: &mut K,
 ) -> (bool, bool) {
-    let busy = key.keyed().is_some() || key.relay_wait().is_some();
+    let busy = key.keyed().is_some() || key.relay_wait().is_some() || tx.keyed().is_some();
     let fe_changed = fe.on_packet_rf(p, busy, || key.rf_path_change(tx, rf));
     let tx_changed = key.on_high_priority(g7250_safety::keypath::Requests::parse(p), now, tx, ctx, rf);
     (tx_changed, fe_changed)
@@ -224,6 +226,62 @@ mod tests {
         high_priority(&mut fe, &mut k, &pkt(1, true, 10), 0, &mut tx, &ctx, &mut Rf);
         high_priority(&mut fe, &mut k, &pkt(2, true, 10), 1, &mut tx, &ctx, &mut Rf);
         assert_eq!(k.relay_wait(), Some(Source::Ptt));
+    }
+
+    #[test]
+    fn byte_1443_during_a_key_under_way_gives_the_key_up_and_applies_k1() {
+        // fw-m2's K1 on 05dc5121: a key under way on the board (KeyPath's source and relay wait
+        // both None, the TX core holding the transmission) counts as keyed here as a waiting edge
+        // does: a new step is an RF-path change, the board unkeys at once, the step applies.
+        use g7250_safety::keypath::{KeyPath, Keyer};
+        use g7250_safety::tx::{ARM_MAGIC, ArmContext, KeyContext, KeyPermit, Measured, RfActuator, TxCore};
+        #[derive(Default)]
+        struct Rf {
+            unkeys: u32,
+        }
+        impl RfActuator for Rf {
+            fn unkey(&mut self) {
+                self.unkeys += 1;
+            }
+        }
+        impl Keyer for Rf {
+            fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
+                false
+            }
+            fn key_pending(&self) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let m = Measured { bias_words: Some([0; 3]), drive_map: Some(()), power_detector: Some(()), swr_limits: Some(()), temperature: Some(()), supply: Some(()), rf_off: Some(()), tr_timing: Some(()), underrun_ms: Some(50), reset_ram_kept: Some(()), atu: None };
+        let mut rf = Rf::default();
+        let mut tx = TxCore::new(1, &m);
+        let v = tx.token() ^ ARM_MAGIC;
+        tx.write_tx_arm(v, &ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() }, &mut rf);
+        let mut k = KeyPath::new();
+        k.set_closed_bands(0);
+        k.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+        k.pa_enable(true, &mut tx, &mut rf);
+        let mut fe = FrontEnd::new(Some(STEPS));
+        let ctx = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let pkt = |seq: u32, atten: u8| {
+            let mut p = std::vec![0u8; 1444];
+            p[..4].copy_from_slice(&seq.to_be_bytes());
+            p[4] = 1 | 1 << 1;
+            p[329..333].copy_from_slice(&(((14_100_000u64 << 32) / 122_880_000) as u32).to_be_bytes());
+            p[1443] = atten;
+            p
+        };
+        high_priority(&mut fe, &mut k, &pkt(1, 0), 0, &mut tx, &ctx, &mut rf);
+        assert!(k.keyed().is_none() && k.relay_wait().is_none() && tx.keyed().is_some(), "a key under way");
+        let before = rf.unkeys;
+        let (_, changed) = high_priority(&mut fe, &mut k, &pkt(2, 10), 1, &mut tx, &ctx, &mut rf);
+        assert!(changed && fe.state() & 0xFF == 10, "the step applies");
+        assert!(rf.unkeys > before, "the board unkeyed at once");
+        assert!(tx.keyed().is_none(), "the key given up");
     }
 
     const STEPS: RfSteps = RfSteps { steps_db: &[0, 10, 20] };
