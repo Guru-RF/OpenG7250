@@ -429,6 +429,25 @@ EMU_KEYS_UNKEY = ("step:rf-off", "step:rf-off-failed", "step:bias-safe", "fault-
                   "step:rf-gone", "step:send-released", "step:tr-bias-chain-a-back", "step:deferred", "step:pins-back")
 
 
+TAKEN_WINDOW_S = 5.0  # radio time to wait after the clear for the owed RF off to be retried (A3.9a item 1c names no bound)
+
+
+def retry_taken(read, wait, now, first_us: int, window_s: float = TAKEN_WINDOW_S):
+    """After the clear: rf_off.fail read until its taken_t_us is set (emu 4b7adeae), at most window_s of radio time.
+    (None, read) where the read gives no taken_t_us key (an emulator before that commit); else (ok, detail, read):
+    ok when the retry took after the first failure (taken_t_us > first_t_us)."""
+    t0, last = now(), read() or {}
+    while "taken_t_us" in last and last.get("taken_t_us") is None and now() - t0 < window_s:
+        wait()
+        last = read() or {}
+    if "taken_t_us" not in last:
+        return None, "", last
+    t = last.get("taken_t_us")
+    if t is None:
+        return False, f"no retry took within {window_s:g} s of radio time after the clear: {last}", last
+    return int(t) > int(first_us), f"taken_t_us {t}, first failure {first_us}", last
+
+
 def emu_keys_sequence(entries: list) -> list[str]:
     """READ_LOG entries (seq, ms, text) as tokens in log order: 'step:NAME' for an emu-keys step, 'fault-19' for the
     fault 19 entry, 'internal-error-rf-off' for the internal error naming rf-off, 'overflow' for an emu-keys entry
@@ -534,13 +553,15 @@ def t_a3_80(ctx: Ctx):
             ctx.notes.append(f"{RF_OFF_FIX} while it held: {rec}")
             ctx.fixture(RF_OFF_FIX, clear=True)
             o.idle(0.3)  # the owed RF off retried (A3.9a item 1c)
-            after = ctx.fixture(RF_OFF_FIX, read=True) or {}
+            clock = RadioClock(ctx)
+            ok, detail, after = retry_taken(lambda: ctx.fixture(RF_OFF_FIX, read=True), lambda: o.idle(0.1), clock.now,
+                                            int(rec["first_t_us"]))
             ctx.eq(f"with the fixture removed: {RF_OFF_FIX} cleared", after.get("state"), "cleared")
-            if "taken_t_us" in after:
-                ctx.check("with the fixture removed the RF off succeeds by a retry (taken_t_us)",
-                          after.get("taken_t_us") is not None, f"{after}")
+            if ok is None:
+                ctx.part("the RF off succeeding by a retry: this rf_off.fail read gives no taken_t_us (emu 4b7adeae)")
             else:
-                ctx.part("the RF off succeeding by a retry: this rf_off.fail read gives no taken_t_us (emu's addition)")
+                ctx.check("with the fixture removed the RF off succeeds by a retry (rf_off.fail taken_t_us, after the "
+                          "first failure)", ok, detail)
             st = value(o.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
             ctx.check("an arm request still refused after the clear (the fault state, A3.5)", st is not None and
                       st & 0xF != 1, f"{st}")

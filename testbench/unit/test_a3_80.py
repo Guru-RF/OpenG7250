@@ -130,5 +130,33 @@ class Skips(unittest.TestCase):
         self.assertNotIn("fpga_tx_enable_writes", inspect.getsource(F.t_a3_80))
 
 
+class RetryTaken(unittest.TestCase):
+    """emu 4b7adeae: rf_off.fail's read gives taken_t_us; the retry after the clear is a check where it is given."""
+    def go(self, reads, window_s=5.0):
+        it, t = iter(reads), [0.0]
+
+        def wait():
+            t[0] += 0.1
+        return F.retry_taken(lambda: next(it), wait, lambda: t[0], FAIL, window_s)
+
+    def test_taken_after_a_few_reads(self):
+        ok, _, last = self.go([{"state": "cleared", "taken_t_us": None}] * 3 + [{"state": "cleared", "taken_t_us": FAIL + 9}])
+        self.assertTrue(ok)
+        self.assertEqual(last["taken_t_us"], FAIL + 9)
+
+    def test_never_taken_fails(self):
+        ok, detail, _ = self.go(iter(lambda: {"state": "cleared", "taken_t_us": None}, 0), window_s=0.5)
+        self.assertFalse(ok)
+        self.assertIn("no retry took", detail)
+
+    def test_taken_before_the_failure_fails(self):
+        self.assertFalse(self.go([{"state": "cleared", "taken_t_us": FAIL - 1}])[0])
+
+    def test_a_read_without_the_key_is_a_part(self):
+        ok, _, last = self.go([{"state": "cleared", "attempts": 4, "first_t_us": FAIL}])
+        self.assertIsNone(ok)
+        self.assertEqual(last["state"], "cleared")
+
+
 if __name__ == "__main__":
     unittest.main()
