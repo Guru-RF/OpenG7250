@@ -43,5 +43,23 @@ class Window(unittest.TestCase):
         self.assertTrue({"T-A2-07", "T-A2-08"} <= set(core.REGISTRY))
 
 
+class PingPong(unittest.TestCase):
+    """T-A2-09: every accepted arm dropped with TAKEOVER at the other host's next turn; notices picked from pushes."""
+
+    def test_judgement(self):
+        from testbench import t_a2
+        self.assertEqual(t_a2.ping_pong_judgement([1, 1, 0, 1], [True, True, False, True]), [])
+        self.assertEqual(t_a2.ping_pong_judgement([1, 1, 1], [True, False, True]), [1])
+        self.assertEqual(t_a2.ping_pong_judgement([None, 0], [False, False]), [])
+
+    def test_takeover_notices(self):
+        import struct
+        from testbench import p2, t_a2
+        reg = lambda *pairs: b"\x00" * 4 + b"".join(struct.pack(">HI", a, v) for a, v in pairs)
+        got = [(p2.PORT_REG, reg((p2.TX_ARM_STATE, 4 << 16)), 0), (p2.PORT_REG, reg((p2.TX_ARM_STATE, 2 << 16)), 0),
+               (p2.PORT_REG, reg((p2.TX_ARM_STATE, 4 << 16 | 1)), 0), (p2.PORT_DDC, b"x" * 60, 0)]
+        self.assertEqual(t_a2.takeover_notices(got), [4 << 16])
+
+
 if __name__ == "__main__":
     unittest.main()

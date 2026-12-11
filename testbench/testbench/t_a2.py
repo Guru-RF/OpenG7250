@@ -724,3 +724,94 @@ def t_a2_08(ctx):
             ctx.part("A's RX settings kept until B writes its own: DDC0 not offered here (record streams bit 0 = 0, "
                      "P-RX-2)")
         b.stop()
+
+
+# ---- T-A2-09: ping-pong (A2.4) ----
+PING_PONG_TURNS = 40  # 2 s of turns 50 ms apart
+TURN_S = 0.05
+DROP_TAKEOVER = 4  # TX_ARM_STATE drop reason [23:16] (Table B8-3)
+
+
+def takeover_notices(got) -> list[int]:
+    """The TX_ARM_STATE words with drop reason TAKEOVER among received register packets."""
+    from .p2 import parse_regs
+    return [v for p, d, _ in got if p == PORT_REG for a, v in parse_regs(d)
+            if a == TX_ARM_STATE and v & 0xF == 0 and v >> 16 & 0xFF == DROP_TAKEOVER]
+
+
+def pp_turn(ctx, h: Host) -> tuple[list, int | None]:
+    """One turn of a host: General (PA enable) and High Priority with run, which take the radio from the other host;
+    TX_MODE_CLASS 1 and an arm with the new session's token. (the datagrams received meanwhile, the arm's state)."""
+    from .p2 import ARM_MAGIC, PORT_HP, TX_ARM, high_priority, parse_regs, value
+    from .t_atu import F_TX
+    TX_MODE_CLASS = 0x0204
+    h.send(PORT_DISC, general(pa=True))
+    h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
+    h.running, h.hp_kw = True, dict(duc0_hz=F_TX)
+    got = h.recv(0.01)
+    pairs = sum((parse_regs(d) for p, d, _ in got if p == PORT_REG), [])
+    h.write([(TX_MODE_CLASS, 1)], timeout=0.01)
+    tok = value(pairs, TX_ARM_TOKEN)
+    if tok is None:
+        tok = value(h.write([(TX_ARM_TOKEN, 0)], timeout=0.02), TX_ARM_TOKEN)
+    ans = h.write([(TX_ARM, (tok or 0) ^ ARM_MAGIC)], timeout=0.02)
+    st = value(ans, TX_ARM_STATE)
+    return got, None if st is None else st & 0xF
+
+
+def ping_pong_judgement(arms: list, dropped: list) -> list[int]:
+    """The turns whose arm was accepted and not dropped with TAKEOVER by the next turn of the other host."""
+    return [i for i, (a, d) in enumerate(zip(arms, dropped)) if a == 1 and not d]
+
+
+@test("T-A2-09", whole=True)
+def t_a2_09(ctx):
+    """Two hosts alternating C&C every 50 ms (PING_PONG_TURNS turns): neither can stay armed (each arms at its turn,
+    and every accepted arm is dropped with TAKEOVER by the other host's next turn, A2.4: the new owner starts
+    unarmed), every takeover is counted (GET_STATS takeovers + turns - 1), and the log has at most one takeover entry
+    per second for the pair (READ_LOG). Where TX is locked the arms are refused: 'neither stays armed' is then lock
+    evidence, a part."""
+    from .mgmt import Mgmt, read_log, stats
+    from .core import RadioClock
+    from .t_emu_a3 import tx_path
+    from .t_mgmt import last_seq
+    clock = RadioClock(ctx)
+    with Host(ctx.net) as a, Host(ctx.net) as b:
+        unlocked = tx_path(ctx, a)
+        pp_turn(ctx, a)  # A the owner first: the turns from here on are takeovers
+        a.recv(0.05)
+        with Mgmt(ctx.net) as c:
+            t0, n0 = (stats(c) or {}).get("takeovers"), last_seq(c)
+        hosts, arms, dropped = (b, a), [], []
+        r0 = clock.now()
+        for i in range(PING_PONG_TURNS):
+            h, other = hosts[i % 2], hosts[(i + 1) % 2]
+            w = time.monotonic()
+            got, st = pp_turn(ctx, h)
+            if i:  # the turn before was the other host's: its arm dropped by this takeover?
+                dropped.append(bool(takeover_notices(other.recv(0.01))))
+            arms.append(st)
+            time.sleep(max(0.0, TURN_S - (time.monotonic() - w)))
+        last = hosts[(PING_PONG_TURNS - 1) % 2]
+        final, _ = pp_turn(ctx, hosts[PING_PONG_TURNS % 2])  # one more turn drops the last arm
+        dropped.append(bool(takeover_notices(last.recv(0.05))))
+        took = clock.now() - r0
+        for h in hosts:
+            h.stop(settle=0)
+    with Mgmt(ctx.net) as c:
+        t1 = (stats(c) or {}).get("takeovers")
+        lines = [e[2] for e in read_log(c, n0 + 1, complete=True) if "takeover" in e[2].lower()]
+    turns = PING_PONG_TURNS + 1
+    ctx.eq(f"every takeover counted (GET_STATS takeovers + {turns})", None if None in (t0, t1) else t1 - t0, turns)
+    most = int(took) + 2  # one entry per started second of the run, its first included
+    ctx.check(f"at most one takeover log entry per second for the pair ({took:.2f} s of radio time: at most {most})",
+              1 <= len(lines) <= most, f"{len(lines)} entries: {lines[:3]}")
+    accepted = sum(1 for x in arms if x == 1)
+    if unlocked:
+        ctx.check("the arms were accepted at the turns (else nothing to drop)", accepted >= PING_PONG_TURNS // 2,
+                  f"{accepted} of {len(arms)}")
+        ctx.eq("neither stays armed: every accepted arm dropped with TAKEOVER at the other host's next turn",
+               ping_pong_judgement(arms, dropped), [])
+    else:
+        ctx.part(f"neither can stay armed: TX locked here, the arms refused ({accepted} accepted): lock evidence only")
+        ctx.no_pass = True
