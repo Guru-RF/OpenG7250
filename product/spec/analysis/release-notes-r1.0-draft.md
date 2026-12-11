@@ -4,8 +4,9 @@
   is not built or tagged; its version, date and contents are ON8ST's to fix. This draft replaces the
   first one (2026-12-01, corrected on fw's check S1–S7) and states the position after ON8ST accepted
   0084–0121 on 2026-12-05 (updated the same day for 0117–0121 and the check of the radio-only
-  skips; updated 2026-12-06 for spec 1.1, tagged, and 0122–0126, accepted after it; updated 2026-12-07 for 0127, 0128 and the 0105 addendum).
-- Sources: the spec at spec/draft aa493bcf (header, parts A and B, Annex P, Annex X1); design note
+  skips; updated 2026-12-06 for spec 1.1, tagged, and 0122–0126, accepted after it; updated 2026-12-07 for 0127, 0128 and the 0105 addendum; updated 2026-12-11 for 0129–0134 and
+  the host-visible editorial changes after 1.1).
+- Sources: the spec at spec/draft 7fc36cc (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
@@ -74,8 +75,9 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   sheet recommends: (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)), and 0116–0121
   (2026-12-05, each (a)). `spec/CHANGELOG.md` lists them under "1.1".
 - After 1.1, accepted by ON8ST on 2026-12-06: 0122 (b), 0123–0128 (each (a)), listed under "After
-  1.1" (not a version). r1.0 implements 1.1 with these; whether a 1.2 tag holds them before the
-  release is ON8ST's.
+  1.1" (not a version). Accepted after them: 0129–0133 (2026-12-09) and 0134 (2026-12-10), each
+  (a). r1.0 implements 1.1 with 0122–0134; whether a 1.2 tag holds them before the release is
+  ON8ST's.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
     limits);
@@ -86,7 +88,11 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
     provisional RF-path values (0123), DUC I&Q under its flag (0124) and its unkeyed RF-path test,
     `RF_PATH_TEST` (0125); a `SET_CONFIG` while armed with no item that drops the arm is refused
     with 50 (0126); the unkeyed RF-path test's ATU latch and SEND probe (0127); the 50 MHz keyed step
-    under the flag's cap in a measurement build (0128);
+    under the flag's cap in a measurement build (0128); two emulator-only test builds that are
+    never a product, one that keys (0129) and one that runs DDC0 (0134), Annex P "Emulator test
+    builds"; the RX loss counters `rx_lost` and `rx_late` in `GET_STATS` (0130); an RF off that
+    keeps failing at an unkey (0131); a 100 ms bound on stopping the streams (0132); how many
+    destinations and sources the rate limits track (0133);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
   - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
     at most once per 60 s);
@@ -178,6 +184,18 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   an item that drops the arm itself (a C-3 limit, a C-1 address or netmask change, a C-7 list that
   closes the arm holder's or a keying client's connection); then the arm drops first and the whole
   request is written (B2.3; A1.9; 0126). Change the default level or the allow-list while unarmed.
+- DDC0 loss shows in the sequence numbers (B11.7). Within one run of DDC0, consecutive numbers
+  mean contiguous samples. A loss the radio did not intend skips the number and sets High Priority
+  status byte 30 bit [0], and `GET_STATS` counts it (`rx_lost`, `rx_late`; 0130). A retune, a rate
+  change, a key or an unkey may drop the packet it falls in and skip the number without bit [0].
+  A resume after a stop goes on without a skip. No DDC0 packet holds samples of two rates.
+- After a stop or the watchdog's standby no stream packet is sent later than 100 ms (B5.4; 0132).
+- `LINK_STATUS` speed 0 means the link is down, for whatever cause; refusal reason 1 covers both a
+  link down and a slow link (B5.8). Read the speed before reporting a speed fault.
+- The management channel's rate limits apply to every source, a P2 owner's included (A1.10,
+  B11.14).
+- `GET_STATS` entries after Table M-6 are the firmware's own: they may change or be absent
+  between versions; rely only on Table M-6's names.
 - The differences from standard P2 are listed in Annex X1.
 
 ## 5. Install and restore
@@ -231,10 +249,10 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0128 after it, or a later tag
+- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0134 after it, or a later tag
   (ON8ST).
-- The firmware's run-time TX path and key sequence (fw-m3; `analysis/m4-firmware-tx-path.md`), then
-  M3 and M4 closed as 0092 and 0109 say (ON8ST).
+- The firmware's run-time TX path and key sequence (fw-m3, in work; `analysis/m4-firmware-tx-path.md`),
+  then M3 and M4 closed as 0092 and 0109 say (ON8ST).
 - Drill F1 before the first flash; P-SYS-1 before the first key (0093); the measurement days
   (section 3).
 - The licence statements (PLAN 41), for the owner's decision (Guru-RF).
