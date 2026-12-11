@@ -73,3 +73,30 @@ PROBABLE, because the levels are unchanged and still come only from stock.
   - P2 does not pass.
 - The HIS change comes as its own review.
 - A diff check of the edited draft is enough.
+
+## Diff check (emu's edit, same day)
+
+I diffed emu's edited file, copied to `.work/clean-room/r50/v201-fpga-rf-findings-v2.md`,
+against the reviewed copy. Emu's base copy (`v201-fpga-r50.md`) is byte-identical to
+the reviewed copy.
+
+Every changed line is F1 to F4 or the status line, and nothing else changed.
+
+- **F1:** the method's reach is stated. The SPIs are named from cleared HIS:
+  - SPI1 drives the RF chains (HIS 85);
+  - SPI2 drives the PA bias DAC (HIS 85);
+  - SPI6 drives the CH394 (HIS 40);
+  - SPI3's device is not identified, so SPI3 is "not shown not to reach a
+    configuration flash".
+- **F2:** the sentence now reads "nothing in either image configures the FPGA
+  (within the reach above)". Self-configuration stays HIS 15's inference.
+- **F3** and **F4** are worded as asked.
+
+For the HIS change (P6): the HIS 15 "FPGA" evidence line must carry F1's limits,
+**including SPI3's unknown device**. Write it as: "no FPGA image or live
+configuration-flash code in either factory image (HIGH, rests on disassembly and a
+scan; the device on SPI3 is not identified)". A HIS 90 row for SPI3's device may
+join P3's row.
+
+**Diff check: CLEARED.** The findings may go to the coordinator and ON8ST. The HIS
+change comes as its own review, with the rulings P1 and P3 to P6 above.
