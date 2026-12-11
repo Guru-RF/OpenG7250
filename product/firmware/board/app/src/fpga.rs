@@ -101,9 +101,10 @@ impl<'p> Bus<'p> {
             }
         });
         wait(self.p.waits.turnaround);
-        // D0-D7 to outputs together, one read-modify-write: [HIS] HIS 80 (his/next d3da8b9e, "Bus
-        // cycle", F4-Q1) has the MCU switch D0-D7 as one direction change. Every other pin of
-        // GPIOE keeps its mode (fpga_gate::moder_d0_d7_out, host-tested on all 32 bits).
+        // D0-D7 to outputs: one write for the eight pins (the product's choice); [HIS] HIS 80
+        // (his/next d3da8b9e, "Bus cycle", F4-Q1): inputs before the FPGA drives them, back to
+        // outputs only after STB is low. Every other pin of GPIOE keeps its mode
+        // (fpga_gate::moder_d0_d7_out, host-tested on all 32 bits).
         g.moder().modify(|w| w.0 = moder_d0_d7_out(w.0));
         wait(self.p.waits.setup);
     }
@@ -111,7 +112,8 @@ impl<'p> Bus<'p> {
     /// Stop driving D0-D7 and wait the turnaround before the FPGA may drive them.
     fn release(&self) {
         let g = pac::GPIOE;
-        // D0-D7 to inputs together, one read-modify-write ([HIS] HIS 80, d3da8b9e, as `drive`).
+        // D0-D7 to inputs: one write for the eight pins (the product's choice); [HIS] HIS 80
+        // (d3da8b9e): inputs before the FPGA drives them, back to outputs only after STB is low.
         g.moder().modify(|w| w.0 = moder_d0_d7_in(w.0));
         wait(self.p.waits.turnaround);
     }

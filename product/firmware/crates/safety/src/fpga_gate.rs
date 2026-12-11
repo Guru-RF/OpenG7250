@@ -69,9 +69,9 @@ impl BusWaits {
 }
 
 /// GPIOE MODER with D0-D7 (PE0-PE7, MODER bits 0-15) all outputs (0b01 each), every other pin's
-/// bits exactly as they are: one read-modify-write switches the eight data pins together, as
-/// [HIS] HIS 80 (his/next d3da8b9e, "Bus cycle", F4-Q1) describes the MCU switching "D0-D7 to
-/// inputs" and back as one direction change of the bus.
+/// bits exactly as they are: one write for the eight pins (the product's choice). [HIS] HIS 80
+/// (his/next d3da8b9e, "Bus cycle", F4-Q1): inputs before the FPGA drives them, back to outputs
+/// only after STB is low.
 pub const fn moder_d0_d7_out(moder: u32) -> u32 {
     (moder & !0xFFFF) | 0x5555
 }
