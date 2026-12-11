@@ -615,7 +615,7 @@ def t_a1_80(ctx: Ctx):
             abort_no_state(ctx, u, "in a trial image before confirmation")
         else:
             ctx.part("UPDATE_ABORT in a trial image: it had confirmed itself before it was reached")
-        no_transfer_checks(ctx, u, "after an activation")
+        no_transfer_checks(ctx, u, "after the restart that an activation causes")
         # let the trial confirm itself, not left half-way
         w0, t0 = time.monotonic(), u.c.clock.now()
         while (time.monotonic() - w0 < 20 or (u.c.clock.emu and time.monotonic() - w0 < 240 and u.c.clock.now() - t0 < 20)) \

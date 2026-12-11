@@ -49,5 +49,22 @@ class Gaps(unittest.TestCase):
         self.assertEqual(seq_gaps([packet(s, []) for s in (0xFFFFFFFF, 0)]), [])
 
 
+class SpecAb602bcc(unittest.TestCase):
+    """spec 841a3f4d (in ab602bcc): T-A1-52 names the foreign UPDATE_BEGIN, RETURN_TO_STOCK and ENTER_VENDOR_RECOVERY
+    only (A1.8a item 6); T-A1-80's third case is after the restart an activation causes."""
+    def test_a1_52_sends_no_update_activate(self):
+        import inspect
+        from testbench import t_radio_bodies
+        src = inspect.getsource(t_radio_bodies.t_a1_52)
+        self.assertNotIn('"UPDATE_ACTIVATE"', src)
+        for cmd in ("RETURN_TO_STOCK", "ENTER_VENDOR_RECOVERY"):
+            self.assertIn(cmd, src)
+
+    def test_a1_80_label(self):
+        import inspect
+        from testbench import t_update
+        self.assertIn("after the restart that an activation causes", inspect.getsource(t_update.t_a1_80))
+
+
 if __name__ == "__main__":
     unittest.main()

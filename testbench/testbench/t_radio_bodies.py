@@ -261,9 +261,9 @@ def t_a1_27(ctx: Ctx):
 
 @test("T-A1-52")
 def t_a1_52(ctx: Ctx):
-    """A foreign-image UPDATE_BEGIN and UPDATE_ACTIVATE, RETURN_TO_STOCK and ENTER_VENDOR_RECOVERY while armed, and
-    while keyed, get status 50 and leave TX_STATE and TX_ARM_STATE unchanged; during another firmware update they get
-    status 58 (A1.8a item 6)."""
+    """A foreign-image UPDATE_BEGIN, RETURN_TO_STOCK and ENTER_VENDOR_RECOVERY while armed, and while keyed, get
+    status 50 and leave TX_STATE and TX_ARM_STATE unchanged; during another firmware update they get status 58 (A1.8a
+    item 6, which names these three; spec 841a3f4d dropped the foreign UPDATE_ACTIVATE)."""
     from .t_b10_more import armed_owner
     from .t_mgmt import secret_of
     from .t_update import facts, image, newer, pkg, updating
@@ -283,7 +283,7 @@ def t_a1_52(ctx: Ctx):
                     h.keepalive(**o.hp)
                     r = u.begin(*foreign(52))
                     ctx.eq(f"{label}: a foreign-image UPDATE_BEGIN gets 50", r["status"] if r else None, ARMED_ST)
-                    for cmd, p in (("UPDATE_ACTIVATE", b"\x01"), ("RETURN_TO_STOCK", b""), ("ENTER_VENDOR_RECOVERY", b"")):
+                    for cmd, p in (("RETURN_TO_STOCK", b""), ("ENTER_VENDOR_RECOVERY", b"")):
                         h.keepalive(**o.hp)
                         r = u.req(cmd, p)
                         ctx.eq(f"{label}: {cmd} gets 50", r["status"] if r else None, ARMED_ST)
