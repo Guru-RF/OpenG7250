@@ -773,3 +773,132 @@ fn samples_the_full_ring_drops_cost_the_packet_they_fall_in_and_show_as_a_gap_b1
     assert_eq!(r.d.rx_lost(), 1, "GET_STATS rx_lost: number 2 (0130; T-B11-18)");
     // The rounding for longer losses (several packets' worth) is pinned in ddc.rs's tests.
 }
+
+#[test]
+fn clearing_byte_7_bit_0_stops_ddc0_and_setting_it_resumes_t_b6_13() {
+    // T-B6-13 (B6.5), end to end: the DDC-specific enable cleared: reason 1, the reader stops, no
+    // packet; set again: running, the reader on, packets to the owner again.
+    let mut r = streaming();
+    r.stream(2);
+    assert_eq!(r.take_out().len(), 2);
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(false, 192));
+    assert_eq!(r.status(), 1);
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 0, "the reader stopped");
+    r.drdy(200);
+    r.tick();
+    assert!(r.take_out().is_empty(), "no DDC0 data while cleared");
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 192));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 4, "the reader on again");
+    r.stream(2);
+    let out = r.take_out();
+    assert_eq!(out.len(), 2, "resumed");
+    assert!(out.iter().all(|o| o.to == A));
+}
+
+/// `r` with a General packet whose byte `at` is `v` (phase word and timer kept).
+fn general_with(r: &mut Radio, at: usize, v: u8) {
+    let mut g = general();
+    g[at] |= v;
+    r.cnc(A, CnC::General, &g);
+}
+
+#[test]
+fn a_byte_39_format_not_offered_stops_ddc0_with_reason_5_also_before_p_rx_2_t_b6_19() {
+    // T-B6-19 (Table B8-3 order; 0042; B11.2): byte 39 asking for another format (any bit but 0
+    // and 2) stops DDC0 with reason 5, before P-RX-2 too; 0, 0x01, 0x04 and 0x05 stream.
+    for v in [0x02u8, 0x08, 0x10, 0x20, 0x40, 0x80, 0x03, 0x06] {
+        let mut r = streaming();
+        r.stream(1);
+        r.take_out();
+        general_with(&mut r, 39, v);
+        assert_eq!(r.status(), 5, "byte 39 {v:#04x}");
+        r.tick();
+        assert_eq!(r.fake.per_drdy, 0, "{v:#04x}: stopped");
+        r.drdy(200);
+        r.tick();
+        assert!(r.take_out().is_empty(), "{v:#04x}: no data");
+        r.built = false;
+        assert_eq!(r.status(), 5, "{v:#04x}: 5 also before P-RX-2");
+    }
+    for v in [0x01u8, 0x04, 0x05] {
+        let mut r = streaming();
+        general_with(&mut r, 39, v);
+        assert_eq!(r.status(), stream::RUNNING, "byte 39 {v:#04x} is offered");
+    }
+}
+
+#[test]
+fn a_time_stamp_or_vita_request_stops_ddc0_with_reason_6_also_before_p_rx_2_t_b6_20() {
+    // T-B6-20 (B6.6, B11.2): byte 37 bit 0 or 1 stops DDC0 with reason 6, before P-RX-2 too.
+    for v in [0x01u8, 0x02, 0x03] {
+        let mut r = streaming();
+        r.stream(1);
+        r.take_out();
+        general_with(&mut r, 37, v);
+        assert_eq!(r.status(), 6, "byte 37 {v:#04x}");
+        r.tick();
+        assert_eq!(r.fake.per_drdy, 0, "{v:#04x}: stopped");
+        r.drdy(200);
+        r.tick();
+        assert!(r.take_out().is_empty(), "{v:#04x}: no data");
+        r.built = false;
+        assert_eq!(r.status(), 6, "{v:#04x}: 6 also before P-RX-2");
+    }
+}
+
+#[test]
+fn a_run_with_no_ddc_specific_packet_is_reason_1_and_one_then_starts_ddc0_t_b6_26() {
+    // T-B6-26 (B5.2): a run bit from a host that sent no DDC-specific packet: reason 1, no frame,
+    // no reader, no DDC0 packet; a DDC-specific packet with byte 7 bit 0 then starts DDC0.
+    let mut r = Radio::new();
+    r.cnc(A, CnC::General, &general());
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), 1);
+    r.tick();
+    assert!(r.fake.frames.is_empty() && r.fake.per_drdy == 0);
+    r.stream(2);
+    assert!(r.take_out().is_empty(), "no DDC0 I&Q");
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 192));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    assert_eq!(r.fake.frames, vec![Setup { ksps: 192, word: W1 }]);
+    r.stream(2);
+    assert_eq!(r.take_out().len(), 2, "DDC0 started");
+}
+
+#[test]
+fn a_run_after_a_ddc_specific_packet_and_no_general_or_discovery_streams_to_the_sender_t_b5_11() {
+    // T-B5-11 (B5.3): no discovery, no General packet: a DDC-specific packet enabling DDC0, then a
+    // run bit: DDC0 streams to the sender.
+    let mut r = Radio::new();
+    r.cnc(B, CnC::DdcSpecific, &ddc_packet(true, 192));
+    r.cnc(B, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    r.stream(2);
+    let out = r.take_out();
+    assert_eq!(out.len(), 2);
+    assert!(out.iter().all(|o| o.to == B), "to the sender");
+}
+
+#[test]
+fn a_stop_packet_carrying_another_frequency_is_not_applied_and_the_restart_streams_on_the_kept_one_t_b5_24() {
+    // T-B5-24 (B5.4; 0108), its host part: A streams on W1 and stops with a packet that carries W2;
+    // no frame is written for W2; the restart with W1 streams on W1 without a new tuning. (The
+    // relay claims are for a build with P-RF-3: none in this one.)
+    let mut r = streaming();
+    r.stream(1);
+    r.take_out();
+    r.cnc(A, CnC::HighPriority, &hp(false, W2));
+    r.tick();
+    assert!(r.fake.frames.iter().all(|f| f.word == W1), "no frame for the stop packet's W2: {:?}", r.fake.frames);
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    assert!(r.fake.frames.iter().all(|f| f.word == W1), "the restart on W1: {:?}", r.fake.frames);
+    r.stream(2);
+    assert_eq!(r.take_out().len(), 2, "DDC0 streams on the kept frequency");
+}
