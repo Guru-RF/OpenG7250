@@ -16,6 +16,13 @@ disassembly**):
 - the rollback drill on the real radio (F1 in the emulator spec) has to prove
   the path before the first flash of new firmware.
 
+**Factory firmware V2.0.1** (Xiegu, 9 Dec 2026, public update pack from xiegu.eu,
+`G7250_UpdatePack_261210001_Release.zip`): its Main image holds the Main
+application only, a flat image for 0x08020000 of 444 928 bytes; the pack has no
+bootloader file (VERIFIED: base plus file size). No flash or option-byte unlock key
+is in the pack's images (HIGH, **rests on disassembly**; a key computed at run time
+would not be found).
+
 New firmware:
 
 1. **MUST NOT** write the bootloader region 0x08000000–0x0801FFFF.
@@ -45,10 +52,20 @@ firmware.
   Control's USB drive, then the Control's update menu ([BL] held with
   [POWER]). Whether the Main bootloader has another entry is unknown (the
   bootloaders are not analysed).
+- **Documented path since V2.0.1 (VERIFIED, vendor update guide V2.0.1, public,
+  in the same pack):** the Main image is installed from the Control's
+  application, SYS → BASEBAND UPDATE, not from the Control's update menu; the
+  guide says not to use the menu's Main item for this release.
 - **Transport, two candidates (HYPOTHESIS):**
   1. the Control bootloader sends the image from its USB drive over the CTRL
      link (USART2) to the Main bootloader;
   2. the Main bootloader takes the image on the Main console USART1.
+
+  Since V2.0.1 the Control sends the Main image over the CTRL link (USART2) and
+  drives one more line to the Main first (HIGH on the Control side, **rests on
+  disassembly**; the Main side HYPOTHESIS), so candidate 1 is likely. The
+  Main-side end of that line (NRST or a boot pin) is not known (HIS-19 in
+  `90-needs-hardware.md`).
 - **Entry condition unknown.** What makes the Main bootloader enter update mode
   instead of starting the application is not known. The application's own jump
   to the bootloader is dead code (HIGH), so entry is expected from reset without
@@ -59,7 +76,9 @@ firmware.
   of the recovery path. Until F1 settles it, new firmware MUST leave both the
   CTRL link and the Control untouched (already required by 0023,
   `70-interlink.md`) and MUST NOT disable the vendor path (rules 1 and 2 keep
-  sector 0 intact).
+  sector 0 intact). The silent, idle CTRL link of `70-interlink.md` is therefore
+  also a recovery-path rule. New firmware MUST NOT drive the Main-side end of the
+  line the Control drives before an update, once HIS-19 names it.
 
 ## Main flash
 
