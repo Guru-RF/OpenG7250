@@ -2674,6 +2674,21 @@ mod tests {
     }
 
     #[test]
+    fn with_50_mhz_at_0_w_a_ptt_edge_at_50_1_mhz_does_not_key_and_sets_bit_3_t_a1_28() {
+        // T-A1-28 (0084; 0079): while P-PWR-2 is pending the 50 MHz band (range 10, index 9) is
+        // closed; a PTT edge with DUC0 at 50.1 MHz does not key and sets TX_STATE bit 3.
+        let (mut tx, mut k, mut rf) = path();
+        assert_eq!(tx_state_in(0, 50_100_000), Some(9), "50.1 MHz is range 10");
+        k.set_closed_bands(1 << 9);
+        assert_eq!(k.state_of(50_100_000), None, "closed");
+        let mut c = ctx();
+        c.freq_in_range = k.state_of(50_100_000).is_some();
+        k.on_high_priority(Requests { ptt: false, duc0: Some(word(50_100_000)), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(50_100_000)), ..Default::default() }, 20, &mut tx, &c, &mut rf);
+        assert_eq!((k.keyed(), k.tx_state() & 0b1000), (None, 0b1000));
+    }
+
+    #[test]
     fn atu_tune_in_a_band_at_0_w_is_not_keyable_0084() {
         // 0084 point 2 (fw review L3): with the 14 MHz band closed, ATU_TUNE there gets
         // NOT_KEYABLE (the caller's key context reads the frequency out of range); not latched,

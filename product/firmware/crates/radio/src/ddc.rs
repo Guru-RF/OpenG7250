@@ -885,7 +885,9 @@ impl<const N: usize> Ring<N> {
 
     /// [`Ring::clear`], with the samples that waited and the samples lost among them apart: a
     /// loss the clear absorbs is still a loss unless the clear is the key or unkey sequence's own
-    /// (B11.7, spec f4f38b4; [`Ddc0::pass`]).
+    /// (B11.7, spec f4f38b4) or a stop of DDC0's (B11.7 and Table M-6 `rx_lost`, spec d8a4468e:
+    /// what the ring held or took in until the reader stopped is discarded, its overflow
+    /// included, with no byte 30 bit 0 and no `rx_lost`); [`Ddc0::pass`].
     ///
     /// # Safety
     /// As for `take`.

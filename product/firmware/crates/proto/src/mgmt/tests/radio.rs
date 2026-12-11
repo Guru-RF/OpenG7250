@@ -17,4 +17,13 @@ fn a_datagram_longer_than_1000_bytes_whose_header_declares_less_is_17_not_19_t_a
     let mut r = req(1, &[], 0);
     r[16..18].copy_from_slice(&2_000u16.to_be_bytes());
     assert!(matches!(check(&r), Incoming::Answer { status: Status::TooLarge, .. }));
+    // Declared over 1000 and the datagram whole (1001 bytes, as declared): 19.
+    let r = req(1, &[0; 983], 0);
+    assert_eq!(r.len(), 1_001);
+    assert!(matches!(check(&r), Incoming::Answer { status: Status::TooLarge, .. }), "{:?}", check(&r));
+    // With a trailer: 18 + N + 32 over 1000, the datagram whole: 19.
+    let mut r = req(1, &[0; 951], FLAG_AUTH);
+    r.extend_from_slice(&[0; 32]);
+    assert_eq!(r.len(), 1_001);
+    assert!(matches!(check(&r), Incoming::Answer { status: Status::TooLarge, .. }), "{:?}", check(&r));
 }

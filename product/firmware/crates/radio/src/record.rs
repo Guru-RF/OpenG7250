@@ -343,6 +343,8 @@ mod tests {
         assert_eq!(r[0x21], 10);
         assert_eq!((r[0x22], r[0x23], r[0x24]), (1_800_000, 2_000_000, (1000 << 16) | 250));
         assert_eq!((r[0x22 + 27], r[0x23 + 27]), (50_000_000, 54_000_000));
+        // T-A1-28: while P-PWR-2 is pending the 50 MHz entry's power word is 0 (0079).
+        assert_eq!(r[0x24 + 27], 0);
         // Unused band entries are 0.
         assert!(r[0x22 + 30..0x52].iter().all(|&v| v == 0));
     }
