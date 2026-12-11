@@ -147,7 +147,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "rx.signal", "net.log", "flash.log", "net.drop"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "seq.set", "rx.signal", "net.log", "flash.log", "net.drop"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -503,6 +503,19 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 _ => return err("rx.signal: kind must be counter or off"),
             }
             ok(J::obj(vec![("kind", J::Str(kind.into())), ("state", J::Str(if kind == "off" { "off" } else { "on" }.into()))]))
+        }
+        "seq.set" => {
+            // model only (T-B6-07): the next packet the model sends from local port 1035 (DDC0), 1025 (status) or 7250
+            // (registers) carries `value`; the counter goes on from there and rolls over after 0xFFFFFFFF (B2.7)
+            let port = args.get("port").and_then(|v| v.as_f64()).unwrap_or(0.0) as u16;
+            let value = args.get("value").and_then(|v| v.as_f64());
+            match (port, value) {
+                (1035 | 1025 | 7250, Some(v)) if (0.0..=4_294_967_295.0).contains(&v) => {
+                    r.set_seq(port, v as u32);
+                    ok(J::obj(vec![]))
+                }
+                _ => err("seq.set: port 1035, 1025 or 7250 and a value 0 to 0xFFFFFFFF"),
+            }
         }
         "duc.fifo" => {
             // model only: the DUC FIFO of B10.7 (duc.rs); {action: "reset"} restarts the counts and the maximum

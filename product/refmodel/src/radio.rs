@@ -1285,6 +1285,10 @@ impl Radio {
     pub fn own_subnet(&self, ip: Ipv4Addr) -> bool {
         in_subnet(ip, self.cfg.ip, self.cfg.netmask)
     }
+    /// Model fixture seq.set (T-B6-07): the next sequence number of a local port's counter.
+    pub fn set_seq(&mut self, port: u16, value: u32) {
+        self.seq.insert(port, value);
+    }
     fn next_seq(&mut self, port: u16) -> u32 {
         let c = self.seq.entry(port).or_insert(0);
         let v = *c;

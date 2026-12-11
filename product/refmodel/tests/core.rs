@@ -942,3 +942,23 @@ fn ping_pong_takeovers_all_counted_logged_once_per_second_per_pair_a2_4() {
     assert_eq!(entries.len(), 3, "one entry per second of the pair: at 0.05, 1.05 and 2.05 s: {entries:?}");
     assert!(entries[1].2.contains("+19 more"), "{:?}", entries[1]);
 }
+
+#[test]
+fn status_sequence_rolls_over_after_0xffffffff_b2_7() {
+    // T-B6-07's model fixture seq.set (Radio::set_seq): the next status packet carries the value set, then the counter
+    // rolls over to 0 and goes on by one
+    let mut r = Radio::new(Config::default(), 0);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    r.set_seq(port::DDC_SPECIFIC, 0xFFFF_FFFE);
+    let mut seqs = vec![];
+    for t in 1..=40u64 {
+        for p in r.tick(t * 10 * MS) {
+            if p.src_port == port::DDC_SPECIFIC && p.dst == a {
+                seqs.push(u32::from_be_bytes([p.data[0], p.data[1], p.data[2], p.data[3]]));
+            }
+        }
+    }
+    assert!(seqs.len() >= 4, "{seqs:?}");
+    assert_eq!(seqs[..4], [0xFFFF_FFFE, 0xFFFF_FFFF, 0, 1], "{seqs:?}");
+}
