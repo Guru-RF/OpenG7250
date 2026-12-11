@@ -1169,6 +1169,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // relays and the reset (steps 3-5); at t_reset_wait with RF still present, no reset: 59,
         // RF_NOT_KEYED entered or kept, logged ("RF not gone"; fw-m2's G1, G2).
         // Not while socket 7 is lent to DHCP (at most 2 s; 0041): the reply goes on socket 7.
+        // So the wait is not judged during a borrow (fw-m2's R1 on 18f98451): the 59 can come up
+        // to about 2 s after t_reset_wait, and RF that goes after t_reset_wait but before the
+        // borrow ends gives the reset instead of the refusal A1.9 asks for. That is safe (the
+        // reset still waits for RF gone), but not the rule to the letter.
         if let Some((reason, since, replied)) = reset_wait
             && !dhcp_borrowed
         {
