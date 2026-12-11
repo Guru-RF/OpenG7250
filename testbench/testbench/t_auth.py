@@ -72,7 +72,9 @@ def no_secret(ctx, label: str):
         n = counted(c)
         ctx.eq(f"{label}: mg_auth_required counts each 32", None if n is None or n0 is None else n - n0,
                sum(x[2] == 32 for x in got))
-        ctx.eq(f"{label}: GET_CHALLENGE still answered (no 34)", st_of(c.req("GET_CHALLENGE")), 0)
+        # sent with A1.4's retransmission like every other request here: one sent once while the DHCP client held the
+        # management socket (A1.11, up to 2 s; 0041) was lost by design and the check failed on the bench (1137a46d)
+        ctx.eq(f"{label}: GET_CHALLENGE still answered (no 34)", st_of(req_retransmit(c, "GET_CHALLENGE")), 0)
     new = os.urandom(32)
     return ctx.eq(f"{label}: SET_FIRST_SECRET in the window after them: 0", first_secret(ctx, new), 0)
 
