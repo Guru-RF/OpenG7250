@@ -24,7 +24,13 @@ WAIT_S = 3.5  # the bench's wait for a reply that comes at t_reset_wait
 STATUS_IN_PROGRESS, STATUS_BUSY, STATUS_RF_NOT_GONE = 1, 35, 59
 MAINTENANCE = 11  # TX_ARM_STATE drop reason (Table B8-3), also when the reset is refused with 59 (A1.9)
 RF_NOT_KEYED = 10  # FAULT_CODE (Table B8-3)
-ARM_MAINTENANCE = 8  # TX_ARM_STATE [15:8] arm reject reason MAINTENANCE (as T-A1-24)
+ARM_MAINTENANCE, ARM_IN_FAULT = 8, 4  # TX_ARM_STATE [15:8] arm reject reasons (Table B8-3)
+
+
+def arm_wanted(fault_code) -> int:
+    """spec a2674239 (A1.9, T-A1-49): during a commanded reset's wait an arm gets MAINTENANCE before t_blank after the
+    unkey, IN_FAULT once "RF while not keyed" has entered the fault state with RF_NOT_KEYED (B10.2 item 3's order)."""
+    return ARM_IN_FAULT if fault_code == RF_NOT_KEYED else ARM_MAINTENANCE
 
 
 def arm_reject(st) -> tuple | None:
@@ -200,7 +206,8 @@ def t_a1_41(ctx: Ctx):
 def t_a1_49(ctx: Ctx):
     """With forward power decaying slowly after the unkey, a RESTART while keyed is accepted; during its wait for RF
     gone a second RESTART from another host gets status 1 and a FACTORY_RESET gets 35, and an arm request of the owner
-    during the wait gets MAINTENANCE (spec 976e69e1; B10.2 item 3); exactly one reset follows (GET_STATS reset_software
+    during the wait gets MAINTENANCE before t_blank after the unkey, IN_FAULT once RF_NOT_KEYED is in force (spec
+    a2674239; B10.2 item 3); exactly one reset follows (GET_STATS reset_software
     + 1), and the secret and the configuration of Table A1-4 are unchanged (A1.9). The decay: forward power held during
     the other host's requests and the arm, then set to 0 within t_reset_wait."""
     from .p2 import ARM_MAGIC, TX_ARM, need_token, value, wait_reachable
@@ -228,8 +235,13 @@ def t_a1_49(ctx: Ctx):
             ctx.eq("during the wait: a FACTORY_RESET from another host gets status 35", status_of(fb), STATUS_BUSY)
             h.keepalive(**dict(o.hp, ptt=False))
             st = value(h.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
-            ctx.eq("during the wait: the owner's arm request gets MAINTENANCE (TX_ARM_STATE state 0, reject reason 8)",
-                   arm_reject(st), (0, ARM_MAINTENANCE))
+            fc = read(h, FAULT_CODE)
+            want = arm_wanted(fc)
+            ctx.eq(f"during the wait: the owner's arm request gets {'IN_FAULT' if want == ARM_IN_FAULT else 'MAINTENANCE'} "
+                   f"(FAULT_CODE {fc}: IN_FAULT once RF_NOT_KEYED is in force, else MAINTENANCE; spec a2674239)",
+                   arm_reject(st), (0, want))
+            ctx.notes.append("T-A1-49's MAINTENANCE before t_blank (10 ms after the unkey): not reachable by a host's arm "
+                             "after the RESTART's reply wait; the arm here judges the state it meets")
             ctx.check("all three inside t_reset_wait", clock.now() - t0 < T_RESET_WAIT_S - 0.2, f"{clock.now() - t0:.2f} s")
             sensors(ctx, fwd_power_mw=0)  # the slow decay ends: RF gone
             r, dt = awaited(a, data, None, clock=clock)

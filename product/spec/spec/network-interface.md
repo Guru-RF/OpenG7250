@@ -896,7 +896,10 @@ well below the 500 ms retransmission time of A1.4 (0022 §61). `UPDATE_ACTIVATE`
 them step 1 does not apply. From the acceptance of a commanded reset until the reset, or
 until its refusal with status 59, an arm request is rejected with `MAINTENANCE` (B10.2 item 3;
 part C C5.5.6 item 5), so that no new key can start during the wait for RF gone or after the
-reply; after a status 59 the fault state rejects it (`IN_FAULT`).
+reply. Over P2 the reason order of B10.2 item 3 applies: once RF above the threshold of "RF
+while not keyed" outlasts `t_blank` after the unkey, the radio is in fault (A3.9a item 6; "RF
+not gone" below), and the arm gets `IN_FAULT`, as it does after a status 59. Over TCI item 5
+comes before item 1, so the arm gets `MAINTENANCE` throughout (part C `G7250_TX_ARM`).
 
 **One commanded reset at a time** (0022 §86 item 5). From the acceptance of a commanded reset
 until the reset, or until its refusal with status 59, the G7250 MUST run no second one. A
@@ -1167,9 +1170,11 @@ form its calibration set. It is written over this channel only.
    changes nothing. A value of a parameter whose encoding Annex P does not yet fix does not
    decode, whatever its bytes (item 5; Table M-5): the firmware neither stores it nor treats it
    as opaque data. A set value is also checked against a rule that joins it to a board value the
-   build holds; today one: P-SEN-3's threshold at or below `P_rf_off` while the build's P-RF-3 is in
-   mode 0. While the build does not hold that board value, the rule is not checked at the write
-   (0119).
+   build holds. There are three: P-SEN-3's threshold at or below `P_rf_off` while the build's
+   P-RF-3 is in mode 0 (0119); and, for a set P-RF-2, `t_rf_off` (P-RF-3) + `t_settle` at or below
+   98.75 ms (Table P-1 P-RF-3) and `t_rf_off` + `t_settle` + 1.25 ms at or below the build's underrun
+   time (P-TIM-2; B10.5, T-B10-32). While the build does not hold a rule's board value, that rule
+   is not checked at the write (0119).
 2. The set is stored in this firmware's own flash (the store of A1.8, "Store location") with a check value (A1.6 C-4); it is kept by
    `FACTORY_RESET` (Table A1-4) and by updates of this firmware, and lost by a return to stock
    (A1.8a item 3), so a host SHOULD read and keep it before one. Every write is logged with its
@@ -2600,7 +2605,9 @@ decimal number with one implied decimal place: 104 is version 10.4 ([P2] Discove
   taken from record field `fw_version` (0003 §1 and §3). The full version, with build number,
   is in `fw_version` (B4). G7250 releases are numbered major.minor with minor 0–9 (after x.9
   comes (x+1).0) plus a 16-bit build number; byte 13 = major × 10 + minor, capped at 255
-  (0020 §15). Byte 23 is non-zero for a beta build ([P2] byte 23).
+  (0020 §15). Byte 23 is non-zero for a beta build ([P2] byte 23) and for every other build that
+  is not a release: the measurement build and the emulator test builds of Annex P (0105, 0129,
+  0134).
 
 B3.6 **MAC address.** Bytes 5–10 MUST hold the MAC address the G7250 uses on the link, MSB
 first ([P2] Discovery reply, "MAC"). The MAC address MUST be unique per unit, because the
@@ -4848,7 +4855,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-46 | After `UPDATE_ABORT`, and after `UPDATE_VERIFY` without `UPDATE_ACTIVATE`, with only `UPDATE_STATUS` for 10 min, the radio restarts into the running image, logs it, and RX works afterwards (reference model; A1.8). |
 | T-A1-47 | A request whose header declares 18 + *N* (+ 32) above 1000 bytes gets status 19 and is not executed, also when the datagram arrives truncated; a datagram longer than 1000 bytes whose *N* declares less gets status 17 (A1.4). |
 | T-A1-48 | While host A holds the write session, an authenticated `RESTART` from host B whose HMAC verifies is accepted and resets the radio, and the write session is gone afterwards; a `FACTORY_RESET` or `SET_CONFIG` from B in the same state gets status 35 (A1.10). |
-| T-A1-49 | With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35, and an arm request of the owner during the wait gets `MAINTENANCE`; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time). |
+| T-A1-49 | With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35, and an arm request of the owner during the wait gets `MAINTENANCE` before `t_blank` after the unkey and `IN_FAULT` once "RF while not keyed" has entered the fault state with `RF_NOT_KEYED`; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time). |
 | T-A1-50 | Host A opens the write session with an authenticated `SET_CONFIG` at *t* = 0 and repeats the same request (same id, command and payload) at *t* = 4 s, answered from the stored reply; a write from host B gets status 35 before *t* = 60 s and is accepted after the 60 s idle time counted from *t* = 0, not from the repeat (A1.4, A1.10). |
 | T-A1-51 | With forward power decaying slowly after the unkey (reference model), host A's `RESTART` while keyed is accepted: a repeat from A during the wait for RF gone gets status 1, a repeat after the reply gets the stored status 0 reply; a `RESTART` from host B during the wait gets status 1, and B's stored reply of an earlier request is unchanged. With forward power held above `P_rf_off` for `t_reset_wait`, A gets status 59, and both A's repeat and B's retried `RESTART` are answered with status 59; no reset follows (A1.4, A1.9; 0022 §87 item 3). |
 | T-A1-52 | A foreign-image `UPDATE_BEGIN`, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY` while armed, and while keyed, get status 50 and leave `TX_STATE` and `TX_ARM_STATE` unchanged; during another firmware update they get status 58 (A1.8a item 6). |
@@ -5042,7 +5049,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B3-27 | A discovery from the owner while armed drops the arm with `REDISCOVERY` (B3). |
 | T-B3-28 | A discovery from the owner's IP on another port while armed is answered with 0x03 and does not drop the arm or move the streams (B3). |
 | T-B3-29 | Set IP with the unit's MAC sent to the unicast or directed broadcast address is accepted with the same effects as a broadcast Set IP (B3). |
-| T-B3-30 | Byte 13 equals major × 10 + minor of `fw_version`, capped at 255; byte 23 is non-zero only on a beta build (B3.5). |
+| T-B3-30 | Byte 13 equals major × 10 + minor of `fw_version`, capped at 255; byte 23 is 0 on a release build and non-zero on a beta build, a measurement build and an emulator test build (B3.5; Annex P). |
 | T-B3-31 | 100 discoveries per second from one source get at most 10 replies per second; the excess is counted in `GET_STATS` (B11.14). |
 | T-B3-32 | Set IP with the unit's MAC to the unicast or directed broadcast address from a source outside the radio's subnet is ignored and counted. To 255.255.255.255 from the same source it is accepted where the controller reports the destination; where it does not (P-NET-3), it is ignored and counted too, except while the radio uses a link-local address, when it is accepted (B3.9, B11.15; 0039). |
 | T-B3-33 | A discovery request from source port 1024 gets no reply and is counted; two G7250s on one LAN with a discovery reply injected toward one of them exchange no further datagrams (B3.2). |

@@ -84,11 +84,15 @@ class ArmDuringWait(unittest.TestCase):
         self.assertEqual(R.arm_reject(1), (1, 0))
         self.assertIsNone(R.arm_reject(None))
 
+    def test_arm_wanted_follows_the_fault(self):
+        self.assertEqual(R.arm_wanted(R.RF_NOT_KEYED), R.ARM_IN_FAULT)
+        self.assertEqual((R.arm_wanted(0), R.arm_wanted(None)), (R.ARM_MAINTENANCE, R.ARM_MAINTENANCE))
+
     def test_t_a1_49_arms_during_the_wait(self):
         import inspect
         src = inspect.getsource(R.t_a1_49)
-        self.assertIn("arm request gets MAINTENANCE", src)
-        self.assertLess(src.index("MAINTENANCE (TX_ARM_STATE"), src.index('"all three inside t_reset_wait"'))
+        self.assertIn("arm_wanted(fc)", src)
+        self.assertLess(src.index("arm_wanted(fc)"), src.index('"all three inside t_reset_wait"'))
 
 
 class Abandon(unittest.TestCase):

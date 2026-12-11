@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "0cb2ac95",
-  "sha256_of_inputs": "4cfe61eab63b32a92a4496ef2887146efd5d018722797567a9c7adfdae32cd0c"
+  "commit": "7bde8b6b",
+  "sha256_of_inputs": "c2f12d3460754f56dfddf18d89c41d6b57b24dcb47920132523c0194b637efbc"
  },
  "his": {
   "commit": "069ea0b"
@@ -1034,7 +1034,7 @@
    "id": "T-A1-49",
    "origin": "spec",
    "part": "A-B",
-   "title": "With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35, and an arm request of the owner during the wait gets `MAINTENANCE`; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time).",
+   "title": "With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35, and an arm request of the owner during the wait gets `MAINTENANCE` before `t_blank` after the unkey and `IN_FAULT` once \"RF while not keyed\" has entered the fault state with `RF_NOT_KEYED`; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time).",
    "reqs": [
     "A1",
     "A1.9",
@@ -1050,7 +1050,9 @@
     "sensor.set",
     "power.cycle"
    ],
-   "pending": [],
+   "pending": [
+    "P-SEN-3"
+   ],
    "tx_part": true,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
@@ -5347,7 +5349,7 @@
    "id": "T-B3-30",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 13 equals major × 10 + minor of `fw_version`, capped at 255; byte 23 is non-zero only on a beta build (B3.5).",
+   "title": "Byte 13 equals major × 10 + minor of `fw_version`, capped at 255; byte 23 is 0 on a release build and non-zero on a beta build, a measurement build and an emulator test build (B3.5; Annex P).",
    "reqs": [
     "B3",
     "B3.5"
