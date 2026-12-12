@@ -1177,12 +1177,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 let _ = chip.udp_send(SOCK_DISCOVERY, d.src_ip, d.src_port, &r);
                             }
                             // The netmask and gateway applied (B3.9 "Netmask and gateway after Set
-                            // IP"; A1.7); 0.0.0.0 selects DHCP, which brings its own.
-                            if dhcp {
-                                server.log.push(now, format_args!("Set IP: DHCP selected; netmask and gateway from the lease"));
-                            } else {
-                                server.log.push(now, format_args!("Set IP: netmask {} gateway {} applied", ip_str(want.mask).as_str(), ip_str(want.gateway).as_str()));
-                            }
+                            // IP"; A1.7); 0.0.0.0 selects DHCP, which brings its own. The text is
+                            // netcfg::SetIpApplied's, host-tested (B3.9-m).
+                            server.log.push(now, format_args!("{}", netcfg::SetIpApplied { mask: want.mask, gateway: want.gateway, dhcp }));
                             // A new address ends a running session (A1.6; B3.9;
                             // SESSION_CHANGED, Table A3-1 event 9) and nothing is carried over.
                             // While armed this dropped the arm (SESSION_CHANGED), so the store

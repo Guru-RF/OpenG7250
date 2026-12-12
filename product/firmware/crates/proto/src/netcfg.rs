@@ -304,6 +304,26 @@ impl SetIpWrites {
     }
 }
 
+/// The A1.7 log line of the netmask and gateway a Set IP applied (B3.9 "Netmask and gateway after
+/// Set IP"; gap map row B3.9-m). With DHCP selected (address 0.0.0.0) they come from the lease.
+/// The board logs this text after the "Set IP ... from ..." line (net.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetIpApplied {
+    pub mask: Ip,
+    pub gateway: Ip,
+    pub dhcp: bool,
+}
+
+impl core::fmt::Display for SetIpApplied {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.dhcp {
+            return f.write_str("Set IP: DHCP selected; netmask and gateway from the lease");
+        }
+        let ([a, b, c, d], [e, g, h, i]) = (self.mask, self.gateway);
+        write!(f, "Set IP: netmask {a}.{b}.{c}.{d} gateway {e}.{g}.{h}.{i} applied")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,6 +518,16 @@ mod tests {
         assert!(!valid_host([192, 168, 1, 0], [255, 255, 255, 0]));
         assert!(!valid_host([192, 168, 1, 255], [255, 255, 255, 0]));
         assert!(!valid_host([127, 0, 0, 1], [255, 0, 0, 0]));
+    }
+
+    #[test]
+    fn the_netmask_and_gateway_a_set_ip_applied_are_logged_b3_9_m() {
+        // B3.9 "Netmask and gateway after Set IP", logged (A1.7): the text the board logs.
+        let line = |mask, gateway, dhcp| std::format!("{}", SetIpApplied { mask, gateway, dhcp });
+        assert_eq!(line([255, 255, 255, 0], [192, 168, 1, 1], false), "Set IP: netmask 255.255.255.0 gateway 192.168.1.1 applied");
+        assert_eq!(line([255, 255, 0, 0], [0, 0, 0, 0], false), "Set IP: netmask 255.255.0.0 gateway 0.0.0.0 applied", "no gateway");
+        assert_eq!(line([0; 4], [0; 4], true), "Set IP: DHCP selected; netmask and gateway from the lease");
+        assert_eq!(line([255, 255, 255, 0], [10, 0, 0, 1], true), "Set IP: DHCP selected; netmask and gateway from the lease", "DHCP: the lease's, whatever was given");
     }
 
     #[test]
