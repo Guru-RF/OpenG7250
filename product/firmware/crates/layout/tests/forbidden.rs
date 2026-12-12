@@ -1959,6 +1959,30 @@ fn the_local_ptt_and_key_inputs_ph6_ph3_ph4_are_never_read_nor_configured_t_a3_5
         }
     }
     assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+    // Configuration too (fw-m2's G1 on 83c910a8): outside the vendored HAL, port H's registers
+    // are named only by the safe state (safe.rs's port map, safe_state.rs's table), an EXTI
+    // source is selected only by fpga.rs (set_exti), and an EXTI line is set only for DRDY.
+    let (mut gpioh, mut exti_sel, mut lines) = (0, 0, 0);
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.contains("board/vendor/") {
+            continue;
+        }
+        let squeezed: String = code.split_whitespace().collect();
+        if squeezed.contains("GPIOH") || squeezed.contains("Port::H") {
+            gpioh += 1;
+            assert!(path.ends_with("board/common/src/safe.rs") || path.ends_with("crates/safety/src/safe_state.rs"), "{} names port H's registers: {code}", f.display());
+        }
+        if squeezed.contains("set_exti(") {
+            exti_sel += 1;
+            assert!(path.ends_with("board/app/src/fpga.rs"), "{} selects an EXTI source: {code}", f.display());
+        }
+        for (i, _) in squeezed.match_indices("set_line(") {
+            lines += 1;
+            assert!(squeezed[i..].starts_with("set_line(DRDY,"), "{} sets an EXTI line other than DRDY: {code}", f.display());
+        }
+    }
+    assert!(gpioh >= 1 && exti_sel >= 1 && lines >= 1, "controls: the safe state's port H, fpga.rs's EXTI ({gpioh}, {exti_sel}, {lines})");
     let main_rs = board_code("app/src/main.rs");
     assert!(main_rs.contains("int:p.PC13,int_exti:p.EXTI13"), "the CH394's INT# on PC13");
     // The table: the three only as LeaveUntouched (the tests below its cfg(test) may name them).
