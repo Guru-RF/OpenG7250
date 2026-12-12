@@ -1729,6 +1729,41 @@ mod tests {
     }
 
     #[test]
+    fn a_takeover_by_a_high_priority_packet_alone_or_a_run_bit_restart_finds_the_session_start_duc_settings_t_a2_14() {
+        // T-A2-14 (A3.6a; Table A3-4): A sets PA enable, CW select, break-in, hang delay 500 ms,
+        // RF delay 20 ms, 20 wpm and EER, and a DUC0 rate and size that are not 192 and 24. B takes
+        // over with a High Priority packet only, or A stops and starts again with a run bit only:
+        // PA disabled (TX_STATE bit 4), the session-start DUC settings (format 192/24, no EER),
+        // and once PA enable is set again a PTT edge keys (no EER refusal) and a held CWX paddle
+        // forms no element (CW select and break-in cleared). KEY is not in v1.0 (0030).
+        for takeover in [true, false] {
+            let (mut tx, mut k, mut rf) = path();
+            let mut p = duc(BREAK_IN | CW | IAMBIC | 0x01, 20, 500);
+            p[13] = 20;
+            p[14..16].copy_from_slice(&96u16.to_be_bytes());
+            p[16] = 16;
+            k.on_duc_specific(&p);
+            let a = *k.duc();
+            assert!(a.eer && a.cw_select && a.break_in && a.hang_ms == 500 && a.rf_delay_ms == 20 && a.speed_wpm == 20);
+            assert!(!a.format_ok() && a.refused(), "A's settings in force");
+            // B's takeover, or A's run bit cleared: either drops the arm (A3.2).
+            let why = if takeover { crate::tx::DropReason::Takeover } else { crate::tx::DropReason::RunCleared };
+            assert!(tx.drop(why, &mut rf));
+            k.arm_dropped();
+            k.session_end();
+            assert_eq!(*k.duc(), DucSettings::SESSION_START, "takeover {takeover}");
+            assert!(k.duc().format_ok() && !k.duc().refused(), "192/24, no EER (takeover {takeover})");
+            assert_eq!(k.tx_state() & 0x10, 0x10, "PA disabled (takeover {takeover})");
+            let mut tx = armed();
+            k.pa_enable(true, &mut tx, &mut rf);
+            let n = rf.log.len();
+            drive(&mut k, &mut tx, &mut rf, 1_000, 1_300, |_| Requests { ptt: true, ..cwx(true, false) });
+            assert_eq!(k.keyed(), Some(Source::Ptt), "no EER refusal stands (takeover {takeover})");
+            assert_eq!(rf.log[n..], ["key"], "no element (takeover {takeover})");
+        }
+    }
+
+    #[test]
     fn pa_enable_is_cleared_at_a_session_end_and_a_takeover_and_the_next_owner_must_set_it_t_a3_74() {
         // T-A3-74 (coverage audit; A3.6a, Table A3-4): after a session end, and after a
         // takeover, General byte 58 bit 0 reads cleared: the new owner's PTT edge keys nothing
