@@ -158,5 +158,70 @@ class RetryTaken(unittest.TestCase):
         self.assertEqual(last["state"], "cleared")
 
 
+class A0558f5bLog(unittest.TestCase):
+    """emu's trial on a0558f5b (12 Dec): the image logged item 1c's order with CamelCase step names; the bench read
+    the log during the session without keepalives (watchdog at 19.71 s) and asked READ_LOG 351 times, to a timeout."""
+    CAMEL = ["TEST emu-keys step: RfOff", "TEST emu-keys step: RfOffFailed", "TEST emu-keys step: BiasSafe",
+             "fault 19 entered (class 2): TX locked until reset, RX goes on", "internal error rf-off",
+             "TEST emu-keys step: RfGone", "TEST emu-keys step: SendReleased", "TEST emu-keys step: TrBiasChainABack",
+             "TEST emu-keys step: Deferred", "TEST emu-keys step: PinsBack", "alive"]
+
+    def test_camel_case_steps_in_order(self):
+        ok, detail = F.emu_keys_order(F.emu_keys_sequence(log(self.CAMEL)))
+        self.assertTrue(ok, detail)
+
+    def test_camel_case_out_of_order_still_fails(self):
+        texts = list(self.CAMEL)
+        texts[2], texts[3] = texts[3], texts[2]  # the fault before BiasSafe
+        self.assertFalse(F.emu_keys_order(F.emu_keys_sequence(log(texts)))[0])
+
+    def test_the_log_is_read_after_the_session_ends(self):
+        import inspect
+        src = inspect.getsource(F.t_a3_80)
+        self.assertLess(src.index("h.stop()"), src.index("read_log(c, n0 + 1"))
+
+
+class ReadLogEnds(unittest.TestCase):
+    """read_log ends on a page that does not move on, and at LOG_PAGES_MAX pages, never asking for ever."""
+
+    def go(self, pages, complete=False):
+        from testbench import mgmt as G
+        asked = []
+
+        def req(c, cmd, payload):
+            asked.append(int.from_bytes(payload, "big"))
+            p = pages(asked[-1])
+            return {"status": 0, "payload": b"".join(q.to_bytes(4, "big") + (5).to_bytes(4, "big") + bytes([1]) + b"x"
+                                                     for q in p)}
+        c = mock.Mock()
+        with mock.patch.object(G, "req_retransmit", req):
+            if complete:
+                with self.assertRaises(core.Missing) as e:
+                    G.read_log(c, 3, complete=True)
+                return asked, c, str(e.exception)
+            return asked, c, G.read_log(c, 3)
+
+    def test_reads_on_to_the_empty_page(self):
+        asked, c, out = self.go(lambda f: [f, f + 1] if f < 7 else [])
+        self.assertEqual(([e[0] for e in out], asked), ([3, 4, 5, 6], [3, 5, 7]))
+        self.assertEqual(c.log_stall, "")
+
+    def test_a_page_of_older_entries_ends_the_read(self):
+        asked, c, out = self.go(lambda f: [1, 2] if f >= 5 else [3, 4])
+        self.assertEqual(([e[0] for e in out], asked), ([3, 4], [3, 5]))
+        self.assertIn("none numbered 5 or later", c.log_stall)
+
+    def test_complete_fails_on_it(self):
+        asked, c, why = self.go(lambda f: [0], complete=True)
+        self.assertEqual(asked, [3])
+        self.assertIn("none numbered 3", why)
+
+    def test_bounded(self):
+        from testbench import mgmt as G
+        asked, c, out = self.go(lambda f: [f])
+        self.assertEqual(len(asked), G.LOG_PAGES_MAX)
+        self.assertIn("still more after", c.log_stall)
+
+
 if __name__ == "__main__":
     unittest.main()

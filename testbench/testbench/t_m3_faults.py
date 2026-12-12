@@ -448,6 +448,13 @@ def retry_taken(read, wait, now, first_us: int, window_s: float = TAKEN_WINDOW_S
     return int(t) > int(first_us), f"taken_t_us {t}, first failure {first_us}", last
 
 
+def step_name(name: str) -> str:
+    """A step name as EMU_KEYS_UNKEY spells it: a0558f5b logs CamelCase ('RfOff', 'BiasSafe', 'TrBiasChainABack',
+    fw-m3 12 Dec), the agreed list is kebab-case ('rf-off', ...); either form gives the same."""
+    import re
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", name.strip()).lower().replace("_", "-")
+
+
 def emu_keys_sequence(entries: list) -> list[str]:
     """READ_LOG entries (seq, ms, text) as tokens in log order: 'step:NAME' for an emu-keys step, 'fault-19' for the
     fault 19 entry, 'internal-error-rf-off' for the internal error naming rf-off, 'overflow' for an emu-keys entry
@@ -456,7 +463,7 @@ def emu_keys_sequence(entries: list) -> list[str]:
     for _, _, text in entries:
         low = text.lower()
         if EMU_KEYS_STEP.lower() in low:
-            out.append("step:" + text[low.index(EMU_KEYS_STEP.lower()) + len(EMU_KEYS_STEP):].strip())
+            out.append("step:" + step_name(text[low.index(EMU_KEYS_STEP.lower()) + len(EMU_KEYS_STEP):]))
         elif "emu-keys" in low:
             out.append("overflow")
         elif "internal error" in low and "rf-off" in low:
@@ -536,20 +543,6 @@ def t_a3_80(ctx: Ctx):
                    (1, INTERNAL_ERROR, 2))
             st = value(o.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
             ctx.check("an arm request refused while the RF off keeps failing", st is not None and st & 0xF != 1, f"{st}")
-            with Mgmt(ctx.net) as c:
-                entries = read_log(c, n0 + 1, complete=True)
-            if pins:
-                ctx.__dict__["_trace_used"] = True
-                for name, ok, detail in rf_off_fail_order(load(ctx.trace_file), int(rec["first_t_us"]),
-                                                          rf_off_entry(entries), t_rf_off_us(ctx), TOL_US):
-                    ctx.check(name, ok, detail)
-            else:
-                seq = emu_keys_sequence(entries)
-                if not any(k.startswith("step:") for k in seq):
-                    raise Skip(NO_STEP_LOG)
-                ok, detail = emu_keys_order(seq)
-                ctx.check("emu-keys: the unkey's logged steps in item 1c's order, the fault after bias-safe and before "
-                          "rf-gone (spec 2aa22ac, 44d715b; no time bound)", ok, detail)
             ctx.notes.append(f"{RF_OFF_FIX} while it held: {rec}")
             ctx.fixture(RF_OFF_FIX, clear=True)
             o.idle(0.3)  # the owed RF off retried (A3.9a item 1c)
@@ -566,6 +559,23 @@ def t_a3_80(ctx: Ctx):
             ctx.check("an arm request still refused after the clear (the fault state, A3.5)", st is not None and
                       st & 0xF != 1, f"{st}")
             h.stop()
+        # the log read after the session's last use: the owner sends no keepalive meanwhile, and on a0558f5b the
+        # watchdog ended the session during the read, before the arm checks (emu, 12 Dec). The order is judged by
+        # first occurrence, so the entries the retries add later change nothing.
+        with Mgmt(ctx.net) as c:
+            entries = read_log(c, n0 + 1, complete=True)
+        if pins:
+            ctx.__dict__["_trace_used"] = True
+            for name, ok, detail in rf_off_fail_order(load(ctx.trace_file), int(rec["first_t_us"]),
+                                                      rf_off_entry(entries), t_rf_off_us(ctx), TOL_US):
+                ctx.check(name, ok, detail)
+        else:
+            seq = emu_keys_sequence(entries)
+            if not any(k.startswith("step:") for k in seq):
+                raise Skip(NO_STEP_LOG)
+            ok, detail = emu_keys_order(seq)
+            ctx.check("emu-keys: the unkey's logged steps in item 1c's order, the fault after bias-safe and before "
+                      "rf-gone (spec 2aa22ac, 44d715b; no time bound)", ok, detail)
     finally:
         try:
             ctx.fixture(RF_OFF_FIX, clear=True)

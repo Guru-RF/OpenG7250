@@ -417,11 +417,18 @@ def stats(c: "Mgmt") -> dict[str, int] | None:
     return parse_stats(r["payload"]) if r and r.get("status") == 0 else None
 
 
+LOG_PAGES_MAX = 256  # READ_LOG pages in one read: a bound for the bench, far above any log an image keeps
+
+
 def read_log(c: "Mgmt", first: int = 0, complete: bool = False) -> list[tuple[int, int, str]]:
     """Every log entry from sequence `first` on, page by page (L-3). `complete`: a page without an
-    answer fails the test instead of ending the list."""
+    answer fails the test instead of ending the list. Only entries numbered `first` or later are kept, and a
+    page with none of them ends the read (c.log_stall says what came; with `complete` the test fails): READ_LOG
+    gives the entries from the first sequence number wanted (Table M-1), and a reply that does not move on must
+    not make the bench ask again for ever (emu's T-A3-80 on a0558f5b: 351 requests in a row, a timeout)."""
     out: list = []
-    while True:
+    c.log_stall = ""
+    for _ in range(LOG_PAGES_MAX):
         r = req_retransmit(c, "READ_LOG", first.to_bytes(4, "big"))
         if not r or r.get("status") != 0:
             if complete:
@@ -431,5 +438,18 @@ def read_log(c: "Mgmt", first: int = 0, complete: bool = False) -> list[tuple[in
         page = parse_log(r["payload"])
         if not page:
             return out
-        out += page
-        first = page[-1][0] + 1
+        new = [e for e in page if e[0] >= first]
+        if not new:
+            c.log_stall = (f"READ_LOG from sequence {first} answered {len(page)} entries, none numbered {first} or "
+                           f"later (sequences {page[0][0]} to {page[-1][0]}; Table M-1: from the first wanted)")
+            if complete:
+                from .core import Missing
+                raise Missing(c.log_stall)
+            return out
+        out += new
+        first = max(e[0] for e in new) + 1
+    c.log_stall = f"READ_LOG: still more after {LOG_PAGES_MAX} pages ({len(out)} entries; the bench's bound)"
+    if complete:
+        from .core import Missing
+        raise Missing(c.log_stall)
+    return out
