@@ -162,6 +162,22 @@ def no_send(ctx, h: Host, label: str, log: bool):
         ctx.eq(f"{label}: key.log: no key-on (chain A bit 7)", len(ons), 0)
 
 
+TX_TR = {"PF4": 0, "PF6": 1, "PC7": 1, "PH11": 1}  # the T/R lines at their TX levels (emu's keying trial, 12 Dec)
+OUT_OF_RANGE_HZ = 12.5e6  # DUC0 outside every transmit range (no amateur band at 12.5 MHz)
+
+
+def sends(ctx, h: Host, label: str) -> bool:
+    """SEND on an image that keys: TX_STATE keyed, the T/R lines at their TX levels and a bias channel above 0
+    (hw.observe). The positive control of the no-SEND halves (fw review of 5091f73, aef2105)."""
+    ts = read(h, TX_STATE)
+    ok = ctx.eq(f"{label}: keyed (TX_STATE bit 0)", None if ts is None else ts & 1, 1)
+    o = ctx.fixture("hw.observe") or {}
+    ok &= ctx.eq(f"{label}: the T/R lines at their TX levels (hw.observe)", tr_levels(o), TX_TR)
+    ch = (o.get("pa_dac") or {}).get("ch") or []
+    bias = [ch[c - 1] if c - 1 < len(ch) else None for c in BIAS]
+    return ctx.check(f"{label}: a PA DAC bias channel (2, 7, 8) above 0 (hw.observe)", any(bias), f"{bias}") and ok
+
+
 def ptt_edge(ctx, h: Host):
     """A PTT 0 -> 1 edge on DUC0 = F_TX, held for EDGE_S of radio time."""
     h.keepalive(**dict(h.hp_kw, ptt=False))
@@ -194,10 +210,52 @@ def t_a3_e01(ctx: Ctx):
             ptt_edge(ctx, h)
             no_send(ctx, h, "TX locked: a PTT edge after the refused arm", log)
             release(h)
+            h.stop()
+            ctx.part("under a valid arm: no SEND before the confirmation or with DUC0 outside the ranges in force, "
+                     "and SEND and the T/R relay on the allowed request: " + EMU_KEYS + LOCKED)
+            ctx.part(CONTROL)
+            return
         h.stop()
-    ctx.part("under a valid arm: no SEND before the confirmation or with DUC0 outside the ranges in force, and SEND "
-             "and the T/R relay on the allowed request: " + M4)
-    ctx.part(CONTROL)
+    valid_arm_halves(ctx)
+
+
+def valid_arm_halves(ctx: Ctx):
+    """T-A3-69 under a valid arm, on an image that keys: a PTT edge sent with the arm, before its confirmation (B11.6a:
+    an edge counts from 10 ms after it), gives no SEND; one with DUC0 outside every transmit range gives no SEND; the
+    allowed request (DUC0 in range, a new edge) gives SEND and the T/R relay at TX, the positive control."""
+    from .p2 import regs
+    with Host(ctx.net) as h:
+        up(h, mode_class=1)
+        tok = need_token(ctx, h, [])
+        h.send(PORT_REG, regs([(TX_ARM, tok ^ ARM_MAGIC)]))
+        h.hp_kw = dict(h.hp_kw, ptt=True)
+        h.keepalive(**h.hp_kw)  # the edge in the same burst: before the confirmation
+        h.recv_alive(EDGE_S)  # the host read meanwhile (the drain audit), its keepalives holding the PTT
+        no_send(ctx, h, "a PTT edge sent with the arm, before its confirmation", key_log_on(ctx))
+        h.hp_kw = dict(h.hp_kw, ptt=False)
+        release(h)
+        h.recv_alive(0.05)
+        st = read(h, TX_ARM_STATE)
+        st = None if st is None else st & 0xF
+        if st != 1:  # the arm of the burst not in force: arm again for the halves after
+            a = arm(ctx, h, [])
+            st = None if a is None else a[0]
+            radio_wait(ctx, 0.02)  # the next edge 10 ms or more after the confirmation (B11.6a)
+        if not ctx.check("armed for the halves after (TX_ARM_STATE [3:0] = 1)", st == 1, f"{st}"):
+            h.stop()
+            return
+        h.hp_kw = dict(h.hp_kw, duc0_hz=OUT_OF_RANGE_HZ)
+        ptt_edge(ctx, h)
+        no_send(ctx, h, f"a PTT edge with DUC0 at {OUT_OF_RANGE_HZ / 1e6:g} MHz, outside the ranges in force",
+                key_log_on(ctx))
+        release(h)
+        h.hp_kw = dict(h.hp_kw, duc0_hz=F_TX)
+        radio_wait(ctx, 0.05)
+        ptt_edge(ctx, h)
+        sends(ctx, h, f"the allowed request (DUC0 {F_TX / 1e6:g} MHz, a new edge under the arm)")
+        release(h)
+        radio_wait(ctx, 0.05)
+        h.stop()
 
 
 @test("T-A3-70")
@@ -297,12 +355,92 @@ def t_a3_e03(ctx: Ctx):
                   f"{a} at {LIMITS_MW[0] // 1000} W, {b} at {LIMITS_MW[1] // 1000} W")
 
 
+CAP_MW = 50_000  # P_swr = P_temp in tb's simulated P-PWR-2 (encodings.pwr2): drive 85, code 341
+SWR_25 = dict(fwd_power_mw=10_000, rev_power_mw=1_837)  # SWR 2.5: above S1 (2.0), below S2 (3.0)
+NORMAL_SENSORS = dict(pa_temp_mc=25_000, fwd_power_mw=0, rev_power_mw=0)
+
+
+def code_at(events: list[dict], t_us: int) -> int | None:
+    """The drive DAC code (channel 1) in force at t_us: the last written at or before it (hw.trace)."""
+    w = [(e["t_us"], int(e["value"])) for e in events if e.get("kind") == "pa_dac" and e.get("channel") == DRIVE_CH
+         and e.get("t_us", 0) <= t_us]
+    return max(w)[1] if w else None
+
+
+def now_us(ctx) -> int:
+    return int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
+
+
 @test("T-A3-72")
 def t_a3_e04(ctx: Ctx):
-    """A3.4a fold-back caps: a reverse-power or PA-temperature word above S1 or T2 (sensor.set {name, raw} or
-    sensor.raw, raw from the calibration set the bench writes) lowers pa_dac to the code for P_swr or P_temp while
-    keyed, and the cap lifts with the hysteresis. Every half is a pa_dac move under a key."""
-    raise Skip("the fold-back cap on pa_dac while keyed (sensor.set or sensor.raw): " + EMU_KEYS)
+    """A3.4a fold-back caps on an image that keys (the emu-keys build; tx_path writes tb's simulated set), drive 255 at
+    L 100 W, SSB: SWR 2.5 while keyed (sensor.set fwd and rev, while_keyed) lowers the drive DAC code to the one for
+    P_swr (50 W: 341), held to the end of the transmission after the SWR falls back, and the next key starts uncapped
+    (682); PA temperature 65 degC (above T2) lowers it to the code for P_temp, 57 degC (inside the hysteresis) keeps the
+    cap, 54 degC (below T2 minus the hysteresis) lifts it, within the key. Codes in force from hw.trace."""
+    for f in ("hw.observe", "sensor.set"):
+        ctx.need(f)
+    with Host(ctx.net) as h:
+        keys = tx_path(ctx, h)
+        h.stop()
+    if not keys:
+        raise Skip("the fold-back cap on pa_dac while keyed (sensor.set or sensor.raw): " + EMU_KEYS + LOCKED)
+    ctx.need("hw.trace")
+    if not ctx.trace_file:
+        raise Skip("fixture:hw.trace (the drive DAC codes come from the trace of the test)")
+    from .p2 import radio_pause
+    from .t_m3_atu import CLASS_SSB, Owner
+    from .trace import load
+    full, cap = drive_code(capped_drive(LIMITS_MW[0])), drive_code(capped_drive(CAP_MW))
+    steps = []  # (label, radio time at the end of the step, want: "cap" | "full")
+
+    def step(label, want, secs=0.2):
+        radio_pause(secs)
+        steps.append((label, now_us(ctx), want))
+
+    def sensor(**kv):
+        for k, v in kv.items():
+            ctx.fixture("sensor.set", name=k, value=v, while_keyed=k != "pa_temp_mc")
+    try:
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=F_TX, drive=255)
+            o.setup(CLASS_SSB)
+            o.write([(LIMIT_FWD_POWER, LIMITS_MW[0])])
+            o.set(ptt=True)
+            o.idle(0.2)
+            steps.append(("keyed, SWR 1", now_us(ctx), "full"))
+            sensor(**SWR_25)
+            o.idle(0.2)
+            steps.append(("SWR 2.5 while keyed: capped at P_swr", now_us(ctx), "cap"))
+            sensor(rev_power_mw=0)
+            o.idle(0.2)
+            steps.append(("SWR back to 1 in the same transmission: the cap held", now_us(ctx), "cap"))
+            o.set(ptt=False)
+            o.idle(0.1)
+            o.set(ptt=True)
+            o.idle(0.2)
+            steps.append(("the next key: uncapped", now_us(ctx), "full"))
+            for t_mc, label, want in ((65_000, "65 degC (above T2): capped at P_temp", "cap"),
+                                      (57_000, "57 degC (inside the hysteresis): still capped", "cap"),
+                                      (54_000, "54 degC (below T2 minus the hysteresis): lifted", "full")):
+                sensor(pa_temp_mc=t_mc)
+                o.idle(0.3)
+                steps.append((label, now_us(ctx), want))
+            o.set(ptt=False)
+            o.idle(0.1)
+            h.stop()
+    finally:
+        sensor(**NORMAL_SENSORS)
+    ev = load(ctx.trace_file)
+    for label, t, want in steps:
+        c = code_at(ev, t)
+        if want == "cap":
+            ctx.check(f"{label}: the drive DAC code at most {cap} (P-PWR-1's map of 50 W)", c is not None and 0 < c <= cap,
+                      f"code {c}")
+        else:
+            ctx.check(f"{label}: the drive DAC code above the cap's {cap}, at most {full}", c is not None and cap < c <= full,
+                      f"code {c}")
 
 
 FWD_INSIDE_MW, FWD_OVER_MW = 50_000, 150_000  # the coupler's reading while keyed: inside L 100 W, above it
@@ -417,18 +555,80 @@ def t_a3_e06(ctx: Ctx):
                 ptt_edge(ctx, b)
                 no_send(ctx, b, f"after {how}: the new owner's PTT edge before PA enable is set again", log)
                 release(b)
+                if tx_path(ctx, b):  # the positive control: PA enable set again, an arm, a new edge keys
+                    pairs = up(b, pa=True, mode_class=1)
+                    st = arm(ctx, b, pairs)
+                    if ctx.check(f"after {how}: the new owner armed (TX_ARM_STATE [3:0] = 1)", st is not None and
+                                 st[0] == 1, f"{st}"):
+                        radio_wait(ctx, 0.02)  # the edge 10 ms or more after the confirmation (B11.6a)
+                        ptt_edge(ctx, b)
+                        sends(ctx, b, f"after {how}: the new owner's PTT edge once PA enable is set again")
+                        release(b)
+                        radio_wait(ctx, 0.05)
+                else:
+                    ctx.__dict__["_a3_74_locked"] = True
                 b.stop()
             a.running = False
-    ctx.part("the new owner's PTT edge keys once it sets PA enable again: " + M4)
-    ctx.part(CONTROL)
+    if ctx.__dict__.pop("_a3_74_locked", False):
+        ctx.part("the new owner's PTT edge keys once it sets PA enable again: " + EMU_KEYS + LOCKED)
+        ctx.part(CONTROL)
+
+
+def first_index(events: list[dict], kind: str, value=None, after: int = 0) -> int | None:
+    """The position in rf.log's order (the emulator's fixed order within one command: rf 0, relay_word, key,
+    tr_lines, tr, rf 1) of the first event of kind (and value) from after on."""
+    return next((i for i, e in enumerate(events) if e.get("kind") == kind and e.get("t_us", 0) >= after
+                 and (value is None or e.get("value") == value)), None)
 
 
 @test("T-A3-75")
 def t_a3_e07(ctx: Ctx):
-    """A3.9: keyed, a DUC0 retune to another tx_band entry releases SEND before any relay moves, with TX_STATE
-    reason 6; an Alex word or attenuator change while keyed writes no relay. Every half needs a key."""
-    raise Skip("SEND released before the relays on a keyed retune (reason 6), no relay write from an Alex word or "
-               "attenuator change while keyed: " + EMU_KEYS)
+    """A3.9 on an image that keys (the emu-keys build; Path writes tb's simulated set through route_or_block): keyed
+    on 14.2 MHz, a DUC0 retune to 7.1 MHz (another tx_band entry) releases the key (rf.log key 0) before the first
+    low-pass relay word changes (relay_word), in rf.log's order, with TX_STATE reason 6; keyed again, an Alex word
+    change writes no relay word and keeps the key."""
+    from .t_m3_rfpath import F7, F14, Path, alex, mark
+    ctx.need("rf.log")
+    with Host(ctx.net) as h:
+        keys = tx_path(ctx, h)
+        h.stop()
+    if not keys:
+        raise Skip("SEND released before the relays on a keyed retune (reason 6), no relay write from an Alex word "
+                   "change while keyed: " + EMU_KEYS + LOCKED)
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14)
+        try:
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            if not ctx.eq("keyed on 14.2 MHz", (read(h, TX_STATE) or 0) & 1, 1):
+                return
+            t0 = mark(ctx)
+            p.o.set(duc0_hz=F7)
+            p.o.idle(0.15)
+            ev = p.events()
+            k0, r0 = first_index(ev, "key", 0, t0), first_index(ev, "relay_word", None, t0)
+            ctx.check("a keyed retune to another tx_band entry: the key released before the first relay word",
+                      k0 is not None and (r0 is None or k0 < r0),
+                      f"key 0 at {None if k0 is None else ev[k0]['t_us']}, relay_word at "
+                      f"{None if r0 is None else ev[r0]['t_us']} (positions {k0}, {r0})")
+            ts = read(h, TX_STATE)
+            ctx.eq("and TX_STATE unkeyed with reason 6 ([23:16])", None if ts is None else (ts & 1, ts >> 16 & 0xFF),
+                   (0, 6))
+            p.o.set(ptt=False, duc0_hz=F14)
+            p.o.idle(0.15)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            t1 = mark(ctx)
+            alex(p)
+            p.o.idle(0.15)
+            ctx.eq("an Alex word change while keyed: no relay word written", [e for e in p.events()
+                   if e.get("kind") == "relay_word" and e.get("t_us", 0) >= t1], [])
+            ctx.eq("and the key kept", (read(h, TX_STATE) or 0) & 1, 1)
+        finally:
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            p.stop()
+            h.stop()
 
 
 @test("T-A3-76")
@@ -455,7 +655,42 @@ def t_a3_e09(ctx: Ctx):
                None if ts1 is None else (ts1 & 1, ts1 >> 16 & 0xFF), None if ts0 is None else (ts0 & 1, ts0 >> 16 & 0xFF))
         h.write([(TX_MODE_CLASS, 2)])
         ctx.eq("unkeyed: TX_MODE_CLASS 2 written reads 2", read(h, TX_MODE_CLASS), 2)
+        keys = tx_path(ctx, h)
         h.stop()
+    if keys and "rf.log" in ctx.endpoint.get("fixtures", []):
+        class_change_keyed(ctx)
+        return
     ctx.part("keyed first (TX_STATE bit 0 = 1 before the write: on fw/v2 a TX_MODE_CLASS change while unkeyed also "
              "sets the last unkey reason to 10, so reason 10 alone would pass on an unkeyed write), then another "
              "TX_MODE_CLASS releases SEND with TX_STATE reason 10 before the class reads back changed: " + M4)
+
+
+def class_change_keyed(ctx: Ctx):
+    """T-A3-77's keyed half on an image that keys: keyed first (TX_STATE bit 0 = 1), then TX_MODE_CLASS 2 written: the
+    key released (rf.log key 0) between the write's sending and its answer, which reads the class back changed, and
+    TX_STATE unkeyed with reason 10."""
+    from .t_m3_rfpath import F14, Path
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14)
+        try:
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            ts = read(h, TX_STATE)
+            if not ctx.eq("keyed first (TX_STATE bit 0)", None if ts is None else ts & 1, 1):
+                return
+            t0 = now_us(ctx)
+            ans = p.o.write([(TX_MODE_CLASS, 2)], 0.1)
+            t1 = now_us(ctx)
+            k0 = first_index(p.events(), "key", 0, t0)
+            t_k = None if k0 is None else p.events()[k0]["t_us"]
+            ctx.check("keyed, TX_MODE_CLASS 2 written: the key released by the time the answer reads it back",
+                      t_k is not None and t_k <= t1, f"key 0 at {t_k}, the write from {t0} to {t1}")
+            ctx.eq("the answer reads the class back changed (2)", value(ans, TX_MODE_CLASS), 2)
+            ts = read(h, TX_STATE)
+            ctx.eq("TX_STATE unkeyed with reason 10 ([23:16])", None if ts is None else (ts & 1, ts >> 16 & 0xFF),
+                   (0, 10))
+        finally:
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            p.stop()
+            h.stop()

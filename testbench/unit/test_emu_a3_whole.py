@@ -159,5 +159,156 @@ class T_A3_73_Coupler(unittest.TestCase):
         self.assertIn("emu-keys", str(e.exception))
 
 
+def emu_ctx(fixtures):
+    ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": list(fixtures)})
+    ctx.trace_file = "t.jsonl"
+    return ctx
+
+
+def host_mock():
+    h = mock.MagicMock()
+    h.__enter__.return_value = h
+    h.hp_kw = {}
+    return h
+
+
+class AreaTwoHelpers(unittest.TestCase):
+    """The A3 re-audit's area 2 (12 Dec): the keyed halves of T-A3-69, -72, -74, -75, -77 on an image that keys."""
+
+    def test_code_at(self):
+        ev = [dict(t_us=10, kind="pa_dac", channel=1, value=682), dict(t_us=50, kind="pa_dac", channel=1, value=341),
+              dict(t_us=60, kind="pa_dac", channel=2, value=9)]
+        self.assertEqual([t_emu_a3.code_at(ev, t) for t in (5, 10, 49, 55, 99)], [None, 682, 682, 341, 341])
+
+    def test_first_index_keeps_rf_log_order_at_one_t_us(self):
+        ev = [dict(t_us=100, kind="rf", value=0), dict(t_us=100, kind="relay_word", value=3),
+              dict(t_us=100, kind="key", value=0)]
+        self.assertEqual((t_emu_a3.first_index(ev, "key", 0, 50), t_emu_a3.first_index(ev, "relay_word", None, 50)), (2, 1))
+
+    def test_sends(self):
+        ctx = emu_ctx(["hw.observe"])
+        obs = {"pins": {p: {"level": v} for p, v in t_emu_a3.TX_TR.items()}, "pa_dac": {"ch": [0, 0, 0, 0, 0, 0, 5, 0]}}
+        with mock.patch.object(ctx, "fixture", lambda op, **a: obs), mock.patch.object(t_emu_a3, "read", lambda h, r: 1):
+            self.assertTrue(t_emu_a3.sends(ctx, None, "x"))
+        obs["pa_dac"]["ch"] = [0] * 8
+        with mock.patch.object(ctx, "fixture", lambda op, **a: obs), mock.patch.object(t_emu_a3, "read", lambda h, r: 1):
+            self.assertFalse(t_emu_a3.sends(ctx, None, "x"))
+
+
+class T_A3_69_ValidArm(unittest.TestCase):
+    def test_two_no_send_halves_then_the_positive_control(self):
+        ctx = emu_ctx(["hw.observe"])
+        seen = []
+        with mock.patch.object(t_emu_a3, "Host", lambda net: host_mock()), \
+                mock.patch.object(t_emu_a3, "up", lambda *a, **k: []), \
+                mock.patch.object(t_emu_a3, "need_token", lambda *a: 5), \
+                mock.patch.object(t_emu_a3, "radio_wait", lambda *a, **k: None), \
+                mock.patch.object(t_emu_a3, "key_log_on", lambda c: False), \
+                mock.patch.object(t_emu_a3, "read", lambda h, r: 1), \
+                mock.patch.object(t_emu_a3, "no_send", lambda c, h, label, log: seen.append(("no", label))), \
+                mock.patch.object(t_emu_a3, "sends", lambda c, h, label: seen.append(("yes", label)) or True):
+            t_emu_a3.valid_arm_halves(ctx)
+        self.assertEqual([k for k, _ in seen], ["no", "no", "yes"])
+        self.assertIn("before its confirmation", seen[0][1])
+        self.assertIn("outside the ranges", seen[1][1])
+
+
+class T_A3_72_Caps(unittest.TestCase):
+    def go(self, codes):
+        """codes: the drive code in force at each of the seven steps, in order."""
+        ctx = emu_ctx(["hw.observe", "sensor.set", "hw.trace"])
+        clock = iter(range(1000, 100000, 1000))
+        trace = [dict(t_us=1000 * (i + 1), kind="pa_dac", channel=1, value=c) for i, c in enumerate(codes)]
+
+        def fix(op, **a):
+            return {"t_us": next(clock)} if op == "hw.observe" else {}
+        with mock.patch.object(t_emu_a3, "Host", lambda net: host_mock()), mock.patch.object(t_emu_a3, "tx_path", lambda c, h: True), \
+                mock.patch("testbench.t_m3_atu.Owner", lambda c, h: mock.MagicMock()), mock.patch.object(ctx, "fixture", fix), \
+                mock.patch("testbench.trace.load", lambda f: trace):
+            t_emu_a3.t_a3_e04(ctx)
+        return ctx
+
+    def test_capped_held_uncapped_and_the_hysteresis(self):
+        ctx = self.go([682, 341, 341, 682, 341, 341, 682])
+        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 7, ctx.checks)
+
+    def test_a_cap_lifted_when_the_swr_falls_back_fails(self):
+        ctx = self.go([682, 341, 682, 682, 341, 341, 682])
+        self.assertEqual([c["ok"] for c in ctx.checks].count(False), 1)
+        self.assertFalse(next(c for c in ctx.checks if "the cap held" in c["name"])["ok"])
+
+    def test_no_cap_inside_the_hysteresis_fails(self):
+        ctx = self.go([682, 341, 341, 682, 341, 682, 682])
+        self.assertFalse(next(c for c in ctx.checks if "57 degC" in c["name"])["ok"])
+
+
+class T_A3_75_Retune(unittest.TestCase):
+    def go(self, retune_events, alex_events=()):
+        from testbench import t_m3_rfpath as R
+        ctx = emu_ctx(["rf.log"])
+        marks = iter([100, 1000])
+        reads = iter([1, 6 << 16, 1])
+
+        class P:
+            o = mock.MagicMock()
+            h = None
+
+            def events(self):
+                return list(retune_events) + list(alex_events)
+
+            def stop(self):
+                pass
+        with mock.patch.object(t_emu_a3, "Host", lambda net: host_mock()), mock.patch.object(t_emu_a3, "tx_path", lambda c, h: True), \
+                mock.patch.object(R, "Path", lambda *a, **k: P()), mock.patch.object(R, "mark", lambda c: next(marks)), \
+                mock.patch.object(R, "alex", lambda p: None), mock.patch.object(t_emu_a3, "read", lambda h, r: next(reads)):
+            t_emu_a3.t_a3_e07(ctx)
+        return ctx
+
+    def test_key_released_before_the_relay_word(self):
+        ctx = self.go([dict(t_us=200, kind="rf", value=0), dict(t_us=200, kind="key", value=0),
+                       dict(t_us=230, kind="relay_word", value=5)])
+        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 5, ctx.checks)
+
+    def test_relay_word_before_the_key_release_fails(self):
+        ctx = self.go([dict(t_us=200, kind="rf", value=0), dict(t_us=200, kind="relay_word", value=5),
+                       dict(t_us=200, kind="key", value=0)])
+        self.assertFalse(next(c for c in ctx.checks if "before the first relay word" in c["name"])["ok"])
+
+    def test_a_relay_word_from_the_alex_change_fails(self):
+        ctx = self.go([dict(t_us=200, kind="key", value=0), dict(t_us=230, kind="relay_word", value=5)],
+                      [dict(t_us=1200, kind="relay_word", value=9)])
+        self.assertFalse(next(c for c in ctx.checks if "Alex" in c["name"])["ok"])
+
+
+class T_A3_77_Keyed(unittest.TestCase):
+    def go(self, key0_at, class_back=2, reason=10):
+        from testbench import t_m3_rfpath as R
+        ctx = emu_ctx(["rf.log", "hw.observe"])
+        clock = iter([500, 900])
+        reads = iter([1, reason << 16])
+
+        class P:
+            o = mock.MagicMock()
+
+            def events(self):
+                return [dict(t_us=key0_at, kind="key", value=0)]
+
+            def stop(self):
+                pass
+        P.o.write.return_value = [(t_emu_a3.TX_MODE_CLASS, class_back)]
+        with mock.patch.object(t_emu_a3, "Host", lambda net: host_mock()), mock.patch.object(R, "Path", lambda *a, **k: P()), \
+                mock.patch.object(ctx, "fixture", lambda op, **a: {"t_us": next(clock)}), \
+                mock.patch.object(t_emu_a3, "read", lambda h, r: next(reads)), \
+                mock.patch.object(t_emu_a3, "value", lambda ans, reg: dict(ans).get(reg)):
+            t_emu_a3.class_change_keyed(ctx)
+        return ctx
+
+    def test_released_before_the_answer(self):
+        self.assertEqual([c["ok"] for c in self.go(700).checks], [True] * 4)
+
+    def test_released_after_the_answer_fails(self):
+        self.assertFalse(self.go(950).checks[1]["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
