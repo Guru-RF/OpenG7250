@@ -177,8 +177,12 @@ impl ConfigFrame {
     /// no RF off is owed.
     pub fn frame(&self) -> Option<[u8; 24]> {
         let mut f = self.rx?;
-        if let (Some(bits), false) = (self.tx, self.off_owed) {
-            f[0] |= bits;
+        match (self.tx, self.off_owed) {
+            (Some(bits), false) => f[0] |= bits,
+            // While RF off is owed the frame is the RF off: the bits off whatever the receive
+            // frame holds (fw-m2's M1 on 6c96b03f).
+            (Some(bits), true) => f[0] &= !bits,
+            (None, _) => {}
         }
         Some(f)
     }
@@ -207,7 +211,9 @@ impl ConfigFrame {
     /// or if the transmit bits are on and the new receive frame already sets one of them.
     pub fn receive(&mut self, permit: &BusPermit, cal: &RxCal, ksps: u16, word: u32) -> Option<[u8; 24]> {
         let f = config_frame(permit, cal, ksps, word)?;
-        if let (Some(bits), false) = (self.tx, self.off_owed)
+        // A receive frame setting a transmit bit is refused while the bits are on or RF off is
+        // owed (fw-m2's M1 on 6c96b03f): it would be the key's frame or the RF off frame.
+        if let Some(bits) = self.tx
             && f[0] & bits != 0
         {
             return None;
@@ -444,5 +450,29 @@ mod tests {
                 assert_eq!(b.frame().unwrap()[0] & 0x01 != 0, enabled, "{seq:#x} step {k}");
             }
         }
+    }
+
+    #[test]
+    fn while_rf_off_is_owed_a_receive_frame_setting_a_transmit_bit_is_refused_m1() {
+        // fw-m2's M1 on 6c96b03f: a frame setting a TX bit itself would go out as the RF off.
+        let p = BusPermit::for_test();
+        let c = cal_96();
+        let mut b = ConfigFrame::new();
+        b.receive(&p, &c, 96, 7).unwrap();
+        // The same calibration with byte 0 carrying bit 0 (TX's bit).
+        let bad = {
+            let mut e = entry(2, 0xA5, 0);
+            e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+            RxCal::decode(&value(0, 1, &[e])).unwrap()
+        };
+        assert_eq!(config_frame(&p, &bad, 96, 7).unwrap()[0] & 0x01, 0x01, "the bad frame sets TX's bit");
+        b.tx_enable(&p, TX).unwrap();
+        assert_eq!(b.receive(&p, &bad, 96, 7), None, "keyed: refused");
+        b.tx_disable(&p);
+        assert!(b.off_owed());
+        assert_eq!(b.receive(&p, &bad, 96, 7), None, "owed: refused");
+        assert_eq!(b.frame().unwrap()[0] & 0x01, 0, "the frame in force stays the RF off");
+        b.off_written();
+        assert!(b.receive(&p, &bad, 96, 7).is_some(), "with nothing on or owed, the bit is the receive frame's own");
     }
 }

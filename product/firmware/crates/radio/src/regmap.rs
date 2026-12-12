@@ -658,6 +658,9 @@ impl RegMap {
             // until then NOT_CALIBRATED (A1.12 item 4).
             LIMIT_SWR => match self.persistent_s2 {
                 None => Some(WriteReject::NotCalibrated),
+                // An SWR below 1.0 is no SWR (spec 7e4b018c, T-B8-18): BAD_VALUE, nothing changed;
+                // 0 stays back to the persistent value, 1000 (1.0) is accepted.
+                Some(_) if v != 0 && v < 1_000 => Some(WriteReject::BadValue),
                 Some(p) if v == 0 || v <= p => {
                     self.limit_swr = v;
                     None
@@ -894,6 +897,17 @@ mod tests {
         assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(2_000), Some(60_000)));
         let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 3_000), (LIMIT_PA_TEMP, 70_000)]);
         assert_eq!((a.pairs[0].1, a.pairs[1].1), (3_000, 70_000), "equal to the persistent: accepted (regmap.rs:669, sweep a7fec969)");
+        // Below SWR 1.0 (spec 7e4b018c, T-B8-18): BAD_VALUE, the value in force unchanged; 1.0 itself
+        // accepted.
+        run(&mut m, &mut tx, true, &[(LIMIT_SWR, 2_000)]);
+        for bad in [1u32, 500, 999] {
+            let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, bad)]);
+            assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::BadValue as u32, "{bad}");
+            assert_eq!(m.s2_in_force(), Some(2_000), "{bad}: nothing changed");
+        }
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 1_000)]);
+        assert_eq!(a.pairs[0].1, 1_000, "SWR 1.0 accepted");
+        run(&mut m, &mut tx, true, &[(LIMIT_SWR, 0)]);
         let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 3_001), (LIMIT_PA_TEMP, 70_001)]);
         assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::LooserLimit as u32);
         assert_eq!(a.pairs[3].1 & 0xFF, WriteReject::LooserLimit as u32);

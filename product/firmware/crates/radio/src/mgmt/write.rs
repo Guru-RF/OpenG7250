@@ -805,6 +805,10 @@ impl<W: Words> Server<W> {
             (false, _) => {}
             (true, None) => return (Status::NeedsCalibration, 0),
             (true, Some((s2, t3))) => {
+                // An SWR below 1.0 is no SWR (spec 7e4b018c): 48.
+                if new.swr_s2_x100.is_some_and(|v| v < 100) {
+                    return (Status::InvalidConfig, 0);
+                }
                 let above_s2 = new.swr_s2_x100.is_some_and(|v| v as u32 * 10 > s2);
                 let above_t3 = new.pa_temp_t3.is_some_and(|v| v as i64 * 100 > t3 as i64);
                 if above_s2 || above_t3 {
