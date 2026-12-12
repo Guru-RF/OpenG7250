@@ -64,14 +64,18 @@ def arm_zero(ctx, a: Host, st0: int, tok0: int):
     ctx.eq(f"{label}: no new token", token(a), tok0)
 
 
-def c3_change(ctx, a: Host, st0: int, tok0: int):
+def c3_change(ctx, a: Host, st0: int, tok0: int, stretch_us: int = 0):
     """A C-3 change while not armed (a drop event, Table A3-1 event 11): nothing changes; if the session
-    ends by its watchdog over the flash work (B2.3), that end issues its token as usual (0072 point D)."""
+    ends by its watchdog over the flash work (B2.3), that end issues its token as usual (0072 point D).
+    `stretch_us`: the flash work of the request stretched past the watchdog (the model's flash.delay), so that the
+    watchdog end can come; judged where it comes, a part where it does not (0072 allows either)."""
     from .t_flash import set_tx_time, tx_time
     from .t_mgmt import secret_of
     from .t_update import updating
-    label = "a C-3 change while not armed"
+    label = "a C-3 change while not armed" + (f", its flash work stretched to {stretch_us / 1e6:g} s" if stretch_us else "")
     stop, got = threading.Event(), []
+    if stretch_us:
+        ctx.fixture("flash.delay", us=stretch_us, count=1)
 
     def feed():  # C&C every 100 ms during the request: only the radio's flash work can stop the session
         while not stop.is_set():
@@ -96,6 +100,10 @@ def c3_change(ctx, a: Host, st0: int, tok0: int):
         return
     got = a.recv_alive(0.4)
     starts = [t for t in pushed(got, TX_ARM_TOKEN) if t != tok0]  # a snapshot (fw-m2) repeats tok0: no session start
+    if stretch_us and not starts:  # 0072 point D allows the end, it does not require it
+        ctx.part(f"{label}: the session did not end by its watchdog over the flash work (reply after {dt:.2f} s; "
+                 "0072 allows either), so that end's token is not judged here (the model keeps serving C&C during "
+                 "flash.delay; the emulator's stretched erase stalls the MCU)")
     if starts:  # the session ended and the keepalive began a new one
         ctx.check(f"{label}: the session ended only by its watchdog over the flash work (reply after {dt:.2f} s, B2.3)",
                   dt >= WATCHDOG_S, f"reply after {dt:.2f} s of {'radio' if clock.emu else 'host'} time")
@@ -128,6 +136,27 @@ def session_end(ctx, how: str):
         a.stop()
 
 
+STRETCH_US = 1_500_000  # flash work longer than the watchdog's 1 s (B5.6), so the session ends by it
+
+
+def stretched_c3(ctx) -> None:
+    """The A3 re-audit's -47 (12 Dec): the case 0072 point D allows, provoked: a C-3 change while not armed whose flash
+    work outlasts the watchdog; where the session ends by it, that end issues a new token as usual and TX_ARM_STATE
+    keeps its fields; where it does not, a part. Through the model's flash.delay (which does not stall C&C, so a part
+    there); the emulator's stretched erase (flash.timing) once its arguments are agreed."""
+    if "flash.delay" not in ctx.endpoint.get("fixtures", []):
+        ctx.part("a C-3 change whose flash work outlasts the watchdog (the session end 0072 point D allows): needs the "
+                 "model's flash.delay, or the emulator's stretched erase (flash.timing) once its arguments are agreed")
+        return
+    with Host(ctx.net) as a:
+        got = begin(a)
+        tok0 = pushed(got, TX_ARM_TOKEN)
+        tok0 = tok0[-1] if tok0 else token(a)
+        st0 = state(a)
+        c3_change(ctx, a, st0, tok0, STRETCH_US)
+        a.stop()
+
+
 @test("T-A3-47")
 def t_a3_47(ctx: Ctx):
     """A3.2 "Drop events while not armed", A3.6, A2.4 (0022 §73 item 3, §79; 0072 point D)."""
@@ -142,6 +171,7 @@ def t_a3_47(ctx: Ctx):
         arm_zero(ctx, a, st0, tok0)
         c3_change(ctx, a, st0, token(a))
         a.stop()
+    stretched_c3(ctx)
     for how in ("the watchdog stop", "RUN_CLEARED"):
         session_end(ctx, how)
     # a takeover while not armed: drop reason 4 (exception 2 of A3.2)

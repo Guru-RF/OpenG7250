@@ -107,10 +107,17 @@ class FakeHost:
         return self.r.write(self, pairs)
 
 
-def run(broken=""):
+def run(broken="", fixtures=()):
     r = Radio(broken)
+    r.stretch = 0.0
     FakeHost.radio = r
-    ctx = Ctx(dict(radio=dict(ip="127.0.0.1"), fixtures=[]))
+    ctx = Ctx(dict(radio=dict(ip="127.0.0.1"), fixtures=list(fixtures)))
+
+    def fixture(op, **a):
+        if op == "flash.delay" and broken != "stretch-ignored":
+            r.stretch = a["us"] / 1e6
+        return {}
+    ctx.fixture = fixture
 
     class Clock:
         emu = False
@@ -127,6 +134,10 @@ def run(broken=""):
         yield U()
 
     def set_tx_time(u, ms, window=None):
+        if r.stretch:  # the flash work outlasts the watchdog: the session ends by it
+            r.t += r.stretch
+            r.stretch = 0.0
+            r.watchdog()
         if broken == "c3-token":
             r.new_token()
         if broken == "c3-reason":
@@ -155,6 +166,28 @@ class Unarmed(unittest.TestCase):
                              ("c3-reason", "a C-3 change while not armed: no field")):
             bad, _ = run(broken)
             self.assertTrue(any(seen in b for b in bad), (broken, bad[:4]))
+
+
+class StretchedC3(unittest.TestCase):
+    """The A3 re-audit's -47: the C-3 change's flash work stretched past the watchdog (flash.delay): where the session
+    ends by it, a new token, TX_ARM_STATE kept; where not, a part; without flash.delay a part."""
+
+    def test_the_watchdog_end_over_the_flash_work_is_judged(self):
+        bad, ctx = run(fixtures=["flash.delay"])
+        self.assertEqual(bad, [])
+        names = [c["name"] for c in ctx.checks]
+        self.assertTrue(any("stretched to 1.5 s: the session ended only by its watchdog" in n for n in names), names)
+        self.assertTrue(any("stretched to 1.5 s: that end issued a new token" in n for n in names), names)
+
+    def test_no_watchdog_end_is_a_part_not_a_failure(self):
+        # the reference model keeps serving C&C during flash.delay: 0072 allows the end, it does not require it
+        bad, ctx = run("stretch-ignored", fixtures=["flash.delay"])
+        self.assertEqual(bad, [])
+        self.assertTrue(any("did not end by its watchdog" in p for p in ctx.parts), ctx.parts)
+
+    def test_without_flash_delay_a_part(self):
+        _, ctx = run()
+        self.assertTrue(any("outlasts the watchdog" in p for p in ctx.parts))
 
 
 if __name__ == "__main__":
