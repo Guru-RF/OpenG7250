@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Table M-6 `rx_late` and T-B11-18: a planned pause's skipped sequence numbers (retune, rate
+  change, the key and unkey sequence) count in neither counter, and the first read after such a
+  pause is no late read; `rx_lost` rises by exactly the packets skipped with byte 30 bit [0], so
+  an unintended loss in the same pass counts and shows bit [0] (emu's emu-ddc0 evidence run on
+  fw c0672dec) (2026-12-12).
 - A1.9 and T-A1-49 (on 976e69e1): an arm during a commanded reset's wait gets `IN_FAULT` over P2
   once "RF while not keyed" has tripped (RF above its threshold after `t_blank`, A3.9a item 6),
   as B10.2 item 3 orders `IN_FAULT` before `MAINTENANCE`; `MAINTENANCE` before that, and over
