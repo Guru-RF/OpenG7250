@@ -65,9 +65,26 @@ impl DriveMap {
         self.mw[n - 1]
     }
 
-    /// The highest drive whose power is at most `mw` (0 if even drive 0 is above it).
+    /// The highest drive whose power is at most `mw` (0 if even drive 0 is above it); on a flat
+    /// top that reaches `mw` (points of equal power, or flat beyond the last point), that top's
+    /// lowest drive (0136 (a); A3.4 rule 4).
     pub fn max_drive_for(&self, mw: u32) -> u8 {
-        (0..=255u8).rev().find(|&d| self.power_mw(d) <= mw).unwrap_or(0)
+        let d = (0..=255u8).rev().find(|&d| self.power_mw(d) <= mw).unwrap_or(0);
+        if self.power_mw(d) != mw {
+            return d;
+        }
+        // Down the points at or below d while they hold the same power: a flat top's start.
+        let mut low = d;
+        for i in (0..self.n.min(MAX_POINTS)).rev() {
+            if self.drive[i] > d {
+                continue;
+            }
+            if self.mw[i] != mw {
+                break;
+            }
+            low = self.drive[i];
+        }
+        low
     }
 }
 
@@ -145,5 +162,29 @@ mod tests {
         // Equal powers are allowed (a saturating PA): flat, no underflow.
         let m = DriveMap::new(&[(0, 0), (200, 90_000), (255, 90_000)]).unwrap();
         assert_eq!((m.power_mw(230), drive_cap(Some(&m), 50_000, ModeClass::CwFm) < 200), (90_000, true));
+    }
+
+    #[test]
+    fn the_cap_is_the_highest_drive_at_or_below_l_and_on_a_flat_top_at_l_its_lowest_drive_0136() {
+        // 0136 (a), A3.4 rule 4. A flat top at 90 W from drive 200 to 255.
+        let m = DriveMap::new(&[(0, 0), (200, 90_000), (255, 90_000)]).unwrap();
+        // L at the top's power: its lowest drive, not 255.
+        assert_eq!(drive_cap(Some(&m), 90_000, ModeClass::CwFm), 200);
+        // L above the top: every drive maps at or below L: the highest, 255.
+        assert_eq!(drive_cap(Some(&m), 100_000, ModeClass::CwFm), 255);
+        // L below the top, on the rising part: the highest drive at or below it.
+        let d = drive_cap(Some(&m), 45_000, ModeClass::CwFm);
+        assert!(m.power_mw(d) <= 45_000 && m.power_mw(d + 1) > 45_000, "{d}");
+        // A top of several equal points, and one flat beyond the last point: its first drive.
+        let m = DriveMap::new(&[(0, 0), (100, 50_000), (150, 80_000), (200, 80_000), (230, 80_000)]).unwrap();
+        assert_eq!(m.max_drive_for(80_000), 150);
+        let m = DriveMap::new(&[(0, 0), (180, 70_000)]).unwrap();
+        assert_eq!((m.power_mw(255), m.max_drive_for(70_000)), (70_000, 180), "flat beyond the last point");
+        // A rising map hitting L exactly at a point keeps that point; between points, its drive.
+        let m = DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+        assert_eq!((m.max_drive_for(25_000), m.max_drive_for(100_000)), (128, 255));
+        // A flat start at 0 W: L 0 gives drive 0.
+        let m = DriveMap::new(&[(0, 0), (20, 0), (255, 100_000)]).unwrap();
+        assert_eq!(m.max_drive_for(0), 0);
     }
 }

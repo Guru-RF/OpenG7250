@@ -286,7 +286,8 @@ pub struct KeyPath {
     pub drive_map: Option<crate::drive::DriveMap>,
     /// P-PWR-1 of the stored set per `tx_band` entry (radio calset::drive_maps_of_set), `None`
     /// before the board gives them (host tests set `drive_map` alone then). A band without a map
-    /// (its power falls with drive, or no such set) keys with a drive cap of 0 (fail closed).
+    /// keys with a drive cap of 0 (fail closed; since 0136 (a) a falling P-PWR-1 is refused at the
+    /// write and not held at start, so this stays only as the defence, 0136 item 4).
     drive_maps: Option<[Option<crate::drive::DriveMap>; TX_RANGES.len()]>,
     /// The power limit of each transmit range, mW: the lower of the band's built-in maximum and
     /// its C-3 limit (radio record::band_limits_mw; fw review M1). Until the board sets it, no

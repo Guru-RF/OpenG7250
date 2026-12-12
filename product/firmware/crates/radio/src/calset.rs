@@ -43,9 +43,9 @@ const _: () = assert!(crate::record::TX_BANDS.len() == g7250_safety::keypath::TX
 /// The drive maps of P-PWR-1 in a stored set, one per `tx_band` entry (0085: the cap at the key
 /// for the band in use): a value of one set gives every band that map, one of a set per band
 /// gives each its own. `None` if there is no set, it does not parse or it holds no valid P-PWR-1
-/// (held at this start, 0120). A band whose set has a power that falls with rising drive gets no
-/// map, so it keys with a drive cap of 0 (fail closed; whether `SET_CALIBRATION` should refuse
-/// such a value with 48 is a spec question, coordinator 12 Dec).
+/// (held at this start, 0120). A P-PWR-1 whose power falls with rising drive does not decode
+/// (0136 (a): 48 at the write, not held at start), so it gives no maps at all; DriveMap::new's own
+/// refusal (a band without a map, cap 0) stays as the defence (0136 item 4).
 pub fn drive_maps_of_set(set: &[u8]) -> Option<[Option<g7250_safety::drive::DriveMap>; crate::record::TX_BANDS.len()]> {
     let h = payload::parse_set_calibration(set).ok()?;
     drive_maps(held_value(h.entries, "P-PWR-1", values::BUILD_P_RF_3)?)
@@ -394,7 +394,9 @@ pub mod p4 {
     }
 
     /// P-PWR-1: n (u8); per set: point count k (u8, 2-32), then k points of drive (u8, 0-255,
-    /// increasing) and forward power (u32, mW, PEP).
+    /// increasing) and forward power (u32, mW, PEP), the power not falling from one point to the
+    /// next within a set (0136 (a): a flat top allowed; a falling one does not decode, so
+    /// `SET_CALIBRATION` answers 48 and a stored one is not held at start).
     pub fn p_pwr_1(v: &[u8]) -> Result<(), Bad> {
         let (&n, mut rest) = v.split_first().ok_or(Bad)?;
         for _ in 0..set_count(n)? {
@@ -403,7 +405,8 @@ pub mod p4 {
                 return Err(Bad);
             }
             let (pts, r) = r.split_at(5 * k as usize);
-            if pts.chunks(5).zip(pts.chunks(5).skip(1)).any(|(a, b)| b[0] <= a[0]) {
+            let mw = |c: &[u8]| u32::from_be_bytes([c[1], c[2], c[3], c[4]]);
+            if pts.chunks(5).zip(pts.chunks(5).skip(1)).any(|(a, b)| b[0] <= a[0] || mw(b) < mw(a)) {
                 return Err(Bad);
             }
             rest = r;
@@ -1381,6 +1384,15 @@ mod tests {
         assert_eq!(p_pwr_1(&[&[1][..], &set(&pts(32))].concat()), Ok(()), "k = 32");
         assert_eq!(p_pwr_1(&[&[1][..], &set(&pts(33))].concat()), Err(Bad), "k = 33");
         assert_eq!(p_pwr_1(&[&[1][..], &set(&[(10, 0), (10, 5)])].concat()), Err(Bad), "drive not increasing");
+        // 0136 (a): power falling from one point to the next within a set: refused (48); equal
+        // powers (a flat top) taken; in a set per band, one band's fall refuses the value.
+        assert_eq!(p_pwr_1(&[&[1][..], &set(&[(0, 0), (200, 90_000), (255, 89_999)])].concat()), Err(Bad), "falling");
+        assert_eq!(p_pwr_1(&[&[1][..], &set(&[(0, 5_000), (255, 1_000)])].concat()), Err(Bad), "falling from the first point");
+        assert_eq!(p_pwr_1(&[&[1][..], &set(&[(0, 0), (200, 90_000), (255, 90_000)])].concat()), Ok(()), "a flat top");
+        let falling = set(&[(0, 0), (100, 50_000), (101, 49_999)]);
+        let mut per: std::vec::Vec<u8> = core::iter::once(b).chain((0..b - 1).flat_map(|_| one.clone())).collect();
+        per.extend_from_slice(&falling);
+        assert_eq!(p_pwr_1(&per), Err(Bad), "the last band's set falls");
         assert_eq!(p_pwr_1(&[&[1][..], &one, &[0]].concat()), Err(Bad), "a byte after the last set");
         assert_eq!(p_pwr_1(&[&[1][..], &one[..one.len() - 1]].concat()), Err(Bad), "cut");
         // P-PWR-3, P-SEN-4, P-TIM-1: their lengths.
@@ -1537,26 +1549,42 @@ mod tests {
             let m = m.expect("every band");
             assert_eq!((m.power_mw(255), m.max_drive_for(100_000)), (150_000, 170));
         }
-        // One set per tx_band entry: band b reaches (b + 1) * 10 W at 255; band 3's power falls.
+        // One set per tx_band entry: band b reaches (b + 1) * 10 W at 255, each its own map.
         let n = crate::record::TX_BANDS.len();
-        let mut per = std::vec![n as u8];
-        for b in 0..n as u32 {
-            let (w0, w1) = if b == 3 { (5_000u32, 1_000u32) } else { (0, (b + 1) * 10_000) };
-            per.push(2);
-            per.push(0);
-            per.extend_from_slice(&w0.to_be_bytes());
-            per.push(255);
-            per.extend_from_slice(&w1.to_be_bytes());
-        }
-        assert!(p4::p_pwr_1(&per).is_ok(), "the set's own check takes a falling power today");
-        let maps = drive_maps_of_set(&set(&[("P-PWR-1", &per[..])])).expect("held");
-        for (b, m) in maps.iter().enumerate() {
-            if b == 3 {
-                assert_eq!(*m, None, "power falls with drive: no map, cap 0 (fail closed)");
-            } else {
-                assert_eq!(m.expect("its own map").power_mw(255), (b as u32 + 1) * 10_000, "band {b}");
+        let per_band = |falls: Option<usize>| {
+            let mut per = std::vec![n as u8];
+            for b in 0..n {
+                let (w0, w1) = if Some(b) == falls { (5_000u32, 1_000u32) } else { (0, (b as u32 + 1) * 10_000) };
+                per.push(2);
+                per.push(0);
+                per.extend_from_slice(&w0.to_be_bytes());
+                per.push(255);
+                per.extend_from_slice(&w1.to_be_bytes());
             }
+            per
+        };
+        let maps = drive_maps_of_set(&set(&[("P-PWR-1", &per_band(None)[..])])).expect("held");
+        for (b, m) in maps.iter().enumerate() {
+            assert_eq!(m.expect("its own map").power_mw(255), (b as u32 + 1) * 10_000, "band {b}");
         }
+        // 0136 (a): band 3's power falls: the value does not decode, so no band gets a map, it is
+        // not held (0120) and the set does not calibrate (NOT_CALIBRATED; record tx bit 4 0).
+        let falling = set(&[("P-PWR-1", &per_band(Some(3))[..])]);
+        assert_eq!(drive_maps_of_set(&falling), None);
+        assert!(failing_entries(&falling[8..]).any(|id| id == b"P-PWR-1"), "48 at the write");
+        // A stored set of every unit value but with such a P-PWR-1: not held, so not calibrated.
+        let mut units = freeze_unit_values();
+        let i = units.iter().position(|(id, _)| *id == "P-PWR-1").unwrap();
+        units[i].1 = per_band(Some(3));
+        let stored = set_owned(&units);
+        assert!(!measured_of_set(&stored).complete_for_tx(), "NOT_CALIBRATED (0136, 0120)");
+        if cfg!(feature = "emu-keys") {
+            assert_eq!(tx_first_missing(&stored), Some("P-PWR-1"));
+        }
+        // A flat top (saturation) is taken.
+        let flat = [1u8, 3, 0, 0, 0, 0, 0, 200, 0, 1, 0x5F, 0x90, 255, 0, 1, 0x5F, 0x90];
+        let m = drive_maps_of_set(&set(&[("P-PWR-1", &flat[..])])).expect("a flat top is held")[0].expect("its map");
+        assert_eq!((m.power_mw(200), m.power_mw(255)), (90_000, 90_000));
         // 32 points, the most Table P-1 allows: taken whole.
         let mut big = std::vec![1u8, 32];
         for i in 0..32u32 {

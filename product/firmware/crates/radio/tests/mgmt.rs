@@ -954,6 +954,36 @@ fn a_table_p4_value_that_does_not_decode_gets_48_and_a_good_one_is_stored_0106()
 }
 
 #[test]
+fn a_p_pwr_1_whose_power_falls_as_drive_rises_gets_48_and_a_flat_top_is_stored_0136_t_a1_105() {
+    // 0136 (a), T-A1-105's case: within a set, forward power falling from one point to the next
+    // does not decode: 48, nothing stored; equal powers (a flat top at saturation) are stored.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, 7];
+        e.extend_from_slice(b"P-PWR-1");
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    let pts = |p: &[(u8, u32)]| {
+        let mut v = vec![1u8, p.len() as u8];
+        for (d, mw) in p {
+            v.push(*d);
+            v.extend_from_slice(&mw.to_be_bytes());
+        }
+        v
+    };
+    let falling = pts(&[(0, 0), (200, 90_000), (255, 80_000)]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry(&falling), 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    let flat = pts(&[(0, 0), (200, 90_000), (255, 90_000)]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry(&flat), 10).0, Status::Ok);
+    assert!(matches!(s.take_effects()[0], Effect::SetCalibration(_)));
+}
+
+#[test]
 fn a_board_value_in_a_set_gets_48_and_a_unit_value_is_stored_0094_b() {
     // 0094 (b) item 3: board values are built in, never written over the network.
     let mut s = Server::new();
