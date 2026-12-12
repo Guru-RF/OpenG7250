@@ -46,8 +46,34 @@ class Judging(unittest.TestCase):
         self.assertTrue(any("not reduced below 25 W" in c["name"] and not c["ok"] for c in r["checks"]))
 
     def test_a3_36_is_whole(self):
+        from testbench import t_proposed as T
         ok = lambda l: {"mean_mw": 2_500 if "CW" not in l else 10_000, "estimate_mw": 10_000}
-        self.assertEqual(run(P.t_a3_36, ok)["status"], "skip")
+        with mock.patch.object(T, "band_limit", lambda c, idx, w: 100):
+            self.assertEqual(run(P.t_a3_36, ok)["status"], "skip")
+
+    def test_a3_36_persistent_c3_case_puts_the_limit_back(self):
+        from testbench import t_proposed as T
+        calls = []
+        ok = lambda l: {"mean_mw": 2_500 if "CW" not in l else 10_000, "estimate_mw": 10_000}
+        with mock.patch.object(T, "band_limit", lambda c, idx, w: calls.append((idx, w)) or 100):
+            r = run(P.t_a3_36, ok)
+        self.assertEqual(calls, [(T.BAND_14, 10), (T.BAND_14, 100)])
+        self.assertEqual(sum(1 for c in r["checks"] if c["name"].startswith("persistent C-3")), 3)
+        self.assertTrue(all(c["ok"] for c in r["checks"]), r["checks"])
+        self.assertEqual(r["status"], "skip")  # the TCI part keeps it whole-skipped
+
+    def test_a3_36_persistent_c3_not_held_fails(self):
+        from testbench import t_proposed as T
+        bad = lambda l: {"mean_mw": 25_000 if "C-3" in l else (2_500 if "CW" not in l else 10_000), "estimate_mw": 10_000}
+        with mock.patch.object(T, "band_limit", lambda c, idx, w: 100):
+            self.assertEqual(run(P.t_a3_36, bad)["status"], "fail")
+
+    def test_a3_36_without_a_secret_a_part(self):
+        from testbench import t_proposed as T
+        ok = lambda l: {"mean_mw": 2_500 if "CW" not in l else 10_000, "estimate_mw": 10_000}
+        with mock.patch.object(T, "band_limit", lambda c, idx, w: None):
+            r = run(P.t_a3_36, ok)
+        self.assertTrue(any("no management secret" in p for p in r.get("parts", [])), r)
 
     def test_without_the_model_fixtures_a_skip(self):
         ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": []})

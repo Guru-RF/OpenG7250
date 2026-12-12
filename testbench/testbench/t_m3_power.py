@@ -192,16 +192,40 @@ def t_a3_33(ctx: Ctx):
 @test("T-A3-36", whole=True)  # the C-3 and TCI cases are parts: no pass without them
 @radio_cases
 def t_a3_36(ctx: Ctx):
-    """Mean only, LIMIT_FWD_POWER = 10 000 mW: SSB 6 dB to a mean of 2.5 W (PEP 10 W), CW to 10 W, AM to 2.5 W."""
+    """Mean only, LIMIT_FWD_POWER = 10 000 mW: SSB 6 dB to a mean of 2.5 W (PEP 10 W), CW to 10 W, AM to 2.5 W. The
+    same bounds with the 10 W as the persistent C-3 value of the band (SET_CONFIG tag 8 for 14 MHz, no session limit),
+    put back after (the A3 re-audit, 12 Dec); TCI (G7250_LIMIT, level 2 after G6) is a part."""
     need(ctx)
-    for name, cls, env, want in (("SSB 6 dB", SSB, crest(4), 2_500.0), ("CW", CW, constant, 10_000.0),
-                                 ("AM", AM, constant, 2_500.0)):
+    cases = (("SSB 6 dB", SSB, crest(4), 2_500.0), ("CW", CW, constant, 10_000.0), ("AM", AM, constant, 2_500.0))
+    for name, cls, env, want in cases:
         g = measure(ctx, f"{name}, L 10 W", cls, env, "mean", limit_mw=10_000)
         held(ctx, f"session L = 10 W: {name} held to a mean of {want / 1000:g} W", g.get("mean_mw"), want)
         if cls == SSB:
             held(ctx, "and its PEP estimate stays at 10 W", g.get("estimate_mw"), 10_000.0)
-    ctx.part("the same bounds with the 10 W as the persistent C-3 value (a management write) and on TCI "
-             "(G7250_LIMIT, level 2 after G6): not run in this test")
+    persistent_10w(ctx, cases)
+    ctx.part("the same bounds on TCI (G7250_LIMIT, level 2 after G6): not run in this test")
+
+
+def persistent_10w(ctx: Ctx, cases) -> None:
+    """T-A3-36 with L = 10 W as the persistent C-3 band limit (A1.6 C-3, tag 8; set before a session, put back after),
+    no session limit: the same bounds. On the radio target a C-3 write is the operator's: a part there."""
+    from .t_proposed import BAND_14, band_limit
+    if ctx.operator:
+        ctx.part("the same bounds with 10 W as the persistent C-3 value: a C-3 write on the radio is not run here")
+        return
+    old = band_limit(ctx, BAND_14, 10)
+    if old is None:
+        ctx.part(f"the same bounds with 10 W as the persistent C-3 value: no management secret "
+                 f"({ctx.__dict__.get('_no_secret')})")
+        return
+    try:
+        for name, cls, env, want in cases:
+            g = measure(ctx, f"{name}, C-3 10 W", cls, env, "mean")
+            held(ctx, f"persistent C-3 L = 10 W: {name} held to a mean of {want / 1000:g} W", g.get("mean_mw"), want)
+            if cls == SSB:
+                held(ctx, "and its PEP estimate stays at 10 W", g.get("estimate_mw"), 10_000.0)
+    finally:
+        band_limit(ctx, BAND_14, old)
 
 
 @test("T-A3-39")
