@@ -170,7 +170,7 @@ simulated values, and that a release build differs only by the feature):
 
 | Run (date, counted or not) | Image: fw commit, feature | Simulated values: tb table commit; pin facts fw commit | Bench (tb) and emulator (emu) commits | Rows judged | Result (pass, part, fail, skip per row) | Evidence for | Not evidence for |
 |---|---|---|---|---|---|---|---|
-| — | none yet | — | — | — | — | 0109 item 1 (the keyed emulator tests) | 0109 item 2; any value measured on the radio; the release build's own key path on the radio |
+| Keyed trials (2026-12-12, not counted: trials) | fw/v2-m3 a0558f5b, `emu-keys` | tb c11b2b6; fw-m3's pin facts (E-PINS, fw/v2-m3 89f8af03) | tb d7792204 then 2ec3ddd8, emu 91807b0e then 397b7123 | T-A3-74, T-A3-80 | T-A3-74 pass, 21 of 21 (the image keyed: PA bias, T/R lines to TX, chain A enabled); T-A3-80 fail, 11 of 12 (`rf_off.fail` fired, `FAULT` 19 class 2, bias and RX levels back; the logged steps missing from `READ_LOG`, being fixed in the image) | 0109 item 1 in part (as trials, not counted) | 0109 item 2; any value measured on the radio; the release build's own key path on the radio; T-A3-80 until its log steps pass |
 
 A release build differs from the run's image only by the `emu-keys` feature: each row states it,
 or names what else differs.
