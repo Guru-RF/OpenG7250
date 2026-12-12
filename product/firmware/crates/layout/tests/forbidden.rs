@@ -1782,15 +1782,25 @@ fn spi1_and_spi2_come_up_only_after_the_kernel_clock_mux_reads_as_set_23df38ce_t
     // edge) panicked in the embassy driver's bring-up, which reads RCC's SPI123SEL (and PERSEL
     // behind it) back and panics on a clock that is not running. Each owner checks the mux first
     // (main.rs spi123_clock_ok: SPI123SEL per_ck, PERSEL HSI, as clock_config sets them) and
-    // refuses its first transfer otherwise, before any bring-up.
-    let main: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
-    assert!(main.contains("letok=sel==pac::rcc::vals::Saisel::PER&&per==pac::rcc::vals::Persel::HSI;"), "spi123_clock_ok checks both muxes");
-    assert!(main.contains("c.rcc.mux.persel=mux::Persel::HSI;c.rcc.mux.spi123sel=mux::Saisel::PER;"), "clock_config sets what spi123_clock_ok checks");
-    for f in ["board/app/src/spi1.rs", "board/app/src/pa_dac.rs"] {
-        let code: String = std::fs::read_to_string(firmware_root().join(f)).unwrap().split_whitespace().collect();
-        let check = code.find("ifmatches!(&*s,State::Kept(_))&&!crate::spi123_clock_ok(){returnfalse;}").unwrap_or_else(|| panic!("{f}: no clock mux check"));
-        let up = code.find("Spi::new_blocking_txonly(").unwrap_or_else(|| panic!("{f}: no bring-up"));
+    // refuses its first transfer otherwise, before any bring-up. Code only, comments cut
+    // (board_code), the check inside the function that brings SPI up (fw-m2's G1 on a0558f5b).
+    let main = board_code("app/src/main.rs");
+    let ok = fn_body(&main, "pub(crate)fnspi123_clock_ok()");
+    assert!(ok.contains("letok=sel==pac::rcc::vals::Saisel::PER&&per==pac::rcc::vals::Persel::HSI;"), "spi123_clock_ok checks both muxes");
+    assert!(fn_body(&main, "fnclock_config()").contains("c.rcc.mux.persel=mux::Persel::HSI;c.rcc.mux.spi123sel=mux::Saisel::PER;"), "clock_config sets what spi123_clock_ok checks");
+    const CHECK: &str = "ifmatches!(&*s,State::Kept(_))&&!crate::spi123_clock_ok(){returnfalse;}";
+    for (f, func) in [("app/src/spi1.rs", "pubfnshift_then("), ("app/src/pa_dac.rs", "fnwrite_word(")] {
+        let code = board_code(f);
+        assert_eq!(code.matches("Spi::new").count(), 1, "{f}: one bring-up, of any Spi::new form");
+        assert_eq!(code.matches("spi123_clock_ok()").count(), 1, "{f}: one check");
+        let body = fn_body(&code, func);
+        let check = body.find(CHECK).unwrap_or_else(|| panic!("{f}: no clock mux check in {func}"));
+        let up = body.find("Spi::new").unwrap_or_else(|| panic!("{f}: the bring-up is not in {func}"));
         assert!(check < up, "{f}: the check comes before the bring-up");
-        assert_eq!(code.matches("Spi::new_blocking_txonly(").count(), 1, "{f}: one bring-up");
     }
+    // fw-m2's R1 on a0558f5b: RF_PATH_TEST's start gives PA11 its edge only after chain A's 0x00
+    // was shifted out; refused, no edge and no outputs.
+    let rf = board_code("app/src/rf_path.rs");
+    let new = fn_body(&rf, "pubfnnew()->Option<Self>");
+    assert!(new.starts_with("{if!crate::spi1::shift_then(0x00,||{}){returnNone;}safe::rf_path_chain_a_latch(true);"), "{new}");
 }

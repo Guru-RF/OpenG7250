@@ -144,17 +144,21 @@ pub(crate) fn interrupts_masked() -> bool {
 /// trial of 23df38ce, the first SPI1 transfer (chain A's relay frame at the first PTT edge)
 /// stopped the image with `restart: stop panic` and FAULT code 17 there. So spi1.rs and
 /// pa_dac.rs check this first, and refuse their first transfer otherwise (fail closed: chain A
-/// not latched, so no key; a DAC write not made), logged once by the net task with the values
-/// read (`take_spi_clock_refused`), never a panic in the key path.
+/// not latched, so no key; a DAC write not made), logged by the net task with the values read
+/// at the first refusal of a start only (`take_spi_clock_refused`; fw-m2's L1 on a0558f5b: not
+/// one line per refused attempt), never a panic in the key path.
 pub(crate) fn spi123_clock_ok() -> bool {
     use embassy_stm32::pac;
     let (sel, per) = (pac::RCC.d2ccip1r().read().spi123sel(), pac::RCC.d1ccipr().read().persel());
     let ok = sel == pac::rcc::vals::Saisel::PER && per == pac::rcc::vals::Persel::HSI;
-    if !ok {
+    if !ok && !SPI_CLOCK_TOLD.swap(true, core::sync::atomic::Ordering::Relaxed) {
         SPI_CLOCK_REFUSED.store(1 << 8 | (sel.to_bits() as u16) << 4 | per.to_bits() as u16, core::sync::atomic::Ordering::Relaxed);
     }
     ok
 }
+
+/// The first refusal of this start was recorded for the log: later ones are not.
+static SPI_CLOCK_TOLD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// An SPI bring-up refused by [`spi123_clock_ok`] and not yet logged: bit 8 set, SPI123SEL in
 /// bits 4-6, PERSEL in bits 0-1.

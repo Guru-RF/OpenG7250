@@ -70,6 +70,9 @@ struct Board {
     drive: DriveWriter,
     timing: Option<Timing>,
     spi1_frames: u32,
+    /// SPI1 refuses every transfer (spi1::shift_then false: its kernel clock mux not as set, or
+    /// TXC late): chain A is never latched.
+    spi1_refused: bool,
 }
 
 impl RfActuator for Board {
@@ -111,7 +114,7 @@ impl Keyer for Board {
             // The image's first SPI1 transfer: spi1::shift_then brings SPI1 up here.
             self.seq.log.push(std::format!("spi1 chain A frame for {state:?}"));
             self.spi1_frames += 1;
-            self.chain_a.latched(true);
+            self.chain_a.latched(!self.spi1_refused);
         }
     }
     fn unkey_poll(&mut self, now_ms: u64, fwd_mw: Option<u32>) {
@@ -169,8 +172,9 @@ fn phase(hz: u64) -> u32 {
     (((hz << 32) + DSP_CLOCK_HZ - 1) / DSP_CLOCK_HZ) as u32
 }
 
-#[test]
-fn the_emu_keys_ptt_sequence_commands_the_relays_first_then_keys_after_t_settle_and_unkeys_without_a_panic_23df38ce_trial() {
+/// tb's set in force, the relays from it, the key path open for 14.2 MHz, armed: as the emu-keys
+/// image stands after the bench's SET_CALIBRATION and arm.
+fn armed(b: &mut Board) -> (KeyPath, TxCore, KeyContext) {
     let stored = tb_set();
     assert_eq!(calset::tx_first_missing(&stored), None, "tb's set calibrates the emu-keys build");
     let mut tx = TxCore::new(1, &MEASURED);
@@ -180,15 +184,26 @@ fn the_emu_keys_ptt_sequence_commands_the_relays_first_then_keys_after_t_settle_
     key.set_closed_bands(0);
     key.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
     key.set_relays(Some(relays));
-    let mut b = Board::default();
-    key.pa_enable(true, &mut tx, &mut b);
+    key.pa_enable(true, &mut tx, b);
     let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
     let v = tx.token() ^ tx::ARM_MAGIC;
-    assert_eq!(tx.write_tx_arm(v, &arm, &mut b), ArmOutcome::Armed);
-    let hz = 14_200_000;
-    let ctx = KeyContext { freq_in_range: key.state_of(hz).is_some(), pa_enabled: true, mode_class_declared: true, limit_mw: 100_000, class: Some(g7250_safety::limits::ModeClass::Ssb), ..Default::default() };
+    assert_eq!(tx.write_tx_arm(v, &arm, b), ArmOutcome::Armed);
+    let ctx = KeyContext { freq_in_range: key.state_of(HZ).is_some(), pa_enabled: true, mode_class_declared: true, limit_mw: 100_000, class: Some(g7250_safety::limits::ModeClass::Ssb), ..Default::default() };
     assert!(ctx.freq_in_range, "14.2 MHz is a TX range");
-    let hp = |seq: u32, ptt: bool| Requests { ptt, duc0: Some(phase(hz)), seq, ..Default::default() };
+    (key, tx, ctx)
+}
+
+const HZ: u64 = 14_200_000;
+
+/// A High Priority packet's requests: PTT, DUC0 at 14.2 MHz, sequence number `seq`.
+fn hp(seq: u32, ptt: bool) -> Requests {
+    Requests { ptt, duc0: Some(phase(HZ)), seq, ..Default::default() }
+}
+
+#[test]
+fn the_emu_keys_ptt_sequence_commands_the_relays_first_then_keys_after_t_settle_and_unkeys_without_a_panic_23df38ce_trial() {
+    let mut b = Board::default();
+    let (mut key, mut tx, ctx) = armed(&mut b);
     let pass = |key: &mut KeyPath, tx: &mut TxCore, b: &mut Board, ms: u64| {
         b.now_us = ms * 1000;
         key.tick(ms, 1000, 60_000, tx, b);
@@ -244,4 +259,37 @@ fn the_emu_keys_ptt_sequence_commands_the_relays_first_then_keys_after_t_settle_
     let tail: std::vec::Vec<&str> = b.seq.log.iter().rev().take(6).rev().map(|s| s.as_str()).collect();
     assert_eq!(tail, ["RfOff", "RfGone", "SendReleased", "TrBiasChainABack", "DeferredApplied", "pins_back"], "{:?}", b.seq.log);
     assert!(b.spi1_frames >= 1);
+}
+
+#[test]
+fn a_refused_chain_a_frame_keeps_every_key_step_out_with_ptt_held_past_t_settle_a0558f5b_t1() {
+    // fw-m2's T1 on a0558f5b: SPI1 refused (its kernel clock mux not as set: spi123_clock_ok),
+    // so the relays' chain A frame is not latched. PTT held well past t_settle: the key is
+    // refused at the key path (chain A not latched), no key step, no pin out, never keyed.
+    let mut b = Board { spi1_refused: true, ..Default::default() };
+    let (mut key, mut tx, ctx) = armed(&mut b);
+    let t0 = 1000;
+    b.now_us = t0 * 1000;
+    key.on_high_priority(hp(1, false), t0, &mut tx, &ctx, &mut b);
+    let t1 = t0 + 440;
+    b.now_us = t1 * 1000;
+    key.on_high_priority(hp(2, true), t1, &mut tx, &ctx, &mut b);
+    assert_eq!(b.spi1_frames, 1, "the frame was tried");
+    assert!(!b.chain_a.may_key());
+    let mut seq = 3;
+    for ms in t1 + 1..t1 + 300 {
+        if ms % 10 == 0 {
+            b.now_us = ms * 1000;
+            key.on_high_priority(hp(seq, true), ms, &mut tx, &ctx, &mut b);
+            seq += 1;
+        }
+        b.now_us = ms * 1000;
+        key.tick(ms, 1000, 60_000, &mut tx, &mut b);
+        key.poll_relays(ms, &mut tx, &ctx, &mut b);
+        assert_eq!(key.keyed(), None, "at {ms} ms");
+        assert!(!b.key_run.pending(), "no key sequence under way at {ms} ms");
+    }
+    assert!(b.seq.log.iter().all(|l| l.starts_with("spi1")), "no key step, no pin out: {:?}", b.seq.log);
+    assert_eq!(key.relay_wait(), None, "the waiting edge ended at t_settle, refused (not latched)");
+    assert!(tx.keyed().is_none(), "the core holds no transmission");
 }
