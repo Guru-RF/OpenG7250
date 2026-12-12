@@ -323,6 +323,32 @@ fn port_1024_s_discovery_path_admits_no_one_by_subnet_b11_15_t_b11_12() {
 }
 
 #[test]
+fn p2_s_session_events_stay_as_regport_s_test_rig_restates_them_t_a2_14() {
+    // fw-m2's T1 on 3337d2d9: regport's Radio::cnc restates p2.rs's session-event handling for
+    // T-A2-14 (A3.6a). Here, the board keeps it: every end goes through regmap::end_session with
+    // Stop as RUN_CLEARED and Takeover as EndDrop::Takeover; every start takes PA enable from the
+    // session's General packet and then the kept DUC settings.
+    let p2 = board_code("app/src/p2.rs");
+    let body = fn_body(&p2, "fnevents_inner(");
+    // From the arm's "=>{", not the pattern's own brace.
+    let arm = |pat: &str| block_at(body, body.find(pat).unwrap_or_else(|| panic!("{pat}")) + pat.len() - 1);
+    let ended = arm("Event::Ended{owner,reason}=>{");
+    for want in [
+        "EndReason::Stop=>EndDrop::Reason(DropReason::RunCleared),",
+        "EndReason::Watchdog=>EndDrop::Reason(DropReason::Watchdog),",
+        "EndReason::Takeover=>EndDrop::Takeover,",
+        "EndReason::LinkDown=>EndDrop::Reason(DropReason::LinkDown),",
+        "regmap::end_session(&mutself.regs,&mutself.tx,&mutself.key,drop,&mutrf);",
+    ] {
+        assert!(ended.contains(want), "the end arm: {want}");
+    }
+    let started = arm("Event::Started{owner,restart,takeover,same_host}=>{");
+    let pa = started.find("letpa=self.session.general.is_some_and(|g|g.pa_enable);self.key.pa_enable(pa,&mutself.tx,&mutrf);").expect("PA enable from General");
+    let duc = started.find("ifletSome((d,clamped))=self.session.duc_setup.take(){self.key.set_duc(d,clamped);").expect("the kept DUC settings");
+    assert!(pa < duc, "PA enable, then the DUC settings");
+}
+
+#[test]
 fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     // docs/tx-lock-audit.md: the RF control pins of [HIS] HIS 85 (ports A, C, D, F, G, H and
     // B14) are written only by board/common/src/safe.rs, at their safe-state levels; the RF
