@@ -25,6 +25,13 @@
 //        and logged as a warning
 // DRDY: a rising edge per sample block at drdyRate in virtual time (his/80:
 // about 48 kHz, MEDIUM).
+// Service trace (2026-12-11, fw-m4's question through the coordinator): the hardware trace gets
+//   {kind: "drdy_late", edge_t_us, delay_us, edges_missed, pc_edge, pc_read} when the image's first 0x04 command after
+//   a DRDY edge comes more than DrdyLateLimitUs (31 us) after the oldest edge not yet served (edges_missed: the later
+//   edges in that run); pc_edge is the core's PC when that edge was raised (at the emulator's timer granularity, not
+//   the exact instruction), pc_read the PC at the 0x04 command;
+//   {kind: "fpga_frame", len, hex, rate_index} at each 0x01 frame (rate_index = byte 23 & 3: the model's choice).
+// At most TraceCap entries of each kind per reset; DrdyLateCount and FramesSeen count on beyond it.
 // HYPOTHESIS (not in the HIS, documented): byte order of the 24-bit values
 // (big-endian, as the 0x01 frame), status byte layout, the RX source.
 using System;
@@ -75,6 +82,27 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         private ulong edgeCount;            // DRDY edges that reached PE10 (DrdyCount counts the FPGA's blocks)
         private ulong lateDelayUs, lateGapEndUs;
         private bool lateInGap, lateNeedNormal;
+        // service trace: the oldest DRDY edge not yet served by a 0x04 command (edgeOpen), its time and the core's PC
+        private const int TraceCap = 500;
+        private bool edgeOpen;
+        private double openEdgeUs;
+        private ulong openEdgePc, openMissed, drdyLate, lateTraced, framesSeen, framesTraced;
+        private readonly List<string> pendingEv = new List<string>();     // sent to the agent outside this model's lock
+        public double DrdyLateLimitUs { get; set; } = 31.0;
+        public ulong DrdyLateCount { get { return drdyLate; } }
+        public ulong FramesSeen { get { return framesSeen; } }
+        private ulong CorePc()
+        {
+            if(machine == null) return 0;
+            foreach(var c in machine.SystemBus.GetCPUs()) return (ulong)c.PC;
+            return 0;
+        }
+        private void FlushEvents()
+        {
+            List<string> evs;
+            lock(sync) { if(pendingEv.Count == 0) return; evs = new List<string>(pendingEv); pendingEv.Clear(); }
+            foreach(var e in evs) TraceEvt(e);
+        }
         private double NowUs() { return machine == null ? 0 : machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds; }
 
         public G7250GpioeFpga(IMachine machine, long drdyRate = 48000, double rxToneHz = 1000.0, double rxAmplitude = 0.01)
@@ -107,7 +135,17 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                     }
                 }
                 if(ev != null) TraceEvt(ev);
-                if(edge) { lock(sync) edgeCount++; pins[10].Set(true); pins[10].Set(false); }
+                if(edge)
+                {
+                    lock(sync)
+                    {
+                        edgeCount++;
+                        if(edgeOpen) openMissed++;
+                        else { edgeOpen = true; openEdgeUs = NowUs(); openEdgePc = CorePc(); openMissed = 0; }
+                    }
+                    pins[10].Set(true); pins[10].Set(false);
+                }
+                FlushEvents();
             };
             Reset();
         }
@@ -187,6 +225,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 cmd = -1; readIdx = 0; stbPrev = false; testReg = dataOut = 0;
                 frame.Clear(); lastFrame = new byte[0];
                 sample = 0; sampleByte = 0; txBytes = forbidden = drdyCount = 0;
+                edgeOpen = false; openMissed = 0; drdyLate = lateTraced = framesSeen = framesTraced = 0;
                 Array.Clear(cmdCount, 0, cmdCount.Length);
             }
         }
@@ -253,7 +292,26 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                     FlushFrame();
                     cmd = (int)(odr & 0xFF); readIdx = 0;
                     cmdCount[cmd]++;
-                    if(cmd == 0x04) sampleByte = 0;           // the counter's place in its block runs on (an image may read sample by sample)
+                    if(cmd == 0x04)
+                    {
+                        sampleByte = 0;           // the counter's place in its block runs on (an image may read sample by sample)
+                        if(edgeOpen)
+                        {
+                            double d = NowUs() - openEdgeUs;
+                            if(d > DrdyLateLimitUs)
+                            {
+                                drdyLate++;
+                                if(lateTraced < TraceCap)
+                                {
+                                    lateTraced++;
+                                    pendingEv.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                                        "\"kind\": \"drdy_late\", \"edge_t_us\": {0:F1}, \"delay_us\": {1:F1}, \"edges_missed\": {2}, \"pc_edge\": \"0x{3:X8}\", \"pc_read\": \"0x{4:X8}\"",
+                                        openEdgeUs, d, openMissed, openEdgePc, CorePc()));
+                                }
+                            }
+                            edgeOpen = false;
+                        }
+                    }
                     if(cmd == 0x05 || cmd == 0x06 || cmd == 0x09 || cmd == 0x0A)
                     {
                         forbidden++;
@@ -278,6 +336,13 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
             {
                 lastFrame = frame.ToArray();
                 this.Log(LogLevel.Info, "FPGA cmd 0x01 frame {0} B: {1}", lastFrame.Length, FrameHex);
+                framesSeen++;
+                if(framesTraced < TraceCap)
+                {
+                    framesTraced++;
+                    pendingEv.Add("\"kind\": \"fpga_frame\", \"len\": " + lastFrame.Length + ", \"hex\": \"" + FrameHex
+                                  + "\", \"rate_index\": " + (lastFrame.Length >= 24 ? (lastFrame[23] & 3).ToString() : "null"));
+                }
             }
             frame.Clear();
         }
@@ -322,6 +387,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                     case 0x24: afrh = value; break;
                 }
             }
+            FlushEvents();
         }
     }
 }

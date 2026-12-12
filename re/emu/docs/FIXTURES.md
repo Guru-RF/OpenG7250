@@ -41,6 +41,14 @@ answers "fixture not offered: <name>".
 - Refusals: "hw.trace needs action start|stop"; "emulator not ready"; the emulator's own text.
 - Limits: Limit: pins are sampled every 50 us of emulated time outside the boot phase (latch edges and serial
   frames exact); a trace continues across a power cycle into the same file.
+- The FPGA bus's service entries (2026-12-11, fw-m4's question through the coordinator), in every trace:
+  `{kind: "drdy_late", edge_t_us, delay_us, edges_missed, pc_edge, pc_read}` when the image's first RX read command
+  (0x04) after a sample-ready edge comes more than 31 us after the oldest edge it has not served yet (edges_missed:
+  the later edges in that run; a pause in the image's reading, such as a stop, shows as one entry with a long
+  delay); pc_edge is the core's program counter when that edge was raised, at the emulator's timer granularity (not
+  the exact instruction), pc_read the program counter at the read command. `{kind: "fpga_frame", len, hex,
+  rate_index}` at each 0x01 configuration frame (rate_index = byte 23, low 2 bits: the model's choice, HIS 80
+  MEDIUM). At most 500 entries of each kind per MCU reset.
 
 ## `hw.input`
 

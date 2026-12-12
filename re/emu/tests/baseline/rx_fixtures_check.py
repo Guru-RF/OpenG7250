@@ -10,7 +10,11 @@ RF off word). Holds when:
   space; after the window the true space shows again;
 - in Renode, the FPGA model alone (the processor halted, the his/80 DRDY rate): without rx.late every DRDY tick is an
   edge at PE10; with rx.late count 2 delay_us 1000 over 10 ms, about 2 x 48 ticks give no edge, read shows armed false
-  and fired 2, and a second arm while armed is refused.
+  and fired 2, and a second arm while armed is refused;
+- in Renode, the FPGA model's service trace (2026-12-11): the late limit 31 us; a 0x04 command 10 ms after the oldest
+  unserved DRDY edge counts one late service, a second with no new edge none; a 24-byte 0x01 frame is counted with its
+  bytes and the rate index from byte 23 (the hardware trace's drdy_late and fpga_frame entries need the agent: the
+  runner self-check).
 The agent's rf_off.fail (the word read at PWR offset 0x3F8) runs in the runner self-check (T-EMU-85).
 
   python3 tests/baseline/rx_fixtures_check.py
@@ -180,5 +184,37 @@ miss = (d1 - e1) - (d0 - e0) if None not in (d0, e0, d1, e1) else None
 check("FPGA: count 2 delay 1000 us: about 2 x 48 ticks without an edge (90 to 100)", miss is not None and 90 <= miss <= 100,
       {"missing": miss, "got": g})
 check("FPGA: then read: armed false, fired 2", r2 == {"armed": False, "fired": 2}, g.get("r2"))
+
+# the service trace (2026-12-11, fw-m4's question through the coordinator): the bus driven from the monitor (GPIOE at
+# 0x58021000: MODER PE0-PE9 outputs, ODR with CMD = PE8 and STB = PE9); no agent here, so the counters stand in for the
+# hardware trace's drdy_late and fpga_frame entries
+O = "sysbus WriteDoubleWord 0x58021014 0x%x"
+frame = list(range(23)) + [2]
+fl = [O % (0x301), O % 0]
+for b in frame:
+    fl += [O % b, O % (b | 0x200), O % b]
+g, out = renode(['mach create "main"', "machine LoadPlatformDescription @platforms/g7250_main.repl",
+                 "i @models/csharp/G7250Gpioe.cs", "sysbus Unregister sysbus.gpioPortE",
+                 "machine LoadPlatformDescription @platforms/g7250_main_fpga_his.repl", "cpu IsHalted true",
+                 "sysbus WriteDoubleWord 0x58021000 0x55555",
+                 'echo "MARK lim"', "%s DrdyLateLimitUs" % F,
+                 'emulation RunFor "00:00:00.010"',
+                 'echo "MARK l0"', "%s DrdyLateCount" % F,
+                 O % 0x304, O % 0,
+                 'echo "MARK l1"', "%s DrdyLateCount" % F,
+                 O % 0x304, O % 0,
+                 'echo "MARK l2"', "%s DrdyLateCount" % F]
+                + fl + [O % 0x308, O % 0,
+                 'echo "MARK fs"', "%s FramesSeen" % F, 'echo "MARK fh"', "%s FrameHex" % F,
+                 'echo "MARK ri"', "%s RateIndex" % F, "quit", ""])
+lim = g.get("lim") or ""
+check("FPGA service trace: the late limit is 31 us by default", lim.startswith("31"), g)
+l0, l1, l2, fs, ri = (num(g.get(k)) for k in ("l0", "l1", "l2", "fs", "ri"))
+check("FPGA service trace: no 0x04 command yet: no late service counted", l0 == 0, g)
+check("FPGA service trace: a 0x04 command 10 ms after the oldest unserved edge: one late service", l1 == 1, g)
+check("FPGA service trace: a second 0x04 command with no new edge: still one", l2 == 1, g)
+want = "".join("%02X" % b for b in frame)
+check("FPGA service trace: one 0x01 frame of 24 bytes seen, as written, rate index 2 (byte 23 & 3)",
+      fs == 1 and (g.get("fh") or "") == want and ri == 2, {"want": want, "got": g})
 print("rx_fixtures_check: %s" % ("ok" if ok else "FAIL"))
 sys.exit(0 if ok else 1)
