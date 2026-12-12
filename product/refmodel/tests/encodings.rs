@@ -52,7 +52,7 @@ pub fn p4_examples() -> Vec<(&'static str, Vec<u8>)> {
         ("P-PWR-4", vec![0, 0, 0, 0, 0]), // 0106 point 5: always 5 bytes
         ("P-PWR-5", vec![0, 1, 0, 2, 0, 3]),
         ("P-SEN-2", [vec![1, 2, 0], 1_000u32.to_be_bytes().to_vec(), 2_000u32.to_be_bytes().to_vec(),
-                     5u32.to_be_bytes().to_vec()].concat()),
+                     5u32.to_be_bytes().to_vec(), vec![0, 0, 0x0F, 0xA0]].concat()), // 0137: low 0, high 4000
         ("P-SEN-3", vec![0; 12]),
         ("P-SEN-4", vec![0, 0, 0x13, 0x88]),
         ("P-SEN-5", [vec![1], 500_000u32.to_be_bytes().to_vec(), 30_000_000u32.to_be_bytes().to_vec(),
@@ -83,6 +83,7 @@ fn table_p_4_point_5_zero_duplicate_flag_and_range_rules() {
         for (k, i, a, r, d) in s {
             v.extend([*k, *i]);
             v.extend([b(*a), b(*r), b(*d)].concat());
+            v.extend([0, 0, 0x0F, 0xA0]); // 0137: low 0, high 4000
         }
         v
     };

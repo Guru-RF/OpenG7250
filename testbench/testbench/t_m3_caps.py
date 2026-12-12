@@ -517,7 +517,9 @@ ROWS = [
     ("supply under-voltage while keyed: REDUCE", True, {}, ("supply_mv", 11_000, False), ("reduce", lambda v: v == 1), 10),
     ("supply below the lower value: UNKEY", True, {}, ("supply_mv", 10_000, False), ("key", lambda v: v == 0), 10),
     ("current above 23 A: UNKEY", True, {}, ("current_ma", 25_000, False), ("key", lambda v: v == 0), 10),
-    ("sensor missing: FAULT SENSOR_IMPLAUSIBLE", True, {}, ("pa_temp_mc", None, False), ("fault", lambda v: v == 9), 10),
+    # the supply: a sensor the simulated P-SEN-2 does not list, missing at once on the model; the PA temperature it
+    # lists is missing only after its detection time, 600 s (0137)
+    ("sensor missing: FAULT SENSOR_IMPLAUSIBLE", True, {}, ("supply_mv", None, False), ("fault", lambda v: v == 9), 10),
     ("RF while not keyed: FAULT RF_NOT_KEYED", False, {}, ("fwd_power_mw", INJECT_MW, False),
      ("fault", lambda v: v == RF_NOT_KEYED), 10),
 ]

@@ -141,17 +141,20 @@ pub fn p4_ok(id: &str, v: &[u8]) -> Option<bool> {
             _ => false,
         },
         "P-PWR-5" => v.len() == 6,
-        // count, then per sensor kind and index (u8, u8), read period, response time, detection time (3 x u32): 14;
-        // 0106 point 5: a count of 0, a time of 0 or a kind and index pair given twice gets 48
+        // count, then per sensor kind and index (u8, u8), read period, response time, detection time (3 x u32), the
+        // plausible range of raw words low and high (u16, u16; 0137): 18; 0106 point 5: a count of 0, a time of 0 or
+        // a kind and index pair given twice gets 48; 0137: low at or above high gets 48
         "P-SEN-2" => {
-            if v.is_empty() || v[0] == 0 || v.len() != 1 + 14 * v[0] as usize {
+            if v.is_empty() || v[0] == 0 || v.len() != 1 + SEN2_ENTRY * v[0] as usize {
                 return Some(false);
             }
             let mut seen = Vec::new();
             for s in 0..v[0] as usize {
-                let o = 1 + 14 * s;
+                let o = 1 + SEN2_ENTRY * s;
                 let pair = (v[o], v[o + 1]);
-                if seen.contains(&pair) || (0..3).any(|k| u32_at(v, o + 2 + 4 * k) == 0) {
+                if seen.contains(&pair) || (0..3).any(|k| u32_at(v, o + 2 + 4 * k) == 0)
+                    || u16_at(v, o + 14) >= u16_at(v, o + 16)
+                {
                     return Some(false);
                 }
                 seen.push(pair);
@@ -180,6 +183,32 @@ pub fn p4_ok(id: &str, v: &[u8]) -> Option<bool> {
         "P-TIM-2" => v.len() == 8 && u32_at(v, 0) > 0, // 0106 point 5: a FIFO capacity of 0 gets 48
         _ => return None,
     })
+}
+
+/// Bytes per sensor in P-SEN-2 (Table P-4; 0137).
+pub const SEN2_ENTRY: usize = 18;
+
+/// One sensor of P-SEN-2 (Table P-4): read period and response time (us), detection time (ms), raw range.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sen2 {
+    pub kind: u8,
+    pub index: u8,
+    pub read_us: u32,
+    pub response_us: u32,
+    pub detect_ms: u32,
+    pub low: u16,
+    pub high: u16,
+}
+
+/// The sensors of a P-SEN-2 value that decodes (empty otherwise).
+pub fn sen2(v: &[u8]) -> Vec<Sen2> {
+    if p4_ok("P-SEN-2", v) != Some(true) {
+        return Vec::new();
+    }
+    (0..v[0] as usize).map(|k| 1 + SEN2_ENTRY * k).map(|o| Sen2 {
+        kind: v[o], index: v[o + 1], read_us: u32_at(v, o + 2), response_us: u32_at(v, o + 6),
+        detect_ms: u32_at(v, o + 10), low: u16_at(v, o + 14) as u16, high: u16_at(v, o + 16) as u16,
+    }).collect()
 }
 
 fn be32(x: u32) -> [u8; 4] {
@@ -215,7 +244,11 @@ pub fn simulated(id: &str) -> Option<Vec<u8>> {
         "P-PWR-3" => vec![0, 50],                                  // 5 % margin
         "P-PWR-4" => cat(&[&[0], &be32(0)]),                       // flag 0 (Table A3-2's times suffice), time 0
         "P-PWR-5" => vec![0, 1, 0, 2, 0, 3],                       // bias codes
-        "P-SEN-2" => cat(&[&[1, 2, 0], &be32(1_000), &be32(2_000), &be32(5)]), // one sensor (PA temp 0)
+        // one sensor, PA temperature 0: read 1 ms, response 2 ms, detection 600 s, raw words 0 to 4000 (0137; agreed
+        // with fw-m3 12 Dec: the emulator's steady channel stays inside, 4001-4095 out of range; 4000 = 150 degC by
+        // P-SEN-6 below)
+        "P-SEN-2" => cat(&[&[1, 2, 0], &be32(1_000), &be32(2_000), &be32(600_000), &0u16.to_be_bytes(),
+                           &4000u16.to_be_bytes()]),
         "P-SEN-3" => cat(&[&be32(500), &be32(10_000), &be32(5_000)]), // 500 mW, t_blank 10 ms, gap 5 ms
         "P-SEN-4" => be32(5_000).to_vec(),                         // 5 s
         // two receive ranges (0.5-30 MHz, 50-54 MHz), full scale -10 dBm in each (0106 point 5)

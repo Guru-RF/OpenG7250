@@ -957,7 +957,8 @@ def t_a1_105(ctx: Ctx):
     changes nothing (A1.12 item 1; 0106). Point 5 (added 2026-12-01, before acceptance; decisions/0106 at spec/draft
     6fb7f87): P-PWR-4 is always 5 bytes (flag 0 with time 0, flag 1 with a time above 0); P-SEN-5's sets are receive
     ranges (n 1-16, start, stop, level), rising and not overlapping; a P-SEN-2 count or time of 0, a P-SEN-2 kind and
-    index pair given twice, a P-TIM-2 FIFO capacity of 0 and a flag outside its values each get 48. The instance's
+    index pair given twice, a P-SEN-2 plausible range with low at or above high (0137), a P-TIM-2 FIFO capacity of 0 and a
+    flag outside its values each get 48. The instance's
     calibration set is read first and put back at the end (in the same write session), so the tests after it run on
     the set they would have had."""
     from .t_update import secret, updating
@@ -1007,8 +1008,10 @@ def _t_a1_105(ctx, u, ex: dict):
     for pid, v in ex.items():
         ctx.eq(f"{pid} one byte too long: 48", cal_write(ctx, u, dict(ex, **{pid: v + b"\x00"})), 48)
     from .encodings import u32
-    sen2 = lambda *sensors: bytes([len(sensors)]) + b"".join(bytes([k, i]) + u32(a) + u32(b) + u32(c)
-                                                                for k, i, a, b, c in sensors)
+    def sen2(*sensors):  # per sensor kind, index, read, response, detection [, low, high] (0137: low 0, high 4000)
+        return bytes([len(sensors)]) + b"".join(
+            bytes([x[0], x[1]]) + u32(x[2]) + u32(x[3]) + u32(x[4]) + (x[5] if len(x) > 5 else 0).to_bytes(2, "big")
+            + (x[6] if len(x) > 6 else 4000).to_bytes(2, "big") for x in sensors)
     rng = lambda *sets: bytes([len(sets)]) + b"".join(u32(a) + u32(b) + u32(lv) for a, b, lv in sets)
     for label, pid, v in (
             ("P-PWR-4 in the old 1-byte form", "P-PWR-4", b"\x00"),
@@ -1027,6 +1030,9 @@ def _t_a1_105(ctx, u, ex: dict):
             ("P-SEN-2 a detection time of 0", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 0))),
             ("P-SEN-2 a kind and index pair given twice", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 5),
                                                                           (2, 0, 1_000, 2_000, 5))),
+            ("0137: P-SEN-2 a plausible range with low at high", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 5, 4000, 4000))),
+            ("0137: P-SEN-2 a plausible range with low above high", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 5, 4001, 4000))),
+            ("0137: P-SEN-2 in the old 14-byte form", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 5))[:-4]),
             ("P-TIM-2 a FIFO capacity of 0", "P-TIM-2", u32(0) + u32(75_000))):
         if pid in ex:  # under 0094 a board id gets 48 for being one: its encoding rule is not what is shown
             ctx.eq(f"0106 point 5: {label}: 48", cal_write(ctx, u, dict(ex, **{pid: v})), 48)

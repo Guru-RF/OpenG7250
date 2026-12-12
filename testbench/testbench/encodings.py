@@ -35,7 +35,9 @@ P4 = {
     "P-PWR-3": b"\x00\x32",                                           # 5 % margin
     "P-PWR-4": b"\x00" + u32(0),                                      # flag 0, time 0: always 5 bytes (0106 point 5)
     "P-PWR-5": bytes([0, 1, 0, 2, 0, 3]),                             # bias codes
-    "P-SEN-2": bytes([1, 2, 0]) + u32(1_000) + u32(2_000) + u32(5),   # one sensor: 14 bytes per sensor
+    # one sensor, PA temperature 0: read 1 ms, response 2 ms, detection 600 s, raw words 0 to 4000 (0137, 18 bytes
+    # per sensor; agreed with fw-m3 12 Dec, the emu-keys build holds these bytes)
+    "P-SEN-2": bytes([1, 2, 0]) + u32(1_000) + u32(2_000) + u32(600_000) + (0).to_bytes(2, "big") + (4000).to_bytes(2, "big"),
     "P-SEN-3": u32(500) + u32(10_000) + u32(5_000),                   # 500 mW, t_blank 10 ms, gap 5 ms
     "P-SEN-4": u32(5_000),                                            # 5 s
     "P-SEN-5": bytes([2]) + u32(500_000) + u32(30_000_000) + u32(-1000)  # receive ranges 0.5-30, 50-54 MHz,

@@ -167,8 +167,6 @@ pub const ATU_SLOT_HZ: u32 = 100_000;
 /// algorithm), the first 20 ms after RF on, so that the tune power is in force before any relay moves (A3.9b item 3).
 pub const ATU_STEP_US: u64 = 20_000;
 
-/// 0090: the PA temperature sensor's plausible range in m degC (simulated; HIS-11 gives the sensor's range).
-pub const PA_TEMP_RANGE_MC: (i32, i32) = (-40_000, 150_000);
 
 /// 0101: the simulated P-RF-4 attenuator steps in dB (HIS-07 gives the real ones).
 pub const FE_STEPS_DB: [u8; 3] = [0, 10, 20];
@@ -584,6 +582,12 @@ pub struct Radio {
     pub flashlog: Option<FlashLog>,
     /// sensors and the fault state (A3.4, A3.5; safety.rs, simulated values)
     pub sensors: crate::safety::Sensors,
+    /// Table A3-2 sensor plausibility per P-SEN-2 sensor (0137), in SIM_CONV order: the last raw word read, the time
+    /// it was first read unchanged (stuck), the time of the last word read (missing); None until the first read
+    /// after a start
+    pub plaus: [Option<(u16, u64, u64)>; 5],
+    /// set by plausibility(): a P-SEN-2 sensor judged implausible at this read
+    pub plaus_fault: bool,
     pub faults: crate::safety::Faults,
     /// forward power, A3.4c and Table A3-3 (pa.rs, simulated)
     pub pa: crate::pa::Pa,
@@ -899,6 +903,8 @@ impl Radio {
             net_drop: None,
             flashlog: None,
             sensors: Default::default(),
+            plaus: [None; 5],
+            plaus_fault: false,
             faults: Default::default(),
             pa: Default::default(),
             duc_fifo: Default::default(),
@@ -1184,12 +1190,9 @@ impl Radio {
     /// The read period of a sensor (kind and index as 0098), in us: the build's P-SEN-2 where it names the sensor
     /// (Table P-4: read period in us), else 10 ms. GET_SENSORS_RAW gives the time of the last read on this clock.
     pub fn read_period_us(&self, kind: u8, index: u8) -> u64 {
-        let v = crate::encodings::simulated("P-SEN-2").unwrap_or_default();
-        let n = v.first().copied().unwrap_or(0) as usize;
-        (0..n).map(|k| 1 + 14 * k).filter(|o| v.len() >= o + 6)
-            .find(|o| v[*o] == kind && v[o + 1] == index)
-            .map(|o| u32::from_be_bytes([v[o + 2], v[o + 3], v[o + 4], v[o + 5]]) as u64)
-            .filter(|p| *p > 0)
+        crate::encodings::sen2(&crate::encodings::simulated("P-SEN-2").unwrap_or_default()).iter()
+            .find(|e| e.kind == kind && e.index == index)
+            .map(|e| e.read_us as u64)
             .unwrap_or(10 * MS)
     }
 
@@ -2096,23 +2099,67 @@ impl Radio {
         let p = self.fault_pairs();
         self.push(&p, out);
     }
+    /// Table A3-2 sensor plausibility on raw words against the build's P-SEN-2 (0137), for the sensors it lists
+    /// (bits of SENSORS returned): missing, no word read for longer than the detection time; out of range, a word
+    /// below low or above high at a read; stuck, the same word at every read for longer than the detection time,
+    /// where the value is expected to change: forward and reflected power while RF is commanded, temperature and
+    /// supply always (over the detection time). Sets plaus_fault. Each tick is a read.
+    fn plausibility(&mut self, sens: &crate::safety::Sensors) -> u32 {
+        use crate::safety::SIM_CONV;
+        let list = crate::encodings::sen2(&crate::encodings::simulated("P-SEN-2").unwrap_or_default());
+        let words = self.raw_words();
+        let (now, rf) = (self.now, self.hw.tx_levels);
+        let mut listed = 0u32;
+        for (i, c) in SIM_CONV.iter().enumerate() {
+            let Some(e) = list.iter().find(|e| e.kind == c.1 && e.index == 0) else {
+                self.plaus[i] = None;
+                continue;
+            };
+            listed |= 1 << i;
+            let detect = e.detect_ms as u64 * MS;
+            let changes = match c.1 { 0 | 1 => rf, _ => true };
+            if sens.missing >> i & 1 != 0 {
+                let last = self.plaus[i].map(|p| p.2).unwrap_or(now);
+                self.plaus[i] = Some(self.plaus[i].map_or((0, now, last), |p| (p.0, p.1, last)));
+                if now.saturating_sub(last) > detect {
+                    self.plaus_fault = true;
+                }
+                continue;
+            }
+            let w = words[i];
+            if w < e.low || w > e.high {
+                self.plaus_fault = true;
+            }
+            let since = match self.plaus[i] {
+                Some((last_w, since, _)) if last_w == w && changes => since,
+                _ => now,
+            };
+            self.plaus[i] = Some((w, since, now));
+            if changes && now.saturating_sub(since) > detect {
+                self.plaus_fault = true;
+            }
+        }
+        listed
+    }
     /// The sensor limits of Table A3-2 and the faults of A3.5, every tick, only while TX is enabled (P-SEN-2's
     /// placeholder). Values: safety::sim (simulated, placeholders).
     fn safety_tick(&mut self, out: &mut Vec<Tx>) {
         use crate::safety::{code, sim};
         if !self.tx_may_key() {
+            self.plaus = [None; 5]; // not judged: stuck and missing counted from the first judged read
             return;
         }
         let now = self.now;
         let (inhibit0, status0) = (self.faults.inhibit, self.faults.status);
         let sens = self.sensors.seen(self.hw.tx_levels); // a while_keyed sensor follows RF enabled
-        if sens.missing != 0 {
-            self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // sensor plausibility: FAULT
+        let listed = self.plausibility(&sens);
+        if sens.missing & !listed != 0 {
+            // a sensor P-SEN-2 does not list: missing at once (the model's placeholder, no detection time)
+            self.enter_fault(code::SENSOR_IMPLAUSIBLE, out);
         }
-        if sens.missing & (1 << 2) == 0
-            && !(PA_TEMP_RANGE_MC.0..=PA_TEMP_RANGE_MC.1).contains(&sens.pa_temp_mc)
-        {
-            self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // 0090: out of range, before the T4 check
+        if self.plaus_fault {
+            self.plaus_fault = false;
+            self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // 0137: before the T4 check
         }
         // "RF while not keyed" judges RF commanded (Table A3-2; A3.9a item 6): an element on with its ramps, so the
         // check also runs in the gaps between CW elements and in the hang delay; inside a PTT transmission with
@@ -3825,6 +3872,7 @@ impl Radio {
     pub fn reset(&mut self, cause: &str, reason: Option<&str>) {
         let mut out = Vec::new();
         self.reset_pending = false;
+        self.plaus = [None; 5]; // judged from the first read after the start (Table A3-2)
         self.meas_clear("reset"); // 0105: held in RAM only
         self.meas_set_since_reset = false;
         self.drop_arm(drop::MAINTENANCE, &mut out);

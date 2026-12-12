@@ -421,8 +421,86 @@ fn proposed_0090_an_out_of_range_temperature_is_implausible_only_with_tx_bit_4()
 
 #[test]
 fn proposed_0089_a_sensor_missing_at_start_is_sensor_implausible_class_2() {
-    let r = ticked(true, None);
+    // 0137: the PA temperature is a P-SEN-2 sensor: missing once no word is read for longer than its detection time
+    let mut r = ticked(true, None);
+    assert_eq!(r.read(reg::FAULT_CODE).unwrap(), 0, "within the detection time (600 s): not yet");
+    r.tick(601 * S);
     assert_eq!((r.read(reg::FAULT_CODE).unwrap(), r.read(reg::FAULT_CLASS).unwrap()), (code::SENSOR_IMPLAUSIBLE as u32, 2));
+}
+
+/// The radio after ticks at the given times (ms, from a power-on), the PA temperature set by `temp(t)` before each.
+fn ticked_at(times_ms: &[u64], temp: impl Fn(u64) -> Option<f64>) -> Radio {
+    let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
+    r.reset("power-on", None);
+    for t in times_ms {
+        r.sensors.set("pa_temp_mc", temp(*t)).unwrap();
+        r.tick(*t * MS);
+    }
+    r
+}
+
+#[test]
+fn p_sen_2_decodes_18_bytes_per_sensor_with_low_below_high_0137() {
+    use g7250_refmodel::encodings::{decodes, sen2, simulated};
+    let v = simulated("P-SEN-2").unwrap();
+    assert_eq!(v.len(), 19);
+    assert!(decodes("P-SEN-2", &v));
+    let e = sen2(&v)[0];
+    assert_eq!((e.kind, e.index, e.read_us, e.response_us, e.detect_ms, e.low, e.high), (2, 0, 1_000, 2_000, 600_000, 0, 4000));
+    let mut eq = v.clone();
+    eq[15..17].copy_from_slice(&4000u16.to_be_bytes());
+    assert!(!decodes("P-SEN-2", &eq), "low at high: 48");
+    eq[15..17].copy_from_slice(&4001u16.to_be_bytes());
+    assert!(!decodes("P-SEN-2", &eq), "low above high: 48");
+    assert!(!decodes("P-SEN-2", &v[..15]), "the old 14-byte entry");
+}
+
+#[test]
+fn plausibility_out_of_range_on_the_raw_word_at_a_read_0137() {
+    let code = |r: &Radio| r.read(reg::FAULT_CODE).unwrap();
+    // raw = (T + 50 degC) / 0.05 degC: 150 degC is 4000 (inside), 150.05 degC 4001 (above high)
+    assert_eq!(code(&ticked_at(&[1, 2], |_| Some(150_000.0))), code::PA_OVERTEMP as u32,
+               "raw 4000: inside the range, so the T4 limit acts (PA_OVERTEMP), not plausibility");
+    assert_eq!(code(&ticked_at(&[1, 2], |_| Some(25_000.0))), 0, "25 degC: raw 1500");
+    assert_eq!(code(&ticked_at(&[1, 2], |_| Some(150_050.0))), code::SENSOR_IMPLAUSIBLE as u32, "raw 4001: out of range");
+}
+
+#[test]
+fn plausibility_missing_after_the_detection_time_0137() {
+    let code = |r: &Radio| r.read(reg::FAULT_CODE).unwrap();
+    let missing_from_10 = |t: u64| if t >= 10 { None } else { Some(25_000.0) };
+    let wobble = |t: u64| Some(25_000.0 + (t % 2) as f64 * 100.0); // not stuck meanwhile
+    assert_eq!(code(&ticked_at(&[1, 10, 600_001], missing_from_10)), 0, "600 s without a word: not longer");
+    assert_eq!(code(&ticked_at(&[1, 10, 600_002], wobble)), 0);
+    assert_eq!(code(&ticked_at(&[1, 10, 600_002], missing_from_10)), code::SENSOR_IMPLAUSIBLE as u32,
+               "the last word at 1 ms, none for 600.001 s");
+}
+
+#[test]
+fn plausibility_stuck_temperature_over_the_detection_time_0137() {
+    // Table A3-2 (7182a8db): temperature is expected to change over P-SEN-2's detection time, so a steady word
+    // longer than that is stuck
+    let code = |r: &Radio| r.read(reg::FAULT_CODE).unwrap();
+    assert_eq!(code(&ticked_at(&[1, 300_000, 600_001], |_| Some(25_000.0))), 0, "600 s unchanged: not longer");
+    assert_eq!(code(&ticked_at(&[1, 300_000, 600_002], |_| Some(25_000.0))), code::SENSOR_IMPLAUSIBLE as u32,
+               "the same word for longer than 600 s: stuck");
+    assert_eq!(code(&ticked_at(&[1, 300_000, 600_002], |t| Some(if t == 300_000 { 25_100.0 } else { 25_000.0 }))), 0,
+               "a word that changed at 300 s: not stuck");
+}
+
+#[test]
+fn plausibility_counts_from_the_first_judged_read_0137() {
+    // tx bit 4 = 0: read, not judged; the stuck time starts when judging starts, and again at every start
+    let mut r = Radio::new(Config { calibrated: false, ..Config::default() }, 0);
+    r.reset("power-on", None);
+    r.tick(MS);
+    r.tick(700 * S);
+    assert_eq!(r.read(reg::FAULT_CODE).unwrap(), 0);
+    let mut r = ticked_at(&[1, 500_000], |_| Some(25_000.0));
+    r.reset("software", Some("restart: management"));
+    r.tick(500_001 * MS);
+    r.tick(700_000 * MS);
+    assert_eq!(r.read(reg::FAULT_CODE).unwrap(), 0, "200 s since the start: not stuck");
 }
 
 #[test]
