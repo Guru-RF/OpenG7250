@@ -637,18 +637,21 @@ impl DrdyWatch {
                 due = now_ns;
                 lag = 0;
             }
+            // Wrapping operations where nothing can overflow (lag < 2^31, the period at least
+            // 18 939 ns, the window under 64): no overflow-check branches in the handler.
             let lag = lag as u32;
-            let edges = 1 + lag / period;
+            let missed = lag / period;
+            let edges = missed.wrapping_add(1);
             due = if edges < 3 {
-                due.wrapping_add(edges * period)
+                due.wrapping_add(edges.wrapping_mul(period))
             } else {
                 // After a longer loss the count is an estimate, so the grid starts again here.
                 now_ns.wrapping_add(period)
             };
             // The lag behind this service's own edge, for the window.
-            let rest = lag - (edges - 1) * period;
+            let rest = lag.wrapping_sub(missed.wrapping_mul(period));
             let min = self.window_min_ns.load(Relaxed).min(rest);
-            let n = self.window_n.load(Relaxed) + 1;
+            let n = self.window_n.load(Relaxed).wrapping_add(1);
             if n >= DRDY_GRID_WINDOW {
                 due = due.wrapping_add(min);
                 self.window_min_ns.store(u32::MAX, Relaxed);
@@ -687,12 +690,13 @@ impl DrdyWatch {
     /// period to its lower bound once the latency spread neared a period).
     fn measure_period(&self, now_us: u32) {
         use core::sync::atomic::Ordering::Relaxed;
-        let n = self.block_n.load(Relaxed) + 1;
+        let n = self.block_n.load(Relaxed).wrapping_add(1);
         if n < DRDY_PERIOD_BLOCK {
             self.block_n.store(n, Relaxed);
             return;
         }
-        // At most 1024 services of up to two periods each: no overflow in nanoseconds.
+        // At most 1024 services of up to two periods each: no overflow in nanoseconds (once per
+        // 1024 services, so the saturating multiply stays).
         let span_ns = now_us.wrapping_sub(self.block_us.load(Relaxed)).saturating_mul(1_000);
         let p = (span_ns / n).clamp(drdy_period_min_ns(), drdy_period_max_ns());
         self.period_ns.store(p, Relaxed);

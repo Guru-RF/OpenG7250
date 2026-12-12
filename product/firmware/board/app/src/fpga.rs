@@ -22,8 +22,19 @@ const DRDY: usize = 10;
 /// A busy wait of `cycles` core cycles: one of the permit's waits (`BusPermit::waits`), worked out
 /// from its parameters when the permit's constant was built, so no u64 divide runs on the bus
 /// path (fw-m4's R1 note; the DRDY interrupt does one bus cycle per sample byte).
+///
+/// The loop of `cortex_m::asm::delay` (0.7.10): `cycles` + 1 turns of `subs`, `bne`, the same
+/// count, but without the 8-byte alignment that crate gives its loop. Its padding runs at every
+/// call, and where it fell in the DRDY read loop it cost three `nop`s per bus byte on the
+/// emulator, which runs one instruction per cycle: 18 per sample, 72 a DRDY at 192 kS/s
+/// (3e7b0c0d; be54bf20 had none by chance). An unaligned turn takes no fewer cycles on the
+/// radio, so the wait is never shorter.
 fn wait(cycles: u32) {
-    cortex_m::asm::delay(cycles);
+    let turns = cycles.saturating_add(1);
+    // SAFETY: registers only; no memory and no stack are touched.
+    unsafe {
+        core::arch::asm!("1:", "subs {0}, #1", "bne 1b", inout(reg) turns => _, options(nomem, nostack));
+    }
 }
 
 pub struct Bus<'p> {
