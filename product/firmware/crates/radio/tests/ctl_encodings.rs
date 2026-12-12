@@ -117,10 +117,21 @@ fn the_board_values_as_ctl_prints_them_decode_as_the_build_would_hold_them() {
     let p = PPwr2::decode(&bytes(P_PWR_2)).unwrap();
     assert_eq!((p.s1_x1000, p.s2_x1000, p.p_min_mw, p.t_mc), (2000, 3000, 1000, [60_000, 70_000, 80_000, 90_000]));
     assert_eq!((p.uv_unkey_mv, p.uv_reduce_mv, p.ov_mv, p.max_50mhz_mw), (10_500, 11_730, 15_870, 0));
-    // P-SEN-2 (BUILD_P_SEN_2).
-    let s2 = calset::p_sen_2(&bytes(P_SEN_2)).unwrap();
+    // P-SEN-2 (BUILD_P_SEN_2): ctl's string predates 0137 (spec 7182a8db), which adds each
+    // sensor's raw range (low, high u16): its 14-byte entries no longer decode, and the firmware
+    // would not hold it. ctl's encoder (measure psen2) must add the two fields; then regenerate
+    // the string and decode it here again. The same values with the range fields added decode.
+    assert!(calset::p_sen_2(&bytes(P_SEN_2)).is_err(), "ctl's pre-0137 P-SEN-2: 14-byte entries");
+    let old = bytes(P_SEN_2);
+    let mut new = std::vec![old[0]];
+    for e in old[1..].chunks(14) {
+        new.extend_from_slice(e);
+        new.extend_from_slice(&[0, 0, 0x0F, 0xFF]);
+    }
+    let s2 = calset::p_sen_2(&new).unwrap();
     assert_eq!(s2.len(), 2);
     assert_eq!((s2[1].kind, s2[1].index, s2[1].read_period_us, s2[1].response_us, s2[1].detect_ms), (2, 0, 100_000, 5_000_000, 2_000));
+    assert_eq!((s2[1].low, s2[1].high), (0, 4_095));
     for id in ["P-PWR-2", "P-SEN-2", "P-RF-3"] {
         assert_eq!(values::kind(id.as_bytes()), Some(values::Kind::Board), "{id}");
     }

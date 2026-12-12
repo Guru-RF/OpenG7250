@@ -624,7 +624,9 @@ pub fn limits_input(raw: Option<&Raw>, p_sen_1: Option<&crate::calset::PSen1>, p
     let cal = crate::calset::sensor_cal_for(p_sen_1, band, raw).with_p_sen_6(p_sen_6.or(P_SEN_6.as_ref()));
     let v = raw.map(|r| cal.values(r)).unwrap_or_default();
     let regs = Registers::from_reading(raw, Some(&cal));
-    let s = g7250_safety::limits::Sample { now_ms, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
+    // The raw words too: the plausibility row judges them, not the converted values (0137).
+    let raw_words = raw.map(|r| [r.fwd, r.rev, r.pa_temp, r.supply, r.pa_current]);
+    let s = g7250_safety::limits::Sample { now_ms, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, raw: raw_words, ..Default::default() };
     (s, regs)
 }
 
@@ -633,6 +635,13 @@ mod tests {
     use super::*;
 
     const R: Raw = Raw { fwd: 0x0123, rev: 0x0456, pa_current: 0x0789, pa_temp: 0x0abc, supply: 0x0def };
+
+    #[test]
+    fn the_limits_sample_carries_the_raw_words_in_the_plausibility_rows_order_0137() {
+        let (s, _) = limits_input(Some(&R), None, None, None, 7);
+        assert_eq!(s.raw, Some([R.fwd, R.rev, R.pa_temp, R.supply, R.pa_current]), "fwd, rev, PA temperature, supply, current");
+        assert_eq!(limits_input(None, None, None, None, 7).0.raw, None, "no reading: no words");
+    }
 
     #[test]
     fn raw_words_go_to_their_status_bytes() {

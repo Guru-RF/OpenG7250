@@ -180,30 +180,30 @@ pub struct SupplyLimits {
     pub unkey_mv: u32,
 }
 
-/// Sensor plausibility row (Table A3-2): a sensor missing or out of range gives `FAULT`
-/// `SENSOR_IMPLAUSIBLE` (class 2, A3.5). The detection times are P-SEN-2 (HIS-11, Table P-1).
-/// Judged by time, not by a count of readings (protocol 3 step 5): out of range at the first
-/// reading outside the range; missing after P-SEN-2's detection time with no reading; stuck after
-/// that time unchanged where a change is expected. So the detection time is P-SEN-2's own value,
-/// acted on at the first read after it, at most one read period late.
-/// "Stuck" is judged only where the value is expected to change (Table A3-2, 0090 item 3): forward
-/// and reflected power while RF is commanded, PA temperature and supply voltage over P-SEN-2's
-/// detection time; a sensor without a P-SEN-2 detection time is not judged stuck.
+/// One sensor's plausibility check, from P-SEN-2 (Table P-4; 0137): its detection time and its
+/// plausible range of raw ADC words, low to high inclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SensorCheck {
+    pub detect_ms: u64,
+    pub low: u16,
+    pub high: u16,
+}
+
+/// Sensor plausibility row (Table A3-2; 0137): on raw words, per sensor P-SEN-2 lists, `FAULT`
+/// `SENSOR_IMPLAUSIBLE` (class 2, A3.5) when it is
+/// - missing: no word read within its detection time (a failed or absent read);
+/// - out of range: a raw word below its low or above its high, at a read;
+/// - stuck: the same raw word at every read for longer than its detection time, where the row
+///   expects the value to change: forward and reflected power while RF is commanded, PA
+///   temperature and supply voltage always, PA current never (Table A3-2, 0090 item 3).
+///
+/// Judged by time, not by a count of readings (protocol 3 step 5), at the first read after it.
+/// A sensor P-SEN-2 does not list is not judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plausibility {
-    /// A sensor whose range is given and that has had no reading this long is missing, ms, unless
-    /// [`Self::detect_ms`] gives the sensor its own time.
-    pub missing_ms: u64,
-    /// P-SEN-2's detection time of each sensor, ms, in the order fwd, rev, PA temperature, supply
-    /// voltage, PA current (`None`: [`Self::missing_ms`], and no "stuck"). It is the time after
-    /// which a sensor counts as missing, and, where the value is expected to change, as stuck.
-    pub detect_ms: [Option<u64>; 5],
-    /// The plausible range of each sensor, inclusive; `None`: not judged.
-    pub fwd_mw: Option<(u32, u32)>,
-    pub rev_mw: Option<(u32, u32)>,
-    pub pa_temp_mc: Option<(i32, i32)>,
-    pub supply_mv: Option<(u32, u32)>,
-    pub current_ma: Option<(u32, u32)>,
+    /// Each sensor's check, in the order fwd, rev, PA temperature, supply voltage, PA current
+    /// (0098's kinds 0, 1, 2, 3, 5 at index 0; [`Sample::raw`]'s order).
+    pub sensors: [Option<SensorCheck>; 5],
 }
 
 /// "RF while not keyed" row (Table A3-2; A3.9a item 6): forward power strictly above the threshold
@@ -254,7 +254,9 @@ pub struct Sample {
     pub rf_commanded: bool,
     /// Record `tx` bit 4 = 1: the radio is calibrated (A1.12 item 3). With it clear, sensors are
     /// read and reported, never judged (0090 item 1), whatever ranges the build holds.
-    pub tx_calibrated: bool,
+    pub tx_calibrated: bool,    /// The raw ADC words of this reading, in the order fwd, rev, PA temperature, supply voltage,
+    /// PA current; `None` without a reading (the plausibility row judges raw words, 0137).
+    pub raw: Option<[u16; 5]>,
 }
 
 /// What the rows ask for after a sample. `REDUCE` comes in two kinds (A3.3): SWR and PA
@@ -466,46 +468,36 @@ impl Limits {
         if self.implausible {
             return;
         }
-        let w = |v: Option<u32>, r: Option<(u32, u32)>| (v.map(|v| v as i64), r.map(|(a, b)| (a as i64, b as i64)));
-        let readings = [
-            w(s.fwd_mw, p.fwd_mw),
-            w(s.rev_mw, p.rev_mw),
-            (s.pa_temp_mc.map(|v| v as i64), p.pa_temp_mc.map(|(a, b)| (a as i64, b as i64))),
-            w(s.supply_mv, p.supply_mv),
-            w(s.current_ma, p.current_ma),
-        ];
         let mut bad = false;
-        for (i, (v, range)) in readings.into_iter().enumerate() {
-            let Some((lo, hi)) = range else { continue };
-            let detect = p.detect_ms[i];
-            match v {
+        for (i, c) in p.sensors.iter().enumerate() {
+            let Some(c) = c else { continue };
+            match s.raw.map(|r| r[i]) {
                 Some(v) => {
                     self.sensor_seen_ms[i] = Some(s.now_ms);
-                    bad |= v < lo || v > hi;
-                    // Stuck: expected to change, and the same value for the detection time.
-                    // Forward and reflected power only while RF is commanded; PA temperature and
-                    // supply voltage always; PA current not (Table A3-2).
+                    bad |= v < c.low || v > c.high;
+                    // Stuck: expected to change, and the same raw word at every read for longer
+                    // than the detection time.
                     let expected = match i {
                         0 | 1 => s.rf_commanded,
                         2 | 3 => true,
                         _ => false,
                     };
-                    match (detect, expected) {
-                        (Some(d), true) => {
-                            let since = match self.sensor_same[i] {
-                                Some((last, since)) if last == v => since,
-                                _ => s.now_ms,
-                            };
-                            self.sensor_same[i] = Some((v, since));
-                            bad |= s.now_ms.saturating_sub(since) >= d;
-                        }
-                        _ => self.sensor_same[i] = None,
+                    if expected {
+                        let since = match self.sensor_same[i] {
+                            Some((last, since)) if last == v as i64 => since,
+                            _ => s.now_ms,
+                        };
+                        self.sensor_same[i] = Some((v as i64, since));
+                        bad |= s.now_ms.saturating_sub(since) > c.detect_ms;
+                    } else {
+                        self.sensor_same[i] = None;
                     }
                 }
                 None => {
-                    // Missing: no reading since the first sample (or the last reading) for this long.
+                    // Missing: no word read since the first sample (or the last word) for the
+                    // detection time.
                     let since = *self.sensor_seen_ms[i].get_or_insert(s.now_ms);
-                    bad |= s.now_ms.saturating_sub(since) >= detect.unwrap_or(p.missing_ms);
+                    bad |= s.now_ms.saturating_sub(since) >= c.detect_ms;
                 }
             }
         }
@@ -1294,10 +1286,17 @@ mod tests {
         assert_eq!(l.trips(), 1);
     }
 
-    const PLAUSIBLE: Plausibility = Plausibility { missing_ms: 50, detect_ms: [None; 5], fwd_mw: None, rev_mw: None, pa_temp_mc: Some((-40_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: None };
+    /// PA temperature and supply judged (raw words 100 to 4000, 50 ms), the others not listed.
+    const C: SensorCheck = SensorCheck { detect_ms: 50, low: 100, high: 4_000 };
+    const PLAUSIBLE: Plausibility = Plausibility { sensors: [None, None, Some(C), Some(C), None] };
 
     fn sensors_only() -> Limits {
         Limits::new(Thresholds { sensors: Some(PLAUSIBLE), ..Thresholds::PENDING })
+    }
+
+    /// A reading of raw words fwd, rev, temperature, supply, current.
+    fn raw(t: u64, w: [u16; 5]) -> Sample {
+        Sample { now_ms: t, raw: Some(w), tx_calibrated: true, ..Default::default() }
     }
 
     #[test]
@@ -1305,7 +1304,7 @@ mod tests {
         // 0090: item 1, with tx bit 4 = 0 read and reported, never judged, even with the
         // ranges in the build; items 2 and 4, once it is 1, out of range or missing at every read,
         // unkeyed too, from the first read: SENSOR_IMPLAUSIBLE.
-        let bad = |t, cal| Sample { now_ms: t, pa_temp_mc: Some(999_000), supply_mv: Some(1), tx_calibrated: cal, ..Default::default() };
+        let bad = |t, cal| Sample { tx_calibrated: cal, ..raw(t, [0, 0, 4_095, 1, 0]) };
         let mut l = sensors_only();
         for t in 0..1_000 {
             assert_eq!(l.step(&bad(t, false)), Outcome::default(), "tx bit 4 = 0: never judged");
@@ -1317,45 +1316,68 @@ mod tests {
     }
 
     #[test]
-    fn stuck_is_judged_with_p_sen_2s_time_only_where_the_value_is_expected_to_change() {
-        // Table A3-2 "Sensor plausibility", 0090 item 3: forward and reflected power while RF is
-        // commanded, PA temperature and supply over P-SEN-2's detection time; PA current not.
-        let p = Plausibility { detect_ms: [Some(30), Some(30), Some(1_000), Some(1_000), Some(30)], ..PLAUSIBLE };
-        let base = |t, rf, f: u32, temp: i32, v: u32, i: u32| Sample { now_ms: t, rf_commanded: rf, fwd_mw: Some(f), pa_temp_mc: Some(temp), supply_mv: Some(v), current_ma: Some(i), tx_calibrated: true, ..Default::default() };
-        let all = Plausibility { fwd_mw: Some((0, 200_000)), pa_temp_mc: Some((-20_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: Some((0, 50_000)), ..p };
-        // Forward power at the same value while not commanded: no stuck (no change expected).
-        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
-        for t in 0..100 {
-            assert_eq!(l.step(&base(t, false, 0, 25_000 + t as i32, 13_800 + t as u32, 500)).fault, None, "{t}");
-        }
-        // While commanded, the same forward power for 30 ms: stuck.
-        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
-        for t in 0..30 {
-            assert_eq!(l.step(&base(t, true, 5_000, 25_000 + t as i32, 13_800 + t as u32, 500)).fault, None, "{t}");
-        }
-        assert_eq!(l.step(&base(30, true, 5_000, 25_030, 13_830, 500)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "fwd stuck 30 ms while RF commanded");
-        // A changing forward power while commanded: not stuck; PA current never judged stuck.
-        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+    fn stuck_is_the_same_raw_word_longer_than_the_detection_time_only_where_change_is_expected_0137() {
+        // Table A3-2 "Sensor plausibility" (0137, 0090 item 3): forward and reflected power while
+        // RF is commanded, PA temperature and supply always; PA current never.
+        let all = Plausibility { sensors: [Some(SensorCheck { detect_ms: 30, ..C }), Some(SensorCheck { detect_ms: 30, ..C }), Some(SensorCheck { detect_ms: 1_000, ..C }), Some(SensorCheck { detect_ms: 1_000, ..C }), Some(SensorCheck { detect_ms: 30, ..C })] };
+        let base = |t: u64, rf, f: u16, temp: u16, v: u16| Sample { rf_commanded: rf, ..raw(t, [f, 500, temp, v, 500]) };
+        let row = || Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        let vary = |t: u64| 1_000 + (t % 7) as u16;
+        // Forward power at one word while not commanded: no stuck (no change expected); reflected
+        // and current at one word too: never stuck unless expected.
+        let mut l = row();
         for t in 0..200 {
-            assert_eq!(l.step(&base(t, true, 5_000 + t as u32, 25_000 + t as i32, 13_800 + t as u32, 500)).fault, None, "{t}");
+            assert_eq!(l.step(&base(t, false, 600, vary(t), vary(t + 3))).fault, None, "{t}");
         }
-        // The supply at the same word for its detection time (1 s): stuck, keyed or not.
-        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        // While commanded, the same forward word: stuck once longer than 30 ms (at 31, not 30).
+        let mut l = row();
+        for t in 0..=30 {
+            assert_eq!(l.step(&base(t, true, 600, vary(t), vary(t + 3))).fault, None, "{t}");
+        }
+        assert_eq!(l.step(&base(31, true, 600, vary(31), vary(34))).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "fwd stuck longer than 30 ms while RF commanded");
+        // A changing forward word while commanded: not stuck.
+        let mut l = row();
+        for t in 0..200 {
+            assert_eq!(l.step(&Sample { rf_commanded: true, ..raw(t, [vary(t), vary(t + 1), vary(t), vary(t + 3), 500]) }).fault, None, "{t}");
+        }
+        // The supply at one word longer than its detection time (1 s): stuck, keyed or not.
+        let mut l = row();
+        for t in 0..=1_000 {
+            assert_eq!(l.step(&base(t, false, 600, vary(t), 2_000)).fault, None, "{t}");
+        }
+        assert_eq!(l.step(&base(1_001, false, 600, vary(1_001), 2_000)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE));
+    }
+
+    #[test]
+    fn a_raw_word_outside_low_to_high_is_out_of_range_and_enters_sensor_implausible_once_0137() {
+        let mut l = sensors_only();
+        let ok = |t: u64| raw(t, [0, 0, 1_000 + t as u16, 2_000 + t as u16, 0]);
+        assert_eq!(l.step(&ok(0)), Outcome::default());
+        // The edges are plausible.
+        assert_eq!(l.step(&raw(1, [0, 0, 100, 4_000, 0])), Outcome::default());
+        let o = l.step(&raw(2, [0, 0, 1_000, 4_001, 0]));
+        assert_eq!((o.unkey, o.fault), (Some(id::SENSOR), Some(crate::fault::code::SENSOR_IMPLAUSIBLE)));
+        assert_eq!((l.trips(), l.limit_status() >> 16), (1, 1 << id::SENSOR), "a FAULT is a trip, keyed or not");
+        // Class 2: entered once, until a reset.
+        assert_eq!(l.step(&raw(3, [0, 0, 99, 0, 0])), Outcome::default());
+        assert_eq!(l.trips(), 1);
+        // Below low: out of range too.
+        let mut l = sensors_only();
+        assert_eq!(l.step(&raw(0, [0, 0, 99, 2_000, 0])).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE));
+    }
+
+    #[test]
+    fn no_word_within_the_detection_time_is_missing_and_an_unlisted_sensor_is_not_judged_0137() {
+        let mut l = sensors_only();
+        l.step(&raw(0, [0, 0, 1_000, 2_000, 0]));
+        let none = |t| Sample { now_ms: t, tx_calibrated: true, ..Default::default() };
+        assert_eq!(l.step(&none(49)).fault, None, "49 ms without a word");
+        assert_eq!(l.step(&none(50)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "50 ms: missing");
+        // Forward, reflected and current are not listed: any word, never judged.
+        let mut l = sensors_only();
         for t in 0..1_000 {
-            assert_eq!(l.step(&base(t, false, 0, 25_000 + t as i32, 13_800, 500)).fault, None, "{t}");
+            assert_eq!(l.step(&raw(t, [u16::MAX, 0, 1_000 + (t % 3) as u16, 2_000 + (t % 5) as u16, u16::MAX])), Outcome::default(), "{t}");
         }
-        assert_eq!(l.step(&base(1_000, false, 0, 26_000, 13_800, 500)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE));
-        // Without P-SEN-2's time for a sensor, no stuck; missing then uses missing_ms.
-        let mut l = Limits::new(Thresholds { sensors: Some(Plausibility { detect_ms: [None; 5], ..all }), ..Thresholds::PENDING });
-        for t in 0..2_000 {
-            assert_eq!(l.step(&base(t, true, 5_000, 25_000, 13_800, 500)).fault, None, "{t}");
-        }
-        // Missing uses the sensor's own detection time.
-        let mut l = Limits::new(Thresholds { sensors: Some(Plausibility { detect_ms: [Some(30), None, None, None, None], ..all }), ..Thresholds::PENDING });
-        l.step(&base(0, false, 1, 25_000, 13_800, 500));
-        let no_fwd = |t| Sample { fwd_mw: None, ..base(t, false, 0, 25_000 + t as i32, 13_800 + t as u32, 500) };
-        assert_eq!(l.step(&no_fwd(29)).fault, None);
-        assert_eq!(l.step(&no_fwd(30)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "missing after its own 30 ms");
     }
 
     #[test]
@@ -1369,35 +1391,6 @@ mod tests {
         let off = |t| Sample { now_ms: t, keyed: true, fwd_mw: Some(200), ..Default::default() };
         assert_eq!(l.step(&off(4)).fault, None, "inside t_blank");
         assert_eq!(l.step(&off(5)).fault, Some(crate::fault::code::RF_NOT_KEYED), "at t_blank, before the stated 20 ms");
-    }
-
-    #[test]
-    fn a_sensor_out_of_range_enters_sensor_implausible_once() {
-        let mut l = sensors_only();
-        let ok = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), tx_calibrated: true, ..Default::default() };
-        assert_eq!(l.step(&ok(0)), Outcome::default());
-        // Range edges are plausible.
-        assert_eq!(l.step(&Sample { pa_temp_mc: Some(150_000), supply_mv: Some(5_000), ..ok(1) }), Outcome::default());
-        let o = l.step(&Sample { supply_mv: Some(20_001), ..ok(2) });
-        assert_eq!((o.unkey, o.fault), (Some(id::SENSOR), Some(crate::fault::code::SENSOR_IMPLAUSIBLE)));
-        assert_eq!((l.trips(), l.limit_status() >> 16), (1, 1 << id::SENSOR), "a FAULT is a trip, keyed or not");
-        // Class 2: entered once, until a reset.
-        assert_eq!(l.step(&Sample { supply_mv: Some(30_000), ..ok(3) }), Outcome::default());
-        assert_eq!(l.trips(), 1);
-    }
-
-    #[test]
-    fn a_sensor_without_a_reading_for_the_detection_time_is_missing() {
-        let mut l = sensors_only();
-        let no_temp = |t| Sample { now_ms: t, supply_mv: Some(13_800), tx_calibrated: true, ..Default::default() };
-        l.step(&Sample { pa_temp_mc: Some(25_000), ..no_temp(0) });
-        assert_eq!(l.step(&no_temp(49)).fault, None, "49 ms without a reading");
-        assert_eq!(l.step(&no_temp(50)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "50 ms: missing");
-        // A sensor with no range given is not judged (fwd, rev, current here).
-        let mut l = sensors_only();
-        let t = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), fwd_mw: None, current_ma: Some(u32::MAX), tx_calibrated: true, ..Default::default() };
-        assert_eq!(l.step(&t(0)), Outcome::default());
-        assert_eq!(l.step(&t(1_000)), Outcome::default());
     }
 
     #[test]
@@ -1437,6 +1430,7 @@ mod tests {
             current_ma: Some(100_000),
             rf_commanded: false,
             tx_calibrated: true,
+            raw: Some([u16::MAX; 5]),
         }
     }
 

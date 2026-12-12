@@ -75,9 +75,10 @@ pub fn calibrated_rows_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pw
         supply: from_p2.supply.or(Some(g7250_safety::limits::SUPPLY_STARTING)),
         // Built in: no P value carries it (Table A3-2, final HIS-12).
         current_ma: Some(g7250_safety::limits::CURRENT_MAX_MA),
+        // The plausibility row from the build's P-SEN-2 (a board value; 0137): pending without it.
+        sensors: values::BUILD_P_SEN_2.and_then(|v| p_sen_2(v).ok()).and_then(|t| plausibility_of(&t)),
         fwd: fwd_limits_with(set, build_p_pwr_2, build_p_pwr_3),
         rf_not_keyed: rf_not_keyed_of_set(set),
-        ..g7250_safety::limits::Thresholds::PENDING
     }
 }
 
@@ -480,21 +481,27 @@ pub mod p4 {
         Ok([u16::from_be_bytes([v[0], v[1]]), u16::from_be_bytes([v[2], v[3]]), u16::from_be_bytes([v[4], v[5]])])
     }
 
+    /// P-SEN-2's entry per sensor, bytes (Table P-4; 0137).
+    pub const P_SEN_2_ENTRY: usize = 18;
+
     /// P-SEN-2: count (u8); per sensor: kind and index (u8, u8, as 0098), read period (u32, µs),
-    /// response time (u32, µs), detection time of missing, stuck or out of range (u32, ms). The
-    /// count at least 1; each kind and index pair at most once; the three times above 0
-    /// (f181048). The kinds themselves are 0098's to check.
+    /// response time (u32, µs), detection time of missing, stuck or out of range (u32, ms), the
+    /// plausible range of raw words low and high (u16, u16; 0137). The count at least 1; each
+    /// kind and index pair at most once; the three times above 0 (f181048); low below high (0137:
+    /// else 48). The kinds themselves are 0098's to check.
     pub fn p_sen_2(v: &[u8]) -> Result<(), Bad> {
         let (&n, rest) = v.split_first().ok_or(Bad)?;
         let n = n as usize;
         if n == 0 {
             return Err(Bad);
         }
-        len(rest, 14 * n)?;
-        let id = |i: usize| (rest[14 * i], rest[14 * i + 1]);
+        len(rest, P_SEN_2_ENTRY * n)?;
+        let id = |i: usize| (rest[P_SEN_2_ENTRY * i], rest[P_SEN_2_ENTRY * i + 1]);
+        let u16_at = |o: usize| u16::from_be_bytes([rest[o], rest[o + 1]]);
         for i in 0..n {
-            let times = [2, 6, 10].map(|o| u32_at(rest, 14 * i + o));
-            if (0..i).any(|j| id(j) == id(i)) || times.contains(&0) {
+            let e = P_SEN_2_ENTRY * i;
+            let times = [2, 6, 10].map(|o| u32_at(rest, e + o));
+            if (0..i).any(|j| id(j) == id(i)) || times.contains(&0) || u16_at(e + 14) >= u16_at(e + 16) {
                 return Err(Bad);
             }
         }
@@ -603,6 +610,9 @@ pub struct SensorTiming {
     pub read_period_us: u32,
     pub response_us: u32,
     pub detect_ms: u32,
+    /// The plausible range of raw words (0137).
+    pub low: u16,
+    pub high: u16,
 }
 
 /// P-SEN-2 decoded (a board value under 0094 (b), built in): every sensor's timing, at most 16;
@@ -611,16 +621,18 @@ pub fn p_sen_2(v: &[u8]) -> Result<heapless::Vec<SensorTiming, 16>, Bad> {
     p4::p_sen_2(v)?;
     let be = |a: &[u8]| u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
     let mut out = heapless::Vec::new();
-    for e in v[1..].as_chunks::<14>().0 {
-        out.push(SensorTiming { kind: e[0], index: e[1], read_period_us: be(&e[2..]), response_us: be(&e[6..]), detect_ms: be(&e[10..]) }).map_err(|_| Bad)?;
+    for e in v[1..].as_chunks::<{ p4::P_SEN_2_ENTRY }>().0 {
+        let w = |o: usize| u16::from_be_bytes([e[o], e[o + 1]]);
+        out.push(SensorTiming { kind: e[0], index: e[1], read_period_us: be(&e[2..]), response_us: be(&e[6..]), detect_ms: be(&e[10..]), low: w(14), high: w(16) }).map_err(|_| Bad)?;
     }
     Ok(out)
 }
 
-/// The detection times the plausibility row takes from P-SEN-2 (limits::Plausibility::detect_ms):
-/// forward power, reflected power, PA temperature 0, supply voltage, PA current (0098's kinds 0,
-/// 1, 2, 3, 5 at index 0); a sensor P-SEN-2 does not list is `None`.
-pub fn detect_ms_of(timings: &[SensorTiming]) -> [Option<u64>; 5] {
+/// The plausibility row of P-SEN-2's sensors (limits::Plausibility, Table A3-2; 0137): forward
+/// power, reflected power, PA temperature 0, supply voltage, PA current (0098's kinds 0, 1, 2, 3, 5
+/// at index 0), each its detection time and raw range; a sensor P-SEN-2 does not list is `None`
+/// (not judged). `None` when it lists none of them.
+pub fn plausibility_of(timings: &[SensorTiming]) -> Option<g7250_safety::limits::Plausibility> {
     use g7250_proto::mgmt::payload::sensor_kind as k;
     let slot = |kind| match kind {
         k::FWD_POWER => Some(0),
@@ -630,13 +642,13 @@ pub fn detect_ms_of(timings: &[SensorTiming]) -> [Option<u64>; 5] {
         k::PA_CURRENT => Some(4),
         _ => None,
     };
-    let mut out = [None; 5];
+    let mut sensors = [None; 5];
     for t in timings.iter().filter(|t| t.index == 0) {
         if let Some(i) = slot(t.kind) {
-            out[i] = Some(t.detect_ms as u64);
+            sensors[i] = Some(g7250_safety::limits::SensorCheck { detect_ms: t.detect_ms as u64, low: t.low, high: t.high });
         }
     }
-    out
+    sensors.iter().any(Option::is_some).then_some(g7250_safety::limits::Plausibility { sensors })
 }
 
 /// P-SEN-3 decoded (Table P-1, formerly P-4): the "RF while not keyed" row (Table A3-2, A3.9a
@@ -873,7 +885,11 @@ pub mod values {
         /// Flag 0, time 0.
         pub const P_PWR_4: [u8; 5] = [0, 0, 0, 0, 0];
         /// One sensor (kind 2 PA temperature, index 0): 1000 us, 2000 us, 5 ms.
-        pub const P_SEN_2: [u8; 15] = [1, 2, 0, 0, 0, 0x03, 0xE8, 0, 0, 0x07, 0xD0, 0, 0, 0, 5];
+        // tb's simulated P-SEN-2 (coordinator, 12 Dec; Table P-4 per 7182a8db), byte for byte:
+        // PA temperature 0, read 1 ms, response 2 ms, detection 600 s, raw range 0 to 4000 (4000
+        // is 150 degC in tb's model, so 4001 to 4095 is out of range). The 600 s keeps the
+        // emulator's steady temperature from being judged stuck within a row.
+        pub const P_SEN_2: [u8; 19] = [0x01, 0x02, 0x00, 0x00, 0x00, 0x03, 0xe8, 0x00, 0x00, 0x07, 0xd0, 0x00, 0x09, 0x27, 0xc0, 0x00, 0x00, 0x0f, 0xa0];
         /// Temperature filter 5 s.
         pub const P_SEN_4: [u8; 4] = [0, 0, 0x13, 0x88];
         /// DUC-to-coupler delay 10 ns.
@@ -1450,8 +1466,9 @@ mod tests {
         // P-PWR-5: three DAC codes, MSB first.
         assert_eq!(p_pwr_5(&[0x01, 0x00, 0x02, 0x00, 0x0F, 0xFF]), Ok([0x0100, 0x0200, 0x0FFF]));
         assert_eq!((p_pwr_5(&[0; 5]), p_pwr_5(&[0; 7])), (Err(Bad), Err(Bad)));
-        // P-SEN-2: 1 + 14 per sensor; at least one; a sensor once; the three times above 0.
-        let sensor = |kind: u8, index: u8, t: [u32; 3]| [&[kind, index][..], &be(t[0]), &be(t[1]), &be(t[2])].concat();
+        // P-SEN-2: 1 + 18 per sensor; at least one; a sensor once; the three times above 0; the
+        // raw range low below high (0137).
+        let sensor = |kind: u8, index: u8, t: [u32; 3]| [&[kind, index][..], &be(t[0]), &be(t[1]), &be(t[2]), &[0, 1, 0x0F, 0xFE]].concat();
         let two = [&[2][..], &sensor(0, 0, [1000, 2000, 50]), &sensor(2, 0, [1000, 2000, 50])].concat();
         assert_eq!(p_sen_2(&two), Ok(()));
         assert_eq!(p_sen_2(&[0]), Err(Bad), "a count of 0");
@@ -1460,6 +1477,13 @@ mod tests {
             assert_eq!(p_sen_2(&[&[1][..], &sensor(0, 0, t)].concat()), Err(Bad), "{t:?}");
         }
         assert_eq!(p_sen_2(&two[..two.len() - 1]), Err(Bad), "cut");
+        // 0137 (T-A1-105's case): low at or above high does not decode.
+        let ranged = |lo: u16, hi: u16| [&[1u8, 0, 0][..], &be(1000), &be(2000), &be(50), &lo.to_be_bytes(), &hi.to_be_bytes()].concat();
+        assert_eq!(p_sen_2(&ranged(0, 4095)), Ok(()));
+        assert_eq!(p_sen_2(&ranged(4094, 4095)), Ok(()), "low just below high");
+        assert_eq!(p_sen_2(&ranged(100, 100)), Err(Bad), "low equal to high");
+        assert_eq!(p_sen_2(&ranged(200, 100)), Err(Bad), "low above high");
+        assert_eq!(p_sen_2(&ranged(0, 4095)[..15]), Err(Bad), "the old 14-byte entry");
         // P-SEN-3: 12 bytes, the two times above 0.
         assert_eq!(p_sen_3(&[&be(10)[..], &be(500), &be(2000)].concat()), Ok(()));
         assert_eq!((p_sen_3(&[0; 12]), p_sen_3(&[0; 11])), (Err(Bad), Err(Bad)));
@@ -1695,7 +1719,9 @@ mod tests {
         assert!(r.fwd.is_some());
         assert_eq!(r.rf_not_keyed, rf_not_keyed_of_set(&stored));
         assert!(r.rf_not_keyed.is_some());
-        assert_eq!((r.current_ma, r.sensors), (Some(23_000), None), "the built-in current limit; plausibility pending");
+        assert_eq!(r.current_ma, Some(23_000), "the built-in current limit");
+        // The plausibility row from the build's P-SEN-2 (0137): only the emulator keying build holds one.
+        assert_eq!(r.sensors.is_some(), cfg!(feature = "emu-keys"));
         // No P-PWR-2 in the build (a release): SWR, temperature and forward pending; the supply on
         // its starting values (Annex P); the set's own rows as before.
         let r = calibrated_rows_with(&stored, None, None);
@@ -1958,15 +1984,16 @@ mod tests {
     #[test]
     fn p_sen_2_and_p_sen_3_decode_into_the_limits_rows() {
         // P-SEN-2: fwd, PA temperature 0 and the exciter (not a limits sensor).
-        let sensor = |kind: u8, index: u8, read: u32, resp: u32, det: u32| [&[kind, index][..], &read.to_be_bytes(), &resp.to_be_bytes(), &det.to_be_bytes()].concat();
-        let v = [&[3u8][..], &sensor(0, 0, 500, 2_000, 20), &sensor(2, 0, 10_000, 500_000, 3_000), &sensor(6, 0, 500, 2_000, 20)].concat();
+        let sensor = |kind: u8, index: u8, read: u32, resp: u32, det: u32, lo: u16, hi: u16| [&[kind, index][..], &read.to_be_bytes(), &resp.to_be_bytes(), &det.to_be_bytes(), &lo.to_be_bytes(), &hi.to_be_bytes()].concat();
+        let v = [&[3u8][..], &sensor(0, 0, 500, 2_000, 20, 0, 4_000), &sensor(2, 0, 10_000, 500_000, 3_000, 10, 4_085), &sensor(6, 0, 500, 2_000, 20, 0, 1)].concat();
         let t = p_sen_2(&v).unwrap();
         assert_eq!(t.len(), 3);
-        assert_eq!(t[1], SensorTiming { kind: 2, index: 0, read_period_us: 10_000, response_us: 500_000, detect_ms: 3_000 });
-        assert_eq!(detect_ms_of(&t), [Some(20), None, Some(3_000), None, None]);
-        // A second PA temperature sensor (index 1) is not the row's sensor 0.
-        let v1 = [&[1u8][..], &sensor(2, 1, 1, 1, 7)].concat();
-        assert_eq!(detect_ms_of(&p_sen_2(&v1).unwrap()), [None; 5]);
+        assert_eq!(t[1], SensorTiming { kind: 2, index: 0, read_period_us: 10_000, response_us: 500_000, detect_ms: 3_000, low: 10, high: 4_085 });
+        use g7250_safety::limits::{Plausibility, SensorCheck};
+        assert_eq!(plausibility_of(&t), Some(Plausibility { sensors: [Some(SensorCheck { detect_ms: 20, low: 0, high: 4_000 }), None, Some(SensorCheck { detect_ms: 3_000, low: 10, high: 4_085 }), None, None] }));
+        // A second PA temperature sensor (index 1) is not the row's sensor 0: no row.
+        let v1 = [&[1u8][..], &sensor(2, 1, 1, 1, 7, 0, 1)].concat();
+        assert_eq!(plausibility_of(&p_sen_2(&v1).unwrap()), None);
         assert!(p_sen_2(&[0]).is_err(), "Table P-1's rules hold (count at least 1)");
         // P-SEN-3: µs up to whole ms.
         let r = p_sen_3(&[&50u32.to_be_bytes()[..], &1_500u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat()).unwrap();
@@ -1976,6 +2003,13 @@ mod tests {
         // a unit value, from the set).
         assert_eq!(values::BUILD_P_SEN_2.is_some(), cfg!(feature = "emu-keys"));
         assert!(values::BUILD_P_SEN_3.is_none());
+        // The emulator keying build's simulated P-SEN-2 is tb's, byte for byte.
+        if let Some(v) = values::BUILD_P_SEN_2 {
+            let hex: std::string::String = v.iter().map(|b| std::format!("{b:02x}")).collect();
+            assert_eq!(hex, "010200000003e8000007d0000927c000000fa0");
+            let p = plausibility_of(&p_sen_2(v).unwrap()).unwrap();
+            assert_eq!(p.sensors[2], Some(g7250_safety::limits::SensorCheck { detect_ms: 600_000, low: 0, high: 4_000 }));
+        }
     }
 
     #[test]
