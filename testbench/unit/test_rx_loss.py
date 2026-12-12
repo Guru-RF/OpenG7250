@@ -178,6 +178,57 @@ class T_B11_05(unittest.TestCase):
         self.assertEqual([c["ok"] for c in ctx.checks], [True, True, True])
 
 
+class T_B11_05_Listen(unittest.TestCase):
+    """emu's evidence run: the listen began after the 50 ms overrun had ended in radio time and saw only from 130 on;
+    the 41-number gap was on the wire before. The listen now starts before the fixture."""
+
+    def run_with(self, before, after):
+        from testbench import t_b5_more as B
+        order = []
+
+        class Host5:
+            def __init__(self, *a):
+                self.calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def start(self):
+                order.append("start")
+
+            def recv(self, s, port=None):
+                self.calls += 1
+                order.append(f"recv{self.calls}")
+                seqs = before if self.calls == 1 else after
+                return [(p2.PORT_DDC0, struct.pack(">I", n) + bytes(1440), 0.0) for n in seqs] + \
+                    [(p2.PORT_DDC, bytes(30) + b"\x01" + bytes(29), 0.0)]
+
+            def recv_alive(self, s, port=None):
+                return []
+
+            def stop(self):
+                order.append("stop")
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rx.overrun"]})
+        with mock.patch.object(B, "Host", Host5), mock.patch.object(p2, "ddc0_offered", lambda c, h: True), \
+                mock.patch.object(ctx, "fixture", lambda *a, **k: order.append("fixture") or {}):
+            B.t_b11_05(ctx)
+        return ctx, order
+
+    def test_the_gap_before_the_listen_after_the_fixture_counts(self):
+        ctx, order = self.run_with([86, 87, 88], list(range(130, 140)))
+        self.assertEqual(order[:4], ["start", "recv1", "fixture", "recv2"])
+        gap = [c for c in ctx.checks if "sequence numbers" in c["name"]][0]
+        self.assertTrue(gap["ok"], gap)
+        self.assertIn("41 skipped", gap["detail"])
+
+    def test_no_gap_anywhere_fails(self):
+        ctx, _ = self.run_with([1, 2, 3], [4, 5, 6])
+        self.assertFalse([c for c in ctx.checks if "sequence numbers" in c["name"]][0]["ok"])
+
+
 class Registered(unittest.TestCase):
     def test_registered_and_whole(self):
         import testbench.__main__  # noqa: F401

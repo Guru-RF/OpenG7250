@@ -904,15 +904,17 @@ def t_b11_05(ctx: Ctx):
     with Host(ctx.net) as h:
         need_ddc0(ctx, h, emu_build=True)  # rx.overrun answers ok false with no DDC0 socket open
         h.start()
-        h.recv(0.1)
-        ctx.fixture("rx.overrun", ms=50)
-        got = h.recv(0.5)
+        got = h.recv(0.1)  # the listen starts before the forced overrun: on the emulator the fixture's reply came after
+        ctx.fixture("rx.overrun", ms=50)  # the 50 ms had ended in radio time, and a listen begun then saw only from
+        got += h.recv(0.5)  # sequence 130 on, the 41-number gap before it (emu's evidence run, 12 Dec)
         got += take_loss_flag(h, got)  # the flag taken in this session before the stop (fw-m4 F1)
         dd = [d for p, d, _ in got if p == PORT_DDC0]
         st = [d for p, d, _ in got if p == PORT_DDC]
         ctx.check("only whole DDC0 packets (1444 bytes)", all(len(d) == 1444 for d in dd), f"{len(dd)} packets")
         sq = [int.from_bytes(d[:4], "big") for d in dd]
-        ctx.check("the gap shows in the sequence numbers", any(b - a > 1 for a, b in zip(sq, sq[1:])), f"{sq[:6]}")
+        from .t_rx_loss import skipped
+        ctx.check("the gap shows in the sequence numbers (from before the overrun on)", skipped(sq) > 0,
+                  f"{len(sq)} packets, sequences {sq[:1]} to {sq[-1:]}, {skipped(sq)} skipped")
         ctx.check("status byte 30 bit [0] set", any(len(d) > 30 and d[30] & 1 for d in st), f"{len(st)} status packets")
         h.stop()
 
