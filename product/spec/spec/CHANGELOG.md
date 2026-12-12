@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Table A3-2 forward power: "still over 200 ms after `REDUCE` started" means without a 100 ms
+  window back inside since then; a later excursion in the same transmission is a new `REDUCE`
+  with its own 200 ms; the lowered drive and the reported `REDUCE` hold to the next TX request,
+  as the recovery column says (fw-m2's review of fw-m3's row) (2026-12-12).
 - Table M-6 `rx_late` and T-B11-18: a planned pause's skipped sequence numbers (retune, rate
   change, the key and unkey sequence) count in neither counter, and the first read after such a
   pause is no late read; `rx_lost` rises by exactly the packets skipped with byte 30 bit [0], so
