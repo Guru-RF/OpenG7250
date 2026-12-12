@@ -322,6 +322,30 @@ mod tests {
     }
 
     #[test]
+    fn the_first_i_and_q_at_a_key_is_from_a_packet_received_after_the_last_unkey_t_a3_26() {
+        // T-A3-26 (B10.7): after an unkey (the board calls the same unkey at a session end and a
+        // takeover) the FIFO is empty, so the first sample the DUC takes at the next key is the
+        // first sample of the first packet received after it.
+        let mut f: DucFifo<20> = DucFifo::new();
+        f.key(0, true);
+        for s in 0..5 {
+            f.push(&pkt(s), 1);
+        }
+        f.consume(2);
+        assert!(f.read > 0, "a packet half taken at the unkey");
+        f.unkey();
+        assert_eq!((f.len_packets(), f.len_samples()), (0, 0));
+        f.push(&pkt(100), 10);
+        f.push(&pkt(101), 11);
+        f.key(12, true);
+        assert_eq!(f.len_packets(), 2, "only what came after the unkey");
+        assert_eq!((f.slots[f.head].data[0], f.read), (100, 0), "the first packet after the unkey, from its first sample");
+        // 2 ms: 384 samples, all 240 of packet 100, then packet 101.
+        assert_eq!(f.consume(14), 384);
+        assert_eq!((f.len_packets(), f.slots[f.head].data[0], f.read), (1, 101, 144));
+    }
+
+    #[test]
     fn keyed_full_fifo_discards_whole_packets_and_every_unkey_empties_it() {
         let mut f: DucFifo<20> = DucFifo::new();
         f.key(0, true);

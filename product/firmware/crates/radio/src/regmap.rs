@@ -1404,6 +1404,68 @@ mod tests {
         assert_eq!(m.read(SAFETY_STATE, &tx), Some(1), "the same value a read gives");
     }
 
+    #[test]
+    fn a_session_end_while_not_armed_pushes_its_new_token_at_the_next_session_start_t_a3_47() {
+        // T-A3-47 (A3.2, A3.6): a session that ends while not armed issues a new token, which is
+        // pushed at the next session start; TX_ARM_STATE is pushed unchanged.
+        let m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let (t0, reg) = (tx.token(), tx.arm_state_reg());
+        assert!(m.session_start_pairs(&tx).contains(&(TX_ARM_TOKEN, t0)));
+        tx.session_end(&mut Rf);
+        assert_ne!(tx.token(), t0, "a new token");
+        let pairs = m.session_start_pairs(&tx);
+        assert!(pairs.contains(&(TX_ARM_TOKEN, tx.token())), "the new token pushed: {pairs:?}");
+        assert!(pairs.contains(&(TX_ARM_STATE, reg)), "TX_ARM_STATE unchanged: {pairs:?}");
+    }
+
+    #[test]
+    fn a_persistent_limit_of_10_w_with_no_session_value_holds_a_mean_only_detector_to_the_bounds_of_l_10_w_through_the_key_t_a3_36() {
+        // T-A3-36 (Table A3-3, A3.4c; 0118): L = 10 000 mW as the persistent C-3 value on every band
+        // and no session value (LIMIT_FWD_POWER 0). The limit in force the board gives the key
+        // (fwd_power_in_force, p2.rs key_ctx) and the band's own limit (set_band_limits) carry it
+        // to the forward-power row: with a mean-only detector SSB at 6 dB is held to a mean of
+        // 2.5 W, CW to 10 W, AM to 2.5 W; the sample's own L is not used.
+        use g7250_safety::limits::{Detector, FwdLimits, FwdWindow, Limits, ModeClass, Sample, Thresholds, id};
+        struct Keys;
+        impl g7250_safety::tx::RfActuator for Keys {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for Keys {
+            fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let mut m = map();
+        m.set_persistent_fwd_power([10_000; record::TX_BANDS.len()]);
+        assert_eq!((m.limit_fwd_power, m.fwd_power_in_force()), (0, 10_000), "the persistent value in force");
+        let phase = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        for (class, cf, bound) in [(ModeClass::Ssb, 4_000u32, 2_500u32), (ModeClass::CwFm, 1_000, 10_000), (ModeClass::Am, 1_000, 2_500)] {
+            let mut tx = TxCore::new(1, &measured_with_atu());
+            let v = tx.token() ^ tx::ARM_MAGIC;
+            let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+            assert_eq!(tx.write_tx_arm(v, &a, &mut Keys), tx::ArmOutcome::Armed);
+            let mut path = KeyPath::new();
+            path.set_closed_bands(0);
+            path.set_band_limits([10_000; g7250_safety::keypath::TX_RANGES.len()]);
+            path.pa_enable(true, &mut tx, &mut Keys);
+            path.limits = Limits::new(Thresholds { fwd: Some(FwdLimits { detector: Detector::MeanOnly, p_ssb_mean_mw: 25_000, pep_margin_permille: 0 }), ..Thresholds::PENDING });
+            let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, limit_mw: m.fwd_power_in_force(), class: Some(class), ..Default::default() };
+            let r = g7250_safety::keypath::Requests { ptt: true, duc0: Some(phase(14_200_000)), ..Default::default() };
+            path.on_high_priority(r, 0, &mut tx, &key, &mut Keys);
+            assert!(path.keyed().is_some(), "{class:?}: keyed");
+            let s = |t: u64, mean: u32| Sample { now_ms: t, fwd_window: Some(FwdWindow { mean_mw: mean, crest_x1000: Some(cf), ..Default::default() }), fwd_limit_mw: u32::MAX, ..Default::default() };
+            let at = path.on_sample(s(100, bound), false, &mut tx, &mut Keys);
+            assert_eq!(at.lower_drive & 1 << id::FWD_POWER, 0, "{class:?}: a mean of {bound} mW is taken");
+            let over = path.on_sample(s(200, bound + 1), false, &mut tx, &mut Keys);
+            assert_ne!(over.lower_drive & 1 << id::FWD_POWER, 0, "{class:?}: {} mW is reduced", bound + 1);
+        }
+    }
+
     /// Measured values with the ATU parameters (a simulated P-ATU-1), so the core can be armed.
     fn measured_with_atu() -> g7250_safety::tx::Measured {
         g7250_safety::tx::Measured {

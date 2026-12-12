@@ -75,3 +75,35 @@ fn an_arm_during_maintenance_is_refused_with_maintenance_in_its_place_in_the_ord
     assert_eq!(c.write_tx_arm(v, &ok_ctx(), &mut Rf::default()), ArmOutcome::Armed);
 }
 
+
+#[test]
+fn drop_events_while_not_armed_change_no_field_of_tx_arm_state_and_a_session_end_issues_only_a_new_token_t_a3_47() {
+    // T-A3-47 (A3.2 "Drop events while not armed", A3.6): not armed, with every field of
+    // TX_ARM_STATE set (a host disarm, then a refused arm): TX_ARM = 0 and a C-3 change
+    // (MAINTENANCE) change no field and issue no token; the session-ending events (the watchdog
+    // stop, RUN_CLEARED: the drop, then the session end) change no field but issue a new token.
+    let mut c = armed_core(false);
+    let mut rf = Rf::default();
+    assert_eq!(c.write_tx_arm(0, &ok_ctx(), &mut rf), ArmOutcome::Disarmed);
+    let v = c.token() ^ ARM_MAGIC;
+    assert_eq!(c.write_tx_arm(v, &ArmContext { run: false, ..ok_ctx() }, &mut rf), ArmOutcome::Rejected(Refusal::Arm(ArmReject::NotRunning)));
+    let reg = c.arm_state_reg();
+    assert_eq!((reg & 0xF, reg >> 8 & 0xFF, reg >> 16 & 0xFF), (0, ArmReject::NotRunning as u32, DropReason::HostDisarm as u32), "every field set");
+    let log = rf.log.len();
+    // Not session-ending: nothing at all.
+    let t0 = c.token();
+    assert_eq!(c.write_tx_arm(0, &ok_ctx(), &mut rf), ArmOutcome::Disarmed);
+    assert_eq!((c.token(), c.arm_state_reg()), (t0, reg), "TX_ARM = 0");
+    assert!(!c.drop(DropReason::Maintenance, &mut rf), "nothing to push");
+    assert_eq!((c.token(), c.arm_state_reg()), (t0, reg), "a C-3 change");
+    // Session-ending: no field, but a new token at the session end.
+    for r in [DropReason::Watchdog, DropReason::RunCleared] {
+        let t = c.token();
+        assert!(!c.drop(r, &mut rf), "{r:?}");
+        assert_eq!((c.token(), c.arm_state_reg()), (t, reg), "{r:?}: the drop changes nothing");
+        c.session_end(&mut rf);
+        assert_ne!(c.token(), t, "{r:?}: a new token at the session end");
+        assert_eq!(c.arm_state_reg(), reg, "{r:?}: no field of TX_ARM_STATE");
+    }
+    assert_eq!(rf.log.len(), log, "nothing was keyed, nothing unkeyed");
+}
