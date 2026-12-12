@@ -235,12 +235,17 @@ mod tests {
     #[test]
     fn a_non_owners_write_is_answered_not_owner_to_the_writer_t_b8_06() {
         // T-B8-06 (B5.5): while A's session runs, B's write (other than CAP_REQUEST) is answered
-        // NOT_OWNER to B itself, on the non-owner counter; no takeover, no watchdog feed.
+        // NOT_OWNER to B itself, on the non-owner route; no takeover, no watchdog feed.
         let mut r = Radio::new();
         r.start_a(0);
         let (owner, dest) = r.register(B, &[(TX_ARM_STATE, 1)], 100);
-        assert_eq!((owner, dest), (Some(false), Dest::Other(B)), "to the writer");
+        // Dest::Other is the route the board sends on the non-owner counter (Dest's doc); the
+        // counter itself is the board's, not asserted here.
+        assert_eq!((owner, dest), (Some(false), Dest::Other(B)), "to the writer, on the non-owner route");
         assert_eq!(r.session.owner(), Some(A), "no takeover");
+        // No watchdog feed: it still runs out from A's last C&C packet at 0.
+        assert_eq!(r.session.tick(WATCHDOG_MS - 1, true, true), None);
+        assert!(matches!(r.session.tick(WATCHDOG_MS, true, true), Some(Event::Ended { owner: A, reason: EndReason::Watchdog })));
     }
 
     #[test]

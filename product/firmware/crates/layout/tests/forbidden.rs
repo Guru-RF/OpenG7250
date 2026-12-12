@@ -305,6 +305,24 @@ fn a_short_duc_iq_packet_is_discarded_before_the_old_owner_notice_and_the_gap_co
 }
 
 #[test]
+fn port_1024_s_discovery_path_admits_no_one_by_subnet_b11_15_t_b11_12() {
+    // B11.15 (T-B11-12, fw-m2's V1 on 7be5e861): the subnet filter is for the P2 data ports, not
+    // for discovery; a discovery from outside the subnet is answered. discovery::on_1024 decides
+    // with no subnet (proto discovery.rs test); here, the board's non-General arm of the 1024
+    // receive (net.rs) makes no subnet check of its own before it acts.
+    let net = board_code("app/src/net.rs");
+    let recv = net.find("matchchip.udp_recv(SOCK_DISCOVERY,&mutrx){").expect("the 1024 receive");
+    assert_eq!(net.matches("udp_recv(SOCK_DISCOVERY,").count(), 1, "one 1024 receive");
+    let m = block_at(&net, recv);
+    let arm = m.find("Ok(Some(d))=>{").expect("the non-General arm");
+    let body = block_at(m, arm);
+    assert!(body.contains("discovery::on_1024(&rx[..d.len],(d.src_ip,d.src_port),mac,&cfg)"), "the decision");
+    for f in ["subnet.admit", "SUBNET_", "p2.subnet", "OwnSubnet", ".outside"] {
+        assert!(!body.contains(f), "no subnet check on the 1024 path: {f}");
+    }
+}
+
+#[test]
 fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     // docs/tx-lock-audit.md: the RF control pins of [HIS] HIS 85 (ports A, C, D, F, G, H and
     // B14) are written only by board/common/src/safe.rs, at their safe-state levels; the RF

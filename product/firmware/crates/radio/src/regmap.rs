@@ -1253,8 +1253,8 @@ mod tests {
         assert_eq!(a.pairs.as_slice(), &[(ANT_SELECT, 2)]);
     }
 
-    /// An armed owner, a board that keys when asked, and a tune started (the tune keys): the
-    /// rig of the B7-B11 pass's keyed and armed rows.
+    /// An armed owner and a board that keys when asked (no tune started: a test that needs one
+    /// keyed writes ATU_TUNE itself): the rig of the B7-B11 pass's keyed and armed rows.
     fn armed_and_keyed() -> (RegMap, TxCore, KeyPath) {
         let mut m = map();
         m.watchdog_written = Some(true);
@@ -1332,9 +1332,16 @@ mod tests {
         let v = tx.token() ^ tx::ARM_MAGIC;
         let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 10);
         assert_eq!(a.pairs[0].1 & 0xF, 1, "armed");
+        // Time driven (fw-m2's V2): the pass's tick and relay poll at 20, 100 and 1000 ms, each
+        // with a register packet.
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
         for t in [20u64, 100, 1_000] {
+            path.tick(t, 500, 300_000, &mut tx, &mut KeysRf);
+            path.poll_relays(t, &mut tx, &key, &mut KeysRf);
             let _ = send_as(&mut m, &mut tx, &mut path, true, &[(CAP_REQUEST, 1)], t);
-            assert!(path.keyed().is_none() && m.atu_state != g7250_safety::keypath::ATU_TUNING as u32, "at {t}: nothing started");
+            assert!(path.keyed().is_none(), "at {t}: not keyed");
+            assert_eq!(path.atu_tune_in_force(), 0, "at {t}: not tuning");
+            assert_ne!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32, "at {t}: nothing started");
         }
     }
 
@@ -1383,10 +1390,13 @@ mod tests {
         m.set_persistent_fwd_power([100_000u32; record::TX_BANDS.len()]);
         let _ = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 10);
         assert!(path.keyed().is_some(), "the tune keys");
-        let _ = send_as(&mut m, &mut tx, &mut path, true, &[(LIMIT_FWD_POWER, 10_000)], 20);
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(LIMIT_FWD_POWER, 10_000)], 20);
+        assert_eq!(a.pairs.as_slice(), &[(LIMIT_FWD_POWER, 10_000)], "10 000 mW in force");
         let a = send_as(&mut m, &mut tx, &mut path, true, &[(LIMIT_FWD_POWER, 0)], 30);
-        assert!(a.pairs.iter().any(|p| p.0 == LIMIT_FWD_POWER), "answered: {:?}", a.pairs);
-        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        // fw-m2's V3: the value, not only the pair. A 0 puts the persistent value back (T-A3-03):
+        // 100 000 mW on every band here.
+        assert_eq!(a.pairs.as_slice(), &[(LIMIT_FWD_POWER, 100_000)], "the limit in force answered");
+        assert_eq!(m.read(LIMIT_FWD_POWER, &tx), Some(100_000), "and in force");
         assert!(path.keyed().is_some(), "RF not stopped");
     }
 

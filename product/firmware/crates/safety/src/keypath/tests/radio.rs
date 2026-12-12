@@ -945,3 +945,108 @@ fn atu_tune_inhibited_or_out_of_range_is_not_keyable_and_never_starts_later_in_f
     assert_eq!(k.atu_tune(1, 20, &mut tx, &out, &mut rf), Err(WriteReject::NotArmed));
 }
 
+
+#[test]
+fn tx_state_bit_5_is_the_or_of_the_temperature_and_supply_inhibits_t_b8_13() {
+    // T-B8-13 (Table B8-2): TX_STATE bit 5 "limit inhibit" is set while any LIMIT_INHIBIT bit is;
+    // the PA temperature inhibit (bit 3) alone sets it, the supply inhibit (bit 5) alone sets it,
+    // and it clears only when neither stands.
+    use crate::limits::{id, SupplyLimits, TempLimits};
+    let temp = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 20_000 };
+    let supply = SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { pa_temp: Some(temp), supply: Some(supply), ..Thresholds::PENDING });
+    let s = |t: u64, mc: i32, mv: u32| Sample { now_ms: t, pa_temp_mc: Some(mc), supply_mv: Some(mv), ..Default::default() };
+    let bit5 = |k: &KeyPath| k.tx_state() & 1 << 5 != 0;
+    k.on_sample(s(0, 25_000, 13_800), false, &mut tx, &mut rf);
+    assert_eq!((k.limit_inhibit(), bit5(&k)), (0, false));
+    // The temperature inhibit alone: at T3 while unkeyed.
+    k.on_sample(s(100, 80_000, 13_800), false, &mut tx, &mut rf);
+    assert_eq!(k.limit_inhibit(), 1 << id::PA_TEMP);
+    assert!(bit5(&k), "the temperature inhibit sets TX_STATE bit 5");
+    // Both: the supply below its UNKEY value too.
+    k.on_sample(s(200, 80_000, 10_000), false, &mut tx, &mut rf);
+    assert_eq!(k.limit_inhibit(), 1 << id::PA_TEMP | 1 << id::SUPPLY_VOLTAGE);
+    assert!(bit5(&k));
+    // The temperature lifts (below T3 - hysteresis), the supply inhibit stands: still set.
+    k.on_sample(s(300, 74_999, 10_000), false, &mut tx, &mut rf);
+    assert_eq!(k.limit_inhibit(), 1 << id::SUPPLY_VOLTAGE);
+    assert!(bit5(&k), "the supply inhibit alone keeps bit 5");
+    // The supply back inside for 2 s: neither stands, bit 5 clear.
+    for t in (400..=2_600).step_by(100) {
+        k.on_sample(s(t, 25_000, 13_800), false, &mut tx, &mut rf);
+    }
+    assert_eq!((k.limit_inhibit(), bit5(&k)), (0, false));
+    // The supply inhibit alone sets it again.
+    k.on_sample(s(2_700, 25_000, 10_000), false, &mut tx, &mut rf);
+    assert_eq!((k.limit_inhibit(), bit5(&k)), (1 << id::SUPPLY_VOLTAGE, true));
+}
+
+#[test]
+fn an_under_voltage_unkey_s_inhibit_lifts_after_2_s_inside_and_only_then_a_new_edge_keys_t_b8_14() {
+    // T-B8-14 (Table A3-2 supply, LIMIT_INHIBIT bit 5): the inhibit set by an UNKEY while keyed
+    // (not only the one set unkeyed) refuses every key until the supply has been inside its range
+    // for 2 s; then a new edge keys. The arm stays throughout.
+    use crate::limits::{id, SupplyLimits, SUPPLY_INHIBIT_LIFT_MS};
+    let supply = SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { supply: Some(supply), ..Thresholds::PENDING });
+    let mv = |k: &mut KeyPath, tx: &mut TxCore, rf: &mut Rf, t: u64, v: u32| {
+        k.on_sample(Sample { now_ms: t, supply_mv: Some(v), ..Default::default() }, false, tx, rf);
+    };
+    mv(&mut k, &mut tx, &mut rf, 0, 13_800);
+    k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    mv(&mut k, &mut tx, &mut rf, 20, 10_499);
+    assert_eq!((k.keyed(), reason(&k)), (None, (UnkeyReason::Limit as u32, id::SUPPLY_VOLTAGE as u32)));
+    assert_eq!(k.limit_inhibit(), 1 << id::SUPPLY_VOLTAGE, "set by the UNKEY");
+    // Back inside from 100 ms; each new edge before 2 s inside is refused.
+    let mut t = 100;
+    let mut edge = false;
+    while t < 100 + SUPPLY_INHIBIT_LIFT_MS {
+        mv(&mut k, &mut tx, &mut rf, t, 13_800);
+        assert_ne!(k.limit_inhibit(), 0, "{t} ms: less than 2 s inside");
+        k.on_high_priority(ptt(edge), t + 1, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "{t} ms: inhibited, no key");
+        edge = !edge;
+        t += 100;
+    }
+    mv(&mut k, &mut tx, &mut rf, t, 13_800);
+    assert_eq!(k.limit_inhibit(), 0, "lifted after 2 s inside");
+    assert_eq!(tx.state(), crate::tx::ArmState::Armed, "the arm kept");
+    k.on_high_priority(ptt(false), t + 10, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(ptt(true), t + 20, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "a new edge keys");
+}
+
+#[test]
+fn an_atu_tune_refused_on_a_0_w_band_or_in_fault_never_starts_later_t_b8_16() {
+    // T-B8-16 (A3.9b item 1): the refused ATU_TUNE = 1 is not latched. On a 0 W band
+    // (NOT_KEYABLE, 0084), driven 1 s with the band opened and DUC0 in range: no tune starts,
+    // nothing keyed. In fault (NOT_ARMED after the drop), driven 1 s, then armed again and driven
+    // 1 s more: no tune starts.
+    let at = |hz: u64| Requests { duc0: Some(word(hz)), ..Default::default() };
+    let (mut tx, mut k, mut rf) = atu_path();
+    k.set_closed_bands(1 << tx_state_of(14_100_000).unwrap());
+    k.on_high_priority(at(14_100_000), 0, &mut tx, &ctx(), &mut rf);
+    let closed = KeyContext { freq_in_range: k.state_of(14_100_000).is_some(), ..ctx() };
+    assert_eq!(k.atu_tune(1, 10, &mut tx, &closed, &mut rf), Err(WriteReject::NotKeyable));
+    drive(&mut k, &mut tx, &mut rf, 20, 500, |_| at(14_100_000));
+    k.set_closed_bands(0);
+    drive(&mut k, &mut tx, &mut rf, 500, 1_500, |_| at(14_100_000));
+    assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0), "0 W band: does not start later");
+    assert!(!rf.log.contains(&"key"), "nothing keyed: {:?}", rf.log);
+    // In fault.
+    let (mut tx, mut k, mut rf) = atu_path();
+    k.on_high_priority(at(14_100_000), 0, &mut tx, &ctx(), &mut rf);
+    assert!(tx.drop(crate::tx::DropReason::Fault, &mut rf));
+    k.arm_dropped();
+    assert_eq!(k.atu_tune(1, 10, &mut tx, &ctx(), &mut rf), Err(WriteReject::NotArmed));
+    drive(&mut k, &mut tx, &mut rf, 20, 1_000, |_| at(14_100_000));
+    assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0), "in fault: does not start later");
+    let v = tx.token() ^ ARM_MAGIC;
+    let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+    assert_eq!(tx.write_tx_arm(v, &a, &mut rf), ArmOutcome::Armed);
+    k.arm_confirmed(1_000);
+    drive(&mut k, &mut tx, &mut rf, 1_000, 2_000, |_| at(14_100_000));
+    assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0), "armed again: the refused tune does not start");
+    assert!(!rf.log.contains(&"key"), "nothing keyed: {:?}", rf.log);
+}
