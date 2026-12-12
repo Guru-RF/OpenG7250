@@ -19,7 +19,7 @@ class Reasons(unittest.TestCase):
         return str(e.exception)
 
     def test_the_keyed_only_a3_rows(self):
-        for tid in ("T-A3-70", "T-A3-72", "T-A3-73", "T-A3-75", "T-A3-76"):
+        for tid in ("T-A3-70", "T-A3-72", "T-A3-75", "T-A3-76"):
             self.assertIn("emu-keys build", self.skip_reason(tid, self.ctx()), tid)
 
     def test_t_a3_79_and_80_on_an_image_that_does_not_key(self):
@@ -27,6 +27,9 @@ class Reasons(unittest.TestCase):
         with mock.patch.object(F, "Host", lambda net: host), mock.patch.object(A, "tx_path", lambda c, h: False):
             self.assertIn("emu-keys build", self.skip_reason("T-A3-79", self.ctx(["pa_dac.fail", "hw.observe"])))
             self.assertIn("emu-keys build", self.skip_reason("T-A3-80", self.ctx(["rf_off.fail", "hw.observe"])))
+        with mock.patch.object(A, "Host", lambda net: host), mock.patch.object(A, "tx_path", lambda c, h: False):
+            # T-A3-73 written for the emu-keys path (12 Dec): off an image that keys, the same reason
+            self.assertIn("emu-keys build", self.skip_reason("T-A3-73", self.ctx(["hw.observe", "sensor.set"])))
 
     def test_the_b10_rows_through_keyed_owner(self):
         from testbench import t_emu_b10 as B

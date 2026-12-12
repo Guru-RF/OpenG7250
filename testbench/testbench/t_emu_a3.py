@@ -305,11 +305,84 @@ def t_a3_e04(ctx: Ctx):
     raise Skip("the fold-back cap on pa_dac while keyed (sensor.set or sensor.raw): " + EMU_KEYS)
 
 
+FWD_INSIDE_MW, FWD_OVER_MW = 50_000, 150_000  # the coupler's reading while keyed: inside L 100 W, above it
+UNKEY_AFTER_REDUCE_US = (200_000, 210_000)  # Table A3-2 forward power: UNKEY 200-210 ms after the REDUCE (6c5f83f1)
+TRACE_TOL_US = 2_000  # the trace's time resolution on the emulator, as T-A3-80's TOL_US
+TX_REDUCE_BIT = 2  # TX_STATE bit 2: REDUCE in force (Table A3-2)
+
+
+def reduce_and_unkey_us(events: list[dict], since_us: int) -> tuple[int | None, int | None]:
+    """From hw.trace since a key: the REDUCE's start, the first drive DAC code (channel 1) written above 0 but below
+    the key's first code, and the UNKEY, the first time after it with the bias channels 2, 7, 8 all at 0."""
+    from .trace import bias_zero_at
+    codes = sorted((e["t_us"], int(e["value"])) for e in events if e.get("kind") == "pa_dac"
+                   and e.get("channel") == DRIVE_CH and e.get("t_us", 0) >= since_us and e.get("value"))
+    if not codes:
+        return None, None
+    t_r = next((t for t, v in codes if v < codes[0][1]), None)
+    return t_r, None if t_r is None else bias_zero_at(events, t_r)
+
+
+def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float) -> tuple[int, int | None]:
+    """The coupler reads fwd_mw while RF is enabled (sensor.set while_keyed), the owner keys SSB at drive 255 with
+    L 100 W for secs of radio time: (the key's radio time from hw.observe, TX_STATE read while still on PTT)."""
+    from .p2 import TX_STATE as TS
+    from .t_m3_atu import CLASS_SSB, Owner
+    ctx.fixture("sensor.set", name="fwd_power_mw", value=fwd_mw, while_keyed=True)
+    o = Owner(ctx, h)
+    o.hp = dict(duc0_hz=F_TX, drive=255)
+    o.setup(CLASS_SSB)
+    o.write([(LIMIT_FWD_POWER, LIMITS_MW[0])])
+    t0 = int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
+    o.set(ptt=True)
+    o.idle(secs)
+    ts = read(h, TS)
+    o.set(ptt=False)
+    o.idle(0.1)
+    return t0, ts
+
+
 @test("T-A3-73")
 def t_a3_e05(ctx: Ctx):
-    """A3.4c: a forward-power word above L while keyed gives REDUCE, then UNKEY (SEND released) within the reaction
-    times of Table A3-2, from hw.observe times. Every half needs a key."""
-    raise Skip("REDUCE and UNKEY after a forward-power word above L while keyed (sensor.set or sensor.raw): " + EMU_KEYS)
+    """A3.4c on an image that keys (the emu-keys build; tx_path writes tb's simulated set): the coupler gives a
+    forward-power reading while keyed (sensor.set fwd_power_mw, while_keyed, raw where the endpoint takes raw). Inside
+    L (50 W at L 100 W): still keyed, no REDUCE (TX_STATE bit 2). Above L (150 W): REDUCE, the drive DAC code lowered
+    (hw.trace), and as the reading stays over, UNKEY 200 to 210 ms after the REDUCE started (Table A3-2, spec 6c5f83f1):
+    the bias at 0 (hw.trace) in that window, and TX_STATE unkeyed with REDUCE reported (held to the next request)."""
+    for f in ("hw.observe", "sensor.set"):
+        ctx.need(f)
+    with Host(ctx.net) as h:
+        keys = tx_path(ctx, h)
+        h.stop()
+    if not keys:
+        raise Skip("REDUCE and UNKEY after a forward-power reading above L while keyed: " + EMU_KEYS + LOCKED)
+    ctx.need("hw.trace")
+    if not ctx.trace_file:
+        raise Skip("fixture:hw.trace (the REDUCE and UNKEY times come from the trace of the test)")
+    from .trace import load
+    try:
+        with Host(ctx.net) as h:
+            _, ts = keyed_with_fwd(ctx, h, FWD_INSIDE_MW, 0.3)
+            ctx.eq(f"forward power {FWD_INSIDE_MW // 1000} W inside L {LIMITS_MW[0] // 1000} W: keyed, no REDUCE "
+                   "(TX_STATE bits 0, 2)", None if ts is None else (ts & 1, ts >> TX_REDUCE_BIT & 1), (1, 0))
+            h.stop()
+        with Host(ctx.net) as h:
+            t0, ts = keyed_with_fwd(ctx, h, FWD_OVER_MW, 0.5)
+            ctx.eq(f"forward power {FWD_OVER_MW // 1000} W above L: unkeyed, REDUCE reported (TX_STATE bits 0, 2)",
+                   None if ts is None else (ts & 1, ts >> TX_REDUCE_BIT & 1), (0, 1))
+            h.stop()
+        t_r, t_u = reduce_and_unkey_us(load(ctx.trace_file), t0)
+        ctx.check("above L: REDUCE, the drive DAC code lowered while keyed (hw.trace channel 1)", t_r is not None,
+                  "no lower drive code after the key's first")
+        if t_r is not None:
+            lo, hi = UNKEY_AFTER_REDUCE_US
+            d = None if t_u is None else t_u - t_r
+            ctx.check(f"above L: UNKEY (bias 2, 7, 8 at 0) {lo // 1000} to {hi // 1000} ms after the REDUCE started "
+                      f"(Table A3-2; trace tolerance {TRACE_TOL_US // 1000} ms)",
+                      d is not None and lo - TRACE_TOL_US <= d <= hi + TRACE_TOL_US,
+                      "no UNKEY after the REDUCE" if d is None else f"{d / 1000:.1f} ms")
+    finally:
+        ctx.fixture("sensor.set", name="fwd_power_mw", value=0)
 
 
 @test("T-A3-74")  # the register half is judged now: a pass with the keyed half (M4) as a part

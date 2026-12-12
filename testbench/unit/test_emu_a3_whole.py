@@ -103,5 +103,61 @@ class T_A3_71_Keyed(unittest.TestCase):
             self.go(got={}, trace=None)
 
 
+class T_A3_73_Coupler(unittest.TestCase):
+    """openg7250, 12 Dec: the coupler reads while keyed: inside L no REDUCE; above L REDUCE, then UNKEY 200 to 210 ms
+    after it while still over (spec 6c5f83f1)."""
+
+    @staticmethod
+    def trace(reduce_at=1_100_000, unkey_at=1_305_000):
+        ev = [dict(t_us=1_000_000 + 10 * c, kind="pa_dac", channel=c, value=500) for c in (2, 7, 8)]
+        ev.append(dict(t_us=1_000_100, kind="pa_dac", channel=1, value=682))
+        if reduce_at:
+            ev.append(dict(t_us=reduce_at, kind="pa_dac", channel=1, value=341))
+        if unkey_at:
+            ev += [dict(t_us=unkey_at, kind="pa_dac", channel=c, value=0) for c in (2, 7, 8)]
+            ev.append(dict(t_us=unkey_at, kind="pa_dac", channel=1, value=0))
+        return ev
+
+    def test_reduce_and_unkey_times(self):
+        self.assertEqual(t_emu_a3.reduce_and_unkey_us(self.trace(), 1_000_000), (1_100_000, 1_305_000))
+        self.assertEqual(t_emu_a3.reduce_and_unkey_us(self.trace(reduce_at=None), 1_000_000), (None, None))
+        self.assertEqual(t_emu_a3.reduce_and_unkey_us([], 0), (None, None))
+
+    def go(self, keys=True, states=((1, 0), (0, 1)), trace=None):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "sensor.set", "hw.trace"]})
+        ctx.trace_file = "t.jsonl"
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        calls, it = [], iter(states)
+        fix = lambda op, **a: calls.append((op, a)) or {}
+
+        def keyed(ctx, h, fwd, secs):
+            k, r = next(it)
+            return 1_000_000, k | r << 2
+        with mock.patch.object(t_emu_a3, "Host", lambda net: h), mock.patch.object(t_emu_a3, "tx_path", lambda c, h: keys), \
+                mock.patch.object(t_emu_a3, "keyed_with_fwd", keyed), mock.patch.object(ctx, "fixture", fix), \
+                mock.patch("testbench.trace.load", lambda f: self.trace() if trace is None else trace):
+            t_emu_a3.t_a3_e05(ctx)
+        return ctx, calls
+
+    def test_inside_then_above_l_passes(self):
+        ctx, calls = self.go()
+        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 4, ctx.checks)
+        self.assertEqual(calls[-1], ("sensor.set", {"name": "fwd_power_mw", "value": 0}))  # put back
+
+    def test_an_unkey_too_late_fails(self):
+        ctx, _ = self.go(trace=self.trace(unkey_at=1_330_000))
+        self.assertFalse(next(c for c in ctx.checks if "UNKEY" in c["name"])["ok"])
+
+    def test_a_reduce_inside_l_fails(self):
+        ctx, _ = self.go(states=((1, 1), (0, 1)))
+        self.assertFalse(ctx.checks[0]["ok"])
+
+    def test_tx_locked_a_skip(self):
+        with self.assertRaises(core.Skip) as e:
+            self.go(keys=False)
+        self.assertIn("emu-keys", str(e.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
