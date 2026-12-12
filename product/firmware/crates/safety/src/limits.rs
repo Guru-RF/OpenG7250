@@ -166,6 +166,32 @@ impl FwdWindow {
 /// UNKEY until P-PWR-2 gives it; REDUCE below the range and over-voltage UNKEY with inhibit act.
 pub const SUPPLY_STARTING: SupplyLimits = SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 0 };
 
+/// 1 - e^(-dt/tau) in Q32 (2^32 is 1), for dt below 20 tau: e^(-a) by scaling and squaring, a
+/// halved until below 2^-6, its Taylor series to the fourth power (error below 2^-35 there), then squared
+/// back. Integer only (no floating-point library in the firmware); host-tested against f64.
+pub fn one_minus_exp_neg_q32(dt: u64, tau: u32) -> u64 {
+    const ONE: u128 = 1 << 32;
+    if tau == 0 {
+        return ONE as u64;
+    }
+    // a = dt / tau in Q32, below 20 here.
+    let mut b = ((dt as u128) << 32) / tau as u128;
+    let mut k = 0;
+    while b >= ONE >> 6 {
+        b >>= 1;
+        k += 1;
+    }
+    // e^(-b) = 1 - b + b^2/2 - b^3/6 + b^4/24, in Q32.
+    let b2 = (b * b) >> 32;
+    let b3 = (b2 * b) >> 32;
+    let b4 = (b3 * b) >> 32;
+    let mut e = ONE - b + b2 / 2 - b3 / 6 + b4 / 24;
+    for _ in 0..k {
+        e = (e * e) >> 32;
+    }
+    (ONE - e.min(ONE)) as u64
+}
+
 /// The current row's built-in limit (Table A3-2: UNKEY above 23 A [G7250-MAN]; final HIS-12).
 pub const CURRENT_MAX_MA: u32 = 23_000;
 
@@ -310,8 +336,9 @@ pub struct Limits {
     supply_seen: bool,
     /// At or above T4 and not yet below T4 minus the hysteresis (`PA_OVERTEMP` condition).
     overtemp: bool,
-    /// The filtered PA temperature, µ°C, and the time of its last reading (P-SEN-4's filter).
-    temp_filtered: Option<(i64, u64)>,
+    /// The filtered PA temperature, µ°C, the time of its last reading and the time constant it
+    /// was filtered with (P-SEN-4's filter; a new time constant starts it afresh).
+    temp_filtered: Option<(i64, u64, u32)>,
     /// Forward power: when `REDUCE` started (held to the next TX request).
     fwd_reduce_at: Option<u64>,
     /// Supply: since when it has been inside the range (for the inhibit's 2 s).
@@ -661,21 +688,32 @@ impl Limits {
         self.th.pa_temp.is_some() && !self.overtemp
     }
 
-    /// The PA temperature through P-SEN-4's first-order low-pass (time constant `tau_ms`), m°C:
-    /// y += (x - y) × dt / (tau + dt) at each reading, dt the time since the last one; the first
-    /// reading is taken as it is. Kept in µ°C, so that a step of 1 ms against a time constant of
-    /// seconds still moves it. Without a time constant (P-SEN-4 pending) the reading itself.
+    /// The PA temperature through P-SEN-4's first-order low-pass (time constant `tau`), m°C: at
+    /// each reading y moves toward x by the exact first-order step 1 - e^(-dt/tau), dt the time
+    /// since the last reading (fw-m2's F1 on 31498150: a backward-Euler step lags it). The first
+    /// reading, one after a change of the time constant, and one after a gap of 20 time constants
+    /// or more (where the step is 1 to within 2e-9) are taken as they are; the step runs in i128,
+    /// so no reading and no gap can overflow it (F2). Kept in µ°C. Without a time constant
+    /// (P-SEN-4 pending) the reading itself.
     fn filtered_temp(&mut self, x_mc: i32, now: u64) -> i32 {
-        let Some(tau) = self.th.pa_temp_tau_ms else { return x_mc };
+        let Some(tau) = self.th.pa_temp_tau_ms else {
+            self.temp_filtered = None;
+            return x_mc;
+        };
         let x = x_mc as i64 * 1000;
         let y = match self.temp_filtered {
-            None => x,
-            Some((y, t)) => {
-                let dt = now.saturating_sub(t) as i64;
-                y + (x - y) * dt / (tau as i64 + dt).max(1)
+            Some((y, t, was)) if was == tau && tau > 0 => {
+                let dt = now.saturating_sub(t);
+                if dt >= 20 * tau as u64 {
+                    x
+                } else {
+                    let step = one_minus_exp_neg_q32(dt, tau);
+                    y + (((x - y) as i128 * step as i128) >> 32) as i64
+                }
             }
+            _ => x,
         };
-        self.temp_filtered = Some((y, now));
+        self.temp_filtered = Some((y, now, tau));
         (y / 1000) as i32
     }
 
@@ -1170,6 +1208,53 @@ mod tests {
         let mut l = Limits::new(th(None));
         l.step(&at(0, 25_000));
         assert_eq!(l.step(&at(10, 100_000)).cap_mw, Some(30_000));
+    }
+
+    #[test]
+    fn the_filter_step_is_the_exact_first_order_one_f1() {
+        // 1 - e^(-dt/tau) against f64 over the range the filter uses.
+        for (dt, tau) in [(1u64, 5_000u32), (10, 5_000), (100, 5_000), (1_000, 5_000), (5_000, 5_000), (37_000, 5_000), (99_999, 5_000), (1, 1), (19, 1), (100, 100)] {
+            let got = one_minus_exp_neg_q32(dt, tau) as f64 / 4_294_967_296.0;
+            let want = 1.0 - (-(dt as f64) / tau as f64).exp();
+            assert!((got - want).abs() < 1e-7, "{dt} {tau}: {got} {want}");
+        }
+        assert_eq!(one_minus_exp_neg_q32(0, 5_000), 0);
+        // Held at a step from 25 to 100 degC, read every 100 ms, the filter after 5 s is the exact
+        // first-order value (63.2 % of the step), not backward Euler's lag.
+        let th = Thresholds { pa_temp: Some(TempLimits { t_mc: [200_000, 210_000, 220_000, 230_000], hyst_mc: 5_000, p_temp_mw: 30_000 }), pa_temp_tau_ms: Some(5_000), ..Thresholds::PENDING };
+        let mut l = Limits::new(th);
+        l.step(&Sample { now_ms: 0, pa_temp_mc: Some(25_000), ..Default::default() });
+        let mut y = 0;
+        for t in (100..=5_000).step_by(100) {
+            y = l.filtered_temp(100_000, t);
+        }
+        let exact = 25_000.0 + 75_000.0 * (1.0 - (-1.0f64).exp());
+        assert!((y as f64 - exact).abs() < 2.0, "{y} {exact}");
+    }
+
+    #[test]
+    fn a_gap_of_hours_with_extreme_readings_neither_overflows_nor_wraps_f2_and_a_new_time_constant_starts_afresh_n1() {
+        let th = |tau| Thresholds { pa_temp: Some(TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 }), pa_temp_tau_ms: tau, ..Thresholds::PENDING };
+        let mut l = Limits::new(th(Some(5_000)));
+        for (x, other) in [(i32::MAX, i32::MIN), (i32::MIN, i32::MAX)] {
+            l.filtered_temp(other, 0);
+            // Four hours later: 20 time constants and more, the reading itself.
+            assert_eq!(l.filtered_temp(x, 4 * 3_600_000), x);
+            // A step just under 20 time constants from the other extreme: in i128, near x.
+            l.filtered_temp(other, 5 * 3_600_000);
+            let y = l.filtered_temp(x, 5 * 3_600_000 + 99_999);
+            assert!((y as i64 - x as i64).abs() < 1_000, "{y} {x}");
+        }
+        // N1: a time constant set, cleared, set again: the filter starts afresh.
+        let mut l = Limits::new(th(Some(5_000)));
+        l.filtered_temp(25_000, 0);
+        l.set_thresholds(th(None));
+        assert_eq!(l.filtered_temp(100_000, 10), 100_000, "no filter");
+        l.set_thresholds(th(Some(5_000)));
+        assert_eq!(l.filtered_temp(30_000, 20), 30_000, "afresh, not from the stale 25 degC");
+        // A different time constant starts afresh too.
+        l.set_thresholds(th(Some(1_000)));
+        assert_eq!(l.filtered_temp(50_000, 30), 50_000);
     }
 
     #[test]
