@@ -1222,7 +1222,10 @@ impl P2 {
             return;
         }
         // A full FIFO while keyed, or I&Q while the keyer forms the RF: counted in the FIFO.
-        let _ = duc(|f| f.push(p, now));
+        // The packet's power for the crest factor (A3.4c) before the FIFO's lock, so its
+        // per-sample work runs with interrupts enabled (DRDY, B11.7).
+        let power = g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));
+        let _ = duc(|f| f.push_with(p, now, power));
     }
 
     /// DDC0 packets skipped by B11.7's loss rule since power-on (Table M-6 rx_lost, 0130).

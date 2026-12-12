@@ -1804,3 +1804,20 @@ fn spi1_and_spi2_come_up_only_after_the_kernel_clock_mux_reads_as_set_23df38ce_t
     let new = fn_body(&rf, "pubfnnew()->Option<Self>");
     assert!(new.starts_with("{if!crate::spi1::shift_then(0x00,||{}){returnNone;}safe::rf_path_chain_a_latch(true);"), "{new}");
 }
+
+#[test]
+fn the_crest_factors_per_sample_work_runs_outside_the_duc_fifos_critical_section_a3_4c_b11_7() {
+    // A3.4c's crest factor over every DUC sample (coordinator, on e0042a37): the per-sample power
+    // is taken when a packet arrives, before the FIFO's lock (interrupts enabled, so DRDY is not
+    // held off, B11.7); the FIFO's consume_into only adds each packet's stored max and sum.
+    let fifo = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/duc_fifo.rs")).unwrap());
+    let consume = fn_body(&fifo, "pubfnconsume_into(");
+    // (The existing scan for the last non-zero sample stays: it stops at the first one from the
+    // end, one sample on a real signal.)
+    for w in ["iq_power", "packet_power", "as_chunks"] {
+        assert!(!consume.contains(w), "consume_into works per sample: {w}");
+    }
+    let p2 = board_code("app/src/p2.rs");
+    assert!(p2.contains("letpower=g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));let_=duc(|f|f.push_with(p,now,power));"), "the board takes the power before the lock");
+    assert!(!p2.contains("f.push(p"), "no push that would take it inside the lock");
+}

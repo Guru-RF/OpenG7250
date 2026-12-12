@@ -37,6 +37,10 @@ pub const UNKEYED_MAX_AGE_MS: u64 = 25;
 struct Slot {
     at: u64,
     data: [u8; PAYLOAD],
+    /// The packet's largest I² + Q² and their sum (fwd_window::packet_power), taken before the
+    /// FIFO's lock: the crest factor's input (A3.4c).
+    max: u64,
+    sum: u64,
 }
 
 pub struct DucFifo<const N: usize> {
@@ -68,7 +72,7 @@ impl<const N: usize> Default for DucFifo<N> {
 impl<const N: usize> DucFifo<N> {
     pub const fn new() -> Self {
         DucFifo {
-            slots: [Slot { at: 0, data: [0; PAYLOAD] }; N],
+            slots: [Slot { at: 0, data: [0; PAYLOAD], max: 0, sum: 0 }; N],
             head: 0,
             len: 0,
             read: 0,
@@ -124,6 +128,13 @@ impl<const N: usize> DucFifo<N> {
 
     /// A DUC I&Q packet the caller has accepted (B10.7). Returns true if it entered the FIFO.
     pub fn push(&mut self, p: &[u8], now: u64) -> bool {
+        let power = crate::fwd_window::packet_power(p.get(4..PACKET_LEN).unwrap_or(&[]));
+        self.push_with(p, now, power)
+    }
+
+    /// [`DucFifo::push`] with the packet's power (fwd_window::packet_power of its payload), taken
+    /// by the caller before the FIFO's lock (the board: interrupts stay enabled for it).
+    pub fn push_with(&mut self, p: &[u8], now: u64, power: (u64, u64)) -> bool {
         if p.len() < PACKET_LEN {
             return false;
         }
@@ -146,6 +157,7 @@ impl<const N: usize> DucFifo<N> {
         let i = (self.head + self.len) % N;
         self.slots[i].at = now;
         self.slots[i].data.copy_from_slice(&p[4..PACKET_LEN]);
+        (self.slots[i].max, self.slots[i].sum) = power;
         self.len += 1;
         self.underflow_since = None;
         true
@@ -220,20 +232,16 @@ impl<const N: usize> DucFifo<N> {
                 self.last_nonzero_ms = Some(start + (taken + j as u64) / SAMPLES_PER_MS);
             }
             if let Some(w) = win.as_mut() {
-                // One millisecond's run at a time: the divisions and the bin once per run, per
-                // sample only its power, the max and the sum (the DRDY hold-off, B11.7).
-                let total = n as usize;
-                let mut k = 0usize;
-                while k < total {
-                    let idx = taken + k as u64;
-                    let run = ((SAMPLES_PER_MS - idx % SAMPLES_PER_MS) as usize).min(total - k);
-                    let (mut max, mut sum) = (0u64, 0u64);
-                    for smp in d[k * 6..(k + run) * 6].as_chunks::<6>().0 {
-                        let p = crate::fwd_window::iq_power(smp);
-                        max = max.max(p);
-                        sum = sum.saturating_add(p);
-                    }
-                    w.run(start + idx / SAMPLES_PER_MS, max, sum, run as u32);
+                // One millisecond's run at a time, from the packet's own power taken at its
+                // arrival: no per-sample work here, inside the FIFO's critical section (DRDY,
+                // B11.7). A run gets the packet's largest power (never below its own: the safe
+                // side) and its share of the packet's sum (240 samples, 1.25 ms).
+                let (pmax, psum) = (self.slots[self.head].max, self.slots[self.head].sum);
+                let mut k = 0u64;
+                while k < n {
+                    let idx = taken + k;
+                    let run = (SAMPLES_PER_MS - idx % SAMPLES_PER_MS).min(n - k);
+                    w.run(start + idx / SAMPLES_PER_MS, pmax, psum.saturating_mul(run) / PACKET_SAMPLES, run as u32);
                     k += run;
                 }
             }
@@ -421,6 +429,17 @@ mod tests {
         }
         // CF = 25 / (240 * 25 / 960) = 4.
         assert_eq!(w.window(4).unwrap().crest_x1000, Some(4000));
+        // The power the board took at arrival is what counts (push_with): the FIFO does no
+        // per-sample work while it hands the samples out.
+        let mut h: DucFifo<20> = DucFifo::new();
+        h.key(0, true);
+        assert!(h.push_with(&p, 0, (100, 240 * 25)));
+        let mut w = FwdWindows::new();
+        assert_eq!(h.consume_into(5, Some(&mut w)), 240);
+        for ms in 0..5 {
+            w.fwd(ms, 1_000);
+        }
+        assert_eq!(w.window(4).unwrap().crest_x1000, Some(16_000), "max 100 over a mean of 6000 / 960");
         // Without a window the same FIFO behaves as before.
         let mut g: DucFifo<20> = DucFifo::new();
         g.key(0, true);

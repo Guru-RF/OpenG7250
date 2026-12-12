@@ -68,6 +68,19 @@ pub fn iq_power(s: &[u8]) -> u64 {
     (i * i + q * q) as u64
 }
 
+/// The largest I² + Q² of a DUC packet's samples and their sum ([`iq_power`] over a payload of
+/// 6-byte samples). The board takes it when the packet arrives, before the DUC FIFO's lock, so the
+/// per-sample work runs with interrupts enabled (DRDY, B11.7); the FIFO keeps it with the packet.
+pub fn packet_power(payload: &[u8]) -> (u64, u64) {
+    let (mut max, mut sum) = (0u64, 0u64);
+    for smp in payload.as_chunks::<6>().0 {
+        let p = iq_power(smp);
+        max = max.max(p);
+        sum = sum.saturating_add(p);
+    }
+    (max, sum)
+}
+
 impl FwdWindows {
     pub const fn new() -> Self {
         const Z: Bin = Bin { ms: 0, max: 0, sum: 0, n: 0, fwd_n: 0, fwd_sum: 0, fwd_max: 0, fwd_amp_sum: 0 };
@@ -183,6 +196,17 @@ mod tests {
         assert_eq!(iq_power(&iq(-3, -4)), 25);
         assert_eq!(iq_power(&iq(-8_388_608, 8_388_607)), 8_388_608u64 * 8_388_608 + 8_388_607u64 * 8_388_607, "full scale");
         assert_eq!(iq_power(&[0; 6]), 0);
+    }
+
+    #[test]
+    fn a_packets_power_is_its_largest_sample_and_the_sum_of_all() {
+        let mut p = std::vec::Vec::new();
+        for (i, q) in [(3, 4), (-6, 8), (0, 0), (1, 0)] {
+            p.extend_from_slice(&iq(i, q));
+        }
+        assert_eq!(packet_power(&p), (100, 25 + 100 + 1));
+        assert_eq!(packet_power(&[]), (0, 0));
+        assert_eq!(packet_power(&p[..10]), (25, 25), "a cut last sample is not one");
     }
 
     #[test]
