@@ -317,6 +317,11 @@ pub struct KeyPath {
     /// The operator's measurement flag in force (0105; a measurement build only, never set in a
     /// release): its power cap, mW PEP, and its drive cap.
     measurement: Option<(u32, u8)>,
+    /// The rows of Table A3-2 from the stored set and the build (radio
+    /// calset::calibrated_rows_of_set): `PENDING` until the board gives them. The limits in force
+    /// are these, with the measurement flag's provisional rows only where these are pending
+    /// ([`KeyPath::set_measurement`]).
+    cal_rows: crate::limits::Thresholds,
     /// The sensor limits of Table A3-2 (limits.rs); radio state, kept over a session end.
     pub limits: crate::limits::Limits,
     /// Hang delays above 2000 ms and keyer speeds above 60 wpm clamped (Table B10-1, B10.5a
@@ -392,6 +397,7 @@ impl KeyPath {
             reduce_lowered: None,
             reduce_by_fwd: false,
             measurement: None,
+            cal_rows: crate::limits::Thresholds::PENDING,
             limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
         }
     }
@@ -500,13 +506,37 @@ impl KeyPath {
     #[cfg(feature = "measurement")]
     pub fn set_measurement(&mut self, flag: Option<(u32, u8)>) {
         self.measurement = flag;
-        // The RF-while-not-keyed row comes from the stored set (P-SEN-1, P-SEN-3), not the flag:
-        // kept as it is. So is the forward-power row (P-SEN-1 of the set, P-PWR-2 and P-PWR-3 of the build).
-        let rf = self.limits.rf_not_keyed_row();
-        let fwd = self.limits.fwd_row();
-        self.limits.set_thresholds(if flag.is_some() { crate::limits::Thresholds::provisional() } else { crate::limits::Thresholds::PENDING });
-        self.limits.set_rf_not_keyed(rf);
-        self.limits.set_fwd(fwd);
+        // The rows from the set and the build (P-SEN-1, P-SEN-3, P-PWR-2, P-PWR-3) are kept as
+        // they are; the flag's provisional rows fill only those still pending.
+        self.apply_rows();
+    }
+
+    /// The rows of Table A3-2 from the stored set and the build, at start and after every
+    /// calibration write (board p2.rs calibration_changed; radio calset::calibrated_rows_of_set).
+    pub fn set_calibrated_rows(&mut self, rows: crate::limits::Thresholds) {
+        self.cal_rows = rows;
+        self.apply_rows();
+    }
+
+    /// The limits in force: each row from the set and the build where given, else the
+    /// measurement flag's provisional row while the flag is set (0105 point 5), else pending.
+    fn apply_rows(&mut self) {
+        use crate::limits::Thresholds;
+        // Only a measurement build has the flag and its provisional rows.
+        #[cfg(feature = "measurement")]
+        let base = if self.measurement.is_some() { Thresholds::provisional() } else { Thresholds::PENDING };
+        #[cfg(not(feature = "measurement"))]
+        let base = Thresholds::PENDING;
+        let c = self.cal_rows;
+        self.limits.set_thresholds(Thresholds {
+            swr: c.swr.or(base.swr),
+            pa_temp: c.pa_temp.or(base.pa_temp),
+            fwd: c.fwd.or(base.fwd),
+            supply: c.supply.or(base.supply),
+            current_ma: c.current_ma.or(base.current_ma),
+            sensors: c.sensors.or(base.sensors),
+            rf_not_keyed: c.rf_not_keyed.or(base.rf_not_keyed),
+        });
     }
 
     /// The measurement flag in force (0105).
@@ -1495,7 +1525,7 @@ impl KeyPath {
         // The measurement flag is kept until the board clears it everywhere (measurement::sync,
         // g7250_radio::mgmt::write::flag_sync): reset here, the server's cap set it again (fw-m2's
         // review of 648b2a1). Its limits (self.limits, kept) go with it.
-        let measurement = self.measurement;
+        let (measurement, cal_rows) = (self.measurement, self.cal_rows);
         let mut order = self.order;
         order.session_start();
         let lim = self.limits;
@@ -1511,7 +1541,7 @@ impl KeyPath {
         (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode) = atu;
         (self.atu_states, self.antenna) = tuned;
         (self.relays, self.last_fwd_mw, self.rx_state) = relays;
-        self.measurement = measurement;
+        (self.measurement, self.cal_rows) = (measurement, cal_rows);
     }
 }
 
@@ -2930,14 +2960,22 @@ mod tests {
 
     #[cfg(feature = "measurement")]
     #[test]
-    fn the_flag_keeps_the_forward_power_row_of_the_set_and_the_build_a3_4c() {
+    fn the_flag_keeps_the_rows_of_the_set_and_the_build_and_fills_only_the_pending_ones_a3_4c() {
         let (_tx, mut k, _rf) = path();
         let row = crate::limits::FwdLimits { detector: crate::limits::Detector::Pep, p_ssb_mean_mw: 25_000, pep_margin_permille: 50 };
-        k.limits.set_fwd(Some(row));
+        let swr = crate::limits::SwrLimits { s1_x1000: 1500, s2_x1000: 3000, p_min_mw: 1000, p_swr_mw: 50_000 };
+        k.set_calibrated_rows(crate::limits::Thresholds { fwd: Some(row), swr: Some(swr), ..crate::limits::Thresholds::PENDING });
         k.set_measurement(Some((5_000, 25)));
-        assert_eq!(k.limits.fwd_row(), Some(row), "set: provisional rows, the forward row kept");
+        assert_eq!(k.limits.fwd_row(), Some(row), "set: the forward row kept");
+        assert_eq!(k.limits.thresholds().swr, Some(swr), "the build's SWR row over the provisional one");
+        assert_eq!(k.limits.thresholds().pa_temp, crate::limits::Thresholds::provisional().pa_temp, "a pending row: the provisional one");
         k.set_measurement(None);
         assert_eq!(k.limits.fwd_row(), Some(row), "cleared: the forward row kept");
+        assert_eq!(k.limits.thresholds().pa_temp, None, "cleared: pending again");
+        // Kept over a session end, and the flag with it.
+        k.set_measurement(Some((5_000, 25)));
+        k.session_end();
+        assert_eq!((k.limits.thresholds().swr, k.limits.thresholds().fwd), (Some(swr), Some(row)));
     }
 
     #[cfg(feature = "measurement")]
@@ -3093,7 +3131,8 @@ mod tests {
         // flag changes the other rows only.
         let (_tx, mut k, _rf) = path();
         let r = crate::limits::RfNotKeyed { threshold_mw: 50, t_blank_ms: 2, min_gap_ms: 20 };
-        k.limits.set_rf_not_keyed(Some(r));
+        // Given as the board gives it (p2.rs calibration_changed: set_calibrated_rows).
+        k.set_calibrated_rows(crate::limits::Thresholds { rf_not_keyed: Some(r), ..crate::limits::Thresholds::PENDING });
         k.set_measurement(Some((5_000, 25)));
         assert_eq!(k.limits.rf_not_keyed_row(), Some(r));
         k.set_measurement(None);

@@ -346,6 +346,11 @@ impl Limits {
         self.th.fwd = f;
     }
 
+    /// Every row's thresholds in force.
+    pub fn thresholds(&self) -> Thresholds {
+        self.th
+    }
+
     /// The forward-power row in force.
     pub fn fwd_row(&self) -> Option<FwdLimits> {
         self.th.fwd

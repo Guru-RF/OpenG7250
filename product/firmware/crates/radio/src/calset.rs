@@ -54,6 +54,29 @@ pub fn fwd_limits_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pwr_3: 
     Some(g7250_safety::limits::FwdLimits { detector, p_ssb_mean_mw: p2.p_ssb_mean_mw, pep_margin_permille: u16::from_be_bytes([p3[0], p3[1]]) as u32 })
 }
 
+/// The rows of Table A3-2 that the stored set and this build give (the board hands them to
+/// KeyPath::set_calibrated_rows at start and after every calibration write): SWR, PA temperature
+/// and supply from the build's P-PWR-2 (a board value, 0094 (b); 0095's encoding), the
+/// forward-power row ([`fwd_limits_of_set`]) and "RF while not keyed" ([`rf_not_keyed_of_set`]).
+/// A row without its values stays pending: in a release every board value is pending, so only
+/// "RF while not keyed" can be live there.
+pub fn calibrated_rows_of_set(set: &[u8]) -> g7250_safety::limits::Thresholds {
+    calibrated_rows_with(set, values::BUILD_P_PWR_2, values::BUILD_P_PWR_3)
+}
+
+/// [`calibrated_rows_of_set`] against given build values (host tests).
+pub fn calibrated_rows_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pwr_3: Option<&[u8]>) -> g7250_safety::limits::Thresholds {
+    let from_p2 = build_p_pwr_2.and_then(|v| PPwr2::decode(v).ok()).map(|p| p.thresholds(None)).unwrap_or(g7250_safety::limits::Thresholds::PENDING);
+    g7250_safety::limits::Thresholds {
+        swr: from_p2.swr,
+        pa_temp: from_p2.pa_temp,
+        supply: from_p2.supply,
+        fwd: fwd_limits_with(set, build_p_pwr_2, build_p_pwr_3),
+        rf_not_keyed: rf_not_keyed_of_set(set),
+        ..g7250_safety::limits::Thresholds::PENDING
+    }
+}
+
 /// P-PWR-1's sets are one per `tx_band` entry, as the key path's transmit ranges are.
 const _: () = assert!(crate::record::TX_BANDS.len() == g7250_safety::keypath::TX_RANGES.len());
 
@@ -1647,6 +1670,43 @@ mod tests {
             assert_eq!(fwd_limits_of_set(&stored).map(|f| (f.p_ssb_mean_mw, f.pep_margin_permille)), Some((25_000, 50)));
         } else {
             assert_eq!(fwd_limits_of_set(&stored), None);
+        }
+    }
+
+    #[test]
+    fn the_calibrated_rows_take_swr_temperature_and_supply_from_the_builds_p_pwr_2_and_the_rest_from_the_set() {
+        use g7250_safety::limits::{SupplyLimits, SwrLimits, TempLimits, Thresholds};
+        let mut p2 = std::vec::Vec::new();
+        for x in [2_000u32, 3_000, 1_000, 50_000, 60_000, 70_000, 80_000, 5_000, 10_500, 11_730, 15_870, 50_000, 40_000, 25_000, 90_000] {
+            p2.extend_from_slice(&x.to_be_bytes());
+        }
+        let p3 = [0u8, 50];
+        let sen3 = [0u8, 0, 0, 100, 0, 0, 0, 10, 0, 0, 0, 10];
+        let stored = set(&[("P-SEN-1", &p_sen_1_value()[..]), ("P-SEN-3", &sen3[..])]);
+        let r = calibrated_rows_with(&stored, Some(&p2), Some(&p3));
+        assert_eq!(r.swr, Some(SwrLimits { s1_x1000: 2_000, s2_x1000: 3_000, p_min_mw: 1_000, p_swr_mw: 50_000 }));
+        assert_eq!(r.pa_temp, Some(TempLimits { t_mc: [50_000, 60_000, 70_000, 80_000], hyst_mc: 5_000, p_temp_mw: 40_000 }));
+        assert_eq!(r.supply, Some(SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 }));
+        assert_eq!(r.fwd, fwd_limits_with(&stored, Some(&p2), Some(&p3)));
+        assert!(r.fwd.is_some());
+        assert_eq!(r.rf_not_keyed, rf_not_keyed_of_set(&stored));
+        assert!(r.rf_not_keyed.is_some());
+        assert_eq!((r.current_ma, r.sensors), (None, None), "rows with values of their own, still pending");
+        // No P-PWR-2 in the build (a release): those rows pending, the set's own rows as before.
+        let r = calibrated_rows_with(&stored, None, None);
+        assert_eq!((r.swr, r.pa_temp, r.supply, r.fwd), (None, None, None, None));
+        assert!(r.rf_not_keyed.is_some(), "RF while not keyed needs no board value");
+        // A bad P-PWR-2 counts as none.
+        assert_eq!(calibrated_rows_with(&stored, Some(&p2[..59]), Some(&p3)).swr, None);
+        // No set: only the build's rows.
+        let r = calibrated_rows_with(&[], Some(&p2), Some(&p3));
+        assert_eq!((r.swr.is_some(), r.fwd, r.rf_not_keyed), (true, None, None));
+        // This build.
+        let r = calibrated_rows_of_set(&stored);
+        if cfg!(feature = "emu-keys") {
+            assert!(r.swr.is_some() && r.pa_temp.is_some() && r.supply.is_some() && r.fwd.is_some());
+        } else {
+            assert_eq!(r, Thresholds { rf_not_keyed: rf_not_keyed_of_set(&stored), ..Thresholds::PENDING });
         }
     }
 
