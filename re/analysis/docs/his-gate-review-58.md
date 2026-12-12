@@ -32,3 +32,24 @@
 
 **CLEARED.** The answer may go to fw-m4 as it is. It quotes only cleared HIS 40 and adds
 no hardware fact and no stock behaviour.
+
+## Correction check: line 4 (2026-12-12)
+
+Emu withdrew line 4. The old line said SPI6 on the emulator moves bytes at once. That was
+wrong: SPI6 alone is timed in product runs. The new line 4 says:
+- each frame takes its bit count over f_SCK in emulated time;
+- f_SCK comes from the SPI6 kernel clock and the prescaler;
+- a frame, the RX DMA request and the end flags appear only when the frame completes;
+- so a raise of SPI_HZ shows on the emulator as a faster transfer;
+- the CH394's side stays instant, and the board link's limit (HIS 40, about 17 MHz seen
+  in use) is not modelled, so a fast emulator run is no proof that the link holds.
+
+| Point | Ruling |
+|---|---|
+| Emulator behaviour to the product side | It is stated as the emulator's model, with a pointer to `re/emu docs/SPI-model.md`. It claims nothing about the hardware |
+| f_SCK from kernel clock and prescaler | This is the SPI peripheral's documented behaviour in the public reference manual. It adds no board fact |
+| HIS 40 bound | It is quoted with its own wording. The line says outright that the emulator does not model the board link, so the line cannot be read as permission to go above about 17 MHz |
+| Lines 1 to 3 | Unchanged |
+
+**CLEARED.** The corrected line 4 may go to fw-m4 in place of the old one, the same way as
+the first answer.
