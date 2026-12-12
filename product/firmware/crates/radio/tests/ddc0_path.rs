@@ -868,3 +868,55 @@ fn samples_the_full_ring_drops_cost_the_packet_they_fall_in_and_show_as_a_gap_b1
     assert_eq!(r.d.rx_lost(), 1, "GET_STATS rx_lost: number 2 (0130; T-B11-18)");
     // The rounding for longer losses (several packets' worth) is pinned in ddc.rs's tests.
 }
+
+/// The numbers missing between the first and the last packet of `out` (B2.7: a gap shows a loss).
+fn missing(out: &[Out]) -> u64 {
+    let seqs: Vec<u32> = out.iter().map(|o| o.seq).collect();
+    seqs.windows(2).map(|w| (w[1] - w[0] - 1) as u64).sum()
+}
+
+#[test]
+fn rx_lost_is_never_more_than_the_numbers_missing_from_the_stream_t_b11_18() {
+    // emu's T-B11-18 on 4c3d31ea counted rx_lost above the losses it forced (an overrun, late
+    // reads, a retune). Through the tick as p2.rs runs it: every unintended loss (a late
+    // service's own count, two in a row, a full ring) adds to rx_lost exactly the numbers it
+    // takes out of the stream; a retune adds the losses its clear absorbs, never more than the
+    // numbers its own skip takes, and nothing without one.
+    let mut r = streaming();
+    r.stream(2);
+    // A late service: the watch's count of lost samples, at the head of the ring.
+    unsafe { r.ring.push_lost(12) };
+    r.fake.next += 12;
+    r.stream(3);
+    // Two late services in a row, the second a long one (a masked span, 1 000 samples).
+    unsafe { r.ring.push_lost(8) };
+    unsafe { r.ring.push_lost(1_000) };
+    r.fake.next += 1_008;
+    r.stream(3);
+    // The tick stalls: the full ring drops DRDYs (256 samples of ring, 80 DRDYs of 4).
+    r.drdy(80);
+    r.tick();
+    r.stream(3);
+    let out = r.take_out();
+    assert_eq!(r.d.rx_lost(), missing(&out), "rx_lost is the numbers the losses took out ({:?})", out.iter().map(|o| o.seq).collect::<Vec<_>>());
+    assert!(r.d.rx_lost() >= 4, "every loss counted: {}", r.d.rx_lost());
+    // A retune whose clear absorbs a full-ring loss: counted, within the numbers the retune skips.
+    let before = r.d.rx_lost();
+    let last = out.last().unwrap().seq;
+    r.drdy(80);
+    r.cnc(A, CnC::HighPriority, &hp(true, W2));
+    r.tick();
+    r.stream(2);
+    let out = r.take_out();
+    let skipped = (out[0].seq - last - 1) as u64;
+    let counted = r.d.rx_lost() - before;
+    assert!(counted >= 1, "the absorbed loss is a loss (spec f4f38b4)");
+    assert!(counted <= skipped, "rx_lost {counted} within the retune's skip of {skipped}");
+    assert_eq!(missing(&out), 0);
+    // A plain retune, nothing absorbed: no loss.
+    let before = r.d.rx_lost();
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    r.stream(2);
+    assert_eq!(r.d.rx_lost(), before, "a retune alone is no loss (0130)");
+}
