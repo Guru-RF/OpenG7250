@@ -106,12 +106,53 @@ impl Packer {
         if self.n < SAMPLES {
             return None;
         }
+        Some(self.close(seq))
+    }
+
+    /// Add the samples of `raw` (0x04 bytes, six per sample, whole samples only) as far as the
+    /// packet has room, put in host order by P-RX-2's `flags` as [`RxCal::sample`] does: with
+    /// no flag the bytes are the packet's as they are (two big-endian 24-bit values), so they
+    /// are copied in one block; with the I/Q swap each sample's halves change places; only the
+    /// spectral inversion converts Q (fw-m4: the per-sample decode and encode was about 59
+    /// instructions a sample, half the net task's time per packet at 192 kS/s). Returns the
+    /// samples taken, and the full packet when 238 are in, with `seq` in bytes 0-3.
+    ///
+    /// [`RxCal::sample`]: g7250_safety::rx_frame::RxCal::sample
+    pub fn fill(&mut self, raw: &[u8], flags: u8, seq: u32) -> (usize, Option<&[u8; LEN]>) {
+        use g7250_safety::rx_frame::{FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED};
+        let k = (raw.len() / SAMPLE_BYTES).min(SAMPLES - self.n);
+        let at = 16 + SAMPLE_BYTES * self.n;
+        let dst = &mut self.buf[at..at + SAMPLE_BYTES * k];
+        let src = &raw[..SAMPLE_BYTES * k];
+        let (swap, invert) = (flags & FLAG_IQ_SWAPPED != 0, flags & FLAG_SPECTRUM_INVERTED != 0);
+        if !swap && !invert {
+            dst.copy_from_slice(src);
+        } else {
+            for (d, s) in dst.chunks_exact_mut(SAMPLE_BYTES).zip(src.chunks_exact(SAMPLE_BYTES)) {
+                let (i, q) = if swap { (&s[3..6], &s[0..3]) } else { (&s[0..3], &s[3..6]) };
+                d[0..3].copy_from_slice(i);
+                if invert {
+                    d[3..6].copy_from_slice(&(s24(q).wrapping_neg() as u32).to_be_bytes()[1..4]);
+                } else {
+                    d[3..6].copy_from_slice(q);
+                }
+            }
+        }
+        self.n += k;
+        if self.n < SAMPLES {
+            return (k, None);
+        }
+        (k, Some(self.close(seq)))
+    }
+
+    /// The full packet: its header, with `seq` in bytes 0-3; the next one starts empty.
+    fn close(&mut self, seq: u32) -> &[u8; LEN] {
         self.n = 0;
         self.buf[0..4].copy_from_slice(&seq.to_be_bytes());
         self.buf[4..12].fill(0); // no time stamp (B6.6)
         self.buf[12..14].copy_from_slice(&24u16.to_be_bytes());
         self.buf[14..16].copy_from_slice(&(SAMPLES as u16).to_be_bytes());
-        Some(&self.buf)
+        &self.buf
     }
 }
 
@@ -244,12 +285,16 @@ impl Ddc0 {
     /// with the next sequence number of port 1035; a packet counts whether or not it leaves, so
     /// a lost packet shows as a gap (B2.7). A trailing part of a sample is ignored.
     pub fn samples(&mut self, cal: &g7250_safety::rx_frame::RxCal, raw: &[u8], mut send: impl FnMut(&[u8; LEN])) {
-        for s in raw.as_chunks::<6>().0 {
-            let (i, q) = cal.sample(s24(&s[0..3]), s24(&s[3..6]));
-            if let Some(p) = self.packer.push(i, q, self.seq) {
+        // Whole samples, a packet's room at a time (Packer::fill: the same bytes as
+        // cal.sample and Packer::push for each sample, host-tested).
+        let mut raw = &raw[..raw.len() / SAMPLE_BYTES * SAMPLE_BYTES];
+        while !raw.is_empty() {
+            let (k, full) = self.packer.fill(raw, cal.flags, self.seq);
+            if let Some(p) = full {
                 send(p);
                 self.seq = self.seq.wrapping_add(1);
             }
+            raw = &raw[k * SAMPLE_BYTES..];
         }
     }
 
@@ -1495,6 +1540,49 @@ mod tests {
         assert_eq!(drdy_handler_budget_ns(), 14_204);
         if let Some(t) = DRDY_HANDLER_MEASURED_NS {
             assert!(t <= drdy_handler_budget_ns(), "measured {t} ns over the budget");
+        }
+    }
+
+    #[test]
+    fn packer_fill_gives_the_bytes_of_cal_sample_and_push_for_every_flag_and_any_split() {
+        // fw-m4's packing cost trim: Packer::fill's block copy, half swap and Q negation are
+        // RxCal::sample then Packer::push, sample by sample, for each P-RX-2 flag combination,
+        // with the raw bytes split at every size against the packet's room.
+        use g7250_safety::rx_frame::{RxCal, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED};
+        let mut x = 0x1234_5678u32;
+        let mut raw = std::vec::Vec::new();
+        for _ in 0..(3 * SAMPLES + 17) * SAMPLE_BYTES {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            raw.push((x >> 16) as u8);
+        }
+        // The extremes too: -2^23 (its negation wraps to itself) and 2^23 - 1.
+        raw[..6].copy_from_slice(&[0x80, 0, 0, 0x80, 0, 0]);
+        raw[6..12].copy_from_slice(&[0x7F, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF]);
+        for flags in [0, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED, FLAG_IQ_SWAPPED | FLAG_SPECTRUM_INVERTED] {
+            let cal = RxCal { flags, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [None; 4] };
+            let mut want = std::vec::Vec::new();
+            let mut p = Packer::new();
+            for s in raw.chunks_exact(6) {
+                let (i, q) = cal.sample(s24(&s[0..3]), s24(&s[3..6]));
+                if let Some(b) = p.push(i, q, 0) {
+                    want.push(b.to_vec());
+                }
+            }
+            for step in [1, 2, 5, 237, 238, 239, 1000] {
+                let mut got = std::vec::Vec::new();
+                let mut p = Packer::new();
+                for chunk in raw.chunks(step * SAMPLE_BYTES) {
+                    let mut c = chunk;
+                    while !c.is_empty() {
+                        let (n, full) = p.fill(c, flags, 0);
+                        if let Some(b) = full {
+                            got.push(b.to_vec());
+                        }
+                        c = &c[n * SAMPLE_BYTES..];
+                    }
+                }
+                assert_eq!(got, want, "flags {flags:#x}, step {step}");
+            }
         }
     }
 
