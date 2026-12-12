@@ -2230,7 +2230,10 @@ A3.9c **TX mode class never changes under a transmission** (level-independent; 0
 level 1 a `TX_MODE_CLASS` write with another value while keyed, the CW hang delay included
 (A3.4d; 0022 §74), MUST unkey first (`UNKEY`, arm kept, `TX_STATE` unkey reason 10), then apply; a write of the value in force is a no-op
 (B10.3). On TCI a `MODULATION` change while keyed is refused with `KEYED` (part C C7.6.3).
-Either way no RF runs under a class other than the one in force.
+Either way no RF runs under a class other than the one in force. The order is the radio's: the
+answer to the write (with the new class) and the `TX_STATE` push with reason 10 are separate
+packets, and the push MAY reach the host after the answer, within the bound of B9.4 for event
+registers; a host MUST NOT infer from the order of the two that RF ran under the new class.
 
 A3.10 **Safety timing is independent of load** (0022 §16). The watchdog, the keyed timeout,
 limit actions and arm drops MUST meet their timing under any received packet load the link

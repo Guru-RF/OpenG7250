@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.9c: the unkey before a new `TX_MODE_CLASS` is the radio's internal order; on the wire the
+  `TX_STATE` push with reason 10 may follow the write's answer within B9.4's bound for event
+  registers (fw on B10.3 and A3.9c) (2026-12-12).
 - Table B8-2 `LIMIT_SWR`, `SET_CONFIG` tag 9, T-B8-18: a value below SWR 1.0 is no SWR (1 to
   999 in `LIMIT_SWR`, below 100 in tag 9) and is refused (`BAD_VALUE`; status 48), as the
   encodings "1000 × SWR" and "S2 × 100" already bound the domain (fw-m2's Q1 via fw-m3)
