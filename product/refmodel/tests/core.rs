@@ -987,3 +987,25 @@ fn forced_token_values_b10_2_item_5() {
     assert_eq!(r.token, ARM_MAGIC + 1, "ARM_MAGIC skipped");
     assert_ne!(r.token, ARM_MAGIC);
 }
+
+#[test]
+fn limit_swr_1_to_999_bad_value_1000_accepted_7e4b018c() {
+    // spec 7e4b018c (T-B8-18): 1 to 999 are no SWR (below 1.0): BAD_VALUE, nothing changes; 1000 (SWR 1.0) is accepted
+    let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    let s2 = r.read(reg::LIMIT_SWR).unwrap();
+    for (i, v) in [1u32, 999].iter().enumerate() {
+        let out = r.on_datagram((i as u64 + 1) * MS, &rx(a, port::REGMAP, &regw(&[(reg::LIMIT_SWR, *v)])));
+        assert_eq!(find(&out, reg::WRITE_STATUS).unwrap() & 0xFF, wr::BAD_VALUE as u32, "{v}");
+        assert_eq!(r.read(reg::LIMIT_SWR), Some(s2), "{v}: nothing changed");
+    }
+    let out = r.on_datagram(5 * MS, &rx(a, port::REGMAP, &regw(&[(reg::LIMIT_SWR, 1000)])));
+    assert_eq!(find(&out, reg::WRITE_STATUS), None);
+    assert_eq!(find(&out, reg::LIMIT_SWR), Some(1000));
+    // before the build holds S2 the order of B8.4 still gives BAD_VALUE first
+    let mut r = Radio::new(Config { build_pwr2: false, ..Config::default() }, 0);
+    session(&mut r, a, 0);
+    let out = r.on_datagram(MS, &rx(a, port::REGMAP, &regw(&[(reg::LIMIT_SWR, 500)])));
+    assert_eq!(find(&out, reg::WRITE_STATUS).unwrap() & 0xFF, wr::BAD_VALUE as u32);
+}

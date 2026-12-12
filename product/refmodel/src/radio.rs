@@ -3476,6 +3476,10 @@ impl Radio {
             }
             reg::LIMIT_TX_TIME..=reg::LIMIT_PA_TEMP => {
                 let i = (a - reg::LIMIT_TX_TIME) as usize;
+                // spec 7e4b018c: 1 to 999 are no SWR (below 1.0): BAD_VALUE, before NOT_CALIBRATED (B8.4's order)
+                if a == reg::LIMIT_SWR && (1..1000).contains(&v) {
+                    return W::Reject(cur, wr::BAD_VALUE);
+                }
                 // A1.12 item 4: S2 and T3 (P-PWR-2) are refused until the set holds them.
                 if (a == reg::LIMIT_SWR || a == reg::LIMIT_PA_TEMP) && !self.holds_s2_t3() {
                     return W::Reject(cur, wr::NOT_CALIBRATED);

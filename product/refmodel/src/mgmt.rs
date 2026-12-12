@@ -1394,7 +1394,9 @@ impl Mgmt {
                     }
                 }
                 (9, 2) | (10, 2) => {
-                    if !r.holds_s2_t3() {
+                    if tag == 9 && be16(val, 0) < 100 {
+                        bad = true; // spec 7e4b018c: S2 x 100 below 100 is no SWR (below 1.0): 48 (Table M-3 tag 9)
+                    } else if !r.holds_s2_t3() {
                         needs_cal = true;
                     } else {
                         let x = be16(val, 0) as u32;

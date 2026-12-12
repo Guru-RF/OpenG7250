@@ -1046,3 +1046,18 @@ fn preloaded_calibration_sets_carry_their_content_id() {
         assert_ne!(c.id, [0x5A; 32]);
     }
 }
+
+#[test]
+fn set_config_tag_9_below_100_is_48_7e4b018c() {
+    // spec 7e4b018c (Table M-3 tag 9): S2 x 100 below 100 is no SWR (below 1.0): 48, and nothing changes
+    let mut b = Bench::new(Config { calibrated: true, ..Config::default() });
+    for x in [1u16, 99] {
+        let mut p = vec![9u8, 2];
+        p.extend_from_slice(&x.to_be_bytes());
+        assert_eq!(b.req(A, SET_CONFIG, &p).status, st::INVALID_CONFIG, "{x}");
+        assert_eq!(b.req(A, END, &[]).status, st::OK);
+    }
+    let mut p = vec![9u8, 2];
+    p.extend_from_slice(&200u16.to_be_bytes());
+    assert_eq!(b.req(A, SET_CONFIG, &p).status, st::OK, "S2 2.0, stricter than the built-in: accepted");
+}
