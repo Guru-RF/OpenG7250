@@ -1792,6 +1792,122 @@ mod tests {
         }
     }
 
+    struct KeysRf;
+    impl g7250_safety::tx::RfActuator for KeysRf {
+        fn unkey(&mut self) {}
+    }
+    impl Keyer for KeysRf {
+        fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+            true
+        }
+        fn cw_element(&mut self, _on: bool) {}
+        fn atu_step(&mut self, _now: u64) -> Option<bool> {
+            None
+        }
+    }
+
+    fn send_as(m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, owner: bool, p: &[Pair], now: u64) -> Answer {
+        let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let mut rf = KeysRf;
+        let mut c = WriteCtx { from_owner: owner, busy: false, tx, rf: &mut rf, arm, key, path, now };
+        m.handle(&packet(p), &mut c)
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_key_path_inhibit_refuses_the_arm_with_inhibited_through_the_register_map_t_b10_03() {
+        // T-B10-03 (B10.2 item 3; LIMIT_INHIBIT): the board's ArmContext carries inhibit false
+        // (p2.rs arm_ctx); the register map ORs the key path's live LIMIT_INHIBIT in at the arm
+        // write (regmap.rs's TX_ARM arm). A measurement build's provisional thresholds (0105) put
+        // T3 at 60 C: a PA at 70 C inhibits, and the arm gets INHIBITED (5). (Only the measurement
+        // feature sets thresholds from outside g7250-safety; the suite runs it.)
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_measurement(Some((5_000, 128)));
+        let hot = g7250_safety::limits::Sample { now_ms: 0, pa_temp_mc: Some(70_000), ..Default::default() };
+        path.on_sample(hot, false, &mut tx, &mut KeysRf);
+        assert_ne!(path.limit_inhibit(), 0, "inhibited at 70 C");
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 10);
+        assert_eq!(a.pairs[0].1 & 0xF, 0, "not armed: {:?}", a.pairs);
+        assert_eq!((tx.arm_state_reg() >> 8) & 0xFF, tx::ArmReject::Inhibited as u32, "INHIBITED");
+        assert_eq!(tx.state(), tx::ArmState::Disarmed);
+    }
+
+    #[test]
+    fn atu_tune_while_not_armed_is_refused_and_does_not_start_after_a_later_arm_t_b10_22() {
+        // T-B10-22 (B10): ATU_TUNE = 1 while not armed: refused (WRITE_STATUS), nothing tuning;
+        // after a later arm, still nothing starts until a new ATU_TUNE.
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut KeysRf);
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 0);
+        assert!(a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "refused: {:?}", a.pairs);
+        assert_ne!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32);
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 10);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed");
+        // Time driven (fw-m2's V2): the pass's tick and relay poll at 20, 100 and 1000 ms, each
+        // with a register packet.
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        for t in [20u64, 100, 1_000] {
+            path.tick(t, 500, 300_000, &mut tx, &mut KeysRf);
+            path.poll_relays(t, &mut tx, &key, &mut KeysRf);
+            let _ = send_as(&mut m, &mut tx, &mut path, true, &[(CAP_REQUEST, 1)], t);
+            assert!(path.keyed().is_none(), "at {t}: not keyed");
+            assert_eq!(path.atu_tune_in_force(), 0, "at {t}: not tuning");
+            assert_ne!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32, "at {t}: nothing started");
+        }
+        // Positive control (fw-m2's K1): a new ATU_TUNE = 1 in this rig starts.
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 1_100);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert_eq!(path.atu_tune_in_force(), 1, "a new ATU_TUNE starts");
+    }
+
+    #[test]
+    fn a_tx_mode_class_write_while_keyed_unkeys_first_then_applies_and_the_value_in_force_changes_nothing_t_b10_27() {
+        // T-B10-27 (B10.3; A3.9c): keyed, a TX_MODE_CLASS write of the value in force changes
+        // nothing (still keyed, the class as it was); another value unkeys first (reason 10, the
+        // arm kept) and then applies. The steps are the board's after a register packet (p2.rs):
+        // the write, then the key path's mode_class_changed when the class reads otherwise.
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut KeysRf);
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 0);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed: {:?}", a.pairs);
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        path.on_high_priority(g7250_safety::keypath::Requests { ptt: true, ..Default::default() }, 10, &mut tx, &key, &mut KeysRf);
+        assert!(path.keyed().is_some(), "keyed");
+        let write = |m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, v: u32, now: u64| -> bool {
+            let before = m.tx_mode_class;
+            let _ = send_as(m, tx, path, true, &[(TX_MODE_CLASS, v)], now);
+            let unkeyed = m.tx_mode_class != before && path.mode_class_changed(tx, &mut KeysRf);
+            m.tx_state = path.tx_state();
+            unkeyed
+        };
+        assert!(!write(&mut m, &mut tx, &mut path, 1, 20), "the value in force: nothing to do");
+        assert!(path.keyed().is_some(), "still keyed");
+        assert_eq!(m.read(TX_MODE_CLASS, &tx), Some(1));
+        assert!(write(&mut m, &mut tx, &mut path, 3, 30), "another value: unkeyed");
+        assert!(path.keyed().is_none());
+        assert_eq!(m.tx_state >> 16 & 0xFF, g7250_safety::keypath::UnkeyReason::ModeClass as u32, "reason 10");
+        assert_eq!(tx.state(), tx::ArmState::Armed, "the arm kept");
+        assert_eq!(m.read(TX_MODE_CLASS, &tx), Some(3), "then applied");
+    }
+
     #[test]
     fn unkeyed_a_tx_mode_class_write_leaves_tx_state_as_it_was_and_only_another_value_reads_back_changed_t_a3_77() {
         // T-A3-77, its unkeyed half (A3.9c): unkeyed, a TX_MODE_CLASS write of the value in force

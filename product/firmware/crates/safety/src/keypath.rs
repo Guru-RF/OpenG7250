@@ -2080,6 +2080,7 @@ mod tests {
         k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
         k.on_duc_specific(&duc(BREAK_IN | CW, 20, 100));
         assert!(!k.duc().break_in, "deferred while keyed");
+        assert!(!k.duc().cw_select, "bit [1] deferred too (T-B10-36 (4))");
         k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
         assert!(k.duc().break_in && k.duc().cw_select);
         // EER set: the next PTT edge is refused and not latched.
@@ -2101,7 +2102,7 @@ mod tests {
     }
 
     #[test]
-    fn pa_enable_cleared_and_mode_class_change_unkey_and_never_rekey() {
+    fn pa_enable_cleared_and_mode_class_change_unkey_and_never_rekey_t_b10_25() {
         let mut tx = armed();
         let mut k = KeyPath::new();
         k.set_closed_bands(0); // open, as the board sets it at start
@@ -2112,6 +2113,7 @@ mod tests {
         k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
         assert!(k.pa_enable(false, &mut tx, &mut rf));
         assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::PaDisabled as u32);
+        assert_eq!(tx.state(), crate::tx::ArmState::Armed, "T-B10-25: the arm kept");
         k.pa_enable(true, &mut tx, &mut rf);
         k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
         assert!(k.keyed().is_none());

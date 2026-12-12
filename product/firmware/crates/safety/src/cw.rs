@@ -443,7 +443,9 @@ mod tests {
         // (b) Dot pressed and released during the mark, dash held throughout.
         let p = |t: u64| ((40..60).contains(&t), true);
         assert_eq!(&run(&mut CwKeyer::default(), &a, 0, 900, p)[..2], &[(0, 180), (240, 420)], "b: mode A another dash");
-        assert_eq!(&run(&mut CwKeyer::default(), &b, 0, 1100, p)[..3], &[(0, 180), (240, 300), (360, 540)], "b: mode B a dot, then dashes");
+        // T-B10-46 (b) "then dashes": every element after the dot a dash while the dash is held.
+        let e = run(&mut CwKeyer::default(), &b, 0, 1100, p);
+        assert_eq!(&e[..5], &[(0, 180), (240, 300), (360, 540), (600, 780), (840, 1020)], "b: mode B a dot, then dashes");
         // (c) Dot pressed only in the space: no memory; the decision point sees what is held.
         let p = |t: u64| ((200..230).contains(&t), true);
         for k in [a, b] {
