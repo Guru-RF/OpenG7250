@@ -1831,3 +1831,237 @@ fn the_crest_factors_per_sample_work_runs_outside_the_duc_fifos_critical_section
     let (edge, walk) = (step.find("w.track_key(keyed,now);").expect("the edge in limits_step"), step.find("w.window(now)").unwrap());
     assert!(edge < walk, "the edge before the window");
 }
+
+#[test]
+fn every_session_end_of_the_board_empties_the_duc_fifo_right_after_the_shared_end_t_a3_06() {
+    // T-A3-06 (A3.6 after every session end; B10.7: the DUC FIFO emptied at every session end and
+    // takeover; duc_fifo.rs a_session_end_empties_the_fifo_unkeyed_keyed_or_cw_keyed_t_a3_06):
+    // p2.rs ends a session by regmap::end_session in three places (the Ended event, which
+    // takeovers, watchdog ends, stops and link loss take; the update's start; an address change),
+    // and each of them calls duc(|f|f.unkey()) in the same block.
+    let p2 = board_code("app/src/p2.rs");
+    assert_eq!(p2.matches("regmap::end_session(").count(), 3, "three session ends");
+    const EMPTY: &str = "duc(|f|f.unkey());";
+    let ended = "Event::Ended{owner,reason}=>";
+    let at = p2.find(ended).expect("the Ended event's arm");
+    let arm = block_at(&p2, at + ended.len());
+    let update = fn_body(&p2, "pubfnenter_update(");
+    let address = fn_body(&p2, "pubfnaddress_changed(");
+    for (name, body) in [("Ended", arm), ("enter_update", update)] {
+        assert!(body.contains("regmap::end_session(") && body.contains(EMPTY), "{name}: {body}");
+    }
+    let session = block_at(address, address.find("ifletSome(owner)=self.session.address_changed()").expect("the session's end"));
+    assert!(session.find("regmap::end_session(").unwrap() < session.find(EMPTY).expect("address_changed empties it"), "{session}");
+    let end = arm.find("regmap::end_session(").unwrap();
+    assert!(arm[end..].contains(EMPTY), "the Ended arm empties it after the end");
+}
+
+#[test]
+fn the_radio_resets_itself_only_on_a_commanded_reset_or_the_stop_path_never_to_clear_a_fault_t_a3_15() {
+    // T-A3-15 (A3.5 "Clearing": the radio never resets itself to clear a fault; a fault clears by
+    // FAULT_CLEAR or, class 2, by a reset from outside). The only software reset is
+    // SCB::sys_reset; no code writes AIRCR otherwise. It is called in two places: main.rs's
+    // commanded_reset (the reason line, then the word), reached from safe_reset (a management
+    // command's reason, net.rs) and trial_limit (an unconfirmed trial, A1.8); and stop.rs, the
+    // unexpected stop of A3.6 (processor fault vectors and the panic handlers), which is no fault
+    // clear: its next start enters WDT_RESET_AT_START. No Reason is a fault.
+    let mut files = std::collections::BTreeSet::new();
+    let mut seen = 0;
+    for (f, code) in code_lines() {
+        seen += 1;
+        let low = code.to_ascii_lowercase();
+        assert!(!low.contains("aircr") && !low.contains("sysresetreq") && !low.contains("vectreset"), "{} writes AIRCR: {code}", f.display());
+        if code.contains("sys_reset") {
+            files.insert(f.strip_prefix(firmware_root()).unwrap().to_string_lossy().to_string());
+        }
+    }
+    assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+    assert_eq!(files.into_iter().collect::<Vec<_>>(), ["board/app/src/main.rs", "board/common/src/stop.rs"], "sys_reset only there");
+    // main.rs: once, in commanded_reset, which only safe_reset and trial_limit call.
+    let main_rs = board_code("app/src/main.rs");
+    assert_eq!(main_rs.matches("sys_reset").count(), 1);
+    assert!(fn_body(&main_rs, "fncommanded_reset(").ends_with("cortex_m::peripheral::SCB::sys_reset()}"));
+    assert_eq!(main_rs.matches("commanded_reset(").count(), 3, "the definition and two calls");
+    assert!(fn_body(&main_rs, "pubfnsafe_reset(").ends_with("commanded_reset(reason)}"));
+    assert!(fn_body(&main_rs, "pubfntrial_limit(").contains("commanded_reset(Reason::TrialUnconfirmed);"));
+    // safe_reset: only from net.rs's management paths (a reply's Later::Reset, its reset_wait, an
+    // abandoned update); commanded_reset nowhere else.
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("safe_reset(") {
+            assert!(path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/main.rs"), "{} calls safe_reset: {code}", f.display());
+        }
+        if code.contains("commanded_reset(") && !code.contains("set_commanded(") && !code.contains("clear_commanded(") && !code.contains("read_commanded(") {
+            assert!(path.ends_with("board/app/src/main.rs"), "{} calls commanded_reset: {code}", f.display());
+        }
+    }
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("safe_reset(").count(), 3);
+    assert_eq!(net.matches("crate::safe_reset(mgmt,reason);").count(), 2);
+    assert_eq!(net.matches("crate::safe_reset(mgmt,g7250_radio::mgmt::Reason::UpdateAbandoned);").count(), 1);
+    let write = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/mgmt/write.rs")).unwrap());
+    let reason = block_at(&write, write.find("pubenumReason").expect("the Reason enum"));
+    assert_eq!(reason, "{Restart,FactoryReset,Activated{slot:u8,version:u32},Rollback(super::Rollback),UpdateAbandoned,TrialUnconfirmed,}", "every reset reason is a command or the trial's end");
+    // stop.rs: in reset_now and finish, reached only from the fault vectors' entry and stop(),
+    // which only the panic handlers call.
+    let stop = board_code("common/src/stop.rs");
+    assert_eq!(stop.matches("sys_reset").count(), 2);
+    for f in ["fnreset_now(", "fnfinish("] {
+        assert!(fn_body(&stop, f).ends_with("cortex_m::peripheral::SCB::sys_reset()}"), "{f}");
+    }
+    assert_eq!((stop.matches("reset_now();").count(), stop.matches("finish(format_args!(").count()), (2, 2));
+    let entry = fn_body(&stop, "fnfault_entry(");
+    let own = fn_body(&stop, "pubfnstop(");
+    for body in [entry, own] {
+        assert!(body.contains("reset_now();") && body.contains("finish(format_args!(\"restart:"), "{body}");
+    }
+    let mut stops = 0;
+    for (f, code) in code_lines() {
+        if code.contains("stop::stop(") {
+            stops += 1;
+            let file = f.strip_prefix(firmware_root().join("board")).unwrap().to_string_lossy().to_string();
+            let c = board_code(&file);
+            assert_eq!(c.matches("stop::stop(").count(), c.matches("g7250_board::stop::stop(\"panic\")").count(), "{file}: only the panic handler");
+        }
+    }
+    assert_eq!(stops, 3, "the panic handlers of the app, the boot stage and f1");
+}
+
+#[test]
+fn the_local_ptt_and_key_inputs_ph6_ph3_ph4_are_never_read_nor_configured_t_a3_58() {
+    // T-A3-58 (A3.7; decision 0030; [HIS] HIS 85): v1.0 keys nothing from the local PTT input PH6
+    // and the KEY contacts PH3, PH4. No code names them as pins; the safe-state table lists them
+    // only as left untouched (so no code configures them); no EXTI line of theirs (3, 4, 6) is
+    // named; the GPIO input register is read only by the FPGA bus (GPIOE) and the TX path check
+    // over its six pins, none on port H 3, 4, 6; the one EXTI input is the CH394's INT# on PC13.
+    let mut seen = 0;
+    for (f, code) in code_lines() {
+        seen += 1;
+        let path = f.to_string_lossy();
+        for tok in code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            let t = tok.to_ascii_uppercase();
+            assert!(!["PH3", "PH4", "PH6", "EXTI3", "EXTI4", "EXTI6", "EXTI9_5"].contains(&t.as_str()), "{} names {tok}: {code}", f.display());
+        }
+        for w in ["is_high(", "is_low(", "Input::new(", "Flex::new("] {
+            assert!(!code.contains(w) || code.contains("ExtiInput::new("), "{} reads a pin through embassy: {code}", f.display());
+        }
+        if code.contains("ExtiInput::new(") {
+            assert!(path.ends_with("board/app/src/net.rs") && code.contains("ExtiInput::new(pins.int, pins.int_exti,"), "{}: {code}", f.display());
+        }
+        if code.contains(".idr()") {
+            assert!(path.ends_with("board/app/src/fpga.rs") || path.ends_with("board/common/src/safe.rs"), "{} reads a GPIO input register: {code}", f.display());
+        }
+        let squeezed: String = code.split_whitespace().collect();
+        for pin in ["(H,3", "(H,4", "(H,6"] {
+            if squeezed.contains(pin) {
+                assert!(path.ends_with("crates/safety/src/safe_state.rs"), "{} names {pin}): {code}", f.display());
+            }
+        }
+    }
+    assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+    let main_rs = board_code("app/src/main.rs");
+    assert!(main_rs.contains("int:p.PC13,int_exti:p.EXTI13"), "the CH394's INT# on PC13");
+    // The table: the three only as LeaveUntouched (the tests below its cfg(test) may name them).
+    let safe_state = std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap();
+    let table = &safe_state[..safe_state.find("#[cfg(test)]").expect("the tests")];
+    let mut rules = 0;
+    for line in table.lines().map(|l| l.split("//").next().unwrap()) {
+        let squeezed: String = line.split_whitespace().collect();
+        if ["(H,3", "(H,4", "(H,6"].iter().any(|p| squeezed.contains(p)) {
+            rules += 1;
+            assert!(squeezed.starts_with("r(H,") && squeezed.contains(",LeaveUntouched,"), "only left untouched: {line}");
+        }
+    }
+    assert_eq!(rules, 3, "PH6, PH3, PH4 each listed once");
+    let tx_path = table.lines().find(|l| l.contains("pub const TX_PATH_PINS")).expect("TX_PATH_PINS");
+    let squeezed: String = tx_path.split_whitespace().collect();
+    assert!(!["(H,3", "(H,4", "(H,6"].iter().any(|p| squeezed.contains(p)), "not judged by the TX path check: {tx_path}");
+    // safe.rs reads the input register once, in the TX path check, over txpath::PINS.
+    let safe = board_code("common/src/safe.rs");
+    assert_eq!(safe.matches(".idr()").count(), 1);
+    assert!(fn_body(&safe, "pubfntx_path_mismatch(").contains("for(port,pin,high)inPINS{"));
+    assert!(fn_body(&safe, "pubfntx_path_mismatch(").contains(".idr()"));
+    // fpga.rs: GPIOE only (its EXTI: line DRDY, 10).
+    let fpga = board_code("app/src/fpga.rs");
+    assert!(fpga.contains("constDRDY:usize=10;"));
+    for (i, _) in fpga.match_indices("set_line(") {
+        assert!(fpga[i..].starts_with("set_line(DRDY,"), "fpga.rs's EXTI line is DRDY's");
+    }
+    for (i, _) in fpga.match_indices(".idr()") {
+        let before = &fpga[..i];
+        assert!(before.ends_with("pac::GPIOE") || (before.ends_with("*b=g") && fn_body(&fpga, "pubfnread(").contains("letg=pac::GPIOE;")), "fpga.rs reads GPIOE only");
+    }
+}
+
+#[test]
+fn the_boot_stage_s_supply_fault_only_prints_reasserts_and_refreshes_before_any_flash_or_network_t_a3_59() {
+    // T-A3-59 (A3.5a; 0040): on a supply mismatch or time-out the boot stage stays in
+    // supply_fault: the line of A3.5a once per second (console::write_bytes, ten 100 ms waits),
+    // the safe state reasserted (CH394 RST# PB5 held low by its rule, never released here) and
+    // the watchdog refreshed; nothing else is called and it never returns. It is entered before
+    // the watchdog start, the store, the raw flash and the jump; the boot stage has no network.
+    let boot = board_code("boot/src/main.rs");
+    let body = fn_body(&boot, "fnsupply_fault(o:g7250_safety::supply::Outcome)->!");
+    let mut calls = Vec::new();
+    for (i, _) in body.match_indices('(') {
+        let name: String = body[..i].chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect();
+        if !name.is_empty() {
+            calls.push(name);
+        }
+    }
+    assert_eq!(calls, ["g7250_safety::supply::fault_line", "unwrap_or", "console::write_bytes", "console::wait_100ms", "safe::reassert", "wdg::refresh"], "{body}");
+    assert!(body.contains("loop{console::write_bytes(&line[..n]);for_in0..10{console::wait_100ms();safe::reassert();wdg::refresh();}}"), "once per second, forever: {body}");
+    assert!(!body.contains("return") && !body.contains("break"), "never leaves");
+    let main = fn_body(&boot, "fnmain()");
+    let fault = main.find("o=>supply_fault(o),").expect("the supply's fault");
+    for later in ["wdg::start();", "RawFlash::new(", "Store::open(", "jump(", "boot_check_handover("] {
+        let at = main.find(later).unwrap_or_else(|| panic!("{later} in main"));
+        assert!(fault < at, "{later} after the supply check");
+    }
+    let low = boot.to_ascii_lowercase();
+    for w in ["ch394", "spi6", "udp", "net::", "pb5"] {
+        assert!(!low.contains(w), "the boot stage names {w}");
+    }
+    let rules = std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap();
+    assert!(rules.contains("r(B, 5, DriveLow, \"CH394 RST# held"), "RST# low by the safe state");
+}
+
+#[test]
+fn no_key_and_no_fpga_transmit_enable_while_rf_off_is_owed_and_an_arm_reads_the_fault_t_a3_80() {
+    // T-A3-80 (e), (g) (A3.9a item 1c; A3.5): while RF off is owed (the fixture makes it fail),
+    // BoardRf::key refuses first, before any key step; the FPGA's transmit enable has one path,
+    // fpga_step(TxEnable) in key_step (a no-op in the emu-keys build), reached only from the key
+    // run BoardRf::key starts; RF off's own retry writes key_frame(false) only. The failure enters
+    // INTERNAL_ERROR (rf-off), and the arm context reads the fault (regmap.rs
+    // after_internal_error_every_arm_is_refused_in_fault_and_fault_clear_cannot_lift_it_t_a3_80).
+    let main_rs = board_code("app/src/main.rs");
+    let key = fn_body(&main_rs, "fnkey(&mutself,permit:&KeyPermit<'_>)->bool");
+    assert!(key.starts_with("{ifunkey_run(|u|u.pending()||u.rf_off_owed()){returnfalse;}"), "the refusal comes first: {key}");
+    let start = "run.start(&g7250_safety::keyseq::IN_FORCE,timing.as_ref(),&mutBoardSequence,";
+    assert_eq!(main_rs.matches(start).count(), 1, "one key run start");
+    assert!(key.contains(start));
+    assert_eq!(main_rs.matches("&mutBoardSequence").count(), 3, "the key run, the unkey run's start and its poll");
+    assert!(main_rs.contains("u.start(&mutBoardSequence,") && main_rs.contains("u.poll(&mutBoardSequence,"));
+    assert_eq!(main_rs.matches("fpga_step(FpgaStep::TxEnable)").count(), 1);
+    assert!(fn_body(&main_rs, "fnkey_step(").contains("fpga_step(FpgaStep::TxEnable)"));
+    assert!(fn_body(&main_rs, "fnfpga_step(").contains("FpgaStep::TxEnable=>rx::key_frame(true),"));
+    // (A string of main.rs names rx::key_frame(false) as well: the count is of true only.)
+    assert_eq!(main_rs.matches("rx::key_frame(true)").count(), 1, "one transmit-enable write");
+    assert!(fn_body(&main_rs, "fnrf_off(&mutself)->bool").contains("rx::key_frame(false)"));
+    // Every call of rx's key_frame (a whole-token `key_frame(` that is no method and no other
+    // definition) is main.rs's `rx::key_frame(`.
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        for (i, _) in code.match_indices("key_frame(") {
+            let before = &code[..i];
+            if before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.') || before.trim_end().ends_with("fn") {
+                continue;
+            }
+            assert!(path.ends_with("board/app/src/main.rs") && before.ends_with("rx::"), "{} calls key_frame: {code}", f.display());
+        }
+    }
+    let unkey = fn_body(&main_rs, "fnunkey(&mutself)");
+    assert!(unkey.contains("fault::raise_internal(g7250_safety::fault::internal::RF_OFF);"), "the failure enters INTERNAL_ERROR");
+    let p2 = board_code("app/src/p2.rs");
+    assert!(fn_body(&p2, "fnarm_ctx(").contains("in_fault:self.regs.faults.active(),"), "the arm reads the fault");
+}

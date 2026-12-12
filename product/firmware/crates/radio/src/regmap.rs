@@ -946,6 +946,119 @@ mod tests {
     }
 
     #[test]
+    fn a_fault_clear_leaves_the_arm_the_fault_dropped_disarmed_until_the_host_arms_again_t_a3_04() {
+        // T-A3-04 (A3.5 "Clearing": a clear does not re-arm; A3.2): armed, an SWR_REPEATED entry
+        // drops the arm with FAULT (6) as the board's fault entry does it (p2.rs sync_faults:
+        // tx.drop(Fault), regs.armed false). FAULT_CLEAR with the current code, the condition gone
+        // (unkeyed) and 10 s after the entry is accepted and clears the latch; TX_ARM_STATE still
+        // reads disarmed with drop reason 6, the token is the one the drop issued, and nothing in
+        // the answer is an armed state. Positive control: a TX_ARM with that token then arms.
+        use g7250_safety::fault::code::SWR_REPEATED;
+        let mut m = map();
+        m.tx_mode_class = 1;
+        m.watchdog_written = Some(true);
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = run(&mut m, &mut tx, true, &[(TX_ARM, v)]);
+        assert_eq!((a.pairs[0].0, a.pairs[0].1 & 0xF), (TX_ARM_STATE, 1), "armed first: {:?}", a.pairs);
+        // The fault entry.
+        m.faults.raise_counted(SWR_REPEATED, 1_000, 1);
+        assert!(tx.drop(tx::DropReason::Fault, &mut Rf), "armed: the drop is pushed");
+        m.armed = false;
+        let (token, dropped) = (tx.token(), tx.arm_state_reg());
+        assert_eq!((dropped & 0xF, dropped >> 16 & 0xFF), (0, tx::DropReason::Fault as u32));
+        // The clear: accepted, the latch empty.
+        let a = run_at(&mut m, &mut tx, true, &[(FAULT_CLEAR, SWR_REPEATED as u32)], 11_000);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert_eq!((m.read(SAFETY_STATE, &tx), m.read(FAULT_FLAGS, &tx)), (Some(0), Some(0)), "cleared");
+        assert!(m.fault_cleared.is_some(), "the board is told to clear its latch");
+        // Not re-armed: the state, the reason, the token as the drop left them.
+        assert!(!a.pairs.iter().any(|p| p.0 == TX_ARM_STATE && p.1 & 0xF != 0), "no armed state in the answer: {:?}", a.pairs);
+        assert_eq!((tx.state(), tx.arm_state_reg(), tx.token(), m.armed), (tx::ArmState::Disarmed, dropped, token, false), "a clear does not re-arm");
+        assert_eq!(m.read(TX_ARM_STATE, &tx), Some(dropped));
+        // Positive control: the host arms again with the token the drop issued.
+        let a = run_at(&mut m, &mut tx, true, &[(TX_ARM, token ^ tx::ARM_MAGIC)], 12_000);
+        assert_eq!((a.pairs[0].0, a.pairs[0].1 & 0xF), (TX_ARM_STATE, 1), "armed by the host: {:?}", a.pairs);
+    }
+
+    #[test]
+    fn after_a_watchdog_reset_tx_arm_state_reads_reset_not_fault_with_wdt_reset_at_start_entered_t_a3_38() {
+        // T-A3-38 (A1.9; Table A3-1 event 5; A3.5 "Entry"): the start after a processor watchdog
+        // reset. A new core (TxCore::new, as every start makes) reads disarmed with drop reason 5
+        // RESET; WDT_RESET_AT_START is entered (class 1), and the board's fault entry (p2.rs
+        // sync_faults: tx.drop(Fault)) finds the core disarmed: nothing pushed, the token kept,
+        // the drop reason still 5, not 6, while SAFETY_STATE reads 1 and FAULT_CODE 17. The
+        // FAULT_CLEAR changes it neither. Until the next drop (positive control): armed again, a
+        // fault entry then reads 6.
+        use g7250_safety::fault::code::{SWR_REPEATED, WDT_RESET_AT_START};
+        let mut m = map();
+        m.tx_mode_class = 1;
+        m.watchdog_written = Some(true);
+        let mut tx = TxCore::new(2, &measured_with_atu());
+        let token = tx.token();
+        m.faults.raise_counted(WDT_RESET_AT_START, 0, 1);
+        assert!(!tx.drop(tx::DropReason::Fault, &mut Rf), "disarmed: nothing to push");
+        let r = m.read(TX_ARM_STATE, &tx).unwrap();
+        assert_eq!((r & 0xF, r >> 16 & 0xFF), (0, tx::DropReason::Reset as u32), "RESET (5), not FAULT (6)");
+        assert_eq!(tx.token(), token, "no new token");
+        assert_eq!((m.read(SAFETY_STATE, &tx), m.read(FAULT_CODE, &tx), m.read(FAULT_CLASS, &tx)), (Some(1), Some(WDT_RESET_AT_START as u32), Some(1)));
+        // The clear, 10 s after the entry: the latch empty, the drop reason still 5.
+        let a = run_at(&mut m, &mut tx, true, &[(FAULT_CLEAR, WDT_RESET_AT_START as u32)], 10_000);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert_eq!(m.read(SAFETY_STATE, &tx), Some(0));
+        assert_eq!(m.read(TX_ARM_STATE, &tx).map(|r| r >> 16 & 0xFF), Some(tx::DropReason::Reset as u32));
+        // The next drop: armed, then a fault entry reads FAULT (6).
+        let a = run_at(&mut m, &mut tx, true, &[(TX_ARM, token ^ tx::ARM_MAGIC)], 10_001);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed: {:?}", a.pairs);
+        m.faults.raise_counted(SWR_REPEATED, 10_002, 1);
+        assert!(tx.drop(tx::DropReason::Fault, &mut Rf));
+        assert_eq!(m.read(TX_ARM_STATE, &tx).map(|r| r >> 16 & 0xFF), Some(tx::DropReason::Fault as u32), "until the next drop");
+    }
+
+    #[test]
+    fn after_internal_error_every_arm_is_refused_in_fault_and_fault_clear_cannot_lift_it_t_a3_80() {
+        // T-A3-80 (g) (A3.9a item 1c; A3.5): an RF off that fails enters INTERNAL_ERROR (19, class
+        // 2; main.rs BoardRf::unkey: fault::raise_internal(RF_OFF)). The arm context reads the
+        // latch as p2.rs arm_ctx does (in_fault: regs.faults.active()), so every TX_ARM is refused:
+        // TX_ARM_STATE disarmed with reject reason IN_FAULT (4); FAULT_CLEAR 19 is NOT_CLEARABLE
+        // (class 2), so the refusal holds at every later time. Positive control: the same arm with
+        // no fault arms.
+        use g7250_safety::fault::code::INTERNAL_ERROR;
+        let arm_then_clear = |faulted: bool| {
+            let mut m = map();
+            m.tx_mode_class = 1;
+            m.watchdog_written = Some(true);
+            if faulted {
+                m.faults.raise_at(INTERNAL_ERROR, 0);
+            }
+            let mut tx = TxCore::new(1, &measured_with_atu());
+            let (mut rf, mut path) = (Rf, KeyPath::new());
+            let mut send = |m: &mut RegMap, tx: &mut TxCore, p: &[Pair], now: u64| {
+                let arm = ArmContext { run: true, level1_active: true, in_fault: m.faults.active(), ..Default::default() };
+                let mut c = WriteCtx { from_owner: true, busy: false, tx, rf: &mut rf, arm, key: KeyContext::default(), path: &mut path, now };
+                m.handle(&packet(p), &mut c)
+            };
+            let mut seen = std::vec::Vec::new();
+            for now in [0, 1_000, 60_000, 600_000] {
+                let v = tx.token() ^ tx::ARM_MAGIC;
+                let a = send(&mut m, &mut tx, &[(TX_ARM, v)], now);
+                assert_eq!(a.pairs[0].0, TX_ARM_STATE);
+                seen.push((a.pairs[0].1 & 0xF, a.pairs[0].1 >> 8 & 0xFF, tx.state()));
+                if tx.state() != tx::ArmState::Disarmed {
+                    break;
+                }
+                let a = send(&mut m, &mut tx, &[(FAULT_CLEAR, INTERNAL_ERROR as u32)], now);
+                assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::NotClearable as u32), "at {now}");
+                assert_eq!((m.read(FAULT_CODE, &tx), m.read(FAULT_CLASS, &tx)), (Some(INTERNAL_ERROR as u32), Some(2)), "at {now}");
+            }
+            seen
+        };
+        let refused = (0, g7250_safety::tx::ArmReject::InFault as u32, tx::ArmState::Disarmed);
+        assert_eq!(arm_then_clear(true), [refused; 4], "refused throughout");
+        assert_eq!(arm_then_clear(false), [(1, 0, tx::ArmState::Armed)], "with no fault the same arm arms");
+    }
+
+    #[test]
     fn cap_request_from_anyone_gives_echo_and_whole_record_in_one_packet() {
         let mut m = map();
         let mut tx = TxCore::new(1, &MEASURED);

@@ -66,3 +66,34 @@ fn with_an_envelope_detector_am_carrier_and_pep_are_bounded_and_the_modulated_ca
     assert!(over(e, w(100_000, 25_001, 37_500), 100_000, ModeClass::Am), "carrier over 25 W");
     assert!(over(e, w(100_001, 25_000, 37_500), 100_000, ModeClass::Am), "PEP over L");
 }
+
+#[test]
+fn a_sensor_missing_from_the_first_sample_after_start_is_sensor_implausible_class_2_and_never_code_18_t_a3_65() {
+    // T-A3-65 (A3.5; 0089; Table A3-2 "Sensor plausibility", 0137): with the simulated
+    // calibration set's checks (PA temperature and supply listed, 50 ms) and tx bit 4 = 1, a
+    // sensor that gives no word from the very first sample after start (no earlier reading)
+    // is missing once its detection time has passed since that first sample: SENSOR_IMPLAUSIBLE
+    // (9), entered once. In the latch it is class 2 (not clearable), and code 18 is never
+    // entered. Positive control: the same start with words from the first sample stays quiet.
+    use crate::fault::code::{SELFTEST_FAILED, SENSOR_IMPLAUSIBLE};
+    let t0 = 1_000;
+    let none = |t| Sample { now_ms: t, tx_calibrated: true, ..Default::default() };
+    let mut l = sensors_only();
+    for t in t0..t0 + 50 {
+        assert_eq!(l.step(&none(t)), Outcome::default(), "{t}: within the detection time");
+    }
+    let o = l.step(&none(t0 + 50));
+    assert_eq!((o.fault, o.unkey), (Some(SENSOR_IMPLAUSIBLE), Some(id::SENSOR)), "missing at 50 ms after the first sample");
+    assert_eq!(l.step(&none(t0 + 51)), Outcome::default(), "entered once");
+    // Into the latch as the board enters a limit's fault.
+    let mut f = crate::fault::Faults::new();
+    assert!(f.raise_at(o.fault.unwrap(), t0 + 50));
+    assert!(!f.raise(SELFTEST_FAILED), "18 is never entered");
+    assert_eq!((f.first_code(), f.class(), f.flags()), (SENSOR_IMPLAUSIBLE as u32, 2, 1 << SENSOR_IMPLAUSIBLE));
+    assert_eq!(f.clear(SENSOR_IMPLAUSIBLE as u32, t0 + 600_000, |_| true), Err(crate::fault::ClearReject::NotClearable), "class 2");
+    // Positive control: words from the first sample, plausible and changing.
+    let mut l = sensors_only();
+    for t in t0..t0 + 1_000 {
+        assert_eq!(l.step(&raw(t, [0, 0, 1_000 + (t % 3) as u16, 2_000 + (t % 5) as u16, 0])).fault, None, "{t}");
+    }
+}

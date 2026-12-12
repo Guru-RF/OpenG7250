@@ -335,6 +335,36 @@ mod tests {
     }
 
     #[test]
+    fn a_session_end_empties_the_fifo_unkeyed_keyed_or_cw_keyed_t_a3_06() {
+        // T-A3-06 (A3.6 after every session end; B10.7: emptied at every session end and
+        // takeover). The board's session ends (p2.rs: the Ended event, enter_update,
+        // address_changed) call unkey() right after regmap::end_session (forbidden.rs, t_a3_06).
+        // Unkeyed with I&Q waiting (within its 25 ms), keyed with I&Q, and keyed by the CW keyer
+        // (all I&Q dropped): after it the FIFO holds nothing, no underflow, and it takes packets
+        // again unkeyed (the next session's).
+        let fill = |f: &mut DucFifo<20>| {
+            for s in 0..5 {
+                assert!(f.push(&pkt(s), 100), "{s}");
+            }
+        };
+        let mut unkeyed: DucFifo<20> = DucFifo::new();
+        fill(&mut unkeyed);
+        let mut keyed: DucFifo<20> = DucFifo::new();
+        keyed.key(100, true);
+        fill(&mut keyed);
+        let mut cw: DucFifo<20> = DucFifo::new();
+        cw.key(100, false);
+        assert!(!cw.push(&pkt(0), 100), "CW keyed: I&Q dropped");
+        for (name, mut f) in [("unkeyed", unkeyed), ("keyed", keyed), ("cw", cw)] {
+            assert!(name == "cw" || f.len_packets() == 5, "{name}: I&Q waiting before the end");
+            f.unkey();
+            assert_eq!((f.len_packets(), f.len_samples(), f.oldest_ms(), f.underflow_since()), (0, 0, None, None), "{name}: emptied");
+            assert!(f.push(&pkt(9), 110), "{name}: the next session's I&Q enters again");
+            assert_eq!(f.len_packets(), 1, "{name}");
+        }
+    }
+
+    #[test]
     fn underflow_starts_at_the_key_if_empty_or_when_it_runs_empty_and_ends_with_a_packet() {
         let mut f: DucFifo<20> = DucFifo::new();
         f.key(100, true);
