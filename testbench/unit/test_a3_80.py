@@ -99,7 +99,7 @@ class EmuKeys(unittest.TestCase):
         self.assertFalse(self.judge([x for x in ITEM_1C if x != STEP("deferred")]))
 
     def test_an_overflow_entry_fails(self):
-        self.assertFalse(self.judge(ITEM_1C + ["TEST emu-keys: 3 steps lost (queue full)"]))
+        self.assertFalse(self.judge(ITEM_1C + ["TEST emu-keys step: 3 more not logged (queue full)"]))
 
     def test_tokens(self):
         self.assertEqual(F.emu_keys_sequence(log(ITEM_1C))[:5],
@@ -179,6 +179,45 @@ class A0558f5bLog(unittest.TestCase):
         import inspect
         src = inspect.getsource(F.t_a3_80)
         self.assertLess(src.index("h.stop()"), src.index("read_log(c, n0 + 1"))
+
+
+class NoOpLines(unittest.TestCase):
+    """emu's rerun on a0558f5b with 2ec3ddd8 (12 Dec): every expected entry reported missing and 16 'overflow' tokens:
+    the build's FPGA no-op lines ('TEST emu-keys: <step> (simulated: ...)') were taken for the queue's overflow."""
+    NOOP = "TEST emu-keys: {} (simulated: a no-op step, the FPGA gate closed)"
+
+    def texts(self):
+        out = ["TEST emu-keys step: Rf", self.NOOP.format("SEND asserted"), self.NOOP.format("RF delay"),
+               self.NOOP.format("FPGA transmit enable on"), A0558f5bLog.CAMEL[0], self.NOOP.format("RF off")]
+        out += A0558f5bLog.CAMEL[1:]
+        out[6:6] = ["TEST emu-keys step: RfOff", "TEST emu-keys step: RfOffFailed"] * 30  # the retries before the rest
+        return out
+
+    def test_no_op_lines_are_expected_not_overflow(self):
+        seq = F.emu_keys_sequence(log(self.texts()))
+        self.assertEqual(sum(k.startswith("noop:") for k in seq), 4)
+        self.assertIn("noop:send-asserted", seq)
+        self.assertNotIn("overflow", seq)
+        ok, detail = F.emu_keys_order(seq)
+        self.assertTrue(ok, detail)
+
+    def test_the_tail_past_16_entries_is_judged_and_shown(self):
+        seq = F.emu_keys_sequence(log(self.texts()))
+        self.assertGreater(seq.index("step:pins-back"), 16)
+        self.assertIn("step:pins-back", F.emu_keys_order(seq)[1])
+
+    def test_a_real_overflow_still_fails(self):
+        texts = self.texts() + ["TEST emu-keys step: 12 more not logged (queue full)"]
+        seq = F.emu_keys_sequence(log(texts))
+        self.assertIn("overflow", seq)
+        self.assertNotIn("step:12-more-not-logged-(queue-full)", seq)
+        ok, detail = F.emu_keys_order(seq)
+        self.assertFalse(ok)
+        self.assertIn("an overflow entry", detail)
+
+    def test_another_emu_keys_line_neither_step_nor_overflow(self):
+        seq = F.emu_keys_sequence(log(["TEST emu-keys: identity 0x4737454d present"]))
+        self.assertEqual(seq, ["emu-keys?"])
 
 
 class ReadLogEnds(unittest.TestCase):

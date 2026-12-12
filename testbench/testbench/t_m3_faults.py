@@ -452,20 +452,30 @@ def step_name(name: str) -> str:
     """A step name as EMU_KEYS_UNKEY spells it: a0558f5b logs CamelCase ('RfOff', 'BiasSafe', 'TrBiasChainABack',
     fw-m3 12 Dec), the agreed list is kebab-case ('rf-off', ...); either form gives the same."""
     import re
-    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", name.strip()).lower().replace("_", "-")
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", name.strip())
+    return re.sub(r"[\s_]+", "-", name).lower()
 
 
 def emu_keys_sequence(entries: list) -> list[str]:
     """READ_LOG entries (seq, ms, text) as tokens in log order: 'step:NAME' for an emu-keys step, 'fault-19' for the
-    fault 19 entry, 'internal-error-rf-off' for the internal error naming rf-off, 'overflow' for an emu-keys entry
-    that is no step (the 16-entry queue's overflow); others left out."""
+    fault 19 entry, 'internal-error-rf-off' for the internal error naming rf-off; 'overflow' for the step queue's
+    overflow entry ('TEST emu-keys step: N more not logged (queue full)'); 'noop:NAME' for the build's FPGA no-op lines
+    ('TEST emu-keys: <step> (simulated: a no-op step, the FPGA gate closed)': three after step rf, one after the
+    unkey's first rf-off; fw-m3, 12 Dec), expected and not judged; 'emu-keys?' for any other emu-keys line; others
+    left out."""
     out = []
     for _, _, text in entries:
         low = text.lower()
         if EMU_KEYS_STEP.lower() in low:
-            out.append("step:" + step_name(text[low.index(EMU_KEYS_STEP.lower()) + len(EMU_KEYS_STEP):]))
-        elif "emu-keys" in low:
+            name = text[low.index(EMU_KEYS_STEP.lower()) + len(EMU_KEYS_STEP):]
+            out.append("overflow" if "more not logged" in name.lower() or "queue full" in low else "step:" + step_name(name))
+        elif "emu-keys" in low and "queue full" in low:
             out.append("overflow")
+        elif "emu-keys:" in low and "(simulated" in low:
+            name = text[low.index("emu-keys:") + len("emu-keys:"):low.index("(simulated")]
+            out.append("noop:" + step_name(name))
+        elif "emu-keys" in low:
+            out.append("emu-keys?")
         elif "internal error" in low and "rf-off" in low:
             out.append("internal-error-rf-off")
         elif "fault 19" in low:
@@ -480,8 +490,10 @@ def emu_keys_order(seq: list[str]) -> tuple[bool, str]:
     missing = [k for k in EMU_KEYS_UNKEY if k not in first]
     at = [first[k] for k in EMU_KEYS_UNKEY if k in first]
     ok = not missing and at == sorted(at) and "overflow" not in seq
+    shown = [k for k in seq if not k.startswith("noop:")]  # every entry read, past 16 (the unkey's tail included)
+    firsts = [f"{k} x{shown.count(k)}" if shown.count(k) > 1 else k for k in dict.fromkeys(shown)]
     return ok, (f"missing {missing}; " if missing else "") + ("an overflow entry; " if "overflow" in seq else "") + \
-        f"logged: {seq[:16]}"
+        f"logged ({len(seq)} entries, {len(seq) - len(shown)} FPGA no-op lines), in first-occurrence order: {firsts}"
 
 
 @test("T-A3-80", whole=True)
