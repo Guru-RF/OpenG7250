@@ -663,6 +663,28 @@ def flood_per(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1
     return [counts[id(c.s)] for c in socks]
 
 
+def port_open(c: Mgmt) -> bool:
+    """One IDENTIFY from this source answered (A1.4 retransmission, 500 ms apart up to 5 times): port 7251 open, not
+    inside the image's DHCP socket borrow (A1.11, at most 2 s; 0041)."""
+    return req_retransmit(c, "IDENTIFY") is not None
+
+
+def burst_per(ctx, socks: list[Mgmt], cmd: str, now, label: str) -> tuple[int, list[int]]:
+    """flood_per placed outside a borrow of port 7251: sent right after one request from the first source is
+    answered (port_open); a burst that met no reply at all is sent once more the same way (count 13b6051b: 200
+    datagrams from 10.99.0.20 all inside a 1.8 s borrow, each dropped 'no socket', the burst sent once). Returns
+    (the radio time just before the burst sent last, the replies per source)."""
+    for k in (1, 2):
+        if not port_open(socks[0]):
+            ctx.notes.append(f"{label}: no reply to IDENTIFY before the burst ({getattr(socks[0], 'why', '')})")
+        t = now()
+        per = flood_per(socks, cmd)
+        if sum(per) or k == 2:
+            return t, per
+        ctx.notes.append(f"{label}: the burst met no reply (port 7251 borrowed, A1.11?): sent once more")
+        radio_pause(1.1)
+
+
 def reply_peak(ctx, label: str, logged: bool, since_us: int, cap: int, n: int):
     """The most management replies sent (net.log, radio port 7251) in any 1 s from since_us on, against cap."""
     from .t_a2 import netlog_read
@@ -695,10 +717,9 @@ def outside_burst(ctx, logged: bool, now, cap: int, label: str) -> None:
         if not outside:
             ctx.part(f"{label}: no outside host entry binds")
             return
-        t = now()
-        per = flood_per(outside, "IDENTIFY")
-        n = sum(per)
         label = f"{label}: identification from {len(outside)} outside sources at 10 per second"
+        t, per = burst_per(ctx, outside, "IDENTIFY", now, label)
+        n = sum(per)
         ctx.notes.append(f"{label}: replies per source {per} (0133: at least 16 tracked, the rest share one window of "
                          "20 per second; the total cap decides which)")
         got = arrivals(netlog_read(ctx), hosts[idx].get("ip", ""), t) if logged else None
@@ -744,12 +765,12 @@ def t_a1_42(ctx):
             ctx.notes.append(f"{len(inside)} inside sources (the port range binds no more), not 200")
         if len(inside) < 10:
             raise Skip(f"only {len(inside)} inside sources: the 50 per second cap cannot be reached")
-        t = now()
-        n = flood(inside, "IDENTIFY")
+        t, per = burst_per(ctx, inside, "IDENTIFY", now, "inside identification")
+        n = sum(per)
         reply_peak(ctx, f"identification from {len(inside)} inside sources at 10 per second", logged, t, 50, n)
         radio_pause(1.1)
-        t = now()
-        n = flood(inside, "GET_STATS")
+        t, per = burst_per(ctx, inside, "GET_STATS", now, "inside GET_STATS")
+        n = sum(per)
         reply_peak(ctx, f"GET_STATS from {len(inside)} inside sources at 10 per second (all replies)", logged, t, 100, n)
         radio_pause(1.1)
     finally:

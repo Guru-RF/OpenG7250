@@ -35,7 +35,7 @@ class Phases(unittest.TestCase):
             caps.append(cap)
             ctx.check(label, True, "")
         with mock.patch.object(M, "open_sources", lambda ctx, idx, most: [mock.Mock() for _ in range(most)]), \
-                mock.patch.object(M, "flood", lambda socks, cmd: 0), \
+                mock.patch.object(M, "flood", lambda socks, cmd: 0), mock.patch.object(M, "port_open", lambda c: True), \
                 mock.patch.object(M, "flood_per", lambda socks, cmd: [0] * len(socks)), mock.patch.object(M, "reply_peak", peak), \
                 mock.patch.object(M, "cap_drops", lambda ctx: next(drops)), mock.patch.object(M, "radio_pause", lambda s: None), \
                 mock.patch.object(M, "secret_of", lambda ctx: b"s"), mock.patch.object(t_a2, "netlog_start", lambda ctx: False), \
@@ -69,6 +69,65 @@ class Phases(unittest.TestCase):
         ctx, caps, calls = self.go(fixtures=())
         self.assertEqual((caps, calls), ([50, 100], []))
         self.assertTrue(any("needs net.outside" in p for p in ctx.parts))
+
+
+class BorrowPlacement(unittest.TestCase):
+    """Count of 13b6051b: the outside burst sent once, all of it inside the image's DHCP socket borrow (port 7251
+    closed 1.8 s, A1.11), so every datagram was dropped and the row skipped. Now each burst waits for one answered
+    IDENTIFY from its first source, and a burst that met no reply is sent once more."""
+
+    def go(self, replies, ready=(True, True)):
+        from unittest import mock
+        from testbench import core
+        ctx = core.Ctx({"kind": "emulator", "fixtures": []})
+        seq, ready, clock = [], list(ready), iter(range(100, 1000, 100))
+        replies = list(replies)
+
+        def opened(c):
+            seq.append("port_open")
+            return ready.pop(0)
+
+        def flood_per(socks, cmd):
+            seq.append(cmd)
+            return replies.pop(0)
+        socks = [mock.Mock(why="no reply"), mock.Mock()]
+        with mock.patch.object(M, "port_open", opened), mock.patch.object(M, "flood_per", flood_per), \
+                mock.patch.object(M, "radio_pause", lambda s: seq.append("pause")):
+            t, per = M.burst_per(ctx, socks, "IDENTIFY", lambda: next(clock), "outside")
+        return ctx, seq, t, per
+
+    def test_burst_follows_an_answered_request(self):
+        ctx, seq, t, per = self.go([[10, 10]])
+        self.assertEqual((seq, t, per), (["port_open", "IDENTIFY"], 100, [10, 10]))
+        self.assertEqual(ctx.notes, [])
+
+    def test_a_burst_that_met_no_reply_is_sent_once_more(self):
+        ctx, seq, t, per = self.go([[0, 0], [10, 0]])
+        self.assertEqual(seq, ["port_open", "IDENTIFY", "pause", "port_open", "IDENTIFY"])
+        self.assertEqual((t, per), (200, [10, 0]))  # judged from the second burst's start
+        self.assertTrue(any("sent once more" in n for n in ctx.notes))
+
+    def test_twice_no_reply_returns_the_second(self):
+        ctx, seq, t, per = self.go([[0, 0], [0, 0]], ready=(False, True))
+        self.assertEqual(seq.count("IDENTIFY"), 2)
+        self.assertEqual((t, per), (200, [0, 0]))
+        self.assertTrue(any("no reply to IDENTIFY before the burst (no reply)" in n for n in ctx.notes))
+
+    def test_outside_phase_judges_the_resent_burst(self):
+        from unittest import mock
+        from testbench import core, t_a2
+        ctx = core.Ctx({"kind": "emulator", "fixtures": ["net.outside"],
+                        "hosts": [{"ip": "10.0.0.2", "in_subnet": True}, {"ip": "10.99.0.20", "in_subnet": False}]})
+        bursts, peaks = iter([[0] * 20, [1] * 10 + [0] * 10]), []
+        with mock.patch.object(M, "open_sources", lambda ctx, idx, most: [mock.Mock() for _ in range(most)]), \
+                mock.patch.object(M, "port_open", lambda c: True), \
+                mock.patch.object(M, "flood_per", lambda socks, cmd: next(bursts)), \
+                mock.patch.object(M, "radio_pause", lambda s: None), \
+                mock.patch.object(t_a2, "netlog_read", lambda ctx: []), \
+                mock.patch.object(M, "reply_peak", lambda ctx, label, logged, t, cap, n: peaks.append((t, cap, n))):
+            M.outside_burst(ctx, False, iter([5, 7]).__next__, 10, "outside the subnet")
+        self.assertEqual(peaks, [(7, 10, 10)])
+        self.assertFalse(ctx.parts)
 
 
 if __name__ == "__main__":
