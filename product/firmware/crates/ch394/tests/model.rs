@@ -165,6 +165,8 @@ struct Lazy {
     dev: Dev,
     open: Option<(Vec<u8>, Vec<u8>)>,
     started: usize,
+    /// The data's transfer fails: nothing of it reaches the chip.
+    fail: bool,
 }
 
 impl ErrorType for Lazy {
@@ -187,6 +189,9 @@ impl DeferredWrite for Lazy {
     }
     fn finish_write(&mut self) -> Result<(), E> {
         if let Some((h, d)) = self.open.take() {
+            if self.fail {
+                return Err(E);
+            }
             self.dev.transaction(&mut [Operation::Write(&h), Operation::Write(&d)])?;
         }
         Ok(())
@@ -194,7 +199,29 @@ impl DeferredWrite for Lazy {
 }
 
 fn lazy() -> Ch394<Lazy> {
-    Ch394::new(Lazy { dev: Dev(Chip::new()), open: None, started: 0 })
+    Ch394::new(Lazy { dev: Dev(Chip::new()), open: None, started: 0, fail: false })
+}
+
+#[test]
+fn a_deferred_send_whose_transfer_fails_is_lost_and_counted_and_the_next_access_goes_ahead() {
+    // fw-m2's E1, E2 and T1 on 7055069e: the datagram is not sent (no TX_WR, no SEND), it counts
+    // in lost and failed_deferred, and the access that completes it goes ahead (Ok), not failed
+    // by the earlier transfer.
+    let mut c = Ch394::new(Lazy { dev: Dev(Chip::new()), open: None, started: 0, fail: true });
+    c.udp_send_deferred(5, [192, 168, 1, 5], 1035, &[8; 100]).unwrap();
+    assert_eq!(c.probe().unwrap(), 0x04, "the next access goes ahead");
+    assert_eq!((c.lost[5], c.failed_deferred[5], c.sends[5]), (1, 1, 0));
+    let mut l = c.release();
+    assert!(l.dev.0.sent.is_empty(), "nothing sent");
+    assert_eq!(&l.dev.0.sreg[5][0x24..0x26], &[0, 0], "TX_WR not moved");
+    // The device works again: the next datagram goes out whole.
+    l.fail = false;
+    l.open = None;
+    let mut c = Ch394::new(l);
+    c.udp_send_deferred(5, [192, 168, 1, 5], 1035, &[9; 100]).unwrap();
+    c.complete().unwrap();
+    assert_eq!(c.sends[5], 1);
+    assert_eq!(c.release().dev.0.sent, vec![(5, [192, 168, 1, 5], 1035, vec![9; 100])]);
 }
 
 #[test]

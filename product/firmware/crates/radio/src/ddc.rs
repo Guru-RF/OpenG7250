@@ -273,6 +273,17 @@ impl Ddc0 {
         self.lost_packets = self.lost_packets.saturating_add(samples.div_ceil(SAMPLES) as u64);
     }
 
+    /// `n` packets that went to the send as sent, with their numbers, and were lost after it (a
+    /// deferred data transfer to the CH394 that failed: Ch394::failed_deferred): counted as a
+    /// packet `send` refused is, in rx_lost and byte 30 bit [0], their numbers the gap (B11.7;
+    /// fw-m2's E2 on 7055069e).
+    pub fn sent_packets_lost(&mut self, n: u32) {
+        if n != 0 {
+            self.lost_packets = self.lost_packets.saturating_add(n as u64);
+            self.overrun = true;
+        }
+    }
+
     /// Table M-6 `rx_lost` (decision 0130): the packets an unintended loss took out of the
     /// sequence numbers since power-on (see `lost_packets`). Kept over a stop, a session end and a counter restart (B2.7 resets only the
     /// sequence number); 0 at every start, as the other counters of the table.
@@ -2113,6 +2124,19 @@ mod tests {
             assert_eq!(s24(&out[0][16..19]), first, "({k}, {lost}): nothing of the dropped packet, nothing lost");
             assert_eq!(d.rx_lost(), skipped as u64, "({k}, {lost}): Table M-6 rx_lost counts the skip (0130)");
         }
+    }
+
+    #[test]
+    fn packets_lost_after_their_send_count_in_rx_lost_and_byte_30_bit_0_fw_m2_e2() {
+        // A deferred data transfer to the CH394 that failed (Ch394::failed_deferred): the
+        // packets used their numbers, so the gap is theirs; counted as a refused send is.
+        let mut d = Ddc0::new();
+        d.sent_packets_lost(0);
+        assert_eq!((d.rx_lost(), d.take_overrun()), (0, false), "none: nothing counted");
+        d.sent_packets_lost(2);
+        assert_eq!(d.rx_lost(), 2);
+        assert!(d.take_overrun(), "byte 30 bit [0] in the next status packet");
+        assert!(!d.take_overrun(), "taken once");
     }
 
     #[test]

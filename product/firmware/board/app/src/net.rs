@@ -257,7 +257,17 @@ pub struct CsDevice<'d> {
     cs: Output<'d>,
     /// A write's BDMA transfer left going out ([`g7250_ch394::DeferredWrite`]): its future in
     /// [`DEFERRED`], polled and dropped through these. The chip select stays low until it ends.
+    /// That future holds `&mut bus` with its lifetime erased, so while this is Some the
+    /// CsDevice must not move or drop: it lives in the net task's Ch394 for the whole run (never
+    /// moved after the first send), and Drop finishes the transfer first (fw-m2's I1).
     deferred: Option<Deferred>,
+}
+
+impl Drop for CsDevice<'_> {
+    fn drop(&mut self) {
+        // The kept future borrows the bus: it ends before the bus goes (fw-m2's I1).
+        let _ = g7250_ch394::DeferredWrite::finish_write(self);
+    }
 }
 
 /// How to poll and drop the future in [`DEFERRED`] (its type is erased there).
@@ -1594,6 +1604,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     if chip.rx_pending(0xFF).map_or(true, |m| m == 0) {
                         crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                         let due = embassy_time::Instant::now() + embassy_time::Duration::from_millis(2);
+                        // No datagram's SEND waits over the sleep with its data still going in
+                        // and the chip select low (fw-m2's D1 on 7055069e).
+                        let _ = chip.complete();
                         let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(due), crate::fault::WAKE.wait()).await;
                         woke = Instant::now();
                         p2.hp_gap.restart(woke.as_micros(), p2.session.running());
@@ -1943,6 +1956,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // (fw-m2's K2; B10.5's key latency).
                     let due = crate::key_due_ms().map_or(due, |t| due.min(t.max(now + 1)));
                     crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
+                    // As before the sleep above (fw-m2's D1).
+                    let _ = chip.complete();
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
                     // An arrival on 1027 would have ended this sleep (INT#): it is no stretch

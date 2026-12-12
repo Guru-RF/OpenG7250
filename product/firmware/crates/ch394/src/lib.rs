@@ -214,11 +214,15 @@ pub struct Ch394<S> {
     /// SENDs issued per socket (wrapping): a caller that watches a socket's last SEND tells a
     /// new one from the same one still under way (fw-m2's B2 on fb569f9d).
     pub sends: [u32; SOCKETS as usize],
+    /// Datagrams [`Ch394::udp_send_deferred`] accepted whose data's transfer then failed: never
+    /// sent (no TX_WR, no SEND), also counted in `lost`. The caller that took the accept as a
+    /// send reads this to count the loss as its own (the DDC0 path: B11.7; fw-m2's E2).
+    pub failed_deferred: [u32; SOCKETS as usize],
 }
 
 impl<S: DeferredWrite> Ch394<S> {
     pub fn new(spi: S) -> Self {
-        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize] }
+        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize], failed_deferred: [0; SOCKETS as usize] }
     }
 
     /// The software reset, MODE bit 7 ([HIS] HIS 40: CH394DS1 V1.2 §7.1.1), for a chip that does
@@ -263,12 +267,15 @@ impl<S: DeferredWrite> Ch394<S> {
     /// data, then TX_WR and SEND, in the order of a plain [`Ch394::udp_send`]. Every access to
     /// the chip does this first, so no register is read or written while the data is still going
     /// in; the caller may also call it before it sleeps. If the data's transfer failed, the
-    /// datagram is not sent and is counted in `lost`.
+    /// datagram is not sent (no TX_WR, no SEND) and is counted in `lost` and `failed_deferred`,
+    /// and Ok is returned: the access that came here goes ahead, not failed by an earlier
+    /// datagram's transfer (fw-m2's E1; a soft reset then still runs).
     pub fn complete(&mut self) -> Result<(), Error<S::Error>> {
         let Some((n, wr)) = self.deferred.take() else { return Ok(()) };
-        if let Err(e) = self.spi.finish_write() {
+        if self.spi.finish_write().is_err() {
             self.lost[n as usize] = self.lost[n as usize].saturating_add(1);
-            return Err(Error::Spi(e));
+            self.failed_deferred[n as usize] = self.failed_deferred[n as usize].wrapping_add(1);
+            return Ok(());
         }
         self.write(bsb::sock_reg(n), sock::TX_WR, &wr.to_be_bytes())?;
         self.command(n, sock::CR_SEND)?;
