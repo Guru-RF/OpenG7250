@@ -203,7 +203,7 @@ pub struct RecordCal {
     pub coupler: u32,
 }
 
-fn be32(v: &[u8], at: usize) -> u32 {
+const fn be32(v: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]])
 }
 
@@ -316,33 +316,38 @@ pub const T_MAX_MC: i32 = 200_000;
 
 impl PPwr2 {
     /// Decode and check a P-PWR-2 value (Table P-1 (formerly P-3)): 60 bytes and the order rules.
-    pub fn decode(v: &[u8]) -> Result<Self, Bad> {
+    /// A const fn, so the record's 50 MHz entry is computed from a decoded value only (fw-m2's
+    /// N1 on a7fec969: a 60-byte value that does not decode gives no P50).
+    pub const fn decode(v: &[u8]) -> Result<Self, Bad> {
         if v.len() != 60 {
             return Err(Bad);
         }
-        let u = |i: usize| be32(v, i);
-        let t = |i: usize| be32(v, i) as i32;
         let p = PPwr2 {
-            s1_x1000: u(0),
-            s2_x1000: u(4),
-            p_min_mw: u(8),
-            t_mc: [t(12), t(16), t(20), t(24)],
-            hyst_mc: u(28),
-            uv_unkey_mv: u(32),
-            uv_reduce_mv: u(36),
-            ov_mv: u(40),
-            p_swr_mw: u(44),
-            p_temp_mw: u(48),
-            p_ssb_mean_mw: u(52),
-            max_50mhz_mw: u(56),
+            s1_x1000: be32(v, 0),
+            s2_x1000: be32(v, 4),
+            p_min_mw: be32(v, 8),
+            t_mc: [be32(v, 12) as i32, be32(v, 16) as i32, be32(v, 20) as i32, be32(v, 24) as i32],
+            hyst_mc: be32(v, 28),
+            uv_unkey_mv: be32(v, 32),
+            uv_reduce_mv: be32(v, 36),
+            ov_mv: be32(v, 40),
+            p_swr_mw: be32(v, 44),
+            p_temp_mw: be32(v, 48),
+            p_ssb_mean_mw: be32(v, 52),
+            max_50mhz_mw: be32(v, 56),
         };
         let [t1, t2, t3, t4] = p.t_mc;
         // Plausible temperatures, and a hysteresis below the smallest step (T2 - T1), so that no
         // threshold minus the hysteresis can overflow (fw review L5).
-        let plausible = |t: i32| (T_MIN_MC..=T_MAX_MC).contains(&t);
+        const fn plausible(t: i32) -> bool {
+            t >= T_MIN_MC && t <= T_MAX_MC
+        }
         let ok = p.s1_x1000 > 1000
             && p.s2_x1000 > p.s1_x1000
-            && p.t_mc.iter().all(|&t| plausible(t))
+            && plausible(t1)
+            && plausible(t2)
+            && plausible(t3)
+            && plausible(t4)
             && t2 > t1
             && t3 > t2
             && t4 > t3

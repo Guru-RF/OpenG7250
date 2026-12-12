@@ -7,15 +7,25 @@
 pub const LEN: usize = 0xCF;
 
 /// The 50 MHz maximum power P50, 0.1 W: the build's P-PWR-2 (its maximum power at 50 MHz, bytes
-/// 56 to 59, mW; 0079), 0 while the build holds none (a release: 0 W until P-PWR-2 is set by a
+/// 56 to 59, mW; 0079), from a value that decodes; 0 while the build holds none (a release: 0 W until P-PWR-2 is set by a
 /// spec change, 0079, 0128). The emulator keying build holds the simulated 90 W.
-const P50: u16 = match crate::calset::values::BUILD_P_PWR_2 {
-    Some(v) if v.len() == 60 => {
-        let mw = u32::from_be_bytes([v[56], v[57], v[58], v[59]]) / 100;
-        if mw > u16::MAX as u32 { u16::MAX } else { mw as u16 }
+const P50: u16 = p50_of(crate::calset::values::BUILD_P_PWR_2);
+
+/// P50 in 0.1 W of a build's P-PWR-2: only from a value that decodes as a whole
+/// (PPwr2::decode, const; fw-m2's N1 on a7fec969), as the other rows of the build's P-PWR-2; one
+/// that does not, or none, leaves 50 MHz at 0 W.
+const fn p50_of(v: Option<&[u8]>) -> u16 {
+    match v {
+        Some(v) => match crate::calset::PPwr2::decode(v) {
+            Ok(p) => {
+                let mw = p.max_50mhz_mw / 100;
+                if mw > u16::MAX as u32 { u16::MAX } else { mw as u16 }
+            }
+            Err(_) => 0,
+        },
+        None => 0,
     }
-    _ => 0,
-};
+}
 /// The 50 MHz entry's AM field (0087 (a)): the AM carrier limit there, 25 W, or P50 / 4 if that
 /// is lower, so 100 % modulation stays within P50 PEP (90 W: 22.5 W); 0 with P50 at 0.
 const AM50: u16 = if P50 / 4 < 250 { P50 / 4 } else { 250 };
@@ -400,6 +410,17 @@ mod tests {
             // A release: 0 W until P-PWR-2 (0079).
             None => assert_eq!((entry.2, entry.3), (0, 0)),
         }
+        // fw-m2's N1: only a value that decodes gives P50; a 60-byte value that does not (here
+        // all zero: S1 not above 1.0), or none, leaves 50 MHz at 0 W.
+        let mut good = [0u8; 60];
+        for (i, x) in [2_000u32, 3_000, 1_000, 50_000, 60_000, 70_000, 80_000, 5_000, 10_500, 11_730, 15_870, 50_000, 50_000, 25_000, 90_000].iter().enumerate() {
+            good[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
+        }
+        assert_eq!(p50_of(Some(&good)), 900);
+        let mut bad = good;
+        bad[0..4].copy_from_slice(&0u32.to_be_bytes());
+        assert!(crate::calset::PPwr2::decode(&bad).is_err());
+        assert_eq!((p50_of(Some(&bad)), p50_of(Some(&[0; 60])), p50_of(None)), (0, 0, 0));
         // The AM rule on its own: 25 W, or P50 / 4 if lower.
         for (p50, am) in [(0u16, 0u16), (400, 100), (900, 225), (1000, 250), (2000, 250)] {
             assert_eq!(if p50 / 4 < 250 { p50 / 4 } else { 250 }, am, "{p50}");
