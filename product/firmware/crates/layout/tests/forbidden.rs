@@ -1372,11 +1372,11 @@ fn one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2() {
     }
     assert_eq!(config_writes, 1, "one 0x01 write, rx.rs's");
     let rx: String = std::fs::read_to_string(firmware_root().join("board/app/src/rx.rs")).unwrap().split_whitespace().collect();
-    assert!(rx.contains("CONFIG.lock(|c|{letmutb=c.get();letSome(f)=b.receive(self.permit,self.cal,w.ksps,w.word)else{returnfalse};letok=write_config(self.permit,&f);ifok{c.set(b);}ok})"), "rx.rs's frame comes from the builder, which takes it only once written (K2)");
+    assert!(rx.contains("CONFIG.lock(|c|{letmutb=c.get();letSome(f)=b.receive(self.permit,self.cal,w.ksps,w.word)else{returnfalse};letok=write_config(self.permit,&f);ifok{b.off_written();c.set(b);}ok})"), "rx.rs's frame comes from the builder, which takes it only once written (K2); on the bus while RF off is owed it is the RF off (F1)");
     // I2's second rule: a key step's 0x01 write goes through the builder too, with the DDC0
     // reader paused around it (keyseq::write_key_frame, host-tested), and needs the bus permit.
     assert!(rx.contains("pubfnkey_frame(tx_on:bool)->bool{letSome(permit)=g7250_safety::fpga_gate::permit()else{returnfalse};"), "key_frame needs the permit");
-    assert!(rx.contains("letok=g7250_safety::keyseq::write_key_frame(&mutKeyBus{permit:&permit},frame);ifok{c.set(b);}ok})"), "key_frame writes with the reader paused, and the builder takes the change only once written (K2)");
+    assert!(rx.contains("letok=g7250_safety::keyseq::write_key_frame(&mutKeyBus{permit:&permit},frame);ifok{b.off_written();}ifok||!tx_on{c.set(b);}ok})"), "key_frame writes with the reader paused; a key's change is taken only once written (K2), RF off's owed state always, so no later frame carries the bits again (F1)");
     assert_eq!(rx.matches("write_config(").count(), 3, "one definition, the receive write and the key step's write");
     let frame: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/rx_frame.rs")).unwrap().split_whitespace().collect();
     assert!(frame.contains("pub(crate)fnconfig_frame("), "config_frame stays crate-private");

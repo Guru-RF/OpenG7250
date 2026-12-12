@@ -154,29 +154,52 @@ pub enum TxRefused {
 /// board writes comes from here, so a retune while keyed keeps the transmit bits, and RF off (the
 /// bits off) keeps the receive tuning. The overlay is refused while the HIS gives no bits
 /// (today), so the frame is the receive frame alone.
+///
+/// RF off (A3.9a item 1c; fw-m2's F1 on a7fec969): from [`ConfigFrame::tx_disable`] on, every frame
+/// it gives carries the transmit bits off, a DDC0 retune or rate frame included (a free retry of
+/// RF off), until a frame with them off is on the bus ([`ConfigFrame::off_written`]); only then
+/// does it stop holding that the FPGA may have them ([`ConfigFrame::tx_on`]). So the transmit bits
+/// reach a frame only between a `tx_enable` and the next `tx_disable`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConfigFrame {
     rx: Option<[u8; 24]>,
     tx: Option<u8>,
+    /// RF off asked for and not yet on the bus: frames carry the bits off.
+    off_owed: bool,
 }
 
 impl ConfigFrame {
     pub const fn new() -> Self {
-        Self { rx: None, tx: None }
+        Self { rx: None, tx: None, off_owed: false }
     }
 
-    /// The frame to write now: the receive frame, with the transmit bits while they are on.
+    /// The frame to write now: the receive frame, with the transmit bits while they are on and
+    /// no RF off is owed.
     pub fn frame(&self) -> Option<[u8; 24]> {
         let mut f = self.rx?;
-        if let Some(bits) = self.tx {
+        if let (Some(bits), false) = (self.tx, self.off_owed) {
             f[0] |= bits;
         }
         Some(f)
     }
 
-    /// Whether the transmit bits are on.
+    /// Whether the FPGA may hold the transmit bits: set by a key, until a frame with them off is
+    /// on the bus.
     pub fn tx_on(&self) -> bool {
         self.tx.is_some()
+    }
+
+    /// Whether RF off is owed: asked for, its frame not yet on the bus.
+    pub fn off_owed(&self) -> bool {
+        self.off_owed
+    }
+
+    /// A frame of this builder is on the bus: if RF off was owed, its frame (every frame carries
+    /// the bits off then) has reached the FPGA, so the bits are off.
+    pub fn off_written(&mut self) {
+        if self.off_owed {
+            (self.tx, self.off_owed) = (None, false);
+        }
     }
 
     /// A new receive setting (DDC0 at `ksps`, tuned by `word`): the frame to write, the transmit
@@ -184,7 +207,7 @@ impl ConfigFrame {
     /// or if the transmit bits are on and the new receive frame already sets one of them.
     pub fn receive(&mut self, permit: &BusPermit, cal: &RxCal, ksps: u16, word: u32) -> Option<[u8; 24]> {
         let f = config_frame(permit, cal, ksps, word)?;
-        if let Some(bits) = self.tx
+        if let (Some(bits), false) = (self.tx, self.off_owed)
             && f[0] & bits != 0
         {
             return None;
@@ -204,14 +227,18 @@ impl ConfigFrame {
         if rx[0] & bits != 0 {
             return Err(TxRefused::AlreadySetInReceive);
         }
-        self.tx = Some(bits);
+        (self.tx, self.off_owed) = (Some(bits), false);
         Ok(self.frame().unwrap_or(rx))
     }
 
     /// The transmit enable off (RF off, `UnkeyStep::RfOff`): the receive frame alone, or `None`
-    /// if none was built (then the FPGA never had the bits from here either).
+    /// if none was built (then the FPGA never had the bits from here either). RF off is owed from
+    /// here until [`ConfigFrame::off_written`]: the caller keeps this state even when its write
+    /// fails, so no later frame carries the bits again.
     pub fn tx_disable(&mut self, _permit: &BusPermit) -> Option<[u8; 24]> {
-        self.tx = None;
+        if self.tx.is_some() {
+            self.off_owed = true;
+        }
         self.frame()
     }
 }
@@ -332,6 +359,8 @@ mod tests {
         assert_eq!(&tx2[1..5], &[0x33, 0x33, 0x44, 0x44]);
         // RF off: the receive frame of the word in force, the bits gone.
         assert_eq!(b.tx_disable(&p).unwrap(), config_frame(&p, &c, 96, 0x3333_4444).unwrap());
+        assert!(b.tx_on() && b.off_owed(), "until the RF off frame is on the bus (F1)");
+        b.off_written();
         assert!(!b.tx_on());
     }
 
@@ -351,5 +380,69 @@ mod tests {
         // A rate without a frame changes nothing either.
         assert_eq!(b.receive(&p, &c, 48, 9), None);
         assert_eq!(b.frame(), Some(rx));
+    }
+
+    #[test]
+    fn after_rf_off_no_frame_carries_the_transmit_bits_a_retune_retries_it_and_only_a_written_frame_ends_it_f1() {
+        // fw-m2's F1 on a7fec969 (A3.9a item 1c): a failed RF off keeps the FPGA's bits assumed on,
+        // but a DDC0 retune frame written while RF off is owed carries them off.
+        let p = BusPermit::for_test();
+        let c = cal_96();
+        let mut b = ConfigFrame::new();
+        let rx = b.receive(&p, &c, 96, 7).unwrap();
+        assert_eq!(rx[0] & 0x01, 0);
+        assert_eq!(b.tx_enable(&p, TX).unwrap()[0] & 0x01, 0x01, "keyed: the bits on");
+        assert_eq!(b.receive(&p, &c, 96, 8).unwrap()[0] & 0x01, 0x01, "a retune while keyed keeps them");
+        // RF off asked for; its write fails (the board keeps the state anyway).
+        assert_eq!(b.tx_disable(&p).unwrap()[0] & 0x01, 0);
+        assert!(b.tx_on() && b.off_owed(), "the FPGA may still hold the bits");
+        // Retunes while owed: their frames carry the bits off.
+        assert_eq!(b.receive(&p, &c, 96, 9).unwrap()[0] & 0x01, 0, "a retune is a free retry of RF off");
+        assert_eq!(b.receive(&p, &c, 96, 10).unwrap()[0] & 0x01, 0);
+        assert_eq!(b.frame().unwrap()[0] & 0x01, 0);
+        // One of them on the bus: the bits are off, nothing owed.
+        b.off_written();
+        assert!(!b.tx_on() && !b.off_owed());
+        assert_eq!(b.receive(&p, &c, 96, 11).unwrap()[0] & 0x01, 0);
+        // A new key sets them again; off_written without an owed RF off changes nothing.
+        b.tx_enable(&p, TX).unwrap();
+        b.off_written();
+        assert!(b.tx_on());
+        assert_eq!(b.frame().unwrap()[0] & 0x01, 0x01);
+        // tx_disable with nothing on owes nothing.
+        let mut q = ConfigFrame::new();
+        q.receive(&p, &c, 96, 1).unwrap();
+        q.tx_disable(&p);
+        assert!(!q.off_owed());
+    }
+
+    #[test]
+    fn the_transmit_bits_reach_a_frame_only_between_a_tx_enable_and_the_next_tx_disable_f1() {
+        // Every sequence of six builder steps: a frame carries the bits exactly when the last of
+        // tx_enable and tx_disable was tx_enable.
+        let p = BusPermit::for_test();
+        let c = cal_96();
+        for seq in 0u32..(1 << 12) {
+            let mut b = ConfigFrame::new();
+            b.receive(&p, &c, 96, 1).unwrap();
+            let mut enabled = false;
+            for k in 0..6 {
+                match seq >> (2 * k) & 3 {
+                    0 => {
+                        b.tx_enable(&p, TX).unwrap();
+                        enabled = true;
+                    }
+                    1 => {
+                        b.tx_disable(&p);
+                        enabled = false;
+                    }
+                    2 => {
+                        b.receive(&p, &c, 96, k as u32);
+                    }
+                    _ => b.off_written(),
+                }
+                assert_eq!(b.frame().unwrap()[0] & 0x01 != 0, enabled, "{seq:#x} step {k}");
+            }
+        }
     }
 }
