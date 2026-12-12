@@ -63,7 +63,8 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   and one per packet at 48 kS/s (ddc::DrdyWatch). A late service counts the grid's edges, never
   fewer than B11.7's estimate from the time (spec d0d7f63). After a reader start, and after a
   loss of 64 edges or more, the next 64 services (1.3 ms) find the grid without a block taken:
-  skipped at a start, counted in the loss after a long one (fw-m2's review).
+  skipped at a start; after a long loss lost too, and counted at the warm-up's last service by
+  the span since the loss, never fewer than its edges or d0d7f63's estimate (fw-m2's reviews).
 
 - The ADC1 metering inputs read into the High Priority status packet, which is built and tested
   per byte (B9.2, B9.3, Table B9-1; 3714097, 4b65ea1). The status rates of B9.4 (d6c40ad).
