@@ -1826,4 +1826,8 @@ fn the_crest_factors_per_sample_work_runs_outside_the_duc_fifos_critical_section
     let get = fn_body(&tel, "pubfnfwd_window<R>(");
     assert!(get.contains("FWD_WIN.lock(") && !get.contains("free("), "{get}");
     assert!(fn_body(&tel, "pubfnlimits_step(").contains("ifkeyed{w.window(now)}else{None}"), "the walk only while keyed");
+    // fw-m2's K1: the keyed edge before the reading and the window, in the same step.
+    let step = fn_body(&tel, "pubfnlimits_step(");
+    let (edge, walk) = (step.find("w.track_key(keyed,now);").expect("the edge in limits_step"), step.find("w.window(now)").unwrap());
+    assert!(edge < walk, "the edge before the window");
 }

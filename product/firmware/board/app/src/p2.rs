@@ -509,10 +509,8 @@ impl P2 {
             self.was_keyed = keyed;
             let iq = self.key.duc_iq_in_use();
             duc(|f| if keyed { f.key(now, iq) } else { f.unkey() });
-            // The crest factor's constant envelope starts at the key (A3.4c).
-            if keyed {
-                crate::telemetry::fwd_window(|w| w.keyed_at(now));
-            }
+            // The window and the crest factor's constant envelope start at the keyed edge, which
+            // limits_step sees first in the pass (FwdWindows::track_key; fw-m2's K1).
         }
         let v = self.key.tx_state();
         if v != self.regs.tx_state {

@@ -55,7 +55,8 @@ pub struct FwdWindows {
     /// The key in force started at this millisecond ([`FwdWindows::keyed_at`]): the window never
     /// reaches back before it, so readings from before the key (about 0 W) never dilute a keyed
     /// window (fw-m2's W1 on e0042a37). 0 before the first key.
-    key_ms: u64,
+    key_ms: u64,    /// Keyed at the last [`FwdWindows::track_key`].
+    keyed: bool,
 }
 
 impl Default for FwdWindows {
@@ -143,7 +144,7 @@ impl PacketPower {
 impl FwdWindows {
     pub const fn new() -> Self {
         const Z: Bin = Bin { ms: 0, max: 0, sum: 0, n: 0, fwd_n: 0, fwd_sum: 0, fwd_max: 0, fwd_amp_sum: 0 };
-        Self { bins: [Z; BINS], const_ms: 0, key_ms: 0 }
+        Self { bins: [Z; BINS], const_ms: 0, key_ms: 0, keyed: false }
     }
 
     fn bin(&mut self, ms: u64) -> &mut Bin {
@@ -200,6 +201,16 @@ impl FwdWindows {
     pub fn keyed_at(&mut self, now: u64) {
         self.const_ms = now.saturating_sub(1);
         self.key_ms = now;
+    }
+
+    /// Whether the key path is keyed now: at the keyed edge the window starts ([`Self::keyed_at`]).
+    /// The board calls it first in its sensor step, so that step's window already starts at the
+    /// key (fw-m2's K1 on 7b9e02ac: the edge seen later in the pass left that step diluted).
+    pub fn track_key(&mut self, keyed: bool, now: u64) {
+        if keyed && !self.keyed {
+            self.keyed_at(now);
+        }
+        self.keyed = keyed;
     }
 
     /// One forward-power reading of the coupler at `ms`, mW.
@@ -403,6 +414,29 @@ mod tests {
         let f = w.window(99).unwrap();
         assert_eq!((f.pep_mw, f.mean_mw), (Some(40_000), 40_000));
         assert!((40_000..=40_001).contains(&f.carrier_mw.unwrap()));
+    }
+
+    #[test]
+    fn track_key_starts_the_window_at_the_keyed_edge_and_only_there_k1() {
+        let mut w = FwdWindows::new();
+        for ms in 1000..1080 {
+            w.track_key(false, ms);
+            w.fwd(ms, 0);
+        }
+        // The sensor step of the key's millisecond: the edge first, then the reading and the window.
+        w.track_key(true, 1080);
+        w.fwd(1080, 150_000);
+        w.sample(1080, 1);
+        assert_eq!(w.window(1080).unwrap().mean_mw, 150_000, "the first keyed step undiluted");
+        // Still keyed: the start stays.
+        w.track_key(true, 1090);
+        w.fwd(1090, 50_000);
+        assert_eq!(w.window(1090).unwrap().mean_mw, 100_000);
+        // Unkeyed and keyed again: a new start.
+        w.track_key(false, 1100);
+        w.track_key(true, 1200);
+        w.fwd(1200, 7);
+        assert_eq!(w.window(1200).unwrap().mean_mw, 7);
     }
 
     #[test]

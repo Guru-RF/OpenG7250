@@ -269,6 +269,8 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
     // The window only while keyed (the row judges only keyed samples): no walk over its bins in RX.
     let keyed = key.keyed().is_some();
     s.fwd_window = fwd_window(|w| {
+        // The keyed edge first, so this step's window already starts at the key (fw-m2's K1).
+        w.track_key(keyed, now);
         if let Some(mw) = s.fwd_mw {
             w.fwd(now, mw);
         }

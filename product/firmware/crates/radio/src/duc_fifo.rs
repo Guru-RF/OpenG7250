@@ -231,6 +231,9 @@ impl<const N: usize> DucFifo<N> {
             // these n and its time, and the window's runs.
             let power = self.slots[self.head].power;
             let (lo, hi) = (self.read as usize, (self.read + n) as usize);
+            // 240 and 192 are multiples of 48: every range taken here is whole segments, so its
+            // sum is exact (fw-m2's N1 on 7b9e02ac).
+            debug_assert!(lo.is_multiple_of(crate::fwd_window::SEGMENT) && hi.is_multiple_of(crate::fwd_window::SEGMENT), "{lo}..{hi}");
             if let (_, _, Some(i)) = power.range(lo, hi) {
                 self.last_nonzero_ms = Some(start + (taken + (i - lo) as u64) / SAMPLES_PER_MS);
             }

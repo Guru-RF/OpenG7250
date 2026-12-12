@@ -3029,6 +3029,46 @@ mod tests {
     }
 
     #[test]
+    fn every_way_into_keyed_gives_the_forward_rows_samples_the_keys_l_and_class_q1() {
+        // fw-m2's Q1 on 0ed25e4a: only try_key sets the source, and it sets L and the class first;
+        // so PTT, the CW keyer (break-in CWX), a re-key inside the hang delay and an ATU tune all
+        // carry them, and a keyed sample with the row live is never the row's internal error.
+        use crate::limits::{Detector, FwdLimits, FwdWindow, Sample};
+        let row = Some(FwdLimits { detector: Detector::Pep, p_ssb_mean_mw: 25_000, pep_margin_permille: 50 });
+        let sample = |t: u64| Sample { now_ms: t, fwd_mw: Some(0), fwd_window: Some(FwdWindow { mean_mw: 0, pep_mw: Some(0), carrier_mw: Some(0), crest_x1000: Some(1000) }), ..Default::default() };
+        let judged = |k: &mut KeyPath, tx: &mut TxCore, rf: &mut Rf, t: u64, what: &str| {
+            assert!(k.keyed().is_some(), "{what}: keyed");
+            let r = k.on_sample(sample(t), false, tx, rf);
+            assert_eq!(r.fault, None, "{what}: no internal error");
+        };
+        // PTT.
+        let (mut tx, mut k, mut rf) = path();
+        k.limits.set_fwd(row);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        judged(&mut k, &mut tx, &mut rf, 1, "PTT");
+        // The CW keyer: a break-in paddle edge keys by itself (no class declared: AM's bound).
+        let (mut tx, mut k, mut rf) = path();
+        k.limits.set_fwd(row);
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ..cwx(true, false) }, 0, &mut tx, &ctx(), &mut rf);
+        judged(&mut k, &mut tx, &mut rf, 1, "CWX");
+        // Released: the hang delay holds the key (no new try_key), then a paddle inside it goes on.
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ..cwx(false, false) }, 30, &mut tx, &ctx(), &mut rf);
+        for t in 31..150 {
+            k.tick(t, 1000, 60_000, &mut tx, &mut rf);
+        }
+        judged(&mut k, &mut tx, &mut rf, 150, "in the hang delay");
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ..cwx(true, false) }, 160, &mut tx, &ctx(), &mut rf);
+        judged(&mut k, &mut tx, &mut rf, 161, "re-keyed in the hang delay");
+        // An ATU tune cycle (the tune carrier, CW/FM's bound).
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.limits.set_fwd(row);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_tune(1, 1, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        judged(&mut k, &mut tx, &mut rf, 2, "ATU tune");
+    }
+
+    #[test]
     fn the_drive_is_capped_at_the_key_before_rf_0085() {
         // 0085 (a): with a test map (25 W at 128, 100 W at 255) and L = 5 W, a key at host drive
         // 255 commands at most the drive of 5 W from the key on; L of 100 W leaves 255.

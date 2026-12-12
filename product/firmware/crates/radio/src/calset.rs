@@ -57,9 +57,10 @@ pub fn fwd_limits_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pwr_3: 
 /// The rows of Table A3-2 that the stored set and this build give (the board hands them to
 /// KeyPath::set_calibrated_rows at start and after every calibration write): SWR, PA temperature
 /// and supply from the build's P-PWR-2 (a board value, 0094 (b); 0095's encoding), the
-/// forward-power row ([`fwd_limits_of_set`]) and "RF while not keyed" ([`rf_not_keyed_of_set`]).
-/// A row without its values stays pending: in a release every board value is pending, so only
-/// "RF while not keyed" can be live there.
+/// forward-power row ([`fwd_limits_of_set`]) and "RF while not keyed" ([`rf_not_keyed_of_set`]);
+/// without P-PWR-2 the supply row on its starting values, and the current row's built-in 23 A
+/// (Table A3-2). Other rows without their values stay pending. A row acts only on readings, which
+/// need the sensor's law from the set (P-SEN-1, P-SEN-6).
 pub fn calibrated_rows_of_set(set: &[u8]) -> g7250_safety::limits::Thresholds {
     calibrated_rows_with(set, values::BUILD_P_PWR_2, values::BUILD_P_PWR_3)
 }
@@ -70,7 +71,10 @@ pub fn calibrated_rows_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pw
     g7250_safety::limits::Thresholds {
         swr: from_p2.swr,
         pa_temp: from_p2.pa_temp,
-        supply: from_p2.supply,
+        // Without P-PWR-2 the supply row runs on its starting values (Annex P, Table A3-2).
+        supply: from_p2.supply.or(Some(g7250_safety::limits::SUPPLY_STARTING)),
+        // Built in: no P value carries it (Table A3-2, final HIS-12).
+        current_ma: Some(g7250_safety::limits::CURRENT_MAX_MA),
         fwd: fwd_limits_with(set, build_p_pwr_2, build_p_pwr_3),
         rf_not_keyed: rf_not_keyed_of_set(set),
         ..g7250_safety::limits::Thresholds::PENDING
@@ -1691,13 +1695,17 @@ mod tests {
         assert!(r.fwd.is_some());
         assert_eq!(r.rf_not_keyed, rf_not_keyed_of_set(&stored));
         assert!(r.rf_not_keyed.is_some());
-        assert_eq!((r.current_ma, r.sensors), (None, None), "rows with values of their own, still pending");
-        // No P-PWR-2 in the build (a release): those rows pending, the set's own rows as before.
+        assert_eq!((r.current_ma, r.sensors), (Some(23_000), None), "the built-in current limit; plausibility pending");
+        // No P-PWR-2 in the build (a release): SWR, temperature and forward pending; the supply on
+        // its starting values (Annex P); the set's own rows as before.
         let r = calibrated_rows_with(&stored, None, None);
-        assert_eq!((r.swr, r.pa_temp, r.supply, r.fwd), (None, None, None, None));
+        assert_eq!((r.swr, r.pa_temp, r.fwd), (None, None, None));
+        assert_eq!(r.supply, Some(SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 0 }), "13.8 V ±15 %, no under-voltage UNKEY value yet");
+        assert_eq!(r.current_ma, Some(23_000));
         assert!(r.rf_not_keyed.is_some(), "RF while not keyed needs no board value");
         // A bad P-PWR-2 counts as none.
-        assert_eq!(calibrated_rows_with(&stored, Some(&p2[..59]), Some(&p3)).swr, None);
+        let bad = calibrated_rows_with(&stored, Some(&p2[..59]), Some(&p3));
+        assert_eq!((bad.swr, bad.supply), (None, Some(g7250_safety::limits::SUPPLY_STARTING)));
         // No set: only the build's rows.
         let r = calibrated_rows_with(&[], Some(&p2), Some(&p3));
         assert_eq!((r.swr.is_some(), r.fwd, r.rf_not_keyed), (true, None, None));
@@ -1706,7 +1714,7 @@ mod tests {
         if cfg!(feature = "emu-keys") {
             assert!(r.swr.is_some() && r.pa_temp.is_some() && r.supply.is_some() && r.fwd.is_some());
         } else {
-            assert_eq!(r, Thresholds { rf_not_keyed: rf_not_keyed_of_set(&stored), ..Thresholds::PENDING });
+            assert_eq!(r, Thresholds { rf_not_keyed: rf_not_keyed_of_set(&stored), supply: Some(g7250_safety::limits::SUPPLY_STARTING), current_ma: Some(23_000), ..Thresholds::PENDING });
         }
     }
 

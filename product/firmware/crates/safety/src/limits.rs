@@ -156,6 +156,15 @@ impl FwdWindow {
     }
 }
 
+/// The supply row's starting values (Table A3-2; Annex P's P-PWR-2 row: without P-PWR-2 the
+/// "supply starting values 13.8 V ±15 %" [G7250-MAN]): the range 11.73 V to 15.87 V. The lower
+/// value below which under-voltage unkeys is HIS-12's and pending: 0 here, so no under-voltage
+/// UNKEY until P-PWR-2 gives it; REDUCE below the range and over-voltage UNKEY with inhibit act.
+pub const SUPPLY_STARTING: SupplyLimits = SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 0 };
+
+/// The current row's built-in limit (Table A3-2: UNKEY above 23 A [G7250-MAN]; final HIS-12).
+pub const CURRENT_MAX_MA: u32 = 23_000;
+
 /// Supply-voltage row (Table A3-2): the range (starting values 13.8 V ± 15 %, 11.73-15.87 V
 /// [G7250-MAN], both edges inside); under-voltage while keyed: `REDUCE`, the drive lowered while
 /// the supply is under the range (A3.3, a closed loop), below `unkey_mv` `UNKEY` with inhibit;
@@ -1110,6 +1119,37 @@ mod tests {
 
     fn supply_only() -> Limits {
         Limits::new(Thresholds { supply: Some(SUPPLY), ..Thresholds::PENDING })
+    }
+
+    #[test]
+    fn the_starting_values_reduce_under_11_73_v_unkey_over_15_87_v_and_never_unkey_under_voltage_until_his_12() {
+        // Table A3-2 and Annex P (no P-PWR-2): 13.8 V ±15 %; the lower UNKEY value pending.
+        let mut l = Limits::new(Thresholds { supply: Some(SUPPLY_STARTING), current_ma: Some(CURRENT_MAX_MA), ..Thresholds::PENDING });
+        let s = |t, keyed, mv| Sample { now_ms: t, keyed, supply_mv: Some(mv), ..Default::default() };
+        assert_eq!(l.step(&s(0, false, 13_800)), Outcome::default());
+        // Under the range while keyed: REDUCE (the drive lowered), never an UNKEY, even far below.
+        for mv in [11_729, 9_000, 1] {
+            let o = l.step(&s(10, true, mv));
+            assert_eq!((o.lower_drive, o.unkey), (1 << id::SUPPLY_VOLTAGE, None), "{mv} mV");
+        }
+        // Under the range while unkeyed: no inhibit (no lower value to hold it at).
+        l.step(&s(20, false, 9_000));
+        assert_eq!(l.inhibit(), 0);
+        // Over the range: UNKEY with inhibit; lifts 2 s inside.
+        let o = l.step(&s(30, true, 15_871));
+        assert_eq!(o.unkey, Some(id::SUPPLY_VOLTAGE));
+        assert_ne!(l.inhibit(), 0);
+        l.step(&s(40, false, 13_800));
+        l.step(&s(40 + SUPPLY_INHIBIT_LIFT_MS, false, 13_800));
+        assert_eq!(l.inhibit(), 0);
+        // The edges are inside.
+        for mv in [11_730, 15_870] {
+            assert_eq!(l.step(&s(5_000, true, mv)).lower_drive, 0, "{mv} mV inside");
+        }
+        // The current row: UNKEY above 23 A, keyed.
+        let c = |t, i| Sample { now_ms: t, keyed: true, current_ma: Some(i), ..Default::default() };
+        assert_eq!(l.step(&c(6_000, 23_000)).unkey, None);
+        assert_eq!(l.step(&c(6_010, 23_001)).unkey, Some(id::CURRENT));
     }
 
     #[test]
