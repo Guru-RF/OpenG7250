@@ -37,6 +37,23 @@ pub fn held_value<'a>(entries: &'a [u8], id: &str, build_p_rf_3: Option<&[u8]>) 
     entry_held(id.as_bytes(), v, values::set_value_encoded, build_p_rf_3).then_some(v)
 }
 
+/// The forward-power row of Table A3-2 (A3.4c; Table A3-3): the detector kind of the stored set's
+/// held P-SEN-1 (unit value), with this build's P_ssb_mean (P-PWR-2) and PEP margin (P-PWR-3),
+/// board values (0094 (b)). `None` while any is missing: in a release every board value is pending,
+/// so the row waits; the emulator keying build holds simulated ones.
+pub fn fwd_limits_of_set(set: &[u8]) -> Option<g7250_safety::limits::FwdLimits> {
+    fwd_limits_with(set, values::BUILD_P_PWR_2, values::BUILD_P_PWR_3)
+}
+
+/// [`fwd_limits_of_set`] against given build values (host tests).
+pub fn fwd_limits_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pwr_3: Option<&[u8]>) -> Option<g7250_safety::limits::FwdLimits> {
+    let detector = p_sen_1_of_set(set)?.detector;
+    let p2 = PPwr2::decode(build_p_pwr_2?).ok()?;
+    let p3 = build_p_pwr_3?;
+    p4::p_pwr_3(p3).ok()?;
+    Some(g7250_safety::limits::FwdLimits { detector, p_ssb_mean_mw: p2.p_ssb_mean_mw, pep_margin_permille: u16::from_be_bytes([p3[0], p3[1]]) as u32 })
+}
+
 /// P-PWR-1's sets are one per `tx_band` entry, as the key path's transmit ranges are.
 const _: () = assert!(crate::record::TX_BANDS.len() == g7250_safety::keypath::TX_RANGES.len());
 
@@ -1599,6 +1616,38 @@ mod tests {
         two[0] = 2;
         assert_eq!(drive_maps_of_set(&set(&[("P-PWR-1", &two[..])])), None);
         assert_eq!(drive_maps_of_set(&[]), None);
+    }
+
+    #[test]
+    fn the_forward_power_row_takes_p_sen_1s_detector_kind_with_the_builds_p_pwr_2_and_p_pwr_3_a3_4c() {
+        use g7250_safety::limits::{Detector, FwdLimits};
+        // A valid P-PWR-2 (60 bytes, 0095's order): P_ssb_mean 25 W at bytes 52-55.
+        let mut p2 = std::vec::Vec::new();
+        for x in [2_000u32, 3_000, 1_000, 50_000, 60_000, 70_000, 80_000, 5_000, 10_500, 11_730, 15_870, 50_000, 50_000, 25_000, 90_000] {
+            p2.extend_from_slice(&x.to_be_bytes());
+        }
+        assert!(PPwr2::decode(&p2).is_ok());
+        let p3 = [0u8, 50];
+        for (byte, kind) in [(0u8, Detector::MeanOnly), (1, Detector::Pep), (2, Detector::PepEnvelope)] {
+            let mut sen1 = p_sen_1_value();
+            sen1[0] = byte;
+            let stored = set(&[("P-SEN-1", &sen1[..])]);
+            assert_eq!(fwd_limits_with(&stored, Some(&p2), Some(&p3)), Some(FwdLimits { detector: kind, p_ssb_mean_mw: 25_000, pep_margin_permille: 50 }), "detector byte {byte}");
+        }
+        let stored = set(&[("P-SEN-1", &p_sen_1_value()[..])]);
+        // Any of the three missing or bad: no row (it waits, A3.4c).
+        assert_eq!(fwd_limits_with(&[], Some(&p2), Some(&p3)), None, "no P-SEN-1");
+        assert_eq!(fwd_limits_with(&stored, None, Some(&p3)), None, "no P-PWR-2");
+        assert_eq!(fwd_limits_with(&stored, Some(&p2[..59]), Some(&p3)), None, "P-PWR-2 bad");
+        assert_eq!(fwd_limits_with(&stored, Some(&p2), None), None, "no P-PWR-3");
+        assert_eq!(fwd_limits_with(&stored, Some(&p2), Some(&[50])), None, "P-PWR-3 bad");
+        // This build: a release holds no board value, so no row; the emulator keying build holds
+        // the simulated P-PWR-2 (P_ssb_mean 25 W) and P-PWR-3 (5.0 %).
+        if cfg!(feature = "emu-keys") {
+            assert_eq!(fwd_limits_of_set(&stored).map(|f| (f.p_ssb_mean_mw, f.pep_margin_permille)), Some((25_000, 50)));
+        } else {
+            assert_eq!(fwd_limits_of_set(&stored), None);
+        }
     }
 
     #[test]

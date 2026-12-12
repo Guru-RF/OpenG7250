@@ -220,8 +220,21 @@ impl<const N: usize> DucFifo<N> {
                 self.last_nonzero_ms = Some(start + (taken + j as u64) / SAMPLES_PER_MS);
             }
             if let Some(w) = win.as_mut() {
-                for (j, smp) in d.chunks(6).enumerate() {
-                    w.sample(start + (taken + j as u64) / SAMPLES_PER_MS, crate::fwd_window::iq_power(smp));
+                // One millisecond's run at a time: the divisions and the bin once per run, per
+                // sample only its power, the max and the sum (the DRDY hold-off, B11.7).
+                let total = n as usize;
+                let mut k = 0usize;
+                while k < total {
+                    let idx = taken + k as u64;
+                    let run = ((SAMPLES_PER_MS - idx % SAMPLES_PER_MS) as usize).min(total - k);
+                    let (mut max, mut sum) = (0u64, 0u64);
+                    for smp in d[k * 6..(k + run) * 6].as_chunks::<6>().0 {
+                        let p = crate::fwd_window::iq_power(smp);
+                        max = max.max(p);
+                        sum = sum.saturating_add(p);
+                    }
+                    w.run(start + idx / SAMPLES_PER_MS, max, sum, run as u32);
+                    k += run;
                 }
             }
             self.read += n;

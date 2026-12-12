@@ -285,6 +285,9 @@ impl P2 {
         // 0085: P-PWR-1 of the set, a drive map per tx_band entry, the band's taken at each key
         // (no P-PWR-1 held: a cap of 0, fail closed; a falling one is not held, 0136 (a)).
         self.key.set_drive_maps(g7250_radio::calset::drive_maps_of_set(set));
+        // The forward-power row (A3.4c, Table A3-3): P-SEN-1's detector kind with the build's
+        // P-PWR-2 and P-PWR-3; pending in a release (no board values).
+        self.key.limits.set_fwd(g7250_radio::calset::fwd_limits_of_set(set));
         // "RF while not keyed" is live once the set holds P-SEN-1 and P-SEN-3 (A3.9a item 6).
         self.key.limits.set_rf_not_keyed(g7250_radio::calset::rf_not_keyed_of_set(set));
         // M4 step 3: the RF-path relays from the set's P-RF-2 and the build's P-RF-3, from an

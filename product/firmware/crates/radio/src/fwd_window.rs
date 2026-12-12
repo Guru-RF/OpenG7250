@@ -14,8 +14,11 @@
 //! coupler, HIS-18; tb's simulated value 10 ns) is far below one bin. All-zero is the empty
 //! window, so the board can keep it in its zeroed DTCM section.
 //!
-//! The measured PEP and the carrier estimate (a detector that delivers them, P-SEN-1 `cal_info`,
-//! HIS-11) are not filled here: they come with the forward-power row's thresholds from the set.
+//! The measured PEP and the carrier estimate, for a detector that delivers them (P-SEN-1's
+//! detector kind, HIS-11; the forward-power row uses what its kind has, limits.rs): a PEP
+//! detector's reading is taken as the PEP of its interval, so the window's PEP is the largest
+//! reading in it; with envelope samples each reading is one, and the carrier estimate is the
+//! square of their mean amplitude (A3.4c), rounded up (the safe side).
 
 use g7250_safety::limits::FwdWindow;
 
@@ -38,6 +41,9 @@ struct Bin {
     /// Coupler readings of this millisecond: how many, and their sum, mW.
     fwd_n: u32,
     fwd_sum: u64,
+    /// Their largest, mW, and the sum of their amplitudes, √mW × 256.
+    fwd_max: u32,
+    fwd_amp_sum: u64,
 }
 
 /// The window's bins (all-zero: empty).
@@ -64,7 +70,7 @@ pub fn iq_power(s: &[u8]) -> u64 {
 
 impl FwdWindows {
     pub const fn new() -> Self {
-        const Z: Bin = Bin { ms: 0, max: 0, sum: 0, n: 0, fwd_n: 0, fwd_sum: 0 };
+        const Z: Bin = Bin { ms: 0, max: 0, sum: 0, n: 0, fwd_n: 0, fwd_sum: 0, fwd_max: 0, fwd_amp_sum: 0 };
         Self { bins: [Z; BINS], const_ms: 0 }
     }
 
@@ -83,6 +89,16 @@ impl FwdWindows {
         b.max = b.max.max(power);
         b.sum = b.sum.saturating_add(power);
         b.n = b.n.saturating_add(1);
+    }
+
+    /// `n` samples taken at `ms` at once, their largest power `max` and their sum `sum` (the DUC
+    /// pass sums each millisecond's run first: one bin update per run, not per sample, inside the
+    /// DUC FIFO's critical section).
+    pub fn run(&mut self, ms: u64, max: u64, sum: u64, n: u32) {
+        let b = self.bin(ms);
+        b.max = b.max.max(max);
+        b.sum = b.sum.saturating_add(sum);
+        b.n = b.n.saturating_add(n);
     }
 
     /// `n` samples of power 0 at `ms` (the DUC's zeros while the FIFO is empty).
@@ -117,6 +133,8 @@ impl FwdWindows {
         let b = self.bin(ms);
         b.fwd_n = b.fwd_n.saturating_add(1);
         b.fwd_sum = b.fwd_sum.saturating_add(mw as u64);
+        b.fwd_max = b.fwd_max.max(mw);
+        b.fwd_amp_sum = b.fwd_amp_sum.saturating_add(((mw as u64) << 16).isqrt());
     }
 
     /// The window ending at `now` (the last [`WINDOW_MS`] milliseconds): `None` without a coupler
@@ -125,12 +143,15 @@ impl FwdWindows {
     pub fn window(&self, now: u64) -> Option<FwdWindow> {
         let first = (now + 1).saturating_sub(WINDOW_MS);
         let (mut max, mut sum, mut n, mut fwd_n, mut fwd_sum) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        let (mut fwd_max, mut amp_sum) = (0u32, 0u64);
         for b in self.bins.iter().filter(|b| (first..=now).contains(&b.ms)) {
             max = max.max(b.max);
             sum = sum.saturating_add(b.sum);
             n += b.n as u64;
             fwd_n += b.fwd_n as u64;
             fwd_sum += b.fwd_sum;
+            fwd_max = fwd_max.max(b.fwd_max);
+            amp_sum = amp_sum.saturating_add(b.fwd_amp_sum);
         }
         if fwd_n == 0 {
             return None;
@@ -140,7 +161,10 @@ impl FwdWindows {
             (_, 0) => Some(0),
             _ => Some((max as u128 * 1000 * n as u128 / sum as u128).min(u32::MAX as u128) as u32),
         };
-        Some(FwdWindow { mean_mw: (fwd_sum / fwd_n).min(u32::MAX as u64) as u32, pep_mw: None, carrier_mw: None, crest_x1000 })
+        // The mean amplitude rounded up, squared, rounded up: never below the carrier.
+        let amp = amp_sum.div_ceil(fwd_n) as u128;
+        let carrier = (amp * amp).div_ceil(1 << 16).min(u32::MAX as u128) as u32;
+        Some(FwdWindow { mean_mw: (fwd_sum / fwd_n).min(u32::MAX as u64) as u32, pep_mw: Some(fwd_max), carrier_mw: Some(carrier), crest_x1000 })
     }
 }
 
@@ -227,6 +251,31 @@ mod tests {
         w.fwd(400, 7);
         let f = w.window(400).unwrap();
         assert_eq!((f.mean_mw, f.crest_x1000), (7, Some(1000)));
+    }
+
+    #[test]
+    fn the_window_gives_the_largest_reading_as_pep_and_the_mean_amplitude_squared_as_the_carrier_a3_4c() {
+        // AM, 25 W carrier, 100 % sine modulation, envelope samples: amplitude √25 W × (1 + sin):
+        // power 0 to 100 W, mean 37.5 W, PEP 100 W, carrier estimate 25 W (A3.4c's example).
+        let mut w = FwdWindows::new();
+        let n = 1000u64;
+        for k in 0..n {
+            let a = 1.0 + (2.0 * core::f64::consts::PI * k as f64 / 40.0).sin();
+            w.fwd(k / 10, (25_000.0 * a * a).round() as u32);
+        }
+        let f = w.window(99).unwrap();
+        assert_eq!(f.pep_mw, Some(100_000));
+        assert!((37_400..=37_600).contains(&f.mean_mw), "{}", f.mean_mw);
+        let c = f.carrier_mw.unwrap();
+        assert!((25_000..=25_100).contains(&c), "the carrier, never below it: {c}");
+        // A constant reading: PEP, mean and carrier the same, the carrier not below it.
+        let mut w = FwdWindows::new();
+        for ms in 0..100 {
+            w.fwd(ms, 40_000);
+        }
+        let f = w.window(99).unwrap();
+        assert_eq!((f.pep_mw, f.mean_mw), (Some(40_000), 40_000));
+        assert!((40_000..=40_001).contains(&f.carrier_mw.unwrap()));
     }
 
     #[test]

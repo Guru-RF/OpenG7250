@@ -495,10 +495,12 @@ impl KeyPath {
     pub fn set_measurement(&mut self, flag: Option<(u32, u8)>) {
         self.measurement = flag;
         // The RF-while-not-keyed row comes from the stored set (P-SEN-1, P-SEN-3), not the flag:
-        // kept as it is.
+        // kept as it is. So is the forward-power row (P-SEN-1 of the set, P-PWR-2 and P-PWR-3 of the build).
         let rf = self.limits.rf_not_keyed_row();
+        let fwd = self.limits.fwd_row();
         self.limits.set_thresholds(if flag.is_some() { crate::limits::Thresholds::provisional() } else { crate::limits::Thresholds::PENDING });
         self.limits.set_rf_not_keyed(rf);
+        self.limits.set_fwd(fwd);
     }
 
     /// The measurement flag in force (0105).
@@ -2908,6 +2910,18 @@ mod tests {
         k.set_drive_maps(None);
         assert_eq!(k.drive_map, None);
         assert_eq!(maps[b30], None, "30 m was given no map");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn the_flag_keeps_the_forward_power_row_of_the_set_and_the_build_a3_4c() {
+        let (_tx, mut k, _rf) = path();
+        let row = crate::limits::FwdLimits { detector: crate::limits::Detector::Pep, p_ssb_mean_mw: 25_000, pep_margin_permille: 50 };
+        k.limits.set_fwd(Some(row));
+        k.set_measurement(Some((5_000, 25)));
+        assert_eq!(k.limits.fwd_row(), Some(row), "set: provisional rows, the forward row kept");
+        k.set_measurement(None);
+        assert_eq!(k.limits.fwd_row(), Some(row), "cleared: the forward row kept");
     }
 
     #[cfg(feature = "measurement")]

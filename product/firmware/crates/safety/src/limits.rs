@@ -339,6 +339,18 @@ impl Limits {
         self.th.rf_not_keyed
     }
 
+    /// The forward-power row of Table A3-2 (A3.4c, Table A3-3): the detector kind of the stored
+    /// set's P-SEN-1 with the build's P_ssb_mean (P-PWR-2) and margin (P-PWR-3); `None` while any
+    /// of them is missing (radio calset::fwd_limits_of_set).
+    pub fn set_fwd(&mut self, f: Option<FwdLimits>) {
+        self.th.fwd = f;
+    }
+
+    /// The forward-power row in force.
+    pub fn fwd_row(&self) -> Option<FwdLimits> {
+        self.th.fwd
+    }
+
     /// The continuous transmission ended (an unkey after which the T/R path returns to receive,
     /// A3.4d): the SWR cap is released; the next transmission starts uncapped (A3.4a).
     pub fn transmission_ended(&mut self) {
