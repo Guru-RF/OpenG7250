@@ -1105,7 +1105,9 @@ impl P2 {
         // SAFETY: the tick is the ring's only consumer.
         let _ = unsafe {
             self.ddc0.pass(&mut board, &crate::rx::RING, &cal, want, rf_safe, |p| {
-                owner.is_some_and(|o| chip.udp_send(S1035, o.0, o.1, p).is_ok())
+                // The packet's data goes to the chip by DMA while the next one is packed; its
+                // SEND follows at the next access to the chip (Ch394::udp_send_deferred).
+                owner.is_some_and(|o| chip.udp_send_deferred(S1035, o.0, o.1, p).is_ok())
             })
         };
     }

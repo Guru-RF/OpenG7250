@@ -171,8 +171,31 @@ pub const W5500_VERSION: u8 = 0x04;
 /// Address, netmask and gateway, as [`Ch394::set_ip`] takes them ([`Ch394::ip_config`]).
 pub type IpConfig = ([u8; 4], [u8; 4], [u8; 4]);
 
+/// An SPI device that can leave the data of a write going out (a DMA transfer) and close the
+/// transaction at a later call, so that the caller works meanwhile ([`Ch394::udp_send_deferred`]:
+/// the next DDC0 packet is packed while the last one's 1444 bytes go to the chip; fw-m4's item
+/// (a) of the 192 kS/s budget, openg7250 12 Dec). The defaults write at once.
+pub trait DeferredWrite: SpiDevice {
+    /// `head`, then `data`, the chip select held over both. Ok(true): `data` is still going out
+    /// and the transaction stays open until [`DeferredWrite::finish_write`]; Ok(false): done and
+    /// closed. The device takes no other transaction before `finish_write`.
+    fn start_write(&mut self, head: &[u8], data: &[u8]) -> Result<bool, Self::Error> {
+        self.transaction(&mut [Operation::Write(head), Operation::Write(data)]).map(|()| false)
+    }
+
+    /// Wait for the data [`DeferredWrite::start_write`] left going out, and close its
+    /// transaction. Nothing to do when none is open.
+    fn finish_write(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 pub struct Ch394<S> {
     spi: S,
+    /// A datagram whose data is still going into socket `.0`'s transmit buffer
+    /// ([`Ch394::udp_send_deferred`]): `.1` is its new TX_WR. The next access to the chip
+    /// completes it first: the data's end, TX_WR, then SEND ([`Ch394::complete`]).
+    deferred: Option<(u8, u16)>,
     /// Socket buffer size in KiB per socket, RX and TX (default 2 KiB each, W5500 section 4.2).
     buf_kib: [u8; SOCKETS as usize],
     /// Bound on polling loops (each iteration one SPI transaction).
@@ -193,9 +216,9 @@ pub struct Ch394<S> {
     pub sends: [u32; SOCKETS as usize],
 }
 
-impl<S: SpiDevice> Ch394<S> {
+impl<S: DeferredWrite> Ch394<S> {
     pub fn new(spi: S) -> Self {
-        Self { spi, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize] }
+        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize] }
     }
 
     /// The software reset, MODE bit 7 ([HIS] HIS 40: CH394DS1 V1.2 §7.1.1), for a chip that does
@@ -236,12 +259,32 @@ impl<S: SpiDevice> Ch394<S> {
         (block << 3) | ((write as u8) << 2) // OM = 00, variable data length mode
     }
 
+    /// The datagram [`Ch394::udp_send_deferred`] left with its data going out: wait for the
+    /// data, then TX_WR and SEND, in the order of a plain [`Ch394::udp_send`]. Every access to
+    /// the chip does this first, so no register is read or written while the data is still going
+    /// in; the caller may also call it before it sleeps. If the data's transfer failed, the
+    /// datagram is not sent and is counted in `lost`.
+    pub fn complete(&mut self) -> Result<(), Error<S::Error>> {
+        let Some((n, wr)) = self.deferred.take() else { return Ok(()) };
+        if let Err(e) = self.spi.finish_write() {
+            self.lost[n as usize] = self.lost[n as usize].saturating_add(1);
+            return Err(Error::Spi(e));
+        }
+        self.write(bsb::sock_reg(n), sock::TX_WR, &wr.to_be_bytes())?;
+        self.command(n, sock::CR_SEND)?;
+        self.pending[n as usize] = true;
+        self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
+        Ok(())
+    }
+
     pub fn read(&mut self, block: u8, addr: u16, buf: &mut [u8]) -> Result<(), Error<S::Error>> {
+        self.complete()?;
         let h = [(addr >> 8) as u8, addr as u8, Self::ctrl(block, false)];
         self.spi.transaction(&mut [Operation::Write(&h), Operation::Read(buf)]).map_err(Error::Spi)
     }
 
     pub fn write(&mut self, block: u8, addr: u16, data: &[u8]) -> Result<(), Error<S::Error>> {
+        self.complete()?;
         let h = [(addr >> 8) as u8, addr as u8, Self::ctrl(block, true)];
         self.spi.transaction(&mut [Operation::Write(&h), Operation::Write(data)]).map_err(Error::Spi)
     }
@@ -552,6 +595,40 @@ impl<S: SpiDevice> Ch394<S> {
         self.command(n, sock::CR_SEND)?;
         self.pending[n as usize] = true;
         self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
+        match previous {
+            Err(Error::SendTimeout) => Err(Error::SendTimeout),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Ch394::udp_send`], but the datagram's data may still be going into the transmit buffer
+    /// when this returns ([`DeferredWrite::start_write`]): TX_WR and SEND follow at the next
+    /// access to the chip ([`Ch394::complete`]), so the caller works while the data goes out.
+    /// Its checks, waits and drops are `udp_send`'s; a datagram counts in `sends` when its SEND
+    /// is issued.
+    pub fn udp_send_deferred(&mut self, n: u8, ip: [u8; 4], port: u16, data: &[u8]) -> Result<(), Error<S::Error>> {
+        let previous = self.finish_send(n);
+        if let Ok(false) = previous {
+            self.dropped_busy[n as usize] = self.dropped_busy[n as usize].saturating_add(1);
+            return Err(Error::Busy);
+        }
+        let cap = self.buf_kib[n as usize] as usize * 1024;
+        if data.len() > cap {
+            return Err(Error::TooLarge);
+        }
+        let free = self.read_u16_stable(bsb::sock_reg(n), sock::TX_FSR)? as usize;
+        if data.len() > free {
+            return Err(Error::TooLarge);
+        }
+        self.write(bsb::sock_reg(n), sock::DIPR, &ip)?;
+        self.write(bsb::sock_reg(n), sock::DPORT, &port.to_be_bytes())?;
+        let wr = self.read_u16(bsb::sock_reg(n), sock::TX_WR)?;
+        let h = [(wr >> 8) as u8, wr as u8, Self::ctrl(bsb::sock_tx(n), true)];
+        let going = self.spi.start_write(&h, data).map_err(Error::Spi)?;
+        self.deferred = Some((n, wr.wrapping_add(data.len() as u16)));
+        if !going {
+            self.complete()?;
+        }
         match previous {
             Err(Error::SendTimeout) => Err(Error::SendTimeout),
             _ => Ok(()),

@@ -255,6 +255,39 @@ const LOAD_REPORT_MS: u64 = 60_000;
 pub struct CsDevice<'d> {
     bus: Spi<'d, Async, spi::mode::Master>,
     cs: Output<'d>,
+    /// A write's BDMA transfer left going out ([`g7250_ch394::DeferredWrite`]): its future in
+    /// [`DEFERRED`], polled and dropped through these. The chip select stays low until it ends.
+    deferred: Option<Deferred>,
+}
+
+/// How to poll and drop the future in [`DEFERRED`] (its type is erased there).
+struct Deferred {
+    poll: unsafe fn(*mut u8) -> core::task::Poll<Result<(), spi::Error>>,
+    drop: unsafe fn(*mut u8),
+}
+
+/// Room for one SPI6 transfer future, kept past the call that started it (fw-m4's item (a)).
+const DEFERRED_BYTES: usize = 512;
+#[repr(C, align(8))]
+struct DeferredSlot([u8; DEFERRED_BYTES]);
+static mut DEFERRED: core::mem::MaybeUninit<DeferredSlot> = core::mem::MaybeUninit::uninit();
+
+/// One poll of the future of type `F` in [`DEFERRED`], with a waker that does nothing: the
+/// caller polls again until it is ready, as `embassy_futures::block_on` does.
+///
+/// # Safety
+/// `p` holds a live `F`, not moved since it was put there.
+unsafe fn poll_deferred<F: core::future::Future<Output = Result<(), spi::Error>>>(p: *mut u8) -> core::task::Poll<Result<(), spi::Error>> {
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    // SAFETY: as for this function; the slot is static, so the future is never moved.
+    unsafe { core::pin::Pin::new_unchecked(&mut *(p as *mut F)) }.poll(&mut cx)
+}
+
+/// # Safety
+/// `p` holds a live `F`; it is dropped here and must not be used again.
+unsafe fn drop_deferred<F>(p: *mut u8) {
+    // SAFETY: as for this function.
+    unsafe { core::ptr::drop_in_place(p as *mut F) }
 }
 
 /// Transfers of at least this many bytes go by BDMA; shorter ones (command headers, register
@@ -306,8 +339,96 @@ impl ErrorType for CsDevice<'_> {
     type Error = spi::Error;
 }
 
+impl g7250_ch394::DeferredWrite for CsDevice<'_> {
+    /// The header by the CPU, then `data` through the SRAM4 buffer by BDMA, started and left
+    /// going out: the 1444 bytes of a DDC0 packet take 722 us at 16 MHz, in which the net task
+    /// packs the next packet instead of waiting (fw-m4's item (a), openg7250 12 Dec). Data that
+    /// is short, or longer than the buffer, goes at once, as in `transaction`.
+    fn start_write(&mut self, head: &[u8], data: &[u8]) -> Result<bool, spi::Error> {
+        self.finish_write()?;
+        if data.len() < DMA_MIN || data.len() > DMA_BUF {
+            return self.transaction(&mut [Operation::Write(head), Operation::Write(data)]).map(|()| false);
+        }
+        spi6_clear_errors();
+        self.cs.set_low();
+        let mut h = [0u8; 8];
+        let h = &mut h[..head.len().min(8)];
+        h.copy_from_slice(&head[..h.len()]);
+        if let Err(e) = SpiBus::transfer_in_place(&mut self.bus, h) {
+            self.cs.set_high();
+            spi6_clear_errors();
+            return Err(e);
+        }
+        // SAFETY: SPI6_DMA is used only by this CsDevice, one transfer at a time: the one before
+        // has ended (finish_write above).
+        let buf = unsafe { &mut (*core::ptr::addr_of_mut!(SPI6_DMA)).assume_init_mut()[..data.len()] };
+        buf.copy_from_slice(data);
+        let kept = keep(self.bus.transfer_in_place(buf));
+        self.deferred = Some(kept);
+        // The first poll starts the transfer; it may also end it.
+        if let Some(r) = self.poll_deferred_once() {
+            return self.close(r).map(|()| false);
+        }
+        Ok(true)
+    }
+
+    fn finish_write(&mut self) -> Result<(), spi::Error> {
+        if self.deferred.is_none() {
+            return Ok(());
+        }
+        loop {
+            if let Some(r) = self.poll_deferred_once() {
+                return self.close(r);
+            }
+        }
+    }
+}
+
+/// Put `fut` in [`DEFERRED`]; how to poll and drop it.
+fn keep<F: core::future::Future<Output = Result<(), spi::Error>>>(fut: F) -> Deferred {
+    const { assert!(core::mem::size_of::<F>() <= DEFERRED_BYTES && core::mem::align_of::<F>() <= 8) };
+    let p = core::ptr::addr_of_mut!(DEFERRED) as *mut u8;
+    // SAFETY: the slot is free (no transfer is kept: finish_write ran before), large and aligned
+    // enough (checked above). The future borrows the bus and SPI6_DMA; neither is touched again
+    // until it is dropped (every transaction and start_write finishes it first), so the borrow
+    // it was made with stays in effect in fact while the slot holds it.
+    unsafe { core::ptr::write(p as *mut F, fut) };
+    Deferred { poll: poll_deferred::<F>, drop: drop_deferred::<F> }
+}
+
+impl CsDevice<'_> {
+    /// One poll of the kept transfer: its result once it has ended (dropped then), else None.
+    fn poll_deferred_once(&mut self) -> Option<Result<(), spi::Error>> {
+        let d = self.deferred.as_ref()?;
+        let p = core::ptr::addr_of_mut!(DEFERRED) as *mut u8;
+        // SAFETY: `deferred` is Some only while the slot holds the live future these are for.
+        match unsafe { (d.poll)(p) } {
+            core::task::Poll::Pending => None,
+            core::task::Poll::Ready(r) => {
+                // SAFETY: as above; the slot is not used again until the next `keep`.
+                unsafe { (d.drop)(p) };
+                self.deferred = None;
+                Some(r)
+            }
+        }
+    }
+
+    /// The end of a kept write's transaction, as `transaction` ends one: the bus flushed, the
+    /// chip select high, the error flags cleared after a failure.
+    fn close(&mut self, r: Result<(), spi::Error>) -> Result<(), spi::Error> {
+        let f = SpiBus::<u8>::flush(&mut self.bus);
+        self.cs.set_high();
+        if r.is_err() || f.is_err() {
+            spi6_clear_errors();
+        }
+        r.and(f)
+    }
+}
+
 impl SpiDevice for CsDevice<'_> {
     fn transaction(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), spi::Error> {
+        // A write left going out ends first (the CH394 driver already does this).
+        g7250_ch394::DeferredWrite::finish_write(self)?;
         spi6_clear_errors();
         self.cs.set_low();
         let mut r = Ok(());
@@ -422,7 +543,7 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::
     cfg.mode = spi::MODE_0;
     let bus = Spi::new(pins.spi, pins.sck, pins.mosi, pins.miso, pins.tx_dma, pins.rx_dma, Spi6DmaIrqs, cfg);
     let cs = Output::new(pins.cs, Level::High, Speed::VeryHigh);
-    let mut chip = Ch394::new(CsDevice { bus, cs });
+    let mut chip = Ch394::new(CsDevice { bus, cs, deferred: None });
     let mut last = Err(ChError::NoChip(0));
     for _ in 0..10 {
         last = chip.probe();

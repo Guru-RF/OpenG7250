@@ -157,6 +157,87 @@ impl SpiDevice for Dev {
     }
 }
 
+impl DeferredWrite for Dev {}
+
+/// A device that leaves every write's data going out until `finish_write`, as the board's BDMA
+/// path does, and refuses any transaction meanwhile (the driver must complete the write first).
+struct Lazy {
+    dev: Dev,
+    open: Option<(Vec<u8>, Vec<u8>)>,
+    started: usize,
+}
+
+impl ErrorType for Lazy {
+    type Error = E;
+}
+
+impl SpiDevice for Lazy {
+    fn transaction(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), E> {
+        assert!(self.open.is_none(), "a transaction while a write's data is still going out");
+        self.dev.transaction(ops)
+    }
+}
+
+impl DeferredWrite for Lazy {
+    fn start_write(&mut self, head: &[u8], data: &[u8]) -> Result<bool, E> {
+        assert!(self.open.is_none(), "a write started while another is going out");
+        self.open = Some((head.to_vec(), data.to_vec()));
+        self.started += 1;
+        Ok(true)
+    }
+    fn finish_write(&mut self) -> Result<(), E> {
+        if let Some((h, d)) = self.open.take() {
+            self.dev.transaction(&mut [Operation::Write(&h), Operation::Write(&d)])?;
+        }
+        Ok(())
+    }
+}
+
+fn lazy() -> Ch394<Lazy> {
+    Ch394::new(Lazy { dev: Dev(Chip::new()), open: None, started: 0 })
+}
+
+#[test]
+fn a_deferred_send_issues_its_send_only_after_its_data_and_at_the_next_access_fw_m4_item_a() {
+    // Ch394::udp_send_deferred (the DDC0 path at 192 kS/s): the data goes out by DMA while the
+    // caller packs the next packet; TX_WR and SEND follow at the next access to the chip, in
+    // udp_send's order, and no register is touched while the data is still going in.
+    let mut c = lazy();
+    c.udp_send_deferred(5, [192, 168, 1, 5], 1035, &[7; 100]).unwrap();
+    assert_eq!(c.sends[5], 0, "no SEND yet: the data is still going out");
+    let l = c.release();
+    assert!(l.open.is_some(), "the data's write left open");
+    assert!(l.dev.0.sent.is_empty(), "nothing sent before the data is in");
+    // The next access completes it: data, TX_WR, SEND.
+    let mut c = lazy();
+    c.udp_send_deferred(5, [192, 168, 1, 5], 1035, &[7; 100]).unwrap();
+    assert_eq!(c.probe().unwrap(), 0x04, "any access first completes the send");
+    assert_eq!(c.sends[5], 1);
+    let l = c.release();
+    assert!(l.open.is_none());
+    assert_eq!(l.dev.0.sent, vec![(5, [192, 168, 1, 5], 1035, vec![7; 100])]);
+    // Back to back, as packets of one pass: each in order, whole, the second's wait for the
+    // first's SEND_OK after its completion.
+    let mut c = lazy();
+    for k in 0..3u8 {
+        c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[k; 1444]).unwrap();
+    }
+    c.complete().unwrap();
+    assert_eq!(c.sends[5], 3);
+    let l = c.release();
+    assert_eq!(l.started, 3);
+    assert_eq!(l.dev.0.sent.iter().map(|x| (x.0, x.3.len(), x.3[0])).collect::<Vec<_>>(), vec![(5, 1444, 0), (5, 1444, 1), (5, 1444, 2)]);
+}
+
+#[test]
+fn a_deferred_send_on_a_device_that_writes_at_once_is_a_plain_send() {
+    // The trait's defaults (a device without DMA): udp_send_deferred sends at once.
+    let mut c = chip();
+    c.udp_send_deferred(3, [10, 0, 0, 2], 4000, &[1, 2, 3]).unwrap();
+    assert_eq!(c.sends[3], 1);
+    assert_eq!(c.release().0.sent, vec![(3, [10, 0, 0, 2], 4000, vec![1, 2, 3])]);
+}
+
 fn chip() -> Ch394<Dev> {
     Ch394::new(Dev(Chip::new()))
 }
