@@ -493,6 +493,48 @@ pub const DRDY_GRID_WINDOW: u32 = 64;
 /// paused clock reaches it.
 pub const DRDY_GRID_LONG_GAP_US: u32 = 1_000_000;
 
+/// Services after a grid start (a reader start, a long loss) that find the grid before a block
+/// is taken (fw-m2 G1): a start's own service may come anywhere up to a period after its edge
+/// (a masked span ends, the pending bit fires at once), and a grid set by it alone would take a
+/// fold served at a lower latency right after it. Over this many services the grid comes down
+/// to the lowest latency among them. 64 (1.3 ms) was the shortest of 8, 16, 32 and 64 that left
+/// no fold taken in fw-m4's model of this watch (periods ±10 %, latency spreads up to a period
+/// less 3 µs, a fold 3 to 5 µs after the next edge as the first block after each start). At a
+/// reader start they are skipped like its first block (the stream has not begun); after a long
+/// loss they are counted in it.
+pub const DRDY_GRID_WARM: u32 = 64;
+
+/// A late service of this many edges or more starts the grid again (with the warm-up): carried
+/// over more edges, the grid's phase holds the period measure's error times the edges (21 ns a
+/// period, 1.3 µs over 64), and a fold could hide under it. Fewer edges keep the phase.
+pub const DRDY_REGRID_EDGES: u32 = 64;
+
+/// Spec d0d7f63's estimate of the blocks lost over `dt_us` since the last read: the time over the
+/// nominal period, rounded up, at least two (the missed one and the one read now). A late
+/// service never counts fewer (fw-m2 Q1); saturated past ~89 s.
+pub const fn blocks_by_time(dt_us: u32) -> u32 {
+    let n = dt_us.saturating_mul(DRDY_HZ / 1000).saturating_add(999) / 1000;
+    if n < 2 { 2 } else { n }
+}
+
+/// The handler's entry path, ns: the exception entry, embassy's EXTI handler and this handler up
+/// to its time read. An edge in it is not seen (DrdyWatch, "what it cannot see"). Assumed
+/// until the first permit build measures it: 87 instructions and the 12-cycle entry in d8b2f186's
+/// emulator image (unicorn, one instruction a cycle at 64 MHz), 1.6 µs, rounded up.
+pub const DRDY_ENTRY_PATH_NS: u32 = 2_000;
+
+/// The DRDY service latency's spread, edge to `on_drdy`, worst case under load, ns: not measured
+/// yet. To be measured at the first permit build (`drdy_gap_max_us` less the period bounds it),
+/// with the handler's time ([`DRDY_HANDLER_MEASURED_NS`]). Below [`drdy_latency_spread_max_ns`]
+/// no on-time service shows as late; a larger spread drops good blocks, with bit [0] (fw-m2 P2).
+pub const DRDY_LATENCY_SPREAD_MEASURED_NS: Option<u32> = None;
+
+/// The spread [`DrdyWatch`] takes without a false late service: the shortest period less the
+/// entry path and the 1 µs tick of the time base.
+pub const fn drdy_latency_spread_max_ns() -> u32 {
+    drdy_period_min_ns() - DRDY_ENTRY_PATH_NS - 1_000
+}
+
 /// The most late services within `ms`: a late service comes a whole period after it was due,
 /// and the next is due after it, so two late services are more than the shortest period apart.
 pub const fn late_services_in_ms(ms: u64) -> usize {
@@ -503,8 +545,8 @@ pub const fn late_services_in_ms(ms: u64) -> usize {
 /// more than one block, or flags a block not read, is not known: a read after the next DRDY edge
 /// may return the newest block, an older one or a torn mix, and no flag is assumed. So a service
 /// that comes after the next edge was due is late, and the block read then is not taken; the
-/// missed edges and this one are lost, as B11.7 allows (spec d0d7f63: an estimate from the
-/// time). The caller records the loss ([`Ring::push_lost`]): the packet it falls in is dropped,
+/// missed edges and this one are lost: the grid's count, never fewer than spec d0d7f63's estimate
+/// from the time ([`blocks_by_time`]; B11.7). The caller records the loss ([`Ring::push_lost`]): the packet it falls in is dropped,
 /// the numbers skipped, byte 30 bit [0] set (B11.7). The count of late services is Table M-6
 /// `rx_late` (decision 0130).
 ///
@@ -518,16 +560,19 @@ pub const fn late_services_in_ms(ms: u64) -> usize {
 /// moves down to any service earlier than it (a lower latency, or a DRDY faster than the
 /// estimate), and up by the least lag of every [`DRDY_GRID_WINDOW`] services (a DRDY slower than
 /// the estimate). Its period is measured over every [`DRDY_PERIOD_BLOCK`] services
-/// (each counted as one period: `measure_period`) and kept over restarts (the DRDY rate is the same at every
-/// DDC0 rate, HIS 80); until the first measure it is the nominal period.
+/// (each counted as one period: `measure_period`) and kept over restarts (the DRDY rate is the
+/// same at every DDC0 rate, HIS 80); until the first measure it is the nominal period. The grid
+/// starts at a reader start and after a loss of [`DRDY_REGRID_EDGES`] edges or more, then takes
+/// no block for [`DRDY_GRID_WARM`] services while it finds the lowest latency (fw-m2 G1); a
+/// shorter loss keeps its phase.
 ///
 /// What it cannot see: an edge that comes after the interrupt took the service but before its
-/// time read, about the handler's own entry path (embassy's EXTI handler, then this one up to
-/// `on_drdy`) plus the 1 µs tick. A latency spread beyond that is seen as long as it stays under
-/// one period, without a loss; a spread of a period or more is a late service, since the next
-/// edge came before the read. Before the first measure of the period, a DRDY near the slow end
-/// of the tolerance with a large latency spread may also show as late services (the first
-/// 21 ms after power-on).
+/// time read, the handler's entry path ([`DRDY_ENTRY_PATH_NS`]) plus the 1 µs tick, and a fold
+/// served at a latency under the grid's (the lowest of the services since the grid started, at
+/// least the warm-up's). A latency spread under [`drdy_latency_spread_max_ns`] is seen without a
+/// loss; a spread of a period or more is a late service, since the next edge came before the
+/// read. Before the first measure of the period, a DRDY near the slow end of the tolerance with
+/// a large latency spread may also show as late services (the first 21 ms after power-on).
 ///
 /// Edges are not counted, in hardware or here ([HIS] HIS 80 and HIS 90, F4-Q7): no timer input
 /// takes PE10 and EXTI10 starts no DMA. The one hardware path, COMP2 (PE10 is COMP2_INM1) into
@@ -560,6 +605,8 @@ pub struct DrdyWatch {
     /// The window under way: the least lag in it, ns, and its services.
     window_min_ns: core::sync::atomic::AtomicU32,
     window_n: core::sync::atomic::AtomicU32,
+    /// Services of the warm-up still to come.
+    warm: core::sync::atomic::AtomicU32,
 }
 
 /// What the DRDY interrupt does with the block it read ([`DrdyWatch::on_drdy`]).
@@ -567,7 +614,9 @@ pub struct DrdyWatch {
 pub enum Service {
     /// On time: push it.
     Take,
-    /// The first block after a start: not pushed, not a loss.
+    /// The first block after a start, or one of the warm-up after it or after a long loss
+    /// ([`DRDY_GRID_WARM`]): not pushed; not a loss at a start, and already counted in the loss
+    /// after a long one.
     Skip,
     /// A late service: not pushed; this many blocks (the missed ones and this one) are lost
     /// ([`Ring::push_lost`]).
@@ -595,12 +644,26 @@ impl DrdyWatch {
             block_n: AtomicU32::new(0),
             window_min_ns: AtomicU32::new(u32::MAX),
             window_n: AtomicU32::new(0),
+            warm: AtomicU32::new(0),
         }
     }
 
     /// The reader starts: the next DRDY has no service before it to be late against.
     pub fn restart(&self) {
         self.running.store(false, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The grid starts again at a service at `now_us` (`now_ns`): due one period on, the window
+    /// and the period measure begun again (fw-m2 N1), and the next [`DRDY_GRID_WARM`] services
+    /// find the grid without a block taken.
+    fn regrid(&self, now_us: u32, now_ns: u32, period: u32) {
+        use core::sync::atomic::Ordering::Relaxed;
+        self.due_ns.store(now_ns.wrapping_add(period), Relaxed);
+        self.window_min_ns.store(u32::MAX, Relaxed);
+        self.window_n.store(0, Relaxed);
+        self.block_us.store(now_us, Relaxed);
+        self.block_n.store(0, Relaxed);
+        self.warm.store(DRDY_GRID_WARM, Relaxed);
     }
 
     /// A DRDY service at `now_us`: what the caller does with the block it reads. The interrupt
@@ -612,56 +675,53 @@ impl DrdyWatch {
         let period = self.period_ns.load(Relaxed);
         if !self.running.swap(true, Relaxed) {
             // The first block after a start is not taken: the FPGA may hold one from before the
-            // frame was written (HIS 80 F4-Q6, from the start side; fw-m2 N3). The stream has not
-            // begun, so nothing is lost. The grid starts at this service.
-            self.due_ns.store(now_ns.wrapping_add(period), Relaxed);
-            self.block_us.store(now_us, Relaxed);
-            self.block_n.store(0, Relaxed);
-            self.window_min_ns.store(u32::MAX, Relaxed);
-            self.window_n.store(0, Relaxed);
+            // frame was written (HIS 80 F4-Q6, from the start side; fw-m2 N3). Neither are the
+            // warm-up's. The stream has not begun, so nothing is lost.
+            self.regrid(now_us, now_ns, period);
             return Service::Skip;
         }
         let dt_us = now_us.wrapping_sub(last);
         if dt_us > self.gap_max_us.load(Relaxed) {
             self.gap_max_us.store(dt_us, Relaxed);
         }
+        if dt_us >= DRDY_GRID_LONG_GAP_US {
+            // By the time alone (spec d0d7f63), and the warm-up's services after it.
+            self.regrid(now_us, now_ns, period);
+            self.late.fetch_add(1, Relaxed);
+            return Service::Lost(blocks_by_time(dt_us).saturating_add(DRDY_GRID_WARM));
+        }
         let mut due = self.due_ns.load(Relaxed);
-        let edges = if dt_us >= DRDY_GRID_LONG_GAP_US {
-            // By the time alone, rounded up (spec d0d7f63); saturated past ~89 s.
-            due = now_ns.wrapping_add(period);
-            (dt_us.saturating_mul(DRDY_HZ / 1000).saturating_add(999) / 1000).max(2)
+        let mut lag = now_ns.wrapping_sub(due) as i32;
+        if lag < 0 {
+            // Earlier than the grid: it moves down to this service.
+            due = now_ns;
+            lag = 0;
+        }
+        // Wrapping operations where nothing can overflow (lag < 2^31, the period at least
+        // 18 939 ns, the window under 64): no overflow-check branches in the handler.
+        let lag = lag as u32;
+        let missed = lag / period;
+        let edges = missed.wrapping_add(1);
+        if edges >= DRDY_REGRID_EDGES {
+            // The phase carried this far holds the period's error times the edges: the grid
+            // starts again, and the warm-up's services count with this loss.
+            self.regrid(now_us, now_ns, period);
+            self.late.fetch_add(1, Relaxed);
+            return Service::Lost(edges.max(blocks_by_time(dt_us)).saturating_add(DRDY_GRID_WARM));
+        }
+        due = due.wrapping_add(edges.wrapping_mul(period));
+        // The lag behind this service's own edge, for the window.
+        let rest = lag.wrapping_sub(missed.wrapping_mul(period));
+        let min = self.window_min_ns.load(Relaxed).min(rest);
+        let n = self.window_n.load(Relaxed).wrapping_add(1);
+        if n >= DRDY_GRID_WINDOW {
+            due = due.wrapping_add(min);
+            self.window_min_ns.store(u32::MAX, Relaxed);
+            self.window_n.store(0, Relaxed);
         } else {
-            let mut lag = now_ns.wrapping_sub(due) as i32;
-            if lag < 0 {
-                // Earlier than the grid: it moves down to this service.
-                due = now_ns;
-                lag = 0;
-            }
-            // Wrapping operations where nothing can overflow (lag < 2^31, the period at least
-            // 18 939 ns, the window under 64): no overflow-check branches in the handler.
-            let lag = lag as u32;
-            let missed = lag / period;
-            let edges = missed.wrapping_add(1);
-            due = if edges < 3 {
-                due.wrapping_add(edges.wrapping_mul(period))
-            } else {
-                // After a longer loss the count is an estimate, so the grid starts again here.
-                now_ns.wrapping_add(period)
-            };
-            // The lag behind this service's own edge, for the window.
-            let rest = lag.wrapping_sub(missed.wrapping_mul(period));
-            let min = self.window_min_ns.load(Relaxed).min(rest);
-            let n = self.window_n.load(Relaxed).wrapping_add(1);
-            if n >= DRDY_GRID_WINDOW {
-                due = due.wrapping_add(min);
-                self.window_min_ns.store(u32::MAX, Relaxed);
-                self.window_n.store(0, Relaxed);
-            } else {
-                self.window_min_ns.store(min, Relaxed);
-                self.window_n.store(n, Relaxed);
-            }
-            edges
-        };
+            self.window_min_ns.store(min, Relaxed);
+            self.window_n.store(n, Relaxed);
+        }
         self.due_ns.store(due, Relaxed);
         // The period measure (see `measure_period`): before the first, a service of one edge
         // missed counts too, as one period.
@@ -671,11 +731,17 @@ impl DrdyWatch {
             self.block_us.store(now_us, Relaxed);
             self.block_n.store(0, Relaxed);
         }
+        let warm = self.warm.load(Relaxed);
+        if warm != 0 {
+            self.warm.store(warm - 1, Relaxed);
+            return Service::Skip;
+        }
         if edges == 1 {
             return Service::Take;
         }
         self.late.fetch_add(1, Relaxed);
-        Service::Lost(edges)
+        // Never fewer than spec d0d7f63's estimate (fw-m2 Q1).
+        Service::Lost(edges.max(blocks_by_time(dt_us)))
     }
 
     /// One more service in the period measure under way, at `now_us`: at
@@ -1082,11 +1148,15 @@ mod tests {
         assert_eq!(DRDY_HZ as usize * MAX_PER_DRDY, 384_000);
     }
 
-    /// A DRDY stream at `period_ns` through a fresh watch (fw-m4's model of the watch, run the
-    /// same way): on-time services at a latency of 1 µs plus up to `spread_ns`, from the fourth
-    /// block on every 97th edge folded into the next (served 3 to 5 µs after it), interrupts
-    /// masked for 20 ms in the sixth block, and two restarts. Returns the services judged
-    /// wrong after the first two blocks (the first measure), and the watch.
+    /// A DRDY stream at `period_ns` through a fresh watch (fw-m4's model of the watch,
+    /// .work/scripts/drdy_grid_model2.py there, run the same way): on-time services at a latency
+    /// of 1 µs plus up to `spread_ns`; from the fourth block every 97th edge folded into the next
+    /// (served 3 to 5 µs after it); interrupts masked for 20 ms in the sixth block (the service
+    /// at an on-time latency after the span's last edge); two restarts whose own service comes
+    /// at 0.8 of a period after its edge. After the start, each restart and the masked span, the
+    /// warm-up's services must be Skips, and the first service after them is a fold served at a
+    /// lower latency than the restart's service (fw-m2 G1). Returns the services judged wrong
+    /// after the first two blocks (the first measure), and the watch.
     fn drdy_stream(period_ns: u64, spread_ns: u64, seed: u64) -> (std::vec::Vec<std::string::String>, DrdyWatch) {
         let mut x = seed;
         let mut rand = move || {
@@ -1096,30 +1166,47 @@ mod tests {
         let block = DRDY_PERIOD_BLOCK as u64;
         let (masked_at, masked_ns) = (5 * block + 3, 20_000_000u64);
         let restarts = [6 * block, 9 * block + 1];
+        let warm = DRDY_GRID_WARM as u64;
         let w = DrdyWatch::new();
         let t0 = 7_000_000_777 + seed * 1_234;
         let us = |t: u64| (t / 1_000) as u32;
         assert_eq!(w.on_drdy(us(t0)), Service::Skip);
         let mut bad = std::vec::Vec::new();
-        let mut k = 1;
+        let (mut k, mut warm_left, mut fold_next) = (1, warm, false);
         while k < 12 * block {
             let e = t0 + k * period_ns;
             let counted = k > 2 * block;
             if restarts.contains(&k) {
                 w.restart();
-                assert_eq!(w.on_drdy(us(e + 1_000)), Service::Skip);
+                let got = w.on_drdy(us(e + period_ns * 8 / 10));
+                if got != Service::Skip {
+                    bad.push(std::format!("{k}: restart: {got:?}"));
+                }
+                warm_left = warm;
+                k += 1;
+            } else if warm_left > 0 {
+                let got = w.on_drdy(us(e + 1_000 + rand() % spread_ns));
+                warm_left -= 1;
+                if counted && got != Service::Skip {
+                    bad.push(std::format!("{k}: warm-up: {got:?}"));
+                }
+                fold_next = warm_left == 0;
                 k += 1;
             } else if k == masked_at {
-                let edges = 1 + (masked_ns - 1_000) / period_ns;
-                match w.on_drdy(us(e + masked_ns)) {
-                    Service::Lost(n) if (n as u64).abs_diff(edges) <= 1 => {}
+                let edges = masked_ns / period_ns;
+                match w.on_drdy(us(e + (edges - 1) * period_ns + 1_000 + rand() % spread_ns)) {
+                    // The grid's count or one fewer (the span's last latency against the grid's),
+                    // never under the time's estimate, and the warm-up's services.
+                    Service::Lost(n) if n as u64 + 1 >= edges + warm => {}
                     got => bad.push(std::format!("{k}: masked {masked_ns} ns, {edges} edges: {got:?}")),
                 }
                 k += edges;
-            } else if k > 3 * block && k % 97 == 0 {
+                warm_left = warm;
+            } else if fold_next || (k > 3 * block && k % 97 == 0) {
+                let low = core::mem::take(&mut fold_next);
                 let got = w.on_drdy(us(e + period_ns + 3_000 + rand() % 2_000));
-                if counted && got != Service::Lost(2) {
-                    bad.push(std::format!("{k}: fold: {got:?}"));
+                if counted && !matches!(got, Service::Lost(n) if n >= 2) {
+                    bad.push(std::format!("{k}: fold{}: {got:?}", if low { " after a grid start" } else { "" }));
                 }
                 k += 2;
             } else {
@@ -1161,12 +1248,67 @@ mod tests {
         assert_eq!(late_services_in_ms(TICK_MS * RING_TICKS), 212);
         let w = DrdyWatch::new();
         assert_eq!(w.on_drdy(1_000), Service::Skip);
-        assert_eq!(w.on_drdy(1_042), Service::Lost(2), "after the next edge was due");
-        // The next is due at 1 062.5 µs: one 19 µs after the late one is earlier than the grid,
-        // on time, and the grid moves down to it.
-        assert_eq!(w.on_drdy(1_061), Service::Take);
-        assert_eq!(w.on_drdy(1_082), Service::Take, "one period on");
+        let t = warmed(&w, 1_000);
+        assert_eq!(w.on_drdy(t + 42), Service::Lost(3), "after the next edge was due; 42 µs is 2.02 periods, rounded up (Q1)");
+        // One 19 µs after the late one is earlier than the grid: on time, and the grid moves
+        // down to it.
+        assert_eq!(w.on_drdy(t + 61), Service::Take);
+        assert_eq!(w.on_drdy(t + 82), Service::Take, "one period on");
         assert_eq!(w.late_services(), 1);
+    }
+
+    /// The warm-up after a grid start whose last service was at `t` µs: [`DRDY_GRID_WARM`]
+    /// services at about the nominal period (21, 21, 20 µs), each a Skip. Returns the last one's
+    /// time.
+    fn warmed(w: &DrdyWatch, t: u32) -> u32 {
+        let mut t = t;
+        for k in 0..DRDY_GRID_WARM {
+            t = t.wrapping_add(if k % 3 == 2 { 20 } else { 21 });
+            assert_eq!(w.on_drdy(t), Service::Skip, "warm-up service {k}");
+        }
+        t
+    }
+
+    #[test]
+    fn a_long_loss_counts_spec_d0d7f63s_estimate_and_the_warm_up() {
+        // fw-m2 P1 and Q1: the time since the last read over the nominal period, rounded up, at
+        // least two; a gap of 1 s or more is judged by it alone, and the grid starts again.
+        assert_eq!(blocks_by_time(0), 2);
+        assert_eq!(blocks_by_time(31), 2, "1.488 periods");
+        assert_eq!(blocks_by_time(32), 2, "1.536 periods");
+        assert_eq!(blocks_by_time(42), 3, "2.016 periods");
+        assert_eq!(blocks_by_time(1_001), 49, "48.05 periods");
+        assert_eq!(blocks_by_time(1_000_000), 48_000);
+        assert_eq!(blocks_by_time(1_000_001), 48_001);
+        assert_eq!(blocks_by_time(u32::MAX), 4_294_967, "saturated");
+        let warm = DRDY_GRID_WARM;
+        for (gap, want) in [(1_000_000, 48_000 + warm), (1_000_001, 48_001 + warm), (999_999, 48_000 + warm)] {
+            let w = DrdyWatch::new();
+            assert_eq!(w.on_drdy(1_000), Service::Skip);
+            let t = warmed(&w, 1_000);
+            // 999 999 µs goes to the grid: 48 000 edges, a long loss, counted the same.
+            assert_eq!(w.on_drdy(t + gap), Service::Lost(want), "gap {gap} µs");
+            // The warm-up after it is in that count: Skips, then on time.
+            let t = warmed(&w, t + gap);
+            assert_eq!(w.on_drdy(t + 21), Service::Take, "gap {gap} µs");
+            assert_eq!(w.late_services(), 1);
+        }
+        // A loss of fewer edges than DRDY_REGRID_EDGES keeps the grid: no warm-up after it.
+        let w = DrdyWatch::new();
+        assert_eq!(w.on_drdy(1_000), Service::Skip);
+        let t = warmed(&w, 1_000);
+        assert_eq!(w.on_drdy(t + 21 * 62), Service::Lost(63), "62 periods on: 63 edges, 1 302 µs is 62.5 periods");
+        assert_eq!(w.on_drdy(t + 21 * 62 + 20), Service::Take);
+    }
+
+    #[test]
+    fn timing_drdy_latency_spread_the_watch_takes() {
+        // fw-m2 P2: the first-permit hook for the spread the grid takes without a false late
+        // service (the shortest period less the entry path and the 1 µs tick).
+        assert_eq!(drdy_latency_spread_max_ns(), 15_939);
+        if let Some(s) = DRDY_LATENCY_SPREAD_MEASURED_NS {
+            assert!(s < drdy_latency_spread_max_ns(), "measured spread {s} ns: on-time services show as late");
+        }
     }
 
     #[test]
@@ -1846,24 +1988,30 @@ mod tests {
         use Service::{Lost, Skip, Take};
         let w = DrdyWatch::new();
         assert_eq!(w.on_drdy(1_000), Skip, "the first block after a start is not taken (N3), not a loss");
-        assert_eq!(w.on_drdy(1_021), Take, "one period");
-        assert_eq!(w.on_drdy(1_062), Take, "held off 20 µs, 41 µs after the last: still before the next edge");
-        assert_eq!(w.on_drdy(1_063), Take, "the next at its usual latency, 1 µs after");
+        // The warm-up's blocks are not taken either (fw-m2 G1).
+        let t = warmed(&w, 1_000);
         assert_eq!(w.late_services(), 0);
-        assert_eq!(w.on_drdy(1_105), Lost(2), "21.7 µs after it was due: the next edge came first");
-        assert_eq!(w.on_drdy(1_125), Take);
-        assert_eq!(w.on_drdy(1_125 + 1_000), Lost(48), "1 ms on: 48 edges, 47 of them missed");
-        assert_eq!(w.on_drdy(2_146), Take);
+        assert_eq!(w.on_drdy(t + 21), Take, "one period");
+        assert_eq!(w.on_drdy(t + 62), Take, "held off 20 µs, 41 µs after the last: still before the next edge");
+        assert_eq!(w.on_drdy(t + 63), Take, "the next at its usual latency, 1 µs after");
+        assert_eq!(w.late_services(), 0);
+        assert_eq!(w.on_drdy(t + 105), Lost(3), "21.7 µs after it was due: the next edge came first; 42 µs since the last read is 2.02 periods, rounded up (d0d7f63, Q1)");
+        assert_eq!(w.on_drdy(t + 125), Take);
+        assert_eq!(w.on_drdy(t + 1_125), Lost(48), "1 ms on: 48 edges, 47 of them missed");
+        assert_eq!(w.on_drdy(t + 1_146), Take);
         assert_eq!(w.late_services(), 2);
         w.restart();
         assert_eq!(w.on_drdy(0), Skip, "after a restart");
         // Across the wrap of the microsecond counter.
         assert!(matches!(w.on_drdy(u32::MAX - 5), Lost(n) if n > 4_000_000), "71 minutes on: a big loss (saturated), not 0");
-        assert_eq!(w.on_drdy(15), Take, "21 µs across the wrap: on time");
+        let t = warmed(&w, u32::MAX - 5);
+        assert!(t < 2_000, "the warm-up crossed the wrap");
+        assert_eq!(w.on_drdy(t + 21), Take, "on time after the wrap");
         // A restart (the reader stopped and started): no lateness against the old service.
         w.restart();
         assert_eq!(w.on_drdy(1_000_000), Skip);
-        assert_eq!(w.on_drdy(1_000_021), Take);
+        let t = warmed(&w, 1_000_000);
+        assert_eq!(w.on_drdy(t + 21), Take);
         assert_eq!(w.late_services(), 3);
     }
 
@@ -1876,25 +2024,26 @@ mod tests {
         assert_eq!(w.gap_max_us(), 0, "none before the first service");
         assert_eq!(w.on_drdy(1_000), Skip);
         assert_eq!(w.gap_max_us(), 0, "the first service of a run has no service before it");
-        assert_eq!(w.on_drdy(1_021), Take);
-        assert_eq!(w.gap_max_us(), 21);
-        assert_eq!(w.on_drdy(1_052), Take, "held off 10 µs, still on time");
+        let t = warmed(&w, 1_000);
+        assert_eq!(w.gap_max_us(), 21, "the warm-up's services count");
+        assert_eq!(w.on_drdy(t + 31), Take, "held off 10 µs, still on time");
         assert_eq!(w.gap_max_us(), 31, "an on-time service raises it too");
-        assert_eq!(w.on_drdy(1_073), Take);
+        assert_eq!(w.on_drdy(t + 52), Take);
         assert_eq!(w.gap_max_us(), 31, "a shorter gap keeps the maximum");
-        assert!(matches!(w.on_drdy(1_073 + 45), Lost(_)));
+        assert!(matches!(w.on_drdy(t + 52 + 45), Lost(_)));
         assert_eq!(w.gap_max_us(), 45, "a late service's gap");
         // The reader stopped for a second and started again: its pause is not a gap.
         w.restart();
         assert_eq!(w.on_drdy(2_000_000), Skip);
-        assert_eq!(w.on_drdy(2_000_021), Take);
+        assert_eq!(w.on_drdy(2_000_021), Skip, "the warm-up");
         assert_eq!(w.gap_max_us(), 45, "kept over a restart; the pause not counted");
-        // Across the wrap of the microsecond counter: 22 µs, not 2^32 - 22.
+        // Across the wrap of the microsecond counter: 21 µs, not 2^32 - 21 (the warm-up's first
+        // service is at 10 after the wrap).
         w.restart();
         assert_eq!(w.on_drdy(u32::MAX - 10), Skip);
-        assert_eq!(w.on_drdy(11), Take);
-        assert_eq!(w.gap_max_us(), 45, "22 µs across the wrap");
-        assert!(matches!(w.on_drdy(11 + 60), Lost(_)));
+        let t = warmed(&w, u32::MAX - 10);
+        assert_eq!(w.gap_max_us(), 45, "21 µs across the wrap");
+        assert!(matches!(w.on_drdy(t + 60), Lost(_)));
         assert_eq!(w.gap_max_us(), 60);
     }
 

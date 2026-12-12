@@ -24,7 +24,12 @@ const DRDY: usize = 10;
 /// path (fw-m4's R1 note; the DRDY interrupt does one bus cycle per sample byte).
 ///
 /// The loop of `cortex_m::asm::delay` (0.7.10): `cycles` + 1 turns of `subs`, `bne`, the same
-/// count, but without the 8-byte alignment that crate gives its loop. Its padding runs at every
+/// count, but without the 8-byte alignment that crate gives its loop. The count is read from
+/// the disassembly, not the crate's source (no registry copy here): in 3e7b0c0d's emulator image
+/// `Bus::command` loads a wait, adds 1 with saturation (`adds r0, #0x1; it hs; movhs r0, r12`,
+/// r12 = 0xFFFFFFFF, at 0x08054DE8) and runs `subs r0, #0x1; bne` on it (0x08054DF0), with no
+/// halving; all 11 such loops in that image and in be54bf20's start on an 8-byte boundary, after
+/// up to three `nop`s. Its padding runs at every
 /// call, and where it fell in the DRDY read loop it cost three `nop`s per bus byte on the
 /// emulator, which runs one instruction per cycle: 18 per sample, 72 a DRDY at 192 kS/s
 /// (3e7b0c0d; be54bf20 had none by chance). An unaligned turn takes no fewer cycles on the

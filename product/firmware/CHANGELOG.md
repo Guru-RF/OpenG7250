@@ -60,7 +60,10 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   DRDY period measured over 1024 services), no longer against the service before it, which
   counted a latency spread of half a period as a loss. emu's emu-ddc0 trial on be54bf20 served
   every DRDY within 31 µs of its edge while the image counted 2114 late services at 192 kS/s
-  and one per packet at 48 kS/s (ddc::DrdyWatch).
+  and one per packet at 48 kS/s (ddc::DrdyWatch). A late service counts the grid's edges, never
+  fewer than B11.7's estimate from the time (spec d0d7f63). After a reader start, and after a
+  loss of 64 edges or more, the next 64 services (1.3 ms) find the grid without a block taken:
+  skipped at a start, counted in the loss after a long one (fw-m2's review).
 
 - The ADC1 metering inputs read into the High Priority status packet, which is built and tested
   per byte (B9.2, B9.3, Table B9-1; 3714097, 4b65ea1). The status rates of B9.4 (d6c40ad).
