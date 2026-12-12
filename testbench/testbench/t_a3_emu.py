@@ -230,6 +230,9 @@ def t_a3_38(ctx: Ctx):
         ctx.part(f"a RESTART while armed: no management secret ({e})")
         return
     with Host(ctx.net) as h:
+        from .t_emu_a3 import tx_path
+        tx_path(ctx, h)  # on the emulator, TX locked: tb's simulated set written first (emu_calibrate), as the keyed
+        # rows do, so the arm is accepted on an image that keys (the A3 re-audit, 12 Dec); cleared at the test end
         pairs = session(h)
         from .p2 import TX_MODE_CLASS
         h.write([(TX_MODE_CLASS, 1)])  # a mode class set, so that only the calibration can refuse the arm
