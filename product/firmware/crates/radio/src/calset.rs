@@ -37,6 +37,44 @@ pub fn held_value<'a>(entries: &'a [u8], id: &str, build_p_rf_3: Option<&[u8]>) 
     entry_held(id.as_bytes(), v, values::set_value_encoded, build_p_rf_3).then_some(v)
 }
 
+/// P-PWR-1's sets are one per `tx_band` entry, as the key path's transmit ranges are.
+const _: () = assert!(crate::record::TX_BANDS.len() == g7250_safety::keypath::TX_RANGES.len());
+
+/// The drive maps of P-PWR-1 in a stored set, one per `tx_band` entry (0085: the cap at the key
+/// for the band in use): a value of one set gives every band that map, one of a set per band
+/// gives each its own. `None` if there is no set, it does not parse or it holds no valid P-PWR-1
+/// (held at this start, 0120). A band whose set has a power that falls with rising drive gets no
+/// map, so it keys with a drive cap of 0 (fail closed; whether `SET_CALIBRATION` should refuse
+/// such a value with 48 is a spec question, coordinator 12 Dec).
+pub fn drive_maps_of_set(set: &[u8]) -> Option<[Option<g7250_safety::drive::DriveMap>; crate::record::TX_BANDS.len()]> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    drive_maps(held_value(h.entries, "P-PWR-1", values::BUILD_P_RF_3)?)
+}
+
+/// [`drive_maps_of_set`] from P-PWR-1's value (Table P-1: n, then per set k and k points of drive
+/// u8 and forward power u32 mW); `None` if it does not decode.
+pub fn drive_maps(v: &[u8]) -> Option<[Option<g7250_safety::drive::DriveMap>; crate::record::TX_BANDS.len()]> {
+    p4::p_pwr_1(v).ok()?;
+    let (&n, mut rest) = v.split_first()?;
+    let mut maps = [None; crate::record::TX_BANDS.len()];
+    for i in 0..n as usize {
+        let (&k, r) = rest.split_first()?;
+        let (pts, r) = r.split_at(5 * k as usize);
+        rest = r;
+        let mut points = [(0u8, 0u32); g7250_safety::drive::MAX_POINTS];
+        for (p, c) in points.iter_mut().zip(pts.chunks(5)) {
+            *p = (c[0], u32::from_be_bytes([c[1], c[2], c[3], c[4]]));
+        }
+        let map = g7250_safety::drive::DriveMap::new(&points[..k as usize]).ok();
+        if n == 1 {
+            maps = [map; crate::record::TX_BANDS.len()];
+        } else {
+            maps[i] = map;
+        }
+    }
+    Some(maps)
+}
+
 /// The record fields of P-SEN-1 in a stored set as `SET_CALIBRATION` gave it (0095:
 /// a valid P-SEN-1 fills `cal_info`, `cal_supply_c`, `cal_power` and `coupler`, from the next
 /// session, A1.12 item 3); `None` if there is no set, it does not parse, or it holds no valid
@@ -1488,6 +1526,51 @@ mod tests {
         assert_eq!(m.underrun_ms, Some(75), "P-TIM-2's 75 ms");
         assert!(relays_of_set(&full).is_some(), "P-RF-2 of the set and the build's P-RF-3");
         assert!(!measured_of_set(&set_owned(&freeze_unit_values()[1..])).complete_for_tx(), "a unit value missing: not calibrated");
+    }
+
+    #[test]
+    fn p_pwr_1_gives_every_band_its_drive_map_one_set_for_all_or_one_each_and_none_where_power_falls_0085() {
+        // One set: 0 W at drive 0, 150 W at 255 (tb's simulated value): every band that map.
+        let one = [1u8, 2, 0, 0, 0, 0, 0, 255, 0, 2, 0x49, 0xF0];
+        let maps = drive_maps_of_set(&set(&[("P-PWR-1", &one[..])])).expect("held");
+        for m in maps {
+            let m = m.expect("every band");
+            assert_eq!((m.power_mw(255), m.max_drive_for(100_000)), (150_000, 170));
+        }
+        // One set per tx_band entry: band b reaches (b + 1) * 10 W at 255; band 3's power falls.
+        let n = crate::record::TX_BANDS.len();
+        let mut per = std::vec![n as u8];
+        for b in 0..n as u32 {
+            let (w0, w1) = if b == 3 { (5_000u32, 1_000u32) } else { (0, (b + 1) * 10_000) };
+            per.push(2);
+            per.push(0);
+            per.extend_from_slice(&w0.to_be_bytes());
+            per.push(255);
+            per.extend_from_slice(&w1.to_be_bytes());
+        }
+        assert!(p4::p_pwr_1(&per).is_ok(), "the set's own check takes a falling power today");
+        let maps = drive_maps_of_set(&set(&[("P-PWR-1", &per[..])])).expect("held");
+        for (b, m) in maps.iter().enumerate() {
+            if b == 3 {
+                assert_eq!(*m, None, "power falls with drive: no map, cap 0 (fail closed)");
+            } else {
+                assert_eq!(m.expect("its own map").power_mw(255), (b as u32 + 1) * 10_000, "band {b}");
+            }
+        }
+        // 32 points, the most Table P-1 allows: taken whole.
+        let mut big = std::vec![1u8, 32];
+        for i in 0..32u32 {
+            big.push((i * 8) as u8);
+            big.extend_from_slice(&(i * 4_000).to_be_bytes());
+        }
+        let m = drive_maps_of_set(&set(&[("P-PWR-1", &big[..])])).expect("held")[0].expect("32 points");
+        assert_eq!((m.power_mw(248), m.power_mw(255)), (124_000, 124_000));
+        // No P-PWR-1, a set count that is neither 1 nor one per band, no set: no maps.
+        assert_eq!(drive_maps_of_set(&set(&[("P-PWR-5", &[0u8, 1, 0, 2, 0, 3][..])])), None);
+        let mut two = one;
+        two[0] = 2;
+        assert_eq!(drive_maps_of_set(&set(&[("P-PWR-1", &two[..])])), None);
+        assert_eq!(drive_maps_of_set(&[]), None);
     }
 
     #[test]

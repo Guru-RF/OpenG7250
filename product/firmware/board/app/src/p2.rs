@@ -282,6 +282,9 @@ impl P2 {
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
         crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
         crate::telemetry::set_p_sen_6(g7250_radio::calset::p_sen_6_of_set(set)); // 0094 point 6, 0102
+        // 0085: P-PWR-1 of the set, a drive map per tx_band entry, the band's taken at each key
+        // (no P-PWR-1, or a band whose power falls with drive: a cap of 0 there, fail closed).
+        self.key.set_drive_maps(g7250_radio::calset::drive_maps_of_set(set));
         // "RF while not keyed" is live once the set holds P-SEN-1 and P-SEN-3 (A3.9a item 6).
         self.key.limits.set_rf_not_keyed(g7250_radio::calset::rf_not_keyed_of_set(set));
         // M4 step 3: the RF-path relays from the set's P-RF-2 and the build's P-RF-3, from an

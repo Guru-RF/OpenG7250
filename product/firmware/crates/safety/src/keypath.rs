@@ -281,8 +281,13 @@ pub struct KeyPath {
     pub trips: u32,
     /// Stale High Priority packets (B11.6a): the order filter and its counters.
     pub order: crate::hp_order::HpOrder,
-    /// P-PWR-1 (drive to power) for the band; `None` while pending (0085).
+    /// P-PWR-1 (drive to power) for the band; `None` while pending (0085). With
+    /// [`KeyPath::set_drive_maps`] given, the band's map of the stored set, chosen at each key.
     pub drive_map: Option<crate::drive::DriveMap>,
+    /// P-PWR-1 of the stored set per `tx_band` entry (radio calset::drive_maps_of_set), `None`
+    /// before the board gives them (host tests set `drive_map` alone then). A band without a map
+    /// (its power falls with drive, or no such set) keys with a drive cap of 0 (fail closed).
+    drive_maps: Option<[Option<crate::drive::DriveMap>; TX_RANGES.len()]>,
     /// The power limit of each transmit range, mW: the lower of the band's built-in maximum and
     /// its C-3 limit (radio record::band_limits_mw; fw review M1). Until the board sets it, no
     /// band limit (the context's limit alone; host tests).
@@ -368,6 +373,7 @@ impl KeyPath {
             trips: 0,
             order: crate::hp_order::HpOrder::new(),
             drive_map: None,
+            drive_maps: None,
             band_limit_mw: [u32::MAX; TX_RANGES.len()],
             host_drive: 0,
             drive_cap: 0,
@@ -498,6 +504,23 @@ impl KeyPath {
 
     pub fn set_band_limits(&mut self, mw: [u32; TX_RANGES.len()]) {
         self.band_limit_mw = mw;
+    }
+
+    /// P-PWR-1 of the stored set in force, one map per `tx_band` entry, or `None` without one
+    /// (the board, at start and after every calibration write: p2.rs calibration_changed). The
+    /// map of the band in force becomes `drive_map` at once and again at each key (0085: the cap
+    /// at every key, for the band in use). Calibration writes come only outside a session
+    /// (status 57) and unarmed (50), so no key is under way here.
+    pub fn set_drive_maps(&mut self, maps: Option<[Option<crate::drive::DriveMap>; TX_RANGES.len()]>) {
+        self.drive_maps = maps;
+        self.drive_map = self.band_drive_map();
+    }
+
+    /// The stored set's map for the band of the DUC0 frequency in force (none without maps, a
+    /// band or a map for it).
+    fn band_drive_map(&self) -> Option<crate::drive::DriveMap> {
+        let maps = self.drive_maps.as_ref()?;
+        maps[self.tx_hz.and_then(|h| self.state_of(h))?]
     }
 
     /// The power limit of `tx_band` entry `band` the key path holds, mW (`set_band_limits`; u32::MAX
@@ -896,6 +919,10 @@ impl KeyPath {
             // L for the band: the session or built-in limit, and the band's own (built-in band
             // maximum and C-3, fw review M1); a band the key path has no limit for gives 0.
             let band = self.tx_hz.and_then(|h| self.state_of(h)).map_or(0, |b| self.band_limit_mw[b]);
+            // P-PWR-1 for the band in use (0085), when the board gave the stored set's maps.
+            if self.drive_maps.is_some() {
+                self.drive_map = self.band_drive_map();
+            }
             // No class declared: a tune cycle is a constant carrier, capped at L; anything else
             // takes the AM bound, the strictest (fw review L4).
             let class = ctx.class.unwrap_or(if s == Source::Atu { crate::limits::ModeClass::CwFm } else { crate::limits::ModeClass::Am });
@@ -1430,7 +1457,7 @@ impl KeyPath {
         let atu = (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode);
         let limits = (self.tripped, self.trips, self.region, self.closed);
         // The band limits and the drive map are the configuration's and the radio's: kept.
-        let drive = (self.band_limit_mw, self.drive_map);
+        let drive = (self.band_limit_mw, self.drive_map, self.drive_maps);
         // The tuned states and the antenna are the radio's (0103): kept over a session end.
         let tuned = (self.atu_states, self.antenna);
         // The relays are the radio's: where they are stays; a waiting edge ends, not latched.
@@ -1447,7 +1474,7 @@ impl KeyPath {
         // The sensor limits are the radio's: inhibits, caps' state and counts stay.
         self.limits = lim;
         (self.tripped, self.trips, self.region, self.closed) = limits;
-        (self.band_limit_mw, self.drive_map) = drive;
+        (self.band_limit_mw, self.drive_map, self.drive_maps) = drive;
         // Every session starts, and every takeover restarts, unnumbered; the counters stay.
         self.order = order;
         (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last) = keep;
@@ -2822,6 +2849,54 @@ mod tests {
         assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0));
         k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ..Default::default() }, 20, &mut tx, &ctx(), &mut rf);
         assert_eq!(k.atu_tune(1, 30, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+    }
+
+    #[test]
+    fn each_key_takes_the_drive_map_of_its_own_band_from_the_stored_set_and_a_band_without_one_keys_at_0_0085() {
+        // P-PWR-1 one set per band (calset::drive_maps_of_set): 40 m maps 100 W at 255, 20 m
+        // 50 W at 255; 30 m has none (its set's power fell). L = 25 W, class CW.
+        let b40 = tx_state_of(7_100_000).unwrap();
+        let b20 = tx_state_of(14_100_000).unwrap();
+        let b30 = tx_state_of(10_120_000).unwrap();
+        let m40 = crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap();
+        let m20 = crate::drive::DriveMap::new(&[(0, 0), (255, 50_000)]).unwrap();
+        let mut maps = [None; TX_RANGES.len()];
+        maps[b40] = Some(m40);
+        maps[b20] = Some(m20);
+        let (mut tx, mut k, mut rf) = path();
+        k.set_drive_maps(Some(maps));
+        assert_eq!(k.drive_map, None, "no DUC0 frequency yet: no band, no map");
+        let mut c = ctx();
+        c.limit_mw = 25_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        let key = |k: &mut KeyPath, tx: &mut TxCore, rf: &mut Rf, hz: u64, t: u64| {
+            k.on_high_priority(Requests { duc0: Some(word(hz)), ptt: true, drive: Some(255), seq: t as u32, ..Default::default() }, t, tx, &c, rf);
+            let d = k.drive_in_force();
+            k.on_high_priority(Requests { duc0: Some(word(hz)), ptt: false, drive: Some(255), seq: t as u32 + 1, ..Default::default() }, t + 5, tx, &c, rf);
+            d
+        };
+        // 40 m: 25 W of 100 W, drive 63 (63 * 100 W / 255 = 24.7 W; 64 would be 25.1 W).
+        assert_eq!(key(&mut k, &mut tx, &mut rf, 7_100_000, 0), 63);
+        assert_eq!(k.drive_map, Some(m40));
+        // 20 m: 25 W of 50 W, drive 127; each key takes its own band's map.
+        assert_eq!(key(&mut k, &mut tx, &mut rf, 14_100_000, 20), 127);
+        assert_eq!(k.drive_map, Some(m20));
+        // 30 m, no map for the band: the cap is 0 (fail closed), whatever the host asks.
+        assert_eq!(key(&mut k, &mut tx, &mut rf, 10_120_000, 40), 0);
+        assert_eq!(k.drive_map, None);
+        // Back on 40 m: its map again.
+        assert_eq!(key(&mut k, &mut tx, &mut rf, 7_100_000, 60), 63);
+        // The maps are the radio's: kept over a session end.
+        k.session_end();
+        k.on_high_priority(Requests { duc0: Some(word(14_100_000)), ..Default::default() }, 80, &mut tx, &c, &mut rf);
+        let kept = k.drive_maps;
+        assert_eq!(kept, Some(maps), "kept");
+        k.set_drive_maps(kept);
+        assert_eq!(k.drive_map, Some(m20));
+        // A set without P-PWR-1: no map anywhere, the cap 0 on every band.
+        k.set_drive_maps(None);
+        assert_eq!(k.drive_map, None);
+        let _ = b30;
     }
 
     #[test]

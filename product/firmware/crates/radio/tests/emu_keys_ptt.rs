@@ -69,6 +69,8 @@ struct Board {
     chain_a: ChainALatch,
     drive: DriveWriter,
     timing: Option<Timing>,
+    /// DAC channel 1's code written at the key sequence's RF step, before RF.
+    rf_code: Option<u16>,
     spi1_frames: u32,
     /// SPI1 refuses every transfer (spi1::shift_then false: its kernel clock mux not as set, or
     /// TXC late): chain A is never latched.
@@ -98,7 +100,7 @@ impl Keyer for Board {
             Err(keyseq::KeyStop::FactsPending)
         };
         if out == Ok(KeyProgress::Keyed) {
-            self.drive.before_rf();
+            self.rf_code = Some(self.drive.before_rf());
         }
         out == Ok(KeyProgress::Keyed)
     }
@@ -184,6 +186,8 @@ fn armed(b: &mut Board) -> (KeyPath, TxCore, KeyContext) {
     key.set_closed_bands(0);
     key.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
     key.set_relays(Some(relays));
+    // p2.rs calibration_changed: P-PWR-1's maps from the set (0085).
+    key.set_drive_maps(calset::drive_maps_of_set(&stored));
     key.pa_enable(true, &mut tx, b);
     let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
     let v = tx.token() ^ tx::ARM_MAGIC;
@@ -195,9 +199,10 @@ fn armed(b: &mut Board) -> (KeyPath, TxCore, KeyContext) {
 
 const HZ: u64 = 14_200_000;
 
-/// A High Priority packet's requests: PTT, DUC0 at 14.2 MHz, sequence number `seq`.
+/// A High Priority packet's requests: PTT, DUC0 at 14.2 MHz, drive 255 (byte 345), sequence
+/// number `seq`.
 fn hp(seq: u32, ptt: bool) -> Requests {
-    Requests { ptt, duc0: Some(phase(HZ)), seq, ..Default::default() }
+    Requests { ptt, duc0: Some(phase(HZ)), seq, drive: Some(255), ..Default::default() }
 }
 
 #[test]
@@ -246,6 +251,9 @@ fn the_emu_keys_ptt_sequence_commands_the_relays_first_then_keys_after_t_settle_
     assert!(keyed_at >= t1 + 20, "not before t_settle: {keyed_at}");
     let steps: std::vec::Vec<&str> = b.seq.log[before + 1..].iter().map(|s| s.as_str()).collect();
     assert_eq!(steps, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator", "Settle", "Send", "RfDelay", "Rf"]);
+    // T-A3-71 (0085): the drive code at the key is the code of the drive P-PWR-1 maps L to: tb's
+    // 150 W at 255, L = 100 W (the context's limit), class SSB: drive 170, never above.
+    assert_eq!(b.rf_code, Some(keyseq::drive_code(170)), "the cap at the key, not 0 and not 255");
 
     // PTT released: the unkey, RF off at once, the rest once RF is gone (guard time 30 ms).
     let t2 = t1 + 200;
