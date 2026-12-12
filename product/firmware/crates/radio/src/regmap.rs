@@ -1877,21 +1877,29 @@ mod tests {
         let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
         path.on_high_priority(g7250_safety::keypath::Requests { ptt: true, ..Default::default() }, 10, &mut tx, &key, &mut KeysRf);
         assert!(path.keyed().is_some(), "keyed");
-        let write = |m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, v: u32, now: u64| -> bool {
-            let before = m.tx_mode_class;
-            let _ = send_as(m, tx, path, true, &[(TX_MODE_CLASS, v)], now);
-            let unkeyed = m.tx_mode_class != before && path.mode_class_changed(tx, &mut KeysRf);
-            m.tx_state = path.tx_state();
-            unkeyed
-        };
-        assert!(!write(&mut m, &mut tx, &mut path, 1, 20), "the value in force: nothing to do");
+        // The register map's part (the board's compare and order are pinned in forbidden.rs:
+        // p2.rs register_packet reads the class before the dispatch, calls mode_class_changed
+        // only when it reads otherwise, then queues TX_STATE, then sends the answer).
+        // The value in force: the class does not change, so the board's compare calls nothing.
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_MODE_CLASS, 1)], 20);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert_eq!(m.tx_mode_class, 1, "the value in force: the class unchanged");
         assert!(path.keyed().is_some(), "still keyed");
-        assert_eq!(m.read(TX_MODE_CLASS, &tx), Some(1));
-        assert!(write(&mut m, &mut tx, &mut path, 3, 30), "another value: unkeyed");
+        // Another value: stored and answered; the key path still keyed until the board's call.
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_MODE_CLASS, 3)], 30);
+        assert!(a.pairs.contains(&(TX_MODE_CLASS, 3)), "answered with the new class: {:?}", a.pairs);
+        assert_eq!(m.tx_mode_class, 3);
+        assert!(path.keyed().is_some(), "the map alone unkeys nothing");
+        // The board's step in the same pass, before TX_STATE is queued and the answer sent: unkey
+        // (reason 10, arm kept). No RF ran under class 3: the key path never keyed with it.
+        assert!(path.mode_class_changed(&mut tx, &mut KeysRf), "unkeyed");
+        m.tx_state = path.tx_state();
         assert!(path.keyed().is_none());
-        assert_eq!(m.tx_state >> 16 & 0xFF, g7250_safety::keypath::UnkeyReason::ModeClass as u32, "reason 10");
+        assert_eq!(m.read(TX_STATE, &tx).map(|s| s >> 16 & 0xFF), Some(g7250_safety::keypath::UnkeyReason::ModeClass as u32), "reason 10");
         assert_eq!(tx.state(), tx::ArmState::Armed, "the arm kept");
-        assert_eq!(m.read(TX_MODE_CLASS, &tx), Some(3), "then applied");
+        assert_eq!(m.read(TX_MODE_CLASS, &tx), Some(3), "then in force");
+        // Control: with nothing keyed, the call unkeys nothing.
+        assert!(!path.mode_class_changed(&mut tx, &mut KeysRf), "nothing keyed: no unkey");
     }
 
     #[test]

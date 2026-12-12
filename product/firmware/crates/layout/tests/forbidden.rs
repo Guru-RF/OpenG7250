@@ -254,6 +254,26 @@ fn pc2_pa8_pc8_and_ph13_stay_at_their_reset_state_and_fpga_command_0x0b_is_never
 }
 
 #[test]
+fn a_tx_mode_class_change_unkeys_before_the_tx_state_push_and_the_answer_t_b10_27() {
+    // T-B10-27 (A3.9c; Table B8-2 TX_MODE_CLASS; fw-m2's T1 on c766741a): p2.rs register_packet
+    // reads the class before the register map handles the packet, calls the key path's
+    // mode_class_changed only when the class reads otherwise afterwards (the value in force is
+    // a no-op), and does so before it queues TX_STATE (reason 10) and before it routes the
+    // answer that carries the new class: the unkey precedes the new class in force (no RF runs
+    // under it). On the wire the TX_STATE change goes in the event batch (B9.4, at most one per
+    // 1 ms) and so follows the answer by up to 1 ms.
+    let p2 = board_code("app/src/p2.rs");
+    let body = fn_body(&p2, "pubfnregister_packet(");
+    let read = body.find("letclass=self.regs.tx_mode_class;").expect("the class read before");
+    let dispatch = body.find("d.receive(from,p,now,").expect("the register map");
+    let call = body.find("ifself.regs.tx_mode_class!=class{self.key.mode_class_changed(&mutself.tx,&mutrf);}").expect("the compare and the call");
+    let push = body.find("self.sync_tx_state(chip,now);").expect("TX_STATE queued");
+    let answer = body.find("g7250_radio::regport::route(").expect("the answer's route");
+    assert!(read < dispatch && dispatch < call && call < push && push < answer, "read, map, unkey, TX_STATE queued, answer");
+    assert_eq!(body.matches("mode_class_changed(").count(), 1, "one call, under the compare");
+}
+
+#[test]
 fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     // docs/tx-lock-audit.md: the RF control pins of [HIS] HIS 85 (ports A, C, D, F, G, H and
     // B14) are written only by board/common/src/safe.rs, at their safe-state levels; the RF
