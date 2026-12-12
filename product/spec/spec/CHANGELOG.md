@@ -7,6 +7,15 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Table A3-2 forward power: "still over 200 ms after `REDUCE` started" means without a 100 ms
+  window back inside since then; a later excursion in the same transmission is a new `REDUCE`
+  with its own 200 ms; the lowered drive and the reported `REDUCE` hold to the next TX request,
+  as the recovery column says (fw-m2's review of fw-m3's row) (2026-12-12).
+- Table M-6 `rx_late` and T-B11-18: a planned pause's skipped sequence numbers (retune, rate
+  change, the key and unkey sequence) count in neither counter, and the first read after such a
+  pause is no late read; `rx_lost` rises by exactly the packets skipped with byte 30 bit [0], so
+  an unintended loss in the same pass counts and shows bit [0] (emu's emu-ddc0 evidence run on
+  fw c0672dec) (2026-12-12).
 - A1.9 and T-A1-49 (on 976e69e1): an arm during a commanded reset's wait gets `IN_FAULT` over P2
   once "RF while not keyed" has tripped (RF above its threshold after `t_blank`, A3.9a item 6),
   as B10.2 item 3 orders `IN_FAULT` before `MAINTENANCE`; `MAINTENANCE` before that, and over
@@ -183,6 +192,15 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0137 accepted by ON8ST on 2026-12-12 (proposal (a)).
+- 0137 (accepted 2026-12-12): P-SEN-2 gives each sensor's plausible range of raw words (low and
+  high, low below high, else 48); Table A3-2's plausibility row judges missing, out of range and
+  stuck on raw words against it (Tables P-1, P-4, A3-2; T-A1-105).
+- 0136 accepted by ON8ST on 2026-12-12 (proposal (a)).
+- 0136 (accepted 2026-12-12): within each band P-PWR-1's forward power must not fall as drive
+  rises (a flat top allowed), else 48 and a stored set not held at start; the A3.4 rule 4 cap is
+  the highest drive mapped at or below *L*, on a flat top at *L* its lowest drive (Table P-4,
+  A3.4, T-A1-105).
 - 0135 accepted by ON8ST on 2026-12-11 (proposal (a)).
 - 0135 (accepted 2026-12-11): A1.10's authentication-failure limit is tracked for at least 16
   addresses, an address under status 34 is not evicted while it holds, and untracked addresses

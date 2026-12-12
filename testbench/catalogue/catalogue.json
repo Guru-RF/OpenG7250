@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "7bde8b6b",
-  "sha256_of_inputs": "c2f12d3460754f56dfddf18d89c41d6b57b24dcb47920132523c0194b637efbc"
+  "commit": "d7792204",
+  "sha256_of_inputs": "a13d00bcd56cc073c6a19b4c4faf31f96d753abbe7f4c47c162d306cf548c79e"
  },
  "his": {
   "commit": "069ea0b"
@@ -2403,7 +2403,7 @@
    "id": "T-A1-105",
    "origin": "spec",
    "part": "A-B",
-   "title": "Each encoding of Annex P Table P-4 decodes on the reference model; a value of the wrong length gets 48 and changes nothing, and so does each broken rule: a P-PWR-4 of 1 byte, or with the flag 1 and a reaction time of 0; a P-SEN-2 with a read period of 0 or a kind and index pair given twice; a P-TIM-2 FIFO capacity of 0; P-SEN-5 ranges out of order or overlapping (A1.12 item 1; 0106).",
+   "title": "Each encoding of Annex P Table P-4 decodes on the reference model; a value of the wrong length gets 48 and changes nothing, and so does each broken rule: a P-PWR-4 of 1 byte, or with the flag 1 and a reaction time of 0; a P-SEN-2 with a read period of 0 or a kind and index pair given twice; a P-TIM-2 FIFO capacity of 0; a P-SEN-2 sensor whose plausible range has low at or above high; P-SEN-5 ranges out of order or overlapping; a P-PWR-1 set whose forward power falls from one point to the next, while one with a flat top is accepted (A1.12 item 1; 0106, 0136, 0137).",
    "reqs": [
     "A1",
     "A1.12"
@@ -2413,12 +2413,15 @@
    "also": [
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "sensor.set"
+   ],
    "pending": [
     "P-PWR-4",
     "P-SEN-2",
     "P-TIM-2",
-    "P-SEN-5"
+    "P-SEN-5",
+    "P-PWR-1"
    ],
    "tx_part": false,
    "notes": [
@@ -9252,7 +9255,7 @@
    "id": "T-B11-18",
    "origin": "spec",
    "part": "A-B",
-   "title": "On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134): after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither (B11.7; Table M-6; 0130).",
+   "title": "On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134): after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither, although the sequence numbers skip there, as those skips come without byte 30 bit [0]; throughout, `rx_lost` rises by exactly the packets skipped with byte 30 bit [0] set, so an unintended loss in the same pass (a slow pass during the settle) counts and shows bit [0] (B11.7; Table M-6; 0130).",
    "reqs": [
     "B11",
     "B11.7"
