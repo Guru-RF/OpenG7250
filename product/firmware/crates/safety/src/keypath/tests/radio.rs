@@ -1532,3 +1532,168 @@ fn with_14_mhz_at_0_w_a_ptt_edge_at_14_2_mhz_moves_no_relay_and_keys_nothing_and
     assert_eq!(rf.log, ["key", "unkey"]);
     assert_eq!(tx.state(), crate::tx::ArmState::Armed, "the arm kept");
 }
+#[test]
+fn a_pa_temperature_at_t2_lowers_the_drive_to_the_p_temp_drive_and_it_lifts_with_the_hysteresis_an_swr_above_s1_to_the_p_swr_drive_t_a3_72() {
+    // T-A3-72 (A3.4a; Table A3-2; 0086 point 4): while keyed, a PA temperature at or above T2
+    // lowers the drive in force (the DAC code the keyer is given at every pass) to the drive
+    // P-PWR-1 maps P_temp to; it stays there down to T2 minus the hysteresis and lifts below it.
+    // A reflected power above S1 lowers it to the drive of P_swr, held to the end of the
+    // transmission. A test map (not a measured one), L = 100 W, class CW/FM, host drive 255.
+    let map = crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap();
+    let mut c = ctx();
+    c.limit_mw = 100_000;
+    c.class = Some(crate::limits::ModeClass::CwFm);
+    let hp = |on: bool| Requests { duc0: Some(word(7_030_000)), drive: Some(255), ..ptt(on) };
+    let temp = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { pa_temp: Some(temp), ..Thresholds::PENDING });
+    k.drive_map = Some(map);
+    k.on_high_priority(hp(true), 0, &mut tx, &c, &mut rf);
+    assert_eq!((k.keyed(), k.drive_in_force()), (Some(Source::Ptt), 255), "keyed at full drive: the cap at the key does not act");
+    let p_temp = map.max_drive_for(30_000);
+    assert!(p_temp < 255 && map.power_mw(p_temp) <= 30_000 && map.power_mw(p_temp + 1) > 30_000, "{p_temp}");
+    let t = |now: u64, mc: i32| Sample { now_ms: now, pa_temp_mc: Some(mc), ..Default::default() };
+    for (now, mc, cap, want, why) in [
+        (1u64, 69_999, None, 255u8, "below T2 (WARN only)"),
+        (2, 70_000, Some(30_000), p_temp, "at T2: the P_temp drive"),
+        (3, 67_000, Some(30_000), p_temp, "between T2 - hysteresis and T2: held"),
+        (4, 65_000, Some(30_000), p_temp, "at T2 - hysteresis: held"),
+        (5, 64_999, None, 255, "below T2 - hysteresis: lifted"),
+        (6, 70_500, Some(30_000), p_temp, "at T2 again within the transmission"),
+    ] {
+        let r = k.on_sample(t(now, mc), false, &mut tx, &mut rf);
+        assert_eq!((r.cap_mw, k.keyed(), k.drive_in_force()), (cap, Some(Source::Ptt), want), "{why}");
+        // The keyer's DAC code at the next pass (M4 S2-3).
+        k.tick(now, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(rf.drives.last().map(|d| d.1), Some(want), "{why}: the drive given to the keyer");
+    }
+    assert_eq!(k.limits.trips(), 0, "REDUCE is no trip");
+
+    // SWR above S1 (2.19: 50 W forward, 7 W reflected): the P_swr drive, held when the reflected
+    // power drops (to the end of the transmission); the next transmission starts uncapped.
+    let swr = SwrLimits { s1_x1000: 2_000, s2_x1000: 3_000, p_min_mw: 1_000, p_swr_mw: 20_000 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { swr: Some(swr), ..Thresholds::PENDING });
+    k.drive_map = Some(map);
+    let p_swr = map.max_drive_for(20_000);
+    assert!(p_swr < p_temp && map.power_mw(p_swr) <= 20_000 && map.power_mw(p_swr + 1) > 20_000, "{p_swr}");
+    let s = |now: u64, f: u32, r: u32| Sample { now_ms: now, fwd_mw: Some(f), rev_mw: Some(r), ..Default::default() };
+    k.on_high_priority(hp(true), 0, &mut tx, &c, &mut rf);
+    let r = k.on_sample(s(1, 50_000, 0), false, &mut tx, &mut rf);
+    assert_eq!((r.cap_mw, k.drive_in_force()), (None, 255), "SWR 1: full drive");
+    let r = k.on_sample(s(2, 50_000, 7_000), false, &mut tx, &mut rf);
+    assert_eq!((r.cap_mw, k.keyed(), k.drive_in_force()), (Some(20_000), Some(Source::Ptt), p_swr), "above S1: the P_swr drive");
+    k.tick(2, 500, 300_000, &mut tx, &mut rf);
+    assert_eq!(rf.drives.last().map(|d| d.1), Some(p_swr));
+    let r = k.on_sample(s(3, 50_000, 0), false, &mut tx, &mut rf);
+    assert_eq!((r.cap_mw, k.drive_in_force()), (Some(20_000), p_swr), "held to the end of the transmission");
+    k.on_high_priority(hp(false), 20, &mut tx, &c, &mut rf);
+    k.on_high_priority(hp(true), 40, &mut tx, &c, &mut rf);
+    let r = k.on_sample(s(41, 50_000, 0), false, &mut tx, &mut rf);
+    assert_eq!((r.cap_mw, k.keyed(), k.drive_in_force()), (None, Some(Source::Ptt), 255), "the next transmission: uncapped");
+}
+
+/// What the T-A3-76 run below has seen so far.
+#[derive(Default)]
+struct RetuneSeen {
+    last_unkey: Option<u64>,
+    last_relay: Option<u64>,
+    keys: u32,
+    unkeys: u32,
+    relay_moves: u32,
+}
+
+/// Judge one call at `t` (ms) by what it gave the keyer: `before` is the keyer's log length, its
+/// relay-state count and the source keyed, taken just before the call; `hz` the DUC0 in force.
+fn judge_call(k: &KeyPath, rf: &Rf, before: (usize, usize, Option<Source>), t: u64, hz: u64, seen: &mut RetuneSeen) {
+    let (log0, rel0, keyed0) = before;
+    let new = &rf.log[log0..];
+    let (keyed, unkeyed) = (new.contains(&"key"), new.contains(&"unkey"));
+    if rf.relay_states.len() > rel0 {
+        // A3.9a items 1 and 4: no relay write while SEND is asserted, nor in the call that keys
+        // or unkeys, nor before t_rf_off (5 ms) after the last unkey.
+        assert_eq!((keyed0, k.keyed()), (None, None), "t {t}: a relay write while keyed");
+        assert!(!keyed && !unkeyed, "t {t}: a relay write in the call of a key or an unkey: {new:?}");
+        if let Some(u) = seen.last_unkey {
+            assert!(t >= u + 5, "t {t}: a relay write {} ms after the unkey at {u}, before t_rf_off", t - u);
+        }
+        seen.last_relay = Some(t);
+        seen.relay_moves += (rf.relay_states.len() - rel0) as u32;
+    }
+    if unkeyed {
+        assert!(keyed0.is_some() && k.keyed().is_none(), "t {t}: an unkey that ended no transmission");
+        seen.last_unkey = Some(t);
+        seen.unkeys += 1;
+    }
+    if keyed {
+        // A3.9a item 3: SEND only with the TX state of DUC0's band in place, t_settle (10 ms)
+        // after the last relay write and RF of the last transmission gone (t_rf_off).
+        assert_eq!(k.keyed(), Some(Source::Ptt), "t {t}");
+        assert_eq!(rf.relay_states.last(), Some(&crate::relays::PathState::Tx(band_of(hz))), "t {t}: keyed in another state");
+        assert_eq!(relay_state(k), crate::relays::PathState::Tx(band_of(hz)), "t {t}");
+        if let Some(r) = seen.last_relay {
+            assert!(t >= r + 10, "t {t}: keyed {} ms after the relay write at {r}, before t_settle", t - r);
+        }
+        if let Some(u) = seen.last_unkey {
+            assert!(t >= u + 5, "t {t}: keyed {} ms after the unkey at {u}, before t_rf_off", t - u);
+        }
+        seen.keys += 1;
+    }
+}
+
+#[test]
+fn over_1000_random_retunes_no_relay_moves_while_keyed_and_every_key_follows_release_t_rf_off_relays_t_settle_t_a3_76() {
+    // T-A3-76, its host part (A3.9a items 1, 3, 4; P-RF-2 and P-RF-3 simulated by relays():
+    // t_settle 10 ms, RF gone by a 5 ms guard t_rf_off): 1000 retunes of DUC0 to a random
+    // frequency inside a random tx_band entry, PTT held or released at random, a DDC0 change now
+    // and then; High Priority every 10 ms, the relays polled and the key path ticked every ms.
+    // Every call is judged by judge_call: over a band change SEND is released, then t_rf_off,
+    // then the relays, then t_settle, then SEND; no relay write while SEND is asserted. A seeded
+    // xorshift, so a failure repeats.
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut seen = RetuneSeen::default();
+    let (mut hz, mut t, mut band_changes_keyed) = (14_100_000u64, 0u64, 0u32);
+    for _ in 0..1000 {
+        // Inside the range, 1 Hz off each end (the phase word's rounding stays inside).
+        let range = TX_RANGES[next(TX_RANGES.len() as u64) as usize];
+        let new_hz = range.0 as u64 + 1 + next((range.1 - range.0) as u64 - 1);
+        if k.keyed().is_some() && band_of(new_hz) != band_of(hz) {
+            band_changes_keyed += 1;
+        }
+        hz = new_hz;
+        let ptt_on = next(2) == 0;
+        let rx = if next(3) == 0 { Some(crate::relays::PathState::Rx(next(4) as u16)) } else { None };
+        let until = t + 10 * (1 + next(5));
+        while t < until {
+            if let (Some(state), true) = (rx, t % 10 == 5) {
+                let before = (rf.log.len(), rf.relay_states.len(), k.keyed());
+                k.rx_state_changed(state, t, &mut rf);
+                judge_call(&k, &rf, before, t, hz, &mut seen);
+            }
+            if t % 10 == 0 {
+                let before = (rf.log.len(), rf.relay_states.len(), k.keyed());
+                k.on_high_priority(Requests { ptt: ptt_on, duc0: Some(word(hz)), ..Default::default() }, t, &mut tx, &ctx(), &mut rf);
+                judge_call(&k, &rf, before, t, hz, &mut seen);
+            }
+            let before = (rf.log.len(), rf.relay_states.len(), k.keyed());
+            k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+            judge_call(&k, &rf, before, t, hz, &mut seen);
+            let before = (rf.log.len(), rf.relay_states.len(), k.keyed());
+            k.tick(t, 500, 300_000, &mut tx, &mut rf);
+            judge_call(&k, &rf, before, t, hz, &mut seen);
+            t += 1;
+        }
+    }
+    // Positive controls: the run keyed, unkeyed and moved the relays many times, and changed
+    // band while keyed many times, so every assert of judge_call was reached.
+    assert!(seen.keys >= 50 && seen.unkeys >= 50, "keys {} unkeys {}", seen.keys, seen.unkeys);
+    assert!(seen.relay_moves >= 100, "relay moves {}", seen.relay_moves);
+    assert!(band_changes_keyed >= 20, "band changes while keyed {band_changes_keyed}");
+}
+

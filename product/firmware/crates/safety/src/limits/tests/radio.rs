@@ -97,3 +97,42 @@ fn a_sensor_missing_from_the_first_sample_after_start_is_sensor_implausible_clas
         assert_eq!(l.step(&raw(t, [0, 0, 1_000 + (t % 3) as u16, 2_000 + (t % 5) as u16, 0])).fault, None, "{t}");
     }
 }
+
+/// The highest mean, mW, in 0..=`top` that one window at crest factor `cf` (×1000) is not reduced
+/// at: the level the closed loop holds that signal to (A3.3: the drive is lowered while over).
+fn held_mean(d: Detector, cf: u32, l: u32, class: ModeClass, top: u32) -> u32 {
+    (0..=top).rev().find(|&mean| !over(d, mean_cf(mean, cf), l, class)).unwrap()
+}
+
+#[test]
+fn mean_only_am_at_150_percent_is_held_to_a_mean_of_25_w_and_a_pep_estimate_within_l_and_the_estimate_alone_acts_at_a_higher_crest_factor_t_a3_41() {
+    // T-A3-41 (A3.4c; Table A3-3, mean-only detector, class AM; L = 100 W, no margin): which
+    // bound acts, and the level the signal is held at. A 25 W carrier at 150 % has CF 2.941.
+    let m = Detector::MeanOnly;
+    let (l, am) = (100_000, ModeClass::Am);
+    // The 150 % window itself (mean 53.125 W): over by both bounds, the estimate and the mean.
+    let w = mean_cf(53_125, 2_941);
+    assert_eq!(w.pep_estimate_mw(), Some(156_240), "PEP estimate 156.24 W > L");
+    assert!(over(m, w, l, am));
+    // At CF 2.941 the mean bound acts: a mean of 25 W is taken (its estimate 73.5 W is within L),
+    // 25.001 W is reduced although its estimate (73.5 W) is still within L.
+    assert_eq!(mean_cf(25_000, 2_941).pep_estimate_mw(), Some(73_525));
+    assert!(!over(m, mean_cf(25_000, 2_941), l, am), "mean 25 W taken");
+    assert_eq!(mean_cf(25_001, 2_941).pep_estimate_mw(), Some(73_527));
+    assert!(over(m, mean_cf(25_001, 2_941), l, am), "mean 25.001 W reduced by the mean bound alone");
+    // The level it is held at: a mean of 25 W, so the PEP estimate is 73.5 W, at most L.
+    let held = held_mean(m, 2_941, l, am, 60_000);
+    assert_eq!(held, 25_000);
+    assert!(mean_cf(held, 2_941).pep_estimate_mw().unwrap() <= l as u64);
+    // At CF 4.1 the estimate acts alone: a mean of 25 W (at the mean bound, not above it) has an
+    // estimate of 102.5 W and is reduced; the signal is held to a mean of 24.39 W (estimate
+    // 99.999 W), below the mean bound.
+    assert_eq!(mean_cf(25_000, 4_100).pep_estimate_mw(), Some(102_500));
+    assert!(over(m, mean_cf(25_000, 4_100), l, am), "mean 25 W at CF 4.1: reduced by the estimate alone");
+    let held = held_mean(m, 4_100, l, am, 60_000);
+    assert_eq!(held, 24_390);
+    assert_eq!(mean_cf(held, 4_100).pep_estimate_mw(), Some(99_999));
+    assert!(over(m, mean_cf(24_391, 4_100), l, am), "estimate 100.003 W: over L");
+    // Positive control: at CF 4.0 the same 25 W mean is exactly at both bounds and taken.
+    assert!(!over(m, mean_cf(25_000, 4_000), l, am));
+}

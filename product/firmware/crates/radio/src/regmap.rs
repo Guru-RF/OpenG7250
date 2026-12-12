@@ -1808,4 +1808,88 @@ mod tests {
         write(&mut m, &mut tx, &mut path, 3);
         assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(TX_STATE, &tx)), (Some(3), state), "another value: reads back changed, TX_STATE as it was");
     }
+
+    #[test]
+    fn a_lower_limit_fwd_power_written_to_the_register_lowers_the_drive_given_at_the_next_key_t_a3_71() {
+        // T-A3-71 (c), its host part (A3.4; 0085 (a); 0118): a LIMIT_FWD_POWER write goes through
+        // the register map to the limit in force (fwd_power_in_force, the L of the board's key
+        // context, p2.rs), and at the next key the key path gives the keyer the drive P-PWR-1 maps
+        // that L to, never more: lower after a lower value, only from the next key on, and back
+        // after a 0. A test map (not a measured one): 25 W at drive 128, 100 W at 255; DUC0 at
+        // 7.1 MHz (persistent 100 W), TX_MODE_CLASS 2 (CW/FM), host drive 255.
+        #[derive(Default)]
+        struct Drives {
+            keys: u32,
+            drives: std::vec::Vec<u8>,
+        }
+        impl g7250_safety::tx::RfActuator for Drives {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for Drives {
+            fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+                self.keys += 1;
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+            fn drive_level(&mut self, level: u8) {
+                self.drives.push(level);
+            }
+        }
+        use g7250_safety::keypath::{Requests, TX_RANGES};
+        let p_pwr_1 = g7250_safety::drive::DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+        let mut m = map();
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        let mut rf = Drives::default();
+        path.set_closed_bands(0);
+        path.set_band_limits([u32::MAX; TX_RANGES.len()]);
+        path.set_drive_maps(Some([Some(p_pwr_1); TX_RANGES.len()]));
+        path.pa_enable(true, &mut tx, &mut rf);
+        let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        assert_eq!(tx.write_tx_arm(v, &arm, &mut rf), tx::ArmOutcome::Armed);
+        let write = |m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, a: u16, v: u32| {
+            let mut c = WriteCtx { from_owner: true, busy: false, tx, rf: &mut Rf, arm: ArmContext::default(), key: KeyContext::default(), path, now: 0 };
+            m.handle(&packet(&[(a, v)]), &mut c)
+        };
+        // The board's key context (p2.rs key_context): L is the register map's limit in force.
+        let key_ctx = |m: &RegMap| KeyContext {
+            freq_in_range: true,
+            rf_path_ready: true,
+            pa_enabled: true,
+            mode_class_declared: m.tx_mode_class != 0,
+            limit_mw: m.fwd_power_in_force(),
+            class: (m.tx_mode_class == 2).then_some(g7250_safety::limits::ModeClass::CwFm),
+            ..Default::default()
+        };
+        let hp = |on: bool| Requests { ptt: on, duc0: Some(((7_100_000u64 << 32) / 122_880_000) as u32), drive: Some(255), ..Default::default() };
+        assert_eq!(write(&mut m, &mut tx, &mut path, TX_MODE_CLASS, 2).pairs.as_slice(), &[(TX_MODE_CLASS, 2)]);
+        // No session value: L is the persistent 100 W, full drive.
+        path.on_high_priority(hp(true), 0, &mut tx, &key_ctx(&m), &mut rf);
+        assert_eq!((rf.keys, path.keyed(), rf.drives.last().copied()), (1, Some(g7250_safety::tx::Source::Ptt), Some(255)), "L 100 W");
+        path.on_high_priority(hp(false), 20, &mut tx, &key_ctx(&m), &mut rf);
+        // LIMIT_FWD_POWER 25 W: the next key gets the drive of 25 W.
+        assert_eq!(write(&mut m, &mut tx, &mut path, LIMIT_FWD_POWER, 25_000).pairs.as_slice(), &[(LIMIT_FWD_POWER, 25_000)]);
+        assert_eq!(m.fwd_power_in_force(), 25_000);
+        path.on_high_priority(hp(true), 40, &mut tx, &key_ctx(&m), &mut rf);
+        assert_eq!((rf.keys, rf.drives.last().copied(), path.drive_in_force()), (2, Some(128), 128), "L 25 W");
+        // LIMIT_FWD_POWER 5 W while keyed: accepted; the cap is set at a key, so the drive of this
+        // transmission stays (the forward-power row's closed loop bounds it meanwhile, 0085 "at
+        // every key"); the next key gets the drive of 5 W.
+        assert_eq!(write(&mut m, &mut tx, &mut path, LIMIT_FWD_POWER, 5_000).pairs.as_slice(), &[(LIMIT_FWD_POWER, 5_000)]);
+        assert_eq!((path.keyed(), path.drive_in_force()), (Some(g7250_safety::tx::Source::Ptt), 128), "not before the next key");
+        path.on_high_priority(hp(false), 60, &mut tx, &key_ctx(&m), &mut rf);
+        path.on_high_priority(hp(true), 80, &mut tx, &key_ctx(&m), &mut rf);
+        let d = rf.drives.last().copied().unwrap();
+        assert_eq!((rf.keys, d, path.drive_in_force()), (3, p_pwr_1.max_drive_for(5_000), d), "L 5 W");
+        assert!(d < 128 && p_pwr_1.power_mw(d) <= 5_000 && p_pwr_1.power_mw(d + 1) > 5_000, "drive {d}");
+        // LIMIT_FWD_POWER 0: back to the persistent 100 W at the next key.
+        path.on_high_priority(hp(false), 100, &mut tx, &key_ctx(&m), &mut rf);
+        assert_eq!(write(&mut m, &mut tx, &mut path, LIMIT_FWD_POWER, 0).pairs.as_slice(), &[(LIMIT_FWD_POWER, 100_000)]);
+        path.on_high_priority(hp(true), 120, &mut tx, &key_ctx(&m), &mut rf);
+        assert_eq!((rf.keys, rf.drives.last().copied()), (4, Some(255)), "L back to 100 W");
+    }
 }
