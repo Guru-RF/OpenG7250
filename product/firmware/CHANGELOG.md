@@ -61,7 +61,8 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   counted a latency spread of half a period as a loss. emu's emu-ddc0 trial on be54bf20 served
   every DRDY within 31 µs of its edge while the image counted 2114 late services at 192 kS/s
   and one per packet at 48 kS/s (ddc::DrdyWatch). A late service counts the grid's edges, never
-  fewer than B11.7's estimate from the time (spec d0d7f63). After a reader start, and after a
+  fewer than B11.7's estimate from the time (spec d0d7f63) or the time over the measured DRDY
+  period, rounded up. After a reader start, and after a
   loss of 64 edges or more, the next 64 services (1.3 ms) find the grid without a block taken:
   skipped at a start; after a long loss lost too, and counted at the warm-up's last service by
   the span since the loss, never fewer than its edges or d0d7f63's estimate (fw-m2's reviews).
