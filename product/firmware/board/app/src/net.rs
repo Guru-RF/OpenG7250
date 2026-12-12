@@ -1108,7 +1108,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             let now = Instant::now().as_millis();
             if crate::update::may_confirm(now, loop_start) && now.saturating_sub(last_confirm_try) >= 1000 {
                 last_confirm_try = now;
-                let confirmed = mgmt.update.confirm(mgmt.store.as_mut());
+                let confirmed = mgmt.update.confirm(mgmt.store.as_mut(), now, loop_start);
                 // The confirmation writes flash: exempt from the 1027 bound (B2.3; 0054).
                 p2.hp_gap.restart(Instant::now().as_micros(), p2.session.running());
                 if confirmed {

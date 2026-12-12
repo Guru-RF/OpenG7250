@@ -589,7 +589,7 @@ pub fn safe_reset(mgmt: &mut mgmt_init::MgmtInit, reason: Reason) -> ! {
 /// fell due during flash work acts before a request received meanwhile (0073 point 2). Nothing
 /// is keyed in this build (no RF to wait for).
 pub fn trial_limit() {
-    if update::trial_pending() && g7250_update::trial::expired(Instant::now().as_millis()) {
+    if update::trial_state().limit_due(Instant::now().as_millis()) {
         println!("app: FAULT trial image not confirmed 60 s after start; restarting into the previous image");
         safe::reassert();
         commanded_reset(Reason::TrialUnconfirmed);
