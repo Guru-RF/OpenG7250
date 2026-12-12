@@ -13,7 +13,7 @@
 
 use embassy_stm32::pac;
 use embassy_stm32::pac::gpio::vals::{Moder, Ot, Ospeedr, Pupdr};
-use g7250_safety::fpga_gate::{BusPermit, Command, FORBIDDEN_COMMANDS, moder_d0_d7_in, moder_d0_d7_out};
+use g7250_safety::fpga_gate::{BusPermit, Command, FORBIDDEN_COMMANDS, bsrr_d0_d7, moder_d0_d7_in, moder_d0_d7_out};
 
 const CMD: usize = 8;
 const STB: usize = 9;
@@ -111,11 +111,8 @@ impl<'p> Bus<'p> {
     /// Drive D0-D7 with `byte` (after the turnaround from FPGA-driven).
     fn drive(&self, byte: u8) {
         let g = pac::GPIOE;
-        g.bsrr().write(|w| {
-            for n in 0..8 {
-                if byte & (1 << n) != 0 { w.set_bs(n, true) } else { w.set_br(n, true) }
-            }
-        });
+        // One word for the eight pins (fpga_gate::bsrr_d0_d7, host-tested on every byte).
+        g.bsrr().write(|w| w.0 = bsrr_d0_d7(byte));
         wait(self.p.waits.turnaround);
         // D0-D7 to outputs: one write for the eight pins (the product's choice); [HIS] HIS 80
         // (his/next d3da8b9e, "Bus cycle", F4-Q1): inputs before the FPGA drives them, back to

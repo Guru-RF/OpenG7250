@@ -81,6 +81,13 @@ pub const fn moder_d0_d7_in(moder: u32) -> u32 {
     moder & !0xFFFF
 }
 
+/// GPIOE BSRR for D0-D7 (PE0-PE7) at `byte`: each pin's set bit (0-7) where its bit is 1, its
+/// reset bit (16-23) where it is 0, no other pin touched. One write, without a loop over the
+/// pins (fw-m4's cost trim of the DRDY handler: the bit loop was ~80 instructions a bus byte).
+pub const fn bsrr_d0_d7(byte: u8) -> u32 {
+    byte as u32 | ((!byte) as u32) << 16
+}
+
 // The 0x01 frame values (byte 0, bytes 9-18, the DDC0 tuning word, the I/Q order and the
 // spectral inversion) are per unit: they are P-RX-2 in the unit's calibration set, not in this
 // image (0060; rx_frame.rs).
@@ -270,6 +277,21 @@ mod tests {
                 assert_eq!(o >> (2 * pin) & 0b11, 0b01, "out: PE{pin} an output, from {m:#010x}");
                 assert_eq!(i >> (2 * pin) & 0b11, 0b00, "in: PE{pin} an input, from {m:#010x}");
             }
+        }
+    }
+
+    #[test]
+    fn the_d0_d7_bsrr_word_sets_or_resets_each_data_pin_by_its_bit_and_no_other_pin() {
+        // For every byte: the word the former per-pin loop built (set bit n if bit n is 1, else
+        // reset bit 16 + n), and no bit outside 0-7 and 16-23.
+        for byte in 0..=255u8 {
+            let mut want = 0u32;
+            for n in 0..8 {
+                want |= if byte & (1 << n) != 0 { 1 << n } else { 1 << (16 + n) };
+            }
+            let w = bsrr_d0_d7(byte);
+            assert_eq!(w, want, "byte {byte:#04x}");
+            assert_eq!(w & !0x00FF_00FF, 0, "byte {byte:#04x}: only PE0-PE7");
         }
     }
 

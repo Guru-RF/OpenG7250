@@ -81,6 +81,9 @@ pub fn gap_max_us() -> u32 {
     WATCH.gap_max_us()
 }
 
+/// The DRDY handler's read buffer: one DRDY's samples at the largest rate.
+static mut READ: [u8; MAX_PER_DRDY * SAMPLE_BYTES] = [0; MAX_PER_DRDY * SAMPLE_BYTES];
+
 /// Bound to EXTI15_10 after embassy's EXTI handler (net.rs).
 pub struct DrdyHandler;
 
@@ -99,8 +102,11 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         // missed blocks and this one are a loss of their own count (HIS 80, F4-Q6: what a late
         // read returns is not known; B11.7).
         let late = WATCH.on_drdy(embassy_time::Instant::now().as_micros() as u32);
-        let mut b = [0u8; MAX_PER_DRDY * SAMPLE_BYTES];
-        let b = &mut b[..n * SAMPLE_BYTES];
+        // SAFETY: READ is this handler's alone, and the handler does not nest with itself; a
+        // static buffer is not cleared at every DRDY (fw-m4's cost trim: a 48-byte memclr).
+        // Its bytes are only used after `bus.read` fills them.
+        let read_buf: &mut [u8; MAX_PER_DRDY * SAMPLE_BYTES] = unsafe { &mut *core::ptr::addr_of_mut!(READ) };
+        let b = &mut read_buf[..n * SAMPLE_BYTES];
         let read = bus.command(g7250_safety::fpga_gate::Command::RxIq).is_ok();
         if read {
             bus.read(b);
