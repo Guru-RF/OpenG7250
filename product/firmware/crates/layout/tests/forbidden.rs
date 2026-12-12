@@ -1849,11 +1849,13 @@ fn the_sensor_conversion_never_runs_with_interrupts_masked_so_the_drdy_service_i
 
 #[test]
 fn only_write_dest_names_the_ch394_destination_registers_so_its_cache_sees_every_write() {
-    // fw-m2's N1 and G1 on ba4165fa and 151cae17: Ch394's destination cache (dest) is right only if
-    // every write of Sn_DIPR and Sn_DPORT goes through write_dest. In the driver's code lines:
-    // - the names DIPR and DPORT, as whole words, only on their const lines and inside write_dest;
-    // - the addresses as literals (0x000C, 0x0010) only on those const lines;
-    // - no socket register access by a literal address at all (`sock_reg(..), 0x..`).
+    // fw-m2's N1, G1 and R1 on ba4165fa, 151cae17 and 2ea898dd: Ch394's destination cache (dest)
+    // is right only if every write of Sn_DIPR and Sn_DPORT goes through write_dest.
+    // - In every board and crate code line (Ch394::write is pub, so the board could write them):
+    //   the names DIPR and DPORT, as whole words, bare or qualified, only on their const lines in
+    //   the driver and inside write_dest (one use each).
+    // - In the driver: the addresses as literals (0x000C, 0x0010) only on those const lines, and
+    //   no socket register access by a literal address at all (whitespace stripped first).
     let lib = std::fs::read_to_string(firmware_root().join("crates/ch394/src/lib.rs")).unwrap();
     let start = lib.find("fn write_dest(").expect("write_dest");
     let body = &lib[start..start + lib[start..].find("\n    }\n").expect("the end of write_dest")];
@@ -1866,25 +1868,26 @@ fn only_write_dest_names_the_ch394_destination_registers_so_its_cache_sees_every
     };
     let (mut in_body, mut consts) = (0, 0);
     for (f, code) in code_lines() {
-        if !f.to_string_lossy().contains("crates/ch394/src/") {
-            continue;
-        }
-        let is_const = code.contains("pub const DIPR: u16") || code.contains("pub const DPORT: u16");
+        let in_driver = f.to_string_lossy().contains("crates/ch394/src/");
+        let is_const = in_driver && (code.contains("pub const DIPR: u16") || code.contains("pub const DPORT: u16"));
         consts += is_const as usize;
         for w in ["DIPR", "DPORT"] {
             if word(&code, w) && !is_const {
-                assert!(body.contains(code.trim()), "{w} named outside write_dest: {code}");
+                assert!(in_driver && body.contains(code.trim()), "{w} named outside write_dest, in {}: {code}", f.display());
                 in_body += 1;
             }
         }
-        let lower = code.to_ascii_lowercase();
-        if !is_const {
-            assert!(!lower.contains("0x000c") && !lower.contains("0x0010"), "a destination register by its address: {code}");
+        if !in_driver {
+            continue;
         }
-        if let Some(i) = code.find("sock_reg(") {
-            let rest = &code[i..];
-            if let Some(j) = rest.find("), ") {
-                let arg = rest[j + 3..].trim_start();
+        let tight: String = code.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+        if !is_const {
+            assert!(!tight.contains("0x000c") && !tight.contains("0x0010"), "a destination register by its address: {code}");
+        }
+        for (i, _) in tight.match_indices("sock_reg(") {
+            let rest = &tight[i..];
+            if let Some(j) = rest.find("),") {
+                let arg = &rest[j + 2..];
                 assert!(!arg.starts_with("0x") && !arg.starts_with(|c: char| c.is_ascii_digit()), "a socket register by a literal address: {code}");
             }
         }
