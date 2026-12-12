@@ -39,20 +39,56 @@ def seqs_of(got) -> list[int]:
     return [int.from_bytes(d[:4], "big") for p, d, _ in got if p == PORT_DDC0 and len(d) >= 4]
 
 
+def counted_window(ctx, h: Host, body) -> tuple[dict, dict, list]:
+    """The counters before and after body(), and every datagram received between the two GET_STATS (the counter
+    window): rx_lost counts every loss in it, so the skips are judged over the same window, not a listen after the
+    forced event only (emu's 4c3d31ea: the 0.6 s listen missed most of each loss; the background loss at the rate in
+    force falls into the window too). What came before the first GET_STATS is dropped."""
+    h.recv(0)
+    c0 = counters(ctx)
+    got = h.recv(0)
+    got += body()
+    c1 = counters(ctx)
+    got += h.recv(0)
+    return c0, c1, got
+
+
+def flagged_skips(got) -> int:
+    """Skips in the DDC0 sequence numbers that byte 30 bit [0] marks as unintended (B11.7): a gap counts where the
+    first High Priority status packet received after it carries the bit; a planned pause (a retune, a rate change)
+    skips without it (spec 499cbf99) and counts 0."""
+    out, last, pending = 0, None, 0
+    for p, d, _ in got:
+        if p == PORT_DDC0 and len(d) >= 4:
+            q = int.from_bytes(d[:4], "big")
+            if last is not None:
+                gap = ((q - last) & 0xFFFFFFFF) - 1
+                if 0 < gap < 1 << 31:
+                    pending += gap
+            last = q
+        elif p == PORT_DDC and len(d) > 30 and pending:
+            out += pending if d[30] & 1 else 0
+            pending = 0
+    return out
+
+
 def forced(ctx, h: Host, label: str, fixture: str, args: dict, want) -> None:
-    """One forced loss: the counters before and after, against want(skipped) -> {rx_lost, rx_late}."""
+    """One forced loss: the counters before and after, against want(skipped) -> {rx_lost, rx_late}, the skips counted
+    over the whole counter window (counted_window)."""
     if fixture not in ctx.endpoint.get("fixtures", []):
         ctx.part(f"{label}: needs the fixture {fixture} (emulator, the emu-ddc0 build)")
         return
-    c0 = counters(ctx)
-    h.recv_alive(0.1)
-    ctx.fixture(fixture, **args)
-    got = h.recv_alive(LISTEN_S)
+
+    def body():
+        got = h.recv_alive(0.1)
+        ctx.fixture(fixture, **args)
+        got += h.recv_alive(LISTEN_S)
+        got += take_loss_flag(h, got)  # byte 30 bit [0] taken in this session, not the next test's (fw-m4 F1)
+        return got + h.recv_alive(0.1)
+    c0, c1, got = counted_window(ctx, h, body)
     n = skipped(seqs_of(got))
-    take_loss_flag(h, got)  # byte 30 bit [0] taken in this session, not the next test's (fw-m4 F1)
-    h.recv_alive(0.1)
-    ctx.eq(f"{label}: rx_lost and rx_late raised as B11.7 counts ({n} packets skipped in the sequence numbers)",
-           delta(c0, counters(ctx)), want(n))
+    ctx.eq(f"{label}: rx_lost and rx_late raised as B11.7 counts ({n} packets skipped in the sequence numbers between "
+           "the two GET_STATS)", delta(c0, c1), want(n))
 
 
 @test("T-B11-18", own_boot=True, whole=True)
@@ -80,19 +116,24 @@ def t_b11_18(ctx: Ctx):
         forced(ctx, h, "a forced RX overrun", "rx.overrun", {"ms": 50}, lambda n: {"rx_lost": n, "rx_late": 0})
         forced(ctx, h, "3 forced late reads of the sample-ready signal", "rx.late", {"count": 3, "delay_us": 2000},
                lambda n: {"rx_lost": n, "rx_late": 3})
-        c0 = counters(ctx)
-        for f in (7.2e6, 7.1e6):
-            h.send(PORT_HP, high_priority(run=True, ddc0_hz=f))
-            h.hp_kw = {"ddc0_hz": f}
-            h.recv_alive(0.2)
-        if len(rates) > 1:
-            h.send(PORT_DDC, ddc_specific(rates[-2]))
-            h.recv_alive(0.2)
-            h.send(PORT_DDC, ddc_specific(rates[-1]))
-            h.recv_alive(0.2)
-        else:
-            ctx.part(f"a rate change: only {rates} offered here")
-        ctx.eq("a DDC0 retune and a rate change raise neither rx_lost nor rx_late", delta(c0, counters(ctx)),
-               {"rx_lost": 0, "rx_late": 0})
+        def changes():
+            got = []
+            for f in (7.2e6, 7.1e6):
+                h.send(PORT_HP, high_priority(run=True, ddc0_hz=f))
+                h.hp_kw = {"ddc0_hz": f}
+                got += h.recv_alive(0.2)
+            if len(rates) > 1:
+                h.send(PORT_DDC, ddc_specific(rates[-2]))
+                got += h.recv_alive(0.2)
+                h.send(PORT_DDC, ddc_specific(rates[-1]))
+                got += h.recv_alive(0.2)
+            else:
+                ctx.part(f"a rate change: only {rates} offered here")
+            return got + h.recv_alive(0.1)
+        c0, c1, got = counted_window(ctx, h, changes)
+        n = flagged_skips(got)
+        ctx.eq("a DDC0 retune and a rate change raise neither rx_lost nor rx_late: the planned pauses count 0, a loss "
+               f"byte 30 bit [0] marks in the window counts ({n} such packets skipped; spec 499cbf99)",
+               delta(c0, c1), {"rx_lost": n, "rx_late": 0})
         ctx.part("a key and an unkey raise neither: needs the TX path (M4, or the 0129 keying build)")
         h.stop()

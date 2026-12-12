@@ -28,6 +28,67 @@ class H:
                 (status if self.flag_after <= 1 else [])
         return status
 
+    def recv(self, s, port=None):
+        return []
+
+
+def ddc0(*seqs):
+    return [(p2.PORT_DDC0, struct.pack(">I", n) + bytes(4), 0.0) for n in seqs]
+
+
+def status(flag):
+    return [(p2.PORT_DDC, bytes(30) + bytes([flag]) + bytes(29), 0.0)]
+
+
+class CounterWindow(unittest.TestCase):
+    """emu's 4c3d31ea: rx_lost counts every loss between the two GET_STATS, the 0.6 s listen saw only part of it
+    (overrun 303 missing on the wire, +308 counted); the skips now over the same window."""
+
+    def test_what_comes_before_the_first_get_stats_is_dropped_and_the_rest_counted(self):
+        log = []
+
+        class W:
+            def __init__(self):
+                self.drains = [ddc0(1, 50), ddc0(100, 101), ddc0(140, 141)]  # before c0; queued during c0; after c1
+
+            def recv(self, s, port=None):
+                log.append("recv0")
+                return self.drains.pop(0)
+
+        vals = iter([{"rx_lost": 0}, {"rx_lost": 40}])
+        with mock.patch.object(R, "counters", lambda ctx: log.append("stats") or next(vals)):
+            c0, c1, got = R.counted_window(None, W(), lambda: log.append("body") or ddc0(102, 110, 130))
+        self.assertEqual(log, ["recv0", "stats", "recv0", "body", "stats", "recv0"])
+        self.assertEqual(R.skipped(R.seqs_of(got)), 7 + 19 + 9)  # 102->110, 110->130, 130->140; not 1->50
+
+    def test_the_whole_window_judged_in_forced(self):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rx.overrun"]})
+
+        class W(H):
+            def recv(self, s, port=None):
+                self.drained = getattr(self, "drained", 0) + 1
+                return ddc0(9, 20) if self.drained == 3 else []  # after the second GET_STATS: the loss's tail
+
+        vals = iter([{"rx_lost": 0, "rx_late": 0}, {"rx_lost": 16, "rx_late": 0}])
+        with mock.patch.object(R, "counters", lambda ctx: next(vals)), mock.patch.object(ctx, "fixture", lambda *a, **k: {}):
+            R.forced(ctx, W([1, 2]), "case", "rx.overrun", {"ms": 50}, lambda n: {"rx_lost": n, "rx_late": 0})
+        self.assertEqual([c["ok"] for c in ctx.checks], [True], ctx.checks)
+        self.assertIn("16 packets skipped", ctx.checks[0]["name"])  # 2->9 (6), 9->20 (10): the tail after the listen
+
+
+class FlaggedSkips(unittest.TestCase):
+    """The retune case: a planned pause skips without byte 30 bit [0] and counts 0; a loss the bit marks counts
+    (spec 499cbf99)."""
+
+    def test_planned_pauses_count_0(self):
+        self.assertEqual(R.flagged_skips(ddc0(1, 2, 6) + status(0) + ddc0(7, 9) + status(0)), 0)
+
+    def test_a_flagged_loss_counts(self):
+        self.assertEqual(R.flagged_skips(ddc0(1, 2, 6) + status(0) + ddc0(7, 12) + status(1) + ddc0(13)), 4)
+
+    def test_a_gap_with_no_status_after_it_counts_0(self):
+        self.assertEqual(R.flagged_skips(ddc0(1, 5)), 0)
+
 
 class Forced(unittest.TestCase):
     def go(self, fixtures, before, after, seqs, want):
