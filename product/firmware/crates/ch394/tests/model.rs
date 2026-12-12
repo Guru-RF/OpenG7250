@@ -29,11 +29,13 @@ struct Chip {
     dipr_writes: [u32; 8],
     dport_writes: [u32; 8],
     fsr_reads: [u32; 8],
+    /// The next write to an Sn_DPORT fails (a bus error), once.
+    fail_dport_once: bool,
 }
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8] };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -117,7 +119,12 @@ impl SpiDevice for Dev {
             let n = (block / 4) as usize;
             match (write, addr) {
                 (true, 0x0C) => c.dipr_writes[n] += 1,
-                (true, 0x10) => c.dport_writes[n] += 1,
+                (true, 0x10) => {
+                    c.dport_writes[n] += 1;
+                    if core::mem::take(&mut c.fail_dport_once) {
+                        return Err(E);
+                    }
+                }
                 (false, 0x20) => c.fsr_reads[n] += 1,
                 _ => {}
             }
@@ -300,6 +307,20 @@ fn a_deferred_send_writes_the_destination_only_when_it_changes_and_reads_tx_fsr_
         vec![(a.0, a.1, 1), (a.0, a.1, 2), (a.0, a.1, 3), (b.0, b.1, 4), (b.0, 50_000, 5), (b.0, 50_000, 6), (b.0, 50_000, 7), (a.0, a.1, 8), (a.0, a.1, 9)],
         "every datagram to its destination"
     );
+}
+
+#[test]
+fn a_failed_destination_write_leaves_it_unknown_so_the_next_send_writes_both() {
+    // fw-m2's test on ba4165fa: Sn_DIPR written, Sn_DPORT failed; the cache must not hold the
+    // destination, so the next datagram to it writes both again and reaches it.
+    let mut d = Chip::new();
+    d.fail_dport_once = true;
+    let mut c = Ch394::new(Dev(d));
+    assert!(matches!(c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1]), Err(Error::Spi(_))));
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2]).unwrap();
+    let d = c.release().0;
+    assert_eq!((d.dipr_writes[5], d.dport_writes[5]), (2, 2), "both written again after the failure");
+    assert_eq!(d.sent, vec![(5, [10, 0, 0, 1], 1035, vec![2])], "the second datagram, to its destination");
 }
 
 #[test]

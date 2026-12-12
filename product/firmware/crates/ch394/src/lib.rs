@@ -221,6 +221,13 @@ pub struct Ch394<S> {
     /// The destination (Sn_DIPR, Sn_DPORT) each socket holds as this driver last wrote it, or
     /// None when not known (never written, or a socket open, close or soft reset since):
     /// [`Ch394::udp_send_deferred`] writes them only when the destination changes.
+    ///
+    /// This assumes the chip never writes Sn_DIPR or Sn_DPORT itself in UDP mode (on a receive,
+    /// on ARP; fw-m2's H1 on ba4165fa). It is not proven: HIS 40 (his/next 447ddb9e) is silent on
+    /// it, and what it cites puts a received datagram's source into the receive buffer's header
+    /// and an ARP result into Sn_DMAC, neither into Sn_DIPR or Sn_DPORT. It is open as a HIS 90
+    /// row. If the chip did write them, a datagram could go to the address it wrote. Only `write_dest` names the two registers (a layout guard
+    /// in crates/layout/tests/forbidden.rs).
     dest: [Option<([u8; 4], u16)>; SOCKETS as usize],
 }
 
@@ -641,7 +648,10 @@ impl<S: DeferredWrite> Ch394<S> {
         }
         // One read: the previous SEND on this socket has ended (finish_send above) and nothing
         // else sends on it, so Sn_TX_FSR does not move while it is read; the two reads of
-        // read_u16_stable guard a counter that is moving (fw-m4's per-datagram cut).
+        // read_u16_stable guard a counter that is moving (fw-m4's per-datagram cut). Even without
+        // that premise it is safe: between our SENDs the free size only rises, and the burst reads
+        // the MSB before the LSB, so a read torn by a rise gives the old MSB with a newer LSB,
+        // which is never more than the free size at the end of the read (fw-m2's note).
         let free = self.read_u16(bsb::sock_reg(n), sock::TX_FSR)? as usize;
         if data.len() > free {
             return Err(Error::TooLarge);

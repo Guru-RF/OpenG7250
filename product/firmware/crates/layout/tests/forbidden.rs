@@ -1846,3 +1846,26 @@ fn the_sensor_conversion_never_runs_with_interrupts_masked_so_the_drdy_service_i
     }
     assert_eq!(statics, 2, "CAL and P6 found in telemetry.rs");
 }
+
+#[test]
+fn only_write_dest_names_the_ch394_destination_registers_so_its_cache_sees_every_write() {
+    // fw-m2's N1 on ba4165fa: Ch394's destination cache (dest) is right only if every write of
+    // Sn_DIPR and Sn_DPORT goes through write_dest. Code lines naming sock::DIPR or sock::DPORT:
+    // exactly one each, both inside write_dest in crates/ch394/src/lib.rs.
+    let mut found = Vec::new();
+    for (f, code) in code_lines() {
+        for name in ["sock::DIPR", "sock::DPORT"] {
+            if code.contains(name) {
+                found.push((f.clone(), name, code.clone()));
+            }
+        }
+    }
+    assert_eq!(found.len(), 2, "one line each: {found:?}");
+    let lib = std::fs::read_to_string(firmware_root().join("crates/ch394/src/lib.rs")).unwrap();
+    let start = lib.find("fn write_dest(").expect("write_dest");
+    let body = &lib[start..start + lib[start..].find("\n    }\n").expect("the end of write_dest")];
+    for (f, name, _) in &found {
+        assert!(f.ends_with("crates/ch394/src/lib.rs"), "{name} named outside the driver: {}", f.display());
+        assert!(body.contains(name), "{name} named outside write_dest");
+    }
+}
