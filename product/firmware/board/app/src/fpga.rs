@@ -80,8 +80,11 @@ impl<'p> Bus<'p> {
     }
 
     /// EXTI line 10 on PE10 (DRDY), on the edge of the bus parameters, or off. The line shares
-    /// EXTI15_10 with the CH394 interrupt on PC13: its handler (rx.rs) runs after embassy's,
-    /// which masks a line that fired, so a masked line 10 while on means a DRDY came.
+    /// EXTI15_10 with the CH394 interrupt on PC13. Its handler (rx.rs DrdyHandler) runs before
+    /// embassy's and takes line 10 by its pending bit, so embassy, which masks every line it finds
+    /// pending, does not see it; an edge that comes during that service is caught after
+    /// embassy's (rx.rs DrdyAfterEmbassy). Line 10 stays unmasked while the reader is on: an edge
+    /// on a masked line is lost (fw-m4's report on the wfe residual; emu's EXTI model).
     pub fn drdy_irq(&self, on: bool) {
         cortex_m::interrupt::free(|_| {
             // SYSCFG EXTICR3 field 2: line 10 from port E (4).
@@ -94,14 +97,25 @@ impl<'p> Bus<'p> {
         });
     }
 
-    /// In the DRDY interrupt: whether line 10 fired (embassy's handler masked it), and unmask
-    /// it again.
-    pub fn drdy_fired_rearm(&self) -> bool {
-        let fired = !pac::EXTI.imr(0).read().line(DRDY);
-        if fired {
-            pac::EXTI.imr(0).modify(|w| w.set_line(DRDY, true));
-        }
-        fired
+    /// In the DRDY interrupt, before embassy's handler: line 10's CPU pending bit.
+    pub fn drdy_pending(&self) -> bool {
+        pac::EXTI.pr(0).read().line(DRDY)
+    }
+
+    /// Clear line 10's pending bit (write 1 to it only; the other lines are untouched).
+    pub fn drdy_clear_pending(&self) {
+        pac::EXTI.pr(0).write(|w| w.set_line(DRDY, true));
+    }
+
+    /// In the handler after embassy's: line 10 masked in IMR (embassy masks a line it found
+    /// pending), and unmasked again by `drdy_unmask`.
+    pub fn drdy_masked(&self) -> bool {
+        !pac::EXTI.imr(0).read().line(DRDY)
+    }
+
+    /// Unmask line 10 (the reader is on).
+    pub fn drdy_unmask(&self) {
+        pac::EXTI.imr(0).modify(|w| w.set_line(DRDY, true));
     }
 
     fn set(&self, n: usize, high: bool) {

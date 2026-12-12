@@ -81,6 +81,40 @@ pub const fn moder_d0_d7_in(moder: u32) -> u32 {
     moder & !0xFFFF
 }
 
+/// DRDY's EXTI line 10 at EXTI15_10's entry, in the handler bound before embassy's (rx.rs
+/// DrdyHandler): with `pending` (the CPU pending bit of line 10) and the reader on, serve the
+/// DRDY; clear the pending bit whenever it is set. Line 10 is never masked by this path, so no
+/// window is left in which an edge finds it masked and is lost (fw-m4's report on the wfe
+/// residual). On emu's EXTI model (Renode's STM32H7_EXTI, probed by emu) an edge on a masked line
+/// sets no pending bit and is lost; the chip's behaviour (RM0468) is not relied on.
+///
+/// One window remains, only after an edge came during this service: embassy then masks line 10,
+/// and [`drdy_after_embassy`] unmasks it after serving that edge. A further edge in that window
+/// would be lost. It cannot come while one DRDY service plus embassy's run stays under the
+/// shortest DRDY period, 18.9 us at the upper rate (about 1 to 2 us of margin at 192 kS/s on the
+/// emulator's instruction counts; emu's trial measures it, fw-m2's T1 and C1).
+///
+/// The permit (rx.rs takes it in each handler) is the build's constant on a radio build, and on
+/// the emulator build exists only while the emulator's identity reads true, which does not change
+/// during a run; the reader is only started with a permit. If it were absent with the reader on,
+/// neither DRDY handler acts: embassy's handler masks and clears line 10, which stays masked, so
+/// the reader goes silent (no samples, no interrupt storm) until rx::start runs again (fw-m2's N1).
+/// Returns (serve, clear).
+pub const fn drdy_first(pending: bool, reader_on: bool) -> (bool, bool) {
+    (pending && reader_on, pending)
+}
+
+/// Line 10 after embassy's EXTI handler, in the handler bound after it (rx.rs
+/// DrdyAfterEmbassy): embassy masks every line it finds pending, so line 10 masked with the
+/// reader on means a DRDY edge came during the first handler's service and embassy took it.
+/// Unmask the line and serve that DRDY now. With the reader off the line stays as rx::stop left
+/// it. The line is masked here from embassy's mask to this unmask, only after an edge during the
+/// first service; a further edge in that span is lost, which cannot happen while one service plus
+/// embassy's run stays under the shortest DRDY period ([`drdy_first`]). Returns (serve, unmask).
+pub const fn drdy_after_embassy(masked: bool, reader_on: bool) -> (bool, bool) {
+    (masked && reader_on, masked && reader_on)
+}
+
 /// GPIOE BSRR for D0-D7 (PE0-PE7) at `byte`: each pin's set bit (0-7) where its bit is 1, its
 /// reset bit (16-23) where it is 0, no other pin touched. One write, without a loop over the
 /// pins (fw-m4's cost trim of the DRDY handler: the bit loop was ~80 instructions a bus byte).
@@ -278,6 +312,114 @@ mod tests {
                 assert_eq!(i >> (2 * pin) & 0b11, 0b00, "in: PE{pin} an input, from {m:#010x}");
             }
         }
+    }
+
+    /// EXTI line 10 for the tests below: the CPU pending bit is set by an edge only while the
+    /// line is unmasked (`latch_masked` false, as emu's EXTI model, Renode's STM32H7_EXTI, does),
+    /// or always (true, the other way an EXTI block may work; the chip's behaviour, RM0468, is
+    /// not relied on).
+    struct Line10 {
+        pr: bool,
+        imr: bool,
+        latch_masked: bool,
+        served: u32,
+    }
+
+    impl Line10 {
+        fn edge(&mut self) {
+            if self.imr || self.latch_masked {
+                self.pr = true;
+            }
+        }
+        /// embassy's on_irq for line 10: mask it if pending, then clear its pending bit.
+        fn embassy(&mut self) {
+            if self.pr {
+                self.imr = false;
+                self.pr = false;
+            }
+        }
+    }
+
+    #[test]
+    fn a_drdy_edge_during_the_entry_is_served_and_line_10_is_never_left_masked() {
+        // fw-m4's report on the wfe residual: with embassy's handler first, line 10 was masked
+        // from embassy's mask to the DRDY handler's rearm, and an edge in that window was lost
+        // on an EXTI that does not latch a masked line. Now: DrdyHandler first (drdy_first),
+        // embassy, then DrdyAfterEmbassy (drdy_after_embassy).
+        let entry = |l: &mut Line10, edges_during: &[u8]| {
+            let edge_during = |k| edges_during.contains(&k);
+            // DrdyHandler, before embassy's.
+            let (serve, clear) = drdy_first(l.pr, true);
+            if clear {
+                l.pr = false;
+            }
+            if serve {
+                l.served += 1;
+            }
+            if edge_during(1) {
+                l.edge(); // during the first handler's service
+            }
+            l.embassy();
+            if edge_during(2) {
+                l.edge(); // in embassy's handler, after its mask (if it masked)
+            }
+            let (serve, unmask) = drdy_after_embassy(!l.imr, true);
+            if unmask {
+                l.imr = true;
+            }
+            if serve {
+                l.served += 1;
+            }
+        };
+        for latch_masked in [false, true] {
+            // The edge that starts the entry, a second edge during the first handler's service:
+            // both served, the line unmasked after.
+            let mut l = Line10 { pr: false, imr: true, latch_masked, served: 0 };
+            l.edge();
+            entry(&mut l, &[1]);
+            assert_eq!((l.served, l.imr), (2, true), "latch_masked {latch_masked}");
+            // One edge only: served once, never masked.
+            let mut l = Line10 { pr: false, imr: true, latch_masked, served: 0 };
+            l.edge();
+            entry(&mut l, &[]);
+            assert_eq!((l.served, l.imr, l.pr), (1, true, false));
+            // An edge in embassy's own run, after it masked (if any): with nothing pending at its
+            // read there is no mask, so the edge pends and the next entry serves it.
+            let mut l = Line10 { pr: false, imr: true, latch_masked, served: 0 };
+            l.edge();
+            entry(&mut l, &[2]);
+            assert!(l.imr && l.pr, "pending for the next entry");
+            entry(&mut l, &[]);
+            assert_eq!(l.served, 2);
+        }
+        // The window that remains (fw-m2's T1): an edge during the first service, then another
+        // between embassy's mask and the unmask after it. On an EXTI that does not latch a masked
+        // line (emu's model) the second is lost; that span is closed while one service plus
+        // embassy's run stays under the shortest DRDY period (drdy_first's doc). On one that
+        // latches, it pends and the next entry serves it.
+        let mut l = Line10 { pr: false, imr: true, latch_masked: false, served: 0 };
+        l.edge();
+        entry(&mut l, &[1, 2]);
+        assert_eq!((l.served, l.imr, l.pr), (2, true, false), "not latched: the third edge is lost");
+        let mut l = Line10 { pr: false, imr: true, latch_masked: true, served: 0 };
+        l.edge();
+        entry(&mut l, &[1, 2]);
+        assert_eq!((l.served, l.imr, l.pr), (2, true, true), "latched: pending for the next entry");
+        entry(&mut l, &[]);
+        assert_eq!(l.served, 3);
+        // The old order, for the record: embassy first masks line 10, an edge before the rearm is
+        // lost on an EXTI that does not latch a masked line.
+        let mut l = Line10 { pr: false, imr: true, latch_masked: false, served: 0 };
+        l.edge();
+        l.embassy();
+        l.edge(); // in the old window
+        let fired = !l.imr;
+        l.imr = true;
+        l.served += fired as u32;
+        assert_eq!((l.served, l.pr), (1, false), "the old order lost the second edge");
+        // Reader off: nothing served, a stray pending bit cleared, the line left as stop left it.
+        assert_eq!(drdy_first(true, false), (false, true));
+        assert_eq!(drdy_after_embassy(true, false), (false, false));
     }
 
     #[test]

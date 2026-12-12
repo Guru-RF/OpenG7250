@@ -313,7 +313,10 @@ embassy_stm32::bind_interrupts!(struct Spi6DmaIrqs {
     BDMA_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;
 });
 embassy_stm32::bind_interrupts!(struct Ch394IntIrqs {
-    EXTI15_10 => embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>, crate::rx::DrdyHandler;
+    // DRDY's handler first, by line 10's pending bit, so embassy's never masks line 10; the one
+    // after embassy's serves an edge that came during the first (rx.rs; fw-m4's report on the
+    // wfe residual). Line 13 (the CH394 INT) is embassy's, unchanged.
+    EXTI15_10 => crate::rx::DrdyHandler, embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>, crate::rx::DrdyAfterEmbassy;
 });
 
 impl CsDevice<'_> {
