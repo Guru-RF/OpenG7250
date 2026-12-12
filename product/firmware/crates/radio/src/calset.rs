@@ -79,6 +79,8 @@ pub fn calibrated_rows_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pw
         sensors: values::BUILD_P_SEN_2.and_then(|v| p_sen_2(v).ok()).and_then(|t| plausibility_of(&t)),
         fwd: fwd_limits_with(set, build_p_pwr_2, build_p_pwr_3),
         rf_not_keyed: rf_not_keyed_of_set(set),
+        // The PA temperature filter's time constant from the build's P-SEN-4 (u32 ms; A3.4a).
+        pa_temp_tau_ms: values::BUILD_P_SEN_4.filter(|v| p4::p_sen_4(v).is_ok()).map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]])),
     }
 }
 
@@ -1720,6 +1722,8 @@ mod tests {
         assert_eq!(r.rf_not_keyed, rf_not_keyed_of_set(&stored));
         assert!(r.rf_not_keyed.is_some());
         assert_eq!(r.current_ma, Some(23_000), "the built-in current limit");
+        // P-SEN-4's time constant from the build: the emulator keying build's simulated 5 s.
+        assert_eq!(r.pa_temp_tau_ms, if cfg!(feature = "emu-keys") { Some(5_000) } else { None });
         // The plausibility row from the build's P-SEN-2 (0137): only the emulator keying build holds one.
         assert_eq!(r.sensors.is_some(), cfg!(feature = "emu-keys"));
         // No P-PWR-2 in the build (a release): SWR, temperature and forward pending; the supply on

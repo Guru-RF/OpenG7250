@@ -40,6 +40,10 @@ pub struct Thresholds {
     pub current_ma: Option<u32>,
     pub sensors: Option<Plausibility>,
     pub rf_not_keyed: Option<RfNotKeyed>,
+    /// The PA temperature filter's time constant, ms (P-SEN-4, a board value; A3.4a, Table A3-2):
+    /// the temperature row acts on the reading through a first-order low-pass with it, so a spike
+    /// shorter than it does not cap (T-A3-12). `None`: no filter (P-SEN-4 pending).
+    pub pa_temp_tau_ms: Option<u32>,
 }
 
 impl Thresholds {
@@ -62,7 +66,7 @@ impl Thresholds {
     pub const PROVISIONAL_MAX_TX_MS: u32 = 30_000;
 
     /// This build: every row waits for its values (Annex P).
-    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None, sensors: None, rf_not_keyed: None };
+    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None, sensors: None, rf_not_keyed: None, pa_temp_tau_ms: None };
 }
 
 /// SWR row (Table A3-2; A3.4a): `REDUCE` above S1 (cap `P_swr`, held to the end of the
@@ -254,7 +258,8 @@ pub struct Sample {
     pub rf_commanded: bool,
     /// Record `tx` bit 4 = 1: the radio is calibrated (A1.12 item 3). With it clear, sensors are
     /// read and reported, never judged (0090 item 1), whatever ranges the build holds.
-    pub tx_calibrated: bool,    /// The raw ADC words of this reading, in the order fwd, rev, PA temperature, supply voltage,
+    pub tx_calibrated: bool,
+    /// The raw ADC words of this reading, in the order fwd, rev, PA temperature, supply voltage,
     /// PA current; `None` without a reading (the plausibility row judges raw words, 0137).
     pub raw: Option<[u16; 5]>,
 }
@@ -305,6 +310,8 @@ pub struct Limits {
     supply_seen: bool,
     /// At or above T4 and not yet below T4 minus the hysteresis (`PA_OVERTEMP` condition).
     overtemp: bool,
+    /// The filtered PA temperature, µ°C, and the time of its last reading (P-SEN-4's filter).
+    temp_filtered: Option<(i64, u64)>,
     /// Forward power: when `REDUCE` started (held to the next TX request).
     fwd_reduce_at: Option<u64>,
     /// Supply: since when it has been inside the range (for the inhibit's 2 s).
@@ -330,7 +337,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], sensor_same: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, temp_filtered: None, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], sensor_same: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -654,9 +661,28 @@ impl Limits {
         self.th.pa_temp.is_some() && !self.overtemp
     }
 
+    /// The PA temperature through P-SEN-4's first-order low-pass (time constant `tau_ms`), m°C:
+    /// y += (x - y) × dt / (tau + dt) at each reading, dt the time since the last one; the first
+    /// reading is taken as it is. Kept in µ°C, so that a step of 1 ms against a time constant of
+    /// seconds still moves it. Without a time constant (P-SEN-4 pending) the reading itself.
+    fn filtered_temp(&mut self, x_mc: i32, now: u64) -> i32 {
+        let Some(tau) = self.th.pa_temp_tau_ms else { return x_mc };
+        let x = x_mc as i64 * 1000;
+        let y = match self.temp_filtered {
+            None => x,
+            Some((y, t)) => {
+                let dt = now.saturating_sub(t) as i64;
+                y + (x - y) * dt / (tau as i64 + dt).max(1)
+            }
+        };
+        self.temp_filtered = Some((y, now));
+        (y / 1000) as i32
+    }
+
     fn pa_temp(&mut self, s: &Sample, o: &mut Outcome) {
         let Some(l) = self.th.pa_temp else { return };
-        let Some(t) = s.pa_temp_mc else {
+        let filtered = s.pa_temp_mc.map(|t| self.filtered_temp(t, s.now_ms));
+        let Some(t) = filtered else {
             // No reading this time: the caps and the inhibit stand as they are.
             if self.temp_capped {
                 o.cap(l.p_temp_mw);
@@ -1114,6 +1140,39 @@ mod tests {
     }
 
     #[test]
+    fn the_temperature_row_acts_on_p_sen_4s_filtered_value_so_a_spike_shorter_than_the_time_constant_does_not_cap_t_a3_12() {
+        // P-SEN-4 5 s; T2 70 degC caps at P_temp. A reading every 10 ms.
+        let th = |tau| Thresholds { pa_temp: Some(TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 }), pa_temp_tau_ms: tau, ..Thresholds::PENDING };
+        let at = |t: u64, mc: i32| Sample { now_ms: t, pa_temp_mc: Some(mc), ..Default::default() };
+        // 25 degC steady, then a 1 s spike to 100 degC: the filter reaches about 38.6 degC, no cap.
+        let mut l = Limits::new(th(Some(5_000)));
+        for t in (0..10_000).step_by(10) {
+            assert_eq!(l.step(&at(t, 25_000)).cap_mw, None);
+        }
+        for t in (10_000..11_000).step_by(10) {
+            assert_eq!(l.step(&at(t, 100_000)).cap_mw, None, "a spike shorter than the time constant: {t}");
+        }
+        for t in (11_000..20_000).step_by(10) {
+            assert_eq!(l.step(&at(t, 25_000)).cap_mw, None);
+        }
+        // Held at 100 degC: the filter crosses 70 degC after 5 s x ln(75 / 30), about 4.58 s.
+        let mut l = Limits::new(th(Some(5_000)));
+        l.step(&at(0, 25_000));
+        let mut capped_at = None;
+        for t in (10..10_000).step_by(10) {
+            if l.step(&at(t, 100_000)).cap_mw.is_some() && capped_at.is_none() {
+                capped_at = Some(t);
+            }
+        }
+        let c = capped_at.expect("capped while held");
+        assert!((4_400..=4_800).contains(&c), "capped at {c} ms");
+        // Without P-SEN-4: the reading itself, so the spike caps at once.
+        let mut l = Limits::new(th(None));
+        l.step(&at(0, 25_000));
+        assert_eq!(l.step(&at(10, 100_000)).cap_mw, Some(30_000));
+    }
+
+    #[test]
     fn the_starting_values_reduce_under_11_73_v_unkey_over_15_87_v_and_never_unkey_under_voltage_until_his_12() {
         // Table A3-2 and Annex P (no P-PWR-2): 13.8 V ±15 %; the lower UNKEY value pending.
         let mut l = Limits::new(Thresholds { supply: Some(SUPPLY_STARTING), current_ma: Some(CURRENT_MAX_MA), ..Thresholds::PENDING });
@@ -1329,12 +1388,20 @@ mod tests {
         for t in 0..200 {
             assert_eq!(l.step(&base(t, false, 600, vary(t), vary(t + 3))).fault, None, "{t}");
         }
-        // While commanded, the same forward word: stuck once longer than 30 ms (at 31, not 30).
+        // While commanded, the same forward word (reflected varying, so only forward can be stuck):
+        // stuck once longer than 30 ms (at 31, not 30). fw-m2's S1 on 6072c7f3.
+        let cmd = |t: u64, f: u16, r: u16| Sample { rf_commanded: true, ..raw(t, [f, r, vary(t), vary(t + 3), 500]) };
         let mut l = row();
         for t in 0..=30 {
-            assert_eq!(l.step(&base(t, true, 600, vary(t), vary(t + 3))).fault, None, "{t}");
+            assert_eq!(l.step(&cmd(t, 600, vary(t + 1))).fault, None, "{t}");
         }
-        assert_eq!(l.step(&base(31, true, 600, vary(31), vary(34))).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "fwd stuck longer than 30 ms while RF commanded");
+        assert_eq!(l.step(&cmd(31, 600, vary(32))).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "fwd stuck longer than 30 ms while RF commanded");
+        // The mirror: reflected stuck, forward varying.
+        let mut l = row();
+        for t in 0..=30 {
+            assert_eq!(l.step(&cmd(t, vary(t + 1), 600)).fault, None, "{t}");
+        }
+        assert_eq!(l.step(&cmd(31, vary(32), 600)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "rev stuck longer than 30 ms while RF commanded");
         // A changing forward word while commanded: not stuck.
         let mut l = row();
         for t in 0..200 {
@@ -1378,6 +1445,29 @@ mod tests {
         for t in 0..1_000 {
             assert_eq!(l.step(&raw(t, [u16::MAX, 0, 1_000 + (t % 3) as u16, 2_000 + (t % 5) as u16, u16::MAX])), Outcome::default(), "{t}");
         }
+        // fw-m2's U1: unlisted with RF commanded too, forward and reflected at one word for 1 s:
+        // not judged stuck.
+        let mut l = sensors_only();
+        for t in 0..1_000 {
+            let s = Sample { rf_commanded: true, ..raw(t, [600, 600, 1_000 + (t % 3) as u16, 2_000 + (t % 5) as u16, 600]) };
+            assert_eq!(l.step(&s), Outcome::default(), "{t}");
+        }
+    }
+
+    #[test]
+    fn each_sensor_is_missing_after_its_own_detection_time_m1() {
+        // fw-m2's M1 on 6072c7f3: forward 30 ms, PA temperature 1 000 ms; one reading, then none.
+        let own = |fwd: bool| Plausibility { sensors: [fwd.then_some(SensorCheck { detect_ms: 30, ..C }), None, Some(SensorCheck { detect_ms: 1_000, ..C }), None, None] };
+        let none = |t| Sample { now_ms: t, tx_calibrated: true, ..Default::default() };
+        let mut l = Limits::new(Thresholds { sensors: Some(own(true)), ..Thresholds::PENDING });
+        l.step(&raw(0, [600, 0, 1_000, 0, 0]));
+        assert_eq!(l.step(&none(29)).fault, None, "forward: 29 ms");
+        assert_eq!(l.step(&none(30)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "forward missing at its 30 ms");
+        // With forward unlisted, the temperature's own 1 000 ms.
+        let mut l = Limits::new(Thresholds { sensors: Some(own(false)), ..Thresholds::PENDING });
+        l.step(&raw(0, [600, 0, 1_000, 0, 0]));
+        assert_eq!(l.step(&none(999)).fault, None, "temperature: 999 ms");
+        assert_eq!(l.step(&none(1_000)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "temperature missing at its 1 000 ms");
     }
 
     #[test]

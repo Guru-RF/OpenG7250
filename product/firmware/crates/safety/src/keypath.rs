@@ -536,6 +536,7 @@ impl KeyPath {
             current_ma: c.current_ma.or(base.current_ma),
             sensors: c.sensors.or(base.sensors),
             rf_not_keyed: c.rf_not_keyed.or(base.rf_not_keyed),
+            pa_temp_tau_ms: c.pa_temp_tau_ms.or(base.pa_temp_tau_ms),
         });
     }
 

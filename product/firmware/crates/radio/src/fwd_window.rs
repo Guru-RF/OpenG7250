@@ -55,7 +55,8 @@ pub struct FwdWindows {
     /// The key in force started at this millisecond ([`FwdWindows::keyed_at`]): the window never
     /// reaches back before it, so readings from before the key (about 0 W) never dilute a keyed
     /// window (fw-m2's W1 on e0042a37). 0 before the first key.
-    key_ms: u64,    /// Keyed at the last [`FwdWindows::track_key`].
+    key_ms: u64,
+    /// Keyed at the last [`FwdWindows::track_key`].
     keyed: bool,
 }
 
