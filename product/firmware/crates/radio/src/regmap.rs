@@ -892,8 +892,8 @@ mod tests {
         let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 2_000), (LIMIT_PA_TEMP, 60_000)]);
         assert_eq!((a.pairs[0].1, a.pairs[1].1), (2_000, 60_000));
         assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(2_000), Some(60_000)));
-        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 3_000)]);
-        assert_eq!(a.pairs[0].1, 3_000, "equal to the persistent: accepted");
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 3_000), (LIMIT_PA_TEMP, 70_000)]);
+        assert_eq!((a.pairs[0].1, a.pairs[1].1), (3_000, 70_000), "equal to the persistent: accepted (regmap.rs:669, sweep a7fec969)");
         let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 3_001), (LIMIT_PA_TEMP, 70_001)]);
         assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::LooserLimit as u32);
         assert_eq!(a.pairs[3].1 & 0xFF, WriteReject::LooserLimit as u32);

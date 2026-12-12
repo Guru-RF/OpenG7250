@@ -2230,3 +2230,29 @@ mod tests {
         assert_eq!(rx_cal_of_set(&stored), None);
     }
 }
+
+/// Survivors of the mutation sweep on a7fec969 (fw-m3, 12 Dec; .work/reports/sweep-a7fec969.txt).
+#[cfg(test)]
+mod sweep_a7fec969 {
+    use super::*;
+
+    #[test]
+    fn p_sen_3_refuses_t_blank_or_the_gap_at_0_each_alone() {
+        // calset.rs:529 (`||`): either time at 0 is refused, not only both.
+        let v = |a: u32, b: u32, c: u32| [a.to_be_bytes(), b.to_be_bytes(), c.to_be_bytes()].concat();
+        assert_eq!(p4::p_sen_3(&v(100, 10_000, 5_000)), Ok(()));
+        assert_eq!(p4::p_sen_3(&v(100, 0, 5_000)), Err(Bad), "t_blank 0");
+        assert_eq!(p4::p_sen_3(&v(100, 10_000, 0)), Err(Bad), "the gap 0");
+    }
+
+    #[test]
+    fn a_p_sen_3_threshold_equal_to_the_builds_p_rf_off_is_held_0119() {
+        // calset.rs:1102 (`<=`): 0119, the threshold at or below P_rf_off (P-RF-3, mode 0).
+        let rf3 = [&[0u8][..], &50u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat();
+        assert!(p4::p_rf_3(&rf3).is_ok());
+        let sen3 = |th: u32| [th.to_be_bytes(), 10_000u32.to_be_bytes(), 10_000u32.to_be_bytes()].concat();
+        assert!(joins_build(b"P-SEN-3", &sen3(49), Some(&rf3)));
+        assert!(joins_build(b"P-SEN-3", &sen3(50), Some(&rf3)), "equal: at or below");
+        assert!(!joins_build(b"P-SEN-3", &sen3(51), Some(&rf3)));
+    }
+}
