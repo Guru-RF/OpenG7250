@@ -287,7 +287,10 @@ pub struct KeyPath {
     /// P-PWR-1 of the stored set per `tx_band` entry (radio calset::drive_maps_of_set), `None`
     /// before the board gives them (host tests set `drive_map` alone then). A band without a map
     /// keys with a drive cap of 0 (fail closed; since 0136 (a) a falling P-PWR-1 is refused at the
-    /// write and not held at start, so this stays only as the defence, 0136 item 4).
+    /// write and not held at start, so this stays only as the defence, 0136 item 4). Under a
+    /// measurement build's flag, a band without a map keys at the flag's drive cap instead (at
+    /// most 25, 0105 item 4, as before P-PWR-1), not 0: unreachable through a held set, as
+    /// DriveMap::new refuses nothing p4::p_pwr_1 accepts (fw-m2's M1 on fe0f7455).
     drive_maps: Option<[Option<crate::drive::DriveMap>; TX_RANGES.len()]>,
     /// The power limit of each transmit range, mW: the lower of the band's built-in maximum and
     /// its C-3 limit (radio record::band_limits_mw; fw review M1). Until the board sets it, no
@@ -2897,7 +2900,28 @@ mod tests {
         // A set without P-PWR-1: no map anywhere, the cap 0 on every band.
         k.set_drive_maps(None);
         assert_eq!(k.drive_map, None);
-        let _ = b30;
+        assert_eq!(maps[b30], None, "30 m was given no map");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn under_the_flag_a_band_without_a_map_keys_at_the_flags_drive_cap_not_0_m1() {
+        // fw-m2's M1 on fe0f7455: a measurement build's key under the flag on a band the stored
+        // set gives no map is capped by the flag's drive cap (0105 item 4, as before P-PWR-1); a
+        // band with a map takes the map's cap and the flag's cap does not apply.
+        let b40 = tx_state_of(7_100_000).unwrap();
+        let mut maps = [None; TX_RANGES.len()];
+        maps[b40] = Some(crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap());
+        let (mut tx, mut k, mut rf) = path();
+        k.set_drive_maps(Some(maps));
+        k.set_measurement(Some((5_000, 25)));
+        let c = KeyContext { limit_mw: 100_000, class: Some(crate::limits::ModeClass::CwFm), ..ctx() };
+        k.on_high_priority(Requests { duc0: Some(word(14_100_000)), ptt: true, drive: Some(255), seq: 1, ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert_eq!(k.drive_in_force(), 25, "20 m without a map: the flag's cap");
+        k.on_high_priority(Requests { duc0: Some(word(14_100_000)), ptt: false, drive: Some(255), seq: 2, ..Default::default() }, 10, &mut tx, &c, &mut rf);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(255), seq: 3, ..Default::default() }, 20, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 255, "40 m with its map: the map's cap at L, not the flag's");
     }
 
     #[test]
