@@ -1775,3 +1775,22 @@ fn the_sums_guard_refuses_every_form_of_writing_the_releases_name_into_out_emu_k
     let good = "  (cd \"$eout\" && shasum -a 256 BUILD.txt > EMU-SHA256SUMS)";
     assert!(!shell_code(good).replace("EMU-SHA256SUMS", "").contains("SHA256SUMS") && !shell_code(good).trim_start().starts_with("cd "));
 }
+
+#[test]
+fn spi1_and_spi2_come_up_only_after_the_kernel_clock_mux_reads_as_set_23df38ce_trial() {
+    // emu's trial of 23df38ce: the first SPI1 transfer (chain A's relay frame at the first PTT
+    // edge) panicked in the embassy driver's bring-up, which reads RCC's SPI123SEL (and PERSEL
+    // behind it) back and panics on a clock that is not running. Each owner checks the mux first
+    // (main.rs spi123_clock_ok: SPI123SEL per_ck, PERSEL HSI, as clock_config sets them) and
+    // refuses its first transfer otherwise, before any bring-up.
+    let main: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(main.contains("letok=sel==pac::rcc::vals::Saisel::PER&&per==pac::rcc::vals::Persel::HSI;"), "spi123_clock_ok checks both muxes");
+    assert!(main.contains("c.rcc.mux.persel=mux::Persel::HSI;c.rcc.mux.spi123sel=mux::Saisel::PER;"), "clock_config sets what spi123_clock_ok checks");
+    for f in ["board/app/src/spi1.rs", "board/app/src/pa_dac.rs"] {
+        let code: String = std::fs::read_to_string(firmware_root().join(f)).unwrap().split_whitespace().collect();
+        let check = code.find("ifmatches!(&*s,State::Kept(_))&&!crate::spi123_clock_ok(){returnfalse;}").unwrap_or_else(|| panic!("{f}: no clock mux check"));
+        let up = code.find("Spi::new_blocking_txonly(").unwrap_or_else(|| panic!("{f}: no bring-up"));
+        assert!(check < up, "{f}: the check comes before the bring-up");
+        assert_eq!(code.matches("Spi::new_blocking_txonly(").count(), 1, "{f}: one bring-up");
+    }
+}

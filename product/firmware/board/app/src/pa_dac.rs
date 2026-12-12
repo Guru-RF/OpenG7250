@@ -67,8 +67,9 @@ pub fn install(spi2: Peri<'static, peripherals::SPI2>, sck: Peri<'static, periph
 
 /// Set DAC channel 1, the drive level, to `code` (0-1023): one word, then one LD pulse. False if
 /// the code is above 1023, if interrupts are masked (the caller is inside a critical section:
-/// refused, so no caller holds off DRDY for the word), if nothing was installed, or if the
-/// transfer did not end within [`TXC_WAIT_US`]. Only the
+/// refused, so no caller holds off DRDY for the word), if nothing was installed, if SPI2 is not
+/// up yet and its kernel clock mux does not read as main.rs set it (`crate::spi123_clock_ok`), or
+/// if the transfer did not end within [`TXC_WAIT_US`]. Only the
 /// drive channel: the bias channels (2, 7, 8) are written only with code 0, by
 /// [`write_bias_zero`], whose caller records them in `safe::DAC_BIAS_LAST`, which the TX path
 /// check reads (fw-m2's review of the TX path, F1), and no other channel is written at all.
@@ -112,6 +113,11 @@ fn write_word(word: [u8; 2]) -> bool {
     }
     DAC.lock(|s| {
         let mut s = s.borrow_mut();
+        // The first bring-up only with the kernel clock mux as main.rs set it: the driver reads it
+        // back and panics otherwise (emu's trial of 23df38ce). Refused, SPI2 stays kept.
+        if matches!(&*s, State::Kept(_)) && !crate::spi123_clock_ok() {
+            return false;
+        }
         // The state goes back as it was, unless it was only kept: then SPI2 and LD come up.
         *s = match core::mem::replace(&mut *s, State::None) {
             State::Kept(p) => {

@@ -138,6 +138,34 @@ pub(crate) fn interrupts_masked() -> bool {
         || cortex_m::peripheral::SCB::vect_active() != cortex_m::peripheral::scb::VectActive::ThreadMode
 }
 
+/// Whether SPI1, SPI2 and SPI3's kernel clock mux reads as clock_config set it: SPI123SEL per_ck
+/// (RCC_D2CCIP1R) and PERSEL the HSI (RCC_D1CCIPR). The embassy driver's bring-up reads both
+/// back (`SealedRccPeripheral::frequency`) and panics on any clock that is not running: on emu's
+/// trial of 23df38ce, the first SPI1 transfer (chain A's relay frame at the first PTT edge)
+/// stopped the image with `restart: stop panic` and FAULT code 17 there. So spi1.rs and
+/// pa_dac.rs check this first, and refuse their first transfer otherwise (fail closed: chain A
+/// not latched, so no key; a DAC write not made), logged once by the net task with the values
+/// read (`take_spi_clock_refused`), never a panic in the key path.
+pub(crate) fn spi123_clock_ok() -> bool {
+    use embassy_stm32::pac;
+    let (sel, per) = (pac::RCC.d2ccip1r().read().spi123sel(), pac::RCC.d1ccipr().read().persel());
+    let ok = sel == pac::rcc::vals::Saisel::PER && per == pac::rcc::vals::Persel::HSI;
+    if !ok {
+        SPI_CLOCK_REFUSED.store(1 << 8 | (sel.to_bits() as u16) << 4 | per.to_bits() as u16, core::sync::atomic::Ordering::Relaxed);
+    }
+    ok
+}
+
+/// An SPI bring-up refused by [`spi123_clock_ok`] and not yet logged: bit 8 set, SPI123SEL in
+/// bits 4-6, PERSEL in bits 0-1.
+static SPI_CLOCK_REFUSED: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
+/// SPI123SEL and PERSEL as read at a refused SPI bring-up since the last call (net.rs logs it).
+pub fn take_spi_clock_refused() -> Option<(u8, u8)> {
+    let v = SPI_CLOCK_REFUSED.swap(0, core::sync::atomic::Ordering::Relaxed);
+    (v & 1 << 8 != 0).then_some(((v >> 4 & 7) as u8, (v & 3) as u8))
+}
+
 /// The pin configuration of an SPI bring-up (spi1.rs, pa_dac.rs), in one short critical section:
 /// the GPIO configuration registers are read-modify-written, and the TX path check's reassert
 /// (CEC executor) writes the same registers; between a read and its write it would be undone

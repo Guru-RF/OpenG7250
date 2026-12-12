@@ -132,6 +132,9 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
             }
         }
     }
+    if let Some((sel, per)) = crate::take_spi_clock_refused() {
+        server.log.push(now, format_args!("SPI1/SPI2 not brought up: kernel clock mux reads SPI123SEL {sel}, PERSEL {per} (set: 4 per_ck, 0 HSI)"));
+    }
     if crate::take_bias_zero_failed() {
         server.log.push(now, format_args!("PA DAC bias 0 write failed (channels 2, 7, 8); PB14 low keeps them at VrefL"));
     }

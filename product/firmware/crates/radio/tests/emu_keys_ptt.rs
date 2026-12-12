@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The emulator keying build's PTT sequence of emu's trial on 23df38ce (T-A3-80, T-A3-74; 0129
+//! (a)), on the host: tb's simulated calibration set as the bench writes it with
+//! `SET_CALIBRATION` (P-RF-2 t_settle 20 ms beside the build's P-RF-3, t_rf_off 30 ms), the arm,
+//! a run packet, then the High Priority packet with PTT set (byte 4 from 0x01 to 0x03), and a
+//! pass every ms, through the key path and a board that does what main.rs's `BoardRf` does with
+//! `keyseq::KeyRun`, `UnkeyRun`, `ChainALatch` and `DriveWriter`.
+//!
+//! What it shows: the PTT edge takes no key step. Its first board action is the relays' TX state,
+//! whose chain A frame is the image's first SPI1 transfer (`BoardRf::relay_state`,
+//! `spi1::shift_then`). The key sequence follows after t_settle, and the whole key and unkey run
+//! through with these values without a panic. The image's panic came 0.2 ms after the edge, before
+//! any output moved: in SPI1's first bring-up (the driver reads the kernel clock mux back and
+//! panics when it does not read per_ck), which main.rs's `spi123_clock_ok` now checks first.
+#![cfg(feature = "emu-keys")]
+
+use g7250_radio::calset;
+use g7250_safety::keypath::{KeyPath, Keyer, Requests, DSP_CLOCK_HZ};
+use g7250_safety::keyseq::{self, ChainALatch, DriveWriter, KeyProgress, KeyRun, KeyStep, SeqActuator, UnkeyRun, UnkeyStep, IN_FORCE};
+use g7250_safety::relays::{PathState, Timing};
+use g7250_safety::tx::{self, ArmContext, ArmOutcome, KeyContext, KeyPermit, RfActuator, Source, TxCore, MEASURED};
+
+/// main.rs's emu-keys CHAIN_A_BITS: band i's TX low-pass bit min(i, 6) (simulated P-RF-1).
+fn chain_a_bits() -> [Option<u8>; g7250_radio::record::TX_BANDS.len()] {
+    let mut b = [None; g7250_radio::record::TX_BANDS.len()];
+    for (i, x) in b.iter_mut().enumerate() {
+        *x = Some(if i < 6 { i as u8 } else { 6 });
+    }
+    b
+}
+
+/// The board's steps in the order taken.
+#[derive(Default)]
+struct Seq {
+    log: std::vec::Vec<std::string::String>,
+}
+
+impl SeqActuator for Seq {
+    fn pins_out(&mut self) {
+        self.log.push("pins_out".into());
+    }
+    fn pins_back(&mut self) {
+        self.log.push("pins_back".into());
+    }
+    fn key_step(&mut self, s: KeyStep) -> bool {
+        self.log.push(std::format!("{s:?}"));
+        true
+    }
+    fn unkey_step(&mut self, s: UnkeyStep) {
+        self.log.push(std::format!("{s:?}"));
+    }
+    fn bias_safe(&mut self) {
+        self.log.push("bias_safe".into());
+    }
+    fn rf_off(&mut self) -> bool {
+        self.unkey_step(UnkeyStep::RfOff);
+        true
+    }
+}
+
+/// main.rs's `BoardRf` with its statics as fields; `now_us` is the board's clock.
+#[derive(Default)]
+struct Board {
+    seq: Seq,
+    now_us: u64,
+    key_run: KeyRun,
+    unkey: UnkeyRun,
+    chain_a: ChainALatch,
+    drive: DriveWriter,
+    timing: Option<Timing>,
+    spi1_frames: u32,
+}
+
+impl RfActuator for Board {
+    fn unkey(&mut self) {
+        self.key_run = KeyRun::new();
+        let rf_was_on = self.drive.rf_reached();
+        self.drive.at_unkey();
+        let t = self.timing;
+        assert!(self.unkey.start(&mut self.seq, self.now_us, t.as_ref(), rf_was_on), "RF off took");
+    }
+}
+
+impl Keyer for Board {
+    fn key(&mut self, _permit: &KeyPermit<'_>) -> bool {
+        if self.unkey.pending() || self.unkey.rf_off_owed() {
+            return false;
+        }
+        let out = if self.chain_a.may_key() {
+            let t = self.timing;
+            self.key_run.start(&IN_FORCE, t.as_ref(), &mut self.seq, self.now_us)
+        } else {
+            self.key_run.abandon();
+            Err(keyseq::KeyStop::FactsPending)
+        };
+        if out == Ok(KeyProgress::Keyed) {
+            self.drive.before_rf();
+        }
+        out == Ok(KeyProgress::Keyed)
+    }
+    fn key_pending(&self) -> bool {
+        self.key_run.pending()
+    }
+    fn cw_element(&mut self, _on: bool) {}
+    fn atu_step(&mut self, _now_ms: u64) -> Option<bool> {
+        Some(false)
+    }
+    fn relay_state(&mut self, state: PathState) {
+        if self.chain_a.on_state(state, &chain_a_bits()).is_some() {
+            // The image's first SPI1 transfer: spi1::shift_then brings SPI1 up here.
+            self.seq.log.push(std::format!("spi1 chain A frame for {state:?}"));
+            self.spi1_frames += 1;
+            self.chain_a.latched(true);
+        }
+    }
+    fn unkey_poll(&mut self, now_ms: u64, fwd_mw: Option<u32>) {
+        let _ = self.unkey.poll(&mut self.seq, now_ms * 1000, fwd_mw);
+    }
+    fn key_timing(&mut self, timing: Option<Timing>) {
+        self.timing = timing;
+    }
+    fn drive_level(&mut self, level: u8) {
+        let _ = self.drive.set(level);
+    }
+}
+
+/// A `SET_CALIBRATION` payload with the given entries (A1.12; Table M-1).
+fn set(entries: &[(&str, std::vec::Vec<u8>)]) -> std::vec::Vec<u8> {
+    let mut s = std::vec![0, 0, 0, 1, 3, b'e', b'm', b'u'];
+    for (id, v) in entries {
+        s.push(id.len() as u8);
+        s.extend_from_slice(id.as_bytes());
+        s.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        s.extend_from_slice(v);
+    }
+    s
+}
+
+/// tb's simulated unit values in Table P-1's encodings where the key path reads them (P-RF-2
+/// t_settle 20 ms, re-command allowed; P-PWR-1 drive 255 to 150 W; P-PWR-5 bias codes 1, 2, 3),
+/// the rest valid placeholders (tests/rf_not_keyed.rs's P-SEN-1, calset's test values).
+fn tb_set() -> std::vec::Vec<u8> {
+    let mut sen1 = std::vec![0u8, 1, 0b1011];
+    sen1.extend_from_slice(&4095u16.to_be_bytes());
+    sen1.extend_from_slice(&20_000_000u32.to_be_bytes());
+    sen1.push(1);
+    for c in [10_000_000u32, 1_000_000, 10_000_000, 1_000_000, 0, 0] {
+        sen1.extend_from_slice(&c.to_be_bytes());
+    }
+    let mut rx2 = std::vec![0u8, 5, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
+    rx2.extend_from_slice(&[0; 10]);
+    let mut sen6 = std::vec![1u8, 5, 0, 0];
+    sen6.extend_from_slice(&(-100i32).to_be_bytes());
+    sen6.extend_from_slice(&7_326_008i32.to_be_bytes());
+    set(&[
+        ("P-RF-2", std::vec![0, 0, 0x4E, 0x20, 1]),
+        ("P-PWR-1", std::vec![1, 2, 0, 0, 0, 0, 0, 255, 0, 2, 0x49, 0xF0]),
+        ("P-PWR-5", std::vec![0, 1, 0, 2, 0, 3]),
+        ("P-SEN-1", sen1),
+        ("P-SEN-3", std::vec![0, 0, 0, 100, 0, 0, 0, 10, 0, 0, 0, 10]),
+        ("P-SEN-6", sen6),
+        ("P-RX-2", rx2),
+    ])
+}
+
+/// The DUC0 phase word of `hz` (B3.8), rounded up so that `phase_to_hz` gives `hz` back.
+fn phase(hz: u64) -> u32 {
+    (((hz << 32) + DSP_CLOCK_HZ - 1) / DSP_CLOCK_HZ) as u32
+}
+
+#[test]
+fn the_emu_keys_ptt_sequence_commands_the_relays_first_then_keys_after_t_settle_and_unkeys_without_a_panic_23df38ce_trial() {
+    let stored = tb_set();
+    assert_eq!(calset::tx_first_missing(&stored), None, "tb's set calibrates the emu-keys build");
+    let mut tx = TxCore::new(1, &MEASURED);
+    assert!(tx.set_measured(&calset::measured_of_set(&stored)));
+    let relays = calset::relays_of_set(&stored).expect("P-RF-2 of the set and the build's P-RF-3");
+    let mut key = KeyPath::new();
+    key.set_closed_bands(0);
+    key.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+    key.set_relays(Some(relays));
+    let mut b = Board::default();
+    key.pa_enable(true, &mut tx, &mut b);
+    let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+    let v = tx.token() ^ tx::ARM_MAGIC;
+    assert_eq!(tx.write_tx_arm(v, &arm, &mut b), ArmOutcome::Armed);
+    let hz = 14_200_000;
+    let ctx = KeyContext { freq_in_range: key.state_of(hz).is_some(), pa_enabled: true, mode_class_declared: true, limit_mw: 100_000, class: Some(g7250_safety::limits::ModeClass::Ssb), ..Default::default() };
+    assert!(ctx.freq_in_range, "14.2 MHz is a TX range");
+    let hp = |seq: u32, ptt: bool| Requests { ptt, duc0: Some(phase(hz)), seq, ..Default::default() };
+    let pass = |key: &mut KeyPath, tx: &mut TxCore, b: &mut Board, ms: u64| {
+        b.now_us = ms * 1000;
+        key.tick(ms, 1000, 60_000, tx, b);
+        key.poll_relays(ms, tx, &ctx, b);
+    };
+
+    // The run packet (byte 4 0x01): nothing keys, no step.
+    let t0 = 1000;
+    b.now_us = t0 * 1000;
+    key.on_high_priority(hp(1, false), t0, &mut tx, &ctx, &mut b);
+    let before = b.seq.log.len();
+    assert!(b.seq.log.iter().all(|l| l.starts_with("spi1")), "{:?}", b.seq.log);
+    // The PTT packet (byte 4 0x03), 0.44 s later as in T-A3-80: the edge commands the relays to
+    // the band's TX state, whose chain A frame goes out on SPI1, and takes no key step.
+    let t1 = t0 + 440;
+    b.now_us = t1 * 1000;
+    key.on_high_priority(hp(2, true), t1, &mut tx, &ctx, &mut b);
+    assert_eq!(key.relay_wait(), Some(Source::Ptt), "the edge waits t_settle for the relays");
+    let at_edge: std::vec::Vec<_> = b.seq.log[before..].to_vec();
+    assert_eq!(at_edge.len(), 1, "{at_edge:?}");
+    assert!(at_edge[0].starts_with("spi1 chain A frame for Tx("), "the edge's only board action: {at_edge:?}");
+    assert!(b.chain_a.may_key());
+
+    // A pass every ms with PTT held (a packet every 10 ms): the key sequence after t_settle,
+    // pending over its settle, then keyed.
+    let mut seq = 3;
+    let mut keyed_at = None;
+    for ms in t1 + 1..t1 + 200 {
+        if ms % 10 == 0 {
+            b.now_us = ms * 1000;
+            key.on_high_priority(hp(seq, true), ms, &mut tx, &ctx, &mut b);
+            seq += 1;
+        }
+        pass(&mut key, &mut tx, &mut b, ms);
+        if keyed_at.is_none() && key.keyed() == Some(Source::Ptt) {
+            keyed_at = Some(ms);
+        }
+    }
+    let keyed_at = keyed_at.expect("keyed within 200 ms");
+    assert!(keyed_at >= t1 + 20, "not before t_settle: {keyed_at}");
+    let steps: std::vec::Vec<&str> = b.seq.log[before + 1..].iter().map(|s| s.as_str()).collect();
+    assert_eq!(steps, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator", "Settle", "Send", "RfDelay", "Rf"]);
+
+    // PTT released: the unkey, RF off at once, the rest once RF is gone (guard time 30 ms).
+    let t2 = t1 + 200;
+    b.now_us = t2 * 1000;
+    key.on_high_priority(hp(seq, false), t2, &mut tx, &ctx, &mut b);
+    assert_eq!(key.keyed(), None);
+    for ms in t2 + 1..t2 + 100 {
+        pass(&mut key, &mut tx, &mut b, ms);
+    }
+    assert!(!b.unkey.pending() && !b.unkey.rf_off_owed());
+    let tail: std::vec::Vec<&str> = b.seq.log.iter().rev().take(6).rev().map(|s| s.as_str()).collect();
+    assert_eq!(tail, ["RfOff", "RfGone", "SendReleased", "TrBiasChainABack", "DeferredApplied", "pins_back"], "{:?}", b.seq.log);
+    assert!(b.spi1_frames >= 1);
+}
