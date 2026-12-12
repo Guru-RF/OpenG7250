@@ -138,6 +138,15 @@ fn atu_tune_while_keyed_by_ptt_or_cwx_is_keyed_and_starts_no_cycle_t_a3_17() {
     assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0), "nothing left to start");
     assert_ne!(k.atu_state(&tx), ATU_TUNING as u32);
     assert_eq!(rf.log, ["key", "unkey"]);
+    // Keyed by CWX (break-in): the same.
+    let (mut tx, mut k, mut rf) = atu_path();
+    k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+    k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Cwx));
+    assert_eq!(k.atu_tune(1, 5, &mut tx, &ctx(), &mut rf), Err(WriteReject::Keyed));
+    assert_eq!(k.keyed(), Some(Source::Cwx), "the CW transmission goes on");
+    assert_eq!(k.atu_tune_in_force(), 0, "no cycle");
+    assert_ne!(k.atu_state(&tx), ATU_TUNING as u32);
 }
 
 #[test]
@@ -495,8 +504,9 @@ fn rf_in_a_gap_after_t_blank_is_rf_not_keyed_with_break_in_and_inside_ptt_though
 }
 
 // The relay tests (M4 step 3: A3.1b, A3.9a items 1-3a) with a simulated relay timing (`relays()`:
-// t_settle 10 ms, guard t_rf_off 5 ms). They run now through KeyPath::set_relays; the board has
-// no set_relays caller yet, so on the radio they wait for M4 step 3 and P-RF-1..3.
+// t_settle 10 ms, guard t_rf_off 5 ms), through KeyPath::set_relays, which the board calls with
+// the stored set's P-RF-2 and the build's P-RF-3 (p2.rs calibration_changed); on the radio they
+// wait for P-RF-1 to P-RF-3.
 
 fn relay_state(k: &KeyPath) -> crate::relays::PathState {
     k.relays.as_ref().expect("relays set").state()
