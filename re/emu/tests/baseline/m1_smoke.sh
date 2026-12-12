@@ -120,6 +120,8 @@ echo "[2zt] lane/mklist.py --emu-build: only a marked emulator test build, absen
 python3 tests/baseline/emu_build_check.py >/dev/null 2>&1 && ok emu_build || bad emu_build
 echo "[2zu] the lanes' port spans free before a multi-lane run starts, a holder named; a busy pinned base waited out between tests (no emulator)"
 python3 tests/baseline/span_free_check.py >/dev/null 2>&1 && ok span_free || bad span_free
+echo "[2zv] the RCC kernel clock selection registers kept as written, 0 after an MCU reset (Renode)"
+python3 tests/baseline/rcc_ccip_check.py >/dev/null 2>&1 && ok rcc_ccip || bad rcc_ccip
 echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"

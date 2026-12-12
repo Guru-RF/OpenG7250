@@ -22,6 +22,10 @@ behaviour.
   power-on value PORRSTF | BORRSTF | PINRSTF | D1RSTF (0x00E80000); an IWDG1
   reset adds IWDG1RSTF | PINRSTF; any other MCU reset (software, SYSRESETREQ)
   adds SFT1RSTF | PINRSTF; the flags are sticky until RMVF is written.
+- The kernel clock selection registers RCC_D1CCIPR (0x4C), D2CCIP1R (0x50), D2CCIP2R (0x54) and D3CCIPR (0x58)
+  through the same hooks (2026-12-12, fw-m3's SPI driver reads SPI123SEL and PERSEL back; Renode's RCC model read
+  them 0): 32-bit writes kept, read back as written, 0 after every MCU reset (RM0468 reset value). Kept only: no
+  peripheral is timed by its kernel clock (the SPIs move bytes at once), and the clock model reports none.
 - At power-on (`PowerOnBoot`, called by the runner) and after every MCU reset
   the core boots from the boot address: VTOR, SP and PC from its vector table;
   an empty vector table (erased or absent flash) leaves the core halted. RAM

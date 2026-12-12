@@ -1510,10 +1510,61 @@ namespace Antmicro.Renode.Peripherals.SPI
             bootHookPc = 0;
             FaultOnBoot();
             RcOnBoot();
+            try { SrInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: AIRCR watch: {0}", e.Message); }
         }
 
         // a reset of the MCU while the emulator keeps running (watchdog, software)
         private int resetCount;     // MCU resets in this emulator process ("resets")
+
+        // The software-reset request (2026-12-12, fw-m3's panic on the emu-keys build, through the coordinator): a
+        // 32-bit write to the SCB's AIRCR (0xE000ED0C) with VECTKEY 0x05FA and SYSRESETREQ is caught by a bus
+        // watchpoint; the core's PC, LR and SP at that store and the code-like words on the stack (Thumb addresses in
+        // the main flash, the first 8 of the 64 words above SP) go into the next reset event of the hardware trace as
+        // req_pc, req_lr, req_sp, stack_code. Re-installed at every boot (an MCU reset takes bus watchpoints away).
+        private readonly List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>> srHooks =
+            new List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>>();
+        private string srLast;       // the captured request, for the next reset event (null: none)
+        private const ulong Aircr = 0xE000ED0CUL;
+
+        private void SrInstall()
+        {
+            SrRemove();
+            Antmicro.Renode.Peripherals.Bus.BusHookDelegate h = (c, ad, wd, v) => SrWrite(v);
+            machine.SystemBus.AddWatchpointHook(Aircr, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.DoubleWord,
+                                               Antmicro.Renode.Peripherals.Bus.Access.Write, h);
+            srHooks.Add(Tuple.Create(Aircr, h));
+        }
+
+        private void SrRemove()
+        {
+            foreach(var t in srHooks) { try { machine.SystemBus.RemoveWatchpointHook(t.Item1, t.Item2); } catch(Exception) { } }
+            srHooks.Clear();
+        }
+
+        private void SrWrite(ulong v)
+        {
+            if(((v >> 16) & 0xFFFF) != 0x05FA || (v & 4) == 0) return;
+            try
+            {
+                var cpu = Core();
+                ulong pc = (ulong)cpu.PC;
+                string lr = RegJson(cpu, "LR"), sp = RegJson(cpu, "SP");
+                var code = new List<string>();
+                ulong spv;
+                if(ulong.TryParse(sp, NumberStyles.Integer, CultureInfo.InvariantCulture, out spv))
+                    for(ulong a = spv; a < spv + 256 && code.Count < 8; a += 4)
+                    {
+                        uint w = machine.SystemBus.ReadDoubleWord(a);
+                        if((w & 1) == 1 && w >= 0x08000000u && w < 0x08100000u) code.Add("\"0x" + (w & ~1u).ToString("X8") + "\"");
+                    }
+                string Hex(string s) { ulong x; return ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out x) ? "\"0x" + x.ToString("X8") + "\"" : "null"; }
+                lock(sync)
+                    srLast = string.Format(CultureInfo.InvariantCulture,
+                        "\"req_pc\": \"0x{0:X8}\", \"req_lr\": {1}, \"req_sp\": {2}, \"stack_code\": [{3}], \"req_t_us\": {4}",
+                        pc, Hex(lr), Hex(sp), string.Join(", ", code), NowUs());
+            }
+            catch(Exception e) { this.Log(LogLevel.Warning, "agent: software-reset capture: {0}", e.Message); }
+        }
 
         private void OnMachineReset()
         {
@@ -1532,7 +1583,9 @@ namespace Antmicro.Renode.Peripherals.SPI
             lock(sync)
             {
                 drivenLevel.Clear();
-                if(tracing) { ev = Event("\"kind\": \"reset\", \"cause\": \"" + cause + "\""); lastState.Clear(); }
+                string req = cause == "software" && srLast != null ? ", " + srLast : "";
+                srLast = null;
+                if(tracing) { ev = Event("\"kind\": \"reset\", \"cause\": \"" + cause + "\"" + req); lastState.Clear(); }
                 if(ev != null) Send("ev " + ev);
             }
             // after the reset event: port shadows back to the reset values, boot hook re-armed

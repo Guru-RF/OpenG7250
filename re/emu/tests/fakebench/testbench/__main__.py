@@ -550,10 +550,19 @@ def run_test(tid, ep):
         out.append(check("AXI SRAM kept over the watchdog reset", m2 == (0x4B455054, 0x4B455055), "%s then %s" % (m1, m2)))
         e4 = words(cmd(b"FE"))
         out.append(check("the next erase works (BSY cleared by the reset, sector erased)", e4[0] is not None and not e4[0] & ERRS and e4[1] == FF, str(e4)))
+        trs = (ctl.op("hw.trace", action="start").get("value") or {}).get("file")
         cmd(b"FX", wait=1.0)
         sw = words(cmd(b"FR", again=True, wait=60.0))
         m3 = words(cmd(b"FM"))
+        ctl.op("hw.trace", action="stop")
         out.append(check("software reset: RCC_RSR SFT1RSTF and PINRSTF only; AXI SRAM kept", sw[0] == (1 << 24 | 1 << 22) and m3 == (0x4B455054, 0x4B455055), str((sw, m3))))
+        # the software-reset request (2026-12-12): the reset event carries the core's PC, LR and SP at the AIRCR store
+        rsv = [json.loads(x) for x in open(trs)] if trs and os.path.isfile(trs) else []
+        rsv = [x for x in rsv if x.get("kind") == "reset" and x.get("cause") == "software"]
+        rq = rsv[-1] if rsv else {}
+        out.append(check("software reset: the reset event names the request (req_pc in the main flash, req_lr, req_sp, stack_code a list)",
+                         str(rq.get("req_pc", "")).startswith("0x080") and rq.get("req_sp") not in (None, "")
+                         and isinstance(rq.get("stack_code"), list), json.dumps(rq)[:400]))
         # a later power.cut replaces one still armed
         k1 = ctl.op("power.cut", after_flash_words=3)
         k2 = ctl.op("power.cut", during_erase=0.5)

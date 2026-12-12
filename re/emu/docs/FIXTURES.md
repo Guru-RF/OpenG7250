@@ -49,6 +49,10 @@ answers "fixture not offered: <name>".
   the exact instruction), pc_read the program counter at the read command. `{kind: "fpga_frame", len, hex,
   rate_index}` at each 0x01 configuration frame (rate_index = byte 23, low 2 bits: the model's choice, HIS 80
   MEDIUM). At most 500 entries of each kind per MCU reset.
+- A software reset's request (2026-12-12, fw-m3's panic on the emu-keys build): a `{kind: "reset", cause: "software"}`
+  event also carries `req_pc`, `req_lr`, `req_sp` (the core at the image's write of SYSRESETREQ to the system control
+  block's reset register, at the emulator's block granularity) and `stack_code` (up to 8 code addresses found in the
+  64 words above `req_sp`: candidates for the call chain, not a proven backtrace).
 
 ## `hw.input`
 

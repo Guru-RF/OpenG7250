@@ -45,6 +45,15 @@ namespace Antmicro.Renode.Peripherals.Timers
         private uint pr, rlr, winr;
         private bool unlocked, running, hooked;
         private uint rsr = PORRSTF | BORRSTF | PINRSTF | D1RSTF;
+        // The kernel clock selection registers (2026-12-12, fw-m3's panic on the emu-keys build: its SPI driver
+        // writes RCC_D2CCIP1R.SPI123SEL = 4 and RCC_D1CCIPR.PERSEL = 0, then reads them back at its first SPI1
+        // bring-up; Renode 1.17's base RCC read them back 0). Kept as written and read back here, through the same RCC
+        // hooks as RCC_RSR: D1CCIPR 0x4C, D2CCIP1R 0x50, D2CCIP2R 0x54, D3CCIPR 0x58 (RM0468). An MCU reset puts them
+        // back to their reset value, 0 (RM0468: reset value 0x00000000 for each). Only kept: the emulator times no
+        // peripheral by its kernel clock.
+        private readonly uint[] ccip = new uint[4];
+        private static int CcipIndex(long offset) { return offset >= 0x4C && offset <= 0x58 && (offset & 3) == 0 ? (int)((offset - 0x4C) >> 2) : -1; }
+        public uint KernelClockSelection(int i) { lock(sync) return i >= 0 && i < 4 ? ccip[i] : 0; }
         private string pendingCause;
         private ulong refreshes, resets;
 
@@ -135,6 +144,7 @@ namespace Antmicro.Renode.Peripherals.Timers
                     resets++;
                 }
                 pendingCause = null;
+                Array.Clear(ccip, 0, ccip.Length);
                 pr = 0; rlr = 0xFFF; winr = 0xFFF; unlocked = false; running = false;
                 counter.Enabled = false;
             }
@@ -147,10 +157,18 @@ namespace Antmicro.Renode.Peripherals.Timers
             IPeripheral rcc;
             if(!machine.TryGetByName("sysbus.rcc", out rcc) || !(rcc is IBusPeripheral)) return;
             var bus = machine.SystemBus;
-            bus.SetHookAfterPeripheralRead<uint>((IBusPeripheral)rcc, (value, offset) => offset == 0xD0 ? rsr : value);
+            bus.SetHookAfterPeripheralRead<uint>((IBusPeripheral)rcc, (value, offset) =>
+            {
+                if(offset == 0xD0) return rsr;
+                int k = CcipIndex(offset);
+                if(k >= 0) lock(sync) return ccip[k];
+                return value;
+            });
             bus.SetHookBeforePeripheralWrite<uint>((IBusPeripheral)rcc, (value, offset) =>
             {
                 if(offset == 0xD0 && (value & RMVF) != 0) lock(sync) rsr = 0;
+                int k = CcipIndex(offset);
+                if(k >= 0) lock(sync) ccip[k] = value;
                 ForwardToClocks(offset, value);
                 return value;
             });
