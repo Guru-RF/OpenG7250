@@ -1190,6 +1190,8 @@ def t_b8_18(ctx: Ctx):
     """A3.9b item 1, Table B8-2 LIMIT_SWR: a write looser than the persistent S2 is rejected with LOOSER_LIMIT; one
     between S1 and S2 replaces S2 and leaves S1; one below S1 lowers both (judged keyed, SWR set by sensor.set while
     keyed: above the S2 in force unkeys, between S1 and S2 caps at P_swr, pa.observe cap_mw; the model's S1 2.0).
+    Writes of 1 and 999 get BAD_VALUE and change nothing, 1000 is accepted; a SET_CONFIG with tag 9 below 100 gets 48
+    (spec 7e4b018c).
     ATU_TUNE = 1 unarmed from a non-owner gets NOT_OWNER; unarmed from the owner with DUC0 outside the ranges gets
     NOT_ARMED, not NOT_KEYABLE."""
     from .p2 import LIMIT_SWR, value, write_status
@@ -1210,6 +1212,16 @@ def t_b8_18(ctx: Ctx):
             ans = o.write([(LIMIT_SWR, s2 + 1)])
             ctx.check(f"LIMIT_SWR {s2 + 1} (looser than S2 {s2}) rejected with LOOSER_LIMIT",
                       any(a == LIMIT_SWR and r == "LOOSER_LIMIT" for a, _, r in write_status(ans)), f"{write_status(ans)}")
+            # spec 7e4b018c: 1 to 999 are no SWR (below 1.0): BAD_VALUE and nothing changes; 1000 (SWR 1.0) accepted
+            for v in (1, 999):
+                ans = o.write([(LIMIT_SWR, v)])
+                ctx.check(f"LIMIT_SWR {v} (below SWR 1.0) rejected with BAD_VALUE",
+                          any(a == LIMIT_SWR and r == "BAD_VALUE" for a, _, r in write_status(ans)), f"{write_status(ans)}")
+                ctx.eq(f"LIMIT_SWR {v}: nothing changed (S2 {s2} in force)", read(h, LIMIT_SWR), s2)
+            ans = o.write([(LIMIT_SWR, 1000)])
+            ctx.eq("LIMIT_SWR 1000 (SWR 1.0) accepted (no WRITE_STATUS), the answer carries it",
+                   ([w for w in write_status(ans) if w[0] == LIMIT_SWR], value(ans, LIMIT_SWR)), ([], 1000))
+            o.write([(LIMIT_SWR, 0)])  # back to the persistent S2 for the steps below
             for limit, swr, want in swr_steps(s2):
                 ans = o.write([(LIMIT_SWR, limit)])
                 ctx.eq(f"LIMIT_SWR {limit} accepted (no WRITE_STATUS), the answer carries it",
@@ -1221,6 +1233,7 @@ def t_b8_18(ctx: Ctx):
                        {"unkey": (0, cap), "cap": (1, P_SWR_MW), "none": (1, 0)}[want])
             o.write([(LIMIT_SWR, 0)])
             h.stop()
+        tag9_below_100(ctx)
         # ATU_TUNE precedence (A3.9b item 1): NOT_OWNER before NOT_ARMED, NOT_ARMED before NOT_KEYABLE
         with Host(ctx.net) as h:
             o = Owner(ctx, h)
@@ -1235,6 +1248,26 @@ def t_b8_18(ctx: Ctx):
             h.stop()
     finally:
         leave(ctx)
+
+
+def tag9_below_100(ctx: Ctx) -> None:
+    """spec 7e4b018c (T-B8-18; Table M-3 tag 9, S2 x 100): a SET_CONFIG with tag 9 below 100 (no SWR, below 1.0) gets
+    48 and changes nothing (GET_CONFIG tag 9 as before). Outside a P2 session (57 while one runs); needs the secret."""
+    import struct
+    from .mgmt import config_tlv, req_retransmit, tlv
+    from .t_update import secret, updating
+    try:
+        s = secret(ctx)
+    except Skip as e:
+        ctx.part(f"SET_CONFIG tag 9 below 100 gets 48: no management secret ({e})")
+        return
+    with updating(ctx, s, restart_at_end=False) as u:
+        tag9 = lambda: tlv((req_retransmit(u.c, "GET_CONFIG") or {"payload": b""})["payload"]).get(9)
+        before = tag9()
+        for x in (1, 99):
+            r = u.req("SET_CONFIG", config_tlv((9, struct.pack(">H", x))))
+            ctx.eq(f"SET_CONFIG tag 9 = {x} (S2 {x / 100:g}, below 1.0): 48", r["status"] if r else None, 48)
+        ctx.eq("and nothing changed (GET_CONFIG tag 9 as before)", tag9(), before)
 
 
 OUTSIDE_HZ = 12_000_000  # in no TX range of any region (B10.3)

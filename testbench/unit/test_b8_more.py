@@ -1,5 +1,6 @@
 """T-B8-02, -03, -09, -15: the token rule and the WRITE_STATUS filter. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
 import unittest
+from unittest import mock
 
 from testbench import t_p2
 from testbench.p2 import ARM_MAGIC, TX_ARM, TX_ARM_TOKEN, WRITE_STATUS
@@ -78,6 +79,33 @@ class SwrLimits(unittest.TestCase):
         import testbench.__main__  # noqa: F401
         from testbench import core
         self.assertTrue(core.REGISTRY["T-B8-18"].whole)
+
+    def go_tag9(self, statuses, after):
+        import contextlib
+        from testbench import core, mgmt, t_m3_caps as C, t_update
+        sent, gets = [], iter([b"\x09\x02\x01\x2c", after])
+
+        class U:
+            c = None
+
+            def req(self, cmd, payload):
+                sent.append(payload)
+                return {"status": statuses[len(sent) - 1]}
+        ctx = core.Ctx({"radio": {"ip": "x"}})
+        with mock.patch.object(t_update, "secret", lambda c: b"s"), \
+                mock.patch.object(t_update, "updating", lambda *a, **k: contextlib.nullcontext(U())), \
+                mock.patch.object(mgmt, "req_retransmit", lambda c, cmd: {"payload": next(gets)}):
+            C.tag9_below_100(ctx)
+        return ctx, sent
+
+    def test_tag_9_below_100_gets_48_and_changes_nothing(self):
+        ctx, sent = self.go_tag9([48, 48], b"\x09\x02\x01\x2c")
+        self.assertEqual([c["ok"] for c in ctx.checks], [True, True, True])
+        self.assertEqual([p[-2:] for p in sent], [b"\x00\x01", b"\x00\x63"])
+
+    def test_an_accepted_tag_9_below_100_fails(self):
+        ctx, _ = self.go_tag9([0, 48], b"\x09\x02\x00\x01")
+        self.assertEqual([c["ok"] for c in ctx.checks], [False, True, False])
 
 
 if __name__ == "__main__":
