@@ -1343,6 +1343,10 @@ mod tests {
             assert_eq!(path.atu_tune_in_force(), 0, "at {t}: not tuning");
             assert_ne!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32, "at {t}: nothing started");
         }
+        // Positive control (fw-m2's K1): a new ATU_TUNE = 1 in this rig starts.
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 1_100);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert_eq!(path.atu_tune_in_force(), 1, "a new ATU_TUNE starts");
     }
 
     #[test]

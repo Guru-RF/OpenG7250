@@ -1034,6 +1034,8 @@ fn an_atu_tune_refused_on_a_0_w_band_or_in_fault_never_starts_later_t_b8_16() {
     drive(&mut k, &mut tx, &mut rf, 500, 1_500, |_| at(14_100_000));
     assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0), "0 W band: does not start later");
     assert!(!rf.log.contains(&"key"), "nothing keyed: {:?}", rf.log);
+    // Positive control (fw-m2's K1): a new ATU_TUNE = 1 on the opened band starts.
+    assert_eq!(k.atu_tune(1, 1_500, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
     // In fault.
     let (mut tx, mut k, mut rf) = atu_path();
     k.on_high_priority(at(14_100_000), 0, &mut tx, &ctx(), &mut rf);
@@ -1049,6 +1051,8 @@ fn an_atu_tune_refused_on_a_0_w_band_or_in_fault_never_starts_later_t_b8_16() {
     drive(&mut k, &mut tx, &mut rf, 1_000, 2_000, |_| at(14_100_000));
     assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0), "armed again: the refused tune does not start");
     assert!(!rf.log.contains(&"key"), "nothing keyed: {:?}", rf.log);
+    // Positive control (fw-m2's K1): a new ATU_TUNE = 1 now starts.
+    assert_eq!(k.atu_tune(1, 2_000, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
 }
 
 #[test]

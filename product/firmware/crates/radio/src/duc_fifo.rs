@@ -352,6 +352,9 @@ mod tests {
         }
         assert!(!f.push(&full[..PACKET_LEN - 1], 0));
         assert_eq!((f.len_packets(), f.dropped_old), (UNKEYED_PACKETS, 0));
+        // Control (fw-m2): a full-length packet into it pushes the oldest out.
+        assert!(f.push(&full, 0));
+        assert_eq!((f.len_packets(), f.dropped_old), (UNKEYED_PACKETS, 1));
     }
 
     /// A packet whose samples are all zero except sample `nz` (if any), I = 1.

@@ -317,7 +317,7 @@ fn port_1024_s_discovery_path_admits_no_one_by_subnet_b11_15_t_b11_12() {
     let arm = m.find("Ok(Some(d))=>{").expect("the non-General arm");
     let body = block_at(m, arm);
     assert!(body.contains("discovery::on_1024(&rx[..d.len],(d.src_ip,d.src_port),mac,&cfg)"), "the decision");
-    for f in ["subnet.admit", "SUBNET_", "p2.subnet", "OwnSubnet", ".outside"] {
+    for f in ["subnet.admit", "SUBNET_", "p2.subnet", "OwnSubnet", ".outside", "own_subnet"] {
         assert!(!body.contains(f), "no subnet check on the 1024 path: {f}");
     }
 }

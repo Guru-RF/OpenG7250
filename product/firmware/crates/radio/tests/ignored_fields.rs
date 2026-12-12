@@ -172,6 +172,11 @@ fn ignored_high_priority_fields_change_nothing_the_session_takes_table_b7_2_t_b7
         let en = n.on_cnc(A, CnC::HighPriority, &noisy(p), now, true);
         assert_eq!(es.len(), en.len(), "step {i}: the same events");
         assert_eq!((s.running(), s.owner(), s.ptt, s.ddc0_word), (n.running(), n.owner(), n.ptt, n.ddc0_word), "step {i}");
+        // Against the step's own inputs (fw-m2's C1): a Session that dropped them fails here.
+        assert_eq!(n.running(), run, "step {i}: the run bit");
+        if run {
+            assert_eq!((n.ptt, n.ddc0_word), (ptt, Some(word)), "step {i}: PTT and the DDC0 word taken");
+        }
     }
     // Bits [2]-[7] alone are no run bit: a packet with byte 4 = 0xFC starts nothing, and stops a
     // running session as byte 4 = 0 does.
