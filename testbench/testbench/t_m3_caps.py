@@ -599,6 +599,32 @@ def t_a3_02(ctx: Ctx):
                               "the drive cap keeps drive 255 inside the bound at the key; + one packet, 1.25 ms)",
                               red is not None and red - t <= 11_250, f"{(red - t) / 1000 if red is not None else None} ms")
                 keyed_run(0.5 if loaded else None, fwd_injected)
+
+                # the coupler reading held above L while keyed (sensor.set while_keyed): the REDUCE cannot bring it
+                # inside, so UNKEY 200 to 210 ms after the REDUCE started (Table A3-2; spec 6c5f83f1; the model judges
+                # an injected reading since the A3 re-audit, 12 Dec)
+                def fwd_held(h, p):
+                    p.o.hp = dict(p.o.hp, drive=255)
+                    p.o.set(ptt=True)
+                    p.o.idle(0.1)
+                    if not ctx.eq(f"forward power held over L, {tag}: keyed", (tx_state(h) or 0) & 1, 1):
+                        return
+                    t = injected(ctx, "fwd_power_mw", FWD_OVER_MW, True)
+                    p.o.idle(0.35)
+                    ev = p.events()
+                    red = first_after(ev, t, "reduce", lambda v: v == 1)
+                    off = first_after(ev, red or t, "key", lambda v: v == 0)
+                    ctx.check(f"forward power held over L, {tag}: REDUCE within 10 ms of the injected reading",
+                              red is not None and red - t <= 10_000, f"{(red - t) / 1000 if red is not None else None} ms")
+                    d = None if None in (red, off) else off - red
+                    ctx.check(f"forward power held over L, {tag}: UNKEY 200 to 210 ms after the REDUCE started",
+                              d is not None and 200_000 - 2_000 <= d <= 210_000 + 2_000,  # the model's 1 ms tick
+                              f"{d / 1000 if d is not None else None} ms")
+                    ts = tx_state(h)
+                    ctx.eq(f"forward power held over L, {tag}: unkeyed, REDUCE reported to the next request (TX_STATE "
+                           "bits 0, 2)", None if ts is None else (ts & 1, ts >> 2 & 1), (0, 1))
+                    injected(ctx, "fwd_power_mw", 0, True)
+                keyed_run(0.5 if loaded else None, fwd_held)
             finally:
                 ctx.fixture("pa.detector", kind="mean")
 
@@ -652,8 +678,6 @@ def t_a3_02(ctx: Ctx):
             keyed_run(0.5 if loaded else None, tune)
     finally:
         leave(ctx)
-    ctx.part("forward power still over 200 ms after REDUCE: UNKEY 200-210 ms; the model's REDUCE always brings the PA "
-             "inside the bound")
 
 
 @test("T-A3-18", whole=True)
