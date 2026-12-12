@@ -562,11 +562,12 @@ bytes for the spec change and writes nothing to the radio, and the file has no `
   - 3-a: each response within its reaction time less the processing time;
   - 3-b: each read period stable within 10 % (the largest age of each 30 s half against the
     whole run's), over a run of at least 59 s;
+  - 3-c: each sensor's `raw_low` below its `raw_high`, and every raw word step 1 logged within
+    its sensor's range (0137);
   - ctl's own:
     - 3-agree: where the period is longer than the poll interval, the median interval between
       changes of the read time agrees with it within 10 %;
     - 3-detection: each detection time at least its read period (step 5);
-    - 3-range: every raw word step 1 logged lies in its sensor's range (0137);
     - 3-sensors: a row for every listed sensor, with its range;
     - 3-rules: Table P-4, low below high included.
 

@@ -17,7 +17,7 @@
 //!     uses the sensor, and the firmware's processing time (check 3-a);
 //!   - `raw_low` and `raw_high`: the plausible range of the sensor's raw words, a board fact
 //!     from the sensor circuit and the ADC (HIS-11), low below high (0137). Every raw word step 1
-//!     logged must lie in it (check 3-range).
+//!     logged must lie in it (check 3-c, protocol 3 step 6).
 //!
 //! The read period (step 1, spec 6c0e125) is the largest age of the word seen over the run:
 //! reply uptime less read time (0098). It approaches the period from below at 1 ms resolution
@@ -182,7 +182,9 @@ pub fn derive(log: &Csv, sensors: &Csv) -> Derived {
             missing.push(format!("{name} (raw_low or raw_high empty or not a raw word 0 to 65535)"));
             continue;
         };
-        if p.raw.0 < raw_low || p.raw.1 > raw_high {
+        if raw_low >= raw_high {
+            outside.push(format!("{name}: raw_low {raw_low} not below raw_high {raw_high}"));
+        } else if p.raw.0 < raw_low || p.raw.1 > raw_high {
             outside.push(format!("{name}: raw words {} to {} logged, range {raw_low} to {raw_high}", p.raw.0, p.raw.1));
         }
         let response_us = (measured.max(0.0) + read_us as f64).round() as u32;
@@ -206,7 +208,7 @@ pub fn derive(log: &Csv, sensors: &Csv) -> Derived {
     ));
     checks.push(Check::new("3-agree", disagree.is_empty(), detail(&disagree, "where a read period is longer than the poll interval, the median change interval agrees with it within 10 %")));
     checks.push(Check::new("3-a", !entries.is_empty() && slow.is_empty(), detail(&slow, "every response time is within its reaction time less the processing time (Table A3-2)")));
-    checks.push(Check::new("3-range", !entries.is_empty() && outside.is_empty(), detail(&outside, "every raw word of step 1 lies in its sensor's plausible range (0137)")));
+    checks.push(Check::new("3-c", !entries.is_empty() && outside.is_empty(), detail(&outside, "every sensor has raw_low below raw_high, and every raw word of step 1 lies in its range (0137)")));
     checks.push(Check::new("3-detection", !entries.is_empty() && early.is_empty(), detail(&early, "every detection time is at least its read period (step 5)")));
     let rules = rule_errors(&entries);
     checks.push(Check::new("3-rules", rules.is_empty(), detail(&rules, "Table P-4 rules hold")));
@@ -283,7 +285,11 @@ mod tests {
         assert!(fail(&d, "3-detection").is_some_and(|t| t.contains("detection 400 ms < read period 499 ms")), "{:?}", d.checks);
         // A range the logged words leave (forward logs 100, temperature 2000), and one not given.
         let d = derive(&log(60, 500, 1000, false), &sensors("0,0,3.2,800,1500,1000000,1000,200,4095,\n2,0,3.3,4000000,3000,6000000,100000,0,1999,\n"));
-        assert!(fail(&d, "3-range").is_some_and(|t| t == "kind 0 index 0: raw words 100 to 100 logged, range 200 to 4095; kind 2 index 0: raw words 2000 to 2000 logged, range 0 to 1999"), "{:?}", d.checks);
+        assert!(fail(&d, "3-c").is_some_and(|t| t == "kind 0 index 0: raw words 100 to 100 logged, range 200 to 4095; kind 2 index 0: raw words 2000 to 2000 logged, range 0 to 1999"), "{:?}", d.checks);
+        // Low not below high: 3-c, and the Table P-4 rule.
+        let d = derive(&log(60, 500, 1000, false), &sensors("0,0,3.2,800,1500,1000000,1000,4095,4095,\n2,0,3.3,4000000,3000,6000000,100000,0,4095,\n"));
+        assert!(fail(&d, "3-c").is_some_and(|t| t == "kind 0 index 0: raw_low 4095 not below raw_high 4095"), "{:?}", d.checks);
+        assert!(fail(&d, "3-rules").is_some_and(|t| t.contains("raw range low 4095 not below high 4095")), "{:?}", d.checks);
         let d = derive(&log(60, 500, 1000, false), &sensors("0,0,3.2,800,1500,1000000,1000,0,,\n2,0,3.3,4000000,3000,6000000,100000,0,70000,\n"));
         assert!(fail(&d, "3-sensors").is_some_and(|t| t.contains("kind 0 index 0 (raw_low or raw_high") && t.contains("kind 2 index 0 (raw_low")), "{:?}", d.checks);
         // No step 1 rows at all.
