@@ -199,6 +199,12 @@ impl<const N: usize> DucFifo<N> {
     /// The DUC takes its samples up to `now` (192 per ms). Returns how many it took from the
     /// FIFO; the rest of the period it gets zeros.
     pub fn consume(&mut self, now: u64) -> u64 {
+        self.consume_into(now, None)
+    }
+
+    /// [`DucFifo::consume`], each sample the DUC takes, and each zero it gets while the FIFO is
+    /// empty, also fed to the forward-power window's crest factor (A3.4c; crate::fwd_window).
+    pub fn consume_into(&mut self, now: u64, mut win: Option<&mut crate::fwd_window::FwdWindows>) -> u64 {
         if !self.keyed || self.drop_all {
             return 0;
         }
@@ -213,10 +219,24 @@ impl<const N: usize> DucFifo<N> {
             if let Some(j) = d.chunks(6).rposition(|s| s.iter().any(|&b| b != 0)) {
                 self.last_nonzero_ms = Some(start + (taken + j as u64) / SAMPLES_PER_MS);
             }
+            if let Some(w) = win.as_mut() {
+                for (j, smp) in d.chunks(6).enumerate() {
+                    w.sample(start + (taken + j as u64) / SAMPLES_PER_MS, crate::fwd_window::iq_power(smp));
+                }
+            }
             self.read += n;
             taken += n;
             if self.read == PACKET_SAMPLES {
                 self.pop();
+            }
+        }
+        // The zeros of the rest of the period, per millisecond.
+        if let Some(w) = win.as_mut() {
+            let mut k = taken;
+            while k < want {
+                let end = ((k / SAMPLES_PER_MS + 1) * SAMPLES_PER_MS).min(want);
+                w.zeros(start + k / SAMPLES_PER_MS, (end - k) as u32);
+                k = end;
             }
         }
         if taken < want && self.underflow_since.is_none() {
@@ -367,5 +387,31 @@ mod tests {
         assert_eq!(f.oldest_ms(), None, "empty");
         f.push(&pkt(1), 7);
         assert_eq!(f.oldest_ms(), Some(7));
+    }
+
+    #[test]
+    fn the_samples_the_duc_takes_and_its_underflow_zeros_feed_the_crest_factor_a3_4c() {
+        use crate::fwd_window::FwdWindows;
+        let mut f: DucFifo<20> = DucFifo::new();
+        f.key(0, true);
+        // One packet of 240 samples at amplitude (3, 4): power 25; then the FIFO runs empty.
+        let mut p = std::vec![0u8; PACKET_LEN];
+        for s in p[4..].chunks_mut(6) {
+            s.copy_from_slice(&[0, 0, 3, 0, 0, 4]);
+        }
+        assert!(f.push(&p, 0));
+        let mut w = FwdWindows::new();
+        // 5 ms: 960 samples: 240 of power 25, then 720 zeros.
+        assert_eq!(f.consume_into(5, Some(&mut w)), 240);
+        for ms in 0..5 {
+            w.fwd(ms, 1_000);
+        }
+        // CF = 25 / (240 * 25 / 960) = 4.
+        assert_eq!(w.window(4).unwrap().crest_x1000, Some(4000));
+        // Without a window the same FIFO behaves as before.
+        let mut g: DucFifo<20> = DucFifo::new();
+        g.key(0, true);
+        assert!(g.push(&p, 0));
+        assert_eq!(g.consume(5), 240);
     }
 }

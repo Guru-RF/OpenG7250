@@ -234,6 +234,19 @@ pub fn set_p_sen_6(p: Option<g7250_radio::telemetry::PSen6>) {
     free(|cs| *P6.borrow(cs).borrow_mut() = p);
 }
 
+/// The sliding 100 ms forward-power window with the PEP estimate's crest factor (A3.4c;
+/// g7250_radio::fwd_window, host-tested): the DUC's samples (p2.rs's DUC pass), the keyer's or the
+/// tune carrier's constant envelope, and the coupler's readings (here). In DTCM, out of the AXI
+/// RAM of the stack: all-zero is its empty state, and main zeroes the section at start
+/// (rx::clear_dtcm).
+#[unsafe(link_section = ".dtcm")]
+static FWD_WIN: Mutex<core::cell::RefCell<g7250_radio::fwd_window::FwdWindows>> = Mutex::new(core::cell::RefCell::new(g7250_radio::fwd_window::FwdWindows::new()));
+
+/// `f` on the forward-power window.
+pub fn fwd_window<R>(f: impl FnOnce(&mut g7250_radio::fwd_window::FwdWindows) -> R) -> R {
+    free(|cs| f(&mut FWD_WIN.borrow(cs).borrow_mut()))
+}
+
 /// One step of the sensors: the latest ADC1 reading through the P-SEN-1 laws ([`CAL`]) into the
 /// telemetry registers (`TLM_*`, `SENSOR_VALID`) and into the limits of Table A3-2 through the
 /// key path (keypath.rs `on_sample`). With the laws and thresholds pending, every value is
@@ -247,7 +260,15 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
     let raw = latest();
     let band = key.tx_band();
     // The sample and registers of this reading (host-tested in g7250_radio::telemetry).
-    let (s, regs) = free(|cs| g7250_radio::telemetry::limits_input(raw.as_ref(), CAL.borrow(cs).borrow().as_ref(), P6.borrow(cs).borrow().as_ref(), band, now));
+    let (mut s, regs) = free(|cs| g7250_radio::telemetry::limits_input(raw.as_ref(), CAL.borrow(cs).borrow().as_ref(), P6.borrow(cs).borrow().as_ref(), band, now));
+    // The coupler's reading into the 100 ms window, and the window into the sample (A3.4c); the
+    // forward-power row acts on it only while keyed and once its thresholds are set.
+    s.fwd_window = fwd_window(|w| {
+        if let Some(mw) = s.fwd_mw {
+            w.fwd(now, mw);
+        }
+        w.window(now)
+    });
     let r = key.on_sample(s, iq_silent, tx, rf);
     match r.fault {
         Some(g7250_safety::fault::code::INTERNAL_ERROR) => {

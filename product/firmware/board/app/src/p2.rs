@@ -506,6 +506,10 @@ impl P2 {
             self.was_keyed = keyed;
             let iq = self.key.duc_iq_in_use();
             duc(|f| if keyed { f.key(now, iq) } else { f.unkey() });
+            // The crest factor's constant envelope starts at the key (A3.4c).
+            if keyed {
+                crate::telemetry::fwd_window(|w| w.keyed_at(now));
+            }
         }
         let v = self.key.tx_state();
         if v != self.regs.tx_state {
@@ -1040,9 +1044,21 @@ impl P2 {
         // The DUC takes its samples while keyed; unkeyed, old I&Q ages out (B10.7). The underrun
         // check needs the underrun time of the calibration set (P-TIM-2), none in this build.
         let keyed = self.was_keyed;
+        // A3.4c: every sample fed to the DUC goes into the crest factor: the host's I&Q as the
+        // DUC takes them (zeros while the FIFO is empty), or, for the keyer's CW waveform and the
+        // tune carrier, their constant envelope, on or off in a CW gap.
+        let iq = self.key.duc_iq_in_use();
+        let envelope_on = self.key.envelope_on();
         let since = duc(|f| {
             if keyed {
-                f.consume(now);
+                crate::telemetry::fwd_window(|w| {
+                    if iq {
+                        f.consume_into(now, Some(w));
+                    } else {
+                        f.consume(now);
+                        w.constant(now, envelope_on);
+                    }
+                });
             } else {
                 f.idle(now);
             }

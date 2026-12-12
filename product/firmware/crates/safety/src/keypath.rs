@@ -1224,6 +1224,13 @@ impl KeyPath {
 
     /// The underrun check applies: the TX source is PTT and its RF is DUC I&Q, i.e. not the
     /// keyer's with break-in clear and CW selected (B10.5; B10.5b item 2.3).
+    /// Whether RF is commanded now by the keyer's CW waveform or the tune carrier, a constant
+    /// envelope (on, or off in a CW element gap): the crest factor's input for a transmission
+    /// whose RF the DUC I&Q does not carry (A3.4c). Meaningless for DUC I&Q ([`Self::duc_iq_in_use`]).
+    pub fn envelope_on(&self) -> bool {
+        self.rf_commanded_now()
+    }
+
     pub fn duc_iq_in_use(&self) -> bool {
         self.source == Some(Source::Ptt) && !(!self.duc.break_in && self.duc.cw_select)
     }
