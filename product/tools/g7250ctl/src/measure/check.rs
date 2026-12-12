@@ -512,13 +512,15 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
                 .enumerate()
                 .map(|(i, x)| {
                     let at = format!("value.sensors[{i}].");
-                    fields(x, &["kind", "index", "read_period_us", "response_us", "detection_ms"], &at, d);
+                    fields(x, &["kind", "index", "read_period_us", "response_us", "detection_ms", "raw_low", "raw_high"], &at, d);
                     psen2::Entry {
                         kind: int(x, "kind", 0, U8, &at, d).unwrap_or(0) as u8,
                         index: int(x, "index", 0, U8, &at, d).unwrap_or(0) as u8,
                         read_period_us: int(x, "read_period_us", 0, U32, &at, d).unwrap_or(0) as u32,
                         response_us: int(x, "response_us", 0, U32, &at, d).unwrap_or(0) as u32,
                         detection_ms: int(x, "detection_ms", 0, U32, &at, d).unwrap_or(0) as u32,
+                        raw_low: int(x, "raw_low", 0, U16, &at, d).unwrap_or(0) as u16,
+                        raw_high: int(x, "raw_high", 0, U16, &at, d).unwrap_or(0) as u16,
                     }
                 })
                 .collect();

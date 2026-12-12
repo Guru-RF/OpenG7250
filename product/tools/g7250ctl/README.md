@@ -553,8 +553,11 @@ bytes for the spec change and writes nothing to the radio, and the file has no `
   `measured_us` (the scope rise time of 3.2 and 3.4, or the time constant of 3.3),
   `detection_ms` (the sensor's detection time as fw states it for the build, step 5),
   `reaction_us` and `processing_us` (Table A3-2's reaction time for the limit that uses the
-  sensor, and the firmware's processing time), `note`.
+  sensor, and the firmware's processing time), `raw_low` and `raw_high` (the sensor's
+  plausible range of raw words, a board fact from the circuit and the ADC, HIS-11; low below
+  high, 0137), `note`.
 - **Response:** `measured_us` plus the read period. **Detection:** `detection_ms` as given.
+  **Range:** `raw_low` and `raw_high` as given; each Table P-4 entry is 18 bytes (0137).
 - **Checks:**
   - 3-a: each response within its reaction time less the processing time;
   - 3-b: each read period stable within 10 % (the largest age of each 30 s half against the
@@ -563,8 +566,9 @@ bytes for the spec change and writes nothing to the radio, and the file has no `
     - 3-agree: where the period is longer than the poll interval, the median interval between
       changes of the read time agrees with it within 10 %;
     - 3-detection: each detection time at least its read period (step 5);
-    - 3-sensors: a row for every listed sensor;
-    - 3-rules: Table P-4.
+    - 3-range: every raw word step 1 logged lies in its sensor's range (0137);
+    - 3-sensors: a row for every listed sensor, with its range;
+    - 3-rules: Table P-4, low below high included.
 
 ### P-RF-path: the unkeyed RF-path checks (protocol 0.7, 0123, 0125, 0127)
 

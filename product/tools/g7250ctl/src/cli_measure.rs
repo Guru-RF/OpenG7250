@@ -357,7 +357,8 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "FILE")]
         log: PathBuf,
         /// The sensor file, one row per sensor: kind, index, step, measured_us, detection_ms,
-        /// reaction_us, processing_us, note.
+        /// reaction_us, processing_us, raw_low, raw_high (the plausible raw range, low below
+        /// high; 0137), note.
         #[arg(long, value_name = "FILE")]
         sensors: PathBuf,
         /// Folder for the data file; the file must not exist.

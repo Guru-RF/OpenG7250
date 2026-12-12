@@ -547,7 +547,8 @@ Annex P are measured in a measurement build, under its flag. The phase needs:
   build; then write it again with `--p-rf-off-mw` into another folder (`--out-dir p-rf-3`): the
   name is the run's start, and a data file is never overwritten.
 - **P-SEN-2 (protocol 3):** the scope's rise times (3.2, 3.4) and the temperature time constant
-  (3.3) go into the sensor file with fw's detection times. Then `g7250ctl measure sen2-file HOST
+  (3.3) go into the sensor file with fw's detection times and each sensor's plausible raw range
+  (`raw_low`, `raw_high`, from HIS-11; 0137). Then `g7250ctl measure sen2-file HOST
   --meta meta.txt --log p-sen-2-3.1.csv --sensors p-sen-2-sensors.csv --out-dir .`, which
   prints the Table P-1 bytes (a board value).
 - **DUC I&Q under PTT.** A newer reference model (tb/v1.1 8394acd and later), and the
