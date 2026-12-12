@@ -24,6 +24,12 @@ pub const fn may_start(now_ms: u64, network_up_ms: u64) -> bool {
 /// long the write takes; one that would start at or after the limit is never started; a pending
 /// trial at or after the limit is due its commanded reset. The board keeps `pending` where both
 /// of its tasks read it, and asks this for each step.
+///
+/// "However long the write takes" rests on the board: the limit's check (main.rs trial_limit)
+/// and the confirmation's write run on the same thread-mode executor, so the check never runs
+/// while a write that started before the limit is under way, and sees `pending` cleared after it.
+/// Moving either to the interrupt executor (SAFETY_EXECUTOR), or an await inside the write, would
+/// let the limit act during such a write (fw-m2's N1 on b6f16a78..b4db9ba5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrialState {
     pending: bool,

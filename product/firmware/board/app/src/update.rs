@@ -107,6 +107,11 @@ impl BoardUpdate {
     /// the boot record written through trial::TrialState::try_confirm, so a write that started
     /// before the 60 s counts however long it takes, and none starts at or after them (B2.3
     /// "time over flash work"; B2.3-ae). Returns true when the record was written.
+    ///
+    /// That rests on this write and main.rs trial_limit running on the same thread-mode executor
+    /// (the net task and the main task, spawned on main's executor): trial_limit cannot run while
+    /// the write is under way. Moving either to SAFETY_EXECUTOR, or an await inside the write,
+    /// would break it (fw-m2's N1).
     pub fn confirm(&mut self, store: Option<&mut NvStore>, now_ms: u64, network_up_ms: u64) -> bool {
         let Some(s) = store else { return false };
         let slot = self.run.slot;
