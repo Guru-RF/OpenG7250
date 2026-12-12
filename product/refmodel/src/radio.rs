@@ -495,6 +495,12 @@ pub struct Radio {
     /// A1.9 (spec 976e69e1): a commanded reset accepted and waiting for RF gone (mgmt's pending reset); an arm request
     /// meanwhile gets MAINTENANCE (B10.2 item 3)
     pub reset_pending: bool,
+    /// Table A3-2 forward power with a coupler reading injected while keyed (sensor.set fwd_power_mw, while_keyed):
+    /// the time the REDUCE of the excursion started, the time the reading came back inside (a 100 ms window inside
+    /// ends the run), and the REDUCE reported, held to the next TX request (spec 6c5f83f1; T-A3-02, T-A3-73)
+    pub fwd_reduce_since: Option<u64>,
+    pub fwd_inside_since: Option<u64>,
+    pub fwd_reduce_held: bool,
     pub link_mbit: u16,
     pub stats: HashMap<String, u64>,
     /// the last log line per port and reason (B11.1: once per second), and per foreign DUC I&Q source (B10.7)
@@ -859,6 +865,9 @@ impl Radio {
             write_rejects: 0,
             update_in_progress: false,
             reset_pending: false,
+            fwd_reduce_since: None,
+            fwd_inside_since: None,
+            fwd_reduce_held: false,
             link_mbit: 100,
             stats: HashMap::new(), // GET_STATS lists the names of Table M-6 at 0 without an entry here
             drop_log: HashMap::new(),
@@ -1775,6 +1784,7 @@ impl Radio {
             let d = self.duc_fifo.on_key(now); // B10.7: the first sample sent is at most 25 ms old when the key comes
             self.count_n("duc_fifo_drop", d);
             self.tx.keyed = true;
+            self.fwd_reduce_held = false; // the next TX request ends the REDUCE held from the last (Table A3-2)
             self.tx.source = p.source;
             // B10.5b: a PTT key with CW selected and break-in clear (byte 5 as at the key; a change applies after the
             // unkey)
@@ -2045,6 +2055,7 @@ impl Radio {
         self.faults.swr_reduce
             || self.faults.temp_reduce
             || self.pa.reduce < 1.0
+            || self.fwd_reduce_held
             || (self.tx.keyed && self.sensors.supply_mv < crate::safety::sim::SUPPLY_LO_MV)
     }
     fn fault_pairs(&self) -> Vec<(u16, u32)> {
@@ -2280,9 +2291,36 @@ impl Radio {
             // every 5 ms: within the 10 ms of Table A3-2 for REDUCE, and a window scan of ~19 200 samples stays cheap
             if self.pa.due(now, 5 * MS) && self.pa.evaluate(now, l, self.mode_class, cap) {
                 self.faults.status |= lid(limit::FWD_POWER);
-            } else if self.pa.reduce >= 1.0 {
+            } else if self.pa.reduce >= 1.0 && !self.fwd_reduce_held {
                 self.faults.status &= !lid(limit::FWD_POWER);
             }
+            // a coupler reading injected while keyed (sensor.set fwd_power_mw, while_keyed) is the forward power the
+            // safety core judges, where the model's PA would otherwise always meet the bound after its REDUCE: above L
+            // REDUCE; still over 200 ms after the REDUCE started (no 100 ms window back inside meanwhile) UNKEY, 200 to
+            // 210 ms after it (Table A3-2, spec 6c5f83f1)
+            if self.sensors.while_keyed & 1 != 0 && self.sensors.missing & 1 == 0 && self.hw.tx_levels {
+                if sens.fwd_mw as f64 > l {
+                    self.fwd_inside_since = None;
+                    self.fwd_reduce_since.get_or_insert(now);
+                    self.fwd_reduce_held = true;
+                    self.faults.status |= lid(limit::FWD_POWER);
+                } else if self.fwd_reduce_since.is_some() {
+                    let back = *self.fwd_inside_since.get_or_insert(now);
+                    if now >= back + 100 * MS {
+                        self.fwd_reduce_since = None;
+                        self.fwd_inside_since = None;
+                    }
+                }
+                if self.fwd_reduce_since.map_or(false, |t| now >= t + 200 * MS) {
+                    self.fwd_reduce_since = None;
+                    self.fwd_inside_since = None;
+                    self.tx.limit = limit::FWD_POWER;
+                    self.unkey(unkey::LIMIT, out);
+                }
+            }
+        } else {
+            self.fwd_reduce_since = None;
+            self.fwd_inside_since = None;
         }
         // TX_ARM_STATE 1 <-> 2 with the inhibit (Table B8-2)
         if self.arm.state == 1 && self.faults.inhibit != 0 {
@@ -3872,6 +3910,7 @@ impl Radio {
     pub fn reset(&mut self, cause: &str, reason: Option<&str>) {
         let mut out = Vec::new();
         self.reset_pending = false;
+        self.fwd_reduce_held = false;
         self.plaus = [None; 5]; // judged from the first read after the start (Table A3-2)
         self.meas_clear("reset"); // 0105: held in RAM only
         self.meas_set_since_reset = false;

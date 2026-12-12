@@ -12,7 +12,8 @@
 //!
 //! REDUCE: where a bound of Table A3-3 for the detector kind and the TX mode class is exceeded, the scale becomes
 //! bound / unreduced value (the strictest bound), at once (within the 10 ms of Table A3-2); the held value then
-//! equals the bound. Since the scale meets the bound exactly, the UNKEY 200 ms after REDUCE never comes here.
+//! equals the bound. Since the scale meets the bound exactly, the UNKEY 200 ms after REDUCE never comes from this PA;
+//! it comes where a coupler reading is injected while keyed (sensor.set fwd_power_mw, while_keyed: radio.rs).
 //! Not modelled: the delay from the DUC input to the coupler (P-TIM-1), filter overshoot, a PA in compression,
 //! the DUC FIFO.
 //!

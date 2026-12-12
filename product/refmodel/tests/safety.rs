@@ -539,3 +539,85 @@ fn arm_during_a_commanded_reset_gets_maintenance_a1_9() {
     b.r.reset_pending = false;
     assert_eq!(b.arm() & 0xF, 1);
 }
+
+/// A coupler reading injected while keyed (sensor.set fwd_power_mw, while_keyed), as the emulator's T-A3-73 and
+/// T-A3-02 give it.
+fn coupler(b: &mut B, mw: f64) {
+    b.r.sensors.set_with("fwd_power_mw", Some(mw), true).unwrap();
+}
+
+/// dt of radio time keyed by PTT: a DUC I&Q packet every ms, so the TX underrun (P-TIM-2, 75 ms) does not unkey, with
+/// non-zero samples, so RF stays commanded (a run of zero samples longer than t_blank is a gap where "RF while not
+/// keyed" judges the coupler, A3.9a item 6).
+fn fed(b: &mut B, dt: u64) {
+    let end = b.t + dt;
+    while b.t < end {
+        b.at(MS);
+        let mut d = vec![0x01u8; 1444];
+        d[0..4].copy_from_slice(&((b.t / MS) as u32).to_be_bytes());
+        b.r.on_datagram(b.t, &rx(b.a, port::DUC_IQ, &d));
+    }
+}
+
+#[test]
+fn forward_power_held_over_l_unkeys_200_to_210_ms_after_the_reduce_6c5f83f1() {
+    let mut b = B::armed();
+    b.ptt(true);
+    assert!(b.r.tx.keyed);
+    coupler(&mut b, 150_000.0); // above L 100 W, and it stays there: the PA's REDUCE cannot bring the reading under
+    fed(&mut b, MS);
+    let start = b.r.fwd_reduce_since.expect("REDUCE started");
+    assert_eq!(b.reg(reg::TX_STATE) >> 2 & 1, 1, "REDUCE reported");
+    while b.t < start + 199 * MS {
+        fed(&mut b, MS);
+    }
+    assert!(b.r.tx.keyed, "still keyed 199 ms after the REDUCE");
+    while b.r.tx.keyed && b.t < start + 220 * MS {
+        fed(&mut b, MS);
+    }
+    assert!(!b.r.tx.keyed);
+    assert!(b.t >= start + 200 * MS && b.t <= start + 210 * MS, "UNKEY {} ms after the REDUCE", (b.t - start) / MS);
+    let ts = b.reg(reg::TX_STATE);
+    assert_eq!((ts >> 16 & 0xFF, ts >> 2 & 1), (unkey::LIMIT as u32, 1), "reason LIMIT, REDUCE held to the next request");
+    fed(&mut b, 100 * MS);
+    assert_eq!(b.reg(reg::TX_STATE) >> 2 & 1, 1, "still held, unkeyed");
+    coupler(&mut b, 0.0);
+    b.ptt(false);
+    b.ptt(true);
+    assert!(b.r.tx.keyed);
+    assert_eq!(b.reg(reg::TX_STATE) >> 2 & 1, 0, "the next TX request ends it");
+}
+
+#[test]
+fn a_100_ms_window_back_inside_ends_the_run_and_a_new_excursion_starts_its_own_200_ms() {
+    let mut b = B::armed();
+    b.ptt(true);
+    coupler(&mut b, 150_000.0);
+    fed(&mut b, MS);
+    let first = b.r.fwd_reduce_since.unwrap();
+    fed(&mut b, 50 * MS);
+    coupler(&mut b, 50_000.0); // back inside
+    fed(&mut b, 120 * MS); // more than a 100 ms window inside: the run ends
+    assert!(b.r.fwd_reduce_since.is_none());
+    coupler(&mut b, 150_000.0);
+    fed(&mut b, MS);
+    let second = b.r.fwd_reduce_since.unwrap();
+    assert!(second > first + 150 * MS);
+    let d = first + 215 * MS - b.t;
+    fed(&mut b, d); // past the first excursion's 200 ms: no UNKEY from it
+    assert!(b.r.tx.keyed);
+    while b.r.tx.keyed && b.t < second + 220 * MS {
+        fed(&mut b, MS);
+    }
+    assert!(!b.r.tx.keyed && b.t >= second + 200 * MS && b.t <= second + 210 * MS);
+}
+
+#[test]
+fn a_reading_inside_l_while_keyed_reduces_nothing() {
+    let mut b = B::armed();
+    b.ptt(true);
+    coupler(&mut b, 50_000.0);
+    fed(&mut b, 300 * MS);
+    assert!(b.r.tx.keyed);
+    assert!(b.r.fwd_reduce_since.is_none());
+}
