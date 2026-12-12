@@ -667,6 +667,9 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
             em["bursts"] = [b for b in bursts if b["count"] >= 3 or b["max_shift_us"] or b["dropped"]]
             shift_all_verdict(t["id"], e, bursts)
         emu_build_reason(spec, e)
+        waited = getattr(bt.bridge, "span_waited_s", 0) or 0
+        if waited:       # the lane's port span was busy before this boot (benchnet.SPAN_WAIT_ENV): recorded, not judged
+            e.setdefault("emulator", {})["span_waited_s"] = waited
         if flash_note:
             e.setdefault("emulator", {}).setdefault("not_modelled", []).append(flash_note)
             e["reason"] = flash_note + ("; bench: %s" % e["reason"] if e.get("reason") else "")

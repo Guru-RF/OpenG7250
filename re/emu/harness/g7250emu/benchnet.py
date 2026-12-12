@@ -63,6 +63,9 @@ PORT_BASES = (10000, 17500, 25000, 32500, 12500, 15000, 20250, 28250)
 LANE_PORT_ENV = "G7250_LANE_PORT_BASE"
 
 
+SPAN_WAIT_ENV = "G7250_SPAN_WAIT_TEST_S"   # a busy pinned lane base: seconds a Bridge waits for it
+
+
 def span_of(b):
     """(first, last) port a Bridge on base b binds or probes."""
     return b + CONNECT_OFF + 1024, b + HOST_OFF + HOST_PORTS - 1
@@ -295,11 +298,23 @@ class Bridge:
         except RuntimeError:
             self.close()
             raise
+        self.span_waited_s = 0.0      # a pinned lane base found busy: how long this Bridge waited for it (0: not)
         try:
             for b in bases:
                 if self._claim(b):
                     self.base = b
                     break
+            # a lane's pinned base held by another process (2026-12-12, the coordinator, after the 443dcf0c count:
+            # another user's process held lane 1's span for about 45 min in mid-run): wait it out between tests, up to
+            # G7250_SPAN_WAIT_TEST_S (default 900 s), trying again every 15 s, then the error names the wait
+            if self.base is None and pinned:
+                limit = float(os.environ.get(SPAN_WAIT_ENV, "900"))
+                t0 = time.monotonic()
+                while self.base is None and time.monotonic() - t0 < limit:
+                    time.sleep(min(15.0, max(0.0, limit - (time.monotonic() - t0))))
+                    if self._claim(bases[0]):
+                        self.base = bases[0]
+                self.span_waited_s = round(time.monotonic() - t0, 1)
         except RuntimeError:
             self.close()
             raise
@@ -308,7 +323,9 @@ class Bridge:
             if pinned:
                 lo, hi = span_of(bases[0])
                 raise RuntimeError("the lane's port base %d is in use (%s): a port of its span %d-%d is bound by another "
-                                   "process: %s" % (bases[0], LANE_PORT_ENV, lo, hi, span_holders(lo, hi)))
+                                   "process, still after waiting %.0f s (%s): %s"
+                                   % (bases[0], LANE_PORT_ENV, lo, hi, self.span_waited_s, SPAN_WAIT_ENV,
+                                      span_holders(lo, hi)))
             raise RuntimeError("no free local port base (tried %s): a port of every span is in use" %
                                ", ".join(str(b) for b in PORT_BASES))
         threading.Thread(target=self._accept, daemon=True).start()

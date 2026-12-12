@@ -7,7 +7,9 @@ base). Holds when:
   (this process, as lsof shows it to this user);
 - with no lane_port_base it says free (the runner picks a base);
 - lane/multi_lane.sh with a held span and G7250_SPAN_WAIT_S=0 exits 3 and starts no lane;
-- benchnet.span_of gives the Bridge's span (base + 1024 .. base + 8299).
+- benchnet.span_of gives the Bridge's span (base + 1024 .. base + 8299);
+- a Bridge on a held pinned base waits (G7250_SPAN_WAIT_TEST_S): with 0 the error names the wait; when the holder lets
+  go after 2 s it takes the base on a later try and records span_waited_s (2026-12-12).
 
   python3 tests/baseline/span_free_check.py
 """
@@ -70,5 +72,37 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(trees[1], "local.config"), "w").write("lane_gate = 99\n")
     rc, out = probe(trees[1])
     check("no lane_port_base: free", rc == 0 and out.startswith("free (no lane_port_base"), (rc, out))
+
+# a lane's Bridge waits out its busy pinned base between tests (2026-12-12, the coordinator): with no wait allowed the
+# error names the wait; with a holder that lets go after 2 s the Bridge takes the base on its next try and records the wait
+import threading  # noqa: E402
+bases_were = benchnet.PORT_BASES
+benchnet.PORT_BASES = tuple(bases_were) + (50000,)     # this check's own base, clear of every lane's span
+os.environ[benchnet.LANE_PORT_ENV] = "50000"
+with tempfile.TemporaryDirectory() as d:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 51024))
+    os.environ[benchnet.SPAN_WAIT_ENV] = "0"
+    try:
+        benchnet.Bridge(os.path.join(d, "a.pcapng")).close()
+        err = None
+    except RuntimeError as ex:
+        err = str(ex)
+    check("a held pinned base and no wait: the error names the wait (still after waiting 0 s, G7250_SPAN_WAIT_TEST_S)",
+          err is not None and "still after waiting 0 s (G7250_SPAN_WAIT_TEST_S)" in err, err)
+    os.environ[benchnet.SPAN_WAIT_ENV] = "40"
+    threading.Timer(2.0, s.close).start()
+    try:
+        br = benchnet.Bridge(os.path.join(d, "b.pcapng"))
+        got = (br.base, br.span_waited_s)
+        br.close()
+    except RuntimeError as ex:
+        got = str(ex)
+    check("a holder that lets go after 2 s: the Bridge takes base 50000 on a later try and records the wait (10 to 40 s)",
+          isinstance(got, tuple) and got[0] == 50000 and 10 <= got[1] <= 40, got)
+    s.close()
+os.environ.pop(benchnet.SPAN_WAIT_ENV, None)
+os.environ.pop(benchnet.LANE_PORT_ENV, None)
+benchnet.PORT_BASES = bases_were
 print("span_free_check: %s" % ("ok" if ok else "FAIL"))
 sys.exit(0 if ok else 1)
