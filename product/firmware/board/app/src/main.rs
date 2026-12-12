@@ -427,7 +427,7 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
         // emulator's RF-off word (T-A3-80's fixture; 0 took).
         #[cfg(feature = "emu-keys")]
         {
-            emu_keys::note_noop(emu_keys::Noop::RfOff);
+            emu_keys::note_rf_off_noop();
             let took = g7250_safety::emu_keys::rf_off_took(emu_keys::rf_off_word());
             emu_keys::note_rf_off_result(took);
             took

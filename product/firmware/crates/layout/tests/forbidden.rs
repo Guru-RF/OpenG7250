@@ -1674,7 +1674,7 @@ fn the_emu_keys_step_log_is_never_compiled_into_a_release_or_measurement_build_t
     let lines: Vec<&str> = safety.lines().collect();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim_start();
-        if ["pub enum Step", "pub struct StepQueue", "impl Step", "impl StepQueue", "impl Default for StepQueue", "pub enum Logged", "pub const STEP_QUEUE_LEN"].iter().any(|k| t.starts_with(k)) {
+        if ["pub enum Step", "pub struct StepQueue", "impl Step", "impl StepQueue", "impl Default for StepQueue", "pub enum Logged", "pub const STEP_QUEUE_LEN", "pub struct RfOffNotes", "impl RfOffNotes"].iter().any(|k| t.starts_with(k)) {
             let above: Vec<&str> = lines[..i].iter().rev().take(4).copied().collect();
             assert!(above.iter().any(|a| a.trim() == "#[cfg(any(test, feature = \"emu-keys\"))]"), "emu_keys.rs line {}: {t} is not behind the emu-keys cfg", i + 1);
         }
@@ -1684,7 +1684,7 @@ fn the_emu_keys_step_log_is_never_compiled_into_a_release_or_measurement_build_t
         let lines: Vec<&str> = src.lines().collect();
         for (i, l) in lines.iter().enumerate() {
             let code = l.split("//").next().unwrap();
-            if ["note_step(", "note_rf_off(", "note_rf_off_result(", "drain_steps("].iter().any(|k| code.contains(k)) {
+            if ["note_step(", "note_rf_off(", "note_rf_off_noop(", "note_rf_off_result(", "drain_steps("].iter().any(|k| code.contains(k)) {
                 let above: Vec<&str> = lines[..i].iter().rev().take(6).copied().collect();
                 assert!(above.iter().any(|a| a.trim() == "#[cfg(feature = \"emu-keys\")]"), "{f} line {}: the step log is not behind the emu-keys cfg: {}", i + 1, l.trim());
             }

@@ -208,6 +208,42 @@ impl Default for StepQueue {
     }
 }
 
+/// What the log takes of the RF off attempts (T-A3-80; emu's rerun on a0558f5b): an attempt, its
+/// `rf-off` step and its FPGA no-op line, only while no failed RF off is being retried; then
+/// `rf-off-failed` at a failure burst's first failure, nothing for the retries that fail (one at
+/// every pass, while the unkey waits for RF gone and after, while RF off is owed), and `rf-off`
+/// when a retry takes. A long RF-off failure (229 retries on the emulator) so adds no entry, and
+/// the burst's step and fault entries stay in the 64-entry ring for READ_LOG; one entry per
+/// retry pushed them all out.
+#[cfg(any(test, feature = "emu-keys"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RfOffNotes {
+    failing: bool,
+}
+
+#[cfg(any(test, feature = "emu-keys"))]
+impl RfOffNotes {
+    pub const fn new() -> Self {
+        Self { failing: false }
+    }
+
+    /// Before an attempt: whether it is logged (its `rf-off` step and its no-op line).
+    pub const fn logs_attempt(&self) -> bool {
+        !self.failing
+    }
+
+    /// After the attempt (`took`: the RF off word read 0): the step to log, if any.
+    pub fn result(&mut self, took: bool) -> Option<Step> {
+        let was = self.failing;
+        self.failing = !took;
+        match (took, was) {
+            (false, false) => Some(Step::RfOffFailed),
+            (true, true) => Some(Step::RfOff),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +291,100 @@ mod tests {
         q.push(Step::Send);
         q.drain(|l| got.push(l));
         assert_eq!(got, [Logged::Step(Step::Send)]);
+    }
+
+    /// main.rs's BoardSequence as the log sees it: the steps through the queue, the FPGA no-op
+    /// lines one bit each per pass, both gated by [`RfOffNotes`]; RF off fails while `fail_left`
+    /// is above 0, one attempt each.
+    struct LoggedBoard {
+        q: StepQueue,
+        notes: RfOffNotes,
+        noop_rf_off: bool,
+        fail_left: u32,
+        reads: u32,
+    }
+
+    impl crate::keyseq::SeqActuator for LoggedBoard {
+        fn pins_out(&mut self) {}
+        fn pins_back(&mut self) {
+            self.q.push(Step::PinsBack);
+        }
+        fn key_step(&mut self, _s: crate::keyseq::KeyStep) -> bool {
+            true
+        }
+        fn unkey_step(&mut self, s: crate::keyseq::UnkeyStep) {
+            if s == crate::keyseq::UnkeyStep::RfOff {
+                if self.notes.logs_attempt() {
+                    self.q.push(Step::RfOff);
+                }
+            } else {
+                self.q.push(Step::of_unkey(s));
+            }
+        }
+        fn bias_safe(&mut self) {
+            self.q.push(Step::BiasSafe);
+        }
+        fn rf_off(&mut self) -> bool {
+            self.unkey_step(crate::keyseq::UnkeyStep::RfOff);
+            if self.notes.logs_attempt() {
+                self.noop_rf_off = true;
+            }
+            self.reads += 1;
+            let took = self.fail_left == 0;
+            self.fail_left = self.fail_left.saturating_sub(1);
+            if let Some(s) = self.notes.result(took) {
+                self.q.push(s);
+            }
+            took
+        }
+    }
+
+    #[test]
+    fn a_long_rf_off_failure_logs_its_steps_and_fault_once_and_keeps_them_in_the_ring_t_a3_80() {
+        use crate::keyseq::UnkeyRun;
+        // The net task's log, as net.rs writes it at each pass: the steps (and one overflow entry
+        // per drain), the no-op lines, then the pass's fault entries.
+        let mut log: std::vec::Vec<std::string::String> = std::vec::Vec::new();
+        let mut b = LoggedBoard { q: StepQueue::new(), notes: RfOffNotes::new(), noop_rf_off: false, fail_left: 229, reads: 0 };
+        let mut faulted = false;
+        let pass = |b: &mut LoggedBoard, log: &mut std::vec::Vec<std::string::String>, fault_now: bool| {
+            b.q.drain(|l| match l {
+                Logged::Step(s) => log.push(std::format!("step {}", s.name())),
+                Logged::Overflow(n) => log.push(std::format!("overflow {n}")),
+            });
+            if core::mem::take(&mut b.noop_rf_off) {
+                log.push("noop rf-off".into());
+            }
+            if fault_now {
+                log.push("fault 19".into());
+                log.push("internal error rf-off".into());
+            }
+        };
+        // Keyed, RF on; the unkey with RF off failing: the board raises INTERNAL_ERROR rf-off.
+        let mut u = UnkeyRun::new();
+        let t = crate::relays::Timing { t_settle_us: 20_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 30_000 } };
+        assert!(!u.start(&mut b, 0, Some(&t), true), "RF off failed");
+        // A pass every ms: the run waits t_rf_off, ends with RF off owed, and the owed RF off is
+        // tried again at every pass until the fixture is cleared (229 failed reads in all).
+        for ms in 1..400u64 {
+            pass(&mut b, &mut log, !core::mem::replace(&mut faulted, true));
+            let _ = u.poll(&mut b, ms * 1000, None);
+        }
+        pass(&mut b, &mut log, false);
+        assert_eq!(b.reads, 229 + 1, "229 failed reads, then the one that took");
+        assert!(!u.rf_off_owed() && !u.pending());
+        let want = ["step rf-off", "step rf-off-failed", "step bias-safe", "noop rf-off", "fault 19", "internal error rf-off", "step rf-gone", "step send-released", "step tr-bias-chain-a-back", "step deferred", "step pins-back", "step rf-off"];
+        assert_eq!(log, want, "each entry once, in item 1c's order, none per retry");
+        assert!(log.len() <= crate::logring::ENTRIES as usize / 4, "the burst fits the ring many times over");
+        assert!(!log.iter().any(|l| l.starts_with("overflow")));
+        // A second burst logs the same again (the notes start over after a retry took).
+        let mut n = RfOffNotes::new();
+        for took in [false, false, true, false, true, true] {
+            let _ = n.logs_attempt();
+            let _ = n.result(took);
+        }
+        assert_eq!(n, RfOffNotes::new());
+        assert_eq!(RfOffNotes::new().result(false), Some(Step::RfOffFailed));
     }
 
     #[test]

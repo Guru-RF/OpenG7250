@@ -106,8 +106,14 @@ pub fn take_noops() -> u8 {
 /// StepQueue, host-tested).
 static STEPS: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::emu_keys::StepQueue>> =
     cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::emu_keys::StepQueue::new()));
-/// RF off has failed and not yet taken: its failed retries are not logged again.
-static RF_OFF_FAILING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// What the log takes of the RF off attempts (g7250_safety::emu_keys::RfOffNotes, host-tested):
+/// nothing for a failed retry, so a long RF-off failure keeps its entries in the ring.
+static RF_OFF_NOTES: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::emu_keys::RfOffNotes>> =
+    cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::emu_keys::RfOffNotes::new()));
+
+fn rf_off_logs_attempt() -> bool {
+    cortex_m::interrupt::free(|cs| RF_OFF_NOTES.borrow(cs).get().logs_attempt())
+}
 
 /// A step taken now.
 pub fn note_step(s: g7250_safety::emu_keys::Step) {
@@ -121,18 +127,30 @@ pub fn note_step(s: g7250_safety::emu_keys::Step) {
 
 /// The RF off step, taken now: logged unless a failed RF off is being retried.
 pub fn note_rf_off() {
-    if !RF_OFF_FAILING.load(core::sync::atomic::Ordering::Relaxed) {
+    if rf_off_logs_attempt() {
         note_step(g7250_safety::emu_keys::Step::RfOff);
+    }
+}
+
+/// RF off's FPGA no-op, taken now: logged as note_rf_off is (one line per pass with a retry
+/// pushed the burst's entries out of the ring on emu's rerun of T-A3-80).
+pub fn note_rf_off_noop() {
+    if rf_off_logs_attempt() {
+        note_noop(Noop::RfOff);
     }
 }
 
 /// RF off's result: its first failure is logged, a retry that takes logs rf-off.
 pub fn note_rf_off_result(took: bool) {
-    let failing = RF_OFF_FAILING.swap(!took, core::sync::atomic::Ordering::Relaxed);
-    match (took, failing) {
-        (false, false) => note_step(g7250_safety::emu_keys::Step::RfOffFailed),
-        (true, true) => note_step(g7250_safety::emu_keys::Step::RfOff),
-        _ => {}
+    let step = cortex_m::interrupt::free(|cs| {
+        let c = RF_OFF_NOTES.borrow(cs);
+        let mut n = c.get();
+        let s = n.result(took);
+        c.set(n);
+        s
+    });
+    if let Some(s) = step {
+        note_step(s);
     }
 }
 
