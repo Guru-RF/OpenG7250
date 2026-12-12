@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- analysis/measurement-protocols.md protocol 3: P-SEN-2's plausible range (0137) is a board fact
+  from the HIS (HIS-11), entered by the operator as `raw_low` and `raw_high` in the sensor file;
+  check 3-c: low below high and every raw word of step 1 within its range (ctl) (2026-12-12).
 - Table A3-2 forward power: "still over 200 ms after `REDUCE` started" means without a 100 ms
   window back inside since then; a later excursion in the same transmission is a new `REDUCE`
   with its own 200 ms; the lowered drive and the reported `REDUCE` hold to the next TX request,
