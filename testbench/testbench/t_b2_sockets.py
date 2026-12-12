@@ -1,8 +1,8 @@
 """B2.3 "Socket budget" on the emulator, from the CH394 model's register-write log (sock.log with writes: true, emu
 6918e639; fw's bench proposals B2.3-m and B2.3-l, 7 Dec 2026).
 
-T-B2-L01 (B2.3-m): the buffer sizes of Table B2-2 are written at bring-up, before each socket's first OPEN, hold the
-table's values per local port, are 0 or powers of two and sum to 16 KB each way, and none is written again later in the run.
+T-B2-L01 (B2.3-m): the buffer sizes of Table B2-2 are written at bring-up, before each socket's first OPEN and all of them
+before the first OPEN of any socket (the first OPEN's own sizes confirm), hold the table's values per local port, are 0 or powers of two and sum to 16 KB each way, and none is written again later in the run.
 T-B2-L02 (B2.3-l): once P2 is up exactly the eight sockets of Table B2-1 are open, in UDP mode, one per local port; the only
 other openings are the management socket on port 68 during a DHCP borrow (at most 2 s) and socket 0 in MACRAW for a
 link-local probe; a General packet with non-default ports moves no socket.
@@ -19,6 +19,7 @@ from .core import Ctx, test
 BUFFERS = {1024: (1, 1), 1025: (2, 1), 1026: (1, 0), 1027: (4, 2), 1029: (4, 0), 1035: (0, 8), 7250: (2, 2), 7251: (2, 2)}
 SIZES = {0, 1, 2, 4, 8, 16}
 PORTS = sorted(BUFFERS)  # Table B2-1: the eight local ports, none on 1028 or 1036 and up
+SOCKET_BUF = [BUFFERS[p] for p in PORTS]  # Table B2-2 in socket order (sockets 0 to 7: RX 1,2,1,4,4,0,2,2, TX 1,1,0,2,0,8,2,2)
 BORROW_S = 2.0  # A1.11 "Bound on a borrow"
 # a General packet naming non-default ports: bytes 5, 9, 15, 17 and 29 (the DDC-specific, High Priority, DUC0 I&Q, DDC0 I&Q
 # and register-map ports; [P2] General packet)
@@ -112,6 +113,22 @@ def judge_buffers(entries: list[dict]) -> list[tuple[str, bool, str]]:
     res.append(("every size is 0, 1, 2, 4, 8 or 16 KB and each direction sums to 16 KB",
                 bool(sizes) and set(sizes) <= SIZES and srx == 16 and stx == 16,
                 f"sizes {sorted(set(sizes))}; receive total {srx}, transmit total {stx} KB (sockets {sorted(lastv(rx))})"))
+    # (e) bring-up order (B2.3: set at bring-up, before any socket opens; openg7250 12 Dec): Table B2-2 in socket order,
+    # every socket's sizes written before the first OPEN of any socket, and that first OPEN's own sizes confirm them
+    first = min((o for o in opens.values()), key=lambda o: o.get("t_us", 0), default=None)
+    if first is not None:
+        t1 = first["t_us"]
+        early = {sk: (next((w["value"] for w in rx.get(sk, []) if w["t_us"] < t1), None),
+                      next((w["value"] for w in tx.get(sk, []) if w["t_us"] < t1), None)) for sk in range(len(SOCKET_BUF))}
+        off = {sk: v for sk, v in early.items() if v != SOCKET_BUF[sk]}
+        res.append(("Table B2-2's sizes of all eight sockets written before the first OPEN of any socket (bring-up order)",
+                    not off, f"first OPEN socket {first.get('socket')} at {t1} us; (rx, tx) KB written before it, where "
+                             f"not the table's (socket: got): {off}"))
+        own = (first.get("rxbuf"), first.get("txbuf"))
+        sk1 = first.get("socket")
+        if own != (None, None) and isinstance(sk1, int) and 0 <= sk1 < len(SOCKET_BUF):
+            res.append(("the first OPEN's own sizes are Table B2-2's for its socket", own == SOCKET_BUF[sk1],
+                        f"socket {sk1}: OPEN rxbuf, txbuf {own}, table {SOCKET_BUF[sk1]}"))
     # (d) no size is written again later in the run
     again = {(s, reg): [(w["t_us"], w["value"]) for w in ws[s]] for reg, ws in (("rxbuf", rx), ("txbuf", tx)) for s in ws
              if len(ws[s]) > 1}

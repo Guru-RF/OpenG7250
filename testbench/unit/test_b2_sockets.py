@@ -11,11 +11,16 @@ SOCKETS = dict(enumerate([1024, 1025, 1026, 1027, 1029, 1035, 7250, 7251]))
 
 
 def boot_entries(boot=2, t0=1000):
-    """One clean bring-up: per socket mr, port, rxbuf and txbuf written, then OPEN; no later write."""
+    """One clean bring-up: every socket's rxbuf and txbuf written first (B2.3: before any socket opens), then per socket
+    mr and port written and OPEN; no later write."""
     out, t = [], t0
     for s, port in SOCKETS.items():
+        for reg, val in zip(("rxbuf", "txbuf"), B.BUFFERS[port]):
+            out.append({"t_us": t, "socket": s, "action": "WRITE", "reg": reg, "value": val, "boot": boot})
+            t += 10
+    for s, port in SOCKETS.items():
         rx, tx = B.BUFFERS[port]
-        for reg, val in (("mr", 2), ("port", port), ("rxbuf", rx), ("txbuf", tx)):
+        for reg, val in (("mr", 2), ("port", port)):
             out.append({"t_us": t, "socket": s, "action": "WRITE", "reg": reg, "value": val, "boot": boot})
             t += 10
         out.append({"t_us": t, "socket": s, "action": "OPEN", "port": port, "mode": "UDP", "mr": 2, "rxbuf": rx, "txbuf": tx,
@@ -76,7 +81,24 @@ class Buffers(unittest.TestCase):
     def test_a_clean_bring_up_passes_every_condition(self):
         res = B.judge_buffers(boot_entries())
         self.assertEqual([n for n, ok, d in res if not ok], [])
-        self.assertEqual(len(res), 5)
+        self.assertEqual(len(res), 7)
+
+    def test_a_size_written_after_another_socket_opened_fails_the_bring_up_order(self):
+        e = boot_entries()
+        late = next(x for x in e if x["socket"] == 6 and x.get("reg") == "rxbuf")
+        late["t_us"] = next(x for x in e if x["action"] == "OPEN")["t_us"] + 1  # after socket 0's OPEN, before its own
+        e.sort(key=lambda x: x["t_us"])
+        v = verdicts(B.judge_buffers(e))
+        self.assertFalse(v["Table B2-2's sizes of all eight sockets written before the first OPEN of any socket (bring-up order)"])
+        self.assertTrue(v["each socket's receive and transmit sizes are written before its first OPEN"])
+
+    def test_the_first_open_reporting_other_sizes_fails(self):
+        e = boot_entries()
+        next(x for x in e if x["action"] == "OPEN")["txbuf"] = 2
+        self.assertFalse(verdicts(B.judge_buffers(e))["the first OPEN's own sizes are Table B2-2's for its socket"])
+
+    def test_the_table_in_socket_order(self):
+        self.assertEqual(B.SOCKET_BUF, [(1, 1), (2, 1), (1, 0), (4, 2), (4, 0), (0, 8), (2, 2), (2, 2)])
 
     def test_a_missing_transmit_size_before_the_open(self):
         e = [x for x in boot_entries() if not (x["socket"] == 3 and x.get("reg") == "txbuf")]
@@ -125,6 +147,7 @@ class RealShape(unittest.TestCase):
     def test_the_early_uses_of_sockets_0_and_7_are_not_judged_against_the_table(self):
         res = B.judge_buffers(real_boot())
         self.assertEqual([n for n, ok, d in res if not ok], [])
+        self.assertIn("the first OPEN's own sizes are Table B2-2's for its socket", verdicts(res))  # socket 7 at 2, 2
 
     def test_a_table_port_that_never_opens_fails(self):
         e = [x for x in real_boot() if not (x["socket"] == 3 and x["action"] == "OPEN")]
