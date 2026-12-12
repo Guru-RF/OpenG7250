@@ -1184,7 +1184,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             match g7250_radio::mgmt::reset_wait(since, now, crate::rf_gone_for_reset(keyed)) {
                 g7250_radio::mgmt::ResetWait::Wait => {}
                 g7250_radio::mgmt::ResetWait::Reply => {
-                    reset_wait = None;
+                    // No `reset_wait = None` here: the arm ends in safe_reset (it never returns)
+                    // or sets the wait anew below (the gate's board clippy: an assignment never
+                    // read).
                     if !replied && let Some((to, n)) = server.release_reset_reply(&mut mtx) {
                         if chip.udp_send(SOCK_MGMT, to.0, to.1, &mtx[..n]).is_ok() {
                             take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
