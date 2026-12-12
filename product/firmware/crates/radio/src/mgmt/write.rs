@@ -42,6 +42,12 @@ pub(super) fn config_reply(stored: &[u8], p: &mut [u8]) -> Option<usize> {
             c.band_limit[i] = Some(band.2);
         }
     }
+    // Tags 9 and 10 once the build holds S2 and T3 (0074; 0094 (b)): the stored value, else the
+    // build's (S2 x 100, T3 in 0.1 degC); left out while it holds none.
+    if let Some((s2, t3)) = crate::calset::build_s2_t3() {
+        c.swr_s2_x100 = c.swr_s2_x100.or(Some((s2 / 10).min(u16::MAX as u32) as u16));
+        c.pa_temp_t3 = c.pa_temp_t3.or(Some((t3.max(0) / 100).min(u16::MAX as i32) as u16));
+    }
     c.encode(p)
 }
 
@@ -793,9 +799,18 @@ impl<W: Words> Server<W> {
         if ctx.c3_lost && has_c3(&new) && !every_c3(&new) {
             return (Status::InvalidConfig, 0);
         }
-        // S2 and T3 need the calibration set (Table M-3 note; A1.12).
-        if new.touches_calibrated_limits() {
-            return (Status::NeedsCalibration, 0);
+        // S2 and T3 need the build's P-PWR-2 (Table M-3 note; A1.12; 0094 (b)): 62 without it;
+        // with it, at most the build's values (A3.4 rule 1: tightened only).
+        match (new.touches_calibrated_limits(), crate::calset::build_s2_t3()) {
+            (false, _) => {}
+            (true, None) => return (Status::NeedsCalibration, 0),
+            (true, Some((s2, t3))) => {
+                let above_s2 = new.swr_s2_x100.is_some_and(|v| v as u32 * 10 > s2);
+                let above_t3 = new.pa_temp_t3.is_some_and(|v| v as i64 * 100 > t3 as i64);
+                if above_s2 || above_t3 {
+                    return (Status::NotAllowed, 0);
+                }
+            }
         }
         let mut m = cur;
         macro_rules! take {

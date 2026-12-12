@@ -685,9 +685,10 @@ fn set_config_validated_as_a_whole_t_a1_28() {
     // Looser than built-in: 49.
     let c = Config { max_tx_time_ms: Some(400_000), ..Default::default() };
     assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetConfig, &enc(&c), 10).0, Status::NotAllowed);
-    // S2 needs the calibration set: 62.
+    // S2 needs the build's P-PWR-2: 62 without it (with it, 2.5 is stricter than the build's 3.0: stored).
     let c = Config { swr_s2_x100: Some(250), ..Default::default() };
-    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetConfig, &enc(&c), 20).0, Status::NeedsCalibration);
+    let want = if g7250_radio::calset::build_s2_t3().is_some() { Status::Ok } else { Status::NeedsCalibration };
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetConfig, &enc(&c), 20).0, want);
     // Level 2 and region 1 are not in this version.
     let c = Config { default_level: Some(2), ..Default::default() };
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetConfig, &enc(&c), 30).0, Status::InvalidConfig);
@@ -1620,7 +1621,11 @@ fn c3_lost_ends_only_with_every_item_0072() {
     assert!(matches!(fx.as_slice(), [Effect::SetConfig(_, false)]), "{fx:?}");
     // Lost.
     w.c3_lost = true;
-    for (c, want) in [(&one_band, Status::InvalidConfig), (&all_but_calibrated, Status::InvalidConfig), (&every, Status::NeedsCalibration)] {
+    // Without S2 and T3 in the build every C-3 item cannot be written (62); with them it ends the
+    // lost state, which this test does not go on to.
+    let every_status = if g7250_radio::calset::build_s2_t3().is_some() { None } else { Some(Status::NeedsCalibration) };
+    for (c, want) in [(&one_band, Some(Status::InvalidConfig)), (&all_but_calibrated, Some(Status::InvalidConfig)), (&every, every_status)] {
+        let Some(want) = want else { continue };
         let (st, fx) = send(&mut w, &mut s, c);
         assert_eq!(st, want, "{c:?}");
         assert!(fx.is_empty(), "changes nothing");
@@ -3160,6 +3165,10 @@ fn a_tag_9_or_10_in_a_build_without_s2_and_t3_is_62_and_get_config_and_get_calib
     w.secret = Some([7; 32]);
     w.config = enc(&Config::factory());
     let _ = s.take_effects();
+    // A build holding S2 and T3 (the emulator keying build): the next test.
+    if g7250_radio::calset::build_s2_t3().is_some() {
+        return;
+    }
     for (i, c) in [Config { pa_temp_t3: Some(700), ..Default::default() }, Config { swr_s2_x100: Some(250), ..Default::default() }, Config { swr_s2_x100: Some(250), pa_temp_t3: Some(700), ..Default::default() }].iter().enumerate() {
         assert_eq!(authed(&mut w, &mut s, HOST, 10 + 10 * i as u32, Command::SetConfig, &enc(c), 100 * i as u64).0, Status::NeedsCalibration);
         assert!(s.take_effects().is_empty(), "nothing stored");
@@ -3481,4 +3490,40 @@ fn an_icmp_port_unreachable_for_the_owner_s_port_is_counted_and_logged_once_and_
     // GET_STATS reports the count.
     let got: Vec<(Vec<u8>, u64)> = s.stats.table_m6().iter().map(|&(n, v)| (n.to_vec(), v)).collect();
     assert!(got.contains(&(b"icmp_unreach".to_vec(), 2)), "{got:?}");
+}
+
+#[test]
+fn once_the_build_holds_s2_and_t3_c3_tags_9_and_10_are_answered_and_written_up_to_them_0074_t_a3_03() {
+    // 0094 (b), 0074: with the build's P-PWR-2 (the emulator keying build: S2 3.0, T3 70 degC),
+    // GET_CONFIG answers tags 9 and 10 (the build's values where none is stored); SET_CONFIG
+    // stores them up to the build's values and refuses a looser one with 49.
+    let Some((s2, t3)) = g7250_radio::calset::build_s2_t3() else { return };
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    let _ = s.take_effects();
+    let p = w.call(&mut s, HOST, &req(5, Command::GetConfig, &[]), 0).unwrap().2;
+    let c = Config::decode(&p).unwrap();
+    assert_eq!((c.swr_s2_x100, c.pa_temp_t3), (Some((s2 / 10) as u16), Some((t3 / 100) as u16)), "the build's values");
+    let (s2_x100, t3_dc) = ((s2 / 10) as u16, (t3 / 100) as u16);
+    for (i, (c, want)) in [
+        (Config { swr_s2_x100: Some(s2_x100 + 1), ..Default::default() }, Status::NotAllowed),
+        (Config { pa_temp_t3: Some(t3_dc + 1), ..Default::default() }, Status::NotAllowed),
+        (Config { swr_s2_x100: Some(s2_x100), pa_temp_t3: Some(t3_dc), ..Default::default() }, Status::Ok),
+        (Config { swr_s2_x100: Some(250), pa_temp_t3: Some(650), ..Default::default() }, Status::Ok),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(authed(&mut w, &mut s, HOST, 10 + 10 * i as u32, Command::SetConfig, &enc(c), 100 * i as u64).0, *want, "{c:?}");
+        let fx = s.take_effects();
+        assert_eq!(fx.is_empty(), *want != Status::Ok, "{fx:?}");
+    }
 }

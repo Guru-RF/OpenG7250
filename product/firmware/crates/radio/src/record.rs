@@ -103,6 +103,13 @@ pub fn max_tx_time_ms(config: &[u8]) -> u32 {
     }
 }
 
+/// C-3 tags 9 (S2 × 100) and 10 (T3, 0.1 °C) of the stored configuration (A1.6), for the
+/// persistent S2 and T3 (regmap set_persistent_s2_t3); none for a configuration that does not
+/// decode (its bands are closed at 0 W anyway, band_limits_mw).
+pub fn c3_s2_t3(config: &[u8]) -> (Option<u16>, Option<u16>) {
+    g7250_proto::mgmt::payload::Config::decode(config).map_or((None, None), |c| (c.swr_s2_x100, c.pa_temp_t3))
+}
+
 /// Record `tx` bit 4 (B4.8; A1.12 item 3): 1 exactly when TX is implemented and calibrated from
 /// the stored set and the build (M4 step 1). Written when the set changes, which only happens with
 /// no session running (57) and TX disarmed (50), so the record of the next session carries it

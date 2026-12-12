@@ -499,6 +499,9 @@ impl P2 {
     /// Bring `TX_STATE` up to date and push it to the owner on change (Table B8-2: on every
     /// change). An arm that dropped under a key (Table A3-1) is reported as reason 5.
     fn sync_tx_state(&mut self, chip: &mut Chip, now: u64) {
+        // S2 and T3 in force (LIMIT_SWR, LIMIT_PA_TEMP, C-3 tags 9 and 10) into the SWR and
+        // temperature rows (T-A3-03); a change only re-applies them.
+        self.key.set_limit_overrides(self.regs.s2_in_force(), self.regs.t3_in_force());
         if self.key.keyed().is_some() && self.tx.keyed().is_none() {
             self.key.arm_dropped();
         }

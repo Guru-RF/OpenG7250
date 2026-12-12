@@ -192,6 +192,15 @@ pub struct RegMap {
     /// band's built-in value; A1.6; 0118): the built-in values until the stored configuration is
     /// applied ([`RegMap::set_persistent_fwd_power`]).
     persistent_fwd: [u32; record::TX_BANDS.len()],
+    /// Session values of `LIMIT_SWR` (1000 × SWR) and `LIMIT_PA_TEMP` (m°C); 0 = back to the
+    /// persistent value (B8.6).
+    pub limit_swr: u32,
+    pub limit_pa_temp: u32,
+    /// The persistent S2 (1000 × SWR) and T3 (m°C): the build's P-PWR-2 value, tightened by C-3
+    /// tags 9 and 10 ([`RegMap::set_persistent_s2_t3`]); `None` while the build holds no S2 and
+    /// T3 (0094 (b)): the registers then read 0 and refuse writes with `NOT_CALIBRATED` (T-A3-03).
+    persistent_s2: Option<u32>,
+    persistent_t3: Option<u32>,
     /// The `tx_band` entry of the DUC0 frequency in force, as the key path had it at the last
     /// packet: the band whose limit in force the `LIMIT_FWD_POWER` answer carries (0118 point 3).
     fwd_band: Option<usize>,
@@ -317,6 +326,10 @@ impl RegMap {
             limit_tx_time: 0,
             persistent_tx_time: BUILTIN_TX_TIME_MS,
             persistent_fwd: core::array::from_fn(|i| record::TX_BANDS[i].2 as u32 * 100),
+            limit_swr: 0,
+            limit_pa_temp: 0,
+            persistent_s2: crate::calset::build_s2_t3().map(|(s2, _)| s2),
+            persistent_t3: crate::calset::build_s2_t3().map(|(_, t3)| t3.max(0) as u32),
             fwd_band: None,
             fwd_opened: None,
             limit_fwd_power: 0,
@@ -345,6 +358,8 @@ impl RegMap {
         self.keyed_timeout_ms = 500;
         self.limit_tx_time = 0;
         self.limit_fwd_power = 0;
+        self.limit_swr = 0;
+        self.limit_pa_temp = 0;
         self.watchdog_written = None;
     }
 
@@ -414,6 +429,35 @@ impl RegMap {
         }
     }
 
+    /// The persistent S2 and T3 changed (the stored configuration at start, or a `SET_CONFIG`):
+    /// C-3 tags 9 (S2 × 100) and 10 (T3, 0.1 °C) tighten the build's values; a session value
+    /// looser than the new persistent one returns to it (A3.4 rule 2). Nothing while the build
+    /// holds no S2 and T3.
+    pub fn set_persistent_s2_t3(&mut self, c3_s2_x100: Option<u16>, c3_t3_dc: Option<u16>) {
+        let Some((s2, t3)) = crate::calset::build_s2_t3() else { return };
+        let t3 = t3.max(0) as u32;
+        let s2 = c3_s2_x100.map_or(s2, |v| s2.min(v as u32 * 10));
+        let t3 = c3_t3_dc.map_or(t3, |v| t3.min(v as u32 * 100));
+        (self.persistent_s2, self.persistent_t3) = (Some(s2), Some(t3));
+        if self.limit_swr > s2 {
+            self.limit_swr = 0;
+        }
+        if self.limit_pa_temp > t3 {
+            self.limit_pa_temp = 0;
+        }
+    }
+
+    /// S2 in force (1000 × SWR): the session value where set (never above the persistent one),
+    /// else the persistent; `None` while the build holds no S2 (the SWR row then has none).
+    pub fn s2_in_force(&self) -> Option<u32> {
+        self.persistent_s2.map(|p| if self.limit_swr == 0 { p } else { self.limit_swr.min(p) })
+    }
+
+    /// T3 in force (m°C), as [`RegMap::s2_in_force`].
+    pub fn t3_in_force(&self) -> Option<u32> {
+        self.persistent_t3.map(|p| if self.limit_pa_temp == 0 { p } else { self.limit_pa_temp.min(p) })
+    }
+
     /// Current value of a readable address, `None` if the address is not in the map.
     pub fn read(&self, a: u16, tx: &TxCore) -> Option<u32> {
         Some(match a {
@@ -439,9 +483,10 @@ impl RegMap {
             FAULT_CLEAR => 0,
             LIMIT_TX_TIME => self.tx_time_in_force(),
             LIMIT_FWD_POWER => self.fwd_power_answer(),
-            // S2 and T3 (P-PWR-2): under 0094 (b) "once the build holds S2 and T3"
-            // (0074 reworded), a board value; no build holds them yet.
-            LIMIT_SWR | LIMIT_PA_TEMP => 0,
+            // S2 and T3 in force once the build holds them (P-PWR-2, 0094 (b); T-A3-03); until
+            // then 0 (not known, 0074).
+            LIMIT_SWR => self.s2_in_force().unwrap_or(0),
+            LIMIT_PA_TEMP => self.t3_in_force().unwrap_or(0),
             // Only the registers of present sensors exist (telemetry::PRESENT; T-B9-06).
             TLM_PA_TEMP0 => self.tlm.pa_temp as u32,
             TLM_PA_CURRENT => self.tlm.pa_current,
@@ -608,8 +653,25 @@ impl RegMap {
                     Some(WriteReject::LooserLimit)
                 }
             }
-            // Checked against S2 / T3, which need the calibration set (P-PWR-2; A1.12; 0039).
-            LIMIT_SWR | LIMIT_PA_TEMP => Some(WriteReject::NotCalibrated),
+            // Against the persistent S2 and T3 once the build holds them (T-A3-03; 0094 (b)):
+            // equal or stricter accepted, looser LOOSER_LIMIT, 0 back to the persistent value;
+            // until then NOT_CALIBRATED (A1.12 item 4).
+            LIMIT_SWR => match self.persistent_s2 {
+                None => Some(WriteReject::NotCalibrated),
+                Some(p) if v == 0 || v <= p => {
+                    self.limit_swr = v;
+                    None
+                }
+                Some(_) => Some(WriteReject::LooserLimit),
+            },
+            LIMIT_PA_TEMP => match self.persistent_t3 {
+                None => Some(WriteReject::NotCalibrated),
+                Some(p) if v == 0 || v <= p => {
+                    self.limit_pa_temp = v;
+                    None
+                }
+                Some(_) => Some(WriteReject::LooserLimit),
+            },
             ATU_TUNE => {
                 let r = c.path.atu_tune(v, c.now, c.tx, &c.key, c.rf);
                 self.atu_state = c.path.atu_state(c.tx);
@@ -800,6 +862,9 @@ mod tests {
         // (A1.12 item 4; T-A1-64). LIMIT_TX_TIME and LIMIT_FWD_POWER have built-in values and
         // read them (Table B8-2).
         let mut m = map();
+        // A build without P-PWR-2 (every release; the emulator keying build holds one: below).
+        assert_eq!(m.persistent_s2.is_some(), crate::calset::build_s2_t3().is_some());
+        (m.persistent_s2, m.persistent_t3) = (None, None);
         let tx = TxCore::new(1, &MEASURED);
         assert!(!MEASURED.complete_for_tx(), "factory state: no calibration set");
         assert_eq!((m.read(LIMIT_SWR, &tx), m.read(LIMIT_PA_TEMP, &tx)), (Some(0), Some(0)));
@@ -814,6 +879,41 @@ mod tests {
         // Read again after a session end: still 0.
         m.session_end();
         assert_eq!((m.read(LIMIT_SWR, &tx), m.read(LIMIT_PA_TEMP, &tx)), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn once_the_build_holds_s2_and_t3_limit_swr_and_limit_pa_temp_work_as_the_other_limits_t_a3_03() {
+        // T-A3-03 (0094 (b)): against the persistent S2 (3.0) and T3 (70 degC).
+        let mut m = map();
+        (m.persistent_s2, m.persistent_t3) = (Some(3_000), Some(70_000));
+        let mut tx = TxCore::new(1, &MEASURED);
+        assert_eq!((m.read(LIMIT_SWR, &tx), m.read(LIMIT_PA_TEMP, &tx)), (Some(3_000), Some(70_000)), "the persistent values");
+        // Stricter accepted, carried in the answer and in force; equal accepted; looser refused.
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 2_000), (LIMIT_PA_TEMP, 60_000)]);
+        assert_eq!((a.pairs[0].1, a.pairs[1].1), (2_000, 60_000));
+        assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(2_000), Some(60_000)));
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 3_000)]);
+        assert_eq!(a.pairs[0].1, 3_000, "equal to the persistent: accepted");
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 3_001), (LIMIT_PA_TEMP, 70_001)]);
+        assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::LooserLimit as u32);
+        assert_eq!(a.pairs[3].1 & 0xFF, WriteReject::LooserLimit as u32);
+        // 0: back to the persistent value; so does a session end.
+        run(&mut m, &mut tx, true, &[(LIMIT_PA_TEMP, 50_000), (LIMIT_SWR, 0)]);
+        assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(3_000), Some(50_000)));
+        m.session_end();
+        assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(3_000), Some(70_000)));
+        // This build: the emulator keying build's P-PWR-2 (S2 3.0, T3 70 degC), tightened by C-3
+        // tags 9 (S2 x 100) and 10 (T3, 0.1 degC); a session value looser than the new one drops.
+        if let Some((s2, t3)) = crate::calset::build_s2_t3() {
+            let mut m = map();
+            assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(s2), Some(t3 as u32)));
+            m.limit_swr = 2_800;
+            m.set_persistent_s2_t3(Some(250), Some(650));
+            assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(2_500), Some(65_000)));
+            assert_eq!(m.limit_swr, 0, "looser than the new persistent S2: back to it");
+            m.set_persistent_s2_t3(None, None);
+            assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(s2), Some(t3 as u32)));
+        }
     }
 
     #[test]
@@ -905,7 +1005,9 @@ mod tests {
         assert_eq!(a.pairs[3], (LIMIT_TX_TIME, 300_000));
         assert_eq!(a.pairs[4].1 & 0xFF, WriteReject::LooserLimit as u32);
         assert_eq!(a.pairs[5], (LIMIT_TX_TIME, 60_000));
-        // ATU tune and S2/T3: NOT_CALIBRATED.
+        // ATU tune and S2/T3: NOT_CALIBRATED (a build without S2 and T3; with them, LIMIT_SWR
+        // works as the other limits: the next tests).
+        (m.persistent_s2, m.persistent_t3) = (None, None);
         let a = run(&mut m, &mut tx, true, &[(ATU_TUNE, 1), (LIMIT_SWR, 2000)]);
         assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::NotCalibrated as u32);
         assert_eq!(a.pairs[3].1 & 0xFF, WriteReject::NotCalibrated as u32);

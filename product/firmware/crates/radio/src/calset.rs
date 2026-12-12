@@ -84,6 +84,13 @@ pub fn calibrated_rows_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pw
     }
 }
 
+/// S2 (1000 × SWR) and T3 (m°C) of this build's P-PWR-2 (a board value, 0094 (b)): with them
+/// `LIMIT_SWR`, `LIMIT_PA_TEMP` and C-3 tags 9 and 10 work as the other limits (T-A3-03, 0074);
+/// `None` while the build holds no valid P-PWR-2 (every release today).
+pub fn build_s2_t3() -> Option<(u32, i32)> {
+    values::BUILD_P_PWR_2.and_then(|v| PPwr2::decode(v).ok()).map(|p| (p.s2_x1000, p.t_mc[2]))
+}
+
 /// P-PWR-1's sets are one per `tx_band` entry, as the key path's transmit ranges are.
 const _: () = assert!(crate::record::TX_BANDS.len() == g7250_safety::keypath::TX_RANGES.len());
 

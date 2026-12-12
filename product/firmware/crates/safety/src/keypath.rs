@@ -322,6 +322,9 @@ pub struct KeyPath {
     /// are these, with the measurement flag's provisional rows only where these are pending
     /// ([`KeyPath::set_measurement`]).
     cal_rows: crate::limits::Thresholds,
+    /// S2 (1000 × SWR) and T3 (m°C) in force from `LIMIT_SWR`, `LIMIT_PA_TEMP` and C-3 tags 9 and 10
+    /// (radio regmap s2_in_force, t3_in_force; T-A3-03): each tightens its row ([`KeyPath::set_limit_overrides`]).
+    limit_overrides: (Option<u32>, Option<u32>),
     /// The sensor limits of Table A3-2 (limits.rs); radio state, kept over a session end.
     pub limits: crate::limits::Limits,
     /// Hang delays above 2000 ms and keyer speeds above 60 wpm clamped (Table B10-1, B10.5a
@@ -398,6 +401,7 @@ impl KeyPath {
             reduce_by_fwd: false,
             measurement: None,
             cal_rows: crate::limits::Thresholds::PENDING,
+            limit_overrides: (None, None),
             limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
         }
     }
@@ -518,6 +522,16 @@ impl KeyPath {
         self.apply_rows();
     }
 
+    /// S2 and T3 in force from the registers and C-3 (Table B8-2 `LIMIT_SWR`: "replaces S2 when
+    /// stricter, S1 in force becomes the lower of S1 and this value"; `LIMIT_PA_TEMP`: "replaces
+    /// T3 when stricter"), given by the board every pass; applied only on a change.
+    pub fn set_limit_overrides(&mut self, s2_x1000: Option<u32>, t3_mc: Option<u32>) {
+        if self.limit_overrides != (s2_x1000, t3_mc) {
+            self.limit_overrides = (s2_x1000, t3_mc);
+            self.apply_rows();
+        }
+    }
+
     /// The limits in force: each row from the set and the build where given, else the
     /// measurement flag's provisional row while the flag is set (0105 point 5), else pending.
     fn apply_rows(&mut self) {
@@ -528,9 +542,24 @@ impl KeyPath {
         #[cfg(not(feature = "measurement"))]
         let base = Thresholds::PENDING;
         let c = self.cal_rows;
+        let (s2, t3) = self.limit_overrides;
+        // The registers' S2 and T3 tighten the rows (never loosen them).
+        let swr = c.swr.or(base.swr).map(|mut w| {
+            if let Some(v) = s2 {
+                w.s2_x1000 = w.s2_x1000.min(v);
+                w.s1_x1000 = w.s1_x1000.min(w.s2_x1000);
+            }
+            w
+        });
+        let pa_temp = c.pa_temp.or(base.pa_temp).map(|mut p| {
+            if let Some(v) = t3 {
+                p.t_mc[2] = p.t_mc[2].min(v.min(i32::MAX as u32) as i32);
+            }
+            p
+        });
         self.limits.set_thresholds(Thresholds {
-            swr: c.swr.or(base.swr),
-            pa_temp: c.pa_temp.or(base.pa_temp),
+            swr,
+            pa_temp,
             fwd: c.fwd.or(base.fwd),
             supply: c.supply.or(base.supply),
             current_ma: c.current_ma.or(base.current_ma),
@@ -1526,7 +1555,7 @@ impl KeyPath {
         // The measurement flag is kept until the board clears it everywhere (measurement::sync,
         // g7250_radio::mgmt::write::flag_sync): reset here, the server's cap set it again (fw-m2's
         // review of 648b2a1). Its limits (self.limits, kept) go with it.
-        let (measurement, cal_rows) = (self.measurement, self.cal_rows);
+        let (measurement, cal_rows, overrides) = (self.measurement, self.cal_rows, self.limit_overrides);
         let mut order = self.order;
         order.session_start();
         let lim = self.limits;
@@ -1542,7 +1571,7 @@ impl KeyPath {
         (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode) = atu;
         (self.atu_states, self.antenna) = tuned;
         (self.relays, self.last_fwd_mw, self.rx_state) = relays;
-        (self.measurement, self.cal_rows) = (measurement, cal_rows);
+        (self.measurement, self.cal_rows, self.limit_overrides) = (measurement, cal_rows, overrides);
     }
 }
 
@@ -3067,6 +3096,33 @@ mod tests {
         k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
         assert_eq!(k.atu_tune(1, 1, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
         judged(&mut k, &mut tx, &mut rf, 2, "ATU tune");
+    }
+
+    #[test]
+    fn limit_swr_and_limit_pa_temp_tighten_s2_s1_and_t3_of_the_rows_never_loosen_them_t_a3_03() {
+        use crate::limits::{SwrLimits, TempLimits, Thresholds};
+        let (_tx, mut k, _rf) = path();
+        let swr = SwrLimits { s1_x1000: 2_000, s2_x1000: 3_000, p_min_mw: 1_000, p_swr_mw: 50_000 };
+        let temp = TempLimits { t_mc: [50_000, 60_000, 70_000, 80_000], hyst_mc: 5_000, p_temp_mw: 40_000 };
+        k.set_calibrated_rows(Thresholds { swr: Some(swr), pa_temp: Some(temp), ..Thresholds::PENDING });
+        // S2 2.5: S2 replaced, S1 stays 2.0; S2 1.5: S1 becomes 1.5 too. T3 65 degC.
+        k.set_limit_overrides(Some(2_500), Some(65_000));
+        let th = k.limits.thresholds();
+        assert_eq!((th.swr.unwrap().s1_x1000, th.swr.unwrap().s2_x1000, th.pa_temp.unwrap().t_mc[2]), (2_000, 2_500, 65_000));
+        k.set_limit_overrides(Some(1_500), None);
+        let th = k.limits.thresholds();
+        assert_eq!((th.swr.unwrap().s1_x1000, th.swr.unwrap().s2_x1000, th.pa_temp.unwrap().t_mc[2]), (1_500, 1_500, 70_000));
+        // A looser value never loosens the row.
+        k.set_limit_overrides(Some(9_000), Some(90_000));
+        let th = k.limits.thresholds();
+        assert_eq!((th.swr.unwrap().s2_x1000, th.pa_temp.unwrap().t_mc[2]), (3_000, 70_000));
+        // Kept over a session end; without rows nothing to tighten.
+        k.set_limit_overrides(Some(2_500), None);
+        k.session_end();
+        assert_eq!(k.limits.thresholds().swr.unwrap().s2_x1000, 2_500);
+        let (_tx, mut k, _rf) = path();
+        k.set_limit_overrides(Some(2_500), Some(65_000));
+        assert_eq!((k.limits.thresholds().swr, k.limits.thresholds().pa_temp), (None, None));
     }
 
     #[test]
