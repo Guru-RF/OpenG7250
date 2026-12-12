@@ -258,11 +258,66 @@ def valid_arm_halves(ctx: Ctx):
         h.stop()
 
 
+def relay_moves(events: list[dict], after: int = 0) -> list[int]:
+    """The t_us of every band relay move from after on: the model's "relay" entries or the emulator's raw "relay_word"
+    (chain A bits 0-6, the TX low-pass bank, at each latch that changes them; emu 8 Dec)."""
+    from .t_m3_rfpath import RELAY_MOVES
+    return [e["t_us"] for e in events if e.get("kind") in RELAY_MOVES and e.get("t_us", 0) >= after]
+
+
+def keyed_rows_path(ctx, label: str):
+    """The keyed relay rows need rf.log and an image that keys (tx_path); else a Skip naming the emu-keys build."""
+    ctx.need("rf.log")
+    with Host(ctx.net) as h:
+        keys = tx_path(ctx, h)
+        h.stop()
+    if not keys:
+        raise Skip(label + ": " + EMU_KEYS + LOCKED)
+
+
 @test("T-A3-70")
 def t_a3_e02(ctx: Ctx):
-    """A3.1b: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another tx_band entry the relays
-    switch and settle before SEND (hw.trace and hw.observe times). Every half moves a relay or asserts SEND."""
-    raise Skip("the band relays following DDC0, and their switch and settle before SEND: " + EMU_KEYS)
+    """A3.1b on an image that keys (rf.log: the emulator's relay_word and key, the model's relay and key): unkeyed, a
+    DDC0 change to another band moves the band relays (they follow DDC0); with DDC0 at 7.1 MHz, a PTT edge with DUC0
+    at 14.2 MHz (another tx_band entry) moves the relays first and keys no earlier than t_settle after the last move
+    (relays switched and settled before SEND), and after the unkey they follow DDC0 again."""
+    from .t_m3_rfpath import F7, F14, TOL_US, Path, mark, t_settle_us
+    keyed_rows_path(ctx, "the band relays following DDC0, and their switch and settle before SEND")
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F7, duc=F7)
+        try:
+            t0 = mark(ctx)
+            p.o.set(ddc0_hz=F14)
+            p.o.idle(0.15)
+            ctx.check("unkeyed, DDC0 7.1 -> 14.2 MHz: the band relays move (they follow DDC0)",
+                      bool(relay_moves(p.events(), t0)), f"{p.events()[-4:]}")
+            p.o.set(ddc0_hz=F7)
+            p.o.idle(0.15)
+            t1 = mark(ctx)
+            p.o.set(duc0_hz=F14, ptt=True)
+            p.o.idle(0.15)
+            ev = p.events()
+            key = p.at("key", 1, t1)
+            moves = [t for t in relay_moves(ev, t1) if key is None or t <= key]
+            ctx.check("a PTT edge with DUC0 on another tx_band entry: the relays move before SEND", bool(moves) and
+                      key is not None, f"relay moves {moves[:4]}, key {key}")
+            if moves and key is not None:
+                ctx.check("and SEND no earlier than t_settle after the last relay move", key - moves[-1] >= t_settle_us(ctx)
+                          - TOL_US, f"{(key - moves[-1]) / 1000:.1f} ms, t_settle {t_settle_us(ctx) / 1000:.0f} ms")
+            p.o.set(ptt=False)
+            p.o.idle(0.2)
+            t2 = mark(ctx)
+            p.o.set(ddc0_hz=F14)
+            p.o.idle(0.15)
+            p.o.set(ddc0_hz=F7)
+            p.o.idle(0.15)
+            ctx.check("after the unkey the relays follow DDC0 again", bool(relay_moves(p.events(), t2)),
+                      f"{p.events()[-4:]}")
+        finally:
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            p.stop()
+            h.stop()
 
 
 DRIVE_CH = 1  # the PA drive DAC channel (A3.4; B10.8: the drive by DAC channel 1 is the build's choice, 0086)
@@ -631,11 +686,73 @@ def t_a3_e07(ctx: Ctx):
             h.stop()
 
 
+BANDS_HZ = (3.6e6, 7.1e6, 10.12e6, 14.2e6, 18.1e6, 21.2e6, 24.94e6, 28.5e6)  # one frequency in each tx_band entry
+RETUNES = 1000  # the row's count; params retunes for a shorter run (noted)
+
+
+def band_change_order(events: list[dict], t_rf_off: int, t_settle: int, tol: int) -> tuple[list[str], int]:
+    """Over rf.log in its order: no band relay move while SEND is asserted (key 1); every key release followed by a
+    relay move has the move no earlier than t_rf_off after it, and the next key no earlier than t_settle after the
+    last move before it. (the problems, the number of band changes seen)."""
+    from .t_m3_rfpath import RELAY_MOVES
+    bad, keyed, off, last_move, changes = [], False, None, None, 0
+    for e in events:
+        k, t = e.get("kind"), e.get("t_us", 0)
+        if k == "key":
+            if e.get("value") == 1:
+                if last_move is not None and off is not None and last_move >= off and t - last_move < t_settle - tol:
+                    bad.append(f"{t}: SEND {(t - last_move) / 1000:.1f} ms after the last relay move (t_settle)")
+                keyed, off, last_move = True, None, None
+            else:
+                keyed, off = False, t
+        elif k in RELAY_MOVES:
+            if keyed:
+                bad.append(f"{t}: a relay move while SEND is asserted")
+            elif off is not None:
+                if last_move is None or last_move < off:
+                    changes += 1
+                    if t - off < t_rf_off - tol:
+                        bad.append(f"{t}: a relay move {(t - off) / 1000:.1f} ms after SEND released (t_rf_off)")
+                last_move = t
+    return bad, changes
+
+
 @test("T-A3-76")
 def t_a3_e08(ctx: Ctx):
-    """A3.9a: over a band change SEND released, t_rf_off (P-RF-3, simulated), the relays, t_settle (P-RF-2,
-    simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes. Every half needs a key."""
-    raise Skip("the relay switching sequence over a band change, 1000 random retunes: " + EMU_KEYS)
+    """A3.9a on an image that keys (rf.log): over a band change SEND released, t_rf_off (P-RF-3, simulated), the
+    relays, t_settle (P-RF-2, simulated), then SEND; no relay move while SEND is asserted; over 1000 random retunes,
+    each a DUC0 change to another tx_band entry with the PTT released and a new edge (A3.9a item 3's bounded wait)."""
+    import random
+    from .t_m3_rfpath import F14, TOL_US, Path, t_rf_off_us, t_settle_us
+    keyed_rows_path(ctx, "the relay switching sequence over a band change, 1000 random retunes")
+    n = int(ctx.params.get("retunes", RETUNES))
+    if n < RETUNES:
+        ctx.notes.append(f"{n} retunes (params retunes), not the row's {RETUNES}")
+    rnd = random.Random(76)
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14)
+        try:
+            f = F14
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            for _ in range(n):
+                f = rnd.choice([b for b in BANDS_HZ if b != f])
+                p.o.set(ptt=False, duc0_hz=f)
+                radio_wait(ctx, 0.002, every=0.001)
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            bad, changes = band_change_order(p.events(), t_rf_off_us(ctx), t_settle_us(ctx), TOL_US)
+        finally:
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            p.stop()
+            h.stop()
+    ctx.check(f"{n} random band changes: band relay moves seen after the key release", changes >= n * 0.9,
+              f"{changes} band changes in rf.log")
+    ctx.check("SEND released, t_rf_off, the relays, t_settle, SEND; no relay move while SEND is asserted", not bad,
+              f"{len(bad)} problems: {bad[:5]}")
 
 
 @test("T-A3-77")  # the unkeyed half is judged now: a pass with the keyed half (M4) as a part

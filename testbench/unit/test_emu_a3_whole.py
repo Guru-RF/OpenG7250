@@ -310,5 +310,35 @@ class T_A3_77_Keyed(unittest.TestCase):
         self.assertFalse(self.go(950).checks[1]["ok"])
 
 
+class T_A3_76_Order(unittest.TestCase):
+    """band_change_order over rf.log (t_rf_off 30 ms, t_settle 20 ms, 2 ms tolerance)."""
+    K = lambda t, v: dict(t_us=t, kind="key", value=v)
+    R = lambda t: dict(t_us=t, kind="relay_word", value=t % 128)
+
+    def judge(self, ev):
+        return t_emu_a3.band_change_order(ev, 30_000, 20_000, 2_000)
+
+    def test_a_clean_change(self):
+        K, R = T_A3_76_Order.K, T_A3_76_Order.R
+        ev = [K(0, 1), K(100_000, 0), R(131_000), K(152_000, 1), K(300_000, 0), R(330_000), R(331_000), K(352_000, 1)]
+        self.assertEqual(self.judge(ev), ([], 2))
+
+    def test_a_relay_move_while_keyed(self):
+        K, R = T_A3_76_Order.K, T_A3_76_Order.R
+        bad, _ = self.judge([K(0, 1), R(50_000), K(100_000, 0)])
+        self.assertTrue(any("while SEND is asserted" in b for b in bad))
+
+    def test_a_move_before_t_rf_off_and_a_key_before_t_settle(self):
+        K, R = T_A3_76_Order.K, T_A3_76_Order.R
+        bad, _ = self.judge([K(0, 1), K(100_000, 0), R(110_000), K(115_000, 1)])
+        self.assertEqual(len(bad), 2, bad)
+
+
+class T_A3_70_Relays(unittest.TestCase):
+    def test_relay_moves_both_kinds(self):
+        ev = [dict(t_us=5, kind="relay", value=3), dict(t_us=9, kind="relay_word", value=7), dict(t_us=9, kind="key", value=1)]
+        self.assertEqual(t_emu_a3.relay_moves(ev, 6), [9])
+
+
 if __name__ == "__main__":
     unittest.main()

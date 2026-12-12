@@ -19,8 +19,11 @@ class Reasons(unittest.TestCase):
         return str(e.exception)
 
     def test_the_keyed_only_a3_rows(self):
-        for tid in ("T-A3-70", "T-A3-76"):
-            self.assertIn("emu-keys build", self.skip_reason(tid, self.ctx()), tid)
+        # T-A3-70 and -76 written for the emu-keys path (12 Dec): off an image that keys, the reason names the build
+        host = mock.MagicMock()
+        with mock.patch.object(A, "Host", lambda net: host), mock.patch.object(A, "tx_path", lambda c, h: False):
+            for tid in ("T-A3-70", "T-A3-76"):
+                self.assertIn("emu-keys build", self.skip_reason(tid, self.ctx(["rf.log"])), tid)
 
     def test_t_a3_79_and_80_on_an_image_that_does_not_key(self):
         host = mock.MagicMock()
