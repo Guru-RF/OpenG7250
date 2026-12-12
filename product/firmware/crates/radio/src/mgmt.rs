@@ -194,9 +194,25 @@ pub const LOAD_NAMES: [&[u8]; 10] = [
 ];
 
 /// The console's load line: every step maximum ([`STEP_NAMES`]) and every per-second load
-/// ([`LOAD_NAMES`]) as `name=value`, after "load". The net task prints it once at start and every
-/// 60 s; these values were in `GET_STATS` up to fw/v2-m1 d1b59d7d.
+/// ([`LOAD_NAMES`]) as `name=value`, after "load". The net task prints it once at start, then
+/// every [`LOAD_REPORT_MS`], every [`LOAD_REPORT_STREAMING_MS`] while DDC0 streams
+/// ([`load_report_due`]); these values were in `GET_STATS` up to fw/v2-m1 d1b59d7d.
 pub struct LoadReport<'a>(pub &'a Stats);
+
+/// The load line's period, ms, while DDC0 does not stream.
+pub const LOAD_REPORT_MS: u64 = 60_000;
+
+/// The load line's period while DDC0 streams, ms: short enough that a trial stream of 15 s shows
+/// the net task's busy time (busy_net_us_ps) on the console (openg7250, 12 Dec).
+pub const LOAD_REPORT_STREAMING_MS: u64 = 10_000;
+
+/// Whether the load line is due at `now_ms`: at once when none was printed yet (`last_ms`
+/// None), then one period after the last, the streaming period while DDC0 streams. The period is
+/// taken at each check, so a stream that starts within a 60 s period gets its line within 10 s.
+pub fn load_report_due(last_ms: Option<u64>, now_ms: u64, streaming: bool) -> bool {
+    let period = if streaming { LOAD_REPORT_STREAMING_MS } else { LOAD_REPORT_MS };
+    last_ms.is_none_or(|t| now_ms >= t.saturating_add(period))
+}
 
 impl core::fmt::Display for LoadReport<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

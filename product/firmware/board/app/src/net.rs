@@ -240,8 +240,6 @@ const _: () = assert!(g7250_radio::session::RX_BUF == 1444);
 const BUF_RX_KIB: [u8; 8] = g7250_proto::sockets::RX_KB;
 const BUF_TX_KIB: [u8; 8] = g7250_proto::sockets::TX_KB;
 const SOCK_MGMT: u8 = crate::p2::S7251;
-/// The console's load line (`g7250_radio::mgmt::LoadReport`): every 60 s, and once at start.
-const LOAD_REPORT_MS: u64 = 60_000;
 
 /// SPI device over the HAL bus with a GPIO chip select.
 ///
@@ -1193,7 +1191,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // and the High Priority packets read (GET_STATS hp_rx; 0058).
     let mut steps = [0u64; g7250_radio::mgmt::STEPS];
     // When the console's load line is next due (0: at the first idle pass, so once at start).
-    let mut next_load_ms: u64 = 0;
+    let mut last_load_ms: Option<u64> = None;
     let mut hp_rx: u64 = 0;
     // Unprobed link-local claims already written to the log.
     let mut unprobed_logged: u32 = 0;
@@ -1517,11 +1515,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 steps[9] = p2.max_events_us;
                 steps[10] = p2.max_send_us;
                 server.stats.steps = steps;
-                // The step maxima and the per-second loads, on the console once at start and every
-                // 60 s (no longer in GET_STATS, which had no room for them; openg7250, 10 Dec).
+                // The step maxima and the per-second loads, on the console once at start, then
+                // every 60 s, every 10 s while DDC0 streams (no longer in GET_STATS, which had no
+                // room for them; openg7250, 10 and 12 Dec; mgmt::load_report_due).
                 let now_load = Instant::now().as_millis();
-                if now_load >= next_load_ms {
-                    next_load_ms = now_load + LOAD_REPORT_MS;
+                if g7250_radio::mgmt::load_report_due(last_load_ms, now_load, crate::rx::on()) {
+                    last_load_ms = Some(now_load);
                     println!("net: {}", g7250_radio::mgmt::LoadReport(&server.stats));
                 }
                 if unprobed != unprobed_logged {
