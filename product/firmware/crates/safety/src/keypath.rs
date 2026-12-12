@@ -1684,6 +1684,7 @@ mod tests {
         k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
         k.on_duc_specific(&duc(BREAK_IN | CW, 20, 100));
         assert!(!k.duc().break_in, "deferred while keyed");
+        assert!(!k.duc().cw_select, "bit [1] deferred too (T-B10-36 (4))");
         k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
         assert!(k.duc().break_in && k.duc().cw_select);
         // EER set: the next PTT edge is refused and not latched.
