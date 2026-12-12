@@ -225,8 +225,9 @@ pub struct Ch394<S> {
     /// This assumes the chip never writes Sn_DIPR or Sn_DPORT itself in UDP mode (on a receive,
     /// on ARP; fw-m2's H1 on ba4165fa). It is not proven: HIS 40 (his/next 447ddb9e) is silent on
     /// it, and what it cites puts a received datagram's source into the receive buffer's header
-    /// and an ARP result into Sn_DMAC, neither into Sn_DIPR or Sn_DPORT. It is open as a HIS 90
-    /// row. If the chip did write them, a datagram could go to the address it wrote. Only `write_dest` names the two registers (a layout guard
+    /// and an ARP result into Sn_DMAC, neither into Sn_DIPR or Sn_DPORT. It is open as HIS-21
+    /// (his/next 40d38eb1). If the chip did write them, a datagram could go to the address it
+    /// wrote. Only `write_dest` names the two registers (a layout guard
     /// in crates/layout/tests/forbidden.rs).
     dest: [Option<([u8; 4], u16)>; SOCKETS as usize],
 }

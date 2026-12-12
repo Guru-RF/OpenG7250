@@ -1849,23 +1849,46 @@ fn the_sensor_conversion_never_runs_with_interrupts_masked_so_the_drdy_service_i
 
 #[test]
 fn only_write_dest_names_the_ch394_destination_registers_so_its_cache_sees_every_write() {
-    // fw-m2's N1 on ba4165fa: Ch394's destination cache (dest) is right only if every write of
-    // Sn_DIPR and Sn_DPORT goes through write_dest. Code lines naming sock::DIPR or sock::DPORT:
-    // exactly one each, both inside write_dest in crates/ch394/src/lib.rs.
-    let mut found = Vec::new();
-    for (f, code) in code_lines() {
-        for name in ["sock::DIPR", "sock::DPORT"] {
-            if code.contains(name) {
-                found.push((f.clone(), name, code.clone()));
-            }
-        }
-    }
-    assert_eq!(found.len(), 2, "one line each: {found:?}");
+    // fw-m2's N1 and G1 on ba4165fa and 151cae17: Ch394's destination cache (dest) is right only if
+    // every write of Sn_DIPR and Sn_DPORT goes through write_dest. In the driver's code lines:
+    // - the names DIPR and DPORT, as whole words, only on their const lines and inside write_dest;
+    // - the addresses as literals (0x000C, 0x0010) only on those const lines;
+    // - no socket register access by a literal address at all (`sock_reg(..), 0x..`).
     let lib = std::fs::read_to_string(firmware_root().join("crates/ch394/src/lib.rs")).unwrap();
     let start = lib.find("fn write_dest(").expect("write_dest");
     let body = &lib[start..start + lib[start..].find("\n    }\n").expect("the end of write_dest")];
-    for (f, name, _) in &found {
-        assert!(f.ends_with("crates/ch394/src/lib.rs"), "{name} named outside the driver: {}", f.display());
-        assert!(body.contains(name), "{name} named outside write_dest");
+    let word = |code: &str, w: &str| {
+        code.match_indices(w).any(|(i, _)| {
+            let before = code[..i].chars().next_back().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            let after = code[i + w.len()..].chars().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            before && after
+        })
+    };
+    let (mut in_body, mut consts) = (0, 0);
+    for (f, code) in code_lines() {
+        if !f.to_string_lossy().contains("crates/ch394/src/") {
+            continue;
+        }
+        let is_const = code.contains("pub const DIPR: u16") || code.contains("pub const DPORT: u16");
+        consts += is_const as usize;
+        for w in ["DIPR", "DPORT"] {
+            if word(&code, w) && !is_const {
+                assert!(body.contains(code.trim()), "{w} named outside write_dest: {code}");
+                in_body += 1;
+            }
+        }
+        let lower = code.to_ascii_lowercase();
+        if !is_const {
+            assert!(!lower.contains("0x000c") && !lower.contains("0x0010"), "a destination register by its address: {code}");
+        }
+        if let Some(i) = code.find("sock_reg(") {
+            let rest = &code[i..];
+            if let Some(j) = rest.find("), ") {
+                let arg = rest[j + 3..].trim_start();
+                assert!(!arg.starts_with("0x") && !arg.starts_with(|c: char| c.is_ascii_digit()), "a socket register by a literal address: {code}");
+            }
+        }
     }
+    assert_eq!(consts, 2, "the two const lines");
+    assert_eq!(in_body, 2, "one use each, in write_dest");
 }
