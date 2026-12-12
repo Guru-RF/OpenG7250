@@ -1812,12 +1812,18 @@ fn the_crest_factors_per_sample_work_runs_outside_the_duc_fifos_critical_section
     // held off, B11.7); the FIFO's consume_into only adds each packet's stored max and sum.
     let fifo = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/duc_fifo.rs")).unwrap());
     let consume = fn_body(&fifo, "pubfnconsume_into(");
-    // (The existing scan for the last non-zero sample stays: it stops at the first one from the
-    // end, one sample on a real signal.)
-    for w in ["iq_power", "packet_power", "as_chunks"] {
+    // The last non-zero sample comes from the packet's power too (fw-m2's C1-a): no scan.
+    for w in ["iq_power", "packet_power", "as_chunks", ".chunks(", "rposition"] {
         assert!(!consume.contains(w), "consume_into works per sample: {w}");
     }
     let p2 = board_code("app/src/p2.rs");
     assert!(p2.contains("letpower=g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));let_=duc(|f|f.push_with(p,now,power));"), "the board takes the power before the lock");
     assert!(!p2.contains("f.push(p"), "no push that would take it inside the lock");
+    // fw-m2's C1-b: the window (fwd, its 100-bin walk) under a thread-mode lock, never a critical
+    // section, and walked only while keyed.
+    let tel = board_code("app/src/telemetry.rs");
+    assert!(tel.contains("staticFWD_WIN:embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex,"), "FWD_WIN behind a thread-mode lock");
+    let get = fn_body(&tel, "pubfnfwd_window<R>(");
+    assert!(get.contains("FWD_WIN.lock(") && !get.contains("free("), "{get}");
+    assert!(fn_body(&tel, "pubfnlimits_step(").contains("ifkeyed{w.window(now)}else{None}"), "the walk only while keyed");
 }

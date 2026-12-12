@@ -238,13 +238,16 @@ pub fn set_p_sen_6(p: Option<g7250_radio::telemetry::PSen6>) {
 /// g7250_radio::fwd_window, host-tested): the DUC's samples (p2.rs's DUC pass), the keyer's or the
 /// tune carrier's constant envelope, and the coupler's readings (here). In DTCM, out of the AXI
 /// RAM of the stack: all-zero is its empty state, and main zeroes the section at start
-/// (rx::clear_dtcm).
+/// (rx::clear_dtcm). A thread-mode lock, not a critical section: every user is in the net task
+/// (the DUC pass, limits_step, the key's start), and the window's walk over its 100 bins must not
+/// hold off the DRDY interrupt (fw-m2's C1-b on 7b9b77bd; B11.7).
 #[unsafe(link_section = ".dtcm")]
-static FWD_WIN: Mutex<core::cell::RefCell<g7250_radio::fwd_window::FwdWindows>> = Mutex::new(core::cell::RefCell::new(g7250_radio::fwd_window::FwdWindows::new()));
+static FWD_WIN: embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, core::cell::RefCell<g7250_radio::fwd_window::FwdWindows>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(g7250_radio::fwd_window::FwdWindows::new()));
 
-/// `f` on the forward-power window.
+/// `f` on the forward-power window (the net task only).
 pub fn fwd_window<R>(f: impl FnOnce(&mut g7250_radio::fwd_window::FwdWindows) -> R) -> R {
-    free(|cs| f(&mut FWD_WIN.borrow(cs).borrow_mut()))
+    FWD_WIN.lock(|w| f(&mut w.borrow_mut()))
 }
 
 /// One step of the sensors: the latest ADC1 reading through the P-SEN-1 laws ([`CAL`]) into the
@@ -263,11 +266,13 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
     let (mut s, regs) = free(|cs| g7250_radio::telemetry::limits_input(raw.as_ref(), CAL.borrow(cs).borrow().as_ref(), P6.borrow(cs).borrow().as_ref(), band, now));
     // The coupler's reading into the 100 ms window, and the window into the sample (A3.4c); the
     // forward-power row acts on it only while keyed and once its thresholds are set.
+    // The window only while keyed (the row judges only keyed samples): no walk over its bins in RX.
+    let keyed = key.keyed().is_some();
     s.fwd_window = fwd_window(|w| {
         if let Some(mw) = s.fwd_mw {
             w.fwd(now, mw);
         }
-        w.window(now)
+        if keyed { w.window(now) } else { None }
     });
     let r = key.on_sample(s, iq_silent, tx, rf);
     match r.fault {

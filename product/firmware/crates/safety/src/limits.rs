@@ -379,7 +379,9 @@ impl Limits {
     /// `TX_STATE` bit 2: a `REDUCE` is active (a fixed cap, or the drive lowered by forward power
     /// or supply voltage).
     pub fn reduce_active(&self) -> bool {
-        self.swr_capped || self.temp_capped || self.fwd_reduce_at.is_some() || self.limiting & (1 << id::SUPPLY_VOLTAGE) != 0
+        // Forward power's REDUCE is reported from its first window over to the next request, also
+        // after a window back inside has ended its run (spec 6c5f83f1).
+        self.swr_capped || self.temp_capped || self.limiting & (1 << id::FWD_POWER | 1 << id::SUPPLY_VOLTAGE) != 0
     }
 
     /// `LIMIT_INHIBIT` (Table B8-2); non-zero: no key (`TX_STATE` bit 5).
@@ -564,7 +566,11 @@ impl Limits {
 
     /// Whether a TX request may key, for the forward-power row (A3.1a, A3.4c): on a radio without
     /// a PEP detector (mean only), a TX path whose RF the firmware does not feed to the DUC has no
-    /// PEP estimate and MUST NOT key; the key refuses it. True while the row is pending.
+    /// PEP estimate and MUST NOT key; the key refuses it. True while the row is pending: a release
+    /// cannot key then (NOT_CALIBRATED: P-PWR-2 and P-PWR-3 are in the freeze rule), and a
+    /// measurement build keys under the flag without the row as 0105 item 5 says (a limit that
+    /// cannot be judged is not available; the power cap stays at 5 W, the drive cap of item 4 at
+    /// most 25 at the first setting) (fw-m2's (3) on 7b9b77bd).
     pub fn may_key(&self, has_estimate: bool) -> bool {
         !matches!(self.th.fwd, Some(FwdLimits { detector: Detector::MeanOnly, .. })) || has_estimate
     }
@@ -615,6 +621,10 @@ impl Limits {
             }
         };
         if !Self::fwd_over(&f, &w, s.fwd_limit_mw, class) {
+            // A window back inside ends this REDUCE's run: a later excursion in the same
+            // transmission is a new REDUCE with its own 200 ms before UNKEY (spec 6c5f83f1; fw-m2's
+            // R1). The reported REDUCE (`limiting`, TX_STATE bit 2) holds to the next request.
+            self.fwd_reduce_at = None;
             return;
         }
         // Over a bound: lower the drive while over (closed loop).
@@ -1037,6 +1047,34 @@ mod tests {
         assert_eq!(l.limit_status(), 1 << id::FWD_POWER, "REDUCE reported to the next request");
         l.new_request();
         assert_eq!(l.limit_status(), 0);
+    }
+
+    #[test]
+    fn a_second_excursion_in_one_transmission_is_a_new_reduce_with_its_own_200_ms_r1() {
+        // Spec 6c5f83f1 (fw-m2's R1): "still over" means no window back inside since that REDUCE.
+        let mut l = fwd(Detector::Pep);
+        let over = |t| win(t, FwdWindow { mean_mw: 50_000, pep_mw: Some(120_000), ..Default::default() }, 100_000, ModeClass::Ssb);
+        let ok = |t| win(t, FwdWindow { mean_mw: 40_000, pep_mw: Some(90_000), ..Default::default() }, 100_000, ModeClass::Ssb);
+        // First excursion at 1 000, back inside at 1 150: its run ends, no unkey.
+        assert_eq!(l.step(&over(1_000)).lower_drive, F);
+        assert_eq!(l.step(&ok(1_150)).unkey, None);
+        assert!(l.reduce_active(), "the reported REDUCE holds to the next request");
+        assert_eq!(l.limit_status(), 1 << id::FWD_POWER);
+        // Second excursion 5 s later: a new REDUCE, not an unkey at once.
+        let o = l.step(&over(6_150));
+        assert_eq!((o.lower_drive, o.unkey), (F, None), "a new REDUCE");
+        assert_eq!(l.step(&over(6_349)).unkey, None, "199 ms of its own");
+        assert_eq!(l.step(&over(6_350)).unkey, Some(id::FWD_POWER), "200 ms after this REDUCE");
+        // A window back inside, even briefly, ends the run before the bound.
+        let mut l = fwd(Detector::Pep);
+        l.step(&over(0));
+        l.step(&ok(150));
+        l.step(&over(160));
+        assert_eq!(l.step(&over(359)).unkey, None, "199 ms after the new REDUCE at 160");
+        assert_eq!(l.step(&over(360)).unkey, Some(id::FWD_POWER));
+        assert!(l.reduce_active());
+        l.new_request();
+        assert!(!l.reduce_active());
     }
 
     #[test]

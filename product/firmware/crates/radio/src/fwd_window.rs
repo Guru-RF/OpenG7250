@@ -52,6 +52,10 @@ pub struct FwdWindows {
     bins: [Bin; BINS],
     /// The last millisecond a constant envelope was fed up to ([`FwdWindows::constant`]).
     const_ms: u64,
+    /// The key in force started at this millisecond ([`FwdWindows::keyed_at`]): the window never
+    /// reaches back before it, so readings from before the key (about 0 W) never dilute a keyed
+    /// window (fw-m2's W1 on e0042a37). 0 before the first key.
+    key_ms: u64,
 }
 
 impl Default for FwdWindows {
@@ -68,23 +72,78 @@ pub fn iq_power(s: &[u8]) -> u64 {
     (i * i + q * q) as u64
 }
 
-/// The largest I² + Q² of a DUC packet's samples and their sum ([`iq_power`] over a payload of
-/// 6-byte samples). The board takes it when the packet arrives, before the DUC FIFO's lock, so the
-/// per-sample work runs with interrupts enabled (DRDY, B11.7); the FIFO keeps it with the packet.
-pub fn packet_power(payload: &[u8]) -> (u64, u64) {
-    let (mut max, mut sum) = (0u64, 0u64);
-    for smp in payload.as_chunks::<6>().0 {
-        let p = iq_power(smp);
-        max = max.max(p);
-        sum = sum.saturating_add(p);
+/// Samples of a DUC packet (B10.7).
+pub const PACKET_SAMPLES: usize = crate::duc_fifo::PACKET_SAMPLES as usize;
+/// The packet's power is kept per segment of this many samples. The DUC takes 192 samples a
+/// millisecond and a packet holds 240: both multiples of 48, so every run the DUC pass hands
+/// the window (a millisecond's part of a packet) is whole segments, and its sum exact (fw-m2's
+/// S1 on 7b9b77bd: a share in proportion could put the mean high and CF low at the window's
+/// edges).
+pub const SEGMENT: usize = 48;
+pub const SEGMENTS: usize = PACKET_SAMPLES / SEGMENT;
+const _: () = assert!(PACKET_SAMPLES.is_multiple_of(SEGMENT) && (crate::duc_fifo::SAMPLES_PER_MS as usize).is_multiple_of(SEGMENT));
+
+/// A DUC packet's power, taken when it arrives, before the DUC FIFO's lock, so the per-sample work
+/// runs with interrupts enabled (DRDY, B11.7); the FIFO keeps it with the packet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PacketPower {
+    /// The packet's largest I² + Q².
+    pub max: u64,
+    /// The sum of I² + Q² of each segment.
+    pub sum: [u64; SEGMENTS],
+    /// Each segment's last non-zero sample, its index in the segment + 1; 0: all zero (the FIFO's
+    /// `last_nonzero_ms`, fw-m2's C1-a: no scan of the samples under the lock).
+    pub last_nz: [u8; SEGMENTS],
+}
+
+/// [`PacketPower`] of a payload of 6-byte samples ([`iq_power`]).
+pub fn packet_power(payload: &[u8]) -> PacketPower {
+    let mut p = PacketPower::default();
+    for (i, smp) in payload.as_chunks::<6>().0.iter().take(PACKET_SAMPLES).enumerate() {
+        let w = iq_power(smp);
+        let seg = i / SEGMENT;
+        p.max = p.max.max(w);
+        p.sum[seg] = p.sum[seg].saturating_add(w);
+        if smp.iter().any(|&b| b != 0) {
+            p.last_nz[seg] = (i % SEGMENT + 1) as u8;
+        }
     }
-    (max, sum)
+    p
+}
+
+impl PacketPower {
+    /// Samples `lo..hi` of the packet: the largest power (the packet's, never below theirs), the
+    /// sum of the segments wholly inside (exact on segment bounds, which every run of the DUC
+    /// pass has; below the true sum otherwise: the mean low, CF high, the safe side), and the
+    /// last non-zero sample in them (a segment only partly inside with its last non-zero sample
+    /// after `hi` counts as non-zero up to `hi - 1`: RF taken as commanded the longer, the safe
+    /// side for "RF while not keyed").
+    pub fn range(&self, lo: usize, hi: usize) -> (u64, u64, Option<usize>) {
+        let hi = hi.min(PACKET_SAMPLES);
+        if lo >= hi {
+            return (0, 0, None);
+        }
+        // The segments wholly inside (none when lo and hi fall in one segment).
+        let (a, b) = (lo.div_ceil(SEGMENT), hi / SEGMENT);
+        let sum = if a < b { self.sum[a..b].iter().fold(0u64, |acc, &x| acc.saturating_add(x)) } else { 0 };
+        let mut nz = None;
+        for s in (lo / SEGMENT..hi.div_ceil(SEGMENT)).rev() {
+            if self.last_nz[s] != 0 {
+                let i = s * SEGMENT + self.last_nz[s] as usize - 1;
+                if i >= lo {
+                    nz = Some(i.min(hi - 1));
+                }
+                break;
+            }
+        }
+        (self.max, sum, nz)
+    }
 }
 
 impl FwdWindows {
     pub const fn new() -> Self {
         const Z: Bin = Bin { ms: 0, max: 0, sum: 0, n: 0, fwd_n: 0, fwd_sum: 0, fwd_max: 0, fwd_amp_sum: 0 };
-        Self { bins: [Z; BINS], const_ms: 0 }
+        Self { bins: [Z; BINS], const_ms: 0, key_ms: 0 }
     }
 
     fn bin(&mut self, ms: u64) -> &mut Bin {
@@ -136,9 +195,11 @@ impl FwdWindows {
         self.const_ms = self.const_ms.max(now);
     }
 
-    /// A key: the constant envelope starts at `now` (nothing fed for the time before).
+    /// A key at `now`: the window starts here (nothing from before the key counts), and so does
+    /// the constant envelope.
     pub fn keyed_at(&mut self, now: u64) {
         self.const_ms = now.saturating_sub(1);
+        self.key_ms = now;
     }
 
     /// One forward-power reading of the coupler at `ms`, mW.
@@ -154,7 +215,8 @@ impl FwdWindows {
     /// reading in it. The crest factor ×1000 is `None` without a sample fed to the DUC in it (a
     /// path with no estimate) and 0 when every sample was 0 (no RF).
     pub fn window(&self, now: u64) -> Option<FwdWindow> {
-        let first = (now + 1).saturating_sub(WINDOW_MS);
+        // The last 100 ms, never before the key in force (W1).
+        let first = (now + 1).saturating_sub(WINDOW_MS).max(self.key_ms);
         let (mut max, mut sum, mut n, mut fwd_n, mut fwd_sum) = (0u64, 0u64, 0u64, 0u64, 0u64);
         let (mut fwd_max, mut amp_sum) = (0u32, 0u64);
         for b in self.bins.iter().filter(|b| (first..=now).contains(&b.ms)) {
@@ -199,14 +261,55 @@ mod tests {
     }
 
     #[test]
-    fn a_packets_power_is_its_largest_sample_and_the_sum_of_all() {
-        let mut p = std::vec::Vec::new();
-        for (i, q) in [(3, 4), (-6, 8), (0, 0), (1, 0)] {
-            p.extend_from_slice(&iq(i, q));
+    fn a_packets_power_is_kept_per_48_sample_segment_with_its_last_non_zero_sample() {
+        // 240 samples: segment 0 holds (3, 4) at 0 and (-6, 8) at 47; segment 2 (1, 0) at 100;
+        // the rest zero.
+        let mut p = std::vec![0u8; 240 * 6];
+        p[0..6].copy_from_slice(&iq(3, 4));
+        p[47 * 6..48 * 6].copy_from_slice(&iq(-6, 8));
+        p[100 * 6..101 * 6].copy_from_slice(&iq(1, 0));
+        let w = packet_power(&p);
+        assert_eq!((w.max, w.sum, w.last_nz), (100, [125, 0, 1, 0, 0], [48, 0, 5, 0, 0]));
+        // Whole segments: exact sums and the last non-zero sample.
+        assert_eq!(w.range(0, 240), (100, 126, Some(100)));
+        assert_eq!(w.range(0, 48), (100, 125, Some(47)));
+        assert_eq!(w.range(48, 96), (100, 0, None));
+        assert_eq!(w.range(96, 240), (100, 1, Some(100)));
+        assert_eq!(w.range(144, 240), (100, 0, None));
+        // Off segment bounds (never on the DUC pass): the sum of the whole segments only (a lower
+        // bound), the last non-zero sample of a partly covered segment up to the range's end.
+        assert_eq!(w.range(10, 60), (100, 0, Some(47)));
+        assert_eq!(w.range(96, 99), (100, 0, Some(98)), "segment 2's non-zero sample at 100 lies after: up to 98");
+        assert_eq!(w.range(101, 144), (100, 0, None), "after segment 2's last non-zero sample");
+        assert_eq!(w.range(5, 5), (0, 0, None));
+        assert_eq!(packet_power(&[]), PacketPower::default());
+    }
+
+    #[test]
+    fn the_window_starts_at_the_key_so_readings_from_before_it_never_dilute_it_w1() {
+        // fw-m2's W1: unkeyed 0 W readings for 80 ms, then a key at 1080 with 3x the bound: the
+        // first keyed window sees only the keyed readings.
+        let mut w = FwdWindows::new();
+        for ms in 1000..1080 {
+            w.fwd(ms, 0);
         }
-        assert_eq!(packet_power(&p), (100, 25 + 100 + 1));
-        assert_eq!(packet_power(&[]), (0, 0));
-        assert_eq!(packet_power(&p[..10]), (25, 25), "a cut last sample is not one");
+        w.keyed_at(1080);
+        w.sample(1080, 400);
+        w.fwd(1080, 150_000);
+        let f = w.window(1080).unwrap();
+        assert_eq!((f.mean_mw, f.pep_mw, f.crest_x1000), (150_000, Some(150_000), Some(1000)));
+        // 20 ms in: still only keyed readings.
+        for ms in 1081..1100 {
+            w.sample(ms, 400);
+            w.fwd(ms, 150_000);
+        }
+        assert_eq!(w.window(1099).unwrap().mean_mw, 150_000);
+        // Without the key the same window would have averaged in the 0 W readings.
+        let mut v = FwdWindows::new();
+        for ms in 1000..1100 {
+            v.fwd(ms, if ms < 1080 { 0 } else { 150_000 });
+        }
+        assert_eq!(v.window(1099).unwrap().mean_mw, 30_000);
     }
 
     #[test]
