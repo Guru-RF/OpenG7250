@@ -95,8 +95,9 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         if !bus.drdy_fired_rearm() {
             return;
         }
-        // Late against the DRDY period: the missed blocks and this one are a loss of their own
-        // count (HIS 80, F4-Q6: what a late read returns is not known; B11.7).
+        // Late against the DRDY edges (ddc::DrdyWatch's grid): after the next edge was due, the
+        // missed blocks and this one are a loss of their own count (HIS 80, F4-Q6: what a late
+        // read returns is not known; B11.7).
         let late = WATCH.on_drdy(embassy_time::Instant::now().as_micros() as u32);
         let mut b = [0u8; MAX_PER_DRDY * SAMPLE_BYTES];
         let b = &mut b[..n * SAMPLE_BYTES];

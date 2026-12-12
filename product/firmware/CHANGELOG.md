@@ -55,6 +55,12 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   services of one run since power-on (ddc::DrdyWatch). Less the DRDY period, it is the most a
   service was held off, by masked interrupts, another interrupt, flash work or the service
   before it (openg7250's go, 11 Dec; emu-ddc0 trial on 92aea5a7). 0 while DDC0 never ran.
+- A DRDY service is late, and counted in `rx_late` and `rx_lost`, only when it comes after the
+  next DRDY edge was due: it is judged against a grid of the edges (the lowest latency seen, the
+  DRDY period measured over 1024 services), no longer against the service before it, which
+  counted a latency spread of half a period as a loss. emu's emu-ddc0 trial on be54bf20 served
+  every DRDY within 31 µs of its edge while the image counted 2114 late services at 192 kS/s
+  and one per packet at 48 kS/s (ddc::DrdyWatch).
 
 - The ADC1 metering inputs read into the High Priority status packet, which is built and tested
   per byte (B9.2, B9.3, Table B9-1; 3714097, 4b65ea1). The status rates of B9.4 (d6c40ad).
