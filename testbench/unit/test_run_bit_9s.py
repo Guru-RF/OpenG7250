@@ -84,5 +84,27 @@ class RunBit9s(unittest.TestCase):
         self.assertEqual(bad, ["100 Mbit/s, no session: the write gets WRITE_STATUS NOT_OWNER (no owner; B8.4)"])
 
 
+class Recomputed9s(unittest.TestCase):
+    """fw-m4's B8-SS-d: back at 100 Mbit/s with no run, after the slow link's 8s, STREAM_STATUS reads 9s again."""
+
+    def go(self, radio):
+        ctx = Ctx({"radio": {"ip": "127.0.0.1"}, "fixtures": []})
+        with mock.patch.object(B, "Host", lambda net: FakeHost(radio)):
+            B.recomputed_9s(ctx)
+        return ctx
+
+    def test_9s_pass(self):
+        ctx = self.go(Radio())
+        self.assertEqual([c["ok"] for c in ctx.checks], [True])
+        self.assertIn("reason order 10, 8, 9", ctx.checks[0]["name"])
+        self.assertTrue(any("reason 10" in n for n in ctx.notes))
+
+    def test_still_8s_fail(self):
+        class Stuck8(Radio):
+            def value(self):
+                return B.ALL_8
+        self.assertEqual([c["ok"] for c in self.go(Stuck8()).checks], [False])
+
+
 if __name__ == "__main__":
     unittest.main()

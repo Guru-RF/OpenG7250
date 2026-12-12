@@ -60,6 +60,12 @@ def names_value(lines: list[str], v: str) -> bool:
     return names_source(lines, v)
 
 
+def names_dhcp(lines: list[str]) -> bool:
+    """After a Set IP 0.0.0.0 the log says DHCP is what is applied (B3.9 "the values applied are logged"; B3.9-m): an
+    entry naming DHCP as a word (fw's text 'Set IP: DHCP selected; ...'; the wording is fw's, the word is judged)."""
+    return any(re.search(r"\bdhcp\b", t, re.I) for t in lines)
+
+
 def names_applied(lines: list[str], addr: str, mask: str, gw: str) -> bool:
     """The values in force after a Set IP are logged (B3.9 "Netmask and gateway after Set IP": "The values applied are
     logged", A1.7; 0039): the address in an entry since the Set IP, and the netmask and the gateway together in an entry
@@ -414,6 +420,8 @@ def t_b3_34(ctx: Ctx):
         lines = log_since(ctx, s, n0)
         ctx.check(f"Set IP 0.0.0.0: logged with its source address {src} (A1.7)", names_source(lines, src),
                   f"{lines[-5:]}")
+        ctx.check("Set IP 0.0.0.0: the log names DHCP as what is applied (B3.9, A1.7; fw-m4's B3.9-m, fw's 'Set IP: DHCP "
+                  "selected; netmask and gateway from the lease')", names_dhcp(lines), f"{lines[-5:]}")
     finally:
         end(ctx, s)
 

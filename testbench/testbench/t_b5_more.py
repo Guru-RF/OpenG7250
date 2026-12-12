@@ -528,7 +528,7 @@ def t_b5_12(ctx: Ctx):
     """On a 10 Mbit/s link no High Priority status is sent; each run request and CAP_REQUEST is answered with
     LINK_STATUS and STREAM_STATUS, at most once per 100 ms; every stream byte of STREAM_STATUS reads 8, also for a
     CAP_REQUEST before any run bit (0110, accepted 5 Dec 2026). First, at 100 Mbit/s, the run-bit-clear 9s
-    (run_bit_9s; fw's proposal B8-SS-d)."""
+    (run_bit_9s; fw's proposal B8-SS-d); last, back at 100 Mbit/s with no session, the 9s recomputed (recomputed_9s)."""
     ctx.need("link.set")
     from . import p2
     if p2.scale() > 1:  # its burst and its answer count are host-timed by design (a quiet-part test)
@@ -573,6 +573,21 @@ def t_b5_12(ctx: Ctx):
             h.stop()
     finally:
         link(ctx, 100)
+    recomputed_9s(ctx)
+
+
+def recomputed_9s(ctx: Ctx) -> None:
+    """fw-m4's B8-SS-d (gap map, 12 Dec): STREAM_STATUS is recomputed at every step with or without a session, in the
+    reason order 10 (update), 8 (slow link), 9 (run clear): back at 100 Mbit/s with no run, after the 8s of the slow
+    link, a write is answered 9 in every byte again. Reason 10 before 8 needs an update during the slow link: a note."""
+    hx = lambda v: None if v is None else f"{v:#010x}"
+    with Host(ctx.net) as h:
+        h.recv(0.15)
+        v, why = ss_write(ctx, h)
+        ctx.eq("back at 100 Mbit/s, no session: STREAM_STATUS recomputed from 8 to 9 in every byte (reason order 10, 8, "
+               "9; Table B8-3; B8-SS-d)", hx(v), hx(ALL_9))
+    ctx.notes.append("B8-SS-d: reason 10 (an update) before 8 (a slow link) not forced here: it needs an update during "
+                     "the 10 Mbit/s link")
 
 
 def h_regs(pairs):

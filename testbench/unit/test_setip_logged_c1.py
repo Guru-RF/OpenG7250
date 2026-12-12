@@ -28,7 +28,23 @@ class NoZeroLog(Radio):
         return r
 
 
+class NoDhcpLog(Radio):
+    """Logs the Set IP 0.0.0.0 with its source, but not that DHCP is selected (B3.9-m)."""
+
+    def setip(self, mac, new, kind, src):
+        r = super().setip(mac, new, kind, src)
+        if new == "0.0.0.0" and self.log:
+            self.log[-1] = self.log[-1].replace("; DHCP selected", "")
+        return r
+
+
 class Pure(unittest.TestCase):
+    def test_names_dhcp(self):
+        f = t_setip.names_dhcp
+        self.assertTrue(f(["Set IP 0.0.0.0 from 192.168.0.20:1", "Set IP: DHCP selected; netmask and gateway from the lease"]))
+        self.assertFalse(f(["Set IP 0.0.0.0 from 192.168.0.20:1"]))
+        self.assertFalse(f(["dhcpx"]), "the word")
+
     def test_names_applied(self):
         f = t_setip.names_applied
         self.assertTrue(f(["Set IP from 1.2.3.4: 10.20.30.40/255.255.255.0 gw none"], "10.20.30.40", "255.255.255.0", "0.0.0.0"))
@@ -63,6 +79,11 @@ class T_B3_34(unittest.TestCase):
     def test_a_radio_that_does_not_log_set_ip_0_fails(self):
         bad = failed(run(t_setip.t_b3_34, NoZeroLog()))
         self.assertIn("Set IP 0.0.0.0: logged with its source address 192.168.73.20 (A1.7)", bad)
+
+    def test_a_radio_that_does_not_log_dhcp_selected_fails(self):
+        bad = failed(run(t_setip.t_b3_34, NoDhcpLog()))
+        self.assertEqual([n for n in bad if "names DHCP" in n and n.startswith("Set IP 0.0.0.0")], bad)
+        self.assertEqual(len(bad), 1)
 
 
 if __name__ == "__main__":
