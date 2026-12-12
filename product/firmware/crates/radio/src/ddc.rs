@@ -115,11 +115,13 @@ impl Packer {
     /// are copied in one block; with the I/Q swap each sample's halves change places; only the
     /// spectral inversion converts Q (fw-m4: the per-sample decode and encode was about 59
     /// instructions a sample, half the net task's time per packet at 192 kS/s). Returns the
-    /// samples taken, and the full packet when 238 are in, with `seq` in bytes 0-3.
+    /// samples taken, and the full packet when 238 are in, with `seq` in bytes 0-3. RxCal::sample
+    /// reads only the flags of `cal` (pinned by a test, so a field it starts to read fails it).
     ///
     /// [`RxCal::sample`]: g7250_safety::rx_frame::RxCal::sample
-    pub fn fill(&mut self, raw: &[u8], flags: u8, seq: u32) -> (usize, Option<&[u8; LEN]>) {
+    pub fn fill(&mut self, raw: &[u8], cal: &g7250_safety::rx_frame::RxCal, seq: u32) -> (usize, Option<&[u8; LEN]>) {
         use g7250_safety::rx_frame::{FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED};
+        let flags = cal.flags;
         let k = (raw.len() / SAMPLE_BYTES).min(SAMPLES - self.n);
         let at = 16 + SAMPLE_BYTES * self.n;
         let dst = &mut self.buf[at..at + SAMPLE_BYTES * k];
@@ -214,6 +216,9 @@ pub struct Ddc0 {
     /// loss of one session never shows in the next session's first status packet (B11.7, B2.7;
     /// fw-m4's F1).
     overrun: bool,
+    /// The board's count of failed deferred sends on port 1035 when [`Ddc0::failed_sends`]
+    /// last saw it (Ch394::failed_deferred, wrapping).
+    failed_seen: u32,
 }
 
 impl Default for Ddc0 {
@@ -224,7 +229,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0 }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -289,7 +294,7 @@ impl Ddc0 {
         // cal.sample and Packer::push for each sample, host-tested).
         let mut raw = &raw[..raw.len() / SAMPLE_BYTES * SAMPLE_BYTES];
         while !raw.is_empty() {
-            let (k, full) = self.packer.fill(raw, cal.flags, self.seq);
+            let (k, full) = self.packer.fill(raw, cal, self.seq);
             if let Some(p) = full {
                 send(p);
                 self.seq = self.seq.wrapping_add(1);
@@ -318,11 +323,16 @@ impl Ddc0 {
         self.lost_packets = self.lost_packets.saturating_add(samples.div_ceil(SAMPLES) as u64);
     }
 
-    /// `n` packets that went to the send as sent, with their numbers, and were lost after it (a
-    /// deferred data transfer to the CH394 that failed: Ch394::failed_deferred): counted as a
-    /// packet `send` refused is, in rx_lost and byte 30 bit [0], their numbers the gap (B11.7;
-    /// fw-m2's E2 on 7055069e).
-    pub fn sent_packets_lost(&mut self, n: u32) {
+    /// The board's count of failed deferred sends on port 1035 (Ch394::failed_deferred, wrapping),
+    /// at any time: each one since the last call is a packet that went to `send` as sent, with its
+    /// number, and was lost after it. Counted as a packet `send` refused is, in rx_lost and byte
+    /// 30 bit [0], its number the gap (B11.7; fw-m2's E2 on 7055069e). The board calls this at
+    /// every pass and before a session end's event, so a loss of the ended session is counted
+    /// before [`Ddc0::session_event`] clears byte 30 bit [0] and never shows in the next
+    /// session's first status packet (fw-m2's N1 on 85e3b57f; fw-m4's F1).
+    pub fn failed_sends(&mut self, total: u32) {
+        let n = total.wrapping_sub(self.failed_seen);
+        self.failed_seen = total;
         if n != 0 {
             self.lost_packets = self.lost_packets.saturating_add(n as u64);
             self.overrun = true;
@@ -1574,7 +1584,7 @@ mod tests {
                 for chunk in raw.chunks(step * SAMPLE_BYTES) {
                     let mut c = chunk;
                     while !c.is_empty() {
-                        let (n, full) = p.fill(c, flags, 0);
+                        let (n, full) = p.fill(c, &cal, 0);
                         if let Some(b) = full {
                             got.push(b.to_vec());
                         }
@@ -2215,16 +2225,46 @@ mod tests {
     }
 
     #[test]
-    fn packets_lost_after_their_send_count_in_rx_lost_and_byte_30_bit_0_fw_m2_e2() {
+    fn packets_lost_after_their_send_count_in_rx_lost_and_byte_30_bit_0_fw_m2_e2_n1_n2() {
         // A deferred data transfer to the CH394 that failed (Ch394::failed_deferred): the
-        // packets used their numbers, so the gap is theirs; counted as a refused send is.
+        // packets used their numbers, so the gap is theirs; counted as a refused send is, from
+        // the board's wrapping count, each failure once.
         let mut d = Ddc0::new();
-        d.sent_packets_lost(0);
+        d.failed_sends(0);
         assert_eq!((d.rx_lost(), d.take_overrun()), (0, false), "none: nothing counted");
-        d.sent_packets_lost(2);
+        d.failed_sends(2);
         assert_eq!(d.rx_lost(), 2);
         assert!(d.take_overrun(), "byte 30 bit [0] in the next status packet");
         assert!(!d.take_overrun(), "taken once");
+        d.failed_sends(2);
+        assert_eq!((d.rx_lost(), d.take_overrun()), (2, false), "the same count again: nothing new");
+        // Across the count's wrap.
+        let mut d = Ddc0::new();
+        d.failed_sends(u32::MAX);
+        d.failed_sends(1);
+        assert_eq!(d.rx_lost(), u32::MAX as u64 + 2, "2 more across the wrap");
+        // N1: a failure counted before a session end's event (as p2 does) stays in rx_lost, but
+        // its byte 30 bit [0] goes with the ended session (F1).
+        let mut d = Ddc0::new();
+        d.failed_sends(1);
+        d.session_event(&crate::session::Event::Ended { owner: ([10, 0, 0, 1], 1), reason: crate::session::EndReason::Stop });
+        assert_eq!(d.rx_lost(), 1, "kept over the session end (0130)");
+        assert!(!d.take_overrun(), "not in the next session's first status packet");
+    }
+
+    #[test]
+    fn rx_cal_sample_reads_only_the_flags_so_packer_fill_may_take_them_alone_fw_m2_n3() {
+        // Packer::fill applies RxCal's flags only; RxCal::sample must not depend on any other
+        // field, or fill would differ from it.
+        use g7250_safety::rx_frame::{RateFrame, RxCal, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED};
+        let r = Some(RateFrame { byte0: 0xA5, bytes_9_18: [7; 10] });
+        for flags in [0, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED, FLAG_IQ_SWAPPED | FLAG_SPECTRUM_INVERTED] {
+            let plain = RxCal { flags, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [None; 4] };
+            let other = RxCal { flags, ddc0_offset: 9, other_word: [1, 2, 3, 4], word_19: [5, 6, 7, 8], rates: [r, r, None, r] };
+            for (a, b) in [(0, 0), (1, -1), (-8_388_608, 8_388_607), (12_345, -54_321)] {
+                assert_eq!(plain.sample(a, b), other.sample(a, b), "flags {flags:#x}: only the flags count");
+            }
+        }
     }
 
     #[test]
