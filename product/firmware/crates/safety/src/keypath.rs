@@ -2149,6 +2149,23 @@ mod tests {
         assert_eq!(k.order.stale, 7);
     }
 
+    #[test]
+    fn the_b11_6a_vector_through_the_key_path_keys_at_20_42_60_and_unkeys_at_25_45_t_b11_13() {
+        // The whole vector of B11.6a, unnumbered, armed at 0 ms: the keys at 20, 42 and 60, the
+        // unkeys at 25 and 45 (released), the 1s at 28 and 50 ignored, no edge at 30.
+        let (mut tx, mut k, mut rf) = path();
+        k.arm_confirmed(0);
+        let vector = [(20, true, true), (25, false, false), (28, true, false), (30, true, false), (40, false, false), (42, true, true), (45, false, false), (50, true, false), (55, false, false), (60, true, true)];
+        for (t, on, keyed) in vector {
+            k.on_high_priority(ptt(on), t, &mut tx, &ctx(), &mut rf);
+            assert_eq!(k.keyed(), keyed.then_some(Source::Ptt), "at {t} ms");
+            if t == 25 || t == 45 {
+                assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32, "the unkey at {t} ms");
+            }
+        }
+        assert_eq!(rf.log, ["key", "unkey", "key", "unkey", "key"]);
+    }
+
     /// Step a key path every ms from `from` to `to`, packets every 10 ms while `packets(t)`;
     /// returns the time at which it unkeyed, if it did.
     #[allow(clippy::too_many_arguments)] // a test helper: the path, its time span and its inputs

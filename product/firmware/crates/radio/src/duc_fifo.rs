@@ -325,6 +325,35 @@ mod tests {
         assert_eq!(f.len_samples(), left);
     }
 
+    #[test]
+    fn a_packet_shorter_than_table_b11_1_does_not_enter_and_changes_nothing_t_b11_01() {
+        // B11.3: a DUC I&Q packet shorter than its Table B11-1 length is discarded with no
+        // effect. The board drops it first (p2.rs, 13b6051b); the FIFO refuses it on its own.
+        let full = pkt(9);
+        for keyed in [false, true] {
+            let mut f: DucFifo<20> = DucFifo::new();
+            if keyed {
+                f.key(0, true);
+            }
+            let under = f.underflow_since();
+            for len in [0, 4, 5, PACKET_LEN - 1] {
+                assert!(!f.push(&full[..len], 1), "{len} bytes, keyed {keyed}: refused");
+            }
+            assert_eq!(f.len_packets(), 0, "keyed {keyed}: nothing entered");
+            assert_eq!((f.dropped_old, f.dropped_full, f.dropped_cw), (0, 0, 0), "not counted as a drop");
+            assert_eq!(f.underflow_since(), under, "keyed {keyed}: the underflow does not end");
+            assert!(f.push(&full, 1), "the full length enters");
+            assert_eq!(f.len_packets(), 1);
+        }
+        // Into a full unkeyed FIFO: a short packet does not push out the oldest one.
+        let mut f: DucFifo<20> = DucFifo::new();
+        for s in 0..UNKEYED_PACKETS as u32 {
+            f.push(&pkt(s), 0);
+        }
+        assert!(!f.push(&full[..PACKET_LEN - 1], 0));
+        assert_eq!((f.len_packets(), f.dropped_old), (UNKEYED_PACKETS, 0));
+    }
+
     /// A packet whose samples are all zero except sample `nz` (if any), I = 1.
     fn iq(seq: u32, nz: Option<usize>) -> [u8; PACKET_LEN] {
         let mut p = [0u8; PACKET_LEN];
