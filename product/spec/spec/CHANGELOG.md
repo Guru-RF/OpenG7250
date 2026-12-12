@@ -183,6 +183,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0136 accepted by ON8ST on 2026-12-12 (proposal (a)).
+- 0136 (accepted 2026-12-12): within each band P-PWR-1's forward power must not fall as drive
+  rises (a flat top allowed), else 48 and a stored set not held at start; the A3.4 rule 4 cap is
+  the highest drive mapped at or below *L*, on a flat top at *L* its lowest drive (Table P-4,
+  A3.4, T-A1-105).
 - 0135 accepted by ON8ST on 2026-12-11 (proposal (a)).
 - 0135 (accepted 2026-12-11): A1.10's authentication-failure limit is tracked for at least 16
   addresses, an address under status 34 is not evicted while it holds, and untracked addresses

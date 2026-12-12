@@ -1,7 +1,8 @@
 # 0136 — A P-PWR-1 whose forward power falls as drive rises
 
-- Status: proposed 2026-12-12 (not accepted). From fw-m3's question on the P-PWR-1 key path,
-  relayed by the openg7250 session; reading by this session the same day.
+- Status: accepted (ON8ST, 2026-12-12, (a), relayed by the openg7250 session); proposed
+  2026-12-12. From fw-m3's question on the P-PWR-1 key path, relayed by the openg7250 session;
+  reading by this session the same day.
 - Date: 2026-12-12
 - Builds on: 0085 (the drive capped before RF at the drive P-PWR-1 maps to *L*), 0106 (the
   encodings of Table P-4), 0119 and 0120 (a set validated as a whole, a stored entry that fails
@@ -9,6 +10,9 @@
   Annex X3 T-A1-105.
 - Question for ON8ST: may `SET_CALIBRATION` refuse with status 48 a P-PWR-1 in which a band's
   forward power falls from one point to the next as drive rises (yes = (a))?
+
+Applied (2026-12-12, at acceptance): Annex P Table P-4 P-PWR-1, the rule; A3.4 rule 4, the cap;
+T-A1-105, the case.
 
 ## Context
 
@@ -59,7 +63,7 @@ half-calibrated.
 
 ## Consequences
 
-- If accepted: the text above. Until then fw keeps the cap 0 of (b), which is safe.
+- Applied as above. fw adds the check to its P-PWR-1 decoder and keeps the cap 0 as a defence.
 
 ## Sources
 
