@@ -1684,3 +1684,23 @@ mod tests {
         assert_eq!((l.inhibit(), l.trips()), (0, 0), "11.0 V at start: no inhibit");
     }
 }
+
+/// Survivors of the mutation sweep on a7fec969 (fw-m3, 12 Dec; .work/reports/sweep-a7fec969.txt).
+#[cfg(test)]
+mod sweep_a7fec969 {
+    use super::*;
+
+    #[test]
+    fn an_over_voltage_unkey_clears_only_the_supply_bit_of_limit_status() {
+        // limits.rs:599 (`limiting &= !bit`): the over-voltage UNKEY drops the supply's REDUCE bit
+        // and leaves every other row's: here the temperature's WARN.
+        let temp = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };
+        let mut l = Limits::new(Thresholds { supply: Some(SUPPLY_STARTING), pa_temp: Some(temp), ..Thresholds::PENDING });
+        let both = 1 << id::PA_TEMP | 1 << id::SUPPLY_VOLTAGE;
+        l.step(&Sample { now_ms: 0, keyed: true, pa_temp_mc: Some(65_000), supply_mv: Some(11_000), ..Default::default() });
+        assert_eq!(l.limit_status() & both, both, "WARN and the supply's REDUCE");
+        let o = l.step(&Sample { now_ms: 10, keyed: true, pa_temp_mc: Some(65_000), supply_mv: Some(16_000), ..Default::default() });
+        assert_eq!(o.unkey, Some(id::SUPPLY_VOLTAGE));
+        assert_eq!(l.limit_status() & 0xFFFF, 1 << id::PA_TEMP, "the temperature's bit kept, the supply's cleared");
+    }
+}

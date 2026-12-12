@@ -3518,6 +3518,10 @@ fn once_the_build_holds_s2_and_t3_c3_tags_9_and_10_are_answered_and_written_up_t
         (Config { pa_temp_t3: Some(t3_dc + 1), ..Default::default() }, Status::NotAllowed),
         (Config { swr_s2_x100: Some(s2_x100), pa_temp_t3: Some(t3_dc), ..Default::default() }, Status::Ok),
         (Config { swr_s2_x100: Some(250), pa_temp_t3: Some(650), ..Default::default() }, Status::Ok),
+        // Below SWR 1.0 (spec 7e4b018c): 48; 1.0 itself stored.
+        (Config { swr_s2_x100: Some(99), ..Default::default() }, Status::InvalidConfig),
+        (Config { swr_s2_x100: Some(0), ..Default::default() }, Status::InvalidConfig),
+        (Config { swr_s2_x100: Some(100), ..Default::default() }, Status::Ok),
     ]
     .iter()
     .enumerate()
