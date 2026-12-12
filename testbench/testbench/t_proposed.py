@@ -407,10 +407,23 @@ def t_b8_16(ctx: Ctx):
 SENSOR_IMPLAUSIBLE, SELFTEST_FAILED = 9, 18  # FAULT_CODE (Table B8-3)
 
 
+def sen2_detect_s(kind: int, index: int) -> float:
+    """The detection time (s) tb's simulated P-SEN-2 gives the sensor (Table P-4, 18 bytes per sensor; 0137)."""
+    from .encodings import P4
+    v = P4["P-SEN-2"]
+    for k in range(v[0]):
+        o = 1 + 18 * k
+        if (v[o], v[o + 1]) == (kind, index):
+            return int.from_bytes(v[o + 10:o + 14], "big") / 1000
+    raise Skip(f"tb's simulated P-SEN-2 names no sensor {kind}, {index}")
+
+
 @test("T-A3-65", own_boot=True)
 def t_a3_65(ctx: Ctx):
     """A sensor model missing at start (simulated calibration set) gives FAULT_CODE 9 SENSOR_IMPLAUSIBLE, class 2, at
-    start-up; RX goes on; no code 18 is raised (A3.5; 0089)."""
+    start-up; RX goes on; no code 18 is raised (A3.5; 0089). Since 0137 (spec 7182a8db) "missing" is no word read for
+    longer than the sensor's P-SEN-2 detection time (the PA temperature's 600 s in tb's simulated P-SEN-2): the radio's
+    clock is advanced past it after the start (time.advance), where offered; else a part."""
     from .p2 import PORT_DDC0, wait_reachable
     from .t_m3_faults import FAULT_CLASS, FAULT_CODE
     from .t_mgmt import tx_bit4
@@ -424,6 +437,13 @@ def t_a3_65(ctx: Ctx):
         sensors(ctx, pa_temp_mc=None)  # missing, through the power cycle (hardware outlasts it)
         ctx.fixture("power.cycle")
         wait_reachable(ctx, "a start with the PA temperature sensor missing", 40)
+        detect_s = sen2_detect_s(2, 0)
+        if "time.advance" not in ctx.endpoint.get("fixtures", []):
+            ctx.part(f"the fault after the PA temperature's detection time ({detect_s:g} s, P-SEN-2; 0137): needs "
+                     "time.advance")
+            ctx.no_pass = True
+            return
+        ctx.fixture("time.advance", s=detect_s + 1)  # 'no word read for longer than the detection time'
         with Host(ctx.net) as h:
             h.start()
             got = h.recv_alive(0.4, PORT_DDC0)
