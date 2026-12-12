@@ -19,7 +19,8 @@ from .t_atu import read, tx_state
 from .t_m3_atu import CLASS_SSB, Owner
 
 DROP = {"HOST_DISARM": 1, "RUN_CLEARED": 2, "WATCHDOG": 3, "TAKEOVER": 4, "RESET": 5, "FAULT": 6, "LINK_DOWN": 8,
-        "MAINTENANCE": 11, "REDISCOVERY": 12}  # Table B8-3
+        "MAINTENANCE": 11, "REDISCOVERY": 12,  # Table B8-3
+        "FAULT (TX path not blocked)": 6}  # Table A3-1 event 13: action FAULT, so the drop reason is 6 FAULT
 WATCHDOG_S = 1.0  # B5.6
 
 
@@ -74,6 +75,21 @@ def in_session(ctx, row: str, event):
             if got is not False:
                 pushed(ctx, row, h, got if isinstance(got, list) else None)
                 judged(ctx, row, h, o.tok)
+        h.stop()
+
+
+def armed_session(ctx, row: str, event):
+    """A row whose event must meet an armed owner that is not keyed (Table A3-1 event 13: keyed, the TX path check
+    does not judge the pins the key moves, 0088): read on the owner's own host."""
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.setup(CLASS_SSB)
+        o.idle(0.05)
+        h.drain(0.05)
+        got = event(ctx, o)
+        if got is not False:
+            pushed(ctx, row, h, got if isinstance(got, list) else None)
+            judged(ctx, row, h, o.tok)
         h.stop()
 
 
@@ -175,6 +191,21 @@ def t_a3_01(ctx: Ctx):
             wait_reachable(ctx, "T-A3-01 after the FAULT row", 40)
     else:
         ctx.part("row 6 FAULT: no sensor.set or power.cycle here to enter and leave the fault state")
-    ctx.part("row 13 FAULT (a TX path found not blocked, A3.7): no way to cause it here")
+    if "gpio.force" in fx and "power.cycle" in fx:
+        from .t_a3 import TX_PINS
+        pin = "PB14"  # Table A3-6b: a TX-side pin the check judges armed and unkeyed (T-A3-61)
+
+        def unblocked(c, o):  # its level held at the other value from outside for 30 ms (>= 20 ms counts, A3.6b)
+            c.fixture("gpio.force", pin=pin, level=1 - TX_PINS[pin], target="idr")
+            radio_wait(c, 0.03)
+        try:
+            armed_session(ctx, "FAULT (TX path not blocked)", unblocked)
+        finally:  # class 2: the fault state ends with a reset, the force released first
+            ctx.fixture("gpio.force", pin=pin, level=None, target="idr")
+            ctx.fixture("power.cycle")
+            wait_reachable(ctx, "T-A3-01 after row 13", 40)
+    else:
+        ctx.part("row 13 FAULT (a TX path found not blocked, A3.7): needs gpio.force (the emulator) and power.cycle, "
+                 "to hold a pin of Table A3-6b at the other level while armed and unkeyed")
     ctx.part("row 9 SESSION_CHANGED: an address change while armed and keyed; T-A1-30 and T-B3-25 judge it")
     ctx.notes.append("row 7 has no limit with the action DISARM in this version, row 10 needs level 2 (after G6)")

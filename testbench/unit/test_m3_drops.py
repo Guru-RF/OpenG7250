@@ -122,5 +122,44 @@ class Parts(unittest.TestCase):
         self.assertEqual(calls, ["HOST_DISARM", "RUN_CLEARED", "WATCHDOG", "MAINTENANCE", "REDISCOVERY"])
 
 
+class Row13(unittest.TestCase):
+    """Row 13, FAULT from a TX path found not blocked (A3.7, A3.6b): on an endpoint with gpio.force and power.cycle,
+    an armed, unkeyed owner, a pin of Table A3-6b held at the other level for 30 ms; the drop reason 6 FAULT judged;
+    the force released and a power cycle after (class 2). The A3 re-audit, 12 Dec."""
+
+    def test_forced_while_armed_unkeyed_then_released_and_power_cycled(self):
+        calls, rows = [], []
+        ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": ["gpio.force", "power.cycle"]})
+
+        def armed(c, row, ev):
+            rows.append(row)
+            ev(c, None)
+        with mock.patch.object(D, "in_session", lambda c, row, ev: None), \
+                mock.patch.object(D, "session_ends", lambda c, row, ev, after=None: None), \
+                mock.patch.object(D, "armed_session", armed), mock.patch.object(D, "radio_wait", lambda *a, **k: None), \
+                mock.patch.object(D, "wait_reachable", lambda *a, **k: None), \
+                mock.patch.object(D, "Host", mock.MagicMock()), mock.patch.object(D, "keyed_owner", lambda c, h: None), \
+                mock.patch("testbench.t_update.secret", lambda c: (_ for _ in ()).throw(core.Skip("no secret"))), \
+                mock.patch.object(ctx, "fixture", lambda op, **a: calls.append((op, a)) or {}):
+            D.t_a3_01(ctx)
+        self.assertEqual(rows, ["FAULT (TX path not blocked)"])
+        self.assertEqual(D.DROP[rows[0]], 6)
+        forced = [a for op, a in calls if op == "gpio.force"]
+        self.assertEqual(forced, [dict(pin="PB14", level=1, target="idr"), dict(pin="PB14", level=None, target="idr")])
+        self.assertEqual(calls[-1][0], "power.cycle")
+        self.assertFalse(any(p.startswith("row 13") for p in ctx.parts))
+
+    def test_armed_session_does_not_key(self):
+        o = mock.Mock(tok=7)
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}})
+        with mock.patch.object(D, "Host", lambda net: h), mock.patch.object(D, "Owner", lambda c, hh: o), \
+                mock.patch.object(D, "pushed", lambda *a: None), mock.patch.object(D, "judged", lambda *a: None):
+            D.armed_session(ctx, "FAULT (TX path not blocked)", lambda c, ow: None)
+        o.setup.assert_called_once()
+        self.assertFalse(any(c.kwargs.get("ptt") for c in o.set.call_args_list))
+
+
 if __name__ == "__main__":
     unittest.main()
