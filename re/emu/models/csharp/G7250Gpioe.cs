@@ -108,6 +108,12 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         public G7250GpioeFpga(IMachine machine, long drdyRate = 48000, double rxToneHz = 1000.0, double rxAmplitude = 0.01)
         {
             this.machine = machine;
+            // the late threshold of the service trace from the environment (2026-12-12, fw-m4's question (c): one
+            // DRDY period, 20.8 us, for a probe run; default 31 us); a value outside 1 to 100000 us is ignored
+            double lim;
+            var env = Environment.GetEnvironmentVariable("G7250_DRDY_LATE_US");
+            if(env != null && double.TryParse(env, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out lim)
+               && lim >= 1 && lim <= 100000) DrdyLateLimitUs = lim;
             for(int i = 0; i < 16; i++) { pins[i] = new GPIO(); conn[i] = pins[i]; }
             Connections = conn;
             toneHz = toneHzDefault = rxToneHz;

@@ -216,5 +216,13 @@ check("FPGA service trace: a second 0x04 command with no new edge: still one", l
 want = "".join("%02X" % b for b in frame)
 check("FPGA service trace: one 0x01 frame of 24 bytes seen, as written, rate index 2 (byte 23 & 3)",
       fs == 1 and (g.get("fh") or "") == want and ri == 2, {"want": want, "got": g})
+# the late threshold from the environment (2026-12-12, fw-m4's question (c)): G7250_DRDY_LATE_US=20.8 sets it
+os.environ["G7250_DRDY_LATE_US"] = "20.8"
+g, out = renode(['mach create "main"', "machine LoadPlatformDescription @platforms/g7250_main.repl",
+                 "i @models/csharp/G7250Gpioe.cs", "sysbus Unregister sysbus.gpioPortE",
+                 "machine LoadPlatformDescription @platforms/g7250_main_fpga_his.repl", "cpu IsHalted true",
+                 'echo "MARK lim"', "%s DrdyLateLimitUs" % F, "quit", ""])
+os.environ.pop("G7250_DRDY_LATE_US", None)
+check("FPGA service trace: G7250_DRDY_LATE_US=20.8 sets the late limit to 20.8 us", (g.get("lim") or "").startswith("20.8"), g)
 print("rx_fixtures_check: %s" % ("ok" if ok else "FAIL"))
 sys.exit(0 if ok else 1)

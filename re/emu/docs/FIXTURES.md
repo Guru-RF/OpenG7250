@@ -48,7 +48,8 @@ answers "fixture not offered: <name>".
   delay); pc_edge is the core's program counter when that edge was raised, at the emulator's timer granularity (not
   the exact instruction), pc_read the program counter at the read command. `{kind: "fpga_frame", len, hex,
   rate_index}` at each 0x01 configuration frame (rate_index = byte 23, low 2 bits: the model's choice, HIS 80
-  MEDIUM). At most 500 entries of each kind per MCU reset.
+  MEDIUM). At most 500 entries of each kind per MCU reset. The 31 us limit can be set for a run by the environment
+  variable G7250_DRDY_LATE_US (1 to 100000 us; e.g. 20.8, one DRDY period); not for a counted run.
 - A software reset's request (2026-12-12, fw-m3's panic on the emu-keys build): a `{kind: "reset", cause: "software"}`
   event also carries `req_pc`, `req_lr`, `req_sp` (the core at the image's write of SYSRESETREQ to the system control
   block's reset register, at the emulator's block granularity) and `stack_code` (up to 8 code addresses found in the
