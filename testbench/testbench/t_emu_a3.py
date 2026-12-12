@@ -207,19 +207,94 @@ def t_a3_e02(ctx: Ctx):
     raise Skip("the band relays following DDC0, and their switch and settle before SEND: " + EMU_KEYS)
 
 
-@test("T-A3-71", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+DRIVE_CH = 1  # the PA drive DAC channel (A3.4; B10.8: the drive by DAC channel 1 is the build's choice, 0086)
+LIMITS_MW = (100_000, 50_000)  # L at the first key, then a lower LIMIT_FWD_POWER at the next (0085)
+LIMIT_FWD_POWER = 0x0231
+
+
+def capped_drive(limit_mw: int) -> int:
+    """The drive P-PWR-1 maps L to (A3.4 item 4): tb's simulated P-PWR-1 is one set, drive 0 -> 0, 255 -> 150 W,
+    linear between (encodings.py), so 100 W -> 170."""
+    from .encodings import P4
+    v = P4["P-PWR-1"]
+    top_drive, top_mw = v[7], int.from_bytes(v[8:12], "big")
+    return min(top_drive, round(limit_mw * top_drive / top_mw))
+
+
+def drive_code(drive: int) -> int:
+    """The emu-keys build's law from the drive to DAC channel 1's 10-bit code: drive x 1023 / 255 (fw-m3 through
+    openg7250, 12 Dec: 170 -> 682). The law is the firmware's (B10.8); A3.4 bounds it: no higher than this."""
+    return round(drive * 1023 / 255)
+
+
+def drive_codes(events: list[dict], since_us: int) -> list[int]:
+    """The nonzero codes written to the drive DAC channel since since_us (hw.trace pa_dac events)."""
+    return [int(e["value"]) for e in events if e.get("kind") == "pa_dac" and e.get("channel") == DRIVE_CH
+            and e.get("t_us", 0) >= since_us and e.get("value")]
+
+
+def keyed_codes(ctx, h: Host) -> dict:
+    """The owner keys with PTT at drive 255 (High Priority byte 345, above any cap) once at each L of LIMITS_MW, SSB;
+    {L: (keyed, the drive DAC codes of that key)}. hw.trace of this test, radio time from hw.observe."""
+    from .p2 import TX_STATE as TS
+    from .t_m3_atu import CLASS_SSB, Owner
+    from .trace import load
+    o = Owner(ctx, h)
+    o.hp = dict(duc0_hz=F_TX, drive=255)
+    o.setup(CLASS_SSB)
+    out = {}
+    for limit in LIMITS_MW:
+        o.write([(LIMIT_FWD_POWER, limit)])
+        t0 = int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
+        o.set(ptt=True)
+        o.idle(0.1)
+        ts = read(h, TS)
+        o.set(ptt=False)
+        o.idle(0.1)
+        out[limit] = (None if ts is None else ts & 1, drive_codes(load(ctx.trace_file), t0))
+    return out
+
+
+@test("T-A3-71", whole=True)  # TX locked: the keyed half a part, so a skip; on an image that keys it is judged
 def t_a3_e03(ctx: Ctx):
-    """A3.4: at each key the drive DAC code (hw.trace pa_dac) is no higher than the one P-PWR-1 maps the limit in
-    force to; a lower LIMIT_FWD_POWER gives a lower code at the next key (0085, proposed). The half judged now is
-    A3.6's safe state, not A3.4: unkeyed, the PA DAC bias channels 2, 7 and 8 hold no drive (hw.observe; spec
-    d5e64c7, Annex X3). The A3.4 drive-code half is all M4."""
+    """A3.4: at each key the drive DAC code (hw.trace pa_dac, channel 1) is no higher than the one P-PWR-1 maps the
+    limit in force to; a lower LIMIT_FWD_POWER gives a lower code at the next key (0085). Unkeyed first, A3.6's safe
+    state: the PA DAC bias channels 2, 7 and 8 hold no drive (hw.observe; spec d5e64c7, Annex X3). The keyed half on
+    an image that keys (the emu-keys build: tx_path writes tb's simulated set): the owner keys SSB with drive 255 (above
+    the cap; the drive in force is the least of the host's, the cap and any REDUCE) at L 100 W, then 50 W; with tb's
+    150 W P-PWR-1 and the build's law the codes are 682 (drive 170) and 341 (drive 85)."""
     ctx.need("hw.observe")
     with Host(ctx.net) as h:
         up(h, mode_class=1)
         no_send(ctx, h, "unkeyed, in a session with PA enable", False)
+        keys = tx_path(ctx, h)
         h.stop()
-    ctx.part("the drive DAC code at each key within the limit in force, and lower after a lower LIMIT_FWD_POWER: " + M4)
-    ctx.part(CONTROL)
+    if not keys:
+        ctx.part("the drive DAC code at each key within the limit in force, and lower after a lower LIMIT_FWD_POWER: "
+                 + EMU_KEYS + LOCKED)
+        ctx.part(CONTROL)
+        return
+    ctx.need("hw.trace")
+    if not ctx.trace_file:
+        raise Skip("fixture:hw.trace (the drive DAC codes come from the trace of the test)")
+    with Host(ctx.net) as h:
+        got = keyed_codes(ctx, h)
+        h.stop()
+    top = {}
+    for limit, (keyed, codes) in got.items():
+        cap = drive_code(capped_drive(limit))
+        label = f"L {limit // 1000} W, SSB, drive 255"
+        if not ctx.eq(f"{label}: keyed (TX_STATE bit 0)", keyed, 1):
+            continue
+        top[limit] = max(codes) if codes else None
+        ctx.check(f"{label}: the drive DAC code (channel 1) no higher than P-PWR-1's map of L, {cap} (drive "
+                  f"{capped_drive(limit)})", bool(codes) and max(codes) <= cap, f"codes written {codes[:8]}")
+        if codes and max(codes) != cap:
+            ctx.notes.append(f"{label}: the highest code {max(codes)}, below {cap} (A3.4 bounds it from above only)")
+    a, b = (top.get(x) for x in LIMITS_MW)
+    if a is not None and b is not None:
+        ctx.check(f"a lower LIMIT_FWD_POWER ({LIMITS_MW[1] // 1000} W) gives a lower code at the next key", b < a,
+                  f"{a} at {LIMITS_MW[0] // 1000} W, {b} at {LIMITS_MW[1] // 1000} W")
 
 
 @test("T-A3-72")

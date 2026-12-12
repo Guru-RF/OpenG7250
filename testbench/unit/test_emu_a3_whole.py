@@ -51,5 +51,57 @@ class NoSendBias(unittest.TestCase):
             self.assertFalse(self.bias_check(ch), idx)
 
 
+class T_A3_71_Keyed(unittest.TestCase):
+    """openg7250, 12 Dec: T-A3-71 through the emu-keys path: drive 255 at L 100 W SSB gives DAC channel 1 code 682
+    (drive 170, tb's 150 W P-PWR-1), a lower LIMIT_FWD_POWER a lower code."""
+
+    def test_the_map(self):
+        self.assertEqual([(t_emu_a3.capped_drive(l), t_emu_a3.drive_code(t_emu_a3.capped_drive(l)))
+                          for l in (100_000, 50_000, 200_000)], [(170, 682), (85, 341), (255, 1023)])
+
+    def test_drive_codes_from_the_trace(self):
+        ev = [dict(t_us=5, kind="pa_dac", channel=1, value=600), dict(t_us=20, kind="pa_dac", channel=1, value=682),
+              dict(t_us=21, kind="pa_dac", channel=2, value=3), dict(t_us=30, kind="pa_dac", channel=1, value=0)]
+        self.assertEqual(t_emu_a3.drive_codes(ev, 10), [682])
+
+    def go(self, keys=True, got=None, trace="t.jsonl"):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "hw.trace"]})
+        ctx.trace_file = trace
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        with mock.patch.object(t_emu_a3, "Host", lambda net: h), mock.patch.object(t_emu_a3, "up", lambda *a, **k: []), \
+                mock.patch.object(t_emu_a3, "no_send", lambda *a: ctx.check("no send", True, "")), \
+                mock.patch.object(t_emu_a3, "tx_path", lambda c, h: keys), \
+                mock.patch.object(t_emu_a3, "keyed_codes", lambda c, h: got):
+            t_emu_a3.t_a3_e03(ctx)
+        return ctx
+
+    def test_codes_at_the_cap_and_lower_pass(self):
+        ctx = self.go(got={100_000: (1, [682]), 50_000: (1, [341])})
+        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 6)
+        self.assertEqual(ctx.parts, [])
+
+    def test_a_code_above_the_cap_fails(self):
+        ctx = self.go(got={100_000: (1, [700]), 50_000: (1, [341])})
+        self.assertFalse(next(c for c in ctx.checks if "L 100 W" in c["name"] and "code" in c["name"])["ok"])
+
+    def test_the_same_code_after_a_lower_limit_fails(self):
+        ctx = self.go(got={100_000: (1, [341]), 50_000: (1, [341])})
+        self.assertFalse(next(c for c in ctx.checks if "lower code" in c["name"])["ok"])
+
+    def test_not_keyed_fails_and_judges_no_code(self):
+        ctx = self.go(got={100_000: (0, []), 50_000: (0, [])})
+        self.assertEqual([c["ok"] for c in ctx.checks if "keyed" in c["name"]], [False, False])
+        self.assertFalse(any("lower code" in c["name"] for c in ctx.checks))
+
+    def test_tx_locked_keeps_the_parts(self):
+        ctx = self.go(keys=False)
+        self.assertEqual(len(ctx.parts), 2)
+
+    def test_no_trace_a_skip(self):
+        with self.assertRaises(core.Skip):
+            self.go(got={}, trace=None)
+
+
 if __name__ == "__main__":
     unittest.main()
