@@ -36,6 +36,56 @@ class Helpers(unittest.TestCase):
 
 
 
+class FakePath:
+    """A Path over a fixed rf.log, with an owner whose calls are ignored."""
+
+    def __init__(self, events):
+        self.ev, self.o = events, mock.Mock()
+
+    def events(self):
+        return self.ev
+
+    at = R.Path.at
+    no_band = lambda self: None
+
+    def stop(self):
+        pass
+
+
+class T_A3_35_Edge(unittest.TestCase):
+    """The full suite passed T-A3-35, a run an hour later failed it: 'key 12.782 ms after the edge' timed from the
+    host's mark. Now from the radio's edge (rf.log ptt_edge) where offered."""
+
+    def go(self, events, mark_us=1000):
+        ctx = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        with mock.patch.object(R, "Host", lambda net: h), mock.patch.object(R, "Path", lambda *a, **k: FakePath(events)), \
+                mock.patch.object(R, "mark", lambda c: mark_us):
+            R.t_a3_35(ctx)
+        return next(c for c in ctx.checks if "at once" in c["name"])
+
+    def test_host_latency_is_not_counted(self):
+        ev = [dict(t_us=13_000, kind="ptt_edge", value=1), dict(t_us=13_500, kind="tr", value=1),
+              dict(t_us=13_782, kind="key", value=1), dict(t_us=34_000, kind="send", value=1)]
+        c = self.go(ev)
+        self.assertTrue(c["ok"], c)
+        self.assertIn("rf.log ptt_edge", c["detail"])
+
+    def test_a_key_held_for_a_settle_still_fails(self):
+        ev = [dict(t_us=1_500, kind="ptt_edge", value=1), dict(t_us=1_600, kind="tr", value=1),
+              dict(t_us=21_600, kind="key", value=1), dict(t_us=41_600, kind="send", value=1)]
+        self.assertFalse(self.go(ev)["ok"])
+
+
+class T_A3_56_Bound(unittest.TestCase):
+    def test_a_part_unless_a_settle_model_with_a_short_t_rf_off(self):
+        for model in ({}, {"relays": "settle", "t_rf_off_ms": 30}):
+            ctx = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "model": model})
+            R.bound_refused_cwx_held(ctx)
+            self.assertIn("--relays settle", ctx.parts[0], model)
+
+
 class RadioCaptures(unittest.TestCase):
     """On the radio target scope captures per trigger stand in for rf.log (the coordinator, 1 Dec): each mark()
     starts a trigger with a time base of its own; a missing capture stops the test as a part, with no pass."""

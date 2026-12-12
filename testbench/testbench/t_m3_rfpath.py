@@ -716,8 +716,67 @@ def t_a3_56(ctx: Ctx):
         finally:
             p.stop()
             h.stop()
-    ctx.part("the PTT refused at the bound instead, with the CWX bit still held: needs RF held past the bound "
-             "(sensor.set) while a PTT waits; not built yet")
+    bound_refused_cwx_held(ctx)
+
+
+def bound_refused_cwx_held(ctx: Ctx):
+    """T-A3-56's other half: the PTT refused at the bound, with the CWX bit still held, keys nothing until a new
+    CWX edge (A3.9a item 3; A3.1a: a refused request is not latched). RF held cannot reach the bound: P-SEN-3's
+    threshold is not above P_rf_off (0119), so RF that stops "RF gone" enters RF_NOT_KEYED at t_blank first. The
+    bound is reached on a model whose relays cannot be commanded again before they settle (--relays settle) with a
+    t_rf_off below t_settle: an edge early in the return waits 2 t_settle - d, past t_rf_off + t_settle (as T-A3-54)."""
+    variant = ctx.endpoint.get("model") or {}
+    S = t_settle_us(ctx)
+    B = int(variant.get("t_rf_off_ms", 30)) * 1000 + S
+    d = 2 * S - B - 6000
+    if variant.get("relays") != "settle" or d < 1000:
+        ctx.part("the PTT refused at the bound instead, with the CWX bit still held: needs a model started with "
+                 "--relays settle and a t_rf_off below t_settle (--t-rf-off-ms 10)")
+        return
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F7, duc=F14, cls=CLASS_CW, cw_opts=BREAK_IN)
+        try:
+            h.send(PORT_DUC, duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=200))
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            t0 = mark(ctx)
+            p.o.set(ptt=False)
+            ret = None
+            for _ in range(200):
+                radio_wait(ctx, 0.001, every=0.0005)
+                ret = p.at("relay", S7, t0)
+                if ret is not None:
+                    break
+            while ret is not None and mark(ctx) < ret + d:
+                pass
+            p.o.set(ptt=True, cwx=CWX | DOT)  # the PTT edge and the paddle together, early in the return
+            edge = mark(ctx)
+            p.o.idle(0.15)
+            wait = 2 * S - (edge - ret) if ret else None
+            label = f"settle variant, a PTT edge {(edge - ret) / 1000 if ret else 0:.1f} ms into the return with CWX " \
+                    f"held (wait {wait / 1000 if wait else 0:.0f} ms, bound {B / 1000:.0f} ms)"
+            if ret is None or wait <= B + 3000:
+                ctx.part(f"{label}: not past the bound, not judged")
+                ctx.no_pass = True
+                return
+            ctx.eq(f"{label}: refused at the bound (no key)", p.at("key", 1, edge - 2000), None)
+            p.o.set(ptt=False)  # the CWX bit still held
+            p.o.idle(0.15)
+            ctx.eq(f"{label}: the PTT released, the CWX bit still held keys nothing (not latched)",
+                   p.at("key", 1, edge - 2000), None)
+            p.o.set(cwx=0)
+            p.o.idle(0.05)
+            t2 = mark(ctx)
+            p.o.set(cwx=CWX | DOT)
+            p.o.idle(0.15)
+            ctx.check("a new CWX edge keys", p.at("key", 1, t2) is not None, f"{p.events()[-5:]}")
+            p.o.set(cwx=0)
+            p.o.idle(0.3)
+        finally:
+            p.o.set(ptt=False, cwx=0)
+            p.o.idle(0.1)
+            p.stop()
+            h.stop()
 
 
 @test("T-A3-43")
@@ -838,9 +897,14 @@ def t_a3_35(ctx: Ctx):
             p.o.set(ptt=True)
             p.o.idle(0.1)
             key, tr, send = p.at("key", 1, t0), p.at("tr", 1, t0), p.at("send", 1, t0)
+            # from the edge as the radio saw it (rf.log ptt_edge, accepted), where offered: from the host's mark the
+            # host's own latency counted as the radio's (12.8 ms once on a loaded model, against t_settle / 2)
+            edge = p.at("ptt_edge", 1, t0) if rf_offers(ctx, "ptt_edge") else None
+            e0, src = (edge, "the radio's edge (rf.log ptt_edge)") if edge is not None else (t0, "the host's mark")
             ctx.eq("no band relay moves", [e for e in p.events() if e["kind"] in RELAY_MOVES and e["t_us"] >= t0], [])
             ctx.check("the key at once (not held for a settle), with T/R", key is not None and tr is not None
-                      and key - t0 < t_settle_us(ctx) // 2, f"key {(key - t0) / 1000 if key else None} ms after the edge")
+                      and key - e0 < t_settle_us(ctx) // 2,
+                      f"key {(key - e0) / 1000 if key else None} ms after {src}")
             ctx.check("then the sequence of item 4: SEND t_settle after T/R", None not in (tr, send)
                       and send - tr >= t_settle_us(ctx) - TOL_US, f"tr {tr}, send {send}")
             p.o.set(ptt=False)
