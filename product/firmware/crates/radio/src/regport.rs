@@ -291,6 +291,105 @@ mod tests {
         assert_eq!(noticed, answered, "the notice: one per 100 ms, the same packets");
     }
 
+    impl Radio {
+        /// One C&C packet as p2.rs takes it: the session's events (each end through
+        /// regmap::end_session with p2.rs's drop reason, each start applying the new owner's
+        /// set-up: PA enable from its General packet, its kept DUC settings), then the owner's
+        /// DUC-specific settings or General PA enable.
+        fn cnc(&mut self, from: Addr, kind: CnC, p: &[u8], now: u64) {
+            use crate::regmap::{end_session, EndDrop};
+            use g7250_safety::tx::DropReason;
+            for e in self.session.on_cnc(from, kind, p, now, true) {
+                match e {
+                    Event::Ended { reason, .. } => {
+                        let drop = match reason {
+                            EndReason::Stop => EndDrop::Reason(DropReason::RunCleared),
+                            EndReason::Watchdog => EndDrop::Reason(DropReason::Watchdog),
+                            EndReason::Takeover => EndDrop::Takeover,
+                            EndReason::LinkDown => EndDrop::Reason(DropReason::LinkDown),
+                        };
+                        end_session(&mut self.regs, &mut self.tx, &mut self.path, drop, &mut Rf);
+                    }
+                    Event::Started { .. } => {
+                        let pa = self.session.general.is_some_and(|g| g.pa_enable);
+                        self.path.pa_enable(pa, &mut self.tx, &mut Rf);
+                        if let Some((d, c)) = self.session.duc_setup.take() {
+                            self.path.set_duc(d, c);
+                        }
+                        self.regs.tx_state = self.path.tx_state();
+                    }
+                    _ => {}
+                }
+            }
+            if self.session.owner() == Some(from) {
+                match kind {
+                    CnC::DucSpecific => {
+                        let _ = self.path.on_duc_specific(p);
+                    }
+                    CnC::General => {
+                        let on = self.session.general.is_some_and(|g| g.pa_enable);
+                        self.path.pa_enable(on, &mut self.tx, &mut Rf);
+                    }
+                    _ => {}
+                }
+                self.regs.tx_state = self.path.tx_state();
+            }
+        }
+    }
+
+    #[test]
+    fn after_a_high_priority_only_takeover_or_a_run_bit_restart_the_a3_6a_settings_are_the_session_start_ones_t_a2_14() {
+        // T-A2-14 (A3.6a; fw-m2's A1 on a611965d), through the session and regmap::end_session
+        // as p2.rs drives them: A sets PA enable (General byte 58) and, with a DUC-specific
+        // packet, CW select, break-in, hang delay 500 ms, RF delay 20 ms, 20 wpm, EER and a DUC0
+        // rate and size other than 192 and 24. Then (a) B takes over with a High Priority packet
+        // only, or (b) A clears run and starts again with a run bit only. The mechanism of (b):
+        // the owner's run 0 ends the session (EndReason::Stop), p2.rs ends it with RUN_CLEARED
+        // through end_session, which calls KeyPath::session_end; the restart carries General
+        // over without byte 58 bit [0] (B5.4 item 1) and carries no DUC settings. Either way:
+        // the session-start DUC settings (192/24, no EER) and TX_STATE bit 4 (PA disabled).
+        use g7250_safety::cw::DucSettings;
+        let hp = |run: bool| {
+            let mut p = std::vec![0u8; 1444];
+            p[4] = run as u8;
+            p
+        };
+        let mut general = std::vec![0u8; 60];
+        general[38] = 1;
+        general[58] = 1;
+        let mut duc = std::vec![0u8; 60];
+        duc[5] = 0x80 | 0x02 | 0x08 | 0x01;
+        duc[9] = 20;
+        duc[11..13].copy_from_slice(&500u16.to_be_bytes());
+        duc[13] = 20;
+        duc[14..16].copy_from_slice(&96u16.to_be_bytes());
+        duc[16] = 16;
+        for takeover in [true, false] {
+            let mut r = Radio::new();
+            r.cnc(A, CnC::General, &general, 0);
+            r.cnc(A, CnC::HighPriority, &hp(true), 1);
+            r.cnc(A, CnC::DucSpecific, &duc, 2);
+            assert_eq!(r.session.owner(), Some(A));
+            let a = *r.path.duc();
+            assert!(a.eer && a.cw_select && a.break_in && a.hang_ms == 500 && a.rf_delay_ms == 20 && a.speed_wpm == 20 && !a.format_ok());
+            assert_eq!(r.regs.tx_state & 0x10, 0, "A: PA enabled");
+            if takeover {
+                r.cnc(B, CnC::HighPriority, &hp(true), 10);
+                assert_eq!(r.session.owner(), Some(B), "B took over");
+            } else {
+                r.cnc(A, CnC::HighPriority, &hp(false), 10);
+                assert!(!r.session.running(), "run 0: a stop");
+                r.cnc(A, CnC::HighPriority, &hp(true), 20);
+                assert_eq!(r.session.owner(), Some(A), "restarted by the run bit");
+                assert!(r.session.general.is_some_and(|g| !g.pa_enable), "General carried over without byte 58 bit [0]");
+            }
+            assert_eq!(*r.path.duc(), DucSettings::SESSION_START, "takeover {takeover}");
+            assert!(r.path.duc().format_ok() && !r.path.duc().refused(), "192/24, no EER (takeover {takeover})");
+            assert_eq!(r.regs.tx_state & 0x10, 0x10, "PA disabled (takeover {takeover})");
+            assert_eq!(r.path.tx_state() & 0x10, 0x10);
+        }
+    }
+
     #[test]
     fn a_request_only_packet_without_a_session_starts_none_and_is_answered_to_its_source_t_b4_04() {
         let mut r = Radio::new();

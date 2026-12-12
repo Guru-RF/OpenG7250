@@ -1595,6 +1595,7 @@ mod tests {
         let a = run(&mut m, &mut tx, true, &[(LIMIT_TX_TIME, 5_000), (LIMIT_FWD_POWER, 10_000), (TX_MODE_CLASS, 3), (KEYED_TIMEOUT, 300)]);
         assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "A's limits accepted: {:?}", a.pairs);
         assert_eq!((m.read(LIMIT_TX_TIME, &tx), m.read(LIMIT_FWD_POWER, &tx)), (Some(5_000), Some(10_000)), "A's in force");
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(KEYED_TIMEOUT, &tx)), (Some(3), Some(300)), "A's in force");
         end_session(&mut m, &mut tx, &mut path, EndDrop::Takeover, &mut KeysRf);
         assert_eq!(m.read(LIMIT_TX_TIME, &tx), Some(60_000), "the persistent maximum TX time");
         assert_eq!(m.read(LIMIT_FWD_POWER, &tx), Some(80_000), "the persistent forward power");
