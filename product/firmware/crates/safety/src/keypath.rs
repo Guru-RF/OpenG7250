@@ -299,6 +299,10 @@ pub struct KeyPath {
     /// The host's drive level (High Priority byte 345; B10.8) and the cap set at the key (0085).
     host_drive: u8,
     drive_cap: u8,
+    /// *L* and the TX mode class at the key (the same as the drive cap's), for the forward-power
+    /// row's samples while keyed (A3.4c, Table A3-3; [`KeyPath::on_sample`]).
+    key_limit_mw: u32,
+    key_class: Option<crate::limits::ModeClass>,
     /// The ATU profile's tune drive (A3.9b item 3; P-ATU-1 pending: 0).
     pub tune_drive: u8,
     /// `REDUCE` on the drive path (0086 point 4, spec/draft e690e00; fw review F1): the fixed
@@ -381,6 +385,8 @@ impl KeyPath {
             band_limit_mw: [u32::MAX; TX_RANGES.len()],
             host_drive: 0,
             drive_cap: 0,
+            key_limit_mw: 0,
+            key_class: None,
             tune_drive: 0,
             reduce_cap_mw: None,
             reduce_lowered: None,
@@ -939,6 +945,9 @@ impl KeyPath {
                 (Some((_, cap)), None) => cap,
                 _ => crate::drive::drive_cap(self.drive_map.as_ref(), ctx.limit_mw.min(band), class),
             };
+            // The forward-power row judges this transmission against the same L and class
+            // (A3.4c): its samples carry them (on_sample).
+            (self.key_limit_mw, self.key_class) = (ctx.limit_mw.min(band), Some(class));
             if let Some(r) = recall {
                 rf.atu_recall(r);
             }
@@ -1030,6 +1039,13 @@ impl KeyPath {
     fn on_sample_inner(&mut self, mut s: crate::limits::Sample, iq_silent: bool, tx: &mut TxCore, rf: &mut impl Keyer) -> SampleResult {
         let before = (self.tx_state(), self.limit_status());
         s.keyed = self.source.is_some();
+        // The forward-power row's L and class: those of the key in force (A3.4c, Table A3-3).
+        // Without them a keyed sample is the row's internal error (fault 19, INTERNAL_ERROR): the
+        // board's samples carried neither, so the emu-keys build's live row unkeyed every
+        // transmission at its first window (emu, T-A3-80 on 7b9b77bd).
+        if s.keyed {
+            (s.fwd_limit_mw, s.class) = (self.key_limit_mw, self.key_class);
+        }
         self.last_fwd_mw = s.fwd_mw;
         // Record tx bit 4 (0090 item 1): the TX core's calibration.
         s.tx_calibrated = tx.calibrated();
@@ -2943,6 +2959,35 @@ mod tests {
         k.on_high_priority(Requests { duc0: Some(word(14_100_000)), ptt: false, drive: Some(255), seq: 2, ..Default::default() }, 10, &mut tx, &c, &mut rf);
         k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(255), seq: 3, ..Default::default() }, 20, &mut tx, &c, &mut rf);
         assert_eq!(k.drive_in_force(), 255, "40 m with its map: the map's cap at L, not the flag's");
+    }
+
+    #[test]
+    fn the_forward_power_row_judges_a_keyed_sample_against_the_keys_l_and_class_not_an_internal_error() {
+        // emu's T-A3-80 on 7b9b77bd: samples from the board carry no L and no class; the key
+        // path fills in those of the key in force, so the row judges them (A3.4c, Table A3-3).
+        use crate::limits::{Detector, FwdLimits, FwdWindow, ModeClass, Sample};
+        let (mut tx, mut k, mut rf) = path();
+        k.limits.set_fwd(Some(FwdLimits { detector: Detector::Pep, p_ssb_mean_mw: 25_000, pep_margin_permille: 50 }));
+        let mut c = ctx();
+        c.limit_mw = 50_000;
+        c.class = Some(ModeClass::Ssb);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        let at = |t: u64, pep: u32| Sample { now_ms: t, fwd_mw: Some(pep), fwd_window: Some(FwdWindow { mean_mw: pep / 4, pep_mw: Some(pep), carrier_mw: Some(pep / 4), crest_x1000: Some(4000) }), ..Default::default() };
+        // A zero reading, and one at L: inside, nothing happens.
+        for (t, p) in [(10, 0), (20, 50_000)] {
+            let r = k.on_sample(at(t, p), false, &mut tx, &mut rf);
+            assert_eq!((r.fault, r.lower_drive), (None, 0), "{p} mW");
+        }
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        // Above this key's L (50 W, not the built-in 100 W): REDUCE, not an internal error.
+        let r = k.on_sample(at(30, 60_000), false, &mut tx, &mut rf);
+        assert_eq!(r.fault, None);
+        assert_ne!(r.lower_drive, 0, "REDUCE: the drive lowered");
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        // Unkeyed samples carry no L or class: the row does not act on them.
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: false, ..Default::default() }, 40, &mut tx, &c, &mut rf);
+        assert_eq!(k.on_sample(at(50, 60_000), false, &mut tx, &mut rf).fault, None);
     }
 
     #[test]

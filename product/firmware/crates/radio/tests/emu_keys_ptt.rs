@@ -146,7 +146,8 @@ fn set(entries: &[(&str, std::vec::Vec<u8>)]) -> std::vec::Vec<u8> {
 /// t_settle 20 ms, re-command allowed; P-PWR-1 drive 255 to 150 W; P-PWR-5 bias codes 1, 2, 3),
 /// the rest valid placeholders (tests/rf_not_keyed.rs's P-SEN-1, calset's test values).
 fn tb_set() -> std::vec::Vec<u8> {
-    let mut sen1 = std::vec![0u8, 1, 0b1011];
+    // Detector kind 1, a PEP detector, as tb's simulated P-SEN-1 ("PEP without envelope").
+    let mut sen1 = std::vec![1u8, 1, 0b1011];
     sen1.extend_from_slice(&4095u16.to_be_bytes());
     sen1.extend_from_slice(&20_000_000u32.to_be_bytes());
     sen1.push(1);
@@ -188,6 +189,10 @@ fn armed(b: &mut Board) -> (KeyPath, TxCore, KeyContext) {
     key.set_relays(Some(relays));
     // p2.rs calibration_changed: P-PWR-1's maps from the set (0085).
     key.set_drive_maps(calset::drive_maps_of_set(&stored));
+    // p2.rs calibration_changed: the forward-power row (live in this build: tb's P-SEN-1 with the
+    // build's simulated P-PWR-2 and P-PWR-3).
+    key.limits.set_fwd(calset::fwd_limits_of_set(&stored));
+    assert!(key.limits.fwd_row().is_some(), "the emu-keys build's row is live");
     key.pa_enable(true, &mut tx, b);
     let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
     let v = tx.token() ^ tx::ARM_MAGIC;
@@ -300,4 +305,49 @@ fn a_refused_chain_a_frame_keeps_every_key_step_out_with_ptt_held_past_t_settle_
     assert!(b.seq.log.iter().all(|l| l.starts_with("spi1")), "no key step, no pin out: {:?}", b.seq.log);
     assert_eq!(key.relay_wait(), None, "the waiting edge ended at t_settle, refused (not latched)");
     assert!(tx.keyed().is_none(), "the core holds no transmission");
+}
+
+#[test]
+fn keyed_with_a_zero_coupler_reading_the_live_forward_power_row_neither_faults_nor_unkeys_7b9b77bd_t_a3_80() {
+    // emu's T-A3-80 on 7b9b77bd: the coupler channels unset (forward reading 0), the row live:
+    // the image entered fault 19 and unkeyed 22 ms into the key, because the board's samples
+    // carried no L and no class. Now they carry the key's: a zero reading is inside every bound.
+    use g7250_radio::fwd_window::FwdWindows;
+    let mut b = Board::default();
+    let (mut key, mut tx, ctx) = armed(&mut b);
+    let mut w = FwdWindows::new();
+    let t0 = 1000;
+    b.now_us = t0 * 1000;
+    key.on_high_priority(hp(1, false), t0, &mut tx, &ctx, &mut b);
+    let t1 = t0 + 440;
+    b.now_us = t1 * 1000;
+    key.on_high_priority(hp(2, true), t1, &mut tx, &ctx, &mut b);
+    let mut keyed_at = None;
+    let mut seq = 3;
+    for ms in t1 + 1..t1 + 400 {
+        b.now_us = ms * 1000;
+        if ms % 10 == 0 {
+            key.on_high_priority(hp(seq, true), ms, &mut tx, &ctx, &mut b);
+            seq += 1;
+        }
+        key.tick(ms, 1000, 60_000, &mut tx, &mut b);
+        key.poll_relays(ms, &mut tx, &ctx, &mut b);
+        if key.keyed().is_some() && keyed_at.is_none() {
+            keyed_at = Some(ms);
+            w.keyed_at(ms);
+        }
+        // A sensor step every ms: the coupler reads 0 W, the DUC gets the host's I&Q.
+        w.fwd(ms, 0);
+        if key.keyed().is_some() {
+            w.sample(ms, 1_000);
+        }
+        let s = g7250_safety::limits::Sample { now_ms: ms, fwd_mw: Some(0), rev_mw: Some(0), fwd_window: w.window(ms), ..Default::default() };
+        let r = key.on_sample(s, false, &mut tx, &mut b);
+        assert_eq!(r.fault, None, "no fault at {ms} ms");
+        assert_eq!(r.lower_drive, 0, "no REDUCE at {ms} ms");
+        if let Some(k) = keyed_at {
+            assert_eq!(key.keyed(), Some(Source::Ptt), "still keyed {} ms after the key", ms - k);
+        }
+    }
+    assert!(keyed_at.is_some(), "keyed");
 }
