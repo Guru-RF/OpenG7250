@@ -25,11 +25,15 @@ struct Chip {
     hold_sendok: bool,
     /// SEND ends with TIMEOUT (an ARP with no answer) instead of SEND_OK.
     timeout_send: bool,
+    /// Per socket: writes starting at Sn_DIPR and at Sn_DPORT, and reads of Sn_TX_FSR.
+    dipr_writes: [u32; 8],
+    dport_writes: [u32; 8],
+    fsr_reads: [u32; 8],
 }
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8] };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -109,6 +113,15 @@ impl SpiDevice for Dev {
         let write = h[2] & 0x04 != 0;
         assert_eq!(h[2] & 0x03, 0, "variable data length mode");
         let c = &mut self.0;
+        if block % 4 == 1 {
+            let n = (block / 4) as usize;
+            match (write, addr) {
+                (true, 0x0C) => c.dipr_writes[n] += 1,
+                (true, 0x10) => c.dport_writes[n] += 1,
+                (false, 0x20) => c.fsr_reads[n] += 1,
+                _ => {}
+            }
+        }
         for op in rest {
             match op {
                 Operation::Read(buf) => {
@@ -254,6 +267,50 @@ fn a_deferred_send_issues_its_send_only_after_its_data_and_at_the_next_access_fw
     let l = c.release();
     assert_eq!(l.started, 3);
     assert_eq!(l.dev.0.sent.iter().map(|x| (x.0, x.3.len(), x.3[0])).collect::<Vec<_>>(), vec![(5, 1444, 0), (5, 1444, 1), (5, 1444, 2)]);
+}
+
+#[test]
+fn a_deferred_send_writes_the_destination_only_when_it_changes_and_reads_tx_fsr_once() {
+    // fw-m4's per-datagram cut (openg7250, 12 Dec): Sn_DIPR and Sn_DPORT only on a destination
+    // change, Sn_TX_FSR read once per datagram; every datagram still goes to its destination.
+    let (a, b) = (([192, 168, 1, 5], 1035u16), ([192, 168, 1, 6], 1035u16));
+    let mut c = chip();
+    c.udp_send_deferred(5, a.0, a.1, &[1; 10]).unwrap();
+    c.udp_send_deferred(5, a.0, a.1, &[2; 10]).unwrap();
+    c.udp_send_deferred(5, a.0, a.1, &[3; 10]).unwrap();
+    // A new owner: both rewritten; the port alone changing rewrites both too.
+    c.udp_send_deferred(5, b.0, b.1, &[4; 10]).unwrap();
+    c.udp_send_deferred(5, b.0, 50_000, &[5; 10]).unwrap();
+    // A socket open forgets what the socket holds: the next send writes both again.
+    c.udp_open(5, 1035).unwrap();
+    c.udp_send_deferred(5, b.0, 50_000, &[6; 10]).unwrap();
+    // So does a close.
+    c.udp_close(5).unwrap();
+    c.udp_send_deferred(5, b.0, 50_000, &[7; 10]).unwrap();
+    // A plain udp_send writes them itself and keeps the cache in step: none after it to the same.
+    c.udp_send(5, a.0, a.1, &[8; 10]).unwrap();
+    c.udp_send_deferred(5, a.0, a.1, &[9; 10]).unwrap();
+    let d = c.release().0;
+    assert_eq!(d.dipr_writes[5], 6, "a, b, port change, after open, after close, udp_send");
+    assert_eq!(d.dport_writes[5], 6);
+    assert_eq!(d.fsr_reads[5], 8 + 2, "one per deferred datagram, two for udp_send's stable read");
+    let to: Vec<([u8; 4], u16, u8)> = d.sent.iter().map(|x| (x.1, x.2, x.3[0])).collect();
+    assert_eq!(
+        to,
+        vec![(a.0, a.1, 1), (a.0, a.1, 2), (a.0, a.1, 3), (b.0, b.1, 4), (b.0, 50_000, 5), (b.0, 50_000, 6), (b.0, 50_000, 7), (a.0, a.1, 8), (a.0, a.1, 9)],
+        "every datagram to its destination"
+    );
+}
+
+#[test]
+fn a_soft_reset_forgets_every_socket_s_destination() {
+    let mut c = chip();
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1]).unwrap();
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2]).unwrap();
+    c.soft_reset().unwrap();
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3]).unwrap();
+    let d = c.release().0;
+    assert_eq!((d.dipr_writes[5], d.dport_writes[5]), (2, 2), "written again after the reset");
 }
 
 #[test]
