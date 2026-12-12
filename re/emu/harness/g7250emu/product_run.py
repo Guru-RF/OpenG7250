@@ -239,6 +239,7 @@ def build_resc(elf, out, run_s, bench):
         'sysbus.usart2 CreateFileBackend @%s true' % os.path.join(out, "usart2.bin"),
         'sysbus LoadELF @%s' % elf,
         'sysbus.watchdog PowerOnBoot',
+    ] + renode_extra() + [      # self-tests too (2026-12-12, the WFE wake test at a smaller quantum)
         'emulation RunFor "%s"' % str(datetime.timedelta(seconds=run_s)),
         'quit',
     ]
