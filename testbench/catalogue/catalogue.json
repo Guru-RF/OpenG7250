@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "d7792204",
-  "sha256_of_inputs": "a13d00bcd56cc073c6a19b4c4faf31f96d753abbe7f4c47c162d306cf548c79e"
+  "commit": "65eabf91",
+  "sha256_of_inputs": "f0a1c27e0293977e5888117faa0d339ec7582b112ca8e87babbbc0776aa92d70"
  },
  "his": {
   "commit": "069ea0b"
@@ -7378,7 +7378,7 @@
    "id": "T-B8-18",
    "origin": "spec",
    "part": "A-B",
-   "title": "A `LIMIT_SWR` write looser than the persistent S2 is rejected with `LOOSER_LIMIT`; one between S1 and S2 replaces S2 and leaves S1; one below S1 lowers both; an `ATU_TUNE` = 1 that is both unarmed and from a non-owner gets `NOT_OWNER`, unarmed and with DUC0 outside the ranges gets `NOT_ARMED`, not `NOT_KEYABLE` (A3.9b item 1).",
+   "title": "A `LIMIT_SWR` write looser than the persistent S2 is rejected with `LOOSER_LIMIT`; one between S1 and S2 replaces S2 and leaves S1; one below S1 lowers both; writes of 1 and 999 get `BAD_VALUE` and change nothing, and a `SET_CONFIG` with tag 9 below 100 gets 48 (Table M-3 tag 9); an `ATU_TUNE` = 1 that is both unarmed and from a non-owner gets `NOT_OWNER`, unarmed and with DUC0 outside the ranges gets `NOT_ARMED`, not `NOT_KEYABLE` (A3.9b item 1).",
    "reqs": [
     "B8",
     "A3.9b"

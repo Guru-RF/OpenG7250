@@ -7,6 +7,13 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Table B8-2 `LIMIT_SWR`, `SET_CONFIG` tag 9, T-B8-18: a value below SWR 1.0 is no SWR (1 to
+  999 in `LIMIT_SWR`, below 100 in tag 9) and is refused (`BAD_VALUE`; status 48), as the
+  encodings "1000 × SWR" and "S2 × 100" already bound the domain (fw-m2's Q1 via fw-m3)
+  (2026-12-12).
+- analysis/measurement-protocols.md protocol 3: P-SEN-2's plausible range (0137) is a board fact
+  from the HIS (HIS-11), entered by the operator as `raw_low` and `raw_high` in the sensor file;
+  check 3-c: low below high and every raw word of step 1 within its range (ctl) (2026-12-12).
 - Table A3-2 forward power: "still over 200 ms after `REDUCE` started" means without a 100 ms
   window back inside since then; a later excursion in the same transmission is a new `REDUCE`
   with its own 200 ms; the lowered drive and the reported `REDUCE` hold to the next TX request,

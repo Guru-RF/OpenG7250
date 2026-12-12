@@ -471,7 +471,8 @@ of Table P-2 (length, values, the "filled" bits against the constants).
 ## 3. P-SEN-2: read rates, response and detection times
 
 Encoding of Table P-4 (0106), one entry per sensor: kind and index as 0098, read period (µs),
-response time (µs), detection time (ms). Kind: board (0094 (b)).
+response time (µs), detection time (ms), plausible range of raw words low and high (u16, low
+below high; 0137). Kind: board (0094 (b)).
 
 Steps, per sensor that `GET_SENSORS_RAW` lists:
 1. **Read period.** Unkeyed, with the radio reading its sensors on its own clock: during a P2
@@ -504,17 +505,23 @@ Steps, per sensor that `GET_SENSORS_RAW` lists:
    It acts at the first read after the detection time, so at most one read period late. fw states
    this for the build; the protocol checks that the detection time is at least the read period of
    step 1.
+6. **Plausible range.** Not measured: a board fact from the sensor circuit and the ADC (HIS-11;
+   0137). The operator enters it per sensor in the sensor file as two columns, `raw_low` and
+   `raw_high`, from the HIS; `g7250ctl` takes them from there (section 0.6).
 
 Checks: 3-a every response time is at most the reaction time of Table A3-2 for the limit that
 uses the sensor, less the firmware's processing time; 3-b every read period is stable: over a run of at
-least 59 s, the read period of each 30 s half is within 10 % of the whole run's.
+least 59 s, the read period of each 30 s half is within 10 % of the whole run's; 3-c every
+sensor has `raw_low` below `raw_high`, and every raw word logged in step 1 lies within its
+sensor's range (a word outside it means a wrong range or a faulty sensor; the set is not written
+until it is resolved).
 Readings: per sensor and step: the poll log (read time, raw word), the scope times (µs), the
 temperature log.
 
 ```
 "value": {
   "sensors": [ { "kind": 0, "index": 0, "read_period_us": 0, "response_us": 0,
-                 "detection_ms": 0 } ]
+                 "detection_ms": 0, "raw_low": 0, "raw_high": 0 } ]
 }
 ```
 
