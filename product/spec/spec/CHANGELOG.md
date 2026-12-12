@@ -192,6 +192,10 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0137 accepted by ON8ST on 2026-12-12 (proposal (a)).
+- 0137 (accepted 2026-12-12): P-SEN-2 gives each sensor's plausible range of raw words (low and
+  high, low below high, else 48); Table A3-2's plausibility row judges missing, out of range and
+  stuck on raw words against it (Tables P-1, P-4, A3-2; T-A1-105).
 - 0136 accepted by ON8ST on 2026-12-12 (proposal (a)).
 - 0136 (accepted 2026-12-12): within each band P-PWR-1's forward power must not fall as drive
   rises (a flat top allowed), else 48 and a stored set not held at start; the A3.4 rule 4 cap is

@@ -1,7 +1,8 @@
 # 0137 — Where the sensor plausibility row gets its ranges
 
-- Status: proposed 2026-12-12 (not accepted). From fw-m3's question on Table A3-2's sensor
-  plausibility row, relayed by the openg7250 session; reading by this session the same day.
+- Status: accepted (ON8ST, 2026-12-12, (a), relayed by the openg7250 session); proposed
+  2026-12-12. From fw-m3's question on Table A3-2's sensor plausibility row, relayed by the
+  openg7250 session; reading by this session the same day.
 - Date: 2026-12-12
 - Builds on: Table A3-2 "Sensor plausibility" (missing, stuck, out of range; HIS-11), 0090
   (judged only once `tx` bit 4 = 1), 0094 (a board value counts as held when the build holds it),
@@ -10,6 +11,9 @@
 - Question for ON8ST: may P-SEN-2, the board value that already gives each sensor's read period
   and detection time, also give each sensor's plausible range of raw words, so that "missing" and
   "out of range" have a value to be judged against (yes = (a))?
+
+Applied (2026-12-12, at acceptance): Annex P Tables P-1 and P-4, P-SEN-2; Table A3-2's sensor
+plausibility row, the three criteria; T-A1-105, the case.
 
 ## Context
 
@@ -65,8 +69,8 @@ simulated values now, and the radio's values come with HIS-11.
 
 ## Consequences
 
-- If accepted: the text above. Until then the row judges nothing, as today, which is safe while
-  `tx` bit 4 needs P-SEN-2.
+- Applied as above. The reference-model test of the three criteria is tb's to add to the row's
+  tests; tb's simulated P-SEN-2 gains ranges.
 
 ## Sources
 

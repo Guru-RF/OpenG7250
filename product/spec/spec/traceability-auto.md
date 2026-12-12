@@ -138,5 +138,5 @@
 | 0134 | 0134 — An emulator-only DDC0 test build | 1 | 3 | network-interface: Annex P — Pending hardware parameters; network-interface: B3 Discovery; network-interface: Error handling (B11) |  |
 | 0135 | 0135 — How many addresses the authentication-failure limit tracks | 1 | 1 | network-interface: A1 Management channel |  |
 | 0136 | 0136 — A P-PWR-1 whose forward power falls as drive rises | 1 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0137 | 0137 — Where the sensor plausibility row gets its ranges | 1 | 0 |  | proposed, not applied |
+| 0137 | 0137 — Where the sensor plausibility row gets its ranges | 1 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 
