@@ -271,7 +271,7 @@ def join(started: list):
 
 def cw_iq(o: Owner, plan, hook=None):
     """One PTT transmission with DUC I&Q at 192 ksps after `plan`: [(seconds, kind)], kind 'on' (full scale), 'zero'
-    or 'noise' (+-64 LSB); PTT released at its end (between transmissions no I&Q flows, and a PTT held without it
+    or 'noise' (+-64 LSB), or 'gap' (no I&Q sent: an underflow, the DUC fed zeros); PTT released at its end (between transmissions no I&Q flows, and a PTT held without it
     is a TX IQ underrun, B10.5). hook(segment index, seconds into it) is called on every packet; it may block."""
     o.hp = dict(o.hp, ptt=True, drive=255)
     o.h.send(PORT_HP, high_priority(run=True, **o.hp))
@@ -280,6 +280,19 @@ def cw_iq(o: Owner, plan, hook=None):
     n, last_hp, t0 = 0, -1.0, time.perf_counter()
     start = 0.0
     for i, (dur, kind) in enumerate(plan):
+        if kind == "gap":  # no I&Q at all: an underflow of the DUC FIFO (zeros fed); hook every ~1 ms meanwhile
+            last_hook = -1.0
+            while (now := time.perf_counter() - t0) < start + dur:
+                if now - last_hp >= 0.02:
+                    o.h.send(PORT_HP, high_priority(run=True, **o.hp))
+                    last_hp = now
+                if hook and now - last_hook >= 0.001:
+                    last_hook = now
+                    hook(i, now - start)
+                time.sleep(0.0002)
+            n = int((start + dur) / 0.00125)  # the stream goes on in time, its sequence numbers too
+            start += dur
+            continue
         env = level[kind]
         while True:
             now = time.perf_counter() - t0
@@ -386,8 +399,52 @@ def t_a3_57(ctx: Ctx):
                 h.stop()
     finally:
         leave(ctx)
-    ctx.part("zero samples fed during an underflow shorter than the underrun time: not built yet (the model's DUC FIFO "
-             "and underrun are in since 8c12249 and 62d7fd9)")
+    underflow_cases(ctx)
+
+
+UNDERFLOW_S = 0.04  # a gap in the DUC I&Q shorter than the underrun time (P-TIM-2; 75 ms on the model)
+
+
+def underflow_cases(ctx: Ctx) -> None:
+    """T-A3-57's underflow half (A3.9a item 6: 'a run of all-zero samples longer than t_blank (... an underflow) is
+    also a gap where the check runs'): the host's DUC I&Q stops for 40 ms, shorter than the underrun time, so the
+    DUC is fed zeros and the key stays: without RF nothing happens and the transmission goes on; RF injected in it
+    enters the fault state with RF_NOT_KEYED within t_blank + 10 ms of the later of the injection and the FIFO running
+    dry (the last non-zero sample fed), while PTT stays set."""
+    fresh(ctx)
+    try:
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=F_TX)
+            o.setup(CLASS_CW)
+            try:
+                seen = {}
+
+                def watch(i, s):
+                    if i == 2 and "after" not in seen and s > 0.02:
+                        seen["after"] = (tx_state(h), code(h))
+                cw_iq(o, [(0.1, "on"), (UNDERFLOW_S, "gap"), (0.1, "on")], watch)
+                ts, c = seen.get("after", (None, None))
+                ctx.eq(f"an underflow of {UNDERFLOW_S * 1000:.0f} ms (shorter than the underrun time) with no RF: still "
+                       "keyed after it, no fault", (None if ts is None else ts & 1, c), (1, 0))
+                at = {}
+
+                def inject(i, s):
+                    if i == 1 and "t" not in at:
+                        at["t"] = injected(ctx, "fwd_power_mw", INJECT_MW)
+                    if i == 1 and "code" not in at and s > T_BLANK_S + 0.012:
+                        at["code"], at["ptt"] = code(h), o.hp.get("ptt")
+                cw_iq(o, [(0.1, "on"), (UNDERFLOW_S + 0.01, "gap")], inject)
+                ctx.eq(f"RF injected in the underflow: FAULT_CODE RF_NOT_KEYED within t_blank + 10 ms (read "
+                       f"{(T_BLANK_S + 0.012) * 1000:.0f} ms into it)", at.get("code"), RF_NOT_KEYED)
+                ctx.eq("PTT still set at the fault (the High Priority state)", at.get("ptt"), True)
+                sensors(ctx, fwd_power_mw=0)
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+    finally:
+        leave(ctx)
 
 
 @test("T-A3-37", whole=True)
