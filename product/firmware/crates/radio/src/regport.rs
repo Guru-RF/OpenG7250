@@ -249,6 +249,49 @@ mod tests {
     }
 
     #[test]
+    fn an_old_owners_register_write_gets_not_owner_at_its_source_and_the_notice_each_under_its_own_limit_t_a2_13() {
+        // T-A2-13 (A2.4; B8.5): A (General bytes 31-32 = 50007) is taken over by B. A's register
+        // writes every 30 ms within the 5 s: each answer NOT_OWNER goes to A's source port, each
+        // notice to A's register destination, each at most one per 100 ms, and neither limit
+        // consumes the other: both are sent for the same packets.
+        let mut r = Radio::new();
+        r.start_a(0);
+        r.session.on_cnc(B, CnC::HighPriority, &{
+            let mut hp = std::vec![0u8; 1444];
+            hp[4] = 1;
+            hp
+        }, 10, true);
+        assert_eq!(r.session.owner(), Some(B));
+        // As the board does at the takeover (p2.rs): the notice to A's register destination.
+        r.notices.start(A_REG, A, 0x0400_0000, 5, 10).0.sent_one();
+        let (mut answered, mut noticed) = (std::vec![], std::vec![]);
+        for now in (40..=400u64).step_by(30) {
+            let mut p = std::vec![0u8, 0, 0, 1];
+            p.extend_from_slice(&TX_ARM_STATE.to_be_bytes());
+            p.extend_from_slice(&1u32.to_be_bytes());
+            let mut d = Dispatch { session: &r.session, subnet: &mut r.subnet, notices: &mut r.notices, regs: &mut r.regs, tx: &mut r.tx, rf: &mut Rf, path: &mut r.path, arm: ArmContext::default(), key: KeyContext::default(), busy: false };
+            let got = d.receive(A, &p, now, |n| {
+                assert_eq!((n.to, n.value), (A_REG, 0x0400_0000), "the notice to A's register destination");
+                n.sent_one();
+                noticed.push(now);
+            });
+            let Received::Handled { owner, ans } = got else { panic!("handled") };
+            assert!(!owner);
+            assert!(ans.not_owner, "NOT_OWNER");
+            match route(&r.session, &mut r.refused, &mut r.limits, owner, A, &ans, true, 0, now).dest {
+                Dest::Other(to) => {
+                    assert_eq!(to, A, "NOT_OWNER at A's source port");
+                    answered.push(now);
+                }
+                Dest::DropNotOwner => {}
+                d => panic!("{d:?}"),
+            }
+        }
+        assert_eq!(answered, [40, 160, 280, 400], "NOT_OWNER: one per 100 ms");
+        assert_eq!(noticed, answered, "the notice: one per 100 ms, the same packets");
+    }
+
+    #[test]
     fn a_request_only_packet_without_a_session_starts_none_and_is_answered_to_its_source_t_b4_04() {
         let mut r = Radio::new();
         let (owner, dest) = r.register(B, &[(CAP_REQUEST, 1)], 100);

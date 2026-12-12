@@ -215,6 +215,19 @@ mod tests {
         first.sent_one();
         let copies = tick(&mut n, 1000, 1100);
         assert_eq!(copies, [(1010, A_REG, 42), (1020, A_REG, 43)], "copies 2 and 3, 10 ms apart, consecutive");
+        // Identical register pairs in all three (T-A2-10): the same value each time.
+        let mut values = std::vec![];
+        let mut n = Notices::new();
+        let (first, _) = n.start(A_REG, A, 0x0400_0000, 41, 1000);
+        values.push(first.value);
+        first.sent_one();
+        for t in 1000..1100 {
+            n.due(t, |c| {
+                values.push(c.value);
+                c.sent_one();
+            });
+        }
+        assert_eq!(values, [0x0400_0000; 3], "three copies, identical");
         assert!(n.any(), "the repeated notice still runs");
     }
 

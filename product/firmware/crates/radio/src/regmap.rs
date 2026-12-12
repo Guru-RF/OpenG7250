@@ -1583,6 +1583,25 @@ mod tests {
     }
 
     #[test]
+    fn after_a_takeover_the_session_limits_read_the_persistent_values_t_a2_08() {
+        // T-A2-08 (A2; A3.6): A's session limits (LIMIT_TX_TIME 5 s, LIMIT_FWD_POWER 10 W) end
+        // with A's session: after a takeover the limits in force are the persistent values
+        // (60 s; 80 W on every band), as are TX_MODE_CLASS 0 and KEYED_TIMEOUT 500 ms (T-A3-74).
+        let mut m = map();
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        m.set_persistent_tx_time(60_000);
+        m.set_persistent_fwd_power([80_000u32; record::TX_BANDS.len()]);
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_TX_TIME, 5_000), (LIMIT_FWD_POWER, 10_000), (TX_MODE_CLASS, 3), (KEYED_TIMEOUT, 300)]);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "A's limits accepted: {:?}", a.pairs);
+        assert_eq!((m.read(LIMIT_TX_TIME, &tx), m.read(LIMIT_FWD_POWER, &tx)), (Some(5_000), Some(10_000)), "A's in force");
+        end_session(&mut m, &mut tx, &mut path, EndDrop::Takeover, &mut KeysRf);
+        assert_eq!(m.read(LIMIT_TX_TIME, &tx), Some(60_000), "the persistent maximum TX time");
+        assert_eq!(m.read(LIMIT_FWD_POWER, &tx), Some(80_000), "the persistent forward power");
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(KEYED_TIMEOUT, &tx)), (Some(0), Some(500)));
+    }
+
+    #[test]
     fn after_a_watchdog_end_and_a_takeover_the_next_owner_finds_table_a3_4_in_force_and_no_ptt_keys_before_pa_enable_t_a3_74() {
         // T-A3-74, its unkeyed half (A3.6a, Table A3-4), through the board's shared session end
         // (end_session): the owner sets PA enable, a mode class and a keyed timeout; after a
