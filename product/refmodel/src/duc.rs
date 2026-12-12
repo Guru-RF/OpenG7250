@@ -7,8 +7,8 @@
 //! (B11.7). The DUC takes 192 samples per ms from the head once RF is enabled. The FIFO is emptied at every unkey,
 //! session end and takeover (0022 §32).
 //!
-//! Not modelled here: the underrun unkey of B10.5 (reason 3). With it, every PTT transmission without DUC I&Q
-//! would unkey after the underrun time; the model leaves it out (radio.rs header).
+//! An underflow shorter than the underrun time feeds zeros: RF is commanded only up to the last non-zero sample
+//! fed (radio.rs `last_nonzero_duc`, A3.9a item 6), so "RF while not keyed" judges the rest after t_blank.
 //!
 //! GPL-3.0-or-later, (c) 2026 ON8ST.
 

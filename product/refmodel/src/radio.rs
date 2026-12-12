@@ -625,7 +625,8 @@ pub struct Radio {
     /// the end of the last RF-commanded interval (t_blank of "RF while not keyed")
     pub last_unkey_at: Option<u64>,
     /// RF commanded (A3.9a item 6): the end of the last RF-commanded interval (an element's RF off, an unkey), and,
-    /// inside a PTT transmission once DUC I&Q came, the time of the last non-zero sample
+    /// inside a PTT transmission once DUC I&Q came, the time the last non-zero sample is fed to the DUC (its arrival
+    /// plus the FIFO ahead of it)
     pub last_nonzero_duc: Option<u64>,
     /// REDUCE as last logged in rf.log (a change is logged once, whatever set it)
     pub reduce_logged: bool,
@@ -3200,7 +3201,11 @@ impl Radio {
             self.last_drive = drive;
             self.pa.push_packet(now, rx.data, drive);
             if rx.data[4..].iter().any(|b| *b != 0) {
-                self.last_nonzero_duc = Some(now);
+                // A3.9a item 6: RF commanded up to the last non-zero sample *fed* to the DUC: this packet's last
+                // sample is fed once the FIFO has drained up to it (192 samples per ms), not at its arrival; when the
+                // host's I&Q stops the FIFO runs dry there and zeros are fed (an underflow, T-A3-57)
+                let fed_us = self.duc_fifo.fill() as u64 * 1000 / crate::duc::SAMPLES_PER_MS;
+                self.last_nonzero_duc = Some(now + fed_us);
             } else if self.last_nonzero_duc.is_none() {
                 self.last_nonzero_duc = Some(0); // DUC I&Q came, all zero: RF not commanded (after t_blank from 0)
             }

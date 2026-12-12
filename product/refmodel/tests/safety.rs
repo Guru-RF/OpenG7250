@@ -621,3 +621,24 @@ fn a_reading_inside_l_while_keyed_reduces_nothing() {
     assert!(b.r.tx.keyed);
     assert!(b.r.fwd_reduce_since.is_none());
 }
+
+#[test]
+fn an_underflow_feeds_zeros_rf_counted_from_the_last_non_zero_sample_fed_a3_9a_6() {
+    // T-A3-57's underflow half: the host's DUC I&Q stops (shorter than the underrun time); the FIFO still holds what
+    // the host sent ahead and feeds it first, then zeros. RF while not keyed is judged t_blank after the FIFO ran dry,
+    // not t_blank after the last packet's arrival.
+    let mut b = B::armed();
+    b.ptt(true);
+    fed(&mut b, 100 * MS); // a packet per ms, 240 samples, while the DUC takes 192: the FIFO fills ahead
+    let (last, queued) = (b.t, b.r.duc_fifo.fill() as u64);
+    let dry = last + queued * 1000 / g7250_refmodel::duc::SAMPLES_PER_MS;
+    assert!(dry >= last + 15 * MS, "the FIFO holds at least 15 ms ({} samples)", queued);
+    b.set("fwd_power_mw", Some((sim::RF_NOT_KEYED_MW + 1_000) as f64)); // RF present, not only while keyed
+    while b.t < dry + sim::T_BLANK_US - MS {
+        b.at(MS);
+    }
+    assert_eq!(b.reg(reg::FAULT_CODE), 0, "the queued samples are still fed: RF commanded");
+    assert!(b.r.tx.keyed, "shorter than the underrun time: still keyed");
+    b.at(3 * MS);
+    assert_eq!(b.reg(reg::FAULT_CODE), code::RF_NOT_KEYED as u32, "t_blank after the FIFO ran dry");
+}
