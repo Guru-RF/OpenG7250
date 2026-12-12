@@ -1823,3 +1823,26 @@ fn shell_code_cuts_a_comment_only_where_the_shell_starts_one() {
     assert_eq!(shell_code("n=${#var} # c"), "n=${#var} ");
     assert_eq!(shell_code("plain"), "plain");
 }
+
+#[test]
+fn the_sensor_conversion_never_runs_with_interrupts_masked_so_the_drdy_service_is_not_held_off() {
+    // emu's trace on dc8b8d3c: limits_input under cortex_m::interrupt::free (P-SEN-1 and P-SEN-6
+    // copied and applied at every P2 tick, 20 to 24 µs masked) held the DRDY interrupt off past
+    // the next edge, a late service and a lost DDC0 packet about 240 times a second at 48 kS/s.
+    // The laws are thread-mode mutexes (telemetry.rs ThreadMutex), and no critical section takes
+    // the conversion or the laws.
+    let mut statics = 0;
+    for (f, code) in code_lines() {
+        if code.contains("limits_input(") || code.contains("sensor_cal") {
+            assert!(!code.contains("free(") && !code.contains("critical_section::with"), "{} converts a reading with interrupts masked: {code}", f.display());
+        }
+        if f.ends_with("board/app/src/telemetry.rs") && (code.contains("static CAL:") || code.contains("static P6:")) {
+            assert!(code.contains("ThreadMutex<"), "{}: the laws are not a thread-mode mutex: {code}", f.display());
+            statics += 1;
+        }
+        if f.ends_with("board/app/src/telemetry.rs") {
+            assert!(!code.contains("CAL.borrow(") && !code.contains("P6.borrow("), "{}: the laws taken in a critical section: {code}", f.display());
+        }
+    }
+    assert_eq!(statics, 2, "CAL and P6 found in telemetry.rs");
+}
