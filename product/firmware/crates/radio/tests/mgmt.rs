@@ -706,7 +706,11 @@ fn set_config_validated_as_a_whole_t_a1_28() {
     // A band limit against the built-in value of its band (0079): 100 W on HF, 0 W at 50 MHz
     // until P-PWR-2; an index with no band is invalid.
     let band = |i: usize, l: u16| Config { band_limit: core::array::from_fn(|j| (j == i).then_some(l)), ..Default::default() };
-    let cases = [(0, 1001, Status::NotAllowed), (8, 1001, Status::NotAllowed), (9, 1, Status::NotAllowed), (9, 500, Status::NotAllowed), (10, 0, Status::InvalidConfig), (8, 1000, Status::Ok), (9, 0, Status::Ok)];
+    // The 50 MHz maximum is P50 of the build's P-PWR-2 (0079): 0 W without it, so any limit
+    // above 0 is 49; the emulator keying build's 90 W accepts up to 90 W.
+    let p50 = g7250_radio::record::TX_BANDS[9].2;
+    let at_50 = if p50 == 0 { Status::NotAllowed } else { Status::Ok };
+    let cases = [(0, 1001, Status::NotAllowed), (8, 1001, Status::NotAllowed), (9, 1, at_50), (9, 500, if p50 >= 500 { Status::Ok } else { Status::NotAllowed }), (9, p50 + 1, Status::NotAllowed), (10, 0, Status::InvalidConfig), (8, 1000, Status::Ok), (9, 0, Status::Ok)];
     for (k, (i, l, want)) in cases.into_iter().enumerate() {
         let id = 60 + 2 * k as u32;
         assert_eq!(authed(&mut w, &mut s, HOST, id, Command::SetConfig, &enc(&band(i, l)), 1000 + 1000 * k as u64).0, want, "band {i} limit {l}");
@@ -721,7 +725,7 @@ fn set_config_validated_as_a_whole_t_a1_28() {
     let c = Config { max_tx_time_ms: Some(400_000), ..Default::default() };
     assert_eq!(authed(&mut w, &mut s, HOST, 200, Command::SetConfig, &enc(&c), 40_000).0, Status::NotAllowed);
     assert_eq!(authed(&mut w, &mut s, HOST, 202, Command::SetConfig, &enc(&band(0, 1001)), 41_000).0, Status::NotAllowed);
-    assert_eq!(authed(&mut w, &mut s, HOST, 204, Command::SetConfig, &enc(&band(9, 1)), 42_000).0, Status::NotAllowed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 204, Command::SetConfig, &enc(&band(9, p50 + 1)), 42_000).0, Status::NotAllowed);
 }
 
 /// T-A1-28: GET_CONFIG and SET_CONFIG answer every item of Table M-3, so tag 8 holds one TLV

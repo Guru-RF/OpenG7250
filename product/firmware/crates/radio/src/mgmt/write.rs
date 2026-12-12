@@ -995,8 +995,16 @@ mod tests {
         let f = Some((5_000, 25));
         let factory = enc(&Config::factory());
         assert_eq!(crate::record::TX_BANDS[BAND_50_MHZ].0, 50_000_000, "the 50 MHz entry");
+        // The emulator keying build holds P-PWR-2 (50 MHz 90 W): open there, as any band; the rest
+        // of this test is about the builds without it.
+        if cfg!(feature = "emu-keys") {
+            assert_eq!(crate::record::TX_BANDS[BAND_50_MHZ].2, 900);
+            assert_eq!(closed_by_limits(&factory, None) & fifty, 0, "50 MHz open with P50 set");
+            assert_eq!(key_band_limits(&factory, None)[9], 90_000);
+            return;
+        }
         assert_eq!(crate::record::TX_BANDS[BAND_50_MHZ].2, 0, "built in at 0 W until P-PWR-2");
-        // Without the flag: 50 MHz closed, 0 W (0084), in every build.
+        // Without the flag: 50 MHz closed, 0 W (0084), in every build without P-PWR-2.
         assert_eq!(closed_by_limits(&factory, None), fifty);
         assert_eq!(key_band_limits(&factory, None)[9], 0);
         #[cfg(feature = "measurement")]
@@ -1031,8 +1039,11 @@ mod tests {
         // A release build closes for the limits alone; a measurement build adds its own (0123).
         #[cfg(not(feature = "measurement"))]
         assert_eq!(closed_bands(&[0u8; 0], None), closed_by_limits(&[0u8; 0], None));
-        let fifty = 1 << 9;
-        assert_eq!(closed_by_limits(&enc(&Config::factory()), None), fifty, "50 MHz: 0 W built in until P-PWR-2 (0079)");
+        // 50 MHz: 0 W built in until P-PWR-2 (0079), so closed; the emulator keying build holds
+        // P-PWR-2 (90 W), so open there.
+        let fifty = if crate::record::TX_BANDS[9].2 == 0 { 1 << 9 } else { 0 };
+        assert_eq!(fifty == 0, cfg!(feature = "emu-keys"));
+        assert_eq!(closed_by_limits(&enc(&Config::factory()), None), fifty, "50 MHz: closed only at 0 W (0079)");
         let mut c = Config::factory();
         c.band_limit[4] = Some(0);
         c.band_limit[5] = Some(50);
