@@ -75,6 +75,30 @@ class Judging(unittest.TestCase):
             r = run(P.t_a3_36, ok)
         self.assertTrue(any("no management secret" in p for p in r.get("parts", [])), r)
 
+    def test_band_limit_in_tenths_of_a_watt(self):
+        """Tag 8 carries 0.1 W (Table M-3): 10 W is written as 100, 1000 read back is 100 W (the bench wrote 10 for
+        10 W before 12 Dec, so T-A3-64's 5 W was 0.5 W and T-A3-36's C-3 case read 231 mW)."""
+        import contextlib
+        import struct
+        from testbench import mgmt, t_proposed as T, t_update
+        sent = []
+
+        class U:
+            c = None
+
+            def req(self, cmd, payload):
+                sent.append(payload)
+                return {"status": 0}
+        conf = {"status": 0, "payload": bytes([8, 3, T.BAND_14]) + struct.pack(">H", 1000) + bytes([8, 3, 3, 0, 50])}
+        ctx = core.Ctx({"radio": {"ip": "x"}})
+        with mock.patch.object(t_update, "secret", lambda c: b"s"), \
+                mock.patch.object(t_update, "updating", lambda *a, **k: contextlib.nullcontext(U())), \
+                mock.patch.object(mgmt, "req_retransmit", lambda c, cmd: conf):
+            old = T.band_limit(ctx, T.BAND_14, 10)
+        self.assertEqual(old, 100.0)
+        self.assertEqual(sent, [mgmt.config_tlv((8, bytes([T.BAND_14]) + struct.pack(">H", 100)))])
+        self.assertTrue(ctx.checks[0]["ok"] and "100 x 0.1 W" in ctx.checks[0]["name"])
+
     def test_without_the_model_fixtures_a_skip(self):
         ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": []})
         with mock.patch.dict(core.REGISTRY, {"T-X": P.t_a3_40}):

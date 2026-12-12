@@ -263,9 +263,11 @@ def t_b5_24(ctx: Ctx):
 BAND_14 = 4  # the 14 MHz tx_band entry (Table A3-0, index from 0)
 
 
-def band_limit(ctx, idx: int, watts: int | None) -> int | None:
+def band_limit(ctx, idx: int, watts: float | None) -> float | None:
     """A C-3 band power limit over management (A1.6 C-3, GET_CONFIG/SET_CONFIG tag 8, before a P2 session: a change
-    is refused with 57 while one runs). Returns the old value in W; None when there is no management secret."""
+    is refused with 57 while one runs). Tag 8 carries the limit in 0.1 W (Table M-3); `watts` and the old value
+    returned are in W (before 12 Dec the raw value was taken as W, so T-A3-64's 5 W was 0.5 W). None when there is no
+    management secret."""
     import struct
     from .mgmt import config_tlv, req_retransmit, tlv
     from .t_update import secret, updating
@@ -282,11 +284,12 @@ def band_limit(ctx, idx: int, watts: int | None) -> int | None:
             t, n = raw[i], raw[i + 1]
             v = raw[i + 2:i + 2 + n]
             if t == 8 and len(v) == 3 and v[0] == idx:
-                old = struct.unpack(">H", v[1:])[0]
+                old = struct.unpack(">H", v[1:])[0] / 10
             i += 2 + n
         if watts is not None:
-            r = u.req("SET_CONFIG", config_tlv((8, bytes([idx]) + struct.pack(">H", watts))))
-            ctx.eq(f"C-3 band {idx} limit set to {watts} W: status 0", r["status"] if r else None, 0)
+            r = u.req("SET_CONFIG", config_tlv((8, bytes([idx]) + struct.pack(">H", round(watts * 10)))))
+            ctx.eq(f"C-3 band {idx} limit set to {watts:g} W (tag 8: {round(watts * 10)} x 0.1 W): status 0",
+                   r["status"] if r else None, 0)
     return old
 
 
