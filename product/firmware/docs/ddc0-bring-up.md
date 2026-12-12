@@ -1,0 +1,122 @@
+# DDC0 on the radio: bring-up checklist for the first install (firmware side)
+
+What to measure on the radio when the receive stream (DDC0, port 1035) first runs there. For each
+item: how to measure it, the value expected, and what the result decides in the firmware.
+Bench-interface terms: management requests (`GET_STATS`, `SET_CALIBRATION`, `IDENTIFY`), the
+console, P2 packets. Pins are named only as HIS 80 names them.
+
+TX stays off throughout. Nothing here keys the radio.
+
+The emulator results these are compared with are fw/v2-m4 4ad95e47. On the emulator, DDC0 at 48 and
+192 kS/s is clean within a handful of packets in 15 s; see section 6 for the one residual.
+
+## 0. Preconditions (nothing streams without them)
+
+DDC0 is offered only with both of these (`P2::ddc0_offered`; `STREAM_STATUS` reason 2 otherwise):
+
+1. **A bus permit build.** `fpga_gate::CLEARED` holds the bus parameters, which today are `None`.
+   They come from the radio's measured bus timing (HIS 80 F4-Q1: STB and CMD polarity, set-up,
+   strobe width, turnaround, the DRDY edge) through the HIS and gate review, then a firmware commit.
+   This checklist starts from that build.
+2. **P-RX-2 in the unit's calibration set.** It is written with `SET_CALIBRATION` (Annex P, "P-RX-2
+   route"; factory capture and T-B6-28). Without it, `rx_cal` is `None` and DDC0 is not offered.
+
+Check: `GET_STATS` and `STREAM_STATUS` before any session read 9 in every byte (Table B8-3) at
+100 Mbit/s. After a host's DDC0 set-up with the run bit, DDC0's byte reads 0.
+
+## 1. The DRDY rate (T-B6-28)
+
+- **Measure:** the DRDY (PE10) period with a scope or counter while a stream runs. Do it at 48, 96
+  and 192 kS/s: the period is the same at every rate (HIS 80).
+- **Expected:** about 20.83 µs (48 kHz). The firmware assumes 48 kHz ± 10 % (`ddc::DRDY_HZ`,
+  `DRDY_TOLERANCE_PCT`), and the DRDY watch also measures the period itself over every 1024
+  services, within that tolerance.
+- **Decides:** `DRDY_HZ` (and the tolerance) in a commit. Outside ±10 %, the ring size and the
+  handler budget must be checked again before streaming (`timing_ring_bridges_the_tick_gaps`,
+  `timing_drdy_handler_budget`).
+
+## 2. The DRDY handler's time and entry path
+
+- **Measure:** with a scope on DRDY (PE10), STB (PE9) and CMD (PE8), at 192 kS/s (four samples per
+  DRDY, the longest service offered):
+  - from the DRDY edge to the CMD strobe of the 0x04 command: the entry path plus the time read and
+    the grid step;
+  - from the DRDY edge to the last STB of the read: the service up to its last bus cycle.
+  Take the worst over a few seconds of streaming.
+- **Expected:** the emulator's count is 921 instructions per service at 192 kS/s, the time read 56
+  instructions after entry. On the M7 at 64 MHz that is about 15 µs or less, depending on dual
+  issue and flash wait states.
+- **Decides:**
+  - `ddc::DRDY_HANDLER_MEASURED_NS`: the test checks it against the budget, three quarters of the
+    shortest period, 14.2 µs.
+  - `DRDY_ENTRY_PATH_NS`, assumed 2 000 ns. It is the blind zone of the DRDY watch.
+  - Over budget, the handler's cost comes down before 192 kS/s is offered (the read loop's bus waits
+    are the largest part), or the rate's offer waits.
+  - The remaining EXTI mask window (`fpga_gate::drdy_first`, fw-m2's T1) needs one service plus
+    embassy's EXTI handler under the shortest period, 18.9 µs.
+
+## 3. The DRDY service's latency spread
+
+- **Measure:** `GET_STATS` `drdy_gap_max_us` (the longest time between two services of one run)
+  after a minute of streaming at each rate, with management requests and a P2 session running as a
+  host would use them.
+- **Expected:** at most the period plus the spread. emu's trials gave 25 to 42 µs, a spread of
+  about 4 to 21 µs. The 21 µs came from a masked sensor step, which 4c3d31ea removed.
+- **Decides:** `ddc::DRDY_LATENCY_SPREAD_MEASURED_NS` = `drdy_gap_max_us` less the measured period.
+  Its test checks it against `drdy_latency_spread_max_ns()` (15.9 µs). Above that, the late services
+  are real: the service came after the next edge. The holder must then be found and moved out of
+  the masked or P0 path, as the sensor step was in 4c3d31ea.
+
+## 4. The stream at 48, 96 and 192 kS/s
+
+For each rate, a host stream of at least 60 s, with `GET_STATS` before and after and the console
+open:
+
+| Read | Expected (emulator, 4ad95e47) | If not |
+|---|---|---|
+| `rx_late` | 0 to a handful | late services: section 3's spread, or section 6 |
+| `rx_lost` | equal to `rx_late` (each late costs its packet) | more lost than late: a ring overflow (the net task falls behind: section 5) or a refused send |
+| `net_send_dropped` | 0 | the CH394's previous SEND not done within about 1 ms: the board link or the wire (section 5) |
+| sequence numbers of port 1035 at the host | contiguous, gaps equal to `rx_lost` | a gap not in `rx_lost` is a fault (the host test `rx_lost_is_never_more_than_the_numbers_missing_from_the_stream_t_b11_18` says it cannot be) |
+| High Priority status byte 30 bit [0] | set only after a loss, then clear | set without a loss, or a loss without it: a fault (B11.7) |
+| console load line (`net: load ...`, every 10 s while streaming) | `busy_net_us_ps` well under 1 000 000 | near 1 000 000: the net task is saturated, losses follow |
+
+At a retune or a rate change the numbers skip at least one without bit [0], and `rx_lost` and
+`rx_late` do not move. That is the planned pause (spec 499cbf99).
+
+## 5. The SPI6 board link to the CH394
+
+- **Measure:** SCK on the CH394's SPI with a scope while 192 kS/s streams: its frequency and edges.
+  Then the stream of section 4 at 192 kS/s with `SPI_HZ` at 16 MHz (as built). Only then, if the
+  edges are clean, a measurement build at up to HIS 40's board-link bound (about 17 MHz, MEDIUM).
+  Never above it: HIS 40 gives 62 MHz for the chip and about 17 MHz for the board link.
+- **Expected:** a 1444-byte packet's data takes 722 µs at 16 MHz by BDMA. It runs beside the next
+  packet's packing (7055069e), so the SPI clock is not the 192 kS/s limit on the emulator.
+- **Decides:** `net.rs` `SPI_HZ`, in a commit and only up to the board-link bound. With sections 2
+  and 4 clean at 16 MHz, nothing to change; the gain from 17 MHz is about 6 %.
+
+## 6. The wfe residual
+
+- **On the emulator:** about 0.2 a second at 192 kS/s, rarer at 48. A DRDY edge with the core asleep
+  in the executor's `wfe` (0x0804085C in 4ad95e47) is taken one period late: one late service and
+  one packet lost each. It is not the EXTI mask window (never masked since 4ad95e47). emu suspects
+  its own wake from WFE (Renode's time quanta).
+- **Measure on the radio:** `rx_late` over 5 minutes of 192 kS/s with an idle host apart from the
+  stream. With a scope on DRDY and STB, look for a DRDY edge with no STB burst after it within
+  one period.
+- **Decides:**
+  - 0 on the radio: an emulator artefact, recorded so; no firmware change.
+  - About 0.2 a second on the radio too: a firmware fault to find. Next steps: a capture of EXTI
+    line 10's pending and mask bits at the missed edge (a debug build), and the executor's sleep
+    with SEVONPEND.
+
+## 7. What goes back into the firmware, in one place
+
+| Measured | Constant or file | Check that guards it |
+|---|---|---|
+| DRDY rate | `ddc::DRDY_HZ`, `DRDY_TOLERANCE_PCT` | ring and budget tests in `ddc.rs` |
+| handler time at 192 kS/s | `ddc::DRDY_HANDLER_MEASURED_NS` | `timing_drdy_handler_budget` |
+| edge to time read | `ddc::DRDY_ENTRY_PATH_NS` | `timing_drdy_latency_spread_the_watch_takes` |
+| `drdy_gap_max_us` less the period | `ddc::DRDY_LATENCY_SPREAD_MEASURED_NS` | same test |
+| SPI6 clock | `net.rs` `SPI_HZ` (≤ HIS 40's board-link bound) | none in code: the bound is the HIS's |
+| bus timing | `fpga_gate::CLEARED` | gate review; `fpga_gate` tests |
