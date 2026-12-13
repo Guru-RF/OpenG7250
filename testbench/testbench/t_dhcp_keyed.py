@@ -184,6 +184,54 @@ def other_than(ip: str) -> str:
 
 OTHER = 20  # the last byte of the address a renewal moves the radio to, in dhcp.start's subnet
 
+
+def old_probes_judged(entries: list[dict], ports: set[int]) -> tuple[list[dict], list[dict]]:
+    """(the probes net.log shows dropped as 'not our address', the probes the radio took), the probes being the
+    datagrams from the bench's probe sockets (peer port in ports)."""
+    from .t_dhcpmode import NOT_OURS
+    mine = [e for e in entries if str(e.get("peer", "")).rsplit(":", 1)[-1] in {str(x) for x in ports}]
+    return ([e for e in mine if e.get("dir") == "dropped" and e.get("reason") == NOT_OURS],
+            [e for e in mine if e.get("dir") == "to_radio"])
+
+
+def old_address_silent(ctx, old_net, ip: str, label: str):
+    """"Stops using the old address" (A1.11a). Where the endpoint reaches the radio through radio.connect (the
+    emulator), that map always reaches the current address (testlist-format v1.10), so a probe through it says nothing
+    of the old one (emu, 1aa884f7: the bench's IDENTIFY went to the new .20 and was answered there). There the
+    probes go through radio.former (net.endpoint after the change; former.connect reaches the chip with destination
+    IP the old address, and a datagram from it reads as from the old address): nothing answers, and net.log shows
+    them dropped as 'not our address' and none taken (openg7250, 13 Dec). No radio.former for this address, or no
+    net.log: a part. Without radio.connect (the model, a radio) the old address is probed directly, as before."""
+    from .mgmt import Mgmt
+    from .core import judge_silent
+    from .t_a2 import netlog_start
+    from .t_dhcpmode import former_net, netlog_entries
+    from .t_stored import FORMER_S
+    name = f"{label}: nothing answers at the old address {ip}"
+    if not (ctx.endpoint.get("radio") or {}).get("connect"):
+        from .t_stored import silent_at
+        silent_at(ctx, old_net, name)
+        return
+    reread_endpoint(ctx)
+    fn = former_net(ctx)
+    if fn is None or fn.radio_ip != ip or not {1024, 7251} <= set(fn.connect):
+        ctx.part(f"{name}: not judged, the endpoint reaches the radio through radio.connect (the current address) and "
+                 f"names no radio.former for {ip} with ports 1024 and 7251 ({None if fn is None else fn.radio_ip})")
+        return
+    if not netlog_start(ctx):
+        ctx.part(f"{name}: not judged, no net.log to show the probes to {ip} reached the chip")
+        return
+    with Host(fn) as h, Mgmt(fn) as c:
+        def probe():
+            return [w for w, ok in (("discovery", bool(h.discover(0.25))),
+                                    ("IDENTIFY", c.req("IDENTIFY", timeout=0.25) is not None)) if ok]
+        judge_silent(ctx, f"{name} (through radio.former)", FORMER_S, probe)
+        ports = {x for x in (getattr(h, "port", None), getattr(c, "port", None)) if x is not None}
+    dropped, taken = old_probes_judged(netlog_entries(ctx), ports)
+    ctx.check(f"{name}: the probes to {ip} reach the chip and are dropped as 'not our address' (net.log)", bool(dropped),
+              f"{len(dropped)} dropped from the probe ports {sorted(ports)}")
+    ctx.eq(f"{name}: none of the probes to {ip} taken by the radio (net.log to_radio)", len(taken), 0)
+
 # (label, the event, what follows: "moves" to OTHER, "stops" using the address, or "kept")
 CASES = [("a renewal with another address", lambda ctx, other: ctx.fixture("dhcp.offer", address=other), "moves"),
          ("the lease's end without a new one", lambda ctx, other: ctx.fixture("dhcp.stop"), "stops"),
@@ -200,7 +248,6 @@ def t_a1_35(ctx: Ctx):
     from .t_emu_a3 import EMU_KEYS, LOCKED, tx_path
     from .t_radio_bodies import keyed_owner
     from .t_setip import begin, end
-    from .t_stored import silent_at
     from .t_linklocal import current_ip
     ctx.need("dhcp.server")
     s = begin(ctx, "dhcp.server")
@@ -245,7 +292,7 @@ def t_a1_35(ctx: Ctx):
                 wait_reachable(ctx, f"{label}: the new address", 40)
                 reread_endpoint(ctx)
                 ctx.eq(f"{label}: the radio uses the new address", current_ip(ctx), other)
-            silent_at(ctx, old_net, f"{label}: nothing answers at the old address {ip}")
+            old_address_silent(ctx, old_net, ip, label)
             ctx.fixture("dhcp.stop")
     finally:
         end(ctx, s)

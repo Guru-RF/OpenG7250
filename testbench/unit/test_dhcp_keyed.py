@@ -245,5 +245,98 @@ class OnePush(unittest.TestCase):
         self.assertTrue(c.checks[0][1])
 
 
+class OldAddress(unittest.TestCase):
+    """T-A1-35's 'nothing answers at the old address' where the endpoint has radio.connect (the emulator): through
+    radio.former and judged by net.log (openg7250, 13 Dec); emu's 1aa884f7: the probe through radio.connect reached .20."""
+
+    OLD = "192.168.73.10"
+    EP = {"kind": "emulator", "fixtures": ["net.log", "net.endpoint"],
+          "radio": {"ip": "192.168.73.20", "connect": {"1024": "127.0.0.1:1024", "7251": "127.0.0.1:7251"}}}
+
+    def ctx(self, former=True, netlog=True):
+        import copy
+        ep = copy.deepcopy(self.EP)
+        if not netlog:
+            ep["fixtures"] = ["net.endpoint"]
+        c = core.Ctx(ep)
+        answer = copy.deepcopy(ep)
+        if former:
+            answer["radio"]["former"] = {"ip": self.OLD, "connect": {"1024": "127.0.0.1:1324", "7251": "127.0.0.1:7551"}}
+        self.calls = []
+
+        def fix(op, **a):
+            self.calls.append((op, a.get("action")))
+            if op == "net.endpoint":
+                return copy.deepcopy(answer)
+            if op == "net.log" and a.get("action") == "read":
+                return {"entries": self.entries, "count": len(self.entries), "dropped": 0}
+            return {}
+        c.fixture = fix
+        return c
+
+    def run_it(self, c, entries, answers=False):
+        from unittest import mock
+        self.entries = entries
+        host = mock.MagicMock()
+        host.__enter__.return_value = host
+        host.port = 50001
+        host.discover.return_value = [b"x"] if answers else []
+        mg = mock.MagicMock()
+        mg.__enter__.return_value = mg
+        mg.port = 50002
+        mg.req.return_value = None
+        with mock.patch.object(D, "Host", return_value=host) as H, mock.patch("testbench.mgmt.Mgmt", return_value=mg), \
+                mock.patch("testbench.core.radio_poll", side_effect=lambda ctx, s, probe, every=0.0: (probe(), s, False)):
+            D.old_address_silent(c, None, self.OLD, "x")
+        return H
+
+    def drop(self, port, reason="not our address"):
+        return {"dir": "dropped", "peer": f"10.0.0.1:{port}", "reason": reason, "radio_port": 1024}
+
+    def test_probes_go_through_former_and_are_dropped(self):
+        c = self.ctx()
+        H = self.run_it(c, [self.drop(50001), self.drop(50002)])
+        self.assertEqual(H.call_args[0][0].radio_ip, self.OLD)
+        self.assertTrue(all(ok for _, ok, *r in [(x["name"], x["ok"]) for x in c.checks]), c.checks)
+        self.assertIn(("net.log", "start"), self.calls)
+
+    def test_a_probe_taken_fails(self):
+        c = self.ctx()
+        self.run_it(c, [self.drop(50001), {"dir": "to_radio", "peer": "10.0.0.1:50002", "radio_port": 7251}])
+        bad = [x["name"] for x in c.checks if not x["ok"]]
+        self.assertTrue(any("none of the probes" in b for b in bad), c.checks)
+
+    def test_an_answer_fails(self):
+        c = self.ctx()
+        self.run_it(c, [self.drop(50001)], answers=True)
+        self.assertTrue(any("through radio.former" in x["name"] and not x["ok"] for x in c.checks), c.checks)
+
+    def test_other_peers_do_not_count(self):
+        c = self.ctx()
+        self.run_it(c, [{"dir": "to_radio", "peer": "192.168.73.1:67", "radio_port": 68}])
+        bad = [x["name"] for x in c.checks if not x["ok"]]
+        self.assertEqual(len(bad), 1, c.checks)  # no drop seen; the DHCP server's datagram is not a probe
+        self.assertIn("dropped as 'not our address'", bad[0])
+
+    def test_no_former_is_a_part(self):
+        c = self.ctx(former=False)
+        self.run_it(c, [])
+        self.assertIn("names no radio.former", c.parts[0])
+        self.assertEqual(c.checks, [])
+
+    def test_no_netlog_is_a_part(self):
+        c = self.ctx(netlog=False)
+        self.run_it(c, [])
+        self.assertIn("no net.log", c.parts[0])
+
+    def test_without_connect_probes_directly(self):
+        from unittest import mock
+        c = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch("testbench.t_stored.silent_at") as sa:
+            D.old_address_silent(c, "NET", self.OLD, "x")
+        sa.assert_called_once()
+        self.assertEqual(sa.call_args[0][1], "NET")
+
+
 if __name__ == "__main__":
     unittest.main()

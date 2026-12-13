@@ -652,8 +652,9 @@ def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False) -
     """The owner keys SSB at drive 255 with L 100 W (the bench's quiet DUC I&Q feed, I 64 LSB, from the PTT on), then,
     keyed, the coupler reads fwd_mw (sensor.set while_keyed) for secs of radio time: (the key's radio time from
     hw.observe, TX_STATE read while still on PTT); the reading back to 0 before the bench unkeys. The reading comes
-    after the key, as T-A3-72's: emu's raw sensor.set takes effect at once whatever while_keyed says (1aa884f7-emu-
-    keys: forward channel 2 at 2048 from before the key, read at the key as RF while not keyed, fault 10). diag: the
+    after the key, as T-A3-72's: a reading set before the key is in force from the image's first keyed reading on
+    (1aa884f7-emu-keys: the forward reading (raw 2048), set before the key, was read 0.4 ms after it and taken as RF
+    while not keyed, fault 10, an image bug fw-m3 fixed in 4339a582; emu honours while_keyed with raw). diag: the
     evidence of the reading in the notes (fwd_diag_note): the status packets' forward word over the hold,
     GET_SENSORS_RAW's, TX_STATE bit 0 early and at the end, LIMIT_FWD_POWER read back."""
     from .p2 import TX_STATE as TS
