@@ -587,7 +587,7 @@ impl P2 {
                 // A deferred DDC0 send of the ended session that failed is its loss: counted
                 // before the end clears byte 30 bit [0] (fw-m2's N1 on 85e3b57f).
                 let _ = chip.complete();
-                self.ddc0.failed_sends(chip.accepted_lost(S1035));
+                self.ddc0.failed_sends(chip.accepted_lost(S1035), chip.sends[S1035 as usize]);
             }
             // DDC0: the partial packet at every end, the 1035 counter as B2.7 says.
             self.ddc0.session_event(e);
@@ -1136,7 +1136,7 @@ impl P2 {
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };
         // Packets accepted as sent whose data then failed to reach the chip, or whose SEND
         // ended by TIMEOUT: lost, with their numbers (B11.7; Ddc0::failed_sends).
-        self.ddc0.failed_sends(chip.accepted_lost(S1035));
+        self.ddc0.failed_sends(chip.accepted_lost(S1035), chip.sends[S1035 as usize]);
         // The loss result stays in Ddc0 for the next status packet (Ddc0::take_overrun).
         // SAFETY: the tick is the ring's only consumer.
         let _ = unsafe {
