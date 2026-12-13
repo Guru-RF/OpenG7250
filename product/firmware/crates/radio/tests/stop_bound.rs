@@ -21,6 +21,7 @@ use g7250_radio::pushed::{Events, Pushed};
 use g7250_radio::regmap::addr;
 use g7250_radio::session::{Addr, CnC, EndReason, Event, Session};
 use g7250_radio::telemetry::{StatusClock, TlmClock, STATUS_PERIOD_MS};
+use g7250_radio::unasked::{Unasked, WINDOW_MS};
 
 const A: Addr = ([192, 168, 1, 5], 50000);
 /// General bytes 31-32: the owner's register port (B8.1).
@@ -37,6 +38,8 @@ enum Kind {
     /// A register packet to the owner on port 7250: the session-start pairs, an event batch or a
     /// telemetry push (B8.2, B9.4).
     Push,
+    /// A part of the unasked record, port 7250 to the register destination (B4.4 item 2).
+    Record,
 }
 
 #[derive(Debug)]
@@ -52,6 +55,8 @@ struct Radio {
     tlm: TlmClock,
     pushed: Pushed,
     batch: Events,
+    /// The unasked record of B4.4 item 2, sent in parts to the register destination.
+    unasked: Unasked,
     link_ok: bool,
     /// STREAM_STATUS in force, changed by the test so that push_changed has pushes to send.
     stream_status: u32,
@@ -60,7 +65,7 @@ struct Radio {
 
 impl Radio {
     fn new() -> Self {
-        Radio { s: Session::new(), status: StatusClock::default(), tlm: TlmClock::new(), pushed: Pushed::new(), batch: Events::new(), link_ok: true, stream_status: 0, out: vec![] }
+        Radio { s: Session::new(), status: StatusClock::default(), tlm: TlmClock::new(), pushed: Pushed::new(), batch: Events::new(), unasked: Unasked::new(), link_ok: true, stream_status: 0, out: vec![] }
     }
 
     fn send(&mut self, kind: Kind, to: Addr, at: u64) {
@@ -73,6 +78,7 @@ impl Radio {
         for e in ev {
             match *e {
                 Event::Started { .. } => {
+                    self.unasked.session_started();
                     self.status.start(now);
                     if let Some(dest) = self.s.register_destination() {
                         let pairs = [(addr::LINK_STATUS, 1), (addr::STREAM_STATUS, self.stream_status)];
@@ -80,6 +86,10 @@ impl Radio {
                         self.pushed.note(&pairs);
                     }
                     self.tlm.start(now);
+                    // The set-up had a General packet: the record is due (B4.4 item 2).
+                    if self.s.general.is_some() {
+                        self.unasked.mark_due();
+                    }
                 }
                 Event::Ended { .. } => {
                     self.pushed.session_end();
@@ -119,6 +129,9 @@ impl Radio {
         if let Some(e) = self.s.tick(now, true, self.link_ok) {
             self.events(&[e], now);
         }
+        if let Some(p) = self.unasked.tick(self.s.register_destination(), now) {
+            self.send(Kind::Record, p.dest, now);
+        }
         if let Some(owner) = self.s.owner()
             && self.status.due(now, false, [0, 0])
         {
@@ -133,6 +146,10 @@ impl Radio {
             && let Some(dest) = self.s.register_destination()
         {
             self.send(Kind::Push, dest, now);
+        }
+        // net.rs after the tick: `record_catch_up`, the record's later parts once late.
+        while let Some(p) = self.unasked.catch_up(self.s.register_destination(), now) {
+            self.send(Kind::Record, p.dest, now);
         }
     }
 }
@@ -258,4 +275,34 @@ fn the_next_owner_gets_its_session_start_pairs_first_not_the_ended_session_s_wai
     assert_eq!((first.kind, first.at), (Kind::Push, now + 20), "the start pairs at the restart");
     r.pass(now + 21);
     assert!(r.out[before + 1..].iter().any(|s| s.kind == Kind::Status), "the status packet at once after a start");
+}
+
+#[test]
+fn the_unasked_record_s_later_parts_do_not_go_after_a_stop_0132() {
+    // fw-m2's G1 on 69a9eeb0: the unasked record (B4.4 item 2) goes in parts, one per pass after
+    // the first (`record_catch_up` sends the rest at once after a long step). A stop right after
+    // the first part ends it: no later part goes to the old owner. Control: without the stop
+    // the record's three parts go at three passes.
+    let records = |r: &Radio| -> Vec<(u64, Addr)> { r.out.iter().filter(|s| s.kind == Kind::Record).map(|s| (s.at, s.to)).collect() };
+    let dest = (A.0, REG_PORT);
+    let first_part = |r: &mut Radio| {
+        r.cnc(CnC::General, &general(), 0);
+        r.cnc(CnC::HighPriority, &hp(true), 1);
+        r.pass(2);
+        assert_eq!(records(r), [(2, dest)], "the record's first part at the first pass, to the register destination");
+    };
+    let mut control = Radio::new();
+    first_part(&mut control);
+    for t in 3..=2 + WINDOW_MS {
+        control.pass(t);
+    }
+    assert_eq!(records(&control), [(2, dest), (3, dest), (4, dest)], "the control: the later parts at the next passes");
+    let mut r = Radio::new();
+    first_part(&mut r);
+    r.cnc(CnC::HighPriority, &hp(false), 2);
+    let n = r.out.len();
+    for t in 3..500 {
+        r.pass(t);
+    }
+    assert!(r.out[n..].is_empty(), "nothing after the stop: {:?}", &r.out[n..]);
 }
