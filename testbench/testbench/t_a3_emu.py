@@ -128,6 +128,91 @@ def t_a3_03(ctx: Ctx):
             session(h)
             ctx.eq(f"{name}: after the session end the persistent value is in force", read(h, reg), p)
             h.stop()
+        if name == "LIMIT_PA_TEMP":
+            t3_below_t2(ctx, p)
+
+
+LIMIT_STATUS, PA_TEMP_ID = 0x0220, 3  # Table B8-2; Table B8-3 limit id
+T1_MC, T2_MC = 50_000, 60_000  # the model's simulated T1 and T2 (m degC); params pa_t1_mc, pa_t2_mc elsewhere
+ROW_S = 0.15  # Table A3-2 PA temperature: <= 100 ms after the crossing, + margin
+
+
+def t3_below_t2(ctx, p_t3: int):
+    """0138 (a): a LIMIT_PA_TEMP below T2 lowers T2 and T1 in force. T3 is set half way between T1 and T2; keyed, the
+    PA temperature rises: between T1 and T3, WARN (LIMIT_STATUS bit 3) and still keyed, no REDUCE; at T3 (= T2 in
+    force) the unkey with limit id 3, and with it REDUCE (TX_STATE bit 2) and LIMIT_STATUS bit 3: no row skipped.
+    Writing 0 restores T3 and with it T1 and T2: keyed again, half way between that T3 and T2 gives WARN, no REDUCE
+    and no unkey. Needs sensor.set and an armed owner; else a part."""
+    from .t_m3_atu import CLASS_SSB, Owner
+    from .t_m3_faults import NORMAL, sensors
+    from .t_atu import tx_state
+    tag = "LIMIT_PA_TEMP below T2 (0138)"
+    if "sensor.set" not in ctx.endpoint.get("fixtures", []):
+        ctx.part(f"{tag}: needs sensor.set")
+        return
+    t1, t2 = int(ctx.params.get("pa_t1_mc", T1_MC)), int(ctx.params.get("pa_t2_mc", T2_MC))
+    t3 = (t1 + t2) // 2
+    if not p_t3 or t3 >= p_t3:
+        ctx.part(f"{tag}: the persistent T3 ({p_t3}) is not above {t3}: no stricter T3 below T2 to write")
+        return
+
+    def look(h):
+        ts, st = tx_state(h), read(h, LIMIT_STATUS)
+        if ts is None or st is None:
+            return None
+        return ts & 1, ts >> 24, ts >> 2 & 1, st >> PA_TEMP_ID & 1
+
+    try:
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            try:
+                o.setup(CLASS_SSB)
+            except (Skip, Blocked) as e:
+                ctx.part(f"{tag}: not armed here ({e}): the keyed rise not run")
+                h.stop()
+                return
+            try:
+                ans = h.write([(LIMIT_PA_TEMP, t3)])
+                if not ctx.eq(f"{tag}: T3 = {t3} m degC (between T1 {t1} and T2 {t2}) accepted, the answer carries it",
+                              value(ans, LIMIT_PA_TEMP), t3):
+                    return
+                o.set(ptt=True)
+                o.idle(0.1)
+                if not ctx.eq(f"{tag}: keyed before the rise", (tx_state(h) or 0) & 1, 1):
+                    return
+                warm = (t1 + t3) // 2
+                sensors(ctx, pa_temp_mc=warm)
+                o.idle(ROW_S)
+                got = look(h)
+                ctx.eq(f"{tag}: {warm} m degC (above T1, below T3): keyed, WARN (LIMIT_STATUS bit 3), no REDUCE "
+                       "(TX_STATE bit 2)", got and (got[0], got[3], got[2]), (1, 1, 0))
+                sensors(ctx, pa_temp_mc=t3)
+                o.idle(ROW_S)
+                got = look(h)
+                ctx.eq(f"{tag}: at T3 = T2 in force: UNKEY with limit id 3 (TX_STATE [31:24]), REDUCE (TX_STATE bit "
+                       "2) and LIMIT_STATUS bit 3 set by then: no row skipped", got, (0, PA_TEMP_ID, 1, 1))
+                ans = h.write([(LIMIT_PA_TEMP, 0)])
+                ctx.eq(f"{tag}: 0 returns to the persistent T3", value(ans, LIMIT_PA_TEMP), p_t3)
+                sensors(ctx, pa_temp_mc=NORMAL["pa_temp_mc"])  # below T3 minus the hysteresis: the inhibit lifts
+                o.idle(0.1)
+                o.set(ptt=False)
+                o.idle(0.06)
+                o.set(ptt=True)
+                o.idle(0.1)
+                if not ctx.eq(f"{tag}: after 0, cooled: keyed again (a new edge)", (tx_state(h) or 0) & 1, 1):
+                    return
+                mid = (t3 + t2) // 2
+                sensors(ctx, pa_temp_mc=mid)
+                o.idle(ROW_S)
+                got = look(h)
+                ctx.eq(f"{tag}: after 0, {mid} m degC (above the lowered T3, below T2): T1 and T2 restored with T3: "
+                       "keyed, WARN, no REDUCE", got and (got[0], got[3], got[2]), (1, 1, 0))
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+    finally:
+        sensors(ctx, pa_temp_mc=NORMAL["pa_temp_mc"])
 
 
 @test("T-A3-78")
