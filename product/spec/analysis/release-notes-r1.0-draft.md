@@ -5,8 +5,10 @@
   first one (2026-12-01, corrected on fw's check S1–S7) and states the position after ON8ST accepted
   0084–0121 on 2026-12-05 (updated the same day for 0117–0121 and the check of the radio-only
   skips; updated 2026-12-06 for spec 1.1, tagged, and 0122–0126, accepted after it; updated 2026-12-07 for 0127, 0128 and the 0105 addendum; updated 2026-12-11 for 0129–0134 and
-  the host-visible editorial changes after 1.1).
-- Sources: the spec at spec/draft 7fc36cc (header, parts A and B, Annex P, Annex X1); design note
+  the host-visible editorial changes after 1.1; updated 2026-12-13 for 0135–0138, the DDC0 loss
+  note, and what transmit needs besides the stored set, on fw's release-notes check against the
+  release build of fw/v2-m1 37c15733).
+- Sources: the spec at spec/draft e2eef642 (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
@@ -25,10 +27,15 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   I&Q; demodulation, filtering and audio are the host's. Level 2 (TCI, DSP in the radio) waits for
   gate G6 and is not in r1.0 (0011).
 - **Transmit is locked until measured.** Every unit starts with safe placeholders (Annex P, Table
-  P-1). Transmit stays disabled until the unit's calibration set holds every parameter of the
-  freeze rule (Annex P; 0035, 0096); until then record `tx` bit 4 is 0 and every arm gets
-  `NOT_CALIBRATED` (A1.12 item 3). r1.0 reads the stored set at start and sets bit 4 from it
-  (0115 (a)). r1.0 is released only once M4 is closed (0115 point 2; 0109); until then a build is
+  P-1). Transmit stays disabled until the freeze rule is met (Annex P; 0035, 0096); until then
+  record `tx` bit 4 is 0 and every arm gets `NOT_CALIBRATED` (A1.12 item 3). The rule needs two
+  things: the unit's calibration set holds every unit value it names, and the build holds the
+  board values it names and the fact and drill result it names, P-TX-1 and P-SYS-9 (0094). r1.0 reads the stored set at start and sets
+  bit 4 from both (0115 (a)). A build that holds none of them, as the current release
+  build does, keeps bit 4 at 0 whatever the stored set holds: those values come with a later build,
+  once a spec change fixes them (0094 item 3). Keying also needs the key sequence of A3.9a, which
+  waits for the HIS key-sequence facts (`analysis/m4-firmware-tx-path.md` section 3), and the first
+  key needs P-SYS-1 shown or a mitigation decided (0093) and ON8ST's go. r1.0 is released only once M4 is closed (0115 point 2; 0109); until then a build is
   a pre-release.
 
 ### 1.1 What it does
@@ -47,7 +54,8 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
 - **Transmit (M4):** an explicit arm with a token (B10.2), the P2 transmit bit, TX I&Q at 192 ksps
   and 24 bits (B10.6), drive level capped at the key (0085) on one drive path (0086), and the
   limits of Table A3-2. A host declares its TX mode class before arming (B10.3). The arm opens
-  nothing by itself (0088); a band at 0 W is closed (0084).
+  nothing by itself (0088); a band at 0 W is closed (0084). All of it is reachable only once
+  transmit is unlocked as section 1 says.
 - **Management channel (M5):** its own UDP port, 7251 (A1.3): identification, HMAC authentication
   with a first-secret window (A1.10), configuration (A1.6), the log (A1.7), statistics, the
   calibration set (A1.12), and firmware update in two slots with a trial boot and rollback (A1.8).
@@ -76,7 +84,8 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   (2026-12-05, each (a)). `spec/CHANGELOG.md` lists them under "1.1".
 - After 1.1, accepted by ON8ST on 2026-12-06: 0122 (b), 0123–0128 (each (a)), listed under "After
   1.1" (not a version). Accepted after them: 0129–0133 (2026-12-09) and 0134 (2026-12-10), each
-  (a). r1.0 implements 1.1 with 0122–0134; whether a 1.2 tag holds them before the release is
+  (a). Then 0135 (2026-12-11), 0136 and 0137 (2026-12-12) and 0138 (2026-12-13), each (a). r1.0
+  implements 1.1 with 0122–0138; whether a 1.2 tag holds them before the release is
   ON8ST's.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
@@ -92,7 +101,10 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
     never a product, one that keys (0129) and one that runs DDC0 (0134), Annex P "Emulator test
     builds"; the RX loss counters `rx_lost` and `rx_late` in `GET_STATS` (0130); an RF off that
     keeps failing at an unkey (0131); a 100 ms bound on stopping the streams (0132); how many
-    destinations and sources the rate limits track (0133);
+    destinations and sources the rate limits track (0133); how many addresses the
+    authentication-failure limit tracks (0135); a P-PWR-1 whose power falls as drive rises is
+    refused (0136); P-SEN-2's plausible raw-word range per sensor (0137); a T3 set below T2 or T1
+    lowers them in force (0138);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
   - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
     at most once per 60 s);
@@ -115,10 +127,10 @@ the build (0094 (b)).
 | The unkeyed RF-path checks: the TX filter bit per band and the relay settle times, with `RF_PATH_TEST` (0125) in the measurement build, no RF | the measurement build's provisional P-RF-1 to P-RF-3 (0123): no keyed step of any protocol before them | 0.7 |
 | P-RX-2, the FPGA configuration frame (from factory calibration, 0060), and the FPGA bus timing ([HIS] HIS 80, F4-Q1) | DDC0: no reception at all until set and confirmed by T-B6-28 (B6.1); also the freeze rule | 1 |
 | P-SEN-1, detector laws and constants | the power and supply readings; the freeze rule | 2 |
-| P-SEN-2, read rates, response and detection times | the reaction times of Table A3-2; the freeze rule | 3 |
+| P-SEN-2, read rates, response and detection times, and the plausible range of raw words per sensor (0137) | the reaction times of Table A3-2 and its sensor-plausibility row (missing, out of range, stuck); the freeze rule | 3 |
 | P-SEN-3, RF while not keyed; P-RF-3, the RF-gone bound (`P_rf_off`, and the decay bound `t_rf_off` in both modes, 0116) | the relay sequence and the key latency (`t_rf_off` + `t_settle` ≤ 98.75 ms, B10.5); the freeze rule | 4 |
 | P-PWR-2, limit values per band (the 50 MHz entry, 0079, 0087) | the built-in limits; the freeze rule | 5 |
-| P-PWR-5 (bias) and P-PWR-1 (drive to power, per band or one mapping) | the first keyed step; the drive cap (0085); the freeze rule | 6 |
+| P-PWR-5 (bias) and P-PWR-1 (drive to power, per band or one mapping; power must not fall as drive rises, a flat top allowed, else 48, 0136) | the first keyed step; the drive cap (0085); the freeze rule | 6 |
 | P-RF-1, P-RF-2, P-RF-4, P-RF-5; P-TX-1; P-ATU-1 (a board value, 0122); P-ANT-1; P-SEN-4, P-SEN-6; P-TIM | the RF path in transmit; filters, ATU (bypassed, `ATU_STATE` 5 until set, 0032), antenna (not selectable until set) | per the radio checks the HIS names (`analysis/his-questions-transmit-2026-11-30.md`) |
 | P-SYS-9, the persist block over a reset | the fault counters over a reset (T-A3-60); the freeze rule | radio check of HIS 90 |
 | P-NET-1, the SPI clock that works | 384 ksps (about 17 MHz seen; about 50 MHz needed) | throughput run |
@@ -131,7 +143,8 @@ decided, before the first key (0093).
 ### 4.1 On every unit until measured
 
 - Transmit locked, DDC0 not offered, ATU bypassed, antenna not selectable, 384 ksps not offered:
-  section 3. After P-RX-2, reception depends on P-RF-1 and P-RF-5: a weak or silent DDC0 is
+  section 3. Transmit stays locked after the stored set is complete, until a build holds the board
+  values of the freeze rule, P-TX-1 and P-SYS-9, and keying waits for the key sequence (section 1). After P-RX-2, reception depends on P-RF-1 and P-RF-5: a weak or silent DDC0 is
   possible and is not an error.
 
 ### 4.2 What the tests have not shown
@@ -176,6 +189,13 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   reset before the store write starts with the address stored before (B3.9; 0121).
 - A radio whose CH394 gives no usable MAC address shows a locally administered one, the same at
   every start (B3.6; 0117).
+- The management channel's authentication-failure limit (status 34) is tracked for at least 16
+  source addresses. When no entry is free, failures from untracked addresses count together, so
+  one host's failures can hold another untracked host at status 34 for 10 s (A1.10; 0135).
+- A PA temperature limit T3 (`LIMIT_PA_TEMP`, `SET_CONFIG` tag 10) set at or below T2 or T1
+  lowers them in force, so warning and fold-back still come before the unkey. There is no floor;
+  do not set T3 below the ambient temperature, or the inhibit holds from the start (Table A3-2;
+  0138).
 - `LIMIT_FWD_POWER` is refused as looser only above the loosest band's persistent limit; each band
   keeps its own limit in force, and the answer shows the band of DUC0's frequency (A3.4; 0118).
 - A persistent C-3 limit of 0 W written for 50 MHz before P-PWR-2 stays in force after a build that
@@ -187,7 +207,11 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
 - DDC0 loss shows in the sequence numbers (B11.7). Within one run of DDC0, consecutive numbers
   mean contiguous samples. A loss the radio did not intend skips the number and sets High Priority
   status byte 30 bit [0], and `GET_STATS` counts it (`rx_lost`, `rx_late`; 0130). A retune, a rate
-  change, a key or an unkey may drop the packet it falls in and skip the number without bit [0].
+  change, a key or an unkey may drop the packet it falls in and skip the number without bit [0],
+  but only for the samples its own pause discards while it has stopped the reading. An overflow
+  while the reading runs is a loss even when the retune's or the key frame's clear then discards
+  it: bit [0] set and counted in `rx_lost` (B11.7). A planned pause counts in neither counter, and
+  the first read after it is not late (Table M-6).
   A resume after a stop goes on without a skip, and samples dropped at the stop set no bit [0]
   and count in no counter. No DDC0 packet holds samples of two rates.
 - After a stop or the watchdog's standby no stream packet is sent later than 100 ms (B5.4; 0132).
@@ -218,9 +242,11 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
 
 ### 5.2 Calibration (once per unit)
 
-The unit's values are measured (section 3) and written with `SET_CALIBRATION` (A1.12). From the
-next session, `tx` bit 4 is 1 if the set holds every parameter of the freeze rule (A1.12 item 3;
-0115 (a)). **Read the set (`GET_CALIBRATION`) and keep a copy:** a return to stock loses it (A1.12
+The unit's values are measured (section 3) and written with `SET_CALIBRATION` (A1.12). A
+P-PWR-1 whose forward power falls as drive rises is refused with 48 and changes nothing (0136).
+From the next session, `tx` bit 4 is 1 if the set holds every unit value of the freeze rule and
+the build holds its board values, P-TX-1 and P-SYS-9 (A1.12 item 3; 0094; 0115 (a)); with a
+build that does not, bit 4 stays 0 (section 1). **Read the set (`GET_CALIBRATION`) and keep a copy:** a return to stock loses it (A1.12
 item 2).
 
 ### 5.3 Updates (r1.0 to a later image)
@@ -250,10 +276,12 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0134 after it, or a later tag
+- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0138 after it, or a later tag
   (ON8ST).
-- The firmware's run-time TX path and key sequence (fw-m3, in work; `analysis/m4-firmware-tx-path.md`),
-  then M3 and M4 closed as 0092 and 0109 say (ON8ST).
+- The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
+  P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.
+- The firmware's run-time TX path and key sequence (fw-m3, in work; `analysis/m4-firmware-tx-path.md`;
+  the key sequence waits for the HIS key-sequence facts), then M3 and M4 closed as 0092 and 0109 say (ON8ST).
 - Drill F1 before the first flash; P-SYS-1 before the first key (0093); the measurement days
   (section 3).
 - The licence statements (PLAN 41), for the owner's decision (Guru-RF).
