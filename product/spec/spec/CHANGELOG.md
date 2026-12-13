@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A1-41: its third claim is the atomicity of A1.6a (Table A1-4 changes only with the reset; a
+  power loss before it leaves the old values); what the reset restores and keeps is judged in
+  T-A1-39 (tb) (2026-12-13).
 - T-B9-01: the input-change case runs on byte 4 [4] and byte 5 [0] where `status_fill` bits 2 and 3
   say the build fills them, as byte 4 [0]–[2] stay 0 in v1.0 (0030, T-A3-58); with neither filled
   it does not apply (tb) (2026-12-13).
