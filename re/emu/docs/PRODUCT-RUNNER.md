@@ -477,8 +477,8 @@ until the cycle has ended, the new emulator connected and its clock running, at 
 m1_smoke [16] check it ten times in a row). The agent's line protocol has no request ids: after a request timed
 out, the next request lets a late reply come for 0.5 s and drops it before it sends. A `power.cut` entry
   also gets its outcome: `fired` true with `fired_boot` (the boot it fired in) and `fired_entry`
-  (the flash.log entry it ended: op, address, t_us, fraction_done or the torn word; `at_us` for a
-  time cut), or `fired` false with `outcome` (dropped at the power cycle that ended its boot,
+  (the flash.log entry it ended: op, address, t_us, fraction_done or the torn word, and `same_data`, `unidentified` or `overwrite` when
+  the entry has them; `at_us` for a time cut), or `fired` false with `outcome` (dropped at the power cycle that ended its boot,
   replaced by a later `power.cut`, not fired by the end of the test, or, for `at_power_on`, not
   armed: no power-on after it). An `at_power_on` entry has `armed_boot`, the boot it was armed
   for. A test's entry gives the `flash.ecc` calls of that test

@@ -697,13 +697,17 @@ def run_test(tid, ep):
         ctl.op("flash.log", action="start")
         cmd(b"FE"); cmd(b"FP\x06"); cmd(b"FP\x06")
         d5 = words(cmd(b"FD\x06"))
+        sd = [x for x in log() if x.get("op") == "program" and x.get("address") == "0x080E00C0"]
         cmd(b"FP\x06\x00\x0f")
         d6 = words(cmd(b"FD\x06"))
         ov = [x for x in log() if x.get("op") == "program" and x.get("overwrite")]
         cmd(b"FE"); cmd(b"FP\x06")
         d7 = words(cmd(b"FD\x06"))
-        out.append(check("the same data programmed again over a word: no error, the data as it was",
-                         d5 and not d5[0] & DBECC and d5[1] == 0xA5000600, str(d5)))
+        out.append(check("the same data programmed again over a word: no error, the data as it was; flash.log names it "
+                         "(an ok entry at 0x080E00C0, then one with same_data true at the controller's address 0x080E00C0)",
+                         d5 and not d5[0] & DBECC and d5[1] == 0xA5000600
+                         and [(x.get("result"), bool(x.get("same_data"))) for x in sd] == [("ok", False), ("ok", True)],
+                         "%s; %s" % (d5, [(x.get("address"), x.get("result"), x.get("same_data")) for x in sd])))
         out.append(check("other data over a programmed word: old AND new (0xA0000000, not 0xAA0F090F as written), a double "
                          "ECC error, one program entry at 0x080E00C0 with overwrite true and ecc double",
                          d6 and d6[0] & DBECC and d6[1] == 0xA0000000 and len(ov) == 1 and ov[0].get("address") == "0x080E00C0"
@@ -2231,12 +2235,12 @@ def run_test(tid, ep):
         cmd(b"FP\x04", wait=1.0)
         up()
         e8 = new(n8)
-        out.append(check("a cut at a rewrite of the same data: an ok program at 0x080E0080, then a cut entry with address "
-                         "null, torn null, unidentified true (the complete word before it not torn)",
+        out.append(check("a cut at a rewrite of the same data: an ok program at 0x080E0080, then a cut entry named by the "
+                         "controller's address 0x080E0080 with same_data true and torn null (the complete word before it not torn)",
                          rk.get("ok") and [(x.get("op"), x.get("result")) for x in e8][-2:] == [("program", "ok"), ("program", "cut")]
-                         and e8[-2].get("address") == "0x080E0080" and e8[-1].get("address") is None
-                         and e8[-1].get("torn") is None and e8[-1].get("unidentified") is True,
-                         str([(x.get("op"), x.get("address"), x.get("result"), x.get("torn"), x.get("unidentified")) for x in e8])))
+                         and e8[-2].get("address") == "0x080E0080" and e8[-1].get("address") == "0x080E0080"
+                         and e8[-1].get("torn") is None and e8[-1].get("same_data") is True and "unidentified" not in e8[-1],
+                         str([(x.get("op"), x.get("address"), x.get("result"), x.get("torn"), x.get("same_data")) for x in e8])))
         # 7. refusals
         bad = [ctl.op("power.cut", at_us=1000, at_power_on=True),
                ctl.op("power.cut", at_address=0x080E0000, during_erase=0.5, at_power_on=True),

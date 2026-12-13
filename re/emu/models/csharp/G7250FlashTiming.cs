@@ -158,6 +158,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public int ProgramPauseUs { get; set; } = 1000;
         private ulong progStart, progEnd; private int progWords; private ulong progT, progLastT; private string progFpga;
         private bool progOver;                 // the open entry is an overwrite of a word that was not virgin
+        private bool progSame;                 // the open entry is a word whose programming changed no byte
         public ulong Overwrites { get; private set; }   // programs over a word that was not virgin (RM0468 4.3.9)
         public string FlashLogRead(int from)
         {
@@ -214,7 +215,21 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 found = Scan(s0, s0 + SectorSize);
             }
             if(found == 0) { findWay = 2; found = Scan(FlashBase, FlashEnd); }
-            if(found == 0) { findWay = 3; WordsNotFound++; return; }          // all ones written over erased cells: nothing changed
+            ulong eopA = EopAddress();
+            if(found != 0 && eopA != 0 && found != eopA) EopAddressDiffers++;
+            if(found == 0)
+            {
+                // no byte changed: all ones over erased cells, or the same data over a word that holds it. The cells
+                // and their ECC stay as they are; the controller names the word (an entry of its own, same_data true)
+                findWay = 3; WordsNotFound++;
+                if(eopA == 0) return;
+                SameData++;
+                CloseProgram();
+                progEntry = 1; progStart = eopA; progEnd = eopA + 32; progWords = 1; progT = NowUs(); progLastT = progT; progFpga = FpgaBus();
+                progSame = true;
+                lastProg = eopA;
+                return;
+            }
             if(TakeFault("program"))
             {
                 // the word is not programmed: the array keeps its old content; the flag is set
@@ -249,7 +264,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             }
             Array.Copy(w, 0, shadow, so, 32);
             // coalesce back-to-back words at increasing addresses in one sector (an overwrite is a run of its own)
-            if(progEntry >= 0 && virgin && !progOver && found == progEnd && Sector(found) == Sector(progStart) && NowUs() - progLastT <= (ulong)ProgramPauseUs) { progEnd += 32; progWords++; }
+            if(progEntry >= 0 && virgin && !progOver && !progSame && found == progEnd && Sector(found) == Sector(progStart) && NowUs() - progLastT <= (ulong)ProgramPauseUs) { progEnd += 32; progWords++; }
             else
             {
                 CloseProgram();
@@ -285,9 +300,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 + ", \"address\": \"0x" + progStart.ToString("X8") + "\", \"len\": " + (progEnd - progStart) + ", \"words\": " + progWords
                 + ", \"t_last_us\": " + progLastT + ", \"result\": \"" + result + "\"" + (result == "cut" ? ", \"words_written\": " + (progWords - 1) + ", \"torn\": \"0x" + lastProg.ToString("X8") + "\"" : "")
                 + (progOver ? ", \"overwrite\": true, \"ecc\": \"double\"" : "")
+                + (progSame ? ", \"same_data\": true" : "")
                 + ", \"fpga_bus\": \"" + progFpga + "\"}");
             progEntry = -1;
-            progOver = false;
+            progOver = false; progSame = false;
         }
 
         // slot.corrupt: one byte of the array changed directly (a disturbed cell, ECC consistent)
@@ -856,6 +872,38 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             bus.SetHookBeforePeripheralWrite<uint>(p, (value, offset) => BeforeWrite(value, offset));
             bus.SetHookAfterPeripheralRead<uint>(p, (value, offset) => AfterRead(value, offset));
             hooked = true;
+            FindBufferAddress(fc);
+        }
+
+        // The address of the flash word each end of programming belongs to, from Renode's controller (2026-12-13, the
+        // coordinator's go after fa2): its bank 1 keeps the address of the first write of the 32-byte write buffer
+        // (bankWriteBufferAddress, private; not cleared when the buffer is programmed). Read by reflection; when the
+        // controller has no such field, EopAddressSource is "none" and a word is found by its changed bytes only.
+        private object bank1; private System.Reflection.FieldInfo bufAddr;
+        public string EopAddressSource { get; private set; } = "none";
+        public ulong SameData { get; private set; }        // ends of programming that changed no byte, named by the controller
+        public ulong EopAddressDiffers { get; private set; } // the controller's address and the changed word disagree (diagnostics)
+        private void FindBufferAddress(object fc)
+        {
+            const System.Reflection.BindingFlags F = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            foreach(var f in fc.GetType().GetFields(F))
+            {
+                var arr = f.GetValue(fc) as Array;
+                if(arr == null || arr.Length == 0 || arr.GetValue(0) == null) continue;
+                var b = arr.GetValue(0);
+                var fa = b.GetType().GetField("bankWriteBufferAddress", F);
+                if(fa == null || fa.FieldType != typeof(ulong)) continue;
+                bank1 = b; bufAddr = fa; EopAddressSource = "controller";
+                return;
+            }
+        }
+        // 0: not known (no field, or an address outside bank 1)
+        private ulong EopAddress()
+        {
+            if(bufAddr == null) return 0;
+            ulong a;
+            try { a = (ulong)bufAddr.GetValue(bank1) & ~31UL; } catch(Exception) { return 0; }
+            return a >= FlashBase && a < FlashEnd ? a : 0;
         }
 
         private void Word()
@@ -869,7 +917,17 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 stop = cutAfter > 0 && (long)words >= cutAfter;
                 if(stop) cutAfter = -1;
                 if(!stop && cutAtAddress != 0 && lastProg == cutAtAddress) { stop = true; cutAtAddress = 0; }
-                if(stop && findWay == 3)
+                if(stop && findWay == 3 && progSame)
+                {
+                    // (2026-12-13) the same, with the word named by the controller: its entry has the address, same_data
+                    // true and torn null (the cells already held the data: nothing to tear)
+                    TornWord = 0;
+                    Add("{\"t_us\": " + progT + ", \"op\": \"program\", \"bank\": 1, \"sector\": " + Sector(progStart)
+                        + ", \"address\": \"0x" + progStart.ToString("X8") + "\", \"len\": 32, \"words\": 1, \"t_last_us\": " + progLastT
+                        + ", \"result\": \"cut\", \"words_written\": 0, \"torn\": null, \"same_data\": true, \"fpga_bus\": \"" + progFpga + "\"}");
+                    progEntry = -1; progSame = false;
+                }
+                else if(stop && findWay == 3)
                 {
                     // no byte of the bank changed at this end of programming (the same data written over a word that
                     // already holds it, e.g. a store word rewritten after an earlier cut): the word is not known, so

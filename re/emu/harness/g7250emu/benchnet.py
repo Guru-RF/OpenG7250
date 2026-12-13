@@ -1448,7 +1448,8 @@ class FixtureServer:
             hit = [e for e in self.fl_entries if e.get("boot") == self.boot_no and e.get("result") == "cut"]
             if hit:
                 e = hit[-1]
-                rec["fired_entry"] = {k: e[k] for k in ("op", "address", "t_us", "fraction_done", "words", "torn") if k in e}
+                rec["fired_entry"] = {k: e[k] for k in ("op", "address", "t_us", "fraction_done", "words", "torn",
+                                                      "same_data", "unidentified", "overwrite") if k in e}
             else:
                 agent = self.agent_getter()
                 rec["fired_entry"] = {"at_us": getattr(agent, "cut_us", None)}

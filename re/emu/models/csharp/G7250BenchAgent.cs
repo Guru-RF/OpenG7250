@@ -2824,9 +2824,9 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(w.Length >= 2 && w[1] == "info")
             {
                 var parts = new List<string>();
-                foreach(var n in new[] { "Erases", "FetchesDuringErase", "FirstFetchPc", "RefreshesDuringLastErase", "WordsProgrammed", "EopReads", "WordsNotFound", "Overwrites", "FindNext", "FindSector", "FindBank", "FindNextUs", "FindSectorUs", "FindBankUs", "FindMaxUs", "EccSpans", "EccSpanInstr", "EccSpanInstrMax", "FreezeUs", "FrozenAtUs" })
+                foreach(var n in new[] { "Erases", "FetchesDuringErase", "FirstFetchPc", "RefreshesDuringLastErase", "WordsProgrammed", "EopReads", "WordsNotFound", "Overwrites", "SameData", "EopAddressDiffers", "FindNext", "FindSector", "FindBank", "FindNextUs", "FindSectorUs", "FindBankUs", "FindMaxUs", "EccSpans", "EccSpanInstr", "EccSpanInstrMax", "FreezeUs", "FrozenAtUs" })
                     parts.Add("\"" + n + "\": " + Convert.ToString(t.GetProperty(n).GetValue(ft), CultureInfo.InvariantCulture));
-                foreach(var n in new[] { "PrimaskAtErase", "StopReason" })
+                foreach(var n in new[] { "PrimaskAtErase", "StopReason", "EopAddressSource" })
                     parts.Add("\"" + n + "\": \"" + t.GetProperty(n).GetValue(ft) + "\"");
                 foreach(var n in new[] { "Erasing", "StoppedByCut" })
                     parts.Add("\"" + n + "\": " + ((bool)t.GetProperty(n).GetValue(ft) ? "true" : "false"));

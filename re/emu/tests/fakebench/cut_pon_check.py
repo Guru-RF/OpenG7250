@@ -45,10 +45,12 @@ if plain:
     if len(pon) == 7:
         need(pon[3]["fired_boot"] == p["fired_boot"] + 1, "the at_power_on cut fired in the start after the plain cut")
 if len(plain) == 2:
-    # 6b (2026-12-13): a cut at a rewrite of the same data: fired in its boot, its entry with no address and no torn word
+    # 6b (2026-12-13): a cut at a rewrite of the same data: fired in its boot, its entry named by the controller's
+    # write-buffer address (0x080E0080, same_data true) and no torn word
     q = plain[1]
     qe = q.get("fired_entry") or {}
     need(q.get("fired") is True and q.get("fired_boot") == q.get("boot") and qe.get("op") == "program"
-         and qe.get("address") is None and qe.get("torn") is None, "the cut at an unidentified word: %s" % q)
+         and qe.get("address") == "0x080E0080" and qe.get("same_data") is True and qe.get("torn") is None,
+         "the cut at a same-data word: %s" % q)
 print("OK" if not bad else "\n".join(bad))
 sys.exit(1 if bad else 0)

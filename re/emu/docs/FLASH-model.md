@@ -71,7 +71,13 @@ characteristics" (format v1.8 build).
   changed (the same data written over a word that already holds it) cannot name the word: its
   entry has `address` and `torn` null, `sector` null and `unidentified` true, and no word is torn.
   Before 2026-12-13 the word before it was named torn and read back with a double ECC error (fa1b:
-  T-A1-86 on fw-8fd028c, k=8). **A program over a word that is not virgin** (RM0468 Rev 3, 4.3.9:
+  T-A1-86 on fw-8fd028c, k=8). **Since 2026-12-13 (later the same day) every end of programming is named**:
+  the layer reads the word's address from Renode's controller (bank 1's write-buffer address, by reflection;
+  `EopAddressSource` "controller" in flash-timing info, "none" if the field is missing). A word whose programming
+  changed no byte (all ones over erased cells, or the same data again) is an entry of its own with that
+  address and `same_data` true, a cut at it too (torn null; `unidentified` only where the controller gives no
+  address). Counters `SameData`, `EopAddressDiffers` (the controller's address and the changed word disagree).
+  T-EMU-25, T-EMU-31. **A program over a word that is not virgin** (RM0468 Rev 3, 4.3.9:
   a program only resets bitcells to 0, and overwriting a non-virgin word "may lead to an inconsistent
   ECC code that will be systematically reported", 4.7.7): the word keeps old AND new (Renode's controller
   stored the bytes as written), it is marked with a double ECC error (which of SNECCERR and DBECCERR a

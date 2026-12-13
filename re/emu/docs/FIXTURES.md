@@ -389,6 +389,8 @@ answers "fixture not offered: <name>".
 - Limits: Limit: runs from power-on; start moves the read origin; a program entry ends at a pause over 1 ms. A
   program entry is found by the bytes that changed: a cut at a word that already held the data written (no byte
   changed) has `address`, `sector` and `torn` null and `unidentified` true (2026-12-13), and no word is torn.
+  Since 2026-12-13 each such word is named by the flash controller's write-buffer address: an entry of its own
+  with `same_data` true (all ones over erased cells, or the same data again), a cut at it too, torn null.
   A program over a word that is not virgin (other data over programmed data) is an entry of its own with
   `overwrite` true and `ecc` "double": the word keeps old AND new and reads with a double ECC error until an
   erase (RM0468 Rev 3, 4.3.9; 2026-12-13). The same data again changes nothing and gives no entry.
