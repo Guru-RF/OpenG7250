@@ -222,11 +222,12 @@ fn be32(x: u32) -> [u8; 4] {
 pub fn simulated(id: &str) -> Option<Vec<u8>> {
     let cat = |parts: &[&[u8]]| parts.concat();
     Some(match id {
-        // Table P-2: PEP without envelope, coupler PA side, forward + reverse + supply, N 4095, supply c 3.3, one set
+        // Table P-2: PEP without envelope, coupler PA side, forward + reverse + supply, N 4095, supply c 20.475 (5 mV
+        // per count, SIM_CONV's supply: 13.8 V is raw 2760; 3.3 read at most 3.3 V), one set
         "P-SEN-1" => {
             let mut v = vec![1u8, 1, 0b1011];
             v.extend_from_slice(&4095u16.to_be_bytes());
-            v.extend_from_slice(&be32(3_300_000));
+            v.extend_from_slice(&be32(20_475_000));
             v.push(1);
             for c in [1_200_000u32, 50_000_000, 1_100_000, 50_000_000, 0, 0] {
                 v.extend_from_slice(&be32(c));

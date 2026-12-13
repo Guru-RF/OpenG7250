@@ -120,6 +120,10 @@ fn the_simulated_values_decode_and_the_model_s_set_carries_them() {
     // 0095, 0106: one set of simulated values for the model's own set and the bench's simulated_set()
     let s = simulated("P-SEN-1").unwrap();
     assert!(sen1(&s).is_some());
+    // the set's supply conversion V = x / N x c is SIM_CONV's (5 mV per count): 13.8 V is raw 2760 in both
+    let d = sen1(&s).unwrap();
+    assert_eq!(2760u64 * d.supply_c as u64 / d.n_div as u64 / 1000, 13_800);
+    assert_eq!(g7250_refmodel::safety::raw_of("supply_mv", 13_800), 2760);
     assert!(pwr2_ok(&simulated("P-PWR-2").unwrap()));
     for id in ["P-RF-2", "P-RF-3", "P-PWR-1", "P-PWR-3", "P-PWR-4", "P-PWR-5", "P-SEN-2", "P-SEN-3", "P-SEN-4",
                "P-SEN-5", "P-TIM-1", "P-TIM-2"] {

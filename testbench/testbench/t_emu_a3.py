@@ -99,11 +99,19 @@ SUPPLY_OK_S = 2.0  # Table A3-2: the supply inhibit lifts 2 s inside the range
 ARM_MARGIN_S = 0.2
 
 
+def arm_raw(name: str, eng: int) -> int:
+    """The raw word of an engineering value under tb's simulated set, the one the emulator converts with (its store
+    holds it: emu_calibrate): supply through P-SEN-1 (V = x / N x c), PA temperature through P-SEN-6."""
+    from .encodings import pa_temp_raw, supply_raw
+    return {"supply_mv": supply_raw, "pa_temp_mc": pa_temp_raw}[name](eng)
+
+
 def arm_sensors(ctx) -> None:
     """On the emulator, before an arm (openg7250, 13 Dec): with no sensor value set the supply reads 0 V, below the
     build's simulated under-voltage UNKEY value (10.5 V), so the supply inhibit holds (0091 (a)) and every arm gets
-    INHIBITED (TX_ARM_STATE 0x050500). So the supply at 13.8 V and the PA temperature at 25 degC (sensor.set, turned
-    into raw words by the endpoint's sensor_conv), at least 2 s of radio time before the arm. Once per test, again
+    INHIBITED (TX_ARM_STATE 0x050500). So the supply at 13.8 V and the PA temperature at 25 degC, at least 2 s of radio
+    time before the arm, sent as raw words (sensor.set name and raw: the emulator takes no engineering units and its
+    endpoint gives no sensor_conv) computed from tb's simulated set (arm_raw), each inside P-SEN-2's plausible range. Once per test, again
     after a power cycle (hw.observe's t_us restarts); a sensor the test set itself is left as it is (an inhibit test
     means it). Elsewhere nothing."""
     if ctx.kind != "emulator":
@@ -122,11 +130,12 @@ def arm_sensors(ctx) -> None:
         ctx.__dict__["_arm_sensor_call"] = True
         try:
             for k, v in todo.items():
-                ctx.fixture("sensor.set", name=k, value=v)
+                ctx.fixture("sensor.set", name=k, raw=arm_raw(k, v))
         finally:
             ctx.__dict__["_arm_sensor_call"] = False
         if at is None and todo:
-            ctx.notes.append("before the arm: " + ", ".join(f"{k} {v}" for k, v in todo.items()) + " (sensor.set), "
+            ctx.notes.append("before the arm: " + ", ".join(f"{k} {v} (raw {arm_raw(k, v)})" for k, v in todo.items())
+                             + " (sensor.set raw, tb's simulated set), "
                              f"{SUPPLY_OK_S:g} s before TX_ARM (the supply inhibit, 0091 (a))")
         ctx.__dict__["_arm_sensors_at"] = at = (t, time.monotonic())
     left = SUPPLY_OK_S + ARM_MARGIN_S

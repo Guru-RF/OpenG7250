@@ -26,8 +26,13 @@ class Fake:
         if op == "hw.observe":
             return {"t_us": self.t}
         if op == "sensor.set":
-            self.sets.append((a["name"], a["value"]))
+            self.assertNoValue(a)
+            self.sets.append((a["name"], a["raw"]))
         return {}
+
+    @staticmethod
+    def assertNoValue(a):
+        assert "value" not in a, "the emulator takes raw words only (no sensor_conv)"
 
     def pause(self, s):
         self.pauses.append(s)
@@ -44,9 +49,9 @@ class ArmSensors(unittest.TestCase):
         ctx = ctx_for()
         f = Fake(ctx)
         self.run_it(ctx, f)
-        self.assertEqual(sorted(f.sets), [("pa_temp_mc", 25_000), ("supply_mv", 13_800)])
+        self.assertEqual(sorted(f.sets), [("pa_temp_mc", 1500), ("supply_mv", 2760)])
         self.assertAlmostEqual(sum(f.pauses), E.SUPPLY_OK_S + E.ARM_MARGIN_S, places=3)
-        self.assertTrue(any("supply_mv 13800" in n for n in ctx.notes))
+        self.assertTrue(any("supply_mv 13800 (raw 2760)" in n for n in ctx.notes), ctx.notes)
 
     def test_a_second_arm_in_the_test_sets_nothing_and_does_not_wait_again(self):
         ctx = ctx_for()
@@ -69,7 +74,7 @@ class ArmSensors(unittest.TestCase):
         ctx.__dict__["_sensors_test"] = {"supply_mv"}
         f = Fake(ctx)
         self.run_it(ctx, f)
-        self.assertEqual(f.sets, [("pa_temp_mc", 25_000)])
+        self.assertEqual(f.sets, [("pa_temp_mc", 1500)])
 
     def test_model_nothing(self):
         ctx = ctx_for(kind="model")
@@ -83,6 +88,31 @@ class ArmSensors(unittest.TestCase):
         self.run_it(ctx, f, 2)
         self.assertEqual(f.sets, [])
         self.assertEqual(sum("no sensor.set" in n for n in ctx.notes), 1)
+
+
+class RawWords(unittest.TestCase):
+    """The raw words from tb's simulated set, the one the emulator's store holds (emu_calibrate)."""
+
+    def test_supply_13_8_v_and_25_degc(self):
+        from testbench import encodings as enc
+        self.assertEqual((E.arm_raw("supply_mv", 13_800), E.arm_raw("pa_temp_mc", 25_000)), (2760, 1500))
+        lo, hi = enc.sen2_range(2, 0)
+        self.assertTrue(lo <= 1500 <= hi, "PA temperature inside P-SEN-2's plausible range")
+        self.assertTrue(lo <= 2760 <= hi, "the supply inside the same range (P-SEN-2 does not list it)")
+
+    def test_the_set_converts_them_back_inside_the_supply_range_and_below_t3(self):
+        from testbench import encodings as enc
+        n, c = 4095, int.from_bytes(enc.sen1()[5:9], "big")
+        v_mv = 2760 * c / n / 1000
+        self.assertTrue(11_730 <= v_mv <= 15_870, v_mv)
+        law = enc.sen6_law(enc.P4["P-SEN-6"])
+        self.assertEqual(law(1500), 25_000)
+        self.assertLess(law(1500), 70_000 - 5_000)
+
+    def test_the_sets_supply_c_reaches_above_the_over_voltage_value(self):
+        # the old c 3.3 read at most 3.3 V: the supply inhibit could never lift
+        from testbench import encodings as enc
+        self.assertGreater(4095 * int.from_bytes(enc.sen1()[5:9], "big") / 4095 / 1000, 15_870)
 
 
 class Hooks(unittest.TestCase):
@@ -122,7 +152,7 @@ class CoreRecordsTheTestsSensors(unittest.TestCase):
         ctx = ctx_for()
         self.fixture(ctx, name="supply_mv", value=16_500)
         ctx.__dict__["_arm_sensor_call"] = True
-        self.fixture(ctx, name="pa_temp_mc", value=25_000)
+        self.fixture(ctx, name="pa_temp_mc", raw=1500)
         self.assertEqual(ctx.__dict__["_sensors_test"], {"supply_mv"})
 
 

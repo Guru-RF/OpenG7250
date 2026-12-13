@@ -11,10 +11,39 @@ def u32(x: int) -> bytes:
     return (x & 0xFFFFFFFF).to_bytes(4, "big")
 
 
+SUPPLY_C = 20_475_000  # Table P-2 supply c in 10^-6 (B4.8 cal_supply_c)
+
+
+def supply_raw(mv: int) -> int:
+    """The raw supply word for mv under the simulated P-SEN-1 (V = x / N x c), rounded."""
+    n = 4095
+    return round(mv * n * 1000 / SUPPLY_C)
+
+
+def pa_temp_raw(mc: int) -> int:
+    """The raw PA temperature word for mc under the simulated P-SEN-6 (linear: offset + raw x scale / 10^6)."""
+    v = P4["P-SEN-6"]
+    off, scale = int.from_bytes(v[4:8], "big", signed=True), int.from_bytes(v[8:12], "big", signed=True)
+    return round((mc - off) * 1_000_000 / scale)
+
+
+def sen2_range(kind: int = 2, index: int = 0) -> tuple[int, int] | None:
+    """(low, high) of a sensor's plausible raw words in the simulated P-SEN-2 (0137, 18 bytes per sensor), or None
+    where it does not list the sensor."""
+    v = P4["P-SEN-2"]
+    for i in range(v[0]):
+        e = v[1 + 18 * i:19 + 18 * i]
+        if e[0] == kind and e[1] == index:
+            return int.from_bytes(e[14:16], "big"), int.from_bytes(e[16:18], "big")
+    return None
+
+
 def sen1() -> bytes:
-    """Table P-2: PEP without envelope, coupler PA side, forward + reverse + supply filled, N 4095, supply c 3.3, one set
-    (forward and reverse c1, c2; exciter 0)."""
-    v = bytes([1, 1, 0b1011]) + (4095).to_bytes(2, "big") + u32(3_300_000) + bytes([1])
+    """Table P-2: PEP without envelope, coupler PA side, forward + reverse + supply filled, N 4095, supply c 20.475
+    (V = x / N x c: 5 mV per count, the reference model's own supply conversion; 13.8 V is raw 2760; was 3.3, whose
+    highest reading, 3.3 V, left the supply inhibit set on an image that converts with it), one set (forward and
+    reverse c1, c2; exciter 0)."""
+    v = bytes([1, 1, 0b1011]) + (4095).to_bytes(2, "big") + u32(SUPPLY_C) + bytes([1])
     for c in (1_200_000, 50_000_000, 1_100_000, 50_000_000, 0, 0):
         v += u32(c)
     return v

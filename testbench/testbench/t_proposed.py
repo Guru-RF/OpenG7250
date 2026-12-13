@@ -935,7 +935,7 @@ def _t_a1_102(ctx, s):
         ctx.eq("P-SEN-1 with coupler 3 (a rule of Table P-2 broken): 48", cal_write(ctx, u, {"P-SEN-1": bytes(bad_rule)}), 48)
         ctx.eq("and nothing changed (GET_CALIBRATION)", cal_read(u), before)
         ctx.eq("a valid P-SEN-1: 0", cal_write(ctx, u, {"P-SEN-1": good}), 0)
-    want = {0x57: 1 << 1 | 1 << 2 | 1 << 4 | 1 << 8 | 4095 << 16, 0x58: 3_300_000,
+    want = {0x57: 1 << 1 | 1 << 2 | 1 << 4 | 1 << 8 | 4095 << 16, 0x58: 20_475_000,
             0x59: 1_200_000, 0x5A: 50_000_000, 0x5B: 1_100_000, 0x5C: 50_000_000, 0xBB: 1}
     rec, sv = next_session(ctx)
     ctx.eq("the record of the next session: cal_info, cal_supply_c, cal_power[0] (forward, reverse) and coupler",
