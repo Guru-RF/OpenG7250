@@ -463,29 +463,47 @@ def t_a3_65(ctx: Ctx):
 def t_a3_66(ctx: Ctx):
     """With tx bit 4 = 1 and unarmed, a temperature sensor model that reads out of range gives SENSOR_IMPLAUSIBLE; with
     tx bit 4 = 0 it gives none (Table A3-2; 0090). One model gives one half: an unlocked model (bit 4 = 1) the
-    first, a locked one (bit 4 = 0) the second; the half this endpoint cannot give is a part."""
-    from .t_m3_faults import FAULT_CODE
+    first, a locked one (bit 4 = 0) the second; the half this endpoint cannot give is a part. On the emulator both in
+    one run where the image keys: its store is empty at a test's start (bit 4 = 0: the second half), then tb's
+    simulated set written (tx_path; on emu-keys bit 4 = 1), the sensors and the fault state fresh again, the first."""
     from .t_mgmt import tx_bit4
     ctx.need("sensor.set")
     fresh(ctx)
+    halves = set()
     try:
         with Host(ctx.net) as h:
             bit4 = tx_bit4(h)
-            h.start()
-            h.recv(0.1)
-            sensors(ctx, pa_temp_mc=200_000)  # outside the sensor's range (the model's simulated -40..150 degC)
-            h.keepalive()
-            h.recv(0.1)
-            code = read(h, FAULT_CODE)
-            if bit4 == 1:
-                ctx.eq("tx bit 4 = 1, unarmed: SENSOR_IMPLAUSIBLE", code, SENSOR_IMPLAUSIBLE)
-                ctx.part("the other half (tx bit 4 = 0: no fault): run on a locked model too")
-            else:
-                ctx.eq("tx bit 4 = 0: read, not judged: no fault", code, 0)
-                ctx.part("the other half (tx bit 4 = 1: SENSOR_IMPLAUSIBLE): run on an unlocked model too")
-            h.stop()
+        halves.add(a3_66_half(ctx, bit4))
+        if ctx.kind == "emulator" and bit4 != 1:
+            from .t_emu_a3 import tx_path
+            leave(ctx)  # normal sensors, a power cycle: no fault carried into the other half
+            with Host(ctx.net) as h:
+                if tx_path(ctx, h):
+                    halves.add(a3_66_half(ctx, 1))
+        if 1 not in halves:
+            ctx.part("the other half (tx bit 4 = 1: SENSOR_IMPLAUSIBLE): run on an unlocked model too")
+        if 0 not in halves:
+            ctx.part("the other half (tx bit 4 = 0: no fault): run on a locked model too")
     finally:
         leave(ctx)
+
+
+def a3_66_half(ctx, bit4) -> int:
+    """T-A3-66's half for record tx bit 4 as read: the PA temperature out of range, unarmed, then FAULT_CODE."""
+    from .t_m3_faults import FAULT_CODE
+    with Host(ctx.net) as h:
+        h.start()
+        h.recv(0.1)
+        sensors(ctx, pa_temp_mc=200_000)  # outside the sensor's range (the model's simulated -40..150 degC)
+        h.keepalive()
+        h.recv(0.1)
+        code = read(h, FAULT_CODE)
+        if bit4 == 1:
+            ctx.eq("tx bit 4 = 1, unarmed: SENSOR_IMPLAUSIBLE", code, SENSOR_IMPLAUSIBLE)
+        else:
+            ctx.eq("tx bit 4 = 0: read, not judged: no fault", code, 0)
+        h.stop()
+    return 1 if bit4 == 1 else 0
 
 
 # ---- batch 5: 0099, 0100, 0103 ------------------------------------------------------------------------------------
@@ -880,32 +898,47 @@ def t_a1_103(ctx: Ctx):
 def t_b9_07(ctx: Ctx):
     """With a simulated P-SEN-6, a raw temperature word gives the expected m degC in TLM_PA_TEMP and sets the sensor's
     bit in SENSOR_VALID; without it the register stays invalid (0102). The stored set says which half runs: with a
-    P-SEN-6 (Table P-4) that gives PA temperature 0 a law, the first, judged by that law; without one, the second."""
-    from .encodings import sen6_law
-    from .mgmt import Mgmt, parse_calibration, req_retransmit
+    P-SEN-6 (Table P-4) that gives PA temperature 0 a law, the first, judged by that law; without one, the second. On
+    the emulator both in one run: its store is empty at a test's start (emu_uncalibrate clears it at each end), so the
+    second half first, then tb's simulated set written (emu_calibrate) and the first under its law."""
+    from .t_emu_a3 import emu_calibrate
     ctx.need("sensor.set")
-    TLM_PA_TEMP, SENSOR_VALID = 0x0300, 0x0307
+    halves = set()
     try:
         sensors(ctx, pa_temp_mc=41_234)
-        with Mgmt(ctx.net) as c:  # the stored set's P-SEN-6 and its law for PA temperature 0 (Table P-4; 0102 point 4)
-            g = req_retransmit(c, "GET_CALIBRATION")
-        entries = parse_calibration(g["payload"])[3] if g and g.get("status") == 0 else {}
-        law = sen6_law(entries.get("P-SEN-6", b""))
-        with Host(ctx.net) as h:
-            session(h)
-            t, v = read(h, TLM_PA_TEMP), read(h, SENSOR_VALID)
-            h.stop()
-        if law is not None:
-            want = law(raw_of(ctx, "pa_temp_mc", 41_234))
-            ctx.eq("with P-SEN-6: TLM_PA_TEMP the raw word converted by the stored P-SEN-6's law (m degC, signed)",
-                   None if t is None else (t - (1 << 32) if t >= 1 << 31 else t), want)
-            ctx.eq("and SENSOR_VALID bit 2 (PA temperature) set", None if v is None else v >> 2 & 1, 1)
-            ctx.part("without P-SEN-6 (the register invalid): run on a locked model too")
-        else:
-            ctx.eq("without P-SEN-6: SENSOR_VALID bit 2 clear (the register invalid)", None if v is None else v >> 2 & 1, 0)
+        halves.add(b9_07_half(ctx))
+        if ctx.kind == "emulator" and halves == {"without"} and emu_calibrate(ctx) == 0:
+            halves.add(b9_07_half(ctx))
+        if "with" not in halves:
             ctx.part("with P-SEN-6 (the conversion): run on an unlocked model too")
+        if "without" not in halves:
+            ctx.part("without P-SEN-6 (the register invalid): run on a locked model too")
     finally:
         sensors(ctx, **NORMAL)
+
+
+def b9_07_half(ctx) -> str:
+    """One half of T-B9-07 by the stored set's P-SEN-6: 'with' (TLM_PA_TEMP by its law, SENSOR_VALID bit 2 set) or
+    'without' (SENSOR_VALID bit 2 clear)."""
+    from .encodings import sen6_law
+    from .mgmt import Mgmt, parse_calibration, req_retransmit
+    TLM_PA_TEMP, SENSOR_VALID = 0x0300, 0x0307
+    with Mgmt(ctx.net) as c:  # the stored set's P-SEN-6 and its law for PA temperature 0 (Table P-4; 0102 point 4)
+        g = req_retransmit(c, "GET_CALIBRATION")
+    entries = parse_calibration(g["payload"])[3] if g and g.get("status") == 0 else {}
+    law = sen6_law(entries.get("P-SEN-6", b""))
+    with Host(ctx.net) as h:
+        session(h)
+        t, v = read(h, TLM_PA_TEMP), read(h, SENSOR_VALID)
+        h.stop()
+    if law is not None:
+        want = law(raw_of(ctx, "pa_temp_mc", 41_234))
+        ctx.eq("with P-SEN-6: TLM_PA_TEMP the raw word converted by the stored P-SEN-6's law (m degC, signed)",
+               None if t is None else (t - (1 << 32) if t >= 1 << 31 else t), want)
+        ctx.eq("and SENSOR_VALID bit 2 (PA temperature) set", None if v is None else v >> 2 & 1, 1)
+        return "with"
+    ctx.eq("without P-SEN-6: SENSOR_VALID bit 2 clear (the register invalid)", None if v is None else v >> 2 & 1, 0)
+    return "without"
 
 
 # ---- batch 8: 0095, 0106 ------------------------------------------------------------------------------------------
