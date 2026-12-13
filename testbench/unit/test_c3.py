@@ -225,7 +225,7 @@ class C3Writes(unittest.TestCase):
         self.assertFalse(any("start check's erase cut" in c["name"] for c in ctx.checks))
 
     def test_broken_stores(self):
-        for broken, seen in (("c3-appends", "one store erase"), ("commit-c1-new", "C-1 old"),
+        for broken, seen in (("c3-appends", "one store erase"), ("commit-c1-new", "the C-1 item (gateway) old"),
                              ("commit-looser", "the stricter"), ("erase-cut-built-in", "the C-3 item as before"),
                              ("left-cut-stricter", "left, cut at 0.1: the C-3 item and the gateway as before")):
             bad, _, _ = run(broken)
@@ -284,3 +284,51 @@ class CommitCutByMap(unittest.TestCase):
         (placed, why), _ = self.go(0x080C00A0, 0x080C00B0)
         self.assertFalse(placed)
         self.assertIn("0x80c00c0", why)
+
+
+class CutPhase(unittest.TestCase):
+    """fw-m3 (13 Dec, fa2): each compaction's begin record names its own commit record (u32 at sector start + 20),
+    commit word = commit_address + 16. fa2's decode: begin, boot counter, configuration, secret, C-3 record
+    (0x080C00C0, 0x080C00E0), commit record due at 0x080C0100 and still erased: the cut at 0x080C00E0 came before the
+    commit, both items old (test_fa2_cut_before_the_commit). The other cases place a commit record at 0x080C00C0."""
+
+    def test_fa2_cut_before_the_commit(self):
+        from testbench.storemap import StoreMap
+        from unit.test_storemap import MAP, begin_record
+        s6 = 0x080C0000
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        ctx.fixture = lambda op, **a: {"hex": begin_record(4, 0x080C0100)[:a["len"]].hex()}
+        log = [dict(op="erase", address=s6, len=0x20000, result="ok"),
+               dict(op="program", address=s6, len=224, result="ok"),
+               dict(op="program", address=0x080C00E0, len=32, result="cut", words_written=0, torn="0x80c00e0")]
+        phase, why = t_flash.cut_phase(ctx, StoreMap(MAP), log, s6, 0x08100000)
+        self.assertEqual(phase, "before")
+        self.assertIn("0x80c0100", why)
+
+    def go(self, torn, crc_ok=True, erase=True):
+        from testbench.storemap import StoreMap
+        from unit.test_storemap import MAP, begin_record
+        s6 = 0x080C0000
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        ctx.fixture = lambda op, **a: {"hex": begin_record(14, 0x080C00C0, crc_ok)[:a["len"]].hex()}
+        log = ([dict(op="erase", address=s6, len=0x20000, result="ok")] if erase else []) + [
+            dict(op="program", address=s6, len=32 * ((torn - s6) // 32), result="ok"),
+            dict(op="program", address=torn, len=32, result="cut", words_written=0, torn=hex(torn))]
+        return t_flash.cut_phase(ctx, StoreMap(MAP), log, s6, 0x08100000)
+
+    def test_the_8th_word_is_after_the_commit(self):
+        phase, why = self.go(0x080C00E0)
+        self.assertEqual(phase, "after")
+        self.assertIn("0x80c00c0", why)  # the flash word holding the commit word 0x080C00D0
+
+    def test_the_commit_word(self):
+        self.assertEqual(self.go(0x080C00C0)[0], "commit")
+
+    def test_before(self):
+        self.assertEqual(self.go(0x080C00A0)[0], "before")
+
+    def test_no_begin_record_is_before(self):
+        self.assertEqual(self.go(0x080C00A0, crc_ok=False)[0], "before")
+
+    def test_no_erase_is_unplaced(self):
+        self.assertIsNone(self.go(0x080C00A0, erase=False)[0])

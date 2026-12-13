@@ -1050,6 +1050,32 @@ def commit_cut_by_map(ctx, smap, entries: list[dict], lo: int, hi: int, why: str
     return False, f"{why}; the commit word of the generation at {start:#x} is {w:#x} (store map)"
 
 
+def cut_phase(ctx, smap, entries: list[dict], lo: int, hi: int) -> tuple[str | None, str]:
+    """Where a cut fell in the generation its own write made (fw-m3, 13 Dec, fa2): the store map (0104) fixes no commit
+    address; each compaction's begin record, at the start of the sector it erased, names its commit record (u32 at
+    the map's commit_address offset) and commit_word = commit_address + 16. So per cut: the sector this write erased,
+    its begin record read from flash, and the torn word against that commit word: "before", "commit" or "after";
+    "before" too where no begin record checks (the cut came before the begin record was whole: no generation). None
+    where the entries show no cut program or no erase in the store. (phase, detail)."""
+    e = cut_entry(entries, "program")
+    er = [x for x in entries if is_erase(x) and in_range(x, lo, hi)]
+    if e is None or not er or not in_range(e, lo, hi):
+        return None, f"cut entry {e}, store erases {len(er)}"
+    a = er[-1].get("address")
+    start = int(a, 0) if isinstance(a, str) else a
+    torn = torn_address(e)
+    if torn is None:
+        return None, f"no torn word in {e}"
+    torn_w = smap.word_of(torn)
+    head = bytes.fromhex(ctx.fixture("flash.dump", address=start, len=smap.flash_word)["hex"])
+    b = smap.begin(start, head)
+    if b is None:
+        return "before", f"torn {torn_w:#x}; no begin record checks at {start:#x}: no generation"
+    w = b["words"]["commit_word"]
+    phase = "before" if torn_w < w else "commit" if torn_w == w else "after"
+    return phase, f"torn {torn_w:#x}, this compaction's commit word {w:#x} (begin record at {start:#x}, 0104)"
+
+
 def c3_writes(ctx, s: bytes, missing: list[str]):
     """T-A1-86, A1.6 "C-3 at a start" (0072): a C-3 write is one compaction (one store erase); a power
     loss at each word of a SET_CONFIG with C-3 and C-1 items: before its commit word both old, with
@@ -1120,8 +1146,20 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
             got = c3_c1(u)
             entries = flog(ctx)
         placed, why = cut_placed(entries, k, ref)
-        if not placed and commit and smap is not None:
-            placed, why = commit_cut_by_map(ctx, smap, entries, lo, hi, why)
+        after = k > commit_k
+        if smap is not None:
+            # the commit word of this cut's own compaction (cut_phase): the cut writes alternate store sectors, whose
+            # generations differ in layout from the reference write's (fa2: reference commit word 0x80e0100 in
+            # sector 7, the cut's 0x80c00d0 in sector 6)
+            phase, pwhy = cut_phase(ctx, smap, entries, lo, hi)
+            if phase is not None:
+                placed, why = True, ""
+                if commit != (phase == "commit"):
+                    ctx.notes.append(f"{label}: by this compaction's begin record the cut fell {phase} its commit word "
+                                     f"({pwhy}): judged so")
+                commit, after = phase == "commit", phase == "after"
+            elif not placed:
+                why = f"{why}; {pwhy}"
         if not placed:
             missing.append(f"{label} ({why})")
             # no cut entry at all: the cut did not fire (the write programmed fewer than k words) and is still armed;
@@ -1131,11 +1169,14 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
             continue
         if commit:
             want = (min(old[0], new[0]), old[1])  # a shorter TX time is the stricter value
-            ctx.eq(f"{label}: C-1 old, the C-3 item the stricter of old and new", got, want)
-        elif k > commit_k:  # 0104: words after the commit word (appended records): the generation is committed
-            ctx.eq(f"{label}: after the commit word, both items new", got, new)
+            ctx.eq(f"{label}: the C-3 item (TX time) the stricter of old {old[0]} and requested {new[0]}, the C-1 "
+                   "item (gateway) old: (TX time, gateway)", got, want)
+        elif after:  # 0104: words after the commit word (appended records): the generation is committed
+            ctx.eq(f"{label}: after the commit word, both items new (TX time {new[0]} requested, was {old[0]}; "
+                   "gateway): (TX time, gateway)", got, new)
         else:
-            ctx.eq(f"{label}: both items old", got, old)
+            ctx.eq(f"{label}: before the commit word, both items old (TX time {old[0]}, {new[0]} requested; "
+                   "gateway): (TX time, gateway)", got, old)
         tx, gw = got if None not in got else old
     # cuts during the erase of a C-1 compaction: C-3 as it was, no 'C-3 lost' line
     def c1_write(u, v, window=None):
