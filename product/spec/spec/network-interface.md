@@ -5187,7 +5187,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 
 | Id | Description |
 |----|-------------|
-| T-B9-01 | High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). |
+| T-B9-01 | High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone. |
 | T-B9-02 | Bytes listed as 0 in Table B9-1 are zero; bytes 39–40 never exceed 32767. |
 | T-B9-03 | Known supply and power inputs, converted with the record constants and the Appendix A formulas, match within the stated accuracy (B9). |
 | T-B9-04 | Event registers arrive before or with the next status packet after a change (B9.5). |

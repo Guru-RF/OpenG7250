@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B9-01: the input-change case runs on byte 4 [4] and byte 5 [0] where `status_fill` bits 2 and 3
+  say the build fills them, as byte 4 [0]–[2] stay 0 in v1.0 (0030, T-A3-58); with neither filled
+  it does not apply (tb) (2026-12-13).
 - Table P-1 P-SEN-2: each kind and index it lists is a sensor the hardware has (HIS-11, as
   `GET_SENSORS_RAW` reports it), checked when the board value is fixed (0094 item 3); one the board
   cannot read faults `SENSOR_IMPLAUSIBLE` as "missing" (fw-m2 on 0137's scope) (2026-12-13).
