@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "e5935e93",
+  "commit": "67987e5e",
   "sha256_of_inputs": "a07cf2570bfcf8a75bef14be2c7888fe12251e92c23c7f01fa80fdc8dc83068b"
  },
  "his": {
@@ -619,7 +619,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],

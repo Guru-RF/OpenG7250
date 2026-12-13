@@ -184,5 +184,26 @@ class Leases(unittest.TestCase):
         self.assertEqual(D.other_than("192.168.73.20"), "192.168.73.21")
 
 
+class A130OnEmulator(unittest.TestCase):
+    def test_catalogue_names_the_emulator(self):
+        import json
+        from pathlib import Path as P
+        cat = json.loads((P(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
+        rows = cat["tests"] if isinstance(cat, dict) else cat
+        row = next(x for x in rows if x.get("id") == "T-A1-30")
+        self.assertIn("emulator", row["also"])
+
+    def test_locked_image_skips_before_the_session(self):
+        from unittest import mock
+        from testbench import t_radio_bodies as R
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch.object(R, "Host"), mock.patch("testbench.t_emu_a3.tx_path", return_value=False), \
+                mock.patch("testbench.t_mgmt.secret_of") as sec:
+            with self.assertRaises(core.Skip) as e:
+                R.t_a1_30(ctx)
+        self.assertIn("does not key", str(e.exception))
+        sec.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

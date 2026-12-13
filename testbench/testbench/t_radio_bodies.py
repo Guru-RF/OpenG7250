@@ -369,11 +369,17 @@ def t_a1_30(ctx: Ctx):
     t_rf_off on a guard-time build; t_dhcp_keyed.AddrTiming, as T-A1-35); a part where sock.log is not offered."""
     from .t_details import Clock, c3_rewrite, net_back, other_address
     from .t_dhcp_keyed import AddrTiming
+    from .t_emu_a3 import EMU_KEYS, LOCKED, tx_path
     from .t_mgmt import secret_of
     from .t_store import get_config
     from .t_update import updating
     if ctx.kind not in ("refmodel", "emulator"):
         raise Skip("moves the radio to another address: only on the reference model or an emulator")
+    with Host(ctx.net) as h:
+        # on the emulator tb's simulated set written first (emu-keys: unlocked); a locked model blocks at the arm
+        if not tx_path(ctx, h) and ctx.kind == "emulator":
+            raise Skip("an address change while armed and keyed: " + EMU_KEYS + LOCKED)
+        h.stop()
     s = secret_of(ctx)
     # the C-3 change
     with Host(ctx.net) as h:

@@ -194,6 +194,9 @@ OVERRIDES: dict[str, dict] = {
     # A1: update and reset tests whose subject is the armed / keyed case
     **{t: TXR for t in ["T-A1-02", "T-A1-05", "T-A1-27", "T-A1-29", "T-A1-30", "T-A1-33",
                         "T-A1-38", "T-A1-40", "T-A1-52"]},
+    # the address case moves the radio (reference model or emulator); on emu-keys tx_path writes tb's set (openg7250,
+    # 13 Dec: the address write against RF off, sock.log, 62499f69)
+    "T-A1-30": {**TXR, "also": ["host", "emulator"]},
     # spec 7c8cb34, analysis/skips-radio-only-check-m1-m5: not radio-only (B); the coordinator, 6 Dec
     "T-A1-25": {"target": "emulator", "also": ["host", "needs-radio"],
                 "notes": ["status 57 runs on any radio; status 50 while armed or keyed needs TX unlocked; "
