@@ -776,7 +776,10 @@ class KeptAlive:
     def run(self):
         from .p2 import PORT_HP, high_priority
         while not self.stop_ev.is_set():
-            self.h.send(PORT_HP, high_priority(run=True, **getattr(self.h, "hp_kw", {})))
+            try:
+                self.h.send(PORT_HP, high_priority(run=True, **getattr(self.h, "hp_kw", {})))
+            except OSError:  # the host's socket closed under it (a test that ended early): nothing more to keep
+                return
             self.sent += 1
             self.stop_ev.wait(self.every)
 

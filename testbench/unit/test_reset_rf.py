@@ -140,6 +140,56 @@ class A1_37WritesTheSet(unittest.TestCase):
         self.assertEqual(calls, ["tx_path", "threshold"])
 
 
+class KeyHeldToTheSend(unittest.TestCase):
+    """keyed_with_rf holds the key (High Priority with PTT 1 every 100 ms) until post_keyed sends the commanded reset:
+    KEYED_TIMEOUT (500 ms) cannot unkey the radio in the gap of sensor.set, the socket and the challenge."""
+
+    def test_keepalives_with_ptt_until_the_send_then_none(self):
+        import time
+        from testbench import p2
+
+        class H:
+            def __init__(self):
+                self.sent, self.hp_kw = [], {}
+
+            def send(self, port, data):
+                self.sent.append(dict(self.hp_kw))
+        h = H()
+        ctx = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": ["sensor.set"]})
+
+        def keyed_owner(c, hh):
+            hh.hp_kw = {"duc0_hz": 14_050_000, "ptt": True}
+            return "o"
+        posted = []
+
+        class C:
+            def post(self, data):
+                posted.append(len(h.sent))
+        with mock.patch("testbench.t_radio_bodies.keyed_owner", keyed_owner), \
+                mock.patch("testbench.t_m3_faults.sensors", lambda c, **k: time.sleep(0.25)), \
+                mock.patch.object(p2, "high_priority", lambda **kw: b"x"):
+            self.assertEqual(R.keyed_with_rf(ctx, h), "o")
+            time.sleep(0.15)
+            R.post_keyed(C(), b"D", h)
+            n = len(h.sent)
+            time.sleep(0.25)
+        self.assertGreaterEqual(posted[0], 3)  # kept alive across the gap
+        self.assertTrue(all(k.get("ptt") for k in h.sent))
+        self.assertEqual(len(h.sent), n)  # none after the send
+        self.assertNotIn("_kept", h.__dict__)
+
+    def test_awaited_stops_it_too(self):
+        h = mock.MagicMock()
+        k = mock.MagicMock()
+        h.__dict__["_kept"] = k
+
+        class C:
+            def listen(self, d, t):
+                return [{"status": 0}]
+        R.awaited(C(), b"D", h)
+        k.__exit__.assert_called_once()
+
+
 class GuardTimeBuild(unittest.TestCase):
     """fw-m3 (13 Dec): the emu-keys builds' P-RF-3 is the guard time (mode 1): the 59 with RF held cannot arise; where
     the endpoint or params state it (and build.prf3 is not offered), T-A1-36, -41, -49 and -51 make those cases parts."""

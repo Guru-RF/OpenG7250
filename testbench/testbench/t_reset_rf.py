@@ -82,12 +82,30 @@ def put_back(ctx, prev):
 
 
 def keyed_with_rf(ctx, h: Host):
-    """An armed owner keyed by PTT, then forward power held: RF stays after the unkey."""
+    """An armed owner keyed by PTT, then forward power held: RF stays after the unkey. The key is held from here to the
+    commanded reset's send (post_keyed): a High Priority packet with PTT 1 every 100 ms (t_a2.KeptAlive) across the
+    sensor.set, the socket and the challenge, so KEYED_TIMEOUT (500 ms, B10.5) cannot unkey the radio before the
+    request that is meant to arrive while keyed (openg7250, 13 Dec)."""
+    from .t_a2 import KeptAlive
     from .t_m3_faults import sensors
     from .t_radio_bodies import keyed_owner
     o = keyed_owner(ctx, h)
+    h._kept = KeptAlive(h).__enter__()  # h.hp_kw carries the owner's PTT 1
     sensors(ctx, fwd_power_mw=HOLD_MW)
     return o
+
+
+def post_keyed(c: Mgmt, data: bytes, h: Host):
+    """The commanded reset sent while the key is still held (keyed_with_rf), then the keepalive thread stopped: the
+    reset's own unkey (A1.9 step 1) follows, and awaited() keeps the session from here."""
+    c.post(data)
+    stop_kept(h)
+
+
+def stop_kept(h: Host):
+    k = h.__dict__.pop("_kept", None)
+    if k is not None:
+        k.__exit__(None, None, None)
 
 
 def signed(ctx, c: Mgmt, s: bytes, cmd: str, payload: bytes = b"") -> bytes:
@@ -98,6 +116,8 @@ def awaited(c: Mgmt, data: bytes, h: Host | None, limit_s: float = WAIT_S, clock
     """The reply to `data` already sent, waited for up to limit_s of radio time (clock: a RadioClock; host time
     without one), the owner's session kept meanwhile; (reply or None, seconds waited)."""
     now = clock.now if clock is not None else time.monotonic
+    if h is not None:
+        stop_kept(h)  # the session kept by this loop's keepalives from here
     t0 = now()
     while now() - t0 < limit_s:
         r = c.listen(data, 0.1)
@@ -152,7 +172,7 @@ def t_a1_36(ctx: Ctx):
             keyed_with_rf(ctx, h)
             with Mgmt(ctx.net) as c:
                 data = signed(ctx, c, s, "RESTART")
-                c.post(data)
+                post_keyed(c, data, h)
                 r, dt = awaited(c, data, h, clock=clock)
             ctx.eq("RESTART while keyed with RF held: status 59", status_of(r), STATUS_RF_NOT_GONE)
             ctx.check(f"the 59 after t_reset_wait ({T_RESET_WAIT_S:g} s of radio time)", r is not None and
@@ -208,7 +228,7 @@ def t_a1_41(ctx: Ctx):
         with Host(ctx.net) as h, Mgmt(ctx.net) as c:
             keyed_with_rf(ctx, h)
             data = signed(ctx, c, s, "FACTORY_RESET")
-            c.post(data)
+            post_keyed(c, data, h)
             r, dt = awaited(c, data, h)
             ctx.eq("FACTORY_RESET while keyed with RF held: status 59", status_of(r), STATUS_RF_NOT_GONE)
             # from the same source: its verified FACTORY_RESET holds the write session (A1.10)
@@ -251,7 +271,7 @@ def atomicity_case(ctx, s: bytes, conf0: dict):
         keyed_with_rf(ctx, h)
         data = signed(ctx, a, s, "FACTORY_RESET")
         t0 = clock.now()
-        a.post(data)
+        post_keyed(a, data, h)
         a.listen(data, 0.2)  # the wait for RF gone: no reply yet (or status 1)
         conf_b, id_b = get_config(b), ident(b)
         ctx.eq("before the reset starts (A's FACTORY_RESET waiting for RF gone): Table A1-4 as before (B's GET_CONFIG)",
@@ -304,7 +324,7 @@ def t_a1_49(ctx: Ctx):
             o = keyed_with_rf(ctx, h)
             data = signed(ctx, a, s, "RESTART")
             t0 = clock.now()
-            a.post(data)
+            post_keyed(a, data, h)
             a.listen(data, 0.2)  # nothing yet: the reply waits for RF gone
             # the 1 itself is judged: one send with its own wait (send_retransmit would retransmit on past a reset's 1,
             # fw-m2 N2, and meet the reset); it must come inside t_reset_wait anyway
@@ -362,7 +382,7 @@ def t_a1_51(ctx: Ctx):
             keyed_with_rf(ctx, h)
             data = signed(ctx, a, s, "RESTART")
             t0 = clock.now()
-            a.post(data)
+            post_keyed(a, data, h)
             a.listen(data, 0.2)
             rep = a.raw(data, 0.3)  # A's repeat, byte for byte, during the wait
             ctx.eq("A's repeat during the wait: status 1", status_of(rep[0] if rep else None), STATUS_IN_PROGRESS)
