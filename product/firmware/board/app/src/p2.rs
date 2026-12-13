@@ -731,6 +731,13 @@ impl P2 {
         g7250_radio::telemetry::regular_reads(self.tx.calibrated(), self.tx.measurement_active(), self.key.limits.rf_not_keyed_row().is_some())
     }
 
+    /// While keyed with an owner: when the next 1 ms status packet is due, µs (B9.4; the net task
+    /// wakes then, telemetry::StatusClock::next_due_us). `None` otherwise: the 50 ms packet needs
+    /// no more than the tick.
+    pub fn status_due_us(&self) -> Option<u64> {
+        (self.was_keyed && self.session.owner().is_some()).then(|| self.status_clock.next_due_us(true))
+    }
+
     pub fn needs_tick(&self) -> bool {
         self.session.running() || self.record_pending() || self.notices.any() || self.event_batch.waiting() || crate::rx::on()
     }
@@ -1090,9 +1097,10 @@ impl P2 {
         if let Some(owner) = self.session.owner() {
             // B9.4: every 50 ms, every 1 ms while transmitting, at once when byte 4 or 5
             // changes (at most one per 1 ms). Bytes 4 and 5 are 0 in this build (no PTT/KEY input
-            // in v1.0, 0030; FPGA bus closed), so only the periods act; the 1 ms needs this tick
-            // every 1 ms while keyed (M4).
-            if self.status_clock.due(now, self.was_keyed, [0, 0]) {
+            // in v1.0, 0030; FPGA bus closed), so only the periods act. The clock runs in µs: the
+            // net task wakes at its next due time while keyed (status_due_us), so the 1 ms holds.
+            let now_us = embassy_time::Instant::now().as_micros();
+            if self.status_clock.due_us(now_us, self.was_keyed, [0, 0]) {
                 // Table B9-1, built and tested in g7250_radio::telemetry::status_packet: byte 30
                 // bit [2] DUC underflow (B10.7) and bit [0] DDC0 data lost since the last status
                 // packet (B11.7); bytes 31-32 and 35-36 the DDC0 ring and DUC FIFO depths in

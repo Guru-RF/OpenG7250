@@ -2064,10 +2064,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     let due = crate::key_due_ms().map_or(due, |t| due.min(t.max(now + 1)));
                     // A commanded reset waiting for RF gone: a pass every ms (A1.9 step 2).
                     let due = if reset_wait.is_some() { due.min(now + 1) } else { due };
+                    // Keyed: the 1 ms status packet's due time, in µs, so that the pass that sends
+                    // it comes then and not at the next 2 ms tick (B9.4; T-B9-01; emu on 736638d5).
+                    let wake = embassy_time::Instant::from_millis(due);
+                    let wake = p2.status_due_us().map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
                     crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                     // As before the sleep above (fw-m2's D1).
                     let _ = chip.complete();
-                    let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
+                    let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(wake), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
                     // An arrival on 1027 would have ended this sleep (INT#): it is no stretch
                     // without a read (0054).

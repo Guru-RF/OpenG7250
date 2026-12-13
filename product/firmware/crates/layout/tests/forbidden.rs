@@ -1214,7 +1214,7 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     let tick = fn_body(&p2, "pubfntick(&mutself,chip:&mutChip,now:u64){");
     let owner = tick.find("ifletSome(owner)=self.session.owner(){").expect("the status packet's owner check");
     let block = block_at(tick, owner);
-    assert!(block.contains("ifself.status_clock.due(now,self.was_keyed,[0,0]){"), "the status clock inside the owner check");
+    assert!(block.contains("ifself.status_clock.due_us(now_us,self.was_keyed,[0,0]){"), "the status clock inside the owner check");
     assert!(block.contains("chip.udp_send(S1025,owner.0,owner.1,&b);"), "the status packet to the owner, inside the check");
     assert_eq!(p2.matches("udp_send(S1025,").count(), 1, "one status send in p2.rs");
     let gate = "letSome(dest)=self.session.register_destination()else{return};";

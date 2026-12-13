@@ -173,43 +173,68 @@ pub const STATUS_FAST_MS: u64 = 1;
 
 /// When the High Priority status packet goes (B9.4): every [`STATUS_PERIOD_MS`], every
 /// [`STATUS_FAST_MS`] while transmitting, and at once when an input bit (bytes 4, 5) changes,
-/// with immediate sends at most one per [`STATUS_FAST_MS`]. No two packets ever go in the same
-/// millisecond.
+/// with immediate sends at most one per [`STATUS_FAST_MS`]. Kept in microseconds, so that the
+/// 1 ms while transmitting is a schedule and not whole-millisecond ticks (emu on 736638d5: 399 of
+/// 618 keyed gaps over 1 ms, the largest 3.264 ms): the net task wakes at [`StatusClock::next_due_us`]
+/// while keyed, and a packet sent late does not move the ones after it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StatusClock {
-    next_ms: u64,
-    last_ms: Option<u64>,
+    next_us: u64,
+    last_us: Option<u64>,
     inputs: [u8; 2],
 }
 
+/// The least spacing of a periodic packet after the last one, µs: half the fast period, so that
+/// a packet sent late is not followed by one a few µs later when the schedule catches up (the
+/// gap after it is then between half a period and a period).
+const STATUS_MIN_GAP_US: u64 = STATUS_FAST_MS * 1000 / 2;
+
 impl StatusClock {
-    /// A session starts: the first packet goes at once.
+    /// A session starts at `now` ms: the first packet goes at once.
     pub fn start(&mut self, now: u64) {
-        self.next_ms = now;
+        self.next_us = now * 1000;
     }
 
-    /// Whether a packet goes at `now`, given whether the radio is transmitting and bytes 4 and 5
-    /// of the packet that would go. Call often; when it answers `true` the packet must be sent.
+    /// [`StatusClock::due_us`] at whole milliseconds.
     pub fn due(&mut self, now: u64, transmitting: bool, inputs: [u8; 2]) -> bool {
-        let period = if transmitting { STATUS_FAST_MS } else { STATUS_PERIOD_MS };
-        let spaced = self.last_ms.is_none_or(|l| now >= l + STATUS_FAST_MS);
+        self.due_us(now * 1000, transmitting, inputs)
+    }
+
+    /// Whether a packet goes at `now` µs, given whether the radio is transmitting and bytes 4 and
+    /// 5 of the packet that would go. Call often; when it answers `true` the packet must be sent.
+    pub fn due_us(&mut self, now: u64, transmitting: bool, inputs: [u8; 2]) -> bool {
+        let period = 1000 * if transmitting { STATUS_FAST_MS } else { STATUS_PERIOD_MS };
         // The period in force counts from the last packet, so the start of a transmission
         // shortens it at once.
-        let periodic = now >= self.next_ms || self.last_ms.is_some_and(|l| now >= l + period);
-        let changed = self.last_ms.is_some() && inputs != self.inputs;
+        let periodic = now >= self.next_us || self.last_us.is_some_and(|l| now >= l + period);
+        let changed = self.last_us.is_some() && inputs != self.inputs;
+        // An input change at most one per fast period; a periodic packet half a fast period after
+        // the last one at the least.
+        let gap = if periodic { STATUS_MIN_GAP_US } else { STATUS_FAST_MS * 1000 };
+        let spaced = self.last_us.is_none_or(|l| now >= l + gap);
         if spaced && (periodic || changed) {
-            self.last_ms = Some(now);
-            // The next packet is due one period after this one's due time, not after the tick
-            // that sent it, so a late tick does not push every later packet back (T-B9-01: 51 ms
+            self.last_us = Some(now);
+            // The next packet is due one period after this one's due time, not after the pass
+            // that sent it, so a late pass does not push every later packet back (T-B9-01: 51 ms
             // gaps on the emulator). Late by a whole period or more, the schedule restarts from
             // now: no burst to catch up. A send before its due time (an input change, the start
             // of a transmission) counts the period from itself, as before.
-            let next = self.next_ms + period;
-            self.next_ms = if now >= self.next_ms && next > now { next } else { now + period };
+            let next = self.next_us + period;
+            self.next_us = if now >= self.next_us && next > now { next } else { now + period };
             self.inputs = inputs;
             true
         } else {
             false
+        }
+    }
+
+    /// When the next periodic packet goes, µs (the earliest `now` at which [`StatusClock::due_us`]
+    /// answers `true` with the inputs unchanged): the net task's wake time while transmitting.
+    pub fn next_due_us(&self, transmitting: bool) -> u64 {
+        let period = 1000 * if transmitting { STATUS_FAST_MS } else { STATUS_PERIOD_MS };
+        match self.last_us {
+            None => self.next_us,
+            Some(l) => self.next_us.min(l + period).max(l + STATUS_MIN_GAP_US),
         }
     }
 }
@@ -868,6 +893,52 @@ mod tests {
             let v: std::vec::Vec<u64> = (0..210u64).filter(|&t| !(50..=gap_end).contains(&t) && c.due(t, false, [0, 0])).collect();
             assert_eq!(v, want, "no tick from 50 to {gap_end}");
         }
+    }
+
+    #[test]
+    fn keyed_status_packets_hold_1_ms_when_the_net_task_wakes_at_next_due_us_b9_4() {
+        // emu on 736638d5: keyed gaps up to 3.264 ms, the net task waking every 2 ms and the clock
+        // in whole ms. Here the task wakes at next_due_us plus a wake latency of 0 to 40 µs, one
+        // wake 300 µs late: each packet goes within its due ms, a late one moves none after it,
+        // and no two go less than half a ms apart.
+        let mut c = StatusClock::default();
+        c.start(5);
+        let mut sent = std::vec::Vec::new();
+        for k in 0..2_000u64 {
+            let due = c.next_due_us(true);
+            let mut probe = c;
+            assert!(!probe.due_us(due - 1, true, [0, 0]), "not 1 µs before next_due_us ({k})");
+            let late = if k == 700 { 300 } else { (k * 7919) % 41 };
+            assert!(c.due_us(due + late, true, [0, 0]), "a packet at next_due_us + {late} ({k})");
+            sent.push(due + late);
+        }
+        for (k, &t) in sent.iter().enumerate() {
+            let on_time = 5_000 + k as u64 * 1_000;
+            assert!((on_time..=on_time + 300).contains(&t), "packet {k} at {t}, due {on_time}");
+        }
+        for w in sent.windows(2) {
+            let gap = w[1] - w[0];
+            assert!((STATUS_MIN_GAP_US..=1_000 + 300).contains(&gap), "gap {gap}");
+        }
+        let over = sent.windows(2).filter(|w| w[1] - w[0] > 1_040).count();
+        assert_eq!(over, 1, "only the gap into the one late wake is over 1 ms plus the latency");
+        // Unkeyed, next_due_us is the 50 ms schedule; an input change still waits a whole ms.
+        let mut c = StatusClock::default();
+        c.start(0);
+        assert!(c.due_us(0, false, [0, 0]));
+        assert_eq!(c.next_due_us(false), 50_000);
+        assert!(!c.due_us(999, false, [1, 0]), "an input change within the ms waits");
+        assert!(c.due_us(1_000, false, [1, 0]));
+        // A packet 900 µs late keyed: the next is due on the schedule's ms but half a ms after
+        // it at the least, then the schedule again.
+        let mut c = StatusClock::default();
+        c.start(0);
+        assert!(c.due_us(0, true, [0, 0]));
+        assert!(c.due_us(1_900, true, [0, 0]));
+        assert_eq!(c.next_due_us(true), 2_400);
+        assert!(!c.due_us(2_399, true, [0, 0]));
+        assert!(c.due_us(2_400, true, [0, 0]));
+        assert_eq!(c.next_due_us(true), 3_000);
     }
 
     #[test]
