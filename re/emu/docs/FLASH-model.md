@@ -71,7 +71,14 @@ characteristics" (format v1.8 build).
   changed (the same data written over a word that already holds it) cannot name the word: its
   entry has `address` and `torn` null, `sector` null and `unidentified` true, and no word is torn.
   Before 2026-12-13 the word before it was named torn and read back with a double ECC error (fa1b:
-  T-A1-86 on fw-8fd028c, k=8). An entry ends at a reset, at a pause of
+  T-A1-86 on fw-8fd028c, k=8). **A program over a word that is not virgin** (RM0468 Rev 3, 4.3.9:
+  a program only resets bitcells to 0, and overwriting a non-virgin word "may lead to an inconsistent
+  ECC code that will be systematically reported", 4.7.7): the word keeps old AND new (Renode's controller
+  stored the bytes as written), it is marked with a double ECC error (which of SNECCERR and DBECCERR a
+  real word reports depends on its ECC bits: HYPOTHESIS, the stricter one), and its entry is a run of its
+  own with `overwrite` true and `ecc` "double"; an erase clears the mark (2026-12-13; before: the bytes
+  as written, no mark). The same data written again changes no cell: no mark. Counter `Overwrites`
+  (flash-timing info). T-EMU-25. An entry ends at a reset, at a pause of
   more than 1 ms of emulated time between two words, at any other flash operation and at a read
   of the log; `t_us` and `t_last_us` are its first and last word, `fpga_bus` is taken at the
   first. Before this an entry went on while the words were adjacent, over resets and pauses: runs

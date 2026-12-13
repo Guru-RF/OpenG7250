@@ -692,6 +692,25 @@ def run_test(tid, ep):
                          d1 and d1[0] & DBECC and d2 and d2[0] & DBECC, str((d1, d2))))
         out.append(check("erase and program again: no error, also after a power cycle (the mark is not carried over)",
                          d3 and not d3[0] & DBECC and d3[1] == 0xA5000500 and d4 and not d4[0] & DBECC, str((d3, d4))))
+        # (2026-12-13, RM0468 Rev 3 4.3.9) a program over a word that is not virgin: the cells keep old AND new and
+        # the ECC is inconsistent (marked double); the same data again changes nothing (no mark); an erase clears it
+        ctl.op("flash.log", action="start")
+        cmd(b"FE"); cmd(b"FP\x06"); cmd(b"FP\x06")
+        d5 = words(cmd(b"FD\x06"))
+        cmd(b"FP\x06\x00\x0f")
+        d6 = words(cmd(b"FD\x06"))
+        ov = [x for x in log() if x.get("op") == "program" and x.get("overwrite")]
+        cmd(b"FE"); cmd(b"FP\x06")
+        d7 = words(cmd(b"FD\x06"))
+        out.append(check("the same data programmed again over a word: no error, the data as it was",
+                         d5 and not d5[0] & DBECC and d5[1] == 0xA5000600, str(d5)))
+        out.append(check("other data over a programmed word: old AND new (0xA0000000, not 0xAA0F090F as written), a double "
+                         "ECC error, one program entry at 0x080E00C0 with overwrite true and ecc double",
+                         d6 and d6[0] & DBECC and d6[1] == 0xA0000000 and len(ov) == 1 and ov[0].get("address") == "0x080E00C0"
+                         and ov[0].get("ecc") == "double" and ov[0].get("words") == 1,
+                         "%s; %s" % (d6, [(x.get("address"), x.get("words"), x.get("ecc")) for x in ov])))
+        out.append(check("an erase and a program after the overwrite: no error, the data as programmed",
+                         d7 and not d7[0] & DBECC and d7[1] == 0xA5000600, str(d7)))
         # net.log keeps the order of the sends
         ctl.op("net.log", action="start")
         sk.settimeout(3.0)

@@ -577,7 +577,8 @@ static uint16_t command(uint8_t *d, uint16_t len)
         uint32_t t = S7 + 32u * d[2];
         F_CR = (1u << 1) | (3u << 4);
         if(len >= 4) for(volatile uint32_t k = 0; k < d[3] * 64000u; k++) {}   // PG held, no write yet
-        for(int i = 0; i < 8; i++) W32(t + 4u * i) = 0xA5000000u + ((uint32_t)d[2] << 8) + i;
+        uint32_t m = len >= 5 ? d[4] * 0x01010101u : 0;   // FP slot delay xor: other data (an overwrite, T-EMU-25)
+        for(int i = 0; i < 8; i++) W32(t + 4u * i) = (0xA5000000u + ((uint32_t)d[2] << 8) + i) ^ m;
         a = flash_wait(); b = W32(t);
         F_CR = 0;
     }

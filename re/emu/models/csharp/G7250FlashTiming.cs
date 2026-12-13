@@ -25,8 +25,9 @@
 // Format v1.8 (docs/FLASH-model.md): erase durations per PSIZE (DS13311 Rev 5 Table 48),
 // the erase done here to 0xFF (Renode's controller does not see START), flash.log,
 // flash.fault, flash.ecc (flags and FLASH_ECC_FA1R), option-byte writes refused.
-// Not modelled: the flash-word programming duration, the 256-bit write buffer rules
-// (all-ones writes, FW, INCERR), the bus error of a double ECC error, read-while-write on bank 2.
+// A program over a word that is not virgin keeps old AND new and marks the word with a double ECC
+// error (RM0468 4.3.9, 2026-12-13). Not modelled: the flash-word programming duration, the 256-bit
+// write buffer rules (all-ones writes, FW, INCERR), the bus error of a double ECC error, read-while-write on bank 2.
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -156,6 +157,8 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         // and at a read of the log
         public int ProgramPauseUs { get; set; } = 1000;
         private ulong progStart, progEnd; private int progWords; private ulong progT, progLastT; private string progFpga;
+        private bool progOver;                 // the open entry is an overwrite of a word that was not virgin
+        public ulong Overwrites { get; private set; }   // programs over a word that was not virgin (RM0468 4.3.9)
         public string FlashLogRead(int from)
         {
             lock(sync)
@@ -226,13 +229,32 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 return;
             }
             var w = machine.SystemBus.ReadBytes(found, 32);
-            Array.Copy(w, 0, shadow, (int)(found - FlashBase), 32);
-            // coalesce back-to-back words at increasing addresses in one sector
-            if(progEntry >= 0 && found == progEnd && Sector(found) == Sector(progStart) && NowUs() - progLastT <= (ulong)ProgramPauseUs) { progEnd += 32; progWords++; }
+            int so = (int)(found - FlashBase);
+            bool virgin = true;
+            for(int i = 0; i < 32; i++) if(shadow[so + i] != 0xFF) { virgin = false; break; }
+            if(!virgin)
+            {
+                // RM0468 Rev 3, 4.3.9: a program only resets bitcells to 0 (a 1 comes back only with an erase), and
+                // "It is not recommended to overwrite a Flash word that is not virgin. The result may lead to an
+                // inconsistent ECC code that will be systematically reported" (4.7.7, SNECCERR/DBECCERR). Renode's
+                // controller stores the new bytes as written; here the word keeps old AND new, and it is marked with
+                // a double ECC error (which of the two a real word reports depends on its ECC bits: HYPOTHESIS, the
+                // stricter one). The same data written again changes no cell and is not found here (findWay 3): no
+                // mark, as the cells and their ECC bits stay as they are. Since 2026-12-13 (before: stored as written).
+                for(int i = 0; i < 32; i++) w[i] &= shadow[so + i];
+                machine.SystemBus.WriteBytes(w, found);
+                eccWords[found] = true;
+                eccLifted = true;            // PG is set: the marks go in with the others 1 us after PG is cleared
+                Overwrites++;
+            }
+            Array.Copy(w, 0, shadow, so, 32);
+            // coalesce back-to-back words at increasing addresses in one sector (an overwrite is a run of its own)
+            if(progEntry >= 0 && virgin && !progOver && found == progEnd && Sector(found) == Sector(progStart) && NowUs() - progLastT <= (ulong)ProgramPauseUs) { progEnd += 32; progWords++; }
             else
             {
                 CloseProgram();
                 progEntry = 1; progStart = found; progEnd = found + 32; progWords = 1; progT = NowUs(); progFpga = FpgaBus();
+                progOver = !virgin;
             }
             progLastT = NowUs();
             lastProg = found;
@@ -262,8 +284,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             Add("{\"t_us\": " + progT + ", \"op\": \"program\", \"bank\": 1, \"sector\": " + Sector(progStart)
                 + ", \"address\": \"0x" + progStart.ToString("X8") + "\", \"len\": " + (progEnd - progStart) + ", \"words\": " + progWords
                 + ", \"t_last_us\": " + progLastT + ", \"result\": \"" + result + "\"" + (result == "cut" ? ", \"words_written\": " + (progWords - 1) + ", \"torn\": \"0x" + lastProg.ToString("X8") + "\"" : "")
+                + (progOver ? ", \"overwrite\": true, \"ecc\": \"double\"" : "")
                 + ", \"fpga_bus\": \"" + progFpga + "\"}");
             progEntry = -1;
+            progOver = false;
         }
 
         // slot.corrupt: one byte of the array changed directly (a disturbed cell, ECC consistent)
