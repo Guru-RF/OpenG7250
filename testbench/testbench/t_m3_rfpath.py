@@ -414,8 +414,11 @@ def t_a3_52(ctx: Ctx):
 
 
 def t_rf_off_us(ctx) -> int:
-    """t_rf_off (P-RF-3, pending): the model's simulated 30 ms, or params t_rf_off_ms."""
-    return int(ctx.params.get("t_rf_off_ms", 30)) * 1000
+    """t_rf_off (P-RF-3, pending) in us: the model's own value from its endpoint (model.t_rf_off_ms: --t-rf-off-ms, else
+    its simulated 30 ms), else params t_rf_off_ms, else 30 ms (openg7250, 13 Dec: a model run with another guard time
+    was judged against 30 ms)."""
+    v = (ctx.endpoint.get("model") or {}).get("t_rf_off_ms") or ctx.params.get("t_rf_off_ms") or 30
+    return int(v) * 1000
 
 
 def need_sensors(ctx):

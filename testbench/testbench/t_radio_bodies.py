@@ -504,9 +504,9 @@ def t_a1_38(ctx: Ctx):
 
 # ---- batch 2: resets, races and takeovers (T-A1-29, -40, T-A2-14, T-B5-04) --------------------------------------
 def model_t_rf_off_us(ctx) -> int:
-    """t_rf_off of the model (endpoint model.t_rf_off_ms), else params t_rf_off_ms, else 30 ms."""
-    v = (ctx.endpoint.get("model") or {}).get("t_rf_off_ms") or ctx.params.get("t_rf_off_ms", 30)
-    return int(v) * 1000
+    """t_rf_off of the model (endpoint model.t_rf_off_ms), else params t_rf_off_ms, else 30 ms (t_rf_off_us)."""
+    from .t_m3_rfpath import t_rf_off_us
+    return t_rf_off_us(ctx)
 
 
 @test("T-A1-29", whole=True)
