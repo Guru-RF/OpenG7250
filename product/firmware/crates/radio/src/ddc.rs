@@ -333,7 +333,8 @@ impl Ddc0 {
         self.lost_packets = self.lost_packets.saturating_add(samples.div_ceil(SAMPLES) as u64);
     }
 
-    /// The board's count of failed deferred sends on port 1035 (Ch394::failed_deferred, wrapping),
+    /// The board's count of packets lost after a send took them on port 1035 (Ch394::accepted_lost:
+    /// failed deferred transfers and SENDs ended by TIMEOUT, whoever read it; wrapping),
     /// at any time: each one since the last call is a packet that went to `send` as sent, with its
     /// number, and was lost after it. Counted as a packet `send` refused is, in rx_lost and byte
     /// 30 bit [0], its number the gap (B11.7; fw-m2's E2 on 7055069e). The board calls this at
@@ -2267,7 +2268,18 @@ mod tests {
         d.failed_sends(1);
         d.session_event(&crate::session::Event::Ended { owner: ([10, 0, 0, 1], 1), reason: crate::session::EndReason::Stop });
         assert_eq!(d.rx_lost(), 1, "kept over the session end (0130)");
-        assert!(!d.take_overrun(), "not in the next session's first status packet");
+        assert!(!d.take_overrun(), "not in the next session's first status packet");        // fw-m2's T1 on a9384502: a TIMEOUT the send watch read first is in the board's running
+        // count (Ch394::accepted_lost = failed_deferred + timeouts): one more packet lost, with
+        // byte 30 bit [0], as a failed transfer.
+        let mut d = Ddc0::new();
+        let (failed_deferred, mut timeouts) = (3u32, 0u32);
+        d.failed_sends(failed_deferred.wrapping_add(timeouts));
+        let _ = d.take_overrun();
+        let before = d.rx_lost();
+        timeouts += 1;
+        d.failed_sends(failed_deferred.wrapping_add(timeouts));
+        assert_eq!(d.rx_lost(), before + 1);
+        assert!(d.take_overrun(), "byte 30 bit [0]");
     }
 
     #[test]

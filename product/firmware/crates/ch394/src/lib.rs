@@ -236,6 +236,11 @@ pub struct Ch394<S> {
     /// sent (no TX_WR, no SEND), also counted in `lost`. The caller that took the accept as a
     /// send reads this to count the loss as its own (the DDC0 path: B11.7; fw-m2's E2).
     pub failed_deferred: [u32; SOCKETS as usize],
+    /// SENDs ended by TIMEOUT (an unanswered ARP), per socket, wrapping, whoever read the flag:
+    /// a send behind it (which then returns `Err(SendTimeout)` for its own datagram sent) or
+    /// [`Ch394::send_done`] (the net loop's send watch). Also counted in `lost`. A caller that
+    /// counts its own losses reads [`Ch394::accepted_lost`] (fw-m2's T1 on a9384502).
+    pub timeouts: [u32; SOCKETS as usize],
     /// The destination (Sn_DIPR, Sn_DPORT) each socket holds as this driver last wrote it, or
     /// None when not known (never written, or a socket open, close or soft reset since):
     /// [`Ch394::udp_send_deferred`] writes them only when the destination changes.
@@ -252,7 +257,7 @@ pub struct Ch394<S> {
 
 impl<S: DeferredWrite> Ch394<S> {
     pub fn new(spi: S) -> Self {
-        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize], failed_deferred: [0; SOCKETS as usize], dest: [None; SOCKETS as usize] }
+        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize], failed_deferred: [0; SOCKETS as usize], timeouts: [0; SOCKETS as usize], dest: [None; SOCKETS as usize] }
     }
 
     /// The software reset, MODE bit 7 ([HIS] HIS 40: CH394DS1 V1.2 §7.1.1), for a chip that does
@@ -339,6 +344,17 @@ impl<S: DeferredWrite> Ch394<S> {
         self.pending[n as usize] = true;
         self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
         Ok(())
+    }
+
+    /// Datagrams on socket `n` a send took (Ok, or `Err(SendTimeout)`, which reports an earlier
+    /// one) and that were lost after it: `failed_deferred` and `timeouts`, wrapping, as one
+    /// running count. The DDC0 path counts each increase as a packet lost, in rx_lost and byte 30
+    /// bit [0] (B11.7; `Ddc0::failed_sends`), whichever read found the TIMEOUT (fw-m2's T1 on
+    /// a9384502). Not in it: a SEND under way at a soft reset (in `lost` only). The reset takes
+    /// the link as down and ends the session at once (net.rs chip_reset_link_down; B5.8), so that
+    /// packet is the ended session's last and is not counted in rx_lost.
+    pub fn accepted_lost(&self, n: u8) -> u32 {
+        self.failed_deferred[n as usize].wrapping_add(self.timeouts[n as usize])
     }
 
     /// Whether the driver holds a SEND on socket `n` as under way (no SEND_OK or TIMEOUT seen
@@ -640,6 +656,7 @@ impl<S: DeferredWrite> Ch394<S> {
                 self.pending[n as usize] = false;
                 // [HIS] HIS 40 (`8de5214c`): a SEND ended by INT_TIMEOUT is a lost datagram.
                 self.lost[n as usize] = self.lost[n as usize].saturating_add(1);
+                self.timeouts[n as usize] = self.timeouts[n as usize].wrapping_add(1);
                 return Err(Error::SendTimeout);
             }
         }
