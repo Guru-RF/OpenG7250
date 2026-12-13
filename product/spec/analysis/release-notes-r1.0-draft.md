@@ -7,7 +7,8 @@
   skips; updated 2026-12-06 for spec 1.1, tagged, and 0122–0126, accepted after it; updated 2026-12-07 for 0127, 0128 and the 0105 addendum; updated 2026-12-11 for 0129–0134 and
   the host-visible editorial changes after 1.1; updated 2026-12-13 for 0135–0138, the DDC0 loss
   note, and what transmit needs besides the stored set, on fw's release-notes check against the
-  release build of fw/v2-m1 37c15733).
+  release build of fw/v2-m1 37c15733, and for the host-visible editorial changes of 2026-12-11 and
+  2026-12-12).
 - Sources: the spec at spec/draft e2eef642 (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
@@ -196,6 +197,20 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   lowers them in force, so warning and fold-back still come before the unkey. There is no floor;
   do not set T3 below the ambient temperature, or the inhibit holds from the start (Table A3-2;
   0138).
+- `LIMIT_SWR` is 1000 × SWR: 1 to 999 are below SWR 1.0 and get `BAD_VALUE`; `SET_CONFIG` tag 9 is
+  S2 × 100, and a value below 100 gets status 48 (Tables B8-2, M-3).
+- A forward-power `REDUCE` lowers the drive; if the 100 ms value has not come back inside the bound
+  for a whole window within 200 ms, the radio unkeys. A later excursion in the same transmission is
+  a new `REDUCE` with its own 200 ms. The lowered drive and the reported `REDUCE` (`TX_STATE` bit 2,
+  `LIMIT_STATUS`) hold to the next TX request, also after the value is back inside (Table A3-2).
+- A `TX_MODE_CLASS` write while keyed unkeys first, inside the radio. On the wire the `TX_STATE`
+  push with unkey reason 10 may arrive after the write's answer, within B9.4's bound; do not read
+  that order as RF under the new class (A3.9c).
+- From the acceptance of a commanded reset until the reset or its status 59, an arm is refused with
+  `MAINTENANCE`; over P2 with `IN_FAULT` instead once "RF while not keyed" has tripped (A1.9,
+  B10.2 item 3).
+- Discovery byte 23 is 0 only on a release; every other build (beta, measurement, emulator test
+  builds) shows a non-zero value there (B3.5).
 - `LIMIT_FWD_POWER` is refused as looser only above the loosest band's persistent limit; each band
   keeps its own limit in force, and the answer shows the band of DUC0's frequency (A3.4; 0118).
 - A persistent C-3 limit of 0 W written for 50 MHz before P-PWR-2 stays in force after a build that
