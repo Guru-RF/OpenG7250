@@ -160,14 +160,24 @@ def watch(ctx, h: Host, o, limit_s: float, stop_at_drop: bool = True) -> list[tu
 
 
 def leased(ctx) -> str | None:
-    """dhcp.start with a short lease, a power cycle in DHCP mode: the leased address, or None."""
-    from .t_dhcpmode import LEASED
+    """dhcp.start with a short lease, a power cycle in DHCP mode: the leased address, any address in the bench's
+    server's subnet, or None. Not only LEASED (the server's first offer): a client may ask for its last address again
+    (RFC 2131 3.2, INIT-REBOOT) and the server may grant it, as emu's did after the renewal case moved the radio to
+    OTHER (1aa884f7-emu-keys: the four later cases found 192.168.73.20 still held)."""
+    from .t_dhcpmode import NET
     from .t_linklocal import current_ip
     ctx.fixture("dhcp.start", lease_s=LEASE_S)
     ctx.fixture("power.cycle")
     wait_reachable(ctx, "a power cycle with the DHCP server", 60)
     reread_endpoint(ctx)
-    return current_ip(ctx) if current_ip(ctx) == LEASED else None
+    ip = current_ip(ctx)
+    return ip if isinstance(ip, str) and ip.startswith(NET) else None
+
+
+def other_than(ip: str) -> str:
+    """The address the renewal moves the radio to: OTHER in the server's subnet, or OTHER + 1 where the lease is it."""
+    from .t_dhcpmode import NET
+    return NET + str(OTHER if ip != NET + str(OTHER) else OTHER + 1)
 
 
 OTHER = 20  # the last byte of the address a renewal moves the radio to, in dhcp.start's subnet
@@ -185,7 +195,6 @@ def t_a1_35(ctx: Ctx):
     """A1.11a: while armed and keyed, a DHCP renewal with another address, the lease's end, a DHCPNAK and an address
     conflict each unkey, drop the arm with SESSION_CHANGED and end the session, and the radio takes the new address
     (or stops using the old one); a renewal with the same address and netmask changes nothing."""
-    from .t_dhcpmode import NET
     from .t_emu_a3 import EMU_KEYS, LOCKED, tx_path
     from .t_radio_bodies import keyed_owner
     from .t_setip import begin, end
@@ -193,7 +202,6 @@ def t_a1_35(ctx: Ctx):
     from .t_linklocal import current_ip
     ctx.need("dhcp.server")
     s = begin(ctx, "dhcp.server")
-    other = NET + str(OTHER)
     try:
         with Host(ctx.net) as h:
             if not tx_path(ctx, h):
@@ -205,6 +213,7 @@ def t_a1_35(ctx: Ctx):
             ip = leased(ctx)
             if not ctx.check(f"{label}: a lease from the bench's server", ip is not None, current_ip(ctx)):
                 continue
+            other = other_than(ip)
             old_net = ctx.net
             timing = AddrTiming(ctx, label)
             with Host(ctx.net) as h:

@@ -162,5 +162,27 @@ class Timing(unittest.TestCase):
         self.assertNotIn("needs the emulator's sock.log", inspect.getsource(D.t_a1_35))
 
 
+class Leases(unittest.TestCase):
+    def run_leased(self, ip):
+        from unittest import mock
+        ctx = FakeCtx(["dhcp.server", "power.cycle"])
+        with mock.patch.object(D, "wait_reachable"), mock.patch.object(D, "reread_endpoint"), \
+                mock.patch("testbench.t_linklocal.current_ip", return_value=ip):
+            return D.leased(ctx)
+
+    def test_any_address_of_the_server_is_a_lease(self):
+        # 1aa884f7-emu-keys: after the renewal case the server granted the radio's last address again
+        self.assertEqual(self.run_leased("192.168.73.20"), "192.168.73.20")
+        self.assertEqual(self.run_leased("192.168.73.10"), "192.168.73.10")
+
+    def test_other_subnet_is_no_lease(self):
+        self.assertIsNone(self.run_leased("169.254.3.4"))
+        self.assertIsNone(self.run_leased(None))
+
+    def test_other_differs_from_the_lease(self):
+        self.assertEqual(D.other_than("192.168.73.10"), "192.168.73.20")
+        self.assertEqual(D.other_than("192.168.73.20"), "192.168.73.21")
+
+
 if __name__ == "__main__":
     unittest.main()
