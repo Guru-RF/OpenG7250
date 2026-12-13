@@ -236,6 +236,23 @@ fn rf_decaying_within_t_blank_after_an_unkey_between_samples_is_no_fault_and_aft
 }
 
 #[test]
+fn a_ptt_key_with_no_non_zero_sample_yet_blanks_t_blank_from_the_key_a3_9a_item_6() {
+    // A3.9a item 6: with DUC I&Q, RF is commanded from the PTT key up to the last non-zero
+    // sample; with none fed yet the check runs from t_blank after the key. A reading at the key,
+    // the I&Q still silent, is no fault (emu, T-A3-73 on 1aa884f7: fault 10 50 µs after the key);
+    // still silent t_blank after the key, it is.
+    let row = RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { rf_not_keyed: Some(row), ..Thresholds::PENDING });
+    let sample = |t: u64| Sample { now_ms: t, fwd_mw: Some(50_000), ..Default::default() };
+    k.on_high_priority(ptt(true), 1_000, &mut tx, &ctx(), &mut rf);
+    assert!(k.keyed().is_some());
+    for t in [1_000, 1_001, 1_019] {
+        assert_eq!(k.on_sample(sample(t), true, &mut tx, &mut rf).fault, None, "silent, {} ms after the key", t - 1_000);
+    }
+    assert_eq!(k.on_sample(sample(1_020), true, &mut tx, &mut rf).fault, Some(crate::fault::code::RF_NOT_KEYED), "t_blank after the key");
+}
+
+#[test]
 fn the_blanking_after_a_cw_element_counts_from_the_element_end_not_from_the_unkey_after_the_hang_delay() {
     // A3.9a item 6: t_blank after each element; in the hang delay no RF is commanded, so the
     // unkey at its end does not start another t_blank.

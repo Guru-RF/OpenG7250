@@ -1027,6 +1027,12 @@ impl KeyPath {
             self.key_wait = None;
             self.source = Some(s);
             self.keyed_at = now;
+            // PTT with DUC I&Q: RF is commanded from the key up to the last non-zero sample, and
+            // with none fed yet "RF while not keyed" runs from t_blank after the key (A3.9a item
+            // 6), not at the key's first reading (emu, T-A3-73 on 1aa884f7: fault 10 50 µs after it).
+            if s == Source::Ptt && !self.keyer_feeds() {
+                self.limits.rf_ended(now);
+            }
             self.last_unkey = 0;
             self.limit_id = 0;
         } else if rf.key_pending() {
