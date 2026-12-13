@@ -169,8 +169,9 @@ def t_a1_36(ctx: Ctx):
 def t_a1_41(ctx: Ctx):
     """With forward power held above P_rf_off, FACTORY_RESET while keyed gets status 59 and changes nothing of Table
     A1-4: the secret still works, no first-secret window opens, and C-1, C-2, C-6, C-7 and the TCI port (GET_CONFIG)
-    are unchanged; the attempt is logged (A1.6a). Without RF it restores Table A1-4 only with the reset: a part here
-    (the factory reset itself is T-A1-93's and the store tests')."""
+    are unchanged; the attempt is logged (A1.6a). Without RF the items of Table A1-4 change only with the reset (A1.6a
+    "Atomicity": until it starts they keep their old values, a power loss before it leaves them): a part here. What
+    the reset then restores and keeps is judged in T-A1-39, not here (spec 2ea763d3): a note."""
     from .t_store import get_config
     from .t_update import secret
     needs(ctx)
@@ -196,8 +197,10 @@ def t_a1_41(ctx: Ctx):
             lines = new_log(c, n0)
         ctx.check("the attempt logged (a new READ_LOG entry naming the reset)", any("reset" in x.lower() for x in lines),
                   f"{lines[-4:]}")
-        ctx.part("without RF, FACTORY_RESET restores Table A1-4 only with the reset: the reset itself is judged by the "
-                 "factory-reset tests (T-A1-93), not repeated here")
+        ctx.notes.append("what FACTORY_RESET restores and keeps (Table A1-4): judged in T-A1-39 (A1.6a), not here")
+        ctx.part("without RF, the items of Table A1-4 change only with the reset (A1.6a 'Atomicity': until the reset "
+                 "starts they keep their old values, a power loss before it leaves them): a FACTORY_RESET carried out, "
+                 "read before its reset and cut by power.cut, not run here")
     finally:
         put_back(ctx, prev)
 

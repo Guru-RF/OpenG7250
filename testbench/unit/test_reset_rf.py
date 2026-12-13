@@ -114,5 +114,19 @@ class Abandon(unittest.TestCase):
         self.assertIn("time.advance", str(e.exception))
 
 
+class A1_41ThirdClaim(unittest.TestCase):
+    """Spec 2ea763d3: what the reset restores is T-A1-39's (a note naming it); the atomicity stays T-A1-41's (a part
+    here); the citation is T-A1-39, not T-A1-93."""
+
+    def test_note_and_part(self):
+        import inspect
+        from testbench import t_reset_rf
+        fn = next(f for f in vars(t_reset_rf).values() if getattr(f, "__name__", "") == "t_a1_41")
+        src = inspect.getsource(fn)
+        self.assertNotIn("T-A1-93", src)
+        self.assertIn('ctx.notes.append("what FACTORY_RESET restores and keeps (Table A1-4): judged in T-A1-39', src)
+        self.assertIn("Atomicity", src[src.index("ctx.part("):])
+
+
 if __name__ == "__main__":
     unittest.main()
