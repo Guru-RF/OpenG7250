@@ -92,20 +92,30 @@ pub fn fill_status(raw: Option<&Raw>, b: &mut [u8; 60]) {
     b[49..51].copy_from_slice(&r.supply.to_be_bytes());
 }
 
+/// The build's sensor inventory: the (kind, index) of every sensor this firmware reads, in
+/// [`Raw`]'s order (forward, reflected, PA temperature 0, supply voltage, PA current; HIS 85),
+/// the list `GET_SENSORS_RAW` gives (0098) and the plausibility row's slots
+/// (calset::plausibility_of). A built-in P-SEN-2 lists only these (spec e2eef642; calset's
+/// build check).
+pub const SENSORS: [(u8, u8); 5] = {
+    use g7250_proto::mgmt::payload::sensor_kind as k;
+    [(k::FWD_POWER, 0), (k::REV_POWER, 0), (k::PA_TEMP, 0), (k::SUPPLY_V, 0), (k::PA_CURRENT, 0)]
+};
+
 /// The `GET_SENSORS_RAW` reply (0098 points 2-3): the words of the latest reading `last`, the
 /// ones the status packet and the limits use, read at uptime `read_ms`, as the five sensors
 /// [HIS] HIS 85 has (forward, reflected, PA temperature index 0 only, supply voltage, PA
 /// current), each with that read time; no reading yet: no entry. `now_ms` is the reply's uptime.
 /// The length written, 0 if `out` is too short.
 pub fn sensors_raw(last: Option<&Raw>, read_ms: u64, now_ms: u64, out: &mut [u8]) -> usize {
-    use g7250_proto::mgmt::payload::{SensorRaw, encode_sensors_raw, sensor_kind as k};
-    let mut e = [SensorRaw { kind: 0, index: 0, raw: 0, read_ms: 0 }; 5];
+    use g7250_proto::mgmt::payload::{SensorRaw, encode_sensors_raw};
+    let mut e = [SensorRaw { kind: 0, index: 0, raw: 0, read_ms: 0 }; SENSORS.len()];
     let n = match last {
         Some(w) => {
-            for (i, (kind, raw)) in [(k::FWD_POWER, w.fwd), (k::REV_POWER, w.rev), (k::PA_TEMP, w.pa_temp), (k::SUPPLY_V, w.supply), (k::PA_CURRENT, w.pa_current)].into_iter().enumerate() {
-                e[i] = SensorRaw { kind, index: 0, raw, read_ms: read_ms as u32 };
+            for (i, ((kind, index), raw)) in SENSORS.into_iter().zip([w.fwd, w.rev, w.pa_temp, w.supply, w.pa_current]).enumerate() {
+                e[i] = SensorRaw { kind, index, raw, read_ms: read_ms as u32 };
             }
-            5
+            SENSORS.len()
         }
         None => 0,
     };

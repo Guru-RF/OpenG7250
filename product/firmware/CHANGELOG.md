@@ -383,6 +383,37 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 
+### The decisions accepted after 0134 (0132, 0133, 0135-0138)
+
+Accepted by ON8ST after 1.1, each (a): 0132 and 0133 on 2026-12-09, 0135 on 2026-12-11, 0136 and
+0137 on 2026-12-12, 0138 on 2026-12-13. Not measured on a radio. Where a row needs a board value
+(P-SEN-2, P-PWR-2), it judges nothing in a product image until the build holds that value; only the
+emulator keying build holds simulated values for it.
+
+- 0132, the 100 ms bound on stopping the streams (B5.4): no stream packet is sent after a stop,
+  the watchdog's standby or another session end, since `P2::tick` ends the session before any send
+  in the same pass (b9e87775); the first DDC0 pass after it sends nothing and counts no loss
+  (fb6f1a36, b11d859e); after a CH394 software reset the session ends before anything more goes
+  to the owner (73a5ed6f, fw-m4). The A2.4 copies to an old owner are not cut short (0132's note).
+- 0133, the destinations and sources the rate limits track (B4.4 item 2, A1.10): the unasked
+  record's 4 destinations plus one shared entry for untracked ones (4b00083e); management sources
+  with no entry share one window of the per-source limit, so a full table locks no one out
+  (13fca427, before 0133 was accepted; 42e0c391 cites spec dc9f014).
+- 0135, the authentication-failure addresses tracked (A1.10): 16 addresses, none evicted while
+  its 34 holds, untracked addresses counted in one shared entry with its own 34 (6aa6e5e8); an
+  address taking a freed entry starts with no failures (5417d70b).
+- 0136, a P-PWR-1 whose power falls with drive: does not decode (48 at `SET_CALIBRATION`, not
+  held at start, `NOT_CALIBRATED`); a flat top is taken, and the cap on a flat top at *L* is its
+  lowest drive (A3.4 rule 4; 7ffe8cfb). Under the measurement flag a band without a map keys at
+  the flag's drive cap (c67f26b9).
+- 0137, plausible sensor ranges in P-SEN-2 (Table P-4, Table A3-2): each P-SEN-2 entry carries a
+  raw range, low below high (else 48), and the sensor plausibility row judges raw words, missing,
+  out of range and stuck, from the build's P-SEN-2 (6072c7f3, 31498150). Since spec 282ebbfa
+  (0137's scope) the row judges every sensor P-SEN-2 lists, of any kind and index, and no other
+  (`calset::plausibility_of`; 656039e4).
+- 0138, a PA temperature limit at or below T1 or T2: a T3 in force (`LIMIT_PA_TEMP`, tag 10) at or
+  below T2 or T1 lowers them in force; T4 unchanged, nothing stored (736638d5).
+
 ### Management, store and update (M5)
 
 - The log kept over resets: the start entry and the boot lines by the boot stage, one reading of
