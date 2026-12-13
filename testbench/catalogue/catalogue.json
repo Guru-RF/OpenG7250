@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "56c85483",
-  "sha256_of_inputs": "5a6cb9ed467353494a3dd481a5e9c9f5fdc128d2a9a362a341ae9fa071778923"
+  "commit": "e5935e93",
+  "sha256_of_inputs": "a07cf2570bfcf8a75bef14be2c7888fe12251e92c23c7f01fa80fdc8dc83068b"
  },
  "his": {
   "commit": "069ea0b"
@@ -870,7 +870,7 @@
    "id": "T-A1-41",
    "origin": "spec",
    "part": "A-B",
-   "title": "With forward power held above `P_rf_off` (reference model), `FACTORY_RESET` while keyed gets status 59 and changes nothing of Table A1-4: the secret still works, no first-secret window opens, and C-1, C-2, C-6, C-7 and the TCI port are unchanged; the attempt is logged; without RF it restores Table A1-4 only with the reset (A1.6a).",
+   "title": "With forward power held above `P_rf_off` (reference model), `FACTORY_RESET` while keyed gets status 59 and changes nothing of Table A1-4: the secret still works, no first-secret window opens, and C-1, C-2, C-6, C-7 and the TCI port are unchanged; the attempt is logged; without RF the items of Table A1-4 change only with the reset: until the reset starts they keep their old values, and a power loss before it leaves them (A1.6a \"Atomicity\"). What the reset then restores and keeps is judged in T-A1-39, not here (A1.6a).",
    "reqs": [
     "A1",
     "A1.6a",
@@ -882,8 +882,8 @@
     "emulator"
    ],
    "needs": [
-    "sensor.set",
-    "power.cycle"
+    "power.cycle",
+    "sensor.set"
    ],
    "pending": [
     "P-RF-3"
