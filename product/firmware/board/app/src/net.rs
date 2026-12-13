@@ -1047,6 +1047,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // A borrow waits for a send under way on socket 7 (T-A1-50; dhcp_client::TakeGate).
     // [0] before a borrow, [1] before the give-back.
     let mut take_gates = [TakeGate::default(); 2];
+    // HIS 40's bound on every socket's SEND, once a pass (fw-m2's B1 on f56be006).
+    let mut send_watch = g7250_radio::dhcp_client::SendWatch::default();
     print_cfg(&cfg, src);
 
     // All P2 sockets of Table B2-1 (1024-1027, 1029, 1035, 7250); 1028 is never opened (0017).
@@ -1229,6 +1231,24 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         chip_reset_link_down(p2, &mut last_link);
         // Console bytes into the USART FIFO (never waits): the loop may not yield for a while.
         g7250_board::console::pump();
+        // HIS 40 (`8de5214c`): a SEND on any socket that ends neither by SEND_OK nor by TIMEOUT
+        // within SEND_END_MS: the chip is reset (fw-m2's B1 on f56be006). One status read for
+        // each socket the driver holds a SEND under way on; a TIMEOUT found here is counted lost.
+        let mut under_way = [false; g7250_ch394::SOCKETS as usize];
+        for (n, u) in under_way.iter_mut().enumerate() {
+            if chip.send_pending(n as u8) {
+                *u = matches!(chip.send_done(n as u8), Ok(false));
+            }
+        }
+        if let Some(n) = send_watch.pass(under_way, chip.sends, Instant::now().as_millis()) {
+            println!("net: a SEND on socket {} has not ended within {} ms", n, g7250_radio::dhcp_client::SEND_END_MS);
+            if !recover_chip(&mut chip, &mut dhcp_borrowed).await {
+                return;
+            }
+            // The session ends now, before the next pass's first send (fw-m4 on 0132).
+            chip_reset_link_down(p2, &mut last_link);
+            continue;
+        }
         // B11.15: the subnet is the address and netmask in force this pass.
         p2.subnet.set(cfg.ip, cfg.mask);
         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);

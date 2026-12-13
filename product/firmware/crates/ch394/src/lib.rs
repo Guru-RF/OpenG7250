@@ -331,15 +331,20 @@ impl<S: DeferredWrite> Ch394<S> {
     /// SEND_OK, TIMEOUT (lost) or the caller's soft reset past its bound (lost), and until then
     /// no SEND or CLOSE follows on the socket (HIS 40). A failed command write is returned, no
     /// SEND made (fw-m2's H1 on b8425c86).
+    /// Any error after a good command write (Stuck, or a failed read of Sn_CR) is under way the
+    /// same way: the chip may have taken the SEND (fw-m2's N1 on f56be006).
     fn issue_send(&mut self, n: u8) -> Result<(), Error<S::Error>> {
-        match self.command(n, sock::CR_SEND) {
-            Ok(()) | Err(Error::Stuck) => {
-                self.pending[n as usize] = true;
-                self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
+        self.write(bsb::sock_reg(n), sock::CR, &[sock::CR_SEND])?;
+        let _ = self.command_taken(n);
+        self.pending[n as usize] = true;
+        self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
+        Ok(())
+    }
+
+    /// Whether the driver holds a SEND on socket `n` as under way (no SEND_OK or TIMEOUT seen
+    /// yet), without asking the chip: the net loop asks [`Self::send_done`] only for these.
+    pub fn send_pending(&self, n: u8) -> bool {
+        self.pending[n as usize]
     }
 
     pub fn read(&mut self, block: u8, addr: u16, buf: &mut [u8]) -> Result<(), Error<S::Error>> {
@@ -465,6 +470,12 @@ impl<S: DeferredWrite> Ch394<S> {
 
     fn command(&mut self, n: u8, cmd: u8) -> Result<(), Error<S::Error>> {
         self.write(bsb::sock_reg(n), sock::CR, &[cmd])?;
+        self.command_taken(n)
+    }
+
+    /// Poll Sn_CR of socket `n` until it reads 0 (the command written is taken), at most
+    /// `poll_limit` reads.
+    fn command_taken(&mut self, n: u8) -> Result<(), Error<S::Error>> {
         // The command register reads 0 when the command has been taken (W5500 section 4.2).
         for _ in 0..self.poll_limit {
             if self.read_u8(bsb::sock_reg(n), sock::CR)? == 0 {

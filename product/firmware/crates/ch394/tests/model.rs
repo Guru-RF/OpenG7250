@@ -46,11 +46,13 @@ struct Chip {
     fail_txwr_once: bool,
     /// A held SEND (hold_sendok) ends with SEND_OK at this many reads of its Sn_IR; 0: never.
     end_after_ir_reads: u32,
+    /// The next read of an Sn_CR fails (a bus error), once.
+    fail_cr_read_once: bool,
 }
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, rsr_moving: false, transactions: 0, fail_txwr_once: false, end_after_ir_reads: 0 };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, rsr_moving: false, transactions: 0, fail_txwr_once: false, end_after_ir_reads: 0, fail_cr_read_once: false };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -146,6 +148,11 @@ impl SpiDevice for Dev {
                     }
                 }
                 (false, 0x20) => c.fsr_reads[n] += 1,
+                (false, 0x01) => {
+                    if core::mem::take(&mut c.fail_cr_read_once) {
+                        return Err(E);
+                    }
+                }
                 (true, 0x24) => {
                     if core::mem::take(&mut c.fail_txwr_once) {
                         return Err(E);
@@ -628,6 +635,15 @@ fn a_send_whose_command_register_does_not_clear_is_under_way_not_lost_fw_m2_h1()
     assert_eq!(c.soft_reset(), Ok(1));
     assert_eq!(c.lost[5], 1);
     assert_eq!(c.release().dev.0.send_while_sending[5], 0);
+    // fw-m2's N1 on f56be006: a failed read of Sn_CR after a good SEND write is under way too.
+    let mut chip = Chip::new();
+    chip.hold_sendok = true;
+    chip.fail_cr_read_once = true;
+    let mut c = Ch394::new(Dev(chip));
+    c.udp_send(3, [10, 0, 0, 1], 4000, &[1]).unwrap();
+    assert!(c.send_pending(3));
+    assert_eq!((c.sends[3], c.lost[3]), (1, 0));
+    assert_eq!(c.udp_close(3), Err(Error::SendUnderWay));
 }
 
 #[test]

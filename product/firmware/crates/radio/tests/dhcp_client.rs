@@ -531,3 +531,42 @@ fn socket_7_is_not_closed_while_a_send_is_under_way_and_past_send_end_ms_the_chi
     #[allow(clippy::assertions_on_constants)]
     const _: () = assert!(SEND_END_MS > 2_000);
 }
+
+#[test]
+fn every_socket_s_send_that_does_not_end_within_send_end_ms_resets_the_chip_fw_m2_b1() {
+    // fw-m2's B1 on f56be006: HIS 40's bound is per SEND, on every socket (DDC0 on 5, the
+    // register answers on 1025), not only socket 7's.
+    use g7250_radio::dhcp_client::{SEND_END_MS, SendWatch};
+    for n in 0..8usize {
+        let mut w = SendWatch::default();
+        let mut under = [false; 8];
+        let mut seqs = [0u32; 8];
+        under[n] = true;
+        seqs[n] = 1;
+        assert_eq!(w.pass(under, seqs, 1_000), None, "socket {n}: found under way");
+        assert_eq!(w.pass(under, seqs, 1_000 + SEND_END_MS - 1), None, "socket {n}: inside the bound");
+        assert_eq!(w.pass(under, seqs, 1_000 + SEND_END_MS), Some(n as u8), "socket {n}: past the bound");
+        // Every watch starts again after the reset.
+        assert_eq!(w.pass(under, seqs, 1_000 + SEND_END_MS + 1), None, "socket {n}: watched afresh");
+    }
+    // A chain of SENDs that each end is never one that does not: a new count starts the bound
+    // again, and an ended SEND clears it.
+    let mut w = SendWatch::default();
+    let mut seqs = [0u32; 8];
+    let mut under = [false; 8];
+    under[5] = true;
+    for k in 0..10u64 {
+        seqs[5] = k as u32;
+        assert_eq!(w.pass(under, seqs, k * (SEND_END_MS - 1)), None);
+    }
+    under[5] = false;
+    assert_eq!(w.pass(under, seqs, 100 * SEND_END_MS), None);
+    under[5] = true;
+    assert_eq!(w.pass(under, seqs, 100 * SEND_END_MS + 1), None, "found under way again: a new start");
+    // Two stuck at once: the lowest is named, one reset covers both.
+    let mut w = SendWatch::default();
+    let under = [false, true, false, false, false, true, false, false];
+    let seqs = [0; 8];
+    assert_eq!(w.pass(under, seqs, 0), None);
+    assert_eq!(w.pass(under, seqs, SEND_END_MS), Some(1));
+}
