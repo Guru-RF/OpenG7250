@@ -130,7 +130,7 @@ impl Packer {
         if !swap && !invert {
             dst.copy_from_slice(src);
         } else {
-            for (d, s) in dst.chunks_exact_mut(SAMPLE_BYTES).zip(src.chunks_exact(SAMPLE_BYTES)) {
+            for (d, s) in dst.as_chunks_mut::<SAMPLE_BYTES>().0.iter_mut().zip(src.as_chunks::<SAMPLE_BYTES>().0) {
                 let (i, q) = if swap { (&s[3..6], &s[0..3]) } else { (&s[0..3], &s[3..6]) };
                 d[0..3].copy_from_slice(i);
                 if invert {
@@ -1572,7 +1572,7 @@ mod tests {
             let cal = RxCal { flags, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [None; 4] };
             let mut want = std::vec::Vec::new();
             let mut p = Packer::new();
-            for s in raw.chunks_exact(6) {
+            for s in raw.as_chunks::<SAMPLE_BYTES>().0 {
                 let (i, q) = cal.sample(s24(&s[0..3]), s24(&s[3..6]));
                 if let Some(b) = p.push(i, q, 0) {
                     want.push(b.to_vec());
