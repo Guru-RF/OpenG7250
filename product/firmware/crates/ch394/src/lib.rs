@@ -2,11 +2,12 @@
 // Copyright (C) 2026 ON8ST
 //! Driver for the WCH CH394 Ethernet controller of the G7250 Main, in UDP mode.
 //!
-//! Sources: [HIS] HIS 40 (`9d10e72`): CH394 on SPI6, mode 0, 8-bit, MSB first, CS# PG15, RST#
-//! PB5, INT# PC13; "W5500-register-compatible, per its datasheet"; the CH394 holds the MAC
-//! address in its own register set. Register addresses, frame format and socket commands: the
-//! public WIZnet W5500 datasheet (V1.0.x, sections 2.2 "SPI frame", 3 "Register and memory
-//! organization", 4 "Register descriptions"), which the CH394 datasheet declares compatible.
+//! Sources: [HIS] HIS 40 (from WCH's CH394DS1 V1.2; wording since `13c95b3c`): CH394 on SPI6,
+//! mode 0, 8-bit, MSB first, CS# PG15, RST# PB5, INT# PC13; the CH394 holds the MAC address in its
+//! own register set. Register addresses, frame format and socket commands: the public WIZnet
+//! W5500 datasheet (V1.0.x, sections 2.2 "SPI frame", 3 "Register and memory organization", 4
+//! "Register descriptions"), whose register map the CH394's matches by our own comparison (HIS
+//! 40; CH394DS1 does not name the W5500).
 //! Points where the CH394 may differ are marked `CH394?` and listed in the HIS questions.
 //!
 //! Generic over a blocking `embedded_hal::spi::SpiDevice` (the device owns CS#), so the protocol
