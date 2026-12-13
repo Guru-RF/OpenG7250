@@ -259,10 +259,15 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   or above `P_rf_off`.
   K2: the 0x01 builder takes a change only once its frame is on the bus (`rx.rs`: receive and
   key frames), and RF off reports its result (`SeqActuator::rf_off`); a failed RF off while RF was
-  on raises INTERNAL_ERROR ("rf_off") and the run retries it at each pass, moving nothing else
+  on raises INTERNAL_ERROR ("rf-off") and the run retries it at each pass, moving nothing else
   until it succeeds (no T/R move with the FPGA's transmit enable on); the wait counts from then.
   K2a: the retry has no end of its own; in threshold mode a reading below `P_rf_off` (RF measured
-  gone) ends it and the rest follows; in guard mode it goes on (spec asked).
+  gone) ends it and the rest follows. Guard mode, 0131 (a) accepted (A3.9a item 1c, T-A3-80):
+  at the first failure the bias goes safe at once (PB14 low, then DAC 2, 7, 8 to 0) and RF gone
+  counts `t_rf_off` from then, in both modes RF gone counting from that moment. Open (asked of
+  emu as a HIS question): whether PB14 low or the 0 writes alone are enough; both are done.
+  RF off stays owed past such a run (`UnkeyRun::rf_off_owed`, fw-m2's N1 on K2a): tried at each
+  pass until it succeeds, the builder's transmit bits cleared only then, no key meanwhile.
 - **N1.** The vendored embassy `blocking_write` already spins on TXC with no limit, inside the
   `free()` of `pa_dac.rs` and `spi1.rs`, so their 100 000-step bound never acts: a stuck TXC hangs
   with interrupts off until the IWDG resets the board (then PB14 floats high by the DAC's pull-up

@@ -929,12 +929,79 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_that_issued_few_tokens_is_not_repeated_by_the_next_boot_b10_2_item_5() {
+        // The logic sweep of 3d730c04 (tx.rs:292, the high half's `&` as `|`): the boot counter
+        // must take part in every token, so the next boot's first token never repeats the last
+        // token of a boot that issued only one, two or a few (B10.2 item 5).
+        for boot in [0u32, 41, 0x1234_5678, 0xFFFF_FFFE] {
+            for issued in [1usize, 2, 3, 17] {
+                let mut a = Tokens::new(boot);
+                let last = (0..issued).map(|_| a.next_token()).last().unwrap();
+                assert_ne!(Tokens::new(boot.wrapping_add(1)).next_token(), last, "boot {boot:#x}, {issued} token(s)");
+            }
+        }
+    }
+
+    #[test]
+    fn the_boot_counters_half_keeps_the_next_boot_from_repeating_a_long_boots_last_token_b10_2_item_5() {
+        // The measurement-feature logic sweep of e48fa6fb (tx.rs:292, the high half's mask `&` as
+        // `|`): with the boot counter's half lost, boot 0's token after 0x79B9 tokens (K's low
+        // half, ORed with the sequence) would equal boot 1's first token. The real high halves
+        // differ (B10.2 item 5).
+        let mut a = Tokens::new(0);
+        let last = (0..0x79B9).map(|_| a.next_token()).last().unwrap();
+        assert_ne!(Tokens::new(1).next_token(), last);
+    }
+
+    #[test]
+    fn the_forbidden_values_are_skipped_where_the_generator_meets_them_b10_2_item_5() {
+        // The logic sweep of 3d730c04 (tx.rs:294, each `&&` as `||`): for the boot counters whose
+        // mixed high half makes a raw value give 0, 0xFFFFFFFF or ARM_MAGIC, the generator reaches
+        // it within 2^16 + 1 tokens and must skip it.
+        const K: u32 = 0x9E37_79B9;
+        // K's inverse mod 2^32 (Newton's iteration; K is odd).
+        let mut inv: u32 = K;
+        for _ in 0..5 {
+            inv = inv.wrapping_mul(2u32.wrapping_sub(K.wrapping_mul(inv)));
+        }
+        assert_eq!(K.wrapping_mul(inv), 1);
+        for forbidden in [0u32, 0xFFFF_FFFF, ARM_MAGIC] {
+            let raw = forbidden ^ 0x5A5A_0000;
+            let boot = (raw & 0xFFFF_0000).wrapping_mul(inv);
+            assert_eq!(boot.wrapping_mul(K) & 0xFFFF_0000, raw & 0xFFFF_0000);
+            let mut t = Tokens::new(boot);
+            let mut prev = 0;
+            for _ in 0..=0x1_0001u32 {
+                let x = t.next_token();
+                assert!(x != 0 && x != 0xFFFF_FFFF && x != ARM_MAGIC, "boot {boot:#x}: {x:#x}");
+                assert_ne!(x, prev);
+                prev = x;
+            }
+        }
+    }
+
+    #[test]
+    fn set_measurement_sets_the_flag_only_in_a_measurement_build_and_clears_it_0105() {
+        // The measurement-feature logic sweep of e48fa6fb (tx.rs:372, `on && MEASUREMENT_BUILD` as
+        // `||`): a release never takes the flag; a measurement build takes it and a write of 0
+        // clears it again (0105).
+        let mut tx = TxCore::new(1, &MEASURED);
+        assert_eq!(tx.set_measurement(true), TxCore::MEASUREMENT_BUILD);
+        assert_eq!(tx.measurement_active(), TxCore::MEASUREMENT_BUILD);
+        assert!(!tx.set_measurement(false));
+        assert!(!tx.measurement_active(), "cleared by a write of 0");
+    }
+
+    #[test]
     fn register_checks() {
         assert_eq!(check_keyed_timeout(99), Err(WriteReject::BadValue));
         assert_eq!(check_keyed_timeout(100), Ok(100));
         assert_eq!(check_keyed_timeout(500), Ok(500));
         assert_eq!(check_keyed_timeout(501), Err(WriteReject::BadValue));
         assert_eq!(check_mode_class(0), Err(WriteReject::BadValue));
+        // Both ends of 1-4 (the boundary sweep of 3d730c04: tx.rs's range had no test at its ends).
+        assert_eq!(check_mode_class(1), Ok(1));
+        assert_eq!(check_mode_class(4), Ok(4));
         assert_eq!(check_mode_class(3), Ok(3));
         assert_eq!(check_mode_class(5), Err(WriteReject::BadValue));
     }

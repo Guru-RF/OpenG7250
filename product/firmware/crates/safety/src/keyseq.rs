@@ -29,11 +29,13 @@ use crate::safe_state::{self, Port};
 /// One step of the key sequence (A3.9a item 4), in the order of [`KEY_ORDER`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStep {
-    /// PB14 released, the transmit bias (P-PWR-5) into DAC channels 2, 7, 8; SPI1 chain A's
-    /// frame (the band's TX low-pass bit and bit 7) latched and its output enable PA10 low.
+    /// PB14 released, the transmit bias (P-PWR-5) into DAC channels 2, 7, 8; SPI1 chain A's output
+    /// enable PA10 low, chain A holding the relays' TX frame (the band's TX low-pass bit, bit 7
+    /// clear: a key needs it latched, `ChainALatch::may_key`).
     BiasAndChainA,
-    /// The T/R lines to their TX levels and the RX attenuator during TX (byte 59) to its TX
-    /// position.
+    /// The T/R elements together (coordinator, 10 Dec; A3.9a item 4): the T/R lines to their TX
+    /// levels, chain A's frame with its T/R bit 7 set latched (PA11), and the RX attenuator during
+    /// TX (byte 59) to its TX position.
     TrAndRxAttenuator,
     /// `t_settle` (P-RF-2) from the last relay change, the bias settle time inside it (HIS-12).
     Settle,
@@ -86,19 +88,26 @@ pub struct Moves {
 }
 
 const NOTHING: Moves = Moves { pins: &[], buses: &[] };
-const BIAS_AND_CHAIN_A: [(Port, u8); 3] = [safe_state::PA_DAC_RESET, safe_state::CHAIN_A_OE, safe_state::CHAIN_A_LATCH];
-const TR_AND_RX_ATTENUATOR: [(Port, u8); 6] =
-    [safe_state::TR_LINES[0], safe_state::TR_LINES[1], safe_state::TR_LINES[2], safe_state::TR_LINES[3], safe_state::CHAIN_B_OE, safe_state::CHAIN_B_LATCH];
+const BIAS_AND_CHAIN_A: [(Port, u8); 2] = [safe_state::PA_DAC_RESET, safe_state::CHAIN_A_OE];
+const TR_AND_RX_ATTENUATOR: [(Port, u8); 7] = [
+    safe_state::TR_LINES[0],
+    safe_state::TR_LINES[1],
+    safe_state::TR_LINES[2],
+    safe_state::TR_LINES[3],
+    safe_state::CHAIN_A_LATCH,
+    safe_state::CHAIN_B_OE,
+    safe_state::CHAIN_B_LATCH,
+];
 const ALL_BACK: [(Port, u8); 9] = [
     BIAS_AND_CHAIN_A[0],
     BIAS_AND_CHAIN_A[1],
-    BIAS_AND_CHAIN_A[2],
     TR_AND_RX_ATTENUATOR[0],
     TR_AND_RX_ATTENUATOR[1],
     TR_AND_RX_ATTENUATOR[2],
     TR_AND_RX_ATTENUATOR[3],
     TR_AND_RX_ATTENUATOR[4],
     TR_AND_RX_ATTENUATOR[5],
+    TR_AND_RX_ATTENUATOR[6],
 ];
 /// The deferred RF-path changes (A3.1b): chain A's filter bits, chain B, the ATU latches.
 const DEFERRED: [(Port, u8); 6] =
@@ -107,8 +116,8 @@ const DEFERRED: [(Port, u8); 6] =
 /// What a key step moves, SEND aside ([`send_moves`]: it depends on [`PinFacts::send`]).
 pub const fn key_moves(s: KeyStep) -> Moves {
     match s {
-        KeyStep::BiasAndChainA => Moves { pins: &BIAS_AND_CHAIN_A, buses: &[Bus::Spi2PaDac, Bus::Spi1ChainA] },
-        KeyStep::TrAndRxAttenuator => Moves { pins: &TR_AND_RX_ATTENUATOR, buses: &[Bus::Spi1ChainB] },
+        KeyStep::BiasAndChainA => Moves { pins: &BIAS_AND_CHAIN_A, buses: &[Bus::Spi2PaDac] },
+        KeyStep::TrAndRxAttenuator => Moves { pins: &TR_AND_RX_ATTENUATOR, buses: &[Bus::Spi1ChainA, Bus::Spi1ChainB] },
         KeyStep::Settle | KeyStep::Send | KeyStep::RfDelay => NOTHING,
         KeyStep::Rf => Moves { pins: &[], buses: &[Bus::Fpga] },
     }
@@ -149,6 +158,44 @@ pub fn safe_level_writes(s: UnkeyStep) -> impl Iterator<Item = (Port, u8, bool)>
         Some(safe_state::Action::DriveLow) => Some((p, n, false)),
         _ => None,
     })
+}
+
+/// The pin write of A3.9a item 1c's bias step (0131): PB14, the PA DAC reset, low, its safe level.
+/// The bias channels' 0 writes go with it on the board (`pa_dac::write_bias_zero`).
+pub fn bias_safe_writes() -> impl Iterator<Item = (Port, u8, bool)> {
+    let (p, n) = FACTS.dac_reset;
+    match safe_state::rule(p, n).map(|r| r.action) {
+        Some(safe_state::Action::DriveLow) => Some((p, n, false)),
+        Some(safe_state::Action::DriveHigh) => Some((p, n, true)),
+        _ => None,
+    }
+    .into_iter()
+}
+
+/// The pin writes of a key step, as (port, pin, level), for `facts` (complete: `run_key` takes no
+/// step otherwise). `BiasAndChainA`: PB14 high (the DAC's RESET released; the board writes the
+/// bias channels 0 before it, so the first LD latches a 0, [HIS] HIS 85 "RESET and the 0 words")
+/// and PA10 low (chain A's outputs enabled, a frame with bit 7 clear latched before: the relays',
+/// S2-5). `TrAndRxAttenuator`: each T/R line at its TX level (HIS 85 "Keying", PROBABLE); the
+/// board latches chain A's T/R bit in the same step (PA11, a pulse, not a level). The other steps
+/// move no pin (buses, a wait). Each pin is one of [`key_moves`]'s for its step.
+pub fn key_level_writes(facts: &PinFacts, s: KeyStep) -> impl Iterator<Item = (Port, u8, bool)> {
+    let mut out: [Option<(Port, u8, bool)>; 4] = [None; 4];
+    match s {
+        KeyStep::BiasAndChainA => {
+            out[0] = Some((facts.dac_reset.0, facts.dac_reset.1, true));
+            out[1] = Some((facts.chain_a_oe.0, facts.chain_a_oe.1, false));
+        }
+        KeyStep::TrAndRxAttenuator => {
+            if let Some(levels) = facts.tr_tx_levels {
+                for (i, l) in levels.iter().enumerate() {
+                    out[i] = Some((safe_state::TR_LINES[i].0, safe_state::TR_LINES[i].1, *l));
+                }
+            }
+        }
+        _ => {}
+    }
+    out.into_iter().flatten()
 }
 
 /// DAC channel 1 of the SPI2 PA DAC is the drive level ([HIS] HIS 85 "SPI2", channel map; an
@@ -273,16 +320,37 @@ pub fn chain_a_frame(state: crate::relays::PathState, bits: &[Option<u8>]) -> Op
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChainALatch {
     ok: bool,
+    /// The frame [`ChainALatch::on_state`] gave last (the TX state's, bit 7 clear).
+    frame: Option<u8>,
 }
 
 impl ChainALatch {
     pub const fn new() -> Self {
-        Self { ok: false }
+        Self { ok: false, frame: None }
     }
     /// The relays were commanded to `state`: the frame to latch, if any.
     pub fn on_state(&mut self, state: crate::relays::PathState, bits: &[Option<u8>]) -> Option<u8> {
         self.ok = false;
-        chain_a_frame(state, bits)
+        self.frame = chain_a_frame(state, bits);
+        self.frame
+    }
+    /// The key's chain A frame (the `BiasAndChainA` step, after PA10 low): the latched TX state's
+    /// frame with the T/R bit (`tx_bit`, bit 7: HIS 85, set in transmit) set; `None` unless that
+    /// frame was latched.
+    pub const fn key_frame(&self, tx_bit: u8) -> Option<u8> {
+        match (self.ok, self.frame) {
+            (true, Some(f)) => Some(f | 1 << tx_bit),
+            _ => None,
+        }
+    }
+    /// The unkey's chain A frame (`TrBiasChainABack`, after PA10 high): the same frame with the T/R
+    /// bit clear, so chain A holds a frame with bit 7 clear before PA10 is enabled again (HIS 85:
+    /// output enable inactive until such a frame is latched).
+    pub const fn unkey_frame(&self, tx_bit: u8) -> Option<u8> {
+        match self.frame {
+            Some(f) => Some(f & !(1 << tx_bit)),
+            None => None,
+        }
     }
     /// The board latched the frame [`ChainALatch::on_state`] gave (`ok`), or failed to.
     pub fn latched(&mut self, ok: bool) {
@@ -405,7 +473,7 @@ pub const fn moves_exactly_the_key_sequence_pins(facts: &PinFacts) -> bool {
 }
 
 const _: () = assert!(
-    moves_exactly_the_key_sequence_pins(&FACTS),
+    moves_exactly_the_key_sequence_pins(&FACTS) && moves_exactly_the_key_sequence_pins(&IN_FORCE),
     "the key and unkey steps (keyseq::key_moves, unkey_moves, send_moves with FACTS.send) move a pin outside the safe state, or the pins they move outside the TX path check that the watchdog holds are not exactly safe_state::KEY_SEQUENCE_PINS"
 );
 
@@ -507,6 +575,11 @@ pub const FACTS: PinFacts = PinFacts {
     bias_settle_us: None,
 };
 
+/// The pin facts the board keys with ([`crate::facts_in_force`]): [`FACTS`] in every build but the
+/// emulator keying build. Chosen outside this file, which holds no feature-dependent code (the
+/// drive law's test).
+pub use crate::facts_in_force::IN_FORCE;
+
 /// What runs the steps on the board: the pin writes of each step, and the TX path check's pause
 /// around them (`board/common/src/safe.rs` `pins_out` and `pins_back`; 0088).
 pub trait SeqActuator {
@@ -523,6 +596,11 @@ pub trait SeqActuator {
         self.unkey_step(UnkeyStep::RfOff);
         true
     }
+    /// A3.9a item 1c (0131): PB14 (the PA DAC reset) low and the bias DAC channels 2, 7, 8 to 0,
+    /// their safe levels of Table A3-6b, at once, ahead of RF gone: called once, at the first RF
+    /// off that failed while RF was on. PB14 low first (HIS 85 S1's order; whether one alone is
+    /// enough is asked of emu as a HIS question, so both are done).
+    fn bias_safe(&mut self);
 }
 
 /// Why a key sequence did not end with RF.
@@ -548,21 +626,98 @@ pub enum KeyStop {
 /// or with a key latency over B10.5's bound once the bias settle time joins it
 /// ([`within_key_latency`]), nothing at all either (M4 S2-4).
 pub fn run_key(facts: &PinFacts, timing: Option<&crate::relays::Timing>, a: &mut impl SeqActuator) -> Result<(), KeyStop> {
-    let Some(t) = timing else { return Err(KeyStop::FactsPending) };
-    if !facts.complete() {
-        return Err(KeyStop::FactsPending);
+    let mut run = KeyRun::new();
+    match run.start(facts, timing, a, 0)? {
+        KeyProgress::Keyed => Ok(()),
+        // At once: the settle taken as over (the host tests' actuators wait nothing).
+        KeyProgress::Pending => run.poll(a, u64::MAX).map(|_| ()),
     }
-    if !within_key_latency(facts, t) {
-        return Err(KeyStop::LatencyOver);
+}
+
+/// Where a key sequence carried over passes stands ([`KeyRun`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProgress {
+    /// The settle is running: the key goes on at a later pass.
+    Pending,
+    /// Every step taken: the PA is keyed.
+    Keyed,
+}
+
+/// The key sequence carried over passes (fw's F2 on 70b03154, fw-m2's B-2; as [`UnkeyRun`] since
+/// F3): [`KeyRun::start`] takes the checks of [`run_key`], `pins_out`, `BiasAndChainA` and
+/// `TrAndRxAttenuator`, and notes when the settle ends ([`key_settle_us`] from now); each later
+/// [`KeyRun::poll`] answers `Pending` until then, and then takes `Settle`, `Send`, `RfDelay` and
+/// `Rf`. The net task never spins on it, so it reads port 1027 and every other task runs (B2.3,
+/// 0054). A failed step unkeys at once (`run_unkey`), as in [`run_key`]. A key that is given up
+/// while pending ([`KeyRun::abandon`]) leaves its caller to unkey: RF never came on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyRun {
+    settle_end_us: Option<u64>,
+}
+
+impl KeyRun {
+    pub const fn new() -> Self {
+        Self { settle_end_us: None }
     }
-    a.pins_out();
-    for s in KEY_ORDER {
-        if !a.key_step(s) {
-            run_unkey(a);
-            return Err(KeyStop::Step(s));
+
+    /// A key sequence is under way: its settle has not ended yet.
+    pub const fn pending(&self) -> bool {
+        self.settle_end_us.is_some()
+    }
+
+    /// When the settle ends, while pending: the net task wakes then, so the key lands at the pass
+    /// right after it, not up to a sleep later (fw-m2's K2 on 1f205077; B10.5's bound).
+    pub const fn settle_end_us(&self) -> Option<u64> {
+        self.settle_end_us
+    }
+
+    /// A key at `now_us`: while one is pending, it goes on ([`KeyRun::poll`]); else the checks of
+    /// [`run_key`] (nothing at all when they fail), then the first two steps, and the settle's end.
+    pub fn start(&mut self, facts: &PinFacts, timing: Option<&crate::relays::Timing>, a: &mut impl SeqActuator, now_us: u64) -> Result<KeyProgress, KeyStop> {
+        if self.pending() {
+            return self.poll(a, now_us);
         }
+        let Some(t) = timing else { return Err(KeyStop::FactsPending) };
+        if !facts.complete() {
+            return Err(KeyStop::FactsPending);
+        }
+        if !within_key_latency(facts, t) {
+            return Err(KeyStop::LatencyOver);
+        }
+        let Some(settle) = key_settle_us(facts, t) else { return Err(KeyStop::FactsPending) };
+        a.pins_out();
+        for s in [KeyStep::BiasAndChainA, KeyStep::TrAndRxAttenuator] {
+            if !a.key_step(s) {
+                run_unkey(a);
+                return Err(KeyStop::Step(s));
+            }
+        }
+        self.settle_end_us = Some(now_us.saturating_add(settle));
+        self.poll(a, now_us)
     }
-    Ok(())
+
+    /// A pass at `now_us` of a pending key: `Pending` before the settle's end; then the remaining
+    /// steps, `Keyed`, or a failed step's unkey. Not pending: `Err(FactsPending)`, nothing taken.
+    pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64) -> Result<KeyProgress, KeyStop> {
+        let Some(end) = self.settle_end_us else { return Err(KeyStop::FactsPending) };
+        if now_us < end {
+            return Ok(KeyProgress::Pending);
+        }
+        self.settle_end_us = None;
+        for s in [KeyStep::Settle, KeyStep::Send, KeyStep::RfDelay, KeyStep::Rf] {
+            if !a.key_step(s) {
+                run_unkey(a);
+                return Err(KeyStop::Step(s));
+            }
+        }
+        Ok(KeyProgress::Keyed)
+    }
+
+    /// Give a pending key up (its request ended, the key rule failed, an unkey or a drop came):
+    /// nothing more is taken; the caller unkeys (RF never came on, so at once).
+    pub fn abandon(&mut self) {
+        self.settle_end_us = None;
+    }
 }
 
 /// Run the unkey sequence: every step of [`UNKEY_ORDER`] in order, then `pins_back`.
@@ -587,11 +742,17 @@ pub struct UnkeyRun {
     gone: Option<crate::relays::RfGoneBy>,
     /// The bound was reported (once).
     bound_told: bool,
-    /// RF off failed while RF was on: it is tried again at each pass, and nothing else moves
-    /// until it succeeds (fw-m2's K2: no T/R move with the FPGA's transmit enable still on).
+    /// RF off failed while RF was on: it is tried again at each pass. The bias went safe at the
+    /// first failure, and RF gone counts from then (A3.9a item 1c, 0131); nothing else moves
+    /// until RF is gone (fw-m2's K2: no T/R move under RF).
     rf_off_failed: bool,
     /// The last forward reading since the unkey (fw-m2's K3a): a pass without one goes by it.
     last_mw: Option<u32>,
+    /// RF off is still owed past the run (fw-m2's N1 on K2a): the run ended on RF measured gone
+    /// with RF off never reaching the FPGA, so the one builder still holds the transmit bits and
+    /// a retune would write them again. Tried at each pass until it succeeds (the transmit bits
+    /// cleared only then); no key meanwhile.
+    rf_off_owed: bool,
 }
 
 /// What a pass of [`UnkeyRun::poll`] found.
@@ -609,7 +770,12 @@ pub enum UnkeyPoll {
 
 impl UnkeyRun {
     pub const fn new() -> Self {
-        Self { since_us: None, gone: None, bound_told: false, rf_off_failed: false, last_mw: None }
+        Self { since_us: None, gone: None, bound_told: false, rf_off_failed: false, last_mw: None, rf_off_owed: false }
+    }
+
+    /// RF off is still owed from an earlier run (fw-m2's N1): no key until it has succeeded.
+    pub fn rf_off_owed(&self) -> bool {
+        self.rf_off_owed
     }
 
     /// An unkey is waiting for RF to be gone.
@@ -620,18 +786,27 @@ impl UnkeyRun {
     /// The unkey at `now_us`: RF off now, the rest at once or once RF is gone. `rf_was_on`: the key
     /// sequence reached its RF step since the last unkey. Nothing new while one is pending (a
     /// fault entry during the wait unkeys again: the wait goes on as it was). False when RF off
-    /// failed while RF was on (the board raises INTERNAL_ERROR; fw-m2's K2): the run then tries RF
-    /// off again at each pass and moves nothing else until it succeeds; its wait for RF gone
-    /// counts from that success. Without RF on, a failed RF off changes nothing (no transmit bits
-    /// were set).
+    /// failed while RF was on (the board raises INTERNAL_ERROR with `rf-off`; A3.9a item 1c, 0131):
+    /// the bias goes safe at once ([`SeqActuator::bias_safe`]), RF gone counts from that moment,
+    /// and the run tries RF off again at each pass, also past its end (owed). Without RF on, a
+    /// failed RF off changes nothing (no transmit bits were set: every unkey of a build whose FPGA
+    /// gate is closed).
     pub fn start(&mut self, a: &mut impl SeqActuator, now_us: u64, timing: Option<&crate::relays::Timing>, rf_was_on: bool) -> bool {
         if self.pending() {
             return true;
         }
         let off = a.rf_off();
+        if off {
+            self.rf_off_owed = false;
+        }
         if !rf_was_on {
             self.finish(a);
             return true;
+        }
+        if !off {
+            // A3.9a item 1c (0131): the bias safe at once, before anything else; RF gone counts
+            // from here. INTERNAL_ERROR is the board's (the false below).
+            a.bias_safe();
         }
         self.since_us = Some(now_us);
         self.gone = Some(timing.map_or(crate::relays::RfGoneBy::Guard { t_rf_off_us: crate::relays::T_RESET_WAIT_US as u32 }, |t| t.rf_gone));
@@ -648,37 +823,40 @@ impl UnkeyRun {
     /// With a reading at or above `P_rf_off` at `t_reset_wait`, [`UnkeyPoll::AtBound`] is told
     /// once and the run waits on (fw-m2's K3).
     pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64, fwd_mw: Option<u32>) -> UnkeyPoll {
-        let (Some(mut t0), Some(g)) = (self.since_us, self.gone) else { return UnkeyPoll::Waiting };
+        let (Some(t0), Some(g)) = (self.since_us, self.gone) else {
+            // RF off owed past an ended run (fw-m2's N1): tried again until it succeeds.
+            if self.rf_off_owed && a.rf_off() {
+                self.rf_off_owed = false;
+            }
+            return UnkeyPoll::Waiting;
+        };
         if fwd_mw.is_some() {
             self.last_mw = fwd_mw;
         }
         let reading = self.last_mw;
-        if self.rf_off_failed {
-            if !a.rf_off() {
-                // The retry has no end of its own (no permit, no receive frame, a bus that keeps
-                // refusing). In threshold mode RF measured gone (below P_rf_off) ends it: no RF is
-                // present, so the T/R lines may go back (fw-m2's K2a). Guard mode: spec is asked.
-                if let (crate::relays::RfGoneBy::Threshold { p_rf_off_mw, .. }, Some(p)) = (g, reading)
-                    && p < p_rf_off_mw
-                {
-                    self.finish(a);
-                    return UnkeyPoll::Ended;
-                }
-                return UnkeyPoll::Waiting;
-            }
+        // A failed RF off is tried again at each pass (A3.9a item 1c: it stays owed). The bias went
+        // safe at the first failure, and RF gone counts from that moment (`since_us`, 0131): in
+        // guard mode `t_rf_off` after it, in threshold mode a reading below `P_rf_off` (fw-m2's
+        // K2a), never the sensor-lost rule, which needs RF off done. A later success moves
+        // nothing: RF gone already counts from the earlier moment.
+        let failing = self.rf_off_failed && !a.rf_off();
+        if !failing {
             self.rf_off_failed = false;
-            self.since_us = Some(now_us);
-            t0 = now_us;
         }
         let gone = match g {
             crate::relays::RfGoneBy::Guard { t_rf_off_us } => now_us >= t0 + t_rf_off_us as u64,
             crate::relays::RfGoneBy::Threshold { p_rf_off_mw, t_rf_off_us } => match reading {
                 Some(p) => p < p_rf_off_mw,
-                None => now_us >= t0 + t_rf_off_us as u64,
+                None => !failing && now_us >= t0 + t_rf_off_us as u64,
             },
         };
         if gone {
             self.finish(a);
+            if failing {
+                // RF off is still owed: the builder keeps the transmit bits until it succeeds,
+                // and no key (so no transmit-enable write) is taken meanwhile (fw-m2's N1).
+                self.rf_off_owed = true;
+            }
             return UnkeyPoll::Ended;
         }
         if let (Some(p), false) = (reading, self.bound_told)
@@ -767,6 +945,9 @@ mod tests {
         }
         fn unkey_step(&mut self, s: UnkeyStep) {
             self.log.push(std::format!("{s:?}"));
+        }
+        fn bias_safe(&mut self) {
+            self.log.push("bias_safe".into());
         }
     }
 
@@ -878,6 +1059,9 @@ mod tests {
         fn unkey_step(&mut self, s: UnkeyStep) {
             self.seq.unkey_step(s);
         }
+        fn bias_safe(&mut self) {
+            self.seq.bias_safe();
+        }
         fn rf_off(&mut self) -> bool {
             self.seq.unkey_step(UnkeyStep::RfOff);
             if self.fails > 0 {
@@ -889,25 +1073,45 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_rf_off_while_rf_was_on_blocks_the_rest_until_it_succeeds_k2() {
+    fn a_failed_rf_off_while_rf_was_on_takes_the_bias_safe_and_rf_gone_counts_from_it_k2_t_a3_80() {
+        // A3.9a item 1c (0131): RF off fails at the unkey; the bias goes safe at once, nothing else
+        // moves until RF is gone, and in guard mode RF gone is t_rf_off after the bias.
         let guard = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
         let mut a = FailOff { fails: 2, ..Default::default() };
         let mut u = UnkeyRun::new();
-        assert!(!u.start(&mut a, 0, Some(&guard), true), "told: the board raises INTERNAL_ERROR");
-        // Past t_rf_off, but RF off has not reached the FPGA: tried again, nothing else moves.
-        assert_eq!(u.poll(&mut a, 50_000, None), UnkeyPoll::Waiting);
-        assert_eq!(a.seq.log, ["RfOff", "RfOff"]);
-        // It succeeds at 60 ms: the wait for RF gone counts from there.
-        assert_eq!(u.poll(&mut a, 60_000, None), UnkeyPoll::Waiting);
-        assert_eq!(u.poll(&mut a, 79_999, None), UnkeyPoll::Waiting);
-        assert_eq!(a.seq.log, ["RfOff", "RfOff", "RfOff"]);
-        assert_eq!(u.poll(&mut a, 80_000, None), UnkeyPoll::Ended);
-        assert_eq!(a.seq.log[3..], REST);
-        // Without RF on, a failed RF off changes nothing: the whole sequence at once.
+        assert!(!u.start(&mut a, 5_000, Some(&guard), true), "told: the board raises INTERNAL_ERROR rf-off");
+        assert_eq!(a.seq.log, ["RfOff", "bias_safe"], "the bias safe at once, right after the failed RF off");
+        // Before t_rf_off from the bias: RF off tried again, nothing else moves.
+        assert_eq!(u.poll(&mut a, 24_999, None), UnkeyPoll::Waiting);
+        assert_eq!(a.seq.log, ["RfOff", "bias_safe", "RfOff"]);
+        // RF off succeeds at 24.999 ms + 1: it moves nothing; RF gone still counts from the bias.
+        assert_eq!(u.poll(&mut a, 25_000, None), UnkeyPoll::Ended, "t_rf_off after the bias (5 ms + 20 ms)");
+        assert_eq!(a.seq.log[4..], REST);
+        assert!(!u.rf_off_owed(), "it succeeded on the last pass");
+        // Still failing at t_rf_off after the bias: the rest follows, RF off stays owed.
+        let mut a = FailOff { fails: u32::MAX, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&guard), true);
+        assert_eq!(u.poll(&mut a, 19_999, None), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, 20_000, None), UnkeyPoll::Ended);
+        assert_eq!(a.seq.log[a.seq.log.len() - 5..], REST);
+        assert!(u.rf_off_owed());
+        let bias = a.seq.log.iter().position(|l| l == "bias_safe").unwrap();
+        let send = a.seq.log.iter().position(|l| l == "SendReleased").unwrap();
+        assert!(bias < send, "the bias safe before SEND is released");
+        assert_eq!(a.seq.log.iter().filter(|l| *l == "bias_safe").count(), 1, "once");
+        // Without RF on, a failed RF off changes nothing: the whole sequence at once, no bias step
+        // (every unkey while the FPGA gate is closed).
         let mut a = FailOff { fails: 1, ..Default::default() };
         let mut u = UnkeyRun::new();
         assert!(u.start(&mut a, 0, Some(&guard), false));
         assert_eq!(a.seq.log[1..], REST);
+        assert!(!u.rf_off_owed());
+        // RF off that succeeds at once: no bias step ahead of RF gone (item 4's order).
+        let mut a = FailOff { fails: 0, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        assert!(u.start(&mut a, 0, Some(&guard), true));
+        assert_eq!(a.seq.log, ["RfOff"]);
     }
 
     #[test]
@@ -920,18 +1124,64 @@ mod tests {
         assert_eq!(u.poll(&mut a, 10_000, Some(800)), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 50_000, None), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 60_000, Some(500)), UnkeyPoll::Waiting);
-        assert!(a.seq.log.iter().all(|l| l == "RfOff"), "nothing but RF off tried again");
+        assert!(a.seq.log.iter().all(|l| l == "RfOff" || l == "bias_safe"), "nothing but RF off tried again, after the bias");
         // A reading below P_rf_off: RF is gone, the rest follows although RF off never succeeded.
         assert_eq!(u.poll(&mut a, 70_000, Some(499)), UnkeyPoll::Ended);
         assert_eq!(a.seq.log[a.seq.log.len() - 5..], REST);
         assert!(!u.pending());
-        // Guard mode: no reading decides, the retry goes on (spec asked).
-        let guard = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
+        assert!(u.rf_off_owed());
+        // Threshold mode with no reading at all: the sensor-lost rule needs RF off done, so the
+        // failing retry waits on (item 1c: a reading below P_rf_off); a reading at or above
+        // P_rf_off at t_reset_wait is told once (item 1a stays).
         let mut a = FailOff { fails: u32::MAX, ..Default::default() };
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&guard), true);
-        assert_eq!(u.poll(&mut a, 10_000_000, Some(0)), UnkeyPoll::Waiting);
+        u.start(&mut a, 0, Some(&thr), true);
+        assert_eq!(u.poll(&mut a, 10_000_000, None), UnkeyPoll::Waiting);
         assert!(u.pending());
+        let mut a = FailOff { fails: u32::MAX, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&thr), true);
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, Some(900)), UnkeyPoll::AtBound { fwd_mw: 900 });
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US + 1, Some(900)), UnkeyPoll::Waiting);
+    }
+
+    #[test]
+    fn rf_off_stays_owed_past_a_run_ended_on_rf_gone_until_it_succeeds_n1() {
+        let thr = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 500, t_rf_off_us: 20_000 } };
+        let mut a = FailOff { fails: 4, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        assert!(!u.rf_off_owed());
+        assert!(!u.start(&mut a, 0, Some(&thr), true));
+        // K2a: RF measured gone ends the run with RF off still failing (two failures so far).
+        assert_eq!(u.poll(&mut a, 10_000, Some(100)), UnkeyPoll::Ended);
+        assert!(!u.pending());
+        assert!(u.rf_off_owed(), "RF off is still owed past the run");
+        // Each later pass tries RF off again, and only RF off; owed until it succeeds.
+        let n = a.seq.log.len();
+        assert_eq!(u.poll(&mut a, 20_000, None), UnkeyPoll::Waiting);
+        assert!(u.rf_off_owed());
+        assert_eq!(u.poll(&mut a, 30_000, Some(0)), UnkeyPoll::Waiting);
+        assert!(u.rf_off_owed());
+        assert_eq!(u.poll(&mut a, 40_000, None), UnkeyPoll::Waiting);
+        assert!(!u.rf_off_owed(), "cleared on the first success");
+        assert_eq!(a.seq.log[n..], ["RfOff", "RfOff", "RfOff"]);
+        // Then nothing more is tried.
+        assert_eq!(u.poll(&mut a, 50_000, None), UnkeyPoll::Waiting);
+        assert_eq!(a.seq.log.len(), n + 3);
+        // A later unkey whose RF off succeeds clears it too.
+        let mut a = FailOff { fails: 2, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&thr), true);
+        u.poll(&mut a, 10_000, Some(100));
+        assert!(u.rf_off_owed());
+        assert!(u.start(&mut a, 20_000, Some(&thr), false));
+        assert!(!u.rf_off_owed());
+        // A run that ends with RF off succeeded owes nothing.
+        let mut a = FailOff { fails: 0, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&thr), true);
+        assert_eq!(u.poll(&mut a, 10_000, Some(100)), UnkeyPoll::Ended);
+        assert!(!u.rf_off_owed());
     }
 
     #[test]
@@ -1048,6 +1298,9 @@ mod tests {
         }
         fn unkey_step(&mut self, s: UnkeyStep) {
             self.log.push(std::format!("{s:?}"));
+        }
+        fn bias_safe(&mut self) {
+            self.log.push("bias_safe".into());
         }
     }
 
@@ -1434,6 +1687,112 @@ mod tests {
         assert!(!l.may_key());
         assert_eq!(l.on_state(PathState::Tx(1), &bits), None);
         assert!(!l.may_key());
+    }
+
+    #[test]
+    fn a_key_run_settles_over_passes_never_in_a_spin_and_keeps_run_keys_order_f2() {
+        // fw's F2: the first two steps at once, then Pending until t_settle (or the bias settle,
+        // the longer) has passed, then the rest; the steps' order is run_key's.
+        let f = known();
+        let t = timing(10_000, 20_000);
+        let settle = key_settle_us(&f, &t).unwrap();
+        let mut a = Rec::default();
+        let mut r = KeyRun::new();
+        assert!(!r.pending());
+        assert_eq!(r.start(&f, Some(&t), &mut a, 1_000), Ok(KeyProgress::Pending));
+        assert!(r.pending());
+        assert_eq!(r.settle_end_us(), Some(1_000 + settle), "the net task wakes then (K2)");
+        assert_eq!(a.log, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator"]);
+        // Passes before the settle's end take nothing.
+        assert_eq!(r.poll(&mut a, 1_000 + settle - 1), Ok(KeyProgress::Pending));
+        assert_eq!(r.start(&f, Some(&t), &mut a, 1_000 + settle - 1), Ok(KeyProgress::Pending), "a key while pending goes on, nothing new");
+        assert_eq!(a.log.len(), 3);
+        assert_eq!(r.poll(&mut a, 1_000 + settle), Ok(KeyProgress::Keyed));
+        assert!(!r.pending());
+        let order: std::vec::Vec<std::string::String> = KEY_ORDER.iter().map(|s| std::format!("{s:?}")).collect();
+        assert_eq!(a.log[1..], order[..], "run_key's order");
+        // Not pending: poll takes nothing.
+        assert_eq!(r.poll(&mut a, u64::MAX), Err(KeyStop::FactsPending));
+        assert_eq!(a.log.len(), 7);
+    }
+
+    #[test]
+    fn a_key_run_unkeys_at_a_failed_step_and_abandon_leaves_the_unkey_to_the_caller_f2() {
+        let f = known();
+        let t = timing(10_000, 20_000);
+        // A step that fails after the settle: the whole unkey at once.
+        let mut a = Rec { fail_at: Some(KeyStep::Send), ..Default::default() };
+        let mut r = KeyRun::new();
+        assert_eq!(r.start(&f, Some(&t), &mut a, 0), Ok(KeyProgress::Pending));
+        assert_eq!(r.poll(&mut a, u64::MAX), Err(KeyStop::Step(KeyStep::Send)));
+        assert_eq!(a.log.last().map(|s| s.as_str()), Some("pins_back"));
+        assert!(!r.pending());
+        // A step that fails before the settle: the same, no pending run left.
+        let mut a = Rec { fail_at: Some(KeyStep::TrAndRxAttenuator), ..Default::default() };
+        let mut r = KeyRun::new();
+        assert_eq!(r.start(&f, Some(&t), &mut a, 0), Err(KeyStop::Step(KeyStep::TrAndRxAttenuator)));
+        assert!(!r.pending());
+        assert_eq!(a.log.last().map(|s| s.as_str()), Some("pins_back"));
+        // Given up while pending: nothing more is taken; the caller's unkey follows.
+        let mut a = Rec::default();
+        let mut r = KeyRun::new();
+        r.start(&f, Some(&t), &mut a, 0).unwrap();
+        r.abandon();
+        assert!(!r.pending());
+        assert_eq!(r.poll(&mut a, u64::MAX), Err(KeyStop::FactsPending));
+        assert_eq!(a.log, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator"]);
+        // The checks fail: nothing at all, as run_key.
+        let mut a = Rec::default();
+        assert_eq!(KeyRun::new().start(&FACTS, Some(&t), &mut a, 0), Err(KeyStop::FactsPending));
+        assert_eq!(KeyRun::new().start(&f, None, &mut a, 0), Err(KeyStop::FactsPending));
+        assert!(a.log.is_empty());
+    }
+
+    #[test]
+    fn the_key_frame_sets_the_t_r_bit_only_on_a_latched_tx_frame_and_the_unkey_frame_clears_it() {
+        use crate::relays::PathState;
+        let bits = [Some(3), None];
+        let mut l = ChainALatch::new();
+        assert_eq!((l.key_frame(7), l.unkey_frame(7)), (None, None), "nothing at start");
+        l.on_state(PathState::Tx(0), &bits);
+        assert_eq!(l.key_frame(7), None, "not before the board reports it latched");
+        assert_eq!(l.unkey_frame(7), Some(0x08));
+        l.latched(true);
+        assert_eq!(l.key_frame(7), Some(0x88), "bit 7 set, the band's bit kept");
+        assert_eq!(l.unkey_frame(7), Some(0x08), "bit 7 clear");
+        l.latched(false);
+        assert_eq!(l.key_frame(7), None, "a failed transfer: no key frame");
+        l.on_state(PathState::Rx(1), &bits);
+        l.latched(true);
+        assert_eq!((l.key_frame(7), l.unkey_frame(7)), (None, None), "a receive state holds no TX frame");
+    }
+
+    #[test]
+    fn each_key_step_writes_only_its_own_pins_the_bias_reset_released_pa10_low_and_the_t_r_lines_at_tx() {
+        let f = PinFacts { rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(FpgaTxEnable { frame_byte: 0, bits: Some(0x01) }), chain_a_oe_per_key: Some(true), bias_settle_us: Some(1_000), ..FACTS };
+        for s in KEY_ORDER {
+            for (p, n, high) in key_level_writes(&f, s) {
+                assert!(key_moves(s).pins.contains(&(p, n)), "{s:?} writes P{p:?}{n}, not one of its pins");
+                // Each write leaves the pin's safe level: what the unkey puts back.
+                let safe = safe_state::rule(p, n).map(|r| r.action);
+                assert!(matches!((safe, high), (Some(safe_state::Action::DriveLow), true) | (Some(safe_state::Action::DriveHigh), false)), "{s:?}: P{p:?}{n} to {high}, its safe level {safe:?}");
+            }
+        }
+        let bias: std::vec::Vec<_> = key_level_writes(&f, KeyStep::BiasAndChainA).collect();
+        assert_eq!(bias, [(f.dac_reset.0, f.dac_reset.1, true), (f.chain_a_oe.0, f.chain_a_oe.1, false)], "PB14 released, PA10 enabled");
+        let tr: std::vec::Vec<_> = key_level_writes(&f, KeyStep::TrAndRxAttenuator).collect();
+        let levels = f.tr_tx_levels.unwrap();
+        assert_eq!(tr, (0..4).map(|i| (safe_state::TR_LINES[i].0, safe_state::TR_LINES[i].1, levels[i])).collect::<std::vec::Vec<_>>());
+        for s in [KeyStep::Settle, KeyStep::Send, KeyStep::RfDelay, KeyStep::Rf] {
+            assert_eq!(key_level_writes(&f, s).count(), 0, "{s:?} moves no pin");
+        }
+        // The unkey puts every one of them back (TrBiasChainABack's safe levels).
+        let back: std::vec::Vec<_> = safe_level_writes(UnkeyStep::TrBiasChainABack).map(|(p, n, _)| (p, n)).collect();
+        for s in KEY_ORDER {
+            for (p, n, _) in key_level_writes(&f, s) {
+                assert!(back.contains(&(p, n)), "P{p:?}{n} not put back at the unkey");
+            }
+        }
     }
 
     #[test]

@@ -270,10 +270,11 @@ mod tests {
     }
 
     #[test]
-    fn no_check_while_armed_or_keyed() {
-        // The path open while armed: no fault, however long; the run starts again after it.
+    fn no_check_while_the_tx_path_is_open_and_the_run_starts_again_after_it() {
+        // The path open (keyed, or a key or unkey sequence with pins out; the arm opens nothing,
+        // 0088): no fault, however long; the run starts again after it.
         assert_eq!(run(PERIOD_MS, 0, 1000, 1000, |_| true), None);
-        assert_eq!(run(PERIOD_MS, 0, 1000, 1000, |t| t % 50 < 45), None, "an arm every 50 ms keeps resetting the run");
+        assert_eq!(run(PERIOD_MS, 0, 1000, 1000, |t| t % 50 < 45), None, "the path open 45 ms of every 50 keeps resetting the run");
     }
 
     #[test]

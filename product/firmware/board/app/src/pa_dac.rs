@@ -67,18 +67,57 @@ pub fn install(spi2: Peri<'static, peripherals::SPI2>, sck: Peri<'static, periph
 
 /// Set DAC channel 1, the drive level, to `code` (0-1023): one word, then one LD pulse. False if
 /// the code is above 1023, if interrupts are masked (the caller is inside a critical section:
-/// refused, so no caller holds off DRDY for the word), if nothing was installed, or if the
-/// transfer did not end within [`TXC_WAIT_US`]. Only the
-/// drive channel: the bias channels (2, 7, 8) go through a path that records what it writes in
-/// `safe::DAC_BIAS_LAST`, which the TX path check reads (fw-m2's review of the TX path, F1), and
-/// no other channel is written at all. Called only from main.rs (crates/layout/tests/forbidden.rs).
+/// refused, so no caller holds off DRDY for the word), if nothing was installed, if SPI2 is not
+/// up yet and its kernel clock mux does not read as main.rs set it (`crate::spi123_clock_ok`), or
+/// if the transfer did not end within [`TXC_WAIT_US`]. Only the
+/// drive channel: the bias channels (2, 7, 8) are written only with code 0, by
+/// [`write_bias_zero`], whose caller records them in `safe::DAC_BIAS_LAST`, which the TX path
+/// check reads (fw-m2's review of the TX path, F1), and no other channel is written at all.
+/// Called only from main.rs (crates/layout/tests/forbidden.rs).
 pub fn write_drive(code: u16) -> bool {
     let Some(word) = g7250_safety::keyseq::pa_dac_word(g7250_safety::keyseq::DRIVE_CHANNEL, code) else { return false };
+    write_word(word)
+}
+
+/// A3.9a item 1c (0131; T-A3-80): the bias channels (2, 7, 8, `keyseq::FACTS.bias_channels`) to
+/// code 0, their safe level, and nothing else: one word each, each with its LD pulse. Called only
+/// by main.rs's `BoardSequence`: `bias_safe` after PB14 is low, the key's `BiasAndChainA` before
+/// PB14 is released (the shift register then holds a 0 for the first LD, [HIS] HIS 85), and the
+/// unkey's `TrBiasChainABack` after PB14 is low again; the 0s are recorded in
+/// `safe::DAC_BIAS_LAST` (crates/layout/tests/forbidden.rs). False if any word failed.
+pub fn write_bias_zero() -> bool {
+    let mut ok = true;
+    for ch in g7250_safety::keyseq::FACTS.bias_channels {
+        ok &= g7250_safety::keyseq::pa_dac_word(ch, 0).is_some_and(write_word);
+    }
+    ok
+}
+
+/// The transmit bias for this key (P-PWR-5, `KeyPermit::bias`): `codes` to the bias channels
+/// (2, 7, 8, `keyseq::FACTS.bias_channels`, in that order), one word each, each with its LD pulse.
+/// Called only by main.rs's `BoardSequence::key_step` at `BiasAndChainA`, after the 0 words and
+/// PB14 high, which records the codes in `safe::DAC_BIAS_LAST` before it looks at the result
+/// (crates/layout/tests/forbidden.rs). False if a code is above 1023 or any word failed.
+pub fn write_bias(codes: [u16; 3]) -> bool {
+    let mut ok = true;
+    for (ch, code) in g7250_safety::keyseq::FACTS.bias_channels.into_iter().zip(codes) {
+        ok &= g7250_safety::keyseq::pa_dac_word(ch, code).is_some_and(write_word);
+    }
+    ok
+}
+
+/// One word, then one LD pulse (the drive word, a bias word or a bias 0 word: the only callers).
+fn write_word(word: [u8; 2]) -> bool {
     if crate::interrupts_masked() {
         return false;
     }
     DAC.lock(|s| {
         let mut s = s.borrow_mut();
+        // The first bring-up only with the kernel clock mux as main.rs set it: the driver reads it
+        // back and panics otherwise (emu's trial of 23df38ce). Refused, SPI2 stays kept.
+        if matches!(&*s, State::Kept(_)) && !crate::spi123_clock_ok() {
+            return false;
+        }
         // The state goes back as it was, unless it was only kept: then SPI2 and LD come up.
         *s = match core::mem::replace(&mut *s, State::None) {
             State::Kept(p) => {

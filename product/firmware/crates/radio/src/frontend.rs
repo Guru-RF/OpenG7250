@@ -18,7 +18,12 @@ pub struct RfSteps {
 }
 
 /// P-RF-4 of this build: pending. Until it is set, byte 1443 is ignored and group 6 is absent.
+#[cfg(not(feature = "emu-keys"))]
 pub const P_RF_4: Option<RfSteps> = None;
+/// The emulator keying build (0129 (a)): SIMULATED, the reference model's steps 0, 10, 20 dB
+/// (tb/v1.1 7e7ea26, refmodel FE_STEPS_DB; HIS-07 gives the real ones). Never a release.
+#[cfg(feature = "emu-keys")]
+pub const P_RF_4: Option<RfSteps> = Some(RfSteps { steps_db: &[0, 10, 20] });
 
 /// The step nearest to `req_db`; the higher attenuation on a tie (0101 point 1).
 pub fn nearest_step(steps: &[u8], req_db: u8) -> Option<u8> {
@@ -135,8 +140,10 @@ impl FrontEnd {
 
 /// One owner High Priority packet to the front end and the key path (p2.rs), in A3.9a item 3's
 /// order: byte 1443, a field that arrives with the request, applies first, then the request edge.
-/// A new step while keyed or while an edge waits for the relays is an RF-path change
-/// (`KeyPath::rf_path_change`): in the wait it refuses the waiting edge and applies. Returns
+/// A new step while keyed, while an edge waits for the relays, or while a key is under way on the
+/// board (the TX core holds the transmission; fw-m2's K1 on 05dc5121) is an RF-path change
+/// (`KeyPath::rf_path_change`): in the wait it refuses the waiting edge and applies, and a key
+/// under way is given up (the board unkeys at once) and the step applies. Returns
 /// whether `TX_STATE` changed and whether the applied attenuation changed.
 pub fn high_priority<K: g7250_safety::keypath::Keyer>(
     fe: &mut FrontEnd,
@@ -147,7 +154,7 @@ pub fn high_priority<K: g7250_safety::keypath::Keyer>(
     ctx: &g7250_safety::tx::KeyContext,
     rf: &mut K,
 ) -> (bool, bool) {
-    let busy = key.keyed().is_some() || key.relay_wait().is_some();
+    let busy = key.keyed().is_some() || key.relay_wait().is_some() || tx.keyed().is_some();
     let fe_changed = fe.on_packet_rf(p, busy, || key.rf_path_change(tx, rf));
     let tx_changed = key.on_high_priority(g7250_safety::keypath::Requests::parse(p), now, tx, ctx, rf);
     (tx_changed, fe_changed)
@@ -221,6 +228,62 @@ mod tests {
         assert_eq!(k.relay_wait(), Some(Source::Ptt));
     }
 
+    #[test]
+    fn byte_1443_during_a_key_under_way_gives_the_key_up_and_applies_k1() {
+        // fw-m2's K1 on 05dc5121: a key under way on the board (KeyPath's source and relay wait
+        // both None, the TX core holding the transmission) counts as keyed here as a waiting edge
+        // does: a new step is an RF-path change, the board unkeys at once, the step applies.
+        use g7250_safety::keypath::{KeyPath, Keyer};
+        use g7250_safety::tx::{ARM_MAGIC, ArmContext, KeyContext, KeyPermit, Measured, RfActuator, TxCore};
+        #[derive(Default)]
+        struct Rf {
+            unkeys: u32,
+        }
+        impl RfActuator for Rf {
+            fn unkey(&mut self) {
+                self.unkeys += 1;
+            }
+        }
+        impl Keyer for Rf {
+            fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
+                false
+            }
+            fn key_pending(&self) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let m = Measured { bias_words: Some([0; 3]), drive_map: Some(()), power_detector: Some(()), swr_limits: Some(()), temperature: Some(()), supply: Some(()), rf_off: Some(()), tr_timing: Some(()), underrun_ms: Some(50), reset_ram_kept: Some(()), atu: None };
+        let mut rf = Rf::default();
+        let mut tx = TxCore::new(1, &m);
+        let v = tx.token() ^ ARM_MAGIC;
+        tx.write_tx_arm(v, &ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() }, &mut rf);
+        let mut k = KeyPath::new();
+        k.set_closed_bands(0);
+        k.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+        k.pa_enable(true, &mut tx, &mut rf);
+        let mut fe = FrontEnd::new(Some(STEPS));
+        let ctx = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let pkt = |seq: u32, atten: u8| {
+            let mut p = std::vec![0u8; 1444];
+            p[..4].copy_from_slice(&seq.to_be_bytes());
+            p[4] = 1 | 1 << 1;
+            p[329..333].copy_from_slice(&(((14_100_000u64 << 32) / 122_880_000) as u32).to_be_bytes());
+            p[1443] = atten;
+            p
+        };
+        high_priority(&mut fe, &mut k, &pkt(1, 0), 0, &mut tx, &ctx, &mut rf);
+        assert!(k.keyed().is_none() && k.relay_wait().is_none() && tx.keyed().is_some(), "a key under way");
+        let before = rf.unkeys;
+        let (_, changed) = high_priority(&mut fe, &mut k, &pkt(2, 10), 1, &mut tx, &ctx, &mut rf);
+        assert!(changed && fe.state() & 0xFF == 10, "the step applies");
+        assert!(rf.unkeys > before, "the board unkeyed at once");
+        assert!(tx.keyed().is_none(), "the key given up");
+    }
+
     const STEPS: RfSteps = RfSteps { steps_db: &[0, 10, 20] };
 
     #[test]
@@ -253,6 +316,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn before_p_rf_4_byte_1443_is_ignored_and_group_6_absent_0101() {
         let mut f = FrontEnd::new(P_RF_4);
         assert!(!f.present());
@@ -303,6 +369,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn byte_1443_in_a_cw_gap_ends_the_hang_delay_and_applies_while_an_element_defers_it_b7_2() {
         // Table B7-2 byte 1443 (0101; A3.9, A3.4d; PLAN 22): an RF-path change, deferred while
         // keyed, and in a gap between CW elements it ends the hang delay (reason 6). The key

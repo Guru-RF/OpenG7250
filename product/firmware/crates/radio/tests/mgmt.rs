@@ -685,9 +685,10 @@ fn set_config_validated_as_a_whole_t_a1_28() {
     // Looser than built-in: 49.
     let c = Config { max_tx_time_ms: Some(400_000), ..Default::default() };
     assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetConfig, &enc(&c), 10).0, Status::NotAllowed);
-    // S2 needs the calibration set: 62.
+    // S2 needs the build's P-PWR-2: 62 without it (with it, 2.5 is stricter than the build's 3.0: stored).
     let c = Config { swr_s2_x100: Some(250), ..Default::default() };
-    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetConfig, &enc(&c), 20).0, Status::NeedsCalibration);
+    let want = if g7250_radio::calset::build_s2_t3().is_some() { Status::Ok } else { Status::NeedsCalibration };
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetConfig, &enc(&c), 20).0, want);
     // Level 2 and region 1 are not in this version.
     let c = Config { default_level: Some(2), ..Default::default() };
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetConfig, &enc(&c), 30).0, Status::InvalidConfig);
@@ -706,7 +707,11 @@ fn set_config_validated_as_a_whole_t_a1_28() {
     // A band limit against the built-in value of its band (0079): 100 W on HF, 0 W at 50 MHz
     // until P-PWR-2; an index with no band is invalid.
     let band = |i: usize, l: u16| Config { band_limit: core::array::from_fn(|j| (j == i).then_some(l)), ..Default::default() };
-    let cases = [(0, 1001, Status::NotAllowed), (8, 1001, Status::NotAllowed), (9, 1, Status::NotAllowed), (9, 500, Status::NotAllowed), (10, 0, Status::InvalidConfig), (8, 1000, Status::Ok), (9, 0, Status::Ok)];
+    // The 50 MHz maximum is P50 of the build's P-PWR-2 (0079): 0 W without it, so any limit
+    // above 0 is 49; the emulator keying build's 90 W accepts up to 90 W.
+    let p50 = g7250_radio::record::TX_BANDS[9].2;
+    let at_50 = if p50 == 0 { Status::NotAllowed } else { Status::Ok };
+    let cases = [(0, 1001, Status::NotAllowed), (8, 1001, Status::NotAllowed), (9, 1, at_50), (9, 500, if p50 >= 500 { Status::Ok } else { Status::NotAllowed }), (9, p50 + 1, Status::NotAllowed), (10, 0, Status::InvalidConfig), (8, 1000, Status::Ok), (9, 0, Status::Ok)];
     for (k, (i, l, want)) in cases.into_iter().enumerate() {
         let id = 60 + 2 * k as u32;
         assert_eq!(authed(&mut w, &mut s, HOST, id, Command::SetConfig, &enc(&band(i, l)), 1000 + 1000 * k as u64).0, want, "band {i} limit {l}");
@@ -721,7 +726,7 @@ fn set_config_validated_as_a_whole_t_a1_28() {
     let c = Config { max_tx_time_ms: Some(400_000), ..Default::default() };
     assert_eq!(authed(&mut w, &mut s, HOST, 200, Command::SetConfig, &enc(&c), 40_000).0, Status::NotAllowed);
     assert_eq!(authed(&mut w, &mut s, HOST, 202, Command::SetConfig, &enc(&band(0, 1001)), 41_000).0, Status::NotAllowed);
-    assert_eq!(authed(&mut w, &mut s, HOST, 204, Command::SetConfig, &enc(&band(9, 1)), 42_000).0, Status::NotAllowed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 204, Command::SetConfig, &enc(&band(9, p50 + 1)), 42_000).0, Status::NotAllowed);
 }
 
 /// T-A1-28: GET_CONFIG and SET_CONFIG answer every item of Table M-3, so tag 8 holds one TLV
@@ -810,6 +815,9 @@ fn a_c3_loosening_is_logged_with_old_new_and_source_t_a1_28() {
 }
 
 #[test]
+// This build holds no board value: not the emulator keying build, whose simulated ones a full set
+// calibrates (0129 (a); calset's the_emulator_keying_builds_simulated_board_values_decode_..._0129).
+#[cfg(not(feature = "emu-keys"))]
 fn a_set_with_every_unit_value_of_the_freeze_rule_is_stored_but_this_build_answers_tx_calibrated_0_m4_step_1() {
     // A1.12 item 3, 0094 (b): the reply's byte 32 is record tx bit 4 as the set gives it. A set
     // with a valid value of each of the 8 unit values of the freeze rule is taken, but this build
@@ -948,6 +956,36 @@ fn a_table_p4_value_that_does_not_decode_gets_48_and_a_good_one_is_stored_0106()
     assert!(matches!(s.take_effects()[0], Effect::SetCalibration(_)));
     // P-TIM-2 (board): a good value is 48 too.
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &entry("P-TIM-2", &[0, 0, 16, 0, 0, 7, 161, 32]), 20).0, Status::InvalidConfig);
+}
+
+#[test]
+fn a_p_pwr_1_whose_power_falls_as_drive_rises_gets_48_and_a_flat_top_is_stored_0136_t_a1_105() {
+    // 0136 (a), T-A1-105's case: within a set, forward power falling from one point to the next
+    // does not decode: 48, nothing stored; equal powers (a flat top at saturation) are stored.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, 7];
+        e.extend_from_slice(b"P-PWR-1");
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    let pts = |p: &[(u8, u32)]| {
+        let mut v = vec![1u8, p.len() as u8];
+        for (d, mw) in p {
+            v.push(*d);
+            v.extend_from_slice(&mw.to_be_bytes());
+        }
+        v
+    };
+    let falling = pts(&[(0, 0), (200, 90_000), (255, 80_000)]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry(&falling), 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    let flat = pts(&[(0, 0), (200, 90_000), (255, 90_000)]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry(&flat), 10).0, Status::Ok);
+    assert!(matches!(s.take_effects()[0], Effect::SetCalibration(_)));
 }
 
 #[test]
@@ -1583,7 +1621,11 @@ fn c3_lost_ends_only_with_every_item_0072() {
     assert!(matches!(fx.as_slice(), [Effect::SetConfig(_, false)]), "{fx:?}");
     // Lost.
     w.c3_lost = true;
-    for (c, want) in [(&one_band, Status::InvalidConfig), (&all_but_calibrated, Status::InvalidConfig), (&every, Status::NeedsCalibration)] {
+    // Without S2 and T3 in the build every C-3 item cannot be written (62); with them it ends the
+    // lost state, which this test does not go on to.
+    let every_status = if g7250_radio::calset::build_s2_t3().is_some() { None } else { Some(Status::NeedsCalibration) };
+    for (c, want) in [(&one_band, Some(Status::InvalidConfig)), (&all_but_calibrated, Some(Status::InvalidConfig)), (&every, every_status)] {
+        let Some(want) = want else { continue };
         let (st, fx) = send(&mut w, &mut s, c);
         assert_eq!(st, want, "{c:?}");
         assert!(fx.is_empty(), "changes nothing");
@@ -1763,6 +1805,155 @@ fn factory_reset_is_executed_once_logged_and_blocks_the_other_resets() {
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::FactoryReset, &[], 1300).0, Status::Busy);
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::Rollback, &[], 1400).0, Status::Busy);
     assert!(s.take_effects().is_empty(), "nothing else executed");
+}
+
+/// A second host on the subnet.
+const HOST2: ([u8; 4], u16) = ([192, 168, 1, 6], 50001);
+
+/// An authenticated request's bytes, to send again as a repeat (A1.4).
+fn authed_bytes(w: &mut World, s: &mut Server, src: ([u8; 4], u16), id: u32, cmd: Command, now: u64) -> Vec<u8> {
+    let ch = w.call(s, src, &req(id, Command::GetChallenge, &[]), now).unwrap().2;
+    let ch: [u8; 16] = ch.try_into().unwrap();
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, id + 1, cmd, &[], Some((w.secret.as_ref().unwrap(), &ch))).unwrap();
+    b[..n].to_vec()
+}
+
+#[test]
+fn the_wait_for_rf_gone_replies_at_rf_gone_and_refuses_at_t_reset_wait_t_a1_29_t_a1_36() {
+    // A1.9 step 2: RF gone at any time within the wait gives the reply; the bound, 2 s from the
+    // unkey (or the receipt), with RF still present refuses with 59.
+    use g7250_radio::mgmt::{reset_wait, ResetWait, T_RESET_WAIT_MS};
+    assert_eq!(T_RESET_WAIT_MS, 2_000);
+    assert_eq!(reset_wait(100, 100, true), ResetWait::Reply, "not keyed: RF gone at once");
+    assert_eq!(reset_wait(100, 100, false), ResetWait::Wait);
+    assert_eq!(reset_wait(100, 2_099, false), ResetWait::Wait, "1 ms before the bound");
+    assert_eq!(reset_wait(100, 2_099, true), ResetWait::Reply);
+    assert_eq!(reset_wait(100, 2_100, false), ResetWait::Refuse, "at the bound");
+    assert_eq!(reset_wait(100, 2_100, true), ResetWait::Reply, "RF gone wins at the bound too");
+    assert_eq!(reset_wait(100, 50, false), ResetWait::Wait, "a clock before the start never refuses");
+}
+
+#[test]
+fn a_reset_reply_held_for_rf_gone_answers_a_repeat_with_1_then_goes_out_with_status_0_t_a1_49_t_a1_51() {
+    // A1.9 steps 2-3 (G1): the reply of an accepted RESTART waits until RF is gone; a repeat of
+    // it meanwhile gets 1, not stored; a second reset 1 or 35; at RF gone the stored reply (0)
+    // goes out, and a repeat from then on gets it.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let r = authed_bytes(&mut w, &mut s, HOST, 10, Command::Restart, 1000);
+    assert_eq!(w.call(&mut s, HOST, &r, 1001).unwrap().1, Status::Ok, "built, not yet sent");
+    s.hold_reset_reply(HOST);
+    assert!(s.reset_held());
+    assert_eq!(w.call(&mut s, HOST, &r, 1100).unwrap().1, Status::InProgress, "a repeat during the wait");
+    assert_eq!(w.call(&mut s, HOST, &r, 1200).unwrap().1, Status::InProgress, "not stored: again 1");
+    assert_eq!(authed(&mut w, &mut s, HOST2, 20, Command::Restart, &[], 1300).0, Status::InProgress, "a second RESTART");
+    assert_eq!(authed(&mut w, &mut s, HOST2, 30, Command::FactoryReset, &[], 1400).0, Status::Busy);
+    let mut out = [0u8; mgmt::MAX_REPLY];
+    let (to, n) = s.release_reset_reply(&mut out).unwrap();
+    assert_eq!(to, HOST);
+    let rep = mgmt::parse_reply(&out[..n]).unwrap();
+    assert_eq!((rep.status, rep.header.request_id), (Some(Status::Ok), 11));
+    assert!(!s.reset_held());
+    assert_eq!(w.call(&mut s, HOST, &r, 1500).unwrap().1, Status::Ok, "a repeat after step 3: the stored reply");
+    assert_eq!(authed(&mut w, &mut s, HOST2, 40, Command::Restart, &[], 1600).0, Status::InProgress, "the reset still under way");
+    assert!(s.release_reset_reply(&mut out).is_none(), "released once");
+}
+
+#[test]
+fn a_reset_refused_for_rf_present_answers_59_stores_it_and_ends_the_reset_t_a1_36_t_a1_41_t_a1_51() {
+    // A1.9 "RF not gone" (G2; 0022 §59): no reset; the reply is 59, also for a repeat (§87
+    // item 3); the reset is no longer under way, so a later commanded reset is executed (and
+    // follows the same rule), logged; a FACTORY_RESET refused changes nothing of Table A1-4 (the
+    // board resets nothing, its effect is not carried out).
+    for cmd in [Command::Restart, Command::FactoryReset] {
+        let mut s = Server::new();
+        let mut w = World::new();
+        w.secret = Some([7; 32]);
+        let r = authed_bytes(&mut w, &mut s, HOST, 10, cmd, 1000);
+        assert_eq!(w.call(&mut s, HOST, &r, 1001).unwrap().1, Status::Ok);
+        s.take_effects();
+        s.hold_reset_reply(HOST);
+        assert_eq!(authed(&mut w, &mut s, HOST2, 20, Command::Restart, &[], 1500).0, Status::InProgress, "{cmd:?}: under way");
+        let mut out = [0u8; mgmt::MAX_REPLY];
+        let (to, n) = s.refuse_reset(3001, &mut out).unwrap();
+        assert_eq!(to, HOST);
+        let rep = mgmt::parse_reply(&out[..n]).unwrap();
+        assert_eq!((rep.status, rep.payload.len(), rep.header.request_id), (Some(Status::RfPresent), 0, 11), "{cmd:?}");
+        assert!(!s.reset_held());
+        assert_eq!(w.call(&mut s, HOST, &r, 3100).unwrap().1, Status::RfPresent, "{cmd:?}: its repeat gets 59");
+        assert!(log_texts(&mut w, &mut s, 3200).iter().any(|t| t == "reset refused: RF present"), "{cmd:?}");
+        // HOST2's RESTART, answered 1 and not stored, retried: a new commanded reset, executed.
+        assert_eq!(authed(&mut w, &mut s, HOST2, 50, Command::Restart, &[], 3300).0, Status::Ok, "{cmd:?}: a new reset");
+        assert_eq!(s.take_effects().as_slice(), &[Effect::Restart(g7250_radio::mgmt::Reason::Restart)]);
+        assert!(s.refuse_reset(3400, &mut out).is_none(), "{cmd:?}: nothing held");
+    }
+}
+
+#[test]
+fn rf_counts_as_gone_for_a_reset_only_with_nothing_keyed_or_under_way_b1() {
+    // fw-m2's B1 on 18f98451: an arm and a PTT edge read during the wait can start a key after
+    // the unkey; RF is not gone while a key sequence runs or anything is keyed.
+    use g7250_radio::mgmt::rf_gone_for_reset;
+    assert!(rf_gone_for_reset(false, false, false, false));
+    for i in 0..4 {
+        let f = |k: usize| i == k;
+        assert!(!rf_gone_for_reset(f(0), f(1), f(2), f(3)), "only input {i} set");
+    }
+}
+
+#[test]
+fn arms_get_maintenance_from_a_commanded_resets_acceptance_until_its_59_976e69e1() {
+    // spec 976e69e1 (A1.9; fw-m2's B1): from the acceptance of a commanded reset until the reset
+    // or its 59, an arm request is rejected with MAINTENANCE (Table A3-1 event 11); after the 59
+    // the fault state rejects it (IN_FAULT), not this rule.
+    use g7250_radio::mgmt::arm_maintenance;
+    assert!(!arm_maintenance(false, false, false));
+    assert!(arm_maintenance(true, false, false) && arm_maintenance(false, true, false) && arm_maintenance(false, false, true));
+    for cmd in [Command::Restart, Command::FactoryReset] {
+        let mut s = Server::new();
+        let mut w = World::new();
+        w.secret = Some([7; 32]);
+        assert!(!s.reset_under_way());
+        assert_eq!(authed(&mut w, &mut s, HOST, 10, cmd, &[], 1000).0, Status::Ok);
+        assert!(s.reset_under_way(), "{cmd:?}: from its acceptance");
+        s.hold_reset_reply(HOST);
+        assert!(s.reset_under_way(), "{cmd:?}: during the wait");
+        let mut out = [0u8; mgmt::MAX_REPLY];
+        s.refuse_reset(3001, &mut out).unwrap();
+        assert!(!s.reset_under_way(), "{cmd:?}: not after its 59");
+    }
+    // The TX core rejects the arm with MAINTENANCE when the board says so.
+    use g7250_safety::tx::{ArmContext, ArmOutcome, ArmReject, Refusal, RfActuator, TxCore, ARM_MAGIC, MEASURED};
+    struct NoRf;
+    impl RfActuator for NoRf {
+        fn unkey(&mut self) {}
+    }
+    let mut tx = TxCore::new(1, &MEASURED);
+    let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, maintenance: arm_maintenance(false, false, true), ..Default::default() };
+    let v = tx.token() ^ ARM_MAGIC;
+    assert_eq!(tx.write_tx_arm(v, &a, &mut NoRf), ArmOutcome::Rejected(Refusal::Arm(ArmReject::Maintenance)));
+}
+
+#[test]
+fn a_refusal_after_the_reply_went_out_ends_the_reset_with_no_reply_b1() {
+    // fw-m2's B1: the reply (0) went out at RF gone, a key came after it, and RF is still there at
+    // the bound: no reset, no second reply, the reset no longer under way, logged.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let r = authed_bytes(&mut w, &mut s, HOST, 10, Command::Restart, 1000);
+    assert_eq!(w.call(&mut s, HOST, &r, 1001).unwrap().1, Status::Ok);
+    s.take_effects();
+    s.hold_reset_reply(HOST);
+    let mut out = [0u8; mgmt::MAX_REPLY];
+    assert!(s.release_reset_reply(&mut out).is_some());
+    assert_eq!(authed(&mut w, &mut s, HOST2, 20, Command::Restart, &[], 1500).0, Status::InProgress, "still under way");
+    assert!(s.refuse_reset(4000, &mut out).is_none(), "no reply held: none sent");
+    assert_eq!(w.call(&mut s, HOST, &r, 4100).unwrap().1, Status::Ok, "the stored reply stays the 0 that went out");
+    assert!(log_texts(&mut w, &mut s, 4200).iter().any(|t| t == "reset refused: RF present"));
+    assert_eq!(authed(&mut w, &mut s, HOST2, 30, Command::Restart, &[], 4300).0, Status::Ok, "a new reset is executed");
 }
 
 #[test]
@@ -2974,6 +3165,10 @@ fn a_tag_9_or_10_in_a_build_without_s2_and_t3_is_62_and_get_config_and_get_calib
     w.secret = Some([7; 32]);
     w.config = enc(&Config::factory());
     let _ = s.take_effects();
+    // A build holding S2 and T3 (the emulator keying build): the next test.
+    if g7250_radio::calset::build_s2_t3().is_some() {
+        return;
+    }
     for (i, c) in [Config { pa_temp_t3: Some(700), ..Default::default() }, Config { swr_s2_x100: Some(250), ..Default::default() }, Config { swr_s2_x100: Some(250), pa_temp_t3: Some(700), ..Default::default() }].iter().enumerate() {
         assert_eq!(authed(&mut w, &mut s, HOST, 10 + 10 * i as u32, Command::SetConfig, &enc(c), 100 * i as u64).0, Status::NeedsCalibration);
         assert!(s.take_effects().is_empty(), "nothing stored");
@@ -3295,4 +3490,44 @@ fn an_icmp_port_unreachable_for_the_owner_s_port_is_counted_and_logged_once_and_
     // GET_STATS reports the count.
     let got: Vec<(Vec<u8>, u64)> = s.stats.table_m6().iter().map(|&(n, v)| (n.to_vec(), v)).collect();
     assert!(got.contains(&(b"icmp_unreach".to_vec(), 2)), "{got:?}");
+}
+
+#[test]
+fn once_the_build_holds_s2_and_t3_c3_tags_9_and_10_are_answered_and_written_up_to_them_0074_t_a3_03() {
+    // 0094 (b), 0074: with the build's P-PWR-2 (the emulator keying build: S2 3.0, T3 70 degC),
+    // GET_CONFIG answers tags 9 and 10 (the build's values where none is stored); SET_CONFIG
+    // stores them up to the build's values and refuses a looser one with 49.
+    let Some((s2, t3)) = g7250_radio::calset::build_s2_t3() else { return };
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    let _ = s.take_effects();
+    let p = w.call(&mut s, HOST, &req(5, Command::GetConfig, &[]), 0).unwrap().2;
+    let c = Config::decode(&p).unwrap();
+    assert_eq!((c.swr_s2_x100, c.pa_temp_t3), (Some((s2 / 10) as u16), Some((t3 / 100) as u16)), "the build's values");
+    let (s2_x100, t3_dc) = ((s2 / 10) as u16, (t3 / 100) as u16);
+    for (i, (c, want)) in [
+        (Config { swr_s2_x100: Some(s2_x100 + 1), ..Default::default() }, Status::NotAllowed),
+        (Config { pa_temp_t3: Some(t3_dc + 1), ..Default::default() }, Status::NotAllowed),
+        (Config { swr_s2_x100: Some(s2_x100), pa_temp_t3: Some(t3_dc), ..Default::default() }, Status::Ok),
+        (Config { swr_s2_x100: Some(250), pa_temp_t3: Some(650), ..Default::default() }, Status::Ok),
+        // Below SWR 1.0 (spec 7e4b018c): 48; 1.0 itself stored.
+        (Config { swr_s2_x100: Some(99), ..Default::default() }, Status::InvalidConfig),
+        (Config { swr_s2_x100: Some(0), ..Default::default() }, Status::InvalidConfig),
+        (Config { swr_s2_x100: Some(100), ..Default::default() }, Status::Ok),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(authed(&mut w, &mut s, HOST, 10 + 10 * i as u32, Command::SetConfig, &enc(c), 100 * i as u64).0, *want, "{c:?}");
+        let fx = s.take_effects();
+        assert_eq!(fx.is_empty(), *want != Status::Ok, "{fx:?}");
+    }
 }

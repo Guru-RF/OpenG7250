@@ -174,10 +174,10 @@ fn only_the_key_path_calls_the_rf_hooks() {
     // and atu_recall do not; they are called only by g7250_safety::keypath, between a successful
     // key and the unkey (atu_recall at the key, after the permit). drive_level (M4 S2-3) is given
     // just before a key, after the permit, and at every keyed pass; relay_state (S2-5) when the
-    // key path commands the relays; key_timing (S2-4) just before a key, after the permit; unkey_poll (F3) at every pass. Any other caller would bypass
+    // key path commands the relays; key_timing (S2-4) just before a key, after the permit; unkey_poll (F3) at every pass; key_pending (fw's F2) after a key that answered false. Any other caller would bypass
     // the key path. Every method of the Keyer trait is in the list, so a new hook cannot go
     // unscanned (fw-m2's audit of bc2f62f, A5).
-    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll"];
+    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll", "key_pending"];
     let keypath = std::fs::read_to_string(firmware_root().join("crates/safety/src/keypath.rs")).unwrap();
     let start = keypath.find("pub trait Keyer").expect("the Keyer trait");
     let body = &keypath[start..start + keypath[start..].find("\n}\n").expect("the end of the Keyer trait")];
@@ -298,10 +298,12 @@ fn a_short_duc_iq_packet_is_discarded_before_the_old_owner_notice_and_the_gap_co
     let body = fn_body(&p2, "pubfnduc_iq(");
     let subnet = body.find("if!self.subnet.admit(g7250_radio::session::SUBNET_1029,from){").expect("the subnet check");
     let short = body.find("ifp.len()<g7250_radio::duc_fifo::PACKET_LEN{self.duc_iq_ignored+=1;return;}").expect("the length check, counted, returning");
-    for later in ["self.old_owner_packet(", "self.gaps_1029.on(", "duc(|f|f.push(p,now))"] {
+    // The FIFO call as fw/v2-m3 has it (the packet's power for A3.4c goes with it); one push.
+    for later in ["self.old_owner_packet(", "self.gaps_1029.on(", "duc(|f|f.push_with(p,now,power))"] {
         let at = body.find(later).unwrap_or_else(|| panic!("{later} in duc_iq"));
         assert!(subnet < short && short < at, "the length check before {later}");
     }
+    assert_eq!(body.matches("duc(|f|f.push").count(), 1, "one FIFO push in duc_iq");
 }
 
 #[test]
@@ -346,6 +348,26 @@ fn p2_s_session_events_stay_as_regport_s_test_rig_restates_them_t_a2_14() {
     let pa = started.find("letpa=self.session.general.is_some_and(|g|g.pa_enable);self.key.pa_enable(pa,&mutself.tx,&mutrf);").expect("PA enable from General");
     let duc = started.find("ifletSome((d,clamped))=self.session.duc_setup.take(){self.key.set_duc(d,clamped);").expect("the kept DUC settings");
     assert!(pa < duc, "PA enable, then the DUC settings");
+}
+
+#[test]
+fn a_tx_mode_class_change_unkeys_before_the_tx_state_push_and_the_answer_t_b10_27() {
+    // T-B10-27 (A3.9c; Table B8-2 TX_MODE_CLASS; fw-m2's T1 on c766741a): p2.rs register_packet
+    // reads the class before the register map handles the packet, calls the key path's
+    // mode_class_changed only when the class reads otherwise afterwards (the value in force is
+    // a no-op), and does so before it queues TX_STATE (reason 10) and before it routes the
+    // answer that carries the new class: the unkey precedes the new class in force (no RF runs
+    // under it). On the wire the TX_STATE change goes in the event batch (B9.4, at most one per
+    // 1 ms) and so follows the answer by up to 1 ms.
+    let p2 = board_code("app/src/p2.rs");
+    let body = fn_body(&p2, "pubfnregister_packet(");
+    let read = body.find("letclass=self.regs.tx_mode_class;").expect("the class read before");
+    let dispatch = body.find("d.receive(from,p,now,").expect("the register map");
+    let call = body.find("ifself.regs.tx_mode_class!=class{self.key.mode_class_changed(&mutself.tx,&mutrf);}").expect("the compare and the call");
+    let push = body.find("self.sync_tx_state(chip,now);").expect("TX_STATE queued");
+    let answer = body.find("g7250_radio::regport::route(").expect("the answer's route");
+    assert!(read < dispatch && dispatch < call && call < push && push < answer, "read, map, unkey, TX_STATE queued, answer");
+    assert_eq!(body.matches("mode_class_changed(").count(), 1, "one call, under the compare");
 }
 
 #[test]
@@ -925,6 +947,53 @@ fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1
     assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
 }
 
+/// A1.9 steps 2-5 on the board (fw-m2's G1, G2, B1 and T1 on 18f98451; spec 976e69e1): a
+/// commanded reset accepted while RF is not gone holds its reply before the reply's send and takes
+/// the reset out of `after`; the wait runs a pass every ms; at RF gone the held reply goes out,
+/// then 20 ms, then RF gone is judged again right before the reset (a key started meanwhile is
+/// unkeyed and waited for); a refusal ends the reset; RF gone counts the key run and both keyed
+/// states; arms get MAINTENANCE while a reset is under way.
+#[test]
+fn a_commanded_reset_holds_its_reply_until_rf_gone_and_judges_it_again_before_the_reset_t_a1_29() {
+    let gone = "crate::rf_gone_for_reset(p2.key.keyed().is_some()||p2.tx.keyed().is_some())";
+    let net = board_code("app/src/net.rs");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    // The hold, in the request block, before the one reply send.
+    let handle = run.find("server.handle((d.src_ip,d.src_port)").expect("the request block");
+    let flag = handle + run[handle..].find("p2.reset_under_way=server.reset_under_way();").expect("the reset flag after a request");
+    let cond = run.find(&format!("&&!{gone}{{server.hold_reset_reply((d.src_ip,d.src_port));")).expect("the hold, on RF not gone");
+    let hold = block_at(run, cond);
+    for step in ["reset_wait=Some((r,Instant::now().as_millis(),false));", "reply=None;", "after.retain(|l|!matches!(l,Later::Reset(_)));"] {
+        assert!(hold.contains(step), "the hold block: {step}");
+    }
+    let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
+    assert!(handle < flag && flag < cond && cond < reply, "request, flag, hold, then the reply send");
+    // The wait, judged at each pass.
+    let at = run.find("ifletSome((reason,since,replied))=reset_wait").expect("the wait");
+    let wait = block_at(run, at);
+    let release = wait.find("server.release_reset_reply(&mutmtx)").expect("the held reply released");
+    let settle = wait.find("Timer::after_millis(20).await;").expect("20 ms for the reply");
+    let again = wait.find(&format!("if{gone}{{crate::safe_reset(mgmt,reason);}}")).expect("RF gone judged again right before the reset");
+    let rewait = wait.find("p2.disarm_for_maintenance(&mutchip,now);").expect("a key started meanwhile unkeyed");
+    let anew = wait.find("reset_wait=Some((reason,now,true));").expect("waited for anew, the reply out");
+    assert!(release < settle && settle < again && again < rewait && rewait < anew, "release, 20 ms, judge again, else unkey and wait");
+    let refuse = wait.find("letrefused=server.refuse_reset(now,&mutmtx);p2.reset_under_way=server.reset_under_way();").expect("a refusal ends the reset and the arm block");
+    assert!(wait[refuse..].contains("ifletSome((to,n))=refused{"), "the 59 sent only when a reply was held");
+    assert!(run.contains("letdue=ifreset_wait.is_some(){due.min(now+1)}else{due};"), "a pass every ms while waiting");
+    assert_eq!(run.matches("crate::safe_reset(mgmt,reason);").count(), 2, "the wait and the unheld reset of `after` only");
+    // RF gone counts the unkey run, the RF off owed, the key run and both keyed states.
+    let main = board_code("app/src/main.rs");
+    let f = fn_body(&main, "pubfnrf_gone_for_reset(keyed:bool)");
+    for part in ["unkey_run(|u|(u.pending(),u.rf_off_owed()))", "KEY_RUN.borrow(cs).get().pending()", "g7250_radio::mgmt::rf_gone_for_reset(pending,owed,key_run,keyed)"] {
+        assert!(f.contains(part), "rf_gone_for_reset: {part}");
+    }
+    assert_eq!(net.matches("crate::rf_gone_for_reset(").count(), net.matches(gone).count() + 1, "every call passes both keyed states (one through `keyed`)");
+    assert!(run.contains("letkeyed=p2.key.keyed().is_some()||p2.tx.keyed().is_some();"));
+    // Arms get MAINTENANCE while a reset is under way (spec 976e69e1).
+    let p2 = board_code("app/src/p2.rs");
+    assert!(fn_body(&p2, "fnarm_ctx(").contains("maintenance:g7250_radio::mgmt::arm_maintenance(self.update_in_progress,self.trial,self.reset_under_way),"));
+}
+
 /// T-A1-30: a C-3 change while armed and keyed unkeys and drops the arm, applies the limit and
 /// then replies: the key path and the persistent limit registers get the new configuration
 /// before the management reply's send.
@@ -1218,7 +1287,8 @@ fn a_measurement_build_reads_non_zero_in_discovery_byte_23_whatever_fw_beta() {
     // (proto discovery.rs), set once, in main.rs: a release with FW_BETA false must still give a
     // measurement build a non-zero byte 23.
     let src = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
-    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\"),"), "byte 23 from FW_BETA or the measurement feature");
+    // The emulator keying build too (0129 (a) item 2: a host shows which build runs).
+    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\") || cfg!(feature = \"emu-keys\"),"), "byte 23 from FW_BETA, the measurement feature or the emulator keying build");
     assert_eq!(src.matches("discovery::Identity {").count(), 1, "one discovery identity");
     for e in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
         let f = e.unwrap().path();
@@ -1250,11 +1320,15 @@ fn no_wideband_packet_is_sent_while_wideband_is_not_offered_b6_10_b() {
 
 #[test]
 fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
+    let mut bias_words = 0;
     // fw-m2's review of the TX path, F1: the PA DAC's driver writes DAC channel 1, the drive, and
     // nothing else (a bias write must record safe::DAC_BIAS_LAST, which the TX path check reads).
-    // pa_dac:: is named only in main.rs, by its install line and by write_drive; pa_dac.rs has no
-    // public function that takes a channel, and builds its one word for DRIVE_CHANNEL.
-    let calls = ["pa_dac::install(", "pa_dac::write_drive("];
+    // pa_dac:: is named only in main.rs, by its install line, by write_drive and by
+    // write_bias_zero (A3.9a item 1c, 0131: code 0 to the bias channels only, called once, in
+    // BoardSequence::bias_safe after PB14 low, which records the 0s in safe::DAC_BIAS_LAST);
+    // pa_dac.rs has no public function that takes a channel or a bias code, and builds its words
+    // for DRIVE_CHANNEL or, with code 0, for keyseq::FACTS.bias_channels.
+    let calls = ["pa_dac::install(", "pa_dac::write_drive(", "pa_dac::write_bias_zero()", "pa_dac::write_bias(bias)"];
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
         for (i, _) in code.match_indices("pa_dac::") {
@@ -1264,10 +1338,35 @@ fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
         if path.ends_with("board/app/src/pa_dac.rs") {
             assert!(!code.contains("channel:"), "pa_dac.rs takes a channel: {code}");
             for (i, _) in code.match_indices("pa_dac_word(") {
-                assert!(code[i + 12..].starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,"), "pa_dac.rs writes a channel other than the drive: {code}");
+                let rest = &code[i + 12..];
+                assert!(rest.starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,") || rest.starts_with("ch, 0)") || rest.starts_with("ch, code)"), "pa_dac.rs writes a channel other than the drive or a bias channel: {code}");
+            }
+            if code.contains("pa_dac_word(ch, 0)") {
+                bias_words += 1;
             }
         }
     }
+    assert_eq!(bias_words, 1, "one bias 0 word");
+    // The transmit bias (S2-6; coordinator, 10 Dec): the permit's codes to FACTS.bias_channels
+    // only, called once, at BiasAndChainA after PB14 high, recorded in DAC_BIAS_LAST before the
+    // result is looked at.
+    let pa_c: String = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap().split_whitespace().collect();
+    assert!(pa_c.contains("for(ch,code)ing7250_safety::keyseq::FACTS.bias_channels.into_iter().zip(codes){ok&=g7250_safety::keyseq::pa_dac_word(ch,code).is_some_and(write_word);}"), "the bias words: the codes to FACTS.bias_channels, nothing else");
+    assert_eq!(pa_c.matches("pa_dac_word(ch,code)").count(), 1);
+    let main_k: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    assert_eq!(main_k.matches("pa_dac::write_bias(").count(), 1, "write_bias has one caller");
+    assert!(main_k.contains("safe::KeySequence.key_step(s);letbias=cortex_m::interrupt::free(|cs|KEY_BIAS.borrow(cs).get());for(b,c)insafe::DAC_BIAS_LAST.iter().zip(bias){b.store(c,core::sync::atomic::Ordering::Relaxed);}if!pa_dac::write_bias(bias){returnfalse;}"), "after PB14 high, recorded first");
+    assert!(main_k.contains("cortex_m::interrupt::free(|cs|KEY_BIAS.borrow(cs).set(permit.bias()));"), "the codes are this key's permit's");
+    let pa: String = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap().split_whitespace().collect();
+    assert!(pa.contains("forching7250_safety::keyseq::FACTS.bias_channels{ok&=g7250_safety::keyseq::pa_dac_word(ch,0).is_some_and(write_word);}"), "the bias words are code 0 to FACTS.bias_channels, nothing else");
+    let main_c: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    // Three callers, each writing 0 behind PB14 low or before PB14 is released: A3.9a item 1c's
+    // bias_safe; the key's BiasAndChainA before PB14 high (the shift register then holds a 0 for
+    // the first LD, HIS 85); the unkey's TrBiasChainABack after a key reached its bias step.
+    assert_eq!(main_c.matches("pa_dac::write_bias_zero()").count(), 3, "write_bias_zero has three callers");
+    assert!(main_c.contains("KeyStep::BiasAndChainA=>{if!pa_dac::write_bias_zero(){returnfalse;}KEYED_BUSES.store(true,core::sync::atomic::Ordering::Relaxed);safe::KeySequence.key_step(s);"), "the key writes the 0s before PB14 is released");
+    assert!(main_c.contains("ifs==UnkeyStep::TrBiasChainABack&&KEYED_BUSES.swap(false,core::sync::atomic::Ordering::Relaxed){if!pa_dac::write_bias_zero(){bias_zero_failed();}forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}"), "the unkey writes the 0s after its pins (PB14 low), recorded");
+    assert!(main_c.contains("fnbias_safe(&mutself){#[cfg(feature=)]emu_keys::note_step(g7250_safety::emu_keys::Step::BiasSafe);safe::KeySequence.bias_safe();if!pa_dac::write_bias_zero(){bias_zero_failed();}forbin&safe::DAC_BIAS_LAST{b.store(0,core::sync::atomic::Ordering::Relaxed);}}"), "PB14 low first, then the bias 0 writes, recorded in DAC_BIAS_LAST");
     let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     assert!(main_rs.contains("pa_dac::write_drive("), "the scan sees main.rs's drive writes");
     let pa_dac = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap();
@@ -1310,7 +1409,7 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
     // outside their own modules, write_drive and shift_then only as pa_dac::write_drive( and
     // spi1::shift_then(; in pa_dac.rs, SPI2's registers only read (the TXC wait), one transfer,
     // and that transfer only of the one word pa_dac_word builds for the drive channel.
-    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "shift_then", "chain_a_latch_pulse"];
+    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "write_bias_zero", "write_bias", "write_word", "shift_then", "chain_a_latch_pulse"];
     const RAW: &[&str] = &["unsafe", "write_volatile", "ptr::", ".modify(", ".write(", "txdr", "blocking_transfer", "blocking_read", "as_ptr", "write_value"];
     let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let (mut writes, mut words, mut word_built) = (0, 0, 0);
@@ -1329,6 +1428,9 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
                 assert!(compact[..i].ends_with("pa_dac::") && compact[i + 11..].starts_with('('), "{} names write_drive other than as pa_dac::write_drive(: {code}", f.display());
                 drive_calls += 1;
             }
+        }
+        if !path.ends_with("board/app/src/pa_dac.rs") {
+            assert!(!compact.contains("write_word"), "{} names pa_dac's write_word: {code}", f.display());
         }
         if !path.ends_with("board/app/src/spi1.rs") {
             for (i, _) in compact.match_indices("shift_then") {
@@ -1361,7 +1463,9 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
     }
     assert_eq!(writes, 1, "pa_dac.rs makes exactly one SPI2 transfer");
     assert_eq!(word_built, 1, "pa_dac.rs builds its word once, from pa_dac_word for the drive channel");
-    assert_eq!(words, 2, "pa_dac.rs's word is built and sent, nothing else (no second binding, no change)");
+    // The drive word: built (let Some(word)) and handed on (write_word(word)); write_word's
+    // parameter (word:) and its one transfer (&word): nothing else (no second binding, no change).
+    assert_eq!(words, 4, "pa_dac.rs's word is built, handed to write_word and sent, nothing else");
     assert!(drive_calls >= 1 && shift_calls >= 1, "the scan sees main.rs's drive writes and the SPI1 calls");
 }
 
@@ -1385,11 +1489,11 @@ fn one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2() {
     }
     assert_eq!(config_writes, 1, "one 0x01 write, rx.rs's");
     let rx: String = std::fs::read_to_string(firmware_root().join("board/app/src/rx.rs")).unwrap().split_whitespace().collect();
-    assert!(rx.contains("CONFIG.lock(|c|{letmutb=c.get();letSome(f)=b.receive(self.permit,self.cal,w.ksps,w.word)else{returnfalse};letok=write_config(self.permit,&f);ifok{c.set(b);}ok})"), "rx.rs's frame comes from the builder, which takes it only once written (K2)");
+    assert!(rx.contains("CONFIG.lock(|c|{letmutb=c.get();letSome(f)=b.receive(self.permit,self.cal,w.ksps,w.word)else{returnfalse};letok=write_config(self.permit,&f);ifok{b.off_written();c.set(b);}ok})"), "rx.rs's frame comes from the builder, which takes it only once written (K2); on the bus while RF off is owed it is the RF off (F1)");
     // I2's second rule: a key step's 0x01 write goes through the builder too, with the DDC0
     // reader paused around it (keyseq::write_key_frame, host-tested), and needs the bus permit.
     assert!(rx.contains("pubfnkey_frame(tx_on:bool)->bool{letSome(permit)=g7250_safety::fpga_gate::permit()else{returnfalse};"), "key_frame needs the permit");
-    assert!(rx.contains("letok=g7250_safety::keyseq::write_key_frame(&mutKeyBus{permit:&permit},frame);ifok{c.set(b);}ok})"), "key_frame writes with the reader paused, and the builder takes the change only once written (K2)");
+    assert!(rx.contains("letok=g7250_safety::keyseq::write_key_frame(&mutKeyBus{permit:&permit},frame);ifok{b.off_written();}ifok||!tx_on{c.set(b);}ok})"), "key_frame writes with the reader paused; a key's change is taken only once written (K2), RF off's owed state always, so no later frame carries the bits again (F1)");
     assert_eq!(rx.matches("write_config(").count(), 3, "one definition, the receive write and the key step's write");
     let frame: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/rx_frame.rs")).unwrap().split_whitespace().collect();
     assert!(frame.contains("pub(crate)fnconfig_frame("), "config_frame stays crate-private");
@@ -1518,4 +1622,587 @@ fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
         let cs = body.find("cortex_m::interrupt::free(|_|{").expect("its configuration in a critical section");
         assert!(!body[..cs].contains(".modify("), "{f}: every read-modify-write inside the critical section");
     }
+}
+
+#[test]
+fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_0129() {
+    // 0129 (a), item 1: the emulator keying build's feature is the build's own; a release and a
+    // measurement build have no such feature and no path to it, and nothing of it is in out/ or
+    // SHA256SUMS. So emu-keys is named, outside comments, only by its three definitions; no other
+    // feature, default or dependency line turns it on; the safety crate refuses it with
+    // measurement and with emulator-fpga-bus (the FPGA gate stays closed); build.sh builds it in
+    // its own target dir and copies nothing of it into out/.
+    let root = firmware_root();
+    let want = [
+        ("board/app/Cargo.toml", "emu-keys = [\"g7250-safety/emu-keys\", \"g7250-radio/emu-keys\"]"),
+        ("crates/safety/Cargo.toml", "emu-keys = []"),
+        ("crates/radio/Cargo.toml", "emu-keys = [\"g7250-safety/emu-keys\"]"),
+    ];
+    let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
+    for d in ["crates", "board", "tools"] {
+        for e in std::fs::read_dir(root.join(d)).unwrap() {
+            let t = e.unwrap().path().join("Cargo.toml");
+            if t.is_file() {
+                tomls.push(t);
+            }
+        }
+    }
+    let mut seen = 0;
+    for t in tomls.iter().filter(|t| t.is_file()) {
+        let rel = t.strip_prefix(&root).unwrap().to_string_lossy().to_string();
+        let text = std::fs::read_to_string(t).unwrap();
+        for line in text.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| l.contains("emu-keys")) {
+            assert!(want.iter().any(|(f, l)| rel == *f && line == *l), "{rel} names emu-keys outside its definition: {line}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 3, "the three definitions");
+    let lib = std::fs::read_to_string(root.join("crates/safety/src/lib.rs")).unwrap();
+    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"measurement\"))]\ncompile_error!("), "emu-keys refused with measurement");
+    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "emu-keys refused with emulator-fpga-bus");
+    let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
+    let code: Vec<&str> = build.lines().map(shell_code).filter(|l| l.contains("emu-keys")).collect();
+    assert!(code.iter().any(|l| l.contains("--features emu-keys --target-dir target/emu-keys")), "build.sh builds it on its own");
+    for l in &code {
+        assert!(!l.contains("$out") && !l.contains("SHA256SUMS"), "build.sh puts emu-keys into out/: {l}");
+    }
+    assert!(!build.lines().map(shell_code).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
+    let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
+    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\")"), "its log lines must carry the TEST mark");
+}
+
+#[test]
+fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
+    // 0129 (a) item 2: the emulator keying build keys only with the emulator's identity present,
+    // checked in the key path itself (BoardRf::key) at every key, before the key sequence runs;
+    // absent, it keys nothing, re-applies the safe state and logs why. The board's two reads live
+    // in emu_keys.rs, a module only the emu-keys build has; the addresses are named only in the
+    // safety crate's emu_keys.rs.
+    // The raw text, whitespace removed (code_lines blanks string literals, which these name).
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
+    let key = main_rs.find("fnkey(&mutself,permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
+    let body = &main_rs[key..];
+    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){letwas_pending=cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).replace(g7250_safety::keyseq::KeyRun::new())).pending();ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}").expect("the identity check in BoardRf::key");
+    let run = body.find("run.start(&g7250_safety::keyseq::IN_FORCE,").expect("the key sequence");
+    assert!(check < run, "the identity is checked before the key sequence");
+    assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 2, "read by the key path and by relay_state");
+    // Gate review 32, W1: relay_state writes chain A's simulated frame (SPI1 and PA11) only after
+    // the identity check, which comes right before the transfer.
+    let relay = main_rs.find("fnrelay_state(&mutself,state:g7250_safety::relays::PathState){").expect("BoardRf::relay_state");
+    let rbody = &main_rs[relay..];
+    let rcheck = rbody.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){return;}letok=spi1::shift_then(frame,safe::chain_a_latch_pulse);").expect("the identity check right before relay_state's SPI1 transfer");
+    assert!(rcheck < rbody.find("spi1::shift_then(").unwrap() + 1, "before the transfer");
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        for a in ["0x58024BFC", "0x5802_4BFC", "0x58024BF8", "0x5802_4BF8", "0x4737454D", "0x4737_454D"] {
+            if code.contains(a) {
+                assert!(path.ends_with("crates/safety/src/emu_keys.rs"), "{} names the emulator's words: {code}", f.display());
+            }
+        }
+        if code.contains("emu_keys::") && path.contains("board/") {
+            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/emu_keys.rs") || path.ends_with("board/common/src/emulator.rs"), "{} uses the emulator keying build's guard: {code}", f.display());
+        }
+    }
+    let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("#[cfg(feature=\"emu-keys\")]ifcrate::emu_keys::take_not_keyed(){server.log.push(now,format_args!(\"TEST{}\",g7250_safety::emu_keys::NOT_KEYED));}"), "the refusal is logged");
+}
+
+#[test]
+fn release_and_measurement_builds_keep_both_main_rs_locks_only_emu_keys_replaces_them_0129() {
+    // Coordinator, 10 Dec (0129 (a)): the two compile-time locks of main.rs stay as they are for
+    // every release and measurement build; only the emulator keying build leaves them out, with an
+    // assertion of its own that the key path checks the emulator's identity. So each lock is behind
+    // exactly cfg(not(feature = "emu-keys")), nothing else gates it, and the emu-keys assertion and
+    // its identity check are both there.
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    for lock in ["!MEASURED.complete_for_tx(),\"calibratedbuild:firstwritetheA3.9akeysequence", "!g7250_safety::freeze::build_holds_its_part(),\"thebuildholdsitspartofthefreezerule"] {
+        assert_eq!(main_rs.matches(lock).count(), 1, "the lock is there once: {lock}");
+        let at = main_rs.find(lock).unwrap();
+        assert!(main_rs[..at].ends_with("#[cfg(not(feature=\"emu-keys\"))]const_:()=assert!("), "the lock is gated by not(emu-keys) alone: {lock}");
+    }
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]const_:()=assert!(EMU_KEYS_KEY_PATH_CHECKS_IDENTITY&&g7250_safety::freeze::build_holds_its_part()&&g7250_safety::keyseq::IN_FORCE.complete(),"), "emu-keys's own assertion");
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]constEMU_KEYS_KEY_PATH_CHECKS_IDENTITY:bool=true;"));
+    assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word())"), "and the check it names is in BoardRf::key");
+    assert!(main_rs.contains("run.start(&g7250_safety::keyseq::IN_FORCE,timing.as_ref(),&mutBoardSequence,"), "the board keys with the facts in force");
+    // fw-m2's N2: the HIS's RX-attenuator fact cannot land while TrAndRxAttenuator writes no chain B
+    // frame (an unconditional assertion, in every build).
+    let at = main_rs.find("const_:()=assert!(g7250_safety::keyseq::FACTS.rx_attenuator_tx.is_none(),").expect("the N2 assertion");
+    assert!(!main_rs[..at].ends_with(")]"), "the N2 assertion is not behind a cfg");
+    // The safety crate: IN_FORCE is the HIS's FACTS outside emu-keys.
+    let facts: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/facts_in_force.rs")).unwrap().split_whitespace().collect();
+    assert!(facts.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstIN_FORCE:PinFacts=crate::keyseq::FACTS;"));
+    let keyseq: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/keyseq.rs")).unwrap().split_whitespace().collect();
+    assert!(keyseq.contains("pubusecrate::facts_in_force::IN_FORCE;"));
+    let freeze: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/freeze.rs")).unwrap().split_whitespace().collect();
+    assert!(freeze.contains("#[cfg(not(feature=\"emu-keys\"))]pubconstBUILD_HOLDS:&[&str]=&[];"), "a release holds no part of the rule");
+}
+
+#[test]
+fn only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_start_0129() {
+    // 0129 (a) item 2: the emulator keying build's image header marks it a test image, and its
+    // start log names it. The mark is set at compile time from the feature alone (IMAGE_MARKS), the
+    // boot stage never sets it, and only the header, the image tool and the app name it.
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(main_rs.contains("constIMAGE_MARKS:u8=ifcfg!(feature=\"emu-keys\"){header::MARK_TEST_IMAGE}else{0};"), "the mark from the feature alone");
+    assert!(main_rs.contains(".with_marks(IMAGE_MARKS),"), "the app's header carries it");
+    let boot: String = std::fs::read_to_string(firmware_root().join("board/boot/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(!boot.contains("with_marks") && !boot.contains("MARK_TEST_IMAGE"), "the boot stage is never a test image");
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        // Host test files may mark synthetic images (crates/update/src/tests.rs).
+        if (code.contains("MARK_TEST_IMAGE") || code.contains("with_marks(")) && !path.ends_with("/tests.rs") {
+            assert!(path.ends_with("crates/layout/src/header.rs") || path.ends_with("board/app/src/main.rs"), "{} marks an image: {code}", f.display());
+        }
+    }
+    let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("#[cfg(feature=\"emu-keys\")]{println!(\"app:TESTemu-keysbuild:"), "the start line, printed");
+    assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-keysbuild:"), "and logged");
+}
+
+#[test]
+fn the_boot_stage_and_the_update_path_refuse_a_test_image_without_the_emulator_identity_0129() {
+    // 0129 (a) item 2: "the boot and update paths refuse it outside the emulator where they can".
+    // Every start, verify and judgement of an application slot goes through image::check_for with
+    // the identity read now (g7250_board::emulator::present); image::check alone remains only for
+    // the boot stage's own version (mgmt_init.rs).
+    let raw = |p: &str| -> String { std::fs::read_to_string(firmware_root().join(p)).unwrap().split_whitespace().collect() };
+    assert!(raw("board/boot/src/main.rs").contains("image::check_for(&mutio,Kind::Application,s.range(),APP_RAM,&mutsafe::boot_poll,g7250_board::emulator::present);"), "the boot stage asks only for a marked image (gate review 39, N1)");
+    let upd = raw("board/app/src/update.rs");
+    assert!(upd.contains("image::check_for(&mutio,ImageKind::Application,other.range(),APP_RAM,&mut||{},g7250_board::emulator::present);"));
+    assert!(upd.contains("on_emulator:g7250_board::emulator::present}"), "a function, called only for a marked image");
+    assert!(raw("crates/update/src/stage.rs").contains("image::check_for(io,header::Kind::Application,other.range(),run.app_ram,&mut||{},run.on_emulator)"));
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("image::check(") && !path.contains("crates/update/src") {
+            assert!(path.ends_with("board/app/src/mgmt_init.rs") && code.contains("ImageKind::BootStage"), "{} checks an application image without check_for: {code}", f.display());
+        }
+    }
+    let em = raw("board/common/src/emulator.rs");
+    assert!(em.contains("g7250_safety::emu_keys::may_key(w)"), "the identity judged by the one host-tested rule");
+}
+
+#[test]
+fn the_emu_keys_step_log_is_never_compiled_into_a_release_or_measurement_build_t_a3_80() {
+    // Coordinator, 10 Dec: the step queue (T-A3-80) is emu-keys only. In the safety crate every item
+    // of it is behind cfg(any(test, feature = "emu-keys")); on the board every use is behind
+    // cfg(feature = "emu-keys") (or in the module only emu-keys has), within the few lines above it.
+    let safety = std::fs::read_to_string(firmware_root().join("crates/safety/src/emu_keys.rs")).unwrap();
+    let lines: Vec<&str> = safety.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if ["pub enum Step", "pub struct StepQueue", "impl Step", "impl StepQueue", "impl Default for StepQueue", "pub enum Logged", "pub const STEP_QUEUE_LEN", "pub struct RfOffNotes", "impl RfOffNotes"].iter().any(|k| t.starts_with(k)) {
+            let above: Vec<&str> = lines[..i].iter().rev().take(4).copied().collect();
+            assert!(above.iter().any(|a| a.trim() == "#[cfg(any(test, feature = \"emu-keys\"))]"), "emu_keys.rs line {}: {t} is not behind the emu-keys cfg", i + 1);
+        }
+    }
+    for f in ["board/app/src/main.rs", "board/app/src/net.rs"] {
+        let src = std::fs::read_to_string(firmware_root().join(f)).unwrap();
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            let code = l.split("//").next().unwrap();
+            if ["note_step(", "note_rf_off(", "note_rf_off_noop(", "note_rf_off_result(", "drain_steps("].iter().any(|k| code.contains(k)) {
+                let above: Vec<&str> = lines[..i].iter().rev().take(6).copied().collect();
+                assert!(above.iter().any(|a| a.trim() == "#[cfg(feature = \"emu-keys\")]"), "{f} line {}: the step log is not behind the emu-keys cfg: {}", i + 1, l.trim());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_dropped_key_run_is_never_reasserted_and_the_net_task_wakes_at_the_settles_end_k1_k2() {
+    // fw-m2's review of 1f205077: K1, no reassert while a key run was under way (in the
+    // identity branch, as in the Err branch); K2, the net task's wake includes the settle's end.
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    let id = main_rs.find("if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){letwas_pending=").expect("the identity branch");
+    let body = &main_rs[id..id + main_rs[id..].find("returnfalse;}").unwrap()];
+    assert!(body.contains("if!was_pending{safe::reassert();}") && body.matches("safe::reassert(").count() == 1, "reassert only without a run under way: {body}");
+    assert!(main_rs.contains("Err(_)=>{if!was_pending{safe::reassert();}false}"), "the Err branch likewise");
+    let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("letdue=crate::key_due_ms().map_or(due,|t|due.min(t.max(now+1)));"), "the wake at the settle's end");
+}
+
+#[test]
+fn the_emulator_image_folder_has_its_own_emu_sums_file_never_the_releases_name_b4b9290() {
+    // Spec b4b9290 (Annex P "Emulator test builds"): each emulator image folder has its own sums
+    // file, named EMU-SHA256SUMS so it is never taken for the release's SHA256SUMS.
+    let build = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
+    let code: Vec<&str> = build.lines().map(shell_code).collect();
+    assert!(code.iter().any(|l| l.contains("(cd \"$eout\" && shasum -a 256 ") && l.trim_end().ends_with("> EMU-SHA256SUMS)")), "out-emu-keys/ writes EMU-SHA256SUMS");
+    // Every line that names the folder, by its variable or its name (fw's N2 on 20fd60e6), with
+    // fw-m4's form (fw-m2's S1 on b106127d): EMU-SHA256SUMS taken out, no SHA256SUMS may be left,
+    // whatever the redirect, path or tee; and no bare cd into the folder on its own line, after
+    // which a later line's plain name would write there (S2).
+    for l in &code {
+        if l.contains("$eout") || l.contains("out-emu-keys") {
+            assert!(!l.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS"), "out-emu-keys/ names a sums file as the release's: {l}");
+            assert!(!l.trim_start().starts_with("cd "), "a bare cd into out-emu-keys/: {l}");
+        }
+    }
+}
+
+/// A shell line without its comment: cut at a '#' at the line's start or after whitespace only, so
+/// a '#' inside code (sed 's#a#b#', ${#var}) does not end the line (fw's N1 on 20fd60e6), and never
+/// inside single or double quotes (fw-m2's S3 on b106127d). For build.sh's guards; fw-m4's
+/// out-emu-ddc0/ guard takes the same at its merge.
+fn shell_code(l: &str) -> &str {
+    let b = l.as_bytes();
+    let (mut single, mut double) = (false, false);
+    for (i, c) in b.iter().enumerate() {
+        match *c {
+            b'\'' if !double => single = !single,
+            b'"' if !single && (i == 0 || b[i - 1] != b'\\') => double = !double,
+            b'#' if !single && !double && (i == 0 || b[i - 1].is_ascii_whitespace()) => return &l[..i],
+            _ => {}
+        }
+    }
+    l
+}
+
+#[test]
+fn shell_code_cuts_a_comment_only_where_the_shell_starts_one() {
+    assert_eq!(shell_code("# all comment"), "");
+    assert_eq!(shell_code("echo a # comment"), "echo a ");
+    assert_eq!(shell_code("sed 's#a#b#' x"), "sed 's#a#b#' x");
+    assert_eq!(shell_code("n=${#var} # c"), "n=${#var} ");
+    assert_eq!(shell_code("plain"), "plain");
+    // Inside quotes a hash is not a comment (S3).
+    assert_eq!(shell_code("echo \"a # b\" # c"), "echo \"a # b\" ");
+    assert_eq!(shell_code("echo 'a # b' x"), "echo 'a # b' x");
+    assert_eq!(shell_code("echo \"it's # in\" # out"), "echo \"it's # in\" ");
+    assert_eq!(shell_code("echo \"a \\\" # still in\" # out"), "echo \"a \\\" # still in\" ");
+}
+
+#[test]
+fn the_sums_guard_refuses_every_form_of_writing_the_releases_name_into_out_emu_keys_s1_s2() {
+    // fw-m2's S1 and S2 on b106127d: the form above refuses these lines, each naming the folder.
+    let bad = [
+        "  shasum -a 256 x > \"$eout/SHA256SUMS\"",
+        "  shasum -a 256 x >\"$eout\"/SHA256SUMS",
+        "  (cd \"$eout\" && shasum -a 256 x > ./SHA256SUMS)",
+        "  shasum -a 256 x | tee \"$here/out-emu-keys/SHA256SUMS\"",
+        "  cd \"$eout\"",
+        "cd out-emu-keys",
+    ];
+    for l in bad {
+        let c = shell_code(l);
+        let refused = c.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS") || c.trim_start().starts_with("cd ");
+        assert!(refused, "not refused: {l}");
+    }
+    let good = "  (cd \"$eout\" && shasum -a 256 BUILD.txt > EMU-SHA256SUMS)";
+    assert!(!shell_code(good).replace("EMU-SHA256SUMS", "").contains("SHA256SUMS") && !shell_code(good).trim_start().starts_with("cd "));
+}
+
+#[test]
+fn spi1_and_spi2_come_up_only_after_the_kernel_clock_mux_reads_as_set_23df38ce_trial() {
+    // emu's trial of 23df38ce: the first SPI1 transfer (chain A's relay frame at the first PTT
+    // edge) panicked in the embassy driver's bring-up, which reads RCC's SPI123SEL (and PERSEL
+    // behind it) back and panics on a clock that is not running. Each owner checks the mux first
+    // (main.rs spi123_clock_ok: SPI123SEL per_ck, PERSEL HSI, as clock_config sets them) and
+    // refuses its first transfer otherwise, before any bring-up. Code only, comments cut
+    // (board_code), the check inside the function that brings SPI up (fw-m2's G1 on a0558f5b).
+    let main = board_code("app/src/main.rs");
+    let ok = fn_body(&main, "pub(crate)fnspi123_clock_ok()");
+    assert!(ok.contains("letok=sel==pac::rcc::vals::Saisel::PER&&per==pac::rcc::vals::Persel::HSI;"), "spi123_clock_ok checks both muxes");
+    assert!(fn_body(&main, "fnclock_config()").contains("c.rcc.mux.persel=mux::Persel::HSI;c.rcc.mux.spi123sel=mux::Saisel::PER;"), "clock_config sets what spi123_clock_ok checks");
+    const CHECK: &str = "ifmatches!(&*s,State::Kept(_))&&!crate::spi123_clock_ok(){returnfalse;}";
+    for (f, func) in [("app/src/spi1.rs", "pubfnshift_then("), ("app/src/pa_dac.rs", "fnwrite_word(")] {
+        let code = board_code(f);
+        assert_eq!(code.matches("Spi::new").count(), 1, "{f}: one bring-up, of any Spi::new form");
+        assert_eq!(code.matches("spi123_clock_ok()").count(), 1, "{f}: one check");
+        let body = fn_body(&code, func);
+        let check = body.find(CHECK).unwrap_or_else(|| panic!("{f}: no clock mux check in {func}"));
+        let up = body.find("Spi::new").unwrap_or_else(|| panic!("{f}: the bring-up is not in {func}"));
+        assert!(check < up, "{f}: the check comes before the bring-up");
+    }
+    // fw-m2's R1 on a0558f5b: RF_PATH_TEST's start gives PA11 its edge only after chain A's 0x00
+    // was shifted out; refused, no edge and no outputs.
+    let rf = board_code("app/src/rf_path.rs");
+    let new = fn_body(&rf, "pubfnnew()->Option<Self>");
+    assert!(new.starts_with("{if!crate::spi1::shift_then(0x00,||{}){returnNone;}safe::rf_path_chain_a_latch(true);"), "{new}");
+}
+
+#[test]
+fn the_crest_factors_per_sample_work_runs_outside_the_duc_fifos_critical_section_a3_4c_b11_7() {
+    // A3.4c's crest factor over every DUC sample (coordinator, on e0042a37): the per-sample power
+    // is taken when a packet arrives, before the FIFO's lock (interrupts enabled, so DRDY is not
+    // held off, B11.7); the FIFO's consume_into only adds each packet's stored max and sum.
+    let fifo = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/duc_fifo.rs")).unwrap());
+    let consume = fn_body(&fifo, "pubfnconsume_into(");
+    // The last non-zero sample comes from the packet's power too (fw-m2's C1-a): no scan.
+    for w in ["iq_power", "packet_power", "as_chunks", ".chunks(", "rposition"] {
+        assert!(!consume.contains(w), "consume_into works per sample: {w}");
+    }
+    let p2 = board_code("app/src/p2.rs");
+    assert!(p2.contains("letpower=g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));let_=duc(|f|f.push_with(p,now,power));"), "the board takes the power before the lock");
+    assert!(!p2.contains("f.push(p"), "no push that would take it inside the lock");
+    // fw-m2's C1-b: the window (fwd, its 100-bin walk) under a thread-mode lock, never a critical
+    // section, and walked only while keyed.
+    let tel = board_code("app/src/telemetry.rs");
+    assert!(tel.contains("staticFWD_WIN:embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex,"), "FWD_WIN behind a thread-mode lock");
+    let get = fn_body(&tel, "pubfnfwd_window<R>(");
+    assert!(get.contains("FWD_WIN.lock(") && !get.contains("free("), "{get}");
+    assert!(fn_body(&tel, "pubfnlimits_step(").contains("ifkeyed{w.window(now)}else{None}"), "the walk only while keyed");
+    // fw-m2's K1: the keyed edge before the reading and the window, in the same step.
+    let step = fn_body(&tel, "pubfnlimits_step(");
+    let (edge, walk) = (step.find("w.track_key(keyed,now);").expect("the edge in limits_step"), step.find("w.window(now)").unwrap());
+    assert!(edge < walk, "the edge before the window");
+}
+
+#[test]
+fn every_session_end_of_the_board_empties_the_duc_fifo_right_after_the_shared_end_t_a3_06() {
+    // T-A3-06 (A3.6 after every session end; B10.7: the DUC FIFO emptied at every session end and
+    // takeover; duc_fifo.rs a_session_end_empties_the_fifo_unkeyed_keyed_or_cw_keyed_t_a3_06):
+    // p2.rs ends a session by regmap::end_session in three places (the Ended event, which
+    // takeovers, watchdog ends, stops and link loss take; the update's start; an address change),
+    // and each of them calls duc(|f|f.unkey()) in the same block.
+    let p2 = board_code("app/src/p2.rs");
+    assert_eq!(p2.matches("regmap::end_session(").count(), 3, "three session ends");
+    const EMPTY: &str = "duc(|f|f.unkey());";
+    let ended = "Event::Ended{owner,reason}=>";
+    let at = p2.find(ended).expect("the Ended event's arm");
+    let arm = block_at(&p2, at + ended.len());
+    let update = fn_body(&p2, "pubfnenter_update(");
+    let address = fn_body(&p2, "pubfnaddress_changed(");
+    for (name, body) in [("Ended", arm), ("enter_update", update)] {
+        assert!(body.contains("regmap::end_session(") && body.contains(EMPTY), "{name}: {body}");
+    }
+    let session = block_at(address, address.find("ifletSome(owner)=self.session.address_changed()").expect("the session's end"));
+    assert!(session.find("regmap::end_session(").unwrap() < session.find(EMPTY).expect("address_changed empties it"), "{session}");
+    let end = arm.find("regmap::end_session(").unwrap();
+    assert!(arm[end..].contains(EMPTY), "the Ended arm empties it after the end");
+}
+
+#[test]
+fn the_radio_resets_itself_only_on_a_commanded_reset_or_the_stop_path_never_to_clear_a_fault_t_a3_15() {
+    // T-A3-15 (A3.5 "Clearing": the radio never resets itself to clear a fault; a fault clears by
+    // FAULT_CLEAR or, class 2, by a reset from outside). The only software reset is
+    // SCB::sys_reset; no code writes AIRCR otherwise. It is called in two places: main.rs's
+    // commanded_reset (the reason line, then the word), reached from safe_reset (a management
+    // command's reason, net.rs) and trial_limit (an unconfirmed trial, A1.8); and stop.rs, the
+    // unexpected stop of A3.6 (processor fault vectors and the panic handlers), which is no fault
+    // clear: its next start enters WDT_RESET_AT_START. No Reason is a fault.
+    let mut files = std::collections::BTreeSet::new();
+    let mut seen = 0;
+    for (f, code) in code_lines() {
+        seen += 1;
+        let low = code.to_ascii_lowercase();
+        assert!(!low.contains("aircr") && !low.contains("sysresetreq") && !low.contains("vectreset"), "{} writes AIRCR: {code}", f.display());
+        if code.contains("sys_reset") {
+            files.insert(f.strip_prefix(firmware_root()).unwrap().to_string_lossy().to_string());
+        }
+    }
+    assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+    assert_eq!(files.into_iter().collect::<Vec<_>>(), ["board/app/src/main.rs", "board/common/src/stop.rs"], "sys_reset only there");
+    // main.rs: once, in commanded_reset, which only safe_reset and trial_limit call.
+    let main_rs = board_code("app/src/main.rs");
+    assert_eq!(main_rs.matches("sys_reset").count(), 1);
+    assert!(fn_body(&main_rs, "fncommanded_reset(").ends_with("cortex_m::peripheral::SCB::sys_reset()}"));
+    assert_eq!(main_rs.matches("commanded_reset(").count(), 3, "the definition and two calls");
+    assert!(fn_body(&main_rs, "pubfnsafe_reset(").ends_with("commanded_reset(reason)}"));
+    assert!(fn_body(&main_rs, "pubfntrial_limit(").contains("commanded_reset(Reason::TrialUnconfirmed);"));
+    // safe_reset: only from net.rs's management paths (a reply's Later::Reset, its reset_wait, an
+    // abandoned update); commanded_reset nowhere else.
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("safe_reset(") {
+            assert!(path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/main.rs"), "{} calls safe_reset: {code}", f.display());
+        }
+        if code.contains("commanded_reset(") && !code.contains("set_commanded(") && !code.contains("clear_commanded(") && !code.contains("read_commanded(") {
+            assert!(path.ends_with("board/app/src/main.rs"), "{} calls commanded_reset: {code}", f.display());
+        }
+    }
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("safe_reset(").count(), 3);
+    assert_eq!(net.matches("crate::safe_reset(mgmt,reason);").count(), 2);
+    assert_eq!(net.matches("crate::safe_reset(mgmt,g7250_radio::mgmt::Reason::UpdateAbandoned);").count(), 1);
+    let write = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/mgmt/write.rs")).unwrap());
+    let reason = block_at(&write, write.find("pubenumReason").expect("the Reason enum"));
+    assert_eq!(reason, "{Restart,FactoryReset,Activated{slot:u8,version:u32},Rollback(super::Rollback),UpdateAbandoned,TrialUnconfirmed,}", "every reset reason is a command or the trial's end");
+    // stop.rs: in reset_now and finish, reached only from the fault vectors' entry and stop(),
+    // which only the panic handlers call.
+    let stop = board_code("common/src/stop.rs");
+    assert_eq!(stop.matches("sys_reset").count(), 2);
+    for f in ["fnreset_now(", "fnfinish("] {
+        assert!(fn_body(&stop, f).ends_with("cortex_m::peripheral::SCB::sys_reset()}"), "{f}");
+    }
+    assert_eq!((stop.matches("reset_now();").count(), stop.matches("finish(format_args!(").count()), (2, 2));
+    let entry = fn_body(&stop, "fnfault_entry(");
+    let own = fn_body(&stop, "pubfnstop(");
+    for body in [entry, own] {
+        assert!(body.contains("reset_now();") && body.contains("finish(format_args!(\"restart:"), "{body}");
+    }
+    let mut stops = 0;
+    for (f, code) in code_lines() {
+        if code.contains("stop::stop(") {
+            stops += 1;
+            let file = f.strip_prefix(firmware_root().join("board")).unwrap().to_string_lossy().to_string();
+            let c = board_code(&file);
+            assert_eq!(c.matches("stop::stop(").count(), c.matches("g7250_board::stop::stop(\"panic\")").count(), "{file}: only the panic handler");
+        }
+    }
+    assert_eq!(stops, 3, "the panic handlers of the app, the boot stage and f1");
+}
+
+#[test]
+fn the_local_ptt_and_key_inputs_ph6_ph3_ph4_are_never_read_nor_configured_t_a3_58() {
+    // T-A3-58 (A3.7; decision 0030; [HIS] HIS 85): v1.0 keys nothing from the local PTT input PH6
+    // and the KEY contacts PH3, PH4. No code names them as pins; the safe-state table lists them
+    // only as left untouched (so no code configures them); no EXTI line of theirs (3, 4, 6) is
+    // named; the GPIO input register is read only by the FPGA bus (GPIOE) and the TX path check
+    // over its six pins, none on port H 3, 4, 6; the one EXTI input is the CH394's INT# on PC13.
+    let mut seen = 0;
+    for (f, code) in code_lines() {
+        seen += 1;
+        let path = f.to_string_lossy();
+        for tok in code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            let t = tok.to_ascii_uppercase();
+            assert!(!["PH3", "PH4", "PH6", "EXTI3", "EXTI4", "EXTI6", "EXTI9_5"].contains(&t.as_str()), "{} names {tok}: {code}", f.display());
+        }
+        for w in ["is_high(", "is_low(", "Input::new(", "Flex::new("] {
+            assert!(!code.contains(w) || code.contains("ExtiInput::new("), "{} reads a pin through embassy: {code}", f.display());
+        }
+        if code.contains("ExtiInput::new(") {
+            assert!(path.ends_with("board/app/src/net.rs") && code.contains("ExtiInput::new(pins.int, pins.int_exti,"), "{}: {code}", f.display());
+        }
+        if code.contains(".idr()") {
+            assert!(path.ends_with("board/app/src/fpga.rs") || path.ends_with("board/common/src/safe.rs"), "{} reads a GPIO input register: {code}", f.display());
+        }
+        let squeezed: String = code.split_whitespace().collect();
+        for pin in ["(H,3", "(H,4", "(H,6"] {
+            if squeezed.contains(pin) {
+                assert!(path.ends_with("crates/safety/src/safe_state.rs"), "{} names {pin}): {code}", f.display());
+            }
+        }
+    }
+    assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+    // Configuration too (fw-m2's G1 on 83c910a8): outside the vendored HAL, port H's registers
+    // are named only by the safe state (safe.rs's port map, safe_state.rs's table), an EXTI
+    // source is selected only by fpga.rs (set_exti), and an EXTI line is set only for DRDY.
+    let (mut gpioh, mut exti_sel, mut lines) = (0, 0, 0);
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.contains("board/vendor/") {
+            continue;
+        }
+        let squeezed: String = code.split_whitespace().collect();
+        if squeezed.contains("GPIOH") || squeezed.contains("Port::H") {
+            gpioh += 1;
+            assert!(path.ends_with("board/common/src/safe.rs") || path.ends_with("crates/safety/src/safe_state.rs"), "{} names port H's registers: {code}", f.display());
+        }
+        if squeezed.contains("set_exti(") {
+            exti_sel += 1;
+            assert!(path.ends_with("board/app/src/fpga.rs"), "{} selects an EXTI source: {code}", f.display());
+        }
+        for (i, _) in squeezed.match_indices("set_line(") {
+            lines += 1;
+            assert!(squeezed[i..].starts_with("set_line(DRDY,"), "{} sets an EXTI line other than DRDY: {code}", f.display());
+        }
+    }
+    assert!(gpioh >= 1 && exti_sel >= 1 && lines >= 1, "controls: the safe state's port H, fpga.rs's EXTI ({gpioh}, {exti_sel}, {lines})");
+    let main_rs = board_code("app/src/main.rs");
+    assert!(main_rs.contains("int:p.PC13,int_exti:p.EXTI13"), "the CH394's INT# on PC13");
+    // The table: the three only as LeaveUntouched (the tests below its cfg(test) may name them).
+    let safe_state = std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap();
+    let table = &safe_state[..safe_state.find("#[cfg(test)]").expect("the tests")];
+    let mut rules = 0;
+    for line in table.lines().map(|l| l.split("//").next().unwrap()) {
+        let squeezed: String = line.split_whitespace().collect();
+        if ["(H,3", "(H,4", "(H,6"].iter().any(|p| squeezed.contains(p)) {
+            rules += 1;
+            assert!(squeezed.starts_with("r(H,") && squeezed.contains(",LeaveUntouched,"), "only left untouched: {line}");
+        }
+    }
+    assert_eq!(rules, 3, "PH6, PH3, PH4 each listed once");
+    let tx_path = table.lines().find(|l| l.contains("pub const TX_PATH_PINS")).expect("TX_PATH_PINS");
+    let squeezed: String = tx_path.split_whitespace().collect();
+    assert!(!["(H,3", "(H,4", "(H,6"].iter().any(|p| squeezed.contains(p)), "not judged by the TX path check: {tx_path}");
+    // safe.rs reads the input register once, in the TX path check, over txpath::PINS.
+    let safe = board_code("common/src/safe.rs");
+    assert_eq!(safe.matches(".idr()").count(), 1);
+    assert!(fn_body(&safe, "pubfntx_path_mismatch(").contains("for(port,pin,high)inPINS{"));
+    assert!(fn_body(&safe, "pubfntx_path_mismatch(").contains(".idr()"));
+    // fpga.rs: GPIOE only (its EXTI: line DRDY, 10).
+    let fpga = board_code("app/src/fpga.rs");
+    assert!(fpga.contains("constDRDY:usize=10;"));
+    for (i, _) in fpga.match_indices("set_line(") {
+        assert!(fpga[i..].starts_with("set_line(DRDY,"), "fpga.rs's EXTI line is DRDY's");
+    }
+    for (i, _) in fpga.match_indices(".idr()") {
+        let before = &fpga[..i];
+        assert!(before.ends_with("pac::GPIOE") || (before.ends_with("*b=g") && fn_body(&fpga, "pubfnread(").contains("letg=pac::GPIOE;")), "fpga.rs reads GPIOE only");
+    }
+}
+
+#[test]
+fn the_boot_stage_s_supply_fault_only_prints_reasserts_and_refreshes_before_any_flash_or_network_t_a3_59() {
+    // T-A3-59 (A3.5a; 0040): on a supply mismatch or time-out the boot stage stays in
+    // supply_fault: the line of A3.5a once per second (console::write_bytes, ten 100 ms waits),
+    // the safe state reasserted (CH394 RST# PB5 held low by its rule, never released here) and
+    // the watchdog refreshed; nothing else is called and it never returns. It is entered before
+    // the watchdog start, the store, the raw flash and the jump; the boot stage has no network.
+    let boot = board_code("boot/src/main.rs");
+    let body = fn_body(&boot, "fnsupply_fault(o:g7250_safety::supply::Outcome)->!");
+    let mut calls = Vec::new();
+    for (i, _) in body.match_indices('(') {
+        let name: String = body[..i].chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect();
+        if !name.is_empty() {
+            calls.push(name);
+        }
+    }
+    assert_eq!(calls, ["g7250_safety::supply::fault_line", "unwrap_or", "console::write_bytes", "console::wait_100ms", "safe::reassert", "wdg::refresh"], "{body}");
+    assert!(body.contains("loop{console::write_bytes(&line[..n]);for_in0..10{console::wait_100ms();safe::reassert();wdg::refresh();}}"), "once per second, forever: {body}");
+    assert!(!body.contains("return") && !body.contains("break"), "never leaves");
+    let main = fn_body(&boot, "fnmain()");
+    let fault = main.find("o=>supply_fault(o),").expect("the supply's fault");
+    for later in ["wdg::start();", "RawFlash::new(", "Store::open(", "jump(", "boot_check_handover("] {
+        let at = main.find(later).unwrap_or_else(|| panic!("{later} in main"));
+        assert!(fault < at, "{later} after the supply check");
+    }
+    let low = boot.to_ascii_lowercase();
+    for w in ["ch394", "spi6", "udp", "net::", "pb5"] {
+        assert!(!low.contains(w), "the boot stage names {w}");
+    }
+    let rules = std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap();
+    assert!(rules.contains("r(B, 5, DriveLow, \"CH394 RST# held"), "RST# low by the safe state");
+}
+
+#[test]
+fn no_key_and_no_fpga_transmit_enable_while_rf_off_is_owed_and_an_arm_reads_the_fault_t_a3_80() {
+    // T-A3-80 (e), (g) (A3.9a item 1c; A3.5): while RF off is owed (the fixture makes it fail),
+    // BoardRf::key refuses first, before any key step; the FPGA's transmit enable has one path,
+    // fpga_step(TxEnable) in key_step (a no-op in the emu-keys build), reached only from the key
+    // run BoardRf::key starts; RF off's own retry writes key_frame(false) only. The failure enters
+    // INTERNAL_ERROR (rf-off), and the arm context reads the fault (regmap.rs
+    // after_internal_error_every_arm_is_refused_in_fault_and_fault_clear_cannot_lift_it_t_a3_80).
+    let main_rs = board_code("app/src/main.rs");
+    let key = fn_body(&main_rs, "fnkey(&mutself,permit:&KeyPermit<'_>)->bool");
+    assert!(key.starts_with("{ifunkey_run(|u|u.pending()||u.rf_off_owed()){returnfalse;}"), "the refusal comes first: {key}");
+    let start = "run.start(&g7250_safety::keyseq::IN_FORCE,timing.as_ref(),&mutBoardSequence,";
+    assert_eq!(main_rs.matches(start).count(), 1, "one key run start");
+    assert!(key.contains(start));
+    assert_eq!(main_rs.matches("&mutBoardSequence").count(), 3, "the key run, the unkey run's start and its poll");
+    assert!(main_rs.contains("u.start(&mutBoardSequence,") && main_rs.contains("u.poll(&mutBoardSequence,"));
+    assert_eq!(main_rs.matches("fpga_step(FpgaStep::TxEnable)").count(), 1);
+    assert!(fn_body(&main_rs, "fnkey_step(").contains("fpga_step(FpgaStep::TxEnable)"));
+    assert!(fn_body(&main_rs, "fnfpga_step(").contains("FpgaStep::TxEnable=>rx::key_frame(true),"));
+    // (A string of main.rs names rx::key_frame(false) as well: the count is of true only.)
+    assert_eq!(main_rs.matches("rx::key_frame(true)").count(), 1, "one transmit-enable write");
+    assert!(fn_body(&main_rs, "fnrf_off(&mutself)->bool").contains("rx::key_frame(false)"));
+    // Every call of rx's key_frame (a whole-token `key_frame(` that is no method and no other
+    // definition) is main.rs's `rx::key_frame(`.
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        for (i, _) in code.match_indices("key_frame(") {
+            let before = &code[..i];
+            if before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.') || before.trim_end().ends_with("fn") {
+                continue;
+            }
+            assert!(path.ends_with("board/app/src/main.rs") && before.ends_with("rx::"), "{} calls key_frame: {code}", f.display());
+        }
+    }
+    let unkey = fn_body(&main_rs, "fnunkey(&mutself)");
+    assert!(unkey.contains("fault::raise_internal(g7250_safety::fault::internal::RF_OFF);"), "the failure enters INTERNAL_ERROR");
+    let p2 = board_code("app/src/p2.rs");
+    assert!(fn_body(&p2, "fnarm_ctx(").contains("in_fault:self.regs.faults.active(),"), "the arm reads the fault");
 }

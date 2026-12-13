@@ -37,6 +37,98 @@ pub fn held_value<'a>(entries: &'a [u8], id: &str, build_p_rf_3: Option<&[u8]>) 
     entry_held(id.as_bytes(), v, values::set_value_encoded, build_p_rf_3).then_some(v)
 }
 
+/// The forward-power row of Table A3-2 (A3.4c; Table A3-3): the detector kind of the stored set's
+/// held P-SEN-1 (unit value), with this build's P_ssb_mean (P-PWR-2) and PEP margin (P-PWR-3),
+/// board values (0094 (b)). `None` while any is missing: in a release every board value is pending,
+/// so the row waits; the emulator keying build holds simulated ones.
+pub fn fwd_limits_of_set(set: &[u8]) -> Option<g7250_safety::limits::FwdLimits> {
+    fwd_limits_with(set, values::BUILD_P_PWR_2, values::BUILD_P_PWR_3)
+}
+
+/// [`fwd_limits_of_set`] against given build values (host tests).
+pub fn fwd_limits_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pwr_3: Option<&[u8]>) -> Option<g7250_safety::limits::FwdLimits> {
+    let detector = p_sen_1_of_set(set)?.detector;
+    let p2 = PPwr2::decode(build_p_pwr_2?).ok()?;
+    let p3 = build_p_pwr_3?;
+    p4::p_pwr_3(p3).ok()?;
+    Some(g7250_safety::limits::FwdLimits { detector, p_ssb_mean_mw: p2.p_ssb_mean_mw, pep_margin_permille: u16::from_be_bytes([p3[0], p3[1]]) as u32 })
+}
+
+/// The rows of Table A3-2 that the stored set and this build give (the board hands them to
+/// KeyPath::set_calibrated_rows at start and after every calibration write): SWR, PA temperature
+/// and supply from the build's P-PWR-2 (a board value, 0094 (b); 0095's encoding), the
+/// forward-power row ([`fwd_limits_of_set`]) and "RF while not keyed" ([`rf_not_keyed_of_set`]);
+/// without P-PWR-2 the supply row on its starting values, and the current row's built-in 23 A
+/// (Table A3-2). Other rows without their values stay pending. A row acts only on readings, which
+/// need the sensor's law from the set (P-SEN-1, P-SEN-6).
+pub fn calibrated_rows_of_set(set: &[u8]) -> g7250_safety::limits::Thresholds {
+    calibrated_rows_with(set, values::BUILD_P_PWR_2, values::BUILD_P_PWR_3)
+}
+
+/// [`calibrated_rows_of_set`] against given build values (host tests).
+pub fn calibrated_rows_with(set: &[u8], build_p_pwr_2: Option<&[u8]>, build_p_pwr_3: Option<&[u8]>) -> g7250_safety::limits::Thresholds {
+    let from_p2 = build_p_pwr_2.and_then(|v| PPwr2::decode(v).ok()).map(|p| p.thresholds(None)).unwrap_or(g7250_safety::limits::Thresholds::PENDING);
+    g7250_safety::limits::Thresholds {
+        swr: from_p2.swr,
+        pa_temp: from_p2.pa_temp,
+        // Without P-PWR-2 the supply row runs on its starting values (Annex P, Table A3-2).
+        supply: from_p2.supply.or(Some(g7250_safety::limits::SUPPLY_STARTING)),
+        // Built in: no P value carries it (Table A3-2, final HIS-12).
+        current_ma: Some(g7250_safety::limits::CURRENT_MAX_MA),
+        // The plausibility row from the build's P-SEN-2 (a board value; 0137): pending without it.
+        sensors: values::BUILD_P_SEN_2.and_then(|v| p_sen_2(v).ok()).and_then(|t| plausibility_of(&t)),
+        fwd: fwd_limits_with(set, build_p_pwr_2, build_p_pwr_3),
+        rf_not_keyed: rf_not_keyed_of_set(set),
+        // The PA temperature filter's time constant from the build's P-SEN-4 (u32 ms; A3.4a).
+        pa_temp_tau_ms: values::BUILD_P_SEN_4.filter(|v| p4::p_sen_4(v).is_ok()).map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]])),
+    }
+}
+
+/// S2 (1000 × SWR) and T3 (m°C) of this build's P-PWR-2 (a board value, 0094 (b)): with them
+/// `LIMIT_SWR`, `LIMIT_PA_TEMP` and C-3 tags 9 and 10 work as the other limits (T-A3-03, 0074);
+/// `None` while the build holds no valid P-PWR-2 (every release today).
+pub fn build_s2_t3() -> Option<(u32, i32)> {
+    values::BUILD_P_PWR_2.and_then(|v| PPwr2::decode(v).ok()).map(|p| (p.s2_x1000, p.t_mc[2]))
+}
+
+/// P-PWR-1's sets are one per `tx_band` entry, as the key path's transmit ranges are.
+const _: () = assert!(crate::record::TX_BANDS.len() == g7250_safety::keypath::TX_RANGES.len());
+
+/// The drive maps of P-PWR-1 in a stored set, one per `tx_band` entry (0085: the cap at the key
+/// for the band in use): a value of one set gives every band that map, one of a set per band
+/// gives each its own. `None` if there is no set, it does not parse or it holds no valid P-PWR-1
+/// (held at this start, 0120). A P-PWR-1 whose power falls with rising drive does not decode
+/// (0136 (a): 48 at the write, not held at start), so it gives no maps at all; DriveMap::new's own
+/// refusal (a band without a map, cap 0) stays as the defence (0136 item 4).
+pub fn drive_maps_of_set(set: &[u8]) -> Option<[Option<g7250_safety::drive::DriveMap>; crate::record::TX_BANDS.len()]> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    drive_maps(held_value(h.entries, "P-PWR-1", values::BUILD_P_RF_3)?)
+}
+
+/// [`drive_maps_of_set`] from P-PWR-1's value (Table P-1: n, then per set k and k points of drive
+/// u8 and forward power u32 mW); `None` if it does not decode.
+pub fn drive_maps(v: &[u8]) -> Option<[Option<g7250_safety::drive::DriveMap>; crate::record::TX_BANDS.len()]> {
+    p4::p_pwr_1(v).ok()?;
+    let (&n, mut rest) = v.split_first()?;
+    let mut maps = [None; crate::record::TX_BANDS.len()];
+    for i in 0..n as usize {
+        let (&k, r) = rest.split_first()?;
+        let (pts, r) = r.split_at(5 * k as usize);
+        rest = r;
+        let mut points = [(0u8, 0u32); g7250_safety::drive::MAX_POINTS];
+        for (p, c) in points.iter_mut().zip(pts.chunks(5)) {
+            *p = (c[0], u32::from_be_bytes([c[1], c[2], c[3], c[4]]));
+        }
+        let map = g7250_safety::drive::DriveMap::new(&points[..k as usize]).ok();
+        if n == 1 {
+            maps = [map; crate::record::TX_BANDS.len()];
+        } else {
+            maps[i] = map;
+        }
+    }
+    Some(maps)
+}
+
 /// The record fields of P-SEN-1 in a stored set as `SET_CALIBRATION` gave it (0095:
 /// a valid P-SEN-1 fills `cal_info`, `cal_supply_c`, `cal_power` and `coupler`, from the next
 /// session, A1.12 item 3); `None` if there is no set, it does not parse, or it holds no valid
@@ -111,7 +203,7 @@ pub struct RecordCal {
     pub coupler: u32,
 }
 
-fn be32(v: &[u8], at: usize) -> u32 {
+const fn be32(v: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]])
 }
 
@@ -224,33 +316,38 @@ pub const T_MAX_MC: i32 = 200_000;
 
 impl PPwr2 {
     /// Decode and check a P-PWR-2 value (Table P-1 (formerly P-3)): 60 bytes and the order rules.
-    pub fn decode(v: &[u8]) -> Result<Self, Bad> {
+    /// A const fn, so the record's 50 MHz entry is computed from a decoded value only (fw-m2's
+    /// N1 on a7fec969: a 60-byte value that does not decode gives no P50).
+    pub const fn decode(v: &[u8]) -> Result<Self, Bad> {
         if v.len() != 60 {
             return Err(Bad);
         }
-        let u = |i: usize| be32(v, i);
-        let t = |i: usize| be32(v, i) as i32;
         let p = PPwr2 {
-            s1_x1000: u(0),
-            s2_x1000: u(4),
-            p_min_mw: u(8),
-            t_mc: [t(12), t(16), t(20), t(24)],
-            hyst_mc: u(28),
-            uv_unkey_mv: u(32),
-            uv_reduce_mv: u(36),
-            ov_mv: u(40),
-            p_swr_mw: u(44),
-            p_temp_mw: u(48),
-            p_ssb_mean_mw: u(52),
-            max_50mhz_mw: u(56),
+            s1_x1000: be32(v, 0),
+            s2_x1000: be32(v, 4),
+            p_min_mw: be32(v, 8),
+            t_mc: [be32(v, 12) as i32, be32(v, 16) as i32, be32(v, 20) as i32, be32(v, 24) as i32],
+            hyst_mc: be32(v, 28),
+            uv_unkey_mv: be32(v, 32),
+            uv_reduce_mv: be32(v, 36),
+            ov_mv: be32(v, 40),
+            p_swr_mw: be32(v, 44),
+            p_temp_mw: be32(v, 48),
+            p_ssb_mean_mw: be32(v, 52),
+            max_50mhz_mw: be32(v, 56),
         };
         let [t1, t2, t3, t4] = p.t_mc;
         // Plausible temperatures, and a hysteresis below the smallest step (T2 - T1), so that no
         // threshold minus the hysteresis can overflow (fw review L5).
-        let plausible = |t: i32| (T_MIN_MC..=T_MAX_MC).contains(&t);
+        const fn plausible(t: i32) -> bool {
+            t >= T_MIN_MC && t <= T_MAX_MC
+        }
         let ok = p.s1_x1000 > 1000
             && p.s2_x1000 > p.s1_x1000
-            && p.t_mc.iter().all(|&t| plausible(t))
+            && plausible(t1)
+            && plausible(t2)
+            && plausible(t3)
+            && plausible(t4)
             && t2 > t1
             && t3 > t2
             && t4 > t3
@@ -356,7 +453,9 @@ pub mod p4 {
     }
 
     /// P-PWR-1: n (u8); per set: point count k (u8, 2-32), then k points of drive (u8, 0-255,
-    /// increasing) and forward power (u32, mW, PEP).
+    /// increasing) and forward power (u32, mW, PEP), the power not falling from one point to the
+    /// next within a set (0136 (a): a flat top allowed; a falling one does not decode, so
+    /// `SET_CALIBRATION` answers 48 and a stored one is not held at start).
     pub fn p_pwr_1(v: &[u8]) -> Result<(), Bad> {
         let (&n, mut rest) = v.split_first().ok_or(Bad)?;
         for _ in 0..set_count(n)? {
@@ -365,7 +464,8 @@ pub mod p4 {
                 return Err(Bad);
             }
             let (pts, r) = r.split_at(5 * k as usize);
-            if pts.chunks(5).zip(pts.chunks(5).skip(1)).any(|(a, b)| b[0] <= a[0]) {
+            let mw = |c: &[u8]| u32::from_be_bytes([c[1], c[2], c[3], c[4]]);
+            if pts.chunks(5).zip(pts.chunks(5).skip(1)).any(|(a, b)| b[0] <= a[0] || mw(b) < mw(a)) {
                 return Err(Bad);
             }
             rest = r;
@@ -395,21 +495,27 @@ pub mod p4 {
         Ok([u16::from_be_bytes([v[0], v[1]]), u16::from_be_bytes([v[2], v[3]]), u16::from_be_bytes([v[4], v[5]])])
     }
 
+    /// P-SEN-2's entry per sensor, bytes (Table P-4; 0137).
+    pub const P_SEN_2_ENTRY: usize = 18;
+
     /// P-SEN-2: count (u8); per sensor: kind and index (u8, u8, as 0098), read period (u32, µs),
-    /// response time (u32, µs), detection time of missing, stuck or out of range (u32, ms). The
-    /// count at least 1; each kind and index pair at most once; the three times above 0
-    /// (f181048). The kinds themselves are 0098's to check.
+    /// response time (u32, µs), detection time of missing, stuck or out of range (u32, ms), the
+    /// plausible range of raw words low and high (u16, u16; 0137). The count at least 1; each
+    /// kind and index pair at most once; the three times above 0 (f181048); low below high (0137:
+    /// else 48). The kinds themselves are 0098's to check.
     pub fn p_sen_2(v: &[u8]) -> Result<(), Bad> {
         let (&n, rest) = v.split_first().ok_or(Bad)?;
         let n = n as usize;
         if n == 0 {
             return Err(Bad);
         }
-        len(rest, 14 * n)?;
-        let id = |i: usize| (rest[14 * i], rest[14 * i + 1]);
+        len(rest, P_SEN_2_ENTRY * n)?;
+        let id = |i: usize| (rest[P_SEN_2_ENTRY * i], rest[P_SEN_2_ENTRY * i + 1]);
+        let u16_at = |o: usize| u16::from_be_bytes([rest[o], rest[o + 1]]);
         for i in 0..n {
-            let times = [2, 6, 10].map(|o| u32_at(rest, 14 * i + o));
-            if (0..i).any(|j| id(j) == id(i)) || times.contains(&0) {
+            let e = P_SEN_2_ENTRY * i;
+            let times = [2, 6, 10].map(|o| u32_at(rest, e + o));
+            if (0..i).any(|j| id(j) == id(i)) || times.contains(&0) || u16_at(e + 14) >= u16_at(e + 16) {
                 return Err(Bad);
             }
         }
@@ -518,6 +624,9 @@ pub struct SensorTiming {
     pub read_period_us: u32,
     pub response_us: u32,
     pub detect_ms: u32,
+    /// The plausible range of raw words (0137).
+    pub low: u16,
+    pub high: u16,
 }
 
 /// P-SEN-2 decoded (a board value under 0094 (b), built in): every sensor's timing, at most 16;
@@ -526,16 +635,18 @@ pub fn p_sen_2(v: &[u8]) -> Result<heapless::Vec<SensorTiming, 16>, Bad> {
     p4::p_sen_2(v)?;
     let be = |a: &[u8]| u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
     let mut out = heapless::Vec::new();
-    for e in v[1..].as_chunks::<14>().0 {
-        out.push(SensorTiming { kind: e[0], index: e[1], read_period_us: be(&e[2..]), response_us: be(&e[6..]), detect_ms: be(&e[10..]) }).map_err(|_| Bad)?;
+    for e in v[1..].as_chunks::<{ p4::P_SEN_2_ENTRY }>().0 {
+        let w = |o: usize| u16::from_be_bytes([e[o], e[o + 1]]);
+        out.push(SensorTiming { kind: e[0], index: e[1], read_period_us: be(&e[2..]), response_us: be(&e[6..]), detect_ms: be(&e[10..]), low: w(14), high: w(16) }).map_err(|_| Bad)?;
     }
     Ok(out)
 }
 
-/// The detection times the plausibility row takes from P-SEN-2 (limits::Plausibility::detect_ms):
-/// forward power, reflected power, PA temperature 0, supply voltage, PA current (0098's kinds 0,
-/// 1, 2, 3, 5 at index 0); a sensor P-SEN-2 does not list is `None`.
-pub fn detect_ms_of(timings: &[SensorTiming]) -> [Option<u64>; 5] {
+/// The plausibility row of P-SEN-2's sensors (limits::Plausibility, Table A3-2; 0137): forward
+/// power, reflected power, PA temperature 0, supply voltage, PA current (0098's kinds 0, 1, 2, 3, 5
+/// at index 0), each its detection time and raw range; a sensor P-SEN-2 does not list is `None`
+/// (not judged). `None` when it lists none of them.
+pub fn plausibility_of(timings: &[SensorTiming]) -> Option<g7250_safety::limits::Plausibility> {
     use g7250_proto::mgmt::payload::sensor_kind as k;
     let slot = |kind| match kind {
         k::FWD_POWER => Some(0),
@@ -545,13 +656,13 @@ pub fn detect_ms_of(timings: &[SensorTiming]) -> [Option<u64>; 5] {
         k::PA_CURRENT => Some(4),
         _ => None,
     };
-    let mut out = [None; 5];
+    let mut sensors = [None; 5];
     for t in timings.iter().filter(|t| t.index == 0) {
         if let Some(i) = slot(t.kind) {
-            out[i] = Some(t.detect_ms as u64);
+            sensors[i] = Some(g7250_safety::limits::SensorCheck { detect_ms: t.detect_ms as u64, low: t.low, high: t.high });
         }
     }
-    out
+    sensors.iter().any(Option::is_some).then_some(g7250_safety::limits::Plausibility { sensors })
 }
 
 /// P-SEN-3 decoded (Table P-1, formerly P-4): the "RF while not keyed" row (Table A3-2, A3.9a
@@ -654,6 +765,15 @@ pub mod values {
         )
     }
 
+    /// The first parameter of the freeze rule not held, judged as [`tx_bit_4_judged`] judges it:
+    /// `None` exactly when that is true.
+    pub fn first_missing_judged(set_entries: &[u8], encoded: impl Fn(&str) -> bool, build_holds: impl Fn(&str) -> bool) -> Option<&'static str> {
+        g7250_safety::freeze::first_missing_by(
+            |id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some_and(|v| super::entry_held(id.as_bytes(), v, &encoded, BUILD_P_RF_3)),
+            build_holds,
+        )
+    }
+
     /// Host tests of the mechanism: the build's side by name, and every unit value counted as
     /// it will be once each has an encoding.
     pub fn tx_bit_4_with(set_entries: &[u8], build: &[&str]) -> bool {
@@ -710,30 +830,109 @@ pub mod values {
     /// P-PWR-2 of this build (0094 (b) item 3, 0095's encoding of Table P-1 (formerly P-3)): the bytes Table P-1
     /// fixes by a spec change, decoded with [`super::PPwr2::decode`] as the reference model does;
     /// `None` until the measurements (LIMIT_SWR and LIMIT_PA_TEMP read 0 until then, item 5).
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_PWR_2: Option<&[u8]> = None;
 
     /// P-SEN-2 and P-SEN-3 of this build (board values, 0094 (b); Table P-1's encodings, decoded by
     /// super::p_sen_2 and super::p_sen_3): `None` until measured, so the plausibility row and
     /// "RF while not keyed" have no values (Annex P pending; TX stays disabled).
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_SEN_2: Option<&[u8]> = None;
 
     /// P-TIM-2 of this build (a board value, 0094 (b) item 3; Table P-1's encoding, checked by
     /// `super::p4::p_tim_2`): the DUC FIFO capacity and the underrun time. `None` until measured
     /// (HIS-18), so no calibration has an underrun time and none is complete.
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_TIM_2: Option<&[u8]> = None;
     pub const BUILD_P_SEN_3: Option<&[u8]> = None;
 
     /// The other board values of the freeze rule with an encoding in Table P-1 (0106), in the
     /// build once a spec change fixes them (0094 (b) item 3): `None` until measured.
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_RF_3: Option<&[u8]> = None;
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_PWR_3: Option<&[u8]> = None;
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_PWR_4: Option<&[u8]> = None;
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_SEN_4: Option<&[u8]> = None;
     /// P-ATU-1 of this build (0122 (b), a board value): `None` until HIS-08's latch meanings are
     /// confirmed and fixed in Table P-1, so the ATU stays bypassed, its latches unwritten,
     /// `ATU_STATE` 5 and TX locked (0032).
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_ATU_1: Option<&[u8]> = None;
+    #[cfg(not(feature = "emu-keys"))]
     pub const BUILD_P_TIM_1: Option<&[u8]> = None;
+
+    /// The emulator keying build (0129 (a)): the board values SIMULATED, the reference model's
+    /// (tb/v1.1 7e7ea26, product/refmodel/src/encodings.rs `simulated`, byte for byte, so the bench
+    /// and this build agree; coordinator, 10 Dec). Placeholders that only decode and stay inside
+    /// every rule; none is a unit's value and none comes from the HIS. Never a release or a
+    /// measurement build (crates/safety/src/lib.rs).
+    #[cfg(feature = "emu-keys")]
+    mod simulated {
+        const fn be(x: u32) -> [u8; 4] {
+            x.to_be_bytes()
+        }
+        const fn p_pwr_2() -> [u8; 60] {
+            // S1 2.0, S2 3.0, P_min 1 W; T1-T4 50, 60, 70, 80 degC, hysteresis 5 degC; supply UNKEY
+            // 10.5 V, REDUCE 11.73 V, over-voltage 15.87 V; P_swr = P_temp 50 W; P_ssb_mean 25 W;
+            // 50 MHz 90 W (encodings.rs, "P-PWR-2").
+            let v = [2000u32, 3000, 1000, 50_000, 60_000, 70_000, 80_000, 5_000, 10_500, 11_730, 15_870, 50_000, 50_000, 25_000, 90_000];
+            let mut out = [0u8; 60];
+            let mut i = 0;
+            while i < 15 {
+                let b = be(v[i]);
+                out[4 * i] = b[0];
+                out[4 * i + 1] = b[1];
+                out[4 * i + 2] = b[2];
+                out[4 * i + 3] = b[3];
+                i += 1;
+            }
+            out
+        }
+        pub const P_PWR_2: [u8; 60] = p_pwr_2();
+        /// Guard time (mode 1), t_rf_off 30 ms.
+        pub const P_RF_3: [u8; 9] = [1, 0, 0, 0, 0, 0, 0, 0x75, 0x30];
+        /// 5.0 % margin.
+        pub const P_PWR_3: [u8; 2] = [0, 50];
+        /// Flag 0, time 0.
+        pub const P_PWR_4: [u8; 5] = [0, 0, 0, 0, 0];
+        /// One sensor (kind 2 PA temperature, index 0): 1000 us, 2000 us, 5 ms.
+        // tb's simulated P-SEN-2 (coordinator, 12 Dec; Table P-4 per 7182a8db), byte for byte:
+        // PA temperature 0, read 1 ms, response 2 ms, detection 600 s, raw range 0 to 4000 (4000
+        // is 150 degC in tb's model, so 4001 to 4095 is out of range). The 600 s keeps the
+        // emulator's steady temperature from being judged stuck within a row.
+        pub const P_SEN_2: [u8; 19] = [0x01, 0x02, 0x00, 0x00, 0x00, 0x03, 0xe8, 0x00, 0x00, 0x07, 0xd0, 0x00, 0x09, 0x27, 0xc0, 0x00, 0x00, 0x0f, 0xa0];
+        /// Temperature filter 5 s.
+        pub const P_SEN_4: [u8; 4] = [0, 0, 0x13, 0x88];
+        /// DUC-to-coupler delay 10 ns.
+        pub const P_TIM_1: [u8; 4] = [0, 0, 0, 10];
+        /// FIFO 9600 samples; underrun 75 ms.
+        pub const P_TIM_2: [u8; 8] = [0, 0, 0x25, 0x80, 0, 0x01, 0x24, 0xF8];
+        /// P-ATU-1 has no encoding (0122 (b)); the model's tune power 10 W and tune time 11 s, as
+        /// two u32, held so the build carries a value (the ATU's latches stay unwritten:
+        /// BoardRf::atu_step fails every cycle).
+        pub const P_ATU_1: [u8; 8] = [0, 0, 0x27, 0x10, 0, 0, 0, 11];
+    }
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_PWR_2: Option<&[u8]> = Some(&simulated::P_PWR_2);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_SEN_2: Option<&[u8]> = Some(&simulated::P_SEN_2);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_TIM_2: Option<&[u8]> = Some(&simulated::P_TIM_2);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_RF_3: Option<&[u8]> = Some(&simulated::P_RF_3);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_PWR_3: Option<&[u8]> = Some(&simulated::P_PWR_3);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_PWR_4: Option<&[u8]> = Some(&simulated::P_PWR_4);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_SEN_4: Option<&[u8]> = Some(&simulated::P_SEN_4);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_ATU_1: Option<&[u8]> = Some(&simulated::P_ATU_1);
+    #[cfg(feature = "emu-keys")]
+    pub const BUILD_P_TIM_1: Option<&[u8]> = Some(&simulated::P_TIM_1);
 }
 
 /// The safety core's [`g7250_safety::tx::Measured`] from a stored set as `SET_CALIBRATION` gave
@@ -743,6 +942,16 @@ pub mod values {
 /// part of the rule, so it is `NONE` whatever the set holds.
 pub fn measured_of_set(set: &[u8]) -> g7250_safety::tx::Measured {
     measured_by(set, values::build_holds, values::BUILD_P_TIM_2)
+}
+
+/// The first parameter of the freeze rule that the stored set `set` (as [`measured_of_set`] takes
+/// it) and this build leave unheld, `None` when record `tx` bit 4 is 1: for the emulator keying
+/// build's log line (0129 (a): the build holds the board values, the unit values come only from a
+/// stored set, which the bench writes with `SET_CALIBRATION`). An empty or unparsable set holds
+/// no unit value.
+pub fn tx_first_missing(set: &[u8]) -> Option<&'static str> {
+    let entries = payload::parse_set_calibration(set).map(|h| h.entries).unwrap_or(&[]);
+    values::first_missing_judged(entries, values::set_value_encoded, values::build_holds)
 }
 
 /// Host tests of the mechanism: [`measured_of_set`] with the build's part by name, its P-TIM-2
@@ -877,16 +1086,37 @@ pub fn accepted_with(entries: &[u8], encoded: impl Fn(&str) -> bool, build_p_rf_
 }
 
 /// The rules joining a set value to a board value this build holds (0119; A1.12 items 1 and 3).
-/// Today one: P-SEN-3's threshold at or below the build's `P_rf_off` while the build's P-RF-3 is
-/// in mode 0 (threshold); in mode 1 there is no such bound. While the build holds no valid P-RF-3
-/// the rule is not checked. A value that breaks it gets 48 at the write and is not held at start.
+/// Two: P-SEN-3's threshold at or below the build's `P_rf_off` while the build's P-RF-3 is in mode
+/// 0 (threshold), in mode 1 no such bound; and P-RF-2's `t_settle` within the build's underrun time
+/// ([`keeps_underrun_bound`]). A rule whose board value the build does not hold (valid) is not
+/// checked. A value that breaks one gets 48 at the write and is not held at start.
 pub fn joins_build(id: &[u8], v: &[u8], build_p_rf_3: Option<&[u8]>) -> bool {
+    if id == b"P-RF-2" {
+        return keeps_underrun_bound(v, build_p_rf_3, values::BUILD_P_TIM_2);
+    }
     if id != b"P-SEN-3" || v.len() < 4 {
         return true;
     }
     let Some(rf3) = build_p_rf_3.filter(|r| p4::p_rf_3(r).is_ok()) else { return true };
     let be = |a: &[u8]| u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
     rf3[0] != 0 || be(&v[0..4]) <= be(&rf3[1..5])
+}
+
+/// Table P-4's P-TIM-2 ("underrun time within the bounds of B10.5") joins the set's P-RF-2 to the
+/// build's P-RF-3 and P-TIM-2 (0119 item 1): B10.5's lower bound, the key latency `t_rf_off` +
+/// `t_settle` (A3.9a item 3) plus one DUC packet period (1.25 ms), at most the underrun time, so
+/// that a host that starts its I&Q with the PTT edge is not cut (T-B10-32). The upper bound
+/// (`KEYED_TIMEOUT` in force, at most 500 ms) is P-TIM-2's own encoding and the key path's
+/// `min` (KeyPath::underrun). True for a P-RF-2 that keeps it, and while the build holds no valid
+/// P-RF-3 or P-TIM-2 (not checked then, 0119 item 2); a P-RF-2 that does not decode is judged by
+/// its own encoding, not here.
+pub fn keeps_underrun_bound(p_rf_2: &[u8], build_p_rf_3: Option<&[u8]>, build_p_tim_2: Option<&[u8]>) -> bool {
+    let (Some(rf3), Some(tim2)) = (build_p_rf_3.filter(|r| p4::p_rf_3(r).is_ok()), build_p_tim_2.filter(|t| p4::p_tim_2(t).is_ok())) else { return true };
+    if p4::p_rf_2(p_rf_2).is_err() {
+        return true;
+    }
+    let u32_at = |v: &[u8], at: usize| u32::from_be_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]) as u64;
+    u32_at(rf3, 5) + u32_at(p_rf_2, 0) + 1_250 <= u32_at(tim2, 4)
 }
 
 /// A set entry for a unit value whose encoding Annex P does not fix yet (none today; P-ATU-1 was
@@ -1228,6 +1458,15 @@ mod tests {
         assert_eq!(p_pwr_1(&[&[1][..], &set(&pts(32))].concat()), Ok(()), "k = 32");
         assert_eq!(p_pwr_1(&[&[1][..], &set(&pts(33))].concat()), Err(Bad), "k = 33");
         assert_eq!(p_pwr_1(&[&[1][..], &set(&[(10, 0), (10, 5)])].concat()), Err(Bad), "drive not increasing");
+        // 0136 (a): power falling from one point to the next within a set: refused (48); equal
+        // powers (a flat top) taken; in a set per band, one band's fall refuses the value.
+        assert_eq!(p_pwr_1(&[&[1][..], &set(&[(0, 0), (200, 90_000), (255, 89_999)])].concat()), Err(Bad), "falling");
+        assert_eq!(p_pwr_1(&[&[1][..], &set(&[(0, 5_000), (255, 1_000)])].concat()), Err(Bad), "falling from the first point");
+        assert_eq!(p_pwr_1(&[&[1][..], &set(&[(0, 0), (200, 90_000), (255, 90_000)])].concat()), Ok(()), "a flat top");
+        let falling = set(&[(0, 0), (100, 50_000), (101, 49_999)]);
+        let mut per: std::vec::Vec<u8> = core::iter::once(b).chain((0..b - 1).flat_map(|_| one.clone())).collect();
+        per.extend_from_slice(&falling);
+        assert_eq!(p_pwr_1(&per), Err(Bad), "the last band's set falls");
         assert_eq!(p_pwr_1(&[&[1][..], &one, &[0]].concat()), Err(Bad), "a byte after the last set");
         assert_eq!(p_pwr_1(&[&[1][..], &one[..one.len() - 1]].concat()), Err(Bad), "cut");
         // P-PWR-3, P-SEN-4, P-TIM-1: their lengths.
@@ -1241,8 +1480,9 @@ mod tests {
         // P-PWR-5: three DAC codes, MSB first.
         assert_eq!(p_pwr_5(&[0x01, 0x00, 0x02, 0x00, 0x0F, 0xFF]), Ok([0x0100, 0x0200, 0x0FFF]));
         assert_eq!((p_pwr_5(&[0; 5]), p_pwr_5(&[0; 7])), (Err(Bad), Err(Bad)));
-        // P-SEN-2: 1 + 14 per sensor; at least one; a sensor once; the three times above 0.
-        let sensor = |kind: u8, index: u8, t: [u32; 3]| [&[kind, index][..], &be(t[0]), &be(t[1]), &be(t[2])].concat();
+        // P-SEN-2: 1 + 18 per sensor; at least one; a sensor once; the three times above 0; the
+        // raw range low below high (0137).
+        let sensor = |kind: u8, index: u8, t: [u32; 3]| [&[kind, index][..], &be(t[0]), &be(t[1]), &be(t[2]), &[0, 1, 0x0F, 0xFE]].concat();
         let two = [&[2][..], &sensor(0, 0, [1000, 2000, 50]), &sensor(2, 0, [1000, 2000, 50])].concat();
         assert_eq!(p_sen_2(&two), Ok(()));
         assert_eq!(p_sen_2(&[0]), Err(Bad), "a count of 0");
@@ -1251,6 +1491,13 @@ mod tests {
             assert_eq!(p_sen_2(&[&[1][..], &sensor(0, 0, t)].concat()), Err(Bad), "{t:?}");
         }
         assert_eq!(p_sen_2(&two[..two.len() - 1]), Err(Bad), "cut");
+        // 0137 (T-A1-105's case): low at or above high does not decode.
+        let ranged = |lo: u16, hi: u16| [&[1u8, 0, 0][..], &be(1000), &be(2000), &be(50), &lo.to_be_bytes(), &hi.to_be_bytes()].concat();
+        assert_eq!(p_sen_2(&ranged(0, 4095)), Ok(()));
+        assert_eq!(p_sen_2(&ranged(4094, 4095)), Ok(()), "low just below high");
+        assert_eq!(p_sen_2(&ranged(100, 100)), Err(Bad), "low equal to high");
+        assert_eq!(p_sen_2(&ranged(200, 100)), Err(Bad), "low above high");
+        assert_eq!(p_sen_2(&ranged(0, 4095)[..15]), Err(Bad), "the old 14-byte entry");
         // P-SEN-3: 12 bytes, the two times above 0.
         assert_eq!(p_sen_3(&[&be(10)[..], &be(500), &be(2000)].concat()), Ok(()));
         assert_eq!((p_sen_3(&[0; 12]), p_sen_3(&[0; 11])), (Err(Bad), Err(Bad)));
@@ -1317,6 +1564,228 @@ mod tests {
         assert!(holds_board_value(&set(&[("P-RF-1", &[1])])[8..]), "a board design fact");
     }
 
+    #[test]
+    fn p_rf_2_must_keep_the_build_s_underrun_time_above_the_key_latency_plus_1_25_ms_t_b10_32() {
+        // fw's B7-B11 re-audit (T-B10-32, B10.5 "Bounds"; 0119 item 1): t_rf_off + t_settle +
+        // 1.25 ms at most the underrun time; checked only while the build holds P-RF-3 and P-TIM-2.
+        let rf3_guard = [1u8, 0, 0, 0, 0, 0, 0, 0x75, 0x30]; // guard time, t_rf_off 30 ms
+        let rf3_threshold = [0u8, 0, 0, 0x03, 0xE8, 0, 0, 0x75, 0x30]; // 1 W, t_rf_off 30 ms
+        let mut tim2 = [0u8, 0, 0x25, 0x80, 0, 0, 0, 0];
+        tim2[4..].copy_from_slice(&75_000u32.to_be_bytes());
+        let rf2 = |settle_us: u32| {
+            let mut v = std::vec![0u8; 5];
+            v[..4].copy_from_slice(&settle_us.to_be_bytes());
+            v
+        };
+        for rf3 in [&rf3_guard, &rf3_threshold] {
+            assert!(keeps_underrun_bound(&rf2(43_750), Some(rf3), Some(&tim2)), "30 + 43.75 + 1.25 = 75 ms: at the bound");
+            assert!(!keeps_underrun_bound(&rf2(43_751), Some(rf3), Some(&tim2)), "1 us over");
+            assert!(keeps_underrun_bound(&rf2(20_000), Some(rf3), Some(&tim2)), "tb's simulated 20 ms");
+        }
+        assert!(keeps_underrun_bound(&rf2(90_000), None, Some(&tim2)), "no build P-RF-3: not checked");
+        assert!(keeps_underrun_bound(&rf2(90_000), Some(&rf3_guard), None), "no build P-TIM-2: not checked");
+        assert!(keeps_underrun_bound(&rf2(90_000), Some(&rf3_guard), Some(&[0; 8])), "an invalid build P-TIM-2: not checked");
+        assert!(keeps_underrun_bound(&[0, 0, 0, 0, 0], Some(&rf3_guard), Some(&tim2)), "a P-RF-2 that does not decode: its own encoding refuses it");
+        // At the write and at start (A1.12 items 1 and 3), through joins_build: in a build that
+        // holds both board values (emu-keys) a slow P-RF-2 gets 48 and is not held; elsewhere the
+        // rule is not checked.
+        let mut units = freeze_unit_values();
+        units[0] = ("P-RF-2", rf2(50_000));
+        let slow = set_owned(&units);
+        let both = values::BUILD_P_RF_3.is_some() && values::BUILD_P_TIM_2.is_some();
+        assert_eq!(accepted(&slow[8..]), !both, "SET_CALIBRATION: 48 only where the build holds both");
+        assert_eq!(failing_entries(&slow[8..]).any(|id| id == b"P-RF-2"), both, "a stored one not held at start");
+        units[0] = ("P-RF-2", rf2(20_000));
+        assert!(accepted(&set_owned(&units)[8..]), "tb's 20 ms is accepted in every build");
+    }
+
+    #[test]
+    #[cfg(feature = "emu-keys")]
+    fn the_emulator_keying_builds_simulated_board_values_decode_and_its_set_calibrates_it_0129() {
+        // 0129 (a): every board id of the freeze rule held, each value the build carries valid
+        // (Table P-1's encodings, decoded as the reference model's), so a stored set holding every
+        // unit value calibrates this build (record tx bit 4, Measured complete) and gives relays.
+        use g7250_safety::freeze::{FREEZE_RULE, Held, BUILD_HOLDS};
+        for (id, held) in FREEZE_RULE {
+            if held == Held::Build {
+                assert!(BUILD_HOLDS.contains(&id), "{id}");
+                assert_ne!(values::build_value_ok(id), Some(false), "{id}: its simulated value decodes");
+                assert!(values::build_holds(id), "{id}");
+            }
+        }
+        let full = set_owned(&freeze_unit_values());
+        assert!(values::tx_bit_4(&full[8..]));
+        let m = measured_of_set(&full);
+        assert!(m.complete_for_tx());
+        assert_eq!(m.underrun_ms, Some(75), "P-TIM-2's 75 ms");
+        assert!(relays_of_set(&full).is_some(), "P-RF-2 of the set and the build's P-RF-3");
+        assert!(!measured_of_set(&set_owned(&freeze_unit_values()[1..])).complete_for_tx(), "a unit value missing: not calibrated");
+    }
+
+    #[test]
+    fn p_pwr_1_gives_every_band_its_drive_map_one_set_for_all_or_one_each_and_none_where_power_falls_0085() {
+        // One set: 0 W at drive 0, 150 W at 255 (tb's simulated value): every band that map.
+        let one = [1u8, 2, 0, 0, 0, 0, 0, 255, 0, 2, 0x49, 0xF0];
+        let maps = drive_maps_of_set(&set(&[("P-PWR-1", &one[..])])).expect("held");
+        for m in maps {
+            let m = m.expect("every band");
+            assert_eq!((m.power_mw(255), m.max_drive_for(100_000)), (150_000, 170));
+        }
+        // One set per tx_band entry: band b reaches (b + 1) * 10 W at 255, each its own map.
+        let n = crate::record::TX_BANDS.len();
+        let per_band = |falls: Option<usize>| {
+            let mut per = std::vec![n as u8];
+            for b in 0..n {
+                let (w0, w1) = if Some(b) == falls { (5_000u32, 1_000u32) } else { (0, (b as u32 + 1) * 10_000) };
+                per.push(2);
+                per.push(0);
+                per.extend_from_slice(&w0.to_be_bytes());
+                per.push(255);
+                per.extend_from_slice(&w1.to_be_bytes());
+            }
+            per
+        };
+        let maps = drive_maps_of_set(&set(&[("P-PWR-1", &per_band(None)[..])])).expect("held");
+        for (b, m) in maps.iter().enumerate() {
+            assert_eq!(m.expect("its own map").power_mw(255), (b as u32 + 1) * 10_000, "band {b}");
+        }
+        // 0136 (a): band 3's power falls: the value does not decode, so no band gets a map, it is
+        // not held (0120) and the set does not calibrate (NOT_CALIBRATED; record tx bit 4 0).
+        let falling = set(&[("P-PWR-1", &per_band(Some(3))[..])]);
+        assert_eq!(drive_maps_of_set(&falling), None);
+        assert!(failing_entries(&falling[8..]).any(|id| id == b"P-PWR-1"), "48 at the write");
+        // A stored set of every unit value but with such a P-PWR-1: not held, so not calibrated.
+        let mut units = freeze_unit_values();
+        let i = units.iter().position(|(id, _)| *id == "P-PWR-1").unwrap();
+        units[i].1 = per_band(Some(3));
+        let stored = set_owned(&units);
+        assert!(!measured_of_set(&stored).complete_for_tx(), "NOT_CALIBRATED (0136, 0120)");
+        if cfg!(feature = "emu-keys") {
+            assert_eq!(tx_first_missing(&stored), Some("P-PWR-1"));
+        }
+        // A flat top (saturation) is taken.
+        let flat = [1u8, 3, 0, 0, 0, 0, 0, 200, 0, 1, 0x5F, 0x90, 255, 0, 1, 0x5F, 0x90];
+        let m = drive_maps_of_set(&set(&[("P-PWR-1", &flat[..])])).expect("a flat top is held")[0].expect("its map");
+        assert_eq!((m.power_mw(200), m.power_mw(255)), (90_000, 90_000));
+        // 32 points, the most Table P-1 allows: taken whole.
+        let mut big = std::vec![1u8, 32];
+        for i in 0..32u32 {
+            big.push((i * 8) as u8);
+            big.extend_from_slice(&(i * 4_000).to_be_bytes());
+        }
+        let m = drive_maps_of_set(&set(&[("P-PWR-1", &big[..])])).expect("held")[0].expect("32 points");
+        assert_eq!((m.power_mw(248), m.power_mw(255)), (124_000, 124_000));
+        // No P-PWR-1, a set count that is neither 1 nor one per band, no set: no maps.
+        assert_eq!(drive_maps_of_set(&set(&[("P-PWR-5", &[0u8, 1, 0, 2, 0, 3][..])])), None);
+        let mut two = one;
+        two[0] = 2;
+        assert_eq!(drive_maps_of_set(&set(&[("P-PWR-1", &two[..])])), None);
+        assert_eq!(drive_maps_of_set(&[]), None);
+    }
+
+    #[test]
+    fn the_forward_power_row_takes_p_sen_1s_detector_kind_with_the_builds_p_pwr_2_and_p_pwr_3_a3_4c() {
+        use g7250_safety::limits::{Detector, FwdLimits};
+        // A valid P-PWR-2 (60 bytes, 0095's order): P_ssb_mean 25 W at bytes 52-55.
+        let mut p2 = std::vec::Vec::new();
+        for x in [2_000u32, 3_000, 1_000, 50_000, 60_000, 70_000, 80_000, 5_000, 10_500, 11_730, 15_870, 50_000, 50_000, 25_000, 90_000] {
+            p2.extend_from_slice(&x.to_be_bytes());
+        }
+        assert!(PPwr2::decode(&p2).is_ok());
+        let p3 = [0u8, 50];
+        for (byte, kind) in [(0u8, Detector::MeanOnly), (1, Detector::Pep), (2, Detector::PepEnvelope)] {
+            let mut sen1 = p_sen_1_value();
+            sen1[0] = byte;
+            let stored = set(&[("P-SEN-1", &sen1[..])]);
+            assert_eq!(fwd_limits_with(&stored, Some(&p2), Some(&p3)), Some(FwdLimits { detector: kind, p_ssb_mean_mw: 25_000, pep_margin_permille: 50 }), "detector byte {byte}");
+        }
+        let stored = set(&[("P-SEN-1", &p_sen_1_value()[..])]);
+        // Any of the three missing or bad: no row (it waits, A3.4c).
+        assert_eq!(fwd_limits_with(&[], Some(&p2), Some(&p3)), None, "no P-SEN-1");
+        assert_eq!(fwd_limits_with(&stored, None, Some(&p3)), None, "no P-PWR-2");
+        assert_eq!(fwd_limits_with(&stored, Some(&p2[..59]), Some(&p3)), None, "P-PWR-2 bad");
+        assert_eq!(fwd_limits_with(&stored, Some(&p2), None), None, "no P-PWR-3");
+        assert_eq!(fwd_limits_with(&stored, Some(&p2), Some(&[50])), None, "P-PWR-3 bad");
+        // This build: a release holds no board value, so no row; the emulator keying build holds
+        // the simulated P-PWR-2 (P_ssb_mean 25 W) and P-PWR-3 (5.0 %).
+        if cfg!(feature = "emu-keys") {
+            assert_eq!(fwd_limits_of_set(&stored).map(|f| (f.p_ssb_mean_mw, f.pep_margin_permille)), Some((25_000, 50)));
+        } else {
+            assert_eq!(fwd_limits_of_set(&stored), None);
+        }
+    }
+
+    #[test]
+    fn the_calibrated_rows_take_swr_temperature_and_supply_from_the_builds_p_pwr_2_and_the_rest_from_the_set() {
+        use g7250_safety::limits::{SupplyLimits, SwrLimits, TempLimits, Thresholds};
+        let mut p2 = std::vec::Vec::new();
+        for x in [2_000u32, 3_000, 1_000, 50_000, 60_000, 70_000, 80_000, 5_000, 10_500, 11_730, 15_870, 50_000, 40_000, 25_000, 90_000] {
+            p2.extend_from_slice(&x.to_be_bytes());
+        }
+        let p3 = [0u8, 50];
+        let sen3 = [0u8, 0, 0, 100, 0, 0, 0, 10, 0, 0, 0, 10];
+        let stored = set(&[("P-SEN-1", &p_sen_1_value()[..]), ("P-SEN-3", &sen3[..])]);
+        let r = calibrated_rows_with(&stored, Some(&p2), Some(&p3));
+        assert_eq!(r.swr, Some(SwrLimits { s1_x1000: 2_000, s2_x1000: 3_000, p_min_mw: 1_000, p_swr_mw: 50_000 }));
+        assert_eq!(r.pa_temp, Some(TempLimits { t_mc: [50_000, 60_000, 70_000, 80_000], hyst_mc: 5_000, p_temp_mw: 40_000 }));
+        assert_eq!(r.supply, Some(SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 }));
+        assert_eq!(r.fwd, fwd_limits_with(&stored, Some(&p2), Some(&p3)));
+        assert!(r.fwd.is_some());
+        assert_eq!(r.rf_not_keyed, rf_not_keyed_of_set(&stored));
+        assert!(r.rf_not_keyed.is_some());
+        assert_eq!(r.current_ma, Some(23_000), "the built-in current limit");
+        // P-SEN-4's time constant from the build: the emulator keying build's simulated 5 s.
+        assert_eq!(r.pa_temp_tau_ms, if cfg!(feature = "emu-keys") { Some(5_000) } else { None });
+        // The plausibility row from the build's P-SEN-2 (0137): only the emulator keying build holds one.
+        assert_eq!(r.sensors.is_some(), cfg!(feature = "emu-keys"));
+        // No P-PWR-2 in the build (a release): SWR, temperature and forward pending; the supply on
+        // its starting values (Annex P); the set's own rows as before.
+        let r = calibrated_rows_with(&stored, None, None);
+        assert_eq!((r.swr, r.pa_temp, r.fwd), (None, None, None));
+        assert_eq!(r.supply, Some(SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 0 }), "13.8 V ±15 %, no under-voltage UNKEY value yet");
+        assert_eq!(r.current_ma, Some(23_000));
+        assert!(r.rf_not_keyed.is_some(), "RF while not keyed needs no board value");
+        // A bad P-PWR-2 counts as none.
+        let bad = calibrated_rows_with(&stored, Some(&p2[..59]), Some(&p3));
+        assert_eq!((bad.swr, bad.supply), (None, Some(g7250_safety::limits::SUPPLY_STARTING)));
+        // No set: only the build's rows.
+        let r = calibrated_rows_with(&[], Some(&p2), Some(&p3));
+        assert_eq!((r.swr.is_some(), r.fwd, r.rf_not_keyed), (true, None, None));
+        // This build.
+        let r = calibrated_rows_of_set(&stored);
+        if cfg!(feature = "emu-keys") {
+            assert!(r.swr.is_some() && r.pa_temp.is_some() && r.supply.is_some() && r.fwd.is_some());
+        } else {
+            assert_eq!(r, Thresholds { rf_not_keyed: rf_not_keyed_of_set(&stored), supply: Some(g7250_safety::limits::SUPPLY_STARTING), current_ma: Some(23_000), ..Thresholds::PENDING });
+        }
+    }
+
+    #[test]
+    fn tx_first_missing_names_what_keeps_record_tx_bit_4_at_0_in_every_build_0129() {
+        // An empty or unparsable store holds no unit value: something is always missing.
+        let first_set = g7250_safety::freeze::FREEZE_RULE.iter().find(|e| e.1 == g7250_safety::freeze::Held::Set).unwrap().0;
+        let full = set_owned(&freeze_unit_values());
+        if cfg!(feature = "emu-keys") {
+            // 0129 (a): the board values are the build's, so only the stored set's unit values
+            // can be missing; the set holding all of them calibrates (the emulator bench writes it).
+            assert_eq!(tx_first_missing(&[]), Some(first_set), "an empty emulator store");
+            assert_eq!(tx_first_missing(&[1, 2, 3]), Some(first_set), "unparsable");
+            assert_eq!(tx_first_missing(&full), None);
+            let units = freeze_unit_values();
+            for i in 0..units.len() {
+                let mut less = units.clone();
+                let (id, _) = less.remove(i);
+                assert_eq!(tx_first_missing(&set_owned(&less)), Some(id), "{id} left out");
+                assert!(!measured_of_set(&set_owned(&less)).complete_for_tx());
+            }
+        } else {
+            // No board value in the build: the rule's first board id, whatever the set holds.
+            assert_eq!(tx_first_missing(&[]), Some(g7250_safety::freeze::FREEZE_RULE[0].0));
+            assert_eq!(tx_first_missing(&full), Some("P-RF-1"));
+        }
+        assert_eq!(tx_first_missing(&full).is_none(), measured_of_set(&full).complete_for_tx());
+    }
+
     /// A valid value of each unit value of the freeze rule (Table P-1's encodings). P-ATU-1 is a
     /// board value since 0122 (b).
     fn freeze_unit_values() -> std::vec::Vec<(&'static str, std::vec::Vec<u8>)> {
@@ -1358,9 +1827,11 @@ mod tests {
         let full = set_owned(&vals);
         assert!(accepted(&full[8..]), "every value decodes (P-ATU-1 is a board value since 0122)");
         assert!(tx_bit_4_with(&full[8..], &build), "the set's part and the build's part");
-        // This build holds no part: no set sets bit 4.
-        assert!(BUILD_HOLDS.is_empty());
-        assert!(!tx_bit_4(&full[8..]));
+        // This build holds no part: no set sets bit 4 (the emulator keying build holds it all).
+        if !cfg!(feature = "emu-keys") {
+            assert!(BUILD_HOLDS.is_empty());
+            assert!(!tx_bit_4(&full[8..]));
+        }
         // Each unit value missing in turn.
         for i in 0..vals.len() {
             let mut less = vals.clone();
@@ -1403,8 +1874,10 @@ mod tests {
         assert_eq!(measured_with(&[], &build, Some(&tim2(4096, 20_000))), Measured::NONE);
         assert_eq!(measured_with(&[0u8; 5], &build, Some(&tim2(4096, 20_000))), Measured::NONE);
         // This build: NONE whatever the set holds (BUILD_HOLDS empty, BUILD_P_TIM_2 None).
-        assert_eq!(measured_of_set(&full), Measured::NONE);
-        assert!(values::BUILD_P_TIM_2.is_none());
+        if !cfg!(feature = "emu-keys") {
+            assert_eq!(measured_of_set(&full), Measured::NONE);
+            assert!(values::BUILD_P_TIM_2.is_none());
+        }
     }
 
     #[test]
@@ -1443,9 +1916,9 @@ mod tests {
         for id in &build_ids {
             if let Some(ok) = values::build_value_ok(id) {
                 assert_eq!(BUILD_HOLDS.contains(id), ok, "{id}: BUILD_HOLDS and its BUILD_P_* constant");
-                assert!(!ok, "{id}: no board value in this build yet");
+                assert_eq!(ok, cfg!(feature = "emu-keys"), "{id}: no board value in this build yet (the emulator keying build: each, simulated)");
             }
-            assert!(!values::build_holds(id), "{id}");
+            assert_eq!(values::build_holds(id), cfg!(feature = "emu-keys"), "{id}");
         }
         // The judgement: listed and, where the build carries a value, that value valid.
         let all = &build_ids[..];
@@ -1467,8 +1940,8 @@ mod tests {
         let m = measured_judged(&full, |_| true, every, Some(&tim2));
         assert!(m.complete_for_tx());
         assert_eq!(m.underrun_ms, Some(20));
-        // This build: the reply's source is NONE.
-        assert!(!measured_of_set(&full).complete_for_tx());
+        // This build: the reply's source is NONE (the emulator keying build: complete).
+        assert_eq!(measured_of_set(&full).complete_for_tx(), cfg!(feature = "emu-keys"));
     }
 
     #[test]
@@ -1491,9 +1964,11 @@ mod tests {
             assert!(!accepted(&set(&[("P-ATU-1", atu)])[8..]));
         }
         // The build's side: listed and carrying a value; this build carries none (HIS-08).
-        assert_eq!(values::BUILD_P_ATU_1, None);
-        assert_eq!(values::build_value_ok("P-ATU-1"), Some(false));
-        assert!(!values::build_holds("P-ATU-1"));
+        if !cfg!(feature = "emu-keys") {
+            assert_eq!(values::BUILD_P_ATU_1, None);
+            assert_eq!(values::build_value_ok("P-ATU-1"), Some(false));
+            assert!(!values::build_holds("P-ATU-1"));
+        }
         // The full set of unit values and a build holding its whole part, P-ATU-1 included: bit 4.
         let all_build: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
         let full = set_owned(&freeze_unit_values());
@@ -1525,22 +2000,32 @@ mod tests {
     #[test]
     fn p_sen_2_and_p_sen_3_decode_into_the_limits_rows() {
         // P-SEN-2: fwd, PA temperature 0 and the exciter (not a limits sensor).
-        let sensor = |kind: u8, index: u8, read: u32, resp: u32, det: u32| [&[kind, index][..], &read.to_be_bytes(), &resp.to_be_bytes(), &det.to_be_bytes()].concat();
-        let v = [&[3u8][..], &sensor(0, 0, 500, 2_000, 20), &sensor(2, 0, 10_000, 500_000, 3_000), &sensor(6, 0, 500, 2_000, 20)].concat();
+        let sensor = |kind: u8, index: u8, read: u32, resp: u32, det: u32, lo: u16, hi: u16| [&[kind, index][..], &read.to_be_bytes(), &resp.to_be_bytes(), &det.to_be_bytes(), &lo.to_be_bytes(), &hi.to_be_bytes()].concat();
+        let v = [&[3u8][..], &sensor(0, 0, 500, 2_000, 20, 0, 4_000), &sensor(2, 0, 10_000, 500_000, 3_000, 10, 4_085), &sensor(6, 0, 500, 2_000, 20, 0, 1)].concat();
         let t = p_sen_2(&v).unwrap();
         assert_eq!(t.len(), 3);
-        assert_eq!(t[1], SensorTiming { kind: 2, index: 0, read_period_us: 10_000, response_us: 500_000, detect_ms: 3_000 });
-        assert_eq!(detect_ms_of(&t), [Some(20), None, Some(3_000), None, None]);
-        // A second PA temperature sensor (index 1) is not the row's sensor 0.
-        let v1 = [&[1u8][..], &sensor(2, 1, 1, 1, 7)].concat();
-        assert_eq!(detect_ms_of(&p_sen_2(&v1).unwrap()), [None; 5]);
+        assert_eq!(t[1], SensorTiming { kind: 2, index: 0, read_period_us: 10_000, response_us: 500_000, detect_ms: 3_000, low: 10, high: 4_085 });
+        use g7250_safety::limits::{Plausibility, SensorCheck};
+        assert_eq!(plausibility_of(&t), Some(Plausibility { sensors: [Some(SensorCheck { detect_ms: 20, low: 0, high: 4_000 }), None, Some(SensorCheck { detect_ms: 3_000, low: 10, high: 4_085 }), None, None] }));
+        // A second PA temperature sensor (index 1) is not the row's sensor 0: no row.
+        let v1 = [&[1u8][..], &sensor(2, 1, 1, 1, 7, 0, 1)].concat();
+        assert_eq!(plausibility_of(&p_sen_2(&v1).unwrap()), None);
         assert!(p_sen_2(&[0]).is_err(), "Table P-1's rules hold (count at least 1)");
         // P-SEN-3: µs up to whole ms.
         let r = p_sen_3(&[&50u32.to_be_bytes()[..], &1_500u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat()).unwrap();
         assert_eq!(r, g7250_safety::limits::RfNotKeyed { threshold_mw: 50, t_blank_ms: 2, min_gap_ms: 20 });
         assert!(p_sen_3(&[0u8; 12]).is_err(), "times of 0");
-        // This build holds neither yet.
-        assert!(values::BUILD_P_SEN_2.is_none() && values::BUILD_P_SEN_3.is_none());
+        // This build holds neither yet (the emulator keying build: P-SEN-2 simulated; P-SEN-3 is
+        // a unit value, from the set).
+        assert_eq!(values::BUILD_P_SEN_2.is_some(), cfg!(feature = "emu-keys"));
+        assert!(values::BUILD_P_SEN_3.is_none());
+        // The emulator keying build's simulated P-SEN-2 is tb's, byte for byte.
+        if let Some(v) = values::BUILD_P_SEN_2 {
+            let hex: std::string::String = v.iter().map(|b| std::format!("{b:02x}")).collect();
+            assert_eq!(hex, "010200000003e8000007d0000927c000000fa0");
+            let p = plausibility_of(&p_sen_2(v).unwrap()).unwrap();
+            assert_eq!(p.sensors[2], Some(g7250_safety::limits::SensorCheck { detect_ms: 600_000, low: 0, high: 4_000 }));
+        }
     }
 
     #[test]
@@ -1592,6 +2077,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn p_sen_3s_threshold_at_or_below_the_builds_p_rf_off_in_mode_0_only_0119_t_a1_107() {
         let p3 = |mw: u32| [&mw.to_be_bytes()[..], &1_500u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat();
         let rf3 = |mode: u8, p: u32| { let mut v = std::vec![mode]; v.extend_from_slice(&p.to_be_bytes()); v.extend_from_slice(&20_000u32.to_be_bytes()); v };
@@ -1630,6 +2118,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn the_board_gets_its_relays_from_the_set_and_the_build_and_the_first_key_waits_t_settle_m4_step_3_point_1() {
         use g7250_safety::keypath::{KeyPath, Keyer, Requests};
         use g7250_safety::relays::{PathState, RX_UNKNOWN};
@@ -1678,6 +2169,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn the_relay_timing_from_p_rf_2_of_the_set_and_p_rf_3_of_the_build_m4_step_3() {
         use g7250_safety::relays::{RfGoneBy, Timing};
         let rf2 = |t: u32, re: u8| { let mut v = t.to_be_bytes().to_vec(); v.push(re); v };
@@ -1734,5 +2228,31 @@ mod tests {
         assert_eq!(held_value(&stored[8..], "P-ATU-1", None), None);
         assert_eq!(held_value(&stored[8..], "P-RX-2", None), None);
         assert_eq!(rx_cal_of_set(&stored), None);
+    }
+}
+
+/// Survivors of the mutation sweep on a7fec969 (fw-m3, 12 Dec; .work/reports/sweep-a7fec969.txt).
+#[cfg(test)]
+mod sweep_a7fec969 {
+    use super::*;
+
+    #[test]
+    fn p_sen_3_refuses_t_blank_or_the_gap_at_0_each_alone() {
+        // calset.rs:529 (`||`): either time at 0 is refused, not only both.
+        let v = |a: u32, b: u32, c: u32| [a.to_be_bytes(), b.to_be_bytes(), c.to_be_bytes()].concat();
+        assert_eq!(p4::p_sen_3(&v(100, 10_000, 5_000)), Ok(()));
+        assert_eq!(p4::p_sen_3(&v(100, 0, 5_000)), Err(Bad), "t_blank 0");
+        assert_eq!(p4::p_sen_3(&v(100, 10_000, 0)), Err(Bad), "the gap 0");
+    }
+
+    #[test]
+    fn a_p_sen_3_threshold_equal_to_the_builds_p_rf_off_is_held_0119() {
+        // calset.rs:1102 (`<=`): 0119, the threshold at or below P_rf_off (P-RF-3, mode 0).
+        let rf3 = [&[0u8][..], &50u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat();
+        assert!(p4::p_rf_3(&rf3).is_ok());
+        let sen3 = |th: u32| [th.to_be_bytes(), 10_000u32.to_be_bytes(), 10_000u32.to_be_bytes()].concat();
+        assert!(joins_build(b"P-SEN-3", &sen3(49), Some(&rf3)));
+        assert!(joins_build(b"P-SEN-3", &sen3(50), Some(&rf3)), "equal: at or below");
+        assert!(!joins_build(b"P-SEN-3", &sen3(51), Some(&rf3)));
     }
 }

@@ -48,13 +48,22 @@ pub struct Header {
     pub kind: u8,
     /// Non-zero for a beta build (discovery byte 23, B3.5).
     pub beta: u8,
-    pub _reserved: [u8; 2],
+    /// Marks of the build ([`MARK_TEST_IMAGE`]); 0 in every release and measurement image. The
+    /// image CRC covers it, as every header byte but `crc` itself.
+    pub marks: u8,
+    pub _reserved: u8,
     /// Source revision as ASCII, NUL padded (for example a short git id).
     pub revision: [u8; 16],
     pub _pad: [u8; 16],
 }
 
 const _: () = assert!(core::mem::size_of::<Header>() == HEADER_LEN);
+
+/// Header byte 30, `marks` bit 0: a test image, the emulator keying build's (0129 (a) item 2: "its
+/// image header marks it a test image"). Set at compile time by the build itself, so no sealing
+/// step can leave it out; g7250-imgtool refuses such an image for a first install and a package,
+/// and the boot stage and the update path refuse it without the emulator's identity.
+pub const MARK_TEST_IMAGE: u8 = 1 << 0;
 
 pub const fn version(major: u8, minor: u8, build: u16) -> u32 {
     ((major as u32) << 24) | ((minor as u32) << 16) | build as u32
@@ -85,10 +94,22 @@ impl Header {
             load_addr,
             kind: kind as u8,
             beta: beta as u8,
-            _reserved: [0; 2],
+            marks: 0,
+            _reserved: 0,
             revision: rev(revision),
             _pad: [0; 16],
         }
+    }
+
+    /// The same header with `marks` set (the emulator keying build: [`MARK_TEST_IMAGE`]).
+    pub const fn with_marks(mut self, marks: u8) -> Self {
+        self.marks = marks;
+        self
+    }
+
+    /// The image is a test image (0129 (a) item 2): never a release, a first install or a package.
+    pub const fn test_image(&self) -> bool {
+        self.marks & MARK_TEST_IMAGE != 0
     }
 
     pub fn parse(b: &[u8]) -> Option<Self> {
@@ -112,7 +133,8 @@ impl Header {
             load_addr: u32_at(24),
             kind: b[28],
             beta: b[29],
-            _reserved: [b[30], b[31]],
+            marks: b[30],
+            _reserved: b[31],
             revision,
             _pad: pad,
         })
@@ -214,6 +236,8 @@ pub const fn to_bytes(h: &Header) -> [u8; HEADER_LEN] {
     w(&mut o, 24, &h.load_addr.to_le_bytes());
     o[28] = h.kind;
     o[29] = h.beta;
+    o[30] = h.marks;
+    o[31] = h._reserved;
     w(&mut o, 32, &h.revision);
     o
 }

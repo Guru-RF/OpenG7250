@@ -55,14 +55,20 @@ pub fn install(spi1: Peri<'static, peripherals::SPI1>, sck: Peri<'static, periph
 
 /// One byte out on SPI1 to the end of the transfer (TXC), then `latch` (the caller's latch
 /// pulse), under SPI1's lock, with interrupts enabled. False, and `latch` not called, if
-/// interrupts are masked (the caller is inside a critical section), if nothing was installed, or
-/// if the transfer failed or did not end within [`TXC_WAIT_US`].
+/// interrupts are masked (the caller is inside a critical section), if nothing was installed, if
+/// SPI1 is not up yet and its kernel clock mux does not read as main.rs set it
+/// (`crate::spi123_clock_ok`), or if the transfer failed or did not end within [`TXC_WAIT_US`].
 pub fn shift_then(byte: u8, latch: impl FnOnce()) -> bool {
     if crate::interrupts_masked() {
         return false;
     }
     SPI1.lock(|s| {
         let mut s = s.borrow_mut();
+        // The first bring-up only with the kernel clock mux as main.rs set it: the driver reads it
+        // back and panics otherwise (emu's trial of 23df38ce). Refused, SPI1 stays kept.
+        if matches!(&*s, State::Kept(_)) && !crate::spi123_clock_ok() {
+            return false;
+        }
         // The state goes back as it was, unless it was only kept: then SPI1 comes up.
         *s = match core::mem::replace(&mut *s, State::None) {
             State::Kept(p) => {

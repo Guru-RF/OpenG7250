@@ -9,6 +9,7 @@
 pub use stm32_metapac as pac;
 
 pub mod console;
+pub mod emulator;
 pub mod flash;
 pub mod kept;
 pub mod logmem;

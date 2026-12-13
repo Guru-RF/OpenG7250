@@ -36,10 +36,11 @@ pub mod internal {
     pub const LIMITS: &str = "limits";
     /// A PA DAC drive write (DAC channel 1, SPI2) that failed while keying (spec 5fdd109; fw-m2's
     /// review of the TX path, F2): the fault entry unkeys and drops the arm (A3.5).
-    pub const PA_DAC: &str = "pa_dac";
-    /// RF off (the FPGA's transmit bits off) that did not reach the FPGA while RF was on (fw-m2's
-    /// K2): the unkey moves nothing else until it does.
-    pub const RF_OFF: &str = "rf_off";
+    /// The code's form is the spec's (lower-case letters, digits, hyphens; fw's T-A3-79 re-audit).
+    pub const PA_DAC: &str = "pa-dac";
+    /// RF off (the FPGA's transmit bits off) that did not reach the FPGA while RF was on: A3.9a
+    /// item 1c's log entry, `rf-off` (0131; T-A3-80).
+    pub const RF_OFF: &str = "rf-off";
 }
 
 /// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,
@@ -262,8 +263,9 @@ mod tests {
             assert!(may_raise(c), "{c}");
         }
         // The check codes are short, fixed, one word (the form of `restart: stop <code>`).
-        for k in [internal::FLASH, internal::LIMITS] {
-            assert!(!k.is_empty() && k.len() <= 12 && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'), "{k}");
+        // Every code of `internal`: lower-case letters, digits and hyphens (the spec's code form).
+        for k in [internal::FLASH, internal::LIMITS, internal::PA_DAC, internal::RF_OFF] {
+            assert!(!k.is_empty() && k.len() <= 12 && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{k}");
         }
     }
 }

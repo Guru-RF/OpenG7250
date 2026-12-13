@@ -39,13 +39,18 @@ pub type RfPath = Sequencer<Board>;
 
 impl Board {
     /// PA11 is driven high, its idle level, from its reset state; PA10 is still high (the safe
-    /// state), so an edge there drives nothing, and every test state latches 0x00 first.
-    pub fn new() -> Self {
+    /// state), so an edge there drives nothing, and every test state latches 0x00 first. `None`
+    /// if the 0x00 could not be shifted out (SPI1 refused: its kernel clock mux not as main.rs set
+    /// it, or TXC late): then PA11 gets no edge, which would latch chain A's unknown power-on
+    /// content (bit 7 perhaps set), and RF_PATH_TEST stays off (fw-m2's R1 on a0558f5b).
+    pub fn new() -> Option<Self> {
         // 0x00 shifted out first, so that even the first rising edge of PA11 (from its reset
         // state to idle high) latches a known frame with bit 7 clear (fw-m2's review, point 3).
-        let _ = crate::spi1::shift_then(0x00, || {});
+        if !crate::spi1::shift_then(0x00, || {}) {
+            return None;
+        }
         safe::rf_path_chain_a_latch(true);
-        Board
+        Some(Board)
     }
 }
 
@@ -99,9 +104,15 @@ impl Pins for Board {
 static SLOT: crate::once::Once<RfPath> = crate::once::Once::new();
 static HANDOFF: Mutex<RefCell<Option<&'static mut RfPath>>> = Mutex::new(RefCell::new(None));
 
-/// At start (main), after crate::spi1::install: the outputs.
+/// At start (main), after crate::spi1::install: the outputs. Without chain A's 0x00 shifted
+/// out ([`Board::new`] `None`) none: RF_PATH_TEST then answers 16 as without outputs
+/// (g7250_radio::mgmt), and the start says why.
 pub fn install() {
-    let r = SLOT.init(Sequencer::new(Board::new()));
+    let Some(b) = Board::new() else {
+        g7250_board::println!("app: RF_PATH_TEST off: chain A's 0x00 not shifted out on SPI1 (refused), so PA11 given no edge");
+        return;
+    };
+    let r = SLOT.init(Sequencer::new(b));
     free(|cs| *HANDOFF.borrow(cs).borrow_mut() = Some(r));
 }
 
