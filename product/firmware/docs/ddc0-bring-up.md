@@ -121,12 +121,31 @@ reading 0 after SEND is open). A SEND not cleared in that bound is taken as unde
   OPEN, CLOSE, RECV and SEND, the SEND both to a host answering ARP and to one that is gone. Also
   one register access's time (`ddc::CHIP_ACCESS_US`, assumed 10 µs).
 - **Expected:** OPEN, CLOSE, RECV and a SEND with a known destination well under 200 reads; a
-  SEND that ARPs may hold Sn_CR up to RTIME x RCN (200 ms x 8 by default, 1.6 s; [CH394] 7.1.11-12).
+  SEND that ARPs may hold Sn_CR as long as the ARP: about 1.8 to 2.0 s for a host that is gone
+  (HIS 40 F2-Q6: RTIME's default 200 ms and RCN's default repeats, RCN as the ARP repeat count
+  HIGH, whether 8 or 9 open; `dhcp_client::SEND_END_MS` = 2.5 s is set over it).
 - **Decides:**
   - All under 200 reads, the ARP case aside: the bound stays.
   - Any command but an ARPing SEND near or over it: raise `CHIP_POLL_LIMIT`, within one tick gap
     and the ring (`ddc.rs` test), or poll that command across passes.
   - A different access time: `CHIP_ACCESS_US`.
+
+**A flood to every port at once** (fw-m2's R1 on 8fb3ed7e; the T-A3-13 case). The compile check in
+net.rs covers one stuck read a pass: 200 reads (about 2 ms) and the 1 ms pause after it, inside
+the ring's two tick gaps (4 ms at 384 kS/s). A flood of short frames to 1027, 1024 and the
+management port together can keep each socket's Sn_RX_RSR moving, and the pass then stacks a
+stuck stable read on each (read_hp, the 1024 read, the management read), up to about 2 ms each:
+past the ring at 192 kS/s and above.
+
+- **Measure on the radio:** DDC0 at 192 kS/s with short UDP frames at line rate to 1027, 1024 and
+  7251 at once; `rx_lost`, `rx_late`, `drdy_gap_max_us` and the console's load line, and the
+  reads a stable read of Sn_RX_RSR takes under that flood (a debug build).
+- **Expected:** `rx_lost` rises during the flood only (the ring overruns, counted, byte 30 bit 0);
+  the stream recovers after it.
+- **Decides:**
+  - A stable read that rarely needs more than a few reads under the flood: bound Sn_RX_RSR's stable
+    read tighter than `CHIP_POLL_LIMIT` (its own limit in `ch394`), so the stack fits the ring.
+  - Losses only during a flood the spec allows to cost the stream: recorded, no change.
 
 ## 8. What goes back into the firmware, in one place
 
@@ -138,4 +157,5 @@ reading 0 after SEND is open). A SEND not cleared in that bound is taken as unde
 | `drdy_gap_max_us` less the period | `ddc::DRDY_LATENCY_SPREAD_MEASURED_NS` | same test |
 | SPI6 clock | `net.rs` `SPI_HZ` (≤ HIS 40's board-link bound) | none in code: the bound is the HIS's |
 | bus timing | `fpga_gate::CLEARED` | gate review; `fpga_gate` tests |
+| Sn_RX_RSR stable reads under a flood to every port | a stable-read bound in `ch394` (none yet) | net.rs ring compile check (one read a pass) |
 | Sn_CR clear times, one access's time | `ddc::CHIP_POLL_LIMIT`, `ddc::CHIP_ACCESS_US` | `the_net_task_s_chip_poll_bound_is_one_tick_gap_and_no_shorter_than_the_send_wait`; net.rs watchdog assert |
