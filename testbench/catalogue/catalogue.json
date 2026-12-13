@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "0b0c3e42",
-  "sha256_of_inputs": "82e70dc9ed7b4b2820651c0b76da3885e7021997c2578c375346c44c477d0890"
+  "commit": "56c85483",
+  "sha256_of_inputs": "5a6cb9ed467353494a3dd481a5e9c9f5fdc128d2a9a362a341ae9fa071778923"
  },
  "his": {
   "commit": "069ea0b"
@@ -7536,9 +7536,13 @@
    "id": "T-B9-01",
    "origin": "spec",
    "part": "A-B",
-   "title": "High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9).",
+   "title": "High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone.",
    "reqs": [
-    "B9"
+    "B9",
+    "B9.4",
+    "A3",
+    "Table B9-1",
+    "0030"
    ],
    "scope": "v1.0",
    "target": "emulator",
