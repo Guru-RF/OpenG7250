@@ -177,7 +177,7 @@ class Hooks(unittest.TestCase):
     def test_route_or_block_and_tx_path_and_arm_call_it_first(self):
         from testbench import t_b10_more as B
         calls = []
-        with mock.patch.object(E, "arm_sensors", lambda c: calls.append("s")):
+        with mock.patch.object(E, "arm_sensors", lambda c, h=None: calls.append("s")):
             ctx = ctx_for(kind="model")
             B.route_or_block(ctx, {0x20: 1 << 4})
             with mock.patch.object(E, "need_record", lambda c, h: calls.append("rec") or {0x20: 1 << 4}):
@@ -187,6 +187,97 @@ class Hooks(unittest.TestCase):
                     mock.patch.object(E, "value", lambda *a: 1):
                 E.arm(ctx, h, [])
         self.assertEqual(calls, ["s", "s", "rec", "s", "tok"])
+
+
+class WatchdogHost:
+    """A session with the radio's watchdog (fw-m3, T-B10-49 on emu's count): a pause of more than 1 s with no High
+    Priority keepalive ends it, unarmed, so a new token (A3.2); the next write starts a new session. An arm with any
+    other token than the current one: BAD_TOKEN (10)."""
+
+    def __init__(self, running=True):
+        from testbench.p2 import TX_ARM_TOKEN
+        self.running, self.hp_kw, self.token, self.alive, self.writes = running, {}, 0x1111, [], []
+        self.pairs = [(TX_ARM_TOKEN, self.token)]  # up()'s session-start push
+
+    def pause(self, s):  # radio_pause: no keepalive
+        if self.running and s > 1.0:
+            self.token += 1
+
+    def recv_alive(self, timeout, *a, **k):
+        self.alive.append(timeout)
+        return []
+
+    def write(self, pairs, timeout=0.3, radio=False):
+        from testbench.p2 import ARM_MAGIC, TX_ARM, TX_ARM_STATE, TX_ARM_TOKEN
+        self.writes.append(pairs)
+        out = []
+        for a, v in pairs:
+            if a == TX_ARM:
+                out.append((TX_ARM_STATE, 1 if v ^ ARM_MAGIC == self.token else 10 << 8))
+            if a == TX_ARM_TOKEN:
+                out.append((TX_ARM_TOKEN, self.token))
+        return out
+
+
+class SessionKeptAlive(unittest.TestCase):
+    """T-B10-49 on emu's count (fw-m3, 13 Dec): up() first, then arm(), whose first arm_sensors paused 2.2 s with no
+    keepalive; the watchdog ended the session, a new token, and the arm with up()'s token got BAD_TOKEN (10)."""
+
+    def go(self, h, fn):
+        ctx = ctx_for()
+        f = Fake(ctx)
+        with mock.patch("testbench.p2.radio_pause", lambda s: (f.pause(s), h.pause(s))):
+            return fn(ctx), f
+
+    def test_arm_after_up_keeps_the_session_and_its_token_accepted(self):
+        h = WatchdogHost()
+        st, f = self.go(h, lambda ctx: E.arm(ctx, h, h.pairs))
+        self.assertEqual(st, (1, 0))
+        self.assertEqual(h.token, 0x1111)
+        self.assertAlmostEqual(sum(h.alive), E.SUPPLY_OK_S + E.ARM_MARGIN_S, places=3)
+        self.assertEqual(f.pauses, [])
+
+    def test_the_old_pause_would_have_carried_the_old_token(self):
+        h = WatchdogHost()
+        h.recv_alive = None  # as before the fix: a radio pause inside the session
+        ctx = ctx_for()
+        Fake(ctx)
+        with mock.patch("testbench.p2.radio_pause", h.pause):
+            E.arm_sensors(ctx)
+        from testbench.p2 import ARM_MAGIC, TX_ARM, TX_ARM_STATE, value
+        st = value(h.write([(TX_ARM, 0x1111 ^ ARM_MAGIC)]), TX_ARM_STATE)
+        self.assertEqual(st >> 8 & 0xFF, 10)
+
+    def test_no_session_running_a_radio_pause(self):
+        h = WatchdogHost(running=False)
+        _, f = self.go(h, lambda ctx: E.arm_sensors(ctx, h))
+        self.assertEqual(h.alive, [])
+        self.assertAlmostEqual(sum(f.pauses), E.SUPPLY_OK_S + E.ARM_MARGIN_S, places=3)
+
+    def test_tx_path_after_up_keeps_the_session(self):
+        h = WatchdogHost()
+        with mock.patch.object(E, "need_record", lambda c, hh: {0x20: 1 << 4}):
+            ok, _ = self.go(h, lambda ctx: E.tx_path(ctx, h))
+        self.assertTrue(ok)
+        self.assertEqual(h.token, 0x1111)
+        self.assertTrue(h.alive)
+
+    def test_route_or_block_passes_its_host(self):
+        from testbench import t_b10_more as B
+        h = WatchdogHost()
+        self.go(h, lambda ctx: B.route_or_block(ctx, {0x20: 1 << 4}, h))
+        self.assertEqual(h.token, 0x1111)
+        self.assertTrue(h.alive)
+
+    def test_a_second_arm_waits_no_more(self):
+        h = WatchdogHost()
+        ctx = ctx_for()
+        f = Fake(ctx)
+        with mock.patch("testbench.p2.radio_pause", f.pause):
+            E.arm_sensors(ctx, h)
+            f.t += int((E.SUPPLY_OK_S + E.ARM_MARGIN_S) * 1e6)
+            E.arm_sensors(ctx, h)
+        self.assertEqual(len(h.alive), 1)
 
 
 class CoreRecordsTheTestsSensors(unittest.TestCase):
