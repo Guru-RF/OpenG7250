@@ -11,8 +11,15 @@
   unmodified; they carry the notice "Copyright (c) Embassy project contributors". Every changed
   file is marked at the change with `G7250 PATCH` (Apache-2.0 section 4(b)); the changes are
   listed below.
-- One local change, marked `G7250 PATCH (no-backup-domain)` in `src/rcc/bd.rs`:
-  `LsConfig::init` returns at once.
+- Four local changes, each marked `G7250 PATCH (<name>)` at the change and described in its own
+  section below:
+  1. `no-backup-domain` in `src/rcc/bd.rs`: `LsConfig::init` returns at once;
+  2. `supply-once` in `src/rcc/h.rs`: `init` no longer writes PWR_CR3 on the RM0468 parts;
+  3. `time-over-flash` in `src/time_driver/gp16.rs` and `src/lib.rs`: a module `g7250` with
+     access to the time driver's counter, half-period flags and period;
+  4. `late-interrupt` in `src/time_driver/gp16.rs` and a new file
+     `src/time_driver/g7250_late.rs`: the driver's interrupt counts the half periods it was held
+     off for.
 
 ### Why
 

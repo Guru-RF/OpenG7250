@@ -23,8 +23,11 @@ crates declare them (some still in the old `MIT/Apache-2.0` form, which means MI
 ## Vendored code
 
 - `board/vendor/embassy-stm32-0.6.0`: crates.io `embassy-stm32` 0.6.0, MIT OR Apache-2.0, with
-  its `LICENSE-MIT` and `LICENSE-APACHE` from the Embassy repository; one local change, marked
-  `G7250 PATCH` (Apache-2.0 section 4(b)); `board/vendor/README.md`.
+  its `LICENSE-MIT` and `LICENSE-APACHE` from the Embassy repository; four local changes, each
+  marked `G7250 PATCH` at the change (Apache-2.0 section 4(b)): `no-backup-domain`
+  (`src/rcc/bd.rs`), `supply-once` (`src/rcc/h.rs`), `time-over-flash`
+  (`src/time_driver/gp16.rs`, `src/lib.rs`) and `late-interrupt` (`src/time_driver/gp16.rs`,
+  new file `src/time_driver/g7250_late.rs`); `board/vendor/README.md` describes each.
 - No other vendored code. No vendor SDK (see below).
 
 ## The SDK check of decision 0018
