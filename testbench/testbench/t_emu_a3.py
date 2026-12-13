@@ -244,6 +244,27 @@ def sends(ctx, h: Host, label: str) -> bool:
     return ctx.check(f"{label}: a PA DAC bias channel (2, 7, 8) above 0 (hw.observe)", any(bias), f"{bias}") and ok
 
 
+def positive_control(ctx, label: str) -> bool | None:
+    """CONTROL run where the image keys: the same sequence with the refused condition removed (TX_MODE_CLASS 1, DUC0
+    at 192 ksps and 24 bits, PA enable, an arm, a new edge 10 ms or more after the confirmation) gives SEND (sends:
+    TX_STATE keyed, the T/R lines at TX_TR, a bias channel above 0). None where TX stays locked (tx_path): CONTROL
+    stays a part there; else whether it keyed (its checks recorded)."""
+    with Host(ctx.net) as h:
+        if not tx_path(ctx, h):  # before the session: on the emulator tb's simulated set written first
+            return None
+        pairs = up(h, pa=True, mode_class=1)
+        st = arm(ctx, h, pairs)
+        ok = ctx.check(f"{label}: armed (TX_ARM_STATE [3:0] = 1)", st is not None and st[0] == 1, f"{st}")
+        if ok:
+            radio_wait(ctx, 0.02)  # the edge 10 ms or more after the confirmation (B11.6a)
+            ptt_edge(ctx, h)
+            ok = sends(ctx, h, f"{label}: a PTT edge keys")
+            release(h)
+            radio_wait(ctx, 0.05)
+        h.stop()
+    return ok
+
+
 def ptt_edge(ctx, h: Host):
     """A PTT 0 -> 1 edge on DUC0 = F_TX, held for EDGE_S of radio time."""
     h.keepalive(**dict(h.hp_kw, ptt=False))

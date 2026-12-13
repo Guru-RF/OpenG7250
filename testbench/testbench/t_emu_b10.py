@@ -12,13 +12,14 @@ from .core import Blocked, Ctx, Skip, test
 from .p2 import KEYED_TIMEOUT, PORT_DISC, PORT_DUC, TX_ARM_STATE, TX_STATE, Host, general, value
 from .t_atu import F_TX, read
 from .t_cw import on_route
-from .t_emu_a3 import CONTROL, EMU_KEYS, LOCKED, M4, RX_TR, arm, key_log_on, no_send, ptt_edge, release, tr_levels, tx_path, up
+from .t_emu_a3 import (CONTROL, EMU_KEYS, LOCKED, M4, RX_TR, arm, key_log_on, no_send, positive_control, ptt_edge, release,
+                       tr_levels, tx_path, up)
 
 NO_MODE_CLASS = 9  # TX_ARM_STATE reject reason [15:8] (Table B8-3)
 SR_RATE, SR_SIZE, SR_TX_NOT_CALIBRATED = 3, 4, 14  # STREAM_STATUS reasons (Table B8-3)
 
 
-@test("T-B10-49", whole=True)  # the positive control is an M4 part: no pass until it lights up
+@test("T-B10-49", whole=True)  # the positive control runs where the image keys (emu-keys); elsewhere a part
 def t_b10_e01(ctx: Ctx):
     """B10.3: an arm without TX_MODE_CLASS is rejected with NO_MODE_CLASS, and no SEND follows a PTT edge (register
     answers, hw.observe, key.log). All of it is a refusal: judged now."""
@@ -33,7 +34,8 @@ def t_b10_e01(ctx: Ctx):
         no_send(ctx, h, "a PTT edge after the rejected arm", log)
         release(h)
         h.stop()
-    ctx.part(CONTROL)
+    if positive_control(ctx, "the positive control (TX_MODE_CLASS 1 written)") is None:
+        ctx.part(CONTROL)
 
 
 def keyed_owner(ctx, h: Host, what: str, mode_class: int = 1, cw_opts: int = 0):
@@ -204,7 +206,8 @@ def t_b10_e04(ctx: Ctx):
             h.stop()
     if locked:
         ctx.part("the rate and bits reasons 3 and 4 themselves: need TX unlocked (an arm), " + M4)
-    ctx.part(CONTROL)
+    if positive_control(ctx, "the positive control (DUC0 at 192 ksps, 24 bits)") is None:
+        ctx.part(CONTROL)
 
 
 WHAT_53 = "PA enable cleared while keyed releases SEND (reason 7), and nothing until a new edge after it is set again"

@@ -322,7 +322,7 @@ def t_b4_09(ctx: Ctx):
     keyed is a part (the TX path)."""
     from .p2 import PORT_DDC0, PORT_HP, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, ARM_MAGIC, need_record, need_token, value
     with Host(ctx.net) as h:
-        tx_unlocked(ctx, h)  # on the emulator tb's simulated set first (emu-keys: tx bit 4 = 1, the arm accepted)
+        unlocked = tx_unlocked(ctx, h)  # on the emulator tb's simulated set first (emu-keys: tx bit 4 = 1, the arm accepted)
         d = h.discover()
         rec = need_record(ctx, h)
         streams, rates, tx = rec[0x0C], rec[0x10], rec[0x20]
@@ -385,7 +385,32 @@ def t_b4_09(ctx: Ctx):
             link(ctx, 100)
     else:
         ctx.part("link: a 10 Mbit/s link refuses the session (B5.8): needs link.set")
-    ctx.part("duc_format keyed: DUC I&Q at 192 ksps, 24 bits on the TX path (needs a key)")
+    duc_format_keyed(ctx, unlocked)
+
+
+def duc_format_keyed(ctx, unlocked: bool):
+    """T-B4-09's duc_format keyed: an owner armed and keyed by PTT with DUC0 at 192 ksps and 24 bits (the bench's I&Q
+    feed) has DUC0 running with no refusal reason (STREAM_STATUS DUC0 byte: running, reason 0). Where TX stays locked,
+    or the key does not come, a part."""
+    what = "duc_format keyed: DUC I&Q at 192 ksps, 24 bits on the TX path"
+    if not unlocked:
+        ctx.part(what + " (needs a key)")
+        return
+    from .t_b10_more import duc0_status
+    from .t_radio_bodies import keyed_owner
+    with Host(ctx.net) as h:
+        try:
+            o = keyed_owner(ctx, h)
+        except Skip as e:
+            ctx.part(f"{what}: the key did not come ({e})")
+            h.stop()
+            return
+        try:
+            ctx.eq(what + ": keyed, DUC0 running with no reason (STREAM_STATUS DUC0 byte)", duc0_status(h), (1, 0))
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
 
 
 @test("T-B4-16")
