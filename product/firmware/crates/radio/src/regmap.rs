@@ -2121,4 +2121,82 @@ mod tests {
         path.on_high_priority(hp(true), 120, &mut tx, &key_ctx(&m), &mut rf);
         assert_eq!((rf.keys, rf.drives.last().copied()), (4, Some(255)), "L back to 100 W");
     }
+
+    /// The older code left unjudged by the mutation sweep on a7fec969 (fw-m3, 12 Dec;
+    /// .work/reports/sweep-a7fec969.txt): regmap.rs's ATU_TUNE answer, the arm confirmation and
+    /// FAULT_CLEAR's gone mask.
+    mod sweep_older {
+        use super::*;
+
+        fn key_ctx() -> KeyContext {
+            KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, limit_mw: u32::MAX, ..Default::default() }
+        }
+
+        /// The owner arms through the register map at `at` (a board that keys when asked).
+        fn armed_at(at: u64) -> (RegMap, TxCore, KeyPath) {
+            let mut m = map();
+            m.watchdog_written = Some(true);
+            m.tx_mode_class = 1;
+            let mut tx = TxCore::new(1, &measured_with_atu());
+            let mut path = KeyPath::new();
+            path.set_closed_bands(0);
+            path.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+            path.pa_enable(true, &mut tx, &mut KeysRf);
+            let v = tx.token() ^ tx::ARM_MAGIC;
+            let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], at);
+            assert_eq!(a.pairs[0].1 & 0xF, 1, "armed: {:?}", a.pairs);
+            (m, tx, path)
+        }
+
+        fn ptt(path: &mut KeyPath, tx: &mut TxCore, on: bool, now: u64) -> Option<g7250_safety::tx::Source> {
+            let r = g7250_safety::keypath::Requests { ptt: on, ..Default::default() };
+            path.on_high_priority(r, now, tx, &key_ctx(), &mut KeysRf);
+            path.keyed()
+        }
+
+        #[test]
+        fn an_accepted_atu_tune_start_answers_the_value_in_force_alone_b8_4() {
+            // regmap.rs:561 (`a == ATU_TUNE && ans.atu_noop`): only the no-op answer carries
+            // ATU_STATE as well (A3.9b item 1; T-B10-31); a start that is accepted answers with
+            // ATU_TUNE in force alone (B8.4).
+            let (mut m, mut tx, mut path) = armed_at(0);
+            let a = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 10);
+            assert_eq!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32, "started");
+            assert_eq!(a.pairs.as_slice(), &[(ATU_TUNE, m.atu_tune)]);
+        }
+
+        #[test]
+        fn the_arm_confirmation_is_t_ref_of_the_10_ms_edge_rule_and_a_repeated_arm_is_none_b11_6a() {
+            // regmap.rs:591 (`self.armed && !was_armed`): with no packet of the session at PTT 1,
+            // t_ref is the latest arm confirmation (B11.6a; 0022 "Chosen rule"). An edge 5 ms
+            // after the arm does not key; 10 ms after it does.
+            let (_m, mut tx, mut path) = armed_at(1_000);
+            assert_eq!(ptt(&mut path, &mut tx, true, 1_005), None, "5 ms after the arm confirmation");
+            let (_m, mut tx, mut path) = armed_at(1_000);
+            assert_eq!(ptt(&mut path, &mut tx, true, 1_010), Some(g7250_safety::tx::Source::Ptt), "10 ms after it");
+            // A TX_ARM with the right token while armed is a no-op (B10.2), no new confirmation:
+            // t_ref stays at the arm, and an edge 5 ms after the repeat keys.
+            let (mut m, mut tx, mut path) = armed_at(1_000);
+            let v = tx.token() ^ tx::ARM_MAGIC;
+            let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 1_020);
+            assert_eq!((a.pairs[0].1 & 0xF, a.arm_changed), (1, false), "still armed, nothing changed: {:?}", a.pairs);
+            assert_eq!(ptt(&mut path, &mut tx, true, 1_025), Some(g7250_safety::tx::Source::Ptt), "t_ref is the arm at 1000");
+        }
+
+        #[test]
+        fn fault_clears_gone_mask_names_class_1_codes_only_a3_5() {
+            // regmap.rs:623 (`_ => false`): the board clears its latch by the map's judgement
+            // (FaultCleared); a code that is not class 1 is never judged gone (A3.5 "Clearing":
+            // class 2 latched until reset; Table B8-3).
+            use g7250_safety::fault::{class_of, code::WDT_RESET_AT_START};
+            let mut m = map();
+            let mut tx = TxCore::new(1, &MEASURED);
+            m.faults.raise_counted(WDT_RESET_AT_START, 1_000, 1);
+            let _ = run_at(&mut m, &mut tx, true, &[(FAULT_CLEAR, 17)], 11_000);
+            let fc = m.fault_cleared.expect("cleared");
+            let class_1 = (1..32u8).filter(|&c| class_of(c) == 1).fold(0u32, |k, c| k | 1 << c);
+            assert_eq!(fc.gone_mask & !class_1, 0, "gone mask {:#x}", fc.gone_mask);
+            assert!(fc.gone(WDT_RESET_AT_START));
+        }
+    }
 }
