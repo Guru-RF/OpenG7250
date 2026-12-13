@@ -286,6 +286,9 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
     echo "identity present; the header marks them test images, which the boot stage, the update path and"
     echo "the first-install tool refuse off the emulator."
     echo "emu_keys_build: true"
+    # The build's board P-RF-3 (A1.9), for the emulator's endpoint (emu, 13 Dec): mode 1, guard
+    # time t_rf_off 30 ms (calset.rs values::simulated::P_RF_3; held to it by a host test).
+    echo "build_prf3: mode1"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -363,6 +366,8 @@ if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
     echo "emulator's identity present; the FPGA DUC closed; the header marks them test images, which"
     echo "the boot stage, the update path and the first-install tool refuse off the emulator."
     echo "emu_ddc0_build: true"
+    # No board P-RF-3 in this build (calset.rs values::BUILD_P_RF_3 is None): no key.
+    echo "build_prf3: none"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -449,6 +454,8 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
     # The marker the emulator's runner looks for (T-A1-104, T-A1-106): this folder holds the
     # measurement image. Never in out/BUILD.txt (checked below, both ways).
     echo "measurement_build: true"
+    # No board P-RF-3 in this build (calset.rs values::BUILD_P_RF_3 is None).
+    echo "build_prf3: none"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro --measurement-image)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -505,6 +512,8 @@ G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
 # for bit (README "Build"). A --repro build names the fixed path every builder uses.
 {
   echo "G7250 main firmware image"
+  # No board P-RF-3 in a release (calset.rs values::BUILD_P_RF_3 is None; Annex P pending).
+  echo "build_prf3: none"
   echo "revision:  $G7250_REV"
   echo "built in:  $here"
   echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro: the fixed path above)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"

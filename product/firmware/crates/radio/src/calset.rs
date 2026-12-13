@@ -2354,3 +2354,30 @@ mod p_sen_2_inventory_e2eef642 {
         assert!(!p_sen_2_in_inventory(Some(&[])));
     }
 }
+
+/// BUILD.txt's `build_prf3` line (emu, 13 Dec): each image folder names its build's board P-RF-3
+/// mode (A1.9), and build.sh writes what this build holds.
+#[cfg(test)]
+mod build_prf3_line {
+    use super::*;
+
+    #[test]
+    fn build_sh_names_the_p_rf_3_mode_each_build_holds() {
+        let sh = include_str!("../../../build.sh");
+        let count = |l: &str| sh.lines().filter(|x| x.trim() == l).count();
+        // emu-keys folder: mode 1; release, emu-ddc0 and measurement folders: none.
+        assert_eq!(count("echo \"build_prf3: mode1\""), 1);
+        assert_eq!(count("echo \"build_prf3: none\""), 3);
+        // Only the emulator keying build holds a P-RF-3, mode 1 as its line says.
+        #[cfg(feature = "emu-keys")]
+        {
+            let v = values::BUILD_P_RF_3.expect("the emulator keying build holds one");
+            assert!(p4::p_rf_3(v).is_ok());
+            assert_eq!(v[0], 1, "mode 1, guard time: the line says mode1");
+            assert_eq!(u32::from_be_bytes([v[1], v[2], v[3], v[4]]), 0, "P_rf_off 0 in mode 1");
+            assert_eq!(u32::from_be_bytes([v[5], v[6], v[7], v[8]]), 30_000, "t_rf_off 30 ms");
+        }
+        #[cfg(not(feature = "emu-keys"))]
+        assert_eq!(values::BUILD_P_RF_3, None, "no P-RF-3 outside the emulator keying build");
+    }
+}
