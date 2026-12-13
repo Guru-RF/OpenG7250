@@ -583,11 +583,56 @@ def reduce_and_unkey_us(events: list[dict], since_us: int) -> tuple[int | None, 
     return t_r, None if t_r is None else bias_zero_at(events, t_r)
 
 
-def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float) -> tuple[int, int | None]:
+def status_fwd_raw(got) -> list[int]:
+    """The forward power raw words (High Priority status bytes 14-15, Table B9-1) of the status packets in got."""
+    from .p2 import PORT_DDC as PORT_STATUS  # High Priority status, radio port 1025 (B9.2)
+    return [d[14] << 8 | d[15] for p, d, _ in got if p == PORT_STATUS and len(d) >= 16]
+
+
+def fwd_raw_mgmt(ctx) -> int | None:
+    """GET_SENSORS_RAW's forward power word (kind 0, index 0; 0098), quietly: None where not answered."""
+    import struct
+    from .mgmt import Mgmt
+    try:
+        with Mgmt(ctx.net) as c:
+            r = c.req("GET_SENSORS_RAW")
+        pl = r["payload"] if r and r.get("status") == 0 else b""
+        for i in range(pl[4] if len(pl) > 4 else 0):
+            kind, idx, raw, _t = struct.unpack_from(">BBHI", pl, 5 + 8 * i)
+            if (kind, idx) == (0, 0):
+                return raw
+    except (OSError, KeyError, struct.error):
+        pass
+    return None
+
+
+def fwd_diag_note(ctx, fwd_mw: int, words: list[int], mgmt_raw, ts_keyed, ts_end, lim) -> None:
+    """T-A3-73's evidence of the forward reading (fw-m3, 13 Dec: no fault in the code, the image may never have read
+    the word): the words injected and read, keyed or not, L read back."""
+    from .encodings import sim_raw
+    try:
+        want = sim_raw("fwd_power_mw", fwd_mw)
+    except Exception:  # noqa: BLE001 (a note, never a check)
+        want = None
+    seen = sorted(set(words))
+    ctx.notes.append(
+        f"forward {fwd_mw // 1000} W held keyed: sensor.set raw {want}; status bytes 14-15 (forward raw word) over the "
+        f"hold: {len(words)} packets, first {words[:3]}, last {words[-3:]}, distinct {seen[:8]}"
+        f"{'...' if len(seen) > 8 else ''}; GET_SENSORS_RAW forward (kind 0) during the hold {mgmt_raw}; TX_STATE "
+        f"bit 0 after {KEYED_DIAG_S:g} s {None if ts_keyed is None else ts_keyed & 1} and at the hold's end "
+        f"{None if ts_end is None else ts_end & 1}; LIMIT_FWD_POWER read back {lim} (written {LIMITS_MW[0]})")
+
+
+KEYED_DIAG_S = 0.1
+
+
+def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False) -> tuple[int, int | None]:
     """The coupler reads fwd_mw while RF is enabled (sensor.set while_keyed), the owner keys SSB at drive 255 with
-    L 100 W for secs of radio time: (the key's radio time from hw.observe, TX_STATE read while still on PTT)."""
+    L 100 W for secs of radio time: (the key's radio time from hw.observe, TX_STATE read while still on PTT). diag:
+    the evidence of the reading in the notes (fwd_diag_note): the status packets' forward word over the hold,
+    GET_SENSORS_RAW's, TX_STATE bit 0 early and at the end, LIMIT_FWD_POWER read back."""
     from .p2 import TX_STATE as TS
-    from .t_m3_atu import CLASS_SSB, Owner
+    from .t_m3_atu import CLASS_SSB, HP_EVERY_S, Owner
     ctx.fixture("sensor.set", name="fwd_power_mw", value=fwd_mw, while_keyed=True)
     o = Owner(ctx, h)
     o.hp = dict(duc0_hz=F_TX, drive=255)
@@ -595,8 +640,25 @@ def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float) -> tuple[int, int | N
     o.write([(LIMIT_FWD_POWER, LIMITS_MW[0])])
     t0 = int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
     o.set(ptt=True)
-    o.idle(secs)
+    if not diag:
+        o.idle(secs)
+    else:
+        from .p2 import Elapsed
+        got = []
+
+        def hold(s):
+            e = Elapsed(s)
+            while e.more():
+                h.keepalive(**o.hp)
+                got.extend(h.recv(min(HP_EVERY_S, e.left())))
+
+        hold(KEYED_DIAG_S)
+        ts_k = read(h, TS)
+        mgmt_raw = fwd_raw_mgmt(ctx)
+        hold(max(secs - KEYED_DIAG_S, 0.0))
     ts = read(h, TS)
+    if diag:
+        fwd_diag_note(ctx, fwd_mw, status_fwd_raw(got), mgmt_raw, ts_k, ts, read(h, LIMIT_FWD_POWER))
     o.set(ptt=False)
     o.idle(0.1)
     return t0, ts
@@ -627,7 +689,7 @@ def t_a3_e05(ctx: Ctx):
                    "(TX_STATE bits 0, 2)", None if ts is None else (ts & 1, ts >> TX_REDUCE_BIT & 1), (1, 0))
             h.stop()
         with Host(ctx.net) as h:
-            t0, ts = keyed_with_fwd(ctx, h, FWD_OVER_MW, 0.5)
+            t0, ts = keyed_with_fwd(ctx, h, FWD_OVER_MW, 0.5, diag=True)
             ctx.eq(f"forward power {FWD_OVER_MW // 1000} W above L: unkeyed, REDUCE reported (TX_STATE bits 0, 2)",
                    None if ts is None else (ts & 1, ts >> TX_REDUCE_BIT & 1), (0, 1))
             h.stop()

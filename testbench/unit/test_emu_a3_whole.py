@@ -124,6 +124,7 @@ class T_A3_73_Coupler(unittest.TestCase):
         self.assertEqual(t_emu_a3.reduce_and_unkey_us([], 0), (None, None))
 
     def go(self, keys=True, states=((1, 0), (0, 1)), trace=None):
+        self.diags = []
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "sensor.set", "hw.trace"]})
         ctx.trace_file = "t.jsonl"
         h = mock.MagicMock()
@@ -131,7 +132,8 @@ class T_A3_73_Coupler(unittest.TestCase):
         calls, it = [], iter(states)
         fix = lambda op, **a: calls.append((op, a)) or {}
 
-        def keyed(ctx, h, fwd, secs):
+        def keyed(ctx, h, fwd, secs, diag=False):
+            self.diags.append((fwd, diag))
             k, r = next(it)
             return 1_000_000, k | r << 2
         with mock.patch.object(t_emu_a3, "Host", lambda net: h), mock.patch.object(t_emu_a3, "tx_path", lambda c, h: keys), \
@@ -144,6 +146,10 @@ class T_A3_73_Coupler(unittest.TestCase):
         ctx, calls = self.go()
         self.assertEqual([c["ok"] for c in ctx.checks], [True] * 4, ctx.checks)
         self.assertEqual(calls[-1], ("sensor.set", {"name": "fwd_power_mw", "value": 0}))  # put back
+
+    def test_the_hold_above_l_records_its_evidence(self):
+        self.go()
+        self.assertEqual(self.diags, [(t_emu_a3.FWD_INSIDE_MW, False), (t_emu_a3.FWD_OVER_MW, True)])
 
     def test_an_unkey_too_late_fails(self):
         ctx, _ = self.go(trace=self.trace(unkey_at=1_330_000))
@@ -338,6 +344,71 @@ class T_A3_70_Relays(unittest.TestCase):
     def test_relay_moves_both_kinds(self):
         ev = [dict(t_us=5, kind="relay", value=3), dict(t_us=9, kind="relay_word", value=7), dict(t_us=9, kind="key", value=1)]
         self.assertEqual(t_emu_a3.relay_moves(ev, 6), [9])
+
+
+class FwdDiag(unittest.TestCase):
+    """fw-m3 (13 Dec): T-A3-73's 150 W hold records the forward word the image read (status bytes 14-15,
+    GET_SENSORS_RAW kind 0), TX_STATE bit 0 early and at the end, and LIMIT_FWD_POWER read back: notes, no checks."""
+
+    def go(self, words=(3546, 3546, 0)):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "sensor.set"]})
+        ctx.fixture = lambda op, **a: {"t_us": 1_000_000} if op == "hw.observe" else {}
+        h = mock.MagicMock()
+        pk = [(1025, bytes(14) + bytes([w >> 8, w & 0xFF]) + bytes(44), 0.0) for w in words]
+        h.recv.side_effect = lambda *a, **k: [pk.pop(0)] if pk else []
+        regs = {0x0203: 1, 0x0231: 100_000}
+
+        class Owner:
+            def __init__(self, c, hh):
+                self.hp = {}
+
+            def setup(self, mc):
+                pass
+
+            def write(self, pairs):
+                return []
+
+            def set(self, **k):
+                pass
+
+            def idle(self, s):
+                pass
+
+        with mock.patch("testbench.t_m3_atu.Owner", Owner), \
+                mock.patch.object(t_emu_a3, "read", lambda hh, r: regs.get(r)), \
+                mock.patch.object(t_emu_a3, "fwd_raw_mgmt", lambda c: 3546), \
+                mock.patch("testbench.p2.Elapsed", Steps):
+            t0, ts = t_emu_a3.keyed_with_fwd(ctx, h, t_emu_a3.FWD_OVER_MW, 0.5, diag=True)
+        return ctx, t0, ts
+
+    def test_the_note_carries_the_words_the_state_and_l(self):
+        ctx, t0, ts = self.go()
+        self.assertEqual((t0, ts), (1_000_000, 1))
+        n = [x for x in ctx.notes if "status bytes 14-15" in x]
+        self.assertEqual(len(n), 1, ctx.notes)
+        self.assertIn("sensor.set raw 3546", n[0])
+        self.assertIn("distinct [0, 3546]", n[0])
+        self.assertIn("GET_SENSORS_RAW forward (kind 0) during the hold 3546", n[0])
+        self.assertIn("LIMIT_FWD_POWER read back 100000", n[0])
+        self.assertEqual(ctx.checks, [])
+
+    def test_status_fwd_raw_reads_bytes_14_15_of_status_packets_only(self):
+        got = [(1025, bytes(14) + b"\x0d\xda" + bytes(4), 0), (1027, bytes(14) + b"\x01\x01", 0), (1025, b"\x00", 0)]
+        self.assertEqual(t_emu_a3.status_fwd_raw(got), [3546])
+
+
+class Steps:
+    """Elapsed with three steps."""
+
+    def __init__(self, s):
+        self.n = 3
+
+    def more(self):
+        self.n -= 1
+        return self.n >= 0
+
+    def left(self):
+        return 0.02
 
 
 if __name__ == "__main__":
