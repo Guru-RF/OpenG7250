@@ -34,6 +34,15 @@ def sent_us(entries: list[dict], radio_port: int, host_port: int, packets: list[
     return sends_in_order(entries, radio_port, host_port, packets)
 
 
+def sends_between(entries: list[dict], host_port: int, t0: float, t1: float) -> list[float]:
+    """The send times (s) of every High Priority status packet net.log shows sent to host_port from t0 to t1 (s), the
+    ones the host did not receive included: a gap between received packets can be a packet the host's socket dropped
+    (1000 per second keyed), not one the radio did not send (emu's 736638d5 run: 'largest gap 3.264 ms')."""
+    lo, hi = round(t0 * 1e6), round(t1 * 1e6)
+    return sorted(e["t_us"] / 1e6 for e in entries if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_STATUS
+                  and str(e.get("peer", "")).endswith(f":{host_port}") and lo <= e["t_us"] <= hi)
+
+
 def clock(ctx):
     """(net.log on, the host's clock is the radio's): one of them is needed for any timing here."""
     from .t_a2 import netlog_start, same_clock
@@ -130,8 +139,12 @@ def t_b9_01(ctx: Ctx):
                         gaps = [b - a for a, b in zip(ts, ts[1:])]
                         span = ts[-1] - ts[0]
                         if logged and not is_model(ctx.endpoint):
-                            ctx.check("keyed: every gap at most 1 ms", max(gaps) <= 0.0011,
-                                      f"{len(ts)} packets, largest gap {max(gaps) * 1000:.3f} ms")
+                            from .t_a2 import netlog_read
+                            sent = sends_between(netlog_read(ctx), h.port, ts[0], ts[-1])
+                            gaps = [b - a for a, b in zip(sent, sent[1:])] or gaps
+                            ctx.check("keyed: every gap at most 1 ms (every status packet net.log shows sent to the "
+                                      "host's port in the window, received or not)", max(gaps) <= 0.0011,
+                                      f"{len(sent)} sent ({len(ts)} received), largest gap {max(gaps) * 1000:.3f} ms")
                         else:
                             ctx.check("keyed: about one per ms (at least 900 per second)", (len(ts) - 1) / span >= 900,
                                       f"{len(ts)} in {span:.3f} s (host clock)")
