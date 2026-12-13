@@ -564,6 +564,16 @@ pub fn reset_wait(since_ms: u64, now_ms: u64, rf_gone: bool) -> ResetWait {
     }
 }
 
+/// An address change (Table A3-1 event 9: a Set IP, a management network change, A1.6 C-1, or
+/// DHCP, A1.11a: another address or netmask at a renewal, the lease's end, DHCPNAK, a conflict)
+/// at `now_ms`, the session ended at `since_ms` (the unkey, the arm dropped): the old address
+/// stays in use, and the new one is not taken, until RF is gone (A1.11a; A3.9a item 1), or at
+/// most until `t_reset_wait` from the unkey, where the address change proceeds (A3.9a item 1a;
+/// RF still present is RF_NOT_KEYED, the unkey run's). True when the change may proceed.
+pub fn address_change_proceeds(since_ms: u64, now_ms: u64, rf_gone: bool) -> bool {
+    reset_wait(since_ms, now_ms, rf_gone) != ResetWait::Wait
+}
+
 /// The management server; `W` is the memory of its log ring (the board: RAM kept over a reset).
 pub struct Server<W = [u64; logring::WORDS]> {
     repeat: [Option<Stored>; HOSTS],
@@ -1222,6 +1232,21 @@ fn copy(p: &mut [u8], src: &[u8]) -> (Status, usize) {
 #[cfg(test)]
 mod drop_tests {
     use super::*;
+
+    #[test]
+    fn an_address_change_proceeds_only_once_rf_is_gone_or_at_t_reset_wait_a1_11a_t_a1_35() {
+        // T-A1-35 (emu ek22 on 1aa884f7): a DHCP renewal with another address while keyed; the
+        // image took the new address 30 ms before the unkey's bias reached 0 and 60 ms before
+        // RF was gone. A1.11a, Table A3-1 event 9: unkey, drop the arm, then the new address
+        // only after RF is gone, the wait bounded by t_reset_wait (A3.9a item 1a).
+        let since = 10_866;
+        assert!(!address_change_proceeds(since, since, false), "at the unkey, RF not gone: the old address stays");
+        assert!(!address_change_proceeds(since, since + 30, false), "the bias at 0, RF still not gone (t_rf_off 30 ms)");
+        assert!(address_change_proceeds(since, since + 60, true), "RF gone: the new address");
+        assert!(address_change_proceeds(since, since, true), "not keyed, nothing to wait for: at once");
+        assert!(!address_change_proceeds(since, since + T_RESET_WAIT_MS - 1, false));
+        assert!(address_change_proceeds(since, since + T_RESET_WAIT_MS, false), "at t_reset_wait it proceeds (A3.9a item 1a)");
+    }
 
     #[test]
     fn short_and_stale_packets_count_in_drop_port_beside_their_own_counters_b11_1() {

@@ -1301,6 +1301,18 @@ impl P2 {
         }
     }
 
+    /// While an address change waits for RF gone (net.rs address_change; A1.11a): the key path's
+    /// pass alone, which drives the unkey sequence to RF gone (its poll, the relays, the sensor
+    /// readings it judges RF by). The session is over: nothing is sent, the next tick catches up.
+    pub fn rf_off_pass(&mut self, now: u64) {
+        let mut rf = crate::BoardRf;
+        let _ = self.key.tick(now, self.regs.keyed_timeout_ms, self.regs.tx_time_in_force(), &mut self.tx, &mut rf);
+        let kctx = self.key_ctx(&[]);
+        let _ = self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
+        let iq_silent = duc(|f| f.silent_since(now.saturating_sub(1)));
+        let _ = crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
+    }
+
     /// Discovery byte 4 (B3.4) and the REDISCOVERY drop (Table A3-1 event 12).
     pub fn discovery_from(&mut self, from: Addr) -> bool {
         // B3.2-h (Session::rediscovery, host-tested): the owner's IP and port drop the arm.

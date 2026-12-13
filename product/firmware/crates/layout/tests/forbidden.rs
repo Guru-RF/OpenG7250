@@ -2515,3 +2515,30 @@ fn the_net_task_wakes_at_the_keyed_status_due_time_b9_4() {
     assert!(check < reads, "the status check before the entry's reads, at every entry");
     assert!(!entry[..check].contains("for_in0..per_pass{"), "not inside an entry's reads");
 }
+
+/// T-A1-35 (emu ek22 on 1aa884f7): every address change of Table A3-1 event 9 (Set IP, a
+/// management network change, a DHCP renewal with another address, the lease's end, DHCPNAK, a
+/// conflict) goes through net.rs's address_change: the session ends, then the old address stays
+/// until RF is gone, at most t_reset_wait (A1.11a; A3.9a items 1, 1a; radio's mgmt test
+/// an_address_change_proceeds_only_once_rf_is_gone_or_at_t_reset_wait_a1_11a_t_a1_35). The DHCP
+/// step only hands a new address to its caller, which takes it after the wait.
+#[test]
+fn every_address_change_waits_for_rf_gone_before_the_new_address_a1_11a_t_a1_35() {
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("p2.address_changed(").count(), 1, "the session end of an address change only in address_change");
+    let wait = fn_body(&net, "asyncfnaddress_change(chip:&mutChip,p2:&mutcrate::p2::P2){");
+    assert!(wait.starts_with("{letsince=Instant::now().as_millis();p2.address_changed(chip,since);loop{"), "the session ends first, then the wait");
+    assert!(wait.contains("ifg7250_radio::mgmt::address_change_proceeds(since,now,gone){"), "RF gone or t_reset_wait");
+    assert!(wait.contains("Timer::after_millis(1).await;p2.rf_off_pass(Instant::now().as_millis());"), "the key path's pass runs the unkey sequence meanwhile");
+    let p2 = board_code("app/src/p2.rs");
+    let pass = fn_body(&p2, "pubfnrf_off_pass(&mutself,now:u64){");
+    assert!(pass.contains("self.key.tick(") && pass.contains("self.key.poll_relays(") && pass.contains("crate::telemetry::limits_step("), "the unkey poll, the relays, the readings");
+    assert!(!pass.contains("chip") && !pass.contains("send"), "it sends nothing");
+    assert_eq!(net.matches("address_change(&mutchip,p2).await;").count(), 5, "Set IP, SET_CONFIG, the DHCP lease, DECLINE, the previous configuration");
+    assert_eq!(net.matches("address_change(chip,p2).await;").count(), 1, "relink");
+    let step = fn_body(&net, "fndhcp_step(");
+    assert!(step.contains("*lease=Some(new);") && !step.contains("address_change"), "the DHCP step hands the new address over");
+    assert!(net.contains("ifletSome(new)=lease{address_change(&mutchip,p2).await;let_=chip.set_ip(new.ip,new.mask,new.gateway);"), "the lease's address after the wait");
+    assert!(net.contains("address_change(chip,p2).await;close_all(chip).await;"), "relink closes after the wait");
+    assert!(net.contains("address_change(&mutchip,p2).await;close_all(&mutchip).await;"), "SET_CONFIG closes after the wait");
+}

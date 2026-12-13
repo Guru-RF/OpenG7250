@@ -873,7 +873,7 @@ async fn configure(chip: &mut Chip, mac: [u8; 6], want: NetConfig, claim: &mut i
 /// [HIS] HIS 40 (`8de5214c`): socket 7 is neither closed for a borrow nor given back while its
 /// last SEND (a management reply, or a DHCP message) is under way ([`TakeGate`]).
 #[allow(clippy::too_many_arguments)]
-fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &mut [TakeGate; 2], stuck: &mut bool, cfg: &mut NetConfig, p2: &mut crate::p2::P2, buf: &mut [u8], now: u64) -> bool {
+fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &mut [TakeGate; 2], stuck: &mut bool, cfg: &mut NetConfig, lease: &mut Option<NetConfig>, buf: &mut [u8], now: u64) -> bool {
     if !*borrowed {
         let under_way = matches!(chip.send_done(SOCK_MGMT), Ok(false));
         match gates[0].may_take(under_way, chip.sends[SOCK_MGMT as usize], now) {
@@ -915,15 +915,17 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &m
             DhcpAction::Use(new) if new == c.link_local() && new != *cfg => relink = true,
             DhcpAction::Use(new) => {
                 if new.ip != cfg.ip || new.mask != cfg.mask {
-                    // Another address: a C-1 change under A1.11a: the session ends
-                    // (SESSION_CHANGED while armed), nothing is carried over.
-                    p2.address_changed(chip, now);
-                    let _ = chip.set_ip(new.ip, new.mask, new.gateway);
-                    print_cfg(&new, if new.ip[..2] == [169, 254] { Source::LinkLocal } else { Source::Dhcp });
-                } else if new.gateway != cfg.gateway {
-                    let _ = chip.set_ip(new.ip, new.mask, new.gateway);
+                    // Another address: a C-1 change under A1.11a. The caller ends the session
+                    // (SESSION_CHANGED while armed, nothing carried over) and takes the address
+                    // only after RF is gone (address_change; T-A1-35); `cfg` stays the address in
+                    // use until then.
+                    *lease = Some(new);
+                } else {
+                    if new.gateway != cfg.gateway {
+                        let _ = chip.set_ip(new.ip, new.mask, new.gateway);
+                    }
+                    *cfg = new;
                 }
-                *cfg = new;
             }
         }
     }
@@ -948,12 +950,37 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &m
     relink
 }
 
+/// An address change (Table A3-1 event 9: Set IP, a management network change, a DHCP renewal
+/// with another address, the lease's end, DHCPNAK, a conflict; A1.6 C-1, A1.11a): the session
+/// ends (unkey, the arm dropped with SESSION_CHANGED), then the old address stays in use until RF
+/// is gone, at most t_reset_wait from the unkey (A3.9a items 1, 1a). The key path's pass runs
+/// every ms meanwhile (p2.rf_off_pass), which drives the unkey sequence, and sends nothing; the
+/// session is over, so no P2 port needs reading.
+/// Every caller changes the address only after this returns (T-A1-35, emu ek22 on 1aa884f7: the
+/// new address 60 ms before RF was gone).
+async fn address_change(chip: &mut Chip, p2: &mut crate::p2::P2) {
+    let since = Instant::now().as_millis();
+    p2.address_changed(chip, since);
+    loop {
+        let now = Instant::now().as_millis();
+        let gone = crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some());
+        if g7250_radio::mgmt::address_change_proceeds(since, now, gone) {
+            if !gone {
+                println!("net: address change after t_reset_wait with RF not gone");
+            }
+            return;
+        }
+        Timer::after_millis(1).await;
+        p2.rf_off_pass(Instant::now().as_millis());
+    }
+}
+
 /// A link-local address chosen while running (lease end, DHCPNAK, a conflict): an address change
 /// of A1.11a (the session ends), every socket closed, the probe on socket 0, at most about 10 s
 /// (after 10 conflicts the claim waits 60 s first: no address, the sockets stay closed), then
 /// the sockets open again (A1.11; 0049). False if they cannot be opened.
 async fn relink(chip: &mut Chip, claim: &mut ipv4ll::Claim, p2: &mut crate::p2::P2, dhcpc: &mut Option<DhcpClient>, cfg: &mut NetConfig, borrowed: &mut bool) -> bool {
-    p2.address_changed(chip, Instant::now().as_millis());
+    address_change(chip, p2).await;
     close_all(chip).await;
     *borrowed = false;
     let c = claim_link_local(chip, claim).await;
@@ -1273,7 +1300,16 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         if let Some(c) = dhcpc.as_mut() {
             let t = Instant::now();
             let mut stuck = false;
-            let relink_now = dhcp_step(&mut chip, c, &mut dhcp_borrowed, &mut take_gates, &mut stuck, &mut cfg, p2, &mut mrx, Instant::now().as_millis());
+            let mut lease = None;
+            let relink_now = dhcp_step(&mut chip, c, &mut dhcp_borrowed, &mut take_gates, &mut stuck, &mut cfg, &mut lease, &mut mrx, Instant::now().as_millis());
+            // A renewal or rebinding with another address or netmask (A1.11a): the session ends,
+            // and the new address is taken only after RF is gone (T-A1-35).
+            if let Some(new) = lease {
+                address_change(&mut chip, p2).await;
+                let _ = chip.set_ip(new.ip, new.mask, new.gateway);
+                print_cfg(&new, if new.ip[..2] == [169, 254] { Source::LinkLocal } else { Source::Dhcp });
+                cfg = new;
+            }
             if stuck {
                 // HIS 40 (`8de5214c`): a SEND on socket 7 that does not end: the chip is reset.
                 if !recover_chip(&mut chip, &mut dhcp_borrowed).await {
@@ -1446,7 +1482,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             // SESSION_CHANGED, Table A3-1 event 9) and nothing is carried over.
                             // While armed this dropped the arm (SESSION_CHANGED), so the store
                             // write below is no flash work while armed (B2.3; 0055).
-                            p2.address_changed(&mut chip, now);
+                            address_change(&mut chip, p2).await;
                             // Stored as the C-1 items (B3.9; T-B3-25), with the stored items before
                             // it kept for the fall-back of A1.6 C-4. A failed write is logged as
                             // for SET_CONFIG; the address is applied all the same (B3.9: no
@@ -1907,8 +1943,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                     }
                                     netcfg::Apply::Reconfigure => {}
                                 }
-                                let now = Instant::now().as_millis();
-                                p2.address_changed(&mut chip, now);
+                                address_change(&mut chip, p2).await;
                                 close_all(&mut chip).await;
                                 prev_cfg = Some(old);
                                 prev_stored = before.clone();
@@ -1964,7 +1999,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             if let Some(d) = dhcpc.as_mut() {
                                 let xid = d.xid;
                                 if let Some((ip, srv)) = d.decline(now) {
-                                    p2.address_changed(&mut chip, now);
+                                    address_change(&mut chip, p2).await;
                                     send_decline(&mut chip, mac, xid, ip, srv).await;
                                     // The 10 s count from the DECLINE on the wire (0083 point 1).
                                     d.decline_sent(Instant::now().as_millis());
@@ -1980,7 +2015,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             // mode comes up as at the start: DHCP, else the link-local fall-back.
                             println!("net: static address in conflict; back to the previous configuration");
                             server.log.push(now, format_args!("static address in conflict: previous configuration restored"));
-                            p2.address_changed(&mut chip, now);
+                            address_change(&mut chip, p2).await;
                             // The arm is dropped above: the store write is no flash work while
                             // armed (B2.3; 0055).
                             // A Set IP address waiting for its store write is not written (0121).
