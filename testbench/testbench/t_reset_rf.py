@@ -96,10 +96,14 @@ def keyed_with_rf(ctx, h: Host):
 
 
 def post_keyed(c: Mgmt, data: bytes, h: Host):
-    """The commanded reset sent while the key is still held (keyed_with_rf), then the keepalive thread stopped: the
-    reset's own unkey (A1.9 step 1) follows, and awaited() keeps the session from here."""
+    """The commanded reset sent while the key is still held (keyed_with_rf), then the keepalive thread stopped and the
+    host's quiet DUC I&Q feed (radio port 1029) ended for good (Host.mute: no PTT 0 is sent, which P2's unordered
+    ports could let overtake the request): the reset's own unkey (A1.9 step 1) follows, so the feed has nothing left to
+    hold, and after a reset it only loaded the radio with datagrams to an address it no longer had (emu, mxluathc:
+    8328 'not our address', delivery up to 2.6 s behind). awaited() keeps the session from here."""
     c.post(data)
     stop_kept(h)
+    h.mute()
 
 
 def stop_kept(h: Host):

@@ -154,6 +154,9 @@ class KeyHeldToTheSend(unittest.TestCase):
 
             def send(self, port, data):
                 self.sent.append(dict(self.hp_kw))
+
+            def mute(self):
+                self.muted = True
         h = H()
         ctx = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": ["sensor.set"]})
 
@@ -177,6 +180,17 @@ class KeyHeldToTheSend(unittest.TestCase):
         self.assertTrue(all(k.get("ptt") for k in h.sent))
         self.assertEqual(len(h.sent), n)  # none after the send
         self.assertNotIn("_kept", h.__dict__)
+        self.assertTrue(getattr(h, "muted", False))  # the 1029 feed ended at the send, no PTT 0 sent
+
+    def test_mute_ends_the_feed_for_good(self):
+        from testbench import p2
+        h = p2.Host.__new__(p2.Host)
+        h.__dict__.update(_feeder=None, _own_iq=False)
+        stopped = []
+        h._stop_feed = lambda: stopped.append(1)
+        h.mute()
+        self.assertEqual((h.feed_iq, h.ask_iq, stopped), (False, False, [1]))
+        self.assertTrue(p2.Host.feed_iq)  # the class-wide switch untouched
 
     def test_awaited_stops_it_too(self):
         h = mock.MagicMock()
