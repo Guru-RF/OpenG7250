@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Table A3-2, sensor plausibility (0137): the row judges every sensor P-SEN-2 lists, of any kind
+  and index, and no other; the set of judged sensors comes from P-SEN-2, not from a fixed list of
+  kinds (fw's r1.0 readiness check) (2026-12-13).
 - A3.9c: the unkey before a new `TX_MODE_CLASS` is the radio's internal order; on the wire the
   `TX_STATE` push with reason 10 may follow the write's answer within B9.4's bound for event
   registers (fw on B10.3 and A3.9c) (2026-12-12).
