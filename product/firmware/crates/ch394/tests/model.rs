@@ -31,11 +31,15 @@ struct Chip {
     fsr_reads: [u32; 8],
     /// The next write to an Sn_DPORT fails (a bus error), once.
     fail_dport_once: bool,
+    /// Per socket: a SEND issued and not ended yet (no SEND_OK or TIMEOUT set by it), and the
+    /// SENDs issued while one was (the chip takes one SEND at a time per socket).
+    under_way: [bool; 8],
+    send_while_sending: [u32; 8],
 }
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8] };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -85,6 +89,10 @@ impl Chip {
                 let ip = [self.sreg[n][0x0C], self.sreg[n][0x0D], self.sreg[n][0x0E], self.sreg[n][0x0F]];
                 let port = u16::from_be_bytes([self.sreg[n][0x10], self.sreg[n][0x11]]);
                 self.sent.push((n as u8, ip, port, d));
+                if self.under_way[n] {
+                    self.send_while_sending[n] += 1;
+                }
+                self.under_way[n] = self.hold_sendok && !self.timeout_send;
                 if self.timeout_send {
                     self.sreg[n][0x02] |= 0x08;
                 } else if !self.hold_sendok {
@@ -274,6 +282,43 @@ fn a_deferred_send_issues_its_send_only_after_its_data_and_at_the_next_access_fw
     let l = c.release();
     assert_eq!(l.started, 3);
     assert_eq!(l.dev.0.sent.iter().map(|x| (x.0, x.3.len(), x.3[0])).collect::<Vec<_>>(), vec![(5, 1444, 0), (5, 1444, 1), (5, 1444, 2)]);
+}
+
+#[test]
+fn a_send_behind_a_deferred_one_waits_for_its_send_to_end_and_is_dropped_if_it_has_not() {
+    // emu's R1 hang on ba4165fa (openg7250 13 Dec): the send after a deferred one on the same
+    // socket asked whether a SEND was under way before the deferred one's SEND was issued, so it
+    // never waited, and its own SEND went to the chip while the first's was still going.
+    // The chip does not end a SEND (an ARP under way).
+    let held = || {
+        let mut chip = Chip::new();
+        chip.hold_sendok = true;
+        Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false })
+    };
+    let mut c = held();
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 1444]).unwrap();
+    // The first's data still going out: the second completes it (SEND issued, not ended),
+    // waits for it, and is dropped, counted, not sent.
+    assert!(matches!(c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2; 1444]), Err(Error::Busy)));
+    assert_eq!((c.sends[5], c.dropped_busy[5]), (1, 1));
+    let mut l = c.release();
+    // No close straight after a SEND either (HIS 40): the deferred one counts as under way.
+    let mut c2 = held();
+    c2.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3; 10]).unwrap();
+    assert_eq!(c2.udp_close(5), Err(Error::SendUnderWay), "the deferred SEND is under way");
+    assert!(!c2.send_done(5).unwrap());
+    let l2 = c2.release();
+    assert_eq!(l2.dev.0.send_while_sending[5], 0);
+    // The first ends: the next one goes out, and no SEND ever met another under way.
+    l.dev.0.hold_sendok = false;
+    l.dev.0.sreg[5][0x02] |= 0x10;
+    l.dev.0.under_way[5] = false;
+    let mut c = Ch394::new(l);
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[4; 1444]).unwrap();
+    c.complete().unwrap();
+    let l = c.release();
+    assert_eq!(l.dev.0.send_while_sending[5], 0);
+    assert_eq!(l.dev.0.sent.iter().map(|s| s.3[0]).collect::<Vec<_>>(), vec![1, 4]);
 }
 
 #[test]
