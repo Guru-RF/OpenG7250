@@ -2,7 +2,7 @@
 registration. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
 import unittest
 
-from testbench import t_b9
+from testbench import core, t_b9
 
 
 def status(seq=0, **bytes_):
@@ -41,23 +41,124 @@ class Gaps(unittest.TestCase):
         self.assertTrue(max(t_b9.gaps_us(ts)) <= 50_000 + 1_000)
 
 
-    def test_one_stamp_tick_over_51_ms(self):
-        # count of 3f4508ed (fw 7852fbc4): 'largest gap 51.001 ms' from whole-us net.log stamps
-        ts = [12.950000, 13.001001]
-        self.assertEqual(t_b9.gaps_us(ts), [51_001])
-        self.assertTrue(max(t_b9.gaps_us(ts)) <= t_b9.unkeyed_limit_us(True, False))
-        self.assertEqual(t_b9.unkeyed_limit_us(True, False), 51_002)
+    def test_two_stamp_ticks_within_the_cap(self):
+        # count of fw 866f0f1d: 'largest gap 51.002 ms'; 0139's unkeyed cap is 55 ms, the stamps' two ticks besides
+        self.assertTrue(t_b9.judge_periodic([51_002] + [50_000] * 19, t_b9.UNKEYED, 2)[0])
+        self.assertTrue(t_b9.judge_periodic([55_002], t_b9.UNKEYED, 2)[0])
+        self.assertFalse(t_b9.judge_periodic([55_003], t_b9.UNKEYED, 2)[0])
 
-    def test_two_stamp_ticks_over_51_ms(self):
-        # count of fw 866f0f1d: 'largest gap 51.002 ms', one tick at each end of the gap
-        ts = [20.000000, 20.051002]
-        self.assertEqual(t_b9.gaps_us(ts), [51_002])
-        self.assertTrue(max(t_b9.gaps_us(ts)) <= t_b9.unkeyed_limit_us(True, False))
-        self.assertFalse(51_003 <= t_b9.unkeyed_limit_us(True, False))
 
-    def test_host_clock_bound(self):
-        self.assertEqual(t_b9.unkeyed_limit_us(False, True), 60_000)
-        self.assertEqual(t_b9.unkeyed_limit_us(True, True), 60_000)
+class Tolerance0139(unittest.TestCase):
+    """B9.4 with 0139 (spec f510a8d3): keyed any 100 consecutive gaps sum to 100 ms +- 1 %, every gap at most 2 ms;
+    unkeyed any 20 sum to 1 s +- 2 %, every gap at most 55 ms; no lower bound."""
+
+    def test_ek23_jitter_passes(self):
+        # emu's ek23: a 1 ms schedule, about half the gaps just over 1 ms, the median 1.000 ms
+        gaps = [1_013, 987] * 150
+        cap_ok, _, mean_ok, d = t_b9.judge_periodic(gaps, t_b9.KEYED, 2)
+        self.assertEqual((cap_ok, mean_ok), (True, True), d)
+
+    def test_cwx_median_1139_fails_the_mean(self):
+        cap_ok, _, mean_ok, d = t_b9.judge_periodic([1_139] * 200, t_b9.KEYED, 2)
+        self.assertEqual((cap_ok, mean_ok), (True, False))
+        self.assertIn("113.900", d)
+
+    def test_a_gap_over_2_ms_fails_the_cap(self):
+        self.assertFalse(t_b9.judge_periodic([1_000] * 100 + [2_003], t_b9.KEYED, 2)[0])
+
+    def test_short_gaps_have_no_lower_bound(self):
+        self.assertTrue(t_b9.judge_periodic([10] + [1_000] * 99 + [1_990], t_b9.KEYED, 2)[0])
+
+    def test_fewer_gaps_than_a_window_leave_the_mean_unjudged(self):
+        self.assertIsNone(t_b9.judge_periodic([50_000] * 19, t_b9.UNKEYED, 2)[2])
+
+    def test_unkeyed_mean_2_percent(self):
+        self.assertTrue(t_b9.judge_periodic([51_000] * 20, t_b9.UNKEYED, 2)[2])  # 1.020 s
+        self.assertFalse(t_b9.judge_periodic([51_100] * 20, t_b9.UNKEYED, 2)[2])  # 1.022 s
+
+    def test_the_unkeyed_window_holds_a_mean_window(self):
+        self.assertGreaterEqual(t_b9.UNKEYED_S / 0.05, t_b9.UNKEYED[1] + 1)
+
+
+class FirstAfterKey(unittest.TestCase):
+    """0139 (3): the first status packet after the key within 2 ms of it; the gaps judged from that packet on."""
+
+    def go(self, sends_us, key_us):
+        from unittest import mock
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["net.log", "rf.log"]})
+        entries = [{"t_us": u, "dir": "from_radio", "radio_port": t_b9.PORT_STATUS, "peer": "10.0.0.2:50001"}
+                   for u in sends_us]
+        mark = mock.MagicMock()
+        mark.key_s.return_value = key_us / 1e6
+        h = mock.MagicMock()
+        h.port = 50_001
+        rec = [s / 1e6 for s in sends_us[1:]]
+        with mock.patch.object(t_b9, "status_times", lambda *a: rec), \
+                mock.patch("testbench.t_a2.netlog_read", lambda c: entries):
+            t_b9.keyed_gaps(ctx, "k", h, [], True, mark)
+        return ctx
+
+    def test_within_2_ms(self):
+        ctx = self.go([999_000] + list(range(1_001_500, 1_102_501, 1_000)), 1_000_000)
+        first = next(c for c in ctx.checks if "first status packet" in c["name"])
+        self.assertTrue(first["ok"], first)
+        self.assertTrue(first["detail"].startswith("1.500 ms"), first)
+        self.assertTrue(all(c["ok"] for c in ctx.checks), ctx.checks)
+
+    def test_late_first_packet_fails(self):
+        ctx = self.go(list(range(1_003_000, 1_104_001, 1_000)), 1_000_000)
+        self.assertFalse(next(c for c in ctx.checks if "first status packet" in c["name"])["ok"])
+
+    def test_model_gaps_from_the_window_alone(self):
+        # the model's run: early packets, then the TX_STATE read took those meanwhile (a 301 ms hole on the host's
+        # list); the gaps are the window's, the first packet after the key from early and window together
+        from unittest import mock
+        from testbench.p2 import Host
+        ctx = core.Ctx({"kind": "refmodel", "model": {}, "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
+        mark = mock.MagicMock()
+        mark.key_s.return_value = 1.0
+        early = [(t_b9.PORT_STATUS, b"", 1.0 + i / 1000) for i in range(1, 6)]
+        got = [(t_b9.PORT_STATUS, b"", 1.3 + i / 1000) for i in range(0, 120)]
+        with mock.patch.object(t_b9, "status_times", lambda c, l, hh, g, lg: [t for _, _, t in g]):
+            t_b9.keyed_gaps(ctx, "k", mock.MagicMock(), got, False, mark, early)
+        self.assertTrue(all(c["ok"] for c in ctx.checks), ctx.checks)
+        cap = next(c for c in ctx.checks if "every gap" in c["name"])
+        self.assertIn("119 gaps", cap["detail"])
+
+    def test_no_key_time_is_a_part(self):
+        from unittest import mock
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["net.log"]})
+        h = mock.MagicMock()
+        h.port = 50_001
+        with mock.patch.object(t_b9, "status_times", lambda *a: [1.0, 1.001]), \
+                mock.patch("testbench.t_a2.netlog_read", lambda c: []):
+            t_b9.keyed_gaps(ctx, "k", h, [], True, None)
+        self.assertTrue(any("0139 (3)" in p for p in ctx.parts))
+
+
+class KeyMarkRfLog(unittest.TestCase):
+    def test_the_rf_enable_after_the_key(self):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
+        ev = [{"t_us": 5, "kind": "rf", "value": 1}, {"t_us": 100, "kind": "key", "value": 1},
+              {"t_us": 120, "kind": "tr", "value": 1}, {"t_us": 140, "kind": "rf", "value": 1}]
+        ctx.fixture = lambda op, **a: {"events": ev} if a.get("action") == "read" else {}
+        m = t_b9.KeyMark(ctx)
+        self.assertEqual(m.key_us(), 140)
+        self.assertEqual(m.key_s(True), 140e-6)
+
+    def test_model_receive_times_on_the_radio_clock(self):
+        # the model's run: status times 4.30 to 4.93 s (Host.radio_clock), rf.log key 4 323 760 us: no host offset
+        from unittest import mock
+        from testbench.p2 import Host
+        ctx = core.Ctx({"kind": "refmodel", "model": {}, "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
+        ctx.fixture = lambda op, **a: ({"events": [{"t_us": 4_323_760, "kind": "key", "value": 1}]}
+                                       if a.get("action") == "read" else {})
+        with mock.patch.object(Host, "radio_clock", lambda: 4.4):
+            self.assertAlmostEqual(t_b9.KeyMark(ctx).key_s(False), 4.32376)
+
+    def test_no_rf_log(self):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        self.assertIsNone(t_b9.KeyMark(ctx).key_s(True))
 
 
 class SentUs(unittest.TestCase):

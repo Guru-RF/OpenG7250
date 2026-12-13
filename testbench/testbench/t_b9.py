@@ -34,25 +34,118 @@ def sent_us(entries: list[dict], radio_port: int, host_port: int, packets: list[
     return sends_in_order(entries, radio_port, host_port, packets)
 
 
-def keyed_gaps(ctx, label: str, h: Host, got, logged: bool) -> None:
-    """B9.4's 1 ms while transmitting, over the status packets of a keyed window (got): on the emulator from every
-    status packet net.log shows sent to the host's port between the first and last received one (sends_between), on
-    the model from the host's receive times."""
-    ts = status_times(ctx, label, h, got, logged)
+# B9.4's tolerance (0139, accepted; spec f510a8d3), on the wire at the radio's port: (period us, gaps per mean window,
+# mean tolerance, cap per gap us)
+KEYED = (1_000, 100, 0.01, 2_000)
+UNKEYED = (50_000, 20, 0.02, 55_000)
+FIRST_AFTER_KEY_US = 2_000  # the first status packet after the key within 2 ms of it
+HOST_SLACK_US = 10_000  # the model's host clock: a scheduler's delay at each receive (no net.log there)
+
+
+def judge_periodic(gaps: list[int], rule: tuple, slack_us: int = 0) -> tuple[bool, str, bool | None, str]:
+    """0139 (1) and (2) over consecutive periodic gaps (us): (every gap at most the cap, detail, every window of n
+    consecutive gaps summing to n periods within the tolerance (None: fewer than n gaps), detail). slack_us: the
+    clock's own uncertainty, added to the cap and to each window's bound (net.log's whole-us stamps, two ticks; the
+    model's host clock, HOST_SLACK_US)."""
+    period, n, tol, cap = rule
+    big = max(gaps, default=0)
+    cap_ok = bool(gaps) and big <= cap + slack_us
+    over = sum(g > period for g in gaps)
+    cap_d = f"{len(gaps)} gaps, largest {big / 1000:.3f} ms, {over} over the {period / 1000:g} ms period"
+    if len(gaps) < n:
+        return cap_ok, cap_d, None, f"{len(gaps)} gaps, fewer than {n}"
+    sums = [sum(gaps[i:i + n]) for i in range(len(gaps) - n + 1)]
+    lo, hi = min(sums), max(sums)
+    bound = round(n * period * tol) + slack_us
+    mean_ok = n * period - bound <= lo and hi <= n * period + bound
+    return cap_ok, cap_d, mean_ok, (f"{len(sums)} windows of {n} gaps: sums {lo / 1000:.3f} to {hi / 1000:.3f} ms "
+                                    f"(want {n * period / 1000:g} ms +- {bound / 1000:g})")
+
+
+def judge_rates(ctx, label: str, gaps: list[int], rule: tuple, slack_us: int) -> None:
+    period, n, tol, cap = rule
+    cap_ok, cap_d, mean_ok, mean_d = judge_periodic(gaps, rule, slack_us)
+    ctx.check(f"{label}: every gap at most {cap / 1000:g} ms (B9.4, 0139 (2)"
+              + (f"; + {slack_us / 1000:g} ms for the host clock" if slack_us >= 1000 else "") + ")", cap_ok, cap_d)
+    if mean_ok is None:
+        ctx.part(f"{label}: the mean over {n} consecutive gaps (0139 (1)) not judged: {mean_d}")
+        ctx.no_pass = True
+    else:
+        ctx.check(f"{label}: any {n} consecutive gaps sum to {n * period / 1000:g} ms +- {tol * 100:g} % (B9.4, 0139 (1))",
+                  mean_ok, mean_d)
+
+
+class KeyMark:
+    """The key's time for 0139 (3), from rf.log started before the key (the emulator and the model; hw.trace's clock,
+    as net.log's, on the emulator): the first RF enable at or after the key event, else the key event (the end of
+    the key sequence, the later of the two, so the 2 ms never start before the radio could send). On the model the
+    receive times are on the radio clock already (Host.radio_clock, hw.observe); only without one is the host's
+    clock mapped to the model's by one hw.observe reading. None where rf.log is not offered."""
+
+    def __init__(self, ctx):
+        import time
+        self.ctx, self.on, self.off_s = ctx, "rf.log" in ctx.endpoint.get("fixtures", []), None
+        if not self.on:
+            return
+        ctx.fixture("rf.log", action="start")
+        if is_model(ctx.endpoint) and "hw.observe" in ctx.endpoint.get("fixtures", []):
+            t_h = time.monotonic()
+            t_m = int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
+            self.off_s = t_h - t_m / 1e6
+
+    def key_us(self) -> int | None:
+        if not self.on:
+            return None
+        ev = (self.ctx.fixture("rf.log", action="read") or {}).get("events") or []
+        k = next((e["t_us"] for e in ev if e.get("kind") == "key" and e.get("value") == 1), None)
+        if k is None:
+            return None
+        return next((e["t_us"] for e in ev if e.get("kind") == "rf" and e.get("value") == 1 and e["t_us"] >= k), k)
+
+    def key_s(self, logged: bool) -> float | None:
+        """The key on the clock of the status times: net.log's (s) on the emulator, the host's on the model."""
+        k = self.key_us()
+        if k is None:
+            return None
+        if (logged and not is_model(self.ctx.endpoint)) or Host.radio_clock:
+            return k / 1e6
+        return None if self.off_s is None else k / 1e6 + self.off_s
+
+
+def keyed_gaps(ctx, label: str, h: Host, got, logged: bool, mark: KeyMark | None = None, early=()) -> None:
+    """B9.4 while transmitting, with 0139's tolerance, over a keyed window (got; early: the status packets received
+    from the key's request to the window's start): the first status packet after the key within 2 ms of it (mark),
+    then every gap at most 2 ms and any 100 consecutive gaps summing to 100 ms +- 1 %. On the emulator every status
+    packet net.log shows sent to the host's port from the key to the window's end, received or not (sends_between);
+    on the model the receive times of the window alone (HOST_SLACK_US added): between early and got the bench's
+    TX_STATE read takes the status packets that arrive meanwhile, a hole in the host's list that is not the radio's."""
+    early = [g for g in early if g[0] == PORT_STATUS]
+    ts = status_times(ctx, label, h, early + list(got), logged)
     if ts is None or len(ts) < 2:
         return
-    gaps = [b - a for a, b in zip(ts, ts[1:])]
-    span = ts[-1] - ts[0]
-    if logged and not is_model(ctx.endpoint):
+    emu = logged and not is_model(ctx.endpoint)
+    key = mark.key_s(logged) if mark is not None else None
+    slack = STAMP_TICKS * STAMP_US if emu else HOST_SLACK_US
+    if emu:
         from .t_a2 import netlog_read
-        sent = sends_between(netlog_read(ctx), h.port, ts[0], ts[-1])
-        gaps = [b - a for a, b in zip(sent, sent[1:])] or gaps
-        ctx.check(f"{label}: every gap at most 1 ms (every status packet net.log shows sent to the host's port in the "
-                  "window, received or not)", max(gaps) <= 0.0011,
-                  f"{len(sent)} sent ({len(ts)} received), largest gap {max(gaps) * 1000:.3f} ms")
+        ts = sends_between(netlog_read(ctx), h.port, key if key is not None else ts[0], ts[-1]) or ts
+    if key is None:
+        ctx.part(f"{label}: the first status packet within 2 ms of the key (0139 (3)) not judged: no rf.log key time")
+        ctx.no_pass = True
+        first = None
     else:
-        ctx.check(f"{label}: about one per ms (at least 900 per second)", (len(ts) - 1) / span >= 900,
-                  f"{len(ts)} in {span:.3f} s (host clock)")
+        first = next((t for t in ts if t >= key), None)
+        d = None if first is None else round((first - key) * 1e6)
+        ctx.check(f"{label}: the first status packet after the key within {FIRST_AFTER_KEY_US / 1000:g} ms of it "
+                  f"(B9.4, 0139 (3); the key: rf.log, the RF enable)", d is not None and d <= FIRST_AFTER_KEY_US + slack,
+                  ("none after the key" if d is None else f"{d / 1000:.3f} ms")
+                  + f"; key at {key:.6f} s, status times {ts[0]:.6f} to {ts[-1]:.6f} s ({len(ts)})")
+    if emu:
+        win = [t for t in ts if first is None or t >= first]
+    else:
+        win = ts[len(early):]
+        win = [t for t in win if first is None or t >= first]
+    judge_rates(ctx, label, gaps_us(win), KEYED, slack)
 
 
 CWX_HOLD_S = 0.3  # under the CWX key-down cap of 1 s (B10.5a)
@@ -77,10 +170,11 @@ def cwx_window(ctx, logged: bool) -> None:
             h.stop()
             return
         try:
+            mark = KeyMark(ctx)
             o.set(cwx=CWX | DOT)
-            o.idle(0.05)
+            first = h.recv(0.05, PORT_STATUS)
             if ctx.eq(f"{label}: keyed, source CWX (TX_STATE bit 0, [11:8])", keyed_by(tx_state(h)), (1, SRC_CWX)):
-                keyed_gaps(ctx, label, h, h.recv_alive(CWX_HOLD_S, PORT_STATUS), logged)
+                keyed_gaps(ctx, label, h, h.recv_alive(CWX_HOLD_S, PORT_STATUS), logged, mark, first)
         finally:
             o.set(cwx=0)
             o.idle(0.06)
@@ -125,10 +219,7 @@ STAMP_US = 1  # net.log stamps are whole us
 STAMP_TICKS = 2  # a gap between two stamps: off by up to one tick at each end (count of fw 866f0f1d: 51.002 ms)
 
 
-def unkeyed_limit_us(logged: bool, model: bool) -> int:
-    """T-B9-01's unkeyed bound: 50 ms + 1 ms on the radio's clock (net.log) plus two stamp ticks, one at each end of
-    a gap (counts of 3f4508ed and 866f0f1d: 51.001 and 51.002 ms); 50 ms + 10 ms on the host's (a scheduler)."""
-    return 50_000 + (1_000 + STAMP_TICKS * STAMP_US if logged and not model else 10_000)
+UNKEYED_S = 1.2  # 21 packets and more at 50 ms: one window of 20 gaps at least (0139 (1))
 
 
 def gaps_us(ts: list[float]) -> list[int]:
@@ -151,10 +242,12 @@ def zero_faults(pk: bytes, fill: int) -> list[str]:
 @test("T-B9-01", whole=True)
 def t_b9_01(ctx: Ctx):
     """High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms)
-    on an input change (B9.4; record status_rates). Unkeyed: 1 s of status packets, every gap at most 50 ms (+1 ms on
-    the radio's clock and two 1 us stamp ticks, +10 ms on the host's) and about 20 per second. Keyed (TX unlocked): 0.3 s at most 1 ms apart
-    (+0.1 ms on the radio's clock; on the host's the count). An input change: none in v1.0 (bytes 4 [0]-[2] are 0,
-    byte 5 is not read): a part."""
+    on an input change (B9.4; record status_rates), judged by B9.4's tolerance (0139, spec f510a8d3) on the radio's
+    clock (net.log; two 1 us stamp ticks) or the model's host clock (+ HOST_SLACK_US): unkeyed UNKEYED_S of status
+    packets, every gap at most 55 ms and any 20 consecutive gaps summing to 1 s +- 2 %; keyed (TX unlocked; by PTT,
+    then by CWX without DUC I&Q) the first packet after the key within 2 ms of it (rf.log's key time), then every gap
+    at most 2 ms and any 100 consecutive gaps summing to 100 ms +- 1 %. No window spans a key or an unkey. An input
+    change: input_change_case (status_fill)."""
     from .t_emu_a3 import arm, up
     logged, model = clock(ctx)
     if not logged and not model:
@@ -166,28 +259,25 @@ def t_b9_01(ctx: Ctx):
         rec = need_record(ctx, h)
         rates = rec.get(STATUS_RATES, 0)
         ctx.eq("record status_rates: 50 ms unkeyed, 1 ms keyed", (rates >> 16, rates & 0xFFFF), (50, 1))
-        got = h.recv_alive(1.0, PORT_STATUS)
+        got = h.recv_alive(UNKEYED_S, PORT_STATUS)
         ts = status_times(ctx, "unkeyed", h, got, logged)
         if ts is not None:
-            # in whole microseconds: "at most 51 ms" includes 51.000 ms exactly (seconds as floats put 0.051 a hair over
-            # 0.051; count of fw 9b9011f: 'largest gap 51.00 ms')
-            gaps = gaps_us(ts)
-            limit = unkeyed_limit_us(logged, is_model(ctx.endpoint))
-            ctx.check(f"unkeyed: every gap at most {limit / 1000:g} ms (50 ms + {(limit - 50_000) / 1000:g})",
-                      bool(gaps) and max(gaps) <= limit,
-                      f"{len(ts)} packets, largest gap {max(gaps, default=0) / 1000:.3f} ms")
-            span = ts[-1] - ts[0] if len(ts) > 1 else 0
-            ctx.check("unkeyed: about one per 50 ms (16 to 22 per second)", span > 0.5 and 16 <= (len(ts) - 1) / span <= 22,
-                      f"{len(ts)} in {span:.3f} s")
+            emu = logged and not is_model(ctx.endpoint)
+            if emu and len(ts) > 1:
+                from .t_a2 import netlog_read
+                ts = sends_between(netlog_read(ctx), h.port, ts[0], ts[-1]) or ts
+            # whole microseconds, so a bound compares exactly (count of fw 9b9011f: 'largest gap 51.00 ms')
+            judge_rates(ctx, "unkeyed", gaps_us(ts), UNKEYED, STAMP_TICKS * STAMP_US if emu else HOST_SLACK_US)
         if unlocked:
             st = arm(ctx, h, pairs)
             if ctx.check("armed (TX unlocked)", st is not None and st[0] == 1, f"{st}"):
+                mark = KeyMark(ctx)
                 h.keepalive(**dict(h.hp_kw, ptt=True))
-                h.recv(0.05)
+                first = h.recv(0.05, PORT_STATUS)
                 keyed = value(h.write([(TX_STATE, 0)]), TX_STATE)
                 if ctx.check("keyed by PTT", keyed is not None and keyed & 1 == 1, f"TX_STATE {keyed}"):
                     keyed_gaps(ctx, "keyed (PTT, the bench's DUC I&Q feed on radio port 1029)", h,
-                               h.recv_alive(0.3, PORT_STATUS), logged)
+                               h.recv_alive(0.3, PORT_STATUS), logged, mark, first)
                 h.keepalive(**dict(h.hp_kw, ptt=False))
                 h.recv(0.05)
         else:

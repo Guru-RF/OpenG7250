@@ -62,7 +62,8 @@ class SendsBetween(unittest.TestCase):
         self.assertEqual(t_b9.sends_between(e, 50_001, 1.0, 1.5), [1.0005])
 
     def test_the_row_uses_it(self):
-        self.assertIn("sends_between(netlog_read(ctx), h.port, ts[0], ts[-1])", inspect.getsource(t_b9.keyed_gaps))
+        self.assertIn("sends_between(netlog_read(ctx), h.port, key if key is not None else ts[0], ts[-1])",
+                      inspect.getsource(t_b9.keyed_gaps))
         src = inspect.getsource(t_b9.t_b9_01)
         self.assertIn("keyed_gaps(ctx,", src)
         self.assertIn("cwx_window(ctx, logged)", src)
@@ -94,7 +95,7 @@ class CwxWindow(unittest.TestCase):
                 pass
         with mock.patch.object(t_b9, "Host", lambda net: h), mock.patch("testbench.t_m3_atu.Owner", Owner), \
                 mock.patch("testbench.t_atu.tx_state", lambda hh: keyed[0] | keyed[1] << 8), \
-                mock.patch.object(t_b9, "keyed_gaps", lambda c, label, hh, got, lg: seen.append(label)):
+                mock.patch.object(t_b9, "keyed_gaps", lambda c, label, hh, got, lg, mark=None, early=(): seen.append(label)):
             t_b9.cwx_window(ctx, True)
         return ctx, steps, seen, h
 

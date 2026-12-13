@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "67987e5e",
-  "sha256_of_inputs": "a07cf2570bfcf8a75bef14be2c7888fe12251e92c23c7f01fa80fdc8dc83068b"
+  "sha256_of_inputs": "4868276cf49d1af27d55bbd611cd6a9c9978350549ae0612e4b4075f896ce669"
  },
  "his": {
   "commit": "069ea0b"
@@ -7538,7 +7538,7 @@
    "id": "T-B9-01",
    "origin": "spec",
    "part": "A-B",
-   "title": "High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone.",
+   "title": "High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). The periods are judged by B9.4's tolerance on the wire: the mean over 100 keyed and over 20 unkeyed periodic gaps (100 ms ± 1 %, 1 s ± 2 %), every gap at most 2 ms keyed and 55 ms unkeyed, the first packet after the key within 2 ms of it, no window spanning a key or unkey judged for the mean (0139). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone.",
    "reqs": [
     "B9",
     "B9.4",
