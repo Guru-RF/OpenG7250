@@ -522,6 +522,12 @@ def borrowed(fn):
     return r, time.monotonic() - t > RETRANSMIT_S
 
 
+def repeat_borrowed(r2, late: bool, hi) -> bool:
+    """T-A1-50's repeat may have reached the radio after t = 5 s (its stored reply expired, 33 then right): answered 33,
+    and retransmitted (without the radio's clock) or answered 5 s or more after A's first send (with it)."""
+    return (r2 or {}).get("status") == 33 and (late if hi is None else hi >= 5.0)
+
+
 def borrow_part(ctx, label: str, why: str) -> None:
     ctx.part(f"{label}: retransmitted (a DHCP borrow, A1.11, took the first datagram), so it may have reached the radio "
              f"{why}: not judged")
@@ -598,24 +604,28 @@ def t_a1_50(ctx):
     bound (the repeat past t = 5 s, B's write at 58 s past 60 s), the answer that side allows is a part, not a fail."""
     s = secret_of(ctx)
     with m(ctx) as a, m(ctx) as b:
-        ch = challenge_of(ctx, a)
-        data = signed_once(a, "SET_CONFIG", s, REGION_0, ch, a.next_id())
-        t_first = radio_t(ctx)
-        r1, _ = sent_as_host(a, data, "A's SET_CONFIG", FLASH_WINDOW_S)
-        t_a = (t_first, radio_t(ctx))  # the radio's reply to A lies between (fw 9 Dec: one lost in a borrow)
-        if not ctx.eq("A's SET_CONFIG at t = 0: 0", r1["status"] if r1 else None, 0):
-            return
-        wait_until(ctx, t_a[0], 4.0, 4.0)  # from A's first send: the repeat never later than 4 s after the execution
-        r2, late = sent_as_host(a, data, "A's repeat", FLASH_WINDOW_S)
-        t2 = radio_t(ctx)
-        hi = None if t2 is None or t_first is None else t2 - t_first  # the latest arrival from the earliest execution
         label = "the same request at t = 4 s: the stored reply (0, the same id)"
-        if hi is not None:
-            ctx.notes.append(f"{label}: answered at most {hi:.3f} s of radio time after A's first send")
-        if (r2 or {}).get("status") == 33 and (late if hi is None else hi >= 5.0):
+        for attempt in (1, 2):  # a DHCP borrow on the repeat: one new t = 0 (a new request), then a part
+            ch = challenge_of(ctx, a)
+            data = signed_once(a, "SET_CONFIG", s, REGION_0, ch, a.next_id())
+            t_first = radio_t(ctx)
+            r1, _ = sent_as_host(a, data, "A's SET_CONFIG", FLASH_WINDOW_S)
+            t_a = (t_first, radio_t(ctx))  # the radio's reply to A lies between (fw 9 Dec: one lost in a borrow)
+            if not ctx.eq("A's SET_CONFIG at t = 0: 0", r1["status"] if r1 else None, 0):
+                return
+            wait_until(ctx, t_a[0], 4.0, 4.0)  # from A's first send: the repeat never later than 4 s after the execution
+            r2, late = sent_as_host(a, data, "A's repeat", FLASH_WINDOW_S)
+            t2 = radio_t(ctx)
+            hi = None if t2 is None or t_first is None else t2 - t_first  # the latest arrival from the earliest execution
+            if hi is not None:
+                ctx.notes.append(f"{label}: answered at most {hi:.3f} s of radio time after A's first send")
+            if not repeat_borrowed(r2, late, hi):
+                ctx.eq(label, ((r2 or {}).get("status"), (r2 or {}).get("id")), (0, r1.get("id")))
+                break
+            if attempt == 1:
+                ctx.notes.append(f"{label}: retransmitted past t = 5 s (a DHCP borrow, A1.11): a new t = 0, once")
+                continue
             borrow_part(ctx, label, "after t = 5 s, when its stored reply had expired (33 is then right)")
-        else:
-            ctx.eq(label, ((r2 or {}).get("status"), (r2 or {}).get("id")), (0, r1.get("id")))
         wait_until(ctx, t_a[0], 30.0, 26.0)  # B's busy writes timed from the earliest reply: never late
         judge_b(ctx, "B's write at t = 30 s: 35", True, *b_write(ctx, b, s, t_a))
         wait_until(ctx, t_a[0], 58.0, 28.0)

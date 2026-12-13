@@ -134,12 +134,25 @@ class A1_50(unittest.TestCase):
         ctx = run(M.t_a1_50, Radio())
         self.assertEqual((oks(ctx), ctx.parts), ([True] * 5, []))
 
-    def test_the_repeat_carried_past_5_s_is_a_part(self):
+    def test_the_repeat_carried_past_5_s_once_a_new_t_0_judges_it(self):
         ctx = run(M.t_a1_50, Radio(borrow_at={2}, late=1.5))
+        self.assertEqual(ctx.parts, [])
+        self.assertTrue(any("a new t = 0, once" in n for n in ctx.notes), ctx.notes)
+        self.assertNotIn(False, oks(ctx))
+        self.assertIn("the same request at t = 4 s: the stored reply (0, the same id)", [c["name"] for c in ctx.checks])
+
+    def test_the_repeat_carried_past_5_s_twice_is_a_part(self):
+        ctx = run(M.t_a1_50, Radio(borrow_at={2, 4}, late=1.5))
         self.assertEqual(len(ctx.parts), 1)
         self.assertIn("after t = 5 s", ctx.parts[0])
         self.assertTrue(ctx.no_pass)
         self.assertNotIn(False, oks(ctx))
+
+    def test_repeat_borrowed(self):
+        self.assertTrue(M.repeat_borrowed({"status": 33}, True, None))
+        self.assertFalse(M.repeat_borrowed({"status": 33}, False, None))
+        self.assertTrue(M.repeat_borrowed({"status": 33}, False, 5.2))
+        self.assertFalse(M.repeat_borrowed({"status": 0}, True, 6.0))
 
     def test_a_late_repeat_still_answered_0_is_judged(self):
         ctx = run(M.t_a1_50, Radio(borrow_at={2}, late=0.5))
