@@ -6,8 +6,12 @@ Each case: a lease of LEASE_S from the bench's server after a power cycle in DHC
 PTT, then the event. Judged: unkeyed, then the arm dropped with SESSION_CHANGED (the TX_STATE push before the
 TX_ARM_STATE push), the session ended, and the address: the new one in use after a renewal with another address, the
 old one no longer answering after the lease's end, a DHCPNAK or a conflict. A renewal with the same address and
-netmask changes nothing (still keyed and armed after it). "Only after RF is gone" is a part, as in T-A1-30: the
-address's time against the RF off needs the emulator's sock.log and hw.trace.
+netmask changes nothing (still keyed and armed after it). "Only after RF is gone" (AddrTiming, shared with T-A1-30): on
+the emulator the first source_ip WRITE in sock.log (emu/bench 62499f69: {t_us, socket null, action WRITE, reg, value,
+boot}) after the key, against the time the PA DAC bias channels 2, 7 and 8 reached 0 in hw.trace (the unkey), plus
+t_rf_off where the build's P-RF-3 is the guard time (emulator.build_prf3 "mode1", stated from the image's BUILD.txt):
+not before it, TOL_US in the image's favour. Where the endpoint offers no sock.log, hw.trace or hw.observe (the
+reference model) it stays a part.
 
 GPL-3.0-or-later, (c) 2026 ON8ST.
 """
@@ -19,6 +23,117 @@ from .p2 import TX_ARM_STATE, TX_STATE, Host, reread_endpoint, wait_reachable
 LEASE_S = 20  # renewal at T1 = 10 s (RFC 2131 4.4.5)
 EVENT_S = 30.0  # radio time for the event to show: past T1 for a renewal, past the lease for its end
 DROP_SESSION_CHANGED = 9  # TX_ARM_STATE [23:16] (Table B8-3)
+ADDR_REG = "source_ip"  # sock.log WRITE reg of the radio's own address (emu/bench 62499f69; subnet and gateway too)
+ADDR_FIXTURES = ("sock.log", "hw.trace", "hw.observe")
+
+
+def dotted(v) -> str | None:
+    """A sock.log address value as a dotted quad: from "a.b.c.d", a 32-bit int (big-endian) or 4 bytes."""
+    if isinstance(v, str):
+        return v if len(v.split(".")) == 4 else None
+    if isinstance(v, int) and not isinstance(v, bool):
+        return ".".join(str(b) for b in (v & 0xFFFFFFFF).to_bytes(4, "big"))
+    if isinstance(v, (list, tuple, bytes)) and len(v) == 4:
+        return ".".join(str(int(b)) for b in v)
+    return None
+
+
+def addr_write_after(entries: list[dict], since_us: int, old: str) -> dict | None:
+    """The first sock.log WRITE of the radio's own address (reg source_ip) from since_us on, in the last boot, whose
+    value is not the old address: the address taken or given up."""
+    from .t_b2_sockets import last_boot
+    for e in last_boot(entries):
+        if str(e.get("action", "")).upper() == "WRITE" and e.get("reg") == ADDR_REG and e.get("t_us", 0) >= since_us \
+                and dotted(e.get("value")) != old:
+            return e
+    return None
+
+
+def this_boot(events: list[dict]) -> list[dict]:
+    """The hw.trace events from the last boot event on (t_us restarts at each power-on)."""
+    last = max((i for i, e in enumerate(events) if e.get("kind") == "boot"), default=0)
+    return events[last:]
+
+
+def bias_on_at(events: list[dict], t_us: int) -> bool:
+    """A bias channel (2, 7, 8) above 0 at t_us, the state carried from the events before it."""
+    from .trace import BIAS_CHANNELS
+    val = {c: 0 for c in BIAS_CHANNELS}
+    for e in sorted(events, key=lambda e: e.get("t_us", 0)):
+        if e.get("t_us", 0) > t_us:
+            break
+        if e.get("kind") == "pa_dac" and e.get("channel") in BIAS_CHANNELS:
+            val[e["channel"]] = e.get("value") or 0
+    return any(val.values())
+
+
+def addr_vs_rf_off(events: list[dict], entries: list[dict], since_us: int, old: str, guard_us: int,
+                   tol_us: int) -> list[tuple[str, bool | None, str]]:
+    """(name, ok, detail) for: keyed at since_us (a bias channel above 0), the address written after it, and that
+    write not before RF gone: the bias at 0 (the unkey) plus guard_us (t_rf_off on a guard-time build, else 0), tol_us
+    in the image's favour. ok None: no write of another address (the caller decides whether one is required)."""
+    from .trace import bias_zero_at
+    ev = this_boot(events)
+    out = [("keyed when the event came (a PA DAC bias channel 2, 7, 8 above 0, hw.trace)", bias_on_at(ev, since_us),
+            f"at {since_us} us")]
+    w = addr_write_after(entries, since_us, old)
+    if w is None:
+        out.append((f"the address ({ADDR_REG}) written after the key (sock.log)", None,
+                    f"no {ADDR_REG} WRITE of another address than {old} from {since_us} us on"))
+        return out
+    off = bias_zero_at(ev, since_us)
+    gone = None if off is None else off + guard_us
+    t = int(w.get("t_us", 0))
+    rf = f"RF off (bias 0) at {off} us" + (f", RF gone (t_rf_off {guard_us / 1000:g} ms) at {gone} us" if guard_us else "")
+    out.append(("the address applied only after RF is gone (sock.log WRITE against hw.trace)",
+                gone is not None and t >= gone - tol_us,
+                f"{ADDR_REG} {dotted(w.get('value'))} written at {t} us; {rf}; key at {since_us} us"))
+    return out
+
+
+class AddrTiming:
+    """"Applies the address only after RF is gone" on an endpoint with sock.log, hw.trace and hw.observe (the
+    emulator): start() right before the event, while keyed (sock.log with writes, the key's time from hw.observe);
+    judge() after the drop. Elsewhere one part with the reason (the reference model has no sock.log)."""
+
+    def __init__(self, ctx, label: str):
+        fx = ctx.endpoint.get("fixtures", [])
+        self.ctx, self.label, self.t0 = ctx, label, None
+        self.missing = [f for f in ADDR_FIXTURES if f not in fx]
+
+    def start(self):
+        if self.missing:
+            return
+        self.ctx.fixture("sock.log", action="start", writes=True)
+        self.t0 = int((self.ctx.fixture("hw.observe") or {}).get("t_us", 0))
+
+    def judge(self, old: str, required: bool = True):
+        from .t_m3_rfpath import TOL_US, t_rf_off_us
+        from .t_mgmt import sock_log_read
+        from .t_reset_rf import guard_time_build
+        from .trace import load
+        ctx = self.ctx
+        if self.missing or self.t0 is None:
+            ctx.part(f"{self.label}: the address applied only after RF is gone: needs {', '.join(self.missing)} "
+                     "(the address write's time against the RF off)")
+            return
+        try:
+            entries = sock_log_read(ctx)
+        finally:
+            ctx.fixture("sock.log", action="stop")
+        path = ctx.trace_file
+        if not path:
+            ctx.part(f"{self.label}: the address applied only after RF is gone: no hw.trace for this test")
+            return
+        guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
+        for name, ok, detail in addr_vs_rf_off(load(path), entries, self.t0, old, guard, TOL_US):
+            if ok is None:
+                if required:
+                    ctx.check(f"{self.label}: {name}", False, detail)
+                else:
+                    ctx.part(f"{self.label}: the address given up only after RF is gone: not timed, {detail}")
+            else:
+                ctx.check(f"{self.label}: {name}", ok, detail)
 
 
 def judge_drop(pushes) -> tuple[bool, int | None, str]:
@@ -91,9 +206,13 @@ def t_a1_35(ctx: Ctx):
             if not ctx.check(f"{label}: a lease from the bench's server", ip is not None, current_ip(ctx)):
                 continue
             old_net = ctx.net
+            timing = AddrTiming(ctx, label)
             with Host(ctx.net) as h:
                 o = keyed_owner(ctx, h)
                 try:
+                    if then != "kept":
+                        h.keepalive(**dict(o.hp, ptt=True))
+                        timing.start()
                     event(ctx, other)
                     pushes = watch(ctx, h, o, EVENT_S, stop_at_drop=then != "kept")
                     if then == "kept":
@@ -106,6 +225,7 @@ def t_a1_35(ctx: Ctx):
                     ctx.check(f"{label}: unkeyed, then the arm dropped (the TX_STATE push before the TX_ARM_STATE push)",
                               ok, detail)
                     ctx.eq(f"{label}: the drop reason SESSION_CHANGED", reason, DROP_SESSION_CHANGED)
+                    timing.judge(ip, required=then == "moves")
                 finally:
                     o.set(ptt=False)
                     h.running = False
@@ -116,7 +236,5 @@ def t_a1_35(ctx: Ctx):
                 ctx.eq(f"{label}: the radio uses the new address", current_ip(ctx), other)
             silent_at(ctx, old_net, f"{label}: nothing answers at the old address {ip}")
             ctx.fixture("dhcp.stop")
-        ctx.part("the address taken or given up only after RF is gone (forward power below P_rf_off or t_rf_off "
-                 "passed): its time against the RF off needs the emulator's sock.log and hw.trace (as T-A1-30)")
     finally:
         end(ctx, s)

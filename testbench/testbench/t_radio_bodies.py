@@ -364,8 +364,11 @@ def t_a1_30(ctx: Ctx):
     """A SET_CONFIG that changes the radio's address while armed and keyed unkeys and drops the arm with SESSION_CHANGED
     before the reply, and applies the address only after RF is gone; the session ends; a C-3 change while armed and
     keyed unkeys and drops the arm with MAINTENANCE, applies the limit and then replies (A1.6, A1.9; 0022 §73 item 1).
-    The address case moves the radio: only on the reference model or an emulator; the old address is put back."""
+    The address case moves the radio: only on the reference model or an emulator; the old address is put back. "Only
+    after RF is gone": on the emulator the new address's sock.log WRITE against the unkey's bias 0 in hw.trace (plus
+    t_rf_off on a guard-time build; t_dhcp_keyed.AddrTiming, as T-A1-35); a part where sock.log is not offered."""
     from .t_details import Clock, c3_rewrite, net_back, other_address
+    from .t_dhcp_keyed import AddrTiming
     from .t_mgmt import secret_of
     from .t_store import get_config
     from .t_update import updating
@@ -393,6 +396,7 @@ def t_a1_30(ctx: Ctx):
     b4 = lambda a: bytes(int(x) for x in a.split("."))
     new = other_address(ctx.endpoint, ip, mask)
     old_net = None
+    timing = AddrTiming(ctx, "the address change")
     with Host(ctx.net) as h:
         o = keyed_owner(ctx, h)
         try:
@@ -401,6 +405,8 @@ def t_a1_30(ctx: Ctx):
                 old_net = [(t, conf[t]) for t in (1, 2, 3, 4) if t in conf]
                 h.keepalive(**dict(o.hp, ptt=True))
                 queued_pushes(h)
+                timing.start()
+                h.keepalive(**dict(o.hp, ptt=True))
                 r = u.req("SET_CONFIG", config_tlv((1, b"\x01"), (2, new), (3, b4(mask)), (4, b4(ip))))
                 pushes = queued_pushes(h)
             ctx.eq("an address change while armed and keyed: answered 0", r["status"] if r else None, 0)
@@ -409,13 +415,12 @@ def t_a1_30(ctx: Ctx):
             st = read(h, TX_ARM_STATE)
             ctx.check("the session ended: the old session's register read is not answered, or not armed",
                       st is None or st & 0xF == 0, f"TX_ARM_STATE {st}")
+            timing.judge(ip)
         finally:
             h.running = False
             h.stop()
             if old_net:
                 net_back(ctx, s, old_net, Clock(ctx))
-    ctx.part("the address applied only after RF is gone: the address's time against RF off needs the emulator's "
-             "sock.log and hw.trace")
 
 
 def resend_twice(ctx, c, s: bytes, cmd: str, payload: bytes, gap_s: float):

@@ -36,5 +36,131 @@ class Skips(unittest.TestCase):
         self.assertTrue(core.REGISTRY["T-A1-35"].whole)
 
 
+def bias(t, ch, v):
+    return {"kind": "pa_dac", "t_us": t, "channel": ch, "value": v}
+
+
+def wr(t, value, reg="source_ip", boot=1):
+    return {"t_us": t, "socket": None, "action": "WRITE", "reg": reg, "value": value, "boot": boot}
+
+
+# keyed at 1000 us (bias channel 2 at 300), unkeyed at 5000 us (bias 0)
+TRACE = [{"kind": "boot", "t_us": 0}, bias(1000, 2, 300), bias(5000, 2, 0)]
+
+
+class AddrVsRfOff(unittest.TestCase):
+    def judged(self, entries, guard_us=0, events=TRACE, since=2000, old="10.0.0.5"):
+        return D.addr_vs_rf_off(events, entries, since, old, guard_us, 2000)
+
+    def test_dotted(self):
+        self.assertEqual([D.dotted(v) for v in ("10.0.0.7", 0x0A000007, [10, 0, 0, 7], b"\x0a\x00\x00\x07", "x", None)],
+                         ["10.0.0.7"] * 4 + [None, None])
+
+    def test_write_after_rf_off_passes(self):
+        out = self.judged([wr(100, "10.0.0.5"), wr(5200, "10.0.0.7")])
+        self.assertEqual([ok for _, ok, _ in out], [True, True])
+        self.assertIn("10.0.0.7 written at 5200 us", out[1][2])
+
+    def test_write_while_keyed_fails(self):
+        self.assertFalse(self.judged([wr(2500, "10.0.0.7")])[1][1])  # 2.5 ms before the bias reached 0
+        self.assertTrue(self.judged([wr(3000, "10.0.0.7")])[1][1])  # within the 2 ms tolerance
+
+    def test_guard_time_counts(self):
+        # mode 1: RF gone t_rf_off (30 ms) after the bias reached 0; tol 2 ms in the image's favour
+        self.assertFalse(self.judged([wr(20_000, "10.0.0.7")], guard_us=30_000)[1][1])
+        self.assertTrue(self.judged([wr(33_500, "10.0.0.7")], guard_us=30_000)[1][1])
+        self.assertTrue(self.judged([wr(35_000, "10.0.0.7")], guard_us=30_000)[1][1])
+
+    def test_old_value_and_other_regs_ignored(self):
+        out = self.judged([wr(6000, "10.0.0.5"), wr(6000, "255.255.0.0", reg="subnet"), wr(7000, "10.0.0.7")])
+        self.assertIn("written at 7000 us", out[1][2])
+
+    def test_no_write_is_none(self):
+        out = self.judged([wr(6000, "10.0.0.5")])
+        self.assertIsNone(out[1][1])
+
+    def test_last_boot_only(self):
+        # a write of boot 1 with a later t_us than the window must not count when boot 2 is the test's
+        out = self.judged([wr(9000, "10.0.0.7", boot=1), wr(6000, "10.0.0.7", boot=2)])
+        self.assertIn("written at 6000 us", out[1][2])
+
+    def test_trace_from_last_boot(self):
+        # an earlier boot's events (t_us restarted) do not leave the bias on
+        ev = [{"kind": "boot", "t_us": 0}, bias(9000, 7, 500), {"kind": "boot", "t_us": 0}] + TRACE[1:]
+        out = self.judged([wr(5200, "10.0.0.7")], events=ev)
+        self.assertEqual([ok for _, ok, _ in out], [True, True])
+
+    def test_not_keyed_at_start(self):
+        self.assertFalse(self.judged([wr(6000, "10.0.0.7")], since=500)[0][1])
+
+
+class FakeCtx:
+    def __init__(self, fixtures, params=None, trace=None):
+        self.endpoint = {"fixtures": fixtures, "emulator": {"build_prf3": "mode1"}}
+        self.params, self.parts, self.checks, self.calls = params or {}, [], [], []
+        self.trace_file, self.entries = trace, []
+
+    def fixture(self, name, **kw):
+        self.calls.append((name, kw))
+        if name == "hw.observe":
+            return {"t_us": 2000}
+        if name == "sock.log" and kw.get("action") == "read":
+            return {"entries": self.entries, "count": len(self.entries), "dropped": 0}
+        return {}
+
+    def part(self, text):
+        self.parts.append(text)
+
+    def check(self, name, ok, detail=""):
+        self.checks.append((name, ok, detail))
+        return ok
+
+
+class Timing(unittest.TestCase):
+    def test_part_without_sock_log(self):
+        c = FakeCtx(["hw.trace", "hw.observe"])
+        t = D.AddrTiming(c, "x")
+        t.start()
+        t.judge("10.0.0.5")
+        self.assertEqual(c.calls, [])
+        self.assertIn("needs sock.log", c.parts[0])
+
+    def trace(self):
+        import json, os, tempfile
+        fd, path = tempfile.mkstemp(suffix=".jsonl")
+        with os.fdopen(fd, "w") as f:
+            f.write("\n".join(json.dumps(dict(e, seq=i)) for i, e in enumerate(TRACE)))
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_emulator_guard_time(self):
+        c = FakeCtx(["sock.log", "hw.trace", "hw.observe"], trace=self.trace())
+        t = D.AddrTiming(c, "x")
+        t.start()
+        self.assertEqual(c.calls[0], ("sock.log", {"action": "start", "writes": True}))
+        c.entries = [wr(20_000, "10.0.0.7")]  # 15 ms after the bias reached 0: inside t_rf_off (30 ms, mode 1)
+        t.judge("10.0.0.5")
+        self.assertIn(("sock.log", {"action": "stop"}), c.calls)
+        last = c.checks[-1]
+        self.assertEqual((last[0], last[1]), ("x: the address applied only after RF is gone (sock.log WRITE against "
+                                              "hw.trace)", False))
+
+    def test_given_up_without_write_is_a_part(self):
+        c = FakeCtx(["sock.log", "hw.trace", "hw.observe"], trace=self.trace())
+        t = D.AddrTiming(c, "x")
+        t.start()
+        t.judge("10.0.0.5", required=False)
+        self.assertIn("not timed", c.parts[0])
+        t.start()
+        t.judge("10.0.0.5")
+        self.assertFalse(c.checks[-1][1])
+
+    def test_rows_have_no_standing_part(self):
+        import inspect
+        from testbench import t_radio_bodies as R
+        self.assertNotIn("needs the emulator's sock.log", inspect.getsource(R.t_a1_30))
+        self.assertNotIn("needs the emulator's sock.log", inspect.getsource(D.t_a1_35))
+
+
 if __name__ == "__main__":
     unittest.main()
