@@ -151,6 +151,20 @@ class T_A3_73_Coupler(unittest.TestCase):
         self.go()
         self.assertEqual(self.diags, [(t_emu_a3.FWD_INSIDE_MW, False), (t_emu_a3.FWD_OVER_MW, True)])
 
+    def test_guard_time_build_takes_t_rf_off_off_the_bias(self):
+        # fw-m3 (13 Dec, ek23): the UNKEY 200 ms after the REDUCE, the bias at 0 at 232.1 ms (t_rf_off 30 ms later)
+        ev = self.trace(unkey_at=1_100_000 + 232_100)
+        self.assertEqual(t_emu_a3.reduce_and_unkey_us(ev, 1_000_000, 30_000), (1_100_000, 1_302_100))
+        self.assertEqual(t_emu_a3.reduce_and_unkey_us(ev, 1_000_000), (1_100_000, 1_332_100))
+
+    def test_ek23_passes_on_a_guard_time_build(self):
+        with mock.patch("testbench.t_reset_rf.guard_time_build", lambda c: True), \
+                mock.patch("testbench.t_m3_rfpath.t_rf_off_us", lambda c: 30_000):
+            ctx, _ = self.go(trace=self.trace(unkey_at=1_100_000 + 232_100))
+        u = next(c for c in ctx.checks if "UNKEY" in c["name"])
+        self.assertTrue(u["ok"], u)
+        self.assertIn("less t_rf_off 30 ms", u["name"])
+
     def test_an_unkey_too_late_fails(self):
         ctx, _ = self.go(trace=self.trace(unkey_at=1_330_000))
         self.assertFalse(next(c for c in ctx.checks if "UNKEY" in c["name"])["ok"])
@@ -380,6 +394,50 @@ class FwdDiag(unittest.TestCase):
                 mock.patch("testbench.p2.Elapsed", Steps):
             t0, ts = t_emu_a3.keyed_with_fwd(ctx, h, t_emu_a3.FWD_OVER_MW, 0.5, diag=True)
         return ctx, t0, ts
+
+    def test_the_reading_dropped_at_the_images_unkey_push(self):
+        # fw-m3 (13 Dec, ek23): above L the image unkeys by itself; the 150 W reading kept after it was RF while not
+        # keyed (fault 10): the bench sets 0 as soon as the TX_STATE push shows unkeyed, not at the hold's end
+        import struct
+        from testbench.p2 import PORT_REG, TX_STATE
+        calls = []
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "sensor.set"]})
+        ctx.fixture = lambda op, **a: calls.append((op, a.get("value"))) or ({"t_us": 1} if op == "hw.observe" else {})
+        push = (PORT_REG, b"\x00\x00\x00\x07" + struct.pack(">HI", TX_STATE, 0x00000004), 0.0)
+        seq = [[], [push], []]
+        h = mock.MagicMock()
+
+        def recv(*a, **k):
+            g = seq.pop(0) if seq else []
+            if k.get("until") is not None:
+                k["until"](g)
+            return g
+        h.recv.side_effect = recv
+
+        class Owner:
+            def __init__(self, c, hh):
+                self.hp = {}
+
+            def setup(self, mc):
+                pass
+
+            def write(self, pairs):
+                return []
+
+            def set(self, **k):
+                calls.append(("ptt", k.get("ptt")))
+
+            def idle(self, s):
+                pass
+
+        with mock.patch("testbench.t_m3_atu.Owner", Owner), \
+                mock.patch.object(t_emu_a3, "read", lambda hh, r: 0), \
+                mock.patch.object(t_emu_a3, "fwd_raw_mgmt", lambda c: None), \
+                mock.patch("testbench.p2.Elapsed", Steps):
+            t_emu_a3.keyed_with_fwd(ctx, h, t_emu_a3.FWD_OVER_MW, 0.5, diag=True)
+        sets = [v for op, v in calls if op == "sensor.set"]
+        self.assertEqual(sets[:2], [t_emu_a3.FWD_OVER_MW, 0])  # the 0 at the push, before the hold's end
+        self.assertEqual(sets.count(0), 2)  # and the put-back before the bench's own unkey, as before
 
     def test_the_note_carries_the_words_the_state_and_l(self):
         ctx, t0, ts = self.go()

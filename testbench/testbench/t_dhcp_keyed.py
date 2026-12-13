@@ -8,9 +8,9 @@ TX_ARM_STATE push), the session ended, and the address: the new one in use after
 old one no longer answering after the lease's end, a DHCPNAK or a conflict. A renewal with the same address and
 netmask changes nothing (still keyed and armed after it). "Only after RF is gone" (AddrTiming, shared with T-A1-30): on
 the emulator the first source_ip WRITE in sock.log (emu/bench 62499f69: {t_us, socket null, action WRITE, reg, value,
-boot}) after the key, against the time the PA DAC bias channels 2, 7 and 8 reached 0 in hw.trace (the unkey), plus
-t_rf_off where the build's P-RF-3 is the guard time (emulator.build_prf3 "mode1", stated from the image's BUILD.txt):
-not before it, TOL_US in the image's favour. Where the endpoint offers no sock.log, hw.trace or hw.observe (the
+boot}) after the key, against the time the PA DAC bias channels 2, 7 and 8 reached 0 in hw.trace, which marks RF
+gone (on a guard-time build the unkey plus t_rf_off; fw-m3, 13 Dec): not before it, TOL_US + ORDER_US in the image's
+favour. Where the endpoint offers no sock.log, hw.trace or hw.observe (the
 reference model) it stays a part.
 
 GPL-3.0-or-later, (c) 2026 ON8ST.
@@ -67,11 +67,18 @@ def bias_on_at(events: list[dict], t_us: int) -> bool:
     return any(val.values())
 
 
+ORDER_US = 5_000  # RF gone comes before the bias reaches 0 (A3.9a item 1: RF off, RF gone, SEND released, then T/R,
+# the bias and chain A; ek23: the bias at 0 2.1 ms after RF gone): the margin in the image's favour, so a write between
+# RF gone and the bias at 0 never fails
+
+
 def addr_vs_rf_off(events: list[dict], entries: list[dict], since_us: int, old: str, guard_us: int,
                    tol_us: int) -> list[tuple[str, bool | None, str]]:
     """(name, ok, detail) for: keyed at since_us (a bias channel above 0), the address written after it, and that
-    write not before RF gone: the bias at 0 (the unkey) plus guard_us (t_rf_off on a guard-time build, else 0), tol_us
-    in the image's favour. ok None: no write of another address (the caller decides whether one is required)."""
+    write not before RF gone, which the bias at 0 marks (fw-m3, 13 Dec, ek23: on a guard-time build RF gone is the
+    unkey plus t_rf_off, and the bias reaches 0 then, so t_rf_off is not added again; guard_us is only named in the
+    detail), tol_us + ORDER_US in the image's favour. ok None: no write of another address (the caller decides
+    whether one is required)."""
     from .trace import bias_zero_at
     ev = this_boot(events)
     out = [("keyed when the event came (a PA DAC bias channel 2, 7, 8 above 0, hw.trace)", bias_on_at(ev, since_us),
@@ -82,11 +89,12 @@ def addr_vs_rf_off(events: list[dict], entries: list[dict], since_us: int, old: 
                     f"no {ADDR_REG} WRITE of another address than {old} from {since_us} us on"))
         return out
     off = bias_zero_at(ev, since_us)
-    gone = None if off is None else off + guard_us
+    gone = off
     t = int(w.get("t_us", 0))
-    rf = f"RF off (bias 0) at {off} us" + (f", RF gone (t_rf_off {guard_us / 1000:g} ms) at {gone} us" if guard_us else "")
+    rf = f"RF gone (the bias at 0) at {off} us" + (f", the unkey about t_rf_off ({guard_us / 1000:g} ms) before"
+                                                   if guard_us and off is not None else "")
     out.append(("the address applied only after RF is gone (sock.log WRITE against hw.trace)",
-                gone is not None and t >= gone - tol_us,
+                gone is not None and t >= gone - tol_us - ORDER_US,
                 f"{ADDR_REG} {dotted(w.get('value'))} written at {t} us; {rf}; key at {since_us} us"))
     return out
 

@@ -592,16 +592,21 @@ TRACE_TOL_US = 2_000  # the trace's time resolution on the emulator, as T-A3-80'
 TX_REDUCE_BIT = 2  # TX_STATE bit 2: REDUCE in force (Table A3-2)
 
 
-def reduce_and_unkey_us(events: list[dict], since_us: int) -> tuple[int | None, int | None]:
+def reduce_and_unkey_us(events: list[dict], since_us: int, guard_us: int = 0) -> tuple[int | None, int | None]:
     """From hw.trace since a key: the REDUCE's start, the first drive DAC code (channel 1) written above 0 but below
-    the key's first code, and the UNKEY, the first time after it with the bias channels 2, 7, 8 all at 0."""
+    the key's first code, and the UNKEY: the first time after it with the bias channels 2, 7, 8 all at 0, less
+    guard_us. The bias reaches 0 at RF gone, after the unkey's RF off (A3.9a item 1's order: RF off, RF gone, SEND
+    released, then T/R, the bias and chain A), and on a guard-time build RF gone is t_rf_off after the unkey (fw-m3,
+    13 Dec, ek23: the UNKEY 200 ms after the REDUCE, the bias at 0 at 232.1 ms, t_rf_off 30 ms): guard_us is t_rf_off
+    there, else 0."""
     from .trace import bias_zero_at
     codes = sorted((e["t_us"], int(e["value"])) for e in events if e.get("kind") == "pa_dac"
                    and e.get("channel") == DRIVE_CH and e.get("t_us", 0) >= since_us and e.get("value"))
     if not codes:
         return None, None
     t_r = next((t for t, v in codes if v < codes[0][1]), None)
-    return t_r, None if t_r is None else bias_zero_at(events, t_r)
+    off = None if t_r is None else bias_zero_at(events, t_r)
+    return t_r, None if off is None else off - guard_us
 
 
 def status_fwd_raw(got) -> list[int]:
@@ -673,11 +678,24 @@ def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False) -
         from .p2 import Elapsed
         got = []
 
+        from .p2 import PORT_REG, parse_regs
+        dropped = []
+
+        def unkeyed(g):
+            return any(p == PORT_REG and any(a == TS and not v & 1 for a, v in parse_regs(d)) for p, d, _ in g)
+
         def hold(s):
+            # the image's own UNKEY (above L, 200 ms after the REDUCE) shows as a TX_STATE push: the reading is
+            # dropped at once, so no forward power stays after the unkey for longer than t_blank (10 ms in the
+            # simulated set), which would rightly be RF while not keyed (fw-m3, 13 Dec, ek23: fault 10)
             e = Elapsed(s)
             while e.more():
                 h.keepalive(**o.hp)
-                got.extend(h.recv(min(HP_EVERY_S, e.left())))
+                chunk = h.recv(min(HP_EVERY_S, e.left()), until=unkeyed)
+                got.extend(chunk)
+                if not dropped and unkeyed(chunk):
+                    ctx.fixture("sensor.set", name="fwd_power_mw", value=0)
+                    dropped.append(True)
 
         hold(KEYED_DIAG_S)
         ts_k = read(h, TS)
@@ -721,13 +739,17 @@ def t_a3_e05(ctx: Ctx):
             ctx.eq(f"forward power {FWD_OVER_MW // 1000} W above L: unkeyed, REDUCE reported (TX_STATE bits 0, 2)",
                    None if ts is None else (ts & 1, ts >> TX_REDUCE_BIT & 1), (0, 1))
             h.stop()
-        t_r, t_u = reduce_and_unkey_us(load(ctx.trace_file), t0)
+        from .t_m3_rfpath import t_rf_off_us
+        from .t_reset_rf import guard_time_build
+        guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
+        t_r, t_u = reduce_and_unkey_us(load(ctx.trace_file), t0, guard)
         ctx.check("above L: REDUCE, the drive DAC code lowered while keyed (hw.trace channel 1)", t_r is not None,
                   "no lower drive code after the key's first")
         if t_r is not None:
             lo, hi = UNKEY_AFTER_REDUCE_US
             d = None if t_u is None else t_u - t_r
-            ctx.check(f"above L: UNKEY (bias 2, 7, 8 at 0) {lo // 1000} to {hi // 1000} ms after the REDUCE started "
+            ctx.check(f"above L: UNKEY (bias 2, 7, 8 at 0{f', less t_rf_off {guard // 1000} ms' if guard else ''}) "
+                      f"{lo // 1000} to {hi // 1000} ms after the REDUCE started "
                       f"(Table A3-2; trace tolerance {TRACE_TOL_US // 1000} ms)",
                       d is not None and lo - TRACE_TOL_US <= d <= hi + TRACE_TOL_US,
                       "no UNKEY after the REDUCE" if d is None else f"{d / 1000:.1f} ms")

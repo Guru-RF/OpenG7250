@@ -44,8 +44,8 @@ def wr(t, value, reg="source_ip", boot=1):
     return {"t_us": t, "socket": None, "action": "WRITE", "reg": reg, "value": value, "boot": boot}
 
 
-# keyed at 1000 us (bias channel 2 at 300), unkeyed at 5000 us (bias 0)
-TRACE = [{"kind": "boot", "t_us": 0}, bias(1000, 2, 300), bias(5000, 2, 0)]
+# keyed at 1000 us (bias channel 2 at 300); the bias at 0 at 40 000 us: RF gone (fw-m3, ek23)
+TRACE = [{"kind": "boot", "t_us": 0}, bias(1000, 2, 300), bias(40_000, 2, 0)]
 
 
 class AddrVsRfOff(unittest.TestCase):
@@ -57,19 +57,21 @@ class AddrVsRfOff(unittest.TestCase):
                          ["10.0.0.7"] * 4 + [None, None])
 
     def test_write_after_rf_off_passes(self):
-        out = self.judged([wr(100, "10.0.0.5"), wr(5200, "10.0.0.7")])
+        out = self.judged([wr(100, "10.0.0.5"), wr(40_200, "10.0.0.7")])
         self.assertEqual([ok for _, ok, _ in out], [True, True])
-        self.assertIn("10.0.0.7 written at 5200 us", out[1][2])
+        self.assertIn("10.0.0.7 written at 40200 us", out[1][2])
 
     def test_write_while_keyed_fails(self):
-        self.assertFalse(self.judged([wr(2500, "10.0.0.7")])[1][1])  # 2.5 ms before the bias reached 0
-        self.assertTrue(self.judged([wr(3000, "10.0.0.7")])[1][1])  # within the 2 ms tolerance
+        self.assertFalse(self.judged([wr(32_500, "10.0.0.7")])[1][1])  # 7.5 ms before the bias reached 0
+        self.assertTrue(self.judged([wr(33_000, "10.0.0.7")])[1][1])  # within tol 2 ms + ORDER_US 5 ms
 
-    def test_guard_time_counts(self):
-        # mode 1: RF gone t_rf_off (30 ms) after the bias reached 0; tol 2 ms in the image's favour
+    def test_guard_time_not_added_again(self):
+        # fw-m3 (13 Dec, ek23): on a guard-time build the bias reaches 0 at RF gone, the unkey plus t_rf_off; the
+        # write right after the bias at 0 passes, as it did not with t_rf_off added (ek23: 'RF gone' at bias 0 + 30 ms)
+        out = self.judged([wr(40_100, "10.0.0.7")], guard_us=30_000)
+        self.assertTrue(out[1][1])
+        self.assertIn("the unkey about t_rf_off (30 ms) before", out[1][2])
         self.assertFalse(self.judged([wr(20_000, "10.0.0.7")], guard_us=30_000)[1][1])
-        self.assertTrue(self.judged([wr(33_500, "10.0.0.7")], guard_us=30_000)[1][1])
-        self.assertTrue(self.judged([wr(35_000, "10.0.0.7")], guard_us=30_000)[1][1])
 
     def test_old_value_and_other_regs_ignored(self):
         out = self.judged([wr(6000, "10.0.0.5"), wr(6000, "255.255.0.0", reg="subnet"), wr(7000, "10.0.0.7")])
@@ -87,7 +89,7 @@ class AddrVsRfOff(unittest.TestCase):
     def test_trace_from_last_boot(self):
         # an earlier boot's events (t_us restarted) do not leave the bias on
         ev = [{"kind": "boot", "t_us": 0}, bias(9000, 7, 500), {"kind": "boot", "t_us": 0}] + TRACE[1:]
-        out = self.judged([wr(5200, "10.0.0.7")], events=ev)
+        out = self.judged([wr(40_200, "10.0.0.7")], events=ev)
         self.assertEqual([ok for _, ok, _ in out], [True, True])
 
     def test_not_keyed_at_start(self):
@@ -138,7 +140,7 @@ class Timing(unittest.TestCase):
         t = D.AddrTiming(c, "x")
         t.start()
         self.assertEqual(c.calls[0], ("sock.log", {"action": "start", "writes": True}))
-        c.entries = [wr(20_000, "10.0.0.7")]  # 15 ms after the bias reached 0: inside t_rf_off (30 ms, mode 1)
+        c.entries = [wr(20_000, "10.0.0.7")]  # 20 ms before the bias reached 0 (RF gone)
         t.judge("10.0.0.5")
         self.assertIn(("sock.log", {"action": "stop"}), c.calls)
         last = c.checks[-1]
