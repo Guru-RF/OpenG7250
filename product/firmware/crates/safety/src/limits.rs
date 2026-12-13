@@ -234,6 +234,10 @@ pub struct Plausibility {
     /// Each sensor's check, in the order fwd, rev, PA temperature, supply voltage, PA current
     /// (0098's kinds 0, 1, 2, 3, 5 at index 0; [`Sample::raw`]'s order).
     pub sensors: [Option<SensorCheck>; 5],
+    /// The shortest detection time of the sensors P-SEN-2 lists that this firmware does not read
+    /// (any other kind or index, spec 282ebbfa): no word is ever read for them, so they are
+    /// missing once that time has passed (Table A3-2). `None`: P-SEN-2 lists none.
+    pub unread_ms: Option<u64>,
 }
 
 /// "RF while not keyed" row (Table A3-2; A3.9a item 6): forward power strictly above the threshold
@@ -348,6 +352,8 @@ pub struct Limits {
     sensor_seen_ms: [Option<u64>; 5],
     /// "Stuck": each sensor's last value and since when it has not changed (Table A3-2; 0090 item 3).
     sensor_same: [Option<(i64, u64)>; 5],
+    /// Since when the listed sensors this firmware does not read have been judged (missing).
+    unread_since: Option<u64>,
     implausible: bool,
     /// The end of the last RF-commanded interval (the last sample with RF commanded).
     rf_commanded_until: Option<u64>,
@@ -364,7 +370,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, temp_filtered: None, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], sensor_same: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, temp_filtered: None, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], sensor_same: [None; 5], unread_since: None, implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -534,6 +540,12 @@ impl Limits {
                     bad |= s.now_ms.saturating_sub(since) >= c.detect_ms;
                 }
             }
+        }
+        // The listed sensors this firmware does not read: never a word, so missing from the first
+        // judged sample for their detection time (spec 282ebbfa).
+        if let Some(ms) = p.unread_ms {
+            let since = *self.unread_since.get_or_insert(s.now_ms);
+            bad |= s.now_ms.saturating_sub(since) >= ms;
         }
         if bad {
             self.implausible = true;
@@ -1432,7 +1444,7 @@ mod tests {
 
     /// PA temperature and supply judged (raw words 100 to 4000, 50 ms), the others not listed.
     const C: SensorCheck = SensorCheck { detect_ms: 50, low: 100, high: 4_000 };
-    const PLAUSIBLE: Plausibility = Plausibility { sensors: [None, None, Some(C), Some(C), None] };
+    const PLAUSIBLE: Plausibility = Plausibility { sensors: [None, None, Some(C), Some(C), None], unread_ms: None };
 
     fn sensors_only() -> Limits {
         Limits::new(Thresholds { sensors: Some(PLAUSIBLE), ..Thresholds::PENDING })
@@ -1463,7 +1475,7 @@ mod tests {
     fn stuck_is_the_same_raw_word_longer_than_the_detection_time_only_where_change_is_expected_0137() {
         // Table A3-2 "Sensor plausibility" (0137, 0090 item 3): forward and reflected power while
         // RF is commanded, PA temperature and supply always; PA current never.
-        let all = Plausibility { sensors: [Some(SensorCheck { detect_ms: 30, ..C }), Some(SensorCheck { detect_ms: 30, ..C }), Some(SensorCheck { detect_ms: 1_000, ..C }), Some(SensorCheck { detect_ms: 1_000, ..C }), Some(SensorCheck { detect_ms: 30, ..C })] };
+        let all = Plausibility { sensors: [Some(SensorCheck { detect_ms: 30, ..C }), Some(SensorCheck { detect_ms: 30, ..C }), Some(SensorCheck { detect_ms: 1_000, ..C }), Some(SensorCheck { detect_ms: 1_000, ..C }), Some(SensorCheck { detect_ms: 30, ..C })], unread_ms: None };
         let base = |t: u64, rf, f: u16, temp: u16, v: u16| Sample { rf_commanded: rf, ..raw(t, [f, 500, temp, v, 500]) };
         let row = || Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
         let vary = |t: u64| 1_000 + (t % 7) as u16;
@@ -1542,7 +1554,7 @@ mod tests {
     #[test]
     fn each_sensor_is_missing_after_its_own_detection_time_m1() {
         // fw-m2's M1 on 6072c7f3: forward 30 ms, PA temperature 1 000 ms; one reading, then none.
-        let own = |fwd: bool| Plausibility { sensors: [fwd.then_some(SensorCheck { detect_ms: 30, ..C }), None, Some(SensorCheck { detect_ms: 1_000, ..C }), None, None] };
+        let own = |fwd: bool| Plausibility { sensors: [fwd.then_some(SensorCheck { detect_ms: 30, ..C }), None, Some(SensorCheck { detect_ms: 1_000, ..C }), None, None], unread_ms: None };
         let none = |t| Sample { now_ms: t, tx_calibrated: true, ..Default::default() };
         let mut l = Limits::new(Thresholds { sensors: Some(own(true)), ..Thresholds::PENDING });
         l.step(&raw(0, [600, 0, 1_000, 0, 0]));
