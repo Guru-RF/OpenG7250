@@ -140,7 +140,21 @@ def t_b9_01(ctx: Ctx):
         else:
             ctx.part("every 1 ms while transmitting: needs a key, TX locked here (record tx bit 4 = 0)")
         h.stop()
-    ctx.part("immediately on an input change: no input bit changes in v1.0 (bytes 4 [0]-[2] 0, byte 5 not read)")
+    input_change_case(ctx, rec.get(STATUS_FILL, 0))
+
+
+def input_change_case(ctx, fill: int):
+    """T-B9-01's input-change case (spec 41144da8): the input bits are bytes 4 and 5 (B9.4); in v1.0 byte 4 [0]-[2]
+    stay 0 (judged in T-A3-58), so the case runs on byte 4 [4] (PLL locked) and byte 5 [0] (ADC0 overload) where record
+    status_fill bits 2 and 3 say the build fills them. With neither filled it does not apply (a note: the row is judged
+    on the rates alone); with one filled, a change of it needs a fixture none offers yet (a part naming the bits)."""
+    filled = [name for bit, name in ((2, "byte 4 [4] (PLL locked)"), (3, "byte 5 [0] (ADC0 overload)")) if fill >> bit & 1]
+    if not filled:
+        ctx.notes.append("immediately on an input change: does not apply here (record status_fill bits 2 and 3 clear: "
+                         "byte 4 [4] and byte 5 [0] not filled; byte 4 [0]-[2] stay 0 in v1.0, T-A3-58; spec 41144da8)")
+        return
+    ctx.part("immediately on an input change of " + " and ".join(filled) + " (filled: record status_fill): no fixture "
+             "changes it yet")
 
 
 @test("T-B9-02")
