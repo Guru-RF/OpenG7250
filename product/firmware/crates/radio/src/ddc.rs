@@ -2268,7 +2268,8 @@ mod tests {
         d.failed_sends(1);
         d.session_event(&crate::session::Event::Ended { owner: ([10, 0, 0, 1], 1), reason: crate::session::EndReason::Stop });
         assert_eq!(d.rx_lost(), 1, "kept over the session end (0130)");
-        assert!(!d.take_overrun(), "not in the next session's first status packet");        // fw-m2's T1 on a9384502: a TIMEOUT the send watch read first is in the board's running
+        assert!(!d.take_overrun(), "not in the next session's first status packet");
+        // fw-m2's T1 on a9384502: a TIMEOUT the send watch read first is in the board's running
         // count (Ch394::accepted_lost = failed_deferred + timeouts): one more packet lost, with
         // byte 30 bit [0], as a failed transfer.
         let mut d = Ddc0::new();
