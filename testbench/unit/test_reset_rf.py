@@ -114,6 +114,92 @@ class Abandon(unittest.TestCase):
         self.assertIn("time.advance", str(e.exception))
 
 
+class Atomicity(unittest.TestCase):
+    """T-A1-41's atomicity_case (A1.6a 'Atomicity'): read during the FACTORY_RESET's wait for RF gone, power cut
+    before the reset, the old values after the start."""
+
+    def go(self, conf_after=None, ident=None, waited=0.5, reset_after=3, secret_ok=0):
+        from testbench import t_reset_rf as R
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["sensor.set", "power.cycle"]})
+        conf0 = {1: b"\x01", 11: b"\x0a\x00"}
+        reads = iter([conf0, conf_after if conf_after is not None else conf0])
+        resets_seen = iter([3, reset_after])
+        fixtures = []
+
+        class Clock:
+            t = 0.0
+
+            def __init__(self, c):
+                pass
+
+            def now(self):
+                Clock.t += waited  # each read one step: the request to the cut is `waited`
+                return Clock.t
+        Clock.t = 0.0
+
+        class M:
+            def __init__(self, net, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def post(self, d):
+                pass
+
+            def listen(self, d, t):
+                return []
+
+            def authed(self, cmd, s):
+                return {"status": secret_ok}
+
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        idv = ident or {11: b"\x01", 12: b"\x00"}
+        with mock.patch.object(R, "Host", lambda net: h), mock.patch.object(R, "Mgmt", M), \
+                mock.patch.object(R, "RadioClock", Clock), mock.patch.object(R, "keyed_with_rf", lambda c, hh: None), \
+                mock.patch.object(R, "signed", lambda c, a, s, cmd: b"D"), \
+                mock.patch.object(R, "resets", lambda c: next(resets_seen)), \
+                mock.patch("testbench.t_store.get_config", lambda c: next(reads)), \
+                mock.patch("testbench.t_store.tlv", lambda p: p), \
+                mock.patch("testbench.mgmt.req_retransmit", lambda c, cmd: {"payload": idv}), \
+                mock.patch("testbench.t_m3_faults.sensors", lambda c, **k: None), \
+                mock.patch("testbench.t_m3_faults.leave", lambda c: fixtures.append("leave")), \
+                mock.patch("testbench.p2.wait_reachable", lambda c, label, t: None), \
+                mock.patch.object(ctx, "fixture", lambda op, **a: fixtures.append(op) or {}):
+            R.atomicity_case(ctx, b"s", conf0)
+        return ctx, fixtures
+
+    def failed(self, ctx):
+        return [c["name"] for c in ctx.checks if not c["ok"]]
+
+    def test_old_values_before_and_after_the_cut_pass(self):
+        ctx, fx = self.go()
+        self.assertEqual(self.failed(ctx), [])
+        self.assertEqual(fx, ["leave", "power.cycle", "leave"])  # a fresh start, the cut, the end
+        self.assertGreaterEqual(len(ctx.checks), 7)
+
+    def test_a_changed_configuration_after_the_cut_fails(self):
+        ctx, _ = self.go(conf_after={1: b"\x00"})
+        self.assertTrue(any("after a power loss" in n and "GET_CONFIG" in n for n in self.failed(ctx)))
+
+    def test_an_open_window_fails(self):
+        ctx, _ = self.go(ident={11: b"\x00", 12: b"\x01"})
+        self.assertTrue(any("first-secret window" in n for n in self.failed(ctx)))
+
+    def test_a_reset_counted_fails(self):
+        ctx, _ = self.go(reset_after=4)
+        self.assertTrue(any("no reset was made" in n for n in self.failed(ctx)))
+
+    def test_too_late_for_the_cut_no_power_cycle(self):
+        ctx, fx = self.go(waited=3.0)
+        self.assertIn("power cut inside t_reset_wait", " ".join(self.failed(ctx)))
+        self.assertEqual(fx, ["leave", "leave"])
+
+
 class A1_41ThirdClaim(unittest.TestCase):
     """Spec 2ea763d3: what the reset restores is T-A1-39's (a note naming it); the atomicity stays T-A1-41's (a part
     here); the citation is T-A1-39, not T-A1-93."""
@@ -125,7 +211,8 @@ class A1_41ThirdClaim(unittest.TestCase):
         src = inspect.getsource(fn)
         self.assertNotIn("T-A1-93", src)
         self.assertIn('ctx.notes.append("what FACTORY_RESET restores and keeps (Table A1-4): judged in T-A1-39', src)
-        self.assertIn("Atomicity", src[src.index("ctx.part("):])
+        self.assertIn("atomicity_case(ctx, s, conf0)", src)
+        self.assertNotIn("ctx.part(", src)
 
 
 if __name__ == "__main__":

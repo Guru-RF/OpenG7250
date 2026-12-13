@@ -169,8 +169,9 @@ def t_a1_36(ctx: Ctx):
 def t_a1_41(ctx: Ctx):
     """With forward power held above P_rf_off, FACTORY_RESET while keyed gets status 59 and changes nothing of Table
     A1-4: the secret still works, no first-secret window opens, and C-1, C-2, C-6, C-7 and the TCI port (GET_CONFIG)
-    are unchanged; the attempt is logged (A1.6a). Without RF the items of Table A1-4 change only with the reset (A1.6a
-    "Atomicity": until it starts they keep their old values, a power loss before it leaves them): a part here. What
+    are unchanged; the attempt is logged (A1.6a). The items of Table A1-4 change only with the reset (A1.6a
+    "Atomicity"): until it starts they keep their old values, and a power loss before it leaves them (atomicity_case:
+    a FACTORY_RESET accepted and waiting for RF gone, read from another host, then power cut before the reset). What
     the reset then restores and keeps is judged in T-A1-39, not here (spec 2ea763d3): a note."""
     from .t_store import get_config
     from .t_update import secret
@@ -198,11 +199,59 @@ def t_a1_41(ctx: Ctx):
         ctx.check("the attempt logged (a new READ_LOG entry naming the reset)", any("reset" in x.lower() for x in lines),
                   f"{lines[-4:]}")
         ctx.notes.append("what FACTORY_RESET restores and keeps (Table A1-4): judged in T-A1-39 (A1.6a), not here")
-        ctx.part("without RF, the items of Table A1-4 change only with the reset (A1.6a 'Atomicity': until the reset "
-                 "starts they keep their old values, a power loss before it leaves them): a FACTORY_RESET carried out, "
-                 "read before its reset and cut by power.cut, not run here")
+        atomicity_case(ctx, s, conf0)
     finally:
         put_back(ctx, prev)
+
+
+def atomicity_case(ctx, s: bytes, conf0: dict):
+    """T-A1-41, A1.6a "Atomicity": the items of Table A1-4 change only with the reset. A's FACTORY_RESET while keyed with
+    forward power held is accepted and waits for RF gone (A1.9 step 2), so the reset has not started: host B's
+    GET_CONFIG and IDENTIFY then show the old values (the secret set, no first-secret window); the power is cut inside
+    t_reset_wait, before the reset; after the start Table A1-4 is as before, the secret works, no window is open and
+    no software reset was counted. Nothing changes, so nothing is put back; normal sensors and a power cycle end it."""
+    from .mgmt import req_retransmit
+    from .p2 import wait_reachable
+    from .t_m3_faults import leave, sensors
+    from .t_store import get_config, tlv
+    label = "a power loss before the FACTORY_RESET's reset"
+
+    def ident(c):
+        return tlv((req_retransmit(c, "IDENTIFY") or {"payload": b""})["payload"])
+
+    leave(ctx)  # the first half left forward power held after its 59 (RF while unkeyed): normal sensors, a power cycle
+    clock = RadioClock(ctx)
+    with Mgmt(ctx.net) as c:
+        r0 = resets(c)
+    with Host(ctx.net) as h, Mgmt(ctx.net) as a, Mgmt(ctx.net, idx=1) as b:
+        keyed_with_rf(ctx, h)
+        data = signed(ctx, a, s, "FACTORY_RESET")
+        t0 = clock.now()
+        a.post(data)
+        a.listen(data, 0.2)  # the wait for RF gone: no reply yet (or status 1)
+        conf_b, id_b = get_config(b), ident(b)
+        ctx.eq("before the reset starts (A's FACTORY_RESET waiting for RF gone): Table A1-4 as before (B's GET_CONFIG)",
+               conf_b, conf0)
+        ctx.eq("before the reset starts: the secret set and no first-secret window (B's IDENTIFY tags 11, 12)",
+               (id_b.get(11, b"\x00")[:1] != b"\x00", id_b.get(12, b"\x00")[:1]), (True, b"\x00"))
+        waited = clock.now() - t0
+        inside = ctx.check("the power cut inside t_reset_wait, before the reset could start",
+                           waited < T_RESET_WAIT_S - 0.3, f"{waited:.2f} s after the request")
+        h.running = False
+        if inside:
+            ctx.fixture("power.cycle")
+    sensors(ctx, fwd_power_mw=0)
+    if not inside:
+        leave(ctx)
+        return
+    wait_reachable(ctx, label, 40)
+    with Mgmt(ctx.net) as c:
+        ctx.eq(f"after {label}: Table A1-4 as before (GET_CONFIG)", get_config(c), conf0)
+        ok = c.authed("END_WRITE_SESSION", s)
+        ctx.eq(f"after {label}: the secret still works (an authenticated END_WRITE_SESSION: 0)", status_of(ok), 0)
+        ctx.eq(f"after {label}: no first-secret window (IDENTIFY tag 12)", ident(c).get(12, b"\x00")[:1], b"\x00")
+        ctx.eq(f"after {label}: no reset was made (GET_STATS reset_software unchanged)", resets(c), r0)
+    leave(ctx)
 
 
 @test("T-A1-49", whole=True)
