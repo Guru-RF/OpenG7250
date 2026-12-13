@@ -65,6 +65,24 @@ def wait_radio(o: Owner, s: float):
         o.idle(0.1)
 
 
+def missing_sensor_fault(ctx, label: str) -> bool:
+    """A class 2 cause, SENSOR_IMPLAUSIBLE: the PA temperature, the sensor tb's simulated P-SEN-2 lists, missing for
+    longer than its detection time (600 s): sensor.set null, then time.advance past it. Since 282ebbfa a sensor P-SEN-2
+    does not list (the supply, the PA current) is not judged, so it can no longer be the cause. The owner session ends
+    by its watchdog across the advance: the caller opens a new one. False, with a part, where time.advance is not
+    offered."""
+    from .t_proposed import sen2_detect_s
+    detect_s = sen2_detect_s(2, 0)
+    if "time.advance" not in ctx.endpoint.get("fixtures", []):
+        ctx.part(f"{label}: the PA temperature missing past its P-SEN-2 detection time ({detect_s:g} s; 0137, 282ebbfa) "
+                 "needs time.advance")
+        ctx.no_pass = True
+        return False
+    sensors(ctx, pa_temp_mc=None)
+    ctx.fixture("time.advance", s=detect_s + 1)
+    return True
+
+
 def hot(ctx, o: Owner):
     sensors(ctx, pa_temp_mc=HOT_MC)
     o.idle(0.05)
@@ -159,9 +177,10 @@ def t_a3_05(ctx: Ctx):
     """A class 2 fault clears only by a reset and is detected again at start-up if the cause persists."""
     fresh(ctx)
     try:
+        if not missing_sensor_fault(ctx, "the class 2 cause"):
+            return
         with Host(ctx.net) as h:
             o = owner(ctx, h, arm=False)
-            sensors(ctx, supply_mv=None)  # the supply sensor missing: SENSOR_IMPLAUSIBLE
             o.idle(0.05)
             st = state(h)
             ctx.eq("a missing sensor: SENSOR_IMPLAUSIBLE, class 2", (st["code"], st["class"]), (SENSOR_IMPLAUSIBLE, 2))
@@ -170,13 +189,15 @@ def t_a3_05(ctx: Ctx):
             h.stop()
         ctx.fixture("power.cycle")
         wait_reachable(ctx, "a power cycle with the sensor still missing", 40)
+        if not missing_sensor_fault(ctx, "after the reset"):  # missing counts from the first read after the start
+            return
         with Host(ctx.net) as h:
             o = owner(ctx, h, arm=False)
             o.idle(0.1)
             ctx.eq("after the reset, the cause persisting: detected again (SAFETY_STATE 1, SENSOR_IMPLAUSIBLE)",
                    (read(h, SAFETY_STATE), read(h, FAULT_CODE)), (1, SENSOR_IMPLAUSIBLE))
             h.stop()
-        sensors(ctx, supply_mv=13_800)
+        sensors(ctx, pa_temp_mc=NORMAL_MC)
         ctx.fixture("power.cycle")
         wait_reachable(ctx, "a power cycle with the sensor back", 40)
         with Host(ctx.net) as h:
@@ -197,9 +218,12 @@ def t_a3_14(ctx: Ctx):
         with Host(ctx.net) as h:
             o = owner(ctx, h, arm=False)
             hot(ctx, o)
-            sensors(ctx, current_ma=None)  # a second cause, class 2
-            o.idle(0.05)
-            sensors(ctx, pa_temp_mc=NORMAL_MC)
+            h.stop()
+        if not missing_sensor_fault(ctx, "the class 2 code"):  # a second cause, class 2
+            return
+        sensors(ctx, pa_temp_mc=NORMAL_MC)
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, arm=False)
             o.idle(0.05)
             st = state(h)
             want_flags = 1 << PA_OVERTEMP | 1 << SENSOR_IMPLAUSIBLE

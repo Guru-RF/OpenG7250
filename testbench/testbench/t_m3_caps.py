@@ -574,12 +574,35 @@ ROWS = [
     ("supply under-voltage while keyed: REDUCE", True, {}, ("supply_mv", 11_000, False), ("reduce", lambda v: v == 1), 10),
     ("supply below the lower value: UNKEY", True, {}, ("supply_mv", 10_000, False), ("key", lambda v: v == 0), 10),
     ("current above 23 A: UNKEY", True, {}, ("current_ma", 25_000, False), ("key", lambda v: v == 0), 10),
-    # the supply: a sensor the simulated P-SEN-2 does not list, missing at once on the model; the PA temperature it
-    # lists is missing only after its detection time, 600 s (0137)
-    ("sensor missing: FAULT SENSOR_IMPLAUSIBLE", True, {}, ("supply_mv", None, False), ("fault", lambda v: v == 9), 10),
+    # 282ebbfa: only a sensor P-SEN-2 lists is judged: the PA temperature, missing once no word is read for longer
+    # than its detection time (600 s in tb's simulated P-SEN-2): the row advances the clock past it (time.advance) and
+    # judges the action within 10 ms of that moment (MISSING_ROW)
+    ("sensor missing: FAULT SENSOR_IMPLAUSIBLE", True, {}, ("pa_temp_mc", None, False), ("fault", lambda v: v == 9), 10),
     ("RF while not keyed: FAULT RF_NOT_KEYED", False, {}, ("fwd_power_mw", INJECT_MW, False),
      ("fault", lambda v: v == RF_NOT_KEYED), 10),
 ]
+
+
+def missing_row(ctx, p, label: str, t: int, kind: str, pred, max_ms: int) -> None:
+    """T-A3-02's "sensor missing" row (282ebbfa): the PA temperature's last word at t (the injection), missing once
+    the P-SEN-2 detection time has passed; the clock advanced past it (time.advance: the model jumps, the emulator runs
+    through). The action no earlier than t + the detection time and within max_ms of the later of that moment and the
+    advance's end. Without time.advance a part."""
+    from .t_proposed import sen2_detect_s
+    detect_us = int(sen2_detect_s(2, 0) * 1e6)
+    if "time.advance" not in ctx.endpoint.get("fixtures", []):
+        ctx.part(f"{label}: the PA temperature missing past its detection time ({detect_us / 1e6:g} s) needs time.advance")
+        return
+    rep = ctx.fixture("time.advance", us=detect_us + 1000) or {}
+    t_adv = int(rep.get("t_us", 0))
+    p.o.idle(max_ms / 1000 + 0.1)
+    at = first_after(p.events(), t, kind, pred)
+    due = t + detect_us
+    ctx.check(f"{label}: the action not before the detection time ({detect_us / 1e6:g} s) and within {max_ms} ms of it "
+              "(or of the advance's end)",
+              at is not None and due <= at <= max(due, t_adv) + max_ms * 1000,
+              f"{(at - due) / 1000 if at is not None else None} ms after the detection time; the advance ended "
+              f"{(t_adv - due) / 1000} ms after it")
 
 
 @test("T-A3-02", own_boot=True, whole=True, iq="quiet")  # RF commanded before the injection
@@ -623,6 +646,10 @@ def t_a3_02(ctx: Ctx):
                     else:
                         p.o.idle(0.05)
                     t = injected(ctx, name, value, wk)
+                    if value is None:  # missing: the threshold is the detection time after the last word (282ebbfa)
+                        missing_row(ctx, p, f"{label}, {tag}", t, kind, pred, max_ms)
+                        sensors(ctx, **NORMAL)
+                        return
                     p.o.idle(max_ms / 1000 + 0.1)
                     at = first_after(p.events(), t, kind, pred)
                     ctx.check(f"{label}, {tag}: the action within {max_ms} ms of the injected sample",
