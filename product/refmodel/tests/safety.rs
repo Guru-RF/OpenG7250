@@ -285,6 +285,55 @@ fn temperature_cap_lifts_below_t2_minus_hysteresis() {
 }
 
 #[test]
+fn a_t3_below_t2_lowers_t2_and_t1_in_force_no_row_skipped_0138() {
+    // T3 = 55 degC: between T1 (50) and T2 (60). T2 in force 55, T1 50.
+    let t3 = 55_000;
+    let mut b = B::armed();
+    let out = b.w(&[(reg::LIMIT_PA_TEMP, t3 as u32)]);
+    assert_eq!(find(&out, reg::LIMIT_PA_TEMP), Some(t3 as u32), "stricter: accepted");
+    b.ptt(true);
+    assert!(b.r.tx.keyed);
+    b.set("pa_temp_mc", Some(52_000.0)); // above T1, below T3
+    b.at(2 * MS);
+    assert!(b.r.tx.keyed, "below T3: keyed");
+    assert_eq!((b.reg(reg::LIMIT_STATUS) >> limit::PA_TEMP & 1, b.reg(reg::TX_STATE) >> 2 & 1), (1, 0), "WARN only");
+    b.set("pa_temp_mc", Some(t3 as f64)); // at T3 = T2 in force: the strongest action, REDUCE and WARN with it
+    b.at(2 * MS);
+    assert!(!b.r.tx.keyed, "UNKEY at T3");
+    assert_eq!(b.reg(reg::TX_STATE) >> 24, limit::PA_TEMP as u32);
+    assert_eq!(b.reg(reg::TX_STATE) >> 2 & 1, 1, "REDUCE no later than the unkey (T2 in force = T3)");
+    assert_eq!(b.reg(reg::LIMIT_STATUS) >> limit::PA_TEMP & 1, 1, "WARN or REDUCE bit");
+    // writing 0 restores T3 and with it T1 and T2
+    let out = b.w(&[(reg::LIMIT_PA_TEMP, 0)]);
+    assert_eq!(find(&out, reg::LIMIT_PA_TEMP), Some(T3 as u32));
+    b.set("pa_temp_mc", Some(25_000.0));
+    b.at(2 * MS);
+    b.ptt(false);
+    b.ptt(true);
+    assert!(b.r.tx.keyed, "inhibit lifted: keyed again");
+    b.set("pa_temp_mc", Some(57_000.0)); // above the old T3 and below T2 60
+    b.at(2 * MS);
+    assert!(b.r.tx.keyed, "T3 70 again: keyed at 57 degC");
+    assert_eq!((b.reg(reg::LIMIT_STATUS) >> limit::PA_TEMP & 1, b.reg(reg::TX_STATE) >> 2 & 1), (1, 0),
+               "T2 60 again: WARN, no REDUCE at 57 degC");
+}
+
+#[test]
+fn a_t3_below_t1_puts_all_three_rows_at_t3_0138() {
+    let mut b = B::armed();
+    b.w(&[(reg::LIMIT_PA_TEMP, 40_000)]);
+    b.ptt(true);
+    b.set("pa_temp_mc", Some(39_000.0));
+    b.at(2 * MS);
+    assert!(b.r.tx.keyed);
+    assert_eq!(b.reg(reg::LIMIT_STATUS) >> limit::PA_TEMP & 1, 0, "below T1 in force (40): nothing");
+    b.set("pa_temp_mc", Some(40_000.0));
+    b.at(2 * MS);
+    assert!(!b.r.tx.keyed);
+    assert_eq!((b.reg(reg::TX_STATE) >> 2 & 1, b.reg(reg::LIMIT_STATUS) >> limit::PA_TEMP & 1), (1, 1));
+}
+
+#[test]
 fn swr_judged_only_above_p_min() {
     let mut s = g7250_refmodel::safety::Sensors::default();
     s.set("fwd_power_mw", Some(sim::P_MIN_MW as f64)).unwrap();

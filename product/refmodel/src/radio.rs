@@ -2191,6 +2191,10 @@ impl Radio {
         }
         // PA temperature: T1 WARN, T2 REDUCE, T3 UNKEY with inhibit (T3 in force: LIMIT_PA_TEMP may tighten it), T4 FAULT
         let t3 = self.limit_in_force(3) as i32; // built-in, persistent, session (A3.4 rule 1)
+        // 0138 (a): a T3 in force at or below T2 or T1 lowers them in force (T2 the lower of T2 and T3, T1 the lower
+        // of T1 and that T2; T4 unchanged; nothing stored): the rows keep their order, at equal values all act
+        let t2 = sim::T2_MC.min(t3);
+        let t1 = sim::T1_MC.min(t2);
         let t = sens.pa_temp_mc;
         let lid = |n: u8| 1u32 << n;
         if t >= sim::T4_MC {
@@ -2199,21 +2203,22 @@ impl Radio {
         if std::mem::take(&mut self.first_reading_due) && t >= t3 - sim::HYST_MC {
             self.faults.inhibit |= lid(limit::PA_TEMP); // 0107 (a): at a start, from the first reading
         }
+        if t >= t2 {
+            self.faults.temp_reduce = true;
+        } else if t < t2 - sim::HYST_MC {
+            self.faults.temp_reduce = false;
+        }
+        if t >= t1 || self.faults.temp_reduce {
+            self.faults.status |= lid(limit::PA_TEMP);
+        } else if t < t1 - sim::HYST_MC && !self.faults.temp_reduce {
+            self.faults.status &= !lid(limit::PA_TEMP);
+        }
+        // T3 after T2 and T1: at equal values the REDUCE and WARN are in place when the unkey is pushed (0138)
         if t >= t3 {
             self.faults.inhibit |= lid(limit::PA_TEMP);
             self.trip(limit::PA_TEMP, out);
         } else if t < t3 - sim::HYST_MC {
             self.faults.inhibit &= !lid(limit::PA_TEMP);
-        }
-        if t >= sim::T2_MC {
-            self.faults.temp_reduce = true;
-        } else if t < sim::T2_MC - sim::HYST_MC {
-            self.faults.temp_reduce = false;
-        }
-        if t >= sim::T1_MC || self.faults.temp_reduce {
-            self.faults.status |= lid(limit::PA_TEMP);
-        } else if t < sim::T1_MC - sim::HYST_MC && !self.faults.temp_reduce {
-            self.faults.status &= !lid(limit::PA_TEMP);
         }
         // SWR, while keyed and above P_min: above S1 REDUCE (held to the end of the transmission), above S2 UNKEY;
         // 3 UNKEY trips within 10 s: FAULT SWR_REPEATED
