@@ -326,7 +326,10 @@ answers "fixture not offered: <name>".
   socket, action, port, mode, mr, boot}`, an OPEN also `rxbuf` and `txbuf` (the buffer sizes in KB in force at it);
   with writes, `{t_us, socket, action: "WRITE", reg, value, boot}` for every image write to Sn_MR (`mr`, the byte),
   Sn_PORT (`port`, the 16-bit value, at the write of its low byte), Sn_RXBUF_SIZE (`rxbuf`) and Sn_TXBUF_SIZE
-  (`txbuf`, KB), a write of the value already in force included.
+  (`txbuf`, KB), a write of the value already in force included; and (2026-12-13) `{t_us, socket: null, action:
+  "WRITE", reg, value, boot}` for the image's write of the last byte of the gateway (`gateway`), the subnet mask
+  (`subnet`) and the source address (`source_ip`), `value` the address as "a.b.c.d", on the same clock as OPEN and
+  CLOSE.
 - Refusals: "action must be start|read|stop"; "writes must be true or false, with start"; "emulator not ready"
   (start); "sock.log not started" (read before a start).
 - Limits: Limit: kept across power cycles, writes included (until a stop or a start without it). The run folder
@@ -383,7 +386,9 @@ answers "fixture not offered: <name>".
 - Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, entries}` (erase, bank_erase, program,
   option_write, ecc, corrupt entries with `boot`).
 - Refusals: "action must be start|read|stop".
-- Limits: Limit: runs from power-on; start moves the read origin; a program entry ends at a pause over 1 ms.
+- Limits: Limit: runs from power-on; start moves the read origin; a program entry ends at a pause over 1 ms. A
+  program entry is found by the bytes that changed: a cut at a word that already held the data written (no byte
+  changed) has `address`, `sector` and `torn` null and `unidentified` true (2026-12-13), and no word is torn.
 
 ## `flash.timing`
 

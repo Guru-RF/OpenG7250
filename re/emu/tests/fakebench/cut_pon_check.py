@@ -19,7 +19,7 @@ def need(c, why):
 
 pon = [x for x in cuts if x["args"].get("at_power_on")]
 plain = [x for x in cuts if not x["args"].get("at_power_on")]
-need(len(pon) == 7 and len(plain) == 1, "power.cut entries: %d at_power_on (want 7), %d plain (want 1)" % (len(pon), len(plain)))
+need(len(pon) == 7 and len(plain) == 2, "power.cut entries: %d at_power_on (want 7), %d plain (want 2)" % (len(pon), len(plain)))
 for x in cuts:
     need(isinstance(x.get("boot"), int), "an entry without the boot of the call: %s" % x)
     need("fired" in x, "an entry without an outcome: %s" % x)
@@ -44,5 +44,11 @@ if plain:
     need(p.get("fired") is True and p.get("fired_boot") == p.get("boot"), "the plain cut fired in its own boot: %s" % p)
     if len(pon) == 7:
         need(pon[3]["fired_boot"] == p["fired_boot"] + 1, "the at_power_on cut fired in the start after the plain cut")
+if len(plain) == 2:
+    # 6b (2026-12-13): a cut at a rewrite of the same data: fired in its boot, its entry with no address and no torn word
+    q = plain[1]
+    qe = q.get("fired_entry") or {}
+    need(q.get("fired") is True and q.get("fired_boot") == q.get("boot") and qe.get("op") == "program"
+         and qe.get("address") is None and qe.get("torn") is None, "the cut at an unidentified word: %s" % q)
 print("OK" if not bad else "\n".join(bad))
 sys.exit(1 if bad else 0)

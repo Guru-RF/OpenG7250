@@ -188,6 +188,28 @@ def measurement_build(image_dir):
         return False
 
 
+BUILD_PRF3_RE = re.compile(r"^mode[0-9]+$")
+
+
+def build_prf3(image_dir):
+    """The build's P-RF-3 mode from the image folder's BUILD.txt line "build_prf3: <mode>" (2026-12-13, tb d18fde5b
+    reads emulator.build_prf3; fw-m3: every current build is "mode1"), or None when the file has no such line. A line
+    whose mode is not "mode<n>" stops the run (ValueError) rather than be stated wrong."""
+    p = os.path.join(image_dir or "", "BUILD.txt")
+    try:
+        with open(p) as f:
+            for l in f:
+                l = l.rstrip("\r\n")
+                if l.startswith("build_prf3:"):
+                    m = l[len("build_prf3:"):].strip()
+                    if not BUILD_PRF3_RE.match(m):
+                        raise ValueError("BUILD.txt build_prf3 must be mode<n>, not %r" % m)
+                    return m
+    except OSError:
+        pass
+    return None
+
+
 LISTEN_BACKLOG = 128   # connections waiting for accept(): the bench opens one per fixture call, from more than one thread
 
 
@@ -468,6 +490,18 @@ class Bridge:
             if bp not in ("0", "1"):
                 raise ValueError("G7250_BUILD_PWR2 must be 1 or 0, not %r" % bp)
             ep.setdefault("emulator", {})["build_pwr2"] = bp == "1"
+        # emulator.build_prf3 (2026-12-13, tb d18fde5b for T-A1-36, -41, -49, -51): the build's P-RF-3 mode, read from
+        # the image folder's BUILD.txt line "build_prf3: <mode>" when it has one, else as the run is told:
+        # G7250_BUILD_PRF3=mode<n>; neither: not stated. Another value, or the run's value against the image's, stops
+        # the endpoint
+        pe = os.environ.get("G7250_BUILD_PRF3")
+        if pe is not None and not BUILD_PRF3_RE.match(pe):
+            raise ValueError("G7250_BUILD_PRF3 must be mode<n>, not %r" % pe)
+        pi = getattr(self, "build_prf3", None)
+        if pi is not None and pe is not None and pi != pe:
+            raise ValueError("G7250_BUILD_PRF3=%s but the image's BUILD.txt says build_prf3: %s" % (pe, pi))
+        if pi or pe:
+            ep.setdefault("emulator", {})["build_prf3"] = pi or pe
         # emulator.time_scale (2026-12-02, the pacer; uncounted studies only): radio seconds per host second, stated
         # where G7250_TIME_SCALE runs the emulation faster than real time (tb 3f9f6f5 reads it there first). Unset or
         # 1: not stated, the top-level 1.0 stands

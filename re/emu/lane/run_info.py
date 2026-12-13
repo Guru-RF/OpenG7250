@@ -95,6 +95,9 @@ def main(a):
         "model_proposed": [x.strip() for x in os.environ.get("G7250_MODEL_PROPOSED", "").split(",") if x.strip()] or None,
         # G7250_BUILD_PWR2 (2026-12-01): the endpoint's emulator.build_pwr2 as the run was told (None: not stated)
         "build_pwr2": {"1": True, "0": False}.get(os.environ.get("G7250_BUILD_PWR2", "")),
+        # G7250_BUILD_PRF3 (2026-12-13): the endpoint's emulator.build_prf3 as the run was told (an image's BUILD.txt
+        # line wins and must agree; None: the run did not state it)
+        "build_prf3": os.environ.get("G7250_BUILD_PRF3") or None,
         # G7250_RENODE_EXTRA (2026-12-01, the speed study): Renode settings beside the defaults; never a counted run
         "renode_extra": [c.strip() for c in os.environ.get("G7250_RENODE_EXTRA", "").split(";") if c.strip()] or None,
         # G7250_BREAK_SYMBOLS (2026-12-09, fw's T-A1-85 panic): entry hooks that dump registers and stack; never a counted run
@@ -128,6 +131,7 @@ def line(i):
         ", part %s (rgate --%s)" % (rp.get("part"), rp.get("mode")) if rp else "") + (
         ", MODEL.PROPOSED %d decisions: an uncounted trial" % len(i["model_proposed"]) if i.get("model_proposed") else "") + (
         ", build_pwr2 %s" % ("true" if i["build_pwr2"] else "false") if i.get("build_pwr2") is not None else "") + (
+        ", build_prf3 %s" % i["build_prf3"] if i.get("build_prf3") else "") + (
         ", RENODE EXTRA %s: a speed study, not a counted run" % "; ".join(i["renode_extra"]) if i.get("renode_extra") else "") + (
         ", BREAK %s: diagnostics, not a counted run" % ", ".join(i["break_symbols"]) if i.get("break_symbols") else "") + (
         ", KEEP ANSWERS %s: diagnostics" % ", ".join(i["keep_answers"]) if i.get("keep_answers") else "") + (

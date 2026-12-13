@@ -369,6 +369,14 @@ namespace Antmicro.Renode.Peripherals.SPI
                 + "\", \"value\": " + value + "}");
         }
 
+        private void LogAddressWrite(string reg, int first)
+        {
+            if(sockList.Count >= 100000) { sockLogDropped++; return; }
+            sockList.Add("{\"t_us\": " + NowUs() + ", \"socket\": null, \"action\": \"WRITE\", \"reg\": \"" + reg
+                + "\", \"value\": \"" + common[first] + "." + common[first + 1] + "." + common[first + 2] + "."
+                + common[first + 3] + "\"}");
+        }
+
         // sock.log: "mode" the protocol (Sn_MR bits 3..0), "mr" the whole Sn_MR (the filter bits too; 2026-11-29);
         // an OPEN also "rxbuf" and "txbuf", the buffer sizes in KB in force at it (2026-12-06)
         private void LogSocket(string op, int n, byte[] r)
@@ -627,6 +635,10 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(a == 0x17 || a == 0x39) return;                       // SIR, VERSIONR: read-only
             if(a == 0x2E) { common[a] = (byte)((common[a] & 0x07) | (v & 0xF8)); return; }
             common[a] = v;
+            // sock.log address writes (2026-12-13, tb through the coordinator): with SockWrites set, a WRITE entry
+            // with socket null at the image's write of the last byte of the gateway, subnet mask and source address
+            if(SockWrites && (a == 0x04 || a == 0x08 || a == 0x12))
+                LogAddressWrite(a == 0x04 ? "gateway" : a == 0x08 ? "subnet" : "source_ip", a - 3);
             if(a == 0x12)
                 this.Log(LogLevel.Info, "[CH394 model] source IP set to {0}.{1}.{2}.{3}", common[0x0F], common[0x10], common[0x11], common[0x12]);
             if((a == 0x12 || a == 0x08) && (common[0x0F] | common[0x10] | common[0x11] | common[0x12]) != 0)

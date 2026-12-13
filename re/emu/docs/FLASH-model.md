@@ -67,7 +67,11 @@ characteristics" (format v1.8 build).
 - **flash.log**: `erase` / `bank_erase` (t_us, t_end_us, result ok | cut with fraction_done |
   error:FLAG | busy (never ends) | reset), `program` (one entry per run of back-to-back
   32-byte words in one sector, found by comparing the bank with its last state at each EOP;
-  a cut gives result cut, words_written and `torn`; an entry ends at a reset, at a pause of
+  a cut gives result cut, words_written and `torn`. A cut at a word where no byte of the bank
+  changed (the same data written over a word that already holds it) cannot name the word: its
+  entry has `address` and `torn` null, `sector` null and `unidentified` true, and no word is torn.
+  Before 2026-12-13 the word before it was named torn and read back with a double ECC error (fa1b:
+  T-A1-86 on fw-8fd028c, k=8). An entry ends at a reset, at a pause of
   more than 1 ms of emulated time between two words, at any other flash operation and at a read
   of the log; `t_us` and `t_last_us` are its first and last word, `fpga_bus` is taken at the
   first. Before this an entry went on while the words were adjacent, over resets and pauses: runs
@@ -173,7 +177,11 @@ Exercised by the self-test T-EMU-23 (net_test "F" commands): faults on erase and
 For a diagnosis only, never in a counted run unless the report says so: with
 `G7250_FLASH_READLOG=<lo>-<hi>` (hex, inside the bank) in the runner's environment, every
 emulator start writes `flash-reads-N.jsonl` into the test's folder (N: the power-on of the
-test). Each line is JSON with `t_us`, the emulated time since that power-on, and `op`:
+test). Keep the range small (a few KB): it sets one read watchpoint per address and access width,
+about 1.9 per byte, and puts them all back after each programmed word. The whole 256 KB store
+range (about 480 000 watchpoints) kept the image from printing anything in 180 s (T-A1-86 on
+fw-8fd028c, 2026-12-13). The `sr1`, `ccr1` and `cr1` lines do not depend on the range.
+Each line is JSON with `t_us`, the emulated time since that power-on, and `op`:
 
 - `start` (the range) and `cr1` 1 us after the power-on and after each MCU reset (`reset`):
   FLASH_CR1 as the bus reads it, `pg`;

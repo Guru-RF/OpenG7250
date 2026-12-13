@@ -2203,6 +2203,21 @@ def run_test(tid, ep):
         out.append(check("a second at_power_on replaces the first: the cut is at 0.6",
                          len(e7) >= 1 and e7[0].get("result") == "cut" and 0.59 <= e7[0].get("fraction_done", -1) <= 0.61,
                          str([(x.get("result"), x.get("fraction_done")) for x in e7])))
+        # 6b. (2026-12-13, fa1b) a cut at a word whose data the word already holds: no byte changes, so the word is
+        # not known; the entry says so (address null, torn null, unidentified) and the word before it is not torn
+        n8 = len(log())
+        cmd(b"FE", wait=30.0)
+        cmd(b"FP\x04")
+        rk = ctl.op("power.cut", after_flash_words=1)
+        cmd(b"FP\x04", wait=1.0)
+        up()
+        e8 = new(n8)
+        out.append(check("a cut at a rewrite of the same data: an ok program at 0x080E0080, then a cut entry with address "
+                         "null, torn null, unidentified true (the complete word before it not torn)",
+                         rk.get("ok") and [(x.get("op"), x.get("result")) for x in e8][-2:] == [("program", "ok"), ("program", "cut")]
+                         and e8[-2].get("address") == "0x080E0080" and e8[-1].get("address") is None
+                         and e8[-1].get("torn") is None and e8[-1].get("unidentified") is True,
+                         str([(x.get("op"), x.get("address"), x.get("result"), x.get("torn"), x.get("unidentified")) for x in e8])))
         # 7. refusals
         bad = [ctl.op("power.cut", at_us=1000, at_power_on=True),
                ctl.op("power.cut", at_address=0x080E0000, during_erase=0.5, at_power_on=True),
@@ -3113,6 +3128,11 @@ def run_test(tid, ep):
                 check("boot 1: the writes in order, the rewrite of the reset value included", subseq(w, want1), str(w)[:600]),
                 check("after power.cycle: the new start's writes, with the next boot", pc.get("ok") and
                       subseq([x for x in w if x[0] == b1 + 1], [(b1 + 1, 0, "mr", 2), (b1 + 1, 0, "port", 1024)]), str(w)[-300:]),
+                # the address writes (2026-12-13): socket null, at the last byte of each; net_test's start sets the
+                # gateway 192.168.73.1, mask 255.255.255.0 and source 192.168.73.10 in that order
+                check("after power.cycle: the address writes (gateway, subnet, source_ip, socket null, dotted values)",
+                      subseq(w, [(b1 + 1, None, "gateway", "192.168.73.1"), (b1 + 1, None, "subnet", "255.255.255.0"),
+                                 (b1 + 1, None, "source_ip", "192.168.73.10")]), str(w)[-400:]),
                 check("every OPEN with rxbuf and txbuf (socket 1 at 2, 2)", bool(opens) and all("rxbuf" in x and "txbuf" in x for x in opens)
                       and any(x.get("socket") == 1 and x.get("rxbuf") == 2 and x.get("txbuf") == 2 for x in opens), str(opens)[:400]),
                 check("a start without writes: no WRITE entries", s3.get("ok") is True and not [x for x in

@@ -37,7 +37,8 @@ flash.dump, flash.fill, reset.flags, cpu.fault (with on_write and next_boot), ra
 store.map. `docs/FIXTURES.md` gives each call's arguments, answer, refusals and limits in bench-interface
 text; `docs/PRODUCT-RUNNER.md` has the runner's side. For an uncounted trial of
 proposed decisions the endpoint also gives `emulator.proposed` and, when the run is told, `emulator.build_pwr2`; for
-fw's measurement image (its BUILD.txt's marker line) `emulator.measurement_build`.
+fw's measurement image (its BUILD.txt's marker line) `emulator.measurement_build`; the build's P-RF-3 mode as
+`emulator.build_prf3` (BUILD.txt's `build_prf3:` line, else `G7250_BUILD_PRF3`).
 
 Self-checks: `tests/baseline/m1_smoke.sh` runs 67 steps, the checks without an emulator and the fakebench
 self-tests (84 T-EMU tests, `tests/fakebench`) on our own test firmware.

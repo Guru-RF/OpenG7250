@@ -341,6 +341,11 @@ or `power.cut` starts a new emulator):
   (P-PWR-2), a fact of the build the emulator cannot see, so stated only as the run is told: `G7250_BUILD_PWR2=1`
   or `0`; unset, not stated, and the bench skips 0094's parts by name. Another value refuses the endpoint.
   run-info.json records it as `build_pwr2`.
+- The endpoint's `emulator.build_prf3` (2026-12-13, tb d18fde5b for T-A1-36, -41, -49 and -51): the build's P-RF-3
+  mode, e.g. "mode1". Read from the image folder's BUILD.txt line `build_prf3: <mode>` when it has one, else as the
+  run is told: `G7250_BUILD_PRF3=mode<n>` (the emu-keys and count runs set mode1: fw-m3 says every current build is
+  mode 1); neither: not stated. A value not of the form mode<n>, or a run value against the image's line, refuses the
+  endpoint. run-info.json records the run's value as `build_prf3`.
 - The endpoint's `emulator.measurement_build` (2026-12-08, tb and fw, T-A1-104, T-A1-106): true when the image
   folder's BUILD.txt has the exact line `measurement_build: true` (fw's measurement folder, a copy of build.sh's
   out-measurement; a release folder never carries it); absent otherwise. The runner reads only that line.

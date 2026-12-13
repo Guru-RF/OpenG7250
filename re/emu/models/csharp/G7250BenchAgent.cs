@@ -168,7 +168,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private int KeyNow()
         {
             string m, pl;
-            string pa10 = shadow.ContainsKey(0) ? ShadowLevel(0, 10, out m, out pl) : Level("PA10");
+            string pa10 = ShadowLive(0) ? ShadowLevel(0, 10, out m, out pl) : Level("PA10");
             return (chainA >= 0 && (chainA & 0x80) != 0 && pa10 == "0") ? 1 : 0;
         }
 
@@ -226,7 +226,17 @@ namespace Antmicro.Renode.Peripherals.SPI
         private string PinNow(int port, int bit)
         {
             string m, pl;
-            return shadow.ContainsKey(port) ? ShadowLevel(port, bit, out m, out pl) : Level("P" + (char)('A' + port) + bit);
+            return ShadowLive(port) ? ShadowLevel(port, bit, out m, out pl) : Level("P" + (char)('A' + port) + bit);
+        }
+
+        // A port's shadow is kept up to date only while its write hook applies writes (PortWrite's condition: the boot
+        // phase, key.log or a key-mode pa_dac.fail on port A, rf.log on the RF ports); otherwise it is stale from the
+        // last of those and the bus has the level (2026-12-13: after the boot phase the key read PA10 from a port A
+        // shadow left at its safe level, so RF on and sensor.set while_keyed never saw a key in T-A3-73, ek19)
+        private bool ShadowLive(int port)
+        {
+            return shadow.ContainsKey(port) && portsHooked
+                && (portHooksActive || ((keyLogOn || pdfMode == 1) && port == 0) || (rfLogOn && RfPort(port)));
         }
 
         private int TrMask()

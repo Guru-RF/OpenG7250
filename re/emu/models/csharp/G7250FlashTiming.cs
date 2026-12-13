@@ -845,7 +845,20 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 stop = cutAfter > 0 && (long)words >= cutAfter;
                 if(stop) cutAfter = -1;
                 if(!stop && cutAtAddress != 0 && lastProg == cutAtAddress) { stop = true; cutAtAddress = 0; }
-                if(stop) { TornWord = lastProg; CloseProgram("cut"); }
+                if(stop && findWay == 3)
+                {
+                    // no byte of the bank changed at this end of programming (the same data written over a word that
+                    // already holds it, e.g. a store word rewritten after an earlier cut): the word is not known, so
+                    // nothing is torn. Before 2026-12-13 the open entry's last word was named torn instead (fa1b,
+                    // T-A1-86 on fw-8fd028c: k=8 cut at the 8th word, whose data was already at 0x080E0100 from boot 2,
+                    // but the 7th, complete word 0x080C00C0 was torn and read back with a double ECC error)
+                    TornWord = 0;
+                    CloseProgram();
+                    Add("{\"t_us\": " + NowUs() + ", \"op\": \"program\", \"bank\": 1, \"sector\": null, \"address\": null, \"len\": 32"
+                        + ", \"words\": 1, \"t_last_us\": " + NowUs() + ", \"result\": \"cut\", \"words_written\": 0, \"torn\": null"
+                        + ", \"unidentified\": true, \"fpga_bus\": \"" + FpgaBus() + "\"}");
+                }
+                else if(stop) { TornWord = lastProg; CloseProgram("cut"); }
             }
             if(stop) Stop("cut after flash word " + words);
         }

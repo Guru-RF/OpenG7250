@@ -71,7 +71,8 @@ def check(d):
             rows.append((n, None, None, None, "dump too short", True))
             break
         base = prev if prev is not None else b"\xff" * (HI - LO)
-        mine = [(i, 1, e) for i, e in enumerate(log) if e.get("boot") == n]
+        # a cut at an unidentified word (no byte changed: address null, nothing torn; 2026-12-13) claims nothing
+        mine = [(i, 1, e) for i, e in enumerate(log) if e.get("boot") == n and not (e.get("op") == "program" and e.get("address") is None)]
         mine += [(x["after"], 0, {"op": "fill", "words": fill_words(x)}) for x in fills if x["boot"] == n]
         mine = [e for _, _, e in sorted(mine, key=lambda t: t[:2])]
         filled, maybe = {}, set()
