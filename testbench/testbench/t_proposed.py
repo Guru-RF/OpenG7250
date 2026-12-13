@@ -800,11 +800,42 @@ def sensors_raw(ctx, entries: list | None = None) -> dict | None:
     return out
 
 
+def conv_of(ctx, name: str):
+    """The endpoint's conversion for name (model.sensor_conv, else sensor_conv: [scale, offset]), or None."""
+    return ((ctx.endpoint.get("model") or {}).get("sensor_conv") or {}).get(name) \
+        or (ctx.endpoint.get("sensor_conv") or {}).get(name)
+
+
 def raw_of(ctx, name: str, eng: int) -> int:
-    """The raw word of an engineering value by the endpoint's conversion (model.sensor_conv: eng = raw x scale +
-    offset), clamped to 12 bits."""
-    scale, off = (ctx.endpoint.get("model") or {}).get("sensor_conv", {})[name]
+    """The raw word of an engineering value by the endpoint's conversion (eng = raw x scale + offset), clamped to 12
+    bits. On the emulator without one (emu's endpoint gives no sensor_conv): the word core.sensor_raw_args sent, from
+    tb's simulated set (encodings.sim_raw); a sensor that set gives no law for: a skip that names it."""
+    conv = conv_of(ctx, name)
+    if conv is None and ctx.kind == "emulator":
+        from .encodings import sim_raw
+        r = sim_raw(name, eng)
+        if r is not None:
+            return r
+    if conv is None:
+        raise Skip(f"no conversion known: {name}")
+    scale, off = conv
     return max(0, min(4095, int((eng - off) // scale)))
+
+
+NO_LAW_RAW = 1_200  # the raw word sent on the emulator for a sensor tb's simulated set gives no law for (PA current)
+
+
+def inject(ctx, name: str, eng: int) -> int:
+    """sensor.set of an engineering value; the raw word the radio is given (raw_of). On the emulator a sensor with no
+    conversion and no law in tb's simulated set (the PA current) gets NO_LAW_RAW as a raw word: GET_SENSORS_RAW
+    reports words, so the word is what is judged."""
+    if ctx.kind == "emulator" and conv_of(ctx, name) is None:
+        from .encodings import sim_raw
+        if sim_raw(name, eng) is None:
+            ctx.fixture("sensor.set", name=name, raw=NO_LAW_RAW)
+            return NO_LAW_RAW
+    ctx.fixture("sensor.set", name=name, value=eng)
+    return raw_of(ctx, name, eng)
 
 
 @test("T-A1-103")
@@ -824,8 +855,7 @@ def t_a1_103(ctx: Ctx):
         tel = need_record(ctx, h).get(0x1F, 0)  # record `telemetry` (B4.8): bit k = sensor kind k
     vals = dict(fwd_power_mw=0, rev_power_mw=0, pa_temp_mc=31_000, supply_mv=13_700, current_ma=1_200)
     try:
-        for k, v in vals.items():
-            ctx.fixture("sensor.set", name=k, value=v)
+        sent = {k: inject(ctx, k, v) for k, v in vals.items()}  # the raw word each sensor was given
         entries: list = []
         got = sensors_raw(ctx, entries)
         if got is None:
@@ -835,7 +865,7 @@ def t_a1_103(ctx: Ctx):
                sorted(entries), [(k, 0) for k in range(6) if tel >> k & 1])
         ctx.eq("the kinds listed: forward, reverse, PA temperature, supply voltage, PA current",
                sorted(got), [0, 1, 2, 3, 5])
-        want = {k: raw_of(ctx, SENSOR_OF_KIND[k], vals[SENSOR_OF_KIND[k]]) for k in (0, 1, 2, 3, 5)}
+        want = {k: sent[SENSOR_OF_KIND[k]] for k in (0, 1, 2, 3, 5)}
         ctx.eq("the raw words follow the simulated inputs (the endpoint's conversion)", got, want)
         sensors(ctx, pa_temp_mc=45_000)
         got2 = sensors_raw(ctx) or {}

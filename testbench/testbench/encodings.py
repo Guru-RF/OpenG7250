@@ -33,7 +33,11 @@ def power_raw(mw: int, word: int = 0) -> int:
 def sim_raw(name: str, eng: int) -> int | None:
     """The raw word of a sensor.set engineering value under tb's simulated set, the conversion an emulator image uses
     when its store holds that set (emu_calibrate): supply and power through P-SEN-1, the PA temperature through
-    P-SEN-6; None for a sensor the set gives no law for (the PA current: P-SEN-6 lists only the PA temperature)."""
+    P-SEN-6; None for a sensor the set gives no law for (the PA current: P-SEN-6 lists only the PA temperature), but
+    a PA current of 0 is raw 0: the bench's normal sensors (t_m3_faults.NORMAL, current_ma 0, set at every fault test's
+    end) send it, and no law is needed for none (without this every such end skipped on the emulator)."""
+    if name == "current_ma" and eng == 0:
+        return 0
     if name == "supply_mv":
         return supply_raw(eng)
     if name == "pa_temp_mc":
