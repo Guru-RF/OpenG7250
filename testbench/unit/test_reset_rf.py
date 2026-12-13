@@ -140,6 +140,53 @@ class A1_37WritesTheSet(unittest.TestCase):
         self.assertEqual(calls, ["tx_path", "threshold"])
 
 
+class GuardTimeBuild(unittest.TestCase):
+    """fw-m3 (13 Dec): the emu-keys builds' P-RF-3 is the guard time (mode 1): the 59 with RF held cannot arise; where
+    the endpoint or params state it (and build.prf3 is not offered), T-A1-36, -41, -49 and -51 make those cases parts."""
+
+    def ctx(self, block=None, params=None, fixtures=("sensor.set", "power.cycle", "net.hosts")):
+        ep = {"kind": "emulator", "radio": {"ip": "x"}, "fixtures": list(fixtures)}
+        if block:
+            ep["emulator"] = block
+        c = core.Ctx(ep)
+        if params:
+            c.params = dict(c.params or {}, **params)
+        return c
+
+    def test_stated_mode1(self):
+        self.assertTrue(R.guard_time_build(self.ctx({"build_prf3": "mode1"})))
+        self.assertTrue(R.guard_time_build(self.ctx(params={"build_prf3": "mode1"})))
+
+    def test_not_stated_or_threshold_or_settable(self):
+        self.assertFalse(R.guard_time_build(self.ctx()))
+        self.assertFalse(R.guard_time_build(self.ctx({"build_prf3": "mode0:1000"})))
+        self.assertFalse(R.guard_time_build(self.ctx({"build_prf3": "mode1"},
+                                                     fixtures=("sensor.set", "power.cycle", "build.prf3"))))
+
+    def run_row(self, fn, extra=()):
+        c = self.ctx({"build_prf3": "mode1"})
+        called = []
+        with mock.patch.object(R, "threshold_mode", lambda cc: called.append("threshold")), \
+                mock.patch.object(R, "repeat_after_zero", lambda cc, s: called.append("repeat") or True), \
+                mock.patch("testbench.t_update.secret", lambda cc: b"s"):
+            fn(c)
+        return c, called
+
+    def test_the_four_rows_make_the_rf_held_cases_a_part(self):
+        for fn in (R.t_a1_36, R.t_a1_41, R.t_a1_49):
+            c, called = self.run_row(fn)
+            self.assertEqual(len(c.parts), 1, fn.__name__)
+            self.assertIn("guard time (mode 1)", c.parts[0])
+            self.assertEqual((called, c.checks), ([], []), fn.__name__)
+        c, called = self.run_row(R.t_a1_51)
+        self.assertEqual(called, ["repeat"])  # the repeat after the 0 still runs: unkeyed, no RF
+        self.assertEqual(len(c.parts), 1)
+
+    def test_t_a1_41_keeps_its_note(self):
+        c, _ = self.run_row(R.t_a1_41)
+        self.assertTrue(any("judged in T-A1-39" in n for n in c.notes))
+
+
 class Atomicity(unittest.TestCase):
     """T-A1-41's atomicity_case (A1.6a 'Atomicity'): read during the FACTORY_RESET's wait for RF gone, power cut
     before the reset, the old values after the start."""
@@ -238,7 +285,7 @@ class A1_41ThirdClaim(unittest.TestCase):
         self.assertNotIn("T-A1-93", src)
         self.assertIn('ctx.notes.append("what FACTORY_RESET restores and keeps (Table A1-4): judged in T-A1-39', src)
         self.assertIn("atomicity_case(ctx, s, conf0)", src)
-        self.assertNotIn("ctx.part(", src)
+        self.assertNotIn("ctx.part(", src[src.index("prev = threshold_mode(ctx)"):])  # only the guard-time build's
 
 
 if __name__ == "__main__":

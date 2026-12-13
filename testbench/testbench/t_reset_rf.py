@@ -44,6 +44,23 @@ def needs(ctx, *more):
         ctx.need(f)
 
 
+def guard_time_build(ctx) -> bool:
+    """The build's P-RF-3 is the guard time (mode 1) and the endpoint cannot set threshold mode (no build.prf3): stated
+    by the endpoint (emulator.build_prf3 or model.build_prf3, as build_pwr2) or params.build_prf3, "mode1". Then RF
+    counts as gone t_rf_off after any unkey, the commanded reset's own included (A1.9 step 1), whatever the forward
+    power: no 59 with RF held and no wait to act in can arise (fw-m3, 13 Dec: the emu-keys builds 736638d5 and
+    37c15733 are mode 1, t_rf_off 30 ms)."""
+    if "build.prf3" in ctx.endpoint.get("fixtures", []):
+        return False
+    stated = [(ctx.endpoint.get(b) or {}).get("build_prf3") for b in ("emulator", "model")]
+    stated.append(ctx.params.get("build_prf3"))
+    return any(isinstance(v, str) and v.startswith("mode1") for v in stated)
+
+
+GUARD_PART = ("needs P-RF-3's threshold mode (RF held above P_rf_off keeps RF 'not gone'): this build's P-RF-3 is the "
+              "guard time (mode 1), so the radio rightly counts RF gone t_rf_off after the commanded reset's unkey")
+
+
 def threshold_mode(ctx):
     """The build's P-RF-3 in threshold mode (mode0, P_rf_off 1 W) where the endpoint offers build.prf3; the value to
     put back (None where not offered: the endpoint's own mode, noted)."""
@@ -122,6 +139,9 @@ def t_a1_36(ctx: Ctx):
     UPDATE_ACTIVATE (after a verified transfer) and ROLLBACK in the same state get 59 as well (A1.9)."""
     from .t_update import facts, good_package, secret, updating
     needs(ctx)
+    if guard_time_build(ctx):
+        ctx.part(f"T-A1-36: {GUARD_PART}")
+        return
     s = secret(ctx)
     prev = threshold_mode(ctx)
     clock = RadioClock(ctx)
@@ -176,6 +196,10 @@ def t_a1_41(ctx: Ctx):
     from .t_store import get_config
     from .t_update import secret
     needs(ctx)
+    if guard_time_build(ctx):
+        ctx.notes.append("what FACTORY_RESET restores and keeps (Table A1-4): judged in T-A1-39 (A1.6a), not here")
+        ctx.part(f"T-A1-41 (the 59 with RF held, and the atomicity case in the reset's wait for RF gone): {GUARD_PART}")
+        return
     s = secret(ctx)
     prev = threshold_mode(ctx)
     try:
@@ -267,6 +291,9 @@ def t_a1_49(ctx: Ctx):
     from .t_store import get_config
     from .t_update import secret
     needs(ctx, "net.hosts")
+    if guard_time_build(ctx):
+        ctx.part(f"T-A1-49: {GUARD_PART}")
+        return
     s = secret(ctx)
     prev = threshold_mode(ctx)
     clock = RadioClock(ctx)
@@ -319,6 +346,12 @@ def t_a1_51(ctx: Ctx):
     from .t_m3_faults import sensors
     from .t_update import secret
     needs(ctx, "net.hosts")
+    if guard_time_build(ctx):
+        from .t_update import secret
+        ctx.part(f"T-A1-51 (the wait with RF decaying, the 59 with RF held): {GUARD_PART}")
+        if not repeat_after_zero(ctx, secret(ctx)):
+            ctx.part("A's repeat after the 0 reply gets the stored 0 until the reset: not judged here (see the notes)")
+        return
     s = secret(ctx)
     prev = threshold_mode(ctx)
     clock = RadioClock(ctx)
