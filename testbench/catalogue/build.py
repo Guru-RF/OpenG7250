@@ -655,6 +655,9 @@ TIMEOUTS: dict[str, int] = {
     "T-B2-L01": 120, "T-B2-L02": 120,  # a power cycle waited for (up to 20 s of radio time at 100 Mbit/s with no DHCP answer), a session, the log read
     "T-A1-05": 120, "T-A1-33": 120, "T-A1-23": 120, "T-A1-59": 120, "T-A1-78": 120, "T-A1-79": 120, "T-A1-81": 120,
     "T-B8-10": 120, "T-A1-91": 1500, "T-A1-28": 240, "T-A1-39": 300, "T-A1-92": 2700,
+    # 0138 (a) with P-SEN-4's filter (tau 5 s): the WARN step up to 18.1 s, its 15 s hold, the UNKEY step 8.4 s, the
+    # cooling 2.1 s, the restored step 19.4 s held, and the limits before: about 65 s (emu's 1aa884f7 run: 30 s cut it)
+    "T-A3-03": 150,
     "T-A3-61": 300, "T-A1-66": 400, "T-A1-69": 120, "T-A1-74": 120, "T-A1-100": 900, "T-A1-76": 120, "T-A1-101": 600,
     # requests that may do flash work: each may take 15 s (0069), a factory reset 17 s more
     "T-A1-03": 90, "T-A1-04": 1800, "T-A1-16": 1800, "T-A1-20": 90, "T-A1-22": 90, "T-A1-63": 240, "T-A1-64": 90, "T-A1-65": 120,

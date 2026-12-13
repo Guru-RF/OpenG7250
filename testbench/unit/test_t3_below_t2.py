@@ -160,5 +160,24 @@ class Filtered(unittest.TestCase):
         self.assertEqual(A.filter_tau_s(ctx), 2.0)
 
 
+class Timeout(unittest.TestCase):
+    def test_the_rows_radio_time_fits_its_timeout(self):
+        # emu's 1aa884f7 run: the default 30 s of emulated time ended the row 11.85 s into the WARN step
+        import json
+        from pathlib import Path as P
+        from testbench.t_m3_faults import NORMAL
+        cat = json.loads((P(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
+        rows = cat["tests"] if isinstance(cat, dict) else cat
+        timeout = next(x for x in rows if x.get("id") == "T-A3-03").get("timeout_s", 30)
+        tau, cold, t1, t2 = 5.0, NORMAL["pa_temp_mc"], A.T1_MC, A.T2_MC
+        t3 = (t1 + t2) // 2
+        warm, mid = (t1 + t3) // 2, (t3 + t2) // 2
+        hot = t3 + (t3 - warm)
+        need = (A.bound_s(tau, cold, warm, t1) + 3 * tau + A.bound_s(tau, t1, hot, t3) + A.bound_s(tau, hot, cold, t1)
+                + A.bound_s(tau, cold, mid, t3))
+        self.assertGreater(need, 30)
+        self.assertGreaterEqual(timeout, 2 * need)
+
+
 if __name__ == "__main__":
     unittest.main()

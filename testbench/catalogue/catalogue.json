@@ -3054,7 +3054,8 @@
    "tx_part": false,
    "notes": [
     "LIMIT_* writes need register group 2 only, no arm"
-   ]
+   ],
+   "timeout_s": 150
   },
   {
    "id": "T-A3-04",
