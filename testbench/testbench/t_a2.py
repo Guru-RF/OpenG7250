@@ -762,6 +762,34 @@ def pp_turn(ctx, h: Host) -> tuple[list, int | None]:
     return got, None if st is None else st & 0xF
 
 
+class KeptAlive:
+    """While the block runs, a High Priority keepalive from h every 100 ms (in radio time, at least), carrying the state
+    h last sent (hp_kw), from a thread: h's session is not ended by the watchdog while the test waits on something else
+    (T-A2-09's GET_STATS baseline: on the emulator, late in a count, the mgmt reads took long enough for A's watchdog
+    to end its session, so B's first turn was a session start, not a takeover: 40 counted for 41)."""
+
+    def __init__(self, h, every: float = 0.1):
+        import threading
+        self.h, self.every, self.stop_ev, self.sent = h, every / max(Host.time_scale or 1, 1), threading.Event(), 0
+        self.th = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        from .p2 import PORT_HP, high_priority
+        while not self.stop_ev.is_set():
+            self.h.send(PORT_HP, high_priority(run=True, **getattr(self.h, "hp_kw", {})))
+            self.sent += 1
+            self.stop_ev.wait(self.every)
+
+    def __enter__(self):
+        self.th.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop_ev.set()
+        self.th.join()
+        return False
+
+
 def ping_pong_judgement(arms: list, dropped: list) -> list[int]:
     """The turns whose arm was accepted and not dropped with TAKEOVER by the next turn of the other host."""
     return [i for i, (a, d) in enumerate(zip(arms, dropped)) if a == 1 and not d]
@@ -787,10 +815,12 @@ def t_a2_09(ctx):
     clock = RadioClock(ctx)
     with Host(ctx.net) as a, Host(ctx.net) as b:
         unlocked = tx_path(ctx, a)
+        with Mgmt(ctx.net) as c:  # the log baseline before A's first turn: no session to keep meanwhile
+            n0 = last_seq(c)
         pp_turn(ctx, a)  # A the owner first: the turns from here on are takeovers
         a.recv(0.05)
-        with Mgmt(ctx.net) as c:
-            t0, n0 = (stats(c) or {}).get("takeovers"), last_seq(c)
+        with KeptAlive(a), Mgmt(ctx.net) as c:  # A's session held across the read, so B's first turn is a takeover
+            t0 = (stats(c) or {}).get("takeovers")
         hosts, arms, dropped = (b, a), [], []
         r0 = clock.now()
         for i in range(PING_PONG_TURNS):
