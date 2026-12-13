@@ -114,6 +114,32 @@ class Abandon(unittest.TestCase):
         self.assertIn("time.advance", str(e.exception))
 
 
+class A1_37WritesTheSet(unittest.TestCase):
+    """T-A1-37: RF not keyed is judged only with TX unlocked, so the set is written first (tx_path) on the emulator,
+    before the update's write session."""
+
+    def test_tx_path_before_the_update(self):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["sensor.set", "power.cycle"]})
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        def thr(c):
+            calls.append("threshold")
+            raise Stop
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        with mock.patch.object(R, "Host", lambda net: h), mock.patch.object(R, "threshold_mode", thr), \
+                mock.patch.object(R, "put_back", lambda c, p: None), \
+                mock.patch("testbench.t_update.need_clock", lambda c: None), \
+                mock.patch("testbench.t_update.secret", lambda c: b"s"), \
+                mock.patch("testbench.t_emu_a3.tx_path", lambda c, hh: calls.append("tx_path") or True):
+            with self.assertRaises(Stop):
+                R.t_a1_37(ctx)
+        self.assertEqual(calls, ["tx_path", "threshold"])
+
+
 class Atomicity(unittest.TestCase):
     """T-A1-41's atomicity_case (A1.6a 'Atomicity'): read during the FACTORY_RESET's wait for RF gone, power cut
     before the reset, the old values after the start."""

@@ -408,12 +408,17 @@ def t_a1_37(ctx: Ctx):
     """After UPDATE_BEGIN and 10 min without an update command, with forward power held above P_rf_off, the radio does
     not restart, logs it and stays in the update state and in fault (A1.8, A1.9 "RF not gone"; reference model). The
     forward power is held (sensor.set) after UPDATE_BEGIN, unkeyed: RF not keyed puts the radio in fault; then 610 s
-    of radio time pass (time.advance)."""
+    of radio time pass (time.advance). RF not keyed is judged only with TX unlocked (tx bit 4 = 1; the locked model
+    gives no fault): on the emulator tb's simulated set is written first (tx_path, emu_calibrate; emu-keys: unlocked),
+    before the update's write session."""
+    from .t_emu_a3 import tx_path
     from .t_m3_faults import sensors, state
     from .t_update import SMALL, advance, facts, image, need_clock, newer, pkg, secret, updating, uptime_s
     needs(ctx)
     need_clock(ctx)
     s = secret(ctx)
+    with Host(ctx.net) as h:  # the set before UPDATE_BEGIN (SET_CALIBRATION needs no write session of another host)
+        tx_path(ctx, h)
     prev = threshold_mode(ctx)
     try:
         with updating(ctx, s, restart_at_end=False) as u:
