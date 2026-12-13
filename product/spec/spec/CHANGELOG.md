@@ -202,6 +202,10 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0138 accepted by ON8ST on 2026-12-13 (proposal (a)).
+- 0138 (accepted 2026-12-13): a T3 set at or below T2 or T1 (`LIMIT_PA_TEMP`, tag 10) lowers them
+  in force (T2 the lower of T2 and T3, T1 the lower of T1 and that T2; T4 unchanged; nothing
+  stored); no floor; a host SHOULD NOT set T3 below ambient (Tables A3-2, B8-2, M-3; T-A3-03).
 - 0137 accepted by ON8ST on 2026-12-12 (proposal (a)).
 - 0137 (accepted 2026-12-12): P-SEN-2 gives each sensor's plausible range of raw words (low and
   high, low below high, else 48); Table A3-2's plausibility row judges missing, out of range and

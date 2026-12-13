@@ -1,6 +1,7 @@
 # 0138 — A PA temperature limit T3 set at or below T1 or T2
 
-- Status: proposed 2026-12-12 (not accepted). From fw-m3's question on `SET_CONFIG` tag 10 and
+- Status: accepted (ON8ST, 2026-12-13, (a), relayed by the openg7250 session); proposed
+  2026-12-12. From fw-m3's question on `SET_CONFIG` tag 10 and
   `LIMIT_PA_TEMP`, relayed by the openg7250 session; reading by this session the same day.
 - Date: 2026-12-12
 - Builds on: Table A3-2 "PA temperature" (T1 `WARN`, T2 `REDUCE`, T3 `UNKEY` with inhibit, T4
@@ -9,6 +10,10 @@
   0022 §73 item 5, 0094, 0107 (the hysteresis); Annex X3 T-A3-03.
 - Question for ON8ST: when a host sets T3 at or below T1 or T2, may T1 and T2 in force follow it
   down, as S1 follows a stricter S2, so that the rows keep their order (yes = (a))?
+
+Applied (2026-12-13, at acceptance): Table A3-2 "PA temperature" (T2 and T1 in force follow a
+T3 at or below them; T4 unchanged; nothing stored), Table B8-2 `LIMIT_PA_TEMP` (the same clause,
+no floor, a host SHOULD NOT set T3 below ambient), Annex M Table M-3 tag 10, and a T-A3-03 case.
 
 ## Context
 
@@ -25,7 +30,7 @@ For SWR the spec already keeps the order: a stricter `LIMIT_SWR` replaces S2, an
 becomes the lower of S1 and this value" (Table B8-2). Tag 10's fw-m3 check found that tags 7
 and 8, `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` have no such gap.
 
-## Decision (proposed default, (a))
+## Decision ((a), accepted)
 
 1. A T3 set by `LIMIT_PA_TEMP` or by tag 10 that is at or below T2 or T1 lowers them in force:
    T2 in force becomes the lower of T2 and T3, T1 in force the lower of T1 and that T2; T4 is not
@@ -62,8 +67,8 @@ toward less RF, and refuses nothing a host might mean.
 
 ## Consequences
 
-- If accepted: the text above. Until then fw keeps today's behaviour (the order may break, toward
-  no RF).
+- Applied as above. Firmware: T1 and T2 in force as the lower of their value and the T3 in force;
+  tb: the T-A3-03 case.
 
 ## Sources
 
