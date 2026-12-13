@@ -25,6 +25,20 @@ def t_settle_us(ctx) -> int:
     return int(ctx.params.get("t_settle_ms", 20)) * 1000
 
 
+def item_3a_outcome(ctx, back: int | None, edge: int) -> str:
+    """A3.9a item 3a for an edge during the return to receive that began at `back`: "keys" where a relay may be
+    commanded again before it has settled (the model's default, endpoint model.relays redirect), or where the earliest
+    key, the return settled, then the switch and one t_settle (back + 2 t_settle), is inside the bound of item 3
+    (edge + t_rf_off + t_settle); "refused" where it falls past the bound (the request refused, not latched);
+    "either" within the tolerance of the bound."""
+    if (ctx.endpoint.get("model") or {}).get("relays") != "settle" or back is None:
+        return "keys"
+    earliest, bound = back + 2 * t_settle_us(ctx), edge + t_rf_off_us(ctx) + t_settle_us(ctx)
+    if earliest <= bound - TOL_US:
+        return "keys"
+    return "refused" if earliest > bound + TOL_US else "either"
+
+
 # On the radio target (Ctx.operator) a scope capture stands in for rf.log: per trigger (each mark() starts one, the
 # Path's start is trigger 0), the events on these probe points, with the rf.log kinds and values, timed in ms from
 # the trigger (the bench's next request). The probe points are named from the cleared HIS (HIS 85) only; a ctl capture
@@ -396,11 +410,28 @@ def t_a3_52(ctx: Ctx):
             sw, key = p.at("relay", S14, edge - 1000), p.at("key", 1, edge - 1000)
             ctx.check("the return was under way at the edge: the edge inside the return's settle (item 3a)",
                       back is not None and edge - back < t_settle_us(ctx), f"relay 3 at {back}, edge {edge}")
-            if ctx.check("the edge keys", sw is not None and key is not None, f"relay 5 {sw}, key {key}"):
+            bound = t_rf_off_us(ctx) + t_settle_us(ctx)
+            how = item_3a_outcome(ctx, back, edge)
+            if how == "refused":
+                # item 3a, last sentence: no re-command before settled, so the earliest key (the return settled, the
+                # switch, one t_settle) falls past the bound of item 3: refused and not latched (A3.1a)
+                ctx.eq(f"re-command not allowed and the earliest key past the bound ({bound / 1000:g} ms after the "
+                       "edge): the edge is refused, not latched (no key later; A3.9a item 3a)", key, None)
+            elif how == "either":
+                ctx.notes.append(f"the earliest key falls within {TOL_US / 1000:g} ms of the bound: keyed or refused "
+                                 f"both accepted (key {key})")
+            elif ctx.check("the edge keys", sw is not None and key is not None, f"relay 5 {sw}, key {key}"):
                 ctx.check("one t_settle after the switch to the 14 MHz state", key - sw >= t_settle_us(ctx) - TOL_US,
                           f"{(key - sw) / 1000:.1f} ms")
-                ctx.check("never later than t_rf_off + t_settle after the edge (model: 30 + 20 ms)",
-                          key - edge <= 50_000 + TOL_US, f"{(key - edge) / 1000:.1f} ms")
+                ctx.check(f"never later than t_rf_off + t_settle after the edge ({bound / 1000:g} ms)",
+                          key - edge <= bound + TOL_US, f"{(key - edge) / 1000:.1f} ms")
+            if how == "refused" or (how == "either" and key is None):
+                # refused, so unkeyed: the relays follow DDC0 (A3.1b), the DDC0-only change is no longer deferred
+                ctx.check("refused, so unkeyed: the DDC0-only change applied (the 3.6 MHz state, entry 2; A3.1b)",
+                          p.at("relay", 2, edge - 1000) is not None, f"{p.events()[-5:]}")
+                p.o.set(ptt=False)
+                p.o.idle(0.06)
+                return
             ctx.eq("the DDC0-only change during the wait and keyed waits (no 3.6 MHz state, entry 2)",
                    p.at("relay", 2, edge - 1000), None)
             t1 = mark(ctx)
@@ -530,11 +561,14 @@ def t_a3_30(ctx: Ctx):
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14)
         try:
+            # the edge, then the change, each 5 ms as before, or a quarter of t_rf_off where that is shorter (2.5 ms at
+            # 10 ms), so both fall inside the wait
+            q = min(0.005, t_rf_off_us(ctx) / 4e6)
             p.o.set(ptt=True)
             p.o.idle(0.1)
             t0 = mark(ctx)
             p.o.set(ptt=False)
-            radio_wait(ctx, 0.005, every=0.001)
+            radio_wait(ctx, q, every=0.0005)
             p.o.set(ptt=True)  # inside t_rf_off
             edge = mark(ctx)
             p.o.idle(0.15)
@@ -546,10 +580,10 @@ def t_a3_30(ctx: Ctx):
             p.o.set(ptt=True)
             p.o.idle(0.1)
             p.o.set(ptt=False)
-            radio_wait(ctx, 0.005, every=0.001)
+            radio_wait(ctx, q, every=0.0005)
             t1 = mark(ctx)
             p.o.set(ptt=True)  # an edge inside t_rf_off, then a TX RF-path change during its wait
-            radio_wait(ctx, 0.005, every=0.001)
+            radio_wait(ctx, q, every=0.0005)
             p.o.set(duc0_hz=F21)
             p.o.idle(0.2)
             ctx.eq("a further RF-path change during the wait refuses the request: it does not key later",

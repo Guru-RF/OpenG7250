@@ -1116,7 +1116,12 @@ def t_a3_26(ctx: Ctx):
             radio_wait(ctx, 0.005, every=0.001)
             ctx.eq("right after the unkey the FIFO is empty", fifo(ctx).get("fill"), 0)
             o.hp = dict(o.hp, ptt=False)
-            seq = iq(o, 0.01, seq)
+            # the re-key only once the return to receive has settled (t_rf_off + t_settle + a margin): an edge inside
+            # it may be refused where a relay cannot be commanded again before it has settled (A3.9a item 3a); the
+            # claim is the FIFO emptying at the unkey. I&Q streams all the while, so the first sample of the next key
+            # is still well inside the 25 ms age rule
+            from .t_m3_rfpath import t_rf_off_us, t_settle_us
+            seq = iq(o, (t_rf_off_us(ctx) + t_settle_us(ctx)) / 1e6 + 0.01, seq)
             o.hp = dict(o.hp, ptt=True)
             seq = iq(o, 0.1, seq)
             f = fifo(ctx)
