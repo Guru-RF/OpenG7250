@@ -32,7 +32,8 @@ struct Chip {
     /// The next write to an Sn_DPORT fails (a bus error), once.
     fail_dport_once: bool,
     /// Per socket: a SEND issued and not ended yet (no SEND_OK or TIMEOUT set by it), and the
-    /// SENDs issued while one was (the chip takes one SEND at a time per socket).
+    /// SENDs issued while one was. The firmware's rule is one SEND at a time per socket (the
+    /// documented flow, HIS 40); what the chip does with a second is not known (gate 71 N1).
     under_way: [bool; 8],
     send_while_sending: [u32; 8],
     /// The chip never takes a command: Sn_CR keeps it.
@@ -41,11 +42,15 @@ struct Chip {
     rsr_moving: bool,
     /// SPI transactions so far.
     transactions: u32,
+    /// The next write to an Sn_TX_WR fails (a bus error), once.
+    fail_txwr_once: bool,
+    /// A held SEND (hold_sendok) ends with SEND_OK at this many reads of its Sn_IR; 0: never.
+    end_after_ir_reads: u32,
 }
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, rsr_moving: false, transactions: 0 };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, rsr_moving: false, transactions: 0, fail_txwr_once: false, end_after_ir_reads: 0 };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -141,6 +146,18 @@ impl SpiDevice for Dev {
                     }
                 }
                 (false, 0x20) => c.fsr_reads[n] += 1,
+                (true, 0x24) => {
+                    if core::mem::take(&mut c.fail_txwr_once) {
+                        return Err(E);
+                    }
+                }
+                (false, 0x02) if c.under_way[n] && c.end_after_ir_reads > 0 => {
+                    c.end_after_ir_reads -= 1;
+                    if c.end_after_ir_reads == 0 {
+                        c.sreg[n][0x02] |= 0x10;
+                        c.under_way[n] = false;
+                    }
+                }
                 _ => {}
             }
         }
@@ -302,35 +319,59 @@ fn a_send_behind_a_deferred_one_waits_for_its_send_to_end_and_is_dropped_if_it_h
     // socket asked whether a SEND was under way before the deferred one's SEND was issued, so it
     // never waited, and its own SEND went to the chip while the first's was still going.
     // The chip does not end a SEND (an ARP under way).
-    let held = || {
+    // The chip does not end a SEND within one send's wait (an ARP under way): it ends the
+    // first at its 150th status read, past the second send's 100.
+    let held = |end_after_ir_reads| {
         let mut chip = Chip::new();
         chip.hold_sendok = true;
+        chip.end_after_ir_reads = end_after_ir_reads;
         Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false })
     };
-    let mut c = held();
+    let mut c = held(150);
     c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 1444]).unwrap();
     // The first's data still going out: the second completes it (SEND issued, not ended),
     // waits for it, and is dropped, counted, not sent.
     assert!(matches!(c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2; 1444]), Err(Error::Busy)));
     assert_eq!((c.sends[5], c.dropped_busy[5]), (1, 1));
-    let mut l = c.release();
+    // The same driver: the third waits on, sees the first's SEND_OK, and goes out (fw-m2's T1).
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[4; 1444]).unwrap();
+    c.complete().unwrap();
+    assert_eq!((c.sends[5], c.dropped_busy[5]), (2, 1));
+    let l = c.release();
+    assert_eq!(l.dev.0.send_while_sending[5], 0, "no SEND met another under way");
     // No close straight after a SEND either (HIS 40): the deferred one counts as under way.
-    let mut c2 = held();
+    let mut c2 = held(0);
     c2.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3; 10]).unwrap();
     assert_eq!(c2.udp_close(5), Err(Error::SendUnderWay), "the deferred SEND is under way");
     assert!(!c2.send_done(5).unwrap());
-    let l2 = c2.release();
-    assert_eq!(l2.dev.0.send_while_sending[5], 0);
-    // The first ends: the next one goes out, and no SEND ever met another under way.
-    l.dev.0.hold_sendok = false;
-    l.dev.0.sreg[5][0x02] |= 0x10;
-    l.dev.0.under_way[5] = false;
-    let mut c = Ch394::new(l);
-    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[4; 1444]).unwrap();
-    c.complete().unwrap();
-    let l = c.release();
-    assert_eq!(l.dev.0.send_while_sending[5], 0);
+    assert_eq!(c2.release().dev.0.send_while_sending[5], 0);
     assert_eq!(l.dev.0.sent.iter().map(|s| s.3[0]).collect::<Vec<_>>(), vec![1, 4]);
+}
+
+#[test]
+fn a_deferred_datagram_whose_tx_wr_write_fails_is_lost_counted_and_the_send_behind_it_fails() {
+    // fw-m2's F1 on 223fd17d: the TX_WR or SEND write of a deferred datagram fails in complete()
+    // (here behind the next send's status check): the datagram is not sent, counts in lost and
+    // failed_deferred (the DDC0 path counts it as its own), and the next send returns the error
+    // instead of going ahead as if all were well.
+    let mut chip = Chip::new();
+    chip.fail_txwr_once = true;
+    let mut c = Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false });
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 100]).unwrap();
+    assert!(matches!(c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2; 100]), Err(Error::Spi(_))));
+    assert_eq!((c.lost[5], c.failed_deferred[5], c.sends[5], c.dropped_busy[5]), (1, 1, 0, 0));
+    // The plain send too returns it, and nothing is under way after it: the next one goes.
+    let mut chip = Chip::new();
+    chip.fail_txwr_once = true;
+    let mut c2 = Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false });
+    c2.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 100]).unwrap();
+    assert!(matches!(c2.udp_send(5, [10, 0, 0, 1], 1035, &[2; 100]), Err(Error::Spi(_))));
+    assert_eq!((c2.lost[5], c2.failed_deferred[5], c2.sends[5]), (1, 1, 0));
+    // The device works again: the next datagram goes out whole, the lost one never.
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3; 100]).unwrap();
+    c.complete().unwrap();
+    assert_eq!(c.sends[5], 1);
+    assert_eq!(c.release().dev.0.sent, vec![(5, [10, 0, 0, 1], 1035, vec![3; 100])]);
 }
 
 #[test]
