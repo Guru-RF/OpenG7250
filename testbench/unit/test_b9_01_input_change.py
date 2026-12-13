@@ -62,7 +62,61 @@ class SendsBetween(unittest.TestCase):
         self.assertEqual(t_b9.sends_between(e, 50_001, 1.0, 1.5), [1.0005])
 
     def test_the_row_uses_it(self):
-        self.assertIn("sends_between(netlog_read(ctx), h.port, ts[0], ts[-1])", inspect.getsource(t_b9.t_b9_01))
+        self.assertIn("sends_between(netlog_read(ctx), h.port, ts[0], ts[-1])", inspect.getsource(t_b9.keyed_gaps))
+        src = inspect.getsource(t_b9.t_b9_01)
+        self.assertIn("keyed_gaps(ctx,", src)
+        self.assertIn("cwx_window(ctx, logged)", src)
+
+
+class CwxWindow(unittest.TestCase):
+    """T-B9-01's CWX keyed window: class CW keyed by CWX, no DUC I&Q (B10.5's underrun rule is for the PTT source)."""
+
+    def go(self, keyed=(1, 2), armed=True):
+        from unittest import mock
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        steps, seen = [], []
+
+        class Owner:
+            def __init__(self, c, hh):
+                pass
+
+            def setup(self, mc, cw_opts=0):
+                if not armed:
+                    raise core.Skip("arm not accepted")
+                steps.append(("setup", mc, cw_opts))
+
+            def set(self, **k):
+                steps.append(("set", k))
+
+            def idle(self, s):
+                pass
+        with mock.patch.object(t_b9, "Host", lambda net: h), mock.patch("testbench.t_m3_atu.Owner", Owner), \
+                mock.patch("testbench.t_atu.tx_state", lambda hh: keyed[0] | keyed[1] << 8), \
+                mock.patch.object(t_b9, "keyed_gaps", lambda c, label, hh, got, lg: seen.append(label)):
+            t_b9.cwx_window(ctx, True)
+        return ctx, steps, seen, h
+
+    def test_keyed_by_cwx_the_gaps_judged_then_released(self):
+        from testbench.t_cw import BREAK_IN, CWX, DOT
+        ctx, steps, seen, h = self.go()
+        self.assertEqual(steps[0], ("setup", 2, BREAK_IN))
+        self.assertEqual(steps[1], ("set", {"cwx": CWX | DOT}))
+        self.assertEqual(steps[-1], ("set", {"cwx": 0}))
+        self.assertEqual(len(seen), 1)
+        self.assertIn("no DUC I&Q", seen[0])
+        h.recv_alive.assert_called_once_with(t_b9.CWX_HOLD_S, t_b9.PORT_STATUS)
+        self.assertLess(t_b9.CWX_HOLD_S, 1.0)  # under the key-down cap (B10.5a)
+
+    def test_not_keyed_by_cwx_fails_and_no_gaps(self):
+        ctx, _, seen, _ = self.go(keyed=(1, 1))
+        self.assertEqual(seen, [])
+        self.assertFalse(ctx.checks[-1]["ok"])
+
+    def test_not_armed_a_part(self):
+        ctx, steps, seen, _ = self.go(armed=False)
+        self.assertEqual((steps, seen, len(ctx.parts)), ([], [], 1))
 
 
 if __name__ == "__main__":

@@ -34,6 +34,59 @@ def sent_us(entries: list[dict], radio_port: int, host_port: int, packets: list[
     return sends_in_order(entries, radio_port, host_port, packets)
 
 
+def keyed_gaps(ctx, label: str, h: Host, got, logged: bool) -> None:
+    """B9.4's 1 ms while transmitting, over the status packets of a keyed window (got): on the emulator from every
+    status packet net.log shows sent to the host's port between the first and last received one (sends_between), on
+    the model from the host's receive times."""
+    ts = status_times(ctx, label, h, got, logged)
+    if ts is None or len(ts) < 2:
+        return
+    gaps = [b - a for a, b in zip(ts, ts[1:])]
+    span = ts[-1] - ts[0]
+    if logged and not is_model(ctx.endpoint):
+        from .t_a2 import netlog_read
+        sent = sends_between(netlog_read(ctx), h.port, ts[0], ts[-1])
+        gaps = [b - a for a, b in zip(sent, sent[1:])] or gaps
+        ctx.check(f"{label}: every gap at most 1 ms (every status packet net.log shows sent to the host's port in the "
+                  "window, received or not)", max(gaps) <= 0.0011,
+                  f"{len(sent)} sent ({len(ts)} received), largest gap {max(gaps) * 1000:.3f} ms")
+    else:
+        ctx.check(f"{label}: about one per ms (at least 900 per second)", (len(ts) - 1) / span >= 900,
+                  f"{len(ts)} in {span:.3f} s (host clock)")
+
+
+CWX_HOLD_S = 0.3  # under the CWX key-down cap of 1 s (B10.5a)
+
+
+def cwx_window(ctx, logged: bool) -> None:
+    """T-B9-01's second keyed window: class CW keyed by CWX (High Priority byte 5 bits [0] and [1], iambic clear,
+    break-in: a straight key held, B10.5a), with no DUC I&Q at all: B10.5's underrun rule applies only while the TX
+    source is PTT, so the bench sends nothing to radio port 1029 and the status packets' pace is the radio's alone
+    (emu's 736638d5 run: in the PTT window the image dropped half the feed 'buffer full' and 18 of the 43 gaps over
+    2 ms ended in such a pile-up). The key held CWX_HOLD_S of radio time, under the 1 s cap; then released."""
+    from .t_cw import BREAK_IN, CWX, DOT
+    from .t_m3_atu import CLASS_CW, SRC_CWX, Owner, keyed_by
+    from .t_atu import tx_state
+    label = "keyed (CWX, class CW, no DUC I&Q)"
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        try:
+            o.setup(CLASS_CW, cw_opts=BREAK_IN)
+        except Skip as e:
+            ctx.part(f"{label}: not armed ({e})")
+            h.stop()
+            return
+        try:
+            o.set(cwx=CWX | DOT)
+            o.idle(0.05)
+            if ctx.eq(f"{label}: keyed, source CWX (TX_STATE bit 0, [11:8])", keyed_by(tx_state(h)), (1, SRC_CWX)):
+                keyed_gaps(ctx, label, h, h.recv_alive(CWX_HOLD_S, PORT_STATUS), logged)
+        finally:
+            o.set(cwx=0)
+            o.idle(0.06)
+            h.stop()
+
+
 def sends_between(entries: list[dict], host_port: int, t0: float, t1: float) -> list[float]:
     """The send times (s) of every High Priority status packet net.log shows sent to host_port from t0 to t1 (s), the
     ones the host did not receive included: a gap between received packets can be a packet the host's socket dropped
@@ -133,26 +186,15 @@ def t_b9_01(ctx: Ctx):
                 h.recv(0.05)
                 keyed = value(h.write([(TX_STATE, 0)]), TX_STATE)
                 if ctx.check("keyed by PTT", keyed is not None and keyed & 1 == 1, f"TX_STATE {keyed}"):
-                    got = h.recv_alive(0.3, PORT_STATUS)
-                    ts = status_times(ctx, "keyed", h, got, logged)
-                    if ts is not None and len(ts) > 1:
-                        gaps = [b - a for a, b in zip(ts, ts[1:])]
-                        span = ts[-1] - ts[0]
-                        if logged and not is_model(ctx.endpoint):
-                            from .t_a2 import netlog_read
-                            sent = sends_between(netlog_read(ctx), h.port, ts[0], ts[-1])
-                            gaps = [b - a for a, b in zip(sent, sent[1:])] or gaps
-                            ctx.check("keyed: every gap at most 1 ms (every status packet net.log shows sent to the "
-                                      "host's port in the window, received or not)", max(gaps) <= 0.0011,
-                                      f"{len(sent)} sent ({len(ts)} received), largest gap {max(gaps) * 1000:.3f} ms")
-                        else:
-                            ctx.check("keyed: about one per ms (at least 900 per second)", (len(ts) - 1) / span >= 900,
-                                      f"{len(ts)} in {span:.3f} s (host clock)")
+                    keyed_gaps(ctx, "keyed (PTT, the bench's DUC I&Q feed on radio port 1029)", h,
+                               h.recv_alive(0.3, PORT_STATUS), logged)
                 h.keepalive(**dict(h.hp_kw, ptt=False))
                 h.recv(0.05)
         else:
             ctx.part("every 1 ms while transmitting: needs a key, TX locked here (record tx bit 4 = 0)")
         h.stop()
+    if unlocked:
+        cwx_window(ctx, logged)
     input_change_case(ctx, rec.get(STATUS_FILL, 0))
 
 
