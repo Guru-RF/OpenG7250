@@ -311,6 +311,8 @@ const DMA_BUF: usize = 1536;
 #[unsafe(link_section = ".sram4")]
 static mut SPI6_DMA: core::mem::MaybeUninit<[u8; DMA_BUF]> = core::mem::MaybeUninit::uninit();
 
+// A stuck read and the pause after it stay inside the DRDY ring (RING_TICKS tick gaps; fw-m2's H2).
+const _: () = assert!(g7250_radio::ddc::CHIP_POLL_LIMIT as u64 * g7250_radio::ddc::CHIP_ACCESS_US / 1000 + g7250_ch394::RECV_STUCK_PAUSE_MS <= g7250_radio::ddc::TICK_MS * g7250_radio::ddc::RING_TICKS);
 // Even 100 stuck accesses in a row (each CHIP_POLL_LIMIT reads) end well inside the watchdog.
 const _: () = assert!(g7250_radio::ddc::CHIP_POLL_LIMIT as u64 * g7250_radio::ddc::CHIP_ACCESS_US * 100 < g7250_board::wdg::TIMEOUT_MS as u64 * 1000);
 
@@ -1398,6 +1400,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 reset_wait = Some((g7250_radio::mgmt::Reason::UpdateAbandoned, Instant::now().as_millis(), true));
             }
         }
+        // A deferred DDC0 datagram first: an error in its TX_WR or SEND write is counted in lost
+        // and failed_deferred (the DDC0 path counts it as its own), not a receive error (fw-m2's
+        // H2 on b8425c86).
+        let _ = chip.complete();
         match chip.udp_recv(SOCK_DISCOVERY, &mut rx) {
             // General packet on 1024: byte 4 = 0x00 (B11.4; Table B11-1).
             Ok(Some(d)) if d.len >= 5 && rx[4] == 0x00 && d.src_port != discovery::PORT => {
@@ -2081,8 +2087,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 }
             }
             Err(e) => {
-                println!("net: receive error {:?}", e);
-                Timer::after_millis(100).await;
+                // Stuck (a flood of short frames on 1024 keeps RX_RSR moving): 1 ms, inside the
+                // ring, and the next pass reads again; a bus failure: 100 ms (fw-m2's H2).
+                let ms = e.recv_pause_ms();
+                if ms >= g7250_ch394::RECV_FAULT_PAUSE_MS {
+                    println!("net: receive error {:?}", e);
+                }
+                Timer::after_millis(ms).await;
             }
         }
     }

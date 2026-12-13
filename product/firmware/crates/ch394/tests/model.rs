@@ -631,6 +631,31 @@ fn a_send_whose_command_register_does_not_clear_is_under_way_not_lost_fw_m2_h1()
 }
 
 #[test]
+fn a_flood_on_a_socket_is_a_short_pause_and_a_bus_failure_a_long_one_fw_m2_h2() {
+    // fw-m2's H2 on b8425c86: a counter kept moving (short frames arriving) ends the read in
+    // Stuck, which pauses the net loop 1 ms, inside the DRDY ring; a bus failure pauses 100 ms.
+    let mut chip = Chip::new();
+    chip.rsr_moving = true;
+    let mut c = Ch394::new(Dev(chip));
+    c.poll_limit = 200;
+    let e = c.udp_recv(0, &mut [0u8; 64]).unwrap_err();
+    assert_eq!(e, Error::Stuck);
+    assert_eq!(e.recv_pause_ms(), g7250_ch394::RECV_STUCK_PAUSE_MS);
+    assert_eq!(g7250_ch394::RECV_STUCK_PAUSE_MS, 1);
+    assert_eq!(Error::Spi(E).recv_pause_ms(), g7250_ch394::RECV_FAULT_PAUSE_MS);
+    assert_eq!(g7250_ch394::RECV_FAULT_PAUSE_MS, 100);
+    // A deferred datagram's failed TX_WR write, completed before the read, is not the read's
+    // error: it is counted lost, and the read goes ahead.
+    let mut chip = Chip::new();
+    chip.fail_txwr_once = true;
+    let mut c = Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false });
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 100]).unwrap();
+    assert!(c.complete().is_err());
+    assert_eq!((c.lost[5], c.failed_deferred[5]), (1, 1));
+    assert_eq!(c.udp_recv(0, &mut [0u8; 64]), Ok(None));
+}
+
+#[test]
 fn polling_loops_end_in_stuck_after_exactly_poll_limit_reads_the_net_task_bound() {
     // The net task sets poll_limit to g7250_radio::ddc::CHIP_POLL_LIMIT (200 reads, about 2 ms):
     // a command the chip never takes, or a counter that never reads the same twice, ends in

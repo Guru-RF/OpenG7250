@@ -129,6 +129,24 @@ pub enum Error<E> {
     SendUnderWay,
 }
 
+/// The net loop's pause after `Stuck` from a socket read, ms: a counter that would not hold still
+/// (a flood of short frames) or a command not taken. Short: the loop reads again at the next pass,
+/// and the stall plus this pause stay inside the DRDY ring (fw-m2's H2 on b8425c86; net.rs).
+pub const RECV_STUCK_PAUSE_MS: u64 = 1;
+/// The net loop's pause after any other error from a socket read (a bus failure), ms.
+pub const RECV_FAULT_PAUSE_MS: u64 = 100;
+
+impl<E> Error<E> {
+    /// The net loop's pause after this error from a socket read: [`RECV_STUCK_PAUSE_MS`] for
+    /// `Stuck`, [`RECV_FAULT_PAUSE_MS`] for the rest (fw-m2's H2 on b8425c86).
+    pub const fn recv_pause_ms(&self) -> u64 {
+        match self {
+            Error::Stuck => RECV_STUCK_PAUSE_MS,
+            _ => RECV_FAULT_PAUSE_MS,
+        }
+    }
+}
+
 /// Link state from PHYCFGR (W5500 section 4.1: bit 0 LNK, bit 1 SPD 100, bit 2 DPX full).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Link {
