@@ -554,6 +554,11 @@ impl KeyPath {
         let pa_temp = c.pa_temp.or(base.pa_temp).map(|mut p| {
             if let Some(v) = t3 {
                 p.t_mc[2] = p.t_mc[2].min(v.min(i32::MAX as u32) as i32);
+                // 0138 (a): a T3 at or below T2 or T1 lowers them in force (T2 the lower of T2 and
+                // T3, T1 the lower of T1 and that T2), so WARN and REDUCE come no later than the
+                // unkey; T4 unchanged; nothing stored, they follow the T3 in force.
+                p.t_mc[1] = p.t_mc[1].min(p.t_mc[2]);
+                p.t_mc[0] = p.t_mc[0].min(p.t_mc[1]);
             }
             p
         });
@@ -3177,6 +3182,53 @@ mod tests {
         let (_tx, mut k, _rf) = path();
         k.set_limit_overrides(Some(2_500), Some(65_000));
         assert_eq!((k.limits.thresholds().swr, k.limits.thresholds().pa_temp), (None, None));
+    }
+
+    #[test]
+    fn a_t3_at_or_below_t2_or_t1_lowers_them_in_force_t4_unchanged_and_0_restores_them_0138() {
+        // 0138 (a), Table A3-2, T-A3-03: T2 in force the lower of T2 and T3, T1 the lower of T1
+        // and that T2; T4 unchanged; nothing stored.
+        use crate::limits::{Sample, TempLimits, Thresholds};
+        let temp = TempLimits { t_mc: [50_000, 60_000, 70_000, 80_000], hyst_mc: 5_000, p_temp_mw: 40_000 };
+        let t = |k: &KeyPath| k.limits.thresholds().pa_temp.unwrap().t_mc;
+        let (_tx, mut k, _rf) = path();
+        k.set_calibrated_rows(Thresholds { pa_temp: Some(temp), ..Thresholds::PENDING });
+        // Above T2: T1 and T2 as they are.
+        k.set_limit_overrides(None, Some(65_000));
+        assert_eq!(t(&k), [50_000, 60_000, 65_000, 80_000]);
+        // Between T1 and T2: T2 follows, T1 stays.
+        k.set_limit_overrides(None, Some(55_000));
+        assert_eq!(t(&k), [50_000, 55_000, 55_000, 80_000]);
+        // Below T1: both follow.
+        k.set_limit_overrides(None, Some(40_000));
+        assert_eq!(t(&k), [40_000, 40_000, 40_000, 80_000]);
+        // At T2 exactly: T2 unchanged in value.
+        k.set_limit_overrides(None, Some(60_000));
+        assert_eq!(t(&k), [50_000, 60_000, 60_000, 80_000]);
+        // 0 (back to the persistent value): T1 and T2 restored with T3.
+        k.set_limit_overrides(None, None);
+        assert_eq!(t(&k), temp.t_mc);
+        // Rising temperature with T3 at 40 degC, keyed: the PA temperature's LIMIT_STATUS bit
+        // (WARN, REDUCE) and the P_temp cap no later than the unkey; no row skipped.
+        k.set_limit_overrides(None, Some(40_000));
+        let mut first_limiting = None;
+        let mut first_cap = None;
+        let mut unkey_at = None;
+        for (i, mc) in (20_000..=45_000).step_by(500).enumerate() {
+            let o = k.limits.step(&Sample { now_ms: i as u64 * 10, keyed: true, pa_temp_mc: Some(mc), ..Default::default() });
+            if first_limiting.is_none() && k.limits.limit_status() & 1 << crate::limits::id::PA_TEMP != 0 {
+                first_limiting = Some(mc);
+            }
+            if first_cap.is_none() && o.cap_mw == Some(40_000) {
+                first_cap = Some(mc);
+            }
+            if unkey_at.is_none() && o.unkey == Some(crate::limits::id::PA_TEMP) {
+                unkey_at = Some(mc);
+            }
+        }
+        let u = unkey_at.expect("unkeyed at T3");
+        assert_eq!(u, 40_000);
+        assert!(first_limiting.is_some_and(|w| w <= u) && first_cap.is_some_and(|c| c <= u), "{first_limiting:?} {first_cap:?} {u}");
     }
 
     #[test]
