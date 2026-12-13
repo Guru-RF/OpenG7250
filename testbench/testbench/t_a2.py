@@ -649,6 +649,9 @@ def t_a2_07(ctx):
     from .p2 import PORT_DDC, PORT_DDC0, ddc0_offered
     from .t_b5_more import status_count
     from .t_p2 import is_record
+    netlog_start(ctx)  # the copies' gaps from the radio's send times where net.log is offered: host receive times
+    # here come from a window that reads A and B in turn, so a copy can wait while B's packets are read (1 in 5 runs
+    # on the model showed a 30 ms gap that the sends did not have)
     with Host(ctx.net) as a, Host(ctx.net) as b:
         offered = ddc0_offered(ctx, a)
         before = begin(a)
