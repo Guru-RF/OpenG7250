@@ -54,6 +54,18 @@ answers "fixture not offered: <name>".
   event also carries `req_pc`, `req_lr`, `req_sp` (the core at the image's write of SYSRESETREQ to the system control
   block's reset register, at the emulator's block granularity) and `stack_code` (up to 8 code addresses found in the
   64 words above `req_sp`: candidates for the call chain, not a proven backtrace).
+- SPI1 bytes (2026-12-13): `{kind: "spi_byte", bus: "SPI1", data}` for every byte the image sends on SPI1, in every
+  trace. The `spi` event with the whole transfer comes only when the image gives the transfer a length and it is
+  reached: the emulator's SPI1 never ends a transfer without one, so such a transfer (the image's chain A frames)
+  shows only as `spi_byte` events.
+- ADC1 conversions (2026-12-13, fw-m3's question on T-A3-73 through the coordinator): with the environment variable
+  G7250_ADC_TRACE=1 (a probe run, not a counted one), `{kind: "adc_conv", channel, sq1_at_start, rank, value,
+  written, keyed_only, rf_on, key, bias_nonzero, chain_a_last}` per conversion: the channel converted and the one
+  in the first sequence slot when the image started the conversions, the result (written false: it did not reach
+  the data register, an overrun the image's setting keeps out), whether the channel holds a keyed-only value from sensor.set, and at that moment the
+  emulator's RF on (the condition a keyed-only value reads under), the key (chain A's last latched frame has bit 7
+  set with its output enable low), a bias channel non-zero, and chain A's last latched frame. At most 20000 per MCU
+  reset.
 
 ## `hw.input`
 

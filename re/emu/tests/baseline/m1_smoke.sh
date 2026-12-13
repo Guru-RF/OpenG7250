@@ -122,6 +122,8 @@ echo "[2zu] the lanes' port spans free before a multi-lane run starts, a holder 
 python3 tests/baseline/span_free_check.py >/dev/null 2>&1 && ok span_free || bad span_free
 echo "[2zv] the RCC kernel clock selection registers kept as written, 0 after an MCU reset (Renode)"
 python3 tests/baseline/rcc_ccip_check.py >/dev/null 2>&1 && ok rcc_ccip || bad rcc_ccip
+echo "[2zw] the ADC1 conversion trace (G7250_ADC_TRACE=1: channel, result, the agent's RF-on state and chain A's last frame; off by default) and a TSIZE 0 SPI1 byte reaching chain A (Renode)"
+python3 tests/baseline/adc_conv_trace_check.py >/dev/null 2>&1 && ok adc_conv_trace || bad adc_conv_trace
 echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"

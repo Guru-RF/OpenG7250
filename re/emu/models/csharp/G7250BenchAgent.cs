@@ -84,14 +84,30 @@ namespace Antmicro.Renode.Peripherals.SPI
         }
 
         // ---- SPI1 ----
+        // every byte also as its own trace event {kind: "spi_byte", bus: "SPI1", data} (2026-12-13, ek18's T-A3-73): Renode's
+        // SPI1 model calls FinishTransmission only when CR2 TSIZE is non-zero and reached, so a TSIZE 0 transfer (the
+        // image's chain A frames) left no "spi" event though its bytes arrived here
         public byte Transmit(byte data)
         {
             lock(sync)
             {
                 shifted.Add(data); if(shifted.Count > 64) shifted.RemoveAt(0);
                 transfer.Append(data.ToString("x2"));
+                if(tracing) Send("ev " + Event("\"kind\": \"spi_byte\", \"bus\": \"SPI1\", \"data\": \"" + data.ToString("x2") + "\""));
             }
             return 0;
+        }
+
+        // the emulator's RF-on state as the ADC's conversion trace gives it (2026-12-13): RF on (RfOn: key.log's key with a
+        // bias channel non-zero), the key (chain A's last latched frame has bit 7 set and PA10 is low), the bias state and
+        // chain A's last latched frame (null before the first latch)
+        public string RfState()
+        {
+            int k, ca;
+            lock(sync) { k = KeyNow(); ca = chainA; }
+            bool b = BiasNonzero();
+            return "\"rf_on\": " + (k == 1 && b ? "true" : "false") + ", \"key\": " + k + ", \"bias_nonzero\": " + (b ? "true" : "false")
+                + ", \"chain_a_last\": " + (ca < 0 ? "null" : ca.ToString(CultureInfo.InvariantCulture));
         }
 
         // end of one SPI1 transfer: a trace event with its bytes (SPI1 has no chip select)

@@ -58,6 +58,17 @@ namespace Antmicro.Renode.Peripherals.Analog
         private int rank;
         private bool running, triggerNoted;
         private ulong conversions;
+        // conversion trace (2026-12-13, fw-m3's T-A3-73 question through the coordinator): with G7250_ADC_TRACE=1 in the
+        // emulator's environment, every conversion as a hw.trace event {kind: "adc_conv", channel, sq1_at_start, rank,
+        // value, written, keyed_only} plus the bench agent's RF-on state at that moment (rf_on, key, bias_nonzero,
+        // chain_a_last); at most ConvTraceCap per reset, ConvTraced counts them. Off by default (counted runs unchanged)
+        private const int ConvTraceCap = 20000;
+        private readonly bool convTrace = Environment.GetEnvironmentVariable("G7250_ADC_TRACE") == "1";
+        private ulong convTraced;
+        private int startChannel = -1;
+        private string lastConvEvent = "";
+        public ulong ConvTraced { get { return convTraced; } }
+        public string LastConvEvent { get { return lastConvEvent; } }
 
         public G7250Adc(IMachine machine, double referenceVoltage = 3.3, long conversionRate = 20000)
         {
@@ -133,7 +144,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 Array.Clear(common, 0, common.Length);
                 adc1[0x08 / 4] = DEEPPWD;     // CR reset value: deep power-down
                 adc2[0x08 / 4] = DEEPPWD;
-                isr = 0; dr = 0; rank = 0; running = false; conversions = 0;
+                isr = 0; dr = 0; rank = 0; running = false; conversions = 0; convTraced = 0; startChannel = -1;
                 for(int i = 0; i < raws.Length; i++) { raws[i] = -1; rawsKeyed[i] = -1; }
                 timer.Enabled = false;
             }
@@ -191,18 +202,29 @@ namespace Antmicro.Renode.Peripherals.Analog
         private void Conversion()
         {
             bool dma, stop = false;
+            string pend = null;
             lock(sync)
             {
                 if(!running) { timer.Enabled = false; return; }
                 int n = SeqLength();
                 int ch = SeqChannel(rank);
                 uint dmngt = Cfgr & 3;
+                uint res = Convert(ch);
+                bool written = true;
                 if((isr & EOC) != 0 && dmngt == 0)
                 {
                     isr |= OVR;
-                    if((Cfgr & (1u << 12)) != 0) dr = Convert(ch);   // OVRMOD = 1: overwrite
+                    if((Cfgr & (1u << 12)) != 0) dr = res;           // OVRMOD = 1: overwrite
+                    else written = false;
                 }
-                else dr = Convert(ch);
+                else dr = res;
+                if(convTrace && convTraced < ConvTraceCap)
+                {
+                    convTraced++;
+                    pend = "\"kind\": \"adc_conv\", \"channel\": " + ch + ", \"sq1_at_start\": " + startChannel + ", \"rank\": " + rank
+                        + ", \"value\": " + res + ", \"written\": " + (written ? "true" : "false")
+                        + ", \"keyed_only\": " + (ch >= 0 && ch < raws.Length && raws[ch] < 0 && rawsKeyed[ch] >= 0 ? "true" : "false");
+                }
                 isr |= EOC | EOSMP;
                 conversions++;
                 rank++;
@@ -220,9 +242,32 @@ namespace Antmicro.Renode.Peripherals.Analog
                 }
                 dma = dmngt == 1 || dmngt == 3;
             }
+            if(pend != null) TraceConv(pend);
             if(dma) { DmaRequest.Unset(); DmaRequest.Set(); }
             UpdateIrq();
             if(stop) UpdateIrq();
+        }
+
+        // the conversion event with the bench agent's RF-on state, handed to the agent outside this model's lock (the
+        // agent sends it only while hw.trace runs); without an agent the event is kept in LastConvEvent only
+        private void TraceConv(string body)
+        {
+            IPeripheral ag = null;
+            if(machine != null) machine.TryGetByName("sysbus.spi1.agent", out ag);
+            if(ag != null)
+            {
+                try
+                {
+                    var st = ag.GetType().GetMethod("RfState");
+                    if(st != null) body += ", " + (string)st.Invoke(ag, new object[0]);
+                    lastConvEvent = body;
+                    var m = ag.GetType().GetMethod("ExternalEvent");
+                    if(m != null) m.Invoke(ag, new object[] { body, false });
+                    return;
+                }
+                catch(Exception) { }
+            }
+            lastConvEvent = body;
         }
 
         public ushort ReadWord(long offset) { return (ushort)ReadDoubleWord(offset & ~3L); }
@@ -287,6 +332,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 cr |= ADSTART;
                 running = true;
                 rank = 0;
+                startChannel = SeqChannel(0);
                 if(((Cfgr >> 10) & 3) != 0 && !triggerNoted)
                 {
                     triggerNoted = true;

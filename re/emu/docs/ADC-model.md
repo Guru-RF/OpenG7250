@@ -34,6 +34,10 @@ metering inputs").
   with while_keyed, 2026-12-01): the value while the RF-on probe (`SetRfOnProbe`,
   registered by the bench agent) says RF is on, else 0; without a probe 0. Setting
   either form clears the other.
+- Conversion trace (2026-12-13): with G7250_ADC_TRACE=1 in the environment, each
+  conversion (channel, SQ1 at ADSTART, rank, result, whether it reached DR, keyed-only)
+  is handed to the bench agent with its RF-on state (`RfState`) as a hw.trace event
+  `adc_conv`; at most 20000 per reset (`ConvTraced`, `LastConvEvent`). Off by default.
 - EOC, EOSMP, EOS; OVR when DR is not read before the next result without DMA
   (OVRMOD selects keep or overwrite); a DR read clears EOC. Interrupt line from
   IER.
