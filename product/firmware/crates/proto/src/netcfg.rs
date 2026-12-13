@@ -304,6 +304,26 @@ impl SetIpWrites {
     }
 }
 
+/// The A1.7 log line of the netmask and gateway a Set IP applied (B3.9 "Netmask and gateway after
+/// Set IP"; gap map row B3.9-m). With DHCP selected (address 0.0.0.0) they come from the lease.
+/// The board logs this text after the "Set IP ... from ..." line (net.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetIpApplied {
+    pub mask: Ip,
+    pub gateway: Ip,
+    pub dhcp: bool,
+}
+
+impl core::fmt::Display for SetIpApplied {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.dhcp {
+            return f.write_str("Set IP: DHCP selected; netmask and gateway from the lease");
+        }
+        let ([a, b, c, d], [e, g, h, i]) = (self.mask, self.gateway);
+        write!(f, "Set IP: netmask {a}.{b}.{c}.{d} gateway {e}.{g}.{h}.{i} applied")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_mac_is_a_fixed_locally_administered_unicast_function_of_the_unique_id_0117() {
+    fn the_fallback_mac_is_a_fixed_locally_administered_unicast_function_of_the_unique_id_0117_t_b3_35() {
         // Pinned: a change of the function would give a unit another address after an update.
         assert_eq!(mac_from_uid([0x0012_3456, 0x789A_BCDE, 0xF012_3456]), [0x02, 0xCF, 0xCE, 0x88, 0x88, 0x0D]);
         for uid in [[0u32; 3], [u32::MAX; 3], [1, 2, 3], [0x0012_3456, 0x789A_BCDE, 0xF012_3457]] {
@@ -501,7 +521,17 @@ mod tests {
     }
 
     #[test]
-    fn set_ip_netmask_and_gateway_b3_9() {
+    fn the_netmask_and_gateway_a_set_ip_applied_are_logged_b3_9_m() {
+        // B3.9 "Netmask and gateway after Set IP", logged (A1.7): the text the board logs.
+        let line = |mask, gateway, dhcp| std::format!("{}", SetIpApplied { mask, gateway, dhcp });
+        assert_eq!(line([255, 255, 255, 0], [192, 168, 1, 1], false), "Set IP: netmask 255.255.255.0 gateway 192.168.1.1 applied");
+        assert_eq!(line([255, 255, 0, 0], [0, 0, 0, 0], false), "Set IP: netmask 255.255.0.0 gateway 0.0.0.0 applied", "no gateway");
+        assert_eq!(line([0; 4], [0; 4], true), "Set IP: DHCP selected; netmask and gateway from the lease");
+        assert_eq!(line([255, 255, 255, 0], [10, 0, 0, 1], true), "Set IP: DHCP selected; netmask and gateway from the lease", "DHCP: the lease's, whatever was given");
+    }
+
+    #[test]
+    fn set_ip_netmask_and_gateway_b3_9_t_b3_34() {
         let cur = NetConfig { mode: Mode::Dhcp, ip: [192, 168, 1, 20], mask: [255, 255, 255, 0], gateway: [192, 168, 1, 1] };
         // Same subnet: netmask and gateway kept.
         let c = after_set_ip(&cur, [192, 168, 1, 50]);
@@ -512,6 +542,16 @@ mod tests {
         // From link-local /16 to an address outside 169.254/16: /24, no gateway.
         let ll = link_local([2, 1, 2, 3, 4, 5], 0);
         let c = after_set_ip(&ll, [192, 168, 7, 9]);
+        assert_eq!((c.mask, c.gateway), ([255, 255, 255, 0], [0; 4]));
+        // T-B3-34 (fw's B2-B6 pass): inside a subnet that is not /24 the netmask is kept as it is
+        // (a code that always set /24 would pass the cases above), and so is a gateway inside it.
+        let wide = NetConfig { mode: Mode::Static, ip: [10, 1, 2, 3], mask: [255, 255, 0, 0], gateway: [10, 1, 0, 1] };
+        let c = after_set_ip(&wide, [10, 1, 200, 7]);
+        assert_eq!((c.ip, c.mask, c.gateway), ([10, 1, 200, 7], [255, 255, 0, 0], [10, 1, 0, 1]));
+        let c = after_set_ip(&ll, [169, 254, 77, 5]);
+        assert_eq!(c.mask, [255, 255, 0, 0], "link-local /16 kept inside 169.254/16");
+        // Outside the /16: /24, and the gateway outside the new subnet cleared.
+        let c = after_set_ip(&wide, [10, 2, 0, 9]);
         assert_eq!((c.mask, c.gateway), ([255, 255, 255, 0], [0; 4]));
     }
 

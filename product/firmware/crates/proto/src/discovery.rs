@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn reply_matches_table_b3_1() {
+    fn reply_matches_table_b3_1_t_b3_35() {
         let r = reply(&id(), Status::Available);
         assert_eq!(r.len(), 60);
         assert_eq!(&r[0..4], &[0, 0, 0, 0]);
@@ -176,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn port_1024_decisions_b2_4_b3_1_b3_2_b3_9() {
+    fn port_1024_decisions_b2_4_b3_1_b3_2_b3_9_t_b3_20_t_b3_02_t_b3_25_t_b11_03_t_b11_12() {
         use crate::netcfg::{Mode, NetConfig};
         let me = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
         let cfg = NetConfig { mode: Mode::Static, ip: [192, 168, 1, 50], mask: [255, 255, 255, 0], gateway: [192, 168, 1, 1] };
@@ -210,7 +210,23 @@ mod tests {
         let mut erase = [0u8; 60];
         erase[4] = CMD_ERASE;
         assert_eq!(on_1024(&erase, host, me, &cfg), Action1024::Nothing);
+        // T-B3-20 (B11.4): a Program packet too: no reply and no action (on_1024 has no other
+        // effect; the board's Nothing arm sends nothing and writes nothing).
+        let mut program = [0u8; 60];
+        program[4] = CMD_PROGRAM;
+        assert_eq!(on_1024(&program, host, me, &cfg), Action1024::Nothing);
         assert_eq!(on_1024(&[0u8; 3], host, me, &cfg), Action1024::Nothing);
+        // T-B11-03 (B11.4): every command byte other than discovery (2) and Set IP (3) gets no
+        // reply and no action (0, 1, Erase 4, Program 5 and 6-255).
+        for b in (0u8..=255).filter(|b| !matches!(*b, CMD_DISCOVERY | CMD_SET_IP)) {
+            let mut x = [0u8; 60];
+            x[4] = b;
+            assert_eq!(on_1024(&x, host, me, &cfg), Action1024::Nothing, "command byte {b:#04x}");
+        }
+        // T-B11-12 (B11.15): a discovery from outside the subnet is still answered (on_1024 has
+        // no subnet input; the board admits port 1024 from anywhere).
+        let outside = ([10, 0, 0, 7], 50123);
+        assert_eq!(on_1024(&disc, outside, me, &cfg), Action1024::Reply { to: outside });
         // B3.9-c: the decision has no session or arm input; the rate limit is the caller's and
         // drops only the reply (net.rs applies every SetIp before it asks the limiter).
     }

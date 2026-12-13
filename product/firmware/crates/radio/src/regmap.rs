@@ -192,6 +192,15 @@ pub struct RegMap {
     /// band's built-in value; A1.6; 0118): the built-in values until the stored configuration is
     /// applied ([`RegMap::set_persistent_fwd_power`]).
     persistent_fwd: [u32; record::TX_BANDS.len()],
+    /// Session values of `LIMIT_SWR` (1000 × SWR) and `LIMIT_PA_TEMP` (m°C); 0 = back to the
+    /// persistent value (B8.6).
+    pub limit_swr: u32,
+    pub limit_pa_temp: u32,
+    /// The persistent S2 (1000 × SWR) and T3 (m°C): the build's P-PWR-2 value, tightened by C-3
+    /// tags 9 and 10 ([`RegMap::set_persistent_s2_t3`]); `None` while the build holds no S2 and
+    /// T3 (0094 (b)): the registers then read 0 and refuse writes with `NOT_CALIBRATED` (T-A3-03).
+    persistent_s2: Option<u32>,
+    persistent_t3: Option<u32>,
     /// The `tx_band` entry of the DUC0 frequency in force, as the key path had it at the last
     /// packet: the band whose limit in force the `LIMIT_FWD_POWER` answer carries (0118 point 3).
     fwd_band: Option<usize>,
@@ -317,6 +326,10 @@ impl RegMap {
             limit_tx_time: 0,
             persistent_tx_time: BUILTIN_TX_TIME_MS,
             persistent_fwd: core::array::from_fn(|i| record::TX_BANDS[i].2 as u32 * 100),
+            limit_swr: 0,
+            limit_pa_temp: 0,
+            persistent_s2: crate::calset::build_s2_t3().map(|(s2, _)| s2),
+            persistent_t3: crate::calset::build_s2_t3().map(|(_, t3)| t3.max(0) as u32),
             fwd_band: None,
             fwd_opened: None,
             limit_fwd_power: 0,
@@ -345,6 +358,8 @@ impl RegMap {
         self.keyed_timeout_ms = 500;
         self.limit_tx_time = 0;
         self.limit_fwd_power = 0;
+        self.limit_swr = 0;
+        self.limit_pa_temp = 0;
         self.watchdog_written = None;
     }
 
@@ -414,6 +429,35 @@ impl RegMap {
         }
     }
 
+    /// The persistent S2 and T3 changed (the stored configuration at start, or a `SET_CONFIG`):
+    /// C-3 tags 9 (S2 × 100) and 10 (T3, 0.1 °C) tighten the build's values; a session value
+    /// looser than the new persistent one returns to it (A3.4 rule 2). Nothing while the build
+    /// holds no S2 and T3.
+    pub fn set_persistent_s2_t3(&mut self, c3_s2_x100: Option<u16>, c3_t3_dc: Option<u16>) {
+        let Some((s2, t3)) = crate::calset::build_s2_t3() else { return };
+        let t3 = t3.max(0) as u32;
+        let s2 = c3_s2_x100.map_or(s2, |v| s2.min(v as u32 * 10));
+        let t3 = c3_t3_dc.map_or(t3, |v| t3.min(v as u32 * 100));
+        (self.persistent_s2, self.persistent_t3) = (Some(s2), Some(t3));
+        if self.limit_swr > s2 {
+            self.limit_swr = 0;
+        }
+        if self.limit_pa_temp > t3 {
+            self.limit_pa_temp = 0;
+        }
+    }
+
+    /// S2 in force (1000 × SWR): the session value where set (never above the persistent one),
+    /// else the persistent; `None` while the build holds no S2 (the SWR row then has none).
+    pub fn s2_in_force(&self) -> Option<u32> {
+        self.persistent_s2.map(|p| if self.limit_swr == 0 { p } else { self.limit_swr.min(p) })
+    }
+
+    /// T3 in force (m°C), as [`RegMap::s2_in_force`].
+    pub fn t3_in_force(&self) -> Option<u32> {
+        self.persistent_t3.map(|p| if self.limit_pa_temp == 0 { p } else { self.limit_pa_temp.min(p) })
+    }
+
     /// Current value of a readable address, `None` if the address is not in the map.
     pub fn read(&self, a: u16, tx: &TxCore) -> Option<u32> {
         Some(match a {
@@ -439,9 +483,10 @@ impl RegMap {
             FAULT_CLEAR => 0,
             LIMIT_TX_TIME => self.tx_time_in_force(),
             LIMIT_FWD_POWER => self.fwd_power_answer(),
-            // S2 and T3 (P-PWR-2): under 0094 (b) "once the build holds S2 and T3"
-            // (0074 reworded), a board value; no build holds them yet.
-            LIMIT_SWR | LIMIT_PA_TEMP => 0,
+            // S2 and T3 in force once the build holds them (P-PWR-2, 0094 (b); T-A3-03); until
+            // then 0 (not known, 0074).
+            LIMIT_SWR => self.s2_in_force().unwrap_or(0),
+            LIMIT_PA_TEMP => self.t3_in_force().unwrap_or(0),
             // Only the registers of present sensors exist (telemetry::PRESENT; T-B9-06).
             TLM_PA_TEMP0 => self.tlm.pa_temp as u32,
             TLM_PA_CURRENT => self.tlm.pa_current,
@@ -608,8 +653,28 @@ impl RegMap {
                     Some(WriteReject::LooserLimit)
                 }
             }
-            // Checked against S2 / T3, which need the calibration set (P-PWR-2; A1.12; 0039).
-            LIMIT_SWR | LIMIT_PA_TEMP => Some(WriteReject::NotCalibrated),
+            // Against the persistent S2 and T3 once the build holds them (T-A3-03; 0094 (b)):
+            // equal or stricter accepted, looser LOOSER_LIMIT, 0 back to the persistent value;
+            // until then NOT_CALIBRATED (A1.12 item 4).
+            LIMIT_SWR => match self.persistent_s2 {
+                None => Some(WriteReject::NotCalibrated),
+                // An SWR below 1.0 is no SWR (spec 7e4b018c, T-B8-18): BAD_VALUE, nothing changed;
+                // 0 stays back to the persistent value, 1000 (1.0) is accepted.
+                Some(_) if v != 0 && v < 1_000 => Some(WriteReject::BadValue),
+                Some(p) if v == 0 || v <= p => {
+                    self.limit_swr = v;
+                    None
+                }
+                Some(_) => Some(WriteReject::LooserLimit),
+            },
+            LIMIT_PA_TEMP => match self.persistent_t3 {
+                None => Some(WriteReject::NotCalibrated),
+                Some(p) if v == 0 || v <= p => {
+                    self.limit_pa_temp = v;
+                    None
+                }
+                Some(_) => Some(WriteReject::LooserLimit),
+            },
             ATU_TUNE => {
                 let r = c.path.atu_tune(v, c.now, c.tx, &c.key, c.rf);
                 self.atu_state = c.path.atu_state(c.tx);
@@ -800,6 +865,9 @@ mod tests {
         // (A1.12 item 4; T-A1-64). LIMIT_TX_TIME and LIMIT_FWD_POWER have built-in values and
         // read them (Table B8-2).
         let mut m = map();
+        // A build without P-PWR-2 (every release; the emulator keying build holds one: below).
+        assert_eq!(m.persistent_s2.is_some(), crate::calset::build_s2_t3().is_some());
+        (m.persistent_s2, m.persistent_t3) = (None, None);
         let tx = TxCore::new(1, &MEASURED);
         assert!(!MEASURED.complete_for_tx(), "factory state: no calibration set");
         assert_eq!((m.read(LIMIT_SWR, &tx), m.read(LIMIT_PA_TEMP, &tx)), (Some(0), Some(0)));
@@ -814,6 +882,52 @@ mod tests {
         // Read again after a session end: still 0.
         m.session_end();
         assert_eq!((m.read(LIMIT_SWR, &tx), m.read(LIMIT_PA_TEMP, &tx)), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn once_the_build_holds_s2_and_t3_limit_swr_and_limit_pa_temp_work_as_the_other_limits_t_a3_03() {
+        // T-A3-03 (0094 (b)): against the persistent S2 (3.0) and T3 (70 degC).
+        let mut m = map();
+        (m.persistent_s2, m.persistent_t3) = (Some(3_000), Some(70_000));
+        let mut tx = TxCore::new(1, &MEASURED);
+        assert_eq!((m.read(LIMIT_SWR, &tx), m.read(LIMIT_PA_TEMP, &tx)), (Some(3_000), Some(70_000)), "the persistent values");
+        // Stricter accepted, carried in the answer and in force; equal accepted; looser refused.
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 2_000), (LIMIT_PA_TEMP, 60_000)]);
+        assert_eq!((a.pairs[0].1, a.pairs[1].1), (2_000, 60_000));
+        assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(2_000), Some(60_000)));
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 3_000), (LIMIT_PA_TEMP, 70_000)]);
+        assert_eq!((a.pairs[0].1, a.pairs[1].1), (3_000, 70_000), "equal to the persistent: accepted (regmap.rs:669, sweep a7fec969)");
+        // Below SWR 1.0 (spec 7e4b018c, T-B8-18): BAD_VALUE, the value in force unchanged; 1.0 itself
+        // accepted.
+        run(&mut m, &mut tx, true, &[(LIMIT_SWR, 2_000)]);
+        for bad in [1u32, 500, 999] {
+            let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, bad)]);
+            assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::BadValue as u32, "{bad}");
+            assert_eq!(m.s2_in_force(), Some(2_000), "{bad}: nothing changed");
+        }
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 1_000)]);
+        assert_eq!(a.pairs[0].1, 1_000, "SWR 1.0 accepted");
+        run(&mut m, &mut tx, true, &[(LIMIT_SWR, 0)]);
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 3_001), (LIMIT_PA_TEMP, 70_001)]);
+        assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::LooserLimit as u32);
+        assert_eq!(a.pairs[3].1 & 0xFF, WriteReject::LooserLimit as u32);
+        // 0: back to the persistent value; so does a session end.
+        run(&mut m, &mut tx, true, &[(LIMIT_PA_TEMP, 50_000), (LIMIT_SWR, 0)]);
+        assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(3_000), Some(50_000)));
+        m.session_end();
+        assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(3_000), Some(70_000)));
+        // This build: the emulator keying build's P-PWR-2 (S2 3.0, T3 70 degC), tightened by C-3
+        // tags 9 (S2 x 100) and 10 (T3, 0.1 degC); a session value looser than the new one drops.
+        if let Some((s2, t3)) = crate::calset::build_s2_t3() {
+            let mut m = map();
+            assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(s2), Some(t3 as u32)));
+            m.limit_swr = 2_800;
+            m.set_persistent_s2_t3(Some(250), Some(650));
+            assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(2_500), Some(65_000)));
+            assert_eq!(m.limit_swr, 0, "looser than the new persistent S2: back to it");
+            m.set_persistent_s2_t3(None, None);
+            assert_eq!((m.s2_in_force(), m.t3_in_force()), (Some(s2), Some(t3 as u32)));
+        }
     }
 
     #[test]
@@ -843,6 +957,119 @@ mod tests {
         let mut latch = g7250_safety::fault::Faults::new();
         latch.raise_counted(WDT_RESET_AT_START, 1_000, 1);
         assert_eq!(latch.clear(fc.value, fc.now_ms, |c| fc.gone(c)), Ok(()), "the latch clears as the map did");
+    }
+
+    #[test]
+    fn a_fault_clear_leaves_the_arm_the_fault_dropped_disarmed_until_the_host_arms_again_t_a3_04() {
+        // T-A3-04 (A3.5 "Clearing": a clear does not re-arm; A3.2): armed, an SWR_REPEATED entry
+        // drops the arm with FAULT (6) as the board's fault entry does it (p2.rs sync_faults:
+        // tx.drop(Fault), regs.armed false). FAULT_CLEAR with the current code, the condition gone
+        // (unkeyed) and 10 s after the entry is accepted and clears the latch; TX_ARM_STATE still
+        // reads disarmed with drop reason 6, the token is the one the drop issued, and nothing in
+        // the answer is an armed state. Positive control: a TX_ARM with that token then arms.
+        use g7250_safety::fault::code::SWR_REPEATED;
+        let mut m = map();
+        m.tx_mode_class = 1;
+        m.watchdog_written = Some(true);
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = run(&mut m, &mut tx, true, &[(TX_ARM, v)]);
+        assert_eq!((a.pairs[0].0, a.pairs[0].1 & 0xF), (TX_ARM_STATE, 1), "armed first: {:?}", a.pairs);
+        // The fault entry.
+        m.faults.raise_counted(SWR_REPEATED, 1_000, 1);
+        assert!(tx.drop(tx::DropReason::Fault, &mut Rf), "armed: the drop is pushed");
+        m.armed = false;
+        let (token, dropped) = (tx.token(), tx.arm_state_reg());
+        assert_eq!((dropped & 0xF, dropped >> 16 & 0xFF), (0, tx::DropReason::Fault as u32));
+        // The clear: accepted, the latch empty.
+        let a = run_at(&mut m, &mut tx, true, &[(FAULT_CLEAR, SWR_REPEATED as u32)], 11_000);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert_eq!((m.read(SAFETY_STATE, &tx), m.read(FAULT_FLAGS, &tx)), (Some(0), Some(0)), "cleared");
+        assert!(m.fault_cleared.is_some(), "the board is told to clear its latch");
+        // Not re-armed: the state, the reason, the token as the drop left them.
+        assert!(!a.pairs.iter().any(|p| p.0 == TX_ARM_STATE && p.1 & 0xF != 0), "no armed state in the answer: {:?}", a.pairs);
+        assert_eq!((tx.state(), tx.arm_state_reg(), tx.token(), m.armed), (tx::ArmState::Disarmed, dropped, token, false), "a clear does not re-arm");
+        assert_eq!(m.read(TX_ARM_STATE, &tx), Some(dropped));
+        // Positive control: the host arms again with the token the drop issued.
+        let a = run_at(&mut m, &mut tx, true, &[(TX_ARM, token ^ tx::ARM_MAGIC)], 12_000);
+        assert_eq!((a.pairs[0].0, a.pairs[0].1 & 0xF), (TX_ARM_STATE, 1), "armed by the host: {:?}", a.pairs);
+    }
+
+    #[test]
+    fn after_a_watchdog_reset_tx_arm_state_reads_reset_not_fault_with_wdt_reset_at_start_entered_t_a3_38() {
+        // T-A3-38 (A1.9; Table A3-1 event 5; A3.5 "Entry"): the start after a processor watchdog
+        // reset. A new core (TxCore::new, as every start makes) reads disarmed with drop reason 5
+        // RESET; WDT_RESET_AT_START is entered (class 1), and the board's fault entry (p2.rs
+        // sync_faults: tx.drop(Fault)) finds the core disarmed: nothing pushed, the token kept,
+        // the drop reason still 5, not 6, while SAFETY_STATE reads 1 and FAULT_CODE 17. The
+        // FAULT_CLEAR changes it neither. Until the next drop (positive control): armed again, a
+        // fault entry then reads 6.
+        use g7250_safety::fault::code::{SWR_REPEATED, WDT_RESET_AT_START};
+        let mut m = map();
+        m.tx_mode_class = 1;
+        m.watchdog_written = Some(true);
+        let mut tx = TxCore::new(2, &measured_with_atu());
+        let token = tx.token();
+        m.faults.raise_counted(WDT_RESET_AT_START, 0, 1);
+        assert!(!tx.drop(tx::DropReason::Fault, &mut Rf), "disarmed: nothing to push");
+        let r = m.read(TX_ARM_STATE, &tx).unwrap();
+        assert_eq!((r & 0xF, r >> 16 & 0xFF), (0, tx::DropReason::Reset as u32), "RESET (5), not FAULT (6)");
+        assert_eq!(tx.token(), token, "no new token");
+        assert_eq!((m.read(SAFETY_STATE, &tx), m.read(FAULT_CODE, &tx), m.read(FAULT_CLASS, &tx)), (Some(1), Some(WDT_RESET_AT_START as u32), Some(1)));
+        // The clear, 10 s after the entry: the latch empty, the drop reason still 5.
+        let a = run_at(&mut m, &mut tx, true, &[(FAULT_CLEAR, WDT_RESET_AT_START as u32)], 10_000);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert_eq!(m.read(SAFETY_STATE, &tx), Some(0));
+        assert_eq!(m.read(TX_ARM_STATE, &tx).map(|r| r >> 16 & 0xFF), Some(tx::DropReason::Reset as u32));
+        // The next drop: armed, then a fault entry reads FAULT (6).
+        let a = run_at(&mut m, &mut tx, true, &[(TX_ARM, token ^ tx::ARM_MAGIC)], 10_001);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed: {:?}", a.pairs);
+        m.faults.raise_counted(SWR_REPEATED, 10_002, 1);
+        assert!(tx.drop(tx::DropReason::Fault, &mut Rf));
+        assert_eq!(m.read(TX_ARM_STATE, &tx).map(|r| r >> 16 & 0xFF), Some(tx::DropReason::Fault as u32), "until the next drop");
+    }
+
+    #[test]
+    fn after_internal_error_every_arm_is_refused_in_fault_and_fault_clear_cannot_lift_it_t_a3_80() {
+        // T-A3-80 (g) (A3.9a item 1c; A3.5): an RF off that fails enters INTERNAL_ERROR (19, class
+        // 2; main.rs BoardRf::unkey: fault::raise_internal(RF_OFF)). The arm context reads the
+        // latch as p2.rs arm_ctx does (in_fault: regs.faults.active()), so every TX_ARM is refused:
+        // TX_ARM_STATE disarmed with reject reason IN_FAULT (4); FAULT_CLEAR 19 is NOT_CLEARABLE
+        // (class 2), so the refusal holds at every later time. Positive control: the same arm with
+        // no fault arms.
+        use g7250_safety::fault::code::INTERNAL_ERROR;
+        let arm_then_clear = |faulted: bool| {
+            let mut m = map();
+            m.tx_mode_class = 1;
+            m.watchdog_written = Some(true);
+            if faulted {
+                m.faults.raise_at(INTERNAL_ERROR, 0);
+            }
+            let mut tx = TxCore::new(1, &measured_with_atu());
+            let (mut rf, mut path) = (Rf, KeyPath::new());
+            let mut send = |m: &mut RegMap, tx: &mut TxCore, p: &[Pair], now: u64| {
+                let arm = ArmContext { run: true, level1_active: true, in_fault: m.faults.active(), ..Default::default() };
+                let mut c = WriteCtx { from_owner: true, busy: false, tx, rf: &mut rf, arm, key: KeyContext::default(), path: &mut path, now };
+                m.handle(&packet(p), &mut c)
+            };
+            let mut seen = std::vec::Vec::new();
+            for now in [0, 1_000, 60_000, 600_000] {
+                let v = tx.token() ^ tx::ARM_MAGIC;
+                let a = send(&mut m, &mut tx, &[(TX_ARM, v)], now);
+                assert_eq!(a.pairs[0].0, TX_ARM_STATE);
+                seen.push((a.pairs[0].1 & 0xF, a.pairs[0].1 >> 8 & 0xFF, tx.state()));
+                if tx.state() != tx::ArmState::Disarmed {
+                    break;
+                }
+                let a = send(&mut m, &mut tx, &[(FAULT_CLEAR, INTERNAL_ERROR as u32)], now);
+                assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::NotClearable as u32), "at {now}");
+                assert_eq!((m.read(FAULT_CODE, &tx), m.read(FAULT_CLASS, &tx)), (Some(INTERNAL_ERROR as u32), Some(2)), "at {now}");
+            }
+            seen
+        };
+        let refused = (0, g7250_safety::tx::ArmReject::InFault as u32, tx::ArmState::Disarmed);
+        assert_eq!(arm_then_clear(true), [refused; 4], "refused throughout");
+        assert_eq!(arm_then_clear(false), [(1, 0, tx::ArmState::Armed)], "with no fault the same arm arms");
     }
 
     #[test]
@@ -905,7 +1132,9 @@ mod tests {
         assert_eq!(a.pairs[3], (LIMIT_TX_TIME, 300_000));
         assert_eq!(a.pairs[4].1 & 0xFF, WriteReject::LooserLimit as u32);
         assert_eq!(a.pairs[5], (LIMIT_TX_TIME, 60_000));
-        // ATU tune and S2/T3: NOT_CALIBRATED.
+        // ATU tune and S2/T3: NOT_CALIBRATED (a build without S2 and T3; with them, LIMIT_SWR
+        // works as the other limits: the next tests).
+        (m.persistent_s2, m.persistent_t3) = (None, None);
         let a = run(&mut m, &mut tx, true, &[(ATU_TUNE, 1), (LIMIT_SWR, 2000)]);
         assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::NotCalibrated as u32);
         assert_eq!(a.pairs[3].1 & 0xFF, WriteReject::NotCalibrated as u32);
@@ -1189,6 +1418,68 @@ mod tests {
         assert_eq!(m.read(SAFETY_STATE, &tx), Some(1), "the same value a read gives");
     }
 
+    #[test]
+    fn a_session_end_while_not_armed_pushes_its_new_token_at_the_next_session_start_t_a3_47() {
+        // T-A3-47 (A3.2, A3.6): a session that ends while not armed issues a new token, which is
+        // pushed at the next session start; TX_ARM_STATE is pushed unchanged.
+        let m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let (t0, reg) = (tx.token(), tx.arm_state_reg());
+        assert!(m.session_start_pairs(&tx).contains(&(TX_ARM_TOKEN, t0)));
+        tx.session_end(&mut Rf);
+        assert_ne!(tx.token(), t0, "a new token");
+        let pairs = m.session_start_pairs(&tx);
+        assert!(pairs.contains(&(TX_ARM_TOKEN, tx.token())), "the new token pushed: {pairs:?}");
+        assert!(pairs.contains(&(TX_ARM_STATE, reg)), "TX_ARM_STATE unchanged: {pairs:?}");
+    }
+
+    #[test]
+    fn a_persistent_limit_of_10_w_with_no_session_value_holds_a_mean_only_detector_to_the_bounds_of_l_10_w_through_the_key_t_a3_36() {
+        // T-A3-36 (Table A3-3, A3.4c; 0118): L = 10 000 mW as the persistent C-3 value on every band
+        // and no session value (LIMIT_FWD_POWER 0). The limit in force the board gives the key
+        // (fwd_power_in_force, p2.rs key_ctx) and the band's own limit (set_band_limits) carry it
+        // to the forward-power row: with a mean-only detector SSB at 6 dB is held to a mean of
+        // 2.5 W, CW to 10 W, AM to 2.5 W; the sample's own L is not used.
+        use g7250_safety::limits::{Detector, FwdLimits, FwdWindow, Limits, ModeClass, Sample, Thresholds, id};
+        struct Keys;
+        impl g7250_safety::tx::RfActuator for Keys {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for Keys {
+            fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let mut m = map();
+        m.set_persistent_fwd_power([10_000; record::TX_BANDS.len()]);
+        assert_eq!((m.limit_fwd_power, m.fwd_power_in_force()), (0, 10_000), "the persistent value in force");
+        let phase = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        for (class, cf, bound) in [(ModeClass::Ssb, 4_000u32, 2_500u32), (ModeClass::CwFm, 1_000, 10_000), (ModeClass::Am, 1_000, 2_500)] {
+            let mut tx = TxCore::new(1, &measured_with_atu());
+            let v = tx.token() ^ tx::ARM_MAGIC;
+            let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+            assert_eq!(tx.write_tx_arm(v, &a, &mut Keys), tx::ArmOutcome::Armed);
+            let mut path = KeyPath::new();
+            path.set_closed_bands(0);
+            path.set_band_limits([10_000; g7250_safety::keypath::TX_RANGES.len()]);
+            path.pa_enable(true, &mut tx, &mut Keys);
+            path.limits = Limits::new(Thresholds { fwd: Some(FwdLimits { detector: Detector::MeanOnly, p_ssb_mean_mw: 25_000, pep_margin_permille: 0 }), ..Thresholds::PENDING });
+            let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, limit_mw: m.fwd_power_in_force(), class: Some(class), ..Default::default() };
+            let r = g7250_safety::keypath::Requests { ptt: true, duc0: Some(phase(14_200_000)), ..Default::default() };
+            path.on_high_priority(r, 0, &mut tx, &key, &mut Keys);
+            assert!(path.keyed().is_some(), "{class:?}: keyed");
+            let s = |t: u64, mean: u32| Sample { now_ms: t, fwd_window: Some(FwdWindow { mean_mw: mean, crest_x1000: Some(cf), ..Default::default() }), fwd_limit_mw: u32::MAX, ..Default::default() };
+            let at = path.on_sample(s(100, bound), false, &mut tx, &mut Keys);
+            assert_eq!(at.lower_drive & 1 << id::FWD_POWER, 0, "{class:?}: a mean of {bound} mW is taken");
+            let over = path.on_sample(s(200, bound + 1), false, &mut tx, &mut Keys);
+            assert_ne!(over.lower_drive & 1 << id::FWD_POWER, 0, "{class:?}: {} mW is reduced", bound + 1);
+        }
+    }
+
     /// Measured values with the ATU parameters (a simulated P-ATU-1), so the core can be armed.
     fn measured_with_atu() -> g7250_safety::tx::Measured {
         g7250_safety::tx::Measured {
@@ -1265,6 +1556,157 @@ mod tests {
         let _ = send(&mut m, &mut tx, true, &[(ATU_TUNE, 0)], 40);
         let a = send(&mut m, &mut tx, true, &[(ANT_SELECT, 2)], 50);
         assert_eq!(a.pairs.as_slice(), &[(ANT_SELECT, 2)]);
+    }
+
+    /// An armed owner and a board that keys when asked (no tune started: a test that needs one
+    /// keyed writes ATU_TUNE itself): the rig of the B7-B11 pass's keyed and armed rows.
+    fn armed_and_keyed() -> (RegMap, TxCore, KeyPath) {
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut KeysRf);
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 0);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed: {:?}", a.pairs);
+        (m, tx, path)
+    }
+
+    struct KeysRf;
+    impl g7250_safety::tx::RfActuator for KeysRf {
+        fn unkey(&mut self) {}
+    }
+    impl Keyer for KeysRf {
+        fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+            true
+        }
+        fn cw_element(&mut self, _on: bool) {}
+        fn atu_step(&mut self, _now: u64) -> Option<bool> {
+            None
+        }
+    }
+
+    fn send_as(m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, owner: bool, p: &[Pair], now: u64) -> Answer {
+        let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let mut rf = KeysRf;
+        let mut c = WriteCtx { from_owner: owner, busy: false, tx, rf: &mut rf, arm, key, path, now };
+        m.handle(&packet(p), &mut c)
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_key_path_inhibit_refuses_the_arm_with_inhibited_through_the_register_map_t_b10_03() {
+        // T-B10-03 (B10.2 item 3; LIMIT_INHIBIT): the board's ArmContext carries inhibit false
+        // (p2.rs arm_ctx); the register map ORs the key path's live LIMIT_INHIBIT in at the arm
+        // write (regmap.rs's TX_ARM arm). A measurement build's provisional thresholds (0105) put
+        // T3 at 60 C: a PA at 70 C inhibits, and the arm gets INHIBITED (5). (Only the measurement
+        // feature sets thresholds from outside g7250-safety; the suite runs it.)
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_measurement(Some((5_000, 128)));
+        let hot = g7250_safety::limits::Sample { now_ms: 0, pa_temp_mc: Some(70_000), ..Default::default() };
+        path.on_sample(hot, false, &mut tx, &mut KeysRf);
+        assert_ne!(path.limit_inhibit(), 0, "inhibited at 70 C");
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 10);
+        assert_eq!(a.pairs[0].1 & 0xF, 0, "not armed: {:?}", a.pairs);
+        assert_eq!((tx.arm_state_reg() >> 8) & 0xFF, tx::ArmReject::Inhibited as u32, "INHIBITED");
+        assert_eq!(tx.state(), tx::ArmState::Disarmed);
+    }
+
+    #[test]
+    fn atu_tune_while_not_armed_is_refused_and_does_not_start_after_a_later_arm_t_b10_22() {
+        // T-B10-22 (B10): ATU_TUNE = 1 while not armed: refused (WRITE_STATUS), nothing tuning;
+        // after a later arm, still nothing starts until a new ATU_TUNE.
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut KeysRf);
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 0);
+        assert!(a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "refused: {:?}", a.pairs);
+        assert_ne!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32);
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 10);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed");
+        // Time driven (fw-m2's V2): the pass's tick and relay poll at 20, 100 and 1000 ms, each
+        // with a register packet.
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        for t in [20u64, 100, 1_000] {
+            path.tick(t, 500, 300_000, &mut tx, &mut KeysRf);
+            path.poll_relays(t, &mut tx, &key, &mut KeysRf);
+            let _ = send_as(&mut m, &mut tx, &mut path, true, &[(CAP_REQUEST, 1)], t);
+            assert!(path.keyed().is_none(), "at {t}: not keyed");
+            assert_eq!(path.atu_tune_in_force(), 0, "at {t}: not tuning");
+            assert_ne!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32, "at {t}: nothing started");
+        }
+        // Positive control (fw-m2's K1): a new ATU_TUNE = 1 in this rig starts.
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 1_100);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert_eq!(path.atu_tune_in_force(), 1, "a new ATU_TUNE starts");
+    }
+
+    #[test]
+    fn a_cap_request_from_another_host_leaves_the_owners_arm_t_b4_05() {
+        // T-B4-05 (B4): A armed; B's CAP_REQUEST is answered (the record) and A's arm and
+        // TX_ARM_STATE stay as they were.
+        let (mut m, mut tx, mut path) = armed_and_keyed();
+        let before = tx.arm_state_reg();
+        let a = send_as(&mut m, &mut tx, &mut path, false, &[(CAP_REQUEST, 1)], 100);
+        assert!(a.record_sent, "B gets the record");
+        assert_eq!((tx.state(), tx.arm_state_reg()), (tx::ArmState::Armed, before), "A's arm undisturbed");
+    }
+
+    #[test]
+    fn a_non_owners_tx_arm_is_not_owner_and_leaves_the_owners_arm_state_and_last_reason_t_b8_09() {
+        // T-B8-09 (B8): the owner's failed arm (a wrong token) is reported in TX_ARM_STATE only; a
+        // non-owner's TX_ARM then gets WRITE_STATUS NOT_OWNER and leaves TX_ARM_STATE, its last
+        // reject reason included, as it was; so does a non-owner's TX_ARM while the owner is armed.
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        let wrong = tx.token() ^ tx::ARM_MAGIC ^ 1;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, wrong)], 0);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "an owner's failed arm: TX_ARM_STATE only: {:?}", a.pairs);
+        let failed = tx.arm_state_reg();
+        assert_ne!((failed >> 8) & 0xFF, 0, "a reject reason");
+        let right = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, false, &[(TX_ARM, right)], 10);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::NotOwner as u32));
+        assert_eq!(tx.arm_state_reg(), failed, "TX_ARM_STATE and its last reason unchanged");
+        let (mut m, mut tx, mut path) = armed_and_keyed();
+        let armed = tx.arm_state_reg();
+        let a = send_as(&mut m, &mut tx, &mut path, false, &[(TX_ARM, 0)], 10);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::NotOwner as u32));
+        assert_eq!((tx.state(), tx.arm_state_reg()), (tx::ArmState::Armed, armed));
+    }
+
+    #[test]
+    fn writing_0_to_limit_fwd_power_while_keyed_does_not_stop_rf_t_b8_20() {
+        // T-B8-20 (B8.6): keyed (a tune), 10 000 mW then 0 written to LIMIT_FWD_POWER: the answer
+        // carries the limit in force and RF is not stopped.
+        let (mut m, mut tx, mut path) = armed_and_keyed();
+        m.set_persistent_fwd_power([100_000u32; record::TX_BANDS.len()]);
+        let _ = send_as(&mut m, &mut tx, &mut path, true, &[(ATU_TUNE, 1)], 10);
+        assert!(path.keyed().is_some(), "the tune keys");
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(LIMIT_FWD_POWER, 10_000)], 20);
+        assert_eq!(a.pairs.as_slice(), &[(LIMIT_FWD_POWER, 10_000)], "10 000 mW in force");
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(LIMIT_FWD_POWER, 0)], 30);
+        // fw-m2's V3: the value, not only the pair. A 0 puts the persistent value back (T-A3-03):
+        // 100 000 mW on every band here.
+        assert_eq!(a.pairs.as_slice(), &[(LIMIT_FWD_POWER, 100_000)], "the limit in force answered");
+        assert_eq!(m.read(LIMIT_FWD_POWER, &tx), Some(100_000), "and in force");
+        assert!(path.keyed().is_some(), "RF not stopped");
     }
 
     #[test]
@@ -1446,6 +1888,26 @@ mod tests {
     }
 
     #[test]
+    fn after_a_takeover_the_session_limits_read_the_persistent_values_t_a2_08() {
+        // T-A2-08 (A2; A3.6): A's session limits (LIMIT_TX_TIME 5 s, LIMIT_FWD_POWER 10 W) end
+        // with A's session: after a takeover the limits in force are the persistent values
+        // (60 s; 80 W on every band), as are TX_MODE_CLASS 0 and KEYED_TIMEOUT 500 ms (T-A3-74).
+        let mut m = map();
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        m.set_persistent_tx_time(60_000);
+        m.set_persistent_fwd_power([80_000u32; record::TX_BANDS.len()]);
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_TX_TIME, 5_000), (LIMIT_FWD_POWER, 10_000), (TX_MODE_CLASS, 3), (KEYED_TIMEOUT, 300)]);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "A's limits accepted: {:?}", a.pairs);
+        assert_eq!((m.read(LIMIT_TX_TIME, &tx), m.read(LIMIT_FWD_POWER, &tx)), (Some(5_000), Some(10_000)), "A's in force");
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(KEYED_TIMEOUT, &tx)), (Some(3), Some(300)), "A's in force");
+        end_session(&mut m, &mut tx, &mut path, EndDrop::Takeover, &mut KeysRf);
+        assert_eq!(m.read(LIMIT_TX_TIME, &tx), Some(60_000), "the persistent maximum TX time");
+        assert_eq!(m.read(LIMIT_FWD_POWER, &tx), Some(80_000), "the persistent forward power");
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(KEYED_TIMEOUT, &tx)), (Some(0), Some(500)));
+    }
+
+    #[test]
     fn after_a_watchdog_end_and_a_takeover_the_next_owner_finds_table_a3_4_in_force_and_no_ptt_keys_before_pa_enable_t_a3_74() {
         // T-A3-74, its unkeyed half (A3.6a, Table A3-4), through the board's shared session end
         // (end_session): the owner sets PA enable, a mode class and a keyed timeout; after a
@@ -1502,6 +1964,50 @@ mod tests {
     }
 
     #[test]
+    fn a_tx_mode_class_write_while_keyed_unkeys_first_then_applies_and_the_value_in_force_changes_nothing_t_b10_27() {
+        // T-B10-27 (B10.3; A3.9c): keyed, a TX_MODE_CLASS write of the value in force changes
+        // nothing (still keyed, the class as it was); another value unkeys first (reason 10, the
+        // arm kept) and then applies. The steps are the board's after a register packet (p2.rs):
+        // the write, then the key path's mode_class_changed when the class reads otherwise.
+        let mut m = map();
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut KeysRf);
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_ARM, v)], 0);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed: {:?}", a.pairs);
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        path.on_high_priority(g7250_safety::keypath::Requests { ptt: true, ..Default::default() }, 10, &mut tx, &key, &mut KeysRf);
+        assert!(path.keyed().is_some(), "keyed");
+        // The register map's part (the board's compare and order are pinned in forbidden.rs:
+        // p2.rs register_packet reads the class before the dispatch, calls mode_class_changed
+        // only when it reads otherwise, then queues TX_STATE, then sends the answer).
+        // The value in force: the class does not change, so the board's compare calls nothing.
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_MODE_CLASS, 1)], 20);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "accepted: {:?}", a.pairs);
+        assert_eq!(m.tx_mode_class, 1, "the value in force: the class unchanged");
+        assert!(path.keyed().is_some(), "still keyed");
+        // Another value: stored and answered; the key path still keyed until the board's call.
+        let a = send_as(&mut m, &mut tx, &mut path, true, &[(TX_MODE_CLASS, 3)], 30);
+        assert!(a.pairs.contains(&(TX_MODE_CLASS, 3)), "answered with the new class: {:?}", a.pairs);
+        assert_eq!(m.tx_mode_class, 3);
+        assert!(path.keyed().is_some(), "the map alone unkeys nothing");
+        // The board's step in the same pass, before TX_STATE is queued and the answer sent: unkey
+        // (reason 10, arm kept). No RF ran under class 3: the key path never keyed with it.
+        assert!(path.mode_class_changed(&mut tx, &mut KeysRf), "unkeyed");
+        m.tx_state = path.tx_state();
+        assert!(path.keyed().is_none());
+        assert_eq!(m.read(TX_STATE, &tx).map(|s| s >> 16 & 0xFF), Some(g7250_safety::keypath::UnkeyReason::ModeClass as u32), "reason 10");
+        assert_eq!(tx.state(), tx::ArmState::Armed, "the arm kept");
+        assert_eq!(m.read(TX_MODE_CLASS, &tx), Some(3), "then in force");
+        // Control: with nothing keyed, the call unkeys nothing.
+        assert!(!path.mode_class_changed(&mut tx, &mut KeysRf), "nothing keyed: no unkey");
+    }
+
+    #[test]
     fn unkeyed_a_tx_mode_class_write_leaves_tx_state_as_it_was_and_only_another_value_reads_back_changed_t_a3_77() {
         // T-A3-77, its unkeyed half (A3.9c): unkeyed, a TX_MODE_CLASS write of the value in force
         // reads back unchanged and leaves TX_STATE as it was; a write of another value reads back
@@ -1530,5 +2036,89 @@ mod tests {
         assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(TX_STATE, &tx)), (Some(2), state), "the value in force: unchanged, TX_STATE as it was");
         write(&mut m, &mut tx, &mut path, 3);
         assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(TX_STATE, &tx)), (Some(3), state), "another value: reads back changed, TX_STATE as it was");
+    }
+
+    #[test]
+    fn a_lower_limit_fwd_power_written_to_the_register_lowers_the_drive_given_at_the_next_key_t_a3_71() {
+        // T-A3-71 (c), its host part (A3.4; 0085 (a); 0118): a LIMIT_FWD_POWER write goes through
+        // the register map to the limit in force (fwd_power_in_force, the L of the board's key
+        // context, p2.rs), and at the next key the key path gives the keyer the drive P-PWR-1 maps
+        // that L to, never more: lower after a lower value, only from the next key on, and back
+        // after a 0. A test map (not a measured one): 25 W at drive 128, 100 W at 255; DUC0 at
+        // 7.1 MHz (persistent 100 W), TX_MODE_CLASS 2 (CW/FM), host drive 255.
+        #[derive(Default)]
+        struct Drives {
+            keys: u32,
+            drives: std::vec::Vec<u8>,
+        }
+        impl g7250_safety::tx::RfActuator for Drives {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for Drives {
+            fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+                self.keys += 1;
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+            fn drive_level(&mut self, level: u8) {
+                self.drives.push(level);
+            }
+        }
+        use g7250_safety::keypath::{Requests, TX_RANGES};
+        let p_pwr_1 = g7250_safety::drive::DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+        let mut m = map();
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        let mut rf = Drives::default();
+        path.set_closed_bands(0);
+        path.set_band_limits([u32::MAX; TX_RANGES.len()]);
+        path.set_drive_maps(Some([Some(p_pwr_1); TX_RANGES.len()]));
+        path.pa_enable(true, &mut tx, &mut rf);
+        let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        assert_eq!(tx.write_tx_arm(v, &arm, &mut rf), tx::ArmOutcome::Armed);
+        let write = |m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, a: u16, v: u32| {
+            let mut c = WriteCtx { from_owner: true, busy: false, tx, rf: &mut Rf, arm: ArmContext::default(), key: KeyContext::default(), path, now: 0 };
+            m.handle(&packet(&[(a, v)]), &mut c)
+        };
+        // The board's key context (p2.rs key_context): L is the register map's limit in force.
+        let key_ctx = |m: &RegMap| KeyContext {
+            freq_in_range: true,
+            rf_path_ready: true,
+            pa_enabled: true,
+            mode_class_declared: m.tx_mode_class != 0,
+            limit_mw: m.fwd_power_in_force(),
+            class: (m.tx_mode_class == 2).then_some(g7250_safety::limits::ModeClass::CwFm),
+            ..Default::default()
+        };
+        let hp = |on: bool| Requests { ptt: on, duc0: Some(((7_100_000u64 << 32) / 122_880_000) as u32), drive: Some(255), ..Default::default() };
+        assert_eq!(write(&mut m, &mut tx, &mut path, TX_MODE_CLASS, 2).pairs.as_slice(), &[(TX_MODE_CLASS, 2)]);
+        // No session value: L is the persistent 100 W, full drive.
+        path.on_high_priority(hp(true), 0, &mut tx, &key_ctx(&m), &mut rf);
+        assert_eq!((rf.keys, path.keyed(), rf.drives.last().copied()), (1, Some(g7250_safety::tx::Source::Ptt), Some(255)), "L 100 W");
+        path.on_high_priority(hp(false), 20, &mut tx, &key_ctx(&m), &mut rf);
+        // LIMIT_FWD_POWER 25 W: the next key gets the drive of 25 W.
+        assert_eq!(write(&mut m, &mut tx, &mut path, LIMIT_FWD_POWER, 25_000).pairs.as_slice(), &[(LIMIT_FWD_POWER, 25_000)]);
+        assert_eq!(m.fwd_power_in_force(), 25_000);
+        path.on_high_priority(hp(true), 40, &mut tx, &key_ctx(&m), &mut rf);
+        assert_eq!((rf.keys, rf.drives.last().copied(), path.drive_in_force()), (2, Some(128), 128), "L 25 W");
+        // LIMIT_FWD_POWER 5 W while keyed: accepted; the cap is set at a key, so the drive of this
+        // transmission stays (the forward-power row's closed loop bounds it meanwhile, 0085 "at
+        // every key"); the next key gets the drive of 5 W.
+        assert_eq!(write(&mut m, &mut tx, &mut path, LIMIT_FWD_POWER, 5_000).pairs.as_slice(), &[(LIMIT_FWD_POWER, 5_000)]);
+        assert_eq!((path.keyed(), path.drive_in_force()), (Some(g7250_safety::tx::Source::Ptt), 128), "not before the next key");
+        path.on_high_priority(hp(false), 60, &mut tx, &key_ctx(&m), &mut rf);
+        path.on_high_priority(hp(true), 80, &mut tx, &key_ctx(&m), &mut rf);
+        let d = rf.drives.last().copied().unwrap();
+        assert_eq!((rf.keys, d, path.drive_in_force()), (3, p_pwr_1.max_drive_for(5_000), d), "L 5 W");
+        assert!(d < 128 && p_pwr_1.power_mw(d) <= 5_000 && p_pwr_1.power_mw(d + 1) > 5_000, "drive {d}");
+        // LIMIT_FWD_POWER 0: back to the persistent 100 W at the next key.
+        path.on_high_priority(hp(false), 100, &mut tx, &key_ctx(&m), &mut rf);
+        assert_eq!(write(&mut m, &mut tx, &mut path, LIMIT_FWD_POWER, 0).pairs.as_slice(), &[(LIMIT_FWD_POWER, 100_000)]);
+        path.on_high_priority(hp(true), 120, &mut tx, &key_ctx(&m), &mut rf);
+        assert_eq!((rf.keys, rf.drives.last().copied()), (4, Some(255)), "L back to 100 W");
     }
 }

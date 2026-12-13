@@ -141,3 +141,50 @@ fn vna_mode_stops_ddc0_with_reason_11_also_before_p_rx_2_t_b7_04() {
         assert_eq!(ddc0(&i(ok)), if built { 0x80 } else { 2 }, "without VNA: running, or 2 before P-RX-2 (built {built})");
     }
 }
+
+#[test]
+fn ignored_high_priority_fields_change_nothing_the_session_takes_table_b7_2_t_b7_01_t_b7_02() {
+    // T-B7-01, T-B7-02 (Table B7-2): byte 4 bits [2]-[7] and bytes 13-328 (DDC1-DDC79) leave
+    // what the session takes from a High Priority packet as it was: the run bit (start, keep
+    // running, stop), PTT, and the DDC0 phase word (bytes 9-12). Two sessions get the same
+    // packets, one with those fields at every-bits-one.
+    use g7250_radio::session::{CnC, Session};
+    const A: ([u8; 4], u16) = ([192, 168, 1, 5], 50000);
+    let hp = |run: bool, ptt: bool, word: u32| {
+        let mut p = std::vec![0u8; 1444];
+        p[4] = run as u8 | (ptt as u8) << 1;
+        p[9..13].copy_from_slice(&word.to_be_bytes());
+        p
+    };
+    let noisy = |mut p: std::vec::Vec<u8>| {
+        p[4] |= 0xFC;
+        for b in &mut p[13..=328] {
+            *b = 0xFF;
+        }
+        p
+    };
+    let steps = [(true, false, 0x0ECB_1C2A), (true, true, 0x0ECB_1C2A), (true, false, 0x1000_0000), (true, true, 0x1000_0000), (false, false, 0x2000_0000), (true, false, 0x0ECB_1C2A), (false, true, 0)];
+    let (mut s, mut n) = (Session::new(), Session::new());
+    for (i, (run, ptt, word)) in steps.into_iter().enumerate() {
+        let now = 10 * i as u64;
+        let p = hp(run, ptt, word);
+        let es = s.on_cnc(A, CnC::HighPriority, &p, now, true);
+        let en = n.on_cnc(A, CnC::HighPriority, &noisy(p), now, true);
+        assert_eq!(es.len(), en.len(), "step {i}: the same events");
+        assert_eq!((s.running(), s.owner(), s.ptt, s.ddc0_word), (n.running(), n.owner(), n.ptt, n.ddc0_word), "step {i}");
+        // Against the step's own inputs (fw-m2's C1): a Session that dropped them fails here.
+        assert_eq!(n.running(), run, "step {i}: the run bit");
+        if run {
+            assert_eq!((n.ptt, n.ddc0_word), (ptt, Some(word)), "step {i}: PTT and the DDC0 word taken");
+        }
+    }
+    // Bits [2]-[7] alone are no run bit: a packet with byte 4 = 0xFC starts nothing, and stops a
+    // running session as byte 4 = 0 does.
+    let mut s = Session::new();
+    s.on_cnc(A, CnC::HighPriority, &noisy(hp(false, false, 1)), 0, true);
+    assert!(!s.running(), "0xFC starts nothing");
+    s.on_cnc(A, CnC::HighPriority, &hp(true, false, 1), 10, true);
+    assert!(s.running());
+    s.on_cnc(A, CnC::HighPriority, &noisy(hp(false, false, 1)), 20, true);
+    assert!(!s.running(), "0xFC stops");
+}

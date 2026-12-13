@@ -168,6 +168,12 @@ mod tests {
 
         /// One register packet through the dispatch and its route, as P2::register_packet does.
         fn register(&mut self, from: Addr, pairs: &[Pair], now: u64) -> (Option<bool>, Dest) {
+            let (owner, r) = self.register_on(from, pairs, now, true, 0);
+            (owner, r.dest)
+        }
+
+        /// [`Self::register`] with the link state given: the whole route.
+        fn register_on(&mut self, from: Addr, pairs: &[Pair], now: u64, link_ok: bool, link_status: u32) -> (Option<bool>, Route) {
             let mut p = std::vec![0u8, 0, 0, 1];
             for (a, v) in pairs {
                 p.extend_from_slice(&a.to_be_bytes());
@@ -175,8 +181,8 @@ mod tests {
             }
             let mut d = Dispatch { session: &self.session, subnet: &mut self.subnet, notices: &mut self.notices, regs: &mut self.regs, tx: &mut self.tx, rf: &mut Rf, path: &mut self.path, arm: ArmContext::default(), key: KeyContext::default(), busy: false };
             match d.receive(from, &p, now, |_| {}) {
-                Received::Handled { owner, ans } => (Some(owner), route(&self.session, &mut self.refused, &mut self.limits, owner, from, &ans, true, 0, now).dest),
-                _ => (None, Dest::Nothing),
+                Received::Handled { owner, ans } => (Some(owner), route(&self.session, &mut self.refused, &mut self.limits, owner, from, &ans, link_ok, link_status, now)),
+                _ => (None, Route { extra: None, dest: Dest::Nothing }),
             }
         }
 
@@ -190,6 +196,197 @@ mod tests {
             hp[4] = 1;
             self.session.on_cnc(A, CnC::HighPriority, &hp, now, true);
             assert!(self.session.running() && self.session.owner() == Some(A));
+        }
+    }
+
+    #[test]
+    fn a_cap_request_on_a_slow_link_gets_the_record_and_the_status_pair_under_their_limits_t_b4_16_t_b5_12() {
+        // T-B4-16, T-B5-12 (B5.8; B4.4): on a link that is not up at 100 Mbit/s a CAP_REQUEST is
+        // answered with the record and with LINK_STATUS and STREAM_STATUS; the status pair at
+        // most once per 100 ms per source and 10 per second in total. On a good link, no pair.
+        use crate::regmap::addr::{LINK_STATUS, STREAM_STATUS};
+        let slow = 10 | 1 << 24;
+        let pair = Some([(LINK_STATUS, slow), (STREAM_STATUS, SlowLinkAnswer::STREAM_STATUS)]);
+        let mut r = Radio::new();
+        let (_, at) = r.register_on(B, &[(CAP_REQUEST, 1)], 100, false, slow);
+        assert_eq!(at, Route { extra: pair, dest: Dest::Other(B) }, "the record and the pair");
+        let (_, at) = r.register_on(B, &[(CAP_REQUEST, 1)], 150, false, slow);
+        assert_eq!(at.extra, None, "50 ms later: no pair");
+        let (_, at) = r.register_on(B, &[(CAP_REQUEST, 1)], 1_201, false, slow);
+        assert_eq!(at, Route { extra: pair, dest: Dest::Other(B) }, "a second later: both again");
+        // The 100 ms bound exactly: 100 ticks after is within it (a tick may be short, apart is
+        // strict), 101 after is not.
+        assert_eq!(r.register_on(B, &[(CAP_REQUEST, 1)], 1_301, false, slow).1.extra, None, "100 ms: held back");
+        assert_eq!(r.register_on(B, &[(CAP_REQUEST, 1)], 1_302, false, slow).1.extra, pair, "101 ms: answered");
+        // Twelve other sources within one second: the pair at most 10 times in total.
+        let mut r = Radio::new();
+        let mut pairs = 0;
+        for k in 0..12u8 {
+            let (_, at) = r.register_on(([192, 168, 1, 100 + k], 40000), &[(CAP_REQUEST, 1)], 5_000 + 50 * k as u64, false, slow);
+            pairs += at.extra.is_some() as u32;
+        }
+        assert_eq!(pairs, 10, "10 per second in total");
+        // A good link: the record alone.
+        let mut r = Radio::new();
+        let (_, at) = r.register_on(B, &[(CAP_REQUEST, 1)], 100, true, 100);
+        assert_eq!(at, Route { extra: None, dest: Dest::Other(B) });
+    }
+
+    #[test]
+    fn a_non_owners_write_is_answered_not_owner_to_the_writer_t_b8_06() {
+        // T-B8-06 (B5.5): while A's session runs, B's write (other than CAP_REQUEST) is answered
+        // NOT_OWNER to B itself, on the non-owner route; no takeover, no watchdog feed.
+        let mut r = Radio::new();
+        r.start_a(0);
+        let (owner, dest) = r.register(B, &[(TX_ARM_STATE, 1)], 100);
+        // Dest::Other is the route the board sends on the non-owner counter (Dest's doc); the
+        // counter itself is the board's, not asserted here.
+        assert_eq!((owner, dest), (Some(false), Dest::Other(B)), "to the writer, on the non-owner route");
+        assert_eq!(r.session.owner(), Some(A), "no takeover");
+        // No watchdog feed: it still runs out from A's last C&C packet at 0.
+        assert_eq!(r.session.tick(WATCHDOG_MS - 1, true, true), None);
+        assert!(matches!(r.session.tick(WATCHDOG_MS, true, true), Some(Event::Ended { owner: A, reason: EndReason::Watchdog })));
+    }
+
+    #[test]
+    fn an_old_owners_register_write_gets_not_owner_at_its_source_and_the_notice_each_under_its_own_limit_t_a2_13() {
+        // T-A2-13 (A2.4; B8.5): A (General bytes 31-32 = 50007) is taken over by B. A's register
+        // writes every 30 ms within the 5 s: each answer NOT_OWNER goes to A's source port, each
+        // notice to A's register destination, each at most one per 100 ms, and neither limit
+        // consumes the other: both are sent for the same packets.
+        let mut r = Radio::new();
+        r.start_a(0);
+        r.session.on_cnc(B, CnC::HighPriority, &{
+            let mut hp = std::vec![0u8; 1444];
+            hp[4] = 1;
+            hp
+        }, 10, true);
+        assert_eq!(r.session.owner(), Some(B));
+        // As the board does at the takeover (p2.rs): the notice to A's register destination.
+        r.notices.start(A_REG, A, 0x0400_0000, 5, 10).0.sent_one();
+        let (mut answered, mut noticed) = (std::vec![], std::vec![]);
+        for now in (40..=400u64).step_by(30) {
+            let mut p = std::vec![0u8, 0, 0, 1];
+            p.extend_from_slice(&TX_ARM_STATE.to_be_bytes());
+            p.extend_from_slice(&1u32.to_be_bytes());
+            let mut d = Dispatch { session: &r.session, subnet: &mut r.subnet, notices: &mut r.notices, regs: &mut r.regs, tx: &mut r.tx, rf: &mut Rf, path: &mut r.path, arm: ArmContext::default(), key: KeyContext::default(), busy: false };
+            let got = d.receive(A, &p, now, |n| {
+                assert_eq!((n.to, n.value), (A_REG, 0x0400_0000), "the notice to A's register destination");
+                n.sent_one();
+                noticed.push(now);
+            });
+            let Received::Handled { owner, ans } = got else { panic!("handled") };
+            assert!(!owner);
+            assert!(ans.not_owner, "NOT_OWNER");
+            match route(&r.session, &mut r.refused, &mut r.limits, owner, A, &ans, true, 0, now).dest {
+                Dest::Other(to) => {
+                    assert_eq!(to, A, "NOT_OWNER at A's source port");
+                    answered.push(now);
+                }
+                Dest::DropNotOwner => {}
+                d => panic!("{d:?}"),
+            }
+        }
+        assert_eq!(answered, [40, 160, 280, 400], "NOT_OWNER: one per 100 ms");
+        assert_eq!(noticed, answered, "the notice: one per 100 ms, the same packets");
+    }
+
+    impl Radio {
+        /// One C&C packet as p2.rs takes it: the session's events (each end through
+        /// regmap::end_session with p2.rs's drop reason, each start applying the new owner's
+        /// set-up: PA enable from its General packet, its kept DUC settings), then the owner's
+        /// DUC-specific settings or General PA enable.
+        fn cnc(&mut self, from: Addr, kind: CnC, p: &[u8], now: u64) {
+            use crate::regmap::{end_session, EndDrop};
+            use g7250_safety::tx::DropReason;
+            for e in self.session.on_cnc(from, kind, p, now, true) {
+                match e {
+                    Event::Ended { reason, .. } => {
+                        let drop = match reason {
+                            EndReason::Stop => EndDrop::Reason(DropReason::RunCleared),
+                            EndReason::Watchdog => EndDrop::Reason(DropReason::Watchdog),
+                            EndReason::Takeover => EndDrop::Takeover,
+                            EndReason::LinkDown => EndDrop::Reason(DropReason::LinkDown),
+                        };
+                        end_session(&mut self.regs, &mut self.tx, &mut self.path, drop, &mut Rf);
+                    }
+                    Event::Started { .. } => {
+                        let pa = self.session.general.is_some_and(|g| g.pa_enable);
+                        self.path.pa_enable(pa, &mut self.tx, &mut Rf);
+                        if let Some((d, c)) = self.session.duc_setup.take() {
+                            self.path.set_duc(d, c);
+                        }
+                        self.regs.tx_state = self.path.tx_state();
+                    }
+                    _ => {}
+                }
+            }
+            if self.session.owner() == Some(from) {
+                match kind {
+                    CnC::DucSpecific => {
+                        let _ = self.path.on_duc_specific(p);
+                    }
+                    CnC::General => {
+                        let on = self.session.general.is_some_and(|g| g.pa_enable);
+                        self.path.pa_enable(on, &mut self.tx, &mut Rf);
+                    }
+                    _ => {}
+                }
+                self.regs.tx_state = self.path.tx_state();
+            }
+        }
+    }
+
+    #[test]
+    fn after_a_high_priority_only_takeover_or_a_run_bit_restart_the_a3_6a_settings_are_the_session_start_ones_t_a2_14() {
+        // T-A2-14 (A3.6a; fw-m2's A1 on a611965d), through the session and regmap::end_session
+        // as p2.rs drives them: A sets PA enable (General byte 58) and, with a DUC-specific
+        // packet, CW select, break-in, hang delay 500 ms, RF delay 20 ms, 20 wpm, EER and a DUC0
+        // rate and size other than 192 and 24. Then (a) B takes over with a High Priority packet
+        // only, or (b) A clears run and starts again with a run bit only. The mechanism of (b):
+        // the owner's run 0 ends the session (EndReason::Stop), p2.rs ends it with RUN_CLEARED
+        // through end_session, which calls KeyPath::session_end; the restart carries General
+        // over without byte 58 bit [0] (B5.4 item 1) and carries no DUC settings. Either way:
+        // the session-start DUC settings (192/24, no EER) and TX_STATE bit 4 (PA disabled).
+        use g7250_safety::cw::DucSettings;
+        let hp = |run: bool| {
+            let mut p = std::vec![0u8; 1444];
+            p[4] = run as u8;
+            p
+        };
+        let mut general = std::vec![0u8; 60];
+        general[38] = 1;
+        general[58] = 1;
+        let mut duc = std::vec![0u8; 60];
+        duc[5] = 0x80 | 0x02 | 0x08 | 0x01;
+        duc[9] = 20;
+        duc[11..13].copy_from_slice(&500u16.to_be_bytes());
+        duc[13] = 20;
+        duc[14..16].copy_from_slice(&96u16.to_be_bytes());
+        duc[16] = 16;
+        for takeover in [true, false] {
+            let mut r = Radio::new();
+            r.cnc(A, CnC::General, &general, 0);
+            r.cnc(A, CnC::HighPriority, &hp(true), 1);
+            r.cnc(A, CnC::DucSpecific, &duc, 2);
+            assert_eq!(r.session.owner(), Some(A));
+            let a = *r.path.duc();
+            assert!(a.eer && a.cw_select && a.break_in && a.hang_ms == 500 && a.rf_delay_ms == 20 && a.speed_wpm == 20 && !a.format_ok());
+            assert_eq!(r.regs.tx_state & 0x10, 0, "A: PA enabled");
+            if takeover {
+                r.cnc(B, CnC::HighPriority, &hp(true), 10);
+                assert_eq!(r.session.owner(), Some(B), "B took over");
+            } else {
+                r.cnc(A, CnC::HighPriority, &hp(false), 10);
+                assert!(!r.session.running(), "run 0: a stop");
+                r.cnc(A, CnC::HighPriority, &hp(true), 20);
+                assert_eq!(r.session.owner(), Some(A), "restarted by the run bit");
+                assert!(r.session.general.is_some_and(|g| !g.pa_enable), "General carried over without byte 58 bit [0]");
+            }
+            assert_eq!(*r.path.duc(), DucSettings::SESSION_START, "takeover {takeover}");
+            assert!(r.path.duc().format_ok() && !r.path.duc().refused(), "192/24, no EER (takeover {takeover})");
+            assert_eq!(r.regs.tx_state & 0x10, 0x10, "PA disabled (takeover {takeover})");
+            assert_eq!(r.path.tx_state() & 0x10, 0x10);
         }
     }
 

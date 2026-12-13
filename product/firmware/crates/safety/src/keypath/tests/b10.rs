@@ -360,3 +360,87 @@ fn a_paddle_raised_during_the_relay_settle_and_held_forms_no_rf_until_both_bits_
     assert_eq!(k.keyed(), Some(Source::Ptt));
     assert!(!rf.log.contains(&"on"), "{:?}", rf.log);
 }
+
+#[test]
+fn a_paddle_edge_in_a_ptt_transmission_with_cw_not_selected_forms_no_rf_keeps_the_iq_and_is_not_latched_t_b10_35_t_b10_39() {
+    // T-B10-35 (5), (6) and T-B10-39 (4) (B10.5b items 2.2, 2.3): break-in clear, CW not
+    // selected: a CWX paddle pressed and released inside a PTT transmission forms no RF, the
+    // DUC I&Q stays the transmission's, and the edge is not latched: with CW selected after the
+    // unkey, the next PTT transmission sends no element until a new paddle rise.
+    let (mut tx, mut k, mut rf) = path();
+    k.on_duc_specific(&duc(IAMBIC, 20, 0));
+    drive(&mut k, &mut tx, &mut rf, 0, 50, |_| ptt(true));
+    assert!(k.duc_iq_in_use(), "PTT with CW not selected: DUC I&Q");
+    drive(&mut k, &mut tx, &mut rf, 50, 120, |_| Requests { ptt: true, ..cwx(true, false) });
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    assert!(k.duc_iq_in_use(), "the paddle edge leaves the DUC I&Q in use");
+    drive(&mut k, &mut tx, &mut rf, 120, 200, |_| Requests { ptt: true, ..cwx(false, false) });
+    assert_eq!(rf.log, ["key"], "no element");
+    drive(&mut k, &mut tx, &mut rf, 200, 250, |_| ptt(false));
+    assert_eq!(k.keyed(), None);
+    // CW selected now (unkeyed: applies at once); a new PTT transmission, no paddle.
+    k.on_duc_specific(&duc(CW | IAMBIC, 20, 0));
+    drive(&mut k, &mut tx, &mut rf, 250, 600, |_| Requests { ptt: true, ..cwx(false, false) });
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    assert!(!rf.log.contains(&"on"), "the earlier edge is not latched: {:?}", rf.log);
+    // A new rise forms RF.
+    drive(&mut k, &mut tx, &mut rf, 600, 700, |_| Requests { ptt: true, ..cwx(true, false) });
+    assert!(rf.log.contains(&"on"), "{:?}", rf.log);
+}
+
+#[test]
+fn cw_speed_clamped_counts_each_clamped_packet_keyed_or_not_t_b10_43() {
+    // T-B10-43 (6) (B10.6; GET_STATS cw_speed_clamped): +1 per DUC-specific packet whose speed
+    // was clamped (70 used as 60), none for a speed in range; a packet deferred while keyed
+    // counts at its arrival.
+    let (mut tx, mut k, mut rf) = path();
+    for (n, wpm) in [(1, 70u8), (2, 70), (2, 60), (2, 20), (3, 255)] {
+        k.on_duc_specific(&duc(IAMBIC, wpm, 0));
+        assert_eq!(k.cw_speed_clamped, n, "after {wpm} wpm");
+    }
+    k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+    k.on_duc_specific(&duc(IAMBIC, 70, 0));
+    assert_eq!(k.cw_speed_clamped, 4, "keyed: deferred, counted");
+}
+
+#[test]
+fn under_cwx_the_drive_is_capped_at_l_and_reduce_lowers_it_with_byte_345_unchanged_t_b10_48() {
+    // T-B10-48 (0085, 0086 point 4): the keyer's transmission takes the one drive path: at the
+    // key the drive is capped at the drive P-PWR-1 maps to L; REDUCE lowers the drive in force;
+    // the host's byte 345 is not changed.
+    let map = crate::drive::DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+    let mut c = ctx();
+    c.limit_mw = 5_000;
+    c.class = Some(crate::limits::ModeClass::CwFm);
+    let (mut tx, mut k, mut rf) = path();
+    k.drive_map = Some(map);
+    k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+    k.on_high_priority(Requests { duc0: Some(word(7_030_000)), cwx: true, dot: true, drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Cwx));
+    let d = k.drive_in_force();
+    assert!(d < 255 && map.power_mw(d) <= 5_000, "CWX capped at L: {d}");
+    assert_eq!(k.host_drive, 255, "byte 345 unchanged");
+    // L of 100 W: the full drive; then REDUCE (forward-power row) lowers it, byte 345 unchanged.
+    let (mut tx, mut k, mut rf) = path();
+    k.drive_map = Some(map);
+    c.limit_mw = 100_000;
+    k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+    k.on_high_priority(Requests { duc0: Some(word(7_030_000)), cwx: true, dot: true, drive: Some(200), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+    assert_eq!((k.keyed(), k.drive_in_force()), (Some(Source::Cwx), 200));
+    k.fold_reduce(None, 1 << crate::limits::id::FWD_POWER);
+    assert_eq!(k.drive_in_force(), 175, "REDUCE lowers the keyer's drive");
+    assert_eq!(k.host_drive, 200, "byte 345 unchanged");
+}
+
+#[test]
+fn the_underrun_check_reads_no_class_ssb_am_and_cw_fm_alike_t_b10_24() {
+    // T-B10-24 (2) (B10.5): PTT with DUC I&Q unkeys on an underrun in every class.
+    for class in [crate::limits::ModeClass::Ssb, crate::limits::ModeClass::Am, crate::limits::ModeClass::CwFm] {
+        let c = KeyContext { class: Some(class), ..ctx() };
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(ptt(true), 0, &mut tx, &c, &mut rf);
+        assert!(!k.underrun(50, Some(0), 50, 500, &mut tx, &mut rf), "{class:?}");
+        assert!(k.underrun(51, Some(0), 50, 500, &mut tx, &mut rf), "{class:?}");
+        assert_eq!(reason(&k) & 0xFF, UnkeyReason::Underrun as u32, "{class:?}");
+    }
+}

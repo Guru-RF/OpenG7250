@@ -20,6 +20,31 @@ pub fn rf_off_word() -> u32 {
     unsafe { core::ptr::read_volatile(g7250_safety::emu_keys::RF_OFF_FAIL_ADDR as *const u32) }
 }
 
+/// Whether the stored set calibrates TX in this build, for the start log and after every
+/// calibration write (emu's trial of 20fd60e6: the start line's NOT_CALIBRATED comes from the
+/// factory state, before the stored set is read, and nothing said whether the set lifted it).
+/// The build holds the board values (0129 (a)); the unit values come only from a stored set,
+/// which the emulator bench writes with `SET_CALIBRATION`. Text under "emu-keys build:", which
+/// check-no-test-text.py keeps out of every other image; the caller adds the "TEST " marker (its
+/// literal is what the source check reads), and each line with it fits a log entry (72 bytes).
+pub fn tx_line(set: &[u8], out: impl FnOnce(core::fmt::Arguments)) {
+    match g7250_radio::calset::tx_first_missing(set) {
+        None => out(format_args!("emu-keys build: TX calibrated by the stored set")),
+        Some(id) => out(format_args!("emu-keys build: TX NOT_CALIBRATED, stored set lacks {id}")),
+    }
+}
+
+/// The emulator's identity as read now, once per start, so the log shows it before any key; the
+/// key path still reads it at every key (`BoardRf::key`; 0129 (a) item 2).
+pub fn identity_line(out: impl FnOnce(core::fmt::Arguments)) {
+    let w = identity_word();
+    if g7250_safety::emu_keys::may_key(w) {
+        out(format_args!("emu-keys build: identity {w:#010x} present"))
+    } else {
+        out(format_args!("emu-keys build: identity {w:#010x} absent, nothing keys"))
+    }
+}
+
 /// A key refused without the identity, not yet logged: the net task logs it (net.rs, its log
 /// ring), as the fault module's entries.
 static NOT_KEYED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -81,8 +106,14 @@ pub fn take_noops() -> u8 {
 /// StepQueue, host-tested).
 static STEPS: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::emu_keys::StepQueue>> =
     cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::emu_keys::StepQueue::new()));
-/// RF off has failed and not yet taken: its failed retries are not logged again.
-static RF_OFF_FAILING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// What the log takes of the RF off attempts (g7250_safety::emu_keys::RfOffNotes, host-tested):
+/// nothing for a failed retry, so a long RF-off failure keeps its entries in the ring.
+static RF_OFF_NOTES: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::emu_keys::RfOffNotes>> =
+    cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::emu_keys::RfOffNotes::new()));
+
+fn rf_off_logs_attempt() -> bool {
+    cortex_m::interrupt::free(|cs| RF_OFF_NOTES.borrow(cs).get().logs_attempt())
+}
 
 /// A step taken now.
 pub fn note_step(s: g7250_safety::emu_keys::Step) {
@@ -96,18 +127,30 @@ pub fn note_step(s: g7250_safety::emu_keys::Step) {
 
 /// The RF off step, taken now: logged unless a failed RF off is being retried.
 pub fn note_rf_off() {
-    if !RF_OFF_FAILING.load(core::sync::atomic::Ordering::Relaxed) {
+    if rf_off_logs_attempt() {
         note_step(g7250_safety::emu_keys::Step::RfOff);
+    }
+}
+
+/// RF off's FPGA no-op, taken now: logged as note_rf_off is (one line per pass with a retry
+/// pushed the burst's entries out of the ring on emu's rerun of T-A3-80).
+pub fn note_rf_off_noop() {
+    if rf_off_logs_attempt() {
+        note_noop(Noop::RfOff);
     }
 }
 
 /// RF off's result: its first failure is logged, a retry that takes logs rf-off.
 pub fn note_rf_off_result(took: bool) {
-    let failing = RF_OFF_FAILING.swap(!took, core::sync::atomic::Ordering::Relaxed);
-    match (took, failing) {
-        (false, false) => note_step(g7250_safety::emu_keys::Step::RfOffFailed),
-        (true, true) => note_step(g7250_safety::emu_keys::Step::RfOff),
-        _ => {}
+    let step = cortex_m::interrupt::free(|cs| {
+        let c = RF_OFF_NOTES.borrow(cs);
+        let mut n = c.get();
+        let s = n.result(took);
+        c.set(n);
+        s
+    });
+    if let Some(s) = step {
+        note_step(s);
     }
 }
 

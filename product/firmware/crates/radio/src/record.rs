@@ -6,8 +6,33 @@
 /// Registers in the record (`cap_length`, version 1.1).
 pub const LEN: usize = 0xCF;
 
+/// The 50 MHz maximum power P50, 0.1 W: the build's P-PWR-2 (its maximum power at 50 MHz, bytes
+/// 56 to 59, mW; 0079), from a value that decodes; 0 while the build holds none (a release: 0 W until P-PWR-2 is set by a
+/// spec change, 0079, 0128). The emulator keying build holds the simulated 90 W.
+const P50: u16 = p50_of(crate::calset::values::BUILD_P_PWR_2);
+
+/// P50 in 0.1 W of a build's P-PWR-2: only from a value that decodes as a whole
+/// (PPwr2::decode, const; fw-m2's N1 on a7fec969), as the other rows of the build's P-PWR-2; one
+/// that does not, or none, leaves 50 MHz at 0 W.
+const fn p50_of(v: Option<&[u8]>) -> u16 {
+    match v {
+        Some(v) => match crate::calset::PPwr2::decode(v) {
+            Ok(p) => {
+                let mw = p.max_50mhz_mw / 100;
+                if mw > u16::MAX as u32 { u16::MAX } else { mw as u16 }
+            }
+            Err(_) => 0,
+        },
+        None => 0,
+    }
+}
+/// The 50 MHz entry's AM field (0087 (a)): the AM carrier limit there, 25 W, or P50 / 4 if that
+/// is lower, so 100 % modulation stays within P50 PEP (90 W: 22.5 W); 0 with P50 at 0.
+const AM50: u16 = if P50 / 4 < 250 { P50 / 4 } else { 250 };
+
 /// Transmit ranges of region 0 (Table A3-0), in Hz, with the maximum powers in 0.1 W
-/// (SSB/CW/FM, AM). Range 10 (50 MHz): maximum power pending hardware (P-PWR-2), reported as 0.
+/// (SSB/CW/FM, AM). Range 10 (50 MHz): P50 of the build's P-PWR-2 and its AM field (0079,
+/// 0087), 0 while P-PWR-2 is pending.
 pub const TX_BANDS: [(u32, u32, u16, u16); 10] = [
     (1_800_000, 2_000_000, 1000, 250),
     (3_500_000, 3_900_000, 1000, 250),
@@ -18,7 +43,7 @@ pub const TX_BANDS: [(u32, u32, u16, u16); 10] = [
     (21_000_000, 21_450_000, 1000, 250),
     (24_890_000, 24_990_000, 1000, 250),
     (28_000_000, 29_700_000, 1000, 250),
-    (50_000_000, 54_000_000, 0, 0),
+    (50_000_000, 54_000_000, P50, AM50),
 ];
 
 /// What the record needs from the build and the radio.
@@ -86,6 +111,13 @@ pub fn max_tx_time_ms(config: &[u8]) -> u32 {
         Ok(c) => c.max_tx_time_ms.map_or(builtin, |v| v.min(builtin)),
         Err(_) => 0,
     }
+}
+
+/// C-3 tags 9 (S2 × 100) and 10 (T3, 0.1 °C) of the stored configuration (A1.6), for the
+/// persistent S2 and T3 (regmap set_persistent_s2_t3); none for a configuration that does not
+/// decode (its bands are closed at 0 W anyway, band_limits_mw).
+pub fn c3_s2_t3(config: &[u8]) -> (Option<u16>, Option<u16>) {
+    g7250_proto::mgmt::payload::Config::decode(config).map_or((None, None), |c| (c.swr_s2_x100, c.pa_temp_t3))
 }
 
 /// Record `tx` bit 4 (B4.8; A1.12 item 3): 1 exactly when TX is implemented and calibrated from
@@ -338,13 +370,39 @@ mod tests {
     }
 
     #[test]
+    fn unused_bits_the_calibration_block_and_the_version_1_1_words_t_b4_10_t_b4_12() {
+        // T-B4-10: unused bits and entries are 0. T-B4-12: cap_version 1.1, cap_length 207, mgmt
+        // 0x1C530001, regmap_version 1.0; status_fill and clock_ref from the record itself.
+        let r = rec();
+        assert_eq!((r[0x01], r[0x02], r[0x03], r[0x52]), (0x0001_0001, 207, 0x0001_0000, 0x1C53_0001));
+        assert_eq!(r[0x20] >> 5, 0, "tx bits 5-31");
+        assert_eq!(r[0x53] >> 7, 0, "streams bits 7-31");
+        assert_eq!(r[0x54], 100, "link: 100 Mbit/s, nothing else");
+        assert_eq!(r[0xB9], crate::telemetry::STATUS_FILL, "status_fill");
+        assert_eq!(r[0xBA], 0, "clock_ref");
+        assert!(r[0x59..0xB9].iter().all(|&v| v == 0), "the cal_power block with no set");
+        // fw-m2's R1: the words build does not write (the reserved words, the unused RX range
+        // entries 3-4, cal_supply_c with no set) are 0, and the unused bits of level, streams, atu
+        // and atu_range.
+        for i in [0x06, 0x07, 0x18, 0x19, 0x1A, 0x1B, 0x55, 0x56, 0x58] {
+            assert_eq!(r[i], 0, "word {i:#04x}");
+        }
+        assert_eq!(r[0x0B] & !0x11, 0, "level: bits 0 and 4 only");
+        assert_eq!(r[0x0C] >> 2, 0, "streams: bits 2-31");
+        assert_eq!(r[0x1D] >> 4, 0, "atu: bits 4-31");
+        assert_eq!(r[0x1E] >> 24, 0, "atu_range: bits 24-31");
+    }
+
+    #[test]
     fn bands_table_a3_0() {
         let r = rec();
         assert_eq!(r[0x21], 10);
         assert_eq!((r[0x22], r[0x23], r[0x24]), (1_800_000, 2_000_000, (1000 << 16) | 250));
         assert_eq!((r[0x22 + 27], r[0x23 + 27]), (50_000_000, 54_000_000));
-        // T-A1-28: while P-PWR-2 is pending the 50 MHz entry's power word is 0 (0079).
-        assert_eq!(r[0x24 + 27], 0);
+        // T-A1-28: while P-PWR-2 is pending the 50 MHz entry's power word is 0 (0079); with the
+        // build's P-PWR-2, P50 and its AM field (0087; the emulator keying build's 90 W: 900, 225).
+        let want = if cfg!(feature = "emu-keys") { (900 << 16) | 225 } else { 0 };
+        assert_eq!(r[0x24 + 27], want);
         // Unused band entries are 0.
         assert!(r[0x22 + 30..0x52].iter().all(|&v| v == 0));
     }
@@ -358,7 +416,38 @@ mod tests {
         let n = c.encode(&mut b).unwrap();
         let l = band_limits_mw(&b[..n]);
         assert_eq!((l[4], l[2]), (5_000, 100_000));
-        assert_eq!(l[9], 0, "50 MHz: 0 W built in");
+        assert_eq!(l[9], if cfg!(feature = "emu-keys") { 90_000 } else { 0 }, "50 MHz: P50 built in (0 W until P-PWR-2)");
         assert_eq!(band_limits_mw(&[0xFF; 3]), [0; TX_BANDS.len()], "no decode: 0 everywhere");
+    }
+
+    #[test]
+    fn the_50_mhz_entry_takes_p50_and_its_am_field_from_the_builds_p_pwr_2_0079_0087() {
+        let entry = TX_BANDS[9];
+        assert_eq!((entry.0, entry.1), (50_000_000, 54_000_000));
+        match crate::calset::values::BUILD_P_PWR_2 {
+            // The emulator keying build: the simulated P50 of 90 W; AM 22.5 W (P50 / 4 below 25 W).
+            Some(v) => {
+                let p = crate::calset::PPwr2::decode(v).unwrap();
+                assert_eq!(entry.2 as u32 * 100, p.max_50mhz_mw);
+                assert_eq!((entry.2, entry.3), (900, 225));
+            }
+            // A release: 0 W until P-PWR-2 (0079).
+            None => assert_eq!((entry.2, entry.3), (0, 0)),
+        }
+        // fw-m2's N1: only a value that decodes gives P50; a 60-byte value that does not (here
+        // all zero: S1 not above 1.0), or none, leaves 50 MHz at 0 W.
+        let mut good = [0u8; 60];
+        for (i, x) in [2_000u32, 3_000, 1_000, 50_000, 60_000, 70_000, 80_000, 5_000, 10_500, 11_730, 15_870, 50_000, 50_000, 25_000, 90_000].iter().enumerate() {
+            good[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
+        }
+        assert_eq!(p50_of(Some(&good)), 900);
+        let mut bad = good;
+        bad[0..4].copy_from_slice(&0u32.to_be_bytes());
+        assert!(crate::calset::PPwr2::decode(&bad).is_err());
+        assert_eq!((p50_of(Some(&bad)), p50_of(Some(&[0; 60])), p50_of(None)), (0, 0, 0));
+        // The AM rule on its own: 25 W, or P50 / 4 if lower.
+        for (p50, am) in [(0u16, 0u16), (400, 100), (900, 225), (1000, 250), (2000, 250)] {
+            assert_eq!(if p50 / 4 < 250 { p50 / 4 } else { 250 }, am, "{p50}");
+        }
     }
 }

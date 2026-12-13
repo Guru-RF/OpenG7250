@@ -475,3 +475,143 @@ fn a_flood_from_another_host_to_every_port_moves_the_session_watchdog_not_by_a_m
     assert_eq!(r.regs.keyed_timeout_ms, 500, "a non-owner's KEYED_TIMEOUT write changes nothing");
     assert_eq!((r.rf.keys, r.tx.state()), (0, ArmState::Disarmed), "a non-owner's arm never takes");
 }
+
+/// A complete calibration set (simulated values), so that the core arms and the key path keys.
+fn calibrated() -> g7250_safety::tx::Measured {
+    g7250_safety::tx::Measured {
+        bias_words: Some([0, 0, 0]),
+        drive_map: Some(()),
+        power_detector: Some(()),
+        swr_limits: Some(()),
+        temperature: Some(()),
+        supply: Some(()),
+        rf_off: Some(()),
+        tr_timing: Some(()),
+        underrun_ms: Some(50),
+        reset_ram_kept: Some(()),
+        atu: None,
+    }
+}
+
+impl Radio {
+    /// The lock open: a calibrated core, armed, PA enable set in the key path (General byte 58 as
+    /// the board gives it) and the bands open as at start.
+    fn armed() -> Self {
+        let mut r = Radio::new();
+        r.tx = TxCore::new(1, &calibrated());
+        let v = r.tx.token() ^ g7250_safety::tx::ARM_MAGIC;
+        let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+        assert_eq!(r.tx.write_tx_arm(v, &a, &mut r.rf), g7250_safety::tx::ArmOutcome::Armed);
+        r.key.set_closed_bands(0);
+        r.key.pa_enable(true, &mut r.tx, &mut r.rf);
+        r
+    }
+
+    /// One millisecond of the flood of the test above from host `x`: a short packet to each C&C
+    /// port, register writes, a management request and junk.
+    fn flood(&mut self, x: Addr, now: u64, identify: &[u8], n: &mut u8) {
+        self.cnc(x, CnC::General, &general(true)[..59], now);
+        self.cnc(x, CnC::DdcSpecific, &[0u8; 100], now);
+        self.cnc(x, CnC::DucSpecific, &[0u8; 59], now);
+        self.cnc(x, CnC::HighPriority, &hp(0, true, true, 1)[..10], now);
+        let token = self.tx.token();
+        self.registers(x, &[(addr::TX_ARM, token ^ g7250_safety::tx::ARM_MAGIC), (addr::FAULT_CLEAR, 1), (addr::KEYED_TIMEOUT, 2_000), (addr::CAP_REQUEST, 1)], now);
+        self.mgmt(x, identify, now, n);
+        self.mgmt(x, &[0xA5; 17], now, n);
+    }
+}
+
+fn identify_request() -> Vec<u8> {
+    let mut b = [0u8; 1000];
+    let len = mgmt::build_request(&mut b, 7, Command::Identify, &[], None).unwrap();
+    b[..len].to_vec()
+}
+
+#[test]
+fn under_a_flood_to_every_port_the_keyed_timeout_unkeys_on_time_with_the_lock_open_t_a3_13() {
+    // T-A3-13 (A3; B10.5): keyed by the owner's PTT with the lock open, the owner's last packet at
+    // 40 ms, another host flooding every port each millisecond: the keyed timeout (500 ms) unkeys
+    // at 541 ms, not later, with reason 2, and the arm stays.
+    let (o, x) = (HOSTS[0], HOSTS[1]);
+    let mut r = Radio::armed();
+    let mut n = 0u8;
+    let identify = identify_request();
+    r.cnc(o, CnC::General, &general(true), 0);
+    r.cnc(o, CnC::HighPriority, &hp(0, true, false, 0), 10);
+    for t in [20u64, 30, 40] {
+        r.cnc(o, CnC::HighPriority, &hp(0, true, true, 0), t);
+    }
+    assert_eq!(r.key.keyed(), Some(g7250_safety::tx::Source::Ptt), "the lock open: keyed");
+    let mut unkeyed_at = None;
+    for now in 41..=700u64 {
+        if r.session.running() {
+            r.flood(x, now, &identify, &mut n);
+        }
+        if let Some(e) = r.session.tick(now, r.regs.watchdog_effective(), true) {
+            r.events(&[e]);
+        }
+        r.key.tick(now, r.regs.keyed_timeout_ms, r.regs.tx_time_in_force(), &mut r.tx, &mut r.rf);
+        if unkeyed_at.is_none() && r.key.keyed().is_none() {
+            unkeyed_at = Some(now);
+        }
+    }
+    assert_eq!(unkeyed_at, Some(541), "500 ms after the last packet at 40 ms, not later");
+    assert_eq!(r.key.tx_state() >> 16 & 0xFF, 2, "unkey reason 2, keyed timeout");
+    assert_eq!((r.rf.keys, r.tx.state()), (1, ArmState::Armed), "one key; an unkey keeps the arm");
+    assert_eq!(r.regs.keyed_timeout_ms, 500, "the flood's KEYED_TIMEOUT write changed nothing");
+}
+
+#[test]
+fn under_a_flood_to_every_port_a_limit_unkeys_at_its_sample_with_the_lock_open_t_a3_13() {
+    // T-A3-13 (A3; Table A3-2): keyed by the owner's PTT (its packets every 10 ms), another host
+    // flooding every port each millisecond: the current row unkeys at the first sample above its
+    // maximum (300 ms), not later, with reason 4 and its id, and the arm stays.
+    use g7250_safety::limits::{id, Limits, Thresholds};
+    let (o, x) = (HOSTS[0], HOSTS[1]);
+    let mut r = Radio::armed();
+    r.key.limits = Limits::new(Thresholds { current_ma: Some(23_000), ..Thresholds::PENDING });
+    let mut n = 0u8;
+    let identify = identify_request();
+    r.cnc(o, CnC::General, &general(true), 0);
+    r.cnc(o, CnC::HighPriority, &hp(0, true, false, 0), 10);
+    r.cnc(o, CnC::HighPriority, &hp(0, true, true, 0), 20);
+    assert!(r.key.keyed().is_some());
+    for now in 21..=400u64 {
+        if now % 10 == 0 {
+            r.cnc(o, CnC::HighPriority, &hp(0, true, true, 0), now);
+        }
+        r.flood(x, now, &identify, &mut n);
+        r.key.tick(now, r.regs.keyed_timeout_ms, r.regs.tx_time_in_force(), &mut r.tx, &mut r.rf);
+        let ma = if now < 300 { 23_000 } else { 23_001 };
+        r.key.on_sample(Sample { now_ms: now, current_ma: Some(ma), ..Default::default() }, false, &mut r.tx, &mut r.rf);
+        assert_eq!(r.key.keyed().is_some(), now < 300, "{now} ms");
+    }
+    assert_eq!(r.key.tx_state() >> 16, (id::CURRENT as u32) << 8 | 4, "reason 4 with the current's id");
+    assert_eq!((r.rf.keys, r.tx.state()), (1, ArmState::Armed));
+}
+
+#[test]
+fn a_truncated_high_priority_packet_with_ptt_set_does_not_key_an_armed_radio_t_b11_02() {
+    // T-B11-02 (B11.3): with a calibrated core (a complete Measured, as the regmap tests build it;
+    // no new seam) armed and a board that keys when asked, a High Priority packet cut short with
+    // PTT set does not key; the same edge at full length does (the control).
+    let complete = calibrated();
+    let o = HOSTS[0];
+    let mut r = Radio::new();
+    r.tx = TxCore::new(1, &complete);
+    r.cnc(o, CnC::General, &general(true), 0);
+    r.cnc(o, CnC::HighPriority, &hp(0, true, false, 0), 1);
+    r.key.pa_enable(true, &mut r.tx, &mut r.rf);
+    let v = r.tx.token() ^ g7250_safety::tx::ARM_MAGIC;
+    let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+    assert_eq!(r.tx.write_tx_arm(v, &a, &mut r.rf), g7250_safety::tx::ArmOutcome::Armed);
+    r.key.arm_confirmed(10);
+    r.cnc(o, CnC::HighPriority, &hp(0, true, false, 0), 20);
+    // PTT set, the packet cut to 10 bytes: discarded whole, no key.
+    r.cnc(o, CnC::HighPriority, &hp(0, true, true, 0)[..10], 30);
+    assert!(r.key.keyed().is_none(), "a truncated packet does not key");
+    assert_eq!(r.tx.state(), ArmState::Armed, "and the arm stands");
+    // Control: the edge at full length keys.
+    r.cnc(o, CnC::HighPriority, &hp(0, true, true, 0), 40);
+    assert!(r.key.keyed().is_some(), "the full packet keys (the control)");
+}

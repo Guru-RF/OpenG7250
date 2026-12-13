@@ -72,4 +72,17 @@ mod tests {
             assert!(TABLE[i + 1..].iter().all(|o| o.port != TABLE[i].port), "one socket per port");
         }
     }
+
+    #[test]
+    fn the_socket_budget_is_7_for_p2_and_1_for_management_b2_3_l() {
+        // B2.3 "Socket budget": the CH394's 8 sockets, 7 for the P2 ports of Table B2-1 and the
+        // last for the management channel (7251). The board's PORTS and S7251 (p2.rs) are checked
+        // against this table when built, and its opens follow it.
+        assert_eq!(TABLE.len(), 8, "the chip's 8 sockets, all in use");
+        let p2 = [1024u16, 1025, 1026, 1027, 1029, 1035, 7250];
+        for (i, port) in p2.into_iter().enumerate() {
+            assert_eq!(TABLE[i].port, port, "socket {i}: P2");
+        }
+        assert_eq!(TABLE[7].port, 7251, "socket 7: management");
+    }
 }

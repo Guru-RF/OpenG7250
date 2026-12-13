@@ -262,6 +262,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hundred_discoveries_a_second_from_one_source_get_at_most_ten_replies_in_any_second_t_b3_31() {
+        // T-B3-31 (B11.14): the discovery limiter as net.rs builds it (10 per source, 50 in
+        // total): 100 discoveries per second from one source for three seconds; in every window of
+        // 1000 ms at most 10 are answered, and every other one is counted.
+        let mut r: RateLimit<16> = RateLimit::new(10, 50);
+        let a = [192, 168, 1, 5];
+        let answered: Vec<u64> = (0..300u64).map(|k| 10 * k).filter(|&t| r.allow(a, 50000, t)).collect();
+        for &t0 in &answered {
+            assert!(answered.iter().filter(|&&t| t >= t0 && t < t0 + 1000).count() <= 10, "window from {t0}");
+        }
+        assert_eq!(answered.len(), 30, "10 in each of the three seconds");
+        assert_eq!(r.dropped as usize, 300 - answered.len(), "the excess counted");
+    }
+
+    #[test]
     fn ten_per_source_fifty_total() {
         let mut r: RateLimit<16> = RateLimit::new(10, 50);
         let a = [10, 0, 0, 1];

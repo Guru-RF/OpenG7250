@@ -38,6 +38,10 @@ fn watchdog_serviced(now_ms: u64) -> bool {
 pub fn trial_pending() -> bool {
     TRIAL_PENDING.load(Ordering::Relaxed)
 }
+/// The trial's state as g7250_update::trial judges it (B2.3-ae: its confirmation and its limit).
+pub fn trial_state() -> trial::TrialState {
+    trial::TrialState::new(trial_pending())
+}
 /// The criterion of 0044 at `now_ms`, checked from the main loop, which runs from
 /// `network_up_ms` on (CH394 initialised, management socket open).
 pub fn may_confirm(now_ms: u64, network_up_ms: u64) -> bool {
@@ -99,18 +103,26 @@ impl BoardUpdate {
         self.other_failed = c.err().map(|e| e.word());
     }
 
-    /// The trial's self-confirmation (U-6). Returns true when the record was written.
-    pub fn confirm(&mut self, store: Option<&mut NvStore>) -> bool {
+    /// The trial's self-confirmation (U-6) at `now_ms`, the network up since `network_up_ms`:
+    /// the boot record written through trial::TrialState::try_confirm, so a write that started
+    /// before the 60 s counts however long it takes, and none starts at or after them (B2.3
+    /// "time over flash work"; B2.3-ae). Returns true when the record was written.
+    ///
+    /// That rests on this write and main.rs trial_limit running on the same thread-mode executor
+    /// (the net task and the main task, spawned on main's executor): trial_limit cannot run while
+    /// the write is under way. Moving either to SAFETY_EXECUTOR, or an await inside the write,
+    /// would break it (fw-m2's N1).
+    pub fn confirm(&mut self, store: Option<&mut NvStore>, now_ms: u64, network_up_ms: u64) -> bool {
         let Some(s) = store else { return false };
-        match boot::confirm(s, self.run.slot) {
-            Ok(_) => {
-                TRIAL_PENDING.store(false, Ordering::Relaxed);
-                self.run.trial = false;
-                self.state = UpdateState::Normal;
-                true
-            }
-            Err(_) => false,
+        let slot = self.run.slot;
+        let mut t = trial_state();
+        if !t.try_confirm(now_ms, network_up_ms, || boot::confirm(s, slot).is_ok()) {
+            return false;
         }
+        TRIAL_PENDING.store(t.pending(), Ordering::Relaxed);
+        self.run.trial = false;
+        self.state = UpdateState::Normal;
+        true
     }
 }
 

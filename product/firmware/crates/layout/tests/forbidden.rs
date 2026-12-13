@@ -254,6 +254,123 @@ fn pc2_pa8_pc8_and_ph13_stay_at_their_reset_state_and_fpga_command_0x0b_is_never
 }
 
 #[test]
+fn only_the_session_start_the_first_general_and_the_catch_up_touch_the_unasked_record_t_b4_07() {
+    // T-B4-07 (B4.4 item 2): the unasked record goes once per session, also when the host's
+    // CAP_REQUEST was answered less than 1 s before the start: the CAP_REQUEST answer (regport's
+    // route and send_regs) never touches the unasked record's limiter, whose spacing counts only
+    // its own records. In p2.rs the unasked record is reached only by these calls (the session
+    // start, the first General's mark, the per-tick parts, the catch-up and the pending check).
+    let p2 = board_code("app/src/p2.rs");
+    let mut calls: Vec<String> = p2
+        .match_indices("self.unasked.")
+        .map(|(i, _)| p2[i + "self.unasked.".len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect())
+        .collect();
+    calls.sort();
+    calls.dedup();
+    assert_eq!(calls, ["catch_up", "mark_due", "pending", "session_started", "tick"], "the unasked record's callers");
+    // fw-m2's U1: the call sites, not only the names. session_started once, in the Started arm;
+    // mark_due twice: behind the start's General check and in the first-General block; none in
+    // the register (7250) path, where a CAP_REQUEST is answered.
+    assert_eq!(p2.matches("self.unasked.session_started();").count(), 1);
+    assert_eq!(p2.matches("self.unasked.mark_due();").count(), 2);
+    // From the arm's own brace (the pattern's braces come first).
+    let arm = "Event::Started{owner,restart,takeover,same_host}=>{";
+    let started = block_at(&p2, p2.find(arm).expect("the Started arm") + arm.len() - 1);
+    assert!(started.contains("self.unasked.session_started();"), "session_started in the Started arm");
+    assert!(started.contains("ifself.session.general.is_some(){self.unasked.mark_due();}"), "mark_due behind the start's General check");
+    let first_general = block_at(&p2, p2.find("iffirst_general&&letSome(g)=self.session.general{").expect("the first-General block"));
+    assert!(first_general.contains("self.unasked.mark_due();"), "mark_due in the first-General block");
+    assert!(!fn_body(&p2, "pubfnregister_packet(").contains("unasked"), "none in the 7250 register path");
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("unasked") && path.contains("board/") {
+            assert!(path.ends_with("board/app/src/p2.rs"), "{} names the unasked record: {code}", f.display());
+        }
+    }
+}
+
+#[test]
+fn a_short_duc_iq_packet_is_discarded_before_the_old_owner_notice_and_the_gap_counter_b11_3_t_b11_01() {
+    // B11.3 (T-B11-01): a port-1029 packet shorter than Table B11-1 is discarded whole with no
+    // effect. In p2.rs duc_iq the length check comes after the subnet check (B11.15) and before the
+    // old-owner notice, the gap counter and the FIFO, and it counts the discard and returns.
+    let p2 = board_code("app/src/p2.rs");
+    let body = fn_body(&p2, "pubfnduc_iq(");
+    let subnet = body.find("if!self.subnet.admit(g7250_radio::session::SUBNET_1029,from){").expect("the subnet check");
+    let short = body.find("ifp.len()<g7250_radio::duc_fifo::PACKET_LEN{self.duc_iq_ignored+=1;return;}").expect("the length check, counted, returning");
+    // The FIFO call as fw/v2-m3 has it (the packet's power for A3.4c goes with it); one push.
+    for later in ["self.old_owner_packet(", "self.gaps_1029.on(", "duc(|f|f.push_with(p,now,power))"] {
+        let at = body.find(later).unwrap_or_else(|| panic!("{later} in duc_iq"));
+        assert!(subnet < short && short < at, "the length check before {later}");
+    }
+    assert_eq!(body.matches("duc(|f|f.push").count(), 1, "one FIFO push in duc_iq");
+}
+
+#[test]
+fn port_1024_s_discovery_path_admits_no_one_by_subnet_b11_15_t_b11_12() {
+    // B11.15 (T-B11-12, fw-m2's V1 on 7be5e861): the subnet filter is for the P2 data ports, not
+    // for discovery; a discovery from outside the subnet is answered. discovery::on_1024 decides
+    // with no subnet (proto discovery.rs test); here, the board's non-General arm of the 1024
+    // receive (net.rs) makes no subnet check of its own before it acts.
+    let net = board_code("app/src/net.rs");
+    let recv = net.find("matchchip.udp_recv(SOCK_DISCOVERY,&mutrx){").expect("the 1024 receive");
+    assert_eq!(net.matches("udp_recv(SOCK_DISCOVERY,").count(), 1, "one 1024 receive");
+    let m = block_at(&net, recv);
+    let arm = m.find("Ok(Some(d))=>{").expect("the non-General arm");
+    let body = block_at(m, arm);
+    assert!(body.contains("discovery::on_1024(&rx[..d.len],(d.src_ip,d.src_port),mac,&cfg)"), "the decision");
+    for f in ["subnet.admit", "SUBNET_", "p2.subnet", "OwnSubnet", ".outside", "own_subnet"] {
+        assert!(!body.contains(f), "no subnet check on the 1024 path: {f}");
+    }
+}
+
+#[test]
+fn p2_s_session_events_stay_as_regport_s_test_rig_restates_them_t_a2_14() {
+    // fw-m2's T1 on 3337d2d9: regport's Radio::cnc restates p2.rs's session-event handling for
+    // T-A2-14 (A3.6a). Here, the board keeps it: every end goes through regmap::end_session with
+    // Stop as RUN_CLEARED and Takeover as EndDrop::Takeover; every start takes PA enable from the
+    // session's General packet and then the kept DUC settings.
+    let p2 = board_code("app/src/p2.rs");
+    let body = fn_body(&p2, "fnevents_inner(");
+    // From the arm's "=>{", not the pattern's own brace.
+    let arm = |pat: &str| block_at(body, body.find(pat).unwrap_or_else(|| panic!("{pat}")) + pat.len() - 1);
+    let ended = arm("Event::Ended{owner,reason}=>{");
+    for want in [
+        "EndReason::Stop=>EndDrop::Reason(DropReason::RunCleared),",
+        "EndReason::Watchdog=>EndDrop::Reason(DropReason::Watchdog),",
+        "EndReason::Takeover=>EndDrop::Takeover,",
+        "EndReason::LinkDown=>EndDrop::Reason(DropReason::LinkDown),",
+        "regmap::end_session(&mutself.regs,&mutself.tx,&mutself.key,drop,&mutrf);",
+    ] {
+        assert!(ended.contains(want), "the end arm: {want}");
+    }
+    let started = arm("Event::Started{owner,restart,takeover,same_host}=>{");
+    let pa = started.find("letpa=self.session.general.is_some_and(|g|g.pa_enable);self.key.pa_enable(pa,&mutself.tx,&mutrf);").expect("PA enable from General");
+    let duc = started.find("ifletSome((d,clamped))=self.session.duc_setup.take(){self.key.set_duc(d,clamped);").expect("the kept DUC settings");
+    assert!(pa < duc, "PA enable, then the DUC settings");
+}
+
+#[test]
+fn a_tx_mode_class_change_unkeys_before_the_tx_state_push_and_the_answer_t_b10_27() {
+    // T-B10-27 (A3.9c; Table B8-2 TX_MODE_CLASS; fw-m2's T1 on c766741a): p2.rs register_packet
+    // reads the class before the register map handles the packet, calls the key path's
+    // mode_class_changed only when the class reads otherwise afterwards (the value in force is
+    // a no-op), and does so before it queues TX_STATE (reason 10) and before it routes the
+    // answer that carries the new class: the unkey precedes the new class in force (no RF runs
+    // under it). On the wire the TX_STATE change goes in the event batch (B9.4, at most one per
+    // 1 ms) and so follows the answer by up to 1 ms.
+    let p2 = board_code("app/src/p2.rs");
+    let body = fn_body(&p2, "pubfnregister_packet(");
+    let read = body.find("letclass=self.regs.tx_mode_class;").expect("the class read before");
+    let dispatch = body.find("d.receive(from,p,now,").expect("the register map");
+    let call = body.find("ifself.regs.tx_mode_class!=class{self.key.mode_class_changed(&mutself.tx,&mutrf);}").expect("the compare and the call");
+    let push = body.find("self.sync_tx_state(chip,now);").expect("TX_STATE queued");
+    let answer = body.find("g7250_radio::regport::route(").expect("the answer's route");
+    assert!(read < dispatch && dispatch < call && call < push && push < answer, "read, map, unkey, TX_STATE queued, answer");
+    assert_eq!(body.matches("mode_class_changed(").count(), 1, "one call, under the compare");
+}
+
+#[test]
 fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     // docs/tx-lock-audit.md: the RF control pins of [HIS] HIS 85 (ports A, C, D, F, G, H and
     // B14) are written only by board/common/src/safe.rs, at their safe-state levels; the RF
@@ -830,6 +947,53 @@ fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1
     assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
 }
 
+/// A1.9 steps 2-5 on the board (fw-m2's G1, G2, B1 and T1 on 18f98451; spec 976e69e1): a
+/// commanded reset accepted while RF is not gone holds its reply before the reply's send and takes
+/// the reset out of `after`; the wait runs a pass every ms; at RF gone the held reply goes out,
+/// then 20 ms, then RF gone is judged again right before the reset (a key started meanwhile is
+/// unkeyed and waited for); a refusal ends the reset; RF gone counts the key run and both keyed
+/// states; arms get MAINTENANCE while a reset is under way.
+#[test]
+fn a_commanded_reset_holds_its_reply_until_rf_gone_and_judges_it_again_before_the_reset_t_a1_29() {
+    let gone = "crate::rf_gone_for_reset(p2.key.keyed().is_some()||p2.tx.keyed().is_some())";
+    let net = board_code("app/src/net.rs");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    // The hold, in the request block, before the one reply send.
+    let handle = run.find("server.handle((d.src_ip,d.src_port)").expect("the request block");
+    let flag = handle + run[handle..].find("p2.reset_under_way=server.reset_under_way();").expect("the reset flag after a request");
+    let cond = run.find(&format!("&&!{gone}{{server.hold_reset_reply((d.src_ip,d.src_port));")).expect("the hold, on RF not gone");
+    let hold = block_at(run, cond);
+    for step in ["reset_wait=Some((r,Instant::now().as_millis(),false));", "reply=None;", "after.retain(|l|!matches!(l,Later::Reset(_)));"] {
+        assert!(hold.contains(step), "the hold block: {step}");
+    }
+    let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
+    assert!(handle < flag && flag < cond && cond < reply, "request, flag, hold, then the reply send");
+    // The wait, judged at each pass.
+    let at = run.find("ifletSome((reason,since,replied))=reset_wait").expect("the wait");
+    let wait = block_at(run, at);
+    let release = wait.find("server.release_reset_reply(&mutmtx)").expect("the held reply released");
+    let settle = wait.find("Timer::after_millis(20).await;").expect("20 ms for the reply");
+    let again = wait.find(&format!("if{gone}{{crate::safe_reset(mgmt,reason);}}")).expect("RF gone judged again right before the reset");
+    let rewait = wait.find("p2.disarm_for_maintenance(&mutchip,now);").expect("a key started meanwhile unkeyed");
+    let anew = wait.find("reset_wait=Some((reason,now,true));").expect("waited for anew, the reply out");
+    assert!(release < settle && settle < again && again < rewait && rewait < anew, "release, 20 ms, judge again, else unkey and wait");
+    let refuse = wait.find("letrefused=server.refuse_reset(now,&mutmtx);p2.reset_under_way=server.reset_under_way();").expect("a refusal ends the reset and the arm block");
+    assert!(wait[refuse..].contains("ifletSome((to,n))=refused{"), "the 59 sent only when a reply was held");
+    assert!(run.contains("letdue=ifreset_wait.is_some(){due.min(now+1)}else{due};"), "a pass every ms while waiting");
+    assert_eq!(run.matches("crate::safe_reset(mgmt,reason);").count(), 2, "the wait and the unheld reset of `after` only");
+    // RF gone counts the unkey run, the RF off owed, the key run and both keyed states.
+    let main = board_code("app/src/main.rs");
+    let f = fn_body(&main, "pubfnrf_gone_for_reset(keyed:bool)");
+    for part in ["unkey_run(|u|(u.pending(),u.rf_off_owed()))", "KEY_RUN.borrow(cs).get().pending()", "g7250_radio::mgmt::rf_gone_for_reset(pending,owed,key_run,keyed)"] {
+        assert!(f.contains(part), "rf_gone_for_reset: {part}");
+    }
+    assert_eq!(net.matches("crate::rf_gone_for_reset(").count(), net.matches(gone).count() + 1, "every call passes both keyed states (one through `keyed`)");
+    assert!(run.contains("letkeyed=p2.key.keyed().is_some()||p2.tx.keyed().is_some();"));
+    // Arms get MAINTENANCE while a reset is under way (spec 976e69e1).
+    let p2 = board_code("app/src/p2.rs");
+    assert!(fn_body(&p2, "fnarm_ctx(").contains("maintenance:g7250_radio::mgmt::arm_maintenance(self.update_in_progress,self.trial,self.reset_under_way),"));
+}
+
 /// T-A1-30: a C-3 change while armed and keyed unkeys and drops the arm, applies the limit and
 /// then replies: the key path and the persistent limit registers get the new configuration
 /// before the management reply's send.
@@ -1386,11 +1550,11 @@ fn one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2() {
     }
     assert_eq!(config_writes, 1, "one 0x01 write, rx.rs's");
     let rx: String = std::fs::read_to_string(firmware_root().join("board/app/src/rx.rs")).unwrap().split_whitespace().collect();
-    assert!(rx.contains("CONFIG.lock(|c|{letmutb=c.get();letSome(f)=b.receive(self.permit,self.cal,w.ksps,w.word)else{returnfalse};letok=write_config(self.permit,&f);ifok{c.set(b);}ok})"), "rx.rs's frame comes from the builder, which takes it only once written (K2)");
+    assert!(rx.contains("CONFIG.lock(|c|{letmutb=c.get();letSome(f)=b.receive(self.permit,self.cal,w.ksps,w.word)else{returnfalse};letok=write_config(self.permit,&f);ifok{b.off_written();c.set(b);}ok})"), "rx.rs's frame comes from the builder, which takes it only once written (K2); on the bus while RF off is owed it is the RF off (F1)");
     // I2's second rule: a key step's 0x01 write goes through the builder too, with the DDC0
     // reader paused around it (keyseq::write_key_frame, host-tested), and needs the bus permit.
     assert!(rx.contains("pubfnkey_frame(tx_on:bool)->bool{letSome(permit)=g7250_safety::fpga_gate::permit()else{returnfalse};"), "key_frame needs the permit");
-    assert!(rx.contains("letok=g7250_safety::keyseq::write_key_frame(&mutKeyBus{permit:&permit},frame);ifok{c.set(b);}ok})"), "key_frame writes with the reader paused, and the builder takes the change only once written (K2)");
+    assert!(rx.contains("letok=g7250_safety::keyseq::write_key_frame(&mutKeyBus{permit:&permit},frame);ifok{b.off_written();}ifok||!tx_on{c.set(b);}ok})"), "key_frame writes with the reader paused; a key's change is taken only once written (K2), RF off's owed state always, so no later frame carries the bits again (F1)");
     assert_eq!(rx.matches("write_config(").count(), 3, "one definition, the receive write and the key step's write");
     let frame: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/rx_frame.rs")).unwrap().split_whitespace().collect();
     assert!(frame.contains("pub(crate)fnconfig_frame("), "config_frame stays crate-private");
@@ -1756,7 +1920,7 @@ fn the_emu_keys_step_log_is_never_compiled_into_a_release_or_measurement_build_t
     let lines: Vec<&str> = safety.lines().collect();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim_start();
-        if ["pub enum Step", "pub struct StepQueue", "impl Step", "impl StepQueue", "impl Default for StepQueue", "pub enum Logged", "pub const STEP_QUEUE_LEN"].iter().any(|k| t.starts_with(k)) {
+        if ["pub enum Step", "pub struct StepQueue", "impl Step", "impl StepQueue", "impl Default for StepQueue", "pub enum Logged", "pub const STEP_QUEUE_LEN", "pub struct RfOffNotes", "impl RfOffNotes"].iter().any(|k| t.starts_with(k)) {
             let above: Vec<&str> = lines[..i].iter().rev().take(4).copied().collect();
             assert!(above.iter().any(|a| a.trim() == "#[cfg(any(test, feature = \"emu-keys\"))]"), "emu_keys.rs line {}: {t} is not behind the emu-keys cfg", i + 1);
         }
@@ -1766,7 +1930,7 @@ fn the_emu_keys_step_log_is_never_compiled_into_a_release_or_measurement_build_t
         let lines: Vec<&str> = src.lines().collect();
         for (i, l) in lines.iter().enumerate() {
             let code = l.split("//").next().unwrap();
-            if ["note_step(", "note_rf_off(", "note_rf_off_result(", "drain_steps("].iter().any(|k| code.contains(k)) {
+            if ["note_step(", "note_rf_off(", "note_rf_off_noop(", "note_rf_off_result(", "drain_steps("].iter().any(|k| code.contains(k)) {
                 let above: Vec<&str> = lines[..i].iter().rev().take(6).copied().collect();
                 assert!(above.iter().any(|a| a.trim() == "#[cfg(feature = \"emu-keys\")]"), "{f} line {}: the step log is not behind the emu-keys cfg: {}", i + 1, l.trim());
             }
@@ -1794,22 +1958,31 @@ fn the_emulator_image_folder_has_its_own_emu_sums_file_never_the_releases_name_b
     let build = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
     let code: Vec<&str> = build.lines().map(shell_code).collect();
     assert!(code.iter().any(|l| l.contains("(cd \"$eout\" && shasum -a 256 ") && l.trim_end().ends_with("> EMU-SHA256SUMS)")), "out-emu-keys/ writes EMU-SHA256SUMS");
-    // Every line that names the folder, by its variable or its name (fw's N2 on 20fd60e6).
+    // Every line that names the folder, by its variable or its name (fw's N2 on 20fd60e6), with
+    // fw-m4's form (fw-m2's S1 on b106127d): EMU-SHA256SUMS taken out, no SHA256SUMS may be left,
+    // whatever the redirect, path or tee; and no bare cd into the folder on its own line, after
+    // which a later line's plain name would write there (S2).
     for l in &code {
         if l.contains("$eout") || l.contains("out-emu-keys") {
-            assert!(!l.contains("> SHA256SUMS") && !l.contains("$eout/SHA256SUMS"), "out-emu-keys/ names a sums file as the release's: {l}");
+            assert!(!l.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS"), "out-emu-keys/ names a sums file as the release's: {l}");
+            assert!(!l.trim_start().starts_with("cd "), "a bare cd into out-emu-keys/: {l}");
         }
     }
 }
 
 /// A shell line without its comment: cut at a '#' at the line's start or after whitespace only, so
-/// a '#' inside code (sed 's#a#b#', ${#var}) does not end the line (fw's N1 on 20fd60e6). For
-/// build.sh's guards; fw-m4's out-emu-ddc0/ guard can use the same.
+/// a '#' inside code (sed 's#a#b#', ${#var}) does not end the line (fw's N1 on 20fd60e6), and never
+/// inside single or double quotes (fw-m2's S3 on b106127d). For build.sh's guards; fw-m4's
+/// out-emu-ddc0/ guard takes the same at its merge.
 fn shell_code(l: &str) -> &str {
     let b = l.as_bytes();
+    let (mut single, mut double) = (false, false);
     for (i, c) in b.iter().enumerate() {
-        if *c == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()) {
-            return &l[..i];
+        match *c {
+            b'\'' if !double => single = !single,
+            b'"' if !single && (i == 0 || b[i - 1] != b'\\') => double = !double,
+            b'#' if !single && !double && (i == 0 || b[i - 1].is_ascii_whitespace()) => return &l[..i],
+            _ => {}
         }
     }
     l
@@ -1822,6 +1995,345 @@ fn shell_code_cuts_a_comment_only_where_the_shell_starts_one() {
     assert_eq!(shell_code("sed 's#a#b#' x"), "sed 's#a#b#' x");
     assert_eq!(shell_code("n=${#var} # c"), "n=${#var} ");
     assert_eq!(shell_code("plain"), "plain");
+    // Inside quotes a hash is not a comment (S3).
+    assert_eq!(shell_code("echo \"a # b\" # c"), "echo \"a # b\" ");
+    assert_eq!(shell_code("echo 'a # b' x"), "echo 'a # b' x");
+    assert_eq!(shell_code("echo \"it's # in\" # out"), "echo \"it's # in\" ");
+    assert_eq!(shell_code("echo \"a \\\" # still in\" # out"), "echo \"a \\\" # still in\" ");
+}
+
+#[test]
+fn the_sums_guard_refuses_every_form_of_writing_the_releases_name_into_out_emu_keys_s1_s2() {
+    // fw-m2's S1 and S2 on b106127d: the form above refuses these lines, each naming the folder.
+    let bad = [
+        "  shasum -a 256 x > \"$eout/SHA256SUMS\"",
+        "  shasum -a 256 x >\"$eout\"/SHA256SUMS",
+        "  (cd \"$eout\" && shasum -a 256 x > ./SHA256SUMS)",
+        "  shasum -a 256 x | tee \"$here/out-emu-keys/SHA256SUMS\"",
+        "  cd \"$eout\"",
+        "cd out-emu-keys",
+    ];
+    for l in bad {
+        let c = shell_code(l);
+        let refused = c.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS") || c.trim_start().starts_with("cd ");
+        assert!(refused, "not refused: {l}");
+    }
+    let good = "  (cd \"$eout\" && shasum -a 256 BUILD.txt > EMU-SHA256SUMS)";
+    assert!(!shell_code(good).replace("EMU-SHA256SUMS", "").contains("SHA256SUMS") && !shell_code(good).trim_start().starts_with("cd "));
+}
+
+#[test]
+fn spi1_and_spi2_come_up_only_after_the_kernel_clock_mux_reads_as_set_23df38ce_trial() {
+    // emu's trial of 23df38ce: the first SPI1 transfer (chain A's relay frame at the first PTT
+    // edge) panicked in the embassy driver's bring-up, which reads RCC's SPI123SEL (and PERSEL
+    // behind it) back and panics on a clock that is not running. Each owner checks the mux first
+    // (main.rs spi123_clock_ok: SPI123SEL per_ck, PERSEL HSI, as clock_config sets them) and
+    // refuses its first transfer otherwise, before any bring-up. Code only, comments cut
+    // (board_code), the check inside the function that brings SPI up (fw-m2's G1 on a0558f5b).
+    let main = board_code("app/src/main.rs");
+    let ok = fn_body(&main, "pub(crate)fnspi123_clock_ok()");
+    assert!(ok.contains("letok=sel==pac::rcc::vals::Saisel::PER&&per==pac::rcc::vals::Persel::HSI;"), "spi123_clock_ok checks both muxes");
+    assert!(fn_body(&main, "fnclock_config()").contains("c.rcc.mux.persel=mux::Persel::HSI;c.rcc.mux.spi123sel=mux::Saisel::PER;"), "clock_config sets what spi123_clock_ok checks");
+    const CHECK: &str = "ifmatches!(&*s,State::Kept(_))&&!crate::spi123_clock_ok(){returnfalse;}";
+    for (f, func) in [("app/src/spi1.rs", "pubfnshift_then("), ("app/src/pa_dac.rs", "fnwrite_word(")] {
+        let code = board_code(f);
+        assert_eq!(code.matches("Spi::new").count(), 1, "{f}: one bring-up, of any Spi::new form");
+        assert_eq!(code.matches("spi123_clock_ok()").count(), 1, "{f}: one check");
+        let body = fn_body(&code, func);
+        let check = body.find(CHECK).unwrap_or_else(|| panic!("{f}: no clock mux check in {func}"));
+        let up = body.find("Spi::new").unwrap_or_else(|| panic!("{f}: the bring-up is not in {func}"));
+        assert!(check < up, "{f}: the check comes before the bring-up");
+    }
+    // fw-m2's R1 on a0558f5b: RF_PATH_TEST's start gives PA11 its edge only after chain A's 0x00
+    // was shifted out; refused, no edge and no outputs.
+    let rf = board_code("app/src/rf_path.rs");
+    let new = fn_body(&rf, "pubfnnew()->Option<Self>");
+    assert!(new.starts_with("{if!crate::spi1::shift_then(0x00,||{}){returnNone;}safe::rf_path_chain_a_latch(true);"), "{new}");
+}
+
+#[test]
+fn the_crest_factors_per_sample_work_runs_outside_the_duc_fifos_critical_section_a3_4c_b11_7() {
+    // A3.4c's crest factor over every DUC sample (coordinator, on e0042a37): the per-sample power
+    // is taken when a packet arrives, before the FIFO's lock (interrupts enabled, so DRDY is not
+    // held off, B11.7); the FIFO's consume_into only adds each packet's stored max and sum.
+    let fifo = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/duc_fifo.rs")).unwrap());
+    let consume = fn_body(&fifo, "pubfnconsume_into(");
+    // The last non-zero sample comes from the packet's power too (fw-m2's C1-a): no scan.
+    for w in ["iq_power", "packet_power", "as_chunks", ".chunks(", "rposition"] {
+        assert!(!consume.contains(w), "consume_into works per sample: {w}");
+    }
+    let p2 = board_code("app/src/p2.rs");
+    assert!(p2.contains("letpower=g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));let_=duc(|f|f.push_with(p,now,power));"), "the board takes the power before the lock");
+    assert!(!p2.contains("f.push(p"), "no push that would take it inside the lock");
+    // fw-m2's C1-b: the window (fwd, its 100-bin walk) under a thread-mode lock, never a critical
+    // section, and walked only while keyed.
+    let tel = board_code("app/src/telemetry.rs");
+    assert!(tel.contains("staticFWD_WIN:embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex,"), "FWD_WIN behind a thread-mode lock");
+    let get = fn_body(&tel, "pubfnfwd_window<R>(");
+    assert!(get.contains("FWD_WIN.lock(") && !get.contains("free("), "{get}");
+    assert!(fn_body(&tel, "pubfnlimits_step(").contains("ifkeyed{w.window(now)}else{None}"), "the walk only while keyed");
+    // fw-m2's K1: the keyed edge before the reading and the window, in the same step.
+    let step = fn_body(&tel, "pubfnlimits_step(");
+    let (edge, walk) = (step.find("w.track_key(keyed,now);").expect("the edge in limits_step"), step.find("w.window(now)").unwrap());
+    assert!(edge < walk, "the edge before the window");
+}
+
+#[test]
+fn every_session_end_of_the_board_empties_the_duc_fifo_right_after_the_shared_end_t_a3_06() {
+    // T-A3-06 (A3.6 after every session end; B10.7: the DUC FIFO emptied at every session end and
+    // takeover; duc_fifo.rs a_session_end_empties_the_fifo_unkeyed_keyed_or_cw_keyed_t_a3_06):
+    // p2.rs ends a session by regmap::end_session in three places (the Ended event, which
+    // takeovers, watchdog ends, stops and link loss take; the update's start; an address change),
+    // and each of them calls duc(|f|f.unkey()) in the same block.
+    let p2 = board_code("app/src/p2.rs");
+    assert_eq!(p2.matches("regmap::end_session(").count(), 3, "three session ends");
+    const EMPTY: &str = "duc(|f|f.unkey());";
+    let ended = "Event::Ended{owner,reason}=>";
+    let at = p2.find(ended).expect("the Ended event's arm");
+    let arm = block_at(&p2, at + ended.len());
+    let update = fn_body(&p2, "pubfnenter_update(");
+    let address = fn_body(&p2, "pubfnaddress_changed(");
+    for (name, body) in [("Ended", arm), ("enter_update", update)] {
+        assert!(body.contains("regmap::end_session(") && body.contains(EMPTY), "{name}: {body}");
+    }
+    let session = block_at(address, address.find("ifletSome(owner)=self.session.address_changed()").expect("the session's end"));
+    assert!(session.find("regmap::end_session(").unwrap() < session.find(EMPTY).expect("address_changed empties it"), "{session}");
+    let end = arm.find("regmap::end_session(").unwrap();
+    assert!(arm[end..].contains(EMPTY), "the Ended arm empties it after the end");
+}
+
+#[test]
+fn the_radio_resets_itself_only_on_a_commanded_reset_or_the_stop_path_never_to_clear_a_fault_t_a3_15() {
+    // T-A3-15 (A3.5 "Clearing": the radio never resets itself to clear a fault; a fault clears by
+    // FAULT_CLEAR or, class 2, by a reset from outside). The only software reset is
+    // SCB::sys_reset; no code writes AIRCR otherwise. It is called in two places: main.rs's
+    // commanded_reset (the reason line, then the word), reached from safe_reset (a management
+    // command's reason, net.rs) and trial_limit (an unconfirmed trial, A1.8); and stop.rs, the
+    // unexpected stop of A3.6 (processor fault vectors and the panic handlers), which is no fault
+    // clear: its next start enters WDT_RESET_AT_START. No Reason is a fault.
+    let mut files = std::collections::BTreeSet::new();
+    let mut seen = 0;
+    for (f, code) in code_lines() {
+        seen += 1;
+        let low = code.to_ascii_lowercase();
+        assert!(!low.contains("aircr") && !low.contains("sysresetreq") && !low.contains("vectreset"), "{} writes AIRCR: {code}", f.display());
+        if code.contains("sys_reset") {
+            files.insert(f.strip_prefix(firmware_root()).unwrap().to_string_lossy().to_string());
+        }
+    }
+    assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+    assert_eq!(files.into_iter().collect::<Vec<_>>(), ["board/app/src/main.rs", "board/common/src/stop.rs"], "sys_reset only there");
+    // main.rs: once, in commanded_reset, which only safe_reset and trial_limit call.
+    let main_rs = board_code("app/src/main.rs");
+    assert_eq!(main_rs.matches("sys_reset").count(), 1);
+    assert!(fn_body(&main_rs, "fncommanded_reset(").ends_with("cortex_m::peripheral::SCB::sys_reset()}"));
+    assert_eq!(main_rs.matches("commanded_reset(").count(), 3, "the definition and two calls");
+    assert!(fn_body(&main_rs, "pubfnsafe_reset(").ends_with("commanded_reset(reason)}"));
+    assert!(fn_body(&main_rs, "pubfntrial_limit(").contains("commanded_reset(Reason::TrialUnconfirmed);"));
+    // safe_reset: only from net.rs's management paths (a reply's Later::Reset, its reset_wait, an
+    // abandoned update); commanded_reset nowhere else.
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("safe_reset(") {
+            assert!(path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/main.rs"), "{} calls safe_reset: {code}", f.display());
+        }
+        if code.contains("commanded_reset(") && !code.contains("set_commanded(") && !code.contains("clear_commanded(") && !code.contains("read_commanded(") {
+            assert!(path.ends_with("board/app/src/main.rs"), "{} calls commanded_reset: {code}", f.display());
+        }
+    }
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("safe_reset(").count(), 3);
+    assert_eq!(net.matches("crate::safe_reset(mgmt,reason);").count(), 2);
+    assert_eq!(net.matches("crate::safe_reset(mgmt,g7250_radio::mgmt::Reason::UpdateAbandoned);").count(), 1);
+    let write = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/mgmt/write.rs")).unwrap());
+    let reason = block_at(&write, write.find("pubenumReason").expect("the Reason enum"));
+    assert_eq!(reason, "{Restart,FactoryReset,Activated{slot:u8,version:u32},Rollback(super::Rollback),UpdateAbandoned,TrialUnconfirmed,}", "every reset reason is a command or the trial's end");
+    // stop.rs: in reset_now and finish, reached only from the fault vectors' entry and stop(),
+    // which only the panic handlers call.
+    let stop = board_code("common/src/stop.rs");
+    assert_eq!(stop.matches("sys_reset").count(), 2);
+    for f in ["fnreset_now(", "fnfinish("] {
+        assert!(fn_body(&stop, f).ends_with("cortex_m::peripheral::SCB::sys_reset()}"), "{f}");
+    }
+    assert_eq!((stop.matches("reset_now();").count(), stop.matches("finish(format_args!(").count()), (2, 2));
+    let entry = fn_body(&stop, "fnfault_entry(");
+    let own = fn_body(&stop, "pubfnstop(");
+    for body in [entry, own] {
+        assert!(body.contains("reset_now();") && body.contains("finish(format_args!(\"restart:"), "{body}");
+    }
+    let mut stops = 0;
+    for (f, code) in code_lines() {
+        if code.contains("stop::stop(") {
+            stops += 1;
+            let file = f.strip_prefix(firmware_root().join("board")).unwrap().to_string_lossy().to_string();
+            let c = board_code(&file);
+            assert_eq!(c.matches("stop::stop(").count(), c.matches("g7250_board::stop::stop(\"panic\")").count(), "{file}: only the panic handler");
+        }
+    }
+    assert_eq!(stops, 3, "the panic handlers of the app, the boot stage and f1");
+}
+
+#[test]
+fn the_local_ptt_and_key_inputs_ph6_ph3_ph4_are_never_read_nor_configured_t_a3_58() {
+    // T-A3-58 (A3.7; decision 0030; [HIS] HIS 85): v1.0 keys nothing from the local PTT input PH6
+    // and the KEY contacts PH3, PH4. No code names them as pins; the safe-state table lists them
+    // only as left untouched (so no code configures them); no EXTI line of theirs (3, 4, 6) is
+    // named; the GPIO input register is read only by the FPGA bus (GPIOE) and the TX path check
+    // over its six pins, none on port H 3, 4, 6; the one EXTI input is the CH394's INT# on PC13.
+    let mut seen = 0;
+    for (f, code) in code_lines() {
+        seen += 1;
+        let path = f.to_string_lossy();
+        for tok in code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            let t = tok.to_ascii_uppercase();
+            assert!(!["PH3", "PH4", "PH6", "EXTI3", "EXTI4", "EXTI6", "EXTI9_5"].contains(&t.as_str()), "{} names {tok}: {code}", f.display());
+        }
+        for w in ["is_high(", "is_low(", "Input::new(", "Flex::new("] {
+            assert!(!code.contains(w) || code.contains("ExtiInput::new("), "{} reads a pin through embassy: {code}", f.display());
+        }
+        if code.contains("ExtiInput::new(") {
+            assert!(path.ends_with("board/app/src/net.rs") && code.contains("ExtiInput::new(pins.int, pins.int_exti,"), "{}: {code}", f.display());
+        }
+        if code.contains(".idr()") {
+            assert!(path.ends_with("board/app/src/fpga.rs") || path.ends_with("board/common/src/safe.rs"), "{} reads a GPIO input register: {code}", f.display());
+        }
+        let squeezed: String = code.split_whitespace().collect();
+        for pin in ["(H,3", "(H,4", "(H,6"] {
+            if squeezed.contains(pin) {
+                assert!(path.ends_with("crates/safety/src/safe_state.rs"), "{} names {pin}): {code}", f.display());
+            }
+        }
+    }
+    assert!(seen > 1000, "the scan read the firmware ({seen} lines)");
+    // Configuration too (fw-m2's G1 on 83c910a8): outside the vendored HAL, port H's registers
+    // are named only by the safe state (safe.rs's port map, safe_state.rs's table), an EXTI
+    // source is selected only by fpga.rs (set_exti), and an EXTI line is set only for DRDY.
+    let (mut gpioh, mut exti_sel, mut lines) = (0, 0, 0);
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.contains("board/vendor/") {
+            continue;
+        }
+        let squeezed: String = code.split_whitespace().collect();
+        if squeezed.contains("GPIOH") || squeezed.contains("Port::H") {
+            gpioh += 1;
+            assert!(path.ends_with("board/common/src/safe.rs") || path.ends_with("crates/safety/src/safe_state.rs"), "{} names port H's registers: {code}", f.display());
+        }
+        if squeezed.contains("set_exti(") {
+            exti_sel += 1;
+            assert!(path.ends_with("board/app/src/fpga.rs"), "{} selects an EXTI source: {code}", f.display());
+        }
+        for (i, _) in squeezed.match_indices("set_line(") {
+            lines += 1;
+            assert!(squeezed[i..].starts_with("set_line(DRDY,"), "{} sets an EXTI line other than DRDY: {code}", f.display());
+        }
+    }
+    assert!(gpioh >= 1 && exti_sel >= 1 && lines >= 1, "controls: the safe state's port H, fpga.rs's EXTI ({gpioh}, {exti_sel}, {lines})");
+    let main_rs = board_code("app/src/main.rs");
+    assert!(main_rs.contains("int:p.PC13,int_exti:p.EXTI13"), "the CH394's INT# on PC13");
+    // The table: the three only as LeaveUntouched (the tests below its cfg(test) may name them).
+    let safe_state = std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap();
+    let table = &safe_state[..safe_state.find("#[cfg(test)]").expect("the tests")];
+    let mut rules = 0;
+    for line in table.lines().map(|l| l.split("//").next().unwrap()) {
+        let squeezed: String = line.split_whitespace().collect();
+        if ["(H,3", "(H,4", "(H,6"].iter().any(|p| squeezed.contains(p)) {
+            rules += 1;
+            assert!(squeezed.starts_with("r(H,") && squeezed.contains(",LeaveUntouched,"), "only left untouched: {line}");
+        }
+    }
+    assert_eq!(rules, 3, "PH6, PH3, PH4 each listed once");
+    let tx_path = table.lines().find(|l| l.contains("pub const TX_PATH_PINS")).expect("TX_PATH_PINS");
+    let squeezed: String = tx_path.split_whitespace().collect();
+    assert!(!["(H,3", "(H,4", "(H,6"].iter().any(|p| squeezed.contains(p)), "not judged by the TX path check: {tx_path}");
+    // safe.rs reads the input register once, in the TX path check, over txpath::PINS.
+    let safe = board_code("common/src/safe.rs");
+    assert_eq!(safe.matches(".idr()").count(), 1);
+    assert!(fn_body(&safe, "pubfntx_path_mismatch(").contains("for(port,pin,high)inPINS{"));
+    assert!(fn_body(&safe, "pubfntx_path_mismatch(").contains(".idr()"));
+    // fpga.rs: GPIOE only (its EXTI: line DRDY, 10).
+    let fpga = board_code("app/src/fpga.rs");
+    assert!(fpga.contains("constDRDY:usize=10;"));
+    for (i, _) in fpga.match_indices("set_line(") {
+        assert!(fpga[i..].starts_with("set_line(DRDY,"), "fpga.rs's EXTI line is DRDY's");
+    }
+    for (i, _) in fpga.match_indices(".idr()") {
+        let before = &fpga[..i];
+        assert!(before.ends_with("pac::GPIOE") || (before.ends_with("*b=g") && fn_body(&fpga, "pubfnread(").contains("letg=pac::GPIOE;")), "fpga.rs reads GPIOE only");
+    }
+}
+
+#[test]
+fn the_boot_stage_s_supply_fault_only_prints_reasserts_and_refreshes_before_any_flash_or_network_t_a3_59() {
+    // T-A3-59 (A3.5a; 0040): on a supply mismatch or time-out the boot stage stays in
+    // supply_fault: the line of A3.5a once per second (console::write_bytes, ten 100 ms waits),
+    // the safe state reasserted (CH394 RST# PB5 held low by its rule, never released here) and
+    // the watchdog refreshed; nothing else is called and it never returns. It is entered before
+    // the watchdog start, the store, the raw flash and the jump; the boot stage has no network.
+    let boot = board_code("boot/src/main.rs");
+    let body = fn_body(&boot, "fnsupply_fault(o:g7250_safety::supply::Outcome)->!");
+    let mut calls = Vec::new();
+    for (i, _) in body.match_indices('(') {
+        let name: String = body[..i].chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect();
+        if !name.is_empty() {
+            calls.push(name);
+        }
+    }
+    assert_eq!(calls, ["g7250_safety::supply::fault_line", "unwrap_or", "console::write_bytes", "console::wait_100ms", "safe::reassert", "wdg::refresh"], "{body}");
+    assert!(body.contains("loop{console::write_bytes(&line[..n]);for_in0..10{console::wait_100ms();safe::reassert();wdg::refresh();}}"), "once per second, forever: {body}");
+    assert!(!body.contains("return") && !body.contains("break"), "never leaves");
+    let main = fn_body(&boot, "fnmain()");
+    let fault = main.find("o=>supply_fault(o),").expect("the supply's fault");
+    for later in ["wdg::start();", "RawFlash::new(", "Store::open(", "jump(", "boot_check_handover("] {
+        let at = main.find(later).unwrap_or_else(|| panic!("{later} in main"));
+        assert!(fault < at, "{later} after the supply check");
+    }
+    let low = boot.to_ascii_lowercase();
+    for w in ["ch394", "spi6", "udp", "net::", "pb5"] {
+        assert!(!low.contains(w), "the boot stage names {w}");
+    }
+    let rules = std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap();
+    assert!(rules.contains("r(B, 5, DriveLow, \"CH394 RST# held"), "RST# low by the safe state");
+}
+
+#[test]
+fn no_key_and_no_fpga_transmit_enable_while_rf_off_is_owed_and_an_arm_reads_the_fault_t_a3_80() {
+    // T-A3-80 (e), (g) (A3.9a item 1c; A3.5): while RF off is owed (the fixture makes it fail),
+    // BoardRf::key refuses first, before any key step; the FPGA's transmit enable has one path,
+    // fpga_step(TxEnable) in key_step (a no-op in the emu-keys build), reached only from the key
+    // run BoardRf::key starts; RF off's own retry writes key_frame(false) only. The failure enters
+    // INTERNAL_ERROR (rf-off), and the arm context reads the fault (regmap.rs
+    // after_internal_error_every_arm_is_refused_in_fault_and_fault_clear_cannot_lift_it_t_a3_80).
+    let main_rs = board_code("app/src/main.rs");
+    let key = fn_body(&main_rs, "fnkey(&mutself,permit:&KeyPermit<'_>)->bool");
+    assert!(key.starts_with("{ifunkey_run(|u|u.pending()||u.rf_off_owed()){returnfalse;}"), "the refusal comes first: {key}");
+    let start = "run.start(&g7250_safety::keyseq::IN_FORCE,timing.as_ref(),&mutBoardSequence,";
+    assert_eq!(main_rs.matches(start).count(), 1, "one key run start");
+    assert!(key.contains(start));
+    assert_eq!(main_rs.matches("&mutBoardSequence").count(), 3, "the key run, the unkey run's start and its poll");
+    assert!(main_rs.contains("u.start(&mutBoardSequence,") && main_rs.contains("u.poll(&mutBoardSequence,"));
+    assert_eq!(main_rs.matches("fpga_step(FpgaStep::TxEnable)").count(), 1);
+    assert!(fn_body(&main_rs, "fnkey_step(").contains("fpga_step(FpgaStep::TxEnable)"));
+    assert!(fn_body(&main_rs, "fnfpga_step(").contains("FpgaStep::TxEnable=>rx::key_frame(true),"));
+    // (A string of main.rs names rx::key_frame(false) as well: the count is of true only.)
+    assert_eq!(main_rs.matches("rx::key_frame(true)").count(), 1, "one transmit-enable write");
+    assert!(fn_body(&main_rs, "fnrf_off(&mutself)->bool").contains("rx::key_frame(false)"));
+    // Every call of rx's key_frame (a whole-token `key_frame(` that is no method and no other
+    // definition) is main.rs's `rx::key_frame(`.
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        for (i, _) in code.match_indices("key_frame(") {
+            let before = &code[..i];
+            if before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.') || before.trim_end().ends_with("fn") {
+                continue;
+            }
+            assert!(path.ends_with("board/app/src/main.rs") && before.ends_with("rx::"), "{} calls key_frame: {code}", f.display());
+        }
+    }
+    let unkey = fn_body(&main_rs, "fnunkey(&mutself)");
+    assert!(unkey.contains("fault::raise_internal(g7250_safety::fault::internal::RF_OFF);"), "the failure enters INTERNAL_ERROR");
+    let p2 = board_code("app/src/p2.rs");
+    assert!(fn_body(&p2, "fnarm_ctx(").contains("in_fault:self.regs.faults.active(),"), "the arm reads the fault");
 }
 
 #[test]

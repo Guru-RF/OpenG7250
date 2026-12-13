@@ -1215,7 +1215,7 @@ mod tests {
     }
 
     #[test]
-    fn run_starts_stop_ends_and_short_packets_are_discarded() {
+    fn run_starts_stop_ends_and_short_packets_are_discarded_t_b3_08_t_b3_28() {
         let mut s = Session::new();
         assert!(s.on_cnc(A, CnC::HighPriority, &hp(true)[..1443], 0, true).is_empty());
         assert_eq!(s.short_discarded, 1);
@@ -1262,6 +1262,21 @@ mod tests {
         assert_eq!(s.identify_owner(), B, "the new owner after a takeover");
         s.on_cnc(B, CnC::HighPriority, &hp(false), 20, true);
         assert_eq!(s.identify_owner(), ([0; 4], 0), "after the end");
+    }
+
+    #[test]
+    fn after_a_takeover_the_watchdog_runs_from_the_new_owners_packets_t_a2_07() {
+        // T-A2-07 (A2.2): B becomes the owner at once and B's watchdog runs: from B's last C&C
+        // packet, not A's; A's later packets would take the radio back, so none is sent here.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::General, &general(true, 0), 0, true);
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 100, true);
+        assert!(matches!(e.as_slice(), [Event::Ended { owner: A, reason: EndReason::Takeover }, Event::Started { owner: B, takeover: true, .. }]), "{e:?}");
+        assert_eq!(s.owner(), Some(B), "at once");
+        s.on_cnc(B, CnC::HighPriority, &hp(true), 300, true);
+        assert_eq!(s.tick(300 + WATCHDOG_MS - 1, true, true), None, "B's last packet at 300 feeds it");
+        assert!(matches!(s.tick(300 + WATCHDOG_MS, true, true), Some(Event::Ended { owner: B, reason: EndReason::Watchdog })));
     }
 
     #[test]

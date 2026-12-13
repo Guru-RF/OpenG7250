@@ -151,6 +151,9 @@ pub struct P2 {
     pub update_in_progress: bool,
     /// The running image is an unconfirmed trial: arms get `MAINTENANCE` (A1.8; T-A1-24).
     pub trial: bool,
+    /// A commanded reset is under way, from its acceptance until the reset or its 59: arms get
+    /// `MAINTENANCE` (A1.9, spec 976e69e1; fw-m2's B1). Set by the net task from the server.
+    pub reset_under_way: bool,
     /// Last reason-10 answer to a run request during an update (at most one per 100 ms).
     last_update_answer: Option<u64>,
     /// The owner's General packet asks for another frequency encoding than discovery byte 21
@@ -226,6 +229,7 @@ impl P2 {
             addr_of_mut!((*p).dropped_record).write(0);
             addr_of_mut!((*p).update_in_progress).write(false);
             addr_of_mut!((*p).trial).write(false);
+            addr_of_mut!((*p).reset_under_way).write(false);
             addr_of_mut!((*p).last_update_answer).write(None);
             addr_of_mut!((*p).phase_mismatch).write(false);
             addr_of_mut!((*p).notes).write(0);
@@ -238,7 +242,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -283,8 +287,14 @@ impl P2 {
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
         crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
         crate::telemetry::set_p_sen_6(g7250_radio::calset::p_sen_6_of_set(set)); // 0094 point 6, 0102
-        // "RF while not keyed" is live once the set holds P-SEN-1 and P-SEN-3 (A3.9a item 6).
-        self.key.limits.set_rf_not_keyed(g7250_radio::calset::rf_not_keyed_of_set(set));
+        // 0085: P-PWR-1 of the set, a drive map per tx_band entry, the band's taken at each key
+        // (no P-PWR-1 held: a cap of 0, fail closed; a falling one is not held, 0136 (a)).
+        self.key.set_drive_maps(g7250_radio::calset::drive_maps_of_set(set));
+        // The rows of Table A3-2 from the set and the build (calset::calibrated_rows_of_set): SWR,
+        // PA temperature and supply from the build's P-PWR-2; forward power from P-SEN-1's
+        // detector kind with the build's P-PWR-2 and P-PWR-3 (A3.4c); "RF while not keyed" once
+        // the set holds P-SEN-1 and P-SEN-3 (A3.9a item 6). Pending in a release but the last.
+        self.key.set_calibrated_rows(g7250_radio::calset::calibrated_rows_of_set(set));
         // M4 step 3: the RF-path relays from the set's P-RF-2 and the build's P-RF-3, from an
         // unknown receive state until P-RF-1; none in this build (no P-RF-3), so every key is
         // refused for want of a ready RF path, as before. Calibration changes come only outside a
@@ -449,7 +459,7 @@ impl P2 {
             inhibit: false,
             ptt_bit: self.session.ptt,
             level1_active: true,
-            maintenance: self.update_in_progress || self.trial,
+            maintenance: g7250_radio::mgmt::arm_maintenance(self.update_in_progress, self.trial, self.reset_under_way),
             mode_class_declared: self.regs.tx_mode_class != 0,
         }
     }
@@ -494,6 +504,9 @@ impl P2 {
     /// Bring `TX_STATE` up to date and push it to the owner on change (Table B8-2: on every
     /// change). An arm that dropped under a key (Table A3-1) is reported as reason 5.
     fn sync_tx_state(&mut self, chip: &mut Chip, now: u64) {
+        // S2 and T3 in force (LIMIT_SWR, LIMIT_PA_TEMP, C-3 tags 9 and 10) into the SWR and
+        // temperature rows (T-A3-03); a change only re-applies them.
+        self.key.set_limit_overrides(self.regs.s2_in_force(), self.regs.t3_in_force());
         if self.key.keyed().is_some() && self.tx.keyed().is_none() {
             self.key.arm_dropped();
         }
@@ -504,6 +517,8 @@ impl P2 {
             self.was_keyed = keyed;
             let iq = self.key.duc_iq_in_use();
             duc(|f| if keyed { f.key(now, iq) } else { f.unkey() });
+            // The window and the crest factor's constant envelope start at the keyed edge, which
+            // limits_step sees first in the pass (FwdWindows::track_key; fw-m2's K1).
         }
         let v = self.key.tx_state();
         if v != self.regs.tx_state {
@@ -1044,9 +1059,21 @@ impl P2 {
         // The DUC takes its samples while keyed; unkeyed, old I&Q ages out (B10.7). The underrun
         // check needs the underrun time of the calibration set (P-TIM-2), none in this build.
         let keyed = self.was_keyed;
+        // A3.4c: every sample fed to the DUC goes into the crest factor: the host's I&Q as the
+        // DUC takes them (zeros while the FIFO is empty), or, for the keyer's CW waveform and the
+        // tune carrier, their constant envelope, on or off in a CW gap.
+        let iq = self.key.duc_iq_in_use();
+        let envelope_on = self.key.envelope_on();
         let since = duc(|f| {
             if keyed {
-                f.consume(now);
+                crate::telemetry::fwd_window(|w| {
+                    if iq {
+                        f.consume_into(now, Some(w));
+                    } else {
+                        f.consume(now);
+                        w.constant(now, envelope_on);
+                    }
+                });
             } else {
                 f.idle(now);
             }
@@ -1194,6 +1221,12 @@ impl P2 {
         if !self.subnet.admit(g7250_radio::session::SUBNET_1029, from) {
             return;
         }
+        // B11.3: a packet shorter than Table B11-1 is discarded whole with no effect: no
+        // old-owner notice, no gap counter, not the FIFO; counted as a discard on 1029.
+        if p.len() < g7250_radio::duc_fifo::PACKET_LEN {
+            self.duc_iq_ignored += 1;
+            return;
+        }
         if self.session.owner() != Some(from) {
             self.old_owner_packet(chip, from, now);
         } else if let [a, b, c, d, ..] = *p {
@@ -1212,7 +1245,10 @@ impl P2 {
             return;
         }
         // A full FIFO while keyed, or I&Q while the keyer forms the RF: counted in the FIFO.
-        let _ = duc(|f| f.push(p, now));
+        // The packet's power for the crest factor (A3.4c) before the FIFO's lock, so its
+        // per-sample work runs with interrupts enabled (DRDY, B11.7).
+        let power = g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));
+        let _ = duc(|f| f.push_with(p, now, power));
     }
 
     /// DDC0 packets skipped by B11.7's loss rule since power-on (Table M-6 rx_lost, 0130).

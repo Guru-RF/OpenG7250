@@ -11,12 +11,16 @@
 
 use crate::limits::{AM_CARRIER_MW, ModeClass};
 
+/// The most points a P-PWR-1 set may hold (Table P-1: k from 2 to 32).
+pub const MAX_POINTS: usize = 32;
+
 /// P-PWR-1 for one band: the forward power of a constant-envelope carrier at each drive, as
 /// points (drive, mW), through which the power is linear between points. Made only by
 /// [`DriveMap::new`], which refuses a map whose cap could land high (fw review M2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DriveMap {
-    points: [(u8, u32); 8],
+    drive: [u8; MAX_POINTS],
+    mw: [u32; MAX_POINTS],
     n: usize,
 }
 
@@ -25,26 +29,32 @@ pub struct DriveMap {
 pub struct BadMap;
 
 impl DriveMap {
-    /// A map of 2 to 8 points, drive strictly rising and power not falling. Fewer points would
-    /// give every drive 0 mW and so a cap of full drive; a falling power would underflow.
+    /// A map of 2 to [`MAX_POINTS`] points, drive strictly rising and power not falling. Fewer
+    /// points would give every drive 0 mW and so a cap of full drive; a falling power would
+    /// underflow.
     pub fn new(points: &[(u8, u32)]) -> Result<Self, BadMap> {
-        if !(2..=8).contains(&points.len()) || points.windows(2).any(|w| w[1].0 <= w[0].0 || w[1].1 < w[0].1) {
+        if !(2..=MAX_POINTS).contains(&points.len()) || points.windows(2).any(|w| w[1].0 <= w[0].0 || w[1].1 < w[0].1) {
             return Err(BadMap);
         }
-        let mut p = [(0u8, 0u32); 8];
-        p[..points.len()].copy_from_slice(points);
-        Ok(DriveMap { points: p, n: points.len() })
+        let mut m = DriveMap { drive: [0; MAX_POINTS], mw: [0; MAX_POINTS], n: points.len() };
+        for (i, &(d, w)) in points.iter().enumerate() {
+            m.drive[i] = d;
+            m.mw[i] = w;
+        }
+        Ok(m)
     }
 
     /// The forward power at drive `d`, mW (linear between the points; flat beyond the ends).
     pub fn power_mw(&self, d: u8) -> u32 {
-        let p = &self.points[..self.n.min(8)];
-        let Some(&(d0, w0)) = p.first() else { return 0 };
-        if d <= d0 {
-            return w0;
+        let n = self.n.min(MAX_POINTS);
+        if n == 0 {
+            return 0;
         }
-        for w in p.windows(2) {
-            let ((a, wa), (b, wb)) = (w[0], w[1]);
+        if d <= self.drive[0] {
+            return self.mw[0];
+        }
+        for i in 1..n {
+            let (a, wa, b, wb) = (self.drive[i - 1], self.mw[i - 1], self.drive[i], self.mw[i]);
             if d <= b {
                 if b == a {
                     return wb;
@@ -52,12 +62,29 @@ impl DriveMap {
                 return wa + ((wb as u64 - wa as u64) * (d - a) as u64 / (b - a) as u64) as u32;
             }
         }
-        p.last().map_or(0, |&(_, w)| w)
+        self.mw[n - 1]
     }
 
-    /// The highest drive whose power is at most `mw` (0 if even drive 0 is above it).
+    /// The highest drive whose power is at most `mw` (0 if even drive 0 is above it); on a flat
+    /// top that reaches `mw` (points of equal power, or flat beyond the last point), that top's
+    /// lowest drive (0136 (a); A3.4 rule 4).
     pub fn max_drive_for(&self, mw: u32) -> u8 {
-        (0..=255u8).rev().find(|&d| self.power_mw(d) <= mw).unwrap_or(0)
+        let d = (0..=255u8).rev().find(|&d| self.power_mw(d) <= mw).unwrap_or(0);
+        if self.power_mw(d) != mw {
+            return d;
+        }
+        // Down the points at or below d while they hold the same power: a flat top's start.
+        let mut low = d;
+        for i in (0..self.n.min(MAX_POINTS)).rev() {
+            if self.drive[i] > d {
+                continue;
+            }
+            if self.mw[i] != mw {
+                break;
+            }
+            low = self.drive[i];
+        }
+        low
     }
 }
 
@@ -111,23 +138,53 @@ mod tests {
 
     #[test]
     fn a_map_whose_cap_could_land_high_is_refused() {
-        // fw review M2: no points or one (every drive 0 mW: a cap of full drive), more than 8,
-        // drive not strictly rising, power falling (an underflow).
+        // fw review M2: no points or one (every drive 0 mW: a cap of full drive), more than 32
+        // (Table P-1's k), drive not strictly rising, power falling (an underflow).
         assert_eq!(DriveMap::new(&[]), Err(BadMap));
         assert_eq!(DriveMap::new(&[(0, 0)]), Err(BadMap));
-        assert_eq!(DriveMap::new(&[(0, 0); 9]), Err(BadMap));
+        assert_eq!(DriveMap::new(&[(0, 0); 33]), Err(BadMap));
         assert_eq!(DriveMap::new(&[(0, 0), (0, 10)]), Err(BadMap));
         assert_eq!(DriveMap::new(&[(10, 0), (5, 10)]), Err(BadMap));
         assert_eq!(DriveMap::new(&[(0, 5_000), (255, 1_000)]), Err(BadMap));
-        // The point count at its bounds (boundary mutation, m4-plan H1): 2 and 8 points of a
-        // good map are taken, 9 are refused for their count alone ([(0, 0); 9] above also fails
-        // the rising drive).
-        let good: [(u8, u32); 9] = core::array::from_fn(|i| (i as u8 * 30, i as u32 * 10_000));
+        // The point count at its bounds (boundary mutation, m4-plan H1): 2 and 32 points of a
+        // good map are taken (P-PWR-1's k), 33 are refused for their count alone ([(0, 0); 33]
+        // above also fails the rising drive).
+        let good: [(u8, u32); 33] = core::array::from_fn(|i| (i as u8 * 7, i as u32 * 3_000));
         assert!(DriveMap::new(&good[..2]).is_ok());
-        assert!(DriveMap::new(&good[..8]).is_ok(), "8 points");
-        assert_eq!(DriveMap::new(&good), Err(BadMap), "9 points");
+        let m32 = DriveMap::new(&good[..32]).expect("32 points");
+        assert_eq!(DriveMap::new(&good), Err(BadMap), "33 points");
+        // Every one of the 32 points is used: at each point its power, between two the line.
+        for (d, w) in &good[..32] {
+            assert_eq!(m32.power_mw(*d), *w, "drive {d}");
+        }
+        assert_eq!(m32.power_mw(7 * 31 + 1), 31 * 3_000, "flat beyond the last point");
+        assert_eq!(m32.power_mw(7 * 30 + 3), 30 * 3_000 + 3 * 3_000 / 7);
         // Equal powers are allowed (a saturating PA): flat, no underflow.
         let m = DriveMap::new(&[(0, 0), (200, 90_000), (255, 90_000)]).unwrap();
         assert_eq!((m.power_mw(230), drive_cap(Some(&m), 50_000, ModeClass::CwFm) < 200), (90_000, true));
+    }
+
+    #[test]
+    fn the_cap_is_the_highest_drive_at_or_below_l_and_on_a_flat_top_at_l_its_lowest_drive_0136() {
+        // 0136 (a), A3.4 rule 4. A flat top at 90 W from drive 200 to 255.
+        let m = DriveMap::new(&[(0, 0), (200, 90_000), (255, 90_000)]).unwrap();
+        // L at the top's power: its lowest drive, not 255.
+        assert_eq!(drive_cap(Some(&m), 90_000, ModeClass::CwFm), 200);
+        // L above the top: every drive maps at or below L: the highest, 255.
+        assert_eq!(drive_cap(Some(&m), 100_000, ModeClass::CwFm), 255);
+        // L below the top, on the rising part: the highest drive at or below it.
+        let d = drive_cap(Some(&m), 45_000, ModeClass::CwFm);
+        assert!(m.power_mw(d) <= 45_000 && m.power_mw(d + 1) > 45_000, "{d}");
+        // A top of several equal points, and one flat beyond the last point: its first drive.
+        let m = DriveMap::new(&[(0, 0), (100, 50_000), (150, 80_000), (200, 80_000), (230, 80_000)]).unwrap();
+        assert_eq!(m.max_drive_for(80_000), 150);
+        let m = DriveMap::new(&[(0, 0), (180, 70_000)]).unwrap();
+        assert_eq!((m.power_mw(255), m.max_drive_for(70_000)), (70_000, 180), "flat beyond the last point");
+        // A rising map hitting L exactly at a point keeps that point; between points, its drive.
+        let m = DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+        assert_eq!((m.max_drive_for(25_000), m.max_drive_for(100_000)), (128, 255));
+        // A flat start at 0 W: L 0 gives drive 0.
+        let m = DriveMap::new(&[(0, 0), (20, 0), (255, 100_000)]).unwrap();
+        assert_eq!(m.max_drive_for(0), 0);
     }
 }
