@@ -307,10 +307,37 @@ def t_a1_51(ctx: Ctx):
             sensors(ctx, fwd_power_mw=0)
         with Mgmt(ctx.net) as c:
             ctx.eq("no reset followed (GET_STATS reset_software unchanged)", resets(c), r0)
-        ctx.part("A's repeat after the 0 reply gets the stored 0 until the reset: the reference model resets as it "
-                 "replies, so no repeat can come in between")
+        if not repeat_after_zero(ctx, s):
+            ctx.part("A's repeat after the 0 reply gets the stored 0 until the reset: the reference model resets as "
+                     "it replies, so no repeat can come in between")
     finally:
         put_back(ctx, prev)
+
+
+def repeat_after_zero(ctx, s) -> bool:
+    """T-A1-51: 'A's repeat after the 0 reply gets the stored 0 until the reset' where the reset does not follow the
+    reply at once (not the reference model): unkeyed, no forward power, A's RESTART answered 0, its repeat sent at once,
+    byte for byte; answered before the reset, it must be the stored 0 (the same id). True where judged; False where
+    not (the model; or no answer to the repeat, the reset first: noted). The radio is waited for after the reset."""
+    from .core import is_model
+    from .p2 import wait_reachable
+    from .t_m3_faults import sensors
+    if is_model(ctx.endpoint):
+        return False
+    sensors(ctx, fwd_power_mw=0)
+    with Mgmt(ctx.net) as a:
+        data = signed(ctx, a, s, "RESTART")
+        r = a.raw(data, 2.0)
+        if not ctx.eq("unkeyed, no RF: A's RESTART answered 0", status_of(r[0] if r else None), 0):
+            return False
+        rep = a.raw(data, 0.3)
+    wait_reachable(ctx, "the RESTART after A's 0 reply", 40)
+    if not rep:
+        ctx.notes.append("A's repeat after the 0 reply: no answer, the reset came first (not judged)")
+        return False
+    ctx.eq("A's repeat after the 0 reply, before the reset: the stored 0 (the same request id)",
+           (status_of(rep[0]), rep[0].get("id")), (0, r[0].get("id")))
+    return True
 
 
 ABANDON_NOT_MADE = "restart not made"  # the model's entry: 'update abandoned: restart not made, RF present (A1.9)'
