@@ -645,22 +645,27 @@ def fwd_diag_note(ctx, fwd_mw: int, words: list[int], mgmt_raw, ts_keyed, ts_end
 
 
 KEYED_DIAG_S = 0.1
+FWD_AFTER_KEY_S = 0.05  # the reading set this long after the PTT, the key in place (T-A3-72: 0.2)
 
 
 def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False) -> tuple[int, int | None]:
-    """The coupler reads fwd_mw while RF is enabled (sensor.set while_keyed), the owner keys SSB at drive 255 with
-    L 100 W for secs of radio time: (the key's radio time from hw.observe, TX_STATE read while still on PTT). diag:
-    the evidence of the reading in the notes (fwd_diag_note): the status packets' forward word over the hold,
+    """The owner keys SSB at drive 255 with L 100 W (the bench's quiet DUC I&Q feed, I 64 LSB, from the PTT on), then,
+    keyed, the coupler reads fwd_mw (sensor.set while_keyed) for secs of radio time: (the key's radio time from
+    hw.observe, TX_STATE read while still on PTT); the reading back to 0 before the bench unkeys. The reading comes
+    after the key, as T-A3-72's: emu's raw sensor.set takes effect at once whatever while_keyed says (1aa884f7-emu-
+    keys: forward channel 2 at 2048 from before the key, read at the key as RF while not keyed, fault 10). diag: the
+    evidence of the reading in the notes (fwd_diag_note): the status packets' forward word over the hold,
     GET_SENSORS_RAW's, TX_STATE bit 0 early and at the end, LIMIT_FWD_POWER read back."""
     from .p2 import TX_STATE as TS
     from .t_m3_atu import CLASS_SSB, HP_EVERY_S, Owner
-    ctx.fixture("sensor.set", name="fwd_power_mw", value=fwd_mw, while_keyed=True)
     o = Owner(ctx, h)
     o.hp = dict(duc0_hz=F_TX, drive=255)
     o.setup(CLASS_SSB)
     o.write([(LIMIT_FWD_POWER, LIMITS_MW[0])])
     t0 = int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
     o.set(ptt=True)
+    o.idle(FWD_AFTER_KEY_S)
+    ctx.fixture("sensor.set", name="fwd_power_mw", value=fwd_mw, while_keyed=True)
     if not diag:
         o.idle(secs)
     else:
@@ -680,6 +685,7 @@ def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False) -
     ts = read(h, TS)
     if diag:
         fwd_diag_note(ctx, fwd_mw, status_fwd_raw(got), mgmt_raw, ts_k, ts, read(h, LIMIT_FWD_POWER))
+    ctx.fixture("sensor.set", name="fwd_power_mw", value=0)  # no reading left for the unkey
     o.set(ptt=False)
     o.idle(0.1)
     return t0, ts

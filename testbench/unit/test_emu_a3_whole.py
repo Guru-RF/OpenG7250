@@ -392,6 +392,38 @@ class FwdDiag(unittest.TestCase):
         self.assertIn("LIMIT_FWD_POWER read back 100000", n[0])
         self.assertEqual(ctx.checks, [])
 
+    def test_the_reading_comes_after_the_key_and_goes_before_the_unkey(self):
+        # 1aa884f7-emu-keys: a reading set before the key was read at the key as RF while not keyed (fault 10)
+        events = []
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "sensor.set"]})
+
+        def fix(op, **a):
+            if op == "sensor.set":
+                events.append(("sensor.set", a.get("value")))
+            return {"t_us": 5} if op == "hw.observe" else {}
+        ctx.fixture = fix
+
+        class Owner:
+            def __init__(self, c, hh):
+                self.hp = {}
+
+            def setup(self, mc):
+                pass
+
+            def write(self, pairs):
+                return []
+
+            def set(self, **k):
+                events.append(("ptt", k.get("ptt")))
+
+            def idle(self, s):
+                pass
+
+        with mock.patch("testbench.t_m3_atu.Owner", Owner), mock.patch.object(t_emu_a3, "read", lambda hh, r: 1):
+            t_emu_a3.keyed_with_fwd(ctx, mock.MagicMock(), t_emu_a3.FWD_INSIDE_MW, 0.3)
+        self.assertEqual(events, [("ptt", True), ("sensor.set", t_emu_a3.FWD_INSIDE_MW), ("sensor.set", 0),
+                                  ("ptt", False)])
+
     def test_status_fwd_raw_reads_bytes_14_15_of_status_packets_only(self):
         got = [(1025, bytes(14) + b"\x0d\xda" + bytes(4), 0), (1027, bytes(14) + b"\x01\x01", 0), (1025, b"\x00", 0)]
         self.assertEqual(t_emu_a3.status_fwd_raw(got), [3546])
