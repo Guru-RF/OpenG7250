@@ -162,7 +162,7 @@ def no_send(ctx, h: Host, label: str, log: bool):
         ctx.eq(f"{label}: key.log: no key-on (chain A bit 7)", len(ons), 0)
 
 
-TX_TR = {"PF4": 0, "PF6": 1, "PC7": 1, "PH11": 1}  # the T/R lines at their TX levels (emu's keying trial, 12 Dec)
+TX_TR = {"PF4": 0, "PF6": 1, "PC7": 1, "PH11": 1}  # the T/R lines at their TX levels (HIS 85, Keying: lines, levels; PROBABLE)
 OUT_OF_RANGE_HZ = 12.5e6  # DUC0 outside every transmit range (no amateur band at 12.5 MHz)
 
 
