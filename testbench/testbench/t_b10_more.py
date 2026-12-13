@@ -59,7 +59,10 @@ def flag_route(ctx) -> bool:
 
 def route_or_block(ctx, rec, h=None) -> None:
     """Before an owner session that arms: TX unlocked (record tx bit 4 = 1), nothing to do; on the measurement-build
-    route the flag set first (it clears at every session end); else Blocked with the pending reason, as before."""
+    route the flag set first (it clears at every session end); else Blocked with the pending reason, as before. On the
+    emulator the supply and PA temperature set for the arm first (t_emu_a3.arm_sensors)."""
+    from .t_emu_a3 import arm_sensors
+    arm_sensors(ctx)
     if (rec[0x20] >> 4) & 1:
         return
     if h is not None and ctx.kind == "emulator":  # tb's simulated set written first (once per run), the record again

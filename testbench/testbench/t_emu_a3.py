@@ -22,6 +22,8 @@ GPL-3.0-or-later, (c) 2026 ON8ST.
 """
 from __future__ import annotations
 
+import time
+
 from .core import Ctx, Skip, radio_wait, test
 from .p2 import (ARM_MAGIC, KEYED_TIMEOUT, PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE,
                  TX_MODE_CLASS, TX_STATE, Host, ddc_specific, duc_specific, general, high_priority, need_record,
@@ -92,9 +94,56 @@ def emu_uncalibrate(ctx) -> None:
             ctx.notes.append(f"at the test end: CLEAR_CALIBRATION of the set this row wrote answered {st}")
 
 
+ARM_SENSORS = dict(supply_mv=13_800, pa_temp_mc=25_000)  # inside 11.73-15.87 V; below T3 minus the hysteresis
+SUPPLY_OK_S = 2.0  # Table A3-2: the supply inhibit lifts 2 s inside the range
+ARM_MARGIN_S = 0.2
+
+
+def arm_sensors(ctx) -> None:
+    """On the emulator, before an arm (openg7250, 13 Dec): with no sensor value set the supply reads 0 V, below the
+    build's simulated under-voltage UNKEY value (10.5 V), so the supply inhibit holds (0091 (a)) and every arm gets
+    INHIBITED (TX_ARM_STATE 0x050500). So the supply at 13.8 V and the PA temperature at 25 degC (sensor.set, turned
+    into raw words by the endpoint's sensor_conv), at least 2 s of radio time before the arm. Once per test, again
+    after a power cycle (hw.observe's t_us restarts); a sensor the test set itself is left as it is (an inhibit test
+    means it). Elsewhere nothing."""
+    if ctx.kind != "emulator":
+        return
+    if "sensor.set" not in ctx.endpoint.get("fixtures", []):
+        if not ctx.__dict__.get("_arm_sensors_noted"):
+            ctx.__dict__["_arm_sensors_noted"] = True
+            ctx.notes.append("no sensor.set here: the supply and PA temperature before the arm not set (an arm may get "
+                             "INHIBITED, 0091 (a))")
+        return
+    t = now_us(ctx) if "hw.observe" in ctx.endpoint.get("fixtures", []) else None
+    at = ctx.__dict__.get("_arm_sensors_at")
+    if at is None or (t is not None and at[0] is not None and t < at[0]):  # first arm, or after a power cycle
+        mine = ctx.__dict__.get("_sensors_test") or set()
+        todo = {k: v for k, v in ARM_SENSORS.items() if k not in mine}
+        ctx.__dict__["_arm_sensor_call"] = True
+        try:
+            for k, v in todo.items():
+                ctx.fixture("sensor.set", name=k, value=v)
+        finally:
+            ctx.__dict__["_arm_sensor_call"] = False
+        if at is None and todo:
+            ctx.notes.append("before the arm: " + ", ".join(f"{k} {v}" for k, v in todo.items()) + " (sensor.set), "
+                             f"{SUPPLY_OK_S:g} s before TX_ARM (the supply inhibit, 0091 (a))")
+        ctx.__dict__["_arm_sensors_at"] = at = (t, time.monotonic())
+    left = SUPPLY_OK_S + ARM_MARGIN_S
+    if at[0] is not None and t is not None:
+        left -= (t - at[0]) / 1e6
+    else:
+        left -= time.monotonic() - at[1]
+    if left > 0:
+        from .p2 import radio_pause
+        radio_pause(left)
+
+
 def tx_path(ctx, h: Host) -> bool:
     """Record tx bit 4: TX unlocked (a calibration set in force). On the emulator with TX locked, tb's simulated set is
-    written first (emu_calibrate, once per run) and the record read again."""
+    written first (emu_calibrate, once per run) and the record read again. On the emulator the supply and PA temperature
+    are set for the arm first (arm_sensors)."""
+    arm_sensors(ctx)
     if need_record(ctx, h)[0x20] >> 4 & 1:
         return True
     if emu_calibrate(ctx) == 0:
@@ -118,7 +167,9 @@ def up(h: Host, pa: bool = True, mode_class: int | None = None, **hp) -> list:
 
 
 def arm(ctx, h: Host, pairs) -> tuple | None:
-    """An arm with the session's token: TX_ARM_STATE's (state [3:0], reject reason [15:8])."""
+    """An arm with the session's token: TX_ARM_STATE's (state [3:0], reject reason [15:8]). On the emulator the supply
+    and PA temperature set first (arm_sensors)."""
+    arm_sensors(ctx)
     tok = need_token(ctx, h, pairs)
     st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)]), TX_ARM_STATE)
     return None if st is None else (st & 0xF, st >> 8 & 0xFF)
@@ -224,6 +275,7 @@ def valid_arm_halves(ctx: Ctx):
     an edge counts from 10 ms after it), gives no SEND; one with DUC0 outside every transmit range gives no SEND; the
     allowed request (DUC0 in range, a new edge) gives SEND and the T/R relay at TX, the positive control."""
     from .p2 import regs
+    arm_sensors(ctx)
     with Host(ctx.net) as h:
         up(h, mode_class=1)
         tok = need_token(ctx, h, [])

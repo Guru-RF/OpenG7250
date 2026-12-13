@@ -402,6 +402,8 @@ def t_a3_60(ctx: Ctx):
     """Before P-SYS-9 is set the arm is rejected with NOT_CALIBRATED (A3.5; Annex P; 0050). The fault entry counter
     across a RESTART and a processor watchdog reset needs the radio (P-SYS-9): a part."""
     from .p2 import TX_MODE_CLASS
+    from .t_emu_a3 import arm_sensors
+    arm_sensors(ctx)  # on the emulator: the supply inside its range, so no supply inhibit refuses the arm first
     with Host(ctx.net) as h:
         pairs = session(h)
         h.write([(TX_MODE_CLASS, 1)])  # a mode class set, so that only the calibration can refuse the arm

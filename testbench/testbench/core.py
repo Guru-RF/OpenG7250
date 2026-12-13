@@ -290,6 +290,8 @@ class Ctx:
                                  "say whether the op was carried out)"))
         if not rep.get("ok"):
             raise Skip(rep.get("error", f"fixture:{op}"))
+        if op == "sensor.set" and not self.__dict__.get("_arm_sensor_call"):  # the arm path leaves these alone
+            self.__dict__.setdefault("_sensors_test", set()).add(args.get("name"))
         if op == "sensor.raw" and args.get("signal") is not None:  # (v1.11) cleared at the test end (run_one)
             raw = self.__dict__.setdefault("_raw_signals", [])
             if args.get("clear"):
