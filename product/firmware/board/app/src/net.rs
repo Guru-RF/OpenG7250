@@ -1688,6 +1688,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     if chip.rx_pending(0xFF).map_or(true, |m| m == 0) {
                         crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                         let due = embassy_time::Instant::now() + embassy_time::Duration::from_millis(2);
+                        // Keyed: the 1 ms status packet's due time if sooner, as in the sleep below
+                        // (B9.4).
+                        let due = p2.status_due_us().map_or(due, |t| due.min(embassy_time::Instant::from_micros(t)));
                         // No datagram's SEND waits over the sleep with its data still going in
                         // and the chip select low (fw-m2's D1 on 7055069e).
                         let _ = chip.complete();

@@ -2470,3 +2470,29 @@ fn only_write_dest_names_the_ch394_destination_registers_so_its_cache_sees_every
     assert_eq!(consts, 2, "the two const lines");
     assert_eq!(in_body, 2, "one use each, in write_dest");
 }
+
+/// B9.4 (f5c1b683; fw-m2's T1): while keyed the net task wakes at the status clock's next due time,
+/// not only at the 2 ms tick. Without the wake every host test still passes and the keyed status
+/// gaps are back to 2 ms and more (emu on 736638d5), so it is pinned here: the sleep's timer is
+/// the wake, which is the tick's due time or, keyed with an owner, the status clock's next due
+/// time in µs if sooner, taken after every other deadline.
+#[test]
+fn the_net_task_wakes_at_the_keyed_status_due_time_b9_4() {
+    let net = board_code("app/src/net.rs");
+    let wake = "letwake=embassy_time::Instant::from_millis(due);letwake=p2.status_due_us().map_or(wake,|t|wake.min(embassy_time::Instant::from_micros(t)));";
+    assert_eq!(net.matches(wake).count(), 1, "the wake from the tick's due time and the status clock");
+    let at = net.find(wake).unwrap();
+    let last_deadline = net.find("letdue=ifreset_wait.is_some(){due.min(now+1)}else{due};").expect("the reset wait's deadline");
+    assert!(last_deadline < at, "the wake after the last deadline");
+    let sleep = "select3(int.wait_for_low(),Timer::at(wake),crate::fault::WAKE.wait())";
+    assert_eq!(net.matches(sleep).count(), 1, "the sleep's timer is the wake");
+    assert!(at < net.find(sleep).unwrap(), "the wake before the sleep");
+    // The 2 ms wait while DHCP has socket 7 takes the same keyed due time.
+    let dhcp = "letdue=embassy_time::Instant::now()+embassy_time::Duration::from_millis(2);letdue=p2.status_due_us().map_or(due,|t|due.min(embassy_time::Instant::from_micros(t)));";
+    assert_eq!(net.matches(dhcp).count(), 1, "the DHCP wait's due time with the status clock");
+    assert!(net.find(dhcp).unwrap() < net.find("select3(int.wait_for_low(),Timer::at(due),crate::fault::WAKE.wait())").expect("the DHCP wait"));
+    assert_eq!(net.matches("Timer::at(").count(), 2, "no other timer in the net task's sleeps");
+    let p2 = board_code("app/src/p2.rs");
+    let due = fn_body(&p2, "pubfnstatus_due_us(&self)->Option<u64>{");
+    assert!(due.contains("(self.was_keyed&&self.session.owner().is_some()).then(||self.status_clock.next_due_us(true))"), "keyed with an owner: the clock's next due time");
+}

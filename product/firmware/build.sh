@@ -298,6 +298,11 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
     echo "$eout/BUILD.txt: no marker" >&2
     exit 1
   fi
+  # The build's board P-RF-3 line in its own folder (fw-m2's T2 on f5c1b683).
+  if ! grep -qx "build_prf3: mode1" "$eout/BUILD.txt"; then
+    echo "$eout/BUILD.txt: not build_prf3: mode1" >&2
+    exit 1
+  fi
   (cd "$eout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf "$nm.elf" "$na.elf" "$na.bin" "$nb.elf" "$nb.bin" > EMU-SHA256SUMS)
 fi
 
@@ -375,6 +380,11 @@ if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
   } > "$dout/BUILD.txt"
   if ! grep -qx "emu_ddc0_build: true" "$dout/BUILD.txt"; then
     echo "$dout/BUILD.txt: no marker" >&2
+    exit 1
+  fi
+  # The build's board P-RF-3 line in its own folder (fw-m2's T2 on f5c1b683).
+  if ! grep -qx "build_prf3: none" "$dout/BUILD.txt"; then
+    echo "$dout/BUILD.txt: not build_prf3: none" >&2
     exit 1
   fi
   (cd "$dout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf merged-emu-ddc0.elf "$da.elf" "$da.bin" "$db.elf" "$db.bin" > EMU-SHA256SUMS)
@@ -474,6 +484,11 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
     echo "$mout/BUILD.txt: no measurement_build marker" >&2
     exit 1
   fi
+  # The build's board P-RF-3 line in its own folder (fw-m2's T2 on f5c1b683).
+  if ! grep -qx "build_prf3: none" "$mout/BUILD.txt"; then
+    echo "$mout/BUILD.txt: not build_prf3: none" >&2
+    exit 1
+  fi
   (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin g7250-app-b-measurement.elf g7250-app-b-measurement.bin > SHA256SUMS)
 fi
 
@@ -531,6 +546,11 @@ G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
 # A release folder never carries the measurement marker (T-A1-104, T-A1-106; out-measurement/ does).
 if grep -q "measurement_build" "$out/BUILD.txt"; then
   echo "$out/BUILD.txt: carries the measurement marker" >&2
+  exit 1
+fi
+# The build's board P-RF-3 line in its own folder (fw-m2's T2 on f5c1b683).
+if ! grep -qx "build_prf3: none" "$out/BUILD.txt"; then
+  echo "$out/BUILD.txt: not build_prf3: none" >&2
   exit 1
 fi
 # Nor the emulator keying build's (0129 (a); out-emu-keys/ does).

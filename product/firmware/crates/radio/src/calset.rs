@@ -2368,6 +2368,12 @@ mod build_prf3_line {
         // emu-keys folder: mode 1; release, emu-ddc0 and measurement folders: none.
         assert_eq!(count("echo \"build_prf3: mode1\""), 1);
         assert_eq!(count("echo \"build_prf3: none\""), 3);
+        // Each folder checks its own line as it is built, so the two cannot swap folders (fw-m2's
+        // T2 on f5c1b683): emu-keys mode1; emu-ddc0, measurement and the release none.
+        for (folder, mode) in [("eout", "mode1"), ("dout", "none"), ("mout", "none"), ("out", "none")] {
+            let check = format!("if ! grep -qx \"build_prf3: {mode}\" \"${folder}/BUILD.txt\"; then");
+            assert_eq!(count(&check), 1, "{folder}: {check}");
+        }
         // Only the emulator keying build holds a P-RF-3, mode 1 as its line says.
         #[cfg(feature = "emu-keys")]
         {
