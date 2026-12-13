@@ -59,9 +59,11 @@ def atu_state(h: Host):
 
 
 def setup(ctx, h: Host):
-    rec = need_record(ctx, h)
-    if not (rec[0x20] >> 4) & 1:
-        raise Blocked(pending_reason(ctx))
+    """The ATU rows' armed owner (class CW). TX unlocked through route_or_block, as Owner.setup: on the emulator tb's
+    simulated set written first and the arm sensors set (emu-keys: unlocked); on the measurement-build route its flag;
+    else Blocked with the pending reason, as before."""
+    from .t_b10_more import route_or_block
+    route_or_block(ctx, need_record(ctx, h), h)
     h.start(pa=True)
     h.keepalive(duc0_hz=F_TX)
     pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])

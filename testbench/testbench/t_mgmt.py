@@ -1379,9 +1379,11 @@ def t_b5_21(ctx):
     from .t_cw import pending_reason
     s = secret_of(ctx)
     from .t_store import reset_done, state_before
-    with m(ctx) as c, Host(ctx.net) as h:
-        if tx_bit4(h) != 1:
+    from .t_emu_a3 import tx_path
+    with Host(ctx.net) as h:  # before the management socket: on the emulator tb's simulated set written first
+        if not tx_path(ctx, h):
             raise Blocked(pending_reason(ctx))
+    with m(ctx) as c, Host(ctx.net) as h:
         # read before the arm: it reads the whole log, which late in a full run takes long enough for the 1 s
         # watchdog to drop the arm (full model runs, 8 Dec: the 'disarm' taken was that earlier drop)
         before = state_before(c)

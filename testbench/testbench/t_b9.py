@@ -97,7 +97,9 @@ def t_b9_01(ctx: Ctx):
     logged, model = clock(ctx)
     if not logged and not model:
         raise Skip("needs net.log (the radio's send times) or the model (the host's clock is its own)")
+    from .t_emu_a3 import tx_path
     with Host(ctx.net) as h:
+        unlocked = tx_path(ctx, h)  # before the session: on the emulator tb's simulated set written first
         pairs = up(h, mode_class=1)
         rec = need_record(ctx, h)
         rates = rec.get(STATUS_RATES, 0)
@@ -115,7 +117,7 @@ def t_b9_01(ctx: Ctx):
             span = ts[-1] - ts[0] if len(ts) > 1 else 0
             ctx.check("unkeyed: about one per 50 ms (16 to 22 per second)", span > 0.5 and 16 <= (len(ts) - 1) / span <= 22,
                       f"{len(ts)} in {span:.3f} s")
-        if rec.get(0x20, 0) >> 4 & 1:
+        if unlocked:
             st = arm(ctx, h, pairs)
             if ctx.check("armed (TX unlocked)", st is not None and st[0] == 1, f"{st}"):
                 h.keepalive(**dict(h.hp_kw, ptt=True))

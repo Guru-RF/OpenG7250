@@ -38,7 +38,7 @@ def run(fn, status=57, tx_bit4=0):
     with mock.patch.object(rb, "Host", H), mock.patch.object(rb, "plain_owner", lambda h, mc=1: []), \
             mock.patch.object(rb, "words", lambda h: (0, 0)), \
             mock.patch("testbench.t_mgmt.secret_of", lambda c: b"s" * 32), \
-            mock.patch("testbench.t_mgmt.tx_bit4", lambda h: tx_bit4), \
+            mock.patch("testbench.t_emu_a3.tx_path", lambda c, h: tx_bit4 == 1), \
             mock.patch("testbench.t_update.updating", updating), \
             mock.patch.dict(core.REGISTRY, {"T-X": fn}):
         return core.run_one("T-X", ctx)

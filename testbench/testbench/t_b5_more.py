@@ -42,8 +42,12 @@ NO_DDC0 = "needs DDC0 (record streams bit 0 = 0: not offered until P-RX-2 is set
 
 
 def tx_unlocked(ctx, h: Host) -> bool:
-    from .p2 import need_record
-    return bool(need_record(ctx, h)[0x20] >> 4 & 1)
+    """Record tx bit 4 (TX unlocked) through t_emu_a3.tx_path: on the emulator with TX locked tb's simulated set is
+    written first (emu_calibrate) and the arm sensors set, so an emu-keys image unlocks (the store is cleared at each
+    test's end); on the model the record bit as before. Call it before a session starts (SET_CALIBRATION gets 57 while
+    one runs)."""
+    from .t_emu_a3 import tx_path
+    return tx_path(ctx, h)
 
 
 # ---- batch 1: the watchdog and the session start (T-B5-03, -06, -07, -08, -14, T-B11-01) ------------------------
@@ -318,6 +322,7 @@ def t_b4_09(ctx: Ctx):
     keyed is a part (the TX path)."""
     from .p2 import PORT_DDC0, PORT_HP, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, ARM_MAGIC, need_record, need_token, value
     with Host(ctx.net) as h:
+        tx_unlocked(ctx, h)  # on the emulator tb's simulated set first (emu-keys: tx bit 4 = 1, the arm accepted)
         d = h.discover()
         rec = need_record(ctx, h)
         streams, rates, tx = rec[0x0C], rec[0x10], rec[0x20]

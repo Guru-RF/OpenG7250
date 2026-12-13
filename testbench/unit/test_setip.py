@@ -151,7 +151,7 @@ def run(fn, radio, params=None, host=FakeHost, extra=()):
         mock.patch.object(t_dhcpmode, "set_config", r.set_config),
         mock.patch.object(t_mgmt, "dhcp_messages", lambda ctx_: list(r.dhcp)),
         mock.patch.object(t_stored, "wait_dhcp_seen", lambda ctx_, before, *a: [m["type"] for m in r.dhcp[before:]]),
-        mock.patch.object(t_mgmt, "tx_bit4", lambda h: 0),
+        mock.patch("testbench.t_emu_a3.tx_path", lambda c, h: False),
         mock.patch.object(t_cw, "pending_reason", lambda ctx_: "pending:P-X"),
         mock.patch.dict(core.REGISTRY, {"T-X": fn}),
         mock.patch.object(t_setip, "RadioClock", StepClock),

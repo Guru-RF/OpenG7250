@@ -316,9 +316,10 @@ def t_b3_25(ctx: Ctx):
 
 def armed_case(ctx, s: bytes, mac: bytes):
     from .t_cw import pending_reason
-    from .t_mgmt import arm_once, tx_bit4
+    from .t_emu_a3 import tx_path
+    from .t_mgmt import arm_once
     with Host(ctx.net) as a:
-        if tx_bit4(a) != 1:
+        if not tx_path(ctx, a):  # on the emulator tb's simulated set written first (emu-keys: unlocked)
             ctx.part(f"while armed: not run, TX cannot be armed here ({pending_reason(ctx)})")
             ctx.no_pass = True
             return

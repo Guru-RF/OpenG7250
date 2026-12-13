@@ -117,10 +117,11 @@ def t_b7_02(ctx: Ctx):
     """High Priority byte 4 bits [2]-[7], the TUNE bit and byte 1401 never key or switch anything (B7; 0007 rule 4,
     Decision 6): under an arm where TX is unlocked, each set with PTT 0: not keyed and the snapshot unchanged (no relay,
     no pin). Where TX is locked the snapshot is judged and "under an arm" is a part."""
-    from .t_emu_a3 import arm, up
+    from .t_emu_a3 import arm, tx_path, up
     with Host(ctx.net) as h:
+        unlocked = tx_path(ctx, h)  # before the session: on the emulator tb's simulated set written first
         pairs = up(h, mode_class=1)
-        if need_record(ctx, h)[0x20] >> 4 & 1:
+        if unlocked:
             st = arm(ctx, h, pairs)
             ctx.check("armed (TX unlocked)", st is not None and st[0] == 1, f"{st}")
         else:
@@ -143,18 +144,22 @@ def t_b7_06(ctx: Ctx):
     keeps PTT from keying and is logged; a General packet with the matching bit ends it (B3.8, Table B7-1). PTT under
     an arm where TX is unlocked, else a part."""
     from .mgmt import Mgmt, read_log
-    from .t_emu_a3 import arm, up
+    from .t_a2 import KeptAlive
+    from .t_emu_a3 import arm, tx_path, up
     with Mgmt(ctx.net) as c:
         s0 = max([e[0] for e in read_log(c, complete=True)], default=-1)
     with Host(ctx.net) as h:
+        unlocked = tx_path(ctx, h)  # before the session: on the emulator tb's simulated set written first
         d = h.discover()
         ctx.eq("discovery byte 21: the phase word (1)", d[0][21] if d else None, 1)
         pairs = up(h, mode_class=1)
         armed = False
-        if need_record(ctx, h)[0x20] >> 4 & 1:
+        if unlocked:
             st = arm(ctx, h, pairs)
             armed = ctx.check("armed (TX unlocked)", st is not None and st[0] == 1, f"{st}")
-        with Mgmt(ctx.net) as c:  # the entries since the test began (a few pages): the session's own lines are older
+        # the entries since the test began (a few pages): the session's own lines are older; the session (and its
+        # arm) kept alive across the read (a slow emulator: T-A2-09's watchdog end, 13 Dec)
+        with KeptAlive(h), Mgmt(ctx.net) as c:
             s0 = max([e[0] for e in read_log(c, s0 + 1, complete=True)], default=s0)
         h.send(PORT_DISC, general(pa=True, b37=0x00))  # bit [3] = 0: the frequency word, a mismatch
         h.recv(0.1)

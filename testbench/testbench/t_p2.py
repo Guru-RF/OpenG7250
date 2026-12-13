@@ -1130,13 +1130,14 @@ def t_b8_03(ctx):
     B8-2, B10.2 item 1): five sessions in turn; where TX is unlocked also three arms each dropped by a disarm (TX_ARM
     0), the token pushed after each drop; where TX is locked the drops are a part (no arm)."""
     from .t_emu_a3 import arm, up
-    tokens, unlocked = [], None
+    from .t_emu_a3 import tx_path
+    tokens = []
+    with host(ctx) as h:  # before the sessions: on the emulator tb's simulated set written first
+        unlocked = tx_path(ctx, h)
     for _ in range(5):
         with host(ctx) as h:
             pairs = up(h, mode_class=1)
             tokens.append(need_token(ctx, h, pairs))
-            if unlocked is None:
-                unlocked = bool(record_of(pairs).get(0x20, 0) >> 4 & 1)
             idle(h)
     ctx.check("the token of each new session never 0, 0xFFFFFFFF or ARM_MAGIC", all(token_ok(t) for t in tokens),
               f"{[hex(t) for t in tokens]}")
@@ -1247,7 +1248,9 @@ def t_b8_01(ctx):
             ms = radio_s(push[0] - t0) * 1000
             ctx.check(f"{label}: within 5 ms of the change (host clock, + 15 ms for the host)", ms < 20, f"{ms:.1f} ms")
 
-    from .t_emu_a3 import arm
+    from .t_emu_a3 import arm, tx_path
+    with host(ctx) as h:  # before the session: on the emulator tb's simulated set written first
+        unlocked = tx_path(ctx, h)
     with host(ctx) as h:
         h.start()  # PA enable clear, watchdog bit set
         pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
@@ -1263,8 +1266,7 @@ def t_b8_01(ctx):
              lambda: h.send(PORT_DISC, general(pa=True, b37=0x09)), STREAM_STATUS, lambda v: v & 0x7F == 6)
         h.send(PORT_DISC, general(pa=True))
         h.recv(0.1)
-        rec = need_record(ctx, h)
-        if rec.get(0x20, 0) >> 4 & 1:
+        if unlocked:
             h.write([(TX_MODE_CLASS, 1)])
             st = arm(ctx, h, [(TX_ARM_TOKEN, need_token(ctx, h))])
             if ctx.check("armed for the token's drop", st is not None and st[0] == 1, f"{st}"):

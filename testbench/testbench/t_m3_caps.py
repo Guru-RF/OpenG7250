@@ -920,9 +920,9 @@ def t_a3_13(ctx: Ctx):
     the injected sample (Table A3-2: 10 ms). Where TX is locked (record tx bit 4 = 0, no measurement-build route: the
     emulator until M4) only the watchdog standby runs, in an unarmed session; the other two are parts there."""
     ctx.need("rf.log")
-    from .p2 import need_record
-    with Host(ctx.net) as h:
-        locked = not (need_record(ctx, h)[0x20] >> 4 & 1)
+    from .t_emu_a3 import tx_path
+    with Host(ctx.net) as h:  # on the emulator tb's simulated set written first (emu-keys: unlocked)
+        locked = not tx_path(ctx, h)
     if locked and not ctx.__dict__.get("_flag_route"):
         return unarmed_standby(ctx)
     ctx.need("sensor.set")

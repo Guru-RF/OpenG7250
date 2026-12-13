@@ -195,12 +195,13 @@ def t_a1_25(ctx: Ctx):
     session runs. On P2 an armed owner always has a session, so 57 comes first (Table A1-3: 57 before 50); 50 alone is
     the TCI level's case (level 2 armed without a P2 session), a part. The unarmed session runs on any radio (spec
     7c8cb34, analysis/skips-radio-only-check-m1-m5: B, not radio-only); armed and keyed need TX unlocked."""
-    from .t_mgmt import secret_of, tx_bit4
+    from .t_emu_a3 import tx_path
+    from .t_mgmt import secret_of
     from .t_update import updating
     s = secret_of(ctx)
     region = config_tlv((6, b"\x01"))  # a change (region 1); 57 and 50 come before 48 (Table A1-3)
     with Host(ctx.net) as h:
-        unlocked = tx_bit4(h) == 1
+        unlocked = tx_path(ctx, h)  # on the emulator tb's simulated set written first (emu-keys: unlocked)
     cases = [("a P2 session, unarmed", "unarmed")] + ([("armed", "armed"), ("armed and keyed", "keyed")] if unlocked else [])
     for label, setup in cases:
         with Host(ctx.net) as h:
@@ -314,6 +315,7 @@ def t_a1_24(ctx: Ctx):
     radio too (spec 7c8cb34, analysis/skips-radio-only-check-m1-m5: B); there, after the confirmation the arm gets
     NOT_CALIBRATED instead, and "accepted" needs TX unlocked (a part)."""
     from .t_b10_more import arm, arm_word, token
+    from .t_emu_a3 import tx_path
     from .t_mgmt import secret_of, tx_bit4
     from .t_tx_locked import NOT_CALIBRATED_ARM
     from .t_update import CONFIRMED_AFTER_S, Updater, activate_new, advance, rx_works
@@ -342,7 +344,7 @@ def t_a1_24(ctx: Ctx):
         t = Updater(c, s).identify() or {}
     ctx.eq("after 11 s with the network up: confirmed (IDENTIFY tag 10 = 0)", t.get(10), b"\x00")
     with Host(ctx.net) as h:
-        unlocked = tx_bit4(h) == 1
+        unlocked = tx_path(ctx, h)  # on the emulator tb's simulated set written first (emu-keys: unlocked)
         plain_owner(h)
         try:
             w = arm_word(arm(h, (token(h) or 0) ^ ARM_MAGIC))

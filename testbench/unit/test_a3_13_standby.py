@@ -66,7 +66,7 @@ class Unarmed(unittest.TestCase):
         flood.return_value.dests = [1] * 8
         keyed = mock.Mock(side_effect=AssertionError("the keyed cases must not run"))
         with mock.patch.object(ctx, "fixture", fixture), mock.patch.object(C, "Host", mock.MagicMock()), \
-                mock.patch("testbench.p2.need_record", lambda c, h: rec), mock.patch.object(C, "Flood", flood), \
+                mock.patch("testbench.t_emu_a3.tx_path", lambda c, h: bool(rec[0x20] >> 4 & 1)), mock.patch.object(C, "Flood", flood), \
                 mock.patch.object(C, "radio_pause", lambda s: None), mock.patch.object(C, "mark", lambda c: mark_us), \
                 mock.patch.object(C, "Path", keyed), mock.patch.object(C.time, "sleep", lambda s: None):
             C.t_a3_13(ctx)
