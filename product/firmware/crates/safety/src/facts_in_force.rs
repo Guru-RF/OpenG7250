@@ -59,4 +59,21 @@ mod tests {
             assert!(a.0.is_empty(), "no step, no pause: {:?}", a.0);
         }
     }
+
+    /// The emulator DDC0 build keys nothing (0134 (a): DDC0 only, no transmit; r1.0 readiness
+    /// A3). Its safety feature, emulator-fpga-bus, excludes emu-keys (lib.rs), so it keys with the
+    /// HIS's incomplete facts and holds no part of the freeze rule: run_key refuses before any
+    /// step, and main.rs's two locks apply to it as to a release. Run by build.sh's
+    /// `cargo test -p g7250-safety --features emulator-fpga-bus`.
+    #[cfg(feature = "emulator-fpga-bus")]
+    #[test]
+    fn the_emulator_ddc0_build_holds_no_pin_facts_and_no_board_value_so_it_never_reaches_a_key_step_0134() {
+        let t = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
+        assert_eq!(IN_FORCE, FACTS, "the HIS's facts, not emu-keys's simulated ones");
+        assert!(!IN_FORCE.complete());
+        assert!(!crate::freeze::build_holds_its_part(), "no board value: no stored set calibrates it");
+        let mut a = Rec::default();
+        assert_eq!(run_key(&IN_FORCE, Some(&t), &mut a), Err(KeyStop::FactsPending));
+        assert!(a.0.is_empty(), "no step, no pause: {:?}", a.0);
+    }
 }
