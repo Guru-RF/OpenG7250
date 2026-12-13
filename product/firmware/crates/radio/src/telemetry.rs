@@ -904,7 +904,12 @@ mod tests {
         // full DUC I&Q datagrams and one High Priority datagram at each check of 1027, a datagram
         // costing its SPI bytes at 0.75 ms per RX_BUF plus 20 µs, the tick 100 µs. Over 1 s
         // keyed: the mean gap 1 ms, every gap from half a ms to under 2 ms. Checked only at the
-        // tick, as before, the same rig loses time (the test's own control).
+        // tick, as before, the same rig loses time (the test's own control). What the rig leaves
+        // out (fw-m2's R1): the DDC-specific, DUC-specific and register entries cost 0, a High
+        // Priority entry one datagram (HP_DUC_PER_PASS is 2), handling a datagram (the FIFO,
+        // register_packet) 0, and the pass's top is in the tick's 100 µs. The bound it shows is
+        // one entry's reads between two checks; "under 2 ms" holds for this pass only, and a
+        // long entry (a register packet with a store write) can still stretch one gap.
         use crate::session::{P2_PASS, P2Socket, RX_BUF};
         let cost = |s: P2Socket| (s.spi_bytes() as u64 * 750).div_ceil(RX_BUF as u64) + 20;
         let run = |between: bool| {

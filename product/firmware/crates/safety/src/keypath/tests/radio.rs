@@ -253,6 +253,26 @@ fn a_ptt_key_with_no_non_zero_sample_yet_blanks_t_blank_from_the_key_a3_9a_item_
 }
 
 #[test]
+fn a_ptt_key_the_cw_keyer_feeds_gets_no_blanking_from_the_key_a3_9a_item_6() {
+    // A3.9a item 6: the blanking from a PTT key is for PTT fed by the host's I&Q only. With CW
+    // selected and break-in clear the keyer feeds the PTT transmission (keyer_feeds; CWX itself
+    // is keyer-fed too): RF is commanded by the elements, t_blank runs from each element's end,
+    // and before the first element no RF is commanded and none has ended, so the check runs from
+    // the key (fw-m2's T1 on 4339a582: `&& !self.keyer_feeds()` dropped passed every test,
+    // because keyer_feeds read cwx_ready before the key set it, so a keyer-fed PTT was blanked
+    // too; try_key now sets it first).
+    let row = RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { rf_not_keyed: Some(row), ..Thresholds::PENDING });
+    k.on_duc_specific(&duc(CW | IAMBIC, 20, 0));
+    k.on_high_priority(ptt(true), 1_000, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    assert!(k.keyer_feeds(), "the keyer feeds this PTT transmission");
+    let s = Sample { now_ms: 1_001, fwd_mw: Some(50_000), ..Default::default() };
+    // The I&Q flag does not matter here: the keyer's elements decide.
+    assert_eq!(k.on_sample(s, true, &mut tx, &mut rf).fault, Some(crate::fault::code::RF_NOT_KEYED), "no element yet: the check runs from the key");
+}
+
+#[test]
 fn the_blanking_after_a_cw_element_counts_from_the_element_end_not_from_the_unkey_after_the_hang_delay() {
     // A3.9a item 6: t_blank after each element; in the hang delay no RF is commanded, so the
     // unkey at its end does not start another t_blank.

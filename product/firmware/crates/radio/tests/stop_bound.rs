@@ -4,7 +4,8 @@
 //! packet and the register pushes to the owner (r1.0 readiness A2). DDC0 has its own test
 //! (ddc0_path.rs, `no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_..._0132`).
 //!
-//! The board is not host-tested, so this rig restates what `P2::tick`, `push_changed`,
+//! The board is not host-tested, so this rig restates what `P2::tick`, `status_keyed` (the keyed
+//! status packet before every entry of the net pass, which runs no session tick), `push_changed`,
 //! `flush_events`, `push_telemetry`, `sync_faults` and the session events of p2.rs do with these
 //! sends, with the crate parts p2.rs uses: `Session`, `StatusClock`, `TlmClock`, `Pushed` and
 //! `Events`. Each send goes only to `Session::owner` (status) or `Session::register_destination`
@@ -60,12 +61,15 @@ struct Radio {
     link_ok: bool,
     /// STREAM_STATUS in force, changed by the test so that push_changed has pushes to send.
     stream_status: u32,
+    /// The radio transmits: the status packet every 1 ms, and p2.rs's status_keyed sends it
+    /// between the entries of the net pass too (T-B9-01).
+    keyed: bool,
     out: Vec<Sent>,
 }
 
 impl Radio {
     fn new() -> Self {
-        Radio { s: Session::new(), status: StatusClock::default(), tlm: TlmClock::new(), pushed: Pushed::new(), batch: Events::new(), unasked: Unasked::new(), link_ok: true, stream_status: 0, out: vec![] }
+        Radio { s: Session::new(), status: StatusClock::default(), tlm: TlmClock::new(), pushed: Pushed::new(), batch: Events::new(), unasked: Unasked::new(), link_ok: true, stream_status: 0, keyed: false, out: vec![] }
     }
 
     fn send(&mut self, kind: Kind, to: Addr, at: u64) {
@@ -118,6 +122,18 @@ impl Radio {
         }
     }
 
+    /// p2.rs `status_keyed`, which net.rs calls before every entry of the pass at `now_us`:
+    /// keyed with an owner only, the same clock and owner check as the tick's (status_pass). It
+    /// runs no session tick: an end the tick finds waits for the pass's end.
+    fn status_keyed(&mut self, now_us: u64) {
+        if self.keyed
+            && let Some(owner) = self.s.owner()
+            && self.status.due_us(now_us, true, [0, 0])
+        {
+            self.send(Kind::Status, owner, now_us / 1_000);
+        }
+    }
+
     /// One pass: `sync_faults` (an event register that changes at every pass, so the batch is
     /// never empty for long), then `P2::tick`: the session tick first, the status packet to the
     /// owner, `push_changed`, `push_telemetry`.
@@ -133,7 +149,7 @@ impl Radio {
             self.send(Kind::Record, p.dest, now);
         }
         if let Some(owner) = self.s.owner()
-            && self.status.due(now, false, [0, 0])
+            && self.status.due(now, self.keyed, [0, 0])
         {
             self.send(Kind::Status, owner, now);
         }
@@ -305,4 +321,77 @@ fn the_unasked_record_s_later_parts_do_not_go_after_a_stop_0132() {
         r.pass(t);
     }
     assert!(r.out[n..].is_empty(), "nothing after the stop: {:?}", &r.out[n..]);
+}
+
+#[test]
+fn the_keyed_mid_pass_status_sends_stop_at_the_end_the_pass_s_tick_finds_0132() {
+    // fw-m2's T2 on 6bac8dcc: keyed, status_keyed sends the status packet before every entry of
+    // the net pass, with no session tick of its own. A watchdog end or a link loss is found by
+    // the tick at the pass's end, so the sends of that pass before the tick may still go; after
+    // the end none does, within 0132's bound. A stop read at a check of 1027 inside the pass
+    // ends the session there, and the next entry's check sends nothing. Each pass here is 1 ms
+    // with entries 100, 400 and 700 µs into it.
+    let keyed_pass = |r: &mut Radio, now: u64| {
+        for at in [100, 400, 700] {
+            r.status_keyed((now - 1) * 1_000 + at);
+        }
+        r.pass(now);
+    };
+    for end in [EndReason::Stop, EndReason::Watchdog, EndReason::LinkDown] {
+        let mut r = Radio::new();
+        r.keyed = true;
+        r.cnc(CnC::General, &general(), 0);
+        r.cnc(CnC::HighPriority, &hp(true), 1);
+        let mut now: u64 = 1;
+        while now < 1_000 {
+            now += 1;
+            if now.is_multiple_of(10) {
+                r.cnc(CnC::HighPriority, &hp(true), now);
+            }
+            keyed_pass(&mut r, now);
+        }
+        let status = |r: &Radio| r.out.iter().filter(|s| s.kind == Kind::Status).count();
+        assert!(status(&r) >= 990, "{end:?}: keyed, the status packet every 1 ms: {}", status(&r));
+        let (bound_from, ended_at) = match end {
+            EndReason::Stop => {
+                // Read at the entry 400 µs into the next pass, between the two checks around it.
+                now += 1;
+                r.status_keyed((now - 1) * 1_000 + 100);
+                let ev = r.cnc(CnC::HighPriority, &hp(false), now);
+                assert!(matches!(ev.as_slice(), [Event::Ended { reason: EndReason::Stop, .. }]), "{ev:?}");
+                let n = r.out.len();
+                r.status_keyed((now - 1) * 1_000 + 700);
+                r.pass(now);
+                assert_eq!(r.out.len(), n, "nothing after the stop inside its pass");
+                (now, now)
+            }
+            EndReason::Watchdog => {
+                let last_cnc = now - now % 10;
+                loop {
+                    now += 1;
+                    keyed_pass(&mut r, now);
+                    if !r.s.running() {
+                        break;
+                    }
+                    assert!(now < last_cnc + 1_100, "the watchdog never ran out");
+                }
+                (last_cnc + 1_000, now)
+            }
+            EndReason::LinkDown => {
+                r.link_ok = false;
+                now += 1;
+                keyed_pass(&mut r, now);
+                assert!(!r.s.running());
+                (now, now)
+            }
+            EndReason::Takeover => unreachable!(),
+        };
+        let n = r.out.len();
+        for t in now + 1..now + 500 {
+            keyed_pass(&mut r, t);
+        }
+        assert_eq!(r.out.len(), n, "{end:?}: no mid-pass send after the end: {:?}", &r.out[n..]);
+        let last = r.out.iter().filter(|s| s.kind == Kind::Status).map(|s| s.at).max().unwrap();
+        assert!(last <= ended_at && last <= bound_from + BOUND_MS, "{end:?}: the last status packet at {last}, the end at {ended_at}");
+    }
 }

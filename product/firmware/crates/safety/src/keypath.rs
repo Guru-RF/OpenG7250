@@ -1030,6 +1030,12 @@ impl KeyPath {
             // PTT with DUC I&Q: RF is commanded from the key up to the last non-zero sample, and
             // with none fed yet "RF while not keyed" runs from t_blank after the key (A3.9a item
             // 6), not at the key's first reading (emu, T-A3-73 on 1aa884f7: fault 10 50 µs after it).
+            // Whether the keyer feeds it needs cwx_ready as the key sets it: here, before the
+            // check (the callers set the same after the key; fw-m2's T1: read before, it was the
+            // last transmission's, and a keyer-fed PTT got the blanking too).
+            if s == Source::Ptt {
+                self.cwx_ready = !self.req.cwx_request();
+            }
             if s == Source::Ptt && !self.keyer_feeds() {
                 self.limits.rf_ended(now);
             }
