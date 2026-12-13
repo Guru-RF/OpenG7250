@@ -3557,7 +3557,16 @@ B9.4 **Rates.**
 - High Priority status: every 50 ms, every 1 ms while transmitting, and immediately when an
   input bit (bytes 4, 5) changes; immediate sends are limited to one per 1 ms ([P2] High
   Priority Status packet; 0006, Decision). If 1 ms is too costly (HIS-14, HIS-18), this is
-  revisited and listed as a deviation (0006, Consequences).
+  revisited and listed as a deviation (0006, Consequences). Tolerance (0139), on the wire at the
+  radio's Ethernet port: (1) the periodic packets keep the period as a mean: while transmitting
+  any 100 consecutive periodic gaps sum to 100 ms ± 1 %, otherwise any 20 sum to 1 s ± 2 %;
+  immediate sends are extra packets and not counted; (2) no gap between two consecutive status
+  packets is longer than 2 ms while transmitting (the period plus 1 ms, room for one SPI transfer
+  of about 0.7 ms ahead of it, "High Priority bursts") or 55 ms otherwise (the period plus the 5 ms
+  of "immediately"); a gap has no lower bound, the one-per-1-ms limit binding only immediate sends;
+  (3) the first status packet after the key comes within 2 ms of it and the 1 ms rules apply from
+  it; after the unkey the 50 ms rules apply from the first packet after it; a window that spans a
+  key or an unkey is not judged for the mean. `status_rates` states the nominal periods.
 - Register map (placeholders until HIS-11, HIS-14, HIS-18; 0006, Decision; Resolved): event
   registers immediately on change, at most one packet per 1 ms; fast registers every 10 ms
   while transmitting, otherwise with the periodic snapshot; a periodic snapshot of all
@@ -5187,7 +5196,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 
 | Id | Description |
 |----|-------------|
-| T-B9-01 | High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone. |
+| T-B9-01 | High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). The periods are judged by B9.4's tolerance on the wire: the mean over 100 keyed and over 20 unkeyed periodic gaps (100 ms ± 1 %, 1 s ± 2 %), every gap at most 2 ms keyed and 55 ms unkeyed, the first packet after the key within 2 ms of it, no window spanning a key or unkey judged for the mean (0139). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone. |
 | T-B9-02 | Bytes listed as 0 in Table B9-1 are zero; bytes 39–40 never exceed 32767. |
 | T-B9-03 | Known supply and power inputs, converted with the record constants and the Appendix A formulas, match within the stated accuracy (B9). |
 | T-B9-04 | Event registers arrive before or with the next status packet after a change (B9.5). |

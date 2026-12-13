@@ -214,6 +214,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0139 accepted by ON8ST on 2026-12-13 (proposal (a)).
+- 0139 (accepted 2026-12-13): the High Priority status period gets a tolerance on the wire: a
+  mean over 100 keyed (100 ms ± 1 %) and 20 unkeyed (1 s ± 2 %) periodic gaps, a cap per gap of
+  2 ms keyed and 55 ms unkeyed, the first keyed packet within 2 ms of the key; status packet only
+  (B9.4; T-B9-01).
 - 0138 accepted by ON8ST on 2026-12-13 (proposal (a)).
 - 0138 (accepted 2026-12-13): a T3 set at or below T2 or T1 (`LIMIT_PA_TEMP`, tag 10) lowers them
   in force (T2 the lower of T2 and T3, T1 the lower of T1 and that T2; T4 unchanged; nothing
