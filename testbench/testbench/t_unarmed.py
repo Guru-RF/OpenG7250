@@ -64,17 +64,57 @@ def arm_zero(ctx, a: Host, st0: int, tok0: int):
     ctx.eq(f"{label}: no new token", token(a), tok0)
 
 
+STORE_LO, STORE_HI = 0x080C0000, 0x08100000  # sectors 6 and 7, the store (flash.py)
+
+
+def stretch_by(ctx) -> str | None:
+    """How a C-3 change's flash work is stretched here: the emulator's flash.fault (its next erase runs end_after_us
+    with BSY and QW set, stalling the MCU), else the model's flash.delay; None where neither is offered."""
+    fx = ctx.endpoint.get("fixtures", [])
+    if ctx.kind == "emulator" and "flash.fault" in fx:
+        return "flash.fault"
+    return "flash.delay" if "flash.delay" in fx else None
+
+
+def flash_count(ctx) -> int | None:
+    if "flash.log" not in ctx.endpoint.get("fixtures", []):
+        return None
+    return int((ctx.fixture("flash.log", action="read", **{"from": 0}) or {}).get("count", 0))
+
+
+def store_erases(entries: list[dict]) -> list[dict]:
+    """The erase entries of flash.log (format v1.8: op, address, an int or a string, or sector) in sectors 6 and 7."""
+    out = []
+    for e in entries:
+        if e.get("op") != "erase":
+            continue
+        a = e.get("address")
+        if a is not None:
+            a = int(a, 0) if isinstance(a, str) else int(a)
+            if STORE_LO <= a < STORE_HI:
+                out.append(e)
+        elif e.get("sector") in (6, 7):
+            out.append(e)
+    return out
+
+
 def c3_change(ctx, a: Host, st0: int, tok0: int, stretch_us: int = 0):
     """A C-3 change while not armed (a drop event, Table A3-1 event 11): nothing changes; if the session
     ends by its watchdog over the flash work (B2.3), that end issues its token as usual (0072 point D).
-    `stretch_us`: the flash work of the request stretched past the watchdog (the model's flash.delay), so that the
-    watchdog end can come; judged where it comes, a part where it does not (0072 allows either)."""
-    from .t_flash import set_tx_time, tx_time
+    `stretch_us`: the flash work of the request stretched past the watchdog, so that the watchdog end can come: on the
+    emulator the request's first erase through flash.fault (op erase, after 0, end_after_us; emu 13 Dec), on the model
+    flash.delay; judged where the end comes, a part where it does not (0072 allows either). On the emulator flash.log
+    says whether the request erased in the store at all; where it did not, nothing was stretched: a part."""
+    from .t_flash import flog, set_tx_time, tx_time
     from .t_mgmt import secret_of
     from .t_update import updating
     label = "a C-3 change while not armed" + (f", its flash work stretched to {stretch_us / 1e6:g} s" if stretch_us else "")
     stop, got = threading.Event(), []
-    if stretch_us:
+    how = stretch_by(ctx) if stretch_us else None
+    first = flash_count(ctx) if how == "flash.fault" else None
+    if how == "flash.fault":
+        ctx.fixture("flash.fault", op="erase", after=0, end_after_us=int(stretch_us))
+    elif how == "flash.delay":
         ctx.fixture("flash.delay", us=stretch_us, count=1)
 
     def feed():  # C&C every 100 ms during the request: only the radio's flash work can stop the session
@@ -96,14 +136,25 @@ def c3_change(ctx, a: Host, st0: int, tok0: int, stretch_us: int = 0):
             dt = clock.now() - t0
             stop.set()
             th.join()
+    if how == "flash.fault":
+        if first is not None:
+            erased = store_erases(flog(ctx, first))
+            late = [e for e in erased if e.get("late") or e.get("duration_us")]
+            if not erased:
+                ctx.part(f"{label}: the request erased nothing in the store (flash.log, 0x080C0000-0x080FFFFF): no "
+                         "flash work to stretch on this image")
+            elif late:
+                ctx.notes.append(f"{label}: the store erase ran {late[0].get('duration_us')} us (flash.log)")
+        if "clear" in ((ctx.endpoint.get("fixture_options") or {}).get("flash.fault") or []):
+            ctx.fixture("flash.fault", clear=True)  # not fired (no erase): not left for a later erase of the test
     if not ctx.eq(f"{label}: SET_CONFIG of the TX time 0", r["status"] if r else None, 0):
         return
     got = a.recv_alive(0.4)
     starts = [t for t in pushed(got, TX_ARM_TOKEN) if t != tok0]  # a snapshot (fw-m2) repeats tok0: no session start
     if stretch_us and not starts:  # 0072 point D allows the end, it does not require it
         ctx.part(f"{label}: the session did not end by its watchdog over the flash work (reply after {dt:.2f} s; "
-                 "0072 allows either), so that end's token is not judged here (the model keeps serving C&C during "
-                 "flash.delay; the emulator's stretched erase stalls the MCU)")
+                 f"0072 allows either), so that end's token is not judged here (stretched by {how}; the model keeps "
+                 "serving C&C during flash.delay, the emulator's late erase stalls the MCU)")
     if starts:  # the session ended and the keepalive began a new one
         ctx.check(f"{label}: the session ended only by its watchdog over the flash work (reply after {dt:.2f} s, B2.3)",
                   dt >= WATCHDOG_S, f"reply after {dt:.2f} s of {'radio' if clock.emu else 'host'} time")
@@ -142,11 +193,12 @@ STRETCH_US = 1_500_000  # flash work longer than the watchdog's 1 s (B5.6), so t
 def stretched_c3(ctx) -> None:
     """The A3 re-audit's -47 (12 Dec): the case 0072 point D allows, provoked: a C-3 change while not armed whose flash
     work outlasts the watchdog; where the session ends by it, that end issues a new token as usual and TX_ARM_STATE
-    keeps its fields; where it does not, a part. Through the model's flash.delay (which does not stall C&C, so a part
-    there); the emulator's stretched erase (flash.timing) once its arguments are agreed."""
-    if "flash.delay" not in ctx.endpoint.get("fixtures", []):
+    keeps its fields; where it does not, a part. On the emulator the request's first erase made late (flash.fault op
+    erase, after 0, end_after_us 1.5 s: BSY and QW held, the MCU stalls); on the model flash.delay (which does not
+    stall C&C, so a part there)."""
+    if stretch_by(ctx) is None:
         ctx.part("a C-3 change whose flash work outlasts the watchdog (the session end 0072 point D allows): needs the "
-                 "model's flash.delay, or the emulator's stretched erase (flash.timing) once its arguments are agreed")
+                 "emulator's flash.fault (a late erase) or the model's flash.delay")
         return
     with Host(ctx.net) as a:
         got = begin(a)

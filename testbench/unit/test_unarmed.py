@@ -107,15 +107,24 @@ class FakeHost:
         return self.r.write(self, pairs)
 
 
-def run(broken="", fixtures=()):
+def run(broken="", fixtures=(), kind="model", erases=True, calls=None):
     r = Radio(broken)
     r.stretch = 0.0
+    r.flog = []
     FakeHost.radio = r
-    ctx = Ctx(dict(radio=dict(ip="127.0.0.1"), fixtures=list(fixtures)))
+    ctx = Ctx(dict(kind=kind, radio=dict(ip="127.0.0.1"), fixtures=list(fixtures),
+                   fixture_options={"flash.fault": ["clear"]}))
 
-    def fixture(op, **a):
+    def fixture(op, /, **a):  # positional-only, as core's: flash.fault has an op argument of its own
+        if calls is not None:
+            calls.append((op, a))
         if op == "flash.delay" and broken != "stretch-ignored":
             r.stretch = a["us"] / 1e6
+        if op == "flash.fault" and not a.get("clear"):
+            r.fault = a
+        if op == "flash.log":
+            first = a.get("from", 0)
+            return {"count": len(r.flog), "entries": r.flog[first:]}
         return {}
     ctx.fixture = fixture
 
@@ -134,6 +143,14 @@ def run(broken="", fixtures=()):
         yield U()
 
     def set_tx_time(u, ms, window=None):
+        fault = getattr(r, "fault", None)
+        if erases:  # the compaction erases sector 6; a late erase stalls the MCU past the watchdog
+            late = fault and fault.get("after") == 0
+            r.flog.append(dict(op="erase", address="0x080C0000", **({"late": True, "duration_us": fault["end_after_us"]}
+                                                                     if late else {})))
+            if late:
+                r.stretch = fault["end_after_us"] / 1e6
+                r.fault = None
         if r.stretch:  # the flash work outlasts the watchdog: the session ends by it
             r.t += r.stretch
             r.stretch = 0.0
@@ -188,6 +205,27 @@ class StretchedC3(unittest.TestCase):
     def test_without_flash_delay_a_part(self):
         _, ctx = run()
         self.assertTrue(any("outlasts the watchdog" in p for p in ctx.parts))
+
+    def test_emulator_a_late_erase_ends_the_session_by_its_watchdog(self):
+        calls = []
+        bad, ctx = run(fixtures=["flash.fault", "flash.log", "flash.delay"], kind="emulator", calls=calls)
+        self.assertEqual((bad, ctx.parts), ([], []))
+        self.assertIn(("flash.fault", dict(op="erase", after=0, end_after_us=1_500_000)), calls)
+        self.assertNotIn("flash.delay", [c[0] for c in calls], "the emulator uses its late erase")
+        names = [c["name"] for c in ctx.checks]
+        self.assertTrue(any("stretched to 1.5 s: that end issued a new token" in n for n in names), names)
+        self.assertTrue(any("ran 1500000 us" in n for n in ctx.notes), ctx.notes)
+        self.assertIn(("flash.fault", dict(clear=True)), calls)
+
+    def test_emulator_a_c3_change_that_erases_nothing_is_a_part(self):
+        bad, ctx = run(fixtures=["flash.fault", "flash.log"], kind="emulator", erases=False)
+        self.assertEqual(bad, [])
+        self.assertTrue(any("erased nothing in the store" in p for p in ctx.parts), ctx.parts)
+
+    def test_store_erases_reads_address_strings_ints_and_sectors(self):
+        es = [dict(op="erase", address="0x080C0000"), dict(op="erase", address=0x080E0000), dict(op="erase", sector=7),
+              dict(op="erase", address="0x08020000"), dict(op="program", address="0x080C0000")]
+        self.assertEqual(len(t_unarmed.store_erases(es)), 3)
 
 
 if __name__ == "__main__":
