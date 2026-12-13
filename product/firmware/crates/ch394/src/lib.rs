@@ -566,6 +566,12 @@ impl<S: DeferredWrite> Ch394<S> {
 
     /// Wait for the end of the SEND under way on socket `n`, at most `polls` status reads.
     fn poll_send(&mut self, n: u8, polls: u32) -> Result<bool, Error<S::Error>> {
+        // A deferred datagram first: its SEND is issued here, so `pending` covers it. Without
+        // this, a send behind a deferred one on the same socket saw no SEND under way, skipped
+        // the wait, and issued its own SEND while the first's was still going (and a close
+        // could follow a SEND at once, against HIS 40): emu's R1 hang on ba4165fa at 48 kS/s,
+        // openg7250 13 Dec.
+        self.complete()?;
         if !self.pending[n as usize] {
             return Ok(true);
         }
