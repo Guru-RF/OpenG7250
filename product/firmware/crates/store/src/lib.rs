@@ -62,8 +62,8 @@ pub enum Kind {
     Staging = 7,
     /// A factory reset was begun (A1.6a): the next start finishes it (0069).
     Wipe = 8,
-    /// First record of a compaction: the generation number and the address of its commit word
-    /// (payload: number u32, address u32), the number's second place, programmed before the
+    /// First record of a compaction: the generation number and the address of its commit record
+    /// (payload: number u32, address u32; the commit word, the number, is [`HEADER`] bytes on), the number's second place, programmed before the
     /// commit (0072 point 2). Format version [`BEGIN_FIRST`]: a first generation (see there).
     Begin = 9,
     /// The C-3 limits of a generation ([`Limits`]), written by every compaction and never
@@ -254,7 +254,7 @@ pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
         (Kind::Commit, "commit: payload the generation number u32 (the commit word)"),
         (Kind::Staging, "staging"),
         (Kind::Wipe, "factory reset mark"),
-        (Kind::Begin, "begin: payload the generation number u32, then the commit word's address u32; version 2 = a first generation"),
+        (Kind::Begin, "begin: payload the generation number u32, then the commit record's address u32 (commit_address; the commit word is 16 bytes on); version 2 = a first generation"),
         (Kind::Limits, "C-3 record of a generation"),
         (Kind::LimitsState, "C-3 state record: payload a number u32, then a C-3 payload"),
     ] {
@@ -411,7 +411,7 @@ struct SectorScan {
 /// What one sector says about its generation (0072 point 2; A1.6 "C-3 at a start").
 #[derive(Clone, Copy, Debug, Default)]
 struct GenInfo {
-    /// The readable number of its begin record, and the address of its commit word.
+    /// The readable number of its begin record, and the address of its commit record.
     begin: Option<(u32, u32)>,
     /// A valid commit record.
     committed: bool,
@@ -3265,6 +3265,10 @@ mod tests {
         // The text names those places.
         let mut m = std::string::String::new();
         write_map(&mut m).unwrap();
+        // The begin record names the commit record's address, not the commit word's (emu on
+        // T-A1-86 fa2: a bench took a fixed commit word from another compaction).
+        assert!(m.contains("9 = begin: payload the generation number u32, then the commit record's address u32 (commit_address; the commit word is 16 bytes on)"), "{m}");
+        assert!(!m.contains("commit word's address"), "{m}");
         for l in ["number_second_place = sector start + 16", "commit_address = sector start + 20", "commit_word = commit_address + 16", "c3_record = commit_address - 64", "sector0 = 0x080C0000-0x080E0000", "[forced]", "trigger = test build only: test/g7250-compact.elf (app feature test-compact-at-start)", "release = no forcing path", "[emu_keys]", "trigger = test build only: app feature emu-keys"] {
             assert!(m.contains(l), "{l}");
         }
