@@ -642,27 +642,49 @@ pub fn p_sen_2(v: &[u8]) -> Result<heapless::Vec<SensorTiming, 16>, Bad> {
     Ok(out)
 }
 
+/// Whether every sensor a P-SEN-2 value lists (Table P-1: count, then p4::P_SEN_2_ENTRY bytes per
+/// sensor, kind and index first) is in [`crate::telemetry::SENSORS`], the build's inventory; a value whose
+/// length does not fit its count is not. `None` (no value) is. spec e2eef642: a built-in P-SEN-2
+/// listing a sensor the board cannot read fails the build (the const check below).
+pub const fn p_sen_2_in_inventory(v: Option<&[u8]>) -> bool {
+    let Some(v) = v else { return true };
+    if v.is_empty() || v.len() != 1 + p4::P_SEN_2_ENTRY * v[0] as usize {
+        return false;
+    }
+    let mut i = 0;
+    while i < v[0] as usize {
+        let (kind, index) = (v[1 + p4::P_SEN_2_ENTRY * i], v[2 + p4::P_SEN_2_ENTRY * i]);
+        let mut j = 0;
+        let mut found = false;
+        while j < crate::telemetry::SENSORS.len() {
+            found |= crate::telemetry::SENSORS[j].0 == kind && crate::telemetry::SENSORS[j].1 == index;
+            j += 1;
+        }
+        if !found {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const _: () = assert!(p_sen_2_in_inventory(values::BUILD_P_SEN_2), "the build's P-SEN-2 lists a sensor outside the build's inventory (telemetry::SENSORS; spec e2eef642)");
+
 /// The plausibility row of P-SEN-2's sensors (limits::Plausibility, Table A3-2; 0137): forward
 /// power, reflected power, PA temperature 0, supply voltage, PA current (0098's kinds 0, 1, 2, 3, 5
 /// at index 0), each its detection time and raw range; a sensor P-SEN-2 does not list is `None`
-/// (not judged). `None` when it lists none of them.
+/// (not judged). Any other sensor it lists is never read here, so judged missing: `unread_ms`, the
+/// shortest of their detection times (spec 282ebbfa). `None` only for an empty list.
 pub fn plausibility_of(timings: &[SensorTiming]) -> Option<g7250_safety::limits::Plausibility> {
-    use g7250_proto::mgmt::payload::sensor_kind as k;
-    let slot = |kind| match kind {
-        k::FWD_POWER => Some(0),
-        k::REV_POWER => Some(1),
-        k::PA_TEMP => Some(2),
-        k::SUPPLY_V => Some(3),
-        k::PA_CURRENT => Some(4),
-        _ => None,
-    };
+    // The slot of a sensor this firmware reads: its place in the inventory (Raw's order).
+    let slot = |kind, index| crate::telemetry::SENSORS.iter().position(|&s| s == (kind, index));
     // Every sensor P-SEN-2 lists, of any kind and index, and no other (spec 282ebbfa): the five
     // this firmware reads (ADC1, index 0) each by its range; any other is never read, so judged
     // missing after its detection time (the shortest of them).
     let mut sensors = [None; 5];
     let mut unread_ms: Option<u64> = None;
     for t in timings {
-        match slot(t.kind).filter(|_| t.index == 0) {
+        match slot(t.kind, t.index) {
             Some(i) => sensors[i] = Some(g7250_safety::limits::SensorCheck { detect_ms: t.detect_ms as u64, low: t.low, high: t.high }),
             None => unread_ms = Some(unread_ms.map_or(t.detect_ms as u64, |m| m.min(t.detect_ms as u64))),
         }
@@ -2307,5 +2329,28 @@ mod plausibility_scope_282ebbfa {
         for now in [0, 50, 500, 900, 1_300, 1_800] {
             assert_eq!(l.step(&sample(now, true)).fault, None, "{now}");
         }
+    }
+}
+
+/// spec e2eef642: a built-in P-SEN-2 lists only sensors of the build's inventory (fw-m3, 13 Dec).
+#[cfg(test)]
+mod p_sen_2_inventory_e2eef642 {
+    use super::*;
+
+    #[test]
+    fn a_p_sen_2_listing_a_sensor_outside_the_inventory_fails_the_build_check() {
+        let sensor = |kind: u8, index: u8| [&[kind, index][..], &500u32.to_be_bytes(), &2_000u32.to_be_bytes(), &20u32.to_be_bytes(), &0u16.to_be_bytes(), &4_000u16.to_be_bytes()].concat();
+        let all: std::vec::Vec<u8> = [&[5u8][..], &sensor(0, 0), &sensor(1, 0), &sensor(2, 0), &sensor(3, 0), &sensor(5, 0)].concat();
+        assert!(p_sen_2(&all).is_ok());
+        assert!(p_sen_2_in_inventory(Some(&all)), "the five read sensors");
+        assert!(p_sen_2_in_inventory(None), "no built-in value");
+        assert!(p_sen_2_in_inventory(values::BUILD_P_SEN_2), "this build's own");
+        for (kind, index) in [(4u8, 0u8), (6, 0), (2, 1), (0, 1)] {
+            let v = [&[2u8][..], &sensor(3, 0), &sensor(kind, index)].concat();
+            assert!(p_sen_2(&v).is_ok(), "a valid value by Table P-1");
+            assert!(!p_sen_2_in_inventory(Some(&v)), "kind {kind} index {index}: outside the inventory");
+        }
+        assert!(!p_sen_2_in_inventory(Some(&all[..all.len() - 1])), "length not fitting the count");
+        assert!(!p_sen_2_in_inventory(Some(&[])));
     }
 }
