@@ -139,4 +139,5 @@
 | 0135 | 0135 — How many addresses the authentication-failure limit tracks | 1 | 1 | network-interface: A1 Management channel |  |
 | 0136 | 0136 — A P-PWR-1 whose forward power falls as drive rises | 1 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0137 | 0137 — Where the sensor plausibility row gets its ranges | 1 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0138 | 0138 — A PA temperature limit T3 set at or below T1 or T2 | 1 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
 

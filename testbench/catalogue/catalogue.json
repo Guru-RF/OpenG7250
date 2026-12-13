@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "65eabf91",
-  "sha256_of_inputs": "f0a1c27e0293977e5888117faa0d339ec7582b112ca8e87babbbc0776aa92d70"
+  "commit": "2272bdf7",
+  "sha256_of_inputs": "392f25f90bc8914fb754ea589365e2195113c1f43473bf3e4300a6556d7afd3b"
  },
  "his": {
   "commit": "069ea0b"
@@ -3028,13 +3028,14 @@
    "id": "T-A3-03",
    "origin": "spec",
    "part": "A-B",
-   "title": "A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the build holds S2 and T3 (0094); before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074). For `LIMIT_FWD_POWER` the persistent value compared is the loosest band's, and the answer carries the limit in force for the band of DUC0's frequency (A3.4 rule 2; 0118).",
+   "title": "A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the build holds S2 and T3 (0094); before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074). For `LIMIT_FWD_POWER` the persistent value compared is the loosest band's, and the answer carries the limit in force for the band of DUC0's frequency (A3.4 rule 2; 0118). A `LIMIT_PA_TEMP` write, or a tag 10, below T2 lowers T2 and T1 in force: as the PA temperature rises, `LIMIT_STATUS` shows `WARN` and `REDUCE` no later than the unkey at T3 and no row is skipped; writing 0 restores T1 and T2 with T3 (Table A3-2; 0138).",
    "reqs": [
     "A3",
     "B8",
     "A1.12",
     "A3.4",
     "Table B8-2",
+    "Table A3-2",
     "0094",
     "0074"
    ],
