@@ -253,6 +253,10 @@ impl Mgmt {
     }
 
     pub fn on_reset(&mut self, now: u64) {
+        // A1.6a "Atomicity": a commanded reset or an address change still waiting for RF gone ends with any reset
+        // before it (a power loss leaves the old values, the address included); its reply is never sent
+        self.pending_reset = None;
+        self.pending_address = None;
         self.last_update = None;
         self.inst = None;
         self.challenges.clear();

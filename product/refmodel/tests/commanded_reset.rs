@@ -5,7 +5,7 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 use g7250_refmodel::codes::mgmt::st;
-use g7250_refmodel::codes::mgmt::{GET_CHALLENGE as CHALLENGE, ROLLBACK, SET_FIRST_SECRET as FIRST};
+use g7250_refmodel::codes::mgmt::{FACTORY_RESET, GET_CHALLENGE as CHALLENGE, ROLLBACK, SET_CONFIG, SET_FIRST_SECRET as FIRST};
 use g7250_refmodel::codes::port;
 use g7250_refmodel::crypto::hmac_sha256;
 use g7250_refmodel::radio::{Config, Image, Radio, Rx, Tx, S};
@@ -90,4 +90,50 @@ fn rollback_with_rf_going_replies_0_then_resets() {
     let out = h.r.tick(t0 + 100_000);
     assert_eq!(reply(&out).map(|r| r.0), Some(st::OK), "the reply once RF is gone");
     assert_ne!(h.r.fw.running, running, "then the rollback's reset");
+}
+
+#[test]
+fn a_power_loss_while_a_factory_reset_waits_for_rf_gone_leaves_the_old_values_a1_6a() {
+    let mut h = Host::new();
+    let addr = h.r.addr;
+    let resets = h.r.resets;
+    h.rf_lingering(5_000);
+    assert_eq!(h.req(FACTORY_RESET, &[]), None, "no reply while RF is present: the reset has not started");
+    assert!(h.r.mgmt().secret.is_some(), "before the reset starts: the secret still set");
+    h.r.reset("power-on", None); // a power loss inside t_reset_wait
+    let after_power = h.r.resets;
+    h.r.sensors.fwd_mw = 0; // RF gone after the start
+    h.r.rf.unkey_at = None;
+    let t0 = h.t;
+    for k in 1..=30 {
+        let out = h.r.tick(t0 + k * 100_000);
+        assert_eq!(reply(&out), None, "no reply to the request the power loss ended");
+    }
+    assert_eq!(h.r.resets, after_power, "no reset after the start: the factory reset never ran");
+    assert!(h.r.resets > resets);
+    assert!(h.r.mgmt().secret.is_some(), "the secret kept: Table A1-4 as before");
+    assert_eq!(h.r.addr, addr);
+    assert_eq!(h.req(FACTORY_RESET, &[]).map(|r| r.0), Some(st::OK), "the secret still works (a new request: 0)");
+}
+
+#[test]
+fn a_power_loss_while_an_address_change_waits_for_rf_gone_leaves_the_old_address_a1_6a() {
+    let mut h = Host::new();
+    let addr = h.r.addr;
+    h.rf_lingering(5_000);
+    let mut conf = vec![1, 1, 1];
+    for (tag, v) in [(2u8, [10, 9, 8, 7]), (3, [255, 255, 0, 0]), (4, [10, 9, 0, 1])] {
+        conf.extend_from_slice(&[tag, 4]);
+        conf.extend_from_slice(&v);
+    }
+    assert_eq!(h.req(SET_CONFIG, &conf).map(|r| r.0), Some(st::OK), "the address change answered");
+    assert_eq!(h.r.addr, addr, "with RF present the address waits for RF gone");
+    h.r.reset("power-on", None);
+    h.r.sensors.fwd_mw = 0;
+    h.r.rf.unkey_at = None;
+    let t0 = h.t;
+    for k in 1..=10 {
+        h.r.tick(t0 + k * 100_000);
+    }
+    assert_eq!(h.r.addr, addr, "the power loss before RF gone: the old address, not applied after the start");
 }
