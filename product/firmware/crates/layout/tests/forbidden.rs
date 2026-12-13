@@ -1233,6 +1233,36 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     assert!(arm("Event::Ended{owner,reason}=>{").contains("self.pushed.session_end();self.tlm_clock.stop();self.event_batch.session_end();"), "the end drops the waiting pushes");
     let started = arm("Event::Started{owner,restart,takeover,same_host}=>{");
     assert!(started.contains("self.status_clock.start(now);") && started.contains("self.tlm_clock.start(now);"), "the start starts both clocks");
+    // fw-m2's G1 on 69a9eeb0: the full set of owner sends, so that a new one cannot appear
+    // unpinned. Every register packet to the owner goes through send_regs (the owner's 7250
+    // counter), and it has these seven call sites, each to the session's register destination
+    // read where it sends (or, for the unasked record and regport's answer, by a host-tested part
+    // given that destination: unasked::part, regport::route).
+    assert_eq!(p2.matches("send_counted(chip,&mutself.seq7250.owner").count(), 1, "the owner's counter only in send_regs");
+    assert_eq!(p2.matches("udp_send(S7250,").count(), 2, "port 7250 only in send_counted and send_notice (the A2.4 copies to an old owner, not cut short by 0132)");
+    assert_eq!(p2.matches("self.send_regs(chip,").count(), 7, "send_regs's call sites: a new one must be added here");
+    for site in [
+        // push_telemetry and flush_events (above).
+        "letSome(dest)=self.session.register_destination()else{return};letaddrs:&[u16]=",
+        "letSome(dest)=self.session.register_destination()else{return};ifletSome(p)=self.event_batch.take(now){self.send_regs(chip,dest,&p);}",
+        // The session-start pairs.
+        "letSome(dest)=self.session.register_destination()else{continue};letpairs=self.regs.session_start_pairs(&self.tx);self.send_regs(chip,dest,&pairs);",
+        // update_stream_status.
+        "ifletSome(dest)=self.session.register_destination(){self.send_regs(chip,dest,&[(regmap::addr::STREAM_STATUS,v)]);}",
+        // The General packet's foreign-port LINK_STATUS push.
+        "&&letSome(dest)=self.session.register_destination(){letp=[(regmap::addr::LINK_STATUS,self.regs.link_status)];self.send_regs(chip,dest,&p);}",
+        // The unasked record's parts, to the destination unasked::part was given.
+        "self.send_regs(chip,p.dest,&pairs);",
+        // regport's answer to the owner, to the destination route takes from the session.
+        "g7250_radio::regport::Dest::Owner(to)=>self.send_regs(chip,to,&ans.pairs),",
+    ] {
+        assert_eq!(p2.matches(site).count(), 1, "owner send site: {site}");
+    }
+    assert_eq!(p2.matches("self.send_record_part(chip,p)").count(), 2, "the record's parts: from tick and record_catch_up only");
+    assert_eq!(p2.matches("unasked.tick(").count(), 1);
+    assert_eq!(p2.matches("unasked.catch_up(").count(), 1);
+    assert!(p2.contains("self.unasked.tick(self.session.register_destination(),now)") && p2.contains("self.unasked.catch_up(self.session.register_destination(),now)"), "the record given the destination in force");
+    assert!(p2.contains("g7250_radio::regport::route(&self.session,"), "route reads the session's destination");
 }
 
 /// fw-m4's R1 note (coordinator, 10 Dec): the bus path does no u64 divide and switches D0-D7 with

@@ -408,9 +408,9 @@ emulator keying build holds simulated values for it.
   the flag's drive cap (c67f26b9).
 - 0137, plausible sensor ranges in P-SEN-2 (Table P-4, Table A3-2): each P-SEN-2 entry carries a
   raw range, low below high (else 48), and the sensor plausibility row judges raw words, missing,
-  out of range and stuck, from the build's P-SEN-2 (6072c7f3, 31498150). Since spec 282ebbfa
-  (0137's scope) the row judges every sensor P-SEN-2 lists, of any kind and index, and no other
-  (`calset::plausibility_of`; 656039e4).
+  out of range and stuck, from the build's P-SEN-2 (6072c7f3; fw-m2's test gaps on it are in
+  31498150, which also filters P-SEN-4). Since spec 282ebbfa (0137's scope) the row judges every
+  sensor P-SEN-2 lists, of any kind and index, and no other (`calset::plausibility_of`; 656039e4).
 - 0138, a PA temperature limit at or below T1 or T2: a T3 in force (`LIMIT_PA_TEMP`, tag 10) at or
   below T2 or T1 lowers them in force; T4 unchanged, nothing stored (736638d5).
 
