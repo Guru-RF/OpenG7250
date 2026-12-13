@@ -35,11 +35,17 @@ struct Chip {
     /// SENDs issued while one was (the chip takes one SEND at a time per socket).
     under_way: [bool; 8],
     send_while_sending: [u32; 8],
+    /// The chip never takes a command: Sn_CR keeps it.
+    cr_stuck: bool,
+    /// Sn_RX_RSR rises by one after every read of it: two reads never agree.
+    rsr_moving: bool,
+    /// SPI transactions so far.
+    transactions: u32,
 }
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8] };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, rsr_moving: false, transactions: 0 };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -101,7 +107,7 @@ impl Chip {
             }
             _ => {}
         }
-        self.sreg[n][0x01] = 0;
+        self.sreg[n][0x01] = if self.cr_stuck { cmd } else { 0 };
     }
 }
 
@@ -123,6 +129,7 @@ impl SpiDevice for Dev {
         let write = h[2] & 0x04 != 0;
         assert_eq!(h[2] & 0x03, 0, "variable data length mode");
         let c = &mut self.0;
+        c.transactions += 1;
         if block % 4 == 1 {
             let n = (block / 4) as usize;
             match (write, addr) {
@@ -180,6 +187,11 @@ impl SpiDevice for Dev {
                 }
                 _ => panic!("unexpected operation"),
             }
+        }
+        if c.rsr_moving && !write && block % 4 == 1 && addr == 0x26 {
+            let n = (block / 4) as usize;
+            let rsr = u16::from_be_bytes([c.sreg[n][0x26], c.sreg[n][0x27]]).wrapping_add(1);
+            c.sreg[n][0x26..0x28].copy_from_slice(&rsr.to_be_bytes());
         }
         Ok(())
     }
@@ -544,6 +556,30 @@ fn no_close_or_reopen_before_a_send_ends_a_timeout_is_lost_and_a_reset_counts_th
     c.udp_send(7, [10, 0, 0, 1], 5000, &[5]).unwrap();
     assert_eq!(c.udp_send(7, [10, 0, 0, 1], 5000, &[6]), Err(Error::Busy));
     assert_eq!(c.sends[7], 1);
+}
+
+#[test]
+fn polling_loops_end_in_stuck_after_exactly_poll_limit_reads_the_net_task_bound() {
+    // The net task sets poll_limit to g7250_radio::ddc::CHIP_POLL_LIMIT (200 reads, about 2 ms):
+    // a command the chip never takes, or a counter that never reads the same twice, ends in
+    // Stuck after that many reads, not the default 100000 (about 1 s against the 2 s watchdog).
+    let mut c = chip();
+    c.udp_open(2, 1026).unwrap();
+    let mut d = c.release().0;
+    d.cr_stuck = true;
+    let t0 = d.transactions;
+    let mut c = Ch394::new(Dev(d));
+    c.poll_limit = 200;
+    assert_eq!(c.udp_close(2), Err(Error::Stuck));
+    let mut d = c.release().0;
+    assert_eq!(d.transactions - t0, 1 + 200, "the CLOSE write, then 200 reads of Sn_CR");
+    d.cr_stuck = false;
+    d.rsr_moving = true;
+    let t0 = d.transactions;
+    let mut c = Ch394::new(Dev(d));
+    c.poll_limit = 200;
+    assert!(matches!(c.udp_recv(2, &mut [0u8; 64]), Err(Error::Stuck)));
+    assert_eq!(c.release().0.transactions - t0, 1 + 200, "a first read, then 200 more that never agree");
 }
 
 #[test]

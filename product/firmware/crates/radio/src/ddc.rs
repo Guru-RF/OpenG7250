@@ -43,6 +43,16 @@ pub const DRDY_TOLERANCE_PCT: u32 = 10;
 /// The longest gap between two P2 ticks while the reader is on, ms: the net loop wakes every
 /// 2 ms while P2 needs its tick (net.rs); the worst-case gap under load is not measured yet.
 pub const TICK_MS: u64 = 2;
+/// One CH394 register access by the net task, us: an SPI6 transaction by the CPU at 16 MHz
+/// (g7250_ch394 `send_wait_polls`, about 10 us). Not measured on the board yet.
+pub const CHIP_ACCESS_US: u64 = 10;
+/// The net task's bound on a CH394 polling loop, in reads (`Ch394::poll_limit`: a command that
+/// is not taken, a 16-bit counter that never reads the same twice): one tick gap, about 2 ms,
+/// which the ring bridges with the planned tick ([`RING_TICKS`]), and about a thousandth of the
+/// 2 s watchdog. The driver's default, 100000 reads, is about 1 s per stuck access: a few in a
+/// pass stalled the executor up to the watchdog (emu's R1 on ba4165fa, openg7250 13 Dec). Not
+/// shorter than udp_send's wait for SEND_OK (`send_wait_polls`, 100 reads).
+pub const CHIP_POLL_LIMIT: u32 = (TICK_MS * 1000 / CHIP_ACCESS_US) as u32;
 /// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
 /// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs; the
 /// packet the loss falls in is dropped, the sequence number skips the packets the loss would
@@ -1242,6 +1252,14 @@ fn s24(b: &[u8]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_net_task_s_chip_poll_bound_is_one_tick_gap_and_no_shorter_than_the_send_wait() {
+        assert_eq!(CHIP_POLL_LIMIT, 200);
+        const { assert!(CHIP_POLL_LIMIT as u64 * CHIP_ACCESS_US <= TICK_MS * 1000, "a stuck access stalls the loop at most one tick gap") };
+        const { assert!(RING_TICKS >= 2, "the ring bridges the planned tick plus that stall") };
+        const { assert!(CHIP_POLL_LIMIT >= 100, "no shorter than the wait for SEND_OK (send_wait_polls)") };
+    }
 
     type Hook = std::thread::LocalKey<core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>>>;
 

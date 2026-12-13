@@ -308,6 +308,9 @@ const DMA_BUF: usize = 1536;
 #[unsafe(link_section = ".sram4")]
 static mut SPI6_DMA: core::mem::MaybeUninit<[u8; DMA_BUF]> = core::mem::MaybeUninit::uninit();
 
+// Even 100 stuck accesses in a row (each CHIP_POLL_LIMIT reads) end well inside the watchdog.
+const _: () = assert!(g7250_radio::ddc::CHIP_POLL_LIMIT as u64 * g7250_radio::ddc::CHIP_ACCESS_US * 100 < g7250_board::wdg::TIMEOUT_MS as u64 * 1000);
+
 embassy_stm32::bind_interrupts!(struct Spi6DmaIrqs {
     BDMA_CHANNEL0 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH0>;
     BDMA_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;
@@ -555,6 +558,9 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::
     let bus = Spi::new(pins.spi, pins.sck, pins.mosi, pins.miso, pins.tx_dma, pins.rx_dma, Spi6DmaIrqs, cfg);
     let cs = Output::new(pins.cs, Level::High, Speed::VeryHigh);
     let mut chip = Ch394::new(CsDevice { bus, cs, deferred: None });
+    // A stuck access stalls the loop about one tick gap, not the driver's default of about 1 s
+    // (g7250_radio::ddc::CHIP_POLL_LIMIT; emu's R1 on ba4165fa, openg7250 13 Dec).
+    chip.poll_limit = g7250_radio::ddc::CHIP_POLL_LIMIT;
     let mut last = Err(ChError::NoChip(0));
     for _ in 0..10 {
         last = chip.probe();
