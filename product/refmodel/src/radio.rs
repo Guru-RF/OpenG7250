@@ -216,6 +216,9 @@ pub struct Config {
     /// 0122: whether this build holds P-ATU-1 (a board value; --build-patu1 on|off, default on). Without it the ATU
     /// stays bypassed with its latches unwritten (ATU_STATE 5) and TX stays locked (A1.12 item 3).
     pub build_patu1: bool,
+    /// P-SEN-2's bytes in place of the simulated value (None: encodings::simulated("P-SEN-2")); for tests of a
+    /// P-SEN-2 that lists a sensor the model does not read (282ebbfa).
+    pub sen2: Option<Vec<u8>>,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
@@ -262,6 +265,7 @@ impl Default for Config {
             build_pwr2: true,
             build_prf3: Some((1, 0)),
             build_patu1: true,
+            sen2: None,
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
@@ -594,6 +598,8 @@ pub struct Radio {
     pub plaus: [Option<(u16, u64, u64)>; 5],
     /// set by plausibility(): a P-SEN-2 sensor judged implausible at this read
     pub plaus_fault: bool,
+    /// 282ebbfa: the first judged read, for the P-SEN-2 sensors the model does not read (missing from then on)
+    pub plaus_unread_since: Option<u64>,
     pub faults: crate::safety::Faults,
     /// forward power, A3.4c and Table A3-3 (pa.rs, simulated)
     pub pa: crate::pa::Pa,
@@ -915,6 +921,7 @@ impl Radio {
             sensors: Default::default(),
             plaus: [None; 5],
             plaus_fault: false,
+            plaus_unread_since: None,
             faults: Default::default(),
             pa: Default::default(),
             duc_fifo: Default::default(),
@@ -2118,10 +2125,20 @@ impl Radio {
     /// supply always (over the detection time). Sets plaus_fault. Each tick is a read.
     fn plausibility(&mut self, sens: &crate::safety::Sensors) -> u32 {
         use crate::safety::SIM_CONV;
-        let list = crate::encodings::sen2(&crate::encodings::simulated("P-SEN-2").unwrap_or_default());
+        let v = self.cfg.sen2.clone().or_else(|| crate::encodings::simulated("P-SEN-2")).unwrap_or_default();
+        let list = crate::encodings::sen2(&v);
         let words = self.raw_words();
         let (now, rf) = (self.now, self.hw.tx_levels);
         let mut listed = 0u32;
+        // 282ebbfa: every sensor P-SEN-2 lists is judged, of any kind and index; one the model does not read (not in
+        // SIM_CONV at index 0: supply current 4, exciter 6, a PA temperature 1-3) has no word at all, so it is
+        // missing once its detection time has passed since the first judged read
+        let since = *self.plaus_unread_since.get_or_insert(now);
+        for e in list.iter().filter(|e| e.index != 0 || !SIM_CONV.iter().any(|c| c.1 == e.kind)) {
+            if now.saturating_sub(since) > e.detect_ms as u64 * MS {
+                self.plaus_fault = true;
+            }
+        }
         for (i, c) in SIM_CONV.iter().enumerate() {
             let Some(e) = list.iter().find(|e| e.kind == c.1 && e.index == 0) else {
                 self.plaus[i] = None;
@@ -2159,16 +2176,14 @@ impl Radio {
         use crate::safety::{code, sim};
         if !self.tx_may_key() {
             self.plaus = [None; 5]; // not judged: stuck and missing counted from the first judged read
+            self.plaus_unread_since = None;
             return;
         }
         let now = self.now;
         let (inhibit0, status0) = (self.faults.inhibit, self.faults.status);
         let sens = self.sensors.seen(self.hw.tx_levels); // a while_keyed sensor follows RF enabled
-        let listed = self.plausibility(&sens);
-        if sens.missing & !listed != 0 {
-            // a sensor P-SEN-2 does not list: missing at once (the model's placeholder, no detection time)
-            self.enter_fault(code::SENSOR_IMPLAUSIBLE, out);
-        }
+        // 282ebbfa: a sensor P-SEN-2 does not list has no range and is not judged (missing or not)
+        let _listed = self.plausibility(&sens);
         if self.plaus_fault {
             self.plaus_fault = false;
             self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // 0137: before the T4 check
@@ -3926,6 +3941,7 @@ impl Radio {
         self.reset_pending = false;
         self.fwd_reduce_held = false;
         self.plaus = [None; 5]; // judged from the first read after the start (Table A3-2)
+        self.plaus_unread_since = None;
         self.meas_clear("reset"); // 0105: held in RAM only
         self.meas_set_since_reset = false;
         self.drop_arm(drop::MAINTENANCE, &mut out);

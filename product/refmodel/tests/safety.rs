@@ -179,19 +179,75 @@ fn three_swr_trips_in_10_s_are_swr_repeated() {
 
 #[test]
 fn a_missing_sensor_is_class_2_found_again_after_a_reset() {
+    // 282ebbfa: the PA temperature, the sensor the simulated P-SEN-2 lists, missing past its detection time (600 s)
     let mut b = B::armed();
-    b.set("supply_mv", None);
-    b.at(2 * MS);
+    b.set("pa_temp_mc", None);
+    b.at(601 * S);
     assert_eq!((b.reg(reg::FAULT_CODE), b.reg(reg::FAULT_CLASS)), (code::SENSOR_IMPLAUSIBLE as u32, 2));
     b.at(11 * S);
     assert_eq!(b.clear(), Some(wr::NOT_CLEARABLE as u32), "class 2: only a reset");
     b.r.reset("software", Some("restart: management"));
-    b.at(2 * MS);
-    assert_eq!(b.reg(reg::FAULT_CODE), code::SENSOR_IMPLAUSIBLE as u32, "the start-up check finds it again");
-    b.set("supply_mv", Some(13_800.0));
+    let t = b.t;
+    b.r.tick(t + MS);
+    assert_eq!(b.reg(reg::SAFETY_STATE), 0, "after the reset: not yet past the detection time");
+    b.r.tick(t + 601 * S);
+    assert_eq!(b.reg(reg::FAULT_CODE), code::SENSOR_IMPLAUSIBLE as u32, "found again after the reset");
+    b.set("pa_temp_mc", Some(25_000.0));
     b.r.reset("software", Some("restart: management"));
-    b.at(2 * MS);
+    b.r.tick(t + 602 * S);
     assert_eq!(b.reg(reg::SAFETY_STATE), 0, "not stored across a reset");
+}
+
+#[test]
+fn a_sensor_p_sen_2_does_not_list_is_not_judged_missing_or_not_282ebbfa() {
+    let mut b = B::armed();
+    for name in ["supply_mv", "current_ma", "rev_power_mw"] {
+        b.set(name, None);
+    }
+    b.at(2 * S);
+    assert_eq!(b.reg(reg::FAULT_CODE), 0, "supply, current and reverse power missing: not listed, not judged");
+}
+
+fn sen2_with(extra: &[(u8, u8, u32)]) -> Vec<u8> {
+    // the simulated PA temperature entry (600 s), then (kind, index, detection ms) entries, raw words 0 to 4000
+    let mut v = vec![1 + extra.len() as u8];
+    for (k, i, d) in [(2u8, 0u8, 600_000u32)].iter().chain(extra.iter()) {
+        v.extend_from_slice(&[*k, *i]);
+        for x in [1_000u32, 2_000, *d] {
+            v.extend_from_slice(&x.to_be_bytes());
+        }
+        v.extend_from_slice(&0u16.to_be_bytes());
+        v.extend_from_slice(&4000u16.to_be_bytes());
+    }
+    v
+}
+
+#[test]
+fn a_listed_sensor_the_model_does_not_read_is_missing_after_its_detection_time_282ebbfa() {
+    for (kind, index) in [(4u8, 0u8), (6, 0), (2, 1)] {
+        let cfg = Config { calibrated: true, sen2: Some(sen2_with(&[(kind, index, 5_000)])), ..Config::default() };
+        let mut r = Radio::new(cfg, 0);
+        r.reset("power-on", None);
+        r.sensors.set("pa_temp_mc", Some(25_000.0)).unwrap();
+        for t in [1u64, 2_000, 5_001] {
+            r.tick(t * MS);
+        }
+        assert_eq!(r.read(reg::FAULT_CODE).unwrap(), 0, "kind {kind} index {index}: 5 s from the first read, not longer");
+        r.tick(5_002 * MS);
+        assert_eq!((r.read(reg::FAULT_CODE).unwrap(), r.read(reg::FAULT_CLASS).unwrap()),
+                   (code::SENSOR_IMPLAUSIBLE as u32, 2), "kind {kind} index {index}: missing after its detection time");
+    }
+}
+
+#[test]
+fn a_listed_unread_sensor_is_not_judged_with_tx_bit_4_clear_282ebbfa() {
+    let cfg = Config { calibrated: false, sen2: Some(sen2_with(&[(4, 0, 5_000)])), ..Config::default() };
+    let mut r = Radio::new(cfg, 0);
+    r.reset("power-on", None);
+    for t in [1u64, 10_000, 20_000] {
+        r.tick(t * MS);
+    }
+    assert_eq!(r.read(reg::FAULT_CODE).unwrap(), 0, "0090: with tx bit 4 = 0 nothing is judged");
 }
 
 #[test]
@@ -264,8 +320,8 @@ fn fault_action_trips_count_and_set_the_tripped_bit() {
     assert!(b.reg(reg::LIMIT_STATUS) & 1 << (16 + limit::PA_TEMP) != 0);
     assert!(b.reg(reg::TRIP_COUNT) >= 1);
     let mut b = B::armed();
-    b.set("supply_mv", None);
-    b.at(2 * MS);
+    b.set("pa_temp_mc", None); // 282ebbfa: the listed PA temperature, missing past its detection time
+    b.at(601 * S);
     assert_eq!(b.reg(reg::TRIP_COUNT), 1, "sensor plausibility (FAULT) is a trip");
     assert!(b.reg(reg::LIMIT_STATUS) & 1 << (16 + limit::SENSOR) != 0);
 }
