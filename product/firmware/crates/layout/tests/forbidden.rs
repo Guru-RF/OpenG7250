@@ -1217,7 +1217,7 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     // watchdog end or a link loss the tick finds comes at most one pass after the last such send.
     assert_eq!(tick.matches("self.status_pass(chip);").count(), 1, "the tick sends the status packet through status_pass");
     let keyed = fn_body(&p2, "pubfnstatus_keyed(&mutself,chip:&mutChip){");
-    assert_eq!(keyed, "{ifself.status_due_us().is_some(){self.status_pass(chip);}}", "status_keyed: keyed with an owner only");
+    assert_eq!(keyed, "{ifself.was_keyed&&self.status_due_us().is_some(){self.status_pass(chip);}}", "status_keyed: keyed with an owner only");
     assert_eq!(p2.matches("self.status_pass(chip);").count(), 2, "status_pass from the tick and status_keyed only");
     let pass = fn_body(&p2, "fnstatus_pass(&mutself,chip:&mutChip){");
     let owner = pass.find("ifletSome(owner)=self.session.owner(){").expect("the status packet's owner check");
@@ -2502,7 +2502,7 @@ fn the_net_task_wakes_at_the_keyed_status_due_time_b9_4() {
     assert_eq!(net.matches("Timer::at(").count(), 2, "no other timer in the net task's sleeps");
     let p2 = board_code("app/src/p2.rs");
     let due = fn_body(&p2, "pubfnstatus_due_us(&self)->Option<u64>{");
-    assert!(due.contains("(self.was_keyed&&self.session.owner().is_some()).then(||self.status_clock.next_due_us(true))"), "keyed with an owner: the clock's next due time");
+    assert!(due.contains("self.session.owner().is_some().then(||self.status_clock.next_due_us(self.was_keyed))"), "with an owner: the clock's next due time, keyed or not");
     // Inside a pass, the status clock before every entry of P2_PASS (T-B9-01, emu on 1aa884f7: a
     // pass reading two DUC I&Q datagrams lasts over 1 ms; radio's telemetry test
     // keyed_status_packets_hold_1_ms_through_a_pass_reading_two_full_duc_iq_datagrams_t_b9_01).

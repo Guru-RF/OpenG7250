@@ -896,6 +896,39 @@ mod tests {
     }
 
     #[test]
+    fn unkeyed_status_packets_hold_50_ms_when_the_net_task_wakes_at_next_due_us_t_b9_01() {
+        // emu ek23 on b95e09d2: unkeyed, a gap of 51.013 ms against T-B9-01's 51.002 ms. The net
+        // task woke only at its 2 ms tick (the ms of the pass plus 2), so a packet waited up to
+        // 2 ms past its due time. p2.status_due_us now gives the 50 ms due time unkeyed too; the
+        // rig wakes at the earlier of the tick and next_due_us, plus 0 to 40 µs, each pass 150 µs
+        // but one of 1 ms at 20 ms (away from any due time), which moves the tick's phase by a ms.
+        let run = |status_wake: bool| {
+            let mut c = StatusClock::default();
+            c.start(0);
+            let mut now = 0u64;
+            let mut sent = std::vec::Vec::new();
+            let mut k = 0u64;
+            while now < 2_000_000 {
+                if c.due_us(now, false, [0, 0]) {
+                    sent.push(now);
+                }
+                now += if (20_000..21_000).contains(&now) { 1_000 } else { 150 };
+                let tick = (now / 1_000 + 2) * 1_000;
+                let wake = if status_wake { tick.min(c.next_due_us(false)) } else { tick };
+                k += 1;
+                now = now.max(wake) + (k * 7_919) % 41;
+            }
+            sent
+        };
+        let gaps = |s: &[u64]| s.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+        let sent = run(true);
+        assert!(sent.len() >= 40, "{} packets in 2 s", sent.len());
+        assert!(gaps(&sent) <= 50_000 + 40, "the largest gap {} µs", gaps(&sent));
+        let tick_only = run(false);
+        assert!(gaps(&tick_only) > 51_002, "the control: woken by the tick alone, {} µs", gaps(&tick_only));
+    }
+
+    #[test]
     fn keyed_status_packets_hold_1_ms_through_a_pass_reading_two_full_duc_iq_datagrams_t_b9_01() {
         // emu on 1aa884f7 (PTT, the host's DUC I&Q stream): mean gap 1.16 ms, the pass reading two
         // DUC I&Q datagrams (about 0.75 ms each over SPI) and the status packet sent only by the

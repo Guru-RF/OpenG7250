@@ -731,11 +731,12 @@ impl P2 {
         g7250_radio::telemetry::regular_reads(self.tx.calibrated(), self.tx.measurement_active(), self.key.limits.rf_not_keyed_row().is_some())
     }
 
-    /// While keyed with an owner: when the next 1 ms status packet is due, µs (B9.4; the net task
-    /// wakes then, telemetry::StatusClock::next_due_us). `None` otherwise: the 50 ms packet needs
-    /// no more than the tick.
+    /// With an owner: when the next status packet is due, µs, every 1 ms while keyed and every
+    /// 50 ms otherwise (B9.4; the net task wakes then, telemetry::StatusClock::next_due_us).
+    /// `None` without an owner. Unkeyed too: the 2 ms tick alone let the 50 ms packet go up to 2 ms
+    /// late (emu ek23 on b95e09d2: 51.013 ms against T-B9-01's 51.002 ms).
     pub fn status_due_us(&self) -> Option<u64> {
-        (self.was_keyed && self.session.owner().is_some()).then(|| self.status_clock.next_due_us(true))
+        self.session.owner().is_some().then(|| self.status_clock.next_due_us(self.was_keyed))
     }
 
     pub fn needs_tick(&self) -> bool {
@@ -1138,7 +1139,7 @@ impl P2 {
     /// entries of session::P2_PASS (B9.4; T-B9-01: two DUC I&Q datagrams, about 1.5 ms over SPI,
     /// in one pass).
     pub fn status_keyed(&mut self, chip: &mut Chip) {
-        if self.status_due_us().is_some() {
+        if self.was_keyed && self.status_due_us().is_some() {
             self.status_pass(chip);
         }
     }
