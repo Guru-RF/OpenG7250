@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Table P-1 P-SEN-2: each kind and index it lists is a sensor the hardware has (HIS-11, as
+  `GET_SENSORS_RAW` reports it), checked when the board value is fixed (0094 item 3); one the board
+  cannot read faults `SENSOR_IMPLAUSIBLE` as "missing" (fw-m2 on 0137's scope) (2026-12-13).
 - Table A3-2, sensor plausibility (0137): the row judges every sensor P-SEN-2 lists, of any kind
   and index, and no other; the set of judged sensors comes from P-SEN-2, not from a fixed list of
   kinds (fw's r1.0 readiness check) (2026-12-13).
