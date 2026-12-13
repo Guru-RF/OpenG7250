@@ -137,11 +137,13 @@ class AddrTiming:
 
 
 def judge_drop(pushes) -> tuple[bool, int | None, str]:
-    """(the TX_STATE push showing unkeyed came before the TX_ARM_STATE push showing the drop, the drop reason, detail)."""
-    un = next((i for i, (a, v) in enumerate(pushes) if a == TX_STATE and v & 1 == 0), None)
+    """(the TX_STATE push showing unkeyed came before the TX_ARM_STATE push showing the drop, or both in one push
+    (t_radio_bodies.unkey_then_drop), the drop reason, detail)."""
+    from .t_radio_bodies import unkey_then_drop
+    ok, how = unkey_then_drop(pushes)
     dr = next((i for i, (a, v) in enumerate(pushes) if a == TX_ARM_STATE and v & 0xF == 0), None)
     reason = None if dr is None else pushes[dr][1] >> 16 & 0xFF
-    return None not in (un, dr) and un < dr, reason, f"pushes {[(hex(a), v) for a, v in pushes]}"
+    return ok, reason, f"{how}; pushes {[(hex(a), v) for a, v in pushes]}"
 
 
 def watch(ctx, h: Host, o, limit_s: float, stop_at_drop: bool = True) -> list[tuple[int, int]]:
@@ -231,8 +233,8 @@ def t_a1_35(ctx: Ctx):
                                   not any(a == TX_STATE and v & 1 == 0 for a, v in pushes), detail)
                         continue
                     ok, reason, detail = judge_drop(pushes)
-                    ctx.check(f"{label}: unkeyed, then the arm dropped (the TX_STATE push before the TX_ARM_STATE push)",
-                              ok, detail)
+                    ctx.check(f"{label}: unkeyed, then the arm dropped (the TX_STATE push before the TX_ARM_STATE push, "
+                              "or both in one push)", ok, detail)
                     ctx.eq(f"{label}: the drop reason SESSION_CHANGED", reason, DROP_SESSION_CHANGED)
                     timing.judge(ip, required=then == "moves")
                 finally:

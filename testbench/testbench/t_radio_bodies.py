@@ -38,18 +38,49 @@ def words(h: Host):
     return read(h, TX_STATE), read(h, TX_ARM_STATE)
 
 
+class Reg(tuple):
+    """One pushed register (address, value) with `pkt`, the push (datagram) it came in: unique within the process."""
+    pkt: int = -1
+
+
+_PKTS = __import__("itertools").count()
+
+
 def queued_pushes(h: Host) -> list[tuple[int, int]]:
-    """The register pushes already waiting on the host's socket, in arrival order: [(address, value)]."""
-    return sum((parse_regs(d) for _, d, _ in h.recv(0.01, PORT_REG)), [])
+    """The register pushes already waiting on the host's socket, in arrival order: [(address, value)], each a Reg
+    naming its push."""
+    out = []
+    for _, d, _ in h.recv(0.01, PORT_REG):
+        n = next(_PKTS)
+        for x in parse_regs(d):
+            r = Reg(x)
+            r.pkt = n
+            out.append(r)
+    return out
+
+
+def unkey_then_drop(pushes) -> tuple[bool, str]:
+    """A3.2: unkey first, then disarm, then push TX_ARM_STATE. Seen in the pushes: the TX_STATE value showing unkeyed
+    in an earlier push than the TX_ARM_STATE value showing the drop, or both in the same push, where the spec orders no
+    registers (a push lists them in ascending address order, so TX_ARM_STATE 0x0202 before TX_STATE 0x0203 says nothing
+    of the order of the acts; emu, 1aa884f7: one push carried both). (ok, how)."""
+    un = next((i for i, (a, v) in enumerate(pushes) if a == TX_STATE and v & 1 == 0), None)
+    dr = next((i for i, (a, v) in enumerate(pushes) if a == TX_ARM_STATE and v & 0xF == 0), None)
+    if None in (un, dr):
+        return False, "missing"
+    pu, pd = getattr(pushes[un], "pkt", -1), getattr(pushes[dr], "pkt", -1)
+    if pu >= 0 and pu == pd:
+        return True, "one push"
+    return un < dr, "unkeyed first" if un < dr else "drop first"
 
 
 def drop_order(ctx, label: str, pushes, drop: int | None):
-    """A3.2: the TX_STATE push showing unkeyed comes before the TX_ARM_STATE push showing the drop, both before the
-    management reply (they are already queued when the reply has arrived)."""
-    un = next((i for i, (a, v) in enumerate(pushes) if a == TX_STATE and v & 1 == 0), None)
+    """A3.2: the TX_STATE push showing unkeyed comes before the TX_ARM_STATE push showing the drop (or both in one push,
+    unkey_then_drop), both before the management reply (they are already queued when the reply has arrived)."""
+    ok, how = unkey_then_drop(pushes)
     dr = next((i for i, (a, v) in enumerate(pushes) if a == TX_ARM_STATE and v & 0xF == 0), None)
-    ctx.check(f"{label}: the TX_STATE push (unkeyed), then the TX_ARM_STATE push (dropped), before the reply",
-              None not in (un, dr) and un < dr, f"pushes {[(hex(a), v) for a, v in pushes]}")
+    ctx.check(f"{label}: the TX_STATE push (unkeyed), then the TX_ARM_STATE push (dropped), or both in one push, "
+              "before the reply", ok, f"{how}; pushes {[(hex(a), v) for a, v in pushes]}")
     if drop is not None and dr is not None:
         ctx.eq(f"{label}: the drop reason", pushes[dr][1] >> 16 & 0xFF, drop)
 

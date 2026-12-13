@@ -205,5 +205,45 @@ class A130OnEmulator(unittest.TestCase):
         sec.assert_not_called()
 
 
+class OnePush(unittest.TestCase):
+    """emu (1aa884f7, renewal case): one push carried 0x0202 TX_ARM_STATE (dropped, reason 9) and then 0x0203
+    TX_STATE (unkeyed), in ascending address order: the spec orders the acts, not the registers of one push."""
+
+    def pushes(self, *datagrams):
+        import struct
+        from unittest import mock
+        from testbench import t_radio_bodies as R
+        h = mock.MagicMock()
+        h.recv.return_value = [(1025, b"\x00\x00\x00\x01" + b"".join(struct.pack(">HI", a, v) for a, v in d), 0.0)
+                               for d in datagrams]
+        return R.queued_pushes(h)
+
+    def test_one_push_drop_listed_first_passes(self):
+        got = self.pushes([(0x0200, 0), (TX_ARM_STATE, 0x01090000), (TX_STATE, 0x00050010)])
+        ok, reason, detail = D.judge_drop(got)
+        self.assertEqual((ok, reason), (True, 9))
+        self.assertIn("one push", detail)
+
+    def test_separate_pushes_drop_first_fails(self):
+        got = self.pushes([(TX_ARM_STATE, 0x01090000)], [(TX_STATE, 0x00050010)])
+        self.assertEqual(D.judge_drop(got)[0], False)
+
+    def test_separate_pushes_unkey_first_passes(self):
+        got = self.pushes([(TX_STATE, 0x00050010)], [(TX_ARM_STATE, 0x01090000)])
+        self.assertEqual(D.judge_drop(got)[:2], (True, 9))
+
+    def test_pushes_of_two_reads_stay_apart(self):
+        from testbench import t_radio_bodies as R
+        a = self.pushes([(TX_ARM_STATE, 0x01090000)])
+        b = self.pushes([(TX_STATE, 0x00050010)])
+        self.assertEqual(R.unkey_then_drop(a + b), (False, "drop first"))
+
+    def test_drop_order_check_text(self):
+        from testbench import t_radio_bodies as R
+        c = FakeCtx([])
+        R.drop_order(c, "x", self.pushes([(TX_ARM_STATE, 0x01090000), (TX_STATE, 0x00050010)]), None)
+        self.assertTrue(c.checks[0][1])
+
+
 if __name__ == "__main__":
     unittest.main()
