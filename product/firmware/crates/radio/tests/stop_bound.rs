@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! Decision 0132 (B5.4 "Bound on the stop"; T-B6-14, T-B5-08) for the High Priority status
+//! packet and the register pushes to the owner (r1.0 readiness A2). DDC0 has its own test
+//! (ddc0_path.rs, `no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_..._0132`).
+//!
+//! The board is not host-tested, so this rig restates what `P2::tick`, `push_changed`,
+//! `flush_events`, `push_telemetry`, `sync_faults` and the session events of p2.rs do with these
+//! sends, with the crate parts p2.rs uses: `Session`, `StatusClock`, `TlmClock`, `Pushed` and
+//! `Events`. Each send goes only to `Session::owner` (status) or `Session::register_destination`
+//! (pushes), and the session end clears the waiting pushes and stops the telemetry clock.
+//! forbidden.rs (`p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132`) keeps
+//! p2.rs as the rig restates it.
+//!
+//! The bound, worst case: a stop waits in the 1027 socket at most until the next check of 1027
+//! (at least every 2 ms while a session runs; B2.3 "High Priority bursts", 0054), and the session
+//! ends inside that read; the watchdog's standby and a link loss end it in the pass's first
+//! statement, the session tick. After that, nothing more goes to the owner: well inside 100 ms.
+
+use g7250_radio::pushed::{Events, Pushed};
+use g7250_radio::regmap::addr;
+use g7250_radio::session::{Addr, CnC, EndReason, Event, Session};
+use g7250_radio::telemetry::{StatusClock, TlmClock, STATUS_PERIOD_MS};
+
+const A: Addr = ([192, 168, 1, 5], 50000);
+/// General bytes 31-32: the owner's register port (B8.1).
+const REG_PORT: u16 = 50010;
+/// The latest check of port 1027 after a packet arrives while a session runs, ms (B2.3; 0054).
+const HP_CHECK_MS: u64 = 2;
+/// The bound of 0132, ms.
+const BOUND_MS: u64 = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    /// The High Priority status packet, port 1025 (B9.4).
+    Status,
+    /// A register packet to the owner on port 7250: the session-start pairs, an event batch or a
+    /// telemetry push (B8.2, B9.4).
+    Push,
+}
+
+#[derive(Debug)]
+struct Sent {
+    kind: Kind,
+    to: Addr,
+    at: u64,
+}
+
+struct Radio {
+    s: Session,
+    status: StatusClock,
+    tlm: TlmClock,
+    pushed: Pushed,
+    batch: Events,
+    link_ok: bool,
+    /// STREAM_STATUS in force, changed by the test so that push_changed has pushes to send.
+    stream_status: u32,
+    out: Vec<Sent>,
+}
+
+impl Radio {
+    fn new() -> Self {
+        Radio { s: Session::new(), status: StatusClock::default(), tlm: TlmClock::new(), pushed: Pushed::new(), batch: Events::new(), link_ok: true, stream_status: 0, out: vec![] }
+    }
+
+    fn send(&mut self, kind: Kind, to: Addr, at: u64) {
+        self.out.push(Sent { kind, to, at });
+    }
+
+    /// p2.rs `events`: the Started arm starts the status clock, sends the session-start pairs
+    /// and starts the telemetry clock; the Ended arm clears what the next owner must not get.
+    fn events(&mut self, ev: &[Event], now: u64) {
+        for e in ev {
+            match *e {
+                Event::Started { .. } => {
+                    self.status.start(now);
+                    if let Some(dest) = self.s.register_destination() {
+                        let pairs = [(addr::LINK_STATUS, 1), (addr::STREAM_STATUS, self.stream_status)];
+                        self.send(Kind::Push, dest, now);
+                        self.pushed.note(&pairs);
+                    }
+                    self.tlm.start(now);
+                }
+                Event::Ended { .. } => {
+                    self.pushed.session_end();
+                    self.tlm.stop();
+                    self.batch.session_end();
+                }
+                // A run bit on a slow link: answered to the sender, not a session (B5.8); none here.
+                Event::Refused { .. } => {}
+            }
+        }
+    }
+
+    /// A C&C packet read from its socket at `now` (the read is where the session acts on it).
+    fn cnc(&mut self, kind: CnC, p: &[u8], now: u64) -> Vec<Event> {
+        let ev = self.s.on_cnc(A, kind, p, now, self.link_ok).to_vec();
+        self.events(&ev, now);
+        ev
+    }
+
+    /// p2.rs `flush_events`.
+    fn flush(&mut self, now: u64) {
+        let Some(dest) = self.s.register_destination() else { return };
+        if let Some(p) = self.batch.take(now) {
+            self.send(Kind::Push, dest, now);
+            self.pushed.note(&p);
+        }
+    }
+
+    /// One pass: `sync_faults` (an event register that changes at every pass, so the batch is
+    /// never empty for long), then `P2::tick`: the session tick first, the status packet to the
+    /// owner, `push_changed`, `push_telemetry`.
+    fn pass(&mut self, now: u64) {
+        if self.s.register_destination().is_some() {
+            self.batch.add(&[(addr::FAULT_CODE, now as u32)]);
+        }
+        self.flush(now);
+        if let Some(e) = self.s.tick(now, true, self.link_ok) {
+            self.events(&[e], now);
+        }
+        if let Some(owner) = self.s.owner()
+            && self.status.due(now, false, [0, 0])
+        {
+            self.send(Kind::Status, owner, now);
+        }
+        if self.s.register_destination().is_some() {
+            let due = self.pushed.due(&[(addr::LINK_STATUS, 1), (addr::STREAM_STATUS, self.stream_status)]);
+            self.batch.add(&due);
+            self.flush(now);
+        }
+        if self.tlm.due(now, false).is_some()
+            && let Some(dest) = self.s.register_destination()
+        {
+            self.send(Kind::Push, dest, now);
+        }
+    }
+}
+
+fn general() -> Vec<u8> {
+    let mut p = vec![0u8; 60];
+    p[31..33].copy_from_slice(&REG_PORT.to_be_bytes());
+    p[37] = 0x08; // phase word (B3.8)
+    p[38] = 0x01; // hardware timer: the watchdog runs (B5.6)
+    p
+}
+
+fn hp(run: bool) -> Vec<u8> {
+    let mut p = vec![0u8; 1444];
+    p[4] = run as u8;
+    p
+}
+
+/// A session of `A` that has run 2.5 s with every send live: the status packet every 50 ms, an
+/// event batch every pass, a STREAM_STATUS change every 7 ms, a telemetry snapshot every second,
+/// and a High Priority packet every 10 ms. Returns the time of the last pass.
+fn running(r: &mut Radio) -> u64 {
+    r.cnc(CnC::General, &general(), 0);
+    let ev = r.cnc(CnC::HighPriority, &hp(true), 1);
+    assert!(matches!(ev.as_slice(), [Event::Started { .. }]), "{ev:?}");
+    let mut now: u64 = 1;
+    while now < 2_500 {
+        now += 1;
+        if now.is_multiple_of(10) {
+            r.cnc(CnC::HighPriority, &hp(true), now);
+        }
+        if now.is_multiple_of(7) {
+            r.stream_status ^= 1;
+        }
+        r.pass(now);
+    }
+    let dest = (A.0, REG_PORT);
+    let recent = |k: Kind, within: u64| r.out.iter().any(|s| s.kind == k && s.at + within > now);
+    assert!(recent(Kind::Status, STATUS_PERIOD_MS + 1), "the status packet runs");
+    assert!(recent(Kind::Push, 2), "the pushes run");
+    assert!(r.out.iter().filter(|s| s.kind == Kind::Push).all(|s| s.to == dest), "pushes go to General bytes 31-32");
+    assert!(r.out.iter().filter(|s| s.kind == Kind::Status).all(|s| s.to == A), "status goes to the owner's source address");
+    assert!(r.out.iter().filter(|s| s.kind == Kind::Push).count() > 2_000, "an event batch nearly every pass");
+    now
+}
+
+#[test]
+fn no_status_packet_or_register_push_after_a_stop_the_standby_or_a_link_loss_0132() {
+    for end in [EndReason::Stop, EndReason::Watchdog, EndReason::LinkDown] {
+        let mut r = Radio::new();
+        let mut now = running(&mut r);
+        // `bound_from`: where 0132's 100 ms count starts. `ended_at`: the session's end.
+        let (bound_from, ended_at) = match end {
+            EndReason::Stop => {
+                // The stop arrives at `arrives` and is read at the latest check of 1027; the
+                // passes in between still send, as the session still runs.
+                let arrives = now + 1;
+                for t in arrives..arrives + HP_CHECK_MS {
+                    r.stream_status ^= 1;
+                    r.pass(t);
+                }
+                now = arrives + HP_CHECK_MS;
+                let ev = r.cnc(CnC::HighPriority, &hp(false), now);
+                assert!(matches!(ev.as_slice(), [Event::Ended { reason: EndReason::Stop, .. }]), "{ev:?}");
+                (arrives, now)
+            }
+            EndReason::Watchdog => {
+                // The host goes silent; the passes go on, and the standby begins at the pass
+                // whose session tick finds the timer run out.
+                let last_cnc = now - now % 10;
+                loop {
+                    now += 1;
+                    r.pass(now);
+                    if !r.s.running() {
+                        break;
+                    }
+                    assert!(now < last_cnc + 1_100, "the watchdog never ran out");
+                }
+                assert_eq!(now, last_cnc + 1_000, "the standby at the first pass after 1 s");
+                (now, now)
+            }
+            EndReason::LinkDown => {
+                r.link_ok = false;
+                now += 1;
+                r.pass(now);
+                assert!(!r.s.running(), "the session tick ends it at the pass's start");
+                (now, now)
+            }
+            EndReason::Takeover => unreachable!(),
+        };
+        assert_eq!((r.s.owner(), r.s.register_destination()), (None, None), "{end:?}: no destination left");
+        assert!(!r.batch.waiting(), "{end:?}: the waiting event batch is dropped at the end");
+        // 500 ms more passes: STREAM_STATUS still changes, faults still churn (the end itself
+        // changes several registers), and nothing goes to the old owner.
+        let sent_before = r.out.len();
+        for t in now + 1..now + 500 {
+            r.stream_status ^= 1;
+            r.pass(t);
+        }
+        assert_eq!(r.out.len(), sent_before, "{end:?}: nothing after the end: {:?}", &r.out[sent_before..]);
+        let last = r.out.iter().map(|s| s.at).max().unwrap();
+        assert!(last <= ended_at, "{end:?}: the last send at {last}, the end at {ended_at}");
+        assert!(last <= bound_from + BOUND_MS, "{end:?}: within 0132's bound");
+        if end == EndReason::Stop {
+            assert!(ended_at - bound_from <= HP_CHECK_MS, "the stop acts at its read, within the 1027 check");
+        }
+    }
+}
+
+#[test]
+fn the_next_owner_gets_its_session_start_pairs_first_not_the_ended_session_s_waiting_pushes_0132() {
+    // The Ended arm clears what waited for the old owner: after a stop and a new run, the first
+    // send is the new session's start pairs, and the status clock and the telemetry clock start
+    // again from the new session.
+    let mut r = Radio::new();
+    let now = running(&mut r);
+    r.batch.add(&[(addr::FAULT_CODE, 7)]);
+    r.cnc(CnC::HighPriority, &hp(false), now + 1);
+    assert!(!r.batch.waiting());
+    let before = r.out.len();
+    r.cnc(CnC::HighPriority, &hp(true), now + 20);
+    let first = &r.out[before];
+    assert_eq!((first.kind, first.at), (Kind::Push, now + 20), "the start pairs at the restart");
+    r.pass(now + 21);
+    assert!(r.out[before + 1..].iter().any(|s| s.kind == Kind::Status), "the status packet at once after a start");
+}

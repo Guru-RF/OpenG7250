@@ -1202,6 +1202,39 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
     }
 }
 
+/// 0132 for the status packet and the register pushes (r1.0 readiness A2): radio's
+/// tests/stop_bound.rs restates how p2.rs sends them, and judges the bound through that rig. Here,
+/// p2.rs keeps what the rig restates: the status packet only inside `self.session.owner()`, every
+/// push only to `self.session.register_destination()` (flush_events, push_telemetry,
+/// push_changed), the session end dropping the waiting batch and the push state and stopping the
+/// telemetry clock, and the start starting both clocks.
+#[test]
+fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
+    let p2 = board_code("app/src/p2.rs");
+    let tick = fn_body(&p2, "pubfntick(&mutself,chip:&mutChip,now:u64){");
+    let owner = tick.find("ifletSome(owner)=self.session.owner(){").expect("the status packet's owner check");
+    let block = block_at(tick, owner);
+    assert!(block.contains("ifself.status_clock.due(now,self.was_keyed,[0,0]){"), "the status clock inside the owner check");
+    assert!(block.contains("chip.udp_send(S1025,owner.0,owner.1,&b);"), "the status packet to the owner, inside the check");
+    assert_eq!(p2.matches("udp_send(S1025,").count(), 1, "one status send in p2.rs");
+    let gate = "letSome(dest)=self.session.register_destination()else{return};";
+    let flush = fn_body(&p2, "fnflush_events(");
+    assert!(flush.starts_with(&format!("{{{gate}")), "flush_events: the destination first");
+    assert!(flush.contains("self.send_regs(chip,dest,&p);"), "flush_events sends to it");
+    let tlm = fn_body(&p2, "fnpush_telemetry(");
+    assert!(tlm.find(gate).expect("push_telemetry: the destination") < tlm.find("self.send_regs(chip,dest,&pairs);").expect("push_telemetry sends to it"));
+    let changed = fn_body(&p2, "fnpush_changed(");
+    let none = changed.find("ifself.session.register_destination().is_none(){return;}").expect("push_changed: no destination, no push");
+    assert!(none < changed.find("self.event_batch.add(&due);self.flush_events(chip,now_ms);").expect("push_changed's batch"));
+    assert!(fn_body(&p2, "fnsend_regs(").contains("self.pushed.note(pairs);"), "what goes to the owner is noted");
+    let events = fn_body(&p2, "fnevents_inner(");
+    // From the arm's "=>{", not the pattern's own brace.
+    let arm = |pat: &str| block_at(events, events.find(pat).unwrap_or_else(|| panic!("{pat}")) + pat.len() - 1);
+    assert!(arm("Event::Ended{owner,reason}=>{").contains("self.pushed.session_end();self.tlm_clock.stop();self.event_batch.session_end();"), "the end drops the waiting pushes");
+    let started = arm("Event::Started{owner,restart,takeover,same_host}=>{");
+    assert!(started.contains("self.status_clock.start(now);") && started.contains("self.tlm_clock.start(now);"), "the start starts both clocks");
+}
+
 /// fw-m4's R1 note (coordinator, 10 Dec): the bus path does no u64 divide and switches D0-D7 with
 /// one MODER read-modify-write each way. board/app/src/fpga.rs waits only the permit's cycle
 /// counts (`BusPermit::waits`, worked out with the permit's constant), and `drive` and `release`
