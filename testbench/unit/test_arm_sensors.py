@@ -115,6 +115,64 @@ class RawWords(unittest.TestCase):
         self.assertGreater(4095 * int.from_bytes(enc.sen1()[5:9], "big") / 4095 / 1000, 15_870)
 
 
+class CoreRawFallback(unittest.TestCase):
+    """sensor.set on an endpoint that takes raw words only: on the emulator without sensor_conv the raw word comes
+    from tb's simulated set (T-A3-03's own rise, T-A3-73's coupler reading, every other row); elsewhere a skip."""
+
+    def args(self, kind, name, value, conv=None):
+        ep = {"kind": kind, "radio": {"ip": "x"}, "fixtures": ["sensor.set"],
+              "fixture_options": {"sensor.set": ["raw"]}}
+        if conv:
+            ep["sensor_conv"] = conv
+        return core.Ctx(ep).sensor_raw_args(dict(name=name, value=value, while_keyed=True))
+
+    def test_emulator_without_sensor_conv_uses_the_simulated_set(self):
+        self.assertEqual(self.args("emulator", "pa_temp_mc", 55_000), dict(name="pa_temp_mc", raw=2100, while_keyed=True))
+        self.assertEqual(self.args("emulator", "fwd_power_mw", 150_000)["raw"], 3546)
+        self.assertEqual(self.args("emulator", "fwd_power_mw", 50_000)["raw"], 2048)
+
+    def test_a_sensor_the_set_gives_no_law_for_still_skips(self):
+        with self.assertRaises(core.Skip):
+            self.args("emulator", "current_ma", 1_000)
+
+    def test_an_endpoint_s_own_sensor_conv_wins(self):
+        self.assertEqual(self.args("emulator", "pa_temp_mc", 25_000, {"pa_temp_mc": [100, 0]})["raw"], 250)
+
+    def test_not_an_emulator_no_fallback(self):
+        with self.assertRaises(core.Skip):
+            self.args("radio", "pa_temp_mc", 25_000)
+
+
+class PowerWords(unittest.TestCase):
+    """The simulated set's forward and reverse constants (c1 100, c2 50) read every value the bench injects."""
+
+    def w(self, raw, word=0):
+        from testbench import encodings as enc
+        c1, c2 = enc.POWER_C[2 * word] / 1e6, enc.POWER_C[2 * word + 1] / 1e6
+        return (raw / 4095 * c1) ** 2 / c2 * 1000
+
+    def test_round_trips_through_table_p_2(self):
+        from testbench.encodings import sim_raw
+        for mw in (500, 10_000, 50_000, 150_000):
+            self.assertAlmostEqual(self.w(sim_raw("fwd_power_mw", mw)), mw, delta=mw * 0.005 + 5)
+
+    def test_t_a3_73_s_readings_fall_either_side_of_l_100_w(self):
+        from testbench.encodings import sim_raw
+        self.assertLess(self.w(sim_raw("fwd_power_mw", 50_000)), 100_000)
+        self.assertGreater(self.w(sim_raw("fwd_power_mw", 150_000)), 100_000)
+
+    def test_t_a3_72_s_swr_2_5_stays_between_s1_and_s2(self):
+        from testbench.encodings import sim_raw
+        f, r = self.w(sim_raw("fwd_power_mw", 10_000)), self.w(sim_raw("rev_power_mw", 1_837), 1)
+        rho = (r / f) ** 0.5
+        self.assertTrue(2.0 < (1 + rho) / (1 - rho) < 3.0)
+
+    def test_the_set_carries_the_constants(self):
+        from testbench import encodings as enc
+        v = enc.sen1()
+        self.assertEqual([int.from_bytes(v[10 + 4 * k:14 + 4 * k], "big") for k in range(4)], list(enc.POWER_C))
+
+
 class Hooks(unittest.TestCase):
     def test_route_or_block_and_tx_path_and_arm_call_it_first(self):
         from testbench import t_b10_more as B

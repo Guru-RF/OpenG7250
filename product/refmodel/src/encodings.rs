@@ -229,7 +229,8 @@ pub fn simulated(id: &str) -> Option<Vec<u8>> {
             v.extend_from_slice(&4095u16.to_be_bytes());
             v.extend_from_slice(&be32(20_475_000));
             v.push(1);
-            for c in [1_200_000u32, 50_000_000, 1_100_000, 50_000_000, 0, 0] {
+            // forward and reverse c1 100, c2 50: up to 200 W at x = 4095 (the bench's POWER_C; was 1.2, 1.1: 28.8 mW)
+            for c in [100_000_000u32, 50_000_000, 100_000_000, 50_000_000, 0, 0] {
                 v.extend_from_slice(&be32(c));
             }
             v

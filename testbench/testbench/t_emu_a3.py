@@ -102,8 +102,8 @@ ARM_MARGIN_S = 0.2
 def arm_raw(name: str, eng: int) -> int:
     """The raw word of an engineering value under tb's simulated set, the one the emulator converts with (its store
     holds it: emu_calibrate): supply through P-SEN-1 (V = x / N x c), PA temperature through P-SEN-6."""
-    from .encodings import pa_temp_raw, supply_raw
-    return {"supply_mv": supply_raw, "pa_temp_mc": pa_temp_raw}[name](eng)
+    from .encodings import sim_raw
+    return sim_raw(name, eng)
 
 
 def arm_sensors(ctx) -> None:

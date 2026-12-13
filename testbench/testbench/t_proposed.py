@@ -936,7 +936,7 @@ def _t_a1_102(ctx, s):
         ctx.eq("and nothing changed (GET_CALIBRATION)", cal_read(u), before)
         ctx.eq("a valid P-SEN-1: 0", cal_write(ctx, u, {"P-SEN-1": good}), 0)
     want = {0x57: 1 << 1 | 1 << 2 | 1 << 4 | 1 << 8 | 4095 << 16, 0x58: 20_475_000,
-            0x59: 1_200_000, 0x5A: 50_000_000, 0x5B: 1_100_000, 0x5C: 50_000_000, 0xBB: 1}
+            0x59: 100_000_000, 0x5A: 50_000_000, 0x5B: 100_000_000, 0x5C: 50_000_000, 0xBB: 1}
     rec, sv = next_session(ctx)
     ctx.eq("the record of the next session: cal_info, cal_supply_c, cal_power[0] (forward, reverse) and coupler",
            {a: rec.get(a) for a in want}, want)

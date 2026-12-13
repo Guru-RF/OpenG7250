@@ -12,12 +12,35 @@ def u32(x: int) -> bytes:
 
 
 SUPPLY_C = 20_475_000  # Table P-2 supply c in 10^-6 (B4.8 cal_supply_c)
+N_DIV = 4095
+# forward and reverse c1, c2 in 10^-6 (B4.8 cal_power[0]): W = (x / N x c1)^2 / c2 reads up to 200 W at x = 4095, so
+# every coupler value the bench injects has a word (was c1 1.2 and 1.1, c2 50: at most 28.8 mW)
+POWER_C = (100_000_000, 50_000_000, 100_000_000, 50_000_000)
 
 
 def supply_raw(mv: int) -> int:
     """The raw supply word for mv under the simulated P-SEN-1 (V = x / N x c), rounded."""
-    n = 4095
-    return round(mv * n * 1000 / SUPPLY_C)
+    return round(mv * N_DIV * 1000 / SUPPLY_C)
+
+
+def power_raw(mw: int, word: int = 0) -> int:
+    """The raw forward (word 0) or reverse (1) power word for mw under the simulated P-SEN-1, set 0
+    (W = (x / N x c1)^2 / c2), rounded and held to 12 bits."""
+    c1, c2 = POWER_C[2 * word] / 1e6, POWER_C[2 * word + 1] / 1e6
+    return max(0, min(N_DIV, round(N_DIV / c1 * (max(mw, 0) / 1000 * c2) ** 0.5)))
+
+
+def sim_raw(name: str, eng: int) -> int | None:
+    """The raw word of a sensor.set engineering value under tb's simulated set, the conversion an emulator image uses
+    when its store holds that set (emu_calibrate): supply and power through P-SEN-1, the PA temperature through
+    P-SEN-6; None for a sensor the set gives no law for (the PA current: P-SEN-6 lists only the PA temperature)."""
+    if name == "supply_mv":
+        return supply_raw(eng)
+    if name == "pa_temp_mc":
+        return pa_temp_raw(eng)
+    if name in ("fwd_power_mw", "rev_power_mw"):
+        return power_raw(eng, 0 if name == "fwd_power_mw" else 1)
+    return None
 
 
 def pa_temp_raw(mc: int) -> int:
@@ -42,9 +65,9 @@ def sen1() -> bytes:
     """Table P-2: PEP without envelope, coupler PA side, forward + reverse + supply filled, N 4095, supply c 20.475
     (V = x / N x c: 5 mV per count, the reference model's own supply conversion; 13.8 V is raw 2760; was 3.3, whose
     highest reading, 3.3 V, left the supply inhibit set on an image that converts with it), one set (forward and
-    reverse c1, c2; exciter 0)."""
+    reverse c1 100, c2 50: up to 200 W, POWER_C; exciter 0)."""
     v = bytes([1, 1, 0b1011]) + (4095).to_bytes(2, "big") + u32(SUPPLY_C) + bytes([1])
-    for c in (1_200_000, 50_000_000, 1_100_000, 50_000_000, 0, 0):
+    for c in POWER_C + (0, 0):
         v += u32(c)
     return v
 

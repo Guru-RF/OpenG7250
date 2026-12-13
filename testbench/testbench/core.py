@@ -227,8 +227,15 @@ class Ctx:
         if v is None:
             raise Skip("fixture:sensor.set (a missing sensor: this endpoint takes the raw form only)")
         conv = (self.endpoint.get("sensor_conv") or {}).get(name)
+        if not conv and self.kind == "emulator":
+            # no sensor_conv (emu's FIXTURES: not delivered): the image converts with the set in its store, tb's
+            # simulated set (emu_calibrate), so the raw word comes from that set (openg7250, 13 Dec)
+            from .encodings import sim_raw
+            raw = sim_raw(name, v)
+            if raw is not None:
+                args["raw"] = raw
+                return args
         if not conv:
-            # the bench's own calibration set would give one once P-SEN-1 has an encoding in force (0095, proposed)
             raise Skip(f"fixture:sensor.set (raw, no conversion known: {name})")
         scale, off = conv
         args["raw"] = max(0, int((v - off) // scale))
