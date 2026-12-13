@@ -171,8 +171,31 @@ pub const W5500_VERSION: u8 = 0x04;
 /// Address, netmask and gateway, as [`Ch394::set_ip`] takes them ([`Ch394::ip_config`]).
 pub type IpConfig = ([u8; 4], [u8; 4], [u8; 4]);
 
+/// An SPI device that can leave the data of a write going out (a DMA transfer) and close the
+/// transaction at a later call, so that the caller works meanwhile ([`Ch394::udp_send_deferred`]:
+/// the next DDC0 packet is packed while the last one's 1444 bytes go to the chip; fw-m4's item
+/// (a) of the 192 kS/s budget, openg7250 12 Dec). The defaults write at once.
+pub trait DeferredWrite: SpiDevice {
+    /// `head`, then `data`, the chip select held over both. Ok(true): `data` is still going out
+    /// and the transaction stays open until [`DeferredWrite::finish_write`]; Ok(false): done and
+    /// closed. The device takes no other transaction before `finish_write`.
+    fn start_write(&mut self, head: &[u8], data: &[u8]) -> Result<bool, Self::Error> {
+        self.transaction(&mut [Operation::Write(head), Operation::Write(data)]).map(|()| false)
+    }
+
+    /// Wait for the data [`DeferredWrite::start_write`] left going out, and close its
+    /// transaction. Nothing to do when none is open.
+    fn finish_write(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 pub struct Ch394<S> {
     spi: S,
+    /// A datagram whose data is still going into socket `.0`'s transmit buffer
+    /// ([`Ch394::udp_send_deferred`]): `.1` is its new TX_WR. The next access to the chip
+    /// completes it first: the data's end, TX_WR, then SEND ([`Ch394::complete`]).
+    deferred: Option<(u8, u16)>,
     /// Socket buffer size in KiB per socket, RX and TX (default 2 KiB each, W5500 section 4.2).
     buf_kib: [u8; SOCKETS as usize],
     /// Bound on polling loops (each iteration one SPI transaction).
@@ -191,11 +214,27 @@ pub struct Ch394<S> {
     /// SENDs issued per socket (wrapping): a caller that watches a socket's last SEND tells a
     /// new one from the same one still under way (fw-m2's B2 on fb569f9d).
     pub sends: [u32; SOCKETS as usize],
+    /// Datagrams [`Ch394::udp_send_deferred`] accepted whose data's transfer then failed: never
+    /// sent (no TX_WR, no SEND), also counted in `lost`. The caller that took the accept as a
+    /// send reads this to count the loss as its own (the DDC0 path: B11.7; fw-m2's E2).
+    pub failed_deferred: [u32; SOCKETS as usize],
+    /// The destination (Sn_DIPR, Sn_DPORT) each socket holds as this driver last wrote it, or
+    /// None when not known (never written, or a socket open, close or soft reset since):
+    /// [`Ch394::udp_send_deferred`] writes them only when the destination changes.
+    ///
+    /// This assumes the chip never writes Sn_DIPR or Sn_DPORT itself in UDP mode (on a receive,
+    /// on ARP; fw-m2's H1 on ba4165fa). It is not proven: HIS 40 (his/next 447ddb9e) is silent on
+    /// it, and what it cites puts a received datagram's source into the receive buffer's header
+    /// and an ARP result into Sn_DMAC, neither into Sn_DIPR or Sn_DPORT. It is open as HIS-21
+    /// (his/next 40d38eb1). If the chip did write them, a datagram could go to the address it
+    /// wrote. Only `write_dest` names the two registers (a layout guard
+    /// in crates/layout/tests/forbidden.rs).
+    dest: [Option<([u8; 4], u16)>; SOCKETS as usize],
 }
 
-impl<S: SpiDevice> Ch394<S> {
+impl<S: DeferredWrite> Ch394<S> {
     pub fn new(spi: S) -> Self {
-        Self { spi, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize] }
+        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize], failed_deferred: [0; SOCKETS as usize], dest: [None; SOCKETS as usize] }
     }
 
     /// The software reset, MODE bit 7 ([HIS] HIS 40: CH394DS1 V1.2 §7.1.1), for a chip that does
@@ -215,6 +254,7 @@ impl<S: SpiDevice> Ch394<S> {
             }
         }
         self.buf_kib = [2; SOCKETS as usize];
+        self.dest = [None; SOCKETS as usize];
         Ok(n)
     }
 
@@ -236,12 +276,35 @@ impl<S: SpiDevice> Ch394<S> {
         (block << 3) | ((write as u8) << 2) // OM = 00, variable data length mode
     }
 
+    /// The datagram [`Ch394::udp_send_deferred`] left with its data going out: wait for the
+    /// data, then TX_WR and SEND, in the order of a plain [`Ch394::udp_send`]. Every access to
+    /// the chip does this first, so no register is read or written while the data is still going
+    /// in; the caller may also call it before it sleeps. If the data's transfer failed, the
+    /// datagram is not sent (no TX_WR, no SEND) and is counted in `lost` and `failed_deferred`,
+    /// and Ok is returned: the access that came here goes ahead, not failed by an earlier
+    /// datagram's transfer (fw-m2's E1; a soft reset then still runs).
+    pub fn complete(&mut self) -> Result<(), Error<S::Error>> {
+        let Some((n, wr)) = self.deferred.take() else { return Ok(()) };
+        if self.spi.finish_write().is_err() {
+            self.lost[n as usize] = self.lost[n as usize].saturating_add(1);
+            self.failed_deferred[n as usize] = self.failed_deferred[n as usize].wrapping_add(1);
+            return Ok(());
+        }
+        self.write(bsb::sock_reg(n), sock::TX_WR, &wr.to_be_bytes())?;
+        self.command(n, sock::CR_SEND)?;
+        self.pending[n as usize] = true;
+        self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
+        Ok(())
+    }
+
     pub fn read(&mut self, block: u8, addr: u16, buf: &mut [u8]) -> Result<(), Error<S::Error>> {
+        self.complete()?;
         let h = [(addr >> 8) as u8, addr as u8, Self::ctrl(block, false)];
         self.spi.transaction(&mut [Operation::Write(&h), Operation::Read(buf)]).map_err(Error::Spi)
     }
 
     pub fn write(&mut self, block: u8, addr: u16, data: &[u8]) -> Result<(), Error<S::Error>> {
+        self.complete()?;
         let h = [(addr >> 8) as u8, addr as u8, Self::ctrl(block, true)];
         self.spi.transaction(&mut [Operation::Write(&h), Operation::Write(data)]).map_err(Error::Spi)
     }
@@ -370,6 +433,7 @@ impl<S: SpiDevice> Ch394<S> {
     /// discovery to 255.255.255.255 and to the directed broadcast, B3.2).
     pub fn udp_open(&mut self, n: u8, port: u16) -> Result<(), Error<S::Error>> {
         self.udp_close(n)?;
+        self.dest[n as usize] = None;
         self.write(bsb::sock_reg(n), sock::MR, &[sock::MR_UDP])?;
         self.write(bsb::sock_reg(n), sock::PORT, &port.to_be_bytes())?;
         self.command(n, sock::CR_OPEN)?;
@@ -392,6 +456,7 @@ impl<S: SpiDevice> Ch394<S> {
             Ok(false) => return Err(Error::SendUnderWay),
             Err(e) => return Err(e),
         }
+        self.dest[n as usize] = None;
         self.command(n, sock::CR_CLOSE)?;
         self.write(bsb::sock_reg(n), sock::IR, &[0xFF])
     }
@@ -522,6 +587,16 @@ impl<S: SpiDevice> Ch394<S> {
         Ok(false)
     }
 
+    /// Write socket `n`'s destination (Sn_DIPR, Sn_DPORT) and remember it; not known after a
+    /// failed write.
+    fn write_dest(&mut self, n: u8, ip: [u8; 4], port: u16) -> Result<(), Error<S::Error>> {
+        self.dest[n as usize] = None;
+        self.write(bsb::sock_reg(n), sock::DIPR, &ip)?;
+        self.write(bsb::sock_reg(n), sock::DPORT, &port.to_be_bytes())?;
+        self.dest[n as usize] = Some((ip, port));
+        Ok(())
+    }
+
     /// Send one datagram from socket `n`. Does not wait for the datagram to leave. The chip takes
     /// one SEND at a time per socket, so a send first waits for the end of the previous one on
     /// the same socket, at most `send_wait_polls` reads (about 1 ms); if it has not ended (an ARP
@@ -544,14 +619,55 @@ impl<S: SpiDevice> Ch394<S> {
         if data.len() > free {
             return Err(Error::TooLarge);
         }
-        self.write(bsb::sock_reg(n), sock::DIPR, &ip)?;
-        self.write(bsb::sock_reg(n), sock::DPORT, &port.to_be_bytes())?;
+        self.write_dest(n, ip, port)?;
         let wr = self.read_u16(bsb::sock_reg(n), sock::TX_WR)?;
         self.write(bsb::sock_tx(n), wr, data)?;
         self.write(bsb::sock_reg(n), sock::TX_WR, &wr.wrapping_add(data.len() as u16).to_be_bytes())?;
         self.command(n, sock::CR_SEND)?;
         self.pending[n as usize] = true;
         self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
+        match previous {
+            Err(Error::SendTimeout) => Err(Error::SendTimeout),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Ch394::udp_send`], but the datagram's data may still be going into the transmit buffer
+    /// when this returns ([`DeferredWrite::start_write`]): TX_WR and SEND follow at the next
+    /// access to the chip ([`Ch394::complete`]), so the caller works while the data goes out.
+    /// Its checks, waits and drops are `udp_send`'s; a datagram counts in `sends` when its SEND
+    /// is issued.
+    pub fn udp_send_deferred(&mut self, n: u8, ip: [u8; 4], port: u16, data: &[u8]) -> Result<(), Error<S::Error>> {
+        let previous = self.finish_send(n);
+        if let Ok(false) = previous {
+            self.dropped_busy[n as usize] = self.dropped_busy[n as usize].saturating_add(1);
+            return Err(Error::Busy);
+        }
+        let cap = self.buf_kib[n as usize] as usize * 1024;
+        if data.len() > cap {
+            return Err(Error::TooLarge);
+        }
+        // One read: the previous SEND on this socket has ended (finish_send above) and nothing
+        // else sends on it, so Sn_TX_FSR does not move while it is read; the two reads of
+        // read_u16_stable guard a counter that is moving (fw-m4's per-datagram cut). Even without
+        // that premise it is safe: between our SENDs the free size only rises, and the burst reads
+        // the MSB before the LSB, so a read torn by a rise gives the old MSB with a newer LSB,
+        // which is never more than the free size at the end of the read (fw-m2's note).
+        let free = self.read_u16(bsb::sock_reg(n), sock::TX_FSR)? as usize;
+        if data.len() > free {
+            return Err(Error::TooLarge);
+        }
+        // The destination only when it changed since this driver last wrote it.
+        if self.dest[n as usize] != Some((ip, port)) {
+            self.write_dest(n, ip, port)?;
+        }
+        let wr = self.read_u16(bsb::sock_reg(n), sock::TX_WR)?;
+        let h = [(wr >> 8) as u8, wr as u8, Self::ctrl(bsb::sock_tx(n), true)];
+        let going = self.spi.start_write(&h, data).map_err(Error::Spi)?;
+        self.deferred = Some((n, wr.wrapping_add(data.len() as u16)));
+        if !going {
+            self.complete()?;
+        }
         match previous {
             Err(Error::SendTimeout) => Err(Error::SendTimeout),
             _ => Ok(()),

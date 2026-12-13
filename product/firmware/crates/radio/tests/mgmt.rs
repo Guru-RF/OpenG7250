@@ -1713,6 +1713,7 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     // values change nothing, but this is the worst case asked for.
     s.stats.hp_gap_max_us = u64::MAX;
     s.stats.console_dropped = u64::MAX;
+    s.stats.drdy_gap_max_us = u64::MAX;
     s.stats.steps = [u64::MAX; g7250_radio::mgmt::STEPS];
     s.stats.wakes_per_s = [u64::MAX; 5];
     s.stats.busy_us_per_s = [u64::MAX; 5];
@@ -1745,6 +1746,33 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.wakes_per_s = [u64::MAX; 5];
     s.stats.busy_us_per_s = [u64::MAX; 5];
     assert!(format!("net: {}", LoadReport(&s.stats)).len() < 1024);
+}
+
+#[test]
+fn the_load_line_is_printed_at_start_then_every_60_s_and_every_10_s_while_ddc0_streams() {
+    // openg7250, 12 Dec: a trial stream of 15 s must show busy_net_us_ps on the console.
+    use g7250_radio::mgmt::{load_report_due, LOAD_REPORT_MS, LOAD_REPORT_STREAMING_MS};
+    assert_eq!((LOAD_REPORT_MS, LOAD_REPORT_STREAMING_MS), (60_000, 10_000));
+    assert!(load_report_due(None, 0, false), "once at start");
+    assert!(load_report_due(None, 0, true));
+    assert!(!load_report_due(Some(1_000), 60_999, false), "not before 60 s");
+    assert!(load_report_due(Some(1_000), 61_000, false), "at 60 s");
+    assert!(!load_report_due(Some(1_000), 10_999, true), "streaming: not before 10 s");
+    assert!(load_report_due(Some(1_000), 11_000, true), "streaming: at 10 s");
+    // A stream that starts 30 s into a 60 s period: its line within 10 s of the last one, at once
+    // here (the period is taken at each check).
+    assert!(load_report_due(Some(1_000), 31_000, true));
+    // A 15 s stream from a line at 13.5 s: lines at 23.5 s and 33.5 s at the latest.
+    let mut last = Some(13_500u64);
+    let mut lines = vec![];
+    for t in (13_600..=31_000u64).step_by(100) {
+        if load_report_due(last, t, true) {
+            lines.push(t);
+            last = Some(t);
+        }
+    }
+    assert_eq!(lines, vec![23_500], "every 10 s while streaming");
+    assert!(!load_report_due(Some(u64::MAX - 5), u64::MAX - 1, true), "no wrap at the end of time: due saturates");
 }
 
 /// Decision 0130: rx_lost and rx_late are names of Table M-6, right after duc_fifo_drop, and

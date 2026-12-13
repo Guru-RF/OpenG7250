@@ -11,6 +11,10 @@
 compile_error!("emu-keys is never a measurement build (0129 (a))");
 #[cfg(all(feature = "emu-keys", feature = "emulator-fpga-bus"))]
 compile_error!("emu-keys keeps the FPGA gate closed (0129 (a)): not with emulator-fpga-bus");
+// 0134 (a): the emulator DDC0 build (app feature emu-ddc0, which sets emulator-fpga-bus) is never a
+// measurement build either.
+#[cfg(all(feature = "emulator-fpga-bus", feature = "measurement"))]
+compile_error!("emulator-fpga-bus is never a measurement build (0134 (a))");
 
 pub mod fault;
 pub mod fpga_gate;
@@ -23,7 +27,8 @@ pub mod cw;
 pub mod drive;
 pub mod facts_in_force;
 /// The emulator keying build's guard (0129 (a)), and the emulator's identity, which the boot stage
-/// and the update path read in every build to refuse a test-marked image without it.
+/// and the update path read in every build to refuse a test-marked image without it. The emulator
+/// DDC0 build (0134 (a)) reads the same identity in the bus path (fpga_gate::permit).
 pub mod emu_keys;
 pub mod f1;
 pub mod kept;

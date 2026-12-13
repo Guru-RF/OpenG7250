@@ -277,7 +277,12 @@ impl P2 {
             println!("p2: calibration not taken while armed or keyed");
         }
         g7250_radio::record::apply_tx(&mut self.regs.record, self.tx.record_tx_bit1(), self.tx.record_tx_bit4());
+        #[cfg(not(feature = "emu-ddc0"))]
         self.set_rx_cal(g7250_radio::calset::rx_cal_of_set(set));
+        // The emulator DDC0 build (0134 (a) item 2): its simulated P-RX-2 is a value of the build,
+        // never of the set; the set's P-RX-2 is not read.
+        #[cfg(feature = "emu-ddc0")]
+        self.set_rx_cal(Some(g7250_safety::rx_frame::EMULATOR_PRX2));
         g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
         crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
@@ -578,6 +583,12 @@ impl P2 {
 
     fn events_inner(&mut self, chip: &mut Chip, ev: &[Event], now: u64) {
         for e in ev {
+            if let Event::Ended { .. } = *e {
+                // A deferred DDC0 send of the ended session that failed is its loss: counted
+                // before the end clears byte 30 bit [0] (fw-m2's N1 on 85e3b57f).
+                let _ = chip.complete();
+                self.ddc0.failed_sends(chip.failed_deferred[S1035 as usize]);
+            }
             // DDC0: the partial packet at every end, the 1035 counter as B2.7 says.
             self.ddc0.session_event(e);
             match *e {
@@ -1123,11 +1134,16 @@ impl P2 {
         let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
         let owner = self.session.owner();
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };
+        // Packets accepted as sent whose data then failed to reach the chip: lost, with their
+        // numbers (B11.7; Ddc0::failed_sends).
+        self.ddc0.failed_sends(chip.failed_deferred[S1035 as usize]);
         // The loss result stays in Ddc0 for the next status packet (Ddc0::take_overrun).
         // SAFETY: the tick is the ring's only consumer.
         let _ = unsafe {
             self.ddc0.pass(&mut board, &crate::rx::RING, &cal, want, rf_safe, |p| {
-                owner.is_some_and(|o| chip.udp_send(S1035, o.0, o.1, p).is_ok())
+                // The packet's data goes to the chip by DMA while the next one is packed; its
+                // SEND follows at the next access to the chip (Ch394::udp_send_deferred).
+                owner.is_some_and(|o| chip.udp_send_deferred(S1035, o.0, o.1, p).is_ok())
             })
         };
     }

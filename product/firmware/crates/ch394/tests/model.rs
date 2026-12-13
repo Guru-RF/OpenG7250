@@ -25,11 +25,17 @@ struct Chip {
     hold_sendok: bool,
     /// SEND ends with TIMEOUT (an ARP with no answer) instead of SEND_OK.
     timeout_send: bool,
+    /// Per socket: writes starting at Sn_DIPR and at Sn_DPORT, and reads of Sn_TX_FSR.
+    dipr_writes: [u32; 8],
+    dport_writes: [u32; 8],
+    fsr_reads: [u32; 8],
+    /// The next write to an Sn_DPORT fails (a bus error), once.
+    fail_dport_once: bool,
 }
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -109,6 +115,20 @@ impl SpiDevice for Dev {
         let write = h[2] & 0x04 != 0;
         assert_eq!(h[2] & 0x03, 0, "variable data length mode");
         let c = &mut self.0;
+        if block % 4 == 1 {
+            let n = (block / 4) as usize;
+            match (write, addr) {
+                (true, 0x0C) => c.dipr_writes[n] += 1,
+                (true, 0x10) => {
+                    c.dport_writes[n] += 1;
+                    if core::mem::take(&mut c.fail_dport_once) {
+                        return Err(E);
+                    }
+                }
+                (false, 0x20) => c.fsr_reads[n] += 1,
+                _ => {}
+            }
+        }
         for op in rest {
             match op {
                 Operation::Read(buf) => {
@@ -155,6 +175,172 @@ impl SpiDevice for Dev {
         }
         Ok(())
     }
+}
+
+impl DeferredWrite for Dev {}
+
+/// A device that leaves every write's data going out until `finish_write`, as the board's BDMA
+/// path does, and refuses any transaction meanwhile (the driver must complete the write first).
+struct Lazy {
+    dev: Dev,
+    open: Option<(Vec<u8>, Vec<u8>)>,
+    started: usize,
+    /// The data's transfer fails: nothing of it reaches the chip.
+    fail: bool,
+}
+
+impl ErrorType for Lazy {
+    type Error = E;
+}
+
+impl SpiDevice for Lazy {
+    fn transaction(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), E> {
+        assert!(self.open.is_none(), "a transaction while a write's data is still going out");
+        self.dev.transaction(ops)
+    }
+}
+
+impl DeferredWrite for Lazy {
+    fn start_write(&mut self, head: &[u8], data: &[u8]) -> Result<bool, E> {
+        assert!(self.open.is_none(), "a write started while another is going out");
+        self.open = Some((head.to_vec(), data.to_vec()));
+        self.started += 1;
+        Ok(true)
+    }
+    fn finish_write(&mut self) -> Result<(), E> {
+        if let Some((h, d)) = self.open.take() {
+            if self.fail {
+                return Err(E);
+            }
+            self.dev.transaction(&mut [Operation::Write(&h), Operation::Write(&d)])?;
+        }
+        Ok(())
+    }
+}
+
+fn lazy() -> Ch394<Lazy> {
+    Ch394::new(Lazy { dev: Dev(Chip::new()), open: None, started: 0, fail: false })
+}
+
+#[test]
+fn a_deferred_send_whose_transfer_fails_is_lost_and_counted_and_the_next_access_goes_ahead() {
+    // fw-m2's E1, E2 and T1 on 7055069e: the datagram is not sent (no TX_WR, no SEND), it counts
+    // in lost and failed_deferred, and the access that completes it goes ahead (Ok), not failed
+    // by the earlier transfer.
+    let mut c = Ch394::new(Lazy { dev: Dev(Chip::new()), open: None, started: 0, fail: true });
+    c.udp_send_deferred(5, [192, 168, 1, 5], 1035, &[8; 100]).unwrap();
+    assert_eq!(c.probe().unwrap(), 0x04, "the next access goes ahead");
+    assert_eq!((c.lost[5], c.failed_deferred[5], c.sends[5]), (1, 1, 0));
+    let mut l = c.release();
+    assert!(l.dev.0.sent.is_empty(), "nothing sent");
+    assert_eq!(&l.dev.0.sreg[5][0x24..0x26], &[0, 0], "TX_WR not moved");
+    // The device works again: the next datagram goes out whole.
+    l.fail = false;
+    l.open = None;
+    let mut c = Ch394::new(l);
+    c.udp_send_deferred(5, [192, 168, 1, 5], 1035, &[9; 100]).unwrap();
+    c.complete().unwrap();
+    assert_eq!(c.sends[5], 1);
+    assert_eq!(c.release().dev.0.sent, vec![(5, [192, 168, 1, 5], 1035, vec![9; 100])]);
+}
+
+#[test]
+fn a_deferred_send_issues_its_send_only_after_its_data_and_at_the_next_access_fw_m4_item_a() {
+    // Ch394::udp_send_deferred (the DDC0 path at 192 kS/s): the data goes out by DMA while the
+    // caller packs the next packet; TX_WR and SEND follow at the next access to the chip, in
+    // udp_send's order, and no register is touched while the data is still going in.
+    let mut c = lazy();
+    c.udp_send_deferred(5, [192, 168, 1, 5], 1035, &[7; 100]).unwrap();
+    assert_eq!(c.sends[5], 0, "no SEND yet: the data is still going out");
+    let l = c.release();
+    assert!(l.open.is_some(), "the data's write left open");
+    assert!(l.dev.0.sent.is_empty(), "nothing sent before the data is in");
+    // The next access completes it: data, TX_WR, SEND.
+    let mut c = lazy();
+    c.udp_send_deferred(5, [192, 168, 1, 5], 1035, &[7; 100]).unwrap();
+    assert_eq!(c.probe().unwrap(), 0x04, "any access first completes the send");
+    assert_eq!(c.sends[5], 1);
+    let l = c.release();
+    assert!(l.open.is_none());
+    assert_eq!(l.dev.0.sent, vec![(5, [192, 168, 1, 5], 1035, vec![7; 100])]);
+    // Back to back, as packets of one pass: each in order, whole, the second's wait for the
+    // first's SEND_OK after its completion.
+    let mut c = lazy();
+    for k in 0..3u8 {
+        c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[k; 1444]).unwrap();
+    }
+    c.complete().unwrap();
+    assert_eq!(c.sends[5], 3);
+    let l = c.release();
+    assert_eq!(l.started, 3);
+    assert_eq!(l.dev.0.sent.iter().map(|x| (x.0, x.3.len(), x.3[0])).collect::<Vec<_>>(), vec![(5, 1444, 0), (5, 1444, 1), (5, 1444, 2)]);
+}
+
+#[test]
+fn a_deferred_send_writes_the_destination_only_when_it_changes_and_reads_tx_fsr_once() {
+    // fw-m4's per-datagram cut (openg7250, 12 Dec): Sn_DIPR and Sn_DPORT only on a destination
+    // change, Sn_TX_FSR read once per datagram; every datagram still goes to its destination.
+    let (a, b) = (([192, 168, 1, 5], 1035u16), ([192, 168, 1, 6], 1035u16));
+    let mut c = chip();
+    c.udp_send_deferred(5, a.0, a.1, &[1; 10]).unwrap();
+    c.udp_send_deferred(5, a.0, a.1, &[2; 10]).unwrap();
+    c.udp_send_deferred(5, a.0, a.1, &[3; 10]).unwrap();
+    // A new owner: both rewritten; the port alone changing rewrites both too.
+    c.udp_send_deferred(5, b.0, b.1, &[4; 10]).unwrap();
+    c.udp_send_deferred(5, b.0, 50_000, &[5; 10]).unwrap();
+    // A socket open forgets what the socket holds: the next send writes both again.
+    c.udp_open(5, 1035).unwrap();
+    c.udp_send_deferred(5, b.0, 50_000, &[6; 10]).unwrap();
+    // So does a close.
+    c.udp_close(5).unwrap();
+    c.udp_send_deferred(5, b.0, 50_000, &[7; 10]).unwrap();
+    // A plain udp_send writes them itself and keeps the cache in step: none after it to the same.
+    c.udp_send(5, a.0, a.1, &[8; 10]).unwrap();
+    c.udp_send_deferred(5, a.0, a.1, &[9; 10]).unwrap();
+    let d = c.release().0;
+    assert_eq!(d.dipr_writes[5], 6, "a, b, port change, after open, after close, udp_send");
+    assert_eq!(d.dport_writes[5], 6);
+    assert_eq!(d.fsr_reads[5], 8 + 2, "one per deferred datagram, two for udp_send's stable read");
+    let to: Vec<([u8; 4], u16, u8)> = d.sent.iter().map(|x| (x.1, x.2, x.3[0])).collect();
+    assert_eq!(
+        to,
+        vec![(a.0, a.1, 1), (a.0, a.1, 2), (a.0, a.1, 3), (b.0, b.1, 4), (b.0, 50_000, 5), (b.0, 50_000, 6), (b.0, 50_000, 7), (a.0, a.1, 8), (a.0, a.1, 9)],
+        "every datagram to its destination"
+    );
+}
+
+#[test]
+fn a_failed_destination_write_leaves_it_unknown_so_the_next_send_writes_both() {
+    // fw-m2's test on ba4165fa: Sn_DIPR written, Sn_DPORT failed; the cache must not hold the
+    // destination, so the next datagram to it writes both again and reaches it.
+    let mut d = Chip::new();
+    d.fail_dport_once = true;
+    let mut c = Ch394::new(Dev(d));
+    assert!(matches!(c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1]), Err(Error::Spi(_))));
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2]).unwrap();
+    let d = c.release().0;
+    assert_eq!((d.dipr_writes[5], d.dport_writes[5]), (2, 2), "both written again after the failure");
+    assert_eq!(d.sent, vec![(5, [10, 0, 0, 1], 1035, vec![2])], "the second datagram, to its destination");
+}
+
+#[test]
+fn a_soft_reset_forgets_every_socket_s_destination() {
+    let mut c = chip();
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1]).unwrap();
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2]).unwrap();
+    c.soft_reset().unwrap();
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3]).unwrap();
+    let d = c.release().0;
+    assert_eq!((d.dipr_writes[5], d.dport_writes[5]), (2, 2), "written again after the reset");
+}
+
+#[test]
+fn a_deferred_send_on_a_device_that_writes_at_once_is_a_plain_send() {
+    // The trait's defaults (a device without DMA): udp_send_deferred sends at once.
+    let mut c = chip();
+    c.udp_send_deferred(3, [10, 0, 0, 2], 4000, &[1, 2, 3]).unwrap();
+    assert_eq!(c.sends[3], 1);
+    assert_eq!(c.release().0.sent, vec![(3, [10, 0, 0, 2], 4000, vec![1, 2, 3])]);
 }
 
 fn chip() -> Ch394<Dev> {

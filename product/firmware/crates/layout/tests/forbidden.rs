@@ -1181,6 +1181,67 @@ fn after_a_ch394_reset_the_session_ends_before_any_send_0132() {
     assert!(net.matches("if !recover_chip(").count() >= 1);
 }
 
+/// The other half of the order (fw-m4 on 0132, after fw's 73a5ed6f): once net.rs has taken the
+/// link down, the session ends in `P2::tick` before it sends anything. The first statement of
+/// `P2::tick` is the session tick (it ends the session on a down link, B5.8, and on the watchdog,
+/// B5.6). Every send in `tick` comes after it: the unasked record, the takeover notices, the
+/// status packet, the pushes and the DDC0 pass. The board is not host-tested, so this is text.
+#[test]
+fn p2_tick_ends_the_session_before_its_first_send_0132() {
+    let p2 = std::fs::read_to_string(firmware_root().join("board/app/src/p2.rs")).unwrap();
+    let start = p2.find("    pub fn tick(&mut self, chip: &mut Chip, now: u64) {").expect("P2::tick");
+    let body = &p2[start..];
+    let end = body.find("\n    }\n").expect("the end of P2::tick");
+    let body = &body[..end];
+    let first = body.lines().skip(1).map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//"));
+    assert_eq!(first, Some("if let Some(e) = self.session.tick(now, self.regs.watchdog_effective(), self.link_ok) {"), "P2::tick starts with the session tick");
+    let session_tick = body.find("self.session.tick(").unwrap();
+    for send in ["self.unasked.tick(", "self.notices.due(", "chip.udp_send(", "self.push_changed(", "self.push_telemetry(", "self.ddc0_pass("] {
+        let at = body.find(send).unwrap_or_else(|| panic!("{send} in P2::tick"));
+        assert!(at > session_tick, "{send} before the session tick in P2::tick");
+    }
+}
+
+/// fw-m4's R1 note (coordinator, 10 Dec): the bus path does no u64 divide and switches D0-D7 with
+/// one MODER read-modify-write each way. board/app/src/fpga.rs waits only the permit's cycle
+/// counts (`BusPermit::waits`, worked out with the permit's constant), and `drive` and `release`
+/// each change GPIOE's MODER once, through fpga_gate's masks (host-tested on all 32 bits). The
+/// core clock the counts use is the board's: fpga_gate's CORE_HZ equals board/common's HSI_HZ.
+#[test]
+fn the_fpga_bus_waits_the_permits_cycles_and_switches_d0_d7_together() {
+    let code: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/fpga.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    for no in ["u64", "1_000_000_000", "wait_ns(", "CPU_HZ"] {
+        assert!(!code.contains(no), "fpga.rs works a wait out at run time ({no})");
+    }
+    let body = |f: &str| {
+        let at = code.find(f).unwrap_or_else(|| panic!("{f} in fpga.rs"));
+        let rest = &code[at..];
+        &rest[..rest[f.len()..].find("fn").map_or(rest.len(), |e| e + f.len())]
+    };
+    let d = body("fndrive(&self,byte:u8){");
+    assert_eq!(d.matches("moder().modify(").count(), 1, "drive: one MODER write");
+    assert!(d.contains("g.moder().modify(|w|w.0=moder_d0_d7_out(w.0));"), "drive: D0-D7 out together");
+    let r = body("fnrelease(&self){");
+    assert_eq!(r.matches("moder().modify(").count(), 1, "release: one MODER write");
+    assert!(r.contains("g.moder().modify(|w|w.0=moder_d0_d7_in(w.0));"), "release: D0-D7 in together");
+    let gate = std::fs::read_to_string(firmware_root().join("crates/safety/src/fpga_gate.rs")).unwrap();
+    let console = std::fs::read_to_string(firmware_root().join("board/common/src/console.rs")).unwrap();
+    assert!(gate.contains("pub const CORE_HZ: u32 = 64_000_000;") && console.contains("pub const HSI_HZ: u32 = 64_000_000;"), "the waits count the board's core clock");
+}
+
+/// Spec b7d6d47: a ring overflow is never the key or unkey sequence's planned discard, so the
+/// sequences leave no mark for the DDC0 ring: 87b176a3's mark (its function, its two main.rs
+/// calls, the board trait's method and the ring's count of waiting losses) is gone and stays gone,
+/// anywhere in board/ and crates/ (code only: comments and string literals are not code).
+#[test]
+fn the_key_and_unkey_sequences_leave_no_ring_mark_anywhere_b7d6d47() {
+    for (f, code) in code_lines() {
+        for name in ["hold_begins", "hold_mark", "HOLD_MARK", "lost_waiting"] {
+            assert!(!code.contains(name), "{} keeps the hold mark ({name}): {code}", f.display());
+        }
+    }
+}
+
 /// The CH394's retry time RTIME (0x0019-0x001A) and count RCN (0x001B) stay at their reset values
 /// (200 ms, 8): [HIS] HIS 40 (`8de5214c`) puts an unanswered ARP at about 1.8 to 2.0 s from them,
 /// and `g7250_radio::dhcp_client::SEND_END_MS` (2.5 s) is set above that (gate review 26 N2). No
@@ -1288,7 +1349,7 @@ fn a_measurement_build_reads_non_zero_in_discovery_byte_23_whatever_fw_beta() {
     // measurement build a non-zero byte 23.
     let src = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     // The emulator keying build too (0129 (a) item 2: a host shows which build runs).
-    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\") || cfg!(feature = \"emu-keys\"),"), "byte 23 from FW_BETA, the measurement feature or the emulator keying build");
+    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\") || cfg!(feature = \"emu-keys\") || cfg!(feature = \"emu-ddc0\"),"), "byte 23 from FW_BETA, the measurement feature or an emulator build (emu-keys, emu-ddc0)");
     assert_eq!(src.matches("discovery::Identity {").count(), 1, "one discovery identity");
     for e in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
         let f = e.unwrap().path();
@@ -1668,7 +1729,70 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     }
     assert!(!build.lines().map(shell_code).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
     let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
-    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\")"), "its log lines must carry the TEST mark");
+    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\", \"emu-ddc0\", \"emulator-fpga-bus\")"), "its log lines must carry the TEST mark");
+}
+
+#[test]
+fn emu_ddc0_is_its_own_build_and_never_reaches_a_release_or_measurement_build_0134() {
+    // 0134 (a), item 1, as 0129 for emu-keys: the emulator DDC0 build's feature is the build's own.
+    // emu-ddc0 is named, outside comments, only by its definition in the app, and the safety
+    // crate's emulator-fpga-bus only by its own definition and that one line: no other feature,
+    // default or dependency turns either on. The safety crate refuses emulator-fpga-bus with
+    // measurement and with emu-keys; build.sh builds emu-ddc0 in its own target dir and copies
+    // nothing of it into out/; the product image check knows both as test features.
+    let root = firmware_root();
+    let want = [
+        ("board/app/Cargo.toml", "emu-ddc0 = [\"g7250-safety/emulator-fpga-bus\"]"),
+        ("crates/safety/Cargo.toml", "emulator-fpga-bus = []"),
+    ];
+    let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
+    for d in ["crates", "board", "tools"] {
+        for e in std::fs::read_dir(root.join(d)).unwrap() {
+            let t = e.unwrap().path().join("Cargo.toml");
+            if t.is_file() {
+                tomls.push(t);
+            }
+        }
+    }
+    let mut seen = 0;
+    for t in tomls.iter().filter(|t| t.is_file()) {
+        let rel = t.strip_prefix(&root).unwrap().to_string_lossy().to_string();
+        let text = std::fs::read_to_string(t).unwrap();
+        for line in text.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| l.contains("emu-ddc0") || l.contains("emulator-fpga-bus")) {
+            assert!(want.iter().any(|(f, l)| rel == *f && line == *l), "{rel} names emu-ddc0 or emulator-fpga-bus outside its definition: {line}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 2, "the two definitions");
+    let lib = std::fs::read_to_string(root.join("crates/safety/src/lib.rs")).unwrap();
+    assert!(lib.contains("#[cfg(all(feature = \"emulator-fpga-bus\", feature = \"measurement\"))]\ncompile_error!("), "refused with measurement");
+    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "refused with emu-keys");
+    let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
+    // build.sh's code with its shell comments cut where the shell starts one (shell_code; fw's N1),
+    // and every line that names the build: the feature, its folder out-emu-ddc0, its target dirs and
+    // the variables holding them ($ed, $dout, $dea, $deb, $da, $db; fw's N2).
+    let all: Vec<&str> = build.lines().map(shell_code).collect();
+    const NAMES: [&str; 9] = ["emu-ddc0", "emulator-fpga-bus", "out-emu-ddc0", "\"$ed", "$dout", "$dea", "$deb", "\"$da", "\"$db"];
+    let code: Vec<&str> = all.iter().copied().filter(|l| NAMES.iter().any(|n| l.contains(n))).collect();
+    assert!(code.iter().any(|l| l.contains("--features emu-ddc0 --target-dir target/emu-ddc0")), "build.sh builds it on its own");
+    // Such a line may read out/'s release images (to compare and to pair with the boot stage), and
+    // nothing else of out/: it never writes into out/ or its SHA256SUMS. Its own sums are
+    // out-emu-ddc0/'s, EMU-SHA256SUMS (spec b4b9290).
+    const READS: [&str; 3] = ["\"$out/g7250-app-a.elf\"", "\"$out/g7250-boot.bin\"", "\"$out/g7250-boot.elf\""];
+    for l in &code {
+        let rest = READS.iter().fold(l.to_string(), |r, x| r.replace(x, ""));
+        assert!(!rest.contains("$out") && !rest.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS"), "build.sh puts emu-ddc0 into out/: {l}");
+    }
+    assert!(!all.iter().any(|l| l.contains("$out") && l.contains("target/emu-ddc0")), "nothing of target/emu-ddc0 reaches out/");
+    // Annex P "Emulator test builds" (spec b4b9290): each emulator folder's sums file is
+    // EMU-SHA256SUMS, written in that folder only; no emulator folder holds a SHA256SUMS.
+    let code = all;
+    for dir in ["$eout", "$dout"] {
+        let sums: Vec<&&str> = code.iter().filter(|l| l.contains(&format!("(cd \"{dir}\" && shasum"))).collect();
+        assert_eq!(sums.len(), 1, "one sums line for {dir}");
+        assert!(sums[0].trim_end().ends_with("> EMU-SHA256SUMS)"), "{dir}: its sums file is EMU-SHA256SUMS: {}", sums[0]);
+        assert!(!code.iter().any(|l| l.contains(&format!("{dir}/SHA256SUMS"))), "{dir} holds no SHA256SUMS");
+    }
 }
 
 #[test]
@@ -1744,7 +1868,8 @@ fn only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_star
     // start log names it. The mark is set at compile time from the feature alone (IMAGE_MARKS), the
     // boot stage never sets it, and only the header, the image tool and the app name it.
     let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
-    assert!(main_rs.contains("constIMAGE_MARKS:u8=ifcfg!(feature=\"emu-keys\"){header::MARK_TEST_IMAGE}else{0};"), "the mark from the feature alone");
+    // The emulator DDC0 build marks its image too (0134 (a) item 3).
+    assert!(main_rs.contains("constIMAGE_MARKS:u8=ifcfg!(any(feature=\"emu-keys\",feature=\"emu-ddc0\")){header::MARK_TEST_IMAGE}else{0};"), "the mark from the features alone");
     assert!(main_rs.contains(".with_marks(IMAGE_MARKS),"), "the app's header carries it");
     let boot: String = std::fs::read_to_string(firmware_root().join("board/boot/src/main.rs")).unwrap().split_whitespace().collect();
     assert!(!boot.contains("with_marks") && !boot.contains("MARK_TEST_IMAGE"), "the boot stage is never a test image");
@@ -1758,6 +1883,10 @@ fn only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_star
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
     assert!(net.contains("#[cfg(feature=\"emu-keys\")]{println!(\"app:TESTemu-keysbuild:"), "the start line, printed");
     assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-keysbuild:"), "and logged");
+    assert!(net.contains("#[cfg(feature=\"emu-ddc0\")]{println!(\"app:TESTemu-ddc0build:"), "the emu-ddc0 start line, printed");
+    assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-ddc0build:"), "and logged");
+    let check = std::fs::read_to_string(firmware_root().join("board/check-no-test-text.py")).unwrap();
+    assert!(check.contains("b\"emu-keys build:\", b\"emu-ddc0 build:\"]"), "both start lines are product-image FORBID text");
 }
 
 #[test]
@@ -2205,4 +2334,76 @@ fn no_key_and_no_fpga_transmit_enable_while_rf_off_is_owed_and_an_arm_reads_the_
     assert!(unkey.contains("fault::raise_internal(g7250_safety::fault::internal::RF_OFF);"), "the failure enters INTERNAL_ERROR");
     let p2 = board_code("app/src/p2.rs");
     assert!(fn_body(&p2, "fnarm_ctx(").contains("in_fault:self.regs.faults.active(),"), "the arm reads the fault");
+}
+
+#[test]
+fn the_sensor_conversion_never_runs_with_interrupts_masked_so_the_drdy_service_is_not_held_off() {
+    // emu's trace on dc8b8d3c: limits_input under cortex_m::interrupt::free (P-SEN-1 and P-SEN-6
+    // copied and applied at every P2 tick, 20 to 24 µs masked) held the DRDY interrupt off past
+    // the next edge, a late service and a lost DDC0 packet about 240 times a second at 48 kS/s.
+    // The laws are thread-mode mutexes (telemetry.rs ThreadMutex), and no critical section takes
+    // the conversion or the laws.
+    let mut statics = 0;
+    for (f, code) in code_lines() {
+        if code.contains("limits_input(") || code.contains("sensor_cal") {
+            assert!(!code.contains("free(") && !code.contains("critical_section::with"), "{} converts a reading with interrupts masked: {code}", f.display());
+        }
+        if f.ends_with("board/app/src/telemetry.rs") && (code.contains("static CAL:") || code.contains("static P6:")) {
+            assert!(code.contains("ThreadMutex<"), "{}: the laws are not a thread-mode mutex: {code}", f.display());
+            statics += 1;
+        }
+        if f.ends_with("board/app/src/telemetry.rs") {
+            assert!(!code.contains("CAL.borrow(") && !code.contains("P6.borrow("), "{}: the laws taken in a critical section: {code}", f.display());
+        }
+    }
+    assert_eq!(statics, 2, "CAL and P6 found in telemetry.rs");
+}
+
+#[test]
+fn only_write_dest_names_the_ch394_destination_registers_so_its_cache_sees_every_write() {
+    // fw-m2's N1, G1 and R1 on ba4165fa, 151cae17 and 2ea898dd: Ch394's destination cache (dest)
+    // is right only if every write of Sn_DIPR and Sn_DPORT goes through write_dest.
+    // - In every board and crate code line (Ch394::write is pub, so the board could write them):
+    //   the names DIPR and DPORT, as whole words, bare or qualified, only on their const lines in
+    //   the driver and inside write_dest (one use each).
+    // - In the driver: the addresses as literals (0x000C, 0x0010) only on those const lines, and
+    //   no socket register access by a literal address at all (whitespace stripped first).
+    let lib = std::fs::read_to_string(firmware_root().join("crates/ch394/src/lib.rs")).unwrap();
+    let start = lib.find("fn write_dest(").expect("write_dest");
+    let body = &lib[start..start + lib[start..].find("\n    }\n").expect("the end of write_dest")];
+    let word = |code: &str, w: &str| {
+        code.match_indices(w).any(|(i, _)| {
+            let before = code[..i].chars().next_back().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            let after = code[i + w.len()..].chars().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            before && after
+        })
+    };
+    let (mut in_body, mut consts) = (0, 0);
+    for (f, code) in code_lines() {
+        let in_driver = f.to_string_lossy().contains("crates/ch394/src/");
+        let is_const = in_driver && (code.contains("pub const DIPR: u16") || code.contains("pub const DPORT: u16"));
+        consts += is_const as usize;
+        for w in ["DIPR", "DPORT"] {
+            if word(&code, w) && !is_const {
+                assert!(in_driver && body.contains(code.trim()), "{w} named outside write_dest, in {}: {code}", f.display());
+                in_body += 1;
+            }
+        }
+        if !in_driver {
+            continue;
+        }
+        let tight: String = code.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+        if !is_const {
+            assert!(!tight.contains("0x000c") && !tight.contains("0x0010"), "a destination register by its address: {code}");
+        }
+        for (i, _) in tight.match_indices("sock_reg(") {
+            let rest = &tight[i..];
+            if let Some(j) = rest.find("),") {
+                let arg = &rest[j + 2..];
+                assert!(!arg.starts_with("0x") && !arg.starts_with(|c: char| c.is_ascii_digit()), "a socket register by a literal address: {code}");
+            }
+        }
+    }
+    assert_eq!(consts, 2, "the two const lines");
+    assert_eq!(in_body, 2, "one use each, in write_dest");
 }

@@ -10,7 +10,8 @@ publish.workspace = true
 [features]
 default = []
 # Emulator runs only: use the EMULATOR bus parameters (from the HIS as emulator observations).
-# Never in a radio image; build.sh does not set it for out/g7250.elf.
+# Never in a radio image; build.sh does not set it for out/g7250.elf. Set only by the app's
+# emu-ddc0 (0134 (a)); not with measurement or emu-keys (lib.rs).
 emulator-fpga-bus = []
 # Measurement build only (0105): an arm without the calibration set while the operator's
 # measurement flag is set, with the provisional values. A release never sets it.

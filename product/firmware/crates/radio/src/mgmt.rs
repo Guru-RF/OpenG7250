@@ -90,6 +90,10 @@ pub struct Stats {
     pub busy_us_per_s: [u64; 5],
     /// Console bytes dropped because the console's ring was full (the console never blocks).
     pub console_dropped: u64,
+    /// The longest time between two DRDY services of one run since power-on, µs
+    /// (ddc::DrdyWatch::gap_max_us; openg7250's go, 11 Dec): less the DRDY period, the most a
+    /// service was held off. 0 while the reader never ran.
+    pub drdy_gap_max_us: u64,
     /// High Priority packets read from port 1027, from any source, before the owner check
     /// (B2.3; 0058).
     pub hp_rx: u64,
@@ -154,7 +158,7 @@ const FAULT_NAMES: [(&[u8], Option<usize>); 8] = [
 /// This firmware's own `GET_STATS` names, after Table M-6, in this order: the 1027 read gap first
 /// (0054). With Table M-6 they leave at least [`STATS_ROOM_FREE`] bytes of the reply free, so all
 /// are in every reply and a new Table M-6 name fails a test instead of pushing one out.
-pub const OWN_NAMES: [&[u8]; 13] = [
+pub const OWN_NAMES: [&[u8]; 14] = [
     b"hp_gap_max_us",
     b"mgmt_requests",
     b"mgmt_replies",
@@ -168,6 +172,7 @@ pub const OWN_NAMES: [&[u8]; 13] = [
     b"tx_check_1st_us",
     b"resets_low_power",
     b"console_dropped",
+    b"drdy_gap_max_us",
 ];
 
 /// The least room `GET_STATS` leaves free in A1.4's reply of 1400 bytes (openg7250, 10 Dec).
@@ -189,9 +194,25 @@ pub const LOAD_NAMES: [&[u8]; 10] = [
 ];
 
 /// The console's load line: every step maximum ([`STEP_NAMES`]) and every per-second load
-/// ([`LOAD_NAMES`]) as `name=value`, after "load". The net task prints it once at start and every
-/// 60 s; these values were in `GET_STATS` up to fw/v2-m1 d1b59d7d.
+/// ([`LOAD_NAMES`]) as `name=value`, after "load". The net task prints it once at start, then
+/// every [`LOAD_REPORT_MS`], every [`LOAD_REPORT_STREAMING_MS`] while DDC0 streams
+/// ([`load_report_due`]); these values were in `GET_STATS` up to fw/v2-m1 d1b59d7d.
 pub struct LoadReport<'a>(pub &'a Stats);
+
+/// The load line's period, ms, while DDC0 does not stream.
+pub const LOAD_REPORT_MS: u64 = 60_000;
+
+/// The load line's period while DDC0 streams, ms: short enough that a trial stream of 15 s shows
+/// the net task's busy time (busy_net_us_ps) on the console (openg7250, 12 Dec).
+pub const LOAD_REPORT_STREAMING_MS: u64 = 10_000;
+
+/// Whether the load line is due at `now_ms`: at once when none was printed yet (`last_ms`
+/// None), then one period after the last, the streaming period while DDC0 streams. The period is
+/// taken at each check, so a stream that starts within a 60 s period gets its line within 10 s.
+pub fn load_report_due(last_ms: Option<u64>, now_ms: u64, streaming: bool) -> bool {
+    let period = if streaming { LOAD_REPORT_STREAMING_MS } else { LOAD_REPORT_MS };
+    last_ms.is_none_or(|t| now_ms >= t.saturating_add(period))
+}
 
 impl core::fmt::Display for LoadReport<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -368,6 +389,7 @@ impl Stats {
             self.tx_check_first_us,
             self.resets[4],
             self.console_dropped,
+            self.drdy_gap_max_us,
         ]
     }
 
@@ -691,6 +713,7 @@ impl<W: logring::Words> Server<W> {
                     wakes_per_s: [0; 5],
                     busy_us_per_s: [0; 5],
                     console_dropped: 0,
+                    drdy_gap_max_us: 0,
                     hp_rx: 0,
                     steps: [0; STEPS],
                     mgmt_dropped_cap: 0,

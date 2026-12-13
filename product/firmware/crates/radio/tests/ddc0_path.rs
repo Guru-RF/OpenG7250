@@ -383,14 +383,14 @@ fn no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_the_first_pass_sends_n
     }
 }
 
-/// B11.7 (spec f4f38b4): a ring overflow that the key or unkey sequence's own clear discards (the
-/// key frame stopped the reader while the sequence held the net task, its settle) is a planned
-/// discard: no byte 30 bit [0], no rx_lost, the number still skips. The same overflow absorbed
-/// by a frame write at a retune stays an unintended loss: bit [0] and rx_lost, as the packets the
-/// lost samples would have filled. Absorbed by a stop of DDC0 (the Idle path) it is no loss
+/// B11.7 (spec b7d6d47, which narrows f4f38b4): a ring overflow while DDC0 streams, absorbed by
+/// the key or unkey frame's clear or by a frame write at a retune, is an unintended loss: byte 30
+/// bit [0] and rx_lost, as the packets the lost samples would have filled. The key frame's own
+/// pause, with the reader stopped, is the sequence's planned discard: the number skips at least
+/// once, without bit [0] (7421728). Absorbed by a stop of DDC0 (the Idle path) it is no loss
 /// (spec d8a4468e): no bit [0], no rx_lost, and the resume skips nothing.
 #[test]
-fn a_ring_overflow_the_key_sequences_clear_or_a_stop_absorbs_is_no_loss_a_retunes_is_f4f38b4_d8a4468e() {
+fn a_ring_overflow_absorbed_by_a_key_frame_or_retune_clear_is_a_loss_by_a_stop_none_b7d6d47_d8a4468e() {
     // At 192 kS/s (4 per DRDY) the ring holds 64 DRDYs: 74 without a pass drop 10 (40 samples).
     // Returns the number of the last packet sent before it.
     let overflow = |r: &mut Radio| -> u32 {
@@ -402,8 +402,8 @@ fn a_ring_overflow_the_key_sequences_clear_or_a_stop_absorbs_is_no_loss_a_retune
         last
     };
 
-    // The key sequence's hold: armed, the key frame stops the reader (keyseq::write_key_frame),
-    // and the next pass clears the ring and restarts it.
+    // The key sequence: armed, the key frame stops the reader (keyseq::write_key_frame), and the
+    // next pass clears the ring and restarts it. The overflow before it is a loss.
     let mut r = streaming();
     let last = overflow(&mut r);
     let before = r.d.rx_lost();
@@ -412,13 +412,29 @@ fn a_ring_overflow_the_key_sequences_clear_or_a_stop_absorbs_is_no_loss_a_retune
     r.tick();
     assert_eq!(r.fake.per_drdy, 4, "the reader is back");
     assert!(r.ring.is_empty());
-    assert!(!r.lost, "a planned discard: no byte 30 bit [0]");
-    assert_eq!(r.d.rx_lost(), before, "and no rx_lost");
+    assert!(r.lost, "the overflow ran with the reader on: byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), before + 1, "and rx_lost, 40 samples: one packet's worth");
+    r.lost = false;
     let first = r.fake.next;
     r.stream(1);
     let out = r.take_out();
     assert_eq!(out[0].first, first, "the next packet starts after the pause");
     assert!(out[0].seq >= last + 2, "the number still skips: {last} then {}", out[0].seq);
+    // The key frame's pause alone (no overflow): the skip, no bit [0], no rx_lost.
+    let mut r = streaming();
+    r.stream(1);
+    r.tick();
+    let last = r.take_out().last().map(|o| o.seq).unwrap();
+    let before = r.d.rx_lost();
+    r.armed = true;
+    r.drdy(10);
+    r.fake.reader_stop();
+    r.tick();
+    r.stream(1);
+    let out = r.take_out();
+    assert!(out[0].seq >= last + 2, "the pause skips: {last} then {}", out[0].seq);
+    assert!(!r.lost, "the sequence's own discard: no byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), before, "and no rx_lost");
 
     // The same overflow, absorbed by a retune's frame write: an unintended loss.
     let mut r = streaming();
@@ -448,6 +464,85 @@ fn a_ring_overflow_the_key_sequences_clear_or_a_stop_absorbs_is_no_loss_a_retune
     let out = r.take_out();
     assert_eq!(out[0].seq, 0, "the run after the stop starts at 0 (B2.7), nothing skipped");
     assert_eq!(r.d.rx_lost(), before);
+
+    // An overflow before the key sequence began and one after it (with the reader still running)
+    // are both losses (spec b7d6d47, which replaces fw-m2's P1 split by the hold's mark): the key
+    // frame's clear absorbs 80 samples, bit 0 and one packet's worth in rx_lost.
+    let mut r = streaming();
+    r.stream(1);
+    r.tick();
+    r.take_out();
+    r.drdy(74);
+    r.drdy(10);
+    let before = r.d.rx_lost();
+    r.armed = true;
+    r.fake.reader_stop();
+    r.tick();
+    assert!(r.lost, "byte 30 bit [0] for both overflows");
+    assert_eq!(r.d.rx_lost(), before + 1, "rx_lost for all 80 samples: one packet's worth");
+}
+
+/// DDC0 during a key sequence that runs over passes (fw-m3's 1f205077: no spin in the net task;
+/// fw-m4's settle note, part 2). While armed the pass writes no frame (rf_safe false), and over
+/// a settle's length of passes the ring drains as usual: no loss, consecutive numbers. The key
+/// frame then stops the reader; the next pass discards the ring and the partial packet and skips
+/// at least one number without byte 30 bit [0] and without rx_lost (B11.7, spec 7421728,
+/// f4f38b4). A stalled pass during the sequence that overruns the ring before the key frame's
+/// clear ran with the reader on, so it is an unintended loss: bit [0] and rx_lost (spec
+/// b7d6d47).
+#[test]
+fn ddc0_during_a_key_sequence_over_passes_drains_then_skips_once_at_the_key_frame() {
+    let hold_then_settle = |r: &mut Radio| -> u32 {
+        r.stream(1);
+        r.tick();
+        let last = r.take_out().last().map(|o| o.seq).expect("a packet before the key");
+        r.armed = true;
+        last
+    };
+
+    let mut r = streaming();
+    let last = hold_then_settle(&mut r);
+    let frames = r.fake.frames.len();
+    let lost_before = r.d.rx_lost();
+    // The settle over passes: 40 passes of 16 DRDYs (about 13 ms at 48 kHz), each with its pass.
+    for _ in 0..40 {
+        r.drdy(16);
+        r.tick();
+    }
+    let out = r.take_out();
+    assert!(!out.is_empty());
+    for (k, o) in out.iter().enumerate() {
+        assert_eq!(o.seq, last + 1 + k as u32, "consecutive numbers while the key sequence runs over passes");
+    }
+    assert!(!r.lost, "no loss during the settle");
+    assert_eq!(r.fake.frames.len(), frames, "no frame write while armed (rf_safe false)");
+    // The key frame (keyseq::write_key_frame, FpgaTxEnable): the reader stopped and left off.
+    let before_key = out.last().unwrap().seq;
+    r.drdy(10);
+    r.fake.reader_stop();
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 4, "the pass restarts the reader");
+    assert!(r.ring.is_empty());
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!(out[0].first, first, "the next packet starts after the key frame's pause");
+    assert!(out[0].seq >= before_key + 2, "at least one number skipped: {before_key} then {}", out[0].seq);
+    assert!(!r.lost, "a planned discard: no byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), lost_before, "and no rx_lost");
+
+    // The twin: one stalled pass during the sequence overruns the ring (64 DRDYs fit, 10 dropped:
+    // 40 samples) right before the key frame's clear.
+    let mut r = streaming();
+    hold_then_settle(&mut r);
+    r.drdy(16);
+    r.tick();
+    let lost_before = r.d.rx_lost();
+    r.drdy(74);
+    r.fake.reader_stop();
+    r.tick();
+    assert!(r.lost, "a slow pass's overflow: byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), lost_before + 1, "and rx_lost, one packet's worth");
 }
 
 #[test]
@@ -902,4 +997,56 @@ fn a_stop_packet_carrying_another_frequency_is_not_applied_and_the_restart_strea
     assert!(r.fake.frames.iter().all(|f| f.word == W1), "the restart on W1: {:?}", r.fake.frames);
     r.stream(2);
     assert_eq!(r.take_out().len(), 2, "DDC0 streams on the kept frequency");
+}
+
+/// The numbers missing between the first and the last packet of `out` (B2.7: a gap shows a loss).
+fn missing(out: &[Out]) -> u64 {
+    let seqs: Vec<u32> = out.iter().map(|o| o.seq).collect();
+    seqs.windows(2).map(|w| (w[1] - w[0] - 1) as u64).sum()
+}
+
+#[test]
+fn rx_lost_is_never_more_than_the_numbers_missing_from_the_stream_t_b11_18() {
+    // emu's T-B11-18 on 4c3d31ea counted rx_lost above the losses it forced (an overrun, late
+    // reads, a retune). Through the tick as p2.rs runs it: every unintended loss (a late
+    // service's own count, two in a row, a full ring) adds to rx_lost exactly the numbers it
+    // takes out of the stream; a retune adds the losses its clear absorbs, never more than the
+    // numbers its own skip takes, and nothing without one.
+    let mut r = streaming();
+    r.stream(2);
+    // A late service: the watch's count of lost samples, at the head of the ring.
+    unsafe { r.ring.push_lost(12) };
+    r.fake.next += 12;
+    r.stream(3);
+    // Two late services in a row, the second a long one (a masked span, 1 000 samples).
+    unsafe { r.ring.push_lost(8) };
+    unsafe { r.ring.push_lost(1_000) };
+    r.fake.next += 1_008;
+    r.stream(3);
+    // The tick stalls: the full ring drops DRDYs (256 samples of ring, 80 DRDYs of 4).
+    r.drdy(80);
+    r.tick();
+    r.stream(3);
+    let out = r.take_out();
+    assert_eq!(r.d.rx_lost(), missing(&out), "rx_lost is the numbers the losses took out ({:?})", out.iter().map(|o| o.seq).collect::<Vec<_>>());
+    assert!(r.d.rx_lost() >= 4, "every loss counted: {}", r.d.rx_lost());
+    // A retune whose clear absorbs a full-ring loss: counted, within the numbers the retune skips.
+    let before = r.d.rx_lost();
+    let last = out.last().unwrap().seq;
+    r.drdy(80);
+    r.cnc(A, CnC::HighPriority, &hp(true, W2));
+    r.tick();
+    r.stream(2);
+    let out = r.take_out();
+    let skipped = (out[0].seq - last - 1) as u64;
+    let counted = r.d.rx_lost() - before;
+    assert!(counted >= 1, "the absorbed loss is a loss (spec f4f38b4)");
+    assert!(counted <= skipped, "rx_lost {counted} within the retune's skip of {skipped}");
+    assert_eq!(missing(&out), 0);
+    // A plain retune, nothing absorbed: no loss.
+    let before = r.d.rx_lost();
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    r.stream(2);
+    assert_eq!(r.d.rx_lost(), before, "a retune alone is no loss (0130)");
 }

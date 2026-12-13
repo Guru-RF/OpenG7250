@@ -110,6 +110,13 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
         server.log.push(now, format_args!("flash operation failed: {how} (FLASH_SR1 {sr:#010x})"));
         crate::fault::raise_internal(g7250_safety::fault::internal::FLASH);
     }
+    // The emulator DDC0 build (0134 (a) item 3): the FPGA bus gate kept closed without the
+    // emulator's identity, once per start.
+    #[cfg(feature = "emu-ddc0")]
+    if g7250_safety::fpga_gate::closed_for_identity_first() {
+        println!("net: TEST {}", g7250_safety::fpga_gate::NO_IDENTITY);
+        server.log.push(now, format_args!("TEST {}", g7250_safety::fpga_gate::NO_IDENTITY));
+    }
     // The emulator keying build (0129 (a) item 2): a key refused without the emulator's identity.
     #[cfg(feature = "emu-keys")]
     if crate::emu_keys::take_not_keyed() {
@@ -236,8 +243,6 @@ const _: () = assert!(g7250_radio::session::RX_BUF == 1444);
 const BUF_RX_KIB: [u8; 8] = g7250_proto::sockets::RX_KB;
 const BUF_TX_KIB: [u8; 8] = g7250_proto::sockets::TX_KB;
 const SOCK_MGMT: u8 = crate::p2::S7251;
-/// The console's load line (`g7250_radio::mgmt::LoadReport`): every 60 s, and once at start.
-const LOAD_REPORT_MS: u64 = 60_000;
 
 /// SPI device over the HAL bus with a GPIO chip select.
 ///
@@ -251,6 +256,49 @@ const LOAD_REPORT_MS: u64 = 60_000;
 pub struct CsDevice<'d> {
     bus: Spi<'d, Async, spi::mode::Master>,
     cs: Output<'d>,
+    /// A write's BDMA transfer left going out ([`g7250_ch394::DeferredWrite`]): its future in
+    /// [`DEFERRED`], polled and dropped through these. The chip select stays low until it ends.
+    /// That future holds `&mut bus` with its lifetime erased, so while this is Some the
+    /// CsDevice must not move or drop: it lives in the net task's Ch394 for the whole run (never
+    /// moved after the first send), and Drop finishes the transfer first (fw-m2's I1).
+    deferred: Option<Deferred>,
+}
+
+impl Drop for CsDevice<'_> {
+    fn drop(&mut self) {
+        // The kept future borrows the bus: it ends before the bus goes (fw-m2's I1).
+        let _ = g7250_ch394::DeferredWrite::finish_write(self);
+    }
+}
+
+/// How to poll and drop the future in [`DEFERRED`] (its type is erased there).
+struct Deferred {
+    poll: unsafe fn(*mut u8) -> core::task::Poll<Result<(), spi::Error>>,
+    drop: unsafe fn(*mut u8),
+}
+
+/// Room for one SPI6 transfer future, kept past the call that started it (fw-m4's item (a)).
+const DEFERRED_BYTES: usize = 512;
+#[repr(C, align(8))]
+struct DeferredSlot([u8; DEFERRED_BYTES]);
+static mut DEFERRED: core::mem::MaybeUninit<DeferredSlot> = core::mem::MaybeUninit::uninit();
+
+/// One poll of the future of type `F` in [`DEFERRED`], with a waker that does nothing: the
+/// caller polls again until it is ready, as `embassy_futures::block_on` does.
+///
+/// # Safety
+/// `p` holds a live `F`, not moved since it was put there.
+unsafe fn poll_deferred<F: core::future::Future<Output = Result<(), spi::Error>>>(p: *mut u8) -> core::task::Poll<Result<(), spi::Error>> {
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    // SAFETY: as for this function; the slot is static, so the future is never moved.
+    unsafe { core::pin::Pin::new_unchecked(&mut *(p as *mut F)) }.poll(&mut cx)
+}
+
+/// # Safety
+/// `p` holds a live `F`; it is dropped here and must not be used again.
+unsafe fn drop_deferred<F>(p: *mut u8) {
+    // SAFETY: as for this function.
+    unsafe { core::ptr::drop_in_place(p as *mut F) }
 }
 
 /// Transfers of at least this many bytes go by BDMA; shorter ones (command headers, register
@@ -268,7 +316,10 @@ embassy_stm32::bind_interrupts!(struct Spi6DmaIrqs {
     BDMA_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;
 });
 embassy_stm32::bind_interrupts!(struct Ch394IntIrqs {
-    EXTI15_10 => embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>, crate::rx::DrdyHandler;
+    // DRDY's handler first, by line 10's pending bit, so embassy's never masks line 10; the one
+    // after embassy's serves an edge that came during the first (rx.rs; fw-m4's report on the
+    // wfe residual). Line 13 (the CH394 INT) is embassy's, unchanged.
+    EXTI15_10 => crate::rx::DrdyHandler, embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>, crate::rx::DrdyAfterEmbassy;
 });
 
 impl CsDevice<'_> {
@@ -302,8 +353,96 @@ impl ErrorType for CsDevice<'_> {
     type Error = spi::Error;
 }
 
+impl g7250_ch394::DeferredWrite for CsDevice<'_> {
+    /// The header by the CPU, then `data` through the SRAM4 buffer by BDMA, started and left
+    /// going out: the 1444 bytes of a DDC0 packet take 722 us at 16 MHz, in which the net task
+    /// packs the next packet instead of waiting (fw-m4's item (a), openg7250 12 Dec). Data that
+    /// is short, or longer than the buffer, goes at once, as in `transaction`.
+    fn start_write(&mut self, head: &[u8], data: &[u8]) -> Result<bool, spi::Error> {
+        self.finish_write()?;
+        if data.len() < DMA_MIN || data.len() > DMA_BUF {
+            return self.transaction(&mut [Operation::Write(head), Operation::Write(data)]).map(|()| false);
+        }
+        spi6_clear_errors();
+        self.cs.set_low();
+        let mut h = [0u8; 8];
+        let h = &mut h[..head.len().min(8)];
+        h.copy_from_slice(&head[..h.len()]);
+        if let Err(e) = SpiBus::transfer_in_place(&mut self.bus, h) {
+            self.cs.set_high();
+            spi6_clear_errors();
+            return Err(e);
+        }
+        // SAFETY: SPI6_DMA is used only by this CsDevice, one transfer at a time: the one before
+        // has ended (finish_write above).
+        let buf = unsafe { &mut (*core::ptr::addr_of_mut!(SPI6_DMA)).assume_init_mut()[..data.len()] };
+        buf.copy_from_slice(data);
+        let kept = keep(self.bus.transfer_in_place(buf));
+        self.deferred = Some(kept);
+        // The first poll starts the transfer; it may also end it.
+        if let Some(r) = self.poll_deferred_once() {
+            return self.close(r).map(|()| false);
+        }
+        Ok(true)
+    }
+
+    fn finish_write(&mut self) -> Result<(), spi::Error> {
+        if self.deferred.is_none() {
+            return Ok(());
+        }
+        loop {
+            if let Some(r) = self.poll_deferred_once() {
+                return self.close(r);
+            }
+        }
+    }
+}
+
+/// Put `fut` in [`DEFERRED`]; how to poll and drop it.
+fn keep<F: core::future::Future<Output = Result<(), spi::Error>>>(fut: F) -> Deferred {
+    const { assert!(core::mem::size_of::<F>() <= DEFERRED_BYTES && core::mem::align_of::<F>() <= 8) };
+    let p = core::ptr::addr_of_mut!(DEFERRED) as *mut u8;
+    // SAFETY: the slot is free (no transfer is kept: finish_write ran before), large and aligned
+    // enough (checked above). The future borrows the bus and SPI6_DMA; neither is touched again
+    // until it is dropped (every transaction and start_write finishes it first), so the borrow
+    // it was made with stays in effect in fact while the slot holds it.
+    unsafe { core::ptr::write(p as *mut F, fut) };
+    Deferred { poll: poll_deferred::<F>, drop: drop_deferred::<F> }
+}
+
+impl CsDevice<'_> {
+    /// One poll of the kept transfer: its result once it has ended (dropped then), else None.
+    fn poll_deferred_once(&mut self) -> Option<Result<(), spi::Error>> {
+        let d = self.deferred.as_ref()?;
+        let p = core::ptr::addr_of_mut!(DEFERRED) as *mut u8;
+        // SAFETY: `deferred` is Some only while the slot holds the live future these are for.
+        match unsafe { (d.poll)(p) } {
+            core::task::Poll::Pending => None,
+            core::task::Poll::Ready(r) => {
+                // SAFETY: as above; the slot is not used again until the next `keep`.
+                unsafe { (d.drop)(p) };
+                self.deferred = None;
+                Some(r)
+            }
+        }
+    }
+
+    /// The end of a kept write's transaction, as `transaction` ends one: the bus flushed, the
+    /// chip select high, the error flags cleared after a failure.
+    fn close(&mut self, r: Result<(), spi::Error>) -> Result<(), spi::Error> {
+        let f = SpiBus::<u8>::flush(&mut self.bus);
+        self.cs.set_high();
+        if r.is_err() || f.is_err() {
+            spi6_clear_errors();
+        }
+        r.and(f)
+    }
+}
+
 impl SpiDevice for CsDevice<'_> {
     fn transaction(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), spi::Error> {
+        // A write left going out ends first (the CH394 driver already does this).
+        g7250_ch394::DeferredWrite::finish_write(self)?;
         spi6_clear_errors();
         self.cs.set_low();
         let mut r = Ok(());
@@ -418,7 +557,7 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::
     cfg.mode = spi::MODE_0;
     let bus = Spi::new(pins.spi, pins.sck, pins.mosi, pins.miso, pins.tx_dma, pins.rx_dma, Spi6DmaIrqs, cfg);
     let cs = Output::new(pins.cs, Level::High, Speed::VeryHigh);
-    let mut chip = Ch394::new(CsDevice { bus, cs });
+    let mut chip = Ch394::new(CsDevice { bus, cs, deferred: None });
     let mut last = Err(ChError::NoChip(0));
     for _ in 0..10 {
         last = chip.probe();
@@ -967,6 +1106,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         crate::emu_keys::identity_line(|a| println!("app: TEST {}", a));
         crate::emu_keys::identity_line(|a| server.log.push(Instant::now().as_millis(), format_args!("TEST {}", a)));
     }
+    // The emulator DDC0 build likewise (0134 (a) item 3).
+    #[cfg(feature = "emu-ddc0")]
+    {
+        println!("app: TEST emu-ddc0 build: emulator bus permit and simulated P-RX-2 (0134 H1 to H6: byte 23 the rate index, P-RX-2's other bytes 0); the FPGA bus gate opens only with the emulator's identity");
+        server.log.push(Instant::now().as_millis(), format_args!("TEST emu-ddc0 build: emulator bus permit and simulated P-RX-2 (0134 H1 to H6: byte 23 the rate index, P-RX-2's other bytes 0); the FPGA bus gate opens only with the emulator's identity"));
+    }
     #[cfg(feature = "measurement")]
     for l in g7250_radio::provisional_rf::start_lines() {
         println!("app: {}", l.as_str());
@@ -1060,7 +1205,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // and the High Priority packets read (GET_STATS hp_rx; 0058).
     let mut steps = [0u64; g7250_radio::mgmt::STEPS];
     // When the console's load line is next due (0: at the first idle pass, so once at start).
-    let mut next_load_ms: u64 = 0;
+    let mut last_load_ms: Option<u64> = None;
     let mut hp_rx: u64 = 0;
     // Unprobed link-local claims already written to the log.
     let mut unprobed_logged: u32 = 0;
@@ -1455,11 +1600,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 steps[9] = p2.max_events_us;
                 steps[10] = p2.max_send_us;
                 server.stats.steps = steps;
-                // The step maxima and the per-second loads, on the console once at start and every
-                // 60 s (no longer in GET_STATS, which had no room for them; openg7250, 10 Dec).
+                // The step maxima and the per-second loads, on the console once at start, then
+                // every 60 s, every 10 s while DDC0 streams (no longer in GET_STATS, which had no
+                // room for them; openg7250, 10 and 12 Dec; mgmt::load_report_due).
                 let now_load = Instant::now().as_millis();
-                if now_load >= next_load_ms {
-                    next_load_ms = now_load + LOAD_REPORT_MS;
+                if g7250_radio::mgmt::load_report_due(last_load_ms, now_load, crate::rx::on()) {
+                    last_load_ms = Some(now_load);
                     println!("net: {}", g7250_radio::mgmt::LoadReport(&server.stats));
                 }
                 if unprobed != unprobed_logged {
@@ -1494,6 +1640,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // Decision 0130: the DDC0 loss-rule skips and the late sample-ready services.
                 server.stats.rx_lost = p2.rx_lost();
                 server.stats.rx_late = crate::rx::late_services() as u64;
+                server.stats.drdy_gap_max_us = crate::rx::gap_max_us() as u64;
                 server.stats.trip_count = p2.regs.trip_count as u64;
                 // B11.6a: stale, resynchronised and released High Priority packets (Table M-6); each
                 // resynchronisation is logged (A1.7).
@@ -1541,6 +1688,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     if chip.rx_pending(0xFF).map_or(true, |m| m == 0) {
                         crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                         let due = embassy_time::Instant::now() + embassy_time::Duration::from_millis(2);
+                        // No datagram's SEND waits over the sleep with its data still going in
+                        // and the chip select low (fw-m2's D1 on 7055069e).
+                        let _ = chip.complete();
                         let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(due), crate::fault::WAKE.wait()).await;
                         woke = Instant::now();
                         p2.hp_gap.restart(woke.as_micros(), p2.session.running());
@@ -1915,6 +2065,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // A commanded reset waiting for RF gone: a pass every ms (A1.9 step 2).
                     let due = if reset_wait.is_some() { due.min(now + 1) } else { due };
                     crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
+                    // As before the sleep above (fw-m2's D1).
+                    let _ = chip.complete();
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
                     // An arrival on 1027 would have ended this sleep (INT#): it is no stretch

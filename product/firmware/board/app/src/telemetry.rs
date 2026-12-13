@@ -31,6 +31,10 @@ use embassy_time::Instant;
 use g7250_board::println;
 use g7250_radio::telemetry::{Raw, pending};
 
+/// A value only the net task's thread touches: locked without masking interrupts
+/// (embassy_sync's thread-mode mutex, which refuses a lock from an interrupt).
+type ThreadMutex<T> = embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, core::cell::RefCell<T>>;
+
 /// Channels of ADC1 in the order of [`Raw`]'s fields: forward, reflected, PA current, PA
 /// temperature, supply.
 const CHANNELS: [u8; 5] = [2, 3, 4, 5, 1];
@@ -217,21 +221,24 @@ pub fn latest() -> Option<Raw> {
 // laws are in force from the session whose record carries their constants.
 // The laws follow the band of the DUC0 frequency in force with one constant set per band (fw
 // review F2), so the stored P-SEN-1 is kept and each reading converted with its band's set.
-static CAL: Mutex<core::cell::RefCell<Option<g7250_radio::calset::PSen1>>> = Mutex::new(core::cell::RefCell::new(None));
+// A thread-mode mutex, not a critical section (the set and the limits step both run in the net
+// task): converting a reading under masked interrupts held the DRDY interrupt off past the next
+// edge, 20 to 24 µs at every P2 tick (emu's trace on dc8b8d3c, PC in the PSen1 copies).
+static CAL: ThreadMutex<Option<g7250_radio::calset::PSen1>> = ThreadMutex::new(core::cell::RefCell::new(None));
 
 /// The valid P-SEN-1 of the stored set (0095 point 6; calset::p_sen_1_of_set).
 pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
-    free(|cs| *CAL.borrow(cs).borrow_mut() = p);
+    CAL.lock(|c| *c.borrow_mut() = p);
 }
 
 /// The PA temperature and current laws: the stored set's held P-SEN-6 (0094 point 6, 0102, Table
 /// P-4; 0120), set at start and after every calibration write as P-SEN-1 is; none: those
 /// registers invalid.
-static P6: Mutex<core::cell::RefCell<Option<g7250_radio::telemetry::PSen6>>> = Mutex::new(core::cell::RefCell::new(None));
+static P6: ThreadMutex<Option<g7250_radio::telemetry::PSen6>> = ThreadMutex::new(core::cell::RefCell::new(None));
 
 /// The held P-SEN-6 of the stored set (calset::p_sen_6_of_set).
 pub fn set_p_sen_6(p: Option<g7250_radio::telemetry::PSen6>) {
-    free(|cs| *P6.borrow(cs).borrow_mut() = p);
+    P6.lock(|c| *c.borrow_mut() = p);
 }
 
 /// The sliding 100 ms forward-power window with the PEP estimate's crest factor (A3.4c;
@@ -262,8 +269,9 @@ pub fn fwd_window<R>(f: impl FnOnce(&mut g7250_radio::fwd_window::FwdWindows) ->
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
     let raw = latest();
     let band = key.tx_band();
-    // The sample and registers of this reading (host-tested in g7250_radio::telemetry).
-    let (mut s, regs) = free(|cs| g7250_radio::telemetry::limits_input(raw.as_ref(), CAL.borrow(cs).borrow().as_ref(), P6.borrow(cs).borrow().as_ref(), band, now));
+    // The sample and registers of this reading (host-tested in g7250_radio::telemetry), with
+    // interrupts on: the DRDY interrupt must never wait for this conversion.
+    let (mut s, regs) = CAL.lock(|c| P6.lock(|p6| g7250_radio::telemetry::limits_input(raw.as_ref(), c.borrow().as_ref(), p6.borrow().as_ref(), band, now)));
     // The coupler's reading into the 100 ms window, and the window into the sample (A3.4c); the
     // forward-power row acts on it only while keyed and once its thresholds are set.
     // The window only while keyed (the row judges only keyed samples): no walk over its bins in RX.

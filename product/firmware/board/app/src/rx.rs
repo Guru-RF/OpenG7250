@@ -75,25 +75,75 @@ pub fn late_services() -> u32 {
     WATCH.late_services()
 }
 
-/// Bound to EXTI15_10 after embassy's EXTI handler (net.rs).
+/// The longest time between two DRDY services of one run since power-on, µs: GET_STATS
+/// drdy_gap_max_us (ddc::DrdyWatch::gap_max_us; net.rs copies it).
+pub fn gap_max_us() -> u32 {
+    WATCH.gap_max_us()
+}
+
+/// The DRDY handler's read buffer: one DRDY's samples at the largest rate.
+static mut READ: [u8; MAX_PER_DRDY * SAMPLE_BYTES] = [0; MAX_PER_DRDY * SAMPLE_BYTES];
+
+/// Bound to EXTI15_10 before embassy's EXTI handler (net.rs): line 10 is taken by its pending
+/// bit, cleared here, and served; embassy, which masks every line it finds pending, then does
+/// not see it, so line 10 is never masked while the reader is on. An edge on a masked line is
+/// lost (emu's EXTI model; the wfe residual, fw-m4's report), and with embassy first line 10 was
+/// masked from embassy's mask to this handler's rearm (fpga_gate::drdy_first, host-tested).
 pub struct DrdyHandler;
 
 impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for DrdyHandler {
     unsafe fn on_interrupt() {
-        let n = PER_DRDY.load(Ordering::Relaxed) as usize;
-        if n == 0 {
-            return;
-        }
         let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
         let bus = crate::fpga::Bus::attach(&permit);
-        if !bus.drdy_fired_rearm() {
-            return;
+        let n = PER_DRDY.load(Ordering::Relaxed) as usize;
+        let (serve, clear) = g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(), n != 0);
+        if clear {
+            bus.drdy_clear_pending();
         }
-        // Late against the DRDY period: the missed blocks and this one are a loss of their own
-        // count (HIS 80, F4-Q6: what a late read returns is not known; B11.7).
+        if serve {
+            // SAFETY: the DRDY service's only caller is EXTI15_10, which does not nest with itself.
+            unsafe { serve_drdy(&bus, n) };
+        }
+    }
+}
+
+/// Bound to EXTI15_10 after embassy's EXTI handler (net.rs): a DRDY edge that came during
+/// DrdyHandler's service was pending when embassy looked, so embassy masked line 10 and cleared
+/// it. Unmask the line and serve that DRDY now (fpga_gate::drdy_after_embassy, host-tested).
+pub struct DrdyAfterEmbassy;
+
+impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for DrdyAfterEmbassy {
+    unsafe fn on_interrupt() {
+        let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
+        let bus = crate::fpga::Bus::attach(&permit);
+        let n = PER_DRDY.load(Ordering::Relaxed) as usize;
+        let (serve, unmask) = g7250_safety::fpga_gate::drdy_after_embassy(bus.drdy_masked(), n != 0);
+        if unmask {
+            bus.drdy_unmask();
+        }
+        if serve {
+            // SAFETY: as in DrdyHandler.
+            unsafe { serve_drdy(&bus, n) };
+        }
+    }
+}
+
+/// One DRDY service: `n` samples read and pushed, or the loss counted.
+///
+/// # Safety
+/// Called only from EXTI15_10 (DrdyHandler, DrdyAfterEmbassy), which does not nest with itself:
+/// the ring's only producer and READ's only user.
+unsafe fn serve_drdy(bus: &crate::fpga::Bus, n: usize) {
+    {
+        // Late against the DRDY edges (ddc::DrdyWatch's grid): after the next edge was due, the
+        // missed blocks and this one are a loss of their own count (HIS 80, F4-Q6: what a late
+        // read returns is not known; B11.7).
         let late = WATCH.on_drdy(embassy_time::Instant::now().as_micros() as u32);
-        let mut b = [0u8; MAX_PER_DRDY * SAMPLE_BYTES];
-        let b = &mut b[..n * SAMPLE_BYTES];
+        // SAFETY: READ is this handler's alone, and the handler does not nest with itself; a
+        // static buffer is not cleared at every DRDY (fw-m4's cost trim: a 48-byte memclr).
+        // Its bytes are only used after `bus.read` fills them.
+        let read_buf: &mut [u8; MAX_PER_DRDY * SAMPLE_BYTES] = unsafe { &mut *core::ptr::addr_of_mut!(READ) };
+        let b = &mut read_buf[..n * SAMPLE_BYTES];
         let read = bus.command(g7250_safety::fpga_gate::Command::RxIq).is_ok();
         if read {
             bus.read(b);

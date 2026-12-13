@@ -41,6 +41,87 @@ pub struct BusParams {
     /// The DRDY (PE10) edge that marks new samples: rising (HIS 80) if true.
     pub drdy_rising: bool,
 }
+/// The core clock the bus waits are counted in: SYSCLK is the HSI, 64 MHz, no PLL
+/// (board/common console.rs `HSI_HZ`; crates/layout/tests/forbidden.rs pins the two equal).
+pub const CORE_HZ: u32 = 64_000_000;
+
+/// A wait of `ns` in core cycles, as the board's busy-wait counts it: `ns * CORE_HZ / 1e9 + 1`,
+/// the same rounding the board's wait used before the permit carried the counts, so the bus
+/// timing a permit states is kept exactly.
+pub const fn wait_cycles(ns: u32) -> u32 {
+    ((ns as u64 * CORE_HZ as u64) / 1_000_000_000 + 1) as u32
+}
+
+/// The permit's waits in core cycles, worked out once from its parameters when the permit's
+/// constant is built (at compile time), so the DRDY interrupt does no u64 divide per service
+/// (fw-m4's R1 note; coordinator, 10 Dec).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusWaits {
+    pub setup: u32,
+    pub strobe: u32,
+    pub turnaround: u32,
+}
+
+impl BusWaits {
+    pub const fn of(p: &BusParams) -> BusWaits {
+        BusWaits { setup: wait_cycles(p.setup_ns), strobe: wait_cycles(p.strobe_ns), turnaround: wait_cycles(p.turnaround_ns) }
+    }
+}
+
+/// GPIOE MODER with D0-D7 (PE0-PE7, MODER bits 0-15) all outputs (0b01 each), every other pin's
+/// bits exactly as they are: one write for the eight pins (the product's choice). [HIS] HIS 80
+/// (his/next d3da8b9e, "Bus cycle", F4-Q1): inputs before the FPGA drives them, back to outputs
+/// only after STB is low.
+pub const fn moder_d0_d7_out(moder: u32) -> u32 {
+    (moder & !0xFFFF) | 0x5555
+}
+
+/// GPIOE MODER with D0-D7 all inputs (0b00 each), every other pin's bits as they are.
+pub const fn moder_d0_d7_in(moder: u32) -> u32 {
+    moder & !0xFFFF
+}
+
+/// DRDY's EXTI line 10 at EXTI15_10's entry, in the handler bound before embassy's (rx.rs
+/// DrdyHandler): with `pending` (the CPU pending bit of line 10) and the reader on, serve the
+/// DRDY; clear the pending bit whenever it is set. Line 10 is never masked by this path, so no
+/// window is left in which an edge finds it masked and is lost (fw-m4's report on the wfe
+/// residual). On emu's EXTI model (Renode's STM32H7_EXTI, probed by emu) an edge on a masked line
+/// sets no pending bit and is lost; the chip's behaviour (RM0468) is not relied on.
+///
+/// One window remains, only after an edge came during this service: embassy then masks line 10,
+/// and [`drdy_after_embassy`] unmasks it after serving that edge. A further edge in that window
+/// would be lost. It cannot come while one DRDY service plus embassy's run stays under the
+/// shortest DRDY period, 18.9 us at the upper rate (about 1 to 2 us of margin at 192 kS/s on the
+/// emulator's instruction counts; emu's trial measures it, fw-m2's T1 and C1).
+///
+/// The permit (rx.rs takes it in each handler) is the build's constant on a radio build, and on
+/// the emulator build exists only while the emulator's identity reads true, which does not change
+/// during a run; the reader is only started with a permit. If it were absent with the reader on,
+/// neither DRDY handler acts: embassy's handler masks and clears line 10, which stays masked, so
+/// the reader goes silent (no samples, no interrupt storm) until rx::start runs again (fw-m2's N1).
+/// Returns (serve, clear).
+pub const fn drdy_first(pending: bool, reader_on: bool) -> (bool, bool) {
+    (pending && reader_on, pending)
+}
+
+/// Line 10 after embassy's EXTI handler, in the handler bound after it (rx.rs
+/// DrdyAfterEmbassy): embassy masks every line it finds pending, so line 10 masked with the
+/// reader on means a DRDY edge came during the first handler's service and embassy took it.
+/// Unmask the line and serve that DRDY now. With the reader off the line stays as rx::stop left
+/// it. The line is masked here from embassy's mask to this unmask, only after an edge during the
+/// first service; a further edge in that span is lost, which cannot happen while one service plus
+/// embassy's run stays under the shortest DRDY period ([`drdy_first`]). Returns (serve, unmask).
+pub const fn drdy_after_embassy(masked: bool, reader_on: bool) -> (bool, bool) {
+    (masked && reader_on, masked && reader_on)
+}
+
+/// GPIOE BSRR for D0-D7 (PE0-PE7) at `byte`: each pin's set bit (0-7) where its bit is 1, its
+/// reset bit (16-23) where it is 0, no other pin touched. One write, without a loop over the
+/// pins (fw-m4's cost trim of the DRDY handler: the bit loop was ~80 instructions a bus byte).
+pub const fn bsrr_d0_d7(byte: u8) -> u32 {
+    byte as u32 | ((!byte) as u32) << 16
+}
+
 // The 0x01 frame values (byte 0, bytes 9-18, the DDC0 tuning word, the I/Q order and the
 // spectral inversion) are per unit: they are P-RX-2 in the unit's calibration set, not in this
 // image (0060; rx_frame.rs).
@@ -48,9 +129,15 @@ pub struct BusParams {
 /// Parameters for the radio, from a cleared HIS. Set only by a commit that cites the HIS.
 pub const CLEARED: Option<BusParams> = None;
 
-/// Parameters for emulator runs (feature `emulator-fpga-bus`), from the HIS as emulator
-/// observations. Set only by a commit that cites the HIS.
-pub const EMULATOR: Option<BusParams> = None;
+/// Parameters for emulator runs only (the emulator DDC0 build, feature `emulator-fpga-bus`; 0134
+/// (a)), from the cleared HIS 80 and the emulator model's behaviour as cleared by gate review 36
+/// (Annex P "Emulator DDC0 build"; 0134 H1): STB and CMD active-high (HIS 80, MEDIUM; the model
+/// takes them so), a byte latched on STB rising with CMD high for a command (the model's choice),
+/// DRDY rising (HIS 80; the model pulses rising edges). The model checks no timing (0134 H1), so
+/// set-up, strobe width and turnaround are 0. These are the model's values, never the radio's
+/// (F4-Q1 stays open): no other build holds this constant.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+pub const EMULATOR: Option<BusParams> = Some(BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true });
 
 /// Permission to drive the FPGA bus. Made only by [`permit`].
 // The private field seals the struct against every other module of this crate too, which
@@ -59,22 +146,125 @@ pub const EMULATOR: Option<BusParams> = None;
 #[derive(Debug)]
 pub struct BusPermit {
     pub params: BusParams,
+    /// `params`' waits in core cycles ([`BusWaits::of`]), built with the permit's constant.
+    pub waits: BusWaits,
     _sealed: (),
 }
+
+/// The radio's permit's parameters with their waits, worked out at compile time (every build but
+/// the emulator DDC0 build, and the host tests).
+#[cfg(any(test, not(feature = "emulator-fpga-bus")))]
+const CLEARED_PERMIT: Option<(BusParams, BusWaits)> = match CLEARED {
+    Some(p) => Some((p, BusWaits::of(&p))),
+    None => None,
+};
+
+/// The emulator DDC0 build's, likewise.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+const EMULATOR_PERMIT: Option<(BusParams, BusWaits)> = match EMULATOR {
+    Some(p) => Some((p, BusWaits::of(&p))),
+    None => None,
+};
 
 impl BusPermit {
     /// A permit for host tests of code that needs one (the frame layout); never in a build.
     #[cfg(test)]
     pub(crate) fn for_test() -> BusPermit {
-        BusPermit { params: BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true }, _sealed: () }
+        let params = BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true };
+        BusPermit { params, waits: BusWaits::of(&params), _sealed: () }
     }
 }
 
-/// The bus permit of this build, if any.
+/// The bus permit of this build, if any. Every FPGA bus access takes one, the DRDY interrupt's
+/// included, so this is the bus path itself.
+///
+/// The emulator DDC0 build (feature `emulator-fpga-bus`, set only by the app's `emu-ddc0`; 0134
+/// (a) items 2 and 3): [`EMULATOR`], and only while the emulator's identity is present, read here
+/// at every call, as 0129 reads it in the key path. The Main reads 0 there ([HIS] HIS 10), so the
+/// gate stays closed on a radio however the image got there (an SWD flash goes past the boot and
+/// update checks). Absent, the gate stays closed and [`closed_for_identity_first`] tells the
+/// build to log why.
 pub fn permit() -> Option<BusPermit> {
-    let p = if cfg!(feature = "emulator-fpga-bus") { EMULATOR } else { CLEARED };
-    p.map(|params| BusPermit { params, _sealed: () })
+    #[cfg(feature = "emulator-fpga-bus")]
+    {
+        emulator_permit(EMULATOR_PERMIT, identity_word, &CLOSED)
+    }
+    #[cfg(not(feature = "emulator-fpga-bus"))]
+    {
+        CLEARED_PERMIT.map(|(params, waits)| BusPermit { params, waits, _sealed: () })
+    }
 }
+
+/// The emulator DDC0 build's permit, given its parameters and the identity read (0134 (a) item
+/// 3). The identity is read only when there are parameters to open the gate with.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+fn emulator_permit(permit: Option<(BusParams, BusWaits)>, read_identity: impl FnOnce() -> u32, closed: &ClosedReport) -> Option<BusPermit> {
+    let (params, waits) = permit?;
+    if crate::emu_keys::may_key(read_identity()) {
+        Some(BusPermit { params, waits, _sealed: () })
+    } else {
+        closed.closed.store(true, core::sync::atomic::Ordering::Relaxed);
+        None
+    }
+}
+
+/// The word at the emulator's identity address ([`crate::emu_keys::IDENTITY_ADDR`]; [HIS] HIS 10:
+/// undefined space that reads 0 on the Main, with no bus error).
+#[cfg(all(feature = "emulator-fpga-bus", target_os = "none"))]
+fn identity_word() -> u32 {
+    // SAFETY: a 32-bit read of undefined space inside the PWR block, which reads 0 on the Main
+    // and faults nothing ([HIS] HIS 10); the emulator answers its identity there (0129).
+    unsafe { core::ptr::read_volatile(crate::emu_keys::IDENTITY_ADDR as *const u32) }
+}
+
+/// A host build of the feature (its tests): never the emulator, unless a test of this module sets
+/// the word (`tests::HOST_IDENTITY`, per test thread), so that a test reaches `permit`'s open path.
+#[cfg(all(feature = "emulator-fpga-bus", not(target_os = "none")))]
+fn identity_word() -> u32 {
+    #[cfg(test)]
+    {
+        tests::HOST_IDENTITY.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        0
+    }
+}
+
+/// Whether the gate stayed closed for a missing identity, and whether that was reported.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+struct ClosedReport {
+    closed: core::sync::atomic::AtomicBool,
+    reported: core::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+impl ClosedReport {
+    const fn new() -> Self {
+        ClosedReport { closed: core::sync::atomic::AtomicBool::new(false), reported: core::sync::atomic::AtomicBool::new(false) }
+    }
+
+    fn first(&self) -> bool {
+        use core::sync::atomic::Ordering::Relaxed;
+        self.closed.load(Relaxed) && !self.reported.swap(true, Relaxed)
+    }
+}
+
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+static CLOSED: ClosedReport = ClosedReport::new();
+
+/// True once, the first time it is asked after the gate stayed closed for a missing identity: the
+/// emulator DDC0 build then logs [`NO_IDENTITY`] (0134 (a) item 3: "the build logs why"), once per
+/// start, not once per DRDY.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+pub fn closed_for_identity_first() -> bool {
+    CLOSED.first()
+}
+
+/// The log line of a gate kept closed for a missing identity, logged as "TEST " followed by this
+/// text (board/check-no-test-text.py: never in a release image).
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+pub const NO_IDENTITY: &str = "emu-ddc0: no emulator identity: FPGA bus gate closed";
 
 /// Commands that MUST NOT be sent ([HIS] HIS 80; 0x0B since his/next 7ca84726, gate review 51:
 /// an 8-byte read of factory firmware V2.0.1, meaning unknown).
@@ -102,9 +292,209 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_d0_d7_direction_changes_bits_0_to_15_only_every_other_bit_kept_on_all_32() {
+        // fw-m4's R1 note (coordinator, 10 Dec): one MODER read-modify-write each way. Every bit
+        // 16-31 (PE8-PE15: CMD, STB, DRDY and the rest) comes through exactly; bits 0-15 become
+        // 01 per pin (output) or 00 (input).
+        let mut patterns = std::vec![0u32, u32::MAX, 0xA5A5_A5A5, 0x5A5A_5A5A, 0x0001_5555, 0xFFFF_0000];
+        for b in 0..32 {
+            patterns.push(1 << b);
+            patterns.push(!(1u32 << b));
+        }
+        for m in patterns {
+            let (o, i) = (moder_d0_d7_out(m), moder_d0_d7_in(m));
+            for b in 16..32 {
+                assert_eq!(o >> b & 1, m >> b & 1, "out: bit {b} of {m:#010x} kept");
+                assert_eq!(i >> b & 1, m >> b & 1, "in: bit {b} of {m:#010x} kept");
+            }
+            for pin in 0..8 {
+                assert_eq!(o >> (2 * pin) & 0b11, 0b01, "out: PE{pin} an output, from {m:#010x}");
+                assert_eq!(i >> (2 * pin) & 0b11, 0b00, "in: PE{pin} an input, from {m:#010x}");
+            }
+        }
+    }
+
+    /// EXTI line 10 for the tests below: the CPU pending bit is set by an edge only while the
+    /// line is unmasked (`latch_masked` false, as emu's EXTI model, Renode's STM32H7_EXTI, does),
+    /// or always (true, the other way an EXTI block may work; the chip's behaviour, RM0468, is
+    /// not relied on).
+    struct Line10 {
+        pr: bool,
+        imr: bool,
+        latch_masked: bool,
+        served: u32,
+    }
+
+    impl Line10 {
+        fn edge(&mut self) {
+            if self.imr || self.latch_masked {
+                self.pr = true;
+            }
+        }
+        /// embassy's on_irq for line 10: mask it if pending, then clear its pending bit.
+        fn embassy(&mut self) {
+            if self.pr {
+                self.imr = false;
+                self.pr = false;
+            }
+        }
+    }
+
+    #[test]
+    fn a_drdy_edge_during_the_entry_is_served_and_line_10_is_never_left_masked() {
+        // fw-m4's report on the wfe residual: with embassy's handler first, line 10 was masked
+        // from embassy's mask to the DRDY handler's rearm, and an edge in that window was lost
+        // on an EXTI that does not latch a masked line. Now: DrdyHandler first (drdy_first),
+        // embassy, then DrdyAfterEmbassy (drdy_after_embassy).
+        let entry = |l: &mut Line10, edges_during: &[u8]| {
+            let edge_during = |k| edges_during.contains(&k);
+            // DrdyHandler, before embassy's.
+            let (serve, clear) = drdy_first(l.pr, true);
+            if clear {
+                l.pr = false;
+            }
+            if serve {
+                l.served += 1;
+            }
+            if edge_during(1) {
+                l.edge(); // during the first handler's service
+            }
+            l.embassy();
+            if edge_during(2) {
+                l.edge(); // in embassy's handler, after its mask (if it masked)
+            }
+            let (serve, unmask) = drdy_after_embassy(!l.imr, true);
+            if unmask {
+                l.imr = true;
+            }
+            if serve {
+                l.served += 1;
+            }
+        };
+        for latch_masked in [false, true] {
+            // The edge that starts the entry, a second edge during the first handler's service:
+            // both served, the line unmasked after.
+            let mut l = Line10 { pr: false, imr: true, latch_masked, served: 0 };
+            l.edge();
+            entry(&mut l, &[1]);
+            assert_eq!((l.served, l.imr), (2, true), "latch_masked {latch_masked}");
+            // One edge only: served once, never masked.
+            let mut l = Line10 { pr: false, imr: true, latch_masked, served: 0 };
+            l.edge();
+            entry(&mut l, &[]);
+            assert_eq!((l.served, l.imr, l.pr), (1, true, false));
+            // An edge in embassy's own run, after it masked (if any): with nothing pending at its
+            // read there is no mask, so the edge pends and the next entry serves it.
+            let mut l = Line10 { pr: false, imr: true, latch_masked, served: 0 };
+            l.edge();
+            entry(&mut l, &[2]);
+            assert!(l.imr && l.pr, "pending for the next entry");
+            entry(&mut l, &[]);
+            assert_eq!(l.served, 2);
+        }
+        // The window that remains (fw-m2's T1): an edge during the first service, then another
+        // between embassy's mask and the unmask after it. On an EXTI that does not latch a masked
+        // line (emu's model) the second is lost; that span is closed while one service plus
+        // embassy's run stays under the shortest DRDY period (drdy_first's doc). On one that
+        // latches, it pends and the next entry serves it.
+        let mut l = Line10 { pr: false, imr: true, latch_masked: false, served: 0 };
+        l.edge();
+        entry(&mut l, &[1, 2]);
+        assert_eq!((l.served, l.imr, l.pr), (2, true, false), "not latched: the third edge is lost");
+        let mut l = Line10 { pr: false, imr: true, latch_masked: true, served: 0 };
+        l.edge();
+        entry(&mut l, &[1, 2]);
+        assert_eq!((l.served, l.imr, l.pr), (2, true, true), "latched: pending for the next entry");
+        entry(&mut l, &[]);
+        assert_eq!(l.served, 3);
+        // The old order, for the record: embassy first masks line 10, an edge before the rearm is
+        // lost on an EXTI that does not latch a masked line.
+        let mut l = Line10 { pr: false, imr: true, latch_masked: false, served: 0 };
+        l.edge();
+        l.embassy();
+        l.edge(); // in the old window
+        let fired = !l.imr;
+        l.imr = true;
+        l.served += fired as u32;
+        assert_eq!((l.served, l.pr), (1, false), "the old order lost the second edge");
+        // Reader off: nothing served, a stray pending bit cleared, the line left as stop left it.
+        assert_eq!(drdy_first(true, false), (false, true));
+        assert_eq!(drdy_after_embassy(true, false), (false, false));
+    }
+
+    #[test]
+    fn the_d0_d7_bsrr_word_sets_or_resets_each_data_pin_by_its_bit_and_no_other_pin() {
+        // For every byte: the word the former per-pin loop built (set bit n if bit n is 1, else
+        // reset bit 16 + n), and no bit outside 0-7 and 16-23.
+        for byte in 0..=255u8 {
+            let mut want = 0u32;
+            for n in 0..8 {
+                want |= if byte & (1 << n) != 0 { 1 << n } else { 1 << (16 + n) };
+            }
+            let w = bsrr_d0_d7(byte);
+            assert_eq!(w, want, "byte {byte:#04x}");
+            assert_eq!(w & !0x00FF_00FF, 0, "byte {byte:#04x}: only PE0-PE7");
+        }
+    }
+
+    #[test]
+    fn the_permits_waits_are_its_parameters_in_core_cycles_as_the_board_counted_them() {
+        // The same rounding as the board's former wait_ns: ns * 64 MHz / 1e9 + 1.
+        assert_eq!(wait_cycles(0), 1);
+        assert_eq!(wait_cycles(15), 1);
+        assert_eq!(wait_cycles(16), 2);
+        assert_eq!(wait_cycles(1_000), 65);
+        assert_eq!(wait_cycles(u32::MAX), ((u32::MAX as u64 * 64_000_000) / 1_000_000_000 + 1) as u32);
+        let p = BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 30, strobe_ns: 100, turnaround_ns: 1_000, drdy_rising: true };
+        assert_eq!(BusWaits::of(&p), BusWaits { setup: 2, strobe: 7, turnaround: 65 });
+        assert_eq!(EMULATOR_PERMIT, EMULATOR.map(|e| (e, BusWaits::of(&e))));
+        assert_eq!(CLEARED_PERMIT, None);
+    }
+
+    #[cfg(feature = "emulator-fpga-bus")]
+    std::thread_local! {
+        /// The word `identity_word` reads in this module's host tests, per test thread.
+        pub(super) static HOST_IDENTITY: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    }
+
+    /// The emulator DDC0 build's own path (feature emulator-fpga-bus; 0134 (a) item 3): `permit`
+    /// opens with EMULATOR only while the emulator's identity reads; the Main's 0 keeps it closed.
+    /// (The mutation sweep of 25b5f69d: `permit`'s body as `None` survived without it.)
+    #[cfg(feature = "emulator-fpga-bus")]
+    #[test]
+    fn permit_opens_with_the_emulators_identity_only_in_the_emulator_ddc0_build_0134() {
+        HOST_IDENTITY.with(|c| c.set(crate::emu_keys::IDENTITY));
+        assert_eq!(permit().map(|p| p.params), EMULATOR, "open, with the emulator's parameters");
+        HOST_IDENTITY.with(|c| c.set(0));
+        assert!(permit().is_none(), "closed with the Main's 0");
+    }
+
+    #[test]
+    fn the_emulator_ddc0_permit_needs_its_parameters_and_the_emulators_identity_0134() {
+        // 0134 (a) items 2 and 3. The test values below are only this test's.
+        let params = BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 1, strobe_ns: 1, turnaround_ns: 1, drdy_rising: true };
+        // A report of this test's own (the build's is shared with every caller of permit).
+        let report = ClosedReport::new();
+        // No parameters: no read at all.
+        assert!(emulator_permit(None, || panic!("no identity read without parameters"), &report).is_none());
+        assert!(!report.first(), "nothing to log: the gate is closed by its parameters");
+        // The Main reads 0 there ([HIS] HIS 10), and any other word: closed, logged once.
+        for word in [0, 1, crate::emu_keys::IDENTITY ^ 1, u32::MAX] {
+            assert!(emulator_permit(Some((params, BusWaits::of(&params))), || word, &report).is_none(), "{word:#x}");
+        }
+        assert!(report.first(), "logged");
+        assert!(!report.first(), "once per start, not once per DRDY");
+        // The emulator's identity: open, with the parameters given.
+        assert_eq!(emulator_permit(Some((params, BusWaits::of(&params))), || crate::emu_keys::IDENTITY, &report).map(|p| p.params), Some(params));
+        // The emulator's parameters (0134 H1): active-high strobes, DRDY rising, no timing.
+        assert_eq!(EMULATOR, Some(BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true }));
+    }
+
+    #[test]
     fn gate_holds_by_default() {
         assert_eq!(CLEARED, None);
-        assert_eq!(EMULATOR, None);
+        // EMULATOR exists only in the emulator DDC0 build and its host tests; without
+        // emulator-fpga-bus permit() takes CLEARED alone.
         assert!(permit().is_none(), "no FPGA bus permit may exist in this build");
     }
 

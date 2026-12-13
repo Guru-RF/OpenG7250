@@ -51,6 +51,21 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   Up to d1b59d7d the reply had no room for 14 of them (`busy_cons_us_ps`, `busy_main_us_ps`,
   `console_dropped` and every step), left out silently. No name was renamed; g7250ctl shows
   `GET_STATS` names generically, so it needs no change (openg7250, 10 Dec).
+  New own entry after `console_dropped`: `drdy_gap_max_us`, the longest time between two DRDY
+  services of one run since power-on (ddc::DrdyWatch). Less the DRDY period, it is the most a
+  service was held off, by masked interrupts, another interrupt, flash work or the service
+  before it (openg7250's go, 11 Dec; emu-ddc0 trial on 92aea5a7). 0 while DDC0 never ran.
+- A DRDY service is late, and counted in `rx_late` and `rx_lost`, only when it comes after the
+  next DRDY edge was due: it is judged against a grid of the edges (the lowest latency seen, the
+  DRDY period measured over 1024 services), no longer against the service before it, which
+  counted a latency spread of half a period as a loss. emu's emu-ddc0 trial on be54bf20 served
+  every DRDY within 31 µs of its edge while the image counted 2114 late services at 192 kS/s
+  and one per packet at 48 kS/s (ddc::DrdyWatch). A late service counts the grid's edges, never
+  fewer than B11.7's estimate from the time (spec d0d7f63) or the time over the measured DRDY
+  period, rounded up. After a reader start, and after a
+  loss of 64 edges or more, the next 64 services (1.3 ms) find the grid without a block taken:
+  skipped at a start; after a long loss lost too, and counted at the warm-up's last service by
+  the span since the loss, never fewer than its edges or d0d7f63's estimate (fw-m2's reviews).
 
 - The ADC1 metering inputs read into the High Priority status packet, which is built and tested
   per byte (B9.2, B9.3, Table B9-1; 3714097, 4b65ea1). The status rates of B9.4 (d6c40ad).
@@ -262,9 +277,33 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   entries; a full queue gives one overflow entry. Names: bias-and-chain-a, tr-and-rx-att, settle,
   send, rf-delay, rf; rf-off, rf-off-failed (first failure only; a retry that takes logs rf-off),
   bias-safe, rf-gone, send-released, tr-bias-chain-a-back, deferred, pins-back. Emu-keys only.
+- The emulator DDC0 build (0134 (a); fw-m4): the feature `emu-ddc0` (it sets the safety crate's
+  `emulator-fpga-bus`; refused with measurement and with emu-keys; never in out/ or SHA256SUMS;
+  c5b0b692). The bus permit is `fpga_gate::EMULATOR` (0134 H1) only while the emulator's identity is
+  present, read in `fpga_gate::permit` at every bus access; absent, the gate stays closed and the
+  build logs why once (227058ce). Its simulated P-RX-2 `rx_frame::EMULATOR_PRX2` (0134 H2-H6;
+  spec 96780c9, 2660af7): 192, 96 and 48 kS/s, byte 23 the rate index, P-RX-2's other bytes 0, the
+  host's DDC0 word at offset 1 (c0a7cb2e). As emu-keys (B4, B5): header mark `MARK_TEST_IMAGE`
+  (`IMAGE_MARKS`), the start line "TEST emu-ddc0 build: ..." in `NOT_RELEASE` and FORBID, discovery
+  byte 23 non-zero, refused by the product image check, for a first install, at boot and in an
+  update off the emulator; `build.sh --emu-ddc0-image` (or G7250_EMU_DDC0_IMAGE=1) writes
+  out-emu-ddc0/ with both slots, merged-emu-ddc0.elf, its own BUILD.txt (marker
+  `emu_ddc0_build: true`) and EMU-SHA256SUMS.
+- Each emulator folder's sums file is EMU-SHA256SUMS (out-emu-keys/ and out-emu-ddc0/), never
+  SHA256SUMS, so it is never taken for the release's (Annex P "Emulator test builds", spec
+  b4b9290); a layout test pins it.
+- B11.7's planned discard (spec f4f38b4, narrowed by b7d6d47; fw-m4): the key or unkey
+  sequence's own discard is the pause with the reader stopped, the skip of at least one number
+  without byte 30 bit 0. A ring overflow happens only while the reader runs, so whichever clear
+  absorbs it, the key frame's included, it is an unintended loss: bit 0 plus `rx_lost` (7fcc8bab).
+  87b176a3's hold mark (`rx::hold_begins` at BiasAndChainA and the unkey's RF off,
+  `RxBoard::hold_mark`, `Ring::lost_waiting`), which called an overflow after the sequence began a
+  planned discard (fw-m2's P1), is removed: under b7d6d47 no overflow is planned, and since
+  fw-m3's 1f205077 the key sequence no longer holds the net task (6b266ad7, 87b176a3; removed in
+  the commit after 7fcc8bab).
 - The emulator keying images (0129 (a); coordinator, 10 Dec): `build.sh --emu-keys-image` (or
   G7250_EMU_KEYS_IMAGE=1) writes out-emu-keys/: both slots, a merged boot-plus-slot-A ELF for
-  the emulator, BUILD.txt (`emu_keys_build: true`) and its own SHA256SUMS, after the image checks
+  the emulator, BUILD.txt (`emu_keys_build: true`) and its own sums file, after the image checks
   of out/ and the product text check refusing each; never in out/ or its SHA256SUMS (out/BUILD.txt
   is checked for the marker), reproducible with --repro.
 - Boot stages built before 89f8af03 do not refuse a test-marked image (fw-m2's review of B4 and
