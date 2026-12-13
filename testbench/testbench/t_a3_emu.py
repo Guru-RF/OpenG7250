@@ -135,14 +135,44 @@ def t_a3_03(ctx: Ctx):
 LIMIT_STATUS, PA_TEMP_ID = 0x0220, 3  # Table B8-2; Table B8-3 limit id
 T1_MC, T2_MC = 50_000, 60_000  # the model's simulated T1 and T2 (m degC); params pa_t1_mc, pa_t2_mc elsewhere
 ROW_S = 0.15  # Table A3-2 PA temperature: <= 100 ms after the crossing, + margin
+POLL_S = 0.1
+FILTER_MARGIN = 1.5  # the spec gives the filter's time constant (P-SEN-4), not its form: a first-order bound, x 1.5
+
+
+def filter_tau_s(ctx) -> float:
+    """The PA temperature filter's time constant (P-SEN-4; A3.4a: the rows act on the filtered value), in seconds: tb's
+    simulated set's 5000 ms (the set the emulator holds, emu_calibrate; fw-m3 13 Dec: the build's P-SEN-4 5000 ms),
+    params p_sen4_ms where given; 0 on the reference model, which has no filter (its raw value is the filtered one)."""
+    from .core import is_model
+    if is_model(ctx.endpoint):
+        return 0.0
+    return int(ctx.params.get("p_sen4_ms", 5_000)) / 1000
+
+
+def cross_s(tau: float, start: int, target: int, level: int) -> float:
+    """Seconds for a first-order filter with time constant tau, steady at start, stepped to target, to reach level."""
+    import math
+    if tau <= 0 or (level - start) * (target - start) <= 0:
+        return 0.0
+    if abs(target - start) <= abs(level - start):
+        return math.inf
+    return tau * math.log((target - start) / (target - level))
+
+
+def bound_s(tau: float, start: int, target: int, level: int) -> float:
+    return FILTER_MARGIN * cross_s(tau, start, target, level) + ROW_S
 
 
 def t3_below_t2(ctx, p_t3: int):
     """0138 (a): a LIMIT_PA_TEMP below T2 lowers T2 and T1 in force. T3 is set half way between T1 and T2; keyed, the
-    PA temperature rises: between T1 and T3, WARN (LIMIT_STATUS bit 3) and still keyed, no REDUCE; at T3 (= T2 in
-    force) the unkey with limit id 3, and with it REDUCE (TX_STATE bit 2) and LIMIT_STATUS bit 3: no row skipped.
+    PA temperature rises: between T1 and T3, WARN (LIMIT_STATUS bit 3) and still keyed, no REDUCE (with T3 at or below
+    T2 the T2 in force is T3: REDUCE only together with the UNKEY); above T3 (= T2 in force) the unkey with limit id 3,
+    and with it REDUCE (TX_STATE bit 2) and LIMIT_STATUS bit 3, and no REDUCE while keyed before it: no row skipped.
     Writing 0 restores T3 and with it T1 and T2: keyed again, half way between that T3 and T2 gives WARN, no REDUCE
-    and no unkey. Needs sensor.set and an armed owner; else a part."""
+    and no unkey. The rows act on the filtered temperature (P-SEN-4, A3.4a; fw-m3 13 Dec: from 25 degC a 52.5 degC
+    reading reaches T1 50 after 12 s on the emulator): each step held and polled up to a first-order bound with
+    P-SEN-4 (filter_tau_s; x 1.5, + ROW_S); on the model, with no filter, ROW_S as before. Needs sensor.set and an
+    armed owner; else a part."""
     from .t_m3_atu import CLASS_SSB, Owner
     from .t_m3_faults import NORMAL, sensors
     from .t_atu import tx_state
@@ -155,12 +185,32 @@ def t3_below_t2(ctx, p_t3: int):
     if not p_t3 or t3 >= p_t3:
         ctx.part(f"{tag}: the persistent T3 ({p_t3}) is not above {t3}: no stricter T3 below T2 to write")
         return
+    tau, cold = filter_tau_s(ctx), NORMAL["pa_temp_mc"]
+    warm, mid = (t1 + t3) // 2, (t3 + t2) // 2
+    hot = min(t3 + (t3 - warm), (t3 + p_t3) // 2)  # above the lowered T3, below the persistent one
+    if tau:
+        ctx.notes.append(f"{tag}: the PA temperature filter's time constant {tau:g} s (P-SEN-4, tb's simulated set): "
+                         f"each step held up to a first-order bound x {FILTER_MARGIN:g} + {ROW_S:g} s")
 
     def look(h):
         ts, st = tx_state(h), read(h, LIMIT_STATUS)
         if ts is None or st is None:
             return None
         return ts & 1, ts >> 24, ts >> 2 & 1, st >> PA_TEMP_ID & 1
+
+    def poll(o, h, until, limit, bad=lambda g: False):
+        """Idle and look every POLL_S up to limit seconds (radio time): ('ok' | 'bad' | 'timeout', look, seconds)."""
+        t, got = 0.0, None
+        while True:
+            o.idle(POLL_S)
+            t += POLL_S
+            got = look(h)
+            if got is not None and bad(got):
+                return "bad", got, t
+            if got is not None and until(got):
+                return "ok", got, t
+            if t >= limit - 1e-9:
+                return "timeout", got, t
 
     try:
         with Host(ctx.net) as h:
@@ -180,33 +230,44 @@ def t3_below_t2(ctx, p_t3: int):
                 o.idle(0.1)
                 if not ctx.eq(f"{tag}: keyed before the rise", (tx_state(h) or 0) & 1, 1):
                     return
-                warm = (t1 + t3) // 2
                 sensors(ctx, pa_temp_mc=warm)
-                o.idle(ROW_S)
-                got = look(h)
-                ctx.eq(f"{tag}: {warm} m degC (above T1, below T3): keyed, WARN (LIMIT_STATUS bit 3), no REDUCE "
-                       "(TX_STATE bit 2)", got and (got[0], got[3], got[2]), (1, 1, 0))
-                sensors(ctx, pa_temp_mc=t3)
-                o.idle(ROW_S)
-                got = look(h)
-                ctx.eq(f"{tag}: at T3 = T2 in force: UNKEY with limit id 3 (TX_STATE [31:24]), REDUCE (TX_STATE bit "
-                       "2) and LIMIT_STATUS bit 3 set by then: no row skipped", got, (0, PA_TEMP_ID, 1, 1))
+                lim = bound_s(tau, cold, warm, t1)
+                how, got, t = poll(o, h, lambda g: g[3] == 1, lim, lambda g: g[0] != 1 or g[2] == 1)
+                ctx.check(f"{tag}: {warm} m degC (above T1, below T3): WARN (LIMIT_STATUS bit 3) within {lim:.2f} s, "
+                          "keyed and no REDUCE (TX_STATE bit 2) until then",
+                          how == "ok" and got[:1] + got[2:] == (1, 0, 1), f"{how} after {t:.1f} s: {got}")
+                if tau:  # held on towards the reading (3 time constants): still only WARN between T1 and T3
+                    how, got, t = poll(o, h, lambda g: False, 3 * tau, lambda g: g[0] != 1 or g[2] == 1 or g[3] != 1)
+                    ctx.check(f"{tag}: {warm} m degC held {3 * tau:g} s: keyed, WARN, no REDUCE throughout",
+                              how == "timeout", f"{how} after {t:.1f} s: {got}")
+                sensors(ctx, pa_temp_mc=hot)
+                lim = bound_s(tau, t1, hot, t3)
+                how, got, t = poll(o, h, lambda g: g[0] == 0, lim, lambda g: g[0] == 1 and g[2] == 1)
+                ctx.check(f"{tag}: {hot} m degC: above T3 = T2 in force, UNKEY with limit id 3 (TX_STATE [31:24]) "
+                          f"within {lim:.2f} s, REDUCE (TX_STATE bit 2) and LIMIT_STATUS bit 3 set by then, no REDUCE "
+                          "while keyed before it: no row skipped",
+                          how == "ok" and got == (0, PA_TEMP_ID, 1, 1), f"{how} after {t:.1f} s: {got}")
                 ans = h.write([(LIMIT_PA_TEMP, 0)])
                 ctx.eq(f"{tag}: 0 returns to the persistent T3", value(ans, LIMIT_PA_TEMP), p_t3)
-                sensors(ctx, pa_temp_mc=NORMAL["pa_temp_mc"])  # below T3 minus the hysteresis: the inhibit lifts
-                o.idle(0.1)
-                o.set(ptt=False)
-                o.idle(0.06)
-                o.set(ptt=True)
-                o.idle(0.1)
-                if not ctx.eq(f"{tag}: after 0, cooled: keyed again (a new edge)", (tx_state(h) or 0) & 1, 1):
+                sensors(ctx, pa_temp_mc=cold)  # below T3 minus the hysteresis: the inhibit lifts
+                lim, t, keyed = bound_s(tau, hot, cold, t1), 0.0, False
+                while not keyed and t < lim:  # a new edge every 0.3 s until one keys
+                    o.set(ptt=False)
+                    o.idle(0.06)
+                    o.set(ptt=True)
+                    o.idle(0.24)
+                    t += 0.3
+                    keyed = bool((tx_state(h) or 0) & 1)
+                if not ctx.check(f"{tag}: after 0, cooled: keyed again (a new edge) within {lim:.2f} s", keyed,
+                                 f"after {t:.1f} s"):
                     return
-                mid = (t3 + t2) // 2
                 sensors(ctx, pa_temp_mc=mid)
-                o.idle(ROW_S)
-                got = look(h)
-                ctx.eq(f"{tag}: after 0, {mid} m degC (above the lowered T3, below T2): T1 and T2 restored with T3: "
-                       "keyed, WARN, no REDUCE", got and (got[0], got[3], got[2]), (1, 1, 0))
+                lim = bound_s(tau, cold, mid, t3)  # from the coldest start: by then past the lowered T3
+                how, got, t = poll(o, h, lambda g: False, lim, lambda g: g[0] != 1 or g[2] == 1)
+                ctx.check(f"{tag}: after 0, {mid} m degC (above the lowered T3, below T2) held {lim:.2f} s: T1 and T2 "
+                          "restored with T3: keyed and no REDUCE throughout, WARN at the end",
+                          how == "timeout" and got is not None and got[:1] + got[2:] == (1, 0, 1),
+                          f"{how} after {t:.1f} s: {got}")
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)
