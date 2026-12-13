@@ -1196,7 +1196,7 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
     let first = body.lines().skip(1).map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//"));
     assert_eq!(first, Some("if let Some(e) = self.session.tick(now, self.regs.watchdog_effective(), self.link_ok) {"), "P2::tick starts with the session tick");
     let session_tick = body.find("self.session.tick(").unwrap();
-    for send in ["self.unasked.tick(", "self.notices.due(", "chip.udp_send(", "self.push_changed(", "self.push_telemetry(", "self.ddc0_pass("] {
+    for send in ["self.unasked.tick(", "self.notices.due(", "self.status_pass(chip);", "self.push_changed(", "self.push_telemetry(", "self.ddc0_pass("] {
         let at = body.find(send).unwrap_or_else(|| panic!("{send} in P2::tick"));
         assert!(at > session_tick, "{send} before the session tick in P2::tick");
     }
@@ -1212,8 +1212,16 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
 fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     let p2 = board_code("app/src/p2.rs");
     let tick = fn_body(&p2, "pubfntick(&mutself,chip:&mutChip,now:u64){");
-    let owner = tick.find("ifletSome(owner)=self.session.owner(){").expect("the status packet's owner check");
-    let block = block_at(tick, owner);
+    // The status packet: status_pass, from the tick, and while keyed with an owner from the net
+    // task between the entries of P2_PASS (status_keyed; T-B9-01). Both keep the owner check; a
+    // watchdog end or a link loss the tick finds comes at most one pass after the last such send.
+    assert_eq!(tick.matches("self.status_pass(chip);").count(), 1, "the tick sends the status packet through status_pass");
+    let keyed = fn_body(&p2, "pubfnstatus_keyed(&mutself,chip:&mutChip){");
+    assert_eq!(keyed, "{ifself.status_due_us().is_some(){self.status_pass(chip);}}", "status_keyed: keyed with an owner only");
+    assert_eq!(p2.matches("self.status_pass(chip);").count(), 2, "status_pass from the tick and status_keyed only");
+    let pass = fn_body(&p2, "fnstatus_pass(&mutself,chip:&mutChip){");
+    let owner = pass.find("ifletSome(owner)=self.session.owner(){").expect("the status packet's owner check");
+    let block = block_at(pass, owner);
     assert!(block.contains("ifself.status_clock.due_us(now_us,self.was_keyed,[0,0]){"), "the status clock inside the owner check");
     assert!(block.contains("chip.udp_send(S1025,owner.0,owner.1,&b);"), "the status packet to the owner, inside the check");
     assert_eq!(p2.matches("udp_send(S1025,").count(), 1, "one status send in p2.rs");
@@ -2495,4 +2503,15 @@ fn the_net_task_wakes_at_the_keyed_status_due_time_b9_4() {
     let p2 = board_code("app/src/p2.rs");
     let due = fn_body(&p2, "pubfnstatus_due_us(&self)->Option<u64>{");
     assert!(due.contains("(self.was_keyed&&self.session.owner().is_some()).then(||self.status_clock.next_due_us(true))"), "keyed with an owner: the clock's next due time");
+    // Inside a pass, the status clock before every entry of P2_PASS (T-B9-01, emu on 1aa884f7: a
+    // pass reading two DUC I&Q datagrams lasts over 1 ms; radio's telemetry test
+    // keyed_status_packets_hold_1_ms_through_a_pass_reading_two_full_duc_iq_datagrams_t_b9_01).
+    let pass = net.find("for(s,per_pass)ing7250_radio::session::P2_PASS{").expect("the P2 pass");
+    let entry = block_at(&net, pass);
+    let keyed = "p2.status_keyed(&mutchip);";
+    assert_eq!(net.matches(keyed).count(), 1, "one status check in net.rs");
+    let check = entry.find(keyed).expect("the status check inside the P2_PASS loop");
+    let reads = entry.find("for_in0..per_pass{").expect("the entry's reads");
+    assert!(check < reads, "the status check before the entry's reads, at every entry");
+    assert!(!entry[..check].contains("for_in0..per_pass{"), "not inside an entry's reads");
 }

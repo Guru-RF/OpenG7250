@@ -1094,6 +1094,17 @@ impl P2 {
             // DUC settings deferred while keyed apply at the unkey (EER: DUC0 reason 12).
             self.update_stream_status(chip);
         }
+        self.status_pass(chip);
+        // The status registers changed since the owner last got them (B8.2; radio::pushed).
+        self.push_changed(chip, now);
+        self.push_telemetry(chip, now);
+        self.ddc0_pass(chip);
+    }
+
+    /// The High Priority status packet (B9.4) if it is due: from the tick, and while keyed also
+    /// between the entries of the net pass (status_keyed), so that the 1 ms holds when a pass
+    /// reads the host's DUC I&Q and lasts longer than 1 ms (T-B9-01; emu on 1aa884f7).
+    fn status_pass(&mut self, chip: &mut Chip) {
         if let Some(owner) = self.session.owner() {
             // B9.4: every 50 ms, every 1 ms while transmitting, at once when byte 4 or 5
             // changes (at most one per 1 ms). Bytes 4 and 5 are 0 in this build (no PTT/KEY input
@@ -1121,10 +1132,15 @@ impl P2 {
                 let _ = chip.udp_send(S1025, owner.0, owner.1, &b);
             }
         }
-        // The status registers changed since the owner last got them (B8.2; radio::pushed).
-        self.push_changed(chip, now);
-        self.push_telemetry(chip, now);
-        self.ddc0_pass(chip);
+    }
+
+    /// While keyed with an owner, the status packet if due: the net task calls this between the
+    /// entries of session::P2_PASS (B9.4; T-B9-01: two DUC I&Q datagrams, about 1.5 ms over SPI,
+    /// in one pass).
+    pub fn status_keyed(&mut self, chip: &mut Chip) {
+        if self.status_due_us().is_some() {
+            self.status_pass(chip);
+        }
     }
 
     /// DDC0 on this pass (B6), only with the FPGA bus permit and P-RX-2 (B6.1; 0060); neither

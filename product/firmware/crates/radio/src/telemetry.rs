@@ -896,6 +896,53 @@ mod tests {
     }
 
     #[test]
+    fn keyed_status_packets_hold_1_ms_through_a_pass_reading_two_full_duc_iq_datagrams_t_b9_01() {
+        // emu on 1aa884f7 (PTT, the host's DUC I&Q stream): mean gap 1.16 ms, the pass reading two
+        // DUC I&Q datagrams (about 0.75 ms each over SPI) and the status packet sent only by the
+        // tick at the pass's end. The net task checks the clock before every entry of P2_PASS
+        // (p2.status_keyed; forbidden.rs pins it) and at the tick. The rig: every pass with two
+        // full DUC I&Q datagrams and one High Priority datagram at each check of 1027, a datagram
+        // costing its SPI bytes at 0.75 ms per RX_BUF plus 20 µs, the tick 100 µs. Over 1 s
+        // keyed: the mean gap 1 ms, every gap from half a ms to under 2 ms. Checked only at the
+        // tick, as before, the same rig loses time (the test's own control).
+        use crate::session::{P2_PASS, P2Socket, RX_BUF};
+        let cost = |s: P2Socket| (s.spi_bytes() as u64 * 750).div_ceil(RX_BUF as u64) + 20;
+        let run = |between: bool| {
+            let mut c = StatusClock::default();
+            c.start(0);
+            let mut now = 0u64;
+            let mut sent = std::vec::Vec::new();
+            let mut check = |c: &mut StatusClock, now: u64| {
+                if c.due_us(now, true, [0, 0]) {
+                    sent.push(now);
+                }
+            };
+            while now < 1_000_000 {
+                for (s, _) in P2_PASS {
+                    if between {
+                        check(&mut c, now);
+                    }
+                    now += match s {
+                        P2Socket::DucIq | P2Socket::HighPriority => cost(s),
+                        _ => 0,
+                    };
+                }
+                check(&mut c, now);
+                now += 100;
+            }
+            sent
+        };
+        let sent = run(true);
+        let gaps: std::vec::Vec<u64> = sent.windows(2).map(|w| w[1] - w[0]).collect();
+        let span = sent[sent.len() - 1] - sent[0];
+        assert!(span.abs_diff(1_000 * gaps.len() as u64) < 1_000, "mean gap 1 ms: {} packets in {span} µs", sent.len());
+        assert!(gaps.iter().all(|g| (STATUS_MIN_GAP_US..2_000).contains(g)), "gaps {:?}", gaps.iter().max());
+        let tick_only = run(false);
+        let span = tick_only[tick_only.len() - 1] - tick_only[0];
+        assert!(span > 1_100 * (tick_only.len() as u64 - 1), "the control: checked only at the tick, the mean is over 1.1 ms");
+    }
+
+    #[test]
     fn keyed_status_packets_hold_1_ms_when_the_net_task_wakes_at_next_due_us_b9_4() {
         // emu on 736638d5: keyed gaps up to 3.264 ms, the net task waking every 2 ms and the clock
         // in whole ms. Here the task wakes at next_due_us plus a wake latency of 0 to 40 µs, one

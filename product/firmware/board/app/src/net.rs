@@ -1514,6 +1514,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         P2Socket::DucIq => (crate::p2::S1029, None),
                         P2Socket::Registers => (crate::p2::S7250, None),
                     };
+                    // Keyed: the 1 ms status packet when due, before every entry, so that a pass
+                    // that reads two DUC I&Q datagrams (about 1.5 ms over SPI) does not hold it
+                    // back to the tick at the pass's end (B9.4; T-B9-01, emu on 1aa884f7).
+                    p2.status_keyed(&mut chip);
                     if sock == crate::p2::S1027 {
                         p2.hp_gap.check(Instant::now().as_micros(), p2.session.running());
                     }
