@@ -600,6 +600,37 @@ fn no_close_or_reopen_before_a_send_ends_a_timeout_is_lost_and_a_reset_counts_th
 }
 
 #[test]
+fn a_send_whose_command_register_does_not_clear_is_under_way_not_lost_fw_m2_h1() {
+    // fw-m2's H1 on b8425c86: a SEND whose Sn_CR stays set past poll_limit (an ARP may hold it)
+    // is under way: no SEND or CLOSE follows it on the socket, and it ends by SEND_OK, TIMEOUT
+    // or the soft reset, which counts it lost.
+    let mut chip = Chip::new();
+    chip.hold_sendok = true;
+    chip.cr_stuck = true;
+    let mut c = Ch394::new(Dev(chip));
+    c.poll_limit = 200;
+    c.udp_send(2, [10, 0, 0, 1], 4000, &[1]).unwrap();
+    assert_eq!((c.sends[2], c.lost[2]), (1, 0));
+    assert_eq!(c.udp_close(2), Err(Error::SendUnderWay));
+    assert!(matches!(c.udp_send(2, [10, 0, 0, 1], 4000, &[2]), Err(Error::Busy)));
+    assert_eq!(c.release().0.send_while_sending[2], 0);
+    // A deferred datagram's SEND the same way, and the soft reset counts it lost.
+    let mut chip = Chip::new();
+    chip.hold_sendok = true;
+    chip.cr_stuck = true;
+    let mut c = Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false });
+    c.poll_limit = 200;
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3; 100]).unwrap();
+    c.complete().unwrap();
+    assert_eq!((c.sends[5], c.lost[5], c.failed_deferred[5]), (1, 0, 0));
+    assert_eq!(c.udp_close(5), Err(Error::SendUnderWay));
+    assert!(!c.send_done(5).unwrap());
+    assert_eq!(c.soft_reset(), Ok(1));
+    assert_eq!(c.lost[5], 1);
+    assert_eq!(c.release().dev.0.send_while_sending[5], 0);
+}
+
+#[test]
 fn polling_loops_end_in_stuck_after_exactly_poll_limit_reads_the_net_task_bound() {
     // The net task sets poll_limit to g7250_radio::ddc::CHIP_POLL_LIMIT (200 reads, about 2 ms):
     // a command the chip never takes, or a counter that never reads the same twice, ends in

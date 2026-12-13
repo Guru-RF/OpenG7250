@@ -295,7 +295,7 @@ impl<S: DeferredWrite> Ch394<S> {
         // for the driver; it is lost, counted as a failed transfer is, and the error returned
         // (fw-m2's F1 on 223fd17d).
         let issued = match self.write(bsb::sock_reg(n), sock::TX_WR, &wr.to_be_bytes()) {
-            Ok(()) => self.command(n, sock::CR_SEND),
+            Ok(()) => self.issue_send(n),
             Err(e) => Err(e),
         };
         if let Err(e) = issued {
@@ -303,9 +303,25 @@ impl<S: DeferredWrite> Ch394<S> {
             self.failed_deferred[n as usize] = self.failed_deferred[n as usize].wrapping_add(1);
             return Err(e);
         }
-        self.pending[n as usize] = true;
-        self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
         Ok(())
+    }
+
+    /// SEND on socket `n`, counted in `sends` and under way (`pending`) once its command write
+    /// went to the chip, also when Sn_CR did not read 0 within `poll_limit`: how long the chip
+    /// holds Sn_CR after a SEND is not in the HIS (HIS 40 F2-Q6; an ARP to a host that is gone
+    /// may hold it about 2 s), so such a SEND is taken as under way, not as lost. Its end is
+    /// SEND_OK, TIMEOUT (lost) or the caller's soft reset past its bound (lost), and until then
+    /// no SEND or CLOSE follows on the socket (HIS 40). A failed command write is returned, no
+    /// SEND made (fw-m2's H1 on b8425c86).
+    fn issue_send(&mut self, n: u8) -> Result<(), Error<S::Error>> {
+        match self.command(n, sock::CR_SEND) {
+            Ok(()) | Err(Error::Stuck) => {
+                self.pending[n as usize] = true;
+                self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub fn read(&mut self, block: u8, addr: u16, buf: &mut [u8]) -> Result<(), Error<S::Error>> {
@@ -552,10 +568,7 @@ impl<S: DeferredWrite> Ch394<S> {
         let wr = self.read_u16(bsb::sock_reg(0), sock::TX_WR)?;
         self.write(bsb::sock_tx(0), wr, frame)?;
         self.write(bsb::sock_reg(0), sock::TX_WR, &wr.wrapping_add(frame.len() as u16).to_be_bytes())?;
-        self.command(0, sock::CR_SEND)?;
-        self.pending[0] = true;
-        self.sends[0] = self.sends[0].wrapping_add(1);
-        Ok(())
+        self.issue_send(0)
     }
 
     /// Wait for the end of a SEND under way on socket `n` (SEND_OK or TIMEOUT).
@@ -653,9 +666,7 @@ impl<S: DeferredWrite> Ch394<S> {
         let wr = self.read_u16(bsb::sock_reg(n), sock::TX_WR)?;
         self.write(bsb::sock_tx(n), wr, data)?;
         self.write(bsb::sock_reg(n), sock::TX_WR, &wr.wrapping_add(data.len() as u16).to_be_bytes())?;
-        self.command(n, sock::CR_SEND)?;
-        self.pending[n as usize] = true;
-        self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
+        self.issue_send(n)?;
         if timed_out { Err(Error::SendTimeout) } else { Ok(()) }
     }
 

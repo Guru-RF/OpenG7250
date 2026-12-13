@@ -110,7 +110,25 @@ At a retune or a rate change the numbers skip at least one without bit [0], and 
     line 10's pending and mask bits at the missed edge (a debug build), and the executor's sleep
     with SEVONPEND.
 
-## 7. What goes back into the firmware, in one place
+## 7. The CH394's command times (Sn_CR clear)
+
+The net task gives up on a command after `ddc::CHIP_POLL_LIMIT` reads of Sn_CR (200, about 2 ms at
+`ddc::CHIP_ACCESS_US`). How long the chip holds Sn_CR is not in the HIS (HIS 40 F2-Q6: Sn_CTRL
+reading 0 after SEND is open). A SEND not cleared in that bound is taken as under way, not lost
+(fw-m2's H1 on b8425c86): its end is SEND_OK, TIMEOUT or the soft reset.
+
+- **Measure on the radio:** with a debug build or a scope on SPI6, the reads until Sn_CR is 0 after
+  OPEN, CLOSE, RECV and SEND, the SEND both to a host answering ARP and to one that is gone. Also
+  one register access's time (`ddc::CHIP_ACCESS_US`, assumed 10 µs).
+- **Expected:** OPEN, CLOSE, RECV and a SEND with a known destination well under 200 reads; a
+  SEND that ARPs may hold Sn_CR up to RTIME x RCN (200 ms x 8 by default, 1.6 s; [CH394] 7.1.11-12).
+- **Decides:**
+  - All under 200 reads, the ARP case aside: the bound stays.
+  - Any command but an ARPing SEND near or over it: raise `CHIP_POLL_LIMIT`, within one tick gap
+    and the ring (`ddc.rs` test), or poll that command across passes.
+  - A different access time: `CHIP_ACCESS_US`.
+
+## 8. What goes back into the firmware, in one place
 
 | Measured | Constant or file | Check that guards it |
 |---|---|---|
@@ -120,3 +138,4 @@ At a retune or a rate change the numbers skip at least one without bit [0], and 
 | `drdy_gap_max_us` less the period | `ddc::DRDY_LATENCY_SPREAD_MEASURED_NS` | same test |
 | SPI6 clock | `net.rs` `SPI_HZ` (≤ HIS 40's board-link bound) | none in code: the bound is the HIS's |
 | bus timing | `fpga_gate::CLEARED` | gate review; `fpga_gate` tests |
+| Sn_CR clear times, one access's time | `ddc::CHIP_POLL_LIMIT`, `ddc::CHIP_ACCESS_US` | `the_net_task_s_chip_poll_bound_is_one_tick_gap_and_no_shorter_than_the_send_wait`; net.rs watchdog assert |
