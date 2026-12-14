@@ -137,5 +137,40 @@ class A3_50(unittest.TestCase):
                 self.assertEqual(core.run_one("T-X", ctx)["status"], "blocked")
 
 
+class B10_47NoBoardValue(unittest.TestCase):
+    """fw-m3, 14 Dec (ek32, 5a33f2a7-emu-keys): ATU_TUNE needs P-ATU-1, a built-in board value never in a set (Annex P;
+    0122); a build holding none shows ATU_STATE 5 (Table B8 group 4): the row is skipped there, not failed."""
+
+    def test_atu_state_5_skips(self):
+        from testbench import t_atu
+
+        class H:
+            def __init__(self, *a, **k):
+                self.stopped = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def stop(self):
+                self.stopped = True
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch.object(t_atu, "Host", H), mock.patch.object(t_atu, "setup", lambda c, h: None), \
+                mock.patch.object(t_atu, "atu_state", lambda h: 5), \
+                mock.patch.object(t_atu, "start", lambda *a: self.fail("no tune cycle started")):
+            with self.assertRaises(core.Skip) as e:
+                t_atu.t_b10_47(ctx)
+        self.assertIn("P-ATU-1", str(e.exception))
+
+    def test_other_states_run(self):
+        from testbench import t_atu
+        with mock.patch.object(t_atu, "atu_state", lambda h: 0):
+            self.assertFalse(t_atu.no_atu_board_value(None))
+        with mock.patch.object(t_atu, "atu_state", lambda h: None):
+            self.assertFalse(t_atu.no_atu_board_value(None))
+
+
 if __name__ == "__main__":
     unittest.main()

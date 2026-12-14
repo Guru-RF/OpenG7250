@@ -98,10 +98,25 @@ def ended(ctx, h: Host, label: str, reason: int, atu: int, limit: int | None = N
     ctx.eq(f"{label}: ATU_STATE {atu}", atu_state(h), atu)
 
 
+ATU_NOT_CALIBRATED = 5  # ATU_STATE: P-ATU-1 not set (Table B8 group 4; 0122)
+
+
+def no_atu_board_value(h: Host) -> bool:
+    """The build holds no P-ATU-1 (a built-in board value, never data of a set; Annex P P-ATU-1, 0122): ATU_STATE 5,
+    and ATU_TUNE is rejected with NOT_CALIBRATED until it is set (Table B8 group 4). fw-m3, 14 Dec (ek32 on
+    5a33f2a7-emu-keys): the emu-keys build holds none."""
+    return atu_state(h) == ATU_NOT_CALIBRATED
+
+
 @test("T-B10-47")
 def t_b10_47(ctx: Ctx):
     with Host(ctx.net) as h:
         setup(ctx, h)
+        if no_atu_board_value(h):
+            from .core import Skip
+            h.stop()
+            raise Skip("the tune cycle needs P-ATU-1, a built-in board value (Annex P; 0122): this build holds none "
+                       "(ATU_STATE 5, ATU_TUNE rejected with NOT_CALIBRATED, Table B8 group 4); a reference-model row")
         sim = "atu.sim" in ctx.endpoint.get("fixtures", [])
         if sim:
             for result, atu in (("tuned", 3), ("failed", 4)):
