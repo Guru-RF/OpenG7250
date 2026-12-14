@@ -311,6 +311,11 @@ const DMA_BUF: usize = 1536;
 #[unsafe(link_section = ".sram4")]
 static mut SPI6_DMA: core::mem::MaybeUninit<[u8; DMA_BUF]> = core::mem::MaybeUninit::uninit();
 
+// A stuck read and the pause after it stay inside the DRDY ring (RING_TICKS tick gaps; fw-m2's H2).
+const _: () = assert!(g7250_radio::ddc::CHIP_POLL_LIMIT as u64 * g7250_radio::ddc::CHIP_ACCESS_US / 1000 + g7250_ch394::RECV_STUCK_PAUSE_MS <= g7250_radio::ddc::TICK_MS * g7250_radio::ddc::RING_TICKS);
+// Even 100 stuck accesses in a row (each CHIP_POLL_LIMIT reads) end well inside the watchdog.
+const _: () = assert!(g7250_radio::ddc::CHIP_POLL_LIMIT as u64 * g7250_radio::ddc::CHIP_ACCESS_US * 100 < g7250_board::wdg::TIMEOUT_MS as u64 * 1000);
+
 embassy_stm32::bind_interrupts!(struct Spi6DmaIrqs {
     BDMA_CHANNEL0 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH0>;
     BDMA_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;
@@ -558,6 +563,9 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::
     let bus = Spi::new(pins.spi, pins.sck, pins.mosi, pins.miso, pins.tx_dma, pins.rx_dma, Spi6DmaIrqs, cfg);
     let cs = Output::new(pins.cs, Level::High, Speed::VeryHigh);
     let mut chip = Ch394::new(CsDevice { bus, cs, deferred: None });
+    // A stuck access stalls the loop about one tick gap, not the driver's default of about 1 s
+    // (g7250_radio::ddc::CHIP_POLL_LIMIT; emu's R1 on ba4165fa, openg7250 13 Dec).
+    chip.poll_limit = g7250_radio::ddc::CHIP_POLL_LIMIT;
     let mut last = Err(ChError::NoChip(0));
     for _ in 0..10 {
         last = chip.probe();
@@ -1100,6 +1108,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // A borrow waits for a send under way on socket 7 (T-A1-50; dhcp_client::TakeGate).
     // [0] before a borrow, [1] before the give-back.
     let mut take_gates = [TakeGate::default(); 2];
+    // HIS 40's bound on every socket's SEND, once a pass (fw-m2's B1 on f56be006).
+    let mut send_watch = g7250_radio::dhcp_client::SendWatch::default();
     print_cfg(&cfg, src);
 
     // All P2 sockets of Table B2-1 (1024-1027, 1029, 1035, 7250); 1028 is never opened (0017).
@@ -1282,6 +1292,24 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         chip_reset_link_down(p2, &mut last_link);
         // Console bytes into the USART FIFO (never waits): the loop may not yield for a while.
         g7250_board::console::pump();
+        // HIS 40 (`8de5214c`): a SEND on any socket that ends neither by SEND_OK nor by TIMEOUT
+        // within SEND_END_MS: the chip is reset (fw-m2's B1 on f56be006). One status read for
+        // each socket the driver holds a SEND under way on; a TIMEOUT found here is counted lost.
+        let mut under_way = [false; g7250_ch394::SOCKETS as usize];
+        for (n, u) in under_way.iter_mut().enumerate() {
+            if chip.send_pending(n as u8) {
+                *u = matches!(chip.send_done(n as u8), Ok(false));
+            }
+        }
+        if let Some(n) = send_watch.pass(under_way, chip.sends, Instant::now().as_millis()) {
+            println!("net: a SEND on socket {} has not ended within {} ms", n, g7250_radio::dhcp_client::SEND_END_MS);
+            if !recover_chip(&mut chip, &mut dhcp_borrowed).await {
+                return;
+            }
+            // The session ends now, before the next pass's first send (fw-m4 on 0132).
+            chip_reset_link_down(p2, &mut last_link);
+            continue;
+        }
         // B11.15: the subnet is the address and netmask in force this pass.
         p2.subnet.set(cfg.ip, cfg.mask);
         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
@@ -1462,6 +1490,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 reset_wait = Some((g7250_radio::mgmt::Reason::UpdateAbandoned, Instant::now().as_millis(), true));
             }
         }
+        // A deferred DDC0 datagram first: an error in its TX_WR or SEND write is counted in lost
+        // and failed_deferred (the DDC0 path counts it as its own), not a receive error (fw-m2's
+        // H2 on b8425c86).
+        let _ = chip.complete();
         match chip.udp_recv(SOCK_DISCOVERY, &mut rx) {
             // General packet on 1024: byte 4 = 0x00 (B11.4; Table B11-1).
             Ok(Some(d)) if d.len >= 5 && rx[4] == 0x00 && d.src_port != discovery::PORT => {
@@ -2173,8 +2205,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 }
             }
             Err(e) => {
-                println!("net: receive error {:?}", e);
-                Timer::after_millis(100).await;
+                // Stuck (a flood of short frames on 1024 keeps RX_RSR moving): 1 ms, inside the
+                // ring, and the next pass reads again; a bus failure: 100 ms (fw-m2's H2).
+                let ms = e.recv_pause_ms();
+                if ms >= g7250_ch394::RECV_FAULT_PAUSE_MS {
+                    println!("net: receive error {:?}", e);
+                }
+                Timer::after_millis(ms).await;
             }
         }
     }

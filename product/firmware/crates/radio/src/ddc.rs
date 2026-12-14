@@ -43,6 +43,16 @@ pub const DRDY_TOLERANCE_PCT: u32 = 10;
 /// The longest gap between two P2 ticks while the reader is on, ms: the net loop wakes every
 /// 2 ms while P2 needs its tick (net.rs); the worst-case gap under load is not measured yet.
 pub const TICK_MS: u64 = 2;
+/// One CH394 register access by the net task, us: an SPI6 transaction by the CPU at 16 MHz
+/// (g7250_ch394 `send_wait_polls`, about 10 us). Not measured on the board yet.
+pub const CHIP_ACCESS_US: u64 = 10;
+/// The net task's bound on a CH394 polling loop, in reads (`Ch394::poll_limit`: a command that
+/// is not taken, a 16-bit counter that never reads the same twice): one tick gap, about 2 ms,
+/// which the ring bridges with the planned tick ([`RING_TICKS`]), and about a thousandth of the
+/// 2 s watchdog. The driver's default, 100000 reads, is about 1 s per stuck access: a few in a
+/// pass stalled the executor up to the watchdog (emu's R1 on ba4165fa, openg7250 13 Dec). Not
+/// shorter than udp_send's wait for SEND_OK (`send_wait_polls`, 100 reads).
+pub const CHIP_POLL_LIMIT: u32 = (TICK_MS * 1000 / CHIP_ACCESS_US) as u32;
 /// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
 /// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs; the
 /// packet the loss falls in is dropped, the sequence number skips the packets the loss would
@@ -216,9 +226,16 @@ pub struct Ddc0 {
     /// loss of one session never shows in the next session's first status packet (B11.7, B2.7;
     /// fw-m4's F1).
     overrun: bool,
-    /// The board's count of failed deferred sends on port 1035 when [`Ddc0::failed_sends`]
-    /// last saw it (Ch394::failed_deferred, wrapping).
+    /// The board's count of packets lost after their send on port 1035 when
+    /// [`Ddc0::failed_sends`] last saw it (Ch394::accepted_lost, wrapping).
     failed_seen: u32,
+    /// The SENDs issued on port 1035 (Ch394::sends) when [`Ddc0::failed_sends`] last saw them.
+    sends_seen: u32,
+    /// After a session end: the SEND count then, until the next SEND on 1035. A loss found
+    /// while it holds is the ended session's (a TIMEOUT of its last packets, an ARP up to 2 s
+    /// past the stop): rx_lost only, never byte 30 bit [0] of the next session (fw-m2's T2 on
+    /// 973e2601; fw-m4's F1).
+    ended_at_sends: Option<u32>,
 }
 
 impl Default for Ddc0 {
@@ -229,7 +246,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0 }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0, sends_seen: 0, ended_at_sends: None }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -323,19 +340,30 @@ impl Ddc0 {
         self.lost_packets = self.lost_packets.saturating_add(samples.div_ceil(SAMPLES) as u64);
     }
 
-    /// The board's count of failed deferred sends on port 1035 (Ch394::failed_deferred, wrapping),
+    /// The board's count of packets lost after a send took them on port 1035 (Ch394::accepted_lost:
+    /// failed deferred transfers and SENDs ended by TIMEOUT, whoever read it; wrapping),
     /// at any time: each one since the last call is a packet that went to `send` as sent, with its
     /// number, and was lost after it. Counted as a packet `send` refused is, in rx_lost and byte
     /// 30 bit [0], its number the gap (B11.7; fw-m2's E2 on 7055069e). The board calls this at
     /// every pass and before a session end's event, so a loss of the ended session is counted
     /// before [`Ddc0::session_event`] clears byte 30 bit [0] and never shows in the next
     /// session's first status packet (fw-m2's N1 on 85e3b57f; fw-m4's F1).
-    pub fn failed_sends(&mut self, total: u32) {
+    ///
+    /// `sends`: Ch394::sends on 1035 now. From a session end until the next SEND on 1035 a loss
+    /// found is the ended session's: in rx_lost, without byte 30 bit [0] (fw-m2's T2 on
+    /// 973e2601). A loss found in the same call as the next SEND counts as the new session's.
+    pub fn failed_sends(&mut self, total: u32, sends: u32) {
         let n = total.wrapping_sub(self.failed_seen);
         self.failed_seen = total;
+        self.sends_seen = sends;
+        if self.ended_at_sends.is_some_and(|s| s != sends) {
+            self.ended_at_sends = None;
+        }
         if n != 0 {
             self.lost_packets = self.lost_packets.saturating_add(n as u64);
-            self.overrun = true;
+            if self.ended_at_sends.is_none() {
+                self.overrun = true;
+            }
         }
     }
 
@@ -398,8 +426,10 @@ impl Ddc0 {
         use crate::session::Event;
         if let Event::Ended { .. } = *e {
             self.packer.reset();
-            // A loss of the ended session is not the next session's (fw-m4's F1).
+            // A loss of the ended session is not the next session's (fw-m4's F1), also one found
+            // after the end (fw-m2's T2).
             self.overrun = false;
+            self.ended_at_sends = Some(self.sends_seen);
         }
         // The 1035 counter as B2.7 says (Event::restarts_counters).
         if e.restarts_counters() {
@@ -1242,6 +1272,14 @@ fn s24(b: &[u8]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_net_task_s_chip_poll_bound_is_one_tick_gap_and_no_shorter_than_the_send_wait() {
+        assert_eq!(CHIP_POLL_LIMIT, 200);
+        const { assert!(CHIP_POLL_LIMIT as u64 * CHIP_ACCESS_US <= TICK_MS * 1000, "a stuck access stalls the loop at most one tick gap") };
+        const { assert!(RING_TICKS >= 2, "the ring bridges the planned tick plus that stall") };
+        const { assert!(CHIP_POLL_LIMIT >= 100, "no shorter than the wait for SEND_OK (send_wait_polls)") };
+    }
 
     type Hook = std::thread::LocalKey<core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>>>;
 
@@ -2230,26 +2268,54 @@ mod tests {
         // packets used their numbers, so the gap is theirs; counted as a refused send is, from
         // the board's wrapping count, each failure once.
         let mut d = Ddc0::new();
-        d.failed_sends(0);
+        d.failed_sends(0, 0);
         assert_eq!((d.rx_lost(), d.take_overrun()), (0, false), "none: nothing counted");
-        d.failed_sends(2);
+        d.failed_sends(2, 0);
         assert_eq!(d.rx_lost(), 2);
         assert!(d.take_overrun(), "byte 30 bit [0] in the next status packet");
         assert!(!d.take_overrun(), "taken once");
-        d.failed_sends(2);
+        d.failed_sends(2, 0);
         assert_eq!((d.rx_lost(), d.take_overrun()), (2, false), "the same count again: nothing new");
         // Across the count's wrap.
         let mut d = Ddc0::new();
-        d.failed_sends(u32::MAX);
-        d.failed_sends(1);
+        d.failed_sends(u32::MAX, 0);
+        d.failed_sends(1, 0);
         assert_eq!(d.rx_lost(), u32::MAX as u64 + 2, "2 more across the wrap");
         // N1: a failure counted before a session end's event (as p2 does) stays in rx_lost, but
         // its byte 30 bit [0] goes with the ended session (F1).
         let mut d = Ddc0::new();
-        d.failed_sends(1);
+        d.failed_sends(1, 0);
         d.session_event(&crate::session::Event::Ended { owner: ([10, 0, 0, 1], 1), reason: crate::session::EndReason::Stop });
         assert_eq!(d.rx_lost(), 1, "kept over the session end (0130)");
         assert!(!d.take_overrun(), "not in the next session's first status packet");
+        // fw-m2's T1 on a9384502: a TIMEOUT the send watch read first is in the board's running
+        // count (Ch394::accepted_lost = failed_deferred + timeouts): one more packet lost, with
+        // byte 30 bit [0], as a failed transfer.
+        let mut d = Ddc0::new();
+        let (failed_deferred, mut timeouts) = (3u32, 0u32);
+        d.failed_sends(failed_deferred.wrapping_add(timeouts), 0);
+        let _ = d.take_overrun();
+        let before = d.rx_lost();
+        timeouts += 1;
+        d.failed_sends(failed_deferred.wrapping_add(timeouts), 0);
+        assert_eq!(d.rx_lost(), before + 1);
+        assert!(d.take_overrun(), "byte 30 bit [0]");
+        // fw-m2's T2 on 973e2601: the ended session's last packet times out after the end (its
+        // ARP), found before the next session's first SEND: rx_lost, but no byte 30 bit [0] in
+        // the next session's first status packet.
+        let mut d = Ddc0::new();
+        let owner = ([10, 0, 0, 1], 1);
+        d.failed_sends(0, 40);
+        d.session_event(&crate::session::Event::Ended { owner, reason: crate::session::EndReason::Stop });
+        d.failed_sends(1, 40);
+        d.session_event(&crate::session::Event::Started { owner, restart: false, takeover: false, same_host: true });
+        d.failed_sends(1, 40);
+        assert_eq!(d.rx_lost(), 1, "counted (M-6)");
+        assert!(!d.take_overrun(), "not the new session's");
+        // Once the new session has sent, a loss is its own again.
+        d.failed_sends(2, 41);
+        assert_eq!(d.rx_lost(), 2);
+        assert!(d.take_overrun(), "the new session's loss");
     }
 
     #[test]

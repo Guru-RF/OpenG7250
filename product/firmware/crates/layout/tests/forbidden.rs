@@ -2591,3 +2591,18 @@ fn every_address_change_waits_for_rf_gone_before_the_new_address_a1_11a_t_a1_35(
     assert!(net.contains("address_change(chip,p2).await;close_all(chip).await;"), "relink closes after the wait");
     assert!(net.contains("address_change(&mutchip,p2).await;close_all(&mutchip).await;"), "SET_CONFIG closes after the wait");
 }
+
+/// The DDC0 path counts every packet lost after a send took it, whoever read the loss (fw-m2's
+/// T1 on a9384502): p2.rs feeds Ddc0::failed_sends only from Ch394::accepted_lost (failed
+/// transfers and TIMEOUTs), and takes a send's Err(SendTimeout) as this packet sent. The board is
+/// not host-tested, so the text is checked here.
+#[test]
+fn ddc0_counts_packets_lost_after_a_send_through_accepted_lost_only() {
+    let p2 = std::fs::read_to_string(firmware_root().join("board/app/src/p2.rs")).unwrap();
+    let calls: Vec<&str> = p2.lines().map(str::trim).filter(|l| l.contains("ddc0.failed_sends(")).collect();
+    assert_eq!(calls.len(), 2, "the pass and the session end: {calls:?}");
+    for c in &calls {
+        assert_eq!(*c, "self.ddc0.failed_sends(chip.accepted_lost(S1035), chip.sends[S1035 as usize]);");
+    }
+    assert!(p2.contains("matches!(chip.udp_send_deferred(S1035, o.0, o.1, p), Ok(()) | Err(g7250_ch394::Error::SendTimeout))"));
+}

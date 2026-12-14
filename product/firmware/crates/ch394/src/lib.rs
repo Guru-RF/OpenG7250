@@ -130,6 +130,24 @@ pub enum Error<E> {
     SendUnderWay,
 }
 
+/// The net loop's pause after `Stuck` from a socket read, ms: a counter that would not hold still
+/// (a flood of short frames) or a command not taken. Short: the loop reads again at the next pass,
+/// and the stall plus this pause stay inside the DRDY ring (fw-m2's H2 on b8425c86; net.rs).
+pub const RECV_STUCK_PAUSE_MS: u64 = 1;
+/// The net loop's pause after any other error from a socket read (a bus failure), ms.
+pub const RECV_FAULT_PAUSE_MS: u64 = 100;
+
+impl<E> Error<E> {
+    /// The net loop's pause after this error from a socket read: [`RECV_STUCK_PAUSE_MS`] for
+    /// `Stuck`, [`RECV_FAULT_PAUSE_MS`] for the rest (fw-m2's H2 on b8425c86).
+    pub const fn recv_pause_ms(&self) -> u64 {
+        match self {
+            Error::Stuck => RECV_STUCK_PAUSE_MS,
+            _ => RECV_FAULT_PAUSE_MS,
+        }
+    }
+}
+
 /// Link state from PHYCFGR (W5500 section 4.1: bit 0 LNK, bit 1 SPD 100, bit 2 DPX full).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Link {
@@ -219,6 +237,11 @@ pub struct Ch394<S> {
     /// sent (no TX_WR, no SEND), also counted in `lost`. The caller that took the accept as a
     /// send reads this to count the loss as its own (the DDC0 path: B11.7; fw-m2's E2).
     pub failed_deferred: [u32; SOCKETS as usize],
+    /// SENDs ended by TIMEOUT (an unanswered ARP), per socket, wrapping, whoever read the flag:
+    /// a send behind it (which then returns `Err(SendTimeout)` for its own datagram sent) or
+    /// [`Ch394::send_done`] (the net loop's send watch). Also counted in `lost`. A caller that
+    /// counts its own losses reads [`Ch394::accepted_lost`] (fw-m2's T1 on a9384502).
+    pub timeouts: [u32; SOCKETS as usize],
     /// The destination (Sn_DIPR, Sn_DPORT) each socket holds as this driver last wrote it, or
     /// None when not known (never written, or a socket open, close or soft reset since):
     /// [`Ch394::udp_send_deferred`] writes them only when the destination changes.
@@ -235,7 +258,7 @@ pub struct Ch394<S> {
 
 impl<S: DeferredWrite> Ch394<S> {
     pub fn new(spi: S) -> Self {
-        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize], failed_deferred: [0; SOCKETS as usize], dest: [None; SOCKETS as usize] }
+        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize], failed_deferred: [0; SOCKETS as usize], timeouts: [0; SOCKETS as usize], dest: [None; SOCKETS as usize] }
     }
 
     /// The software reset, MODE bit 7 ([HIS] HIS 40: CH394DS1 V1.2 §7.1.1), for a chip that does
@@ -283,7 +306,8 @@ impl<S: DeferredWrite> Ch394<S> {
     /// in; the caller may also call it before it sleeps. If the data's transfer failed, the
     /// datagram is not sent (no TX_WR, no SEND) and is counted in `lost` and `failed_deferred`,
     /// and Ok is returned: the access that came here goes ahead, not failed by an earlier
-    /// datagram's transfer (fw-m2's E1; a soft reset then still runs).
+    /// datagram's transfer (fw-m2's E1; a soft reset then still runs). If the TX_WR or SEND write
+    /// fails, the datagram is counted the same way and that error is returned (fw-m2's F1).
     pub fn complete(&mut self) -> Result<(), Error<S::Error>> {
         let Some((n, wr)) = self.deferred.take() else { return Ok(()) };
         if self.spi.finish_write().is_err() {
@@ -291,11 +315,53 @@ impl<S: DeferredWrite> Ch394<S> {
             self.failed_deferred[n as usize] = self.failed_deferred[n as usize].wrapping_add(1);
             return Ok(());
         }
-        self.write(bsb::sock_reg(n), sock::TX_WR, &wr.to_be_bytes())?;
-        self.command(n, sock::CR_SEND)?;
+        // A failed TX_WR or SEND write: the datagram is not known sent, and no SEND is under way
+        // for the driver; it is lost, counted as a failed transfer is, and the error returned
+        // (fw-m2's F1 on 223fd17d).
+        let issued = match self.write(bsb::sock_reg(n), sock::TX_WR, &wr.to_be_bytes()) {
+            Ok(()) => self.issue_send(n),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = issued {
+            self.lost[n as usize] = self.lost[n as usize].saturating_add(1);
+            self.failed_deferred[n as usize] = self.failed_deferred[n as usize].wrapping_add(1);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// SEND on socket `n`, counted in `sends` and under way (`pending`) once its command write
+    /// went to the chip, also when Sn_CR did not read 0 within `poll_limit`: how long the chip
+    /// holds Sn_CR after a SEND is not in the HIS (HIS 40 F2-Q6; an ARP to a host that is gone
+    /// may hold it about 2 s), so such a SEND is taken as under way, not as lost. Its end is
+    /// SEND_OK, TIMEOUT (lost) or the caller's soft reset past its bound (lost), and until then
+    /// no SEND or CLOSE follows on the socket (HIS 40). A failed command write is returned, no
+    /// SEND made (fw-m2's H1 on b8425c86).
+    /// Any error after a good command write (Stuck, or a failed read of Sn_CR) is under way the
+    /// same way: the chip may have taken the SEND (fw-m2's N1 on f56be006).
+    fn issue_send(&mut self, n: u8) -> Result<(), Error<S::Error>> {
+        self.write(bsb::sock_reg(n), sock::CR, &[sock::CR_SEND])?;
+        let _ = self.command_taken(n);
         self.pending[n as usize] = true;
         self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
         Ok(())
+    }
+
+    /// Datagrams on socket `n` a send took (Ok, or `Err(SendTimeout)`, which reports an earlier
+    /// one) and that were lost after it: `failed_deferred` and `timeouts`, wrapping, as one
+    /// running count. The DDC0 path counts each increase as a packet lost, in rx_lost and byte 30
+    /// bit [0] (B11.7; `Ddc0::failed_sends`), whichever read found the TIMEOUT (fw-m2's T1 on
+    /// a9384502). Not in it: a SEND under way at a soft reset (in `lost` only). The reset takes
+    /// the link as down and ends the session at once (net.rs chip_reset_link_down; B5.8), so that
+    /// packet is the ended session's last and is not counted in rx_lost.
+    pub fn accepted_lost(&self, n: u8) -> u32 {
+        self.failed_deferred[n as usize].wrapping_add(self.timeouts[n as usize])
+    }
+
+    /// Whether the driver holds a SEND on socket `n` as under way (no SEND_OK or TIMEOUT seen
+    /// yet), without asking the chip: the net loop asks [`Self::send_done`] only for these.
+    pub fn send_pending(&self, n: u8) -> bool {
+        self.pending[n as usize]
     }
 
     pub fn read(&mut self, block: u8, addr: u16, buf: &mut [u8]) -> Result<(), Error<S::Error>> {
@@ -421,6 +487,12 @@ impl<S: DeferredWrite> Ch394<S> {
 
     fn command(&mut self, n: u8, cmd: u8) -> Result<(), Error<S::Error>> {
         self.write(bsb::sock_reg(n), sock::CR, &[cmd])?;
+        self.command_taken(n)
+    }
+
+    /// Poll Sn_CR of socket `n` until it reads 0 (the command written is taken), at most
+    /// `poll_limit` reads.
+    fn command_taken(&mut self, n: u8) -> Result<(), Error<S::Error>> {
         // The command register reads 0 when the command has been taken (W5500 section 4.2).
         for _ in 0..self.poll_limit {
             if self.read_u8(bsb::sock_reg(n), sock::CR)? == 0 {
@@ -542,10 +614,7 @@ impl<S: DeferredWrite> Ch394<S> {
         let wr = self.read_u16(bsb::sock_reg(0), sock::TX_WR)?;
         self.write(bsb::sock_tx(0), wr, frame)?;
         self.write(bsb::sock_reg(0), sock::TX_WR, &wr.wrapping_add(frame.len() as u16).to_be_bytes())?;
-        self.command(0, sock::CR_SEND)?;
-        self.pending[0] = true;
-        self.sends[0] = self.sends[0].wrapping_add(1);
-        Ok(())
+        self.issue_send(0)
     }
 
     /// Wait for the end of a SEND under way on socket `n` (SEND_OK or TIMEOUT).
@@ -588,10 +657,28 @@ impl<S: DeferredWrite> Ch394<S> {
                 self.pending[n as usize] = false;
                 // [HIS] HIS 40 (`8de5214c`): a SEND ended by INT_TIMEOUT is a lost datagram.
                 self.lost[n as usize] = self.lost[n as usize].saturating_add(1);
+                self.timeouts[n as usize] = self.timeouts[n as usize].wrapping_add(1);
                 return Err(Error::SendTimeout);
             }
         }
         Ok(false)
+    }
+
+    /// The previous send on socket `n` as a new send sees it ([`Self::finish_send`]): Ok(false)
+    /// ended, Ok(true) ended by TIMEOUT (the new send goes and then reports it), `Busy` (counted
+    /// in `dropped_busy`) while still under way, and any other error returned: an `Err(Spi)`
+    /// there (a deferred datagram's TX_WR or SEND write failing in [`Self::complete`]) is no
+    /// go-ahead (fw-m2's F1 on 223fd17d).
+    fn previous_send(&mut self, n: u8) -> Result<bool, Error<S::Error>> {
+        match self.finish_send(n) {
+            Ok(true) => Ok(false),
+            Ok(false) => {
+                self.dropped_busy[n as usize] = self.dropped_busy[n as usize].saturating_add(1);
+                Err(Error::Busy)
+            }
+            Err(Error::SendTimeout) => Ok(true),
+            Err(e) => Err(e),
+        }
     }
 
     /// Write socket `n`'s destination (Sn_DIPR, Sn_DPORT) and remember it; not known after a
@@ -604,8 +691,8 @@ impl<S: DeferredWrite> Ch394<S> {
         Ok(())
     }
 
-    /// Send one datagram from socket `n`. Does not wait for the datagram to leave. The chip takes
-    /// one SEND at a time per socket, so a send first waits for the end of the previous one on
+    /// Send one datagram from socket `n`. Does not wait for the datagram to leave. The firmware
+    /// issues one SEND at a time per socket (HIS 40's documented flow), so a send first waits for the end of the previous one on
     /// the same socket, at most `send_wait_polls` reads (about 1 ms); if it has not ended (an ARP
     /// under way) the datagram is dropped, counted in `dropped_busy`, and `Busy` returned: a
     /// slow destination never stalls the caller. A timeout of the previous datagram is reported
@@ -613,11 +700,7 @@ impl<S: DeferredWrite> Ch394<S> {
     pub fn udp_send(&mut self, n: u8, ip: [u8; 4], port: u16, data: &[u8]) -> Result<(), Error<S::Error>> {
         // The previous send on this socket must have ended: wait a little, else drop this one
         // (counted) rather than stall the caller on an ARP (0054).
-        let previous = self.finish_send(n);
-        if let Ok(false) = previous {
-            self.dropped_busy[n as usize] = self.dropped_busy[n as usize].saturating_add(1);
-            return Err(Error::Busy);
-        }
+        let timed_out = self.previous_send(n)?;
         let cap = self.buf_kib[n as usize] as usize * 1024;
         if data.len() > cap {
             return Err(Error::TooLarge);
@@ -630,13 +713,8 @@ impl<S: DeferredWrite> Ch394<S> {
         let wr = self.read_u16(bsb::sock_reg(n), sock::TX_WR)?;
         self.write(bsb::sock_tx(n), wr, data)?;
         self.write(bsb::sock_reg(n), sock::TX_WR, &wr.wrapping_add(data.len() as u16).to_be_bytes())?;
-        self.command(n, sock::CR_SEND)?;
-        self.pending[n as usize] = true;
-        self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
-        match previous {
-            Err(Error::SendTimeout) => Err(Error::SendTimeout),
-            _ => Ok(()),
-        }
+        self.issue_send(n)?;
+        if timed_out { Err(Error::SendTimeout) } else { Ok(()) }
     }
 
     /// [`Ch394::udp_send`], but the datagram's data may still be going into the transmit buffer
@@ -645,11 +723,7 @@ impl<S: DeferredWrite> Ch394<S> {
     /// Its checks, waits and drops are `udp_send`'s; a datagram counts in `sends` when its SEND
     /// is issued.
     pub fn udp_send_deferred(&mut self, n: u8, ip: [u8; 4], port: u16, data: &[u8]) -> Result<(), Error<S::Error>> {
-        let previous = self.finish_send(n);
-        if let Ok(false) = previous {
-            self.dropped_busy[n as usize] = self.dropped_busy[n as usize].saturating_add(1);
-            return Err(Error::Busy);
-        }
+        let timed_out = self.previous_send(n)?;
         let cap = self.buf_kib[n as usize] as usize * 1024;
         if data.len() > cap {
             return Err(Error::TooLarge);
@@ -675,9 +749,6 @@ impl<S: DeferredWrite> Ch394<S> {
         if !going {
             self.complete()?;
         }
-        match previous {
-            Err(Error::SendTimeout) => Err(Error::SendTimeout),
-            _ => Ok(()),
-        }
+        if timed_out { Err(Error::SendTimeout) } else { Ok(()) }
     }
 }

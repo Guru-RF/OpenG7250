@@ -32,14 +32,27 @@ struct Chip {
     /// The next write to an Sn_DPORT fails (a bus error), once.
     fail_dport_once: bool,
     /// Per socket: a SEND issued and not ended yet (no SEND_OK or TIMEOUT set by it), and the
-    /// SENDs issued while one was (the chip takes one SEND at a time per socket).
+    /// SENDs issued while one was. The firmware's rule is one SEND at a time per socket (the
+    /// documented flow, HIS 40); what the chip does with a second is not known (gate 71 N1).
     under_way: [bool; 8],
     send_while_sending: [u32; 8],
+    /// The chip never takes a command: Sn_CR keeps it.
+    cr_stuck: bool,
+    /// Sn_RX_RSR rises by one after every read of it: two reads never agree.
+    rsr_moving: bool,
+    /// SPI transactions so far.
+    transactions: u32,
+    /// The next write to an Sn_TX_WR fails (a bus error), once.
+    fail_txwr_once: bool,
+    /// A held SEND (hold_sendok) ends with SEND_OK at this many reads of its Sn_IR; 0: never.
+    end_after_ir_reads: u32,
+    /// The next read of an Sn_CR fails (a bus error), once.
+    fail_cr_read_once: bool,
 }
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8] };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, rsr_moving: false, transactions: 0, fail_txwr_once: false, end_after_ir_reads: 0, fail_cr_read_once: false };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -101,7 +114,7 @@ impl Chip {
             }
             _ => {}
         }
-        self.sreg[n][0x01] = 0;
+        self.sreg[n][0x01] = if self.cr_stuck { cmd } else { 0 };
     }
 }
 
@@ -123,6 +136,7 @@ impl SpiDevice for Dev {
         let write = h[2] & 0x04 != 0;
         assert_eq!(h[2] & 0x03, 0, "variable data length mode");
         let c = &mut self.0;
+        c.transactions += 1;
         if block % 4 == 1 {
             let n = (block / 4) as usize;
             match (write, addr) {
@@ -134,6 +148,23 @@ impl SpiDevice for Dev {
                     }
                 }
                 (false, 0x20) => c.fsr_reads[n] += 1,
+                (false, 0x01) => {
+                    if core::mem::take(&mut c.fail_cr_read_once) {
+                        return Err(E);
+                    }
+                }
+                (true, 0x24) => {
+                    if core::mem::take(&mut c.fail_txwr_once) {
+                        return Err(E);
+                    }
+                }
+                (false, 0x02) if c.under_way[n] && c.end_after_ir_reads > 0 => {
+                    c.end_after_ir_reads -= 1;
+                    if c.end_after_ir_reads == 0 {
+                        c.sreg[n][0x02] |= 0x10;
+                        c.under_way[n] = false;
+                    }
+                }
                 _ => {}
             }
         }
@@ -180,6 +211,11 @@ impl SpiDevice for Dev {
                 }
                 _ => panic!("unexpected operation"),
             }
+        }
+        if c.rsr_moving && !write && block % 4 == 1 && addr == 0x26 {
+            let n = (block / 4) as usize;
+            let rsr = u16::from_be_bytes([c.sreg[n][0x26], c.sreg[n][0x27]]).wrapping_add(1);
+            c.sreg[n][0x26..0x28].copy_from_slice(&rsr.to_be_bytes());
         }
         Ok(())
     }
@@ -290,35 +326,59 @@ fn a_send_behind_a_deferred_one_waits_for_its_send_to_end_and_is_dropped_if_it_h
     // socket asked whether a SEND was under way before the deferred one's SEND was issued, so it
     // never waited, and its own SEND went to the chip while the first's was still going.
     // The chip does not end a SEND (an ARP under way).
-    let held = || {
+    // The chip does not end a SEND within one send's wait (an ARP under way): it ends the
+    // first at its 150th status read, past the second send's 100.
+    let held = |end_after_ir_reads| {
         let mut chip = Chip::new();
         chip.hold_sendok = true;
+        chip.end_after_ir_reads = end_after_ir_reads;
         Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false })
     };
-    let mut c = held();
+    let mut c = held(150);
     c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 1444]).unwrap();
     // The first's data still going out: the second completes it (SEND issued, not ended),
     // waits for it, and is dropped, counted, not sent.
     assert!(matches!(c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2; 1444]), Err(Error::Busy)));
     assert_eq!((c.sends[5], c.dropped_busy[5]), (1, 1));
-    let mut l = c.release();
+    // The same driver: the third waits on, sees the first's SEND_OK, and goes out (fw-m2's T1).
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[4; 1444]).unwrap();
+    c.complete().unwrap();
+    assert_eq!((c.sends[5], c.dropped_busy[5]), (2, 1));
+    let l = c.release();
+    assert_eq!(l.dev.0.send_while_sending[5], 0, "no SEND met another under way");
     // No close straight after a SEND either (HIS 40): the deferred one counts as under way.
-    let mut c2 = held();
+    let mut c2 = held(0);
     c2.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3; 10]).unwrap();
     assert_eq!(c2.udp_close(5), Err(Error::SendUnderWay), "the deferred SEND is under way");
     assert!(!c2.send_done(5).unwrap());
-    let l2 = c2.release();
-    assert_eq!(l2.dev.0.send_while_sending[5], 0);
-    // The first ends: the next one goes out, and no SEND ever met another under way.
-    l.dev.0.hold_sendok = false;
-    l.dev.0.sreg[5][0x02] |= 0x10;
-    l.dev.0.under_way[5] = false;
-    let mut c = Ch394::new(l);
-    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[4; 1444]).unwrap();
-    c.complete().unwrap();
-    let l = c.release();
-    assert_eq!(l.dev.0.send_while_sending[5], 0);
+    assert_eq!(c2.release().dev.0.send_while_sending[5], 0);
     assert_eq!(l.dev.0.sent.iter().map(|s| s.3[0]).collect::<Vec<_>>(), vec![1, 4]);
+}
+
+#[test]
+fn a_deferred_datagram_whose_tx_wr_write_fails_is_lost_counted_and_the_send_behind_it_fails() {
+    // fw-m2's F1 on 223fd17d: the TX_WR or SEND write of a deferred datagram fails in complete()
+    // (here behind the next send's status check): the datagram is not sent, counts in lost and
+    // failed_deferred (the DDC0 path counts it as its own), and the next send returns the error
+    // instead of going ahead as if all were well.
+    let mut chip = Chip::new();
+    chip.fail_txwr_once = true;
+    let mut c = Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false });
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 100]).unwrap();
+    assert!(matches!(c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2; 100]), Err(Error::Spi(_))));
+    assert_eq!((c.lost[5], c.failed_deferred[5], c.sends[5], c.dropped_busy[5]), (1, 1, 0, 0));
+    // The plain send too returns it, and nothing is under way after it: the next one goes.
+    let mut chip = Chip::new();
+    chip.fail_txwr_once = true;
+    let mut c2 = Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false });
+    c2.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 100]).unwrap();
+    assert!(matches!(c2.udp_send(5, [10, 0, 0, 1], 1035, &[2; 100]), Err(Error::Spi(_))));
+    assert_eq!((c2.lost[5], c2.failed_deferred[5], c2.sends[5]), (1, 1, 0));
+    // The device works again: the next datagram goes out whole, the lost one never.
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3; 100]).unwrap();
+    c.complete().unwrap();
+    assert_eq!(c.sends[5], 1);
+    assert_eq!(c.release().dev.0.sent, vec![(5, [10, 0, 0, 1], 1035, vec![3; 100])]);
 }
 
 #[test]
@@ -544,6 +604,121 @@ fn no_close_or_reopen_before_a_send_ends_a_timeout_is_lost_and_a_reset_counts_th
     c.udp_send(7, [10, 0, 0, 1], 5000, &[5]).unwrap();
     assert_eq!(c.udp_send(7, [10, 0, 0, 1], 5000, &[6]), Err(Error::Busy));
     assert_eq!(c.sends[7], 1);
+}
+
+#[test]
+fn a_send_whose_command_register_does_not_clear_is_under_way_not_lost_fw_m2_h1() {
+    // fw-m2's H1 on b8425c86: a SEND whose Sn_CR stays set past poll_limit (an ARP may hold it)
+    // is under way: no SEND or CLOSE follows it on the socket, and it ends by SEND_OK, TIMEOUT
+    // or the soft reset, which counts it lost.
+    let mut chip = Chip::new();
+    chip.hold_sendok = true;
+    chip.cr_stuck = true;
+    let mut c = Ch394::new(Dev(chip));
+    c.poll_limit = 200;
+    c.udp_send(2, [10, 0, 0, 1], 4000, &[1]).unwrap();
+    assert_eq!((c.sends[2], c.lost[2]), (1, 0));
+    assert_eq!(c.udp_close(2), Err(Error::SendUnderWay));
+    assert!(matches!(c.udp_send(2, [10, 0, 0, 1], 4000, &[2]), Err(Error::Busy)));
+    assert_eq!(c.release().0.send_while_sending[2], 0);
+    // A deferred datagram's SEND the same way, and the soft reset counts it lost.
+    let mut chip = Chip::new();
+    chip.hold_sendok = true;
+    chip.cr_stuck = true;
+    let mut c = Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false });
+    c.poll_limit = 200;
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3; 100]).unwrap();
+    c.complete().unwrap();
+    assert_eq!((c.sends[5], c.lost[5], c.failed_deferred[5]), (1, 0, 0));
+    assert_eq!(c.udp_close(5), Err(Error::SendUnderWay));
+    assert!(!c.send_done(5).unwrap());
+    assert_eq!(c.soft_reset(), Ok(1));
+    assert_eq!(c.lost[5], 1);
+    assert_eq!(c.release().dev.0.send_while_sending[5], 0);
+    // fw-m2's N1 on f56be006: a failed read of Sn_CR after a good SEND write is under way too.
+    let mut chip = Chip::new();
+    chip.hold_sendok = true;
+    chip.fail_cr_read_once = true;
+    let mut c = Ch394::new(Dev(chip));
+    c.udp_send(3, [10, 0, 0, 1], 4000, &[1]).unwrap();
+    assert!(c.send_pending(3));
+    assert_eq!((c.sends[3], c.lost[3]), (1, 0));
+    assert_eq!(c.udp_close(3), Err(Error::SendUnderWay));
+}
+
+#[test]
+fn a_timeout_counts_in_timeouts_and_accepted_lost_whoever_reads_it_fw_m2_t1() {
+    // fw-m2's T1 on a9384502: the net loop's send watch (send_done) may read the TIMEOUT before
+    // the next send does; the loss counts the same way either way.
+    let mut chip = Chip::new();
+    chip.timeout_send = true;
+    let mut c = Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false });
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 100]).unwrap();
+    // The watch reads first: the TIMEOUT is consumed there.
+    assert_eq!(c.send_done(5), Err(Error::SendTimeout));
+    assert_eq!((c.timeouts[5], c.lost[5], c.accepted_lost(5)), (1, 1, 1));
+    // The next send no longer sees it: Ok, and nothing is counted twice.
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[2; 100]).unwrap();
+    assert_eq!(c.accepted_lost(5), 1);
+    // The send behind reads it: Err(SendTimeout) for an earlier datagram, its own sent.
+    assert_eq!(c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[3; 100]), Err(Error::SendTimeout));
+    assert_eq!((c.timeouts[5], c.accepted_lost(5)), (2, 2));
+    c.complete().unwrap();
+    assert_eq!(c.sends[5], 3, "every datagram's SEND issued");
+    // A failed transfer adds to the same count.
+    let mut c = Ch394::new(Lazy { dev: Dev(Chip::new()), open: None, started: 0, fail: true });
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[4; 100]).unwrap();
+    c.complete().unwrap();
+    assert_eq!((c.failed_deferred[5], c.timeouts[5], c.accepted_lost(5)), (1, 0, 1));
+}
+
+#[test]
+fn a_flood_on_a_socket_is_a_short_pause_and_a_bus_failure_a_long_one_fw_m2_h2() {
+    // fw-m2's H2 on b8425c86: a counter kept moving (short frames arriving) ends the read in
+    // Stuck, which pauses the net loop 1 ms, inside the DRDY ring; a bus failure pauses 100 ms.
+    let mut chip = Chip::new();
+    chip.rsr_moving = true;
+    let mut c = Ch394::new(Dev(chip));
+    c.poll_limit = 200;
+    let e = c.udp_recv(0, &mut [0u8; 64]).unwrap_err();
+    assert_eq!(e, Error::Stuck);
+    assert_eq!(e.recv_pause_ms(), g7250_ch394::RECV_STUCK_PAUSE_MS);
+    assert_eq!(g7250_ch394::RECV_STUCK_PAUSE_MS, 1);
+    assert_eq!(Error::Spi(E).recv_pause_ms(), g7250_ch394::RECV_FAULT_PAUSE_MS);
+    assert_eq!(g7250_ch394::RECV_FAULT_PAUSE_MS, 100);
+    // A deferred datagram's failed TX_WR write, completed before the read, is not the read's
+    // error: it is counted lost, and the read goes ahead.
+    let mut chip = Chip::new();
+    chip.fail_txwr_once = true;
+    let mut c = Ch394::new(Lazy { dev: Dev(chip), open: None, started: 0, fail: false });
+    c.udp_send_deferred(5, [10, 0, 0, 1], 1035, &[1; 100]).unwrap();
+    assert!(c.complete().is_err());
+    assert_eq!((c.lost[5], c.failed_deferred[5]), (1, 1));
+    assert_eq!(c.udp_recv(0, &mut [0u8; 64]), Ok(None));
+}
+
+#[test]
+fn polling_loops_end_in_stuck_after_exactly_poll_limit_reads_the_net_task_bound() {
+    // The net task sets poll_limit to g7250_radio::ddc::CHIP_POLL_LIMIT (200 reads, about 2 ms):
+    // a command the chip never takes, or a counter that never reads the same twice, ends in
+    // Stuck after that many reads, not the default 100000 (about 1 s against the 2 s watchdog).
+    let mut c = chip();
+    c.udp_open(2, 1026).unwrap();
+    let mut d = c.release().0;
+    d.cr_stuck = true;
+    let t0 = d.transactions;
+    let mut c = Ch394::new(Dev(d));
+    c.poll_limit = 200;
+    assert_eq!(c.udp_close(2), Err(Error::Stuck));
+    let mut d = c.release().0;
+    assert_eq!(d.transactions - t0, 1 + 200, "the CLOSE write, then 200 reads of Sn_CR");
+    d.cr_stuck = false;
+    d.rsr_moving = true;
+    let t0 = d.transactions;
+    let mut c = Ch394::new(Dev(d));
+    c.poll_limit = 200;
+    assert!(matches!(c.udp_recv(2, &mut [0u8; 64]), Err(Error::Stuck)));
+    assert_eq!(c.release().0.transactions - t0, 1 + 200, "a first read, then 200 more that never agree");
 }
 
 #[test]

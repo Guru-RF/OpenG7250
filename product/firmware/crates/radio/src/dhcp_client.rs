@@ -127,6 +127,34 @@ impl TakeGate {
     }
 }
 
+/// The bound of [`SEND_END_MS`] on every socket's SEND, not only socket 7's ([HIS] HIS 40,
+/// his/next `8de5214c`, F2-Q6: a SEND that ends neither by SEND_OK nor by TIMEOUT within the
+/// firmware's bound means a software reset of the chip; the MUST is per SEND). Without it a SEND
+/// on socket 5 that never ends left every later DDC0 packet dropped as Busy for the rest of the
+/// session (fw-m2's B1 on f56be006). One [`TakeGate`] a socket, fed once per net-loop pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SendWatch {
+    gates: [TakeGate; 8],
+}
+
+impl SendWatch {
+    /// One pass. `under_way[n]`: socket `n`'s last SEND has not ended (`Ch394::send_done` false);
+    /// `seqs`: `Ch394::sends`. Returns the lowest socket whose SEND has been under way for
+    /// [`SEND_END_MS`]: the board resets the chip, and every socket's watch starts again.
+    pub fn pass(&mut self, under_way: [bool; 8], seqs: [u32; 8], now: u64) -> Option<u8> {
+        let mut stuck = None;
+        for (n, g) in self.gates.iter_mut().enumerate() {
+            if g.may_take(under_way[n], seqs[n], now) == Take::ChipStuck && stuck.is_none() {
+                stuck = Some(n as u8);
+            }
+        }
+        if stuck.is_some() {
+            *self = Self::default();
+        }
+        stuck
+    }
+}
+
 /// What the board must do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

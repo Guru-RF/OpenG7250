@@ -591,7 +591,7 @@ impl P2 {
                 // A deferred DDC0 send of the ended session that failed is its loss: counted
                 // before the end clears byte 30 bit [0] (fw-m2's N1 on 85e3b57f).
                 let _ = chip.complete();
-                self.ddc0.failed_sends(chip.failed_deferred[S1035 as usize]);
+                self.ddc0.failed_sends(chip.accepted_lost(S1035), chip.sends[S1035 as usize]);
             }
             // DDC0: the partial packet at every end, the 1035 counter as B2.7 says.
             self.ddc0.session_event(e);
@@ -1176,16 +1176,18 @@ impl P2 {
         let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
         let owner = self.session.owner();
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };
-        // Packets accepted as sent whose data then failed to reach the chip: lost, with their
-        // numbers (B11.7; Ddc0::failed_sends).
-        self.ddc0.failed_sends(chip.failed_deferred[S1035 as usize]);
+        // Packets accepted as sent whose data then failed to reach the chip, or whose SEND
+        // ended by TIMEOUT: lost, with their numbers (B11.7; Ddc0::failed_sends).
+        self.ddc0.failed_sends(chip.accepted_lost(S1035), chip.sends[S1035 as usize]);
         // The loss result stays in Ddc0 for the next status packet (Ddc0::take_overrun).
         // SAFETY: the tick is the ring's only consumer.
         let _ = unsafe {
             self.ddc0.pass(&mut board, &crate::rx::RING, &cal, want, rf_safe, |p| {
                 // The packet's data goes to the chip by DMA while the next one is packed; its
                 // SEND follows at the next access to the chip (Ch394::udp_send_deferred).
-                owner.is_some_and(|o| chip.udp_send_deferred(S1035, o.0, o.1, p).is_ok())
+                // Err(SendTimeout) reports an earlier packet's TIMEOUT, counted through
+                // accepted_lost above whoever read it; this packet went (fw-m2's T1 on a9384502).
+                owner.is_some_and(|o| matches!(chip.udp_send_deferred(S1035, o.0, o.1, p), Ok(()) | Err(g7250_ch394::Error::SendTimeout)))
             })
         };
     }
