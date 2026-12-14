@@ -675,6 +675,11 @@ TIMEOUTS: dict[str, int] = {
     "T-A1-36": 900, "T-A1-41": 300, "T-A1-49": 300, "T-A1-51": 300,
     "T-A1-37": 900,  # time.advance 610 s (+ 120 s), a set and an update begin, a power cycle
     "T-A3-15": 180,  # a watchdog reset reached in up to 40 s, the 10 s hold-off, a power cycle
+    # emu's ek32 (5a33f2a7-emu-keys): these too ended at the default 30 s of emulated time
+    "T-A1-29": 240,  # a RESTART and a FACTORY_RESET while keyed, each reached again in up to 40 s (17 s more after
+                     # the factory reset, 0069), the arm and the full-power key before each
+    "T-A3-76": 300,  # 1000 retunes, each 2 ms unkeyed and 100 ms keyed: about 102 s, the TX path and rf.log around it
+    "T-A3-79": 240,  # two DAC-failure cases, each ended by a RESTART reached in up to 40 s, the TX path first
 }
 
 

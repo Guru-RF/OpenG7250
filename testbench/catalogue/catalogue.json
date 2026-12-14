@@ -603,7 +603,8 @@
    "tx_part": true,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
-   ]
+   ],
+   "timeout_s": 240
   },
   {
    "id": "T-A1-30",
@@ -4742,7 +4743,8 @@
    "tx_part": false,
    "notes": [
     "was T-A3-E08 (Annex X3, accepted 5 Dec); the halves that need the TX path are named parts (M4)"
-   ]
+   ],
+   "timeout_s": 300
   },
   {
    "id": "T-A3-77",
@@ -4811,7 +4813,8 @@
    "tx_part": true,
    "notes": [
     "pa_dac.fail as agreed with emu (8 Dec): MODF at the drive word, when key | next; built after the count"
-   ]
+   ],
+   "timeout_s": 240
   },
   {
    "id": "T-A3-80",

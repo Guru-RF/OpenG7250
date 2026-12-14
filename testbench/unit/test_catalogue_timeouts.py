@@ -74,5 +74,17 @@ class EmulatorTargets(unittest.TestCase):
         self.assertIn("emulator", r["also"])
 
 
+class Ek32Timeouts(unittest.TestCase):
+    """openg7250, 14 Dec (emu's ek32 on 5a33f2a7-emu-keys): T-A1-29, T-A3-76 and T-A3-79 ended in 'timeout: 30.0 s
+    emulated', the runner's default; their bodies need more emulated time."""
+
+    def test_the_bodies_fit(self):
+        from testbench.t_emu_a3 import RETUNES
+        r = rows()
+        self.assertGreaterEqual(r["T-A1-29"].get("timeout_s", 30), 2 * 40 + 17 + 60)
+        self.assertGreaterEqual(r["T-A3-76"].get("timeout_s", 30), RETUNES * 0.102 + 120)
+        self.assertGreaterEqual(r["T-A3-79"].get("timeout_s", 30), 2 * 40 + 60)
+
+
 if __name__ == "__main__":
     unittest.main()
