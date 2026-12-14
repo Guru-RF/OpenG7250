@@ -156,13 +156,20 @@ def mgmt_cmd(e: dict) -> int | None:
     return int.from_bytes(head[12:14], "big") if len(head) >= 14 else None
 
 
+def flash_end(e: dict) -> int:
+    """The end of a flash.log entry (emu, 14 Dec: a program's t_us is the end of its first 32-byte word, t_last_us
+    that of its last; an erase's t_us its start, t_end_us its end; all on hw.trace's and net.log's clock)."""
+    return int(e.get("t_last_us") or e.get("t_end_us") or e.get("t_us", 0))
+
+
 def store_reply_vs_rf_gone(events: list[dict], flash: list[dict], net: list[dict], since_us: int,
                            tol_us: int) -> list[tuple[str, bool | None, str]]:
     """A SET_CONFIG that drops the arm (spec 17aa837f: A1.6 C-1, A1.9, B2.3 "Flash work"; T-A1-30): unkey and
     disarm, RF gone, the store write, the reply. (name, ok, detail) for: the first flash program or erase from
     since_us on (flash.log) not before RF gone, which the bias at 0 in hw.trace marks (as addr_vs_rf_off, tol_us +
     ORDER_US in the image's favour); the reply (the first send net.log shows from the management port, 7251, from
-    since_us on whose head names SET_CONFIG: not the challenge's) not before RF gone, and not before the store write starts; no store write after the reply. ok None:
+    since_us on whose head names SET_CONFIG: not the challenge's) not before RF gone, and not before the store write
+    starts; no store write ending after the reply (flash_end). ok None:
     no store write or no reply seen (the caller fails it)."""
     from .mgmt import CMD
     from .p2 import PORT_MGMT
@@ -188,11 +195,11 @@ def store_reply_vs_rf_gone(events: list[dict], flash: list[dict], net: list[dict
     out.append(("the reply not before RF gone (net.log against hw.trace)", lo is not None and reply >= lo,
                 f"reply sent at {reply} us; {rf}"))
     if w:
-        after = [e["t_us"] for e in w if e["t_us"] > reply]
+        after = [flash_end(e) for e in w if flash_end(e) > reply]
         out.append(("the store write, then the reply (B2.3: the reply after the flash work)",
                     w[0]["t_us"] <= reply and not after,
-                    f"store writes {w[0]['t_us']} to {w[-1]['t_us']} us ({len(w)}), reply at {reply} us"
-                    + (f"; {len(after)} after the reply" if after else "")))
+                    f"store writes {w[0]['t_us']} to {max(flash_end(e) for e in w)} us ({len(w)}), reply at {reply} us"
+                    + (f"; {len(after)} ending after the reply" if after else "")))
     return out
 
 

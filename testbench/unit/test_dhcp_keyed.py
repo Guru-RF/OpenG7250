@@ -287,7 +287,18 @@ class StoreReply(unittest.TestCase):
         r = self.judged([fl(41_000), fl(50_000)], [mg(45_000)])
         ok, d = r["the store write, then the reply (B2.3: the reply after the flash work)"]
         self.assertFalse(ok)
-        self.assertIn("1 after the reply", d)
+        self.assertIn("1 ending after the reply", d)
+
+    def test_a_program_still_running_at_the_reply_fails(self):
+        # emu: a program's t_us is the end of its first word, t_last_us of its last
+        r = self.judged([dict(fl(41_000), t_last_us=46_000)], [mg(45_000)])
+        self.assertFalse(r["the store write, then the reply (B2.3: the reply after the flash work)"][0])
+        r = self.judged([dict(fl(41_000), t_last_us=44_000), dict(fl(42_000, "erase"), t_end_us=44_500)], [mg(45_000)])
+        self.assertEqual(self.oks(r), [True, True, True], r)
+
+    def test_flash_end(self):
+        self.assertEqual([D.flash_end(e) for e in (fl(5), dict(fl(5), t_last_us=9), dict(fl(5, "erase"), t_end_us=7))],
+                         [5, 9, 7])
 
     def test_within_the_margin_passes(self):
         # the store write 4 ms before the bias at 0 (between RF gone and the bias at 0, ek23: 2.1 ms)
