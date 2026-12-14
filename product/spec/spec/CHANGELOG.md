@@ -7,6 +7,8 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- 0139 alternative (d): the SPI clock is "about 17 MHz, P-NET-1", as the HIS gives it (seen in
+  use) and as 0140 says (gate review 94 N1) (2026-12-14).
 - A1.6 C-1, A1.9, B2.3 "Flash work", A3.9a item 1a, T-A1-30: a `SET_CONFIG` that drops the arm
   unkeys and disarms, waits for RF gone (bounded as A3.9a item 1a), stores, then replies; the
   reply waits for RF gone, as B2.3 lets no flash work start before the unkey sequence ends and
