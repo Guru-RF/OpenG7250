@@ -471,6 +471,14 @@ impl KeyPath {
         self.source
     }
 
+    /// Keyed, or a key under way: the relays settling for it (A3.9a item 3) or the board's key
+    /// sequence running over passes (A3.9a item 4). "While transmitting" of B9.4's status rate
+    /// counts from the key, so its first packet comes within 2 ms of it (0139 point 3; emu ek26
+    /// on 7b0495ca: none for 16.7 ms of the key sequence).
+    pub fn keyed_or_keying(&self) -> bool {
+        self.source.or(self.relay_wait).or(self.key_wait).is_some()
+    }
+
     pub fn duc(&self) -> &DucSettings {
         &self.duc
     }
@@ -1795,6 +1803,31 @@ mod tests {
         // The release unkeys as for any key.
         k.on_high_priority(ptt(false), 8, &mut tx, &ctx(), &mut rf);
         assert_eq!(rf.log, ["key", "key", "key", "unkey"]);
+    }
+
+    #[test]
+    fn the_status_rate_counts_a_key_under_way_as_transmitting_from_the_key_b9_4_emu_ek26() {
+        // emu ek26 on 7b0495ca (T-B9-01): no status packet for 16.7 ms of the key sequence, the
+        // 1 ms rate started only at the keyed TX_STATE; 0139 point 3 counts from the key.
+        let (mut tx, mut k, mut rf) = path();
+        assert!(!k.keyed_or_keying(), "unkeyed: the 50 ms rate");
+        rf.pending = 2;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none() && k.keyed_or_keying(), "the key sequence under way: transmitting");
+        k.poll_relays(2, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none() && k.keyed_or_keying(), "still under way");
+        k.poll_relays(4, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_some() && k.keyed_or_keying(), "keyed");
+        k.on_high_priority(ptt(false), 8, &mut tx, &ctx(), &mut rf);
+        assert!(!k.keyed_or_keying(), "unkeyed again");
+        // A key given up while under way (released): no longer transmitting.
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 5;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed_or_keying());
+        k.on_high_priority(ptt(false), 2, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(4, &mut tx, &ctx(), &mut rf);
+        assert!(!k.keyed_or_keying(), "given up");
     }
 
     #[test]

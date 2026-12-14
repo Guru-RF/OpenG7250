@@ -736,7 +736,13 @@ impl P2 {
     /// `None` without an owner. Unkeyed too: the 2 ms tick alone let the 50 ms packet go up to 2 ms
     /// late (emu ek23 on b95e09d2: 51.013 ms against T-B9-01's 51.002 ms).
     pub fn status_due_us(&self) -> Option<u64> {
-        self.session.owner().is_some().then(|| self.status_clock.next_due_us(self.was_keyed))
+        self.session.owner().is_some().then(|| self.status_clock.next_due_us(self.transmitting()))
+    }
+
+    /// "While transmitting" for the status rate (B9.4): from the key, its relay settle and key
+    /// sequence included, to the unkey (0139 point 3; KeyPath::keyed_or_keying).
+    fn transmitting(&self) -> bool {
+        self.was_keyed || self.key.keyed_or_keying()
     }
 
     pub fn needs_tick(&self) -> bool {
@@ -1112,7 +1118,7 @@ impl P2 {
             // in v1.0, 0030; FPGA bus closed), so only the periods act. The clock runs in µs: the
             // net task wakes at its next due time while keyed (status_due_us), so the 1 ms holds.
             let now_us = embassy_time::Instant::now().as_micros();
-            if self.status_clock.due_us(now_us, self.was_keyed, [0, 0]) {
+            if self.status_clock.due_us(now_us, self.transmitting(), [0, 0]) {
                 // Table B9-1, built and tested in g7250_radio::telemetry::status_packet: byte 30
                 // bit [2] DUC underflow (B10.7) and bit [0] DDC0 data lost since the last status
                 // packet (B11.7); bytes 31-32 and 35-36 the DDC0 ring and DUC FIFO depths in
@@ -1139,7 +1145,7 @@ impl P2 {
     /// entries of session::P2_PASS (B9.4; T-B9-01: two DUC I&Q datagrams, about 1.5 ms over SPI,
     /// in one pass).
     pub fn status_keyed(&mut self, chip: &mut Chip) {
-        if self.was_keyed && self.status_due_us().is_some() {
+        if self.transmitting() && self.status_due_us().is_some() {
             self.status_pass(chip);
         }
     }
