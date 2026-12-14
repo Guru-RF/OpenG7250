@@ -958,17 +958,33 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &m
 /// session is over, so no P2 port needs reading.
 /// Every caller changes the address only after this returns (T-A1-35, emu ek22 on 1aa884f7: the
 /// new address 60 ms before RF was gone).
+/// While armed, the drop goes to the owner first, from the old address, as for a SET_CONFIG C-1
+/// change (A1.6: unkey and disarm, reply, RF gone, apply; A3.2: the `TX_ARM_STATE` push with the
+/// reason): `TX_ARM_STATE`, `TX_ARM_TOKEN` and `TX_STATE` in one packet, one still within B9.4's
+/// 1 ms of the last event packet 1 ms later. The session end clears the owner, so after it no
+/// push could go (emu ek23 on b95e09d2: in T-A1-35 no drop push before the new address).
 async fn address_change(chip: &mut Chip, p2: &mut crate::p2::P2) {
     let since = Instant::now().as_millis();
+    p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged, chip, since);
+    if p2.events_waiting() {
+        Timer::after_millis(1).await;
+        p2.flush_before_reply(chip, Instant::now().as_millis());
+    }
     p2.address_changed(chip, since);
+    if !rf_gone_wait(p2, since).await {
+        println!("net: address change after t_reset_wait with RF not gone");
+    }
+}
+
+/// The unkey at `since` run to RF gone (A3.9a item 1), at most `t_reset_wait` (item 1a): the key
+/// path's pass every ms (p2.rf_off_pass), which drives the unkey sequence and sends nothing.
+/// False if `t_reset_wait` ended it with RF not gone.
+async fn rf_gone_wait(p2: &mut crate::p2::P2, since: u64) -> bool {
     loop {
         let now = Instant::now().as_millis();
         let gone = crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some());
         if g7250_radio::mgmt::address_change_proceeds(since, now, gone) {
-            if !gone {
-                println!("net: address change after t_reset_wait with RF not gone");
-            }
-            return;
+            return gone;
         }
         Timer::after_millis(1).await;
         p2.rf_off_pass(Instant::now().as_millis());
@@ -1797,6 +1813,23 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // A request with effects writes flash, resets or starts an update: flash work,
                     // exempt from the 1027 bound (B2.3 "Flash work"; 0054).
                     let flash_work = !server.effects.is_empty();
+                    // A SET_CONFIG while armed (its disarm effect first in the list): unkey and drop
+                    // the arm, then the unkey sequence runs to RF gone before the store write, at most
+                    // t_reset_wait (A3.9a items 1, 1a): a sector erase stalls the processor, and with it
+                    // the sequence that takes the bias to 0 and releases SEND (B2.3 "Flash work": not
+                    // while keyed; emu ek23 on b95e09d2: T-A1-30's C-3 change held both 1.328 s).
+                    let disarm = match server.effects.first() {
+                        Some(g7250_radio::mgmt::Effect::DisarmForMaintenance) => Some(g7250_safety::tx::DropReason::Maintenance),
+                        Some(g7250_radio::mgmt::Effect::DisarmForAddressChange) => Some(g7250_safety::tx::DropReason::SessionChanged),
+                        _ => None,
+                    };
+                    if let Some(r) = disarm {
+                        let since = Instant::now().as_millis();
+                        p2.disarm_with(r, &mut chip, since);
+                        if !rf_gone_wait(p2, since).await {
+                            println!("net: store write after t_reset_wait with RF not gone");
+                        }
+                    }
                     for e in server.take_effects() {
                         // No flash work while TX is armed or keyed (B2.3 "Flash work"; 0055): a
                         // SET_CONFIG while armed, and a commanded reset (A1.9), unkey and drop the

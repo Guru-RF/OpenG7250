@@ -2523,13 +2523,29 @@ fn the_net_task_wakes_at_the_keyed_status_due_time_b9_4() {
 /// an_address_change_proceeds_only_once_rf_is_gone_or_at_t_reset_wait_a1_11a_t_a1_35). The DHCP
 /// step only hands a new address to its caller, which takes it after the wait.
 #[test]
+fn a_set_config_while_armed_runs_the_unkey_to_rf_gone_before_its_store_write_b2_3_emu_ek23() {
+    // emu ek23 on b95e09d2 (T-A1-30, C-3 change): the drop 0.135 ms after drive 0, then the bias
+    // at 0 and SEND released together 1.328 s later: the store write's erase stalled the unkey.
+    let net = board_code("app/src/net.rs");
+    let pre = "letdisarm=matchserver.effects.first(){Some(g7250_radio::mgmt::Effect::DisarmForMaintenance)=>Some(g7250_safety::tx::DropReason::Maintenance),Some(g7250_radio::mgmt::Effect::DisarmForAddressChange)=>Some(g7250_safety::tx::DropReason::SessionChanged),_=>None,};ifletSome(r)=disarm{letsince=Instant::now().as_millis();p2.disarm_with(r,&mutchip,since);if!rf_gone_wait(p2,since).await{";
+    let at = net.find(pre).expect("the disarm and the wait for RF gone");
+    let effects = net.find("foreinserver.take_effects(){").expect("the effects loop");
+    assert!(at < effects && !net[at..effects].contains("apply_stored"), "before any store write");
+    assert_eq!(net.matches("foreinserver.take_effects(){").count(), 1, "one effects loop");
+}
+
+#[test]
 fn every_address_change_waits_for_rf_gone_before_the_new_address_a1_11a_t_a1_35() {
     let net = board_code("app/src/net.rs");
     assert_eq!(net.matches("p2.address_changed(").count(), 1, "the session end of an address change only in address_change");
     let wait = fn_body(&net, "asyncfnaddress_change(chip:&mutChip,p2:&mutcrate::p2::P2){");
-    assert!(wait.starts_with("{letsince=Instant::now().as_millis();p2.address_changed(chip,since);loop{"), "the session ends first, then the wait");
-    assert!(wait.contains("ifg7250_radio::mgmt::address_change_proceeds(since,now,gone){"), "RF gone or t_reset_wait");
-    assert!(wait.contains("Timer::after_millis(1).await;p2.rf_off_pass(Instant::now().as_millis());"), "the key path's pass runs the unkey sequence meanwhile");
+    assert!(
+        wait.starts_with("{letsince=Instant::now().as_millis();p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged,chip,since);ifp2.events_waiting(){Timer::after_millis(1).await;p2.flush_before_reply(chip,Instant::now().as_millis());}p2.address_changed(chip,since);if!rf_gone_wait(p2,since).await{"),
+        "the drop pushed to the owner from the old address, then the session end, then the wait (emu ek23)"
+    );
+    let rf = fn_body(&net, "asyncfnrf_gone_wait(p2:&mutcrate::p2::P2,since:u64)->bool{");
+    assert!(rf.contains("ifg7250_radio::mgmt::address_change_proceeds(since,now,gone){returngone;}"), "RF gone or t_reset_wait");
+    assert!(rf.contains("Timer::after_millis(1).await;p2.rf_off_pass(Instant::now().as_millis());"), "the key path's pass runs the unkey sequence meanwhile");
     let p2 = board_code("app/src/p2.rs");
     let pass = fn_body(&p2, "pubfnrf_off_pass(&mutself,now:u64){");
     assert!(pass.contains("self.key.tick(") && pass.contains("self.key.poll_relays(") && pass.contains("crate::telemetry::limits_step("), "the unkey poll, the relays, the readings");
