@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "67987e5e",
-  "sha256_of_inputs": "4868276cf49d1af27d55bbd611cd6a9c9978350549ae0612e4b4075f896ce669"
+  "commit": "c94c1bc4",
+  "sha256_of_inputs": "a2e852d3b73f5980758360e7d1f01501545b9013c524fd54f95661db777b0603"
  },
  "his": {
   "commit": "069ea0b"
@@ -6787,11 +6787,12 @@
    "id": "T-B6-21",
    "origin": "spec",
    "part": "A-B",
-   "title": "Before M2, a wideband enable sends nothing; from M2, ADC0 wideband gives 8 packets of 1028 bytes every 50 ms, with sequence numbers 0–7 in every frame (B6.10, B11.2).",
+   "title": "Before M2, a wideband enable sends nothing; from M2, ADC0 wideband gives 8 packets of 1028 bytes every 50 ms, with sequence numbers 0–7 in every frame (B6.10, B11.2). The frame period is judged by B6.10's tolerance on the wire, at sequence number 0: any 20 frame gaps 1 s ± 2 %, every frame gap at most 55 ms, the packets of a frame in order and all before the next frame's first, the first frame within 55 ms of the enable; a gap that spans a drop under B11.7 is not judged (0140).",
    "reqs": [
     "B6",
     "B6.10",
-    "B11.2"
+    "B11.2",
+    "B11.7"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -7614,22 +7615,25 @@
    "id": "T-B9-05",
    "origin": "spec",
    "part": "A-B",
-   "title": "Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s (B9.5).",
+   "title": "Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s (B9.5). Both are judged by B9.4's tolerance on the wire: fast registers over any 100 keyed gaps 1 s ± 2 %, every gap at most 15 ms, the first within 15 ms of the key; the snapshot over any 10 gaps 10 s ± 2 %, every gap at most 1.005 s; event and on-change pushes not counted; no window spanning a key or unkey judged for the mean (0140).",
    "reqs": [
     "B9",
-    "B9.5"
+    "B9.5",
+    "B9.4"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [
     "P-SEN-1"
    ],
-   "tx_part": false,
-   "notes": []
+   "tx_part": true,
+   "notes": [],
+   "timeout_s": 120
   },
   {
    "id": "T-B9-06",

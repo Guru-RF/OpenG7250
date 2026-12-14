@@ -288,7 +288,8 @@ OVERRIDES: dict[str, dict] = {
     # B9
     "T-B9-01": {"tx_part": True, "notes": ["1 ms while transmitting: radio"]},
     "T-B9-03": {"target": "needs-radio", "also": [], "pending": ["P-SEN-1"]},
-    "T-B9-05": {"target": "needs-radio", "also": ["host"], "pending": ["P-SEN-1"]},
+    # 0140 (spec 86825544): judged on the wire, net.log on the emulator
+    "T-B9-05": {"target": "needs-radio", "also": ["host", "emulator"], "pending": ["P-SEN-1"]},
     # B10: whole group needs a transmission, except these
     **{t: TXR for t in [f"T-B10-{n:02d}" for n in range(1, 41)]},
     "T-B10-01": {"target": "emulator", "also": ["host"], "tx_part": False,
@@ -637,6 +638,7 @@ RFLOG_ALSO = {"T-A1-29", "T-A3-13", "T-B10-13", "T-B10-39", "T-B10-40", "T-B11-1
 # Tests that need more than the 30 s default (radio time; the emulator runner enforces it in
 # emulated time with a wall cap of 30 x timeout_s + 120 s).
 TIMEOUTS: dict[str, int] = {
+    "T-B9-05": 120,  # 0140: 11.2 s of snapshots (10 gaps at 1 s), an arm, 1.25 s keyed; emulated time
     # two time.advance of 61 s (0121's 60 s Set IP spacing + 1), three moves of up to 10 s (MOVE_S), a RESTART's move
     # and reach of up to 40 s each, the burst and the session: 247 s, with margin (count of 13fca427: 30 s cut it)
     "T-B3-36": 300,

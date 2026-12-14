@@ -214,6 +214,12 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0140 accepted by ON8ST on 2026-12-14 (proposal (a)).
+- 0140 (accepted 2026-12-14): the fast-register, snapshot and wideband frame periods get 0139's
+  tolerance on the wire: a mean ± 2 % over a window and a cap per gap of 15 ms (fast registers,
+  keyed), 1.005 s (snapshot) and 55 ms (wideband, at sequence number 0, packets in order, no
+  bound inside a frame); a drop under B11.7 is a counted loss; event pushes out of scope (B9.4,
+  B6.10; T-B9-05, T-B6-21).
 - 0139 accepted by ON8ST on 2026-12-13 (proposal (a)).
 - 0139 (accepted 2026-12-13): the High Priority status period gets a tolerance on the wire: a
   mean over 100 keyed (100 ms ± 1 %) and 20 unkeyed (1 s ± 2 %) periodic gaps, a cap per gap of

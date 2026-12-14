@@ -42,19 +42,27 @@ FIRST_AFTER_KEY_US = 2_000  # the first status packet after the key within 2 ms 
 HOST_SLACK_US = 10_000  # the model's host clock: a scheduler's delay at each receive (no net.log there)
 
 
-def judge_periodic(gaps: list[int], rule: tuple, slack_us: int = 0) -> tuple[bool, str, bool | None, str]:
-    """0139 (1) and (2) over consecutive periodic gaps (us): (every gap at most the cap, detail, every window of n
-    consecutive gaps summing to n periods within the tolerance (None: fewer than n gaps), detail). slack_us: the
-    clock's own uncertainty, added to the cap and to each window's bound (net.log's whole-us stamps, two ticks; the
-    model's host clock, HOST_SLACK_US)."""
+def judge_periodic(gaps: list[int], rule: tuple, slack_us: int = 0,
+                   excused=()) -> tuple[bool, str, bool | None, str]:
+    """0139 (1) and (2), and 0140's items 1 to 3, over consecutive periodic gaps (us): (every gap at most the cap,
+    detail, every window of n consecutive gaps summing to n periods within the tolerance (None: fewer than n gaps),
+    detail). slack_us: the clock's own uncertainty, added to the cap and to each window's bound (net.log's whole-us
+    stamps, two ticks; the model's host clock, HOST_SLACK_US). excused: indices of gaps that span a counted loss
+    (0140 item 4: a drop under B11.7, or a packet the host's socket lost that net.log shows sent): not judged
+    against the cap, and no window holding one judged for the mean."""
     period, n, tol, cap = rule
-    big = max(gaps, default=0)
-    cap_ok = bool(gaps) and big <= cap + slack_us
-    over = sum(g > period for g in gaps)
-    cap_d = f"{len(gaps)} gaps, largest {big / 1000:.3f} ms, {over} over the {period / 1000:g} ms period"
+    ex = set(excused)
+    judged = [g for i, g in enumerate(gaps) if i not in ex]
+    big = max(judged, default=0)
+    cap_ok = bool(judged) and big <= cap + slack_us
+    over = sum(g > period for g in judged)
+    cap_d = f"{len(gaps)} gaps, largest {big / 1000:.3f} ms, {over} over the {period / 1000:g} ms period" \
+        + (f"; {len(ex)} spanning a counted loss, not judged" if ex else "")
     if len(gaps) < n:
         return cap_ok, cap_d, None, f"{len(gaps)} gaps, fewer than {n}"
-    sums = [sum(gaps[i:i + n]) for i in range(len(gaps) - n + 1)]
+    sums = [sum(gaps[i:i + n]) for i in range(len(gaps) - n + 1) if not ex & set(range(i, i + n))]
+    if not sums:
+        return cap_ok, cap_d, None, f"no window of {n} gaps without a counted loss ({len(gaps)} gaps, {len(ex)} losses)"
     lo, hi = min(sums), max(sums)
     bound = round(n * period * tol) + slack_us
     mean_ok = n * period - bound <= lo and hi <= n * period + bound
@@ -62,16 +70,18 @@ def judge_periodic(gaps: list[int], rule: tuple, slack_us: int = 0) -> tuple[boo
                                     f"(want {n * period / 1000:g} ms +- {bound / 1000:g})")
 
 
-def judge_rates(ctx, label: str, gaps: list[int], rule: tuple, slack_us: int) -> None:
+def judge_rates(ctx, label: str, gaps: list[int], rule: tuple, slack_us: int, excused=(),
+                cite: tuple[str, str] = ("B9.4, 0139 (2)", "B9.4, 0139 (1)")) -> None:
+    """cite: where the cap and the mean come from, for the labels."""
     period, n, tol, cap = rule
-    cap_ok, cap_d, mean_ok, mean_d = judge_periodic(gaps, rule, slack_us)
-    ctx.check(f"{label}: every gap at most {cap / 1000:g} ms (B9.4, 0139 (2)"
+    cap_ok, cap_d, mean_ok, mean_d = judge_periodic(gaps, rule, slack_us, excused)
+    ctx.check(f"{label}: every gap at most {cap / 1000:g} ms ({cite[0]}"
               + (f"; + {slack_us / 1000:g} ms for the host clock" if slack_us >= 1000 else "") + ")", cap_ok, cap_d)
     if mean_ok is None:
-        ctx.part(f"{label}: the mean over {n} consecutive gaps (0139 (1)) not judged: {mean_d}")
+        ctx.part(f"{label}: the mean over {n} consecutive gaps ({cite[1]}) not judged: {mean_d}")
         ctx.no_pass = True
     else:
-        ctx.check(f"{label}: any {n} consecutive gaps sum to {n * period / 1000:g} ms +- {tol * 100:g} % (B9.4, 0139 (1))",
+        ctx.check(f"{label}: any {n} consecutive gaps sum to {n * period / 1000:g} ms +- {tol * 100:g} % ({cite[1]})",
                   mean_ok, mean_d)
 
 
@@ -93,18 +103,19 @@ class KeyMark:
             t_m = int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
             self.off_s = t_h - t_m / 1e6
 
-    def key_us(self) -> int | None:
+    def key_us(self, rf: bool = True) -> int | None:
+        """rf False: the key event itself (the image's latch of the key), never a later RF enable."""
         if not self.on:
             return None
         ev = (self.ctx.fixture("rf.log", action="read") or {}).get("events") or []
         k = next((e["t_us"] for e in ev if e.get("kind") == "key" and e.get("value") == 1), None)
-        if k is None:
-            return None
+        if k is None or not rf:
+            return k
         return next((e["t_us"] for e in ev if e.get("kind") == "rf" and e.get("value") == 1 and e["t_us"] >= k), k)
 
-    def key_s(self, logged: bool) -> float | None:
+    def key_s(self, logged: bool, rf: bool = True) -> float | None:
         """The key on the clock of the status times: net.log's (s) on the emulator, the host's on the model."""
-        k = self.key_us()
+        k = self.key_us(rf)
         if k is None:
             return None
         if (logged and not is_model(self.ctx.endpoint)) or Host.radio_clock:
@@ -397,3 +408,134 @@ def t_b9_06(ctx: Ctx):
         else:
             ctx.part(f"an absent sensor: every sensor with a register is present here (telemetry {tel:#x})")
         h.stop()
+
+
+# T-B9-05 (B9.4 with 0140, spec 86825544): (period us, gaps per mean window, mean tolerance, cap per gap us)
+FAST = (10_000, 100, 0.02, 15_000)  # item 1: fast registers while transmitting
+SNAPSHOT = (1_000_000, 10, 0.02, 1_005_000)  # item 2: the snapshot of all telemetry registers
+FIRST_FAST_US = 15_000  # item 1: the first fast-register packet after the key within 15 ms of it
+CITE_FAST = ("B9.4 (1), 0140 item 1", "B9.4 (1), 0140 item 1")
+CITE_SNAP = ("B9.4 (2), 0140 item 2", "B9.4 (2), 0140 item 2")
+SNAP_S = 11.2  # 11 snapshots and more at 1 s: one window of 10 gaps at least
+FAST_S = 1.25  # 101 fast packets and more at 10 ms: one window of 100 gaps at least
+TLM_SWR, TLM_PA_CURRENT, TLM_SUPPLY_CURRENT, TLM_PA_TEMP0 = 0x0306, 0x0304, 0x0305, 0x0300
+
+
+def tlm_sets(tel: int) -> tuple[set, set]:
+    """(the fast registers present, the registers every snapshot holds) from record telemetry (Table B8-2 group 3;
+    an absent sensor has no register, T-B9-06): fast TLM_SWR always, TLM_PA_CURRENT with bit 5, TLM_SUPPLY_CURRENT
+    with bit 4; the snapshot those, SENSOR_VALID and TLM_PA_TEMP sensor 0 with bit 2. A packet that carries every
+    present fast register is a fast-register packet (a snapshot one too); one that carries the snapshot set is a
+    snapshot: event pushes (TX_STATE, SENSOR_VALID alone) and on-change pushes of one register are neither, so are
+    not counted (0140 item 2)."""
+    fast = {TLM_SWR} | ({TLM_PA_CURRENT} if tel >> 5 & 1 else set()) | ({TLM_SUPPLY_CURRENT} if tel >> 4 & 1 else set())
+    return fast, fast | {SENSOR_VALID} | ({TLM_PA_TEMP0} if tel >> 2 & 1 else set())
+
+
+def reg_times(ctx, label: str, h: Host, got, logged: bool) -> tuple[list[tuple[float, set]], list[float]] | None:
+    """The register packets in got (recv tuples) as (time s, their addresses), and the send times (s) of register
+    packets net.log shows sent to the host in that span that the host did not receive (content unknown: a gap that
+    spans one is excused). Where net.log is offered (the emulator, the model) its send times (sends_in_order: the
+    head, 16 bytes, matched in order); elsewhere the receive times (the radio's host clock). None with a part where a
+    received packet is not in net.log."""
+    pk = [(t, d) for p, d, t in got if p == PORT_REG]
+    addrs = [{a for a, _ in parse_regs(d)} for _, d in pk]
+    if not logged:
+        return [(t, a) for (t, _), a in zip(pk, addrs)], []
+    from .t_a2 import netlog_read
+    ent = netlog_read(ctx)
+    us = sent_us(ent, PORT_REG, h.port, [d for _, d in pk])
+    if None in us:
+        ctx.part(f"{label}: {us.count(None)} of {len(us)} register packets not in net.log")
+        ctx.no_pass = True
+        return None
+    if not us:
+        return [], []
+    lo, hi, mine = min(us), max(us), set(us)
+    lost = [e["t_us"] / 1e6 for e in ent if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_REG
+            and str(e.get("peer", "")).endswith(f":{h.port}") and lo < e["t_us"] < hi and e["t_us"] not in mine]
+    return [(u / 1e6, a) for u, a in zip(us, addrs)], lost
+
+
+def picked(times: list[tuple[float, set]], want: set, lost: list[float]) -> tuple[list[float], list[int], set]:
+    """(the times of the packets that carry every register of want, their gaps in us, the indices of the gaps that
+    span a lost packet)."""
+    ts = [t for t, a in times if want <= a]
+    ex = {i for i in range(len(ts) - 1) if any(ts[i] < x < ts[i + 1] for x in lost)}
+    return ts, gaps_us(ts), ex
+
+
+def first_after(ctx, label: str, key: float | None, ts: list[float], bound_us: int, slack_us: int, cite: str):
+    """The first of ts at or after the key within bound_us of it; a part without a key time. Returns that first time
+    (None: not judged or none)."""
+    if key is None:
+        ctx.part(f"{label}: the first within {bound_us / 1000:g} ms of the key ({cite}) not judged: no rf.log key time")
+        ctx.no_pass = True
+        return None
+    first = next((t for t in ts if t >= key), None)
+    d = None if first is None else round((first - key) * 1e6)
+    ctx.check(f"{label}: the first after the key within {bound_us / 1000:g} ms of it ({cite}; the key: rf.log's key "
+              "event)", d is not None and d <= bound_us + slack_us,
+              ("none after the key" if d is None else f"{d / 1000:.3f} ms") + f"; key at {key:.6f} s, {len(ts)} packets")
+    return first
+
+
+@test("T-B9-05", whole=True)
+def t_b9_05(ctx: Ctx):
+    """Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s (B9.4,
+    B9.5; record tlm_rates 1000, 10, 1), judged by B9.4's tolerance (0140, spec 86825544) on the radio's clock
+    (net.log wherever offered, two 1 us stamp ticks on the emulator, + HOST_SLACK_US on the model; register packets
+    the host did not receive but net.log shows sent are counted losses) or the radio's receive times (+ HOST_SLACK_US;
+    the first fast packet a part there, no rf.log): unkeyed SNAP_S
+    of register pushes, the snapshots (tlm_sets) every gap at most 1.005 s and any 10 consecutive gaps summing to
+    10 s +- 2 %; keyed by PTT (TX unlocked; no drive, the bench's quiet DUC I&Q), the first fast-register packet
+    within 15 ms of the key (rf.log's key event), then every gap at most 15 ms and any 100 consecutive gaps summing to
+    1 s +- 2 %, the window from that first packet to before the bench's unkey. Event and on-change pushes are not
+    counted."""
+    from .t_emu_a3 import arm, tx_path, up
+    logged, model = clock(ctx)
+    if not logged and ctx.kind == "emulator":
+        raise Skip("needs net.log on the emulator (the radio's send times)")
+    # net.log wherever offered (the model too, as T-B9-01): rf.log's key is on its clock, not the host's
+    slack = STAMP_TICKS * STAMP_US if logged and not model else HOST_SLACK_US
+    with Host(ctx.net) as h:
+        unlocked = tx_path(ctx, h)
+        pairs = up(h, mode_class=1)
+        rec = need_record(ctx, h)
+        rates = rec.get(0xBC, 0)
+        ctx.eq("record tlm_rates: snapshot 1000 ms, fast 10 ms", (rates >> 16, rates >> 8 & 0xFF), (1000, 10))
+        fast, snap = tlm_sets(rec.get(TELEMETRY, 0))
+        got = h.recv_alive(SNAP_S, PORT_REG)
+        r = reg_times(ctx, "unkeyed snapshots", h, got, logged)
+        if r is not None:
+            ts, gaps, ex = picked(r[0], snap, r[1])
+            ctx.check(f"unkeyed: snapshots (registers {sorted(hex(a) for a in snap)}) in {SNAP_S:g} s", len(ts) >= 2,
+                      f"{len(ts)} of {len(r[0])} register packets")
+            judge_rates(ctx, "unkeyed snapshot", gaps, SNAPSHOT, slack, ex, CITE_SNAP)
+        if unlocked:
+            st = arm(ctx, h, pairs)
+            if ctx.check("armed (TX unlocked)", st is not None and st[0] == 1, f"{st}"):
+                mark = KeyMark(ctx)
+                h.keepalive(**dict(h.hp_kw, ptt=True))
+                got = h.recv_alive(FAST_S, PORT_REG)  # one window: no read in between takes register packets
+                keyed = value(h.write([(TX_STATE, 0)]), TX_STATE)
+                h.keepalive(**dict(h.hp_kw, ptt=False))
+                h.recv(0.05)
+                if ctx.check("keyed by PTT through the window", keyed is not None and keyed & 1 == 1,
+                             f"TX_STATE {keyed}"):
+                    keyed_fast(ctx, h, got, logged, mark.key_s(logged, rf=False) if logged else None, fast, slack)
+        else:
+            ctx.part("fast registers every 10 ms while transmitting: needs a key, TX locked here (record tx bit 4 = 0)")
+        h.stop()
+
+
+def keyed_fast(ctx, h: Host, got, logged: bool, key: float | None, fast: set, slack: int) -> None:
+    label = f"keyed (PTT): fast registers ({sorted(hex(a) for a in fast)})"
+    r = reg_times(ctx, label, h, got, logged)
+    if r is None:
+        return
+    ts, _, _ = picked(r[0], fast, r[1])
+    first = first_after(ctx, label, key, ts, FIRST_FAST_US, slack, "B9.4 (1), 0140 item 1")
+    win = [(t, a) for t, a in r[0] if first is None or t >= first]
+    _, gaps, ex = picked(win, fast, r[1])
+    judge_rates(ctx, label, gaps, FAST, slack, ex, CITE_FAST)

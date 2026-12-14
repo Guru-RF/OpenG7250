@@ -178,6 +178,66 @@ class KeyMarkRfLog(unittest.TestCase):
         self.assertIsNone(t_b9.KeyMark(ctx).key_s(True))
 
 
+class Tolerance0140(unittest.TestCase):
+    """T-B9-05 by B9.4 with 0140 (spec 86825544): fast registers keyed any 100 gaps 1 s +- 2 %, every gap at most
+    15 ms, the first within 15 ms of the key; the snapshot any 10 gaps 10 s +- 2 %, every gap at most 1.005 s; event
+    and on-change pushes not counted; a gap over a counted loss not judged."""
+
+    def test_rules(self):
+        self.assertEqual((t_b9.FAST, t_b9.SNAPSHOT, t_b9.FIRST_FAST_US),
+                         ((10_000, 100, 0.02, 15_000), (1_000_000, 10, 0.02, 1_005_000), 15_000))
+
+    def test_fast_jitter_passes_and_a_drift_fails(self):
+        ts = [k * 10_000 + (3_000 if k % 3 else 0) for k in range(130)]
+        self.assertEqual(t_b9.judge_periodic([b - a for a, b in zip(ts, ts[1:])], t_b9.FAST, 2)[::2], (True, True))
+        self.assertEqual(t_b9.judge_periodic([10_250] * 120, t_b9.FAST, 2)[::2], (True, False))  # 1.025 s per 100
+
+    def test_fast_gap_over_15_ms_fails(self):
+        self.assertFalse(t_b9.judge_periodic([10_000] * 100 + [15_003], t_b9.FAST, 2)[0])
+
+    def test_snapshot_cap_and_mean(self):
+        self.assertEqual(t_b9.judge_periodic([1_005_000, 995_000] * 6, t_b9.SNAPSHOT, 2)[::2], (True, True))
+        self.assertFalse(t_b9.judge_periodic([1_000_000] * 10 + [1_005_100], t_b9.SNAPSHOT, 2)[0])
+        self.assertIsNone(t_b9.judge_periodic([1_000_000] * 9, t_b9.SNAPSHOT, 2)[2])
+
+    def test_an_excused_gap_is_judged_neither_for_the_cap_nor_in_a_mean_window(self):
+        gaps = [10_000] * 50 + [40_000] + [10_000] * 110  # a window holding it: 1.03 s
+        self.assertEqual(t_b9.judge_periodic(gaps, t_b9.FAST, 2)[::2], (False, False))
+        cap_ok, cap_d, mean_ok, d = t_b9.judge_periodic(gaps, t_b9.FAST, 2, excused={50})
+        self.assertEqual((cap_ok, mean_ok), (True, True), d)
+        self.assertIn("1 spanning a counted loss", cap_d)
+        self.assertIsNone(t_b9.judge_periodic([10_000] * 150, t_b9.FAST, 2, excused={60})[2])  # no clean window
+
+    def test_tlm_sets_follow_the_record(self):
+        self.assertEqual(t_b9.tlm_sets(0), ({0x0306}, {0x0306, 0x0307}))
+        self.assertEqual(t_b9.tlm_sets(0x34), ({0x0304, 0x0305, 0x0306}, {0x0300, 0x0304, 0x0305, 0x0306, 0x0307}))
+
+    def test_picked_leaves_event_and_on_change_pushes_out(self):
+        fast, snap = t_b9.tlm_sets(0x20)
+        times = [(0.00, {0x0304, 0x0306}), (0.004, {0x0203}), (0.005, {0x0306}), (0.01, {0x0304, 0x0306}),
+                 (0.02, set(snap) | {0x0203}), (0.03, {0x0304, 0x0306})]
+        ts, gaps, ex = t_b9.picked(times, fast, [0.025])
+        self.assertEqual((ts, gaps, ex), ([0.0, 0.01, 0.02, 0.03], [10_000, 10_000, 10_000], {2}))
+        self.assertEqual(t_b9.picked(times, snap, [])[0], [0.02])
+
+    def test_first_fast_after_the_key(self):
+        from testbench import core as c
+        ctx = c.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        self.assertEqual(t_b9.first_after(ctx, "f", 1.0, [0.99, 1.0151, 1.03], 15_000, 2, "x"), 1.0151)
+        self.assertFalse(ctx.checks[-1]["ok"])
+        self.assertEqual(t_b9.first_after(ctx, "f", 1.0, [0.99, 1.015, 1.03], 15_000, 2, "x"), 1.015)
+        self.assertTrue(ctx.checks[-1]["ok"])
+        self.assertIsNone(t_b9.first_after(ctx, "f", None, [1.0], 15_000, 2, "x"))
+        self.assertTrue(ctx.no_pass)
+
+    def test_keymark_key_event_itself(self):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
+        ev = [{"t_us": 100, "kind": "key", "value": 1}, {"t_us": 20_100, "kind": "rf", "value": 1}]
+        ctx.fixture = lambda op, **a: {"events": ev} if a.get("action") == "read" else {}
+        m = t_b9.KeyMark(ctx)
+        self.assertEqual((m.key_us(), m.key_us(rf=False), m.key_s(True, rf=False)), (20_100, 100, 100e-6))
+
+
 class SentUs(unittest.TestCase):
     def test_by_sequence_number_port_and_peer(self):
         e = lambda port, peer, seq, t: {"dir": "from_radio", "radio_port": port, "peer": f"10.0.0.2:{peer}",
@@ -189,9 +249,9 @@ class SentUs(unittest.TestCase):
 class Registered(unittest.TestCase):
     def test_ids(self):
         from testbench.core import REGISTRY
-        for tid in ("T-B9-01", "T-B9-02", "T-B9-04", "T-B9-06"):
+        for tid in ("T-B9-01", "T-B9-02", "T-B9-04", "T-B9-05", "T-B9-06"):
             self.assertIn(tid, REGISTRY)
-        self.assertTrue(REGISTRY["T-B9-01"].whole and REGISTRY["T-B9-04"].whole)
+        self.assertTrue(REGISTRY["T-B9-01"].whole and REGISTRY["T-B9-04"].whole and REGISTRY["T-B9-05"].whole)
 
 
 if __name__ == "__main__":
