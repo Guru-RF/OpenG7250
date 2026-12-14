@@ -25,57 +25,136 @@ def wideband_general(params: bytes = b"\x00" * 5) -> bytes:
     return bytes(b)
 
 
-def judge_wideband(packets: list[tuple[bytes, float]], listen_s: float) -> list[str]:
-    """From M2 (B6.10): every packet 1028 bytes; the sequence numbers run 0-7 in every frame; one frame every 50 ms
-    (8 packets each). Returns what is wrong."""
-    bad = []
-    if not packets:
-        return ["no wideband packet"]
-    lens = sorted({len(d) for d, _ in packets})
-    if lens != [WB_LEN]:
-        bad.append(f"packet lengths {lens}, want [{WB_LEN}]")
-    seqs = [struct.unpack_from(">I", d)[0] for d, _ in packets if len(d) >= 4]
-    first = seqs.index(0) if 0 in seqs else len(seqs)
-    run = seqs[first:]
-    want = [i % WB_FRAME_M2 for i in range(len(run))]
-    if run != want:
-        at = next(i for i, (a, b) in enumerate(zip(run, want)) if a != b) if any(a != b for a, b in zip(run, want)) else len(want)
-        bad.append(f"sequence numbers not 0-7 in every frame: {run[max(0, at - 3):at + 5]} at packet {first + at}")
-    if any(s > 7 for s in seqs[:first]):
-        bad.append(f"a sequence number above 7 before the first frame: {seqs[:first]}")
-    frames = run.count(0)
-    rate = frames / listen_s
-    if not 18 <= rate <= 22:  # 20 frames per second; 10 % for the window's edges and a host's scheduler
-        bad.append(f"{frames} frames in {listen_s:g} s ({rate:.1f} per second), want 20")
-    return bad
+# B6.10's frame tolerance (0140 items 3 and 4, spec 86825544), on the wire at the radio's port: (period us, gaps per
+# mean window, mean tolerance, cap per frame gap us), measured at each frame's first packet (sequence number 0)
+WB_RULE = (50_000, 20, 0.02, 55_000)
+FIRST_FRAME_US = 55_000  # the first frame after the enable takes effect within 55 ms of it
+WB_LISTEN_S = 1.3  # 21 frames and more at 50 ms: one window of 20 frame gaps at least
+CITE_WB = ("B6.10, 0140 item 3", "B6.10, 0140 item 3")
+DROP_FLAG_US = 55_000  # a B11.7 drop flag (status byte 30 bit [0]) counts for a gap up to the unkeyed status cap after it
 
 
-@test("T-B6-21")
+def wb_frames(pk: list[tuple[int, int]]) -> tuple[list[dict], list[str]]:
+    """The frames of a wideband stream from (sequence number, send time us) in send order (B6.10, 0140 item 3): a
+    frame starts at sequence number 0, or at a number not above the last one where that comes half a period or more
+    after the frame's start (its first packets dropped, B11.7); a frame's numbers rise (gaps in them are packets
+    dropped, counted); a number that falls sooner is out of order, as is one above 7. Returns ([{t0, first, n, last}],
+    faults)."""
+    frames, bad = [], []
+    for seq, t in pk:
+        if seq > 7:
+            bad.append(f"sequence number {seq} above 7 at {t} us")
+            continue
+        cur = frames[-1] if frames else None
+        if cur is None or seq == 0 or (seq <= cur["last"] and t - cur["t0"] >= WB_RULE[0] // 2):
+            frames.append({"t0": t, "first": seq, "n": 1, "last": seq})
+        elif seq <= cur["last"]:
+            bad.append(f"sequence number {seq} after {cur['last']} in the frame of {cur['t0']} us (out of order)")
+        else:
+            cur["n"] += 1
+            cur["last"] = seq
+    return frames, bad
+
+
+def frame_gaps(frames: list[dict], flags_us: list[int] = ()) -> tuple[list[int], set, int]:
+    """(the frame gaps in us, measured at each frame's first packet; the indices of those that span a counted loss,
+    0140 item 4; the packets dropped). A gap spans a loss where either of its frames lacks a packet (the missing
+    sequence numbers; the last frame counted only up to its last packet, as the window may end in it), where the
+    later frame's first packet is not number 0 (its start unknown), or where a status packet with byte 30 bit [0]
+    (B11.7) was sent from the gap's start to DROP_FLAG_US after its end (a whole frame dropped shows no missing
+    number)."""
+    def lost(i):
+        f = frames[i]
+        return (f["last"] + 1 if i == len(frames) - 1 else 8) - f["n"]
+    drops = sum(lost(i) for i in range(len(frames)))
+    gaps = [b["t0"] - a["t0"] for a, b in zip(frames, frames[1:])]
+    ex = {i for i in range(len(gaps)) if lost(i) or lost(i + 1) or frames[i + 1]["first"] or frames[i]["first"]
+          or any(frames[i]["t0"] <= x <= frames[i + 1]["t0"] + DROP_FLAG_US for x in flags_us)}
+    return gaps, ex, drops
+
+
+def judge_frames(ctx, label: str, pk: list[tuple[int, int]], enable_us: int | None, flags_us: list[int],
+                 slack_us: int) -> None:
+    """0140 items 3 and 4 over a wideband stream ((sequence number, send time us)): in order, the first frame within
+    55 ms of the enable, every frame gap at most 55 ms and any 20 summing to 1 s +- 2 %, gaps over a drop excused."""
+    from .t_b9 import judge_rates
+    frames, bad = wb_frames(pk)
+    ctx.eq(f"{label}: a frame's packets in order, its last before the next frame's first (B6.10, 0140 item 3)", bad, [])
+    if not frames:
+        ctx.check(f"{label}: wideband frames", False, "no frame")
+        return
+    if enable_us is None:
+        ctx.part(f"{label}: the first frame within 55 ms of the enable (0140 item 3) not judged: no enable time")
+        ctx.no_pass = True
+    else:
+        d = frames[0]["t0"] - enable_us
+        ctx.check(f"{label}: the first frame within {FIRST_FRAME_US / 1000:g} ms of the enable (B6.10, 0140 item 3)",
+                  0 <= d <= FIRST_FRAME_US + slack_us, f"{d / 1000:.3f} ms (first number {frames[0]['first']})")
+    gaps, ex, drops = frame_gaps(frames, flags_us)
+    if drops or ex:
+        ctx.notes.append(f"{label}: {drops} packets dropped (B11.7, counted losses), {len(ex)} frame gaps spanning a "
+                         "loss not judged (0140 item 4)")
+    judge_rates(ctx, f"{label}: frame period at sequence number 0", gaps, WB_RULE, slack_us, ex, CITE_WB)
+
+
+def seq_of(d: bytes) -> int:
+    return struct.unpack_from(">I", d)[0] if len(d) >= 4 else -1
+
+
+@test("T-B6-21", whole=True)
 def t_b6_21(ctx: Ctx):
     """Before M2 (record `streams` bit 4 = 0) a wideband enable sends nothing out of port 1027 and `wb_format` =
     `wb_frame` = 0; from M2 (bit 4 = 1) the record says 512 samples, 16 bits, 50 ms and 8 packets, and an ADC0 enable
-    with bytes 24-28 at 0 gives 8 packets of 1028 bytes every 50 ms with sequence numbers 0-7 in every frame (B6.10,
-    B4.8, B11.2)."""
+    with bytes 24-28 at 0 gives packets of 1028 bytes with sequence numbers 0-7 in every frame, judged by B6.10's
+    frame tolerance (0140, spec 86825544) on the wire: where net.log is offered every send it shows to the host's port
+    (the enable: the General packet's arrival; two 1 us stamp ticks on the emulator, + 10 ms on the model), elsewhere
+    the receive times (+ 10 ms for the host): the first frame within 55 ms of the enable, every frame gap at most 55 ms and any 20
+    summing to 1 s +- 2 %, measured at sequence number 0, the packets of a frame in order and before the next frame's
+    first; a gap that spans a drop under B11.7 (a missing number, or status byte 30 bit [0]) not judged (B6.10, B4.8,
+    B11.2, B11.7)."""
+    import time
+    from .p2 import PORT_DDC
+    from .t_a2 import netlog_read, netlog_start
+    from .t_b9 import HOST_SLACK_US, STAMP_TICKS, STAMP_US, sent_us
+    logged = netlog_start(ctx)  # wherever offered (the emulator, the model)
+    emu = ctx.kind == "emulator"
     with Host(ctx.net) as h:
         rec = need_record(ctx, h)
         m2 = bool(rec[STREAMS] >> 4 & 1)
         h.start()
         h.recv_alive(0.1)
+        t_en = time.monotonic()  # the receive times' clock (Host._recv_host)
         h.send(PORT_DISC, wideband_general())
-        got = [(d, t) for p, d, t in h.recv_alive(LISTEN_S + 0.2, PORT_WB) if p == PORT_WB]
+        got = h.recv_alive(WB_LISTEN_S + (0 if m2 else -0.3))
         h.send(PORT_DISC, general())  # wideband off again
         h.stop()
+    wb = [(d, t) for p, d, t in got if p == PORT_WB]
     if not m2:
         ctx.eq("before M2 (streams bit 4 = 0): wb_format and wb_frame 0", (rec[WB_FORMAT], rec[WB_FRAME]), (0, 0))
-        ctx.eq("before M2: a wideband enable sends nothing out of port 1027", len(got), 0)
+        ctx.eq("before M2: a wideband enable sends nothing out of port 1027", len(wb), 0)
         ctx.part("from M2: 8 packets of 1028 bytes every 50 ms, sequence 0-7 in every frame: streams bit 4 = 0 here")
         return
     ctx.eq("from M2: wb_format 512 samples, 16 bits, 50 ms; wb_frame 8", (rec[WB_FORMAT], rec[WB_FRAME]),
            (WB_FORMAT_M2, WB_FRAME_M2))
-    t0 = got[0][1] if got else 0
-    window = [(d, t) for d, t in got if t - t0 < LISTEN_S]
-    ctx.eq("from M2: the wideband stream as B6.10 (1028 bytes, sequence 0-7 per frame, 20 frames per second)",
-           judge_wideband(window, LISTEN_S), [])
+    ctx.eq(f"from M2: every wideband packet {WB_LEN} bytes", sorted({len(d) for d, _ in wb}), [WB_LEN])
+    status = [(d, t) for p, d, t in got if p == PORT_DDC and len(d) > 30]
+    if logged:
+        ent = netlog_read(ctx)
+        mine = [e for e in ent if str(e.get("peer", "")).endswith(f":{h.port}")]
+        disc = [e["t_us"] for e in mine if e.get("dir") == "to_radio" and e.get("radio_port") == PORT_DISC]
+        sends = [e for e in mine if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_WB]
+        first = min((e["t_us"] for e in sends), default=None)
+        enable = max((t for t in disc if first is None or t <= first), default=None)
+        off = min((t for t in disc if enable is not None and t > enable), default=None)
+        pk = [(seq_of(bytes.fromhex(e.get("head", ""))), e["t_us"]) for e in sends
+              if enable is not None and e["t_us"] >= enable and (off is None or e["t_us"] <= off)]
+        flagged = [d for d, _ in status if d[30] & 1]
+        flags = [u for u in sent_us(ent, PORT_DDC, h.port, flagged) if u is not None]
+        judge_frames(ctx, "from M2 (net.log)", pk, enable, flags, STAMP_TICKS * STAMP_US if emu else HOST_SLACK_US)
+    else:
+        pk = [(seq_of(d), round(t * 1e6)) for d, t in wb]
+        flags = [round(t * 1e6) for d, t in status if d[30] & 1]
+        judge_frames(ctx, "from M2 (receive times)", pk, round(t_en * 1e6), flags, HOST_SLACK_US)
 
 
 @test("T-B6-23")
