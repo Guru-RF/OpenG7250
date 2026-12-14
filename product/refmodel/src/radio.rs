@@ -2558,9 +2558,15 @@ impl Radio {
         let new_ip = Ipv4Addr::new(d[11], d[12], d[13], d[14]);
         self.logf(&format!("Set IP {new_ip} from {}", rx.src));
         // The model answers with a discovery reply and records the address; applying it to the
-        // sockets is the shell's job (it restarts on the new address when asked).
-        let reply = self.discovery_reply(rx.src);
-        out.push(Tx { src_port: port::DISCOVERY, dst: rx.src, data: reply });
+        // sockets is the shell's job (it restarts on the new address when asked). B3.9: the rate
+        // limit of B3.2 and B11.14 limits that reply as any discovery reply, but is no precondition:
+        // above it the Set IP is still applied and only its reply is dropped (and counted).
+        if self.lim_disc.allow(&rx.src, self.now) {
+            let reply = self.discovery_reply(rx.src);
+            out.push(Tx { src_port: port::DISCOVERY, dst: rx.src, data: reply });
+        } else {
+            self.count("disc_rate_drop");
+        }
         // the new address with the netmask of B3.9 (0039); 0.0.0.0 selects DHCP (the start values here)
         let new = if new_ip == Ipv4Addr::UNSPECIFIED {
             (self.cfg.ip, self.cfg.netmask)

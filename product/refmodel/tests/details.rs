@@ -819,11 +819,17 @@ fn set_ip_store_writes_at_most_once_per_60_s_0121() {
         b.t += S / 25;
         b.to(A, port::DISCOVERY, &d)
     };
+    let drops0 = b.r.stats.get("disc_rate_drop").copied().unwrap_or(0);
+    let mut replies = 0;
     for n in 0..20u8 {
         let out = set_ip(&mut b, 70 + n % 2);
-        assert_eq!(out.iter().filter(|t| t.src_port == port::DISCOVERY).count(), 1, "answered");
-        assert_eq!(b.r.addr.0, Ipv4Addr::new(127, 0, 0, 70 + n % 2), "applied at once");
+        replies += out.iter().filter(|t| t.src_port == port::DISCOVERY).count();
+        assert_eq!(b.r.addr.0, Ipv4Addr::new(127, 0, 0, 70 + n % 2), "applied at once, answered or not");
     }
+    // B3.9: the reply is limited as any discovery reply (B3.2, B11.14: 10 per second per source); above it the
+    // Set IP is still applied and only its reply dropped and counted
+    assert_eq!(replies, 10, "the replies within the rate limit");
+    assert_eq!(b.r.stats.get("disc_rate_drop").copied().unwrap_or(0) - drops0, 10, "the dropped replies counted");
     assert_eq!(b.r.log.iter().filter(|e| e.2.starts_with("Set IP 127.0.0.7")).count(), 20, "each logged");
     assert_eq!(b.r.mgmt().setip_writes.len(), 1, "one store write in the first second");
     assert_eq!(b.r.mgmt().setip_stored.unwrap().0, Ipv4Addr::new(127, 0, 0, 70));
