@@ -257,8 +257,8 @@ A1.6 **Configuration** (write needs authentication, A1.10) (0008, Functions):
 - network: static or DHCP; address, netmask, gateway (C-1; [CH394] sections 7.1.2–7.1.5); a
   change of the radio's address or netmask ends a running session (A2.3), is drop event 9
   while armed (`SESSION_CHANGED`, Table A3-1), and is carried out in the order unkey and
-  disarm, reply, RF gone (A3.9a item 1, bounded as A3.9a item 1a), apply the address (0022
-  §44; §73 item 1); an address change by DHCP is handled the same way (A1.11; 0022 §54); a
+  disarm, RF gone (A3.9a item 1, bounded as A3.9a item 1a), the store write (B2.3 "Flash work"),
+  reply, apply the address (0022 §44; §73 item 1); an address change by DHCP is handled the same way (A1.11; 0022 §54); a
   P2 Set IP is stored at most once per 60 s (B3.9; 0121);
 - level selection: default level at power-on, and a request to switch level now; level 2 is
   selectable only once it exists, after gate G6 (C-2; 0011 point 4);
@@ -844,11 +844,12 @@ always in the order of A3.2 (0022 §8):
   after the reset `TX_ARM_STATE` reads `RESET` (Table A3-1 event 5) (0022 §61; §73 item 2);
 - `SWITCH_LEVEL` unkeys and disarms first (`LEVEL_CHANGE`), then replies (A2.5a; 0022 §61);
 - `SET_CONFIG` with C-3 limits, while armed, unkeys and drops the arm (`MAINTENANCE`), then
-  applies the limit, then replies; a region change is refused while armed or keyed (A1.6 C-6)
+  applies the limit, waits until RF is gone and stores the request (B2.3 "Flash work"), then
+  replies; a region change is refused while armed or keyed (A1.6 C-6)
   (0022 §73 item 1);
 - `SET_CONFIG` with a C-1 change of the radio's address or netmask, while armed, unkeys and
-  drops the arm (`SESSION_CHANGED`, Table A3-1 event 9), then replies, and applies the new
-  address only after RF is gone (A1.6 C-1; 0022 §44; §73 item 1). It is such a change only if
+  drops the arm (`SESSION_CHANGED`, Table A3-1 event 9), waits until RF is gone, stores the
+  request (B2.3 "Flash work"), then replies, and then applies the new address (A1.6 C-1; 0022 §44; §73 item 1). It is such a change only if
   the address or netmask in use after the request differs from the one in use now: a change
   into DHCP mode is none in itself (A1.11 "Change into DHCP mode while running"; 0082), a
   change into static mode is one only if the static address or netmask differs, and a gateway
@@ -2032,7 +2033,8 @@ relay of A3.9.
    the hardware measures forward power (HIS-11), the G7250 MUST enter the fault state with
    `RF_NOT_KEYED` (class 2) or stay in it, and log the event. Relays still do not move while
    RF is present; they move as soon as RF is gone. The actions that waited and move no relay
-   then proceed: the session end, the address change (A1.11a), the level switch (A2.5a); a
+   then proceed: the session end, the address change (A1.11a), the level switch (A2.5a), the
+   store write and reply of a `SET_CONFIG` that dropped the arm (B2.3 "Flash work"); a
    commanded reset is refused with status 59 (A1.9). In addition the threshold of "RF while
    not keyed" (Table A3-2) MUST NOT be above `P_rf_off`, and `t_blank` MUST be shorter than
    `t_reset_wait`, so that RF that stops a relay from moving is always a fault (HIS-11,
@@ -2404,8 +2406,10 @@ management socket (A1.11) and a DUC I&Q stream on port 1029 are not flash work: 
 
 - flash work MUST NOT start while TX is armed or keyed on any level: a `SET_CONFIG` with an item
   that drops the arm (a C-3 item, a C-1 change of the address or netmask, a C-7 allow-list that
-  closes a connection of the arm holder or of a keying client) first unkeys and disarms (A1.6,
-  A1.9), any other `SET_CONFIG` and the other writes are refused with status 50 while armed or
+  closes a connection of the arm holder or of a keying client) first unkeys and disarms and waits
+  until RF is gone, bounded as A3.9a item 1a (A1.6, A1.9), since a stall during that wait would
+  hold up the "RF while not keyed" check and the relay sequence (A3.9a); its reply therefore
+  comes after RF is gone and after the flash work; any other `SET_CONFIG` and the other writes are refused with status 50 while armed or
   keyed (0126), and updates are refused as A1.8 says;
 - the G7250 MUST NOT start flash work on its own while a P2 session runs, except the trial-boot
   confirmation (A1.8), which happens while no arm is possible (`MAINTENANCE`); a store compaction
@@ -4866,7 +4870,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-27 | `ROLLBACK` while armed, and while keyed, is refused with status 50 and leaves `TX_STATE` and `TX_ARM_STATE` unchanged; unarmed it is accepted (A1). |
 | T-A1-28 | A C-3 write that loosens a tightened persistent limit back toward the built-in value is accepted with status 0 and logged with old value, new value and source; a value looser than the built-in value gets status 49; no command changes a built-in value; `FACTORY_RESET` leaves the persistent limits unchanged. While P-PWR-2 is pending, the 50 MHz entry of the record and `GET_CONFIG` tag 8 carry 0; a band limit of 50 W there gets 49 and one of 0 gets 0; with it at 0, a PTT edge with DUC0 at 50.1 MHz does not key and sets `TX_STATE` bit 3 (0084); on every other band a limit up to 100 W is accepted (A1.6 C-3, B4.8; 0079). |
 | T-A1-29 | `RESTART` and `FACTORY_RESET` while keyed at full power: the unkey comes first, and no relay moves and the reset does not start until forward power is below `P_rf_off` or `t_rf_off` has passed (reference model; A1.9). |
-| T-A1-30 | A `SET_CONFIG` that changes the radio's address while armed and keyed unkeys and drops the arm with `SESSION_CHANGED` before the reply, and applies the address only after RF is gone; the session ends; a C-3 change while armed and keyed unkeys and drops the arm with `MAINTENANCE`, applies the limit and then replies (A1.6, A1.9; 0022 §73 item 1). |
+| T-A1-30 | A `SET_CONFIG` that changes the radio's address while armed and keyed unkeys and drops the arm with `SESSION_CHANGED` before the reply, and applies the address only after RF is gone; the session ends; a C-3 change while armed and keyed unkeys and drops the arm with `MAINTENANCE`, applies the limit and then replies; in both cases the store write and the reply come after RF is gone (forward power below `P_rf_off` or `t_rf_off` after the unkey, at most `t_reset_wait`), never before it (A1.6, A1.9; B2.3 "Flash work"; 0022 §73 item 1). |
 | T-A1-31 | `SWITCH_LEVEL` during a firmware update gets status 58 (A1). |
 | T-A1-32 | A region change while a P2 session runs and TX is armed gets status 57; on level 2 while armed it gets status 50 (after G6) (A1). |
 | T-A1-33 | `UPDATE_STATUS` while armed and keyed is answered with status 0 and changes nothing; every other update command gets status 50 (A1). |
