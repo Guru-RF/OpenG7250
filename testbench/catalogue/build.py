@@ -387,8 +387,9 @@ OVERRIDES: dict[str, dict] = {
                 "notes": ["needs slot.corrupt; the both-slots case only on an emulator"]},
     "T-A1-85": {"target": "emulator", "also": [], "needs": ["flash.fault"]},
     "T-A1-86": {"target": "emulator", "also": [], "needs": ["flash.log", "power.cut"],
-                "notes": ["0072: the commit word of a C-3 write is taken as the last word it programs; the cases that need a "
-                          "store where C-3 was never written are a part (not run yet); a sector left by a write cut before its "
+                "notes": ["0072: the commit word of a C-3 write is taken as the last word it programs; the cases with C-3 "
+                          "never written run in a store of their own, as T-A1-92 makes it (flash.dump, flash.fill, "
+                          "power.cycle; dumped, erased, put back), else a part; a sector left by a write cut before its "
                           "commit word, then cut in its erase, uses power.cut {during_erase, at_power_on: true}"]},
     "T-A1-87": {"target": "emulator", "also": ["host"], "needs": ["flash.log", "flash.ecc", "power.cycle"], "pending": [],
                 "notes": ["on the emulator 'without a fault or reset' is not covered: " + ECC_LIMIT,
@@ -668,7 +669,7 @@ TIMEOUTS: dict[str, int] = {
     "T-B3-25": 600, "T-B3-29": 300, "T-B3-34": 400,
     "T-A1-15": 2400, "T-A1-60": 2000, "T-A1-62": 900, "T-A1-94": 1800, "T-A1-95": 60, "T-A1-96": 120, "T-A1-97": 180,
     "T-A1-98": 300, "T-A3-62": 2400, "T-B11-04": 300,
-    "T-B5-22": 1800, "T-A1-85": 1200, "T-A1-86": 2400, "T-A1-87": 300, "T-EMU-IDLE": 120,
+    "T-B5-22": 1800, "T-A1-85": 1200, "T-A1-86": 3600, "T-A1-87": 300, "T-EMU-IDLE": 120,
 }
 
 

@@ -1213,8 +1213,7 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
     with mg(ctx, s) as u:
         r = set_c3_c1(u, tx0, gw0)
         ctx.eq("the TX time and the gateway put back", r["status"] if r else None, 0)
-    ctx.part("the C-3 cases of T-A1-86 that need a store where C-3 was never written (a boot-counter or C-1 write cut, "
-             "the first generation live): not run yet, they need the wiped store of T-A1-92's cases")
+    first_generation_cases(ctx, s, gws, missing)
 
 
 def start_check_cuts(ctx, s: bytes, tx: int, missing: list[str]) -> bytes:
@@ -1325,6 +1324,154 @@ def left_sector_cuts(ctx, s: bytes, n_words: int, ref: list[int], gws: tuple, mi
             ctx.eq(f"{label}: the C-3 item and the gateway as before", c3_c1(u), old)
             ctx.eq(f"{label}: the band limits as before (TX as before)", c1.get(8), c0.get(8))
             ctx.eq(f"{label}: no '{LOST_LINE}' line", lost_lines(ctx, u, n0 + 1), 0)
+
+
+FIRST_GEN_WORDS = 16  # first_generation_cases: the most words of a C-1 or a boot-counter write cut one by one
+NEED_WIPE = ("flash.dump", "flash.fill", "power.cycle")
+
+
+def first_generation_cases(ctx, s: bytes, gws: tuple, missing: list[str]):
+    """T-A1-86 (0072), the cases with C-3 never written, in a store of their own made as T-A1-92 makes it (its
+    snapshot, wipe and put-back): both store sectors dumped, erased (flash.fill), a power cycle, SET_FIRST_SECRET (the
+    first generation, C-3 at its built-in values); then a power loss at each word of a C-1 write and of the boot
+    counter's write at a start, and at 0.1, 0.5, 0.9 of the start check's erase of the other sector (foreign data put
+    there, flash.fill) and of a C-1 compaction's erase of it: each time C-3 at its built-in values, the band limits as
+    before (TX as before) and no 'C-3 lost' line. Last, both sectors put back as dumped, a power cycle, and the secret
+    of the start authenticates. Not run where a fixture lacks, or where the radio does not run from slot A (IDENTIFY
+    tag 23): the boot record is in the store too, as in T-A1-92."""
+    import os
+    from .t_stale import accepts, dump, fill, ident, which
+    from .t_store import BUILT_IN_TX_MS, first_secret, keep_secret, sectors
+    what = "the C-3 cases with C-3 never written (a boot-counter or C-1 write cut, the first generation live)"
+    lost = [f for f in NEED_WIPE if f not in ctx.endpoint.get("fixtures", [])]
+    if lost:
+        ctx.part(f"{what}: not run, no {', '.join(lost)} (a store of their own, as T-A1-92 makes it)")
+        return
+    slot = ident(ctx).get(23, b"")[:1]
+    if slot != b"\x01":
+        ctx.part(f"{what}: not run, the radio does not run from slot A (tag 23 {slot!r}): the boot record is in the store")
+        return
+    with mg(ctx, s) as u:
+        secs = sectors(u)
+        lo, hi = store_range(u)
+    snapshot = {x: dump(ctx, x) for x in secs}
+    try:
+        for x in secs:
+            fill(ctx, x)
+        ctx.fixture("power.cycle")
+        wait_reachable(ctx, "an erased store")
+        cur = os.urandom(32)
+        flog_start(ctx)
+        if not ctx.eq("an erased store: SET_FIRST_SECRET answered 0 (the first generation)", first_secret(ctx, cur), 0):
+            return
+        home = sorted(set(which(secs, [e for e in flog(ctx) if e.get("op") == "program" and in_range(e, lo, hi)])))
+        with mg(ctx, cur) as u:
+            base = items(u)
+            tx, gw = c3_c1(u)
+        if not ctx.eq("the first generation: C-3 at its built-in values (TX time; 0072)", tx, BUILT_IN_TX_MS):
+            return
+        if gw is None or len(gw) != 4:
+            ctx.part(f"{what}: not run, GET_CONFIG gives no gateway in the first generation ({gw!r})")
+            return
+        pair = gws if gw in gws else (gw, gws[1] if gw != gws[1] else gws[0])
+
+        def judge(label: str, n0: int, gw_ok: tuple = ()):
+            with mg(ctx, cur) as u:
+                t, g = c3_c1(u)
+                ctx.eq(f"{label}: C-3 at its built-in values (TX time)", t, BUILT_IN_TX_MS)
+                ctx.eq(f"{label}: the band limits as before (TX as before)", items(u).get(8), base.get(8))
+                ctx.eq(f"{label}: no '{LOST_LINE}' line", lost_lines(ctx, u, n0 + 1), 0)
+                if gw_ok:
+                    ctx.check(f"{label}: the gateway old or new", g in gw_ok, f"{g!r}, {gw_ok}")
+                return g
+
+        def c1_write(u, v, window=None):
+            return u.req("SET_CONFIG", config_tlv((TAG_GW, pair[v % 2])), window=window)
+
+        # a C-1 write cut at each word, then the boot counter's write at a start
+        for kind in ("a C-1 write", "the boot counter's write at a start"):
+            for k in range(1, FIRST_GEN_WORDS + 1):
+                label = f"C-3 never written: {kind} cut at word {k}"
+                with mg(ctx, cur) as u:
+                    gw = c3_c1(u)[1] or gw  # a write past its last word was not cut: it took its new value
+                    n0 = log_end(u)
+                    flog_start(ctx)
+                    ctx.fixture("power.cut", after_flash_words=k)
+                    if kind == "a C-1 write":
+                        gw_new = pair[0] if gw == pair[1] else pair[1]
+                        u.req("SET_CONFIG", config_tlv((TAG_GW, gw_new)), window=3.0)  # no reply is expected
+                    else:
+                        u.req("RESTART", window=3.0)
+                wait_reachable(ctx, label)
+                with mg(ctx, cur) as u:
+                    entries = flog(ctx)
+                e = cut_entry(entries, "program")
+                if e is None:  # the write ended before word k: every word of it cut once
+                    if k == 1:
+                        missing.append(f"{label} (no cut program entry)")
+                    else:
+                        ctx.notes.append(f"C-3 never written: {kind} programs {k - 1} words, each cut once")
+                    if not drop_cut(ctx, label):
+                        return
+                    break
+                if not in_range(e, lo, hi):
+                    missing.append(f"{label} (the cut word {e.get('address')} is not in the store)")
+                    continue
+                judge(label, n0, (gw, gw_new) if kind == "a C-1 write" else (gw,))
+            else:
+                ctx.notes.append(f"C-3 never written: {kind} cut at its first {FIRST_GEN_WORDS} words only")
+        # the start check's erase of foreign data in the other sector, then a C-1 compaction's erase
+        other = [x for x in secs if x not in home]
+        if len(home) != 1 or len(other) != 1:
+            ctx.part(f"C-3 never written: the start check's erase cuts not run, the first generation is not in one "
+                     f"sector (programmed {[hex(x) for x in home]})")
+        else:
+            for frac in (0.1, 0.5, 0.9):
+                label = f"C-3 never written: the start check's erase of the other sector cut at {frac}"
+                fill(ctx, other[0], os.urandom(4096))
+                with mg(ctx, cur) as u:
+                    n0 = log_end(u)
+                    flog_start(ctx)
+                    ctx.fixture("power.cut", during_erase=frac)
+                    u.req("RESTART", window=3.0)
+                wait_reachable(ctx, label)
+                with mg(ctx, cur) as u:
+                    e = cut_entry(flog(ctx), "erase")
+                if e is None or not in_range(e, other[0], other[0] + SECTOR):
+                    missing.append(f"{label} (entry {e})")
+                    if e is None and not drop_cut(ctx, label):
+                        return
+                    continue
+                judge(label, n0)
+        for frac in (0.1, 0.5, 0.9):
+            label = f"C-3 never written: a C-1 compaction cut during its erase at {frac}"
+            with mg(ctx, cur) as u:
+                n0 = log_end(u)
+                flog_start(ctx)
+                ctx.fixture("power.cut", during_erase=frac)
+                for attempt in range(5):  # as in c3_writes: an unanswered write ends compaction_writes before the erase
+                    res = compaction_writes(ctx, u, 1000 * attempt, lo, hi, write=c1_write)
+                    if res is not None or cut_entry(flog(ctx), "erase") is not None:
+                        break
+            wait_reachable(ctx, label)
+            with mg(ctx, cur) as u:
+                e = cut_entry(flog(ctx), "erase")
+            if e is None or not in_range(e, lo, hi):
+                missing.append(f"{label} (entry {e}; {ctx.__dict__.get('_compaction', '')})")
+                if e is None and not drop_cut(ctx, label):
+                    return
+                continue
+            judge(label, n0)
+    finally:
+        ctx.clear_armed("before the store of T-A1-86's C-3 cases is put back")
+        for x, data in snapshot.items():
+            for k in range(0, SECTOR, 32768):
+                fill(ctx, x, data[k:k + 32768], at=k, length=32768)
+        ctx.fixture("power.cycle")
+        wait_reachable(ctx, "the store put back")
+        keep_secret(ctx, s)
+        ctx.eq("the store put back after the C-3 cases with C-3 never written: the secret of the start authenticates",
+               accepts(ctx, s), 0)
 
 
 LOST = "config: C-3 lost, TX closed until rewritten"

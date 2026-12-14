@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "c6d3e8ae",
+  "commit": "57a5ef9e",
   "sha256_of_inputs": "a4ace17e9b6ca72795458bf091a2b4f4893554f8013f818b5c6a513c758df79d"
  },
  "his": {
@@ -2010,9 +2010,9 @@
    "pending": [],
    "tx_part": false,
    "notes": [
-    "0072: the commit word of a C-3 write is taken as the last word it programs; the cases that need a store where C-3 was never written are a part (not run yet); a sector left by a write cut before its commit word, then cut in its erase, uses power.cut {during_erase, at_power_on: true}"
+    "0072: the commit word of a C-3 write is taken as the last word it programs; the cases with C-3 never written run in a store of their own, as T-A1-92 makes it (flash.dump, flash.fill, power.cycle; dumped, erased, put back), else a part; a sector left by a write cut before its commit word, then cut in its erase, uses power.cut {during_erase, at_power_on: true}"
    ],
-   "timeout_s": 2400
+   "timeout_s": 3600
   },
   {
    "id": "T-A1-87",

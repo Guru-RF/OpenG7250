@@ -265,9 +265,6 @@ class C3Writes(unittest.TestCase):
             self.assertTrue(any(seen in b for b in bad), (broken, bad[:4]))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class CutPlaced(unittest.TestCase):
     """cut_placed: a cut found by its word count, or by its torn word being the k-th of the reference."""
@@ -365,3 +362,212 @@ class CutPhase(unittest.TestCase):
 
     def test_no_erase_is_unplaced(self):
         self.assertIsNone(self.go(0x080C00A0, erase=False)[0])
+
+
+class FirstGenRadio:
+    """A store for T-A1-86's cases with C-3 never written (first_generation_cases): two sectors, the first generation
+    in the first, C-1 writes appended (two words; every 5th compacts, erasing the other sector), a start that erases
+    foreign data in the other sector and appends its boot counter (one word). broken: "cut-lost" (a cut write leaves
+    C-3 lost: the TX time 0 and a 'C-3 lost' line), "c1-mix" (a C-1 write cut at word 2 leaves another gateway),
+    "slot-b" (runs from slot B)."""
+    SECS = (STORE, STORE + 0x20000)
+
+    def __init__(self, broken=None):
+        self.broken, self.tx, self.gw, self.band = broken, 250_000, bytes([10, 0, 0, 1]), bytes([1, 0, 50])
+        self.log, self.cut, self.n_left, self.lost, self.appended = [], None, 0, 0, 0
+        self.foreign, self.filled, self.cycles, self.secret = False, [], 0, None
+        self.addr = STORE
+
+    def fixture(self, op, **a):
+        if op == "flash.log":
+            if a.get("action") == "start":
+                self.log = []
+                return None
+            return dict(count=len(self.log), dropped=0, entries=self.log[a.get("from", 0):])
+        if op == "power.cycle":
+            self.cycles += 1
+            self.cut = None
+            self.start()
+            return None
+        if op == "flash.dump":
+            return dict(hex="00" * a["len"])
+        if op == "flash.fill":
+            self.filled.append(a)
+            if "data" in a and self.SECS[1] <= a["address"] < self.SECS[1] + 0x20000 and a["len"] == 0x20000:
+                self.foreign = True
+            if "data" not in a and a["address"] == self.SECS[0]:  # the wipe
+                self.tx, self.addr, self.secret = None, STORE, None
+            return None
+        if op == "power.cut":
+            self.cut = a
+            self.n_left = a.get("after_flash_words")
+            return None
+        raise AssertionError(op)
+
+    def hit(self):
+        if self.broken == "cut-lost":
+            self.tx, self.lost = 0, self.lost + 1
+
+    def program(self, n: int) -> int | None:
+        for i in range(1, n + 1):
+            if self.cut and "after_flash_words" in self.cut:
+                self.n_left -= 1
+                if self.n_left == 0:
+                    self.log.append(dict(op="program", address=self.addr, len=32, result="cut", words_written=i - 1))
+                    self.cut = None
+                    self.hit()
+                    self.start()
+                    return i
+            self.log.append(dict(op="program", address=self.addr, len=32, result="ok"))
+            self.addr += 32
+        return None
+
+    def erase(self, sector: int) -> bool:
+        e = dict(op="erase", address=sector, len=0x20000, result="ok")
+        self.log.append(e)
+        if self.cut and "during_erase" in self.cut:
+            e["result"], e["fraction_done"] = "cut", self.cut["during_erase"]
+            self.cut = None
+            self.hit()
+            self.start()
+            return True
+        return False
+
+    def start(self):
+        if self.tx is None:
+            return  # an erased store: nothing to check, nothing to count
+        if self.foreign:
+            if self.erase(self.SECS[1]):
+                return
+            self.foreign = False
+        self.program(1)
+
+    def first_secret(self):
+        self.tx, self.secret = 300_000, True
+        self.program(2)
+        return 0
+
+    def set_gw(self, gw: bytes):
+        self.appended += 1
+        if self.appended % 5 == 0 and self.erase(self.SECS[1]):
+            return None
+        torn = self.program(2)
+        if torn is None:
+            self.gw = gw
+            return 0
+        if torn == 2 and self.broken == "c1-mix":
+            self.gw = bytes([9, 9, 9, 9])
+        return None
+
+
+class FirstGenU:
+    def __init__(self, r):
+        self.r, self.c = r, self
+
+    def req(self, cmd, payload=b"", window=None):
+        if cmd == "SET_CONFIG":
+            assert payload[0] == 4, payload
+            st = self.r.set_gw(payload[2:6])
+            return None if st is None else dict(status=st, payload=b"")
+        if cmd == "RESTART":
+            self.r.start()
+            return None
+        if cmd == "GET_CONFIG":
+            r = self.r
+            return dict(status=0, payload=bytes([4, 4]) + r.gw + bytes([7, 4]) + struct.pack(">I", r.tx or 0)
+                        + bytes([8, 3]) + r.band)
+        return dict(status=0, payload=b"")
+
+    def identify(self):
+        return {25: bytes([2, 2, 4, 2, 6, 2])}
+
+
+def run_first(broken=None, fixtures=("flash.log", "power.cut", "power.cycle", "flash.dump", "flash.fill")):
+    from testbench import t_stale, t_store
+    r = FirstGenRadio(broken)
+    ctx = Ctx(dict(radio=dict(ip="10.0.0.5"), fixtures=list(fixtures)))
+    ctx.fixture = r.fixture
+
+    @contextmanager
+    def mg(ctx_, s):
+        yield FirstGenU(r)
+    patches = [mock.patch.object(t_flash, "mg", mg), mock.patch.object(t_flash, "wait_reachable", lambda *a, **k: 0.0),
+               mock.patch.object(t_flash, "lost_lines", lambda ctx_, u, first: r.lost),
+               mock.patch.object(t_flash, "log_end", lambda u: 0),
+               mock.patch.object(t_stale, "ident", lambda ctx_: {23: b"\x02" if broken == "slot-b" else b"\x01"}),
+               mock.patch.object(t_stale, "accepts", lambda ctx_, s: 0 if s == b"s" * 32 else 33),
+               mock.patch.object(t_store, "first_secret", lambda ctx_, new: r.first_secret()),
+               mock.patch.object(t_store, "keep_secret", lambda ctx_, s: None)]
+    for p in patches:
+        p.start()
+    missing = []
+    try:
+        t_flash.first_generation_cases(ctx, b"s" * 32, (bytes([10, 0, 0, 1]), bytes([10, 0, 0, 4])), missing)
+    finally:
+        for p in patches:
+            p.stop()
+    ctx.radio = r
+    return [c["name"] for c in ctx.checks if not c["ok"]], missing, ctx
+
+
+class FirstGeneration(unittest.TestCase):
+    """openg7250, 14 Dec (ek27): T-A1-86's cases with C-3 never written, in a store wiped as T-A1-92 wipes it."""
+
+    def test_correct_store(self):
+        bad, missing, ctx = run_first()
+        self.assertEqual((bad, missing), ([], []))
+        names = [c["name"] for c in ctx.checks]
+        self.assertEqual(sum("a C-1 write cut at word" in n and "built-in" in n for n in names), 2)
+        self.assertEqual(sum("boot counter's write at a start cut at word" in n and "built-in" in n for n in names), 1)
+        self.assertEqual(sum("start check's erase of the other sector cut at" in n and "built-in" in n for n in names), 3)
+        self.assertEqual(sum("C-1 compaction cut during its erase" in n and "built-in" in n for n in names), 3)
+        self.assertTrue(any("the store put back" in n for n in names))
+        self.assertTrue(any("programs 2 words, each cut once" in x for x in ctx.notes), ctx.notes)
+        self.assertTrue(any("programs 1 words, each cut once" in x for x in ctx.notes), ctx.notes)
+        self.assertIsNone(ctx.radio.cut, "no cut left armed")
+        back = [f for f in ctx.radio.filled if "data" in f and f["len"] == 32768]
+        self.assertEqual(len(back), 2 * 4, "both sectors put back page by page")
+        self.assertFalse(ctx.parts)
+
+    def test_a_cut_that_loses_c3_fails(self):
+        bad, _, _ = run_first("cut-lost")
+        self.assertTrue(any("built-in values" in b for b in bad), bad[:3])
+        self.assertTrue(any("C-3 lost" in b for b in bad), bad[:3])
+
+    def test_a_mixed_gateway_fails(self):
+        bad, _, _ = run_first("c1-mix")
+        self.assertEqual(bad, ["C-3 never written: a C-1 write cut at word 2: the gateway old or new"])
+
+    def test_not_run_without_the_wipe_fixtures_or_from_slot_b(self):
+        for kw, why in ((dict(fixtures=("flash.log", "power.cut", "power.cycle")), "no flash.dump, flash.fill"),
+                        (dict(broken="slot-b"), "slot A")):
+            bad, missing, ctx = run_first(**kw)
+            self.assertEqual((bad, missing), ([], []))
+            self.assertTrue(any(why in p for p in ctx.parts), ctx.parts)
+            self.assertEqual(ctx.radio.filled, [], "nothing wiped")
+
+    def test_the_store_put_back_after_a_failed_first_secret(self):
+        from testbench import t_store
+        with mock.patch.object(t_store, "first_secret", lambda ctx_, new: 33):
+            r = FirstGenRadio()
+            ctx = Ctx(dict(radio=dict(ip="10.0.0.5"), fixtures=["flash.log", "power.cut", "power.cycle", "flash.dump",
+                                                                 "flash.fill"]))
+            ctx.fixture = r.fixture
+            from testbench import t_stale
+
+            @contextmanager
+            def mg(ctx_, s):
+                yield FirstGenU(r)
+            with mock.patch.object(t_flash, "mg", mg), mock.patch.object(t_flash, "wait_reachable", lambda *a, **k: 0.0), \
+                    mock.patch.object(t_stale, "ident", lambda ctx_: {23: b"\x01"}), \
+                    mock.patch.object(t_stale, "accepts", lambda ctx_, s: 0), \
+                    mock.patch.object(t_store, "keep_secret", lambda ctx_, s: None):
+                t_flash.first_generation_cases(ctx, b"s" * 32, (bytes(4), bytes([1, 1, 1, 1])), [])
+        names = [c["name"] for c in ctx.checks if not c["ok"]]
+        self.assertEqual(names, ["an erased store: SET_FIRST_SECRET answered 0 (the first generation)"])
+        self.assertEqual(len([f for f in r.filled if "data" in f]), 8, "put back all the same")
+        self.assertEqual(r.cycles, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
