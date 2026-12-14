@@ -65,6 +65,49 @@ def lengths(speed: int, weight: int) -> tuple[float, float, float]:
 
 
 RX_TR = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # T/R lines at their RX levels (HIS 85)
+INJECT_LEAD_US = 30_000  # the first injected packet this far after the net.inject call (emulated time)
+INJECT_TAIL_US = 10_000  # radio time waited past the last injected packet before key.log is read
+
+
+def injects(ctx) -> bool:
+    """The paddle schedules placed in emulated time (net.inject, testlist-format section 7 point 5: 'later the CW
+    paddle schedules'; openg7250, 14 Dec, ek32: host pacing on an emulator at 0.59-0.69 of wall time turned a 500 ms
+    press into 200-208 ms and delivered each packet 13-45 ms late, so two elements became one long mark)."""
+    return "net.inject" in ctx.endpoint.get("fixtures", [])
+
+
+def hp_train(sched: list[tuple[int, int]], end_ms: int, every_ms: int = KEEPALIVE_MS) -> list[tuple[int, bytes]]:
+    """The High Priority packets play() sends for sched [(t_ms, DOT|DASH|0)] until end_ms: one at each change and a
+    keepalive every every_ms between them, as (offset us, packet)."""
+    times = sorted({t for t, _ in sched} | set(range(0, end_ms + 1, every_ms)))
+    out, bits, i = [], 0, 0
+    for t in times:
+        while i < len(sched) and sched[i][0] <= t:
+            bits = sched[i][1]
+            i += 1
+        out.append((t * 1000, high_priority(run=True, duc0_hz=F_TX, cwx=(CWX | bits) if bits else 0)))
+    return out
+
+
+def inject_train(ctx, h: Host, train: list[tuple[int, bytes]]) -> list[int]:
+    """The packets placed on the radio's receive path at their exact emulated offsets (net.inject, one call), then
+    radio time waited until the last one plus INJECT_TAIL_US (time.wait where offered, else the host reading in
+    radio time). Their emulated placing times; a runner fault where not every packet was placed."""
+    r = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP,
+                    at_us=[INJECT_LEAD_US + us for us, _ in train], payloads=[p.hex() for _, p in train]) or {}
+    placed = r.get("t_us") or []
+    if len(placed) != len(train):
+        raise RunnerFault(f"net.inject placed {len(placed)} of {len(train)} paddle packets: {r}")
+    wait_us = INJECT_LEAD_US + train[-1][0] + INJECT_TAIL_US
+    if "time.wait" in ctx.endpoint.get("fixtures", []):
+        ctx.fixture("time.wait", us=wait_us, _timeout=30.0 + wait_us * 1e-5)
+    else:
+        from .core import RadioClock
+        clock = RadioClock(ctx)
+        t0, w0 = clock.now(), time.monotonic()
+        while clock.now() - t0 < wait_us * 1e-6 and time.monotonic() - w0 < 8 * wait_us * 1e-6 + 1:
+            h.recv(0.02)
+    return placed
 
 
 class Log:
@@ -178,6 +221,9 @@ class Cw:
         from the press does not know."""
         unit = unit_us(self.speed) / 1000
         h = self.h
+        if injects(self.ctx):  # the dot's 10 ms press and the wait in emulated time
+            inject_train(self.ctx, h, hp_train([(0, DOT), (10, 0)], int(10 + 4 * unit + 60)))
+            return
         t0 = time.monotonic()
         k = scale()  # the stimulus in radio time on a faster emulator (time_scale; 1 elsewhere)
         while (time.monotonic() - t0) * k * 1000 < 10:
@@ -195,10 +241,12 @@ class Cw:
         rf = "rf.log" in ctx.endpoint.get("fixtures", [])
         if rf:  # model only: the A3.9a events, for the start of the key sequence (key-on, B10.5a item 4)
             ctx.fixture("rf.log", action="start")
+        if injects(ctx):
+            inject_train(ctx, h, hp_train(sched, end_ms))
         t0 = time.monotonic()
         bits, last_send, i = 0, -1e9, 0
         k = scale()  # the schedule in radio ms on a faster emulator (time_scale; 1 elsewhere)
-        while True:
+        while not injects(ctx):
             now = (time.monotonic() - t0) * k * 1000
             changed = False
             while i < len(sched) and sched[i][0] <= now:
@@ -412,12 +460,20 @@ def hang_in_force(ctx):
             # the packets stop inside the hang delay: the keyed timeout ends it (B10.5)
             ctx.fixture("key.log", action="start")
             ctx.fixture("rf.log", action="start")
-            t0 = time.monotonic()
-            k = scale()  # 20 ms of radio time on a faster emulator
-            while (time.monotonic() - t0) * k < 0.02:
-                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
-                time.sleep(0.005 / k)
-            h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # released; the last packet
+            if injects(ctx):  # the 20 ms press and the release in emulated time (ek32: 32.3 ms, reason 1)
+                press = [(us, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT)) for us in range(0, 20_000, 5_000)]
+                r = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP,
+                                at_us=[INJECT_LEAD_US + us for us, _ in press] + [INJECT_LEAD_US + 20_000],
+                                payloads=[p.hex() for _, p in press] + [high_priority(run=True, duc0_hz=F_TX).hex()])
+                if len((r or {}).get("t_us") or []) != len(press) + 1:
+                    raise RunnerFault(f"net.inject placed not every packet of the press: {r}")
+            else:
+                t0 = time.monotonic()
+                k = scale()  # 20 ms of radio time on a faster emulator
+                while (time.monotonic() - t0) * k < 0.02:
+                    h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
+                    time.sleep(0.005 / k)
+                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # released; the last packet
             h.recv(0.9)  # host and radio time; # read meanwhile (radio-held): unread, the DDC0 stream fills the receive buffer and the answer below is lost
             rep = read_all(ctx)
             ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
