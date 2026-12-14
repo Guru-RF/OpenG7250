@@ -107,7 +107,7 @@ def seq_of(d: bytes) -> int:
     return struct.unpack_from(">I", d)[0] if len(d) >= 4 else -1
 
 
-@test("T-B6-21", whole=True)
+@test("T-B6-21")  # not whole: before M2 the row is judged and the from-M2 half a part (catalogue note)
 def t_b6_21(ctx: Ctx):
     """Before M2 (record `streams` bit 4 = 0) a wideband enable sends nothing out of port 1027 and `wb_format` =
     `wb_frame` = 0; from M2 (bit 4 = 1) the record says 512 samples, 16 bits, 50 ms and 8 packets, and an ADC0 enable

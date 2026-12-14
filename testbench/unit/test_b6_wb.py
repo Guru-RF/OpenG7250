@@ -112,6 +112,12 @@ class Wideband0140(unittest.TestCase):
         self.assertNotEqual(W.wb_lengths([bytes(1024)] * 8), [W.WB_LEN])
         self.assertEqual(W.wb_lengths([]), [])
 
+    def test_t_b6_21_is_not_whole(self):
+        # before M2 its judged half passes with the from-M2 half a part (as before 0140); an unjudged mean or enable
+        # sets no_pass instead
+        from testbench.core import REGISTRY
+        self.assertFalse(REGISTRY["T-B6-21"].whole)
+
     def test_seq_of(self):
         self.assertEqual(W.seq_of(struct.pack(">I", 5) + bytes(4)), 5)
 
