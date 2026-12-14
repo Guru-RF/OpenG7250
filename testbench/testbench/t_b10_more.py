@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import struct
 
-from .core import Ctx, Skip, radio_wait, test
+from .core import Ctx, RadioClock, Skip, radio_wait, test
 from .p2 import (ARM_MAGIC, ATU_TUNE, PORT_DUC, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, TX_STATE, Host, duc_specific,
                  need_token, value, write_status)
 from .t_atu import read
@@ -1596,6 +1596,9 @@ def t_b10_39(ctx: Ctx):
             h.stop()
 
 
+TX_TIME_RUN_S = 10.6  # T-B10-40: radio s held keyed by PTT (the 10 s limit and a margin)
+
+
 @test("T-B10-40")
 @on_route
 def t_b10_40(ctx: Ctx):
@@ -1611,13 +1614,18 @@ def t_b10_40(ctx: Ctx):
         try:
             ctx.eq("LIMIT_TX_TIME 10 s", value(h.write([(LIMIT_TX_TIME, 10_000)]), LIMIT_TX_TIME), 10_000)
             hp = dict(o.hp, ptt=True)
-            end = _t.monotonic() + 10.6
-            mid = None
-            while _t.monotonic() < end:
-                h.keepalive(**hp)  # every 50 ms
+            # radio time (fw-m3, 14 Dec, ek32: the limit counts radio time, and 10.6 s of host time were 6.74 s of
+            # the emulator's): the clock read every 4th packet, a host cap where it stands still
+            clock = RadioClock(ctx)
+            r0, w0, mid, k, el = clock.now(), _t.monotonic(), None, 0, 0.0
+            while el < TX_TIME_RUN_S and _t.monotonic() - w0 < TX_TIME_RUN_S * 8:
+                h.keepalive(**hp)  # every 50 ms (host): more often in radio time on a slower emulator
                 h.recv(0.05)
-                if mid is None and _t.monotonic() > end - 9.6:
-                    mid = tx_state(h)
+                k += 1
+                if k % 4 == 0:
+                    el = clock.now() - r0
+                    if mid is None and el > 1.0:
+                        mid = tx_state(h)
             ctx.eq("1 s in, no DUC I&Q: still keyed (no underrun unkey)", (mid or 0) & 1, 1)
             ctx.eq("10.6 s: unkeyed, reason 4, limit id 7 (TX time)", unkey_word(tx_state(h)), (0, 4, TX_TIME_ID))
             ev = rf_events(ctx, "key")
