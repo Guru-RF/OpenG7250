@@ -797,9 +797,10 @@ KINDS = {0: "forward", 1: "reverse", 2: "PA temperature", 3: "supply voltage", 4
 SENSOR_OF_KIND = {0: "fwd_power_mw", 1: "rev_power_mw", 2: "pa_temp_mc", 3: "supply_mv", 5: "current_ma"}
 
 
-def sensors_raw(ctx, entries: list | None = None) -> dict | None:
+def sensors_raw(ctx, entries: list | None = None, times: dict | None = None) -> dict | None:
     """GET_SENSORS_RAW from a socket that holds no session and sends no authentication: {kind: raw}; `entries` gets
-    every (kind, index) in reply order."""
+    every (kind, index) in reply order; `times` gets {kind: read time (ms of uptime)} and "uptime" the reply's
+    (Table M-1: the uptime of the reply, then per entry the raw word as read and its read time)."""
     import struct
     from .mgmt import Mgmt
     with Mgmt(ctx.net) as c:
@@ -810,12 +811,46 @@ def sensors_raw(ctx, entries: list | None = None) -> dict | None:
     pl = r["payload"]
     n = pl[4]
     out = {}
+    if times is not None:
+        times["uptime"] = struct.unpack_from(">I", pl, 0)[0]
     for i in range(n):
-        kind, idx, raw, _t = struct.unpack_from(">BBHI", pl, 5 + 8 * i)
+        kind, idx, raw, t = struct.unpack_from(">BBHI", pl, 5 + 8 * i)
         out[kind] = raw
+        if times is not None:
+            times[kind] = t
         if entries is not None:
             entries.append((kind, idx))
     return out
+
+
+READ_AFTER_S = 2.0  # radio s: the bench's wait for a read made after a sensor.set (the read rates are P-SEN-2, pending)
+
+
+def raw_after_set(ctx, kinds, entries: list | None = None, wait_s: float = READ_AFTER_S, step_s: float = 0.05):
+    """GET_SENSORS_RAW until each of `kinds` carries a word read after the sensor.set before this call: its read time
+    later than the uptime of the first reply here, which came after the set (ek30, 5a33f2a7-repro: a word asked for at
+    once after the set was the earlier input's, 0x654 for 0x76c; Table M-1 gives the word "as read" with its read
+    time, and the read rates are P-SEN-2's, pending). Up to wait_s of radio time. ({kind: raw} of the last reply, the
+    kinds not read again in that time), or (None, kinds) where GET_SENSORS_RAW did not answer."""
+    from .core import RadioClock
+    from .p2 import radio_pause
+    clock = RadioClock(ctx)
+    t0 = clock.now()
+    times: dict = {}
+    first = sensors_raw(ctx, entries, times)
+    if first is None:
+        return None, list(kinds)
+    u1, got = times["uptime"], first
+    for _ in range(int(8 * wait_s / step_s) + 1):  # a host cap where the radio clock stands still
+        stale = [k for k in kinds if k in got and times.get(k, -1) <= u1]
+        if not stale or clock.now() - t0 > wait_s:
+            break
+        radio_pause(step_s)
+        times = {}
+        got = sensors_raw(ctx, None, times)
+        if got is None:
+            return None, list(kinds)
+    return got, [k for k in kinds if k in got and times.get(k, -1) <= u1]
 
 
 def conv_of(ctx, name: str):
@@ -856,6 +891,15 @@ def inject(ctx, name: str, eng: int) -> int:
     return raw_of(ctx, name, eng)
 
 
+def not_read(ctx, label: str, stale: list):
+    """Kinds with no read after the set within READ_AFTER_S: noted as a part (no read rate is fixed yet, P-SEN-2), and
+    the words compared are those of before."""
+    if stale:
+        ctx.part(f"{label}: no read after the set within {READ_AFTER_S:g} s of radio time for sensor kinds {stale} "
+                 "(Table M-1's read time; the read rates are P-SEN-2, pending): their words are judged as reported")
+        ctx.no_pass = True
+
+
 @test("T-A1-103")
 def t_a1_103(ctx: Ctx):
     """With no calibration set, GET_SENSORS_RAW from a host without a session and without authentication lists one
@@ -875,9 +919,10 @@ def t_a1_103(ctx: Ctx):
     try:
         sent = {k: inject(ctx, k, v) for k, v in vals.items()}  # the raw word each sensor was given
         entries: list = []
-        got = sensors_raw(ctx, entries)
+        got, stale = raw_after_set(ctx, (0, 1, 2, 3, 5), entries)
         if got is None:
             return
+        not_read(ctx, "the simulated inputs", stale)
         ctx.eq("one entry per sensor of the record's telemetry field, each at index 0 (PA temperature index 0 only, "
                "none for 1-3; no supply current with bit 4 = 0)",
                sorted(entries), [(k, 0) for k in range(6) if tel >> k & 1])
@@ -886,7 +931,9 @@ def t_a1_103(ctx: Ctx):
         want = {k: sent[SENSOR_OF_KIND[k]] for k in (0, 1, 2, 3, 5)}
         ctx.eq("the raw words follow the simulated inputs (the endpoint's conversion)", got, want)
         sensors(ctx, pa_temp_mc=45_000)
-        got2 = sensors_raw(ctx) or {}
+        got2, stale = raw_after_set(ctx, (2,))
+        got2 = got2 or {}
+        not_read(ctx, "a new PA temperature", stale)
         ctx.eq("a new PA temperature: its raw word follows", got2.get(2), raw_of(ctx, "pa_temp_mc", 45_000))
         with Host(ctx.net) as h:
             ctx.eq("the radio's state did not change (its discovery reply, no session started)", h.discover(), state0)

@@ -76,5 +76,48 @@ class ZeroCurrent(unittest.TestCase):
             self.assertIn("raw", ctx.sensor_raw_args({"name": k, "value": v}), k)
 
 
+class ReadAfterSet(unittest.TestCase):
+    """ek30 (5a33f2a7-repro): T-A1-103's 'a new PA temperature: its raw word follows' got 0x654 (the 31 degC word) for
+    0x76c (45 degC), GET_SENSORS_RAW asked for at once after the sensor.set. Table M-1 gives each word as read with its
+    read time; the read rates are P-SEN-2 (pending): raw_after_set waits for a read after the set."""
+
+    def run_it(self, replies):
+        """replies: [(uptime, {kind: (raw, read time)})], one per GET_SENSORS_RAW."""
+        it = iter(replies)
+        clock = mock.MagicMock()
+        clock.now.side_effect = [0.1 * k for k in range(1000)]
+
+        def fake(ctx, entries=None, times=None):
+            up, ks = next(it)
+            if times is not None:
+                times["uptime"] = up
+                times.update({k: t for k, (_r, t) in ks.items()})
+            return {k: r for k, (r, _t) in ks.items()}
+        with mock.patch.object(P, "sensors_raw", fake), mock.patch("testbench.core.RadioClock", lambda c: clock), \
+                mock.patch("testbench.p2.radio_pause", lambda s: None):
+            return P.raw_after_set(ctx_for(), (2,))
+
+    def test_waits_for_a_read_after_the_first_reply(self):
+        got, stale = self.run_it([(1000, {2: (0x654, 900)}), (1050, {2: (0x654, 980)}), (1100, {2: (0x76C, 1060)})])
+        self.assertEqual((got, stale), ({2: 0x76C}, []))
+
+    def test_a_word_read_already_after_it_at_once(self):
+        got, stale = self.run_it([(1000, {2: (0x76C, 1001)})])
+        self.assertEqual((got, stale), ({2: 0x76C}, []))
+
+    def test_never_read_again_is_stale(self):
+        got, stale = self.run_it([(1000, {2: (0x654, 900)})] + [(1000 + k, {2: (0x654, 900)}) for k in range(1, 40)])
+        self.assertEqual((got, stale), ({2: 0x654}, [2]))
+
+    def test_not_read_is_a_part(self):
+        ctx = ctx_for()
+        P.not_read(ctx, "x", [2])
+        self.assertTrue(ctx.no_pass)
+        self.assertIn("P-SEN-2", ctx.parts[0])
+        ctx = ctx_for()
+        P.not_read(ctx, "x", [])
+        self.assertEqual((ctx.parts, ctx.no_pass), ([], False))
+
+
 if __name__ == "__main__":
     unittest.main()
