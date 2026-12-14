@@ -1060,8 +1060,10 @@ impl P2 {
         // Before the silence check and the limits below, so that they see the samples the DUC
         // took up to now, a refill of the FIFO included (emu ek26 on 7b0495ca, T-A3-73: taken
         // after the check, the refill counted only a pass later and fault 10 came 1 ms after it).
-        // On the keyed edge's pass `was_keyed` is still false, so the window's key (K1, in
-        // limits_step) is never seen after samples of this pass.
+        // Samples taken here may come before limits_step's track_key sees a keyed edge (a key from
+        // a High Priority packet sets `was_keyed` in cnc's sync_tx_state before the tick): the
+        // window still starts at the key, since FwdWindows::window takes only bins from key_ms
+        // on (K1; fw-m2's C1 on 5e330be9).
         let keyed = self.was_keyed;
         // A3.4c: every sample fed to the DUC goes into the crest factor: the host's I&Q as the
         // DUC takes them (zeros while the FIFO is empty), or, for the keyer's CW waveform and the

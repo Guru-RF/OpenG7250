@@ -621,6 +621,26 @@ fn a_ptt_edge_10_ms_after_a_duc0_change_keys_t_settle_after_the_edge_never_refus
 }
 
 #[test]
+fn a_ptt_released_while_the_relays_settle_counts_as_keying_until_the_settle_ends_r1() {
+    // fw-m2's R1 on 5e330be9: the status rate's "transmitting" (keyed_or_keying, B9.4; 0139
+    // point 3) includes the relay settle of A3.9a item 3. A PTT released during it does not end
+    // the wait at once (the release unkeys a keyed source); the wait ends at the settle, where
+    // the request is no longer asserted and nothing keys: the 1 ms rate holds until then.
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    assert!(!k.keyed_or_keying());
+    k.on_high_priority(Requests { ptt: true, duc0: Some(word(21_200_000)), ..Default::default() }, 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!((k.relay_wait(), k.keyed()), (Some(Source::Ptt), None));
+    assert!(k.keyed_or_keying(), "the relay settle counts as transmitting");
+    k.on_high_priority(Requests { ptt: false, duc0: Some(word(21_200_000)), ..Default::default() }, 12, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(15, &mut tx, &ctx(), &mut rf);
+    assert!(k.keyed_or_keying(), "released during the settle: the wait goes on to its end");
+    k.poll_relays(20, &mut tx, &ctx(), &mut rf);
+    assert_eq!((k.relay_wait(), k.keyed()), (None, None), "at the settle the released request does not key");
+    assert!(!k.keyed_or_keying(), "back to the 50 ms rate");
+}
+
+#[test]
 fn with_rf_gone_by_threshold_no_relay_moves_until_forward_power_is_below_p_rf_off_t_a3_19() {
     // T-A3-19 (A3.9a item 1; P-RF-3 threshold mode): after an unkey no relay moves until forward
     // power is below P_rf_off; an edge needing another state waits for it, then t_settle.

@@ -2537,7 +2537,7 @@ fn the_duc_takes_its_samples_before_the_silence_check_and_the_limits_of_the_pass
     let limits = tick.find("crate::telemetry::limits_step(").expect("the limits");
     assert!(take < silent && silent < ended && ended < limits, "take, then silence, then t_blank's start, then the limits");
     assert_eq!(tick.matches("consume_into(").count(), 1, "one take per pass");
-    assert!(tick.contains("letkeyed=self.was_keyed;"), "the take follows was_keyed: none on the keyed edge's pass (K1)");
+    assert!(tick.contains("letkeyed=self.was_keyed;"), "the take follows was_keyed (it may run before track_key sees the edge: the window takes bins from key_ms on, K1)");
 }
 
 #[test]
