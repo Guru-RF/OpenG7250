@@ -622,7 +622,8 @@ impl TlmClock {
         *self = Self::new();
     }
 
-    /// The push due at `now`, if any; `transmitting`: keyed (`TX_STATE` bit 0). A snapshot also
+    /// The push due at `now`, if any; `transmitting`: from the key to the unkey, the relay settle
+    /// and key sequence included (the board's P2::transmitting; 0140 point 3). A snapshot also
     /// carries the fast registers, so it restarts their period. A late step sends one push, not
     /// the ones it missed: the next period counts from now.
     pub fn due(&mut self, now: u64, transmitting: bool) -> Option<TlmPush> {

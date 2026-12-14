@@ -385,7 +385,8 @@ impl P2 {
     }
 
     /// The periodic telemetry pushes of B9.4: every 1 s a snapshot of every present telemetry
-    /// register and `SENSOR_VALID` in one packet, and while keyed the fast registers every 10 ms
+    /// register and `SENSOR_VALID` in one packet, and while transmitting (from the key, its relay
+    /// settle and key sequence included, to the unkey) the fast registers every 10 ms
     /// (g7250_radio::telemetry::TlmClock; record field `tlm_rates`).
     fn push_telemetry(&mut self, chip: &mut Chip, now: u64) {
         // Transmitting from the key, its relay settle and key sequence included (0140 point 3:
