@@ -324,12 +324,13 @@ def old_address_silent(ctx, old_net, ip: str, label: str):
     of the old one (emu, 1aa884f7: the bench's IDENTIFY went to the new .20 and was answered there). There the
     probes go through radio.former (net.endpoint after the change; former.connect reaches the chip with destination
     IP the old address, and a datagram from it reads as from the old address): nothing answers, and net.log shows
-    them dropped as 'not our address' and none taken (openg7250, 13 Dec). No radio.former for this address, or no
-    net.log: a part. Without radio.connect (the model, a radio) the old address is probed directly, as before."""
+    them dropped as 'not our address' and none taken (openg7250, 13 Dec). The mapping of this address is taken from
+    radio.formers (emu/bench 85e97f47: every address held in the run, so a second earlier address is judged too;
+    ek27 had 'not judged' there), else radio.former. No mapping for this address, or no net.log: a part. Without radio.connect (the model, a radio) the old address is probed directly, as before."""
     from .mgmt import Mgmt
     from .core import judge_silent
     from .t_a2 import netlog_start
-    from .t_dhcpmode import former_net, netlog_entries
+    from .t_dhcpmode import former_net_for, netlog_entries
     from .t_stored import FORMER_S
     name = f"{label}: nothing answers at the old address {ip}"
     if not (ctx.endpoint.get("radio") or {}).get("connect"):
@@ -337,10 +338,10 @@ def old_address_silent(ctx, old_net, ip: str, label: str):
         silent_at(ctx, old_net, name)
         return
     reread_endpoint(ctx)
-    fn = former_net(ctx)
-    if fn is None or fn.radio_ip != ip or not {1024, 7251} <= set(fn.connect):
+    fn = former_net_for(ctx, ip)
+    if fn is None or not {1024, 7251} <= set(fn.connect):
         ctx.part(f"{name}: not judged, the endpoint reaches the radio through radio.connect (the current address) and "
-                 f"names no radio.former for {ip} with ports 1024 and 7251 ({None if fn is None else fn.radio_ip})")
+                 f"names no radio.formers entry (or radio.former) for {ip} with ports 1024 and 7251")
         return
     if not netlog_start(ctx):
         ctx.part(f"{name}: not judged, no net.log to show the probes to {ip} reached the chip")

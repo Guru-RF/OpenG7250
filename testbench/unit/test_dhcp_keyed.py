@@ -379,7 +379,7 @@ class OldAddress(unittest.TestCase):
     EP = {"kind": "emulator", "fixtures": ["net.log", "net.endpoint"],
           "radio": {"ip": "192.168.73.20", "connect": {"1024": "127.0.0.1:1024", "7251": "127.0.0.1:7251"}}}
 
-    def ctx(self, former=True, netlog=True):
+    def ctx(self, former=True, netlog=True, formers=None):
         import copy
         ep = copy.deepcopy(self.EP)
         if not netlog:
@@ -388,6 +388,8 @@ class OldAddress(unittest.TestCase):
         answer = copy.deepcopy(ep)
         if former:
             answer["radio"]["former"] = {"ip": self.OLD, "connect": {"1024": "127.0.0.1:1324", "7251": "127.0.0.1:7551"}}
+        if formers is not None:
+            answer["radio"]["formers"] = formers
         self.calls = []
 
         def fix(op, **a):
@@ -449,6 +451,47 @@ class OldAddress(unittest.TestCase):
         self.run_it(c, [])
         self.assertIn("names no radio.former", c.parts[0])
         self.assertEqual(c.checks, [])
+
+    FIRST = "192.168.73.5"
+
+    def formers(self, current_first=False):
+        return [{"ip": self.FIRST, "current": current_first, "connect": {"1024": "127.0.0.1:1124", "7251": "127.0.0.1:7351"}},
+                {"ip": self.OLD, "current": False, "connect": {"1024": "127.0.0.1:1324", "7251": "127.0.0.1:7551"}},
+                {"ip": "192.168.73.20", "current": True, "connect": {"1024": "127.0.0.1:1024", "7251": "127.0.0.1:7251"}}]
+
+    def test_a_second_earlier_address_through_formers(self):
+        """emu/bench 85e97f47, ek27: radio.former names only the last earlier address; radio.formers every one."""
+        c = self.ctx(former=True, formers=self.formers())
+        self.entries = [self.drop(50001), self.drop(50002)]
+        from unittest import mock
+        host = mock.MagicMock()
+        host.__enter__.return_value = host
+        host.port, host.discover.return_value = 50001, []
+        mg = mock.MagicMock()
+        mg.__enter__.return_value = mg
+        mg.port, mg.req.return_value = 50002, None
+        with mock.patch.object(D, "Host", return_value=host) as H, mock.patch("testbench.mgmt.Mgmt", return_value=mg), \
+                mock.patch("testbench.core.radio_poll", side_effect=lambda ctx, s, probe, every=0.0: (probe(), s, False)):
+            D.old_address_silent(c, None, self.FIRST, "x")
+        self.assertEqual(c.parts, [])
+        net = H.call_args[0][0]
+        self.assertEqual((net.radio_ip, net.connect[1024]), (self.FIRST, ("127.0.0.1", 1124)))
+        self.assertTrue(all(x["ok"] for x in c.checks), c.checks)
+
+    def test_formers_first_then_former(self):
+        from testbench import t_dhcpmode
+        c = self.ctx(former=True, formers=self.formers())
+        D.reread_endpoint(c)
+        self.assertEqual(t_dhcpmode.former_net_for(c, self.OLD).radio_ip, self.OLD)
+        self.assertEqual(t_dhcpmode.former_net_for(c, self.FIRST).radio_ip, self.FIRST)
+        self.assertIsNone(t_dhcpmode.former_net_for(c, "192.168.73.20"), "the current address is no former one")
+        c = self.ctx(former=True, formers=self.formers(current_first=True))
+        D.reread_endpoint(c)
+        self.assertIsNone(t_dhcpmode.former_net_for(c, self.FIRST), "an entry marked current is not used")
+        c = self.ctx(former=True)
+        D.reread_endpoint(c)
+        self.assertEqual(t_dhcpmode.former_net_for(c, self.OLD).radio_ip, self.OLD, "without radio.formers: radio.former")
+        self.assertIsNone(t_dhcpmode.former_net_for(c, self.FIRST))
 
     def test_no_netlog_is_a_part(self):
         c = self.ctx(netlog=False)

@@ -283,6 +283,19 @@ def former_net(ctx):
     return Net(dict(ctx.endpoint, radio=dict(ip=f["ip"], connect=f["connect"])))
 
 
+def former_net_for(ctx, ip: str):
+    """The mapping of an address the radio held earlier: the entry for `ip` in the endpoint's radio.formers (emu/bench
+    85e97f47: every address held in the run, in order first held, up to eight, each {ip, current, connect}; a datagram
+    to an entry's local port reaches the radio with that address as destination), not the current one; else
+    radio.former where it names `ip`; else None."""
+    from .net import Net
+    for f in (ctx.endpoint.get("radio") or {}).get("formers") or []:
+        if isinstance(f, dict) and f.get("ip") == ip and f.get("connect") and not f.get("current"):
+            return Net(dict(ctx.endpoint, radio=dict(ip=f["ip"], connect=f["connect"])))
+    fn = former_net(ctx)
+    return fn if fn is not None and fn.radio_ip == ip else None
+
+
 def netlog_entries(ctx) -> list[dict]:
     from .t_a2 import netlog_read
     out = netlog_read(ctx)
