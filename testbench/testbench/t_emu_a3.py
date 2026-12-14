@@ -498,6 +498,8 @@ def t_a3_e03(ctx: Ctx):
                   f"{a} at {LIMITS_MW[0] // 1000} W, {b} at {LIMITS_MW[1] // 1000} W")
 
 
+T2_MC, HYST_MC = 60_000, 5_000  # tb's simulated T2 and its hysteresis (65 degC above it, 57 inside, 54 below)
+REKEY_AFTER_S = 0.3  # radio s from an unkey to the next PTT edge: t_rf_off (30 ms) and t_settle (20 ms) well past
 CAP_MW = 50_000  # P_swr = P_temp in tb's simulated P-PWR-2 (encodings.pwr2): drive 85, code 341
 SWR_25 = dict(fwd_power_mw=10_000, rev_power_mw=1_837)  # SWR 2.5: above S1 (2.0), below S2 (3.0)
 NORMAL_SENSORS = dict(pa_temp_mc=25_000, fwd_power_mw=0, rev_power_mw=0)
@@ -533,6 +535,7 @@ def t_a3_e04(ctx: Ctx):
         raise Skip("fixture:hw.trace (the drive DAC codes come from the trace of the test)")
     from .p2 import radio_pause
     from .t_m3_atu import CLASS_SSB, Owner
+    from .t_m3_faults import PaFilter, wait_radio
     from .trace import load
     full, cap = drive_code(capped_drive(LIMITS_MW[0])), drive_code(capped_drive(CAP_MW))
     steps = []  # (label, radio time at the end of the step, want: "cap" | "full")
@@ -560,15 +563,20 @@ def t_a3_e04(ctx: Ctx):
             o.idle(0.2)
             steps.append(("SWR back to 1 in the same transmission: the cap held", now_us(ctx), "cap"))
             o.set(ptt=False)
-            o.idle(0.1)
+            # the unkey's sequence (t_rf_off, SEND released, T/R, t_settle) runs out in radio time before the next
+            # PTT edge: an edge during it is refused, not latched (A3.1a, A3.9a item 3; fw-m3, 14 Dec, ek32: the
+            # re-key about 60 ms of radio time after the unkey keyed nothing, drive 0)
+            wait_radio(o, REKEY_AFTER_S)
             o.set(ptt=True)
             o.idle(0.2)
             steps.append(("the next key: uncapped", now_us(ctx), "full"))
-            for t_mc, label, want in ((65_000, "65 degC (above T2): capped at P_temp", "cap"),
-                                      (57_000, "57 degC (inside the hysteresis): still capped", "cap"),
-                                      (54_000, "54 degC (below T2 minus the hysteresis): lifted", "full")):
+            f = PaFilter(ctx, NORMAL_SENSORS["pa_temp_mc"])  # T2 acts on the filtered temperature (P-SEN-4)
+            for t_mc, level, label, want in ((65_000, T2_MC, "65 degC (above T2): capped at P_temp", "cap"),
+                                             (57_000, 58_000, "57 degC (inside the hysteresis): still capped", "cap"),
+                                             (54_000, T2_MC - HYST_MC, "54 degC (below T2 minus the hysteresis): "
+                                              "lifted", "full")):
                 sensor(pa_temp_mc=t_mc)
-                o.idle(0.3)
+                f.wait(o, t_mc, level, short_s=0.3)
                 steps.append((label, now_us(ctx), want))
             o.set(ptt=False)
             o.idle(0.1)

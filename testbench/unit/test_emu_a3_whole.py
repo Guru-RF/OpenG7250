@@ -244,9 +244,22 @@ class T_A3_72_Caps(unittest.TestCase):
             return {"t_us": next(clock)} if op == "hw.observe" else {}
         with mock.patch.object(t_emu_a3, "Host", lambda net: host_mock()), mock.patch.object(t_emu_a3, "tx_path", lambda c, h: True), \
                 mock.patch("testbench.t_m3_atu.Owner", lambda c, h: mock.MagicMock()), mock.patch.object(ctx, "fixture", fix), \
-                mock.patch("testbench.trace.load", lambda f: trace):
+                mock.patch("testbench.trace.load", lambda f: trace), \
+                mock.patch("testbench.t_m3_faults.wait_radio", lambda o, s: self.waits.append(round(s, 2))):
             t_emu_a3.t_a3_e04(ctx)
         return ctx
+
+    def setUp(self):
+        self.waits = []
+
+    def test_radio_time_waits(self):
+        """fw-m3, 14 Dec (ek32): the re-key after the unkey's sequence, and each temperature step after its crossing of
+        the filtered value (P-SEN-4, 5 s on the emulator), in radio time."""
+        self.go([682, 341, 341, 682, 341, 341, 682])
+        self.assertEqual(self.waits[0], t_emu_a3.REKEY_AFTER_S)
+        self.assertEqual(len(self.waits), 4)
+        self.assertTrue(9 < self.waits[1] < 14, self.waits)  # 25 -> 65 degC crosses 60 after about 10.4 s, + 1 s
+        self.assertTrue(all(w > 3 for w in self.waits[2:]), self.waits)
 
     def test_capped_held_uncapped_and_the_hysteresis(self):
         ctx = self.go([682, 341, 341, 682, 341, 341, 682])

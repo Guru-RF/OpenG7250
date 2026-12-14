@@ -680,6 +680,9 @@ TIMEOUTS: dict[str, int] = {
                      # the factory reset, 0069), the arm and the full-power key before each
     "T-A3-76": 300,  # 1000 retunes, each 2 ms unkeyed and 100 ms keyed: about 102 s, the TX path and rf.log around it
     "T-A3-79": 240,  # two DAC-failure cases, each ended by a RESTART reached in up to 40 s, the TX path first
+    # the PA temperature filtered (P-SEN-4, 5 s in tb's simulated set): each step waits for its crossing in radio time
+    "T-A3-68": 300,  # T3 then T4 unkeyed (about 16 s and 10 s), T4 keyed (about 17 s), three power cycles
+    "T-A3-72": 180,  # 65, 57 and 54 degC while keyed (about 11, 8 and 8 s), the SWR steps, the TX path
 }
 
 

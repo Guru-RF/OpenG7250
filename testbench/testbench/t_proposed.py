@@ -63,18 +63,20 @@ def t_a3_68(ctx: Ctx):
     """T3 crossed while unkeyed sets LIMIT_INHIBIT bit 3 and leaves TRIP_COUNT unchanged; T4 while unkeyed raises it
     by 1; one sample from below T3 to at or above T4 while keyed raises it by 1 and sets the tripped bit once; at a
     start at 11.0 V supply (under the range, above the lower UNKEY value) no inhibit is set (0107)."""
+    from .t_m3_faults import NORMAL_MC, PaFilter
     fresh(ctx)
     try:
         with Host(ctx.net) as h:
             o = owner(ctx, h, arm=False)
+            f = PaFilter(ctx, NORMAL_MC)  # T1-T4 act on the filtered temperature (Table A3-2; P-SEN-4)
             r0 = regs(o)
             sensors(ctx, pa_temp_mc=T3 + 2_000)
-            o.idle(0.05)
+            f.wait(o, T3 + 2_000, T3)
             r = regs(o)
             ctx.eq("T3 crossed unkeyed: LIMIT_INHIBIT bit 3, TRIP_COUNT unchanged",
                    (bit(r["inhibit"], PA_TEMP_ID), r["trips"]), (1, r0["trips"]))
             sensors(ctx, pa_temp_mc=T4 + 2_000)
-            o.idle(0.05)
+            f.wait(o, T4 + 2_000, T4)
             ctx.eq("T4 unkeyed: TRIP_COUNT + 1 (the fault entry)", regs(o)["trips"], (r0["trips"] or 0) + 1)
             h.stop()
         fresh(ctx)
@@ -85,7 +87,7 @@ def t_a3_68(ctx: Ctx):
             ctx.eq("keyed before the sample", (tx_state(h) or 0) & 1, 1)
             r0 = regs(o)
             sensors(ctx, pa_temp_mc=T4 + 2_000)  # one sample from 25 degC to above T4
-            o.idle(0.05)
+            PaFilter(ctx, NORMAL_MC).wait(o, T4 + 2_000, T4)
             r = regs(o)
             ctx.eq("one sample below T3 to above T4 while keyed: TRIP_COUNT + 1, the tripped bit set",
                    (r["trips"], bit(r["status"], 16 + PA_TEMP_ID)), ((r0["trips"] or 0) + 1, 1))

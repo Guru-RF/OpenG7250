@@ -65,6 +65,49 @@ def wait_radio(o: Owner, s: float):
         o.idle(0.1)
 
 
+FILTER_MARGIN_S = 1.0  # radio s past the computed crossing of the filtered PA temperature
+
+
+def filter_tau_s(ctx) -> float:
+    """The time constant the radio filters the PA temperature with before T1-T4 act (Table A3-2, A3.4a; P-SEN-4): on
+    the emulator the stored set's, tb's simulated set (5 s; tx_path writes it); 0 on the reference model, which takes
+    the raw value as the filtered one (refmodel safety.rs: the filter is not modelled)."""
+    if getattr(ctx, "kind", None) != "emulator":
+        return 0.0
+    from .encodings import simulated
+    return int.from_bytes(simulated("P-SEN-4")[:4], "big") / 1000
+
+
+class PaFilter:
+    """The bench's estimate of the filtered PA temperature (m degC), first order with filter_tau_s (fw-m3, 14 Dec, ek32:
+    from 25 degC T3 is crossed after about 15.8 s, the bench read after 0.05-0.3 s). to(target, level): the radio s
+    from now until the filtered value, heading for target, reaches level (0 where the filter is off or it is there
+    already; None where it never does); move(target, s): the estimate after s of radio time."""
+
+    def __init__(self, ctx, v0: int):
+        self.tau, self.v = filter_tau_s(ctx), float(v0)
+
+    def to(self, target: int, level: int) -> float | None:
+        import math
+        if self.tau <= 0 or (target - self.v) * (level - self.v) <= 0:
+            return 0.0
+        frac = (level - self.v) / (target - self.v)
+        return None if frac >= 1 else -self.tau * math.log(1 - frac)
+
+    def move(self, target: int, s: float):
+        import math
+        self.v = target if self.tau <= 0 else target + (self.v - target) * math.exp(-s / self.tau)
+
+    def wait(self, o, target: int, level: int, short_s: float = 0.05) -> float:
+        """Wait (radio time, keepalives) until the filtered value has crossed level on its way to target, with
+        FILTER_MARGIN_S; short_s where the filter is off. The seconds waited."""
+        s = self.to(target, level)
+        s = short_s if not s else s + FILTER_MARGIN_S
+        wait_radio(o, s) if self.tau > 0 else o.idle(s)
+        self.move(target, s)
+        return s
+
+
 def missing_sensor_fault(ctx, label: str) -> bool:
     """A class 2 cause, SENSOR_IMPLAUSIBLE: the PA temperature, the sensor tb's simulated P-SEN-2 lists, missing for
     longer than its detection time (600 s): sensor.set null, then time.advance past it. Since 282ebbfa a sensor P-SEN-2

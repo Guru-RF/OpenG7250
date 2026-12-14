@@ -115,5 +115,32 @@ class Clearing(unittest.TestCase):
         self.assertEqual(run(F.t_a3_31, "dropid")["status"], "fail")
 
 
+class PaFilterTimes(unittest.TestCase):
+    """fw-m3, 14 Dec (ek32): T1-T4 act on the filtered PA temperature (Table A3-2, P-SEN-4 = 5 s in tb's simulated
+    set): from 25 degC, T3 (70) is crossed after about 15.8 s, T2 (60) at 65 degC after about 10.4 s."""
+
+    def ctx(self, kind):
+        from testbench import core
+        return core.Ctx({"kind": kind, "radio": {"ip": "x"}, "fixtures": []})
+
+    def test_the_crossings_on_the_emulator(self):
+        from testbench.t_m3_faults import PaFilter
+        f = PaFilter(self.ctx("emulator"), 25_000)
+        self.assertEqual(f.tau, 5.0)
+        self.assertAlmostEqual(f.to(72_000, 70_000), 15.8, delta=0.1)
+        self.assertAlmostEqual(f.to(65_000, 60_000), 10.4, delta=0.1)
+        self.assertIsNone(f.to(65_000, 70_000), "never reached")
+        f.move(65_000, 1e6)
+        self.assertAlmostEqual(f.v, 65_000)
+        self.assertEqual(f.to(57_000, 70_000), 0.0, "already beyond on the way")
+
+    def test_off_on_the_model(self):
+        from testbench.t_m3_faults import PaFilter
+        f = PaFilter(self.ctx("refmodel"), 25_000)
+        self.assertEqual((f.tau, f.to(72_000, 70_000)), (0.0, 0.0))
+        f.move(72_000, 0.05)
+        self.assertEqual(f.v, 72_000)
+
+
 if __name__ == "__main__":
     unittest.main()
