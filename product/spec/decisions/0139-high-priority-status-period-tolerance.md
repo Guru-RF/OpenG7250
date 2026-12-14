@@ -66,7 +66,7 @@ a faster SPI clock.
 - (c) **Mean only:** holdable, but a host gets no bound on a single gap; a 20 ms stall while keyed
   would pass.
 - (d) **Leave it:** the bench keeps its own margins (1.1 ms, 51.002 ms), which the spec does not
-  give and which may fail a correct firmware at the 17 MHz SPI clock.
+  give and which may fail a correct firmware at the SPI clock that works (about 17 MHz, P-NET-1).
 
 ## Recommendation
 

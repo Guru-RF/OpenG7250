@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "57a5ef9e",
-  "sha256_of_inputs": "a4ace17e9b6ca72795458bf091a2b4f4893554f8013f818b5c6a513c758df79d"
+  "sha256_of_inputs": "45fd3743d4e50817f10332fc38b5303f36acf92490bf6996909bcd1a8f9c0205"
  },
  "his": {
   "commit": "069ea0b"
@@ -4598,11 +4598,12 @@
    "id": "T-A3-70",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.1b on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another `tx_band` entry the relays switch and settle before SEND (`rf.log`, `hw.observe` times) (A3.1b, A3.9a item 2) (was T-A3-E02, proposed; coverage audit)",
+   "title": "A3.1b on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: unkeyed, the RX band-pass segment (chain B) follows the DDC0 frequency once P-RF-1 maps the receive frequencies (on the `emu-keys` build only where its simulated values hold that mapping; otherwise this part waits for P-RF-1, and before it the receive state is the one the P-RF-1 row gives); the chain A low-pass relays do not move while unkeyed where chain A's output enable is held at its safe level while unkeyed, and are set at the key (A3.1b; Table A3-6b); at a PTT edge on another `tx_band` entry the relays switch and settle before SEND (`rf.log`, `hw.observe` times) (A3.1b, A3.9a item 2) (was T-A3-E02, proposed; coverage audit)",
    "reqs": [
     "A3",
     "A3.1b",
-    "A3.9a"
+    "A3.9a",
+    "Table A3-6"
    ],
    "scope": "v1.0",
    "target": "emulator",
