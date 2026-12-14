@@ -1302,9 +1302,11 @@ impl P2 {
         }
     }
 
-    /// While an address change waits for RF gone (net.rs address_change; A1.11a): the key path's
-    /// pass alone, which drives the unkey sequence to RF gone (its poll, the relays, the sensor
-    /// readings it judges RF by). The session is over: nothing is sent, the next tick catches up.
+    /// While a wait for RF gone runs (net.rs rf_gone_wait): an address change (address_change;
+    /// A1.11a), whose session is over, and a SET_CONFIG that dropped the arm before its store
+    /// write (B2.3 "Flash work"), whose session goes on (a C-3 change). The key path's pass alone,
+    /// which drives the unkey sequence to RF gone (its poll, the relays, the sensor readings it
+    /// judges RF by). Nothing is sent and no P2 port is read: the next tick catches up.
     pub fn rf_off_pass(&mut self, now: u64) {
         let mut rf = crate::BoardRf;
         let _ = self.key.tick(now, self.regs.keyed_timeout_ms, self.regs.tx_time_in_force(), &mut self.tx, &mut rf);

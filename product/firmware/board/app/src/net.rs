@@ -971,20 +971,38 @@ async fn address_change(chip: &mut Chip, p2: &mut crate::p2::P2) {
         p2.flush_before_reply(chip, Instant::now().as_millis());
     }
     p2.address_changed(chip, since);
-    if !rf_gone_wait(p2, since).await {
+    if !rf_gone_wait(chip, p2, since).await {
         println!("net: address change after t_reset_wait with RF not gone");
     }
 }
 
+/// Passes past the bound of [`rf_gone_wait`] for the unkey run's own bound: it counts
+/// `t_reset_wait` from its unkey, which comes at or after `since`, at most a pass later.
+const BOUND_PASSES: u32 = 10;
+
 /// The unkey at `since` run to RF gone (A3.9a item 1), at most `t_reset_wait` (item 1a): the key
 /// path's pass every ms (p2.rf_off_pass), which drives the unkey sequence and sends nothing.
-/// False if `t_reset_wait` ended it with RF not gone.
-async fn rf_gone_wait(p2: &mut crate::p2::P2, since: u64) -> bool {
+/// False if `t_reset_wait` ended it with RF not gone: then the fault state is entered first
+/// (A3.9a item 1a, spec 17aa837f: `RF_NOT_KEYED`, which the unkey run raises at its own bound,
+/// up to a pass after this one), pushed by sync_faults, before the caller's store write, reply or
+/// address (fw-m2's F1 on dcdf63ab: the store write and the OK reply came before the fault).
+async fn rf_gone_wait(chip: &mut Chip, p2: &mut crate::p2::P2, since: u64) -> bool {
     loop {
         let now = Instant::now().as_millis();
         let gone = crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some());
         if g7250_radio::mgmt::address_change_proceeds(since, now, gone) {
-            return gone;
+            if gone {
+                return true;
+            }
+            for _ in 0..BOUND_PASSES {
+                p2.rf_off_pass(Instant::now().as_millis());
+                if crate::fault::now().active() || crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some()) {
+                    break;
+                }
+                Timer::after_millis(1).await;
+            }
+            p2.sync_faults(chip, Instant::now().as_millis());
+            return crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some());
         }
         Timer::after_millis(1).await;
         p2.rf_off_pass(Instant::now().as_millis());
@@ -1826,7 +1844,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     if let Some(r) = disarm {
                         let since = Instant::now().as_millis();
                         p2.disarm_with(r, &mut chip, since);
-                        if !rf_gone_wait(p2, since).await {
+                        if !rf_gone_wait(&mut chip, p2, since).await {
                             println!("net: store write after t_reset_wait with RF not gone");
                         }
                     }
