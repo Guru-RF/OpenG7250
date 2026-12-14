@@ -388,7 +388,10 @@ impl P2 {
     /// register and `SENSOR_VALID` in one packet, and while keyed the fast registers every 10 ms
     /// (g7250_radio::telemetry::TlmClock; record field `tlm_rates`).
     fn push_telemetry(&mut self, chip: &mut Chip, now: u64) {
-        let Some(push) = self.tlm_clock.due(now, self.key.keyed().is_some()) else { return };
+        // Transmitting from the key, its relay settle and key sequence included (0140 point 3:
+        // the first fast push within 15 ms of the key; emu ek27 on 5e330be9: 20.418 ms, the rate
+        // started at the keyed state at the sequence's end).
+        let Some(push) = self.tlm_clock.due(now, self.transmitting()) else { return };
         let Some(dest) = self.session.register_destination() else { return };
         let addrs: &[u16] = match push {
             g7250_radio::telemetry::TlmPush::Snapshot => &g7250_radio::telemetry::SNAPSHOT,

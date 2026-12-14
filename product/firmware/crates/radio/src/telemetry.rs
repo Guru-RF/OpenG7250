@@ -1311,6 +1311,27 @@ mod tests {
     }
 
     #[test]
+    fn transmitting_from_the_key_gives_the_first_fast_push_at_the_key_through_a_20_ms_key_sequence_0140() {
+        // 0140 point 3 (T-B9-05): the first fast-register push within 15 ms of the key, every gap
+        // at most 15 ms. The board gives `transmitting` from the key (keyed or a key under way,
+        // KeyPath::keyed_or_keying); keyed only at the sequence's end, 20 ms on, the first push
+        // came 20.418 ms after the key (emu ek27 on 5e330be9).
+        let mut c = TlmClock::new();
+        c.start(0);
+        let key = 400u64;
+        let sequence_end = key + 20;
+        let pushes = |c: &mut TlmClock, keyed_or_keying: &dyn Fn(u64) -> bool| (key - 1..key + 100).filter_map(|t| c.due(t, keyed_or_keying(t)).map(|_| t)).collect::<std::vec::Vec<_>>();
+        let from_the_key = pushes(&mut c, &|t| t >= key);
+        assert_eq!(from_the_key[0], key, "at the key");
+        assert!(from_the_key.windows(2).all(|w| w[1] - w[0] <= 15), "{from_the_key:?}");
+        // The keyed state alone: the first push only at the sequence's end, over the bound.
+        let mut c = TlmClock::new();
+        c.start(0);
+        let keyed_only = pushes(&mut c, &|t| t >= sequence_end);
+        assert!(keyed_only[0] - key > 15, "{keyed_only:?}");
+    }
+
+    #[test]
     fn a_step_exactly_one_period_late_counts_the_next_period_from_now() {
         // Boundary mutation, m4-plan H1: late by exactly the period, the next push is a period
         // after this one, not due again at once.

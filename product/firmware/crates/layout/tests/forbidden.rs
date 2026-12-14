@@ -1230,6 +1230,7 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     assert!(flush.starts_with(&format!("{{{gate}")), "flush_events: the destination first");
     assert!(flush.contains("self.send_regs(chip,dest,&p);"), "flush_events sends to it");
     let tlm = fn_body(&p2, "fnpush_telemetry(");
+    assert!(tlm.contains("letSome(push)=self.tlm_clock.due(now,self.transmitting())else{return};"), "the fast rate from the key (0140 point 3; emu ek27)");
     assert!(tlm.find(gate).expect("push_telemetry: the destination") < tlm.find("self.send_regs(chip,dest,&pairs);").expect("push_telemetry sends to it"));
     let changed = fn_body(&p2, "fnpush_changed(");
     let none = changed.find("ifself.session.register_destination().is_none(){return;}").expect("push_changed: no destination, no push");
