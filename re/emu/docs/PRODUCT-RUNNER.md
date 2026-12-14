@@ -133,6 +133,18 @@ runner over a local TCP link (`harness/g7250emu/benchnet.py`, `Bridge`):
   B + 1335, B + 7550, B + 7551) lie inside the claimed span and clear of every other
   runner port (connect B + P, send_to B + 100 + P and B + 200 + P, hosts B + 8000 …
   B + 8299).
+- `radio.formers` (2026-12-14, the coordinator's go after ek27: T-A1-35 could not
+  probe an address two moves back): every address the radio has held in the run,
+  oldest first, `[{"ip", "current", "connect": {"1024": 127.0.0.1:(B + 1340 + k),
+  "7251": 127.0.0.1:(B + 1370 + k)}}]`, slot k in the order first held (0 to 7; a
+  ninth address takes the oldest one's slot, which then leaves the list); the
+  address the radio holds now is in it with `current` true. 0.0.0.0 is no address
+  held. In the endpoint file and every `net.endpoint` answer once the radio has an
+  address; kept over power cycles, as radio.former. A datagram to an entry's
+  `connect[P]` reaches the chip with destination that entry's ip on port P: the
+  chip drops it (`not our address`) unless SIPR holds that address. radio.former
+  stays as it was. The ports lie in the former block's free part and clear of
+  every other base's (port_base_check). bridge_frames_check, T-EMU-36.
 - Every host-to-chip frame carries the destination IP (type 8: capture time,
   source IP, destination IP, ports, flags, data); the capture records it as given.
   Checked by bridge_frames_check (m1_smoke step [2k], no emulator) and T-EMU-36

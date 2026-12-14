@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The bridge's host-to-chip frames carry the destination IP (type 8), the capture records it, and after
 the radio moves address radio.former {ip, connect} names the address before the last move, with a
-connect map of its own at B + 300 + P (format v1.10); MACRAW frames (types 10 and 11) go to the
+connect map of its own at B + 300 + P (format v1.10), and radio.formers lists every address held in the run, each
+with a map for 1024 and 7251 at B + 1340 + k and B + 1370 + k (2026-12-14); MACRAW frames (types 10 and 11) go to the
 capture and to the chip as they are. No emulator: a stand-in chip on the CH394 link.
 
   python3 tests/baseline/bridge_frames_check.py
@@ -135,6 +136,23 @@ try:
     report_address("192.168.73.60")
     check("a second move (.50 to .60): radio.former.ip .50", (b.endpoint(0, []).get("radio", {}).get("former") or {}).get("ip") == "192.168.73.50",
           b.former_ip)
+    fs = b.endpoint(0, [])["radio"].get("formers") or []
+    check("radio.formers: .10, .50, .60 in the order held, only .60 current",
+          [(x.get("ip"), x.get("current")) for x in fs] == [("192.168.73.10", False), ("192.168.73.50", False), ("192.168.73.60", True)], fs)
+    check("radio.formers connect: 1024 at B + 1340 + k, 7251 at B + 1370 + k, slots 0, 1, 2",
+          [(addr(x["connect"]["1024"])[1] - b.base, addr(x["connect"]["7251"])[1] - b.base) for x in fs] == [(1340, 1370), (1341, 1371), (1342, 1372)], fs)
+    for ip, port in (("192.168.73.10", "1024"), ("192.168.73.50", "7251")):
+        m = [x for x in fs if x.get("ip") == ip]
+        if m:
+            sk.sendto(b"fs-" + port.encode(), addr(m[0]["connect"][port]))
+            t, p = frame()
+            f = parse(p) if t == 8 else None
+            check("a datagram to formers[%s].connect[%s]: destination %s, port %s, unicast" % (ip, port, ip, port),
+                  f is not None and f[1] == ip and f[3] == int(port) and f[4] == 0, (t, f))
+    report_address("0.0.0.0")
+    check("0.0.0.0 is no held address: radio.formers unchanged",
+          [x.get("ip") for x in b.endpoint(0, [])["radio"].get("formers") or []] == ["192.168.73.10", "192.168.73.50", "192.168.73.60"], b.held)
+    report_address("192.168.73.60")
     time.sleep(0.2)
     caps = [(s, dd, dp, x) for s, dd, dp, x in captured() if x.startswith(b"to-")]
     check("the capture records each datagram's destination as the frame gives it",

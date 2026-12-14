@@ -22,7 +22,9 @@
   port); a radio datagram to hosts[i].ip:p goes to bind:p from connect[srcPort].
   After the radio moves address, radio.former {ip, connect} names the address
   before the last move: a datagram to former.connect[P] (127.0.0.1:B+300+P)
-  reaches the chip with dstIP = former.ip on port P.
+  reaches the chip with dstIP = former.ip on port P. radio.formers (2026-12-14)
+  lists every address the radio has held in the run, each with its own
+  connect map for ports 1024 and 7251 (B + 1340 + k and B + 1370 + k, slot k).
 - pcapng capture of every datagram (Ethernet/IPv4/UDP, both directions).
 - Agent link: the bench agent in the emulator connects here (TCP, line
   protocol, see models/csharp/G7250BenchAgent.cs).
@@ -107,6 +109,11 @@ def base_free(b):
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 got.append(s)
                 s.bind(("127.0.0.1", b + off + p))
+        for p, off in FORMERS_PORTS.items():
+            for k in range(FORMERS_SLOTS):
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                got.append(s)
+                s.bind(("127.0.0.1", b + off + k))
         for port in range(b + HOST_OFF, b + HOST_OFF + HOST_PORTS):
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             got.append(s)
@@ -132,6 +139,11 @@ def lane_bases():
         raise RuntimeError("%s=%s: not one of the lane port bases %s" % (LANE_PORT_ENV, v, ", ".join(str(x) for x in PORT_BASES)))
     return (b,), True
 CONNECT_OFF, LIMITED_OFF, DIRECTED_OFF, FORMER_OFF, HOST_OFF = 0, 100, 200, 300, 8000
+# radio.formers (2026-12-14): every address the radio held in the run, each in a slot k < FORMERS_SLOTS with its own
+# local ports for radio ports 1024 and 7251: B + 1340 + k and B + 1370 + k (inside the former block's free part, clear
+# of every other base's ports: port_base_check); a ninth address takes the slot of the oldest
+FORMERS_PORTS = {1024: 1340, 7251: 1370}
+FORMERS_SLOTS = 8
 HOST_PORTS = 300    # three hosts of 100 ports each from B + HOST_OFF
 
 
@@ -143,6 +155,8 @@ def base_ports(b):
         if p in (1024, 7251):
             ps.update((b + LIMITED_OFF + p, b + DIRECTED_OFF + p))
     ps.update(range(b + HOST_OFF, b + HOST_OFF + HOST_PORTS))
+    for p, off in FORMERS_PORTS.items():
+        ps.update(b + off + k for k in range(FORMERS_SLOTS))
     return ps
 # The fixed source ports the spec tests need (T-B3-33: 1024, T-B8-19: 7250).
 # Format v1.4: hosts[0].fixed_ports lists them; the bench binds one only when a
@@ -307,6 +321,11 @@ class Bridge:
         self.by_port = {}     # radio port -> connect socket
         self.former_by_port = {}  # radio port -> former connect socket (radio.former)
         self.former_ip = None     # the radio's address before its last move; None before any move
+        # radio.formers: every address held in the run (0.0.0.0 not), oldest first, and the slot of each
+        self.held = []            # ips in the order first held
+        self.held_slot = {}       # ip -> slot k
+        self.slot_ip = {}         # slot k -> ip
+        self.formers_by_slot = {} # slot k -> {radio port: socket}
         # arp.peer (format v1.6): simulated hosts on the link, kept across power cycles
         self.peers = {}           # ip -> {"mac": bytes, "answer_probe": bool, "defend": bool}
         self.conflict_auto = False
@@ -376,6 +395,11 @@ class Bridge:
                     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                     got.append((s, kind, p))
                     s.bind(("127.0.0.1", b + off + p))
+            for p, off in FORMERS_PORTS.items():
+                for k in range(FORMERS_SLOTS):
+                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    got.append((s, "formers:%d" % k, p))
+                    s.bind(("127.0.0.1", b + off + k))
             for port in range(b + HOST_OFF, b + HOST_OFF + HOST_PORTS):
                 t = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 try:
@@ -410,12 +434,15 @@ class Bridge:
                 self.by_port[p] = s
             elif kind == "former":
                 self.former_by_port[p] = s
+            elif kind.startswith("formers:"):
+                self.formers_by_slot.setdefault(int(kind.split(":")[1]), {})[p] = s
         return True
 
     def set_radio(self, ip, netmask="255.255.255.0"):
         # a move (format v1.10): the address before it becomes radio.former, kept until the next move
         if self.radio_ip is not None and ip != self.radio_ip:
             self.former_ip = self.radio_ip
+        self._hold(ip)
         # The hosts' addresses are fixed for the boot, as the endpoint gave them: worked out again
         # only when the radio moves to another subnet (or onto a host's own address), not while
         # SUBR reads 0.0.0.0. Until 2026-11-25 they were worked out at every change of the radio's
@@ -451,6 +478,18 @@ class Bridge:
         # publish the address last: the runner waits for radio_ip
         self.hosts, self.directed, self.netmask = hosts, str(net.broadcast_address), netmask
         self.radio_ip = ip
+
+    def _hold(self, ip):
+        """radio.formers: note an address the radio holds (0.0.0.0 is none); a new one takes the next slot, the
+        oldest held address giving its slot up after FORMERS_SLOTS."""
+        if not ip or ip == "0.0.0.0" or ip in self.held_slot:
+            return
+        k = len(self.held) % FORMERS_SLOTS
+        old = self.slot_ip.get(k)
+        if old is not None:
+            self.held_slot.pop(old, None)
+        self.held.append(ip)
+        self.held_slot[ip], self.slot_ip[k] = k, ip
 
     def endpoint(self, control_port, fixtures):
         ep = {
@@ -514,6 +553,13 @@ class Bridge:
         if self.former_ip is not None:
             ep["radio"]["former"] = {"ip": self.former_ip,
                                      "connect": {str(p): "127.0.0.1:%d" % (self.base + FORMER_OFF + p) for p in SPEC_PORTS}}
+        # radio.formers (2026-12-14): every address the radio held in the run, oldest first, the current one with
+        # current true; a datagram to an entry's connect[P] reaches the chip with that address as destination
+        if getattr(self, "held_slot", None):
+            ep["radio"]["formers"] = [
+                {"ip": ip, "current": ip == self.radio_ip,
+                 "connect": {str(p): "127.0.0.1:%d" % (self.base + off + self.held_slot[ip]) for p, off in FORMERS_PORTS.items()}}
+                for ip in self.held if ip in self.held_slot]
         return ep
 
     def _host_for_port(self, p):
@@ -681,6 +727,11 @@ class Bridge:
                         self.stats["unroutable"] += 1       # no move yet: no former address
                         continue
                     dst = self.former_ip
+                elif kind.startswith("formers:"):
+                    dst = self.slot_ip.get(int(kind.split(":")[1]))
+                    if dst is None:
+                        self.stats["unroutable"] += 1       # a slot no address has taken
+                        continue
                 else:
                     dst = self.radio_ip if not bcast else ("255.255.255.255" if kind == "limited" else self.directed)
                 cap_us = int(time.time() * 1e6)       # the capture time, passed on for host_delay_us
@@ -694,7 +745,8 @@ class Bridge:
 
     def close(self):
         self.stop = True
-        for s in list(self.socks) + list(self.by_port.values()) + list(self.former_by_port.values()):
+        for s in (list(self.socks) + list(self.by_port.values()) + list(self.former_by_port.values())
+                  + [x for m in self.formers_by_slot.values() for x in m.values()]):
             try:
                 s.close()
             except OSError:

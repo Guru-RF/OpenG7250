@@ -16,7 +16,7 @@ of the runner itself against firmware-tests/bench/net_test.c:
   T-EMU-10  reset.wdt: watchdog reset, the image boots again, reset event "wdt"
   T-EMU-11  link.set: no traffic while the link is down, traffic again at 100
   T-EMU-12  power.cut: the core stops at at_us, the image boots again from the kept flash
-  T-EMU-36  an address move: radio.former, delivery on the current map, the chip's drop for the old address
+  T-EMU-36  an address move: radio.former and radio.formers, delivery on the current map, the chip's drop for the old addresses
   T-EMU-37  MACRAW socket 0: the frames the image sends in eth.log (format v1.6), UDP beside it
   T-EMU-41  macraw.fail (format v1.6 item 4): every OPEN of socket 0 in MACRAW fails, across a power cycle
   T-EMU-39  power.cut, flash.fault and cpu.fault {clear: true}: nothing armed from an earlier test
@@ -2359,7 +2359,9 @@ def run_test(tid, ep):
         # move, with a connect map of its own (B + 300 + P, format v1.10); a datagram to the current map is
         # delivered; one to former.connect reaches the chip for the old address and the chip drops it, as the
         # hardware does in UDP mode (net.log: dropped, reason "not our address"); a second move names the
-        # address just before it
+        # address just before it; radio.formers (2026-12-14) lists every address held in the run, the current one
+        # marked, each with its own map for 1024 and 7251 (B + 1340 + k, B + 1370 + k): one to the first address,
+        # two moves back, is dropped by the chip as well
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sk.bind((h["bind"], h["ports"][0] + 21))
@@ -2418,6 +2420,20 @@ def run_test(tid, ep):
         m2, _ = ask(b"FI" + bytes(int(x) for x in ip2.split(".")), cur) if cur else (None, None)
         e2 = endpoint_until(ip2)
         f2 = (e2.get("radio") or {}).get("former") or {}
+        fs = (e2.get("radio") or {}).get("formers") or []
+        fby = {x.get("ip"): x for x in fs if isinstance(x, dict)}
+        fports = [addr(v)[1] for x in fs for v in (x.get("connect") or {}).values()]
+        want_ports = base is not None and all(
+            set((x.get("connect") or {})) == {"1024", "7251"}
+            and addr(x["connect"]["1024"])[1] - base - 1340 == addr(x["connect"]["7251"])[1] - base - 1370
+            and 0 <= addr(x["connect"]["1024"])[1] - base - 1340 < 8 for x in fs)
+        f0c = (fby.get(ip0) or {}).get("connect") or {}
+        old0, _ = ask(b"ol0x36", f0c["1024"], wait=4.0, again=False) if "1024" in f0c else (b"no map", None)
+        time.sleep(1.0)
+        ents2 = (ctl.op("net.log", action="read").get("value") or {}).get("entries", [])
+        drops0 = [x for x in ents2 if x.get("dir") == "dropped" and x.get("reason") == "not our address"
+                  and x.get("head", "").startswith(b"ol0x36".hex())]
+        took0 = [x for x in ents2 if x.get("dir") == "to_radio" and x.get("head", "").startswith(b"ol0x36".hex())]
         ctl.op("net.log", action="stop")
         return [check("before any move the endpoint has no radio.former", "former" not in r0, str(r0)[:200]),
                 check("after the move (%s to %s): radio.ip is the new address, radio.former.ip the old one" % (ip0, ip1),
@@ -2432,7 +2448,17 @@ def run_test(tid, ep):
                       old is None and not took and any(x.get("radio_port") == 1024 and x.get("socket") == 0 and isinstance(x.get("t_us"), int) for x in drops),
                       "echo %s, drops %s, taken %d" % (old, json.dumps(drops)[:200], len(took))),
                 check("a second move (%s to %s): radio.former.ip is the address just before it" % (ip1, ip2),
-                      m2 is not None and (e2.get("radio") or {}).get("ip") == ip2 and f2.get("ip") == ip1, "%s %s" % (m2 is not None, f2.get("ip")))]
+                      m2 is not None and (e2.get("radio") or {}).get("ip") == ip2 and f2.get("ip") == ip1, "%s %s" % (m2 is not None, f2.get("ip"))),
+                check("radio.formers: every address held in the run, oldest first (%s, %s, %s), only the last current" % (ip0, ip1, ip2),
+                      [x.get("ip") for x in fs] == [ip0, ip1, ip2] and [x.get("current") for x in fs] == [False, False, True],
+                      json.dumps(fs)[:300]),
+                check("radio.formers connect: ports 1024 and 7251 at B + 1340 + k and B + 1370 + k, none shared with "
+                      "connect, send_to or former.connect",
+                      want_ports and len(set(fports)) == len(fports) == 6
+                      and not (set(fports) & {addr(v)[1] for v in list(others) + list(fc.values())}), json.dumps(fs)[:300]),
+                check("a datagram to the first address's formers map (%s, two moves back) is dropped by the chip: no "
+                      "echo, never taken, net.log dropped 'not our address'" % ip0,
+                      old0 is None and drops0 and not took0, "echo %s, drops %d, taken %d" % (old0, len(drops0), len(took0)))]
     if tid in ("T-EMU-37", "T-EMU-38", "T-EMU-41", "T-EMU-43", "T-EMU-70"):
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
