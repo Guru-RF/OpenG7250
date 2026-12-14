@@ -72,5 +72,15 @@ class RadioTime(unittest.TestCase):
         self.assertTrue(reads and 1.0 < reads[0] < 1.5, f"the 1 s read at {reads[:1]} s of radio time")
 
 
+class B10_39RadioWaits(unittest.TestCase):
+    """fw-m3, 14 Dec (ek32): T-B10-39's windows (the settle, the bits held, the new rise) are radio time."""
+
+    def test_no_host_time_idle_left(self):
+        import inspect
+        src = inspect.getsource(B.t_b10_39)
+        self.assertNotIn("o.idle(", src)
+        self.assertGreaterEqual(src.count("wait_radio(o, "), 9)
+
+
 if __name__ == "__main__":
     unittest.main()

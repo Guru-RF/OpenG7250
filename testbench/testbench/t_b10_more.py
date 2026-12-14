@@ -1546,6 +1546,7 @@ def t_b10_39(ctx: Ctx):
     new rise it forms RF; with CW not selected, a CWX paddle edge in the PTT transmission forms no RF and is not latched
     (B10.5b items 2.2, 2.3; 0022 §88 item 3). On the measurement-build route (spec m4-test-needs section 6) t_settle
     is the measurement build's own, a provisional value: the model's simulated 20 ms."""
+    from .t_m3_faults import wait_radio  # the windows in radio time (fw-m3, 14 Dec, ek32: host time ran at 0.6)
     from .t_m3_rfpath import mark
     if ctx.__dict__.get("_flag_route"):
         ctx.notes.append("on the measurement build's provisional t_settle (the model's simulated 20 ms), not P-RF-2's "
@@ -1556,20 +1557,20 @@ def t_b10_39(ctx: Ctx):
         try:
             t0 = mark(ctx)
             o.set(ptt=True, cwx=CWX | DOT)  # the dot bit raised with the PTT edge: inside the 20 ms settle
-            o.idle(0.1)
+            wait_radio(o, 0.1)
             o.set(cwx=CWX | DOT | DASH)  # the other bit while the first is still held
-            o.idle(0.15)
+            wait_radio(o, 0.15)
             ctx.eq("a bit raised in the settle and held, then the other: no RF", [v for _, v in rf_events(ctx, "rf", t0)], [])
             o.set(cwx=0)
-            o.idle(0.1)
+            wait_radio(o, 0.1)
             t1 = mark(ctx)
             o.set(cwx=CWX | DOT)
-            o.idle(0.1)
+            wait_radio(o, 0.1)
             ctx.check("both bits at 0, then a new rise: RF", 1 in [v for _, v in rf_events(ctx, "rf", t1)],
                       f"{rf_events(ctx, 'rf', t1)}")
         finally:
             o.set(ptt=False, cwx=0)
-            o.idle(0.1)
+            wait_radio(o, 0.1)
             ctx.fixture("rf.log", action="stop")
             h.stop()
     from .t_atu import tx_state
@@ -1580,18 +1581,18 @@ def t_b10_39(ctx: Ctx):
         try:
             with Load(h, 0.5):
                 o.set(ptt=True)
-                o.idle(0.2)
+                wait_radio(o, 0.2)
                 t0 = mark(ctx)
                 o.set(cwx=CWX | DOT)
-                o.idle(0.1)
+                wait_radio(o, 0.1)
                 o.set(cwx=0)
-                o.idle(0.1)
+                wait_radio(o, 0.1)
                 ctx.eq("CW not selected: a CWX edge in the PTT transmission forms no RF of its own (no rf 0/1 change)",
                        rf_events(ctx, "rf", t0), [])
                 ctx.eq("and the transmission stays source 1 (not latched into a keyer)", (tx_state(h) or 0) >> 8 & 0xF, 1)
         finally:
             o.set(ptt=False, cwx=0)
-            o.idle(0.1)
+            wait_radio(o, 0.1)
             ctx.fixture("rf.log", action="stop")
             h.stop()
 
