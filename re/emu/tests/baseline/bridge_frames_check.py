@@ -64,7 +64,9 @@ def report_address(ip, mask="255.255.255.0"):
     p = socket.inet_aton(ip) + socket.inet_aton(mask)
     chip.sendall(struct.pack("!BH", 3, len(p)) + p)
     t0 = time.time()
-    while b.radio_ip != ip and time.time() - t0 < 3:
+    # a give-up (0.0.0.0) keeps radio_ip; a return to the same address only clears given_up
+    while not ((ip == "0.0.0.0" and b.given_up) or (ip != "0.0.0.0" and b.radio_ip == ip and not b.given_up)) \
+            and time.time() - t0 < 3:
         time.sleep(0.01)
 
 
@@ -156,10 +158,11 @@ try:
     report_address("0.0.0.0")
     check("0.0.0.0 is no held address: radio.formers unchanged",
           [x.get("ip") for x in b.endpoint(0, [])["radio"].get("formers") or []] == ["192.168.73.10", "192.168.73.50", "192.168.73.60"], b.held)
-    # the image gives its address up (2026-12-14, after ek29): SIPR 0.0.0.0 is reported; the radio holds none
+    # the image gives its address up (2026-12-14, after ek29): SIPR 0.0.0.0 is reported; radio.ip keeps .60 (the
+    # bench's routing over a restart, after the 5a33f2a7 count at 99c7e81c), radio.former and current false record it
     ep0 = b.endpoint(0, [])["radio"]
-    check("SIPR 0.0.0.0 after .60: radio.ip 0.0.0.0, radio.former .60, .60 no longer current, the hosts as before",
-          ep0.get("ip") == "0.0.0.0" and (ep0.get("former") or {}).get("ip") == "192.168.73.60"
+    check("SIPR 0.0.0.0 after .60: radio.ip stays .60, radio.former .60, .60 no longer current, the hosts as before",
+          ep0.get("ip") == "192.168.73.60" and (ep0.get("former") or {}).get("ip") == "192.168.73.60"
           and [(x.get("ip"), x.get("current")) for x in ep0.get("formers") or []] == [("192.168.73.10", False), ("192.168.73.50", False), ("192.168.73.60", False)]
           and b.endpoint(0, [])["hosts"] == hosts60, (ep0.get("ip"), ep0.get("former"), ep0.get("formers")))
     m = [x for x in ep0.get("formers") or [] if x.get("ip") == "192.168.73.60"]
@@ -169,8 +172,24 @@ try:
         f = parse(p) if t == 8 else None
         check("a datagram to formers[.60].connect[1024] after the 0.0.0.0: destination .60, port 1024",
               f is not None and f[1] == "192.168.73.60" and f[3] == 1024, (t, f))
+    sk.sendto(b"gu-60", addr(ep0["connect"]["1024"]))
+    t, p = frame()
+    f = parse(p) if t == 8 else None
+    check("a datagram to connect[1024] while given up: destination .60 (radio.ip), as before 99c7e81c",
+          f is not None and f[1] == "192.168.73.60" and f[3] == 1024, (t, f))
     report_address("192.168.73.60")
     ep6 = b.endpoint(0, [])["radio"]
+    # a reply after the return (the bench's discovery after a RESTART): from connect[1024], to the bench's socket
+    rp = struct.pack("!H", 1024) + socket.inet_aton(hosts60[0]["ip"]) + struct.pack("!H", sk.getsockname()[1]) + b"reply-60"
+    chip.sendall(struct.pack("!BH", 1, len(rp)) + rp)
+    sk.settimeout(2.0)
+    try:
+        rd, rsrc = sk.recvfrom(2048)
+    except socket.timeout:
+        rd, rsrc = None, None
+    sk.settimeout(None)
+    check("after the return to .60 a reply of the radio reaches the bench from connect[1024]",
+          rd == b"reply-60" and rsrc is not None and "%s:%d" % rsrc == ep6["connect"]["1024"], (rd, rsrc))
     check("back to .60 after the 0.0.0.0: no move, radio.former .50 again, .60 current",
           (ep6.get("former") or {}).get("ip") == "192.168.73.50" and [x.get("current") for x in ep6.get("formers") or []] == [False, False, True],
           (ep6.get("former"), ep6.get("formers")))

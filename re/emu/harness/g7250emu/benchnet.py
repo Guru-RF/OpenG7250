@@ -325,6 +325,7 @@ class Bridge:
         self.former_ip = None     # the radio's address before its last move; None before any move
         # radio.formers: every address held in the run (0.0.0.0 not), oldest first, and the slot of each
         self.held = []            # ips in the order first held
+        self.given_up = None      # the address given up by a SIPR 0.0.0.0 (radio.ip keeps it), until the next address
         self.held_slot = {}       # ip -> slot k
         self.slot_ip = {}         # slot k -> ip
         self.formers_by_slot = {} # slot k -> {radio port: socket}
@@ -442,20 +443,22 @@ class Bridge:
 
     def set_radio(self, ip, netmask="255.255.255.0"):
         # The image gives its address up (2026-12-14, the coordinator's go after ek29: T-A1-35's DHCPNAK case): the
-        # chip reports a SIPR write of 0.0.0.0, and the radio then holds no address: radio.ip 0.0.0.0, the address
-        # it held is no longer current and becomes radio.former; the hosts stay as they are, 0.0.0.0 is never held
-        # or made radio.former. Before the first address (radio_ip None) a 0.0.0.0 is published as before.
+        # chip reports a SIPR write of 0.0.0.0; the address the radio held becomes radio.former and its radio.formers
+        # entry is no longer current (given_up). radio.ip keeps that address (the coordinator, after the 5a33f2a7
+        # count at 99c7e81c: radio.ip 0.0.0.0 in the window after every start, where the image writes SIPR 0.0.0.0,
+        # cost the bench its discovery after a RESTART, a power cycle or a FACTORY_RESET); the hosts stay; 0.0.0.0 is
+        # never held nor made radio.former. Before the first address (radio_ip None) a 0.0.0.0 is published as before.
         if ip == "0.0.0.0" and self.radio_ip not in (None, "0.0.0.0"):
-            self.former_before_clear = self.former_ip
-            self.former_ip = self.radio_ip
-            self.radio_ip = ip
+            if getattr(self, "given_up", None) is None:
+                self.former_before_clear = self.former_ip
+                self.former_ip = self.given_up = self.radio_ip
             return
-        if self.radio_ip == "0.0.0.0" and hasattr(self, "former_before_clear"):
+        if getattr(self, "given_up", None) is not None:
             # back from 0.0.0.0: to the address it gave up, no move (radio.former as before the 0.0.0.0);
             # to another address, a move from the address it gave up (radio.former stays that address)
-            if ip == self.former_ip:
+            if ip == self.given_up:
                 self.former_ip = self.former_before_clear
-            del self.former_before_clear
+            self.given_up = None
         # a move (format v1.10): the address before it becomes radio.former, kept until the next move
         elif self.radio_ip not in (None, "0.0.0.0") and ip != self.radio_ip:
             self.former_ip = self.radio_ip
@@ -574,7 +577,7 @@ class Bridge:
         # current true; a datagram to an entry's connect[P] reaches the chip with that address as destination
         if getattr(self, "held_slot", None):
             ep["radio"]["formers"] = [
-                {"ip": ip, "current": ip == self.radio_ip,
+                {"ip": ip, "current": ip == self.radio_ip and getattr(self, "given_up", None) is None,
                  "connect": {str(p): "127.0.0.1:%d" % (self.base + off + self.held_slot[ip]) for p, off in FORMERS_PORTS.items()}}
                 for ip in self.held if ip in self.held_slot]
         return ep

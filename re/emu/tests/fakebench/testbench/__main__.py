@@ -2434,17 +2434,42 @@ def run_test(tid, ep):
         drops0 = [x for x in ents2 if x.get("dir") == "dropped" and x.get("reason") == "not our address"
                   and x.get("head", "").startswith(b"ol0x36".hex())]
         took0 = [x for x in ents2 if x.get("dir") == "to_radio" and x.get("head", "").startswith(b"ol0x36".hex())]
-        # the radio gives its address up (2026-12-14, after ek29): SIPR 0.0.0.0; radio.ip 0.0.0.0, the address it
-        # held becomes radio.former and is no longer current, the hosts stay; then back to it by a limited broadcast
-        # (no move: radio.former as before)
+        # the radio gives its address up (2026-12-14, after ek29): SIPR 0.0.0.0; the address it held becomes
+        # radio.former and is no longer current, radio.ip keeps it (after the 5a33f2a7 count at 99c7e81c: radio.ip
+        # 0.0.0.0 cost the bench its discovery after every start), the hosts stay; then back to it by a limited
+        # broadcast (no move: radio.former as before)
+        def endpoint_cur(ip, current, wait=10.0):
+            t0, e = time.time(), {}
+            while time.time() - t0 < wait:
+                e = ctl.op("net.endpoint").get("value") or {}
+                fx = [x for x in (e.get("radio") or {}).get("formers") or [] if x.get("ip") == ip]
+                if fx and fx[0].get("current") is current:
+                    return e
+                time.sleep(0.2)
+            return e
+
         ask(b"FI\x00\x00\x00\x00", cur, wait=4.0, again=False) if cur else None
-        ez = endpoint_until("0.0.0.0", wait=10.0)
+        ez = endpoint_cur(ip2, False)
         erz = ez.get("radio") or {}
         bc = (((ez.get("broadcast") or {}).get("send_to") or {}).get("limited") or {}).get("1024")
         if bc:
             ask(b"FI" + bytes(int(x) for x in ip2.split(".")), bc, wait=4.0, again=False)
-        eb = endpoint_until(ip2, wait=10.0)
+        eb = endpoint_cur(ip2, True)
         erb = eb.get("radio") or {}
+        # a restart after a give-up (the product's start writes SIPR 0.0.0.0 first): the image restarts (FX, by a
+        # limited broadcast) and programs its start address; radio.ip is never 0.0.0.0 meanwhile, and the bench's
+        # request to the endpoint's connect map is answered from it within 30 s
+        ask(b"FI\x00\x00\x00\x00", erb.get("connect", {}).get("1024") or cur, wait=4.0, again=False)
+        endpoint_cur(ip2, False)
+        if bc:
+            sk.sendto(b"FX", addr(bc))
+        ips, echo_r, src_r, t0 = set(), None, None, time.time()
+        while time.time() - t0 < 30.0 and echo_r is None:
+            er = (ctl.op("net.endpoint").get("value") or {}).get("radio") or {}
+            ips.add(er.get("ip"))
+            cr = (er.get("connect") or {}).get("1024")
+            if cr:
+                echo_r, src_r = ask(b"hr36", cr, wait=2.0)
         ctl.op("net.log", action="stop")
         return [check("before any move the endpoint has no radio.former", "former" not in r0, str(r0)[:200]),
                 check("after the move (%s to %s): radio.ip is the new address, radio.former.ip the old one" % (ip0, ip1),
@@ -2470,16 +2495,20 @@ def run_test(tid, ep):
                 check("a datagram to the first address's formers map (%s, two moves back) is dropped by the chip: no "
                       "echo, never taken, net.log dropped 'not our address'" % ip0,
                       old0 is None and drops0 and not took0, "echo %s, drops %d, taken %d" % (old0, len(drops0), len(took0))),
-                check("SIPR 0.0.0.0 (the radio gives %s up): radio.ip 0.0.0.0, radio.former.ip %s, no radio.formers entry "
-                      "current, the hosts as before" % (ip2, ip2),
-                      erz.get("ip") == "0.0.0.0" and (erz.get("former") or {}).get("ip") == ip2
+                check("SIPR 0.0.0.0 (the radio gives %s up): radio.ip stays %s, radio.former.ip %s, no radio.formers entry "
+                      "current, the hosts as before" % (ip2, ip2, ip2),
+                      erz.get("ip") == ip2 and (erz.get("former") or {}).get("ip") == ip2
                       and [(x.get("ip"), x.get("current")) for x in erz.get("formers") or []] == [(ip0, False), (ip1, False), (ip2, False)]
                       and ez.get("hosts") == e2.get("hosts"), json.dumps([erz.get("ip"), erz.get("former", {}).get("ip"), erz.get("formers")])[:300]),
                 check("back to %s after the 0.0.0.0 (a limited broadcast): no move, radio.former.ip %s again, %s current"
                       % (ip2, ip1, ip2),
                       erb.get("ip") == ip2 and (erb.get("former") or {}).get("ip") == ip1
                       and [x.get("current") for x in erb.get("formers") or []] == [False, False, True],
-                      json.dumps([erb.get("ip"), (erb.get("former") or {}).get("ip"), erb.get("formers")])[:300])]
+                      json.dumps([erb.get("ip"), (erb.get("former") or {}).get("ip"), erb.get("formers")])[:300]),
+                check("a restart after a give-up: radio.ip never 0.0.0.0, the bench's request to connect[1024] answered "
+                      "from it within 30 s",
+                      "0.0.0.0" not in ips and echo_r == b"hr36" and src_r is not None,
+                      "ips %s, echo %s from %s" % (sorted(str(x) for x in ips), echo_r, src_r))]
     if tid in ("T-EMU-37", "T-EMU-38", "T-EMU-41", "T-EMU-43", "T-EMU-70"):
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

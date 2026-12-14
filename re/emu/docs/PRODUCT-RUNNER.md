@@ -147,13 +147,18 @@ runner over a local TCP link (`harness/g7250emu/benchnet.py`, `Bridge`):
   every other base's (port_base_check). bridge_frames_check, T-EMU-36.
 - The radio gives its address up (2026-12-14, the coordinator's go after ek29:
   T-A1-35's DHCPNAK case found no old-address entry): when the image writes SIPR
-  0.0.0.0 (after a DHCPNAK, at a lease's end) the chip reports it, and `radio.ip`
-  becomes 0.0.0.0; the address the radio held becomes `radio.former` and its
-  `radio.formers` entry has `current` false; the hosts stay as they are, and
+  0.0.0.0 (after a DHCPNAK, at a lease's end, and at every start) the chip reports
+  it: the address the radio held becomes `radio.former` and its `radio.formers`
+  entry has `current` false until the image writes an address again; `radio.ip`
+  keeps that address (from 2026-12-14 evening: 99c7e81c gave radio.ip 0.0.0.0, and
+  the bench lost its discovery after every RESTART, power cycle and FACTORY_RESET
+  in the 5a33f2a7 count, which is void); the hosts stay as they are, and
   0.0.0.0 is never held nor made radio.former. Back to that same address later is
   no move (radio.former as before the 0.0.0.0); another address is a move from the
   one given up. Before the radio's first address a 0.0.0.0 is not published (the
-  runner waits for a real one). bridge_frames_check, T-EMU-36.
+  runner waits for a real one). bridge_frames_check (a reply after the return reaches
+  the bench from connect[1024]), T-EMU-36 (a restart after a give-up: answered from
+  the connect map within 30 s, radio.ip never 0.0.0.0).
 - Every host-to-chip frame carries the destination IP (type 8: capture time,
   source IP, destination IP, ports, flags, data); the capture records it as given.
   Checked by bridge_frames_check (m1_smoke step [2k], no emulator) and T-EMU-36
