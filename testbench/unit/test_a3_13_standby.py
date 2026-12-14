@@ -134,5 +134,18 @@ class Unarmed(unittest.TestCase):
             self.run_locked([], tx_bit=1)
 
 
+class KeyedAt(unittest.TestCase):
+    """fw-m3, 14 Dec (ek32): under the flood a TX_STATE read was lost and read as keyed 0, while the radio was keyed
+    and unkeyed by the SWR UNKEY; rf.log's key events decide 'keyed at the injection' instead."""
+
+    def test_by_the_last_key_event_before(self):
+        from testbench.t_m3_caps import keyed_at
+        ev = [{"kind": "key", "value": 1, "t_us": 100}, {"kind": "rf", "value": 1, "t_us": 120},
+              {"kind": "key", "value": 0, "t_us": 23_026_000}]
+        self.assertEqual(keyed_at(ev, 23_020_000), 1)
+        self.assertEqual(keyed_at(ev, 23_030_000), 0)
+        self.assertIsNone(keyed_at(ev, 50))
+
+
 if __name__ == "__main__":
     unittest.main()

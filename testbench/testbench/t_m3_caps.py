@@ -966,7 +966,11 @@ def t_a3_13(ctx: Ctx):
                 t = injected(ctx, "rev_power_mw", 9_000, True)
                 p.o.idle(0.1)
             rates.append(fl.mbps)
-            at = first_after(p.events(), t, "key", lambda v: v == 0)
+            ev = p.events()
+            at = first_after(ev, t, "key", lambda v: v == 0)
+            by_rf = keyed_at(ev, t)  # fw-m3, 14 Dec (ek32): a TX_STATE read lost to the flood reads keyed 0
+            if by_rf is not None:
+                keyed = by_rf
             if keyed:
                 ctx.check("SWR above S2 under the flood: UNKEY within 10 ms of the injected sample",
                           at is not None and at - t <= 10_000, f"{(at - t) / 1000 if at is not None else None} ms")
@@ -980,6 +984,13 @@ def t_a3_13(ctx: Ctx):
             p.stop()
             h.stop()
     flood_rates(ctx, rates)
+
+
+def keyed_at(ev: list, t: int) -> int | None:
+    """Keyed at radio time t by rf.log: the value of the last key event before t (1 keyed, 0 not), None where rf.log has
+    no key event before t. Under the flood a TX_STATE read can be lost (None, read as unkeyed); rf.log is not."""
+    keys = [e for e in sorted(ev, key=lambda e: e["t_us"]) if e.get("kind") == "key" and e["t_us"] < t]
+    return None if not keys else int(keys[-1]["value"] == 1)
 
 
 def flood_rates(ctx, rates: list) -> None:
