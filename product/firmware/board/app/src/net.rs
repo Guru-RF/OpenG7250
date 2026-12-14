@@ -1323,7 +1323,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         if let Some(w) = set_ip_writes.poll(now_ms, p2.session.running()) {
             match crate::mgmt_init::store_set_ip(mgmt, &w) {
                 Ok(true) => {
-                    set_ip_writes.wrote(now_ms);
+                    // The end of the write, rounded up: the next one a full 60 s after it (0121).
+                    set_ip_writes.wrote(netcfg::write_end_ms(Instant::now().as_micros()));
                     server.log.push(now_ms, format_args!("Set IP: address {} stored (written after the 60 s)", ip_str(w.ip).as_str()));
                 }
                 Ok(false) => {}
@@ -1560,7 +1561,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             prev_stored = match set_ip_writes.set_ip(now, want) {
                                 Some(w) => match crate::mgmt_init::store_set_ip(mgmt, &w) {
                                     Ok(true) => {
-                                        set_ip_writes.wrote(now);
+                                        // The end of the write, rounded up (0121; emu ek30).
+                                        set_ip_writes.wrote(netcfg::write_end_ms(Instant::now().as_micros()));
                                         Some(before)
                                     }
                                     Ok(false) => None,

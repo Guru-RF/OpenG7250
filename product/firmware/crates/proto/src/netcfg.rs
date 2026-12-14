@@ -238,6 +238,13 @@ pub fn mac_from_uid(uid: [u32; 3]) -> [u8; 6] {
 /// The least time between two Set IP store writes (B3.9; 0121 (a)): 60 s.
 pub const SET_IP_WRITE_MS: u64 = 60_000;
 
+/// The time a Set IP store write ended, for [`SetIpWrites::wrote`]: the µs clock rounded up to
+/// the next ms. A later `now_ms` (the clock truncated to ms) at least 60 000 above it is then at
+/// least 60 s after the end of the write.
+pub const fn write_end_ms(end_us: u64) -> u64 {
+    end_us.div_ceil(1000)
+}
+
 /// The store write of Set IP in time (B3.9, 0121 (a)): a Set IP is applied and logged at once,
 /// but written at most once per 60 s; one within 60 s of the last write waits, and the newest
 /// address is written once the 60 s have passed. A reset before that starts with the address last
@@ -284,8 +291,12 @@ impl SetIpWrites {
     }
 
     /// The store took a write (it wrote a record: the address differed from the stored one).
-    pub fn wrote(&mut self, now_ms: u64) {
-        self.last_ms = Some(now_ms);
+    /// `end_ms`: when the write ended, rounded up ([`write_end_ms`]), so that the next write
+    /// starts no earlier than 60 s after every part of this one, whatever the ms truncation of
+    /// the clock and however long the write took (B3.9 "at most once per 60 s"; 0121; emu ek30
+    /// on 5a33f2a7, T-B3-36: two writes 59.999416 s apart).
+    pub fn wrote(&mut self, end_ms: u64) {
+        self.last_ms = Some(end_ms);
     }
 
     pub fn pending(&self) -> Option<&NetConfig> {
@@ -367,6 +378,38 @@ mod tests {
         let mut w = SetIpWrites::new();
         assert_eq!(w.set_ip(0, a), Some(a));
         assert_eq!(w.set_ip(10, b), Some(b), "no write was taken, so none to wait for");
+    }
+
+    #[test]
+    fn the_next_set_ip_write_starts_a_full_60_s_after_the_end_of_the_last_whatever_the_ms_truncation_0121_t_b3_36_emu_ek30() {
+        let a = NetConfig { mode: Mode::Static, ip: [192, 168, 1, 10], mask: [255, 255, 255, 0], gateway: [0; 4] };
+        let b = NetConfig { ip: [192, 168, 1, 11], ..a };
+        assert_eq!((write_end_ms(10_000_000), write_end_ms(10_000_001), write_end_ms(10_000_999)), (10_000, 10_001, 10_001));
+        // emu ek30: a write that ended at 10.000584 s on the µs clock, then a Set IP waiting. With
+        // the end truncated (10_000 ms) it fell due at a now_ms of 70_000, which a clock at
+        // 70.000000 s gives: 59.999416 s after the write. Rounded up, never before 70.000584 s.
+        let end_us = 10_000_584;
+        let mut w = SetIpWrites::new();
+        assert_eq!(w.set_ip(10_000, a), Some(a));
+        w.wrote(write_end_ms(end_us));
+        assert_eq!(w.set_ip(10_500, b), None);
+        for now_us in [70_000_000u64, 70_000_584, 70_000_999] {
+            assert_eq!(w.poll(now_us / 1000, false), None, "{now_us} µs: under 60 s after the end");
+        }
+        let now_us = 70_001_000;
+        assert!(now_us - end_us >= SET_IP_WRITE_MS * 1000);
+        assert_eq!(w.poll(now_us / 1000, false), Some(b));
+        assert_eq!(w.due_at(), None);
+        // For every end in a ms and every first poll that falls due, the gap is 60 s or more.
+        for end_us in [5_000_000u64, 5_000_001, 5_000_500, 5_000_999] {
+            let mut w = SetIpWrites::new();
+            w.set_ip(0, a);
+            w.wrote(write_end_ms(end_us));
+            w.set_ip(1, b);
+            assert_eq!(w.clone().poll(end_us / 1000 + 59_999, false), None);
+            let first = (end_us + 59_998_000..end_us + 60_002_000).find(|t| w.clone().poll(t / 1000, false).is_some()).unwrap();
+            assert!(first - end_us >= 60_000_000 && first - end_us < 60_001_000, "{end_us}: {first}");
+        }
     }
 
     #[test]

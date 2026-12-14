@@ -2606,3 +2606,14 @@ fn ddc0_counts_packets_lost_after_a_send_through_accepted_lost_only() {
     }
     assert!(p2.contains("matches!(chip.udp_send_deferred(S1035, o.0, o.1, p), Ok(()) | Err(g7250_ch394::Error::SendTimeout))"));
 }
+
+/// Every Set IP store write starts its 60 s at the end of the write, rounded up to the ms
+/// (netcfg::write_end_ms), so the next one comes a full 60 s after every part of it (B3.9 "at
+/// most once per 60 s"; 0121; emu ek30 on 5a33f2a7, T-B3-36: 59.999416 s). The board is not
+/// host-tested, so the text is checked here.
+#[test]
+fn every_set_ip_store_write_starts_its_60_s_at_its_end_rounded_up_b3_9_0121_emu_ek30() {
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("set_ip_writes.wrote(").count(), 2, "the write at the Set IP and the deferred write");
+    assert_eq!(net.matches("set_ip_writes.wrote(netcfg::write_end_ms(Instant::now().as_micros()));").count(), 2);
+}
