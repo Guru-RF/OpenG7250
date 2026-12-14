@@ -104,6 +104,14 @@ class Wideband0140(unittest.TestCase):
         gaps, ex, drops = W.frame_gaps(frames)
         self.assertEqual((bad, gaps, ex, drops), ([], [50_000, 50_000], set(), 0))  # the last frame counted to its last
 
+    def test_lengths(self):
+        # B6.10 fixes 1028 bytes (the old units' frames(20, length=1024) case)
+        good = [struct.pack(">I", i % 8) + bytes(W.WB_LEN - 4) for i in range(16)]
+        self.assertEqual(W.wb_lengths(good), [W.WB_LEN])
+        self.assertEqual(W.wb_lengths(good[:5] + [bytes(1024)] + good[5:]), [1024, W.WB_LEN])
+        self.assertNotEqual(W.wb_lengths([bytes(1024)] * 8), [W.WB_LEN])
+        self.assertEqual(W.wb_lengths([]), [])
+
     def test_seq_of(self):
         self.assertEqual(W.seq_of(struct.pack(">I", 5) + bytes(4)), 5)
 

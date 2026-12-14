@@ -97,6 +97,12 @@ def judge_frames(ctx, label: str, pk: list[tuple[int, int]], enable_us: int | No
     judge_rates(ctx, f"{label}: frame period at sequence number 0", gaps, WB_RULE, slack_us, ex, CITE_WB)
 
 
+def wb_lengths(packets: list[bytes]) -> list[int]:
+    """The distinct lengths of the wideband packets received: [WB_LEN] alone from M2 (B6.10: 1028 bytes each); [] for
+    none, which fails it too."""
+    return sorted({len(d) for d in packets})
+
+
 def seq_of(d: bytes) -> int:
     return struct.unpack_from(">I", d)[0] if len(d) >= 4 else -1
 
@@ -136,7 +142,7 @@ def t_b6_21(ctx: Ctx):
         return
     ctx.eq("from M2: wb_format 512 samples, 16 bits, 50 ms; wb_frame 8", (rec[WB_FORMAT], rec[WB_FRAME]),
            (WB_FORMAT_M2, WB_FRAME_M2))
-    ctx.eq(f"from M2: every wideband packet {WB_LEN} bytes", sorted({len(d) for d, _ in wb}), [WB_LEN])
+    ctx.eq(f"from M2: every wideband packet {WB_LEN} bytes (B6.10)", wb_lengths([d for d, _ in wb]), [WB_LEN])
     status = [(d, t) for p, d, t in got if p == PORT_DDC and len(d) > 30]
     if logged:
         ent = netlog_read(ctx)
