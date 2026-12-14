@@ -154,14 +154,14 @@ class FirstAfterKey(unittest.TestCase):
 
 
 class KeyMarkRfLog(unittest.TestCase):
-    def test_the_rf_enable_after_the_key(self):
+    def test_the_key_event_not_the_rf_enable_after_it(self):
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
         ev = [{"t_us": 5, "kind": "rf", "value": 1}, {"t_us": 100, "kind": "key", "value": 1},
               {"t_us": 120, "kind": "tr", "value": 1}, {"t_us": 140, "kind": "rf", "value": 1}]
         ctx.fixture = lambda op, **a: {"events": ev} if a.get("action") == "read" else {}
         m = t_b9.KeyMark(ctx)
-        self.assertEqual(m.key_us(), 140)
-        self.assertEqual(m.key_s(True), 140e-6)
+        self.assertEqual(m.key_us(), 100)  # 0139 (3) "of the key": the key event, not the RF enable at 140
+        self.assertEqual(m.key_s(True), 100e-6)
 
     def test_model_receive_times_on_the_radio_clock(self):
         # the model's run: status times 4.30 to 4.93 s (Host.radio_clock), rf.log key 4 323 760 us: no host offset
@@ -235,7 +235,7 @@ class Tolerance0140(unittest.TestCase):
         ev = [{"t_us": 100, "kind": "key", "value": 1}, {"t_us": 20_100, "kind": "rf", "value": 1}]
         ctx.fixture = lambda op, **a: {"events": ev} if a.get("action") == "read" else {}
         m = t_b9.KeyMark(ctx)
-        self.assertEqual((m.key_us(), m.key_us(rf=False), m.key_s(True, rf=False)), (20_100, 100, 100e-6))
+        self.assertEqual((m.key_us(), m.key_s(True)), (100, 100e-6))
 
 
 class SentUs(unittest.TestCase):

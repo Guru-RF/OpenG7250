@@ -86,9 +86,10 @@ def judge_rates(ctx, label: str, gaps: list[int], rule: tuple, slack_us: int, ex
 
 
 class KeyMark:
-    """The key's time for 0139 (3), from rf.log started before the key (the emulator and the model; hw.trace's clock,
-    as net.log's, on the emulator): the first RF enable at or after the key event, else the key event (the end of
-    the key sequence, the later of the two, so the 2 ms never start before the radio could send). On the model the
+    """The key's time for 0139 (3) and 0140 item 1, from rf.log started before the key (the emulator and the model;
+    hw.trace's clock, as net.log's, on the emulator): the key event itself (value 1, the image's latch of the key), as
+    0139 and 0140 say "of the key"; never a later RF enable (emu: rf 1 only while RF is commanded, about 20 ms after
+    the key; openg7250, 14 Dec). On the model the
     receive times are on the radio clock already (Host.radio_clock, hw.observe); only without one is the host's
     clock mapped to the model's by one hw.observe reading. None where rf.log is not offered."""
 
@@ -103,19 +104,15 @@ class KeyMark:
             t_m = int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
             self.off_s = t_h - t_m / 1e6
 
-    def key_us(self, rf: bool = True) -> int | None:
-        """rf False: the key event itself (the image's latch of the key), never a later RF enable."""
+    def key_us(self) -> int | None:
         if not self.on:
             return None
         ev = (self.ctx.fixture("rf.log", action="read") or {}).get("events") or []
-        k = next((e["t_us"] for e in ev if e.get("kind") == "key" and e.get("value") == 1), None)
-        if k is None or not rf:
-            return k
-        return next((e["t_us"] for e in ev if e.get("kind") == "rf" and e.get("value") == 1 and e["t_us"] >= k), k)
+        return next((e["t_us"] for e in ev if e.get("kind") == "key" and e.get("value") == 1), None)
 
-    def key_s(self, logged: bool, rf: bool = True) -> float | None:
+    def key_s(self, logged: bool) -> float | None:
         """The key on the clock of the status times: net.log's (s) on the emulator, the host's on the model."""
-        k = self.key_us(rf)
+        k = self.key_us()
         if k is None:
             return None
         if (logged and not is_model(self.ctx.endpoint)) or Host.radio_clock:
@@ -148,7 +145,7 @@ def keyed_gaps(ctx, label: str, h: Host, got, logged: bool, mark: KeyMark | None
         first = next((t for t in ts if t >= key), None)
         d = None if first is None else round((first - key) * 1e6)
         ctx.check(f"{label}: the first status packet after the key within {FIRST_AFTER_KEY_US / 1000:g} ms of it "
-                  f"(B9.4, 0139 (3); the key: rf.log, the RF enable)", d is not None and d <= FIRST_AFTER_KEY_US + slack,
+                  f"(B9.4, 0139 (3); the key: rf.log's key event)", d is not None and d <= FIRST_AFTER_KEY_US + slack,
                   ("none after the key" if d is None else f"{d / 1000:.3f} ms")
                   + f"; key at {key:.6f} s, status times {ts[0]:.6f} to {ts[-1]:.6f} s ({len(ts)})")
     if emu:
@@ -523,7 +520,7 @@ def t_b9_05(ctx: Ctx):
                 h.recv(0.05)
                 if ctx.check("keyed by PTT through the window", keyed is not None and keyed & 1 == 1,
                              f"TX_STATE {keyed}"):
-                    keyed_fast(ctx, h, got, logged, mark.key_s(logged, rf=False) if logged else None, fast, slack)
+                    keyed_fast(ctx, h, got, logged, mark.key_s(logged) if logged else None, fast, slack)
         else:
             ctx.part("fast registers every 10 ms while transmitting: needs a key, TX locked here (record tx bit 4 = 0)")
         h.stop()
