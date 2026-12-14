@@ -815,6 +815,24 @@ def log_floor(unlocked: bool) -> int:
     return 1 if unlocked else 0
 
 
+def takeover_lines(by_seq: list, whole: list, up0: float | None, up1: float | None) -> tuple[list[str], str]:
+    """The takeover entries of the run: those READ_LOG gave from the baseline sequence on, together with those of the
+    whole log whose uptime lies in the run (up0 to up1, s of uptime, from IDENTIFY), each entry once (by sequence).
+    emu's ek32: the radio logged 7 takeover entries for the pair while the read from the baseline sequence gave none;
+    the uptime window does not depend on that sequence (a log that wrapped, or numbering that moved on). (texts,
+    what the two reads gave where they differ, else "")."""
+    def take(es):
+        return {e[0]: e for e in es if "takeover" in e[2].lower()}
+    a = take(by_seq)
+    b = {} if up0 is None or up1 is None else {k: e for k, e in take(whole).items()
+                                               if up0 * 1000 - 1 <= e[1] <= up1 * 1000 + 1}
+    both = {**a, **b}
+    how = "" if set(a) == set(b) or up0 is None else (
+        f"from the baseline sequence {len(a)} takeover entries ({len(by_seq)} entries in all), in the run's uptime "
+        f"window {up0:.3f} to {up1:.3f} s {len(b)}: counted {len(both)}")
+    return [both[k][2] for k in sorted(both)], how
+
+
 @test("T-A2-09", whole=True)
 def t_a2_09(ctx):
     """Two hosts alternating C&C every 50 ms (PING_PONG_TURNS turns): neither can stay armed (each arms at its turn,
@@ -826,6 +844,7 @@ def t_a2_09(ctx):
     from .core import RadioClock
     from .t_emu_a3 import tx_path
     from .t_mgmt import last_seq
+    from .t_store import uptime
     clock = RadioClock(ctx)
     with Host(ctx.net) as a, Host(ctx.net) as b:
         unlocked = tx_path(ctx, a)
@@ -835,6 +854,7 @@ def t_a2_09(ctx):
         a.recv(0.05)
         with KeptAlive(a), Mgmt(ctx.net) as c:  # A's session held across the read, so B's first turn is a takeover
             t0 = (stats(c) or {}).get("takeovers")
+            up0 = uptime(c)
         hosts, arms, dropped = (b, a), [], []
         r0 = clock.now()
         for i in range(PING_PONG_TURNS):
@@ -853,7 +873,13 @@ def t_a2_09(ctx):
             h.stop(settle=0)
     with Mgmt(ctx.net) as c:
         t1 = (stats(c) or {}).get("takeovers")
-        lines = [e[2] for e in read_log(c, n0 + 1, complete=True) if "takeover" in e[2].lower()]
+        by_seq = read_log(c, n0 + 1, complete=True)
+        stall = getattr(c, "log_stall", "")
+        up1 = uptime(c)
+        whole = read_log(c, 0) if up0 is not None and up1 is not None else []
+    lines, how = takeover_lines(by_seq, whole, up0, up1)
+    if how:
+        ctx.notes.append(f"T-A2-09's log read: {how}" + (f"; {stall}" if stall else ""))
     turns = PING_PONG_TURNS + 1
     ctx.eq(f"every takeover counted (GET_STATS takeovers + {turns})", None if None in (t0, t1) else t1 - t0, turns)
     most = int(took) + 2  # one entry per started second of the run, its first included

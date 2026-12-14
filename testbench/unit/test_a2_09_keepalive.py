@@ -59,5 +59,31 @@ class Order(unittest.TestCase):
         self.assertNotIn("last_seq(c)", src[i_turn:i_stats])
 
 
+class TakeoverLines(unittest.TestCase):
+    """openg7250, 14 Dec (emu's ek32): the radio logged 7 takeover entries for the pair, about 1.07 s apart, and the
+    row counted 0 (READ_LOG from the baseline sequence gave none). The run's uptime window counts them as well."""
+
+    E = "p2: takeover: session of 169.254.0.20:20500 taken over by 169.254.0.20:20501 (3 more takeovers of this pair " \
+        "since the last entry)"
+
+    def test_the_uptime_window_finds_what_the_baseline_read_missed(self):
+        from testbench.t_a2 import takeover_lines
+        whole = [(5, 19_000, "start"), (6, 20_110, self.E), (7, 21_180, self.E), (8, 26_630, self.E),
+                 (9, 30_000, self.E)]  # the last after the run
+        lines, how = takeover_lines([], whole, 20.0, 27.0)
+        self.assertEqual(len(lines), 3)
+        self.assertIn("from the baseline sequence 0 takeover entries", how)
+
+    def test_both_reads_agreeing_note_nothing_and_count_once(self):
+        from testbench.t_a2 import takeover_lines
+        es = [(6, 20_110, self.E), (7, 21_180, self.E)]
+        self.assertEqual(takeover_lines(es, es + [(4, 1_000, self.E)], 20.0, 22.0), ([self.E, self.E], ""))
+
+    def test_without_uptime_the_baseline_read_alone(self):
+        from testbench.t_a2 import takeover_lines
+        es = [(6, 20_110, self.E), (7, 21_180, "other")]
+        self.assertEqual(takeover_lines(es, [], None, None), ([self.E], ""))
+
+
 if __name__ == "__main__":
     unittest.main()
