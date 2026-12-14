@@ -431,6 +431,7 @@ def t_b3_34(ctx: Ctx):
 WRITE_GAP_US = 10_000  # store program entries closer than this are one store write (a write's words are back to
 # back, each within t_program_max_us, 580 us); the emulator burst's Set IPs are PACE_S apart
 PACE_S = 0.03  # radio s between the burst's Set IPs on an emulator (20 of them stay within 1 s)
+BURST_LEAD_US = 30_000  # the burst's first Set IP this far after the net.inject call (emulated time)
 
 
 def write_times(entries: list[dict], lo: int, hi: int) -> list[int]:
@@ -565,9 +566,24 @@ def t_b3_36(ctx: Ctx):
     # and the radio clock (hw.observe) are fixture round trips, and with them in the loop the 20 took 1.99 s of radio
     # time in 443dcf0c; the pacing is host time (PACE_S scaled), the radio clock read before and after only
     fast = way is EmuState
+    inject = fast and "net.inject" in fx
     with Host(ctx.net) as h:
         r0 = clock.now()
-        for i in range(20):
+        if inject:
+            # the burst placed in emulated time (openg7250, 14 Dec, ek31: host pacing let the burst's delivery shift up
+            # to 21.4 ms of radio time, the try not evidence): one net.inject call, the 20 Set IPs PACE_S apart
+            offs = [BURST_LEAD_US + i * int(PACE_S * 1e6) for i in range(20)]
+            r = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_DISC, at_us=offs,
+                            payloads=[setip(mac, a if i % 2 == 0 else b).hex() for i in range(20)]) or {}
+            placed = r.get("t_us") or []
+            if len(placed) != 20:
+                from .core import RunnerFault
+                raise RunnerFault(f"net.inject placed {len(placed)} of the 20 Set IPs: {r}")
+            replies += len(h.recv(BURST_LEAD_US / 1e6 + 20 * PACE_S + 1.0, PORT_DISC))  # radio-held where offered
+            took = (placed[-1] - placed[0]) / 1e6
+            ctx.notes.append(f"the burst placed in emulated time (net.inject): {took * 1000:.1f} ms from the first "
+                             "Set IP to the last")
+        for i in range(0 if inject else 20):
             ip = a if i % 2 == 0 else b
             w = time.monotonic()
             h.send(PORT_DISC, setip(mac, ip), kind)
@@ -576,8 +592,9 @@ def t_b3_36(ctx: Ctx):
                 time.sleep(max(0.0, PACE_S / max(getattr(Host, "time_scale", 1.0), 1.0) - (time.monotonic() - w)))
             else:
                 applied += st.addr() == ip
-        took = clock.now() - r0
-        replies += len(h.recv(1.0, PORT_DISC))
+        if not inject:
+            took = clock.now() - r0
+            replies += len(h.recv(1.0, PORT_DISC))
     if took < 1.0:
         ctx.check("the 20 Set IPs sent within 1 s", True, f"{took:.2f} s of radio time")
     else:

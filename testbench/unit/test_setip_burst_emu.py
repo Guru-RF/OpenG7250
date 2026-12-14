@@ -74,11 +74,31 @@ class Limit:
         return out
 
 
-def run(radio, per_send=0.0, cap=10):
+def run(radio, per_send=0.0, cap=10, inject=False):
     ctx = EmuCtx(radio)
     limit = Limit(lambda: radio.t, cap)
+    injected = []  # replies to injected Set IPs, read by the host's next recv
+    if inject:
+        ctx.endpoint["fixtures"].append("net.inject")
+        plain = ctx.fixture
+
+        def fixture(op, /, **a):
+            if op != "net.inject":
+                return plain(op, **a)
+            t0, out = radio.t, []
+            for us, hx in zip(a["at_us"], a["payloads"]):
+                data = bytes.fromhex(hx)
+                radio.t = t0 + us / 1e6
+                out.append(int(radio.t * 1e6))
+                injected.extend(limit.take(radio.setip(bytes(data[5:11]), ".".join(str(x) for x in data[11:15]),
+                                                       "limited", ctx.net.hosts[a["host"]]["ip"])))
+            ctx.injects = a
+            return {"t_us": out}
+        ctx.fixture = fixture
 
     class BurstHost:
+        port = 50999
+
         def __init__(self, net, idx=0):
             self.src, self.got = ctx.net.hosts[idx]["ip"], []
 
@@ -94,7 +114,8 @@ def run(radio, per_send=0.0, cap=10):
             self.got += limit.take(radio.setip(bytes(data[5:11]), ip, kind, self.src))
 
         def recv(self, s, port):
-            out, self.got = [(None, d, None) for d in self.got], []
+            out, self.got = [(None, d, None) for d in self.got + injected], []
+            injected.clear()
             return out
 
     class Clock:
@@ -160,6 +181,17 @@ class BurstOnEmulator(unittest.TestCase):
         radio answering all 20 within 1 s breaks it."""
         res, _ = run(StoreRadio(), cap=None)
         self.assertTrue(any("within the rate limit" in n for n in failed(res)), failed(res))
+
+    def test_the_burst_injected_in_emulated_time(self):
+        """openg7250, 14 Dec (ek31): host pacing shifted the burst up to 21.4 ms of radio time; with net.inject the 20
+        Set IPs are placed PACE_S apart exactly, in one call, and judged as before."""
+        res, ctx = run(StoreRadio(), inject=True)
+        self.assertEqual((res["status"], failed(res)), ("pass", []), res)
+        a = ctx.injects
+        self.assertEqual(len(a["payloads"]), 20)
+        gaps = {y - x for x, y in zip(a["at_us"], a["at_us"][1:])}
+        self.assertEqual(gaps, {int(t_setip.PACE_S * 1e6)})
+        self.assertEqual(a["to_port"], 1024)
 
     def test_the_replies_capped_at_10_pass(self):
         res, _ = run(StoreRadio())
