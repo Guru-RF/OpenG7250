@@ -21,6 +21,10 @@ class C3Radio:
         self.log, self.cut, self.addr, self.appended, self.stale = [], None, STORE, 0, False
         self.pon, self.left = None, None  # a cut armed for the next power-on; what a cut write left
         self.mute, self.muted, self.cycles = 0, False, 0  # C-1 writes left unanswered (broken "c1-mute")
+        # "ones-word" (ek24, 14 Dec): word N - 1 of a C-3 generation programs all ones (unset band limits and padding),
+        # so a cut there tears nothing and the start check has nothing to erase
+        self.ones = {N - 1} if broken == "ones-word" else set()
+        self.ones_addr, self.dumps = set(), 0
 
     def fixture(self, op, **a):
         if op == "flash.log":
@@ -30,8 +34,11 @@ class C3Radio:
             return dict(count=len(self.log), dropped=0, entries=self.log[a.get("from", 0):])
         if op == "power.cycle":
             self.cycles += 1
-            self.cut = None  # a plain armed cut does not survive a power cycle
+            self.cut = self.pon = None  # an armed cut does not survive a power cycle
             return None
+        if op == "flash.dump":
+            self.dumps += 1
+            return dict(hex=("ff" if a["address"] in self.ones_addr else "00") * a["len"])
         if op == "power.cut":
             if self.broken == "c1-mute" and a.get("during_erase") == 0.1 and not self.muted:
                 self.mute, self.muted = 5, True  # every attempt of that case ends unanswered, no erase
@@ -48,8 +55,11 @@ class C3Radio:
             if self.cut and "after_flash_words" in self.cut:
                 self.n_left -= 1
                 if self.n_left == 0:
-                    self.log.append(dict(op="program", address=self.addr, len=32, result="cut", words_written=i - 1))
+                    e = dict(op="program", address=self.addr, len=32, result="cut", words_written=i - 1)
+                    self.log.append(e)
                     self.cut = None
+                    if i in self.ones:
+                        self.ones_addr.add(t_flash.torn_address(e))
                     return i
             self.log.append(dict(op="program", address=self.addr, len=32, result="ok"))
             self.addr += 32
@@ -101,7 +111,7 @@ class C3Radio:
             if torn is None:
                 self.tx, self.gw = tx, gw if gw is not None else self.gw
                 return 0
-            if torn < N:  # the new generation left without its commit word
+            if torn < N and torn not in self.ones:  # the new generation left without its commit word
                 self.left = tx
                 self.power_on()
             if torn == N:  # the commit word cut: C-1 old, C-3 the stricter
@@ -140,9 +150,10 @@ class FakeU:
         return {25: bytes([2, 2, 4, 2, 6, 2])}
 
 
-def run(broken=None, cycle=False):
+def run(broken=None, cycle=False, dump=False):
     r = C3Radio(broken)
-    ctx = Ctx(dict(radio=dict(ip="10.0.0.5"), fixtures=["flash.log", "power.cut"] + (["power.cycle"] if cycle else [])))
+    ctx = Ctx(dict(radio=dict(ip="10.0.0.5"), fixtures=["flash.log", "power.cut"] + (["power.cycle"] if cycle else [])
+                   + (["flash.dump"] if dump else [])))
     ctx.fixture = r.fixture
 
     @contextmanager
@@ -223,6 +234,28 @@ class C3Writes(unittest.TestCase):
         self.assertTrue(any("stays armed" in p for p in ctx.parts), ctx.parts)
         self.assertFalse(any("erase at" in c["name"] for c in ctx.checks))
         self.assertFalse(any("start check's erase cut" in c["name"] for c in ctx.checks))
+
+    def test_a_setup_cut_on_an_all_ones_word_runs_again_a_word_earlier(self):
+        # openg7250, 14 Dec, ek24: the setup cut at word 8 of 9 tore an all-ones word, so the start check erased
+        # nothing and the armed erase cut never fired ('no flash.log entry of the planned cut')
+        bad, missing, ctx = run("ones-word", cycle=True, dump=True)
+        self.assertEqual(bad, [])
+        self.assertEqual([m for m in missing if "left, cut at" in m], [], missing)
+        self.assertEqual(sum("left, cut at" in c["name"] and "as before" in c["name"] for c in ctx.checks), 6)
+        self.assertTrue(all(f"cut at word {N - 2} of {N}" in c["name"] for c in ctx.checks if "left, cut at" in c["name"]))
+        again = [n for n in ctx.notes if "reads all ones" in n]
+        self.assertEqual(len(again), 3, ctx.notes)
+        self.assertIsNone(ctx.radio.pon, "the erase cut armed for the power-on dropped before the retry")
+
+    def test_without_flash_dump_no_retry(self):
+        bad, missing, ctx = run("ones-word", cycle=True)
+        self.assertEqual(len([m for m in missing if "left, cut at" in m]), 3, missing)
+        self.assertFalse(any("reads all ones" in n for n in ctx.notes))
+
+    def test_a_tearing_setup_cut_runs_once(self):
+        bad, missing, ctx = run(cycle=True, dump=True)
+        self.assertEqual((bad, missing), ([], []))
+        self.assertFalse(any("reads all ones" in n for n in ctx.notes))
 
     def test_broken_stores(self):
         for broken, seen in (("c3-appends", "one store erase"), ("commit-c1-new", "the C-1 item (gateway) old"),

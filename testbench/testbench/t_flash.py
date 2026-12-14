@@ -1248,42 +1248,69 @@ def start_check_cuts(ctx, s: bytes, tx: int, missing: list[str]) -> bytes:
     return s
 
 
+SETUP_TRIES = 3  # left_sector_cuts: the setup cut at word n - 1, then n - 2, n - 3 where it tore nothing
+
+
+def torn_unchanged(ctx, e: dict) -> bool | None:
+    """The word a program cut tore reads all ones after the power-on (flash.dump): its programming changed no bit
+    (ek24, 14 Dec: word 8 of 9 was the C-3 record's second word, unset band limits and padding, all ones), so nothing
+    was torn and the start check has nothing to erase. None where flash.dump is not offered or there is no torn word."""
+    torn = torn_address(e)
+    if torn is None or "flash.dump" not in ctx.endpoint.get("fixtures", []):
+        return None
+    h = (ctx.fixture("flash.dump", address=torn - torn % 32, len=32) or {}).get("hex", "")
+    return bool(h) and set(h.lower()) == {"f"}
+
+
 def left_sector_cuts(ctx, s: bytes, n_words: int, ref: list[int], gws: tuple, missing: list[str]):
     """T-A1-86's last sentence (0072): the start check's erase of the sector that a mixed SET_CONFIG,
     tightening C-3, left when it was cut before its commit word (at word n - 1 of its n, so that as much
     of it as the write programs before the commit word is there; where its C-3 record lies is the
     firmware's choice), cut in its turn at 0.1, 0.5, 0.9 by power.cut {during_erase, at_power_on: true}
     armed for the power-on after the first cut. C-3, the band limits and the gateway as before, and no
-    'C-3 lost' line."""
-    k = n_words - 1
-    if k < 1:
+    'C-3 lost' line. The setup cut must tear a word that changes flash, or the start check has nothing to erase
+    and the erase cut never fires (openg7250, 14 Dec, ek24: word 8 of 9 was all ones in two of the three cases;
+    the cut writes alternate store sectors, so which word that is differs by case): where the torn word reads all
+    ones afterwards (torn_unchanged) and no erase was cut, the armed erase cut is dropped and the case runs again
+    with the setup cut one word earlier, up to SETUP_TRIES words."""
+    if n_words - 1 < 1:
         ctx.part("a sector left by a write cut before its commit word, then a cut in its erase: not run, the write "
                  "programs one word only")
         return
     for frac in (0.1, 0.5, 0.9):
-        label = (f"the start check's erase of what a tightening mixed SET_CONFIG cut at word {k} of {n_words} left, "
-                 f"cut at {frac}")
-        with mg(ctx, s) as u:
-            c0 = items(u)
-            old = c3_c1(u)
-            if None in old:
-                ctx.part(f"{label}: not run, GET_CONFIG gives no TX time or gateway ({old})")
-                return
-            new = (old[0] - 10, gws[0] if old[1] == gws[1] else gws[1])  # a shorter TX time: stricter
-            n0 = log_end(u)
-            flog_start(ctx)
-            ctx.fixture("power.cut", after_flash_words=k)
-            ctx.fixture("power.cut", during_erase=frac, at_power_on=True)  # for the power-on after that cut
-            set_c3_c1(u, *new, window=3.0)  # the power is cut: no reply is expected
-        wait_reachable(ctx, label)
-        with mg(ctx, s) as u:
-            entries = flog(ctx)
-            cuts = [e for e in entries if e.get("result") == "cut"]
-            if len(cuts) != 2 or cuts[0].get("op") != "program" or cuts[1].get("op") != "erase":
-                missing.append(f"{label} (cut entries {cuts[:3]})")
-                if len(cuts) < 2 and not drop_cut(ctx, label):  # a cut not fired is still armed
+        for k in range(n_words - 1, max(0, n_words - 1 - SETUP_TRIES), -1):
+            label = (f"the start check's erase of what a tightening mixed SET_CONFIG cut at word {k} of {n_words} left, "
+                     f"cut at {frac}")
+            with mg(ctx, s) as u:
+                c0 = items(u)
+                old = c3_c1(u)
+                if None in old:
+                    ctx.part(f"{label}: not run, GET_CONFIG gives no TX time or gateway ({old})")
                     return
-                continue
+                new = (old[0] - 10, gws[0] if old[1] == gws[1] else gws[1])  # a shorter TX time: stricter
+                n0 = log_end(u)
+                flog_start(ctx)
+                ctx.fixture("power.cut", after_flash_words=k)
+                ctx.fixture("power.cut", during_erase=frac, at_power_on=True)  # for the power-on after that cut
+                set_c3_c1(u, *new, window=3.0)  # the power is cut: no reply is expected
+            wait_reachable(ctx, label)
+            with mg(ctx, s) as u:
+                entries = flog(ctx)
+                cuts = [e for e in entries if e.get("result") == "cut"]
+                if len(cuts) == 1 and cuts[0].get("op") == "program" and torn_unchanged(ctx, cuts[0]) \
+                        and k > max(1, n_words - SETUP_TRIES):
+                    ctx.notes.append(f"{label}: the setup cut tore a word that reads all ones (its programming "
+                                     f"changed no bit), so the start check erased nothing; again at word {k - 1}")
+                    if not drop_cut(ctx, label):  # the erase cut armed for the power-on is still armed
+                        return
+                    continue
+                break
+        if len(cuts) != 2 or cuts[0].get("op") != "program" or cuts[1].get("op") != "erase":
+            missing.append(f"{label} (cut entries {cuts[:3]})")
+            if len(cuts) < 2 and not drop_cut(ctx, label):  # a cut not fired is still armed
+                return
+            continue
+        with mg(ctx, s) as u:
             placed, why = cut_placed(entries[:entries.index(cuts[1])], k, ref)
             torn = torn_address(cuts[0])
             if not placed or torn is None:
