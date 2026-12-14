@@ -92,6 +92,9 @@ def captured():
 
 try:
     time.sleep(0.2)
+    report_address("0.0.0.0", "0.0.0.0")
+    check("SIPR 0.0.0.0 before any address: nothing published (the runner waits for the first real one)",
+          b.radio_ip is None and not b.held, (b.radio_ip, b.held))
     report_address("192.168.73.10")
     ep = b.endpoint(0, [])
     check("before any move: no radio.former", "former" not in ep["radio"], sorted(ep["radio"]))
@@ -149,10 +152,28 @@ try:
             f = parse(p) if t == 8 else None
             check("a datagram to formers[%s].connect[%s]: destination %s, port %s, unicast" % (ip, port, ip, port),
                   f is not None and f[1] == ip and f[3] == int(port) and f[4] == 0, (t, f))
+    hosts60 = b.endpoint(0, [])["hosts"]
     report_address("0.0.0.0")
     check("0.0.0.0 is no held address: radio.formers unchanged",
           [x.get("ip") for x in b.endpoint(0, [])["radio"].get("formers") or []] == ["192.168.73.10", "192.168.73.50", "192.168.73.60"], b.held)
+    # the image gives its address up (2026-12-14, after ek29): SIPR 0.0.0.0 is reported; the radio holds none
+    ep0 = b.endpoint(0, [])["radio"]
+    check("SIPR 0.0.0.0 after .60: radio.ip 0.0.0.0, radio.former .60, .60 no longer current, the hosts as before",
+          ep0.get("ip") == "0.0.0.0" and (ep0.get("former") or {}).get("ip") == "192.168.73.60"
+          and [(x.get("ip"), x.get("current")) for x in ep0.get("formers") or []] == [("192.168.73.10", False), ("192.168.73.50", False), ("192.168.73.60", False)]
+          and b.endpoint(0, [])["hosts"] == hosts60, (ep0.get("ip"), ep0.get("former"), ep0.get("formers")))
+    m = [x for x in ep0.get("formers") or [] if x.get("ip") == "192.168.73.60"]
+    if m:
+        sk.sendto(b"fs-60", addr(m[0]["connect"]["1024"]))
+        t, p = frame()
+        f = parse(p) if t == 8 else None
+        check("a datagram to formers[.60].connect[1024] after the 0.0.0.0: destination .60, port 1024",
+              f is not None and f[1] == "192.168.73.60" and f[3] == 1024, (t, f))
     report_address("192.168.73.60")
+    ep6 = b.endpoint(0, [])["radio"]
+    check("back to .60 after the 0.0.0.0: no move, radio.former .50 again, .60 current",
+          (ep6.get("former") or {}).get("ip") == "192.168.73.50" and [x.get("current") for x in ep6.get("formers") or []] == [False, False, True],
+          (ep6.get("former"), ep6.get("formers")))
     time.sleep(0.2)
     caps = [(s, dd, dp, x) for s, dd, dp, x in captured() if x.startswith(b"to-")]
     check("the capture records each datagram's destination as the frame gives it",

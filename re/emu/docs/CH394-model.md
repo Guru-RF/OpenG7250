@@ -90,7 +90,9 @@ where it helps.
 - INT# from (SIR & SIMR) and (IR & IMR).
 - The network is the runner's bridge (local TCP link). The address the image
   programs (SIPR, SUBR) is reported on it, so the runner learns the radio's
-  address from the image itself.
+  address from the image itself: at the write of SIPR's last byte, 0.0.0.0
+  included (2026-12-14: the image giving its address up), and at a SUBR write
+  while SIPR is not 0.0.0.0.
 
 - Socket buffers: Sn_RXBUF_SIZE (0x1E) and Sn_TXBUF_SIZE (0x1F) per socket in
   whole KiB, 0 to 16 (**VERIFIED**: 1 KiB blocks, 0 to 16 KiB per socket, 16 KiB

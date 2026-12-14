@@ -202,13 +202,15 @@ def measurement_build(image_dir):
         return False
 
 
-BUILD_PRF3_RE = re.compile(r"^mode[0-9]+$")
+# "none" (2026-12-14, the coordinator after the 5a33f2a7 count stalled): a build with no P-RF-3 mode, given as
+# emulator.build_prf3 "none" (explicit, unlike a folder with no line)
+BUILD_PRF3_RE = re.compile(r"^(mode[0-9]+|none)$")
 
 
 def build_prf3(image_dir):
     """The build's P-RF-3 mode from the image folder's BUILD.txt line "build_prf3: <mode>" (2026-12-13, tb d18fde5b
-    reads emulator.build_prf3; fw-m3: every current build is "mode1"), or None when the file has no such line. A line
-    whose mode is not "mode<n>" stops the run (ValueError) rather than be stated wrong."""
+    reads emulator.build_prf3; fw-m3: every current build is "mode1"; "none" since 2026-12-14), or None when the file has no such line. A line
+    whose mode is not "mode<n>" or "none" stops the run (ValueError) rather than be stated wrong."""
     p = os.path.join(image_dir or "", "BUILD.txt")
     try:
         with open(p) as f:
@@ -217,7 +219,7 @@ def build_prf3(image_dir):
                 if l.startswith("build_prf3:"):
                     m = l[len("build_prf3:"):].strip()
                     if not BUILD_PRF3_RE.match(m):
-                        raise ValueError("BUILD.txt build_prf3 must be mode<n>, not %r" % m)
+                        raise ValueError("BUILD.txt build_prf3 must be mode<n> or none, not %r" % m)
                     return m
     except OSError:
         pass
@@ -439,8 +441,23 @@ class Bridge:
         return True
 
     def set_radio(self, ip, netmask="255.255.255.0"):
+        # The image gives its address up (2026-12-14, the coordinator's go after ek29: T-A1-35's DHCPNAK case): the
+        # chip reports a SIPR write of 0.0.0.0, and the radio then holds no address: radio.ip 0.0.0.0, the address
+        # it held is no longer current and becomes radio.former; the hosts stay as they are, 0.0.0.0 is never held
+        # or made radio.former. Before the first address (radio_ip None) a 0.0.0.0 is published as before.
+        if ip == "0.0.0.0" and self.radio_ip not in (None, "0.0.0.0"):
+            self.former_before_clear = self.former_ip
+            self.former_ip = self.radio_ip
+            self.radio_ip = ip
+            return
+        if self.radio_ip == "0.0.0.0" and hasattr(self, "former_before_clear"):
+            # back from 0.0.0.0: to the address it gave up, no move (radio.former as before the 0.0.0.0);
+            # to another address, a move from the address it gave up (radio.former stays that address)
+            if ip == self.former_ip:
+                self.former_ip = self.former_before_clear
+            del self.former_before_clear
         # a move (format v1.10): the address before it becomes radio.former, kept until the next move
-        if self.radio_ip is not None and ip != self.radio_ip:
+        elif self.radio_ip not in (None, "0.0.0.0") and ip != self.radio_ip:
             self.former_ip = self.radio_ip
         self._hold(ip)
         # The hosts' addresses are fixed for the boot, as the endpoint gave them: worked out again
@@ -531,11 +548,11 @@ class Bridge:
             ep.setdefault("emulator", {})["build_pwr2"] = bp == "1"
         # emulator.build_prf3 (2026-12-13, tb d18fde5b for T-A1-36, -41, -49, -51): the build's P-RF-3 mode, read from
         # the image folder's BUILD.txt line "build_prf3: <mode>" when it has one, else as the run is told:
-        # G7250_BUILD_PRF3=mode<n>; neither: not stated. Another value, or the run's value against the image's, stops
+        # G7250_BUILD_PRF3=mode<n> (or none); neither: not stated. Another value, or the run's value against the image's, stops
         # the endpoint
         pe = os.environ.get("G7250_BUILD_PRF3")
         if pe is not None and not BUILD_PRF3_RE.match(pe):
-            raise ValueError("G7250_BUILD_PRF3 must be mode<n>, not %r" % pe)
+            raise ValueError("G7250_BUILD_PRF3 must be mode<n> or none, not %r" % pe)
         pi = getattr(self, "build_prf3", None)
         if pi is not None and pe is not None and pi != pe:
             raise ValueError("G7250_BUILD_PRF3=%s but the image's BUILD.txt says build_prf3: %s" % (pe, pi))
@@ -610,6 +627,8 @@ class Bridge:
                     self._frame_from_radio(p[8:], struct.unpack("!Q", p[0:8])[0])
                 elif t == 3 and len(p) >= 8:
                     self.src_ip = socket.inet_ntoa(p[0:4])
+                    if self.src_ip == "0.0.0.0" and self.radio_ip is None:
+                        continue        # no address yet: the runner waits for the first real one
                     self.set_radio(socket.inet_ntoa(p[0:4]), socket.inet_ntoa(p[4:8]))
 
     def _frame_from_radio(self, frame, t_us):

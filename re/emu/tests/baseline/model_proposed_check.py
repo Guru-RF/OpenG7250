@@ -88,7 +88,7 @@ except ValueError as ex:
 with tempfile.TemporaryDirectory() as td:
     folders = {}
     for name, text in (("none", "emu_keys_build: true\n"), ("m1", "emu_keys_build: true\nbuild_prf3: mode1\n"),
-                       ("bad", "build_prf3: one\n")):
+                       ("bad", "build_prf3: one\n"), ("nomode", "build_prf3: none\n")):
         p = os.path.join(td, name)
         os.makedirs(p)
         open(os.path.join(p, "BUILD.txt"), "w").write(text)
@@ -100,7 +100,11 @@ with tempfile.TemporaryDirectory() as td:
             ("m1", "mode1", '[{"build_prf3": "mode1"}, false]', "image line and run value agree: stated once"),
             ("m1", "mode2", "refused", "run value against the image's line: the endpoint is refused"),
             ("none", "1", "refused", "G7250_BUILD_PRF3 not mode<n>: the endpoint is refused"),
-            ("bad", None, "refused", "a BUILD.txt line not mode<n>: refused")):
+            ("bad", None, "refused", "a BUILD.txt line not mode<n> or none: refused"),
+            # "none" (2026-12-14, the 5a33f2a7-repro folder): accepted, given explicitly
+            ("nomode", None, '[{"build_prf3": "none"}, false]', "BUILD.txt build_prf3: none: accepted, emulator.build_prf3 none"),
+            ("nomode", "none", '[{"build_prf3": "none"}, false]', "image line none and run value none agree: stated once"),
+            ("nomode", "mode1", "refused", "image line none against the run's mode1: the endpoint is refused")):
         env = dict(os.environ)
         for k in ("G7250_MODEL_PROPOSED", "G7250_BUILD_PWR2", "G7250_BUILD_PRF3"):
             env.pop(k, None)

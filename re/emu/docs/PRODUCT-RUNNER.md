@@ -145,6 +145,15 @@ runner over a local TCP link (`harness/g7250emu/benchnet.py`, `Bridge`):
   chip drops it (`not our address`) unless SIPR holds that address. radio.former
   stays as it was. The ports lie in the former block's free part and clear of
   every other base's (port_base_check). bridge_frames_check, T-EMU-36.
+- The radio gives its address up (2026-12-14, the coordinator's go after ek29:
+  T-A1-35's DHCPNAK case found no old-address entry): when the image writes SIPR
+  0.0.0.0 (after a DHCPNAK, at a lease's end) the chip reports it, and `radio.ip`
+  becomes 0.0.0.0; the address the radio held becomes `radio.former` and its
+  `radio.formers` entry has `current` false; the hosts stay as they are, and
+  0.0.0.0 is never held nor made radio.former. Back to that same address later is
+  no move (radio.former as before the 0.0.0.0); another address is a move from the
+  one given up. Before the radio's first address a 0.0.0.0 is not published (the
+  runner waits for a real one). bridge_frames_check, T-EMU-36.
 - Every host-to-chip frame carries the destination IP (type 8: capture time,
   source IP, destination IP, ports, flags, data); the capture records it as given.
   Checked by bridge_frames_check (m1_smoke step [2k], no emulator) and T-EMU-36
@@ -356,8 +365,14 @@ or `power.cut` starts a new emulator):
 - The endpoint's `emulator.build_prf3` (2026-12-13, tb d18fde5b for T-A1-36, -41, -49 and -51): the build's P-RF-3
   mode, e.g. "mode1". Read from the image folder's BUILD.txt line `build_prf3: <mode>` when it has one, else as the
   run is told: `G7250_BUILD_PRF3=mode<n>` (the emu-keys and count runs set mode1: fw-m3 says every current build is
-  mode 1); neither: not stated. A value not of the form mode<n>, or a run value against the image's line, refuses the
-  endpoint. run-info.json records the run's value as `build_prf3`.
+  mode 1); neither: not stated. `none` (2026-12-14, the coordinator: fw's plain count folder 5a33f2a7 says
+  `build_prf3: none`) is a build with no P-RF-3 mode, given as `emulator.build_prf3: "none"` (explicit, unlike a
+  folder without the line). Any other value, or a run value against the image's line, refuses the endpoint.
+  run-info.json records the run's value as `build_prf3`.
+- A row whose setup fails (2026-12-14, after the 5a33f2a7 count: a refused BUILD.txt line) frees what the setup
+  opened at once (the bridge's ports, the fixture server, the agent, an emulator if one started) and is an error
+  naming the cause (`runner: ...`); before, the row's bridge stayed bound and every later row of the lane waited
+  G7250_SPAN_WAIT_TEST_S (900 s) for its own base and failed. tests/baseline/setup_fail_check.py (m1_smoke [2zx]).
 - The endpoint's `emulator.measurement_build` (2026-12-08, tb and fw, T-A1-104, T-A1-106): true when the image
   folder's BUILD.txt has the exact line `measurement_build: true` (fw's measurement folder, a copy of build.sh's
   out-measurement; a release folder never carries it); absent otherwise. The runner reads only that line.

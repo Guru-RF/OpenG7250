@@ -641,7 +641,10 @@ namespace Antmicro.Renode.Peripherals.SPI
                 LogAddressWrite(a == 0x04 ? "gateway" : a == 0x08 ? "subnet" : "source_ip", a - 3);
             if(a == 0x12)
                 this.Log(LogLevel.Info, "[CH394 model] source IP set to {0}.{1}.{2}.{3}", common[0x0F], common[0x10], common[0x11], common[0x12]);
-            if((a == 0x12 || a == 0x08) && (common[0x0F] | common[0x10] | common[0x11] | common[0x12]) != 0)
+            // the source address is reported at the write of its last byte, 0.0.0.0 included (2026-12-14, the
+            // coordinator's go after ek29: the image gives its address up after a DHCPNAK or at the lease's end);
+            // a subnet write only while the source address is not 0.0.0.0
+            if(a == 0x12 || (a == 0x08 && (common[0x0F] | common[0x10] | common[0x11] | common[0x12]) != 0))
             {
                 var ip = new byte[8];
                 Array.Copy(common, 0x0F, ip, 0, 4);

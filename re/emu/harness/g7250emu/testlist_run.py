@@ -187,6 +187,35 @@ class Boot:
         self.pwr_cr3, self.no_address = pwr_cr3, no_address
         self.flash_erase_us, self.flash_preload = flash_erase_us, list(flash_preload)
         os.makedirs(out, exist_ok=True)
+        # A setup that fails frees what it opened at once (2026-12-14, the coordinator, after the 5a33f2a7 count: a
+        # refused BUILD.txt line left the row's bridge bound, and every later row of the lane waited 900 s for its own
+        # port base): the error goes on to the row, naming the cause, and the next row finds the base free
+        self.proc = None
+        try:
+            self._setup(pr, elf, out, dhcp_on, fault_stub)
+        except BaseException:
+            self.abandon()
+            raise
+
+    def abandon(self):
+        """Free whatever a failed setup opened: the emulator, the fixture server, the agent, the bridge."""
+        for name in ("proc", "fixtures", "agent", "bridge"):
+            o = getattr(self, name, None)
+            if o is None:
+                continue
+            try:
+                if name == "proc":
+                    self.stop_emulator()
+                else:
+                    o.close()
+            except Exception:  # noqa: BLE001
+                if name == "proc":
+                    try:
+                        o.kill()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    def _setup(self, pr, elf, out, dhcp_on, fault_stub):
         self.bridge = benchnet.Bridge(os.path.join(out, "network.pcapng"))
         self.agent = benchnet.Agent(out)
         self.fixtures = benchnet.FixtureServer(lambda: self.agent, self.power_cycle, lambda: self.bridge)
