@@ -55,8 +55,28 @@ class EmuCtx(Ctx):
         raise AssertionError(op)
 
 
-def run(radio, per_send=0.0):
+class Limit:
+    """B3.2, B11.14: discovery replies at most 10 per second per source; the excess dropped and counted."""
+
+    def __init__(self, now, cap=10):
+        self.now, self.cap, self.sent, self.drops = now, cap, [], 0
+
+    def take(self, replies: list) -> list:
+        out = []
+        for d in replies:
+            t = self.now()
+            self.sent = [x for x in self.sent if t - x < 1.0]
+            if self.cap is not None and len(self.sent) >= self.cap:
+                self.drops += 1
+                continue
+            self.sent.append(t)
+            out.append(d)
+        return out
+
+
+def run(radio, per_send=0.0, cap=10):
     ctx = EmuCtx(radio)
+    limit = Limit(lambda: radio.t, cap)
 
     class BurstHost:
         def __init__(self, net, idx=0):
@@ -71,7 +91,7 @@ def run(radio, per_send=0.0):
         def send(self, port, data, kind):
             ip = ".".join(str(x) for x in data[11:15])
             radio.t += per_send  # the host's own cost per send (the pacing comes from time.sleep, patched)
-            self.got += radio.setip(bytes(data[5:11]), ip, kind, self.src)
+            self.got += limit.take(radio.setip(bytes(data[5:11]), ip, kind, self.src))
 
         def recv(self, s, port):
             out, self.got = [(None, d, None) for d in self.got], []
@@ -101,6 +121,7 @@ def run(radio, per_send=0.0):
         mock.patch.object(t_setip, "log_mark", lambda ctx_, s: len(radio.log) - 1),
         mock.patch.object(t_setip, "log_since", lambda ctx_, s, n0: radio.log[n0 + 1:]),
         mock.patch.object(t_setip, "mac_of", lambda ctx_: MAC),
+        mock.patch.object(t_setip, "disc_drops", lambda ctx_, s: limit.drops),
         mock.patch.object(t_setip, "RadioClock", Clock),
         mock.patch.object(core, "RadioClock", Clock),  # arrived() imports it from core
         mock.patch.object(t_setip.time, "sleep", lambda dt: setattr(radio, "t", radio.t + dt)),
@@ -134,6 +155,18 @@ class WriteTimes(unittest.TestCase):
 
 
 class BurstOnEmulator(unittest.TestCase):
+    def test_every_set_ip_answered_fails(self):
+        """The 5a33f2a7 count: 10 replies to the 20 is the rate limit of B3.2 (B3.9: only the reply is dropped); a
+        radio answering all 20 within 1 s breaks it."""
+        res, _ = run(StoreRadio(), cap=None)
+        self.assertTrue(any("within the rate limit" in n for n in failed(res)), failed(res))
+
+    def test_the_replies_capped_at_10_pass(self):
+        res, _ = run(StoreRadio())
+        self.assertEqual(failed(res), [])
+        names = [c["name"] for c in res["checks"]]
+        self.assertTrue(any("answered or its reply dropped and counted" in n for n in names), names)
+
     def test_a_radio_with_0121_passes(self):
         r = StoreRadio()
         res, ctx = run(r)

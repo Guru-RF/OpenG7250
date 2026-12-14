@@ -60,11 +60,16 @@ def run(model):
         def __exit__(self, *a):
             return False
 
-        due = 0
+        due, drops, sent = 0, 0, []
 
         def send(self, port, data, kind="unicast"):
             model.t += 40_000
             model.set_ip(".".join(str(x) for x in data[11:15]), "127.0.0.1")
+            H.sent = [x for x in H.sent if model.t - x < 1_000_000]  # B3.2: 10 replies per second per source
+            if len(H.sent) >= 10:
+                H.drops += 1
+                return
+            H.sent.append(model.t)
             H.due += 1
 
         def recv(self, timeout, port=None):
@@ -79,6 +84,7 @@ def run(model):
             mock.patch.object(t_setip, "log_mark", lambda c, s: len(model.log)), \
             mock.patch.object(t_setip, "log_since", lambda c, s, n: model.log[n:]), \
             mock.patch.object(t_setip, "wait_reachable", lambda *a, **k: 0.0), \
+            mock.patch.object(t_setip, "disc_drops", lambda c, s: H.drops), \
             mock.patch("testbench.t_mgmt.secret_of", lambda c: b"s" * 32), \
             mock.patch("testbench.t_update.advance", lambda c, s: model.advance(s)), \
             mock.patch("testbench.t_update.updating", updating), \

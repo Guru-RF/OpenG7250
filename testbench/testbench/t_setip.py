@@ -495,6 +495,36 @@ class EmuState:
         return write_times(flog(self.ctx), self.lo, self.hi)
 
 
+DISC_PER_S = 10  # B3.2, B11.14: discovery replies at most 10 per second per source (a Set IP's reply too, B3.9)
+
+
+def disc_drops(ctx, s: bytes) -> int | None:
+    """GET_STATS disc_rate_drop (Table M-6: port 1024 requests above the rate limit, dropped), or None."""
+    from .mgmt import Mgmt, stats
+    if "net.endpoint" in ctx.endpoint.get("fixtures", []):  # the emulator's radio moves; the model's does not
+        reread_endpoint(ctx)
+    with Mgmt(ctx.net) as c:
+        c.clock = RadioClock(ctx)
+        got = stats(c) or {}
+    return got.get("disc_rate_drop")
+
+
+def burst_replies(ctx, replies: int, took: float, d0: int | None, d1: int | None):
+    """B3.9: a Set IP above the discovery rate limit (B3.2, B11.14: 10 per second per source) is applied and only its
+    reply dropped (5a33f2a7 count: 10 replies to the 20, which the bench had judged against 20). Within 1 s at most
+    10 replies; every Set IP either answered or counted in disc_rate_drop (B11.14: excess dropped and counted)."""
+    cap = DISC_PER_S * max(1, int(took) + 1) if took >= 1.0 else DISC_PER_S
+    ctx.check(f"the Discovery replies to the 20 within the rate limit: at least one, at most {cap} (B3.9: a Set IP "
+              f"above the limit is applied, only its reply dropped; B3.2, B11.14: {DISC_PER_S} per second per source)",
+              1 <= replies <= min(cap, 20), f"{replies} replies, the burst {took:.2f} s of radio time")
+    if d0 is None or d1 is None:
+        ctx.part("the replies dropped counted (GET_STATS disc_rate_drop): no counter read")
+        return
+    # at least: the bench's own discoveries after the burst (arrived) may be dropped and counted as well
+    ctx.check("each Set IP answered or its reply dropped and counted (replies + disc_rate_drop's rise at least 20; "
+              "B11.14)", replies + (d1 - d0) >= 20, f"{replies} replies, disc_rate_drop {d0} -> {d1}")
+
+
 @test("T-B3-36")
 def t_b3_36(ctx: Ctx):
     """0121 (B3.9; A1.6 C-1): 20 Set IPs alternating between two addresses within 1 s (reference model): each is
@@ -529,6 +559,7 @@ def t_b3_36(ctx: Ctx):
     n0 = log_mark(ctx, s)
     src = ctx.net.hosts[0]["ip"]
     replies, applied = 0, 0
+    d0 = disc_drops(ctx, s)
     clock = RadioClock(ctx)
     # on an emulator each Set IP is only sent and the replies drained without a wait: the address read (net.endpoint)
     # and the radio clock (hw.observe) are fixture round trips, and with them in the loop the 20 took 1.99 s of radio
@@ -546,14 +577,13 @@ def t_b3_36(ctx: Ctx):
             else:
                 applied += st.addr() == ip
         took = clock.now() - r0
-        replies += len(h.recv(0.3, PORT_DISC))
+        replies += len(h.recv(1.0, PORT_DISC))
     if took < 1.0:
         ctx.check("the 20 Set IPs sent within 1 s", True, f"{took:.2f} s of radio time")
     else:
         ctx.part(f"the burst within 1 s: this host sent the 20 Set IPs in {took:.2f} s of radio time, so 0121's burst "
                  "was not made here; the checks below judge a slower series")
         ctx.no_pass = True
-    ctx.eq("each answered with a Discovery reply (B3.9)", replies, 20)
     if fast:  # the last one's address: arrived() below waits for it
         ctx.part("each applied at once: on an emulator the address is read only after the burst (a read per Set IP "
                  "is a net.endpoint round trip, which stretched the burst past 1 s)")
@@ -563,6 +593,7 @@ def t_b3_36(ctx: Ctx):
         remember(ctx, b)
         if not arrived(ctx, "after the burst", b):
             return
+    burst_replies(ctx, replies, took, d0, disc_drops(ctx, s))
     lines = [x for x in log_since(ctx, s, n0) if src in x and (a in x or b in x)]
     ctx.check(f"each logged with its address and its source {src} (A1.7)", len(lines) >= 20, f"{len(lines)} lines")
     burst = st.writes()[w0:]
