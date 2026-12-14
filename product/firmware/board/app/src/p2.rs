@@ -1055,23 +1055,13 @@ impl P2 {
         // edge keyed once settled or refused at the bound); a no-op without relays (this build).
         let kctx = self.key_ctx(&[]);
         changed |= self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
-        // The sensor limits of Table A3-2 (telemetry.rs; inert while their values are pending).
-        // With DUC I&Q, RF is commanded only up to the last non-zero sample the DUC took (A3.9a
-        // item 6): silent when none came in the last millisecond.
-        let (iq_silent, last_nonzero) = duc(|f| (f.silent_since(now.saturating_sub(1)), f.last_nonzero_ms()));
-        // With DUC I&Q, commanded RF ended at the last non-zero sample: t_blank counts from there
-        // (A3.9a item 6; T-A3-57).
-        if let (true, Some(t)) = (iq_silent, last_nonzero) {
-            self.key.iq_rf_ended(t);
-        }
-        let (lim_changed, tlm) = crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
-        changed |= lim_changed || tlm.valid_changed(&self.regs.tlm);
-        // TLM_* are read from here; SENSOR_VALID is pushed by sync_tx_state when it changes.
-        let valid_before = self.regs.tlm.sensor_valid;
-        self.regs.tlm = g7250_radio::telemetry::Registers { sensor_valid: valid_before, ..tlm };
-        self.tlm_valid_next = tlm.sensor_valid;
         // The DUC takes its samples while keyed; unkeyed, old I&Q ages out (B10.7). The underrun
         // check needs the underrun time of the calibration set (P-TIM-2), none in this build.
+        // Before the silence check and the limits below, so that they see the samples the DUC
+        // took up to now, a refill of the FIFO included (emu ek26 on 7b0495ca, T-A3-73: taken
+        // after the check, the refill counted only a pass later and fault 10 came 1 ms after it).
+        // On the keyed edge's pass `was_keyed` is still false, so the window's key (K1, in
+        // limits_step) is never seen after samples of this pass.
         let keyed = self.was_keyed;
         // A3.4c: every sample fed to the DUC goes into the crest factor: the host's I&Q as the
         // DUC takes them (zeros while the FIFO is empty), or, for the keyer's CW waveform and the
@@ -1093,6 +1083,21 @@ impl P2 {
             }
             f.underflow_since()
         });
+        // The sensor limits of Table A3-2 (telemetry.rs; inert while their values are pending).
+        // With DUC I&Q, RF is commanded only up to the last non-zero sample the DUC took (A3.9a
+        // item 6): silent when none came in the last millisecond.
+        let (iq_silent, last_nonzero) = duc(|f| (f.silent_since(now.saturating_sub(1)), f.last_nonzero_ms()));
+        // With DUC I&Q, commanded RF ended at the last non-zero sample: t_blank counts from there
+        // (A3.9a item 6; T-A3-57).
+        if let (true, Some(t)) = (iq_silent, last_nonzero) {
+            self.key.iq_rf_ended(t);
+        }
+        let (lim_changed, tlm) = crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
+        changed |= lim_changed || tlm.valid_changed(&self.regs.tlm);
+        // TLM_* are read from here; SENSOR_VALID is pushed by sync_tx_state when it changes.
+        let valid_before = self.regs.tlm.sensor_valid;
+        self.regs.tlm = g7250_radio::telemetry::Registers { sensor_valid: valid_before, ..tlm };
+        self.tlm_valid_next = tlm.sensor_valid;
         if let Some(u) = self.tx.underrun_ms() {
             changed |= self.key.underrun(now, since, u, self.regs.keyed_timeout_ms, &mut self.tx, &mut rf);
         }

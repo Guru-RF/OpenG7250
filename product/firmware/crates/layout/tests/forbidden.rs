@@ -2525,6 +2525,22 @@ fn the_net_task_wakes_at_the_keyed_status_due_time_b9_4() {
 /// an_address_change_proceeds_only_once_rf_is_gone_or_at_t_reset_wait_a1_11a_t_a1_35). The DHCP
 /// step only hands a new address to its caller, which takes it after the wait.
 #[test]
+fn the_duc_takes_its_samples_before_the_silence_check_and_the_limits_of_the_pass_a3_9a_6_emu_ek26() {
+    // emu ek26 on 7b0495ca (T-A3-73): the FIFO refilled at 20.268066 after about 8 ms empty, and
+    // fault 10 came at 20.269669: the pass judged "RF while not keyed" on the last non-zero
+    // sample before it let the DUC take the refill.
+    let p2 = board_code("app/src/p2.rs");
+    let tick = fn_body(&p2, "pubfntick(&mutself,chip:&mutChip,now:u64){");
+    let take = tick.find("f.consume_into(now,Some(w));").expect("the DUC takes the host's I&Q");
+    let silent = tick.find("f.silent_since(now.saturating_sub(1))").expect("the silence check");
+    let ended = tick.find("self.key.iq_rf_ended(t);").expect("t_blank from the last non-zero sample");
+    let limits = tick.find("crate::telemetry::limits_step(").expect("the limits");
+    assert!(take < silent && silent < ended && ended < limits, "take, then silence, then t_blank's start, then the limits");
+    assert_eq!(tick.matches("consume_into(").count(), 1, "one take per pass");
+    assert!(tick.contains("letkeyed=self.was_keyed;"), "the take follows was_keyed: none on the keyed edge's pass (K1)");
+}
+
+#[test]
 fn at_t_reset_wait_with_rf_not_gone_the_fault_is_entered_and_pushed_before_the_wait_returns_a3_9a_1a_f1() {
     // fw-m2's F1 on dcdf63ab: the wait returned at its bound before the unkey run's own bound
     // raised RF_NOT_KEYED, so the store write and the OK reply came with RF present and no fault.
