@@ -47,7 +47,8 @@ def run(accepts=False, fixtures=("hw.observe", "reset.wdt", "power.cycle", "sens
             pass
 
     tx = {k: 1 - v for k, v in tp.RX_LEVELS.items()}
-    outputs = lambda c: ((tx, 1, 0x41, 0, False) if state["test"] else (dict(tp.RX_LEVELS), 0, 0, 0, False))
+    # PA10 as its pin level: 0 (enabled) in the test state, 1 (disabled, high) otherwise
+    outputs = lambda c: ((tx, 0, 0x41, 0, False) if state["test"] else (dict(tp.RX_LEVELS), 1, 0, 0, False))
     with mock.patch.object(tp, "Host", H), mock.patch.object(tp, "session", lambda h: []), \
             mock.patch.object(tp, "read", lambda h, a: 1 if state["fault"] else 0), \
             mock.patch.object(tp, "rf_outputs", outputs), \

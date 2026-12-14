@@ -1681,7 +1681,8 @@ RX_LEVELS = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # HIS 85's T/R lines at t
 
 
 def rf_outputs(ctx) -> tuple:
-    """(T/R lines, chain A output enable PA10, its last frame, PB14, bias ever non-zero) from hw.observe."""
+    """(T/R lines, chain A output enable PA10 as its pin level, 1 high = outputs disabled (testlist-format hw.observe,
+    HIS 85), its last frame, PB14, bias ever non-zero) from hw.observe."""
     o = ctx.fixture("hw.observe") or {}
     a, dac = o.get("spi1_a") or {}, o.get("pa_dac") or {}
     return o.get("tr_lines"), a.get("oe_PA10"), a.get("last_frame"), dac.get("reset_PB14"), dac.get("bias_nonzero_ever")
@@ -1715,23 +1716,23 @@ def t_a1_109(ctx: Ctx):
         ctx.eq("the reply carries the uptime (u64, us)", len((r or {}).get("payload") or b""), 8)
         tr, pa10, frame, pb14, bias = rf_outputs(ctx)
         ctx.eq("in the test state: the T/R lines at their transmit levels (T/R state 1)", tr, tx_levels)
-        ctx.eq("chain A: the frame latched with PA10 enabled", (pa10, frame), (1, 0x41))
+        ctx.eq("chain A: the frame latched with PA10 enabled (low, 0)", (pa10, frame), (0, 0x41))
         ctx.eq("PB14 held low, the bias DAC never above 0", (pb14, bias), (0, False))
         u.req("GET_CHALLENGE")  # keeps the state (0125; 92bc86d)
     radio_wait(ctx, 2.3)
     tr, pa10, frame, pb14, bias = rf_outputs(ctx)
-    ctx.eq("2 s after the last RF_PATH_TEST: the T/R lines at their receive levels, PA10 disabled", (tr, pa10),
-           (RX_LEVELS, 0))
+    ctx.eq("2 s after the last RF_PATH_TEST: the T/R lines at their receive levels, PA10 disabled (high, 1)", (tr, pa10),
+           (RX_LEVELS, 1))
     with updating(ctx, s, restart_at_end=False) as u:
         ctx.eq("a second test state (frame 0x02, T/R 0): accepted", st(u.req("RF_PATH_TEST", b"\x02\x00")), 0)
         ctx.eq("then frame 0 with T/R 0: accepted", st(u.req("RF_PATH_TEST", b"\x00\x00")), 0)
-        ctx.eq("frame 0 with T/R 0 ends it: PA10 disabled", rf_outputs(ctx)[1], 0)
+        ctx.eq("frame 0 with T/R 0 ends it: PA10 disabled (high, 1)", rf_outputs(ctx)[1], 1)
         ctx.eq("a test state again (frame 0x04, T/R 1)", st(u.req("RF_PATH_TEST", b"\x04\x01")), 0)
         ctx.eq("a wrong length: 17", st(u.req("RF_PATH_TEST", b"\x04")), 17)
     with Host(ctx.net) as h:
         session(h)  # a session start ends it
         tr, pa10 = rf_outputs(ctx)[:2]
-        ctx.eq("a session start ends the test state: receive levels, PA10 disabled", (tr, pa10), (RX_LEVELS, 0))
+        ctx.eq("a session start ends the test state: receive levels, PA10 disabled (high, 1)", (tr, pa10), (RX_LEVELS, 1))
         ctx.check("no TX_PATH_NOT_BLOCKED from the test state (FAULT_CODE not 16)", read(h, FAULT_CODE) != 16,
                   f"FAULT_CODE {read(h, FAULT_CODE)}")
         with updating(ctx, s, restart_at_end=False) as u:
@@ -1816,7 +1817,7 @@ def in_fault(ctx, s: bytes, st):
         with updating(ctx, s, restart_at_end=False) as u:
             ctx.eq(f"{label}: 48", st(u.req("RF_PATH_TEST", b"\x41\x01")), 48)
         tr, pa10, frame = rf_outputs(ctx)[:3]
-        ctx.eq(f"{label}: nothing driven (receive levels, PA10 disabled)", (tr, pa10), (RX_LEVELS, 0))
+        ctx.eq(f"{label}: nothing driven (receive levels, PA10 disabled, high, 1)", (tr, pa10), (RX_LEVELS, 1))
         with Host(ctx.net) as h:
             session(h)
             ctx.eq(f"{label}: the setup: SAFETY_STATE 1 after the watchdog reset", read(h, SAFETY_STATE), 1)

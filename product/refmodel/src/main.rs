@@ -376,7 +376,9 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             // the T/R lines follow the T/R relay as commanded (rf.log "tr"): TX from the key, through the CW hang
             // delay, back at RX only after RF gone (A3.9a item 4); not RF-on per element (openg7250, 6 Dec 2026)
             let tr = r.tr_lines_tx();
-            let pa10 = test.is_some() as u8 as f64;
+            // PA10 as its pin level (testlist-format hw.observe; HIS 85): high, 1, is chain A's outputs disabled, the
+            // safe level of Table A3-6b; low, 0, only while RF_PATH_TEST's test state drives them (0125)
+            let pa10 = test.is_none() as u8 as f64;
             let lvl = |b: bool| J::Num(b as u8 as f64);
             ok(J::obj(vec![
                 ("t_us", J::Num(now as f64)),

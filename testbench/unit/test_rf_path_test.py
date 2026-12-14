@@ -34,7 +34,7 @@ class Fake:
     def observe(self):
         tr = self.state[1] if self.state else 0
         lines = {k: (1 - v if tr else v) for k, v in tp.RX_LEVELS.items()}
-        return {"tr_lines": lines, "spi1_a": {"oe_PA10": 1 if self.state else 0, "last_frame": self.state[0] if self.state else 0},
+        return {"tr_lines": lines, "spi1_a": {"oe_PA10": 0 if self.state else 1, "last_frame": self.state[0] if self.state else 0},
                 "pa_dac": {"reset_PB14": 0, "bias_nonzero_ever": False}}
 
 
