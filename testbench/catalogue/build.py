@@ -670,6 +670,11 @@ TIMEOUTS: dict[str, int] = {
     "T-A1-15": 2400, "T-A1-60": 2000, "T-A1-62": 900, "T-A1-94": 1800, "T-A1-95": 60, "T-A1-96": 120, "T-A1-97": 180,
     "T-A1-98": 300, "T-A3-62": 2400, "T-B11-04": 300,
     "T-B5-22": 1800, "T-A1-85": 1200, "T-A1-86": 3600, "T-A1-87": 300, "T-EMU-IDLE": 120,
+    # the 5a33f2a7 trial: these ended at the runner's default 30 s of emulated time. Commanded resets with RF held:
+    # waits of 3.5 s, restarts and a power cycle each (T-A1-36 also a full update, as the update tests)
+    "T-A1-36": 900, "T-A1-41": 300, "T-A1-49": 300, "T-A1-51": 300,
+    "T-A1-37": 900,  # time.advance 610 s (+ 120 s), a set and an update begin, a power cycle
+    "T-A3-15": 180,  # a watchdog reset reached in up to 40 s, the 10 s hold-off, a power cycle
 }
 
 

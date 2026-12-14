@@ -52,13 +52,42 @@ def guard_time_build(ctx) -> bool:
     37c15733 are mode 1, t_rf_off 30 ms)."""
     if "build.prf3" in ctx.endpoint.get("fixtures", []):
         return False
-    stated = [(ctx.endpoint.get(b) or {}).get("build_prf3") for b in ("emulator", "model")]
-    stated.append(ctx.params.get("build_prf3"))
-    return any(isinstance(v, str) and v.startswith("mode1") for v in stated)
+    return any(isinstance(v, str) and v.startswith("mode1") for v in stated_prf3(ctx))
 
 
 GUARD_PART = ("needs P-RF-3's threshold mode (RF held above P_rf_off keeps RF 'not gone'): this build's P-RF-3 is the "
               "guard time (mode 1), so the radio rightly counts RF gone t_rf_off after the commanded reset's unkey")
+
+
+def stated_prf3(ctx) -> list:
+    """What the endpoint (emulator.build_prf3, model.build_prf3) and params.build_prf3 state of the build's P-RF-3."""
+    out = [(ctx.endpoint.get(b) or {}).get("build_prf3") for b in ("emulator", "model")]
+    return out + [ctx.params.get("build_prf3")]
+
+
+def no_prf3_build(ctx) -> bool:
+    """The build has no P-RF-3 mode at all: build_prf3 "none" (emu/bench 99c7e81c: the plain image, BUILD.txt
+    'build_prf3: none'), and no build.prf3 to set one. Then A1.9's "RF gone" after the unkey has no rule in the build."""
+    if "build.prf3" in ctx.endpoint.get("fixtures", []):
+        return False
+    return any(isinstance(v, str) and v.strip().lower() == "none" for v in stated_prf3(ctx))
+
+
+NO_PRF3_PART = ("needs a P-RF-3 mode in the build, threshold mode for RF held above P_rf_off to keep RF 'not gone': "
+                "this build has none (build_prf3 'none', the plain image), so status 59 and the wait for RF gone have "
+                "no rule to judge here")
+
+
+def rf_held_part(ctx) -> str | None:
+    """Why RF held after the unkey cannot keep RF 'not gone' in this build (no 59, no wait to act in), or None: a
+    guard-time build (mode 1, GUARD_PART) or a build with no P-RF-3 mode ("none", NO_PRF3_PART). Checked before any
+    keying or wait, so such a build ends the row at once (the 5a33f2a7 trial: the plain image ran the whole body and
+    ended at the runner's 30 s of emulated time)."""
+    if guard_time_build(ctx):
+        return GUARD_PART
+    if no_prf3_build(ctx):
+        return NO_PRF3_PART
+    return None
 
 
 def threshold_mode(ctx):
@@ -163,8 +192,9 @@ def t_a1_36(ctx: Ctx):
     UPDATE_ACTIVATE (after a verified transfer) and ROLLBACK in the same state get 59 as well (A1.9)."""
     from .t_update import facts, good_package, secret, updating
     needs(ctx)
-    if guard_time_build(ctx):
-        ctx.part(f"T-A1-36: {GUARD_PART}")
+    why = rf_held_part(ctx)
+    if why:
+        ctx.part(f"T-A1-36: {why}")
         return
     s = secret(ctx)
     prev = threshold_mode(ctx)
@@ -220,9 +250,10 @@ def t_a1_41(ctx: Ctx):
     from .t_store import get_config
     from .t_update import secret
     needs(ctx)
-    if guard_time_build(ctx):
+    why = rf_held_part(ctx)
+    if why:
         ctx.notes.append("what FACTORY_RESET restores and keeps (Table A1-4): judged in T-A1-39 (A1.6a), not here")
-        ctx.part(f"T-A1-41 (the 59 with RF held, and the atomicity case in the reset's wait for RF gone): {GUARD_PART}")
+        ctx.part(f"T-A1-41 (the 59 with RF held, and the atomicity case in the reset's wait for RF gone): {why}")
         return
     s = secret(ctx)
     prev = threshold_mode(ctx)
@@ -315,8 +346,9 @@ def t_a1_49(ctx: Ctx):
     from .t_store import get_config
     from .t_update import secret
     needs(ctx, "net.hosts")
-    if guard_time_build(ctx):
-        ctx.part(f"T-A1-49: {GUARD_PART}")
+    why = rf_held_part(ctx)
+    if why:
+        ctx.part(f"T-A1-49: {why}")
         return
     s = secret(ctx)
     prev = threshold_mode(ctx)
@@ -370,9 +402,10 @@ def t_a1_51(ctx: Ctx):
     from .t_m3_faults import sensors
     from .t_update import secret
     needs(ctx, "net.hosts")
-    if guard_time_build(ctx):
+    why = rf_held_part(ctx)
+    if why:
         from .t_update import secret
-        ctx.part(f"T-A1-51 (the wait with RF decaying, the 59 with RF held): {GUARD_PART}")
+        ctx.part(f"T-A1-51 (the wait with RF decaying, the 59 with RF held): {why}")
         if not repeat_after_zero(ctx, secret(ctx)):
             ctx.part("A's repeat after the 0 reply gets the stored 0 until the reset: not judged here (see the notes)")
         return
@@ -473,6 +506,9 @@ def t_a1_37(ctx: Ctx):
     from .t_update import SMALL, advance, facts, image, need_clock, newer, pkg, secret, updating, uptime_s
     needs(ctx)
     need_clock(ctx)
+    if no_prf3_build(ctx):  # before the set, UPDATE_BEGIN and the 610 s
+        ctx.part(f"T-A1-37 (no restart at the deadline while RF is not gone, A1.9): {NO_PRF3_PART}")
+        return
     s = secret(ctx)
     with Host(ctx.net) as h:  # the set before UPDATE_BEGIN (SET_CALIBRATION needs no write session of another host)
         tx_path(ctx, h)

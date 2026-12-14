@@ -251,6 +251,72 @@ class GuardTimeBuild(unittest.TestCase):
         self.assertTrue(any("judged in T-A1-39" in n for n in c.notes))
 
 
+class NoPrf3Build(GuardTimeBuild):
+    """openg7250, 14 Dec (the 5a33f2a7 trial): the plain image has no P-RF-3 mode (emu/bench 99c7e81c:
+    emulator.build_prf3 "none"); T-A1-36, -41, -49, -51 and -37 ended at the runner's 30 s of emulated time. Such a
+    build ends the rows at once, before any keying, set or wait: a part naming it (T-A1-51 still judges the repeat)."""
+
+    def run_row(self, fn, extra=(), value="none"):
+        c = self.ctx({"build_prf3": value}, fixtures=("sensor.set", "power.cycle", "net.hosts", "time.advance",
+                                                      "time.scale"))
+        called = []
+        with mock.patch.object(R, "threshold_mode", lambda cc: called.append("threshold")), \
+                mock.patch.object(R, "repeat_after_zero", lambda cc, s: called.append("repeat") or True), \
+                mock.patch.object(R, "Host", lambda net: called.append("host") or self.fail_host()), \
+                mock.patch("testbench.t_update.need_clock", lambda cc: None), \
+                mock.patch("testbench.t_update.secret", lambda cc: called.append("secret") or b"s"):
+            fn(c)
+        return c, called
+
+    class Ran(Exception):
+        pass
+
+    def fail_host(self):
+        raise self.Ran
+
+    def test_stated_none(self):
+        self.assertTrue(R.no_prf3_build(self.ctx({"build_prf3": "none"})))
+        self.assertTrue(R.no_prf3_build(self.ctx(params={"build_prf3": "None"})))
+        self.assertFalse(R.guard_time_build(self.ctx({"build_prf3": "none"})))
+        self.assertEqual(R.rf_held_part(self.ctx({"build_prf3": "none"})), R.NO_PRF3_PART)
+        self.assertEqual(R.rf_held_part(self.ctx({"build_prf3": "mode1"})), R.GUARD_PART)
+        self.assertIsNone(R.rf_held_part(self.ctx({"build_prf3": "mode0:1000"})))
+        self.assertIsNone(R.rf_held_part(self.ctx()))
+        self.assertFalse(R.no_prf3_build(self.ctx({"build_prf3": "none"}, fixtures=("build.prf3",))),
+                         "build.prf3 sets a mode")
+
+    def test_the_four_rows_make_the_rf_held_cases_a_part(self):
+        for fn in (R.t_a1_36, R.t_a1_41, R.t_a1_49):
+            c, called = self.run_row(fn)
+            self.assertEqual(len(c.parts), 1, fn.__name__)
+            self.assertIn("build_prf3 'none'", c.parts[0])
+            self.assertEqual((called, c.checks), ([], []), fn.__name__)
+        c, called = self.run_row(R.t_a1_51)
+        self.assertEqual(called, ["secret", "repeat"])  # unkeyed, no RF: applies to any build
+        self.assertIn("build_prf3 'none'", c.parts[0])
+
+    def test_t_a1_37_ends_before_the_set_and_the_610_s(self):
+        c, called = self.run_row(R.t_a1_37)
+        self.assertEqual(called, [])
+        self.assertEqual(len(c.parts), 1)
+        self.assertIn("T-A1-37", c.parts[0])
+        with self.assertRaises(self.Ran):
+            self.run_row(R.t_a1_37, value="mode0:1000")  # a threshold build runs the row (its first Host)
+
+
+class TrialTimeouts(unittest.TestCase):
+    """The 5a33f2a7 trial: rows without a catalogue timeout ended at the runner's 30 s of emulated time."""
+
+    def test_timeouts_cover_the_bodies(self):
+        import json
+        from pathlib import Path
+        c = json.loads((Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
+        rows = {t["id"]: t for t in (c["tests"] if isinstance(c, dict) else c) if isinstance(t, dict) and "id" in t}
+        for tid, least in (("T-A1-36", 900), ("T-A1-41", 300), ("T-A1-49", 300), ("T-A1-51", 300),
+                           ("T-A1-37", 610 + 120), ("T-A3-15", 40 + 10 + 60)):
+            self.assertGreaterEqual(rows[tid].get("timeout_s", 30), least, tid)
+
+
 class Atomicity(unittest.TestCase):
     """T-A1-41's atomicity_case (A1.6a 'Atomicity'): read during the FACTORY_RESET's wait for RF gone, power cut
     before the reset, the old values after the start."""
