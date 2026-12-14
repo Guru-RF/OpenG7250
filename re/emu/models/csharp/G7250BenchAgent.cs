@@ -604,7 +604,11 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             IPeripheral p;
             if(!machine.TryGetByName(name, out p)) return "err no peripheral " + name;
-            return "ok " + ModelState(p);
+            // read with the emulation paused (2026-12-14, the coordinator after p18 and p21: T-EMU-61's model.state of
+            // SPI6 failed with "Collection was modified" while the image's requests moved SPI6's FIFOs on the
+            // emulation thread during the enumeration)
+            using(machine.ObtainPausedState())
+                return "ok " + ModelState(p);
         }
 
         private string Call(object o, string method, params object[] args)
