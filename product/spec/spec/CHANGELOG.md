@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A1.6 C-1, A1.9, B2.3 "Flash work", A3.9a item 1a, T-A1-30: a `SET_CONFIG` that drops the arm
+  unkeys and disarms, waits for RF gone (bounded as A3.9a item 1a), stores, then replies; the
+  reply waits for RF gone, as B2.3 lets no flash work start before the unkey sequence ends and
+  sends the reply after the flash work; with RF not gone at the bound the write proceeds in the
+  fault state (fw-m3) (2026-12-14).
 - T-A1-41: its third claim is the atomicity of A1.6a (Table A1-4 changes only with the reset; a
   power loss before it leaves the old values); what the reset restores and keeps is judged in
   T-A1-39 (tb) (2026-12-13).

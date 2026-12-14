@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "c94c1bc4",
-  "sha256_of_inputs": "a2e852d3b73f5980758360e7d1f01501545b9013c524fd54f95661db777b0603"
+  "commit": "c6d3e8ae",
+  "sha256_of_inputs": "a4ace17e9b6ca72795458bf091a2b4f4893554f8013f818b5c6a513c758df79d"
  },
  "his": {
   "commit": "069ea0b"
@@ -609,11 +609,12 @@
    "id": "T-A1-30",
    "origin": "spec",
    "part": "A-B",
-   "title": "A `SET_CONFIG` that changes the radio's address while armed and keyed unkeys and drops the arm with `SESSION_CHANGED` before the reply, and applies the address only after RF is gone; the session ends; a C-3 change while armed and keyed unkeys and drops the arm with `MAINTENANCE`, applies the limit and then replies (A1.6, A1.9; 0022 §73 item 1).",
+   "title": "A `SET_CONFIG` that changes the radio's address while armed and keyed unkeys and drops the arm with `SESSION_CHANGED` before the reply, and applies the address only after RF is gone; the session ends; a C-3 change while armed and keyed unkeys and drops the arm with `MAINTENANCE`, applies the limit and then replies; in both cases the store write and the reply come after RF is gone (forward power below `P_rf_off` or `t_rf_off` after the unkey, at most `t_reset_wait`), never before it (A1.6, A1.9; B2.3 \"Flash work\"; 0022 §73 item 1).",
    "reqs": [
     "A1",
     "A1.6",
     "A1.9",
+    "B2.3",
     "0022 §73 item 1"
    ],
    "scope": "v1.0",
@@ -622,8 +623,12 @@
     "host",
     "emulator"
    ],
-   "needs": [],
-   "pending": [],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [
+    "P-RF-3"
+   ],
    "tx_part": true,
    "notes": []
   },

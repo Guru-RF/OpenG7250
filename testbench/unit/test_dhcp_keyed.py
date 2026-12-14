@@ -247,6 +247,73 @@ class OnePush(unittest.TestCase):
         self.assertTrue(c.checks[0][1])
 
 
+def fl(t, op="program"):
+    return {"op": op, "t_us": t, "result": "ok"}
+
+
+def mg(t, cmd=33, port=7251, d="from_radio"):
+    head = (0x47374D47).to_bytes(4, "big") + bytes(8) + cmd.to_bytes(2, "big") + bytes(2)
+    return {"dir": d, "radio_port": port, "t_us": t, "head": head.hex(), "peer": "10.0.0.2:5000"}
+
+
+class StoreReply(unittest.TestCase):
+    """T-A1-30 by spec 17aa837f: unkey and disarm, RF gone, the store write, the reply; never before RF gone. TRACE:
+    keyed from 1 ms, the bias at 0 (RF gone) at 40 ms; TOL_US + ORDER_US in the image's favour."""
+
+    def judged(self, flash, net, since=2000, tol=1000):
+        return {n: (ok, d) for n, ok, d in D.store_reply_vs_rf_gone(TRACE, flash, net, since, tol)}
+
+    def oks(self, r):
+        return [ok for ok, _ in r.values()]
+
+    def test_in_order_passes(self):
+        r = self.judged([fl(41_000, "erase"), fl(45_000), fl(46_000)], [mg(3_000, cmd=1), mg(47_000)])
+        self.assertEqual(self.oks(r), [True, True, True], r)
+
+    def test_a_store_write_before_rf_gone_fails(self):
+        r = self.judged([fl(20_000), fl(21_000)], [mg(47_000)])
+        self.assertEqual(self.oks(r), [False, True, True], r)
+
+    def test_a_reply_before_rf_gone_fails(self):
+        # 0022's old order (reply, then RF gone): the reply 10 ms after the key
+        r = self.judged([fl(41_000)], [mg(12_000)])
+        self.assertFalse(r["the reply not before RF gone (net.log against hw.trace)"][0])
+
+    def test_the_reply_before_the_store_write_fails(self):
+        r = self.judged([fl(43_000), fl(46_000)], [mg(42_000)])
+        self.assertFalse(r["the store write, then the reply (B2.3: the reply after the flash work)"][0])
+
+    def test_a_store_write_after_the_reply_fails(self):
+        r = self.judged([fl(41_000), fl(50_000)], [mg(45_000)])
+        ok, d = r["the store write, then the reply (B2.3: the reply after the flash work)"]
+        self.assertFalse(ok)
+        self.assertIn("1 after the reply", d)
+
+    def test_within_the_margin_passes(self):
+        # the store write 4 ms before the bias at 0 (between RF gone and the bias at 0, ek23: 2.1 ms)
+        r = self.judged([fl(36_000)], [mg(37_000)])
+        self.assertEqual(self.oks(r), [True, True, True], r)
+
+    def test_the_challenge_and_other_ports_are_not_the_reply(self):
+        r = self.judged([fl(41_000)], [mg(3_000, cmd=1), mg(4_000, port=7250), mg(5_000, d="to_radio"), mg(44_000)])
+        self.assertIn("reply sent at 44000 us", r["the reply not before RF gone (net.log against hw.trace)"][1])
+
+    def test_nothing_seen_is_none(self):
+        r = self.judged([], [])
+        self.assertEqual(self.oks(r), [None, None])
+
+    def test_mgmt_cmd(self):
+        self.assertEqual((D.mgmt_cmd(mg(0)), D.mgmt_cmd({"head": "00"}), D.mgmt_cmd({})), (33, None, None))
+
+    def test_store_timing_is_a_part_without_its_fixtures(self):
+        ctx = core.Ctx({"kind": "refmodel", "model": {}, "radio": {"ip": "x"}, "fixtures": ["net.log"]})
+        t = D.StoreTiming(ctx, "x")
+        t.start()
+        t.judge()
+        self.assertEqual(t.missing, ["flash.log", "hw.trace", "hw.observe"])
+        self.assertTrue(any("needs flash.log, hw.trace, hw.observe" in p for p in ctx.parts))
+
+
 class OldAddress(unittest.TestCase):
     """T-A1-35's 'nothing answers at the old address' where the endpoint has radio.connect (the emulator): through
     radio.former and judged by net.log (openg7250, 13 Dec); emu's 1aa884f7: the probe through radio.connect reached .20."""

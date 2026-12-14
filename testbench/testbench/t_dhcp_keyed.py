@@ -144,6 +144,94 @@ class AddrTiming:
                 ctx.check(f"{self.label}: {name}", ok, detail)
 
 
+STORE_FIXTURES = ("flash.log", "net.log", "hw.trace", "hw.observe")
+
+
+def mgmt_cmd(e: dict) -> int | None:
+    """The command of a management datagram from its net.log head (the 18-byte header's bytes 12-13, mgmt.build)."""
+    try:
+        head = bytes.fromhex(e.get("head", ""))
+    except ValueError:
+        return None
+    return int.from_bytes(head[12:14], "big") if len(head) >= 14 else None
+
+
+def store_reply_vs_rf_gone(events: list[dict], flash: list[dict], net: list[dict], since_us: int,
+                           tol_us: int) -> list[tuple[str, bool | None, str]]:
+    """A SET_CONFIG that drops the arm (spec 17aa837f: A1.6 C-1, A1.9, B2.3 "Flash work"; T-A1-30): unkey and
+    disarm, RF gone, the store write, the reply. (name, ok, detail) for: the first flash program or erase from
+    since_us on (flash.log) not before RF gone, which the bias at 0 in hw.trace marks (as addr_vs_rf_off, tol_us +
+    ORDER_US in the image's favour); the reply (the first send net.log shows from the management port, 7251, from
+    since_us on whose head names SET_CONFIG: not the challenge's) not before RF gone, and not before the store write starts; no store write after the reply. ok None:
+    no store write or no reply seen (the caller fails it)."""
+    from .mgmt import CMD
+    from .p2 import PORT_MGMT
+    from .trace import bias_zero_at
+    gone = bias_zero_at(this_boot(events), since_us)
+    w = sorted((e for e in flash if e.get("op") in ("program", "erase") and e.get("t_us", 0) >= since_us),
+               key=lambda e: e["t_us"])
+    rep = [e["t_us"] for e in net if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_MGMT
+           and e.get("t_us", 0) >= since_us and mgmt_cmd(e) == CMD["SET_CONFIG"]]
+    reply = min(rep) if rep else None
+    lo = None if gone is None else gone - tol_us - ORDER_US
+    rf = f"RF gone (the bias at 0) at {gone} us; key at {since_us} us"
+    out = []
+    if not w:
+        out.append(("the store write after RF gone (flash.log)", None, f"no flash program or erase from {since_us} us"))
+    else:
+        out.append(("the store write not before RF gone (flash.log against hw.trace)",
+                    lo is not None and w[0]["t_us"] >= lo, f"first {w[0].get('op')} at {w[0]['t_us']} us; {rf}"))
+    if reply is None:
+        out.append(("the reply after RF gone (net.log)", None,
+                    f"no SET_CONFIG reply from port {PORT_MGMT} from {since_us} us"))
+        return out
+    out.append(("the reply not before RF gone (net.log against hw.trace)", lo is not None and reply >= lo,
+                f"reply sent at {reply} us; {rf}"))
+    if w:
+        after = [e["t_us"] for e in w if e["t_us"] > reply]
+        out.append(("the store write, then the reply (B2.3: the reply after the flash work)",
+                    w[0]["t_us"] <= reply and not after,
+                    f"store writes {w[0]['t_us']} to {w[-1]['t_us']} us ({len(w)}), reply at {reply} us"
+                    + (f"; {len(after)} after the reply" if after else "")))
+    return out
+
+
+class StoreTiming:
+    """T-A1-30's "the store write and the reply come after RF is gone, never before it" (spec 17aa837f) on an endpoint
+    with flash.log, net.log, hw.trace and hw.observe (the emulator): start() right before the SET_CONFIG, while keyed;
+    judge() after the reply. Elsewhere one part with the reason (the reference model has no hw.trace)."""
+
+    def __init__(self, ctx, label: str):
+        fx = ctx.endpoint.get("fixtures", [])
+        self.ctx, self.label, self.t0 = ctx, label, None
+        self.missing = [f for f in STORE_FIXTURES if f not in fx]
+
+    def start(self):
+        if self.missing:
+            return
+        from .t_a2 import netlog_start
+        from .t_flash import flog_start
+        flog_start(self.ctx)
+        netlog_start(self.ctx)
+        self.t0 = int((self.ctx.fixture("hw.observe") or {}).get("t_us", 0))
+
+    def judge(self):
+        from .t_a2 import netlog_read
+        from .t_flash import flog
+        from .t_m3_rfpath import TOL_US
+        from .trace import load
+        ctx = self.ctx
+        if self.missing or self.t0 is None:
+            ctx.part(f"{self.label}: the store write and the reply after RF gone: needs {', '.join(self.missing)}")
+            return
+        path = ctx.trace_file
+        if not path:
+            ctx.part(f"{self.label}: the store write and the reply after RF gone: no hw.trace for this test")
+            return
+        for name, ok, detail in store_reply_vs_rf_gone(load(path), flog(ctx), netlog_read(ctx), self.t0, TOL_US):
+            ctx.check(f"{self.label}: {name}", bool(ok), detail)
+
+
 def judge_drop(pushes) -> tuple[bool, int | None, str]:
     """(the TX_STATE push showing unkeyed came before the TX_ARM_STATE push showing the drop, or both in one push
     (t_radio_bodies.unkey_then_drop), the drop reason, detail)."""

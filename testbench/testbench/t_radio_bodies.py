@@ -394,12 +394,16 @@ def t_a1_24(ctx: Ctx):
 def t_a1_30(ctx: Ctx):
     """A SET_CONFIG that changes the radio's address while armed and keyed unkeys and drops the arm with SESSION_CHANGED
     before the reply, and applies the address only after RF is gone; the session ends; a C-3 change while armed and
-    keyed unkeys and drops the arm with MAINTENANCE, applies the limit and then replies (A1.6, A1.9; 0022 §73 item 1).
+    keyed unkeys and drops the arm with MAINTENANCE, applies the limit and then replies; in both cases the store write
+    and the reply come after RF is gone, never before it (A1.6, A1.9; B2.3 "Flash work"; 0022 §73 item 1; spec
+    17aa837f: unkey and disarm, RF gone, the store write, the reply, then for C-1 the address).
     The address case moves the radio: only on the reference model or an emulator; the old address is put back. "Only
-    after RF is gone": on the emulator the new address's sock.log WRITE against the unkey's bias 0 in hw.trace (plus
-    t_rf_off on a guard-time build; t_dhcp_keyed.AddrTiming, as T-A1-35); a part where sock.log is not offered."""
+    after RF is gone": on the emulator the new address's sock.log WRITE against the unkey's bias 0 in hw.trace, which
+    marks RF gone (t_dhcp_keyed.AddrTiming, as T-A1-35); the store write (flash.log's first program or erase) and the
+    reply (net.log's send from port 7251) against the same (t_dhcp_keyed.StoreTiming), the store write before the
+    reply; parts where those fixtures are not offered (the reference model)."""
     from .t_details import Clock, c3_rewrite, net_back, other_address
-    from .t_dhcp_keyed import AddrTiming
+    from .t_dhcp_keyed import AddrTiming, StoreTiming
     from .t_emu_a3 import EMU_KEYS, LOCKED, tx_path
     from .t_mgmt import secret_of
     from .t_store import get_config
@@ -420,10 +424,14 @@ def t_a1_30(ctx: Ctx):
                 payload = c3_rewrite(get_config(u.c))
                 h.keepalive(**dict(o.hp, ptt=True))
                 queued_pushes(h)
+                store = StoreTiming(ctx, "the C-3 change")
+                store.start()
+                h.keepalive(**dict(o.hp, ptt=True))
                 r = u.req("SET_CONFIG", payload)
                 pushes = queued_pushes(h)
             ctx.eq("a C-3 change while armed and keyed: answered 0", r["status"] if r else None, 0)
             drop_order(ctx, "the C-3 change", pushes, DROP_MAINTENANCE)
+            store.judge()
         finally:
             o.set(ptt=False)
             o.idle(0.06)
@@ -434,6 +442,7 @@ def t_a1_30(ctx: Ctx):
     new = other_address(ctx.endpoint, ip, mask)
     old_net = None
     timing = AddrTiming(ctx, "the address change")
+    store = StoreTiming(ctx, "the address change")
     with Host(ctx.net) as h:
         o = keyed_owner(ctx, h)
         try:
@@ -442,6 +451,7 @@ def t_a1_30(ctx: Ctx):
                 old_net = [(t, conf[t]) for t in (1, 2, 3, 4) if t in conf]
                 h.keepalive(**dict(o.hp, ptt=True))
                 queued_pushes(h)
+                store.start()
                 timing.start()
                 h.keepalive(**dict(o.hp, ptt=True))
                 r = u.req("SET_CONFIG", config_tlv((1, b"\x01"), (2, new), (3, b4(mask)), (4, b4(ip))))
@@ -453,6 +463,7 @@ def t_a1_30(ctx: Ctx):
             ctx.check("the session ended: the old session's register read is not answered, or not armed",
                       st is None or st & 0xF == 0, f"TX_ARM_STATE {st}")
             timing.judge(ip)
+            store.judge()
         finally:
             h.running = False
             h.stop()
