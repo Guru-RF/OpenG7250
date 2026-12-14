@@ -58,10 +58,27 @@ class Tolerance0139(unittest.TestCase):
         cap_ok, _, mean_ok, d = t_b9.judge_periodic(gaps, t_b9.KEYED, 2)
         self.assertEqual((cap_ok, mean_ok), (True, True), d)
 
-    def test_cwx_median_1139_fails_the_mean(self):
+    def test_every_gap_1139_a_drift_fails_the_mean(self):
+        # a schedule that drifts slow: every gap 1.139 ms (not emu's CWX window, whose median is jitter)
         cap_ok, _, mean_ok, d = t_b9.judge_periodic([1_139] * 200, t_b9.KEYED, 2)
         self.assertEqual((cap_ok, mean_ok), (True, False))
         self.assertIn("113.900", d)
+
+    def test_ek23_cwx_jitter_mean_1001_passes(self):
+        # emu's ek23 CWX window (openg7250, 14 Dec): 512 gaps, mean 1.0010 ms, median 1.139 ms (jitter): a window of
+        # 100 gaps sums to t[i+100] - t[i], so send jitter cancels but at the window's two ends
+        ts = [k * 1_001 + (138 if k % 2 else 0) for k in range(513)]
+        gaps = [b - a for a, b in zip(ts, ts[1:])]
+        self.assertEqual((sum(gaps) / len(gaps), sorted(gaps)[256]), (1_001, 1_139))
+        cap_ok, _, mean_ok, d = t_b9.judge_periodic(gaps, t_b9.KEYED, 2)
+        self.assertEqual((cap_ok, mean_ok), (True, True), d)
+
+    def test_random_jitter_on_a_1001_us_schedule_passes(self):
+        import random
+        rnd = random.Random(23)
+        ts = [k * 1_001 + rnd.randint(0, 280) for k in range(513)]
+        cap_ok, _, mean_ok, d = t_b9.judge_periodic([b - a for a, b in zip(ts, ts[1:])], t_b9.KEYED, 2)
+        self.assertEqual((cap_ok, mean_ok), (True, True), d)
 
     def test_a_gap_over_2_ms_fails_the_cap(self):
         self.assertFalse(t_b9.judge_periodic([1_000] * 100 + [2_003], t_b9.KEYED, 2)[0])
