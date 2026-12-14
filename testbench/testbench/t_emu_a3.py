@@ -363,22 +363,54 @@ def keyed_rows_path(ctx, label: str):
         raise Skip(label + ": " + EMU_KEYS + LOCKED)
 
 
+def pa10(ctx) -> int | None:
+    """SPI1 chain A's output enable (PA10) now, from hw.observe; 1 is its safe level (high: outputs disabled, Table
+    A3-6b). None where hw.observe does not give it."""
+    if "hw.observe" not in ctx.endpoint.get("fixtures", []):
+        return None
+    v = ((ctx.fixture("hw.observe") or {}).get("spi1_a") or {}).get("oe_PA10")
+    return None if v is None else int(v)
+
+
+def unkeyed_follow(ctx, p, t0: int, label: str):
+    """T-A3-70's unkeyed half after DDC0 changes from t0 on (spec 3354b2c4): the RX band-pass segment (chain B)
+    follows DDC0 only once P-RF-1 maps the receive frequencies: judged where the build holds P-RF-1 and rf.log gives
+    that receive state (the reference model's "relay"), else a part; the chain A low-pass relays do not move while
+    unkeyed where chain A's output enable is held at its safe level: PA10 high (hw.observe) on the emulator."""
+    from .t_proposed import board_held
+    # the receive state in rf.log: the model's "relay" (one RF-path state, the receive one while unkeyed); the
+    # emulator's rf.log has chain A's word only (relay_word), no chain B event
+    if board_held(ctx, "P-RF-1") and ctx.kind == "refmodel":
+        ctx.check(f"{label}: the receive state (RX band-pass segment) follows DDC0 (P-RF-1 held by the build)",
+                  bool([e for e in p.events() if e.get("kind") == "relay" and e.get("t_us", 0) >= t0]),
+                  f"{p.events()[-4:]}")
+    else:
+        ctx.part(f"{label}: the RX band-pass segment (chain B) following DDC0: waits for P-RF-1 (no receive-frequency "
+                 "mapping in this build or in tb's simulated set, which holds unit values only)")
+    oe = pa10(ctx)
+    if oe is None:
+        ctx.part(f"{label}: chain A's low-pass relays not moving while unkeyed: hw.observe gives no PA10 here")
+    else:
+        ctx.eq(f"{label}: chain A's output enable PA10 held at its safe level (high), so its low-pass relays do not "
+               "move while unkeyed (A3.1b; Table A3-6b)", oe, 1)
+
+
 @test("T-A3-70")
 def t_a3_e02(ctx: Ctx):
-    """A3.1b on an image that keys (rf.log: the emulator's relay_word and key, the model's relay and key): unkeyed, a
-    DDC0 change to another band moves the band relays (they follow DDC0); with DDC0 at 7.1 MHz, a PTT edge with DUC0
-    at 14.2 MHz (another tx_band entry) moves the relays first and keys no earlier than t_settle after the last move
-    (relays switched and settled before SEND), and after the unkey they follow DDC0 again."""
+    """A3.1b on an image that keys (spec 3354b2c4): unkeyed, the RX band-pass segment (chain B) follows DDC0 once P-RF-1
+    maps the receive frequencies (else a part), and chain A's low-pass relays do not move (PA10 at its safe level);
+    with DDC0 at 7.1 MHz, a PTT edge with DUC0 at 14.2 MHz (another tx_band entry) sets the relays first and keys no
+    earlier than t_settle after the last move (relays switched and settled before SEND); after the unkey the same
+    unkeyed half again."""
     from .t_m3_rfpath import F7, F14, TOL_US, Path, mark, t_settle_us
-    keyed_rows_path(ctx, "the band relays following DDC0, and their switch and settle before SEND")
+    keyed_rows_path(ctx, "the relays unkeyed, and their switch and settle before SEND")
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F7, duc=F7)
         try:
             t0 = mark(ctx)
             p.o.set(ddc0_hz=F14)
             p.o.idle(0.15)
-            ctx.check("unkeyed, DDC0 7.1 -> 14.2 MHz: the band relays move (they follow DDC0)",
-                      bool(relay_moves(p.events(), t0)), f"{p.events()[-4:]}")
+            unkeyed_follow(ctx, p, t0, "unkeyed, DDC0 7.1 -> 14.2 MHz")
             p.o.set(ddc0_hz=F7)
             p.o.idle(0.15)
             t1 = mark(ctx)
@@ -387,7 +419,7 @@ def t_a3_e02(ctx: Ctx):
             ev = p.events()
             key = p.at("key", 1, t1)
             moves = [t for t in relay_moves(ev, t1) if key is None or t <= key]
-            ctx.check("a PTT edge with DUC0 on another tx_band entry: the relays move before SEND", bool(moves) and
+            ctx.check("a PTT edge with DUC0 on another tx_band entry: the relays set before SEND", bool(moves) and
                       key is not None, f"relay moves {moves[:4]}, key {key}")
             if moves and key is not None:
                 ctx.check("and SEND no earlier than t_settle after the last relay move", key - moves[-1] >= t_settle_us(ctx)
@@ -399,8 +431,7 @@ def t_a3_e02(ctx: Ctx):
             p.o.idle(0.15)
             p.o.set(ddc0_hz=F7)
             p.o.idle(0.15)
-            ctx.check("after the unkey the relays follow DDC0 again", bool(relay_moves(p.events(), t2)),
-                      f"{p.events()[-4:]}")
+            unkeyed_follow(ctx, p, t2, "after the unkey, DDC0 changed")
         finally:
             p.o.set(ptt=False)
             p.o.idle(0.1)
