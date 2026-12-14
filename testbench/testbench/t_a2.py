@@ -772,14 +772,25 @@ class KeptAlive:
         import threading
         self.h, self.every, self.stop_ev, self.sent = h, every / max(Host.time_scale or 1, 1), threading.Event(), 0
         self.th = threading.Thread(target=self.run, daemon=True)
+        self.last, self.max_gap = None, 0.0  # host s: the longest time between two keepalives so far
+
+    def gap_now(self) -> float:
+        """The longest host time without a keepalive so far, the time since the last one included."""
+        import time
+        return max(self.max_gap, 0.0 if self.last is None else time.monotonic() - self.last)
 
     def run(self):
+        import time
         from .p2 import PORT_HP, high_priority
         while not self.stop_ev.is_set():
             try:
                 self.h.send(PORT_HP, high_priority(run=True, **getattr(self.h, "hp_kw", {})))
             except OSError:  # the host's socket closed under it (a test that ended early): nothing more to keep
                 return
+            now = time.monotonic()
+            if self.last is not None:
+                self.max_gap = max(self.max_gap, now - self.last)
+            self.last = now
             self.sent += 1
             self.stop_ev.wait(self.every)
 

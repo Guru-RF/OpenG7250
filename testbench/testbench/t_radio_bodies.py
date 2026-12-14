@@ -220,12 +220,16 @@ def plain_owner(h, mode_class: int = 1) -> list:
     return pairs
 
 
+SESSION_GAP_S = 0.5  # T-A1-25: the longest keepalive gap (host s) at which the session counts as running (watchdog 1 s)
+
+
 @test("T-A1-25", whole=True)
 def t_a1_25(ctx: Ctx):
     """A region change is refused with status 50 while armed or keyed on either level and with status 57 while a P2
     session runs. On P2 an armed owner always has a session, so 57 comes first (Table A1-3: 57 before 50); 50 alone is
     the TCI level's case (level 2 armed without a P2 session), a part. The unarmed session runs on any radio (spec
     7c8cb34, analysis/skips-radio-only-check-m1-m5: B, not radio-only); armed and keyed need TX unlocked."""
+    from .t_a2 import KeptAlive
     from .t_emu_a3 import tx_path
     from .t_mgmt import secret_of
     from .t_update import updating
@@ -243,17 +247,30 @@ def t_a1_25(ctx: Ctx):
             else:
                 o = keyed_owner(ctx, h) if setup == "keyed" else armed_owner(ctx, h)
             try:
-                ts0, st0 = words(h)
-                with updating(ctx, s, restart_at_end=False) as u:
-                    if o is not None:
-                        h.keepalive(**o.hp)
+                if o is not None:
+                    h.keepalive(**o.hp)
+                else:
+                    h.keepalive()
+                # the session kept from here to the reply (ek30: one keepalive, then the reads, the challenge's round
+                # trip and the SET_CONFIG with nothing else sent, could outlast the 1 s watchdog): a High Priority
+                # packet every 100 ms, with the state last sent (KeptAlive)
+                with KeptAlive(h) as k:
+                    ts0, st0 = words(h)
+                    with updating(ctx, s, restart_at_end=False) as u:
+                        r = u.req("SET_CONFIG", region)
+                    gap, allowed = k.gap_now(), SESSION_GAP_S / max(getattr(Host, "time_scale", None) or 1, 1)  # radio faster: less
+                    if k.sent == 0 or gap >= allowed:
+                        # ek30: the session ended by its watchdog (1 s) while the bench waited for the management port,
+                        # and 48 was then right: 57 is judged only on a session kept running up to the reply
+                        ctx.part(f"{label}: the region change not judged: the P2 session may have lapsed before the "
+                                 f"SET_CONFIG ({k.sent} keepalives, the longest gap {gap:.2f} s of host time, "
+                                 f"{allowed:g} s allowed against the 1 s watchdog)")
+                        ctx.no_pass = True
                     else:
-                        h.keepalive()
-                    r = u.req("SET_CONFIG", region)
-                ctx.eq(f"{label}: a region change refused with 57 (a P2 session runs)", r["status"] if r else None,
-                       SESSION_RUNS)
-                if setup != "unarmed":
-                    ctx.eq(f"{label}: TX_STATE and TX_ARM_STATE unchanged", words(h), (ts0, st0))
+                        ctx.eq(f"{label}: a region change refused with 57 (a P2 session runs)",
+                               r["status"] if r else None, SESSION_RUNS)
+                    if setup != "unarmed":
+                        ctx.eq(f"{label}: TX_STATE and TX_ARM_STATE unchanged", words(h), (ts0, st0))
             finally:
                 if o is not None:
                     o.set(ptt=False)
