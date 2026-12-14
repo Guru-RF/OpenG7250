@@ -119,6 +119,12 @@ class FakeCtx:
 
 
 class Timing(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        p = mock.patch.object(D, "ADDR_WAIT_S", 0.01)  # the fake's hw.observe stands still: the host cap ends it
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_part_without_sock_log(self):
         c = FakeCtx(["hw.trace", "hw.observe"])
         t = D.AddrTiming(c, "x")
@@ -162,6 +168,46 @@ class Timing(unittest.TestCase):
         from testbench import t_radio_bodies as R
         self.assertNotIn("needs the emulator's sock.log", inspect.getsource(R.t_a1_30))
         self.assertNotIn("needs the emulator's sock.log", inspect.getsource(D.t_a1_35))
+
+
+class WaitAddrWrite(unittest.TestCase):
+    """emu's ek26 (14 Dec): the image applied the address 6 ms after the bench had read and stopped sock.log; the
+    bench now reads until the write comes, or t_reset_wait + 0.5 s of radio time after the drop."""
+
+    def ctx(self, writes_at_read: int, clock_step_us: int = 50_000):
+        from unittest import mock
+
+        class C(FakeCtx):
+            reads, t = 0, 2000
+
+            def fixture(s, name, **kw):
+                if name == "hw.observe":
+                    s.t += clock_step_us
+                    return {"t_us": s.t}
+                if name == "sock.log" and kw.get("action") == "read":
+                    s.reads += 1
+                    s.entries = [wr(32_849, "10.0.0.7")] if s.reads >= writes_at_read else []
+                return FakeCtx.fixture(s, name, **kw)
+        p = mock.patch("testbench.p2.radio_pause", lambda *a, **k: None)
+        p.start()
+        self.addCleanup(p.stop)
+        return C(["sock.log", "hw.trace", "hw.observe"])
+
+    def test_reads_until_the_write_comes(self):
+        c = self.ctx(writes_at_read=4)
+        got = D.wait_addr_write(c, 2000, "10.0.0.5")
+        self.assertEqual([D.dotted(e["value"]) for e in got], ["10.0.0.7"])
+        self.assertEqual(c.reads, 5)  # 3 without it, the 4th with it, then the read for the judgement
+
+    def test_stops_at_the_radio_time_bound(self):
+        c = self.ctx(writes_at_read=10_000)
+        self.assertEqual(D.wait_addr_write(c, 2000, "10.0.0.5", wait_s=0.5), [])
+        self.assertLess(c.reads, 15)  # 0.5 s at 50 ms of radio time per clock read
+
+    def test_a_write_of_the_old_address_does_not_end_it(self):
+        c = self.ctx(writes_at_read=10_000)
+        c.entries = [wr(3_000, "10.0.0.5")]
+        self.assertEqual(D.addr_write_after(c.entries, 2000, "10.0.0.5"), None)
 
 
 class Leases(unittest.TestCase):

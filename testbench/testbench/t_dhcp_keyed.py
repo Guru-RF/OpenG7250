@@ -99,6 +99,28 @@ def addr_vs_rf_off(events: list[dict], entries: list[dict], since_us: int, old: 
     return out
 
 
+WALL_CAP_X = 8  # host seconds per radio second at most, while waiting for the write
+ADDR_WAIT_S = 2.5  # after the drop: t_reset_wait (2 s, A1.9; RF gone at the latest) + 0.5 s for the write
+
+
+def wait_addr_write(ctx, since_us: int, old: str, wait_s: float | None = None, step_s: float = 0.05) -> list[dict]:
+    """sock.log read until the write of another address than old comes (addr_write_after), or until wait_s of radio
+    time (hw.observe) has passed since the call (emu's ek26, 14 Dec: the image applies the address only after RF gone,
+    bias 0 at 10.932641 s and the address at 10.932849 s, 6 ms after the bench had read and stopped sock.log at
+    10.926570 s); then read once more for the judgement, so a write that comes in the last step is in it. The call
+    comes after the drop, so the unkey has already happened."""
+    import time
+    from .p2 import radio_pause
+    from .t_mgmt import sock_log_read
+    wait_s = ADDR_WAIT_S if wait_s is None else wait_s
+    now = lambda: int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
+    end, w_end = now() + int(wait_s * 1e6), time.monotonic() + WALL_CAP_X * wait_s  # a clock that stands still
+    while addr_write_after(sock_log_read(ctx, judge=False), since_us, old) is None and now() < end \
+            and time.monotonic() < w_end:
+        radio_pause(step_s)
+    return sock_log_read(ctx)
+
+
 class AddrTiming:
     """"Applies the address only after RF is gone" on an endpoint with sock.log, hw.trace and hw.observe (the
     emulator): start() right before the event, while keyed (sock.log with writes, the key's time from hw.observe);
@@ -117,7 +139,6 @@ class AddrTiming:
 
     def judge(self, old: str, required: bool = True):
         from .t_m3_rfpath import TOL_US, t_rf_off_us
-        from .t_mgmt import sock_log_read
         from .t_reset_rf import guard_time_build
         from .trace import load
         ctx = self.ctx
@@ -126,7 +147,7 @@ class AddrTiming:
                      "(the address write's time against the RF off)")
             return
         try:
-            entries = sock_log_read(ctx)
+            entries = wait_addr_write(ctx, self.t0, old)
         finally:
             ctx.fixture("sock.log", action="stop")
         path = ctx.trace_file
