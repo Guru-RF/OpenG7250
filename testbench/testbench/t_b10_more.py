@@ -190,24 +190,60 @@ def t_b10_16(ctx: Ctx):
             h.stop()
             return
         ctx.fixture("rf.log", action="start")
+        from .t_a2 import netlog_start
+        logged = netlog_start(ctx)  # the High Priority packets' arrival on the radio's clock (emulator)
         try:
             o.write([(KEYED_TIMEOUT, 200)])
             o.set(ptt=True)
             o.idle(0.1)
             radio_wait(ctx, 0.4)  # no High Priority packet
+            label = "KEYED_TIMEOUT 200: unkeyed between 200 and 210 ms after the last High Priority packet"
             if ctx.operator:  # keyed_timeout is the model's own event: no probe shows the last packet's age
                 ctx.part("KEYED_TIMEOUT 200: the unkey 200 to 210 ms after the last High Priority packet: not shown by "
                          "a probe on the radio (rf.log's keyed_timeout is the model's)")
             else:
                 ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
                 ages = [e["value"] for e in ev if e["kind"] == "keyed_timeout"]
-                ctx.check("KEYED_TIMEOUT 200: unkeyed between 200 and 210 ms after the last High Priority packet",
-                          bool(ages) and 200_000 <= ages[0] <= 210_000, f"age {ages[0] / 1000 if ages else None} ms")
+                if ages:
+                    ctx.check(label, 200_000 <= ages[0] <= 210_000, f"age {ages[0] / 1000} ms")
+                elif logged:
+                    from .t_dhcpmode import netlog_entries
+                    age, why = keyed_timeout_age(ev, netlog_entries(ctx))
+                    logged = False
+                    ctx.check(f"{label} (rf.log's key 0 against net.log's last High Priority arrival)",
+                              age is not None and 200_000 <= age <= 210_000, why)
+                else:
+                    ctx.part(f"{label}: this rf.log has no keyed_timeout event and there is no net.log for the last "
+                             "High Priority packet's arrival")
+                ts = read(h, TX_STATE)
+                ctx.eq("KEYED_TIMEOUT 200: TX_STATE unkeyed with reason 2 (keyed timeout; B10.5)",
+                       None if ts is None else (ts & 1, ts >> 16 & 0xFF), (0, 2))
         finally:
+            if logged:
+                try:
+                    ctx.fixture("net.log", action="stop")
+                except Exception:  # noqa: BLE001
+                    pass
             ctx.fixture("rf.log", action="stop")
             o.hp = dict(o.hp, ptt=False)
             h.keepalive(**o.hp)
             h.stop()
+
+
+def keyed_timeout_age(rf_events: list[dict], net: list[dict]) -> tuple[int | None, str]:
+    """B10.5 on an emulator whose rf.log has no keyed_timeout event (the model's own; fw-m3, 14 Dec, ek32): the age
+    of the last High Priority packet at the unkey, both on the radio's clock: rf.log's first key 0 after a key 1, less
+    the arrival (net.log to_radio, radio port 1027) of the last High Priority packet before it. (us, detail)."""
+    from .p2 import PORT_HP
+    on = next((e["t_us"] for e in rf_events if e.get("kind") == "key" and e.get("value") == 1), None)
+    off = None if on is None else next((e["t_us"] for e in rf_events if e.get("kind") == "key" and e.get("value") == 0
+                                        and e["t_us"] > on), None)
+    if off is None:
+        return None, f"no key 1 then key 0 in rf.log ({[e for e in rf_events if e.get('kind') == 'key'][:4]})"
+    hp = [e["t_us"] for e in net if e.get("dir") == "to_radio" and e.get("radio_port") == PORT_HP and e["t_us"] <= off]
+    if not hp:
+        return None, f"no High Priority arrival in net.log before the unkey at {off}"
+    return off - hp[-1], f"key 0 at {off}, the last High Priority arrival at {hp[-1]}: {(off - hp[-1]) / 1000:.3f} ms"
 
 
 def duc_raw(rate: int, bits: int) -> bytes:
