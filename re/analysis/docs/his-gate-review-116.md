@@ -27,8 +27,17 @@ rgate-lit-img7b918c61.log (plain plus emu-keys).
 Both logs show "no test text" 17 times, "out/ holds exactly what SHA256SUMS lists" and
 "rgate: ended DONE code 0".
 
-The <folder>.BUILD.txt copies beside the two folders are missing. openg7250 has asked fw-m3 to add
-them. They are not part of this check, which reads the BUILD.txt inside each folder.
+### The <folder>.BUILD.txt notes beside the folders
+
+fw-m3 added them after the first commit of this review.
+
+- They are short notes written separately, not copies of the inner BUILD.txt. The 5a33f2a7 notes
+  differ from their inner files in the same way.
+- Both notes agree with their inner files: commit 7b918c6177353001b2dcb721c410e51c90013f55, built
+  with build.sh --repro on m5cmini (rgate). The emu-keys note also names G7250_EMU_KEYS_IMAGE=1 and
+  EMU-SHA256SUMS.
+- The emu-keys note does not repeat emu_keys_build or build_prf3. The inner BUILD.txt, which this
+  check reads, has both. That is not a finding.
 
 ## Verdict
 
