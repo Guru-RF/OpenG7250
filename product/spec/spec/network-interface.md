@@ -3201,6 +3201,15 @@ B6.10 **Wideband data (milestone M2).** (0004 point 4; option 5C; Resolved.)
   bytes 24–28; 0004 point 4). Stated in `wb_format` and `wb_frame` (B4.8). The sequence number
   is 0 in the first packet of every frame and 7 in the last, as [P2] specifies ([P2] Wideband
   Data packet, pp. 52–53; B2.7; 0022 §21).
+- Frame tolerance (0140), on the wire at the radio's Ethernet port: the frame period is measured
+  at each frame's first packet (sequence number 0); any 20 consecutive frame gaps sum to
+  1 s ± 2 % and no frame gap is longer than 55 ms (the period plus the 5 ms of "immediately",
+  B9.4); a frame's 8 packets go out in order and its last (sequence number 7) before the next
+  frame's first, with no bound on their spacing inside the frame, as the processor hands them on
+  as space frees (Table B2-2); the first frame after the enable takes effect comes within 55 ms of
+  it. A packet dropped under B11.7 (byte 30 bit [0], the missing sequence number showing it) is a
+  counted loss, not a schedule fault: a gap that spans it is not judged against the cap, and the
+  mean is judged on windows without a drop. `wb_frame` states the nominal values.
 - From M2, an enable for ADC0 (General byte 23 bit [0]) MUST be followed only while bytes
   24–28 are 0 or equal to the fixed values (512, 16, 50, 8). Any other value: wideband does not
   run until the request is valid, reason in `STREAM_STATUS`. Enables for other ADCs are not
@@ -3572,7 +3581,14 @@ B9.4 **Rates.**
   while transmitting, otherwise with the periodic snapshot; a periodic snapshot of all
   telemetry registers every 1 s in one memory-mapped packet; analogue registers also on change
   beyond the hysteresis stated per register in record field `tlm_desc` (B4.8, B4.9; 0020 §26).
-  The rates in use are stated in `tlm_rates` and `status_rates`.
+  The rates in use are stated in `tlm_rates` and `status_rates`. Tolerance (0140), on the wire at
+  the radio's Ethernet port, as for the status packet (0139): (1) while transmitting, any 100
+  consecutive gaps between packets that carry the fast registers sum to 1 s ± 2 % and no gap is
+  longer than 15 ms (the period plus the 5 ms of "immediately"); the first such packet after the
+  key comes within 15 ms of it; after the unkey they go with the snapshot; a window that spans a
+  key or an unkey is not judged for the mean; (2) any 10 consecutive snapshot gaps sum to
+  10 s ± 2 % and no gap is longer than 1.005 s; event and on-change pushes are extra packets, not
+  counted in (1) or (2), and keep their own bound above. `tlm_rates` states the nominal periods.
 
 B9.5 **G7250 telemetry registers.** The registers of B8 marked slow, fast or event in Table
 B8-2, in the units of B8.6. The firmware computes SWR itself; the `TLM_SWR` register is the
@@ -5148,7 +5164,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B6-18 | A sample size other than 0 or 24 stops DDC0 with a reason. With P-RX-2 set (reference model); before it, reason 2 (Table B8-3 order; 0042; B11.2). |
 | T-B6-19 | General byte 39 asking for little-endian, float or double stops DDC0 with a reason. The reason is 5, also before P-RX-2 (Table B8-3 order; 0042; B11.2). |
 | T-B6-20 | General byte 37 bit [0] or [1] set stops DDC0 with a reason; time stamp bytes 4–11 are otherwise zero. The reason is 6, also before P-RX-2 (Table B8-3 order; 0042; B6.6, B11.2). |
-| T-B6-21 | Before M2, a wideband enable sends nothing; from M2, ADC0 wideband gives 8 packets of 1028 bytes every 50 ms, with sequence numbers 0–7 in every frame (B6.10, B11.2). |
+| T-B6-21 | Before M2, a wideband enable sends nothing; from M2, ADC0 wideband gives 8 packets of 1028 bytes every 50 ms, with sequence numbers 0–7 in every frame (B6.10, B11.2). The frame period is judged by B6.10's tolerance on the wire, at sequence number 0: any 20 frame gaps 1 s ± 2 %, every frame gap at most 55 ms, the packets of a frame in order and all before the next frame's first, the first frame within 55 ms of the enable; a gap that spans a drop under B11.7 is not judged (0140). |
 | T-B6-22 | From M2, wideband parameters other than 0 or the fixed values stop wideband with a reason (B6.10, B11.2). |
 | T-B6-23 | No microphone packets are sent unless `streams` bit 3 is set (B6.11). |
 | T-B6-24 | The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after DDC-specific byte 7 bit [0] was cleared (B6); on such a resume, also with a rate changed during the stop, and on a restart by the same host after a watchdog standby, the first packet carries the number after the last one sent, with no skip (B2.7, B11.7). |
@@ -5200,7 +5216,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B9-02 | Bytes listed as 0 in Table B9-1 are zero; bytes 39–40 never exceed 32767. |
 | T-B9-03 | Known supply and power inputs, converted with the record constants and the Appendix A formulas, match within the stated accuracy (B9). |
 | T-B9-04 | Event registers arrive before or with the next status packet after a change (B9.5). |
-| T-B9-05 | Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s (B9.5). |
+| T-B9-05 | Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s (B9.5). Both are judged by B9.4's tolerance on the wire: fast registers over any 100 keyed gaps 1 s ± 2 %, every gap at most 15 ms, the first within 15 ms of the key; the snapshot over any 10 gaps 10 s ± 2 %, every gap at most 1.005 s; event and on-change pushes not counted; no window spanning a key or unkey judged for the mean (0140). |
 | T-B9-06 | An absent sensor is flagged absent in the record and has no register (B9.5). |
 | T-B9-07 | With a simulated P-SEN-6 (reference model), a raw temperature word gives the expected m°C in `TLM_PA_TEMP` and sets the sensor's bit in `SENSOR_VALID`; without it the register stays invalid (B9.5; 0102). |
 

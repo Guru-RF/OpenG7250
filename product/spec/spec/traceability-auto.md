@@ -141,4 +141,5 @@
 | 0137 | 0137 — Where the sensor plausibility row gets its ranges | 1 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0138 | 0138 — A PA temperature limit T3 set at or below T1 or T2 | 1 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0139 | 0139 — Tolerance of the High Priority status period | 1 | 2 | network-interface: B9 Telemetry; network-interface: Telemetry (B9) |  |
+| 0140 | 0140 — Tolerance of the register-map push periods and the wideband frame period | 1 | 4 | network-interface: B6 Streams from the radio: RX IQ, wideband, microphone; network-interface: B9 Telemetry; network-interface: Streams (B6); network-interface: Telemetry (B9) |  |
 
