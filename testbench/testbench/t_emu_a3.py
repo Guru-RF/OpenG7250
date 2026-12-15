@@ -529,6 +529,7 @@ def t_a3_e03(ctx: Ctx):
                   f"{a} at {LIMITS_MW[0] // 1000} W, {b} at {LIMITS_MW[1] // 1000} W")
 
 
+FEED_AMP = 0.05  # T-A3-72's DUC I&Q while keyed: non-zero, well below full scale (the drive code is the judged value)
 T2_MC, HYST_MC = 60_000, 5_000  # tb's simulated T2 and its hysteresis (65 degC above it, 57 inside, 54 below)
 REKEY_AFTER_S = 0.3  # radio s from an unkey to the next PTT edge: t_rf_off (30 ms) and t_settle (20 ms) well past
 CAP_MW = 50_000  # P_swr = P_temp in tb's simulated P-PWR-2 (encodings.pwr2): drive 85, code 341
@@ -570,6 +571,7 @@ def t_a3_e04(ctx: Ctx):
     from .trace import load
     full, cap = drive_code(capped_drive(LIMITS_MW[0])), drive_code(capped_drive(CAP_MW))
     steps = []  # (label, radio time at the end of the step, want: "cap" | "full")
+    feed = None
 
     def step(label, want, secs=0.2):
         radio_pause(secs)
@@ -584,6 +586,11 @@ def t_a3_e04(ctx: Ctx):
             o.hp = dict(duc0_hz=F_TX, drive=255)
             o.setup(CLASS_SSB)
             o.write([(LIMIT_FWD_POWER, LIMITS_MW[0])])
+            # non-zero DUC I&Q for the whole keyed spell, as a PTT SSB host feeds it (fw-m3, 15 Dec, ek35: with no
+            # samples commanding RF, the SWR injection's forward reading above P_rf_off was 'RF while not keyed' from
+            # t_blank after the key, fault 10, A3.9a item 6; the second key then refused, arm dropped)
+            from .t_m3_caps import Load
+            feed = Load(h, FEED_AMP).__enter__()
             o.set(ptt=True)
             o.idle(0.2)
             steps.append(("keyed, SWR 1", now_us(ctx), "full"))
@@ -614,10 +621,14 @@ def t_a3_e04(ctx: Ctx):
                 f.wait(o, t_mc, level, short_s=0.3)
                 steps.append((label, now_us(ctx), want))
             o.set(ptt=False)
+            feed.__exit__(None, None, None)
+            feed = None
             o.idle(0.1)
             h.stop()
     finally:
         sensor(**NORMAL_SENSORS)
+        if feed is not None:
+            feed.__exit__(None, None, None)
     ev = load(ctx.trace_file)
     for label, t, want in steps:
         c = code_at(ev, t)

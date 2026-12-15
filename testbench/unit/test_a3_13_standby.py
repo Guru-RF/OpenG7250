@@ -134,6 +134,29 @@ class Unarmed(unittest.TestCase):
             self.run_locked([], tx_bit=1)
 
 
+class ForwardAfterKeyed(unittest.TestCase):
+    """fw-m3, 15 Dec (ek35): the forward reading set during the key sequence, before keyed, was 'RF while not keyed'
+    (fault 10): it is set only once TX_STATE reports keyed."""
+
+    def test_order(self):
+        import inspect
+        from testbench import t_m3_caps
+        src = inspect.getsource(t_m3_caps.t_a3_13)
+        self.assertLess(src.index("wait_keyed(ctx, p.o, h)"), src.index("keyed_sensors(ctx, fwd_power_mw=10_000)"))
+        self.assertLess(src.index("p.o.set(ptt=True)\n            p.o.idle(0.1)\n            # the forward"),
+                        src.index("keyed_sensors(ctx, fwd_power_mw=10_000)"))
+
+    def test_wait_keyed(self):
+        from unittest import mock
+        from testbench import core, t_m3_caps
+        ctx = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": []})
+        reads = iter([0, 0, 1])
+        o = mock.MagicMock()
+        with mock.patch.object(t_m3_caps, "tx_state", lambda h: next(reads)):
+            self.assertTrue(t_m3_caps.wait_keyed(ctx, o, None))
+        self.assertEqual(o.idle.call_count, 2)
+
+
 class KeyedAt(unittest.TestCase):
     """fw-m3, 14 Dec (ek32): under the flood a TX_STATE read was lost and read as keyed 0, while the radio was keyed
     and unkeyed by the SWR UNKEY; rf.log's key events decide 'keyed at the injection' instead."""

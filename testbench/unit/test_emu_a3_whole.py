@@ -253,6 +253,26 @@ class T_A3_72_Caps(unittest.TestCase):
     def setUp(self):
         self.waits, self.keyed = [], 1
 
+    def test_i_and_q_fed_for_the_keyed_spell(self):
+        """fw-m3, 15 Dec (ek35): with no DUC samples commanding RF, the SWR injection's forward reading was 'RF while
+        not keyed' (fault 10); the row now feeds non-zero I&Q from before the first key to after the last release."""
+        events = []
+
+        class L:
+            def __init__(self, h, amp):
+                events.append(("load", amp))
+
+            def __enter__(self):
+                events.append("feed on")
+                return self
+
+            def __exit__(self, *a):
+                events.append("feed off")
+        with mock.patch("testbench.t_m3_caps.Load", L):
+            self.go([682, 341, 341, 682, 341, 341, 682])
+        self.assertEqual(events, [("load", t_emu_a3.FEED_AMP), "feed on", "feed off"])
+        self.assertGreater(t_emu_a3.FEED_AMP, 0)
+
     def test_not_keyed_is_named(self):
         """fw-m3, 15 Dec (ek35): drive 0 at all steps; the keyed checks tell 'not keyed' from 'keyed at drive 0'."""
         self.keyed = 0

@@ -957,9 +957,15 @@ def t_a3_13(ctx: Ctx):
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)
         try:
-            keyed_sensors(ctx, fwd_power_mw=10_000)
             p.o.set(ptt=True)
             p.o.idle(0.1)
+            # the forward reading only once the radio reports keyed (fw-m3, 15 Dec, ek35: set during the key sequence,
+            # before keyed, it was 'RF while not keyed', fault 10, and the arm dropped)
+            if not wait_keyed(ctx, p.o, h):
+                ctx.part("SWR above S2 under the flood: the radio did not report keyed (TX_STATE bit 0) before the "
+                         "forward reading")
+                return
+            keyed_sensors(ctx, fwd_power_mw=10_000)
             with Flood(ctx) as fl:
                 p.o.idle(0.2)
                 keyed = (tx_state(h) or 0) & 1
@@ -990,6 +996,23 @@ def t_a3_13(ctx: Ctx):
             p.stop()
             h.stop()
     flood_rates(ctx, rates)
+
+
+KEYED_WAIT_S = 0.5  # radio s for TX_STATE bit 0 after a PTT edge (the key sequence: t_settle, the RF delay)
+
+
+def wait_keyed(ctx, o, h, wait_s: float = KEYED_WAIT_S) -> bool:
+    """TX_STATE bit 0 read until it is 1, up to wait_s of radio time (the owner's keepalives meanwhile)."""
+    from .core import RadioClock
+    clock = RadioClock(ctx)
+    t0 = clock.now()
+    for _ in range(50):
+        if (tx_state(h) or 0) & 1:
+            return True
+        if clock.now() - t0 > wait_s:
+            return False
+        o.idle(0.02)
+    return False
 
 
 def keyed_at(ev: list, t: int) -> int | None:
