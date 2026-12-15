@@ -7,6 +7,14 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P "Emulator test builds" and a new "Emulator keying and DDC0 build" (0142 addendum,
+  ON8ST's choice): one gate-reviewed emulator-only image may hold both features; the run that sets
+  `ddc0_keyed_max` to 48 and the keyed DDC0 parts of T-B10-55 and T-B10-56 run on it; record
+  `ddc0_keyed_max`, T-B10-55, T-B10-56 reworded (2026-12-15).
+- B2.3 "High Priority bursts" and B10.7 "DUC I&Q bursts" firmware notes, Table B2-2 row
+  1029: item 2 (packets 1 ms apart, two in the buffer) means each packet is taken out of the socket
+  within 2 ms of its arrival, the read included; neither a read started every 2 ms nor 2 ms from
+  the end of one read to the next start is enough (fw-m4 on the DDC0 cap) (2026-12-15).
 - A3.9a item 6: the samples "fed to the DUC" (0022 §88 item 1, "after the drive scaling") are
   the samples as the DUC gets them, after a scaling of the samples where the drive acts that way,
   as received where it acts by DAC channel 1 alone; the drive level never makes a sample zero
@@ -233,6 +241,13 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0142 accepted by ON8ST on 2026-12-15 (proposal (a)).
+- 0142 (accepted 2026-12-15): DDC0 and DUC0 share the network bus: keyed, DDC0 runs only up to
+  the new record field `ddc0_keyed_max` (0 until an emulator run shows 48 ksps without loss) and
+  pauses above it as a planned pause (reason 15); unkeyed, DDC0 has the bus first and DUC drops are
+  no fault; 1029 may stay unread while DUC is discarded, and prefix-only while not armed; beside a
+  DUC stream the High Priority figure is 10 ms; record version 1.2, 208 registers (B10.7, B2.3,
+  B4, B8-3, B11.7, Table M-6, Annex X1 D35; T-B4-12, T-B5-20, T-B5-25, T-B10-55 to T-B10-57).
 - 0141 accepted by ON8ST on 2026-12-15 (proposal (a)).
 - 0141 (accepted 2026-12-15): port 1029 gets burst figures as 1027 has (0054): the radio takes two
   DUC I&Q packets back to back with no third within 2.5 ms and any sequence at least 1 ms apart;

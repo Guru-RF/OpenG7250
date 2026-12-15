@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "0e0906f9",
-  "sha256_of_inputs": "b2fa527d442f03bea591783a7368e0a9a63e1bfdb3bc88de42b670ee09aa1f6a"
+  "sha256_of_inputs": "464fd3326e7c29a083831724af464430786ef24547a6b6db458c6c180390b9dc"
  },
  "his": {
   "commit": "069ea0b"
@@ -5713,7 +5713,7 @@
    "id": "T-B4-12",
    "origin": "spec",
    "part": "A-B",
-   "title": "`cap_version` is 1.1, `cap_length` is 207, `mgmt` is 0x1C530001, `regmap_version` is 1.0, and the version 1.1 fields match the behaviour tested in B9.",
+   "title": "`cap_version` is 1.2, `cap_length` is 208, `mgmt` is 0x1C530001, `regmap_version` is 1.0, the version 1.1 fields match the behaviour tested in B9, and `ddc0_keyed_max` is 0 or the rate the build has shown (0142).",
    "reqs": [
     "B4",
     "B9"
@@ -6219,7 +6219,7 @@
    "id": "T-B5-20",
    "origin": "spec",
    "part": "A-B",
-   "title": "On port 1027: two High Priority packets back to back at wire speed, run = 1 then run = 0, and the reverse, with no third packet within 2 ms: both are processed, so the session ends (or starts) as the last one says; a sequence of 20 High Priority packets 1 ms apart: none is lost; in each case `GET_STATS` `hp_rx` rises by exactly the number of packets sent (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 \"High Priority bursts\", Table B2-2; 0053, 0054, 0058).",
+   "title": "On port 1027, with no DUC I&Q stream (beside one: T-B5-25; 0142): two High Priority packets back to back at wire speed, run = 1 then run = 0, and the reverse, with no third packet within 2 ms: both are processed, so the session ends (or starts) as the last one says; a sequence of 20 High Priority packets 1 ms apart: none is lost; in each case `GET_STATS` `hp_rx` rises by exactly the number of packets sent (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 \"High Priority bursts\", Table B2-2; 0053, 0054, 0058).",
    "reqs": [
     "B5",
     "B2.3",
@@ -6367,6 +6367,23 @@
     "on the reference model the host rule of 0069 (flash.delay); the rest needs flash.log and flash.timing"
    ],
    "timeout_s": 1800
+  },
+  {
+   "id": "T-B5-25",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "While the owner streams DUC I&Q to port 1029 at 192 ksps: two High Priority packets back to back with no third within 2 ms, and a sequence of 20 High Priority packets 10 ms apart: none is lost, `hp_rx` rises by exactly the number sent, and `gap_1029` does not rise while keyed (B2.3 \"High Priority bursts\", \"Beside a DUC stream\"; 0142).",
+   "reqs": [
+    "B5",
+    "B2.3"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [],
+   "pending": [],
+   "tx_part": true,
+   "notes": []
   },
   {
    "id": "T-B6-01",
@@ -8964,6 +8981,58 @@
     "the pair and the 40 at 1 ms placed with net.inject on port 1029, the High Priority packets likewise on 1027; the model takes them on its own clock"
    ],
    "timeout_s": 120
+  },
+  {
+   "id": "T-B10-55",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; 0142).",
+   "reqs": [
+    "B10",
+    "B10.7",
+    "B11.7"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [],
+   "pending": [],
+   "tx_part": true,
+   "notes": []
+  },
+  {
+   "id": "T-B10-56",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "Unkeyed, DDC0 at 192 ksps and a continuous DUC stream at 192 ksps (emulator `emu-ddc0`): DDC0 runs without a skip and with `rx_lost` unchanged; DUC packets may be lost, shown only in `gap_1029`; keyed half (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key the reads of port 1029 come first and the keyed interval shows no DUC0 underflow (B10.7 \"DDC0 beside a DUC stream\" item 2; 0142).",
+   "reqs": [
+    "B10",
+    "B10.7"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [],
+   "pending": [],
+   "tx_part": true,
+   "notes": []
+  },
+  {
+   "id": "T-B10-57",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With record `tx` bit 4 = 0 and a continuous DUC stream at 192 ksps from the owner, DDC0 at 192 ksps runs without a skip and with `rx_lost` unchanged (the firmware may leave port 1029 unread, B10.7 \"DDC0 beside a DUC stream\" item 3); `duc_not_tx` counts at most the packets sent (0142).",
+   "reqs": [
+    "B10",
+    "B10.7"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [],
+   "pending": [],
+   "tx_part": true,
+   "notes": []
   },
   {
    "id": "T-B11-01",
