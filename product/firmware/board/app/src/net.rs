@@ -199,7 +199,7 @@ fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
     // The tick, a management request and a DUC I&Q datagram also by the second (the load line's
     // tick_us_ps, mgmt_us_ps, duc_iq_us_ps; wakes::Net).
     match i {
-        0 => crate::wakes::count(crate::wakes::Net::TickUs, us),
+        0 | 11 => crate::wakes::count(crate::wakes::Net::TickUs, us),
         5 => crate::wakes::count(crate::wakes::Net::DucIqUs, us),
         8 => crate::wakes::count(crate::wakes::Net::MgmtUs, us),
         _ => {}
@@ -1498,6 +1498,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             p2.ddc0_slot(&mut chip);
             read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
         }
+        // The tick's sends, a stretch of their own between two checks (P2::tick_sends; 0054).
+        let t = Instant::now();
+        p2.tick_sends(&mut chip, Instant::now().as_millis());
+        step(&mut steps, 11, t);
+        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
         // A late unasked record: the rest one part at a time, 1027 read between (0059; 0054).
         while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
             read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
@@ -1843,6 +1848,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     p2.ddc0_slot(&mut chip);
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 }
+                // The tick's sends between two checks, as at the pass's top.
+                let t = Instant::now();
+                p2.tick_sends(&mut chip, Instant::now().as_millis());
+                step(&mut steps, 11, t);
+                handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 }
@@ -2011,12 +2021,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).
+                    let t_handle = Instant::now();
                     let mut reply = server.handle((d.src_ip, d.src_port), &mrx[..d.len], &mut ctx, &mut mtx);
                     // An accepted SET_MEASUREMENT_FLAG goes to the TX core and the key path now, before
                     // this block can enter a fault (sync_faults below): that fault entry then clears
                     // it (Annex P), not the reverse (fw-m2's review of caa25f5). The sync below stays.
                     #[cfg(feature = "measurement")]
                     crate::measurement::sync(p2, server, &mgmt.config);
+                    // The handling alone (step_mghandle_us; the measurement build's sync with it).
+                    step(&mut steps, 12, t_handle);
                     // Arms get MAINTENANCE from a commanded reset's acceptance on (spec 976e69e1).
                     p2.reset_under_way = server.reset_under_way();
                     let mut store_failed = false;

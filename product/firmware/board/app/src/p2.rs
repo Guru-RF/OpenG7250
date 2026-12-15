@@ -1137,6 +1137,15 @@ impl P2 {
         if self.ddc0.paused() {
             self.ddc0_pass(chip, 0);
         }
+    }
+
+    /// The tick's sends: the High Priority status packet when due (B9.4) and the pushes of the
+    /// status registers and the telemetry (B8.2). net.rs runs them right after each
+    /// [`P2::tick`], with a check of 1027 and 1029 between the two and after them, so the tick's
+    /// state work and its sends are two stretches between checks, not one (0054 item 2, 0141;
+    /// emu's T-B10-55 run on 1c2f46b2: step_tick_us 1913 with no check inside). They come after
+    /// the session tick of the same pass, which ends a session first (0132).
+    pub fn tick_sends(&mut self, chip: &mut Chip, now: u64) {
         self.status_pass(chip);
         // The status registers changed since the owner last got them (B8.2; radio::pushed).
         self.push_changed(chip, now);

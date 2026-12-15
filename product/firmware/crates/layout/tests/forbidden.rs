@@ -1197,10 +1197,32 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
     let first = body.lines().skip(1).map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//"));
     assert_eq!(first, Some("if let Some(e) = self.session.tick(now, self.regs.watchdog_effective(), self.link_ok) {"), "P2::tick starts with the session tick");
     let session_tick = body.find("self.session.tick(").unwrap();
-    for send in ["self.unasked.tick(", "self.notices.due(", "self.status_pass(chip);", "self.push_changed(", "self.push_telemetry("] {
+    for send in ["self.unasked.tick(", "self.notices.due("] {
         let at = body.find(send).unwrap_or_else(|| panic!("{send} in P2::tick"));
         assert!(at > session_tick, "{send} before the session tick in P2::tick");
     }
+    // The status packet and the pushes are P2::tick_sends', which net.rs runs only right after a
+    // p2.tick of the same pass (its gated slot between), so after that pass's session tick
+    // (emu's T-B10-55 run on 1c2f46b2: the tick's sends a stretch of their own between checks).
+    let code = board_code("app/src/p2.rs");
+    assert_eq!(
+        fn_body(&code, "pubfntick_sends(&mutself,chip:&mutChip,now:u64){"),
+        "{self.status_pass(chip);self.push_changed(chip,now);self.push_telemetry(chip,now);}"
+    );
+    let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
+    let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+    let mut sends = 0;
+    for (i, l) in lines.iter().enumerate() {
+        if l.starts_with("p2.tick_sends(") {
+            sends += 1;
+            let tick = lines[..i].iter().rposition(|l| l.starts_with("p2.tick(")).expect("a p2.tick before p2.tick_sends");
+            assert!(i - tick <= 14, "net.rs: p2.tick_sends not right after its p2.tick");
+            assert!(!lines[tick..i].iter().any(|l| *l == "let pass_start = Instant::now();" || l.starts_with("continue")), "in the same pass");
+            assert_eq!(lines[i + 1], "step(&mut steps, 11, t);");
+            assert!(lines[i + 2].contains("read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);"), "a check after the sends");
+        }
+    }
+    assert_eq!(sends, 2, "after each of the two ticks");
     // The DDC0 pass that sends is P2::ddc0_slot's, which net.rs runs only after a p2.tick (and so
     // after its session tick; the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty).
     // The tick runs it only for the keyed pause's drain, which sends nothing (cap 0; 0142), after
@@ -1219,11 +1241,11 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
 #[test]
 fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     let p2 = board_code("app/src/p2.rs");
-    let tick = fn_body(&p2, "pubfntick(&mutself,chip:&mutChip,now:u64){");
-    // The status packet: status_pass, from the tick, and while keyed with an owner from the net
+    // The status packet: status_pass, from the tick's sends (P2::tick_sends), and while keyed with an owner from the net
     // task between the entries of P2_PASS (status_keyed; T-B9-01). Both keep the owner check; a
     // watchdog end or a link loss the tick finds comes at most one pass after the last such send.
-    assert_eq!(tick.matches("self.status_pass(chip);").count(), 1, "the tick sends the status packet through status_pass");
+    let tick_sends = fn_body(&p2, "pubfntick_sends(&mutself,chip:&mutChip,now:u64){");
+    assert_eq!(tick_sends.matches("self.status_pass(chip);").count(), 1, "the tick's sends send the status packet through status_pass");
     let keyed = fn_body(&p2, "pubfnstatus_keyed(&mutself,chip:&mutChip){");
     assert_eq!(keyed, "{ifself.transmitting()&&self.status_due_us().is_some(){self.status_pass(chip);}}", "status_keyed: transmitting (from the key) with an owner only");
     assert_eq!(p2.matches("self.status_pass(chip);").count(), 2, "status_pass from the tick and status_keyed only");

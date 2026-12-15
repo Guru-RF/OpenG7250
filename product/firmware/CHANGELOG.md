@@ -67,6 +67,13 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   (`ddc::DDC0_PER_SLOT_BESIDE_DUC`), 1027 within 10 ms (B2.3 firmware note; spec 4358a9a0); else
   one, under the 2 ms bounds. emu's T-B10-55 run on 1c2f46b2: at 192 kS/s one packet per 4.3 ms
   went, the rest lost.
+- The tick's sends (the High Priority status packet, the register and telemetry pushes;
+  `P2::tick_sends`) are a stretch of their own, with a check of 1027 and 1029 before and after,
+  so the tick is no longer one stretch of up to 1.9 ms between two checks (emu's T-B10-55 run on
+  1c2f46b2: `step_tick_us` 1913, near the 2 ms bound with no DUC stream). Two more step maxima on
+  the load line: `step_ticksnd_us` (the tick's sends) and `step_mghandle_us` (a management
+  request's handling alone, without its receive, effects and reply), to find where
+  `step_mgmt_us` 3692 went.
 - A DRDY service is late, and counted in `rx_late` and `rx_lost`, only when it comes after the
   next DRDY edge was due: it is judged against a grid of the edges (the lowest latency seen, the
   DRDY period measured over 1024 services), no longer against the service before it, which

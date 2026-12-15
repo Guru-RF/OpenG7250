@@ -1749,7 +1749,9 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.wakes_per_s = [u64::MAX; 5];
     s.stats.busy_us_per_s = [u64::MAX; 5];
     s.stats.pass_per_s = [u64::MAX; g7250_radio::mgmt::PASSES];
-    assert!(format!("net: {}", LoadReport(&s.stats)).len() < 1024);
+    // Under 1100 bytes, at most about half of the ring (step_ticksnd_us and step_mghandle_us,
+    // emu's T-B10-55 run on 1c2f46b2, took it past 1024).
+    assert!(format!("net: {}", LoadReport(&s.stats)).len() < 1100);
 }
 
 #[test]

@@ -135,8 +135,9 @@ impl Radio {
     }
 
     /// One pass: `sync_faults` (an event register that changes at every pass, so the batch is
-    /// never empty for long), then `P2::tick`: the session tick first, the status packet to the
-    /// owner, `push_changed`, `push_telemetry`.
+    /// never empty for long), then `P2::tick`: the session tick first, and `P2::tick_sends`, which
+    /// net.rs runs right after it in the same pass: the status packet to the owner,
+    /// `push_changed`, `push_telemetry`.
     fn pass(&mut self, now: u64) {
         if self.s.register_destination().is_some() {
             self.batch.add(&[(addr::FAULT_CODE, now as u32)]);

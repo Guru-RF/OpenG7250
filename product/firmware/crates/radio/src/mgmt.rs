@@ -253,8 +253,9 @@ impl core::fmt::Display for LoadReport<'_> {
 /// Steps of the net loop timed for the console's load line (`step_<name>_us`, [`LoadReport`]):
 /// the loop's tick, the DHCP client, one datagram (read and handled) of each P2 socket,
 /// discovery, management, and inside the P2 handler the session events and the slowest single
-/// register-packet send.
-pub const STEPS: usize = 11;
+/// register-packet send; then the tick's sends (P2::tick_sends, a stretch of its own) and a
+/// management request's handling alone (Server::handle, without the receive, effects and reply).
+pub const STEPS: usize = 13;
 pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_tick_us",
     b"step_dhcp_us",
@@ -267,6 +268,8 @@ pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_mgmt_us",
     b"step_events_us",
     b"step_send_us",
+    b"step_ticksnd_us",
+    b"step_mghandle_us",
 ];
 
 /// B11.1: the reason of discarded packets is logged at most once per second per port and reason
