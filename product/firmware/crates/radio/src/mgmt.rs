@@ -94,6 +94,10 @@ pub struct Stats {
     /// (ddc::DrdyWatch::gap_max_us; openg7250's go, 11 Dec): less the DRDY period, the most a
     /// service was held off. 0 while the reader never ran.
     pub drdy_gap_max_us: u64,
+    /// The longest time between two refreshes of the MCU watchdog (IWDG) since start, ms: the
+    /// watchdog task's period (250 ms) when nothing starves it; near the IWDG's 2000 ms means a
+    /// task held the executor (emu's 0142 runs; openg7250's go, 15 Dec).
+    pub wdg_gap_max_ms: u64,
     /// High Priority packets read from port 1027, from any source, before the owner check
     /// (B2.3; 0058).
     pub hp_rx: u64,
@@ -158,7 +162,7 @@ const FAULT_NAMES: [(&[u8], Option<usize>); 8] = [
 /// This firmware's own `GET_STATS` names, after Table M-6, in this order: the 1027 read gap first
 /// (0054). With Table M-6 they leave at least [`STATS_ROOM_FREE`] bytes of the reply free, so all
 /// are in every reply and a new Table M-6 name fails a test instead of pushing one out.
-pub const OWN_NAMES: [&[u8]; 14] = [
+pub const OWN_NAMES: [&[u8]; 15] = [
     b"hp_gap_max_us",
     b"mgmt_requests",
     b"mgmt_replies",
@@ -173,6 +177,7 @@ pub const OWN_NAMES: [&[u8]; 14] = [
     b"resets_low_power",
     b"console_dropped",
     b"drdy_gap_max_us",
+    b"wdg_gap_max_ms",
 ];
 
 /// The least room `GET_STATS` leaves free in A1.4's reply of 1400 bytes (openg7250, 10 Dec).
@@ -390,6 +395,7 @@ impl Stats {
             self.resets[4],
             self.console_dropped,
             self.drdy_gap_max_us,
+            self.wdg_gap_max_ms,
         ]
     }
 
@@ -724,6 +730,7 @@ impl<W: logring::Words> Server<W> {
                     busy_us_per_s: [0; 5],
                     console_dropped: 0,
                     drdy_gap_max_us: 0,
+                    wdg_gap_max_ms: 0,
                     hp_rx: 0,
                     steps: [0; STEPS],
                     mgmt_dropped_cap: 0,

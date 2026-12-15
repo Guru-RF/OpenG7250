@@ -1327,6 +1327,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // reply went out already (a key that came after it is unkeyed and waited for again; B1).
     let mut reset_wait: Option<(g7250_radio::mgmt::Reason, u64, bool)> = None;
     loop {
+        // One executor round at the start of every pass, whichever path came back here: a stream
+        // that keeps a socket busy (DUC I&Q on 1029, a flood on 1024 or 7251) makes every pass a
+        // handled one, and with no await on that path the net task never gave the executor back,
+        // so the watchdog task (main.rs, the IWDG's only feeder) never ran and the MCU reset 2 s
+        // into the stream (emu's 0142 runs, ek42 on 438ef563 and 5a33f2a7). The round costs the
+        // other tasks' own short steps (the watchdog's is the safe-state check).
+        embassy_futures::yield_now().await;
         let pass_start = Instant::now();
         // A CH394 reset in the last pass, from any path: the session ends first (fw-m4 on 0132).
         chip_reset_link_down(p2, &mut last_link);
@@ -1804,6 +1811,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 server.stats.rx_lost = p2.rx_lost();
                 server.stats.rx_late = crate::rx::late_services() as u64;
                 server.stats.drdy_gap_max_us = crate::rx::gap_max_us() as u64;
+                server.stats.wdg_gap_max_ms = crate::update::watchdog_gap_max_ms() as u64;
                 server.stats.trip_count = p2.regs.trip_count as u64;
                 // B11.6a: stale, resynchronised and released High Priority packets (Table M-6); each
                 // resynchronisation is logged (A1.7).

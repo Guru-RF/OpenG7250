@@ -1714,6 +1714,7 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.hp_gap_max_us = u64::MAX;
     s.stats.console_dropped = u64::MAX;
     s.stats.drdy_gap_max_us = u64::MAX;
+    s.stats.wdg_gap_max_ms = u64::MAX;
     s.stats.steps = [u64::MAX; g7250_radio::mgmt::STEPS];
     s.stats.wakes_per_s = [u64::MAX; 5];
     s.stats.busy_us_per_s = [u64::MAX; 5];

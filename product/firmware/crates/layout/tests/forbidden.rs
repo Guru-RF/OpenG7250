@@ -1026,7 +1026,7 @@ fn the_trial_limit_and_the_abandonment_come_before_the_management_read_b2_3_ad()
     let all = board_code("app/src/net.rs");
     let run = fn_body(&all, "pubasyncfnrun(");
     // The pass: the loop block that starts with pass_start, to its closing brace.
-    let pass = block_at(run, run.find("loop{letpass_start=Instant::now();").expect("the pass loop"));
+    let pass = block_at(run, run.find("loop{embassy_futures::yield_now().await;letpass_start=Instant::now();").expect("the pass loop"));
     let limit = pass.find("crate::trial_limit();").expect("the trial limit in the pass");
     let abandon = pass.find("mgmt.update.stager.abandoned(").expect("the abandonment in the pass");
     let read = pass.find("ifletOk(Some(d))=chip.udp_recv(SOCK_MGMT,&mutmrx){").expect("the management read in the pass");
@@ -1067,7 +1067,7 @@ fn socket_0_is_closed_only_by_the_probe_and_close_all_b3_1_a() {
     let run = fn_body(&net, "pubasyncfnrun(");
     let opens: Vec<usize> = run.match_indices(OPEN).map(|(i, _)| i).collect();
     assert_eq!(opens.len(), 4, "four in run");
-    let pass = run.find("loop{letpass_start=Instant::now();").expect("the pass loop");
+    let pass = run.find("loop{embassy_futures::yield_now().await;letpass_start=Instant::now();").expect("the pass loop");
     assert!(opens[0] < pass, "the first at bring-up, before the pass loop");
     for w in opens.windows(2) {
         assert!(run[w[0]..w[1]].contains("close_all(&mutchip).await;"), "every later P2::open after a close_all since the previous one");
@@ -2704,4 +2704,24 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}").expect("1027 again after each");
     assert!(first < duc && duc < recv && recv < act && act < again);
     assert!(net.matches("read_hp(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps)").count() >= 9, "the check points");
+}
+
+/// The MCU watchdog's feeder must run under any network load (emu's 0142 runs, ek42: a DUC I&Q
+/// stream made every net pass a handled one, the path back to the pass start had no await, the
+/// watchdog task never ran and the IWDG reset the MCU 2 s in). The net loop's pass starts with an
+/// executor round, so every path back to it yields; the watchdog task (main.rs) refreshes the
+/// IWDG and notes the refresh for GET_STATS wdg_gap_max_ms. The board loop is not host-tested, so
+/// the text is checked here.
+#[test]
+fn every_net_pass_starts_with_an_executor_round_so_the_watchdog_task_runs_emu_0142() {
+    let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
+    let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+    let at = lines.iter().position(|l| *l == "let pass_start = Instant::now();").expect("the pass start");
+    assert_eq!(lines[at - 1], "embassy_futures::yield_now().await;", "the pass starts with an executor round");
+    assert_eq!(lines[at - 2], "loop {", "right at the top of the loop, before anything of the pass");
+    assert!(net.contains("server.stats.wdg_gap_max_ms = crate::update::watchdog_gap_max_ms() as u64;"));
+    let main = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
+    let pet = main.find("        wd.pet();\n        update::watchdog_petted(Instant::now().as_millis());").expect("the refresh, then its note");
+    assert!(main[..pet].contains("async fn watchdog("), "in the watchdog task");
+    assert_eq!(main.matches("update::watchdog_petted(").count(), 1, "noted by the watchdog task only");
 }
