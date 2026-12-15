@@ -218,19 +218,58 @@ fn hp_may_read(chip: &mut Chip, p2: &mut crate::p2::P2) -> bool {
 /// 1029 as often (B10.7 "DUC I&Q bursts", 0141: 1029 read at least every 2 ms, keyed or not;
 /// a management request's handling alone could otherwise leave it unread for longer).
 fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
+    read_hp_drained(chip, p2, rx, hp_rx, steps).0
+}
+
+/// [`read_hp`], and whether it ended on a check that found 1029 empty (not on its two-datagram
+/// cap or an error): 1027 was checked right before that check, so both sockets were just found
+/// empty, whatever the check read before. The DDC0 slot runs only after such a check (0054
+/// item 2, 0141 item 2; ddc::DDC0_PER_SLOT). A check that read DUC I&Q and then found 1029 empty
+/// leaves the slot the same stretch as one that read nothing: under a DUC I&Q stream the latter
+/// hardly ever comes, and DDC0 starved (emu's 0142 runs, ek45 on 8f62d9e2: 895 of about 5800
+/// packets at 48 kS/s).
+fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> (bool, bool) {
     let mut any = read_1027(chip, p2, rx, hp_rx, steps);
     for _ in 0..HP_DUC_PER_PASS {
         // Keyed: the 1 ms status packet first, as before every entry of the pass (B9.4).
         p2.status_keyed(chip);
         let t = Instant::now();
-        let Ok(Some(d)) = chip.udp_recv(crate::p2::S1029, rx) else { break };
+        let want = duc_want(p2, rx.len());
+        let d = match chip.udp_recv(crate::p2::S1029, &mut rx[..want]) {
+            Ok(Some(d)) => d,
+            Ok(None) => return (any, true),
+            Err(_) => break,
+        };
+        let d = duc_whole(rx, want, d);
         // DUC I&Q (B10.7): the FIFO, or discarded whole and counted.
         p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], Instant::now().as_millis());
         step(steps, 5, t);
         any = true;
         any |= read_1027(chip, p2, rx, hp_rx, steps);
     }
-    any
+    (any, false)
+}
+
+/// The bytes of a 1029 datagram read over SPI: the whole datagram while the FIFO may take one
+/// (P2::duc_takes_iq), else its sequence number alone (session::DUC_DISCARD_BYTES), for the gap
+/// counter (B11.6); P2::duc_iq then discards every datagram, whatever its source, and the chip
+/// moves past the rest as for 1027 (0054). About 70 µs instead of 790 for each: unkeyed, a host's
+/// DUC I&Q at 192 kS/s took 65 % of the SPI and starved DDC0 (emu's 0142 runs, ek45 on
+/// 8f62d9e2: every packet duc_not_tx).
+fn duc_want(p2: &crate::p2::P2, all: usize) -> usize {
+    if p2.duc_takes_iq() { all } else { g7250_radio::session::DUC_DISCARD_BYTES.min(all) }
+}
+
+/// A 1029 datagram read in part ([`duc_want`]) keeps its length: the rest of the buffer up to it
+/// is zeroed, as for 1027, so P2::duc_iq's length check (B11.3) sees the datagram's own length.
+fn duc_whole(rx: &mut [u8], want: usize, mut d: g7250_ch394::Datagram) -> g7250_ch394::Datagram {
+    if d.truncated > 0 && want < rx.len() {
+        let full = (d.len + d.truncated).min(rx.len());
+        rx[d.len..full].fill(0);
+        d.truncated -= full - d.len;
+        d.len = full;
+    }
+    d
 }
 
 /// The High Priority socket emptied (two datagrams at most, what its 4 KiB holds).
@@ -1400,11 +1439,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         chip_reset_link_down(p2, &mut last_link);
         p2.tick(&mut chip, Instant::now().as_millis());
         step(&mut steps, 0, t);
-        // The DDC0 slot (one packet at most, ddc::DDC0_PER_SLOT) only after a check that found
-        // 1027 and 1029 empty, and a check right after it: a packet that arrives during the slot
-        // is read out within 2 ms of its arrival, its read included (0054 item 2, 0141 item 2;
-        // spec bca3978f; host model in radio tests/read_bounds.rs).
-        if !read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps) {
+        // The DDC0 slot (one packet at most, ddc::DDC0_PER_SLOT) only after a check that ended
+        // finding 1027 and 1029 empty (read_hp_drained), and a check right after it: a packet
+        // that arrives during the slot is read out within 2 ms of its arrival, its read included
+        // (0054 item 2, 0141 item 2; spec bca3978f; host model in radio tests/read_bounds.rs).
+        if read_hp_drained(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps).1 {
             p2.ddc0_slot(&mut chip);
             read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
         }
@@ -1691,6 +1730,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         let want = match sock {
                             crate::p2::S1027 => g7250_radio::session::HP_BYTES_USED,
                             crate::p2::S1025 => g7250_radio::session::DDC_BYTES_USED,
+                            // The sequence number alone while every one is discarded (duc_want).
+                            crate::p2::S1029 => duc_want(p2, rx.len()),
                             _ => rx.len(),
                         };
                         let Ok(Some(mut d)) = chip.udp_recv(sock, &mut rx[..want]) else { break };
@@ -1738,11 +1779,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 chip_reset_link_down(p2, &mut last_link);
                 p2.tick(&mut chip, Instant::now().as_millis());
                 step(&mut steps, 0, t);
-                // As at the pass's top: the DDC0 slot only after a check that found 1027 and 1029
-                // empty, and a check right after it (0054, 0141).
-                if read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps) {
-                    handled = true;
-                } else {
+                // As at the pass's top: the DDC0 slot only after a check that ended finding 1027
+                // and 1029 empty, and a check right after it (0054, 0141).
+                let (read, drained) = read_hp_drained(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                handled |= read;
+                if drained {
                     p2.ddc0_slot(&mut chip);
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 }

@@ -8,14 +8,16 @@
 //! A model of the net loop's order around the DDC0 slot (board net.rs, pinned as text by layout
 //! tests/forbidden.rs): a check (read_hp) empties 1027, then reads 1029 one datagram at a time
 //! with 1027 emptied again after each; the DDC0 slot (one packet, ddc::DDC0_PER_SLOT) runs only
-//! after a check that found both sockets empty, and a check follows it. SPI times are
+//! after a check that ended finding both sockets empty (net.rs read_hp_drained: its last look at
+//! 1029 found it empty, 1027 checked right before), whatever it read before, and a check follows
+//! it. SPI times are
 //! ddc::PACKET_SPI_US, DATAGRAM_SPI_US, HP_READ_US and CHECK_US at 16 MHz; a socket's room is
 //! freed when its read ends. The DDC0 ring always holds a packet (the worst case for the reads).
 //! Not in the emulator keying build, which reads whole High Priority packets and runs no DDC0
 //! (ddc::DDC0_PER_SLOT).
 #![cfg(not(feature = "emu-keys"))]
 
-use g7250_radio::ddc::{CHECK_US, DATAGRAM_SPI_US, HP_READ_US, PACKET_SPI_US};
+use g7250_radio::ddc::{CHECK_US, DATAGRAM_SPI_US, DUC_DISCARD_US, HP_READ_US, PACKET_SPI_US, SAMPLES};
 
 /// One socket of two datagrams: arrivals in time order, a drop when both places are taken.
 struct Socket {
@@ -42,14 +44,28 @@ impl Socket {
     }
 }
 
+/// When the DDC0 slot runs after a check.
+#[derive(Clone, Copy, PartialEq)]
+enum Gate {
+    /// The check ended finding both sockets empty (the board's rule, read_hp_drained).
+    Drained,
+    /// The check read nothing at all (the rule up to 8f62d9e2; emu's 0142 runs).
+    ReadNothing,
+    /// After every check (no rule).
+    Every,
+}
+
 struct Loop {
     t: u64,
     duc: Socket,
     hp: Socket,
-    /// The DDC0 slot only after an empty check (the board's rule); false: after every check.
-    gated: bool,
+    gate: Gate,
     /// Work of other entries between two checks in every round, µs.
     other_us: u64,
+    /// One 1029 read, µs: DATAGRAM_SPI_US whole, DUC_DISCARD_US while the FIFO takes none.
+    duc_us: u64,
+    /// DDC0 slots run.
+    slots: u32,
 }
 
 impl Loop {
@@ -69,26 +85,33 @@ impl Loop {
         }
         n > 0
     }
-    /// read_hp: 1027, then 1029 one datagram at a time with 1027 after each (two at most).
-    fn check(&mut self) -> bool {
+    /// read_hp_drained: 1027, then 1029 one datagram at a time with 1027 after each (two at
+    /// most). (Read anything, ended on a look that found 1029 empty.)
+    fn check(&mut self) -> (bool, bool) {
         let mut any = self.read_1027();
         for _ in 0..2 {
             self.work(CHECK_US);
             if self.duc.held.is_empty() {
-                break;
+                return (any, true);
             }
-            self.work(DATAGRAM_SPI_US);
+            self.work(self.duc_us);
             self.duc.held.remove(0);
             any = true;
             any |= self.read_1027();
         }
-        any
+        (any, false)
     }
     fn run(&mut self, until: u64) {
         while self.t < until {
-            let busy = self.check();
-            if !self.gated || !busy {
+            let (any, drained) = self.check();
+            let slot = match self.gate {
+                Gate::Drained => drained,
+                Gate::ReadNothing => !any,
+                Gate::Every => true,
+            };
+            if slot {
                 self.work(PACKET_SPI_US);
+                self.slots += 1;
             }
             if self.other_us > 0 {
                 self.work(self.other_us);
@@ -97,15 +120,29 @@ impl Loop {
     }
 }
 
+/// The span each run models, µs.
+const SPAN_US: u64 = 80_000;
+
 /// Drops on 1029 and 1027 over `phases` of each schedule's start.
-fn drops(duc: impl Fn(u64) -> Vec<u64>, hp: impl Fn(u64) -> Vec<u64>, phases: impl Iterator<Item = (u64, u64)> + Clone, gated: bool, other_us: u64) -> (u32, u32) {
-    let mut worst = (0, 0);
+fn drops(duc: impl Fn(u64) -> Vec<u64>, hp: impl Fn(u64) -> Vec<u64>, phases: impl Iterator<Item = (u64, u64)> + Clone, gate: Gate, other_us: u64) -> (u32, u32) {
+    let (d, h, _) = runs(duc, hp, phases, gate, other_us, DATAGRAM_SPI_US);
+    (d, h)
+}
+
+/// The worst drops on 1029 and 1027, and the fewest DDC0 slots, over `phases`.
+fn runs(duc: impl Fn(u64) -> Vec<u64>, hp: impl Fn(u64) -> Vec<u64>, phases: impl Iterator<Item = (u64, u64)> + Clone, gate: Gate, other_us: u64, duc_us: u64) -> (u32, u32, u32) {
+    let mut worst = (0, 0, u32::MAX);
     for (a, h) in phases {
-        let mut l = Loop { t: 0, duc: Socket::new(duc(a)), hp: Socket::new(hp(h)), gated, other_us };
-        l.run(80_000);
-        worst = (worst.0.max(l.duc.dropped), worst.1.max(l.hp.dropped));
+        let mut l = Loop { t: 0, duc: Socket::new(duc(a)), hp: Socket::new(hp(h)), gate, other_us, duc_us, slots: 0 };
+        l.run(SPAN_US);
+        worst = (worst.0.max(l.duc.dropped), worst.1.max(l.hp.dropped), worst.2.min(l.slots));
     }
     worst
+}
+
+/// DDC0 packets per `SPAN_US` at `rate` samples per second.
+fn packets_needed(rate: u64) -> u32 {
+    (rate * SPAN_US).div_ceil(SAMPLES as u64 * 1_000_000) as u32
 }
 
 fn every(period: u64, n: u64) -> impl Fn(u64) -> Vec<u64> {
@@ -123,30 +160,61 @@ fn phases(span: u64, step: u64) -> impl Iterator<Item = (u64, u64)> + Clone {
 #[test]
 fn ducs_1_ms_apart_lose_nothing_while_ddc0_runs_between_empty_checks_0141_t_b10_54() {
     // 0141 item 2: any sequence at least 1 ms apart, here without end, at every phase.
-    assert_eq!(drops(every(1000, 60), none, phases(1000, 7), true, 0), (0, 0));
+    assert_eq!(drops(every(1000, 60), none, phases(1000, 7), Gate::Drained, 0), (0, 0));
     // Two back to back, no third within 2.5 ms (0141 item 1).
     let pairs = |p: u64| (0..20).flat_map(|k| [p + k * 2500, p + k * 2500 + 1]).collect::<Vec<_>>();
-    assert_eq!(drops(pairs, none, phases(2500, 11), true, 0), (0, 0));
+    assert_eq!(drops(pairs, none, phases(2500, 11), Gate::Drained, 0), (0, 0));
 }
 
 #[test]
 fn high_priority_packets_1_ms_apart_lose_nothing_while_ddc0_runs_between_empty_checks_0054_t_b5_20() {
     // 0054 item 2 and T-B5-20: 20 High Priority packets 1 ms apart, and a stream without end.
-    assert_eq!(drops(none, every(1000, 20), phases(1000, 7), true, 0), (0, 0));
-    assert_eq!(drops(none, every(1000, 60), phases(1000, 7), true, 0), (0, 0));
+    assert_eq!(drops(none, every(1000, 20), phases(1000, 7), Gate::Drained, 0), (0, 0));
+    assert_eq!(drops(none, every(1000, 60), phases(1000, 7), Gate::Drained, 0), (0, 0));
 }
 
 #[test]
 fn duc_i_q_at_192_ksps_with_a_high_priority_burst_1_ms_apart_loses_nothing() {
     // DUC I&Q at 192 kS/s (one packet every 1.25 ms) and T-B5-20's burst, at all relative phases.
     let both = (0..1250).step_by(13).flat_map(|a| (0..1000).step_by(37).map(move |h| (a, h)));
-    assert_eq!(drops(every(1250, 40), every(1000, 20), both, true, 0), (0, 0));
+    assert_eq!(drops(every(1250, 40), every(1000, 20), both, Gate::Drained, 0), (0, 0));
 }
 
 #[test]
 fn without_the_empty_check_gate_a_ddc0_packet_in_every_round_loses_ducs_1_ms_apart() {
     // The rule matters: a DDC0 packet after every check, as an uncapped or ungated slot would
     // put it, leaves a 1029 packet more than 2 ms in its socket (spec bca3978f's p0, p1, p2).
-    let (duc, _) = drops(every(1000, 60), none, phases(1000, 7), false, 0);
+    let (duc, _) = drops(every(1000, 60), none, phases(1000, 7), Gate::Every, 0);
     assert!(duc > 0);
+}
+
+#[test]
+fn under_a_duc_i_q_stream_ddc0_gets_its_slots_after_checks_that_drained_both_sockets_emu_0142() {
+    // emu's 0142 runs (ek45 on 8f62d9e2): DUC I&Q at 192 kS/s (one packet every 1.25 ms) with
+    // DDC0; at 48 kS/s 895 of about 5800 DDC0 packets went. With whole reads and the rest of a
+    // pass between two checks, the old rule (a slot only after a check that read nothing) gets no
+    // slot at all; the drained rule gets slots, and no packet of 1029 is lost either way.
+    let feed = || every(1250, 64);
+    let span = || phases(1250, 13);
+    let (duc, _, old) = runs(feed(), none, span(), Gate::ReadNothing, 400, DATAGRAM_SPI_US);
+    assert_eq!((duc, old), (0, 0), "the old rule starves DDC0");
+    let (duc, _, new) = runs(feed(), none, span(), Gate::Drained, 400, DATAGRAM_SPI_US);
+    assert_eq!(duc, 0);
+    assert!(new > 0, "{new}");
+    // Unkeyed (the FIFO takes none): only the sequence number is read (net.rs duc_want). DDC0 at
+    // 48 kS/s and 96 kS/s then has its slots with room to spare, at the same rest of the pass.
+    let (duc, _, prefix) = runs(feed(), none, span(), Gate::Drained, 400, DUC_DISCARD_US);
+    assert_eq!(duc, 0);
+    assert!(prefix >= packets_needed(96_000), "{prefix} slots, {} needed", packets_needed(96_000));
+    // With little else in the pass, 192 kS/s as well.
+    let (duc, _, fast) = runs(feed(), none, span(), Gate::Drained, 200, DUC_DISCARD_US);
+    assert_eq!(duc, 0);
+    assert!(fast >= packets_needed(192_000), "{fast} slots, {} needed", packets_needed(192_000));
+}
+
+#[test]
+fn a_prefix_read_of_1029_costs_a_tenth_of_a_whole_one() {
+    // 4 bytes and the headers against 1444: about 70 µs against 790 at 16 MHz (emu's 0142: 815 µs
+    // of each 1250 µs packet period on the SPI, unkeyed).
+    assert_eq!((DUC_DISCARD_US, DATAGRAM_SPI_US), (68, 788));
 }

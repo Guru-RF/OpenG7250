@@ -1304,7 +1304,7 @@ impl P2 {
         }
         // B10.7; 0124 (a): in a measurement build the flag counts as tx bit 4 for the owner's I&Q.
         let tx_ok = g7250_radio::duc_fifo::iq_tx_ok(self.tx.record_tx_bit1(), self.tx.record_tx_bit4(), self.measurement_flag());
-        let ok = self.session.owner() == Some(from) && !self.update_in_progress && tx_ok && !self.key.duc().refused();
+        let ok = self.session.owner() == Some(from) && self.duc_takes_iq();
         if !ok {
             self.duc_iq_ignored += 1;
             if self.session.owner() != Some(from) {
@@ -1319,6 +1319,15 @@ impl P2 {
         // per-sample work runs with interrupts enabled (DRDY, B11.7).
         let power = g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));
         let _ = duc(|f| f.push_with(p, now, power));
+    }
+
+    /// Whether the FIFO may take a DUC I&Q packet from the owner now (B10.7: a session, record
+    /// `tx` bits 1 and 4, no update, no DUC-specific refusal standing). False: [`P2::duc_iq`]
+    /// discards every packet, whatever its source, and the net loop reads only its sequence number
+    /// (net.rs duc_want; emu's 0142 runs).
+    pub fn duc_takes_iq(&self) -> bool {
+        let tx_ok = g7250_radio::duc_fifo::iq_tx_ok(self.tx.record_tx_bit1(), self.tx.record_tx_bit4(), self.measurement_flag());
+        self.session.owner().is_some() && !self.update_in_progress && tx_ok && !self.key.duc().refused()
     }
 
     /// DDC0 packets skipped by B11.7's loss rule since power-on (Table M-6 rx_lost, 0130).

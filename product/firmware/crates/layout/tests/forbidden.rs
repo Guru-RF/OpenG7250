@@ -2624,8 +2624,10 @@ fn every_set_ip_store_write_starts_its_60_s_at_its_end_rounded_up_b3_9_0121_emu_
 
 /// The DDC0 slot's read bounds (0054 item 2, 0141 item 2; spec bca3978f; ddc::DDC0_PER_SLOT):
 /// P2's DDC0 pass sends one packet at most, only from ddc0_slot, which P2::tick does not call;
-/// net.rs runs the slot right after each tick only when the check before it (read_hp: 1027, and
-/// 1029 with 1027 after each) found both sockets empty, and checks again right after it; every
+/// net.rs runs the slot right after each tick only when the check before it (read_hp_drained:
+/// 1027, and 1029 with 1027 after each) ended finding both sockets empty, whatever it read before
+/// (emu's 0142 runs: a check that had to read nothing starved DDC0 under a DUC I&Q stream), and
+/// checks again right after it; every
 /// 1027 entry of the pass is such a check; the loop does not sleep while a DDC0 packet's worth
 /// waits. radio tests/read_bounds.rs models this order at the 1 ms worst cases. The board loop is
 /// not host-tested, so its order is checked here as text.
@@ -2644,8 +2646,8 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
             ticks += 1;
             let after = &lines[i + 1..i + 9];
             assert_eq!(after[0], "step(&mut steps, 0, t);");
-            let gate = ["if !read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps) {", "p2.ddc0_slot(&mut chip);", "read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);", "}"];
-            let gate_handled = ["if read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps) {", "handled = true;", "} else {", "p2.ddc0_slot(&mut chip);", "handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);", "}"];
+            let gate = ["if read_hp_drained(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps).1 {", "p2.ddc0_slot(&mut chip);", "read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);", "}"];
+            let gate_handled = ["let (read, drained) = read_hp_drained(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);", "handled |= read;", "if drained {", "p2.ddc0_slot(&mut chip);", "handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);", "}"];
             assert!(after[1..5] == gate || after[1..7] == gate_handled, "net.rs: p2.tick without the gated DDC0 slot after it: {after:?}");
         }
     }
@@ -2696,13 +2698,15 @@ fn the_cw_element_word_is_stored_only_behind_the_identity_and_only_in_the_emu_ke
 #[test]
 fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() {
     let net = board_code("app/src/net.rs");
-    let body = fn_body(&net, "fnread_hp(");
+    assert_eq!(fn_body(&net, "fnread_hp("), "{read_hp_drained(chip,p2,rx,hp_rx,steps).0}", "read_hp is read_hp_drained's check");
+    let body = fn_body(&net, "fnread_hp_drained(");
     let first = body.find("letmutany=read_1027(chip,p2,rx,hp_rx,steps);").expect("1027 first");
     let duc = body.find("for_in0..HP_DUC_PER_PASS{p2.status_keyed(chip);").expect("then 1029, status first");
-    let recv = body.find("chip.udp_recv(crate::p2::S1029,rx)").expect("the 1029 read");
+    let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,true),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
-    let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}").expect("1027 again after each");
+    let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}(any,false)").expect("1027 again after each; the cap is no drained end");
     assert!(first < duc && duc < recv && recv < act && act < again);
+    assert_eq!(body.matches("return(any,true)").count(), 1, "one drained end");
     assert!(net.matches("read_hp(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps)").count() >= 9, "the check points");
 }
 
@@ -2724,4 +2728,24 @@ fn every_net_pass_starts_with_an_executor_round_so_the_watchdog_task_runs_emu_01
     let pet = main.find("        wd.pet();\n        update::watchdog_petted(Instant::now().as_millis());").expect("the refresh, then its note");
     assert!(main[..pet].contains("async fn watchdog("), "in the watchdog task");
     assert_eq!(main.matches("update::watchdog_petted(").count(), 1, "noted by the watchdog task only");
+}
+
+/// emu's 0142 runs (ek45 on 8f62d9e2): unkeyed, a host's DUC I&Q at 192 kS/s was read whole and
+/// discarded (duc_not_tx), 65 % of the SPI. While P2::duc_takes_iq is false, P2::duc_iq discards
+/// every 1029 datagram whatever its source, so the net loop reads only its sequence number
+/// (session::DUC_DISCARD_BYTES, for the gap counter), at both of its 1029 reads; the datagram keeps
+/// its length for B11.3's check. The board is not host-tested, so the text is checked here.
+#[test]
+fn a_1029_datagram_the_fifo_cannot_take_is_read_only_to_its_sequence_number_emu_0142() {
+    let p2 = board_code("app/src/p2.rs");
+    let takes = fn_body(&p2, "pubfnduc_takes_iq(&self)->bool{");
+    assert!(takes.ends_with("self.session.owner().is_some()&&!self.update_in_progress&&tx_ok&&!self.key.duc().refused()}"), "{takes}");
+    let duc_iq = fn_body(&p2, "pubfnduc_iq(");
+    assert!(duc_iq.contains("letok=self.session.owner()==Some(from)&&self.duc_takes_iq();"), "the FIFO's own test: what duc_takes_iq refuses, no packet passes");
+    let net = board_code("app/src/net.rs");
+    assert_eq!(fn_body(&net, "fnduc_want(p2:&crate::p2::P2,all:usize)->usize{"), "{ifp2.duc_takes_iq(){all}else{g7250_radio::session::DUC_DISCARD_BYTES.min(all)}}");
+    assert!(fn_body(&net, "fnduc_whole(").contains("rx[d.len..full].fill(0);"), "the datagram keeps its length");
+    assert_eq!(net.matches("duc_want(p2,rx.len())").count(), 2, "read_hp_drained and the pass's 1029 entries");
+    assert!(net.contains("crate::p2::S1029=>duc_want(p2,rx.len()),"), "the pass's 1029 entries");
+    assert!(net.contains("ifd.truncated>0&&want<rx.len(){"), "the pass zeroes the rest as for 1027");
 }

@@ -65,6 +65,11 @@ pub const PACKET_SPI_US: u64 = ((LEN as u64 + 3) * 8 * 1_000_000).div_ceil(SPI_H
 /// with its 8-byte header and the 3-byte frame header, and the register accesses of a read
 /// (Sn_RX_RSR twice, Sn_RX_RD read and write, RECV, Sn_CR read).
 pub const DATAGRAM_SPI_US: u64 = ((crate::session::RX_BUF as u64 + 8 + 3) * 8 * 1_000_000).div_ceil(SPI_HZ) + 6 * CHIP_ACCESS_US;
+/// A DUC I&Q datagram read while the FIFO takes none, µs: its sequence number alone
+/// (session::DUC_DISCARD_BYTES) with the 8-byte and 3-byte headers, and the register accesses of
+/// a read; the chip moves past the rest (emu's 0142 runs: unkeyed, whole reads of a host's DUC
+/// I&Q at 192 kS/s took 65 % of the SPI).
+pub const DUC_DISCARD_US: u64 = ((crate::session::DUC_DISCARD_BYTES as u64 + 8 + 3) * 8 * 1_000_000).div_ceil(SPI_HZ) + 6 * CHIP_ACCESS_US;
 /// The read bound of ports 1027 (0054 item 2) and 1029 (0141 item 2), µs: with packets at least
 /// 1 ms apart and two held by the socket, each packet is out of its socket within 2 ms of its
 /// arrival, its read included (spec bca3978f).

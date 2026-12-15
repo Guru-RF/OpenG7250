@@ -345,6 +345,11 @@ pub enum P2Socket {
 
 /// The receive buffer the net loop reads a datagram into: a whole [P2] datagram.
 pub const RX_BUF: usize = 1444;
+/// Bytes of a DUC I&Q datagram (port 1029) the net loop reads while the FIFO takes none (B10.7:
+/// no session, no record `tx` bits 1 and 4, an update, or a DUC-specific refusal): the sequence
+/// number alone, for the gap counter (B11.6). The chip moves past the rest; the datagram is still
+/// discarded whole and counted (board p2.rs duc_takes_iq, net.rs duc_want).
+pub const DUC_DISCARD_BYTES: usize = 4;
 
 impl P2Socket {
     /// The most bytes one datagram of this socket costs over SPI: what the net loop reads of it.
