@@ -498,6 +498,11 @@ BENCH_TESTS = [
     ("T-EMU-IDLE", "Information for the emulator's idle analysis, not judged: with no session and no "
      "traffic, GET_STATS (all counters) before and after 60 s of radio time (time.advance), with "
      "the emulated t_us before and after and the wall time.", ["B11"], ["time.advance"]),
+    *[(f"T-EMU-BUSLOAD-{r}", f"Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session "
+       f"with DDC0 at {r} kS/s and the emulator's duc.feed at 192 kS/s on port 1029 for 60 s of radio time; GET_STATS "
+       "(busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, "
+       "gap_1027) before and after, the DDC0 sequence gaps and status byte 30 bit 0 from the packets, and bus.load's "
+       "share and spi6_busy_us.", ["B11", "0142"], ["duc.feed", "bus.load", "hw.observe"]) for r in (192, 96, 48)],
     ("T-B2-L01", "Socket buffers from the CH394 register-write log of a cold start (sock.log with writes; fw's proposal B2.3-m): "
      "both sizes of every socket are written before its first OPEN, the sizes per local port are those of Table B2-2, every "
      "size is 0, 1, 2, 4, 8 or 16 KB and each direction sums to 16 KB, and no size is written again through a session start "
@@ -690,7 +695,9 @@ TIMEOUTS: dict[str, int] = {
     # ek32: 'timeout: 30.0 s emulated'; a RESTART reached in up to 40 s, an address change and its return (up to
     # 40 s each), three sessions
     "T-B5-16": 300,
-    "T-B10-54": 120,  # the arm and the set, about 0.5 s of injected stream, the logs read
+    "T-B10-54": 120,
+    # 60 s of radio time and the set-up; the emulation runs about ten times slower with the bus timed (wall, not here)
+    "T-EMU-BUSLOAD-192": 180, "T-EMU-BUSLOAD-96": 180, "T-EMU-BUSLOAD-48": 180,  # the arm and the set, about 0.5 s of injected stream, the logs read
 }
 
 

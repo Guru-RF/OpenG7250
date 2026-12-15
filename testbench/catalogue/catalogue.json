@@ -12827,6 +12827,84 @@
    "timeout_s": 120
   },
   {
+   "id": "T-EMU-BUSLOAD-192",
+   "origin": "testbench",
+   "part": "A-B",
+   "title": "Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session with DDC0 at 192 kS/s and the emulator's duc.feed at 192 kS/s on port 1029 for 60 s of radio time; GET_STATS (busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and after, the DDC0 sequence gaps and status byte 30 bit 0 from the packets, and bus.load's share and spi6_busy_us.",
+   "reqs": [
+    "B11",
+    "0142"
+   ],
+   "needs": [
+    "duc.feed",
+    "bus.load",
+    "hw.observe"
+   ],
+   "notes": [
+    "TX frozen until the calibration set is complete (Annex P; 0035, 0036)"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [
+    "host"
+   ],
+   "tx_part": false,
+   "pending": [],
+   "timeout_s": 180
+  },
+  {
+   "id": "T-EMU-BUSLOAD-96",
+   "origin": "testbench",
+   "part": "A-B",
+   "title": "Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session with DDC0 at 96 kS/s and the emulator's duc.feed at 192 kS/s on port 1029 for 60 s of radio time; GET_STATS (busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and after, the DDC0 sequence gaps and status byte 30 bit 0 from the packets, and bus.load's share and spi6_busy_us.",
+   "reqs": [
+    "B11",
+    "0142"
+   ],
+   "needs": [
+    "duc.feed",
+    "bus.load",
+    "hw.observe"
+   ],
+   "notes": [
+    "TX frozen until the calibration set is complete (Annex P; 0035, 0036)"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [
+    "host"
+   ],
+   "tx_part": false,
+   "pending": [],
+   "timeout_s": 180
+  },
+  {
+   "id": "T-EMU-BUSLOAD-48",
+   "origin": "testbench",
+   "part": "A-B",
+   "title": "Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session with DDC0 at 48 kS/s and the emulator's duc.feed at 192 kS/s on port 1029 for 60 s of radio time; GET_STATS (busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and after, the DDC0 sequence gaps and status byte 30 bit 0 from the packets, and bus.load's share and spi6_busy_us.",
+   "reqs": [
+    "B11",
+    "0142"
+   ],
+   "needs": [
+    "duc.feed",
+    "bus.load",
+    "hw.observe"
+   ],
+   "notes": [
+    "TX frozen until the calibration set is complete (Annex P; 0035, 0036)"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [
+    "host"
+   ],
+   "tx_part": false,
+   "pending": [],
+   "timeout_s": 180
+  },
+  {
    "id": "T-B2-L01",
    "origin": "testbench",
    "part": "A-B",
