@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.9a item 6: the samples "fed to the DUC" (0022 §88 item 1, "after the drive scaling") are
+  the samples as the DUC gets them, after a scaling of the samples where the drive acts that way,
+  as received where it acts by DAC channel 1 alone; the drive level never makes a sample zero
+  (fw-m3) (2026-12-15).
 - Annex P "Emulator keying build" (0129): the build MAY write each CW element's start and end to
   an emulator-only observation word behind the key path's identity check, never with the identity
   absent and never to the DUC; runs on it are emulator evidence for the keyer rows' element

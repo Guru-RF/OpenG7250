@@ -2138,6 +2138,10 @@ relay of A3.9.
    this check alone, "keyed" means RF commanded:
    - **PTT with DUC I&Q.** RF is commanded by the samples fed to the DUC (A3.4c: the host's
      DUC I&Q at the drive in force, and the zero samples fed during an underflow, B10.5).
+     "Fed to the DUC" is the samples as the DUC gets them: where the drive acts by scaling the
+     samples, after that scaling; where it acts by DAC channel 1 alone, the samples as received
+     (0086; B10.8). The drive level itself never makes a sample zero: a non-zero sample at drive
+     0 commands RF, as P-PWR-1 does not show that drive 0 gives no RF (HIS-12).
      Inside the PTT transmission RF is commanded from the PTT key (B10.5b) up to the last
      sample with I or Q non-zero, and ends there; the check runs from `t_blank` after that
      sample (or after the PTT key if no non-zero sample has been fed yet) until the next
