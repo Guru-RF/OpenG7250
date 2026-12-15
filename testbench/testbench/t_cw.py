@@ -376,9 +376,11 @@ def t_b10_43(ctx):
             n0 = max([e[0] for e in read_log(c)], default=-1)
             cw.duc(IAMBIC, 70)  # exactly one DUC-specific packet with S = 70
             cw.speed = 70
+            # the clamp's line read before the elements (fw-m3, 15 Dec: on emu-keys each unkey logs 8 step lines in a
+            # 64-entry READ_LOG window, so a line is read soon after it is made)
+            texts = [e[2] for e in read_log(c, n0 + 1)]
             repeated(ctx, cw, "S 70 used as 60, dot held", DOT, 190, dash=False)
             after = stats(c) or {}
-            texts = [e[2] for e in read_log(c, n0 + 1)]
         ctx.eq("GET_STATS cw_speed_clamped +1 for one packet with S 70 (item 1)",
                after.get("cw_speed_clamped", 0) - before.get("cw_speed_clamped", 0), 1)
         ctx.check("log: 'CW speed 70 used as 60' (item 1)", any("CW speed 70 used as 60" in t for t in texts),

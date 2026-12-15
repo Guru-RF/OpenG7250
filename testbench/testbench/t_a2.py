@@ -815,6 +815,16 @@ def log_floor(unlocked: bool) -> int:
     return 1 if unlocked else 0
 
 
+LOG_EVERY_TURNS = 4  # T-A2-09: the log read every 4 turns (4 arm drops, about 32 step lines on emu-keys: inside 64)
+
+
+def read_into(c, seen: dict, n0: int):
+    """The log entries after the baseline n0 and after the last one seen, added to seen by sequence."""
+    from .mgmt import read_log
+    for e in read_log(c, max([n0, *seen]) + 1):
+        seen[e[0]] = e
+
+
 def takeover_lines(by_seq: list, whole: list, up0: float | None, up1: float | None) -> tuple[list[str], str]:
     """The takeover entries of the run: those READ_LOG gave from the baseline sequence on, together with those of the
     whole log whose uptime lies in the run (up0 to up1, s of uptime, from IDENTIFY), each entry once (by sequence).
@@ -856,19 +866,25 @@ def t_a2_09(ctx):
             t0 = (stats(c) or {}).get("takeovers")
             up0 = uptime(c)
         hosts, arms, dropped = (b, a), [], []
-        r0 = clock.now()
-        for i in range(PING_PONG_TURNS):
-            h, other = hosts[i % 2], hosts[(i + 1) % 2]
-            w = time.monotonic()
-            got, st = pp_turn(ctx, h)
-            if i:  # the turn before was the other host's: its arm dropped by this takeover?
-                dropped.append(bool(takeover_notices(other.recv(0.01))))
-            arms.append(st)
-            time.sleep(max(0.0, TURN_S - (time.monotonic() - w)))
-        last = hosts[(PING_PONG_TURNS - 1) % 2]
-        final, _ = pp_turn(ctx, hosts[PING_PONG_TURNS % 2])  # one more turn drops the last arm
-        dropped.append(bool(takeover_notices(last.recv(0.05))))
-        took = clock.now() - r0
+        seen = {}  # the log read during the turns, by sequence (fw-m3, 15 Dec: on emu-keys 8 step lines per unkey
+        # share a 64-entry READ_LOG window, so the takeover entries are read soon after they are made)
+        with Mgmt(ctx.net) as lc:
+            r0 = clock.now()
+            for i in range(PING_PONG_TURNS):
+                h, other = hosts[i % 2], hosts[(i + 1) % 2]
+                w = time.monotonic()
+                got, st = pp_turn(ctx, h)
+                if i:  # the turn before was the other host's: its arm dropped by this takeover?
+                    dropped.append(bool(takeover_notices(other.recv(0.01))))
+                arms.append(st)
+                if i % LOG_EVERY_TURNS == LOG_EVERY_TURNS - 1:
+                    read_into(lc, seen, n0)
+                time.sleep(max(0.0, TURN_S - (time.monotonic() - w)))
+            last = hosts[(PING_PONG_TURNS - 1) % 2]
+            final, _ = pp_turn(ctx, hosts[PING_PONG_TURNS % 2])  # one more turn drops the last arm
+            dropped.append(bool(takeover_notices(last.recv(0.05))))
+            took = clock.now() - r0
+            read_into(lc, seen, n0)
         for h in hosts:
             h.stop(settle=0)
     with Mgmt(ctx.net) as c:
@@ -877,7 +893,7 @@ def t_a2_09(ctx):
         stall = getattr(c, "log_stall", "")
         up1 = uptime(c)
         whole = read_log(c, 0) if up0 is not None and up1 is not None else []
-    lines, how = takeover_lines(by_seq, whole, up0, up1)
+    lines, how = takeover_lines(by_seq + list(seen.values()), whole, up0, up1)
     if how:
         ctx.notes.append(f"T-A2-09's log read: {how}" + (f"; {stall}" if stall else ""))
     turns = PING_PONG_TURNS + 1

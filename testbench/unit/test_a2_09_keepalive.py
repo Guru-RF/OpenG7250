@@ -85,5 +85,38 @@ class TakeoverLines(unittest.TestCase):
         self.assertEqual(takeover_lines(es, [], None, None), ([self.E], ""))
 
 
+class LogDuringTurns(unittest.TestCase):
+    """fw-m3, 15 Dec: on emu-keys each unkey logs 8 step lines in a 64-entry READ_LOG window; T-A2-09's 41 arm drops
+    would push its takeover entries out before a read at the end. The log is read every LOG_EVERY_TURNS turns."""
+
+    def test_read_into_goes_on_from_the_last_seen(self):
+        from unittest import mock
+        from testbench import t_a2, mgmt
+        asked = []
+        ring = [(n, n * 10, "TEST emu-keys step: rf-off" if n % 3 else "p2: takeover: x") for n in range(100)]
+
+        def read_log(c, first=0, complete=False):
+            asked.append(first)
+            return [e for e in ring[-64:] if e[0] >= first]
+        seen = {}
+        with mock.patch.object(mgmt, "read_log", read_log):
+            t_a2.read_into(None, seen, 40)
+            t_a2.read_into(None, seen, 40)
+        self.assertEqual(asked, [41, 100])
+        self.assertEqual(min(seen), 41)
+
+    def test_the_window_holds_a_reads_worth(self):
+        from testbench import t_a2
+        self.assertLessEqual(t_a2.LOG_EVERY_TURNS * 8, 64 - 8, "four drops' step lines and a margin inside 64")
+
+    def test_read_during_the_turns(self):
+        import inspect
+        from testbench import t_a2
+        src = inspect.getsource(t_a2.t_a2_09)
+        loop = src[src.index("for i in range(PING_PONG_TURNS)"):src.index("last = hosts[")]
+        self.assertIn("read_into(lc, seen, n0)", loop)
+        self.assertIn("by_seq + list(seen.values())", src)
+
+
 if __name__ == "__main__":
     unittest.main()

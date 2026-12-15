@@ -84,5 +84,14 @@ class Play(unittest.TestCase):
         self.assertTrue(h.sent)
 
 
+class B10_43LogFirst(unittest.TestCase):
+    def test_the_clamp_line_read_before_the_elements(self):
+        """fw-m3, 15 Dec: 8 step lines per unkey in a 64-entry window on emu-keys: read the line before keying."""
+        import inspect
+        src = inspect.getsource(C.t_b10_43)
+        self.assertLess(src.index("texts = [e[2] for e in read_log(c, n0 + 1)]"),
+                        src.index('repeated(ctx, cw, "S 70 used as 60'))
+
+
 if __name__ == "__main__":
     unittest.main()
