@@ -1398,7 +1398,9 @@ def t_b5_20(ctx):
     (0055): no management write, store compaction or update in progress; the test sends none.
     Where the runner offers net.inject and time.wait (v1.7) the bursts are placed and the waits
     counted in emulated time, exactly; else the host paces them, stretched by 1 / time_scale.
-    Loss: GET_STATS hp_rx (0058) rises by the number sent, and no net.log "dropped" entry."""
+    Loss: GET_STATS hp_rx (0058) rises by the number sent, and no net.log "dropped" entry.
+    0142 (spec 750e4817): with no DUC I&Q stream (beside one: T-B5-25); checked before the bursts: GET_STATS gap_1029
+    and duc_not_tx flat over the first 0.3 s of the session; bus.load's share reported where offered."""
     fx = ctx.endpoint.get("fixtures", [])
     inject = "net.inject" in fx and "time.wait" in fx
     ts = 1.0 if inject else time_scale(ctx)
@@ -1488,12 +1490,21 @@ def t_b5_20(ctx):
                   (f"{len(drops)} dropped, first {drops[0]}" if drops else "none dropped") + f" {b.tag()}")
 
     pair = [0, WIRE_US]
+    load = "bus.load" in fx
     with Host(ctx.net) as h, Host(ctx.net) as obs:
+        h.feed_iq = h.ask_iq = False  # no DUC I&Q stream from the bench (0142)
         h.start()
+        quiet0 = stats(mg) or {}
         e = Elapsed(W(0.3))  # host and radio time (the host-clock audit, 2 Dec)
         while e.more():
             h.keepalive()
             h.recv(min(W(0.05), e.left()))
+        quiet1 = stats(mg) or {}
+        flat = {k: (quiet0.get(k), quiet1.get(k)) for k in ("gap_1029", "duc_not_tx")}
+        ctx.check("no DUC I&Q stream to port 1029 before the bursts: GET_STATS gap_1029 and duc_not_tx flat (0142)",
+                  all(a == b for a, b in flat.values()), ", ".join(f"{k} {a} -> {b}" for k, (a, b) in flat.items()))
+        if load:
+            ctx.fixture("bus.load", action="start")
         wait(0.005)  # no packet within 2 ms before the pair either
         # running, run = 1 then run = 0 back to back: the session ends
         b1 = Burst("pair-1 run1-run0")
@@ -1544,7 +1555,10 @@ def t_b5_20(ctx):
         ctx.check(f"20 packets 1 ms apart: the stop inside them was processed (status sequence restarted, B2.7) [burst {b4.name}]",
                   bool(after) and bool(before) and restarted(before[-1], after),
                   f"status sequence before {before[-3:]}, after {after[:3]} {b4.tag()}")
+        bl = ctx.fixture("bus.load", action="read") if load else None
         h.stop()
+    ctx.check("information (not judged): bus.load over the bursts (window_us, net_bus_busy_us, share)", True,
+              f"{bl.get('window_us')}, {bl.get('net_bus_busy_us')}, {bl.get('share')}" if bl else "no bus.load")
     # information, not judged (the spec sets no figure)
     with mg as c:
         st = stats(c)
