@@ -78,5 +78,136 @@ class Waiting(unittest.TestCase):
         self.assertIn("pending:P-RF-1", str(e.exception))
 
 
+class FakeWatch:
+    """DDC0 at `rate` in radio time: numbers advance every period; while keyed and paused none is sent; `lost`
+    (start, end) drops the numbers in that time span; `every` sends one packet in `every` (an image that sends too
+    few, the numbers still stepping by 1); a status packet every 10 ms."""
+
+    def __init__(self, rate, paused, lost=None, every=1, stop_at=None):
+        self.p, self.paused, self.lost, self.every, self.stop_at = Z.period_s(rate), paused, lost, every, stop_at
+        self.t, self.next, self.seq, self.n, self.keyed = 0.0, 0.0, 100, 0, False
+        self.ddc0, self.status, self.start, self.st_next = [], [], None, 0.0
+
+    def run(self, seconds):
+        if self.start is None:
+            self.start = self.t
+        end = self.t + seconds
+        while self.next <= end:
+            t = self.next
+            if not (self.keyed and self.paused) and not (self.lost and self.lost[0] <= t < self.lost[1]) \
+                    and not (self.stop_at is not None and t >= self.stop_at):
+                if self.n % self.every == 0:
+                    self.ddc0.append((t, self.seq))
+                self.n += 1
+            self.seq += 1
+            self.next += self.p
+        while self.st_next <= end:
+            self.status.append((self.st_next, 0))
+            self.st_next += 0.01
+        self.t = end
+
+    def now(self):
+        return self.t
+
+
+class KeyedCase(unittest.TestCase):
+    """openg7250, 15 Dec (emu's proving run of T-B10-55): DDC0 loss judged over the whole session outside the pause,
+    and at least rate / 238 packets per second less a tolerance; port 1027's 2 ms keyed."""
+
+    def go(self, rate=192, paused=True, **kw):
+        c = ctx()
+        w = FakeWatch(rate, paused, **kw)
+        n = iter(range(0, 10_000, 3))
+        stats = lambda c_: {"rx_lost": 0, "rx_late": 0, "gap_1029": 0, "hp_rx": next(n)}
+        ka = mock.MagicMock()
+        ka.__enter__.return_value = ka
+        feed = mock.MagicMock()
+        feed.__enter__.return_value = feed
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+
+        def key(o, h_, on):
+            w.keyed = on
+        thirds = []
+        with mock.patch.object(Z, "Host", lambda net: h), mock.patch.object(Z, "owner", lambda *a, **k: mock.MagicMock()), \
+                mock.patch.object(Z, "Watch", lambda c_, h_: w), mock.patch.object(Z, "RadioKeepalive", lambda c_, h_: ka), \
+                mock.patch.object(Z, "key", key), mock.patch.object(Z, "stats_now", stats), \
+                mock.patch.object(Z, "ddc0_reason", lambda h_: Z.REASON_PAUSE if w.keyed and paused else 0), \
+                mock.patch.object(Z, "third_after_2ms", lambda *a: thirds.append(a[-1])), \
+                mock.patch("testbench.t_m3_caps.iq_feed", lambda *a, **k: feed), \
+                mock.patch("testbench.t_m3_caps.wait_keyed", lambda *a: True):
+            Z.keyed_case(c, rate, paused)
+        self.thirds = thirds
+        return {k["name"].split(" [")[0]: k["ok"] for k in c.checks if not k["name"].startswith("information")}
+
+    def test_the_pause_passes(self):
+        r = self.go()
+        self.assertTrue(all(r.values()), r)
+        self.assertIn("before the key, DDC0 without loss (no skip, at the rate)", r)
+        self.assertIn("after the resume, DDC0 without loss (no skip, at the rate)", r)
+        self.assertEqual(self.thirds, ["[DDC0 192 ksps]"])
+
+    def test_numbers_lost_before_the_key_fail(self):
+        r = self.go(lost=(0.2, 0.25))
+        self.assertFalse(r["before the key, DDC0 without loss (no skip, at the rate)"], r)
+
+    def test_too_few_packets_before_the_key_fail_without_a_skip(self):
+        # the numbers step by 1 but only one packet in three comes (an image that sends too few)
+        r = self.go(every=3)
+        self.assertFalse(r["before the key, DDC0 without loss (no skip, at the rate)"], r)
+
+    def test_no_resume_fails(self):
+        r = self.go(stop_at=0.55)
+        self.assertFalse(r["DDC0 resumes after the unkey"], r)
+
+    def test_48_runs_on_at_the_rate(self):
+        r = self.go(rate=48, paused=False)
+        self.assertTrue(all(r.values()), r)
+        self.assertIn("DDC0 without loss over the session (no skip, at the rate)", r)
+
+    def test_48_a_single_packet_fails(self):
+        # emu's proving run: 'without a skip' passed on a single packet
+        r = self.go(rate=48, paused=False, stop_at=0.001)
+        self.assertFalse(r["DDC0 without loss over the session (no skip, at the rate)"], r)
+        self.assertFalse(r["while keyed, DDC0 runs at the rate (not paused: rate 48 up to ddc0_keyed_max)"], r)
+
+    def test_count_floor(self):
+        self.assertEqual(Z.count_floor(0.5, 192), 282)  # 403 expected
+        self.assertEqual(Z.count_floor(1.9, 48), 324)  # 383 expected
+        self.assertEqual(Z.count_floor(0.01, 192), 1)
+
+
+class ThirdAfter2ms(unittest.TestCase):
+    """Port 1027's 2 ms: a pair back to back and a third 2 ms later, hp_rx +3, placed with net.inject."""
+
+    def go(self, fixtures, hp, kind="emulator"):
+        c = ctx(fixtures, kind)
+        calls, it = [], iter(hp)
+        ka = mock.MagicMock()
+        h = mock.MagicMock()
+        h.port = 50000
+        with mock.patch.object(c, "fixture", lambda op, **a: calls.append((op, a)) or {}), \
+                mock.patch.object(Z, "stats_now", lambda c_: {"hp_rx": next(it)}):
+            Z.third_after_2ms(c, mock.MagicMock(hp={}), h, ka, "[t]")
+        return c, calls, ka
+
+    def test_injected_and_judged(self):
+        c, calls, ka = self.go(["net.inject", "time.wait"], [10, 13])
+        inj = next(a for op, a in calls if op == "net.inject")
+        self.assertEqual(inj["at_us"], [0, Z.WIRE_US, Z.WIRE_US + 2000])
+        self.assertEqual(inj["to_port"], 1027)
+        self.assertEqual([k["ok"] for k in c.checks], [True])
+        ka.quiet.assert_called_once()
+
+    def test_one_lost_fails(self):
+        c, _, _ = self.go(["net.inject", "time.wait"], [10, 12])
+        self.assertEqual([k["ok"] for k in c.checks], [False])
+
+    def test_an_emulator_without_inject_reports(self):
+        c, calls, _ = self.go([], [])
+        self.assertTrue(c.checks[0]["name"].startswith("information (not judged)"))
+        self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

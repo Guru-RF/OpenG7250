@@ -32,6 +32,24 @@ def period_s(rate: int) -> float:
     return 238 / (rate * 1000)
 
 
+COUNT_SHARE = 0.1  # the packet-count floor's tolerance: 10 % of the expected count ...
+COUNT_SLACK_S = 0.1  # ... plus 100 ms of packets (the receive loop's 50 ms steps and the GET_STATS reads)
+
+
+def count_floor(seconds: float, rate: int) -> int:
+    """The fewest DDC0 packets that pass for `seconds` of radio time at `rate` (rate / 238 per second, less the
+    tolerance; openg7250, 15 Dec: a check passed on a single packet)."""
+    return max(1, int((seconds * (1 - COUNT_SHARE) - COUNT_SLACK_S) / period_s(rate)))
+
+
+def run_ok(ctx, label: str, seqs: list[int], seconds: float, rate: int) -> bool:
+    """DDC0 over a window of `seconds` of radio time: no skip and at least count_floor packets."""
+    sk, lo = skips(seqs), count_floor(seconds, rate)
+    return ctx.check(label, len(seqs) >= lo and not sk,
+                     f"{len(seqs)} packets in {seconds:.3f} s (at least {lo}: {rate} ksps / 238 less "
+                     f"{COUNT_SHARE:.0%} and {COUNT_SLACK_S * 1e3:.0f} ms); steps other than 1: {sk[:5]}")
+
+
 class RadioKeepalive:
     """While the block runs, the owner's High Priority keepalive (run = 1 with h.hp_kw, the state it last set) every
     HP_EVERY_S of radio time, from a thread: a loop that waits on a slow emulator does not let the watchdog end the
@@ -39,6 +57,7 @@ class RadioKeepalive:
 
     def __init__(self, ctx, h: Host):
         self.h, self.clock, self.stop_ev = h, RadioClock(ctx), threading.Event()
+        self.lock = threading.Lock()  # held while a burst is counted (quiet): no keepalive in it
         self.t = threading.Thread(target=self.run, daemon=True)
 
     def run(self):
@@ -46,12 +65,17 @@ class RadioKeepalive:
         while not self.stop_ev.is_set():
             now = self.clock.now()
             if last is None or now - last >= HP_EVERY_S:
-                try:
-                    self.h.send(PORT_HP, high_priority(run=True, **getattr(self.h, "hp_kw", {})))
-                except OSError:
-                    return
-                last = now
+                with self.lock:
+                    try:
+                        self.h.send(PORT_HP, high_priority(run=True, **getattr(self.h, "hp_kw", {})))
+                    except OSError:
+                        return
+                last = self.clock.now()
             self.stop_ev.wait(0.02)
+
+    def quiet(self):
+        """No keepalive while the block runs (a burst counted by hp_rx)."""
+        return self.lock
 
     def __enter__(self):
         self.t.start()
@@ -67,10 +91,12 @@ class Watch:
     """DDC0 packets (radio time, sequence) and status packets (radio time, byte 30) as received."""
 
     def __init__(self, ctx, h: Host):
-        self.h, self.clock, self.ddc0, self.status = h, RadioClock(ctx), [], []
+        self.h, self.clock, self.ddc0, self.status, self.start = h, RadioClock(ctx), [], [], None
 
     def run(self, seconds: float):
         t0, w0 = self.clock.now(), time.monotonic()
+        if self.start is None:
+            self.start = t0
         while self.clock.now() - t0 < seconds and time.monotonic() - w0 < seconds * WALL_PER_RADIO + 30:
             got = self.h.recv(0.05)
             now = self.clock.now()
@@ -164,6 +190,44 @@ def keyed_record(ctx) -> tuple[int, int]:
     return rec.get(0x0C, 0) & 1, rec.get(KEYED_MAX, 0) or 0
 
 
+THIRD_AFTER_US = 2_000  # B2.3 firmware note: each packet read out of port 1027 within 2 ms of its arrival
+
+
+def third_after_2ms(ctx, o, h: Host, ka: RadioKeepalive, tag: str) -> None:
+    """Port 1027's 2 ms (B2.3 "High Priority bursts", the firmware note; 0142: item 1 holds beside a DUC stream): two
+    High Priority packets back to back and a third 2 ms after the second's arrival. The first is out of port 1027 by
+    then, so the third fits: hp_rx rises by 3. No keepalive in the burst. Judged where the packets are placed in radio
+    time (net.inject with time.wait) or where host time is radio time (not an emulator); elsewhere reported."""
+    fx = ctx.endpoint.get("fixtures", [])
+    inject = "net.inject" in fx and "time.wait" in fx
+    name = (f"port 1027 read within 2 ms: a pair back to back and a third {THIRD_AFTER_US // 1000} ms later, "
+            f"hp_rx +3 {tag}")
+    if not inject and ctx.kind == "emulator":
+        ctx.check(f"information (not judged): {name}", True,
+                  "not placed: no net.inject with time.wait on this endpoint, and host pacing is not radio time")
+        return
+    offsets = [0, WIRE_US, WIRE_US + THIRD_AFTER_US]
+    pkt = high_priority(run=True, **o.hp)
+    with ka.quiet():
+        time.sleep(0.005)
+        a = stats_now(ctx)
+        if inject:
+            ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP, at_us=offsets,
+                        payloads=[pkt.hex()] * len(offsets))
+            ctx.fixture("time.wait", _timeout=60, us=max(offsets) + 5_000)
+        else:
+            t0 = time.perf_counter()
+            for off in offsets:
+                while time.perf_counter() - t0 < off / 1e6:
+                    pass
+                h.s.sendto(pkt, ctx.net.dest(PORT_HP))
+            time.sleep(0.01)
+        z = stats_now(ctx)
+    d = delta(a, z, "hp_rx")
+    ctx.check(name, d == 3, f"hp_rx {'not read' if d is None else '+' + str(d)}"
+              f" ({'net.inject' if inject else 'host-paced'})")
+
+
 def keyed_case(ctx, rate: int, paused: bool):
     """DDC0 at `rate` and the owner's DUC I&Q at 192 ksps; 0.5 s unkeyed, KEYED_S keyed, 0.5 s after the unkey.
     `paused`: the rate is above ddc0_keyed_max, so DDC0 pauses while keyed (item 1); else it runs on."""
@@ -172,7 +236,7 @@ def keyed_case(ctx, rate: int, paused: bool):
     with Host(ctx.net) as h:
         o = owner(ctx, h, rate, arm=True)
         w = Watch(ctx, h)
-        with iq_feed(ctx, h, FEED_AMP) as feed, RadioKeepalive(ctx, h):
+        with iq_feed(ctx, h, FEED_AMP) as feed, RadioKeepalive(ctx, h) as ka:
             bus_load_start(ctx)
             w.run(0.5)
             s0 = stats_now(ctx)
@@ -184,12 +248,14 @@ def keyed_case(ctx, rate: int, paused: bool):
             sk0 = stats_now(ctx)
             w.run(SETTLE_S)
             reason = ddc0_reason(h)
+            third_after_2ms(ctx, o, h, ka, tag)
             w.run(max(0.0, KEYED_S - (w.now() - t_key)))
             sk1 = stats_now(ctx)
             ddc_low = ddc0_reason(h)
             t_unkey = w.now()
             key(o, h, False)
             w.run(0.5)
+            t_end = w.now()
             s1 = stats_now(ctx)
             bus_load_info(ctx, f"over the run {tag}")
         ctx.check(f"information (not judged): the DUC feed {tag}", True, f"{getattr(feed, 'result', None)}")
@@ -205,6 +271,17 @@ def keyed_case(ctx, rate: int, paused: bool):
         ctx.check(f"at the unkey DDC0 resumes with its sequence numbers skipped, and nowhere else {tag}",
                   len(sk) == 1 and len(big) == 1 and w.ddc0[big[0][0]][0] >= t_unkey,
                   f"steps other than 1: {sk[:5]} (index, step) of {len(seqs)} packets")
+        # loss over the whole session outside the planned pause (openg7250, 15 Dec: numbers lost before any key
+        # were not judged): before the key and after the resume, each without a skip and at the rate
+        r = next((i for i, st in big if w.ddc0[i][0] >= t_unkey), None)
+        pre = seqs[:r] if r is not None else [s for t, s in w.ddc0 if t < t_unkey]
+        post = seqs[r:] if r is not None else []
+        run_ok(ctx, f"before the key, DDC0 without loss (no skip, at the rate) {tag}", pre, t_key - w.start, rate)
+        t_resume = w.ddc0[r][0] if r is not None else t_end
+        ctx.check(f"DDC0 resumes after the unkey {tag}", r is not None, "no packet after the unkey")
+        if r is not None:
+            run_ok(ctx, f"after the resume, DDC0 without loss (no skip, at the rate) {tag}", post, t_end - t_resume,
+                   rate)
         if big:
             i, step = big[0]
             gap_s = w.ddc0[i][0] - w.ddc0[i - 1][0]
@@ -215,10 +292,10 @@ def keyed_case(ctx, rate: int, paused: bool):
         ctx.check(f"information (not judged): STREAM_STATUS DDC0 reason late in the keyed interval {tag}", True,
                   f"{ddc_low}")
     else:
-        ctx.check(f"while keyed, DDC0 runs (not paused: rate {rate} up to ddc0_keyed_max) {tag}",
-                  len(inside) > 0.5 * (t_unkey - t_key - SETTLE_S) / period_s(rate),
-                  f"{len(inside)} packets in {t_unkey - t_key - SETTLE_S:.3f} s")
-        ctx.check(f"DDC0 without a skip {tag}", not sk, f"steps other than 1: {sk[:5]} of {len(seqs)} packets")
+        lo = count_floor(t_unkey - t_key - SETTLE_S, rate)
+        ctx.check(f"while keyed, DDC0 runs at the rate (not paused: rate {rate} up to ddc0_keyed_max) {tag}",
+                  len(inside) >= lo, f"{len(inside)} packets in {t_unkey - t_key - SETTLE_S:.3f} s (at least {lo})")
+        run_ok(ctx, f"DDC0 without loss over the session (no skip, at the rate) {tag}", seqs, t_end - w.start, rate)
     ctx.check(f"status byte 30 bit 0 clear throughout {tag}", not any(b & 1 for _, b in w.status),
               f"{sum(b & 1 for _, b in w.status)} of {len(w.status)} status packets")
     keyed_status = [b for t, b in w.status if t_key + SETTLE_S <= t <= t_unkey]
@@ -234,7 +311,9 @@ def t_b10_55(ctx: Ctx):
     """0142 item 1 (B10.7 "DDC0 beside a DUC stream"; B11.7): with ddc0_keyed_max 0 (or below the host's rate), DDC0 at
     192 ksps and the owner's DUC stream at 192 ksps: keyed for 2 s, DDC0 pauses (STREAM_STATUS reason 15) and resumes
     at the unkey with its numbers skipped by the packets not sent, byte 30 bit 0 clear, rx_lost and rx_late unchanged;
-    DUC0 no underflow and gap_1029 flat while keyed. The skip against the keyed time is reported. Where the image
+    DUC0 no underflow and gap_1029 flat while keyed. DDC0 without loss outside the pause: before the key and after
+    the resume no skip and at least rate / 238 packets per second less a tolerance (count_floor). Keyed, port 1027's
+    2 ms (third_after_2ms). The skip against the keyed time is reported. Where the image
     carries ddc0_keyed_max 48 (the combined emulator build, Annex P), the case DDC0 at 48 ksps: no pause, no skip,
     rx_lost flat (the run that sets the field)."""
     offered, kmax = keyed_record(ctx)
@@ -260,6 +339,7 @@ def unkeyed_run(ctx, h: Host, seconds: float):
         w.run(0.3)
         s0 = stats_now(ctx)
         w.run(seconds)
+        w.end = w.now()
         s1 = stats_now(ctx)
         bus_load_info(ctx, "over the unkeyed run")
     res = getattr(feed, "result", None) or {}
@@ -267,11 +347,8 @@ def unkeyed_run(ctx, h: Host, seconds: float):
     return w, s0, s1, sent
 
 
-def unkeyed_judged(ctx, w: Watch, s0, s1, tag: str):
-    seqs = [s for _, s in w.ddc0]
-    sk = skips(seqs)
-    ctx.check(f"DDC0 runs without a skip {tag}", len(seqs) > 0 and not sk,
-              f"{len(seqs)} packets; steps other than 1: {sk[:5]}")
+def unkeyed_judged(ctx, w: Watch, s0, s1, tag: str, t_end: float, rate: int = 192):
+    run_ok(ctx, f"DDC0 runs without loss (no skip, at the rate) {tag}", [s for _, s in w.ddc0], t_end - w.start, rate)
     flat(ctx, f"rx_lost unchanged (GET_STATS) {tag}", s0, s1, "rx_lost")
 
 
@@ -303,7 +380,7 @@ def t_b10_56(ctx: Ctx):
         owner(ctx, h, 192, arm=False)
         w, s0, s1, sent = unkeyed_run(ctx, h, UNKEYED_S)
         h.stop()
-    unkeyed_judged(ctx, w, s0, s1, tag)
+    unkeyed_judged(ctx, w, s0, s1, tag, w.end)
     unkeyed_info(ctx, s0, s1, sent, tag)
     keyed_half(ctx, kmax)
 
@@ -355,7 +432,7 @@ def t_b10_57(ctx: Ctx):
         owner(ctx, h, 192, arm=False)
         w, s0, s1, sent = unkeyed_run(ctx, h, UNKEYED_S)
         h.stop()
-    unkeyed_judged(ctx, w, s0, s1, tag)
+    unkeyed_judged(ctx, w, s0, s1, tag, w.end)
     d = delta(s0, s1, "duc_not_tx")
     ctx.check(f"duc_not_tx rises by no more than the DUC packets sent {tag}",
               d is not None and sent is not None and 0 <= d <= sent, f"duc_not_tx +{d}, sent {sent}")
