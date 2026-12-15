@@ -57,6 +57,30 @@ class Feed(unittest.TestCase):
             with M.InjectedFeed(ctx, FakeH(), 0.05):
                 time.sleep(0.2)
 
+    def test_keepalives_in_radio_time_and_the_stop_last(self):
+        """openg7250, 15 Dec (ek42): host-sent keepalives came 57 s of wall time apart at 0.04 of real time."""
+        ctx, st = ctx_for()
+        runs, plain = [], ctx.fixture
+
+        def fix(op, **a):
+            if op == "net.inject":
+                runs.extend(bytes.fromhex(p)[4] & 1 for p in a["payloads"])
+            return plain(op, **a)
+        ctx.fixture = fix
+        h = FakeH()
+        h.running = False
+        with M.InjectedKeepalive(ctx, h):
+            self.assertTrue(h.running)
+            time.sleep(0.3)
+        self.assertFalse(h.running)
+        ts = [t for t, _ in st["placed"]]
+        self.assertGreater(len(ts), 10)
+        self.assertEqual({b - a for a, b in zip(ts, ts[1:])}, {M.InjectedKeepalive.EVERY_US})
+        heads = [s for _, s in st["placed"]]  # the first 4 bytes: sequence 0 in every High Priority packet
+        self.assertEqual(set(heads), {0})
+        self.assertEqual(runs[-1], 0, "the stop (run 0) placed last")
+        self.assertEqual(set(runs[:-1]), {1})
+
     def test_duc_feed_first(self):
         calls = []
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["duc.feed", "net.inject", "hw.observe"]})

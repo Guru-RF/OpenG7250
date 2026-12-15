@@ -83,10 +83,13 @@ def bus_load(ctx, rate: int):
     read every 100 ms of radio time until the session ends (no stream packet for SESSION_GONE_US while the keepalives
     go on) or RUN_US; GET_STATS before and right after the end; then IDENTIFY's uptime watched for a reset, and the
     log's entries since the start. All information, not judged."""
+    from contextlib import nullcontext
     from .mgmt import read_log, stats
+    from .t_m3_caps import InjectedKeepalive
     from .t_store import uptime
     for f in ("duc.feed", "bus.load", "hw.observe"):
         ctx.need(f)
+    inject = "net.inject" in ctx.endpoint.get("fixtures", [])
     info = lambda name, detail: ctx.check(f"information (not judged): {name}", True, detail)
     tally = Tally()
     windows, ended, end_us = [], "the run's limit (60 s of radio time) with the session still running", None
@@ -97,7 +100,10 @@ def bus_load(ctx, rate: int):
         h._own_iq = True  # unkeyed throughout: no feed of the host's own
         h.start(rate=rate)
         ctx.fixture("duc.feed", host=0, from_port=h.port, to_port=PORT_DUCIQ, rate_ksps=192, amp=0.05, seq_start=1)
+        # the keepalives in radio time (ek42: host-sent ones came 57 s of wall time apart at 0.04 of real time)
+        alive = InjectedKeepalive(ctx, h) if inject else nullcontext()
         try:
+            alive.__enter__()
             ctx.fixture("bus.load", action="start")
             t0 = last_pkt = next_read = radio_us(ctx)
             w0 = time.monotonic()
@@ -106,7 +112,8 @@ def bus_load(ctx, rate: int):
                 if now >= next_read:
                     windows.append(ctx.fixture("bus.load", action="read") or {})
                     next_read += READ_EVERY_US
-                h.keepalive()
+                if not inject:
+                    h.keepalive()
                 got = h.recv(0.02)
                 tally.add(got)
                 if any(p in (PORT_DDC0, PORT_DDC) for p, _, _ in got):
@@ -118,8 +125,10 @@ def bus_load(ctx, rate: int):
                 if now - t0 >= RUN_US or time.monotonic() - w0 > RUN_US / 1e6 * WALL_PER_RADIO:
                     break
         finally:
+            alive.__exit__(None, None, None)  # the stop placed after the last keepalive (run = 0)
             feed = ctx.fixture("duc.feed", stop=True) or {}
-            h.stop(settle=0)
+            if not inject:
+                h.stop(settle=0)
     s1 = mgmt_try(ctx, stats)  # right after the end, before a reset where the radio still answers
     t_end = radio_us(ctx)
     ups = []

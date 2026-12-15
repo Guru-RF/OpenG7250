@@ -573,6 +573,64 @@ class InjectedFeed:
         return False
 
 
+class InjectedKeepalive:
+    """The owner's High Priority keepalives (port 1027, run = 1 with the state hp_kw) placed in emulated time with
+    net.inject, one per EVERY_US of radio time, for as long as the block runs (openg7250, 15 Dec, ek42: with the bus
+    timed the emulation crawled at 0.04 of real time and the host's keepalives came 57 s of wall time apart, so the
+    radio's watchdog ended the session). A thread keeps them AHEAD_US ahead of the radio's clock, one call per
+    CHUNK_US; at the end the stop (run = 0) is placed right after the last keepalive, so none placed later can start the
+    session again."""
+    EVERY_US, CHUNK_US, AHEAD_US, LEAD_US = 100_000, 500_000, 300_000, 20_000
+
+    def __init__(self, ctx, h: Host, **hp_kw):
+        self.ctx, self.h, self.kw = ctx, h, hp_kw
+        self.stop_ev, self.next_us, self.calls, self.error = threading.Event(), None, 0, None
+        self.t = threading.Thread(target=self.run, daemon=True)
+
+    def now_us(self) -> int:
+        return int((self.ctx.fixture("hw.observe") or {}).get("t_us", 0))
+
+    def place(self, now: int, packets: list[bytes]):
+        start = now + self.LEAD_US if self.next_us is None else max(self.next_us, now + 1_000)
+        at = [start - now + k * self.EVERY_US for k in range(len(packets))]
+        r = self.ctx.fixture("net.inject", host=0, from_port=self.h.port, to_port=PORT_HP, at_us=at,
+                             payloads=[p.hex() for p in packets])
+        placed = (r or {}).get("t_us") or []
+        if len(placed) != len(at):
+            raise RuntimeError(f"net.inject placed {len(placed)} of {len(at)} High Priority packets")
+        self.next_us = placed[-1] + self.EVERY_US
+        self.calls += 1
+
+    def run(self):
+        n = self.CHUNK_US // self.EVERY_US
+        try:
+            while not self.stop_ev.is_set():
+                now = self.now_us()
+                if self.next_us is None or self.next_us - now < self.AHEAD_US:
+                    self.place(now, [high_priority(run=True, **self.kw)] * n)
+                self.stop_ev.wait(0.02)
+        except Exception as e:  # noqa: BLE001 (reported by __exit__ on the test's thread)
+            self.error = e
+
+    def __enter__(self):
+        self.h.running, self.h.hp_kw = True, dict(self.kw)
+        self.place(self.now_us(), [high_priority(run=True, **self.kw)] * (self.CHUNK_US // self.EVERY_US))
+        self.t.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop_ev.set()
+        self.t.join(5)
+        try:
+            self.place(self.now_us(), [high_priority(run=False)])  # the stop, after the last keepalive placed
+        finally:
+            self.h.running = False
+        if self.error is not None and exc[0] is None:
+            from .core import RunnerFault
+            raise RunnerFault(f"the injected High Priority keepalives: {self.error}")
+        return False
+
+
 class DucFeed:
     """The owner's DUC0 I&Q by the emulator's duc.feed fixture (emu/bench 0c3fff91): one packet per period placed in
     radio time by the emulator itself, in t_m3_power.packet's layout byte for byte (4-byte sequence, 240 I/Q samples
