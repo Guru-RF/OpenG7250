@@ -1075,11 +1075,14 @@ def seq_gaps(packets: list[bytes]) -> list[tuple[int, int]]:
 @test("T-B6-09")
 def t_b6_09(ctx: Ctx):
     """Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX
-    IQ. Loss: a gap in the DDC0 sequence numbers; duration params b6_09_s (default 2 s)."""
-    from .p2 import PORT_DDC, PORT_DDC0, ddc_specific
+    IQ. Loss: a gap in the DDC0 sequence numbers; duration params b6_09_s (default 2 s). 0142 (spec 750e4817, B10.7
+    "DDC0 beside a DUC stream" item 1): keyed with the host's TX IQ, DDC0 runs only up to record ddc0_keyed_max and
+    pauses above it (T-B10-55), so the keyed half judges the rates up to it and reports the others as parts."""
+    from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
     secs = float(ctx.params.get("b6_09_s", 2))
     with Host(ctx.net) as h:
         rates = offered_rates(ctx, h)
+        kmax = need_record(ctx, h).get(0xCF, 0) or 0
     ctx.check("rates offered (record 0x10)", bool(rates), f"{rates}")
     for rate in rates:
         with Host(ctx.net) as h:
@@ -1092,7 +1095,11 @@ def t_b6_09(ctx: Ctx):
             h.stop()
     from .t_b10_more import armed_owner
     from .t_m3_caps import Load
-    for rate in rates:
+    paused = [r for r in rates if r > kmax]
+    if paused:
+        ctx.part(f"with TX IQ (keyed) at {paused} ksps: above ddc0_keyed_max {kmax}, DDC0 pauses while keyed beside the "
+                 "DUC stream (0142 item 1; judged by T-B10-55)")
+    for rate in [r for r in rates if r <= kmax]:
         with Host(ctx.net) as h:
             o = armed_owner(ctx, h)
             h.send(PORT_DDC, ddc_specific(rate, True))
