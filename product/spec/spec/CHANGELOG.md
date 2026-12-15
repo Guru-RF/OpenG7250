@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B2.3 "High Priority bursts" and B10.7 "DUC I&Q bursts" firmware notes, Table B2-2 row
+  1029: item 2 (packets 1 ms apart, two in the buffer) means each packet is taken out of the socket
+  within 2 ms of its arrival, the read included; neither a read started every 2 ms nor 2 ms from
+  the end of one read to the next start is enough (fw-m4 on the DDC0 cap) (2026-12-15).
 - A3.9a item 6: the samples "fed to the DUC" (0022 §88 item 1, "after the drive scaling") are
   the samples as the DUC gets them, after a scaling of the samples where the drive acts that way,
   as received where it acts by DAC channel 1 alone; the drive level never makes a sample zero

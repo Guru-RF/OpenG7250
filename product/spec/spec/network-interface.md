@@ -2364,7 +2364,7 @@ Table B2-2 — Socket buffers (0053)
 | 1025 | 2 | one DDC-specific packet (1444 bytes); a host that sends a second at once may have to resend it | 1 | High Priority status (60 bytes) |
 | 1026 | 1 | DUC-specific packets (60 bytes) | 0 | no microphone stream in this version (B6.11; 0031) |
 | 1027 | 4 | two High Priority packets (1444 bytes each, 1452 with the receive header) | 2 | one wideband packet (1028 bytes); the processor keeps the frame and hands packets on as space frees (B6.10) |
-| 1029 | 4 | two DUC0 I&Q packets; at 192 ksps a packet arrives every 1.24 ms, so the firmware reads the socket at least every 2 ms (its own FIFO, B10.7, B11.7); the bursts it must take and the host's pacing: B10.7 "DUC I&Q bursts" (0141) | 0 | — |
+| 1029 | 4 | two DUC0 I&Q packets; at 192 ksps a packet arrives every 1.24 ms, so the firmware takes each packet out within 2 ms of its arrival, the read included (its own FIFO, B10.7, B11.7); the bursts it must take and the host's pacing: B10.7 "DUC I&Q bursts" (0141) | 0 | — |
 | 1035 | 0 | — | 8 | five DDC0 I&Q packets |
 | 7250 | 2 | one register-map packet of up to 1444 bytes | 2 | one register push or answer of up to 1444 bytes |
 | 7251 | 2 | management requests (at most 1000 bytes each, A1.4) | 2 | one reply (at most 1400 bytes) |
@@ -2388,8 +2388,12 @@ that a lost packet shows even when it repeats the state in force. The [CH394] da
 per-socket receive-overflow count for UDP sockets, so none is defined; a drop shows as a
 shortfall in `hp_rx`, and for a host that numbers its packets also in `gap_1027` (B11.6).
 
-Firmware note: with two packets in the 4 KB buffer (Table B2-2), item 2 means the firmware reads
-port 1027 at least every 2 ms; a read pass every 2 to 4 ms does not meet it.
+Firmware note: with two packets in the 4 KB buffer (Table B2-2), a third fits only once the first
+has been read out, so item 2 means the firmware takes each packet out of port 1027 within 2 ms of
+its arrival, the read itself (about 0.7 ms) included: the time from a check that finds the socket
+empty to the end of the next read is at most 2 ms, so the next read starts at most about 1.3 ms
+after that check. A read pass every 2 to 4 ms does not meet it, and neither does a 2 ms bound
+between the end of one read and the start of the next.
 
 Host note: a host that sends a High Priority packet on every change (as some [P2] hosts do) stays
 within these figures if it sends no more than two packets within 2 ms and otherwise keeps them
@@ -3961,8 +3965,11 @@ only adds margin. Packets beyond them may be lost at the CH394 without a count o
 loss shows in `gap_1029` (B11.6) and, keyed, as a DUC0 underflow (High Priority status byte 30
 bit [2], B10.5).
 
-Firmware note: with two packets in the 4 KB buffer, item 2 means the firmware reads port 1029 at
-least every 2 ms, keyed or not, into its own FIFO.
+Firmware note: as for port 1027 (B2.3 "High Priority bursts"), item 2 means the firmware takes
+each packet out of port 1029 within 2 ms of its arrival, the read itself (about 0.7 ms) included,
+keyed or not, into its own FIFO: from a check that finds the socket empty to the end of the next
+read at most 2 ms. Neither a read started every 2 ms nor 2 ms between the end of one read and the
+start of the next is enough when a read is due just after the check.
 
 Host note: a host SHOULD send DUC I&Q packets at least 1 ms apart and never more than two back to
 back. A host that forms its TX signal in blocks SHOULD pace the packets of a block, for example by
