@@ -2394,6 +2394,19 @@ at 1 ms do not fit on the bus (B10.7 "DDC0 beside a DUC stream"). Without a DUC 
 2 hold unchanged. A host SHOULD, while it streams DUC I&Q, send High Priority packets at least
 10 ms apart, merging the changes of 10 ms into one packet.
 
+When a DUC stream runs (0143):
+
+1. It starts with the first DUC I&Q packet from the owner that arrives at port 1029 while the
+   owner's DUC I&Q feeds the DUC (B10.7 "DDC0 beside a DUC stream"). A packet has arrived when
+   the firmware reads it or finds it held in the socket; a check of the socket's received size
+   is enough ([CH394]).
+2. It has ended 25 ms after the last such packet arrived (the depth of B10.7 "DUC FIFO while
+   unkeyed"), and at once when the owner's DUC I&Q stops feeding the DUC (B10.7 "DDC0 beside a
+   DUC stream" item 3) or the owner changes. From then on items 1 and 2 hold unchanged.
+3. A host that stops its DUC stream SHOULD keep its High Priority packets at least 10 ms apart
+   until 25 ms after its last DUC I&Q packet. A High Priority packet lost within those 25 ms
+   while packets come less than 10 ms apart is outside the figures.
+
 Firmware note: with two packets in the 4 KB buffer (Table B2-2), a third fits only once the first
 has been read out, so item 2 means the firmware takes each packet out of port 1027 within 2 ms of
 its arrival, the read itself (about 0.7 ms) included: the time from a check that finds the socket
@@ -3994,7 +4007,8 @@ a send thread with a minimum spacing of 1 ms, which keeps the mean of one packet
 (about 17 MHz, P-NET-1) a DUC I&Q stream at 192 ksps alone takes about 65 % of it (measured on the
 emulator), and DDC0 adds about 17 % at 48 ksps, 33 % at 96 and 65 % at 192, so DDC0 and DUC0 at
 full rate do not fit together. "Beside a DUC stream" means while the owner's DUC I&Q feeds the DUC,
-so that port 1029 is read in full for it. Keyed with CW that the radio forms or with the tune
+so that port 1029 is read in full for it; when such a stream starts and ends: B2.3 "Beside a DUC
+stream" (0143). Keyed with CW that the radio forms or with the tune
 carrier (A3.4c), the host's I&Q does not feed the DUC and is discarded as in item 3, so DDC0 runs
 at its rate.
 
@@ -4890,7 +4904,7 @@ open in the sections concerned.
 | D32 | Restart with the run bit keeps RX settings only | The session "can be re-started … by sending a High Priority Packet with the RUN bit set, if the same network session is still active" ([P2] "Detailed operation"); nothing on settings being reset | After a stop, watchdog standby or link loss, a High Priority packet with run = 1 from the last owner restarts the session with its RX-side settings; its TX settings (Table A3-4), mode class, keyed timeout and session limits are reset, and an arm needs a General packet of the new session or its set-up phase; after a reset, update, level or address change, and for another host, nothing carries over | 0022 §78 | A2.3, B5.4, A3.6, A3.6a |
 | D33 | CWX with iambic clear is a straight key | High Priority byte 5 bit [0] CWX: "A set bit will send a dot or dash at the speed selected by the DUC Specific packet" ([P2] High Priority packet byte 5, p. 34) | With iambic clear (DUC-specific byte 5 bit [3]) a dot or dash bit is key-down for as long as it is held, with no element timing and no weight, under the 1 s cap; with iambic set, elements at the keyer speed. Known limit: bit [3] is shared by the hardware keyer from KEY and by CWX, so iambic KEY and straight-key CWX (or the reverse) cannot be used at the same time | 0022 §82, §86 item 9 | B10.5a |
 | D34 | DUC I&Q pacing | Nothing on how a host spaces DUC I&Q packets ([P2] DUC I&Q Data packet) | The radio takes two packets back to back when no third follows within 2.5 ms, and any sequence at least 1 ms apart; a host SHOULD send them at least 1 ms apart, at most two back to back, pacing the packets of a block; more may be lost, shown in `gap_1029` and as a DUC0 underflow | 0141 | B10.7, B2.3 |
-| D35 | DDC0 beside a DUC stream | DDC and DUC streams run together (full duplex); nothing on a shared bus ([P2] "Detailed operation") | While keyed, DDC0 runs only up to record `ddc0_keyed_max` and pauses above it as a planned pause (numbers skip without byte 30 bit [0], `STREAM_STATUS` reason 15); unkeyed, DDC0 has the bus first and DUC packets may be lost; beside a DUC stream the High Priority figure is 10 ms, not 1 ms | 0142 | B10.7, B2.3, B4.8 |
+| D35 | DDC0 beside a DUC stream | DDC and DUC streams run together (full duplex); nothing on a shared bus ([P2] "Detailed operation") | While keyed, DDC0 runs only up to record `ddc0_keyed_max` and pauses above it as a planned pause (numbers skip without byte 30 bit [0], `STREAM_STATUS` reason 15); unkeyed, DDC0 has the bus first and DUC packets may be lost; beside a DUC stream the High Priority figure is 10 ms, not 1 ms, until 25 ms after the owner's last DUC packet (host SHOULD keep 10 ms until then) | 0142, 0143 | B10.7, B2.3, B4.8 |
 
 Not deviations, but G7250 choices within [P2]: board type 200 (0002); short discovery reply
 only, bytes 14–19 and 24–59 zero (0003); one DDC (0004; HIS-02); a contiguous subset of the
@@ -5241,6 +5255,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B5-21 | While armed: `SET_FIRST_SECRET`, `CHANGE_SECRET`, `FACTORY_RESET` (as a commanded reset, A1.9) and `SET_CALIBRATION` get status 50 or first unkey and disarm as their rules say, and no flash work starts while TX is armed or keyed; unarmed, a `SET_CONFIG` is answered only after its flash write has ended (emulator; B2.3 "Flash work"; 0055). |
 | T-B5-22 | With every erase stretched to `t_erase_max` (emulator): during a `SET_CONFIG` with compaction and during an update, no watchdog reset, the RF control pins keep their A3.6 levels, no FPGA bus cycle is open across an erase: with the bus gate closed the emulator's FPGA bus model shows no MCU drive on PE0–PE10 for the whole run ("idle"); with it open (reference model) STB and CMD are driven low at every erase start and stay low until it ends, and after it RX, discovery and the management channel go on; a pin of Table A3-6b forced to the other level during a stretched erase gives `TX_PATH_NOT_BLOCKED` no later than 20 ms after the erase ends, and one forced and released within the erase gives no fault unless the firmware's samples in its wait loop saw it for 10 ms Reply time (0069): with every word program also at its maximum, a host that retransmits every 500 ms for 16 s completes an update, a `SET_CONFIG` with a compaction and an installer sector; each reply comes within 15 s of the request, each request is executed once although its retransmissions arrive during the erase, and flash.log shows at most one sector erase per request (B2.3 "Flash work"; A1.4; A3.6b; 0065, 0066, 0069). Time over flash work (0073): after N requests with flash work, uptime is behind the emulator's time by no more than N ms. |
 | T-B5-25 | While the owner streams DUC I&Q to port 1029 at 192 ksps: two High Priority packets back to back with no third within 2 ms, and a sequence of 20 High Priority packets 10 ms apart: none is lost, `hp_rx` rises by exactly the number sent, and `gap_1029` does not rise while keyed (B2.3 "High Priority bursts", "Beside a DUC stream"; 0142). |
+| T-B5-26 | The owner streams DUC I&Q to port 1029 at 192 ksps, unkeyed, with High Priority packets 10 ms apart, then stops the stream; from 25 ms after its last DUC packet it sends two High Priority packets back to back with no third within 2 ms, and a sequence of 20 High Priority packets 1 ms apart: none is lost and `hp_rx` rises by exactly the number sent; the same after the stream stops feeding the DUC by a disarm (B10.7 "DDC0 beside a DUC stream" item 3), from the disarm on (emulator, at the SPI clock known to work; B2.3 "Beside a DUC stream" items 1 to 3; 0143). |
 
 ### Streams (B6)
 

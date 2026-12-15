@@ -254,6 +254,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0143 accepted by ON8ST on 2026-12-15 (proposal (a)).
+- 0143 (accepted 2026-12-15): a DUC stream runs from the owner's first DUC packet that feeds the
+  DUC and ends 25 ms after the last one, or at once when B10.7 "DDC0 beside a DUC stream" item 3
+  applies or the owner changes; then High Priority is back to the 1 ms figure; a host that stops
+  its stream SHOULD keep 10 ms until then (B2.3, B10.7, Annex X1 D35; T-B5-26).
 - 0142 accepted by ON8ST on 2026-12-15 (proposal (a)).
 - 0142 (accepted 2026-12-15): DDC0 and DUC0 share the network bus: keyed, DDC0 runs only up to
   the new record field `ddc0_keyed_max` (0 until an emulator run shows 48 ksps without loss) and
