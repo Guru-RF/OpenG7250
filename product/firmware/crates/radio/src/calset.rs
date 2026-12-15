@@ -2365,8 +2365,11 @@ mod build_prf3_line {
     fn build_sh_names_the_p_rf_3_mode_each_build_holds() {
         let sh = include_str!("../../../build.sh");
         let count = |l: &str| sh.lines().filter(|x| x.trim() == l).count();
-        // emu-keys folder: mode 1; release, emu-ddc0 and measurement folders: none.
-        assert_eq!(count("echo \"build_prf3: mode1\""), 1);
+        // emu-keys and emu-keys-ddc0 folders: mode 1 (the keying build's simulated P-RF-3; 0142
+        // Annex P); release, emu-ddc0 and measurement folders: none.
+        assert_eq!(count("echo \"build_prf3: mode1\""), 2);
+        // The emulator keying and DDC0 folder checks its line with its two markers.
+        assert_eq!(count("for mk in \"emu_keys_build: true\" \"emu_ddc0_build: true\" \"build_prf3: mode1\"; do"), 1);
         assert_eq!(count("echo \"build_prf3: none\""), 3);
         // Each folder checks its own line as it is built, so the two cannot swap folders (fw-m2's
         // T2 on f5c1b683): emu-keys mode1; emu-ddc0, measurement and the release none.

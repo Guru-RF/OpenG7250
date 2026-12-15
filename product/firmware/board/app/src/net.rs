@@ -1279,6 +1279,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         crate::emu_keys::identity_line(|a| println!("app: TEST {}", a));
         crate::emu_keys::identity_line(|a| server.log.push(Instant::now().as_millis(), format_args!("TEST {}", a)));
     }
+    // The emulator keying and DDC0 build names itself too, before the two lines of its parts
+    // (0142 Annex P: emulator-only, never for a radio; ddc0_keyed_max its value under test).
+    #[cfg(feature = "emu-keys-ddc0")]
+    {
+        println!("app: TEST emu-keys-ddc0 build: emulator only, never for a radio; keys and runs DDC0, each guard in its own path; ddc0_keyed_max {} under test", g7250_radio::ddc::DDC0_KEYED_MAX_KSPS);
+        server.log.push(Instant::now().as_millis(), format_args!("TEST emu-keys-ddc0 build: emulator only, never for a radio; keys and runs DDC0, each guard in its own path; ddc0_keyed_max {} under test", g7250_radio::ddc::DDC0_KEYED_MAX_KSPS));
+    }
     // The emulator DDC0 build likewise (0134 (a) item 3).
     #[cfg(feature = "emu-ddc0")]
     {

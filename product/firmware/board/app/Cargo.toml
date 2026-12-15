@@ -35,6 +35,11 @@ emu-keys = ["g7250-safety/emu-keys", "g7250-radio/emu-keys"]
 # SHA256SUMS): the emulator bus permit (fpga_gate::EMULATOR, from the cleared HIS 80) only while the
 # emulator's identity is present ([HIS] HIS 10), read in the bus path; the FPGA DUC closed.
 emu-ddc0 = ["g7250-safety/emulator-fpga-bus"]
+# Emulator keying and DDC0 build (0142 Annex P addendum; ON8ST 2026-12-15; never a release or a
+# measurement build, never in out/ or SHA256SUMS, never for a radio): both builds above in one
+# image, each guard in its own path (the key path, the bus path), and record ddc0_keyed_max 48 as
+# its value under test (spec ad70470b). The only way the two are built together (main.rs).
+emu-keys-ddc0 = ["emu-keys", "emu-ddc0", "g7250-radio/emu-keys-ddc0"]
 
 [dependencies]
 g7250-board = { workspace = true }

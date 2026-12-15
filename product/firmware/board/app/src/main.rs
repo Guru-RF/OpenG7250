@@ -16,6 +16,10 @@ mod mgmt_init;
 mod nv;
 mod once;
 mod pa_dac;
+// 0142 Annex P addendum: emu-keys and emu-ddc0 in one image only as the emulator keying and DDC0
+// build, whose feature also sets record ddc0_keyed_max to its value under test.
+#[cfg(all(feature = "emu-keys", feature = "emu-ddc0", not(feature = "emu-keys-ddc0")))]
+compile_error!("emu-keys with emu-ddc0 only as the emulator keying and DDC0 build (feature emu-keys-ddc0; 0142 Annex P)");
 #[cfg(feature = "emu-keys")]
 mod emu_keys;
 mod spi1;

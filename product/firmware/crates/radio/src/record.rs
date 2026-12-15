@@ -378,8 +378,8 @@ mod tests {
         let r = rec();
         assert_eq!((r[0x01], r[0x02], r[0x03], r[0x52]), (0x0001_0002, 208, 0x0001_0000, 0x1C53_0001));
         // T-B4-12 (0142): ddc0_keyed_max 0 until the run on the emulator keying and DDC0 build has
-        // shown 48 (Annex P).
-        assert_eq!(r[0xCF], 0, "ddc0_keyed_max");
+        // shown 48 (Annex P); that build alone carries 48 as its value under test (ad70470b).
+        assert_eq!(r[0xCF], if cfg!(feature = "emu-keys-ddc0") { 48 } else { 0 }, "ddc0_keyed_max");
         assert_eq!(r[0x20] >> 5, 0, "tx bits 5-31");
         assert_eq!(r[0x53] >> 7, 0, "streams bits 7-31");
         assert_eq!(r[0x54], 100, "link: 100 Mbit/s, nothing else");

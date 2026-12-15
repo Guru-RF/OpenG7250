@@ -61,11 +61,12 @@ mod tests {
     }
 
     /// The emulator DDC0 build keys nothing (0134 (a): DDC0 only, no transmit; r1.0 readiness
-    /// A3). Its safety feature, emulator-fpga-bus, excludes emu-keys (lib.rs), so it keys with the
-    /// HIS's incomplete facts and holds no part of the freeze rule: run_key refuses before any
-    /// step, and main.rs's two locks apply to it as to a release. Run by build.sh's
-    /// `cargo test -p g7250-safety --features emulator-fpga-bus`.
-    #[cfg(feature = "emulator-fpga-bus")]
+    /// A3). Without emu-keys it keys with the HIS's incomplete facts and holds no part of the
+    /// freeze rule: run_key refuses before any step, and main.rs's two locks apply to it as to a
+    /// release. Run by build.sh's `cargo test -p g7250-safety --features emulator-fpga-bus`. The
+    /// emulator keying and DDC0 build (both features; 0142 Annex P) keys as the keying build, by
+    /// the test above, behind its identity check.
+    #[cfg(all(feature = "emulator-fpga-bus", not(feature = "emu-keys")))]
     #[test]
     fn the_emulator_ddc0_build_holds_no_pin_facts_and_no_board_value_so_it_never_reaches_a_key_step_0134() {
         let t = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };

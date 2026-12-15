@@ -1765,6 +1765,46 @@ fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
     }
 }
 
+/// The emulator keying and DDC0 build's feature in the app (0142 Annex P addendum), and main.rs's
+/// refusal of emu-keys with emu-ddc0 without it.
+const EMU_KEYS_DDC0_APP: &str = "emu-keys-ddc0 = [\"emu-keys\", \"emu-ddc0\", \"g7250-radio/emu-keys-ddc0\"]";
+const EMU_KEYS_DDC0_ONLY: &str = "#[cfg(all(feature = \"emu-keys\", feature = \"emu-ddc0\", not(feature = \"emu-keys-ddc0\")))]\ncompile_error!(";
+
+/// 0142 Annex P addendum (openg7250, 15 Dec): the emulator keying and DDC0 build is its own build,
+/// like its two parts: build.sh builds it in its own target dirs and folder out-emu-keys-ddc0/,
+/// nothing of it reaches out/ or SHA256SUMS, its sums file is EMU-SHA256SUMS, the product image
+/// check and the first-install tool refuse it, its BUILD.txt shows emu_keys_build and
+/// emu_ddc0_build both true, its start log names it as emulator-only, and only it carries
+/// ddc0_keyed_max 48. A release cannot get it: no default or dependency turns emu-keys-ddc0 on
+/// (the two guards below count every line that names it).
+#[test]
+fn the_emulator_keying_and_ddc0_build_is_its_own_build_and_never_reaches_a_release_0142() {
+    let root = firmware_root();
+    let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
+    let all: Vec<&str> = build.lines().map(shell_code).collect();
+    assert!(all.iter().any(|l| l.contains("--features emu-keys-ddc0 --target-dir target/emu-keys-ddc0)")), "its own check build");
+    assert!(all.iter().any(|l| l.contains("--features emu-keys-ddc0,slot-b --target-dir target/emu-keys-ddc0-slot-b)")));
+    const NAMES: [&str; 6] = ["emu-keys-ddc0", "$xout", "\"$xk", "\"$xa", "\"$xb", "$xm"];
+    const READS: [&str; 3] = ["\"$out/g7250-app-a.elf\"", "\"$out/g7250-boot.bin\"", "\"$out/g7250-boot.elf\""];
+    for l in all.iter().filter(|l| NAMES.iter().any(|n| l.contains(n))) {
+        let rest = READS.iter().fold(l.to_string(), |r, x| r.replace(x, ""));
+        assert!(!rest.contains("$out") && !rest.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS"), "build.sh puts the emulator keying and DDC0 build into out/: {l}");
+    }
+    assert!(!all.iter().any(|l| l.contains("$out") && l.contains("target/emu-keys-ddc0")), "nothing of its target dirs reaches out/");
+    for line in ["echo \"emu_keys_build: true\"", "echo \"emu_ddc0_build: true\"", "echo \"ddc0_keyed_max: 48\""] {
+        assert_eq!(all.iter().filter(|l| l.trim() == line).count(), if line.contains("ddc0_keyed_max") { 1 } else { 2 }, "{line}");
+    }
+    assert!(build.contains("for mk in \"emu_keys_build: true\" \"emu_ddc0_build: true\" \"build_prf3: mode1\"; do\n    if ! grep -qx \"$mk\" \"$xout/BUILD.txt\"; then"), "build.sh checks both markers");
+    assert!(build.contains("if python3 board/check-no-test-text.py \"$m\" > \"$xout/no-test-text.txt\" 2>&1; then"), "the product check refuses it");
+    assert!(build.contains("if $tool first-install \"$xk.fi\" \"$out/g7250-boot.bin\" \"$xk.bin\" > \"$xk.fi.txt\" 2>&1; then"), "the first-install tool refuses it");
+    let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
+    assert!(check.contains("\"emu-keys-ddc0\")"), "a test feature for the product check");
+    let net: String = std::fs::read_to_string(root.join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("#[cfg(feature=\"emu-keys-ddc0\")]{println!(\"app:TESTemu-keys-ddc0build:emulatoronly,neverforaradio;"), "its start log names it");
+    let ddc = std::fs::read_to_string(root.join("crates/radio/src/ddc.rs")).unwrap();
+    assert!(ddc.contains("pub const DDC0_KEYED_MAX_KSPS: u32 = if cfg!(feature = \"emu-keys-ddc0\") { 48 } else { 0 };"), "48 only in this build");
+}
+
 #[test]
 fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_0129() {
     // 0129 (a), item 1: the emulator keying build's feature is the build's own; a release and a
@@ -1778,6 +1818,9 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
         ("board/app/Cargo.toml", "emu-keys = [\"g7250-safety/emu-keys\", \"g7250-radio/emu-keys\"]"),
         ("crates/safety/Cargo.toml", "emu-keys = []"),
         ("crates/radio/Cargo.toml", "emu-keys = [\"g7250-safety/emu-keys\"]"),
+        // The emulator keying and DDC0 build (0142 Annex P addendum).
+        ("board/app/Cargo.toml", EMU_KEYS_DDC0_APP),
+        ("crates/radio/Cargo.toml", "emu-keys-ddc0 = [\"emu-keys\"]"),
     ];
     let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
     for d in ["crates", "board", "tools"] {
@@ -1797,10 +1840,11 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
             seen += 1;
         }
     }
-    assert_eq!(seen, 3, "the three definitions");
+    assert_eq!(seen, 5, "the three definitions and the two of the emulator keying and DDC0 build");
     let lib = std::fs::read_to_string(root.join("crates/safety/src/lib.rs")).unwrap();
     assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"measurement\"))]\ncompile_error!("), "emu-keys refused with measurement");
-    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "emu-keys refused with emulator-fpga-bus");
+    // With emu-ddc0 only as the emulator keying and DDC0 build (0142 Annex P addendum).
+    assert!(std::fs::read_to_string(root.join("board/app/src/main.rs")).unwrap().contains(EMU_KEYS_DDC0_ONLY), "emu-keys with emu-ddc0 only through emu-keys-ddc0");
     let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
     let code: Vec<&str> = build.lines().map(shell_code).filter(|l| l.contains("emu-keys")).collect();
     assert!(code.iter().any(|l| l.contains("--features emu-keys --target-dir target/emu-keys")), "build.sh builds it on its own");
@@ -1809,7 +1853,7 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     }
     assert!(!build.lines().map(shell_code).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
     let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
-    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\", \"emu-ddc0\", \"emulator-fpga-bus\")"), "its log lines must carry the TEST mark");
+    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\", \"emu-ddc0\", \"emulator-fpga-bus\", \"emu-keys-ddc0\")"), "its log lines must carry the TEST mark");
 }
 
 #[test]
@@ -1824,6 +1868,7 @@ fn emu_ddc0_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     let want = [
         ("board/app/Cargo.toml", "emu-ddc0 = [\"g7250-safety/emulator-fpga-bus\"]"),
         ("crates/safety/Cargo.toml", "emulator-fpga-bus = []"),
+        ("board/app/Cargo.toml", EMU_KEYS_DDC0_APP),
     ];
     let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
     for d in ["crates", "board", "tools"] {
@@ -1843,10 +1888,10 @@ fn emu_ddc0_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
             seen += 1;
         }
     }
-    assert_eq!(seen, 2, "the two definitions");
+    assert_eq!(seen, 3, "the two definitions and the emulator keying and DDC0 build's");
     let lib = std::fs::read_to_string(root.join("crates/safety/src/lib.rs")).unwrap();
     assert!(lib.contains("#[cfg(all(feature = \"emulator-fpga-bus\", feature = \"measurement\"))]\ncompile_error!("), "refused with measurement");
-    assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"emulator-fpga-bus\"))]\ncompile_error!("), "refused with emu-keys");
+    assert!(std::fs::read_to_string(root.join("board/app/src/main.rs")).unwrap().contains(EMU_KEYS_DDC0_ONLY), "with emu-keys only through emu-keys-ddc0");
     let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
     // build.sh's code with its shell comments cut where the shell starts one (shell_code; fw's N1),
     // and every line that names the build: the feature, its folder out-emu-ddc0, its target dirs and
@@ -1867,7 +1912,7 @@ fn emu_ddc0_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     // Annex P "Emulator test builds" (spec b4b9290): each emulator folder's sums file is
     // EMU-SHA256SUMS, written in that folder only; no emulator folder holds a SHA256SUMS.
     let code = all;
-    for dir in ["$eout", "$dout"] {
+    for dir in ["$eout", "$dout", "$xout"] {
         let sums: Vec<&&str> = code.iter().filter(|l| l.contains(&format!("(cd \"{dir}\" && shasum"))).collect();
         assert_eq!(sums.len(), 1, "one sums line for {dir}");
         assert!(sums[0].trim_end().ends_with("> EMU-SHA256SUMS)"), "{dir}: its sums file is EMU-SHA256SUMS: {}", sums[0]);
