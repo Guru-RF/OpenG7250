@@ -709,7 +709,8 @@ allowed (true) / transmission denied (false)"; 0021 §44 item 1):
 3. Not keyed, and the TCI `TRX` and `TUNE` states are `false` (0007 Decision 1 rule 1); for
    the arm request only, not for `TX_ENABLE`.
 4. This level is the active level (0011 point 2): (L2) level 2; (L1) level 1.
-5. No firmware update in progress and no unconfirmed trial boot (0008; A1.8; C2.8).
+5. No firmware update in progress, no commanded reset under way (A1.9) and no unconfirmed
+   trial boot (0008; A1.8, A1.9; C2.8).
 6. The TX mode class is defined (C5.6): the modulation of the TX channel is not `WFM`. Reject
    reason `NO_MODE_CLASS` (0007 Decision 1 rule 1).
 7. Transmit is implemented (L2: M7; L1: M4) and calibrated: the calibration set holds the
