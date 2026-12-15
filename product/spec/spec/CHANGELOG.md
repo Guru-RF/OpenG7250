@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B6-09 and T-B5-23 follow 0142: T-B6-09 judges every rate without loss with no DUC stream and
+  unkeyed beside one, keyed beside one only up to `ddc0_keyed_max` (the pause above it is
+  T-B10-55's); T-B5-23 keeps the 1 ms sequence under management and DHCP load with no DUC stream
+  and takes 10 ms with the DUC stream added (B2.3 "Beside a DUC stream") (tb) (2026-12-15).
 - B10.7 "DDC0 beside a DUC stream" (0142): "beside a DUC stream" means while the owner's DUC
   I&Q feeds the DUC; keyed with radio-formed CW or the tune carrier the host's I&Q is discarded as
   in item 3 and DDC0 runs at its rate; Annex P and record `ddc0_keyed_max`: the combined emulator

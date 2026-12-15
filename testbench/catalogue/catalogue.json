@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "7ceb40e2",
-  "sha256_of_inputs": "777de05ea8e887a9c90b194c6480e96d0582fa152b56859d0893c71687f47f15"
+  "sha256_of_inputs": "16159f2a470cbab0489ee7d44b138f08bc2ce4b6954757f08a494bcde81bbc14"
  },
  "his": {
   "commit": "069ea0b"
@@ -6245,7 +6245,7 @@
    "id": "T-B5-23",
    "origin": "spec",
    "part": "A-B",
-   "title": "The cases of T-B5-20 under load: while the owner streams DUC I&Q to port 1029 at 192 ksps, a management read (`GET_STATS`, `IDENTIFY`) is answered on port 7251 and, where DHCP is offered, a renewal borrows the management socket (A1.11): both back-to-back pairs are processed and none of the 20 packets 1 ms apart is lost; `GET_STATS` `hp_rx` rises by exactly the number of packets sent. A third packet within 2 ms of a back-to-back pair is outside the figures; its loss is not judged (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 \"High Priority bursts\" and \"Flash work\"; A3.10; 0054, 0055, 0058).",
+   "title": "The cases of T-B5-20 under load: while a management read (`GET_STATS`, `IDENTIFY`) is answered on port 7251 and, where DHCP is offered, a renewal borrows the management socket (A1.11), (a) with no DUC I&Q stream: both back-to-back pairs are processed and none of 20 packets 1 ms apart is lost; (b) while the owner also streams DUC I&Q to port 1029 at 192 ksps: both back-to-back pairs are processed and none of 20 packets 10 ms apart is lost (B2.3 \"Beside a DUC stream\"; 0142); in each case `GET_STATS` `hp_rx` rises by exactly the number of packets sent. A third packet within 2 ms of a back-to-back pair is outside the figures; its loss is not judged (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 \"High Priority bursts\" and \"Flash work\"; A3.10; 0054, 0055, 0058).",
    "reqs": [
     "B5",
     "A1.11",
@@ -6555,9 +6555,11 @@
    "id": "T-B6-09",
    "origin": "spec",
    "part": "A-B",
-   "title": "Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX IQ (B6.7).",
+   "title": "Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream; keyed beside that stream, each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 \"DDC0 beside a DUC stream\" item 1, judged in T-B10-55, not here (B6.7; B10.7; 0142).",
    "reqs": [
     "B6",
+    "B10.7",
+    "B10",
     "B6.7"
    ],
    "scope": "v1.0",
@@ -6569,7 +6571,7 @@
    "pending": [
     "P-RX-2"
    ],
-   "tx_part": false,
+   "tx_part": true,
    "notes": []
   },
   {
