@@ -123,17 +123,18 @@ class T_A3_73_Coupler(unittest.TestCase):
         self.assertEqual(t_emu_a3.reduce_and_unkey_us(self.trace(reduce_at=None), 1_000_000), (None, None))
         self.assertEqual(t_emu_a3.reduce_and_unkey_us([], 0), (None, None))
 
-    def go(self, keys=True, states=((1, 0), (0, 1)), trace=None):
+    def go(self, keys=True, states=((1, 0), (0, 1)), trace=None, options=("clear", "raw", "follow_drive")):
         self.diags = []
-        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "sensor.set", "hw.trace"]})
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "sensor.set", "hw.trace"],
+                        "fixture_options": {"sensor.set": list(options)}})
         ctx.trace_file = "t.jsonl"
         h = mock.MagicMock()
         h.__enter__.return_value = h
         calls, it = [], iter(states)
         fix = lambda op, **a: calls.append((op, a)) or {}
 
-        def keyed(ctx, h, fwd, secs, diag=False):
-            self.diags.append((fwd, diag))
+        def keyed(ctx, h, fwd, secs, diag=False, hold=False):
+            self.diags.append((fwd, diag, hold))
             k, r = next(it)
             return 1_000_000, k | r << 2
         with mock.patch.object(t_emu_a3, "Host", lambda net: h), mock.patch.object(t_emu_a3, "tx_path", lambda c, h: keys), \
@@ -149,7 +150,36 @@ class T_A3_73_Coupler(unittest.TestCase):
 
     def test_the_hold_above_l_records_its_evidence(self):
         self.go()
-        self.assertEqual(self.diags, [(t_emu_a3.FWD_INSIDE_MW, False), (t_emu_a3.FWD_OVER_MW, True)])
+        self.assertEqual(self.diags, [(t_emu_a3.FWD_INSIDE_MW, False, False), (t_emu_a3.FWD_OVER_MW, True, True)])
+
+    def test_without_follow_drive_the_150_w_half_is_a_part(self):
+        # openg7250, 15 Dec: a reading that follows the drive falls inside L after the REDUCE; no option, no 150 W case
+        ctx, _ = self.go(states=((1, 0),), options=("clear", "raw"))
+        self.assertEqual(self.diags, [(t_emu_a3.FWD_INSIDE_MW, False, False)])
+        self.assertEqual([c["ok"] for c in ctx.checks], [True])
+        self.assertEqual(len(ctx.parts), 1)
+        self.assertIn("follow_drive false", ctx.parts[0])
+
+    def test_hold_sends_follow_drive_false_with_while_keyed(self):
+        # emu/bench eaf2e287: {name, raw, while_keyed: true, follow_drive: false}; the 50 W case keeps the old rule
+        calls = []
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}})
+        o = mock.MagicMock()
+        with mock.patch("testbench.t_m3_atu.Owner", lambda c, h: o), \
+                mock.patch.object(ctx, "fixture", lambda op, **a: calls.append((op, a)) or {}), \
+                mock.patch.object(t_emu_a3, "read", lambda h, r: 1):
+            t_emu_a3.keyed_with_fwd(ctx, None, t_emu_a3.FWD_OVER_MW, 0.1, hold=True)
+            t_emu_a3.keyed_with_fwd(ctx, None, t_emu_a3.FWD_INSIDE_MW, 0.1)
+        sets = [a for op, a in calls if op == "sensor.set" and a.get("while_keyed")]
+        self.assertEqual(sets, [dict(name="fwd_power_mw", value=t_emu_a3.FWD_OVER_MW, while_keyed=True, follow_drive=False),
+                                dict(name="fwd_power_mw", value=t_emu_a3.FWD_INSIDE_MW, while_keyed=True)])
+
+    def test_holds_while_keyed(self):
+        def c(kind, opts):
+            return core.Ctx({"kind": kind, "radio": {"ip": "x"}, "fixture_options": {"sensor.set": opts}})
+        self.assertTrue(t_emu_a3.holds_while_keyed(c("emulator", ["clear", "raw", "follow_drive"])))
+        self.assertFalse(t_emu_a3.holds_while_keyed(c("emulator", ["clear", "raw"])))
+        self.assertTrue(t_emu_a3.holds_while_keyed(c("model", [])))
 
     def test_guard_time_build_takes_t_rf_off_off_the_bias(self):
         # fw-m3 (13 Dec, ek23): the UNKEY 200 ms after the REDUCE, the bias at 0 at 232.1 ms (t_rf_off 30 ms later)

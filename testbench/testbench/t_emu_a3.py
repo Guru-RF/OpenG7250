@@ -704,10 +704,22 @@ def fwd_diag_note(ctx, fwd_mw: int, words: list[int], mgmt_raw, ts_keyed, ts_end
 
 
 KEYED_DIAG_S = 0.1
+HOLD_OPTION = "follow_drive"  # sensor.set's option (emu/bench eaf2e287): false holds the reading while keyed
+
+
+def holds_while_keyed(ctx) -> bool:
+    """Whether the endpoint offers a forward reading that holds while keyed whatever the drive: sensor.set's
+    follow_drive in fixture_options (emu/bench eaf2e287; its default, true, is the old rule: the reading follows the
+    drive, so after the REDUCE steps the drive to 0 the reading falls back inside L and the image rightly cancels the
+    UNKEY, Table A3-2; openg7250, 15 Dec). Not an emulator: the reading is the set value while keyed, as asked."""
+    if ctx.kind != "emulator":
+        return True
+    return HOLD_OPTION in ((ctx.endpoint.get("fixture_options") or {}).get("sensor.set") or [])
 FWD_AFTER_KEY_S = 0.05  # the reading set this long after the PTT, the key in place (T-A3-72: 0.2)
 
 
-def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False) -> tuple[int, int | None]:
+def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False,
+                   hold: bool = False) -> tuple[int, int | None]:
     """The owner keys SSB at drive 255 with L 100 W (the bench's quiet DUC I&Q feed, I 64 LSB, from the PTT on), then,
     keyed, the coupler reads fwd_mw (sensor.set while_keyed) for secs of radio time: (the key's radio time from
     hw.observe, TX_STATE read while still on PTT); the reading back to 0 before the bench unkeys. The reading comes
@@ -715,7 +727,9 @@ def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False) -
     (1aa884f7-emu-keys: the forward reading (raw 2048), set before the key, was read 0.4 ms after it and taken as RF
     while not keyed, fault 10, an image bug fw-m3 fixed in 4339a582; emu honours while_keyed with raw). diag: the
     evidence of the reading in the notes (fwd_diag_note): the status packets' forward word over the hold,
-    GET_SENSORS_RAW's, TX_STATE bit 0 early and at the end, LIMIT_FWD_POWER read back."""
+    GET_SENSORS_RAW's, TX_STATE bit 0 early and at the end, LIMIT_FWD_POWER read back. hold: the reading holds while
+    keyed whatever the drive (sensor.set follow_drive false, emu/bench eaf2e287), the caller having checked that the
+    endpoint offers it (holds_while_keyed)."""
     from .p2 import TX_STATE as TS
     from .t_m3_atu import CLASS_SSB, HP_EVERY_S, Owner
     o = Owner(ctx, h)
@@ -725,7 +739,8 @@ def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False) -
     t0 = int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
     o.set(ptt=True)
     o.idle(FWD_AFTER_KEY_S)
-    ctx.fixture("sensor.set", name="fwd_power_mw", value=fwd_mw, while_keyed=True)
+    extra = {HOLD_OPTION: False} if hold else {}
+    ctx.fixture("sensor.set", name="fwd_power_mw", value=fwd_mw, while_keyed=True, **extra)
     if not diag:
         o.idle(secs)
     else:
@@ -770,7 +785,10 @@ def t_a3_e05(ctx: Ctx):
     forward-power reading while keyed (sensor.set fwd_power_mw, while_keyed, raw where the endpoint takes raw). Inside
     L (50 W at L 100 W): still keyed, no REDUCE (TX_STATE bit 2). Above L (150 W): REDUCE, the drive DAC code lowered
     (hw.trace), and as the reading stays over, UNKEY 200 to 210 ms after the REDUCE started (Table A3-2, spec 6c5f83f1):
-    the bias at 0 (hw.trace) in that window, and TX_STATE unkeyed with REDUCE reported (held to the next request)."""
+    the bias at 0 (hw.trace) in that window, and TX_STATE unkeyed with REDUCE reported (held to the next request).
+    The 150 W reading holds while keyed whatever the drive (sensor.set follow_drive false): a reading that follows the
+    drive falls inside L once the REDUCE steps the drive to 0 and the UNKEY is rightly cancelled (openg7250, 15 Dec:
+    the image at 0 drive in 39 ms). An emulator without the option: the 150 W half a part that names it."""
     for f in ("hw.observe", "sensor.set"):
         ctx.need(f)
     with Host(ctx.net) as h:
@@ -788,8 +806,13 @@ def t_a3_e05(ctx: Ctx):
             ctx.eq(f"forward power {FWD_INSIDE_MW // 1000} W inside L {LIMITS_MW[0] // 1000} W: keyed, no REDUCE "
                    "(TX_STATE bits 0, 2)", None if ts is None else (ts & 1, ts >> TX_REDUCE_BIT & 1), (1, 0))
             h.stop()
+        if not holds_while_keyed(ctx):
+            ctx.part(f"forward power {FWD_OVER_MW // 1000} W above L: REDUCE, then UNKEY 200 to 210 ms after it: needs "
+                     f"a reading that holds while keyed whatever the drive, sensor.set {HOLD_OPTION} false (emu/bench "
+                     f"eaf2e287), not in this endpoint's fixture_options")
+            return
         with Host(ctx.net) as h:
-            t0, ts = keyed_with_fwd(ctx, h, FWD_OVER_MW, 0.5, diag=True)
+            t0, ts = keyed_with_fwd(ctx, h, FWD_OVER_MW, 0.5, diag=True, hold=True)
             ctx.eq(f"forward power {FWD_OVER_MW // 1000} W above L: unkeyed, REDUCE reported (TX_STATE bits 0, 2)",
                    None if ts is None else (ts & 1, ts >> TX_REDUCE_BIT & 1), (0, 1))
             h.stop()
