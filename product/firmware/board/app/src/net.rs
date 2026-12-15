@@ -258,17 +258,6 @@ fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut
     any
 }
 
-/// One DUC I&Q datagram from 1029, right after a DDC0 slot (p2 tick; ddc::DDC0_PER_SLOT): so
-/// 1029 is read at least every 2 ms whatever DDC0 sends (0141), as P2_PASS reads it. True if
-/// one was read.
-fn read_duc(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
-    let t = Instant::now();
-    let Ok(Some(d)) = chip.udp_recv(crate::p2::S1029, rx) else { return false };
-    p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], Instant::now().as_millis());
-    step(steps, 5, t);
-    true
-}
-
 /// The most datagrams read from the High Priority socket per check: what its 4 KiB holds (two
 /// 1452-byte packets), so that each check empties it (T-B5-20; session::HP_DUC_PER_PASS).
 const HP_DUC_PER_PASS: usize = g7250_radio::session::HP_DUC_PER_PASS;
@@ -1404,9 +1393,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         chip_reset_link_down(p2, &mut last_link);
         p2.tick(&mut chip, Instant::now().as_millis());
         step(&mut steps, 0, t);
-        // The tick's DDC0 slot (one packet at most), then 1029 and 1027 (0141, 0054).
-        read_duc(&mut chip, p2, &mut rx, &mut steps);
-        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        // The DDC0 slot (one packet at most, ddc::DDC0_PER_SLOT) only after a check that found
+        // 1027 and 1029 empty, and a check right after it: a packet that arrives during the slot
+        // is read out within 2 ms of its arrival, its read included (0054 item 2, 0141 item 2;
+        // spec bca3978f; host model in radio tests/read_bounds.rs).
+        if !read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps) {
+            p2.ddc0_slot(&mut chip);
+            read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        }
         // A late unasked record: the rest one part at a time, 1027 read between (0059; 0054).
         while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
             read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
@@ -1675,13 +1669,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // that reads two DUC I&Q datagrams (about 1.5 ms over SPI) does not hold it
                     // back to the tick at the pass's end (B9.4; T-B9-01, emu on 1aa884f7).
                     p2.status_keyed(&mut chip);
+                    // Each 1027 entry is a whole check: 1027, and 1029 with 1027 again after each
+                    // datagram (read_hp), so between two checks of either lies at most the one
+                    // datagram of the entry before (0054, 0141; ddc::READ_START_US).
                     if sock == crate::p2::S1027 {
-                        p2.hp_gap.check(Instant::now().as_micros(), p2.session.running());
+                        handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                        continue;
                     }
                     for _ in 0..per_pass {
-                        if sock == crate::p2::S1027 && !hp_may_read(&mut chip, p2) {
-                            break;
-                        }
                         let t = Instant::now();
                         // Only the bytes the firmware parses are read over SPI (0054); the chip
                         // moves past the whole datagram, and the rest of the buffer is zeroed so
@@ -1736,9 +1731,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 chip_reset_link_down(p2, &mut last_link);
                 p2.tick(&mut chip, Instant::now().as_millis());
                 step(&mut steps, 0, t);
-                // As at the pass's top: the DDC0 slot, then 1029 and 1027 (0141, 0054).
-                handled |= read_duc(&mut chip, p2, &mut rx, &mut steps);
-                handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                // As at the pass's top: the DDC0 slot only after a check that found 1027 and 1029
+                // empty, and a check right after it (0054, 0141).
+                if read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps) {
+                    handled = true;
+                } else {
+                    p2.ddc0_slot(&mut chip);
+                    handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                }
                 while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 }

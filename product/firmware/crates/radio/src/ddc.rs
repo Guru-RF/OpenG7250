@@ -65,17 +65,32 @@ pub const PACKET_SPI_US: u64 = ((LEN as u64 + 3) * 8 * 1_000_000).div_ceil(SPI_H
 /// with its 8-byte header and the 3-byte frame header, and the register accesses of a read
 /// (Sn_RX_RSR twice, Sn_RX_RD read and write, RECV, Sn_CR read).
 pub const DATAGRAM_SPI_US: u64 = ((crate::session::RX_BUF as u64 + 8 + 3) * 8 * 1_000_000).div_ceil(SPI_HZ) + 6 * CHIP_ACCESS_US;
-/// The read bound of ports 1027 (0054) and 1029 (0141), µs: each read at least every 2 ms.
+/// The read bound of ports 1027 (0054 item 2) and 1029 (0141 item 2), µs: with packets at least
+/// 1 ms apart and two held by the socket, each packet is out of its socket within 2 ms of its
+/// arrival, its read included (spec bca3978f).
 pub const READ_BOUND_US: u64 = 2000;
-/// DDC0 packets one DDC0 slot sends ([`Ddc0::pass_max`]): one, as every other entry between two
-/// reads of 1027 takes one datagram (session::P2_PASS; 0054). The net loop has a DDC0 slot in
-/// each tick, and reads 1029 right after it (0141), then 1027; so between two reads of 1027 a
-/// slot puts one packet and one 1029 datagram, and between two reads of 1029 at most one
-/// packet and one other datagram. At a load the SPI cannot carry (DDC0 and DUC I&Q at 192 kS/s
-/// together), the ring fills and DDC0 gives way, counted (rx_lost, byte 30 bit [0]); the read
-/// bounds hold.
+/// One High Priority read's SPI time, µs: the parsed bytes (session::HP_BYTES_USED) with the
+/// 8-byte and 3-byte headers, and the register accesses of a read.
+pub const HP_READ_US: u64 = ((crate::session::HP_BYTES_USED as u64 + 8 + 3) * 8 * 1_000_000).div_ceil(SPI_HZ) + 6 * CHIP_ACCESS_US;
+/// A check that finds a socket empty, µs: Sn_RX_RSR read twice.
+pub const CHECK_US: u64 = 2 * CHIP_ACCESS_US;
+/// DDC0 packets one DDC0 slot sends ([`Ddc0::pass_max`]): one. The net loop runs a slot only
+/// right after a check of 1027 and 1029 (net.rs read_hp) that found both empty, and checks both
+/// again right after it. A 1029 packet that arrives just after the empty check waits for the
+/// slot and at most one 1027 packet (one can arrive in the slot, they are 1 ms apart), so it is
+/// out within PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US and the checks, inside READ_BOUND_US;
+/// a 1027 packet likewise. While either socket keeps the checks busy, no slot runs: DDC0 waits
+/// in the ring, and at a load the SPI cannot carry (DDC0 and DUC I&Q at 192 kS/s together) the
+/// ring fills and DDC0 gives way, counted (rx_lost, byte 30 bit [0]); the read bounds hold
+/// (radio tests/read_bounds.rs models the 1 ms worst cases).
 pub const DDC0_PER_SLOT: usize = 1;
-const _: () = assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + DATAGRAM_SPI_US < READ_BOUND_US);
+// Not in the emulator keying build: it reads the whole High Priority packet (its simulated P-RF-4
+// parses byte 1443, HP_BYTES_USED 1444, a 788 us read) and runs no DDC0 (its FPGA gate stays
+// closed: g7250-safety's compile_error against emulator-fpga-bus). A build that sets P-RF-4 for
+// real fails here: a DDC0 packet, a whole 1027 read and a 1029 read do not fit in 2 ms at
+// 16 MHz, and the slot's rule has to be looked at again then.
+#[cfg(not(feature = "emu-keys"))]
+const _: () = assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US + 4 * CHECK_US < READ_BOUND_US);
 /// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
 /// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs; the
 /// packet the loss falls in is dropped, the sequence number skips the packets the loss would
@@ -2608,13 +2623,16 @@ mod tests {
         assert_eq!(n, 3);
     }
 
+    #[cfg(not(feature = "emu-keys"))]
     #[test]
-    fn a_ddc0_slot_and_one_1029_read_stay_inside_the_2_ms_read_bound_at_16_mhz_0054_0141() {
+    fn a_ddc0_slot_and_what_arrives_in_it_are_out_within_the_2_ms_read_bound_at_16_mhz_0054_0141() {
         // 1447 bytes at 16 MHz is 724 us, with 7 register accesses 794 us; a 1029 read of 1455
-        // bytes 728 us, with 6 accesses 788 us: together 1582 us, under 2000.
-        assert_eq!((PACKET_SPI_US, DATAGRAM_SPI_US), (794, 788));
-        const { assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + DATAGRAM_SPI_US < READ_BOUND_US) };
-        // Two packets in one slot would not leave room for the 1029 read after it.
+        // bytes 728 us, with 6 accesses 788 us; a 1027 read of 357 bytes 179 us, with 6 accesses
+        // 239 us. A 1029 packet arriving just after the empty check: the slot, one 1027 read, its
+        // own read and the checks, 1901 us, under 2000 (spec bca3978f).
+        assert_eq!((PACKET_SPI_US, DATAGRAM_SPI_US, HP_READ_US, CHECK_US), (794, 788, 239, 20));
+        const { assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US + 4 * CHECK_US < READ_BOUND_US) };
+        // Two packets in one slot would not.
         const { assert!(2 * PACKET_SPI_US + DATAGRAM_SPI_US > READ_BOUND_US) };
     }
 

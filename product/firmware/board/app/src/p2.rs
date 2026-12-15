@@ -1128,6 +1128,12 @@ impl P2 {
         // The status registers changed since the owner last got them (B8.2; radio::pushed).
         self.push_changed(chip, now);
         self.push_telemetry(chip, now);
+    }
+
+    /// The DDC0 slot (B6): one packet at most (ddc::DDC0_PER_SLOT). The net loop calls it right
+    /// after each tick, between two checks of 1027 and 1029 (net.rs read_hp; 0054, 0141), so no
+    /// other send shares its stretch.
+    pub fn ddc0_slot(&mut self, chip: &mut Chip) {
         self.ddc0_pass(chip);
     }
 
