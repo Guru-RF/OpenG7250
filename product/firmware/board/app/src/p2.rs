@@ -806,6 +806,8 @@ impl P2 {
             // P-RX-2 in the calibration set (0042; 0060): reason 2 until then.
             ddc0_built: self.ddc0_offered(),
             update: self.update_in_progress,
+            keyed_beside_duc: self.keyed_beside_duc(),
+            keyed_max_ksps: g7250_radio::ddc::DDC0_KEYED_MAX_KSPS,
         };
         let duc = stream::duc0(&stream::DucInputs {
             update: self.update_in_progress,
@@ -1124,6 +1126,14 @@ impl P2 {
             // DUC settings deferred while keyed apply at the unkey (EER: DUC0 reason 12).
             self.update_stream_status(chip);
         }
+        // DDC0 reason 15 comes and goes with the key and the mode (0142): pushed on change.
+        self.update_stream_status(chip);
+        // The keyed pause (0142): the ring drained at every tick, its samples counted into the
+        // skip at the unkey; no packet, so nothing over the network bus and no read bound
+        // touched (the slot may not come for a while beside a keyed DUC stream).
+        if self.ddc0.paused() {
+            self.ddc0_pass(chip, 0);
+        }
         self.status_pass(chip);
         // The status registers changed since the owner last got them (B8.2; radio::pushed).
         self.push_changed(chip, now);
@@ -1134,7 +1144,15 @@ impl P2 {
     /// after each tick, between two checks of 1027 and 1029 (net.rs read_hp; 0054, 0141), so no
     /// other send shares its stretch.
     pub fn ddc0_slot(&mut self, chip: &mut Chip) {
-        self.ddc0_pass(chip);
+        self.ddc0_pass(chip, g7250_radio::ddc::DDC0_PER_SLOT);
+    }
+
+    /// Keyed beside a DUC I&Q stream (B10.7 "DDC0 beside a DUC stream"; 0142, spec ad70470b): from
+    /// the first step of the key sequence to the unkey (transmitting), while the owner's DUC I&Q
+    /// feeds the DUC (keypath duc_iq_in_use: SSB, AM, FM from port 1029; not keyed CW or the tune
+    /// carrier, which discard the host's I&Q).
+    fn keyed_beside_duc(&self) -> bool {
+        self.transmitting() && self.key.duc_iq_in_use()
     }
 
     /// The High Priority status packet (B9.4) if it is due: from the tick, and while keyed also
@@ -1193,10 +1211,15 @@ impl P2 {
         self.rx_cal.is_some() && self.ddc0.backlog(&crate::rx::RING)
     }
 
-    fn ddc0_pass(&mut self, chip: &mut Chip) {
+    /// `max_packets`: the slot's cap, or 0 for the keyed pause's drain from the tick (no packet
+    /// is sent while paused, so it reads nothing over the network bus).
+    fn ddc0_pass(&mut self, chip: &mut Chip, max_packets: usize) {
         let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
         let Some(cal) = self.rx_cal else { return };
-        let want = g7250_radio::ddc::want(self.stream_status() as u8, self.session.ddc, self.session.ddc0_word);
+        let status = self.stream_status() as u8;
+        let want = g7250_radio::ddc::want(status, self.session.ddc, self.session.ddc0_word);
+        // Reason 15: the keyed pause beside a DUC stream (0142; ddc::Ddc0::set_keyed_pause).
+        self.ddc0.set_keyed_pause(g7250_radio::ddc::keyed_pause(status));
         let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
         let owner = self.session.owner();
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };
@@ -1208,7 +1231,7 @@ impl P2 {
         let _ = unsafe {
             // One packet at most (ddc::DDC0_PER_SLOT): the net loop reads 1029 and 1027 right
             // after the tick (0141, 0054); what waits goes at the next slot.
-            self.ddc0.pass_max(&mut board, &crate::rx::RING, &cal, want, rf_safe, g7250_radio::ddc::DDC0_PER_SLOT, |p| {
+            self.ddc0.pass_max(&mut board, &crate::rx::RING, &cal, want, rf_safe, max_packets, |p| {
                 // The packet's data goes to the chip by DMA while the next one is packed; its
                 // SEND follows at the next access to the chip (Ch394::udp_send_deferred).
                 // Err(SendTimeout) reports an earlier packet's TIMEOUT, counted through

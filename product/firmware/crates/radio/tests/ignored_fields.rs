@@ -136,7 +136,7 @@ fn vna_mode_stops_ddc0_with_reason_11_also_before_p_rx_2_t_b7_04() {
     let vna = General::parse(&g);
     let ddc = Ddc { enable: true, rate_ksps: 192, size: 24 };
     for built in [false, true] {
-        let i = |general| DdcInputs { link_ok: true, running: true, general: Some(general), ddc: Some(ddc), rates: 0x07, ddc0_built: built, update: false };
+        let i = |general| DdcInputs { link_ok: true, running: true, general: Some(general), ddc: Some(ddc), rates: 0x07, ddc0_built: built, update: false, keyed_beside_duc: false, keyed_max_ksps: 0 };
         assert_eq!(ddc0(&i(vna)), 11, "built {built}");
         assert_eq!(ddc0(&i(ok)), if built { 0x80 } else { 2 }, "without VNA: running, or 2 before P-RX-2 (built {built})");
     }

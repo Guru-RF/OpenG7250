@@ -286,6 +286,12 @@ pub struct Ddc0 {
     /// past the stop): rx_lost only, never byte 30 bit [0] of the next session (fw-m2's T2 on
     /// 973e2601; fw-m4's F1).
     ended_at_sends: Option<u32>,
+    /// The keyed pause is wanted on this pass (`STREAM_STATUS` DDC0 reason 15; 0142):
+    /// [`Ddc0::set_keyed_pause`].
+    pause_wanted: bool,
+    /// The keyed pause is under way: the partial packet and every sample since its start are in
+    /// `discarded`, and the first pass after it skips their packets ([`Ddc0::pause_ended`]).
+    paused: bool,
 }
 
 impl Default for Ddc0 {
@@ -296,7 +302,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0, sends_seen: 0, ended_at_sends: None }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0, sends_seen: 0, ended_at_sends: None, pause_wanted: false, paused: false }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -310,6 +316,7 @@ impl Ddc0 {
             // not run; B11.7, spec 5c48f8e). The resume skips nothing either, whatever its frame.
             self.packer.reset();
             self.fresh = true;
+            self.paused = false;
             return Step::Idle;
         };
         if self.written == Some(w) {
@@ -342,6 +349,8 @@ impl Ddc0 {
         }
         self.packer.reset();
         self.discarded = 0;
+        // A pause's samples were counted into this skip (or a fresh frame skips none).
+        self.paused = false;
         self.written = Some(w);
         self.fresh = false;
     }
@@ -439,6 +448,34 @@ impl Ddc0 {
         self.discarded = 0;
     }
 
+    /// The keyed pause beside a DUC stream for the next pass (`STREAM_STATUS` DDC0 reason 15,
+    /// [`keyed_pause`]; B10.7 "DDC0 beside a DUC stream" item 1; 0142). While it holds, the
+    /// reader runs on and each pass discards what the ring holds, with the partial packet, into
+    /// the count of the pause: no packet goes out, and nothing is read over the network bus.
+    /// The first pass without it skips the sequence number by the packets those samples would
+    /// have filled, at least one, as a planned discard of the key and unkey sequence: no byte 30
+    /// bit [0], neither rx_lost nor rx_late (B11.7, Table M-6). A ring overflow while the reader
+    /// runs stays a loss, as at every clear.
+    pub fn set_keyed_pause(&mut self, on: bool) {
+        self.pause_wanted = on;
+    }
+
+    /// Whether the keyed pause is under way (p2.rs drains the ring at every tick then).
+    pub fn paused(&self) -> bool {
+        self.paused || self.pause_wanted
+    }
+
+    /// The keyed pause is over: the partial packet and the samples discarded since its start
+    /// skip their packets, at least one (as [`Ddc0::reader_was_off`] for a pause that kept the
+    /// frame; B11.7, 0142).
+    fn pause_ended(&mut self) {
+        let n = self.packer.n + self.discarded;
+        self.seq = self.seq.wrapping_add(n.div_ceil(SAMPLES).max(1) as u32);
+        self.packer.reset();
+        self.discarded = 0;
+        self.paused = false;
+    }
+
     /// The counter of port 1035 back to 0: at a stop, a takeover and a session start by another
     /// host (B2.7), as the other counters of the session.
     pub fn reset_seq(&mut self) {
@@ -459,10 +496,19 @@ pub trait RxBoard {
     fn reader_on(&self) -> bool;
 }
 
-/// The set-up DDC0 should run with: `Some` only while the DDC0 byte of `STREAM_STATUS` is
-/// running, with the DDC-specific rate and the High Priority phase word (B6.5, B6.8).
+/// Whether the DDC0 byte of `STREAM_STATUS` is reason 15, the keyed pause beside a DUC stream
+/// (B10.7 "DDC0 beside a DUC stream" item 1; 0142): [`Ddc0::set_keyed_pause`].
+pub fn keyed_pause(ddc0_status: u8) -> bool {
+    ddc0_status == crate::stream::KEYED_PAUSE
+}
+
+/// The set-up DDC0 should run with: `Some` while the DDC0 byte of `STREAM_STATUS` is running,
+/// or in the keyed pause (reason 15), with the DDC-specific rate and the High Priority phase word
+/// (B6.5, B6.8).
 pub fn want(ddc0_status: u8, ddc: Option<crate::session::Ddc>, word: Option<u32>) -> Option<Setup> {
-    match (ddc0_status == crate::stream::RUNNING, ddc, word) {
+    // The keyed pause (reason 15) keeps the set-up: DDC0 runs on in the radio, its packets not
+    // sent ([`keyed_pause`]; 0142).
+    match (ddc0_status == crate::stream::RUNNING || keyed_pause(ddc0_status), ddc, word) {
         (true, Some(d), Some(word)) => Some(Setup { ksps: d.rate_ksps, word }),
         _ => None,
     }
@@ -592,6 +638,25 @@ impl Ddc0 {
                     self.absorbed_loss(absorbed);
                     self.reader_was_off(fresh);
                     board.reader_start(samples_per_drdy(i));
+                }
+                if self.pause_wanted {
+                    // The keyed pause (0142): the ring's samples, and a ring overflow absorbed as
+                    // a loss, go to the pause's count; nothing is packed or sent.
+                    // SAFETY: as above.
+                    let (waiting, absorbed) = unsafe { ring.clear_counted() };
+                    self.frame_cleared(waiting + absorbed);
+                    self.absorbed_loss(absorbed);
+                    self.paused = true;
+                    let dropped = ring.dropped();
+                    if dropped != self.dropped_seen {
+                        self.dropped_seen = dropped;
+                        lost = true;
+                    }
+                    self.overrun |= lost;
+                    return lost;
+                }
+                if self.paused {
+                    self.pause_ended();
                 }
                 // The samples in order, with each loss where it fell (B11.7), at most what fills
                 // `max_packets` packets with the partial one.

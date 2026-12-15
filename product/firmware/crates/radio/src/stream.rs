@@ -24,7 +24,19 @@ pub struct DdcInputs {
     pub ddc0_built: bool,
     /// A firmware update is in progress (reason 10, A1.8).
     pub update: bool,
+    /// Keyed beside a DUC I&Q stream: from the first step of the key sequence to the unkey, while
+    /// the owner's DUC I&Q feeds the DUC (SSB, AM, FM from port 1029; not keyed CW or the tune
+    /// carrier, which discard the host's I&Q; B10.7 "DDC0 beside a DUC stream", 0142, spec
+    /// ad70470b).
+    pub keyed_beside_duc: bool,
+    /// Record `ddc0_keyed_max`, ksps (B4.8; ddc::DDC0_KEYED_MAX_KSPS).
+    pub keyed_max_ksps: u32,
 }
+
+/// DDC0 reason 15: paused while keyed beside a DUC stream at a rate above record
+/// `ddc0_keyed_max` (Table B8-3; B10.7 "DDC0 beside a DUC stream" item 1; 0142). A planned pause:
+/// DDC0 runs on in the radio and its numbers skip by the packets not sent (ddc::Ddc0).
+pub const KEYED_PAUSE: u8 = 15;
 
 /// Byte 39 values read as the offered format (Big-Endian, 3-byte): 0x00, and only bit [0]
 /// and/or bit [2] set (B6.3; Annex X2, C9).
@@ -87,6 +99,10 @@ pub fn ddc0(i: &DdcInputs) -> u8 {
     // Before P-RX-2 a DDC0 enable gets reason 2, whatever the rate and size (B6.1; 0042).
     if !i.ddc0_built {
         return 2;
+    }
+    // 15 after 2 and 14 (14 applies to DUC0 only), before the stream parameters (0142).
+    if i.keyed_beside_duc && u32::from(d.rate_ksps) > i.keyed_max_ksps {
+        return KEYED_PAUSE;
     }
     if !rate_offered(d.rate_ksps, i.rates) {
         return 3;
@@ -210,7 +226,43 @@ mod tests {
             rates: 0x07,
             ddc0_built: true,
             update: false,
+            keyed_beside_duc: false,
+            keyed_max_ksps: 0,
         }
+    }
+
+    #[test]
+    fn reason_15_keyed_beside_a_duc_stream_above_ddc0_keyed_max_in_table_b8_3_order_0142() {
+        let mut i = ok();
+        i.keyed_beside_duc = true;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "192 above a max of 0");
+        i.keyed_max_ksps = 48;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "192 above 48");
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 48, size: 24 });
+        assert_eq!(ddc0(&i), RUNNING, "48 runs at a max of 48");
+        i.keyed_max_ksps = 0;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "every rate pauses at a max of 0");
+        // Order: 10, 8, 9, 1, 13, 6, 11, 5, 2 before 15; 15 before 3, 4.
+        i.ddc0_built = false;
+        assert_eq!(ddc0(&i), 2);
+        i.ddc0_built = true;
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 384, size: 24 });
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "15 before 3");
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 192, size: 16 });
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "15 before 4");
+        i.general = Some(General { phase_word: true, format: 0x02, ..Default::default() });
+        assert_eq!(ddc0(&i), 5, "5 before 15");
+        let mut i = ok();
+        i.keyed_beside_duc = true;
+        i.ddc = Some(Ddc { enable: false, rate_ksps: 192, size: 24 });
+        assert_eq!(ddc0(&i), 1, "1 before 15");
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 192, size: 24 });
+        i.running = false;
+        assert_eq!(ddc0(&i), 9, "9 before 15");
+        // Not keyed beside a DUC stream: DDC0 runs at its rate.
+        i.running = true;
+        i.keyed_beside_duc = false;
+        assert_eq!(ddc0(&i), RUNNING);
     }
 
     #[test]

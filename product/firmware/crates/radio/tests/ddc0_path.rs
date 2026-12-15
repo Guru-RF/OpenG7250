@@ -63,6 +63,9 @@ struct Radio {
     lost: bool,
     /// DDC0 offered: the FPGA bus permit and P-RX-2 in the calibration set (p2.rs ddc0_offered).
     built: bool,
+    /// Keyed beside a DUC stream, and record ddc0_keyed_max (0142; p2.rs stream_status).
+    keyed_beside_duc: bool,
+    keyed_max_ksps: u32,
 }
 
 fn s24(b: &[u8]) -> i32 {
@@ -85,6 +88,8 @@ impl Radio {
             send_ok: true,
             lost: false,
             built: true,
+            keyed_beside_duc: false,
+            keyed_max_ksps: 0,
         }
     }
 
@@ -114,12 +119,16 @@ impl Radio {
             rates: self.cal.rate_mask() & 0x07,
             ddc0_built: self.built,
             update: false,
+            keyed_beside_duc: self.keyed_beside_duc,
+            keyed_max_ksps: self.keyed_max_ksps,
         })
     }
 
     /// One tick of p2.rs.
     fn tick(&mut self) {
-        let want = ddc::want(self.status(), self.s.ddc, self.s.ddc0_word);
+        let status = self.status();
+        let want = ddc::want(status, self.s.ddc, self.s.ddc0_word);
+        self.d.set_keyed_pause(ddc::keyed_pause(status));
         let owner = self.s.owner();
         let (out, ok) = (&mut self.out, self.send_ok);
         let lost = unsafe {
@@ -1049,4 +1058,71 @@ fn rx_lost_is_never_more_than_the_numbers_missing_from_the_stream_t_b11_18() {
     r.tick();
     r.stream(2);
     assert_eq!(r.d.rx_lost(), before, "a retune alone is no loss (0130)");
+}
+
+#[test]
+fn keyed_beside_a_duc_stream_ddc0_pauses_with_reason_15_and_skips_exactly_the_packets_not_sent_t_b10_55() {
+    // 0142 item 1 (T-B10-55): ddc0_keyed_max 0, DDC0 at 192 kS/s, keyed beside a DUC stream.
+    let mut r = streaming();
+    r.stream(2);
+    let out = r.take_out();
+    let last = out.last().expect("packets before the key");
+    let (last_seq, last_first) = (last.seq, last.first);
+    let lost_before = r.d.rx_lost();
+    r.keyed_beside_duc = true;
+    assert_eq!(r.status(), stream::KEYED_PAUSE, "STREAM_STATUS DDC0 reason 15 while keyed");
+    // The keyed interval: 30 passes of 16 DRDYs; the reader runs on, nothing goes out.
+    for _ in 0..30 {
+        r.drdy(16);
+        r.tick();
+        assert!(r.fake.reader_on(), "the reader runs on through the pause");
+        assert!(r.ring.is_empty(), "each pass drains the ring");
+    }
+    assert!(r.take_out().is_empty(), "no DDC0 packet while paused");
+    // The unkey: DDC0 resumes at its rate.
+    r.keyed_beside_duc = false;
+    assert_eq!(r.status(), stream::RUNNING);
+    r.stream(2);
+    let out = r.take_out();
+    let next = &out[0];
+    // Every sample between the last packet before the key and the first after it was discarded
+    // in the pause: the number skips by the packets they would have filled, at least one.
+    let skipped = (next.first - (last_first + SAMPLES as i32)) as usize;
+    assert!(skipped > 0);
+    assert_eq!(next.seq, last_seq + 1 + skipped.div_ceil(SAMPLES).max(1) as u32, "the numbers skip by the packets not sent");
+    for (k, o) in out.iter().enumerate() {
+        assert_eq!(o.seq, next.seq + k as u32, "consecutive after the pause");
+        assert_eq!(o.first, next.first + (k * SAMPLES) as i32, "contiguous after the pause");
+    }
+    assert!(!r.lost, "a planned pause: no byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), lost_before, "and no rx_lost");
+}
+
+#[test]
+fn at_or_below_ddc0_keyed_max_ddc0_runs_on_while_keyed_beside_a_duc_stream_0142() {
+    let mut r = streaming();
+    r.keyed_max_ksps = 192;
+    r.keyed_beside_duc = true;
+    assert_eq!(r.status(), stream::RUNNING);
+    r.stream(1);
+    let before = r.take_out().last().map(|o| o.seq).expect("a packet");
+    r.stream(3);
+    let out = r.take_out();
+    assert_eq!(out.first().map(|o| o.seq), Some(before + 1), "no pause, no skip");
+    assert!(!r.lost);
+}
+
+#[test]
+fn a_ring_overflow_during_the_keyed_pause_is_still_a_loss_0142() {
+    // The reader runs on in the pause, so an overflow there is no planned discard (B11.7).
+    let mut r = streaming();
+    r.stream(1);
+    r.tick();
+    let lost_before = r.d.rx_lost();
+    r.keyed_beside_duc = true;
+    r.tick();
+    r.drdy(74); // 64 DRDYs fit the 256-sample ring at 4 per DRDY: 10 dropped
+    r.tick();
+    assert!(r.lost, "byte 30 bit [0]");
+    assert_eq!(r.d.rx_lost(), lost_before + 1, "rx_lost, one packet's worth");
 }

@@ -1201,9 +1201,13 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
         let at = body.find(send).unwrap_or_else(|| panic!("{send} in P2::tick"));
         assert!(at > session_tick, "{send} before the session tick in P2::tick");
     }
-    // The DDC0 pass is P2::ddc0_slot's, which net.rs runs only after a p2.tick (and so after its
-    // session tick; the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty).
-    assert!(!body.contains("self.ddc0_pass("), "the DDC0 pass is the slot's, after the tick");
+    // The DDC0 pass that sends is P2::ddc0_slot's, which net.rs runs only after a p2.tick (and so
+    // after its session tick; the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty).
+    // The tick runs it only for the keyed pause's drain, which sends nothing (cap 0; 0142), after
+    // the session tick.
+    assert_eq!(body.matches("self.ddc0_pass(").count(), 1, "the pause's drain only");
+    let drain = body.find("if self.ddc0.paused() {\n            self.ddc0_pass(chip, 0);\n        }").expect("the keyed pause's drain, cap 0");
+    assert!(drain > session_tick);
 }
 
 /// 0132 for the status packet and the register pushes (r1.0 readiness A2): radio's
@@ -2634,10 +2638,13 @@ fn every_set_ip_store_write_starts_its_60_s_at_its_end_rounded_up_b3_9_0121_emu_
 #[test]
 fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0054_0141() {
     let p2 = std::fs::read_to_string(firmware_root().join("board/app/src/p2.rs")).unwrap();
-    assert_eq!(p2.matches("self.ddc0.pass_max(&mut board, &crate::rx::RING, &cal, want, rf_safe, g7250_radio::ddc::DDC0_PER_SLOT, |p| {").count(), 1, "p2's one DDC0 pass, capped");
+    assert_eq!(p2.matches("self.ddc0.pass_max(&mut board, &crate::rx::RING, &cal, want, rf_safe, max_packets, |p| {").count(), 1, "p2's one DDC0 pass, capped");
     assert_eq!(p2.matches("self.ddc0.pass(").count(), 0, "no uncapped DDC0 pass on the board");
-    assert_eq!(p2.matches("self.ddc0_pass(chip);").count(), 1, "called from ddc0_slot only");
-    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        self.ddc0_pass(chip);\n    }"));
+    // The slot with its cap, and the keyed pause's drain from the tick with cap 0 (no send; 0142).
+    assert_eq!(p2.matches("self.ddc0_pass(chip, g7250_radio::ddc::DDC0_PER_SLOT);").count(), 1, "the slot's pass");
+    assert_eq!(p2.matches("self.ddc0_pass(chip, 0);").count(), 1, "the pause's drain");
+    assert_eq!(p2.matches("self.ddc0_pass(").count(), 2);
+    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        self.ddc0_pass(chip, g7250_radio::ddc::DDC0_PER_SLOT);\n    }"));
     let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
     let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
     let mut ticks = 0;
