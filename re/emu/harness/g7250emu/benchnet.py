@@ -1172,7 +1172,7 @@ class FixtureServer:
                # fixture() looks up the operation name (cdfe899, T-A1-66 dhcp.stop)
                "dhcp.start", "dhcp.stop", "dhcp.offer", "dhcp.nak", "dhcp.expire", "dhcp.log", "net.endpoint",
                # format v1.6: datagram times and the keyer log, emulated time
-               "net.log", "key.log", "eth.log", "arp.peer", "ip.conflict",
+               "net.log", "key.log", "cw.log", "eth.log", "arp.peer", "ip.conflict",
                # format v1.7: datagrams placed at exact emulated offsets; waits in emulated time
                "net.inject", "time.wait", "sock.log",
                # format v1.8
@@ -2177,7 +2177,7 @@ class FixtureServer:
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": json.loads(r[3:])}
-        if op in ("net.log", "key.log"):
+        if op in ("net.log", "key.log", "cw.log"):
             if not agent:
                 return {"ok": False, "error": "emulator not ready"}
             action = args.get("action")
@@ -2185,6 +2185,8 @@ class FixtureServer:
                 return {"ok": False, "error": "action must be start|read|stop"}
             if op == "net.log":
                 cmd = "netlog %s %d" % (action, int(args.get("from", 0)))
+            elif op == "cw.log":
+                cmd = "cwlog %s %d" % (action, int(args.get("from", 0)))
             else:
                 cmd = "keylog %s %d %d" % (action, int(args.get("from_key", 0)), int(args.get("from_hp", 0)))
             r = agent.ask(cmd, timeout=30)

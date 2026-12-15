@@ -275,6 +275,19 @@ answers "fixture not offered: <name>".
 - Limits: Limit: "key" is the bench's choice from the HIS (chain A's key bit with its output enabled); a power cycle
   ends the log.
 
+## `cw.log`
+
+- Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
+- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, next, entries}`. Entries `{t_us, mark, n, fw_us,
+  resets}`, one per store of the emu-keys build's CW element word (docs/PRODUCT-RUNNER.md, "Emulator identity"):
+  `t_us` the radio time of the store (the evidence), `mark` 1 an element's start and 0 its end, `n` the element
+  number (mod 128, from the image's start), `fw_us` the firmware's own us uptime (mod 2^24, a cross-check only),
+  `resets` the MCU resets of this emulator before the store.
+- Refusals: "action must be start|read|stop"; "emulator not ready".
+- Limits: Limit: only the stores the CPU makes while the log runs, at most 20000 (then `dropped`); the word reads 0;
+  an image that never stores it (every build but emu-keys from fw/v2-m3 685de7c1) leaves the log empty; a power
+  cycle ends the log.
+
 ## `eth.log`
 
 - Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
@@ -582,7 +595,10 @@ answers "fixture not offered: <name>".
   conversion result)"; "arguments: name, raw, while_keyed (true or false)".
 - Options: `clear`, `raw` (the bench sends raw, converting with the endpoint's `sensor_conv`).
 - Limits: Not delivered: engineering units and `sensor_conv` (no calibration set has one yet, so the bench skips
-  those tests). Limit: with while_keyed the value reads only while RF is on, else 0.
+  those tests). Limit: with while_keyed the value reads only while RF is on, else 0. RF on (2026-12-15): key.log's
+  key is 1, a bias output is above 0, the drive is above 0 (RF commanded), and the image has not read the RF-off word
+  since the key was latched; back to 0 at the first of key 0, bias 0, drive 0 or an RF-off word read (before, the key
+  with a bias was enough: a forward reading at a key latch before RF was driven made the image fault, ek35 T-A3-13).
 
 ## `store.map`
 

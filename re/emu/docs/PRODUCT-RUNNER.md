@@ -25,6 +25,12 @@ from power-on, and 0 on the radio: the offset is undefined in the PWR block, and
 reads zeros on the chip (RM0468 Rev 3, Table 7 note 1, p139; HIS 10). The read has no side effect on either. Writes
 there are ignored. The value never changes and is not a fixture; tests/baseline/emulator_id_check.py holds it.
 
+The CW element word (fw-m3's emu-keys build from fw/v2-m3 685de7c1, 2026-12-15; spec c8e72a5e Annex P): an aligned
+32-bit store to 0x58024BF4 (PWR offset 0x3F4, undefined space below the RF off and identity words, reads 0 on the chip
+and here) at each CW element's start and end, behind the image's identity check: bit 31 1 start, 0 end; bits 30..24
+the element number mod 128; bits 23..0 the firmware's us uptime mod 2^24. The emulator logs each store with its radio
+time in cw.log (FIXTURES); it reads nothing the firmware reads back. tests/baseline/cw_log_check.py.
+
 The RF off word (fw-m3's 0129 build, 2026-12-10): a 32-bit read of 0x58024BF8 (PWR offset 0x3F8, also undefined
 space, so 0 on the radio; HIS 10) returns 0 on the emulator, and 1 while the fixture rf_off.fail has fired (see
 docs/FIXTURES.md). The emu-keys build reads it after each FPGA RF off: 0 means the RF off took.

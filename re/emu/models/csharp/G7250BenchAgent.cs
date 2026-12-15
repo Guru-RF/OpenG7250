@@ -80,7 +80,7 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         public void Reset()
         {
-            lock(sync) { shifted.Clear(); chainA = -1; chainB = null; Array.Clear(atuWrites, 0, 3); atuLast[0] = atuLast[1] = atuLast[2] = -1; }
+            lock(sync) { rofReadSinceKey = false; shifted.Clear(); chainA = -1; chainB = null; Array.Clear(atuWrites, 0, 3); atuLast[0] = atuLast[1] = atuLast[2] = -1; }
         }
 
         // ---- SPI1 ----
@@ -104,9 +104,11 @@ namespace Antmicro.Renode.Peripherals.SPI
         public string RfState()
         {
             int k, ca;
-            lock(sync) { k = KeyNow(); ca = chainA; }
-            bool b = BiasNonzero();
-            return "\"rf_on\": " + (k == 1 && b ? "true" : "false") + ", \"key\": " + k + ", \"bias_nonzero\": " + (b ? "true" : "false")
+            bool rof;
+            lock(sync) { k = KeyNow(); ca = chainA; rof = rofReadSinceKey; }
+            bool b = BiasNonzero(), dr = DacNonzero(1);
+            return "\"rf_on\": " + (RfOn() ? "true" : "false") + ", \"key\": " + k + ", \"bias_nonzero\": " + (b ? "true" : "false")
+                + ", \"drive_nonzero\": " + (dr ? "true" : "false") + ", \"rf_off_read\": " + (rof ? "true" : "false")
                 + ", \"chain_a_last\": " + (ca < 0 ? "null" : ca.ToString(CultureInfo.InvariantCulture));
         }
 
@@ -147,7 +149,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     int n = number == 1 ? Math.Min(3, shifted.Count) : 1;
                     var sb = new StringBuilder();
                     for(int i = shifted.Count - n; i < shifted.Count; i++) sb.Append(shifted[i].ToString("x2"));
-                    if(number == 0) chainA = shifted[shifted.Count - 1];
+                    if(number == 0) { chainA = shifted[shifted.Count - 1]; if((chainA & 0x80) != 0) rofReadSinceKey = false; }
                     else if(number == 1) chainB = sb.ToString();
                     else { atuWrites[number - 2]++; atuLast[number - 2] = shifted[shifted.Count - 1]; }
                 }
@@ -172,13 +174,26 @@ namespace Antmicro.Renode.Peripherals.SPI
             return (chainA >= 0 && (chainA & 0x80) != 0 && pa10 == "0") ? 1 : 0;
         }
 
-        // RF on (sensor.set while_keyed, 2026-12-01): the TX levels off their safe levels, the moment key.log reports
-        // as key 1 with the bias on: chain A's key output active with its enable, and a bias output above 0
+        // RF on (sensor.set while_keyed, 2026-12-01): the TX levels off their safe levels while key.log reports key 1
+        // (chain A's key output active with its enable), a bias output is above 0, AND (2026-12-15, the coordinator for
+        // fw-m3 after ek35's T-A3-13: a forward reading at a key latch before RF was driven made the image fault) the
+        // drive is above 0 (RF commanded) and the image has not read the RF-off word since the key was latched. Back to
+        // the safe level at the first of key 0, bias 0, drive 0, or an RF-off word read.
+        private bool rofReadSinceKey;
         private bool RfOn()
         {
             int k;
-            lock(sync) k = KeyNow();
-            return k == 1 && BiasNonzero();
+            bool rof;
+            lock(sync) { k = KeyNow(); rof = rofReadSinceKey; }
+            return k == 1 && !rof && BiasNonzero() && DacNonzero(1);
+        }
+
+        private bool DacNonzero(int ch)
+        {
+            IPeripheral pa;
+            if(!machine.TryGetByName("sysbus.spi2.pa", out pa)) return false;
+            var mi = pa.GetType().GetMethod("GetDacWord");
+            return mi != null && (int)mi.Invoke(pa, new object[] { ch }) > 0;
         }
 
         private bool BiasNonzero()
@@ -616,6 +631,63 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(o == null) return null;
             var mi = o.GetType().GetMethod(method);
             return mi == null ? null : mi.Invoke(o, args) as string;
+        }
+
+        // ---- cw.log (2026-12-15, fw-m3's CW element word in the emu-keys build, fw/v2-m3 685de7c1; spec c8e72a5e Annex P
+        // 'Emulator keying build'): the image stores one aligned word at PWR offset 0x3F4 (undefined space, below the
+        // RF-off and identity words) at each CW element start and end, behind its identity check: bit 31 = 1 start, 0 end;
+        // bits 30..24 the element number mod 128 from the image's start; bits 23..0 the firmware's us uptime mod 2^24 (a
+        // cross-check only). Each store the CPU makes is logged with the emulator's radio time, the evidence; the
+        // emulator reads nothing the firmware reads back, and the word reads 0 as before. Logged while cw.log runs,
+        // at most 20000 entries (dropped counted beyond).
+        private readonly List<string> cwLog = new List<string>();
+        private volatile bool cwLogOn;
+        private int cwLogDropped;
+        private bool cwHooked;
+
+        private bool CwHook()
+        {
+            if(cwHooked) return true;
+            IPeripheral pwr;
+            if(!machine.TryGetByName("sysbus.pwr", out pwr)) return false;
+            var bp = pwr as Antmicro.Renode.Peripherals.Bus.IBusPeripheral;
+            if(bp == null) return false;
+            machine.SystemBus.SetHookBeforePeripheralWrite<uint>(bp, (value, offset) => { if(offset == 0x3F4) CwStore(value); return value; });
+            cwHooked = true;
+            return true;
+        }
+
+        private void CwStore(uint v)
+        {
+            if(!cwLogOn) return;
+            string e = "{\"t_us\": " + NowUs() + ", \"mark\": " + (v >> 31) + ", \"n\": " + ((v >> 24) & 0x7F) + ", \"fw_us\": " + (v & 0xFFFFFF)
+                + ", \"resets\": " + resetCount + "}";
+            lock(sync)
+            {
+                if(cwLog.Count >= 20000) { cwLogDropped++; return; }
+                cwLog.Add(e);
+            }
+        }
+
+        // for the self-check (cw_log_check.py), which runs no boot: the hook a boot installs, and the command
+        public bool CwWordHook() { return CwHook(); }
+        public string CwLog(string action, int from) { return CwLogCommand(new[] { "cwlog", action, from.ToString(CultureInfo.InvariantCulture) }); }
+
+        private string CwLogCommand(string[] w)
+        {
+            string act = w.Length > 1 ? w[1] : "";
+            int fr = w.Length > 2 ? int.Parse(w[2], CultureInfo.InvariantCulture) : 0;
+            CwHook();
+            lock(sync)
+            {
+                if(act == "start") { cwLog.Clear(); cwLogDropped = 0; cwLogOn = true; return "ok {\"t_us\": " + NowUs() + "}"; }
+                if(act != "read" && act != "stop") return "err cw.log action";
+                if(act == "stop") cwLogOn = false;
+                fr = Math.Max(0, Math.Min(fr, cwLog.Count));
+                int to = Math.Min(cwLog.Count, fr + 5000);
+                return "ok {\"t_us\": " + NowUs() + ", \"count\": " + cwLog.Count + ", \"dropped\": " + cwLogDropped + ", \"next\": " + to
+                    + ", \"entries\": [" + string.Join(", ", cwLog.GetRange(fr, to - fr)) + "]}";
+            }
         }
 
         private string KeyLogCommand(string[] w)
@@ -1542,6 +1614,10 @@ namespace Antmicro.Renode.Peripherals.SPI
             RcOnBoot();
             try { SrInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: AIRCR watch: {0}", e.Message); }
             try { ExtiDiagInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: EXTI10 mask watch: {0}", e.Message); }
+            // the RF-off word's read hook at every boot (2026-12-15, while_keyed: an RF-off word read ends RF on); before,
+            // only with rf_off.fail armed
+            try { RofHook(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: RF-off word hook: {0}", e.Message); }
+            try { CwHook(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: CW element word hook: {0}", e.Message); }
         }
 
         // G7250_CH394_SOCK_DIAG's EXTI10 part (2026-12-15, the coordinator for fw-m4's DDC0 stall; off by default): every
@@ -2677,6 +2753,9 @@ namespace Antmicro.Renode.Peripherals.SPI
         private long rofTakenUs = -1;
         private bool rofAwaitTake;
 
+        // for the self-check (rf_on_check.py), which runs no boot: the hook a boot installs
+        public bool RfOffWordHook() { return RofHook(); }
+
         private bool RofHook()
         {
             if(rofHooked) return true;
@@ -2696,6 +2775,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             ulong t = 0;
             lock(sync)
             {
+                rofReadSinceKey = true;      // while_keyed: an RF-off word read ends RF on until the next key latch
                 if(!rofFiring && (rofMode == 2 || (rofMode == 1 && rofKeySeen)))
                 {
                     t = NowUs();
@@ -3118,6 +3198,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "wdt": return WatchdogReset();
                     case "resets": return "resets " + resetCount;
                     case "keylog": return KeyLogCommand(w);
+                    case "cwlog": return CwLogCommand(w);
                     case "rflog": return RfLogCommand(w);
                     case "resetflags":
                     {
