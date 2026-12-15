@@ -55,6 +55,16 @@ def guard_time_build(ctx) -> bool:
     return any(isinstance(v, str) and v.startswith("mode1") for v in stated_prf3(ctx))
 
 
+def rf_off_guard_us(ctx) -> int:
+    """What rf.log's key 0 lies after RF off on this build (fw-m3, 15 Dec, ek35): on a guard-time build (P-RF-3 mode 1,
+    the emu-keys build) the key 0 is RF gone, t_rf_off after RF off (A3.9a item 1), so a row that bounds the unkey
+    (RF off, the first step) takes t_rf_off off it; 0 elsewhere (the model's key 0 is its unkey)."""
+    if not guard_time_build(ctx) or ctx.kind == "refmodel":
+        return 0
+    from .t_m3_rfpath import t_rf_off_us
+    return t_rf_off_us(ctx)
+
+
 GUARD_PART = ("needs P-RF-3's threshold mode (RF held above P_rf_off keeps RF 'not gone'): this build's P-RF-3 is the "
               "guard time (mode 1), so the radio rightly counts RF gone t_rf_off after the commanded reset's unkey")
 

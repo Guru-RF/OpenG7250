@@ -176,6 +176,19 @@ def on_route(fn):
     return run
 
 
+NO_ELEMENTS = ("the CW elements: the emulator's FPGA bus gate is closed here (record streams bit 0 clear; the emu-keys "
+               "build), so an element keys nothing (fw-m3, 15 Dec, ek35); until an element output exists")
+
+
+def no_element_output(ctx, h: Host) -> bool:
+    """On the emulator, a build whose FPGA bus gate is closed (record streams bit 0 clear, as t_flash reads it: DDC0
+    offered means the gate open, 0042): the CW elements are a no-op there."""
+    if ctx.kind != "emulator":
+        return False
+    from .p2 import ddc0_offered
+    return not ddc0_offered(ctx, h)
+
+
 class Cw:
     """One owner session set up for CWX keying."""
 
@@ -192,6 +205,8 @@ class Cw:
         ctx.need("key.log")
         from .t_b10_more import route_or_block
         route_or_block(ctx, need_record(ctx, h), h)  # the measurement-build route sets the flag here
+        if no_element_output(ctx, h):
+            raise Skip(NO_ELEMENTS)
         self.opts, self.speed, self.weight = opts, speed, weight
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))
@@ -447,6 +462,10 @@ def hang_in_force(ctx):
         except Blocked as e:
             ctx.part(f"the hang delay in force and its end by the keyed timeout: needs TX ({e})")
             return
+        except Skip as e:  # no element output on this build: the first half (clamp) stays judged
+            ctx.part(f"the hang delay in force and its end by the keyed timeout: {e}")
+            h.stop()
+            return
         try:
             h.send(PORT_DUC, duc_specific(cw=IAMBIC | BREAK_IN, speed=20, weight=50, hang=5000))
             cw.idle(0.05)
@@ -462,12 +481,13 @@ def hang_in_force(ctx):
             # the packets stop inside the hang delay: the keyed timeout ends it (B10.5)
             ctx.fixture("key.log", action="start")
             ctx.fixture("rf.log", action="start")
-            if injects(ctx):  # the 20 ms press and the release in emulated time (ek32: 32.3 ms, reason 1)
-                press = [(us, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT)) for us in range(0, 20_000, 5_000)]
+            # the last packet keeps the key bits, then none for more than KEYED_TIMEOUT (openg7250, 15 Dec, ek35: a
+            # released last packet unkeyed the radio 0.43 ms after it, so no 500 ms gap followed a keyed packet)
+            if injects(ctx):  # the 20 ms press in emulated time (ek32: 32.3 ms, reason 1)
+                press = [(us, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT)) for us in range(0, 20_001, 5_000)]
                 r = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP,
-                                at_us=[INJECT_LEAD_US + us for us, _ in press] + [INJECT_LEAD_US + 20_000],
-                                payloads=[p.hex() for _, p in press] + [high_priority(run=True, duc0_hz=F_TX).hex()])
-                if len((r or {}).get("t_us") or []) != len(press) + 1:
+                                at_us=[INJECT_LEAD_US + us for us, _ in press], payloads=[p.hex() for _, p in press])
+                if len((r or {}).get("t_us") or []) != len(press):
                     raise RunnerFault(f"net.inject placed not every packet of the press: {r}")
             else:
                 t0 = time.monotonic()
@@ -475,8 +495,8 @@ def hang_in_force(ctx):
                 while (time.monotonic() - t0) * k < 0.02:
                     h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
                     time.sleep(0.005 / k)
-                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # released; the last packet
-            h.recv(0.9)  # host and radio time; # read meanwhile (radio-held): unread, the DDC0 stream fills the receive buffer and the answer below is lost
+                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))  # the last packet, still keyed
+            h.recv(0.9)  # host and radio time: more than KEYED_TIMEOUT (500 ms) with no packet after the keyed one; # read meanwhile (radio-held): unread, the DDC0 stream fills the receive buffer and the answer below is lost
             rep = read_all(ctx)
             ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
             last = max(e["t_us"] for e in rep["hp"]) if rep["hp"] else None

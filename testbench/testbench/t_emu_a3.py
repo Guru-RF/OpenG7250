@@ -587,6 +587,9 @@ def t_a3_e04(ctx: Ctx):
             o.set(ptt=True)
             o.idle(0.2)
             steps.append(("keyed, SWR 1", now_us(ctx), "full"))
+            # keyed at each key (fw-m3, 15 Dec, ek35: drive 0 at all steps): tells 'not keyed' from 'keyed at drive 0';
+            # every High Priority packet of this row carries drive 255 (byte 345, Owner.hp)
+            ctx.eq("keyed at the first key, drive 255 sent (TX_STATE bit 0)", (read(h, TX_STATE) or 0) & 1, 1)
             sensor(**SWR_25)
             o.idle(0.2)
             steps.append(("SWR 2.5 while keyed: capped at P_swr", now_us(ctx), "cap"))
@@ -601,6 +604,7 @@ def t_a3_e04(ctx: Ctx):
             o.set(ptt=True)
             o.idle(0.2)
             steps.append(("the next key: uncapped", now_us(ctx), "full"))
+            ctx.eq("keyed at the next key (TX_STATE bit 0)", (read(h, TX_STATE) or 0) & 1, 1)
             f = PaFilter(ctx, NORMAL_SENSORS["pa_temp_mc"])  # T2 acts on the filtered temperature (P-SEN-4)
             for t_mc, level, label, want in ((65_000, T2_MC, "65 degC (above T2): capped at P_temp", "cap"),
                                              (57_000, 58_000, "57 degC (inside the hysteresis): still capped", "cap"),

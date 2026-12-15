@@ -967,12 +967,18 @@ def t_a3_13(ctx: Ctx):
                 p.o.idle(0.1)
             rates.append(fl.mbps)
             ev = p.events()
+            from .t_reset_rf import rf_off_guard_us
+            g = rf_off_guard_us(ctx)  # fw-m3, 15 Dec (ek35): key 0 is RF gone, t_rf_off after the UNKEY's RF off
             at = first_after(ev, t, "key", lambda v: v == 0)
-            by_rf = keyed_at(ev, t)  # fw-m3, 14 Dec (ek32): a TX_STATE read lost to the flood reads keyed 0
-            if by_rf is not None:
-                keyed = by_rf
-            if keyed:
-                ctx.check("SWR above S2 under the flood: UNKEY within 10 ms of the injected sample",
+            at = None if at is None else at - g
+            # 'keyed at the injection' from rf.log's key events only (fw-m3, 14-15 Dec: a TX_STATE read lost to the
+            # flood read keyed 0)
+            keyed = keyed_at(ev, t)
+            if keyed is None:
+                ctx.part("SWR above S2 under the flood: rf.log has no key event before the injected sample")
+            elif keyed:
+                ctx.check("SWR above S2 under the flood: UNKEY within 10 ms of the injected sample (RF off: rf.log key 0"
+                          + (f" less t_rf_off {g / 1000:g} ms)" if g else ")"),
                           at is not None and at - t <= 10_000, f"{(at - t) / 1000 if at is not None else None} ms")
             else:  # the flood cost the owner's packets: the unkey came earlier (the safe direction, A3.10)
                 ctx.notes.append("the flood unkeyed before the injection (owner's packets lost; the safe direction)")

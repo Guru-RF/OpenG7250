@@ -210,7 +210,12 @@ def t_b10_16(ctx: Ctx):
                     from .t_dhcpmode import netlog_entries
                     age, why = keyed_timeout_age(ev, netlog_entries(ctx))
                     logged = False
-                    ctx.check(f"{label} (rf.log's key 0 against net.log's last High Priority arrival)",
+                    from .t_reset_rf import rf_off_guard_us
+                    g = rf_off_guard_us(ctx)  # fw-m3, 15 Dec (ek35): key 0 is RF gone, t_rf_off after RF off
+                    if age is not None:
+                        age -= g
+                    ctx.check(f"{label} (RF off: rf.log's key 0" + (f" less t_rf_off {g / 1000:g} ms" if g else "")
+                              + " against net.log's last High Priority arrival)",
                               age is not None and 200_000 <= age <= 210_000, why)
                 else:
                     ctx.part(f"{label}: this rf.log has no keyed_timeout event and there is no net.log for the last "
@@ -1551,6 +1556,10 @@ def t_b10_39(ctx: Ctx):
     if ctx.__dict__.get("_flag_route"):
         ctx.notes.append("on the measurement build's provisional t_settle (the model's simulated 20 ms), not P-RF-2's "
                          "measured value")
+    from .t_cw import NO_ELEMENTS, no_element_output
+    with Host(ctx.net) as h:
+        if no_element_output(ctx, h):  # fw-m3, 15 Dec (ek35): CWX elements form no RF on this build
+            raise Skip(NO_ELEMENTS)
     with Host(ctx.net) as h:
         o = cw_ptt_owner(ctx, h)
         h.mute()
@@ -1632,8 +1641,11 @@ def t_b10_40(ctx: Ctx):
             ev = rf_events(ctx, "key")
             on = next((t for t, v in ev if v == 1), None)
             off = next((t for t, v in ev if v == 0 and on is not None and t > on), None)
-            d = None if None in (on, off) else off - on
-            ctx.check("counted from the key (rf.log key 1 to key 0: 10 s, not 10 s + settle + RF delay)",
+            from .t_reset_rf import rf_off_guard_us
+            g = rf_off_guard_us(ctx)  # fw-m3, 15 Dec (ek35): key 0 is RF gone, t_rf_off after RF off, on emu-keys
+            d = None if None in (on, off) else off - on - g
+            ctx.check("counted from the key (rf.log key 1 to RF off" + (f", key 0 less t_rf_off {g / 1000:g} ms" if g
+                      else ", key 0") + ": 10 s, not 10 s + settle + RF delay)",
                       d is not None and 10_000_000 - 2_000 <= d <= 10_000_000 + 2_000, f"{d / 1000 if d else None} ms")
         finally:
             o.set(ptt=False)

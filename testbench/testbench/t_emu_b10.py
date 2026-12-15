@@ -157,6 +157,10 @@ def t_b10_e02(ctx: Ctx):
             h.stop()
 
 
+class _NoElements(Exception):
+    """T-B10-51's break-in half skipped where the build has no element output."""
+
+
 WHAT_51 = "the T/R relay and SEND following key.log with break-in, and a PTT edge keying with break-in clear"
 
 
@@ -175,7 +179,12 @@ def t_b10_e03(ctx: Ctx):
             cw.setup(IAMBIC, 20)
         except Blocked:
             raise Skip(f"{WHAT_51}: {EMU_KEYS}{LOCKED}")
+        except Skip as e:  # no element output (emu-keys): the break-in half a part, the PTT half below judged
+            ctx.part(f"break-in: the T/R relay and SEND following the elements: {e}")
+            cw = None
         try:
+            if cw is None:
+                raise _NoElements
             log = cw.play([(0, DOT), (30, 0)], 200)  # one dot; the log ends inside the 500 ms hang delay
             ctx.check("break-in: the dot keyed (key.log: a key-on, the T/R lines out of RX and the bias up before it)",
                       bool(log.marks) or log.open is not None, f"{log.key}")
@@ -191,6 +200,8 @@ def t_b10_e03(ctx: Ctx):
             cw.idle(HANG_MS / 1000 + 0.1)
             ctx.eq("after the hang delay: not transmitting (TX_STATE bit 0)", keyed(h), 0)
             ctx.eq("after the hang delay: the T/R lines back at their RX levels (hw.observe)", tr_now(ctx), RX_TR)
+        except _NoElements:
+            pass
         finally:
             h.stop()
     with Host(ctx.net) as h:

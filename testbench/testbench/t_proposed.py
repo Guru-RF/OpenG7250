@@ -79,20 +79,27 @@ def t_a3_68(ctx: Ctx):
             f.wait(o, T4 + 2_000, T4)
             ctx.eq("T4 unkeyed: TRIP_COUNT + 1 (the fault entry)", regs(o)["trips"], (r0["trips"] or 0) + 1)
             h.stop()
-        fresh(ctx)
-        with Host(ctx.net) as h:
-            o = owner(ctx, h)
-            o.set(ptt=True)
-            o.idle(0.1)
-            ctx.eq("keyed before the sample", (tx_state(h) or 0) & 1, 1)
-            r0 = regs(o)
-            sensors(ctx, pa_temp_mc=T4 + 2_000)  # one sample from 25 degC to above T4
-            PaFilter(ctx, NORMAL_MC).wait(o, T4 + 2_000, T4)
-            r = regs(o)
-            ctx.eq("one sample below T3 to above T4 while keyed: TRIP_COUNT + 1, the tripped bit set",
-                   (r["trips"], bit(r["status"], 16 + PA_TEMP_ID)), ((r0["trips"] or 0) + 1, 1))
-            o.set(ptt=False)
-            h.stop()
+        from .t_m3_faults import filter_tau_s
+        if filter_tau_s(ctx) > 0:
+            # fw-m3, 15 Dec (ek35): with P-SEN-4 filtering a step crosses T3 first (UNKEY, +1) and T4 later, unkeyed
+            # (FAULT, +1): "one sample below T3 to above T4 while keyed" is a case of a build without the filter
+            ctx.part("one sample below T3 to above T4 while keyed (TRIP_COUNT + 1): the PA temperature is filtered "
+                     "here (P-SEN-4), so T3 is crossed keyed before T4; the reference model only")
+        else:
+            fresh(ctx)
+            with Host(ctx.net) as h:
+                o = owner(ctx, h)
+                o.set(ptt=True)
+                o.idle(0.1)
+                ctx.eq("keyed before the sample", (tx_state(h) or 0) & 1, 1)
+                r0 = regs(o)
+                sensors(ctx, pa_temp_mc=T4 + 2_000)  # one sample from 25 degC to above T4
+                o.idle(0.05)
+                r = regs(o)
+                ctx.eq("one sample below T3 to above T4 while keyed: TRIP_COUNT + 1, the tripped bit set",
+                       (r["trips"], bit(r["status"], 16 + PA_TEMP_ID)), ((r0["trips"] or 0) + 1, 1))
+                o.set(ptt=False)
+                h.stop()
         sensors(ctx, **dict(NORMAL, supply_mv=11_000))
         ctx.fixture("power.cycle")
         from .p2 import wait_reachable

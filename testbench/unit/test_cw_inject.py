@@ -93,5 +93,59 @@ class B10_43LogFirst(unittest.TestCase):
                         src.index('repeated(ctx, cw, "S 70 used as 60'))
 
 
+class A3_51KeyedLast(unittest.TestCase):
+    def test_the_last_packet_keeps_the_key_bits(self):
+        """openg7250, 15 Dec (ek35): the released last packet unkeyed the radio 0.43 ms after it; no 500 ms gap
+        followed a keyed packet."""
+        import inspect
+        src = inspect.getsource(C.hang_in_force)
+        part = src[src.index("the last packet keeps the key bits"):src.index("h.recv(0.9)")]
+        self.assertNotIn("high_priority(run=True, duc0_hz=F_TX).hex()", part)
+        self.assertNotIn("high_priority(run=True, duc0_hz=F_TX))", part)
+        self.assertIn("range(0, 20_001, 5_000)", part)
+
+
+class NoElementOutput(unittest.TestCase):
+    """fw-m3, 15 Dec (ek35): the emu-keys build's FPGA bus is closed, CW elements a no-op: parts there."""
+
+    def ctx(self, kind):
+        return core.Ctx({"kind": kind, "radio": {"ip": "x"}, "fixtures": ["key.log"]})
+
+    def test_emulator_with_the_gate_closed(self):
+        with mock.patch("testbench.p2.ddc0_offered", lambda c, h: False):
+            self.assertTrue(C.no_element_output(self.ctx("emulator"), None))
+        with mock.patch("testbench.p2.ddc0_offered", lambda c, h: True):
+            self.assertFalse(C.no_element_output(self.ctx("emulator"), None))
+        self.assertFalse(C.no_element_output(self.ctx("refmodel"), None))
+
+    def test_setup_skips(self):
+        cw = C.Cw(self.ctx("emulator"), FakeH())
+        with mock.patch("testbench.t_b10_more.route_or_block", lambda *a: None), \
+                mock.patch.object(C, "need_record", lambda c, h: {}), \
+                mock.patch.object(C, "no_element_output", lambda c, h: True):
+            with self.assertRaises(core.Skip) as e:
+                cw.setup(C.IAMBIC, 20)
+        self.assertIn("FPGA bus gate is closed", str(e.exception))
+
+
+class GuardOffRfGone(unittest.TestCase):
+    """fw-m3, 15 Dec (ek35): on emu-keys rf.log's key 0 is RF gone, t_rf_off (30 ms) after RF off."""
+
+    def test_the_guard(self):
+        from testbench import t_reset_rf as R
+        emu = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": [], "emulator": {"build_prf3": "mode1"}})
+        self.assertEqual(R.rf_off_guard_us(emu), 30_000)
+        plain = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": [], "emulator": {"build_prf3": "none"}})
+        self.assertEqual(R.rf_off_guard_us(plain), 0)
+        model = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": [], "model": {"build_prf3": "mode1"}})
+        self.assertEqual(R.rf_off_guard_us(model), 0)
+
+    def test_rows_use_it(self):
+        import inspect
+        from testbench import t_b10_more, t_m3_caps
+        for fn in (t_b10_more.t_b10_16, t_b10_more.t_b10_40, t_m3_caps.t_a3_13):
+            self.assertIn("rf_off_guard_us(ctx)", inspect.getsource(fn), fn.__name__)
+
+
 if __name__ == "__main__":
     unittest.main()

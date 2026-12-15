@@ -245,12 +245,20 @@ class T_A3_72_Caps(unittest.TestCase):
         with mock.patch.object(t_emu_a3, "Host", lambda net: host_mock()), mock.patch.object(t_emu_a3, "tx_path", lambda c, h: True), \
                 mock.patch("testbench.t_m3_atu.Owner", lambda c, h: mock.MagicMock()), mock.patch.object(ctx, "fixture", fix), \
                 mock.patch("testbench.trace.load", lambda f: trace), \
-                mock.patch("testbench.t_m3_faults.wait_radio", lambda o, s: self.waits.append(round(s, 2))):
+                mock.patch("testbench.t_m3_faults.wait_radio", lambda o, s: self.waits.append(round(s, 2))), \
+                mock.patch.object(t_emu_a3, "read", lambda h, a: self.keyed):
             t_emu_a3.t_a3_e04(ctx)
         return ctx
 
     def setUp(self):
-        self.waits = []
+        self.waits, self.keyed = [], 1
+
+    def test_not_keyed_is_named(self):
+        """fw-m3, 15 Dec (ek35): drive 0 at all steps; the keyed checks tell 'not keyed' from 'keyed at drive 0'."""
+        self.keyed = 0
+        ctx = self.go([0] * 7)
+        bad = [c["name"] for c in ctx.checks if not c["ok"]]
+        self.assertTrue(any("keyed at the first key" in b for b in bad), bad)
 
     def test_radio_time_waits(self):
         """fw-m3, 14 Dec (ek32): the re-key after the unkey's sequence, and each temperature step after its crossing of
@@ -263,7 +271,7 @@ class T_A3_72_Caps(unittest.TestCase):
 
     def test_capped_held_uncapped_and_the_hysteresis(self):
         ctx = self.go([682, 341, 341, 682, 341, 341, 682])
-        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 7, ctx.checks)
+        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 9, ctx.checks)
 
     def test_a_cap_lifted_when_the_swr_falls_back_fails(self):
         ctx = self.go([682, 341, 682, 682, 341, 341, 682])

@@ -134,6 +134,14 @@ class PaFilterTimes(unittest.TestCase):
         self.assertAlmostEqual(f.v, 65_000)
         self.assertEqual(f.to(57_000, 70_000), 0.0, "already beyond on the way")
 
+    def test_t_a3_68_keyed_case_a_part_with_the_filter(self):
+        """fw-m3, 15 Dec (ek35): with P-SEN-4 filtering T3 is crossed keyed before T4: (2, 1) is right there."""
+        import inspect
+        from testbench import t_proposed
+        src = inspect.getsource(t_proposed.t_a3_68)
+        self.assertIn("if filter_tau_s(ctx) > 0:", src)
+        self.assertLess(src.index("if filter_tau_s(ctx) > 0:"), src.index("one sample below T3 to above T4 while keyed: TRIP"))
+
     def test_off_on_the_model(self):
         from testbench.t_m3_faults import PaFilter
         f = PaFilter(self.ctx("refmodel"), 25_000)
