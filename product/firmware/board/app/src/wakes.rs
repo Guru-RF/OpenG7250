@@ -30,12 +30,44 @@ pub fn note(t: Task, busy_us: u64) {
     BUSY_US[t as usize].fetch_add(busy_us.min(u32::MAX as u64) as u32, Relaxed);
 }
 
+/// The net loop's own counts (mgmt::PASS_NAMES, in its order): passes, checks of 1027 and 1029
+/// (read_hp), DDC0 slots, DDC0 packets sent, and the busy microseconds of the tick, the
+/// management requests and the DUC I&Q datagrams (emu's T-B10-55 run on 1c2f46b2).
+#[derive(Clone, Copy)]
+pub enum Net {
+    Passes = 0,
+    Checks = 1,
+    Slots = 2,
+    Ddc0Sent = 3,
+    TickUs = 4,
+    MgmtUs = 5,
+    DucIqUs = 6,
+}
+pub const NETS: usize = g7250_radio::mgmt::PASSES;
+const _: () = assert!(Net::DucIqUs as usize + 1 == NETS);
+
+static NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
+static LAST_NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
+
+/// `n` more of the net loop's count `c` in this second.
+pub fn count(c: Net, n: u64) {
+    NET[c as usize].fetch_add(n.min(u32::MAX as u64) as u32, Relaxed);
+}
+
 /// Once a second (the main task): the counts of the second that ended become the rates.
 pub fn roll() {
     for i in 0..TASKS {
         LAST_WAKES[i].store(WAKES[i].swap(0, Relaxed), Relaxed);
         LAST_BUSY_US[i].store(BUSY_US[i].swap(0, Relaxed), Relaxed);
     }
+    for i in 0..NETS {
+        LAST_NET[i].store(NET[i].swap(0, Relaxed), Relaxed);
+    }
+}
+
+/// The net loop's counts of the last whole second ([`Net`]).
+pub fn net_rates() -> [u32; NETS] {
+    core::array::from_fn(|i| LAST_NET[i].load(Relaxed))
 }
 
 /// The rates of the last whole second: (wakes, busy us) per task.

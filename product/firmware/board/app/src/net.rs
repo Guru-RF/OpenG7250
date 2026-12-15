@@ -194,7 +194,16 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
 const IDLE_MAX_MS: u64 = 1000;
 /// Record the time of a pass step (the console's load line, step_*_us).
 fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
-    steps[i] = steps[i].max(crate::since(t).as_micros());
+    let us = crate::since(t).as_micros();
+    steps[i] = steps[i].max(us);
+    // The tick, a management request and a DUC I&Q datagram also by the second (the load line's
+    // tick_us_ps, mgmt_us_ps, duc_iq_us_ps; wakes::Net).
+    match i {
+        0 => crate::wakes::count(crate::wakes::Net::TickUs, us),
+        5 => crate::wakes::count(crate::wakes::Net::DucIqUs, us),
+        8 => crate::wakes::count(crate::wakes::Net::MgmtUs, us),
+        _ => {}
+    }
 }
 
 /// Read and handle what the High Priority socket holds (up to two packets, Table B2-2), only
@@ -235,6 +244,7 @@ fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u
 ///   1027 packet waits at most a 1029 read or the slot and its own read; T-B5-25 with packets
 ///   10 ms apart). A DUC packet the CH394 then drops is no fault (gap_1029 only).
 fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> (bool, bool) {
+    crate::wakes::count(crate::wakes::Net::Checks, 1);
     let first = p2.ddc0_first();
     let mut any = read_1027(chip, p2, rx, hp_rx, steps);
     let duc_max = if !first {
@@ -1406,6 +1416,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         let pass_start = Instant::now();
         // A CH394 reset in the last pass, from any path: the session ends first (fw-m4 on 0132).
         chip_reset_link_down(p2, &mut last_link);
+        crate::wakes::count(crate::wakes::Net::Passes, 1);
         // Console bytes into the USART FIFO (never waits): the loop may not yield for a while.
         g7250_board::console::pump();
         // HIS 40 (`8de5214c`): a SEND on any socket that ends neither by SEND_OK nor by TIMEOUT
@@ -1846,6 +1857,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 steps[9] = p2.max_events_us;
                 steps[10] = p2.max_send_us;
                 server.stats.steps = steps;
+                for (s, v) in server.stats.pass_per_s.iter_mut().zip(crate::wakes::net_rates()) {
+                    *s = v as u64;
+                }
                 // The step maxima and the per-second loads, on the console once at start, then
                 // every 60 s, every 10 s while DDC0 streams (no longer in GET_STATS, which had no
                 // room for them; openg7250, 10 and 12 Dec; mgmt::load_report_due).

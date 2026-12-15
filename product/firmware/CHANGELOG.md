@@ -55,6 +55,10 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   services of one run since power-on (ddc::DrdyWatch). Less the DRDY period, it is the most a
   service was held off, by masked interrupts, another interrupt, flash work or the service
   before it (openg7250's go, 11 Dec; emu-ddc0 trial on 92aea5a7). 0 while DDC0 never ran.
+  New on the load line, after the per-second loads: the net loop's own figures of the last whole
+  second, `passes_ps`, `checks_ps` (checks of 1027 and 1029), `ddc0_slots_ps`, `ddc0_sent_ps`,
+  `tick_us_ps`, `mgmt_us_ps`, `duc_iq_us_ps` (emu's T-B10-55 run on 1c2f46b2: the step maxima
+  could not say how often a DDC0 slot came; not in `GET_STATS`, which has no room left).
 - A DRDY service is late, and counted in `rx_late` and `rx_lost`, only when it comes after the
   next DRDY edge was due: it is judged against a grid of the edges (the lowest latency seen, the
   DRDY period measured over 1024 services), no longer against the service before it, which

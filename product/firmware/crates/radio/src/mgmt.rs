@@ -103,6 +103,11 @@ pub struct Stats {
     pub hp_rx: u64,
     /// The longest time of each step of a net-loop pass since start, us ([`STEP_NAMES`]).
     pub steps: [u64; STEPS],
+    /// The net loop's own rates over the last whole second ([`PASS_NAMES`]): how often the loop,
+    /// its checks of 1027 and 1029 and the DDC0 slot ran, the DDC0 packets sent, and the time the
+    /// tick, the management requests and the DUC I&Q datagrams took (emu's T-B10-55 run on
+    /// 1c2f46b2: the step maxima alone could not say how often a slot came; openg7250's go, 15 Dec).
+    pub pass_per_s: [u64; PASSES],
     /// Table M-6 (0074) counters not kept above. Management requests above a total reply cap
     /// (`IDENTIFY` in all, or from outside the subnet), dropped.
     pub mgmt_dropped_cap: u64,
@@ -198,8 +203,23 @@ pub const LOAD_NAMES: [&[u8]; 10] = [
     b"busy_main_us_ps",
 ];
 
-/// The console's load line: every step maximum ([`STEP_NAMES`]) and every per-second load
-/// ([`LOAD_NAMES`]) as `name=value`, after "load". The net task prints it once at start, then
+/// The net loop's own per-second figures on the console's load line ([`Stats::pass_per_s`]), after
+/// [`LOAD_NAMES`]: passes, checks (read_hp), DDC0 slots, DDC0 packets sent, and the busy
+/// microseconds of the tick, the management requests and the DUC I&Q datagrams. Not in
+/// `GET_STATS`: the reply has no room ([`STATS_ROOM_FREE`]).
+pub const PASSES: usize = 7;
+pub const PASS_NAMES: [&[u8]; PASSES] = [
+    b"passes_ps",
+    b"checks_ps",
+    b"ddc0_slots_ps",
+    b"ddc0_sent_ps",
+    b"tick_us_ps",
+    b"mgmt_us_ps",
+    b"duc_iq_us_ps",
+];
+
+/// The console's load line: every step maximum ([`STEP_NAMES`]), every per-second load
+/// ([`LOAD_NAMES`]) and the net loop's own per-second figures ([`PASS_NAMES`]) as `name=value`, after "load". The net task prints it once at start, then
 /// every [`LOAD_REPORT_MS`], every [`LOAD_REPORT_STREAMING_MS`] while DDC0 streams
 /// ([`load_report_due`]); these values were in `GET_STATS` up to fw/v2-m1 d1b59d7d.
 pub struct LoadReport<'a>(pub &'a Stats);
@@ -223,7 +243,7 @@ impl core::fmt::Display for LoadReport<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("load")?;
         let s = self.0;
-        for (n, v) in STEP_NAMES.iter().zip(s.steps).chain(LOAD_NAMES.iter().zip(s.load_values())) {
+        for (n, v) in STEP_NAMES.iter().zip(s.steps).chain(LOAD_NAMES.iter().zip(s.load_values())).chain(PASS_NAMES.iter().zip(s.pass_per_s)) {
             write!(f, " {}={}", core::str::from_utf8(n).unwrap_or("?"), v)?;
         }
         Ok(())
@@ -733,6 +753,7 @@ impl<W: logring::Words> Server<W> {
                     wdg_gap_max_ms: 0,
                     hp_rx: 0,
                     steps: [0; STEPS],
+                    pass_per_s: [0; PASSES],
                     mgmt_dropped_cap: 0,
                     gen1024_ignored: 0,
                     cap_rate_drop: 0,

@@ -2689,7 +2689,7 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     assert_eq!(p2.matches("self.ddc0_pass(chip, g7250_radio::ddc::DDC0_PER_SLOT);").count(), 1, "the slot's pass");
     assert_eq!(p2.matches("self.ddc0_pass(chip, 0);").count(), 1, "the pause's drain");
     assert_eq!(p2.matches("self.ddc0_pass(").count(), 2);
-    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        self.ddc0_pass(chip, g7250_radio::ddc::DDC0_PER_SLOT);\n    }"));
+    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        crate::wakes::count(crate::wakes::Net::Slots, 1);\n        self.ddc0_pass(chip, g7250_radio::ddc::DDC0_PER_SLOT);\n    }"));
     let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
     let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
     let mut ticks = 0;
@@ -2762,7 +2762,7 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     let duc = body.find("for_in0..duc_max{p2.status_keyed(chip);").expect("then 1029, status first");
     // 0142 item 2: two datagrams per check keyed beside a DUC stream; DDC0 first, one at most and
     // none while a DDC0 packet's worth waits.
-    assert!(body.starts_with("{letfirst=p2.ddc0_first();letmutany=read_1027(chip,p2,rx,hp_rx,steps);letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){0}else{1};"), "{body}");
+    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letfirst=p2.ddc0_first();letmutany=read_1027(chip,p2,rx,hp_rx,steps);letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){0}else{1};"), "{body}");
     let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,true),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
     let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}(any,first)").expect("1027 again after each; the cap is no drained end unless DDC0 is first");

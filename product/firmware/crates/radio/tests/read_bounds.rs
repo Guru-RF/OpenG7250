@@ -313,3 +313,137 @@ fn keyed_beside_a_duc_stream_with_ddc0_paused_1029_and_1027_lose_nothing_t_b5_25
     let (duc, hp, _) = runs(every(1250, 64), pairs, phases(1250, 13), Gate::Never, 200, DATAGRAM_SPI_US);
     assert_eq!((duc, hp), (0, 0));
 }
+
+/// The step times of emu's T-B10-55 run on 1c2f46b2-emu-keys-ddc0 (emulator cefa4971, bus timed;
+/// the console's load line after the 192 kS/s session), µs: the longest of each step since the
+/// start, so the worst case of each. The models above count SPI time only (PACKET_SPI_US and the
+/// reads); the board's pass also spends CPU time, with the DRDY interrupt's share (about 47 % on
+/// the emulator) on top, and those steps are as long as a DDC0 frame or longer.
+mod run_t_b10_55 {
+    pub const TICK_US: u64 = 1913;
+    pub const MGMT_US: u64 = 3692;
+}
+
+/// Where the DDC0 slot runs in the board's pass.
+#[derive(Clone, Copy, PartialEq)]
+enum Slots {
+    /// Right after each of the pass's two ticks, one packet each (net.rs up to 1c2f46b2).
+    AfterTicks,
+}
+
+/// The board's pass as net.rs runs it while DDC0 is first (unkeyed beside a DUC stream; 0142
+/// item 2), with the CPU steps between the checks: a check; the tick; a check, the slot, a check;
+/// then the P2 pass (session::P2_PASS: six 1027 entries, each a check, with the other entries'
+/// work between them); the tick; a check, the slot, a check. A management request of `mgmt_us`
+/// comes every `mgmt_every_us`, with a check after it. A check empties 1027 and reads at most one
+/// 1029 datagram, none while a DDC0 packet waits (read_hp_drained).
+struct Board {
+    t: u64,
+    duc: Socket,
+    hp: Socket,
+    duc_us: u64,
+    period_us: u64,
+    tick_us: u64,
+    entry_us: u64,
+    mgmt_us: u64,
+    mgmt_every_us: u64,
+    mgmt_next: u64,
+    slots: Slots,
+    sent: u64,
+    ring_lost: u64,
+    hp_wait_max: u64,
+}
+
+impl Board {
+    fn new(duc: Vec<u64>, hp: Vec<u64>, duc_us: u64, period_us: u64, tick_us: u64, slots: Slots) -> Self {
+        Board { t: 0, duc: Socket::new(duc), hp: Socket::new(hp), duc_us, period_us, tick_us, entry_us: 50, mgmt_us: 0, mgmt_every_us: u64::MAX, mgmt_next: u64::MAX, slots, sent: 0, ring_lost: 0, hp_wait_max: 0 }
+    }
+    fn backlog(&self) -> u64 {
+        (self.t / self.period_us).saturating_sub(self.sent + self.ring_lost)
+    }
+    fn work(&mut self, us: u64) {
+        self.t += us;
+        self.duc.arrive(self.t);
+        self.hp.arrive(self.t);
+        let room = (g7250_radio::ddc::RING_SAMPLES / SAMPLES) as u64;
+        let b = self.backlog();
+        if b > room {
+            self.ring_lost += b - room;
+        }
+    }
+    fn read_1027(&mut self) {
+        self.work(CHECK_US);
+        let mut n = 0;
+        while !self.hp.held.is_empty() && n < 2 {
+            self.hp_wait_max = self.hp_wait_max.max(self.t + HP_READ_US - self.hp.held[0]);
+            self.work(HP_READ_US);
+            self.hp.held.remove(0);
+            n += 1;
+        }
+    }
+    fn check(&mut self) {
+        self.read_1027();
+        if self.backlog() == 0 {
+            self.work(CHECK_US);
+            if !self.duc.held.is_empty() {
+                self.work(self.duc_us);
+                self.duc.held.remove(0);
+                self.read_1027();
+            }
+        }
+    }
+    fn slot(&mut self) {
+        if self.backlog() > 0 {
+            self.work(PACKET_SPI_US);
+            self.sent += 1;
+        }
+    }
+    fn tick_and_slot(&mut self) {
+        self.work(self.tick_us);
+        match self.slots {
+            Slots::AfterTicks => {
+                self.check();
+                self.slot();
+                self.check();
+            }
+        }
+    }
+    fn pass(&mut self) {
+        self.check();
+        self.tick_and_slot();
+        for _ in 0..6 {
+            self.check();
+            self.work(self.entry_us);
+        }
+        self.tick_and_slot();
+        if self.t >= self.mgmt_next {
+            self.mgmt_next += self.mgmt_every_us;
+            self.work(self.mgmt_us);
+            self.check();
+        }
+    }
+    fn run(&mut self, until: u64) {
+        while self.t < until {
+            self.pass();
+        }
+    }
+}
+
+#[test]
+fn with_the_board_s_cpu_steps_ddc0_first_at_192_ksps_falls_behind_as_in_emu_s_t_b10_55_run() {
+    // emu's T-B10-55 run on 1c2f46b2: unkeyed, DDC0 at 192 kS/s beside a DUC stream at 192 kS/s,
+    // about one DDC0 packet per 4.3 ms sent and the rest lost (rx_lost +7551). With the slot only
+    // after the pass's two ticks, the tick's measured time alone holds DDC0 to about two packets
+    // per pass, far below one per 1240 µs: the ring overflows. The model of 0142 (First, above)
+    // counted SPI time only and so kept up; that is the gap between the host model and the run.
+    let feed = every(1250, 240)(0);
+    let mut b = Board::new(feed.clone(), Vec::new(), DUC_DISCARD_US, 1240, run_t_b10_55::TICK_US, Slots::AfterTicks);
+    b.run(300_000);
+    assert!(b.ring_lost >= 50 && b.ring_lost > b.sent / 2, "{} lost, {} sent", b.ring_lost, b.sent);
+    let mut b = Board::new(feed, Vec::new(), DUC_DISCARD_US, 1240, run_t_b10_55::TICK_US, Slots::AfterTicks);
+    b.mgmt_us = run_t_b10_55::MGMT_US;
+    b.mgmt_every_us = 100_000;
+    b.mgmt_next = 50_000;
+    b.run(300_000);
+    assert!(b.ring_lost >= 50, "with management: {} lost, {} sent", b.ring_lost, b.sent);
+}

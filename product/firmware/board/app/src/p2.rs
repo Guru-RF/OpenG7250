@@ -1144,6 +1144,7 @@ impl P2 {
     /// after each tick, between two checks of 1027 and 1029 (net.rs read_hp; 0054, 0141), so no
     /// other send shares its stretch.
     pub fn ddc0_slot(&mut self, chip: &mut Chip) {
+        crate::wakes::count(crate::wakes::Net::Slots, 1);
         self.ddc0_pass(chip, g7250_radio::ddc::DDC0_PER_SLOT);
     }
 
@@ -1245,7 +1246,11 @@ impl P2 {
                 // SEND follows at the next access to the chip (Ch394::udp_send_deferred).
                 // Err(SendTimeout) reports an earlier packet's TIMEOUT, counted through
                 // accepted_lost above whoever read it; this packet went (fw-m2's T1 on a9384502).
-                owner.is_some_and(|o| matches!(chip.udp_send_deferred(S1035, o.0, o.1, p), Ok(()) | Err(g7250_ch394::Error::SendTimeout)))
+                let sent = owner.is_some_and(|o| matches!(chip.udp_send_deferred(S1035, o.0, o.1, p), Ok(()) | Err(g7250_ch394::Error::SendTimeout)));
+                if sent {
+                    crate::wakes::count(crate::wakes::Net::Ddc0Sent, 1);
+                }
+                sent
             })
         };
     }
