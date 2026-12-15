@@ -842,12 +842,13 @@ fn board_code_and_block_at_read_strings_whole_d1() {
     }
 }
 
-/// B2.3-q: read_hp counts a High Priority datagram (GET_STATS hp_rx) right after it is read from
-/// 1027, before the P2 handler acts on it, so every datagram read is counted, acted on or not.
+/// B2.3-q: read_1027 (read_hp's 1027 part) counts a High Priority datagram (GET_STATS hp_rx)
+/// right after it is read from 1027, before the P2 handler acts on it, so every datagram read is
+/// counted, acted on or not.
 #[test]
 fn read_hp_counts_each_datagram_right_after_its_read_before_it_acts_b2_3_q() {
     let net = board_code("app/src/net.rs");
-    let body = fn_body(&net, "fnread_hp(");
+    let body = fn_body(&net, "fnread_1027(");
     let recv = body.find("chip.udp_recv(crate::p2::S1027,").expect("the read of 1027");
     let count = body.find("*hp_rx+=1;").expect("the count");
     let act = body.find("p2.cnc(chip,").expect("the P2 handler");
@@ -2641,4 +2642,55 @@ fn every_ddc0_slot_is_one_packet_followed_by_a_1029_read_and_a_1027_check_0054_0
     }
     assert_eq!(ticks, 2);
     assert_eq!(net.matches("if p2.ddc0_backlog() {").count(), 2, "both sleeps end at once while a DDC0 packet waits");
+}
+
+/// The takeover entry of A2.4 (at most one per second per pair) goes to the log READ_LOG reads,
+/// not only to the console (A1.7; ek35 on 7b918c61, T-A2-09: console only). The board is not
+/// host-tested, so the text is checked here.
+#[test]
+fn the_takeover_entry_goes_to_the_read_log_log_as_well_as_the_console_a2_4_t_a2_09_emu_ek35() {
+    let p2 = board_code("app/src/p2.rs");
+    let log = fn_body(&p2, "fnlog_takeover(&mutself,new:Addr,now:u64){");
+    assert!(log.contains("println!(") && log.contains("self.takeover_entries.push((old,new,skipped));"), "console and the entry queue");
+    let net = board_code("app/src/net.rs");
+    let notes = fn_body(&net, "fnp2_notes(p2:&mutcrate::p2::P2,server:&mutServer<g7250_board::logmem::Mem>){");
+    assert!(notes.contains("for(old,new,skipped)inp2.take_takeover_entries(){server.log.push("), "net.rs writes each to the log");
+    assert!(notes.contains("takenoverby"));
+    assert!(net.contains("p2_notes(p2,server);"), "every pass");
+}
+
+/// The emulator keying build's CW element word (spec c8e72a5e, Annex P "Emulator keying build"):
+/// stored only in emu_keys::element, behind the identity read, from the keyer's own call
+/// (Keyer::cw_element) and at the unkey before RF off, and only in the emu-keys build. The board
+/// is not host-tested, so the text is checked here.
+#[test]
+fn the_cw_element_word_is_stored_only_behind_the_identity_and_only_in_the_emu_keys_build_c8e72a5e() {
+    let ek = board_code("app/src/emu_keys.rs");
+    let el = fn_body(&ek, "pubfnelement(on:bool){");
+    assert!(el.contains("ifletSome(w)=word&&g7250_safety::emu_keys::may_key(identity_word()){"), "behind the identity read");
+    assert!(el.contains("core::ptr::write_volatile(g7250_safety::emu_keys::ELEMENT_ADDR"));
+    assert_eq!(ek.matches("write_volatile(").count(), 1, "the one store of the build");
+    let main = board_code("app/src/main.rs");
+    assert!(main.contains("fncw_element(&mutself,_on:bool){#[cfg(feature=\"emu-keys\")]emu_keys::element(_on);}"));
+    assert!(main.contains("fnunkey(&mutself){#[cfg(feature=\"emu-keys\")]emu_keys::element(false);"), "before RF off");
+    assert_eq!(main.matches("emu_keys::element(").count(), 2);
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/pa_dac.rs", "app/src/rx.rs"] {
+        assert!(!board_code(f).contains("ELEMENT_ADDR"), "{f}");
+    }
+}
+
+/// B10.7 "DUC I&Q bursts" (0141): every check of 1027 (read_hp) also empties 1029, one datagram at
+/// a time with 1027 checked again after each (0054), the keyed status packet first (B9.4); so every
+/// stretch of the loop that checks 1027 reads 1029 as often (at least every 2 ms, keyed or not).
+#[test]
+fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() {
+    let net = board_code("app/src/net.rs");
+    let body = fn_body(&net, "fnread_hp(");
+    let first = body.find("letmutany=read_1027(chip,p2,rx,hp_rx,steps);").expect("1027 first");
+    let duc = body.find("for_in0..HP_DUC_PER_PASS{p2.status_keyed(chip);").expect("then 1029, status first");
+    let recv = body.find("chip.udp_recv(crate::p2::S1029,rx)").expect("the 1029 read");
+    let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
+    let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}").expect("1027 again after each");
+    assert!(first < duc && duc < recv && recv < act && act < again);
+    assert!(net.matches("read_hp(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps)").count() >= 9, "the check points");
 }
