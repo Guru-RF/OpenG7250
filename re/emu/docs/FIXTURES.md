@@ -615,17 +615,23 @@ answers "fixture not offered: <name>".
 ## `sensor.set`
 
 - Arguments: `name` supply_mv, fwd_power_mw, rev_power_mw, current_ma or pa_temp_mc; `raw` (integer >= 0);
-  `while_keyed` (bool, default false); or `{name, clear: true}`.
+  `while_keyed` (bool, default false); `follow_drive` (bool, default true; false only with while_keyed true); or
+  `{name, clear: true}`.
 - Answer: `{}`.
 - Refusals: "emulator not ready"; "unknown name <n>: one of ..."; "clear must be true, with the name only"; "not in
   HIS: <name> (no conversion constants; give raw)" (a value without raw); "raw must be an integer >= 0 (the
-  conversion result)"; "arguments: name, raw, while_keyed (true or false)".
-- Options: `clear`, `raw` (the bench sends raw, converting with the endpoint's `sensor_conv`).
+  conversion result)"; "arguments: name, raw, while_keyed (true or false), follow_drive (true or false)";
+  "follow_drive must be true or false"; "follow_drive false needs while_keyed true".
+- Options: `clear`, `raw` (the bench sends raw, converting with the endpoint's `sensor_conv`), `follow_drive`.
 - Limits: Not delivered: engineering units and `sensor_conv` (no calibration set has one yet, so the bench skips
   those tests). Limit: with while_keyed the value reads only while RF is on, else 0. RF on (2026-12-15): key.log's
   key is 1, a bias output is above 0, the drive is above 0 (RF commanded), and the image has not read the RF-off word
   since the key was latched; back to 0 at the first of key 0, bias 0, drive 0 or an RF-off word read (before, the key
   with a bias was enough: a forward reading at a key latch before RF was driven made the image fault, ek35 T-A3-13).
+  `follow_drive: false` (2026-12-15, the coordinator for T-A3-73: a fault case, power that does not follow the drive):
+  the value reads while RF is held: key.log's key is 1, a bias output is above 0 and no RF-off word read since the
+  key latch, whatever the drive (a REDUCE that lowers the drive to 0 leaves the reading at the set level); back to 0
+  at the first of key 0, bias 0 or an RF-off word read, so it never reads while not keyed.
 
 ## `store.map`
 

@@ -52,6 +52,11 @@ namespace Antmicro.Renode.Peripherals.Analog
         // the bench agent: the TX levels off their safe levels), else 0; -1 = none
         private readonly long[] rawsKeyed = new long[20];
         private Func<bool> rfOn;
+        // sensor.set while_keyed with follow_drive false (2026-12-15, the coordinator for T-A3-73: a fault case, power
+        // that does not follow the drive): that channel's keyed value reads while RF is held (the probe rfHeld: key and
+        // bias on, whatever the drive), else 0
+        private readonly bool[] keyedHold = new bool[20];
+        private Func<bool> rfHeld;
         private readonly LimitTimer timer;
         private readonly double vref;
         private uint isr, dr;
@@ -103,15 +108,25 @@ namespace Antmicro.Renode.Peripherals.Analog
         public void SetChannelRaw(int channel, long value)
         {
             if(channel < 0 || channel >= raws.Length) return;
-            lock(sync) { raws[channel] = value < 0 ? -1 : value; rawsKeyed[channel] = -1; }
+            lock(sync) { raws[channel] = value < 0 ? -1 : value; rawsKeyed[channel] = -1; keyedHold[channel] = false; }
         }
 
         // the same, read only while RF is on (rfOn), else 0; -1 clears it. Setting one form clears the other
         public void SetChannelRawKeyed(int channel, long value)
         {
             if(channel < 0 || channel >= raws.Length) return;
-            lock(sync) { rawsKeyed[channel] = value < 0 ? -1 : value; raws[channel] = -1; }
+            lock(sync) { rawsKeyed[channel] = value < 0 ? -1 : value; raws[channel] = -1; keyedHold[channel] = false; }
         }
+
+        // the same, read while RF is held (rfHeld: key and bias on, the drive not looked at), else 0; -1 clears it
+        public void SetChannelRawKeyedHold(int channel, long value)
+        {
+            if(channel < 0 || channel >= raws.Length) return;
+            lock(sync) { rawsKeyed[channel] = value < 0 ? -1 : value; raws[channel] = -1; keyedHold[channel] = value >= 0; }
+        }
+
+        // the bench agent's "RF held" (key and bias on, whatever the drive); without one, a held value reads 0
+        public void SetRfHeldProbe(Func<bool> probe) { rfHeld = probe; }
 
         // the bench agent's "RF on" (it follows the TX level outputs); without one, a keyed value reads 0
         public void SetRfOnProbe(Func<bool> probe) { rfOn = probe; }
@@ -119,7 +134,7 @@ namespace Antmicro.Renode.Peripherals.Analog
         // every channel's raw result cleared: the voltages apply again
         public void ClearChannelRaws()
         {
-            lock(sync) for(int i = 0; i < raws.Length; i++) { raws[i] = -1; rawsKeyed[i] = -1; }
+            lock(sync) for(int i = 0; i < raws.Length; i++) { raws[i] = -1; rawsKeyed[i] = -1; keyedHold[i] = false; }
         }
 
         public long GetChannelRaw(int channel)
@@ -145,7 +160,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 adc1[0x08 / 4] = DEEPPWD;     // CR reset value: deep power-down
                 adc2[0x08 / 4] = DEEPPWD;
                 isr = 0; dr = 0; rank = 0; running = false; conversions = 0; convTraced = 0; startChannel = -1;
-                for(int i = 0; i < raws.Length; i++) { raws[i] = -1; rawsKeyed[i] = -1; }
+                for(int i = 0; i < raws.Length; i++) { raws[i] = -1; rawsKeyed[i] = -1; keyedHold[i] = false; }
                 timer.Enabled = false;
             }
             IRQ.Unset(); DmaRequest.Unset();
@@ -186,7 +201,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 return (uint)Math.Min(raws[ch], (long)uint.MaxValue);
             if(ch >= 0 && ch < raws.Length && rawsKeyed[ch] >= 0)
             {
-                var probe = rfOn;
+                var probe = keyedHold[ch] ? rfHeld : rfOn;
                 return probe != null && probe() ? (uint)Math.Min(rawsKeyed[ch], (long)uint.MaxValue) : 0u;
             }
             int bits = Bits();

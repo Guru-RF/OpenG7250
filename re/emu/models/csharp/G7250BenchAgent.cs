@@ -107,7 +107,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             bool rof;
             lock(sync) { k = KeyNow(); ca = chainA; rof = rofReadSinceKey; }
             bool b = BiasNonzero(), dr = DacNonzero(1);
-            return "\"rf_on\": " + (RfOn() ? "true" : "false") + ", \"key\": " + k + ", \"bias_nonzero\": " + (b ? "true" : "false")
+            return "\"rf_on\": " + (RfOn() ? "true" : "false") + ", \"rf_held\": " + (RfHeld() ? "true" : "false") + ", \"key\": " + k + ", \"bias_nonzero\": " + (b ? "true" : "false")
                 + ", \"drive_nonzero\": " + (dr ? "true" : "false") + ", \"rf_off_read\": " + (rof ? "true" : "false")
                 + ", \"chain_a_last\": " + (ca < 0 ? "null" : ca.ToString(CultureInfo.InvariantCulture));
         }
@@ -186,6 +186,17 @@ namespace Antmicro.Renode.Peripherals.SPI
             bool rof;
             lock(sync) { k = KeyNow(); rof = rofReadSinceKey; }
             return k == 1 && !rof && BiasNonzero() && DacNonzero(1);
+        }
+
+        // RF held (sensor.set while_keyed with follow_drive false, 2026-12-15, the coordinator for T-A3-73: a fault case,
+        // power that does not follow the drive): as RF on but without the drive: key 1, a bias output above 0, and no
+        // RF-off word read since the key latch. Unkeyed it is off, so a held level never reads while not keyed.
+        private bool RfHeld()
+        {
+            int k;
+            bool rof;
+            lock(sync) { k = KeyNow(); rof = rofReadSinceKey; }
+            return k == 1 && !rof && BiasNonzero();
         }
 
         private bool DacNonzero(int ch)
@@ -974,20 +985,34 @@ namespace Antmicro.Renode.Peripherals.SPI
             return "ok " + at;
         }
 
-        // adcraw <channel|all> <value|-1> [keyed]: sensor.raw (2026-11-30), sensor.set (keyed: only while RfOn), the
+        // adcraw <channel|all> <value|-1> [keyed|keyedhold]: sensor.raw (2026-11-30), sensor.set (keyed: only while RfOn;
+        // keyedhold, 2026-12-15: only while RfHeld, the drive not looked at), the
         // ADC1 conversion result of INP<channel> as given
         // from now on (value -1, or "all -1": back to the voltages), in the nearest synced state; "ok <t_us>"
-        private string AdcRawCommand(string[] w)
+        private string AdcRawCommand(string[] w) { return AdcRawCommand(w, false); }
+
+        // for the self-check (rf_on_check.py), which runs no emulation between the command and the reads: the same
+        // command applied at once instead of in the nearest synced state ("ok now")
+        public string AdcRawNow(string channel, long value, string form)
+        {
+            var w = string.IsNullOrEmpty(form) ? new[] { "adcraw", channel, value.ToString(CultureInfo.InvariantCulture) }
+                                               : new[] { "adcraw", channel, value.ToString(CultureInfo.InvariantCulture), form };
+            return AdcRawCommand(w, true);
+        }
+
+        private string AdcRawCommand(string[] w, bool now)
         {
             if(w.Length < 3) return "err adcraw arguments";
             IPeripheral adc;
             if(!machine.TryGetByName("sysbus.adc12", out adc)) return "err no ADC1 model";
             long val = long.Parse(w[2], CultureInfo.InvariantCulture);
             bool all = w[1] == "all";
-            bool keyed = w.Length > 3 && w[3] == "keyed";      // sensor.set while_keyed
+            bool hold = w.Length > 3 && w[3] == "keyedhold";   // sensor.set while_keyed, follow_drive false
+            bool keyed = hold || (w.Length > 3 && w[3] == "keyed");      // sensor.set while_keyed
+            if(w.Length > 3 && !keyed) return "err adcraw: keyed or keyedhold";
             int ch = all ? -1 : int.Parse(w[1], CultureInfo.InvariantCulture);
             var mi = all ? adc.GetType().GetMethod("ClearChannelRaws")
-                         : adc.GetType().GetMethod(keyed ? "SetChannelRawKeyed" : "SetChannelRaw");
+                         : adc.GetType().GetMethod(hold ? "SetChannelRawKeyedHold" : keyed ? "SetChannelRawKeyed" : "SetChannelRaw");
             if(mi == null) return "err no raw setter in the ADC1 model";
             if(all && val >= 0) return "err all takes -1 only";
             if(keyed)
@@ -995,12 +1020,20 @@ namespace Antmicro.Renode.Peripherals.SPI
                 var pr = adc.GetType().GetMethod("SetRfOnProbe");
                 if(pr == null) return "err no RF-on probe in the ADC1 model";
                 pr.Invoke(adc, new object[] { (Func<bool>)RfOn });
+                if(hold)
+                {
+                    var ph = adc.GetType().GetMethod("SetRfHeldProbe");
+                    if(ph == null) return "err no RF-held probe in the ADC1 model";
+                    ph.Invoke(adc, new object[] { (Func<bool>)RfHeld });
+                }
             }
-            ulong at = ScheduleAt(0, () =>
+            Action apply = () =>
             {
                 mi.Invoke(adc, all ? new object[0] : new object[] { ch, val });
                 lock(sync) if(tracing) Send("ev " + Event("\"kind\": \"adc_raw\", \"channel\": " + ch + ", \"value\": " + val));
-            });
+            };
+            if(now) { apply(); return "ok now"; }
+            ulong at = ScheduleAt(0, apply);
             return "ok " + at;
         }
 

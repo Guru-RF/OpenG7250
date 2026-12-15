@@ -399,14 +399,18 @@ or `power.cut` starts a new emulator):
   wrote it, from the image folder: the file named `*store-map*.txt` that the folder's SHA256SUMS lists, checked
   against its sum. The emulator does not interpret it; the bench parses fw's text. No such file: ok false "no store
   map in the image folder"; a file that does not match its sum, or listed but missing: ok false naming it.
-- `sensor.set {name, raw, while_keyed?}` -> `{}` (format v1.11, in raw form as agreed with tb on 2026-12-01): `name`
+- `sensor.set {name, raw, while_keyed?, follow_drive?}` -> `{}` (format v1.11, in raw form as agreed with tb on 2026-12-01): `name`
   supply_mv, fwd_power_mw, rev_power_mw, current_ma or pa_temp_mc, the ADC1 inputs of sensor.raw (INP1, 2, 3, 4,
   5). The HIS gives no conversion constants for them (calibration on the radio), so a value in engineering units
   answers ok false "not in HIS: <name>"; the bench converts with the simulated calibration set it writes and gives
   `raw`. `while_keyed: true`: the raw value reads only while RF is on, the TX levels off their safe levels (the moment
   key.log reports as key 1 with the bias on: chain A's key output active with its enable, a bias output above 0),
   judged at every conversion, and 0 otherwise (CW gaps, the hang delay). `{name, clear: true}` clears it; it lasts
-  like sensor.raw (until set again, cleared, or a power cycle). Setting one form clears the other.
+  like sensor.raw (until set again, cleared, or a power cycle). Setting one form clears the other. RF on since
+  2026-12-15 also needs the drive above 0 and no RF-off word read since the key latch. `follow_drive: false` (with
+  while_keyed only; 2026-12-15, the coordinator for T-A3-73): the value reads while RF is held, key 1 with the bias on
+  and no RF-off word read since the latch, whatever the drive (power that does not follow the drive, a fault case);
+  0 while not keyed. The agent's `RfState` gives `rf_held` beside `rf_on`. `fixture_options` lists `follow_drive`.
   `fixture_options` lists `raw` for sensor.set (tb ee60839: the bench then sends raw, converting with the endpoint's
   `sensor_conv {name: [scale, offset]}`). The endpoint gives no `sensor_conv` yet: no run's calibration set has one
   (P-SEN-1 has no encoding until 0095), so the bench skips those tests.

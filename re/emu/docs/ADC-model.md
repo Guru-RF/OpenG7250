@@ -34,6 +34,10 @@ metering inputs").
   with while_keyed, 2026-12-01): the value while the RF-on probe (`SetRfOnProbe`,
   registered by the bench agent) says RF is on, else 0; without a probe 0. Setting
   either form clears the other.
+- A held keyed raw result, `SetChannelRawKeyedHold(channel, value)` (sensor.set with
+  while_keyed and follow_drive false, 2026-12-15): the value while the RF-held probe
+  (`SetRfHeldProbe`: key and bias on, the drive not looked at) says so, else 0;
+  without a probe 0. Setting any form clears the others.
 - Conversion trace (2026-12-13): with G7250_ADC_TRACE=1 in the environment, each
   conversion (channel, SQ1 at ADSTART, rank, result, whether it reached DR, keyed-only)
   is handed to the bench agent with its RF-on state (`RfState`) as a hw.trace event

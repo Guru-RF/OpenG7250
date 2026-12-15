@@ -174,7 +174,7 @@ FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx",
 # sensor.set takes raw (tb ee60839: the bench sends {name, raw} where fixture_options lists "raw", converting with the
 # endpoint's sensor_conv {name: [scale, offset]}). No sensor_conv is given: no run's calibration set has one yet (P-SEN-1
 # has no encoding until 0095), so the bench skips those tests rather than guess a scale
-FIXTURE_OPTIONS["sensor.set"] = ["clear", "raw"]
+FIXTURE_OPTIONS["sensor.set"] = ["clear", "raw", "follow_drive"]
 # flash.ecc takes bus_fault (2026-12-01): a double mark whose every CPU read is also a bus error (CFSR PRECISERR, a
 # BusFault pended, HardFault by escalation while BUSFAULTENA is clear; stacked PC the reading instruction's). BFAR is
 # not delivered (BFARVALID clear). ST RM0468's flash ECC section, a public reference, not checked on this unit
@@ -185,7 +185,10 @@ SENSOR_RAW_INPUTS = {"supply": 1, "forward": 2, "reverse": 3, "pa_current": 4, "
 # sensor.set (format v1.11) in raw form: the same inputs by the format's names. The HIS gives no conversion constants
 # for them (calibration on the radio), so a value in engineering units is refused "not in HIS"; the bench converts
 # with the simulated calibration set it writes and passes raw. while_keyed: the raw value reads only while RF is on
-# (the TX levels off their safe levels, as key.log's key 1 with the bias on), else 0
+# (the TX levels off their safe levels, as key.log's key 1 with the bias on), else 0. follow_drive (2026-12-15, the
+# coordinator for T-A3-73: a fault case, power that does not follow the drive; only with while_keyed true, default true):
+# false holds the level while key and bias are on whatever the drive (no RF-off word read since the key latch), and
+# still 0 while not keyed
 SENSOR_SET_NAMES = {"supply_mv": 1, "fwd_power_mw": 2, "rev_power_mw": 3, "current_ma": 4, "pa_temp_mc": 5}
 ETH_LOG_CAP = 100000    # eth.log entries kept (the CH394's LogCap); more are counted as dropped
 RADIO_MAC = "02:00:00:00:72:50"
@@ -1914,11 +1917,16 @@ class FixtureServer:
                 return {"ok": False, "error": "not in HIS: %s (no conversion constants; give raw)" % name}
             else:
                 raw, wk = args.get("raw"), args.get("while_keyed", False)
+                fd = args.get("follow_drive", True)
                 if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
                     return {"ok": False, "error": "raw must be an integer >= 0 (the conversion result)"}
-                if not isinstance(wk, bool) or set(args) - {"name", "raw", "while_keyed"}:
-                    return {"ok": False, "error": "arguments: name, raw, while_keyed (true or false)"}
-                r = agent.ask("adcraw %d %d%s" % (ch, raw, " keyed" if wk else ""))
+                if not isinstance(wk, bool) or set(args) - {"name", "raw", "while_keyed", "follow_drive"}:
+                    return {"ok": False, "error": "arguments: name, raw, while_keyed (true or false), follow_drive (true or false)"}
+                if not isinstance(fd, bool):
+                    return {"ok": False, "error": "follow_drive must be true or false"}
+                if not fd and not wk:
+                    return {"ok": False, "error": "follow_drive false needs while_keyed true"}
+                r = agent.ask("adcraw %d %d%s" % (ch, raw, "" if not wk else " keyed" if fd else " keyedhold"))
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": {}}
