@@ -2730,22 +2730,31 @@ fn every_net_pass_starts_with_an_executor_round_so_the_watchdog_task_runs_emu_01
     assert_eq!(main.matches("update::watchdog_petted(").count(), 1, "noted by the watchdog task only");
 }
 
-/// emu's 0142 runs (ek45 on 8f62d9e2): unkeyed, a host's DUC I&Q at 192 kS/s was read whole and
-/// discarded (duc_not_tx), 65 % of the SPI. While P2::duc_takes_iq is false, P2::duc_iq discards
-/// every 1029 datagram whatever its source, so the net loop reads only its sequence number
-/// (session::DUC_DISCARD_BYTES, for the gap counter), at both of its 1029 reads; the datagram keeps
-/// its length for B11.3's check. The board is not host-tested, so the text is checked here.
+/// B10.7 "DDC0 beside a DUC stream" item 3 (0142; emu's 0142 runs, ek45 on 8f62d9e2: unkeyed, a
+/// host's DUC I&Q at 192 kS/s read whole took 65 % of the SPI). While TX is not armed (not armed,
+/// not keyed: P2::duc_header_only) the net loop reads a 1029 datagram only as far as its sequence
+/// number (session::DUC_DISCARD_BYTES), at both of its 1029 reads; the datagram keeps its length
+/// for B11.3's check, the owner check, the gap counter and the counts run as for a whole one, and
+/// the samples never reach the FIFO. From the arm on the datagram is read whole. The board is not
+/// host-tested, so the text is checked here.
 #[test]
-fn a_1029_datagram_the_fifo_cannot_take_is_read_only_to_its_sequence_number_emu_0142() {
+fn a_1029_datagram_is_read_only_to_its_sequence_number_while_tx_is_not_armed_0142_item_3() {
     let p2 = board_code("app/src/p2.rs");
-    let takes = fn_body(&p2, "pubfnduc_takes_iq(&self)->bool{");
-    assert!(takes.ends_with("self.session.owner().is_some()&&!self.update_in_progress&&tx_ok&&!self.key.duc().refused()}"), "{takes}");
+    assert_eq!(fn_body(&p2, "pubfnduc_header_only(&self)->bool{"), "{self.tx.state()!=g7250_safety::tx::ArmState::Armed&&self.tx.keyed().is_none()&&self.key.keyed().is_none()}");
     let duc_iq = fn_body(&p2, "pubfnduc_iq(");
-    assert!(duc_iq.contains("letok=self.session.owner()==Some(from)&&self.duc_takes_iq();"), "the FIFO's own test: what duc_takes_iq refuses, no packet passes");
+    let gap = duc_iq.find("self.gaps_1029.on(").expect("the gap counter");
+    let ok = duc_iq.find("letok=self.session.owner()==Some(from)&&self.duc_takes_iq();").expect("the FIFO's own test");
+    let part = duc_iq.find("if!whole{return;}").expect("a header-only read never reaches the FIFO");
+    let push = duc_iq.find("duc(|f|f.push_with(p,now,power))").expect("the FIFO");
+    assert!(gap < ok && ok < part && part < push, "gap counter and counts first, then no FIFO for a part read");
     let net = board_code("app/src/net.rs");
-    assert_eq!(fn_body(&net, "fnduc_want(p2:&crate::p2::P2,all:usize)->usize{"), "{ifp2.duc_takes_iq(){all}else{g7250_radio::session::DUC_DISCARD_BYTES.min(all)}}");
+    assert_eq!(fn_body(&net, "fnduc_want(p2:&crate::p2::P2,all:usize)->usize{"), "{ifp2.duc_header_only(){g7250_radio::session::DUC_DISCARD_BYTES.min(all)}else{all}}");
     assert!(fn_body(&net, "fnduc_whole(").contains("rx[d.len..full].fill(0);"), "the datagram keeps its length");
     assert_eq!(net.matches("duc_want(p2,rx.len())").count(), 2, "read_hp_drained and the pass's 1029 entries");
     assert!(net.contains("crate::p2::S1029=>duc_want(p2,rx.len()),"), "the pass's 1029 entries");
     assert!(net.contains("ifd.truncated>0&&want<rx.len(){"), "the pass zeroes the rest as for 1027");
+    let body = fn_body(&net, "fnread_hp_drained(");
+    assert!(body.contains("letwant=duc_want(p2,rx.len());letwhole=want==rx.len();"));
+    assert!(body.contains("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],whole,"));
+    assert!(net.contains("(crate::p2::S1029,None)=>p2.duc_iq(&mutchip,from,&rx[..d.len],want==rx.len(),now),"));
 }

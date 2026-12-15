@@ -235,6 +235,7 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
         p2.status_keyed(chip);
         let t = Instant::now();
         let want = duc_want(p2, rx.len());
+        let whole = want == rx.len();
         let d = match chip.udp_recv(crate::p2::S1029, &mut rx[..want]) {
             Ok(Some(d)) => d,
             Ok(None) => return (any, true),
@@ -242,7 +243,7 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
         };
         let d = duc_whole(rx, want, d);
         // DUC I&Q (B10.7): the FIFO, or discarded whole and counted.
-        p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], Instant::now().as_millis());
+        p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], whole, Instant::now().as_millis());
         step(steps, 5, t);
         any = true;
         any |= read_1027(chip, p2, rx, hp_rx, steps);
@@ -250,14 +251,13 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
     (any, false)
 }
 
-/// The bytes of a 1029 datagram read over SPI: the whole datagram while the FIFO may take one
-/// (P2::duc_takes_iq), else its sequence number alone (session::DUC_DISCARD_BYTES), for the gap
-/// counter (B11.6); P2::duc_iq then discards every datagram, whatever its source, and the chip
-/// moves past the rest as for 1027 (0054). About 70 µs instead of 790 for each: unkeyed, a host's
-/// DUC I&Q at 192 kS/s took 65 % of the SPI and starved DDC0 (emu's 0142 runs, ek45 on
-/// 8f62d9e2: every packet duc_not_tx).
+/// The bytes of a 1029 datagram read over SPI: while TX is not armed (P2::duc_header_only) the
+/// sequence number alone (session::DUC_DISCARD_BYTES), for the owner check, the gap counter
+/// (B11.6) and the counts, the chip moving past the rest as for 1027 (0054); from the arm on the
+/// whole datagram (B10.7 "DDC0 beside a DUC stream" item 3; 0142). P2::duc_iq takes the samples
+/// only from a whole one.
 fn duc_want(p2: &crate::p2::P2, all: usize) -> usize {
-    if p2.duc_takes_iq() { all } else { g7250_radio::session::DUC_DISCARD_BYTES.min(all) }
+    if p2.duc_header_only() { g7250_radio::session::DUC_DISCARD_BYTES.min(all) } else { all }
 }
 
 /// A 1029 datagram read in part ([`duc_want`]) keeps its length: the rest of the buffer up to it
@@ -1730,7 +1730,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         let want = match sock {
                             crate::p2::S1027 => g7250_radio::session::HP_BYTES_USED,
                             crate::p2::S1025 => g7250_radio::session::DDC_BYTES_USED,
-                            // The sequence number alone while every one is discarded (duc_want).
+                            // The sequence number alone while TX is not armed (duc_want; 0142).
                             crate::p2::S1029 => duc_want(p2, rx.len()),
                             _ => rx.len(),
                         };
@@ -1768,7 +1768,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 p2.register_packet(&mut chip, from, &rx[..d.len], now)
                             }
                             // DUC I&Q (B10.7): the FIFO, or discarded whole and counted.
-                            (crate::p2::S1029, None) => p2.duc_iq(&mut chip, from, &rx[..d.len], now),
+                            (crate::p2::S1029, None) => p2.duc_iq(&mut chip, from, &rx[..d.len], want == rx.len(), now),
                             _ => {}
                         }
                         step(&mut steps, i, t);

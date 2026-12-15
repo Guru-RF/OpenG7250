@@ -62,7 +62,7 @@ struct Loop {
     gate: Gate,
     /// Work of other entries between two checks in every round, µs.
     other_us: u64,
-    /// One 1029 read, µs: DATAGRAM_SPI_US whole, DUC_DISCARD_US while the FIFO takes none.
+    /// One 1029 read, µs: DATAGRAM_SPI_US whole, DUC_DISCARD_US while TX is not armed.
     duc_us: u64,
     /// DDC0 slots run.
     slots: u32,
@@ -201,7 +201,7 @@ fn under_a_duc_i_q_stream_ddc0_gets_its_slots_after_checks_that_drained_both_soc
     let (duc, _, new) = runs(feed(), none, span(), Gate::Drained, 400, DATAGRAM_SPI_US);
     assert_eq!(duc, 0);
     assert!(new > 0, "{new}");
-    // Unkeyed (the FIFO takes none): only the sequence number is read (net.rs duc_want). DDC0 at
+    // Not armed: only the sequence number is read (net.rs duc_want; 0142 item 3). DDC0 at
     // 48 kS/s and 96 kS/s then has its slots with room to spare, at the same rest of the pass.
     let (duc, _, prefix) = runs(feed(), none, span(), Gate::Drained, 400, DUC_DISCARD_US);
     assert_eq!(duc, 0);

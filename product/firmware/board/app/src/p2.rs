@@ -1285,8 +1285,11 @@ impl P2 {
 
     /// A DUC I&Q packet on port 1029 (B10.7). It enters the FIFO only from the owner during its
     /// session, with record `tx` bits 1 and 4 set and no DUC-specific refusal standing; anything
-    /// else is discarded whole and counted, with no other effect.
-    pub fn duc_iq(&mut self, chip: &mut Chip, from: Addr, p: &[u8], now: u64) {
+    /// else is discarded whole and counted, with no other effect. `whole` false: the net loop read
+    /// only the header and the sequence number (while TX is not armed, [`P2::duc_header_only`]):
+    /// the owner check, the gap counter and the counts as for a whole packet, and the samples
+    /// discarded, never the FIFO (B10.7 "DDC0 beside a DUC stream" item 3; 0142).
+    pub fn duc_iq(&mut self, chip: &mut Chip, from: Addr, p: &[u8], whole: bool, now: u64) {
         // B11.15: discarded before the old-owner notice and the gap counter.
         if !self.subnet.admit(g7250_radio::session::SUBNET_1029, from) {
             return;
@@ -1314,6 +1317,11 @@ impl P2 {
             }
             return;
         }
+        // 0142 item 3: not armed, the samples were not read; no key comes before an arm (B10.2),
+        // and from the arm on they are read in full.
+        if !whole {
+            return;
+        }
         // A full FIFO while keyed, or I&Q while the keyer forms the RF: counted in the FIFO.
         // The packet's power for the crest factor (A3.4c) before the FIFO's lock, so its
         // per-sample work runs with interrupts enabled (DRDY, B11.7).
@@ -1323,11 +1331,20 @@ impl P2 {
 
     /// Whether the FIFO may take a DUC I&Q packet from the owner now (B10.7: a session, record
     /// `tx` bits 1 and 4, no update, no DUC-specific refusal standing). False: [`P2::duc_iq`]
-    /// discards every packet, whatever its source, and the net loop reads only its sequence number
-    /// (net.rs duc_want; emu's 0142 runs).
-    pub fn duc_takes_iq(&self) -> bool {
+    /// discards every packet, whatever its source.
+    fn duc_takes_iq(&self) -> bool {
         let tx_ok = g7250_radio::duc_fifo::iq_tx_ok(self.tx.record_tx_bit1(), self.tx.record_tx_bit4(), self.measurement_flag());
         self.session.owner().is_some() && !self.update_in_progress && tx_ok && !self.key.duc().refused()
+    }
+
+    /// Whether a DUC I&Q packet is read only as far as the CH394's header and its sequence number
+    /// (net.rs duc_want): while TX is not armed (not armed, not keyed), B10.7 "DDC0 beside a DUC
+    /// stream" item 3 (0142): no key comes before an arm (B10.2), and from the arm on the samples
+    /// are read in full, so the FIFO holds at a key only samples received since the arm. About
+    /// 70 µs a packet instead of 790 (emu's 0142 runs: an unkeyed DUC stream at 192 kS/s read
+    /// whole took 65 % of the SPI).
+    pub fn duc_header_only(&self) -> bool {
+        self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none()
     }
 
     /// DDC0 packets skipped by B11.7's loss rule since power-on (Table M-6 rx_lost, 0130).
