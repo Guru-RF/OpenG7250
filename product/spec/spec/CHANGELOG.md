@@ -237,6 +237,13 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0142 accepted by ON8ST on 2026-12-15 (proposal (a)).
+- 0142 (accepted 2026-12-15): DDC0 and DUC0 share the network bus: keyed, DDC0 runs only up to
+  the new record field `ddc0_keyed_max` (0 until an emulator run shows 48 ksps without loss) and
+  pauses above it as a planned pause (reason 15); unkeyed, DDC0 has the bus first and DUC drops are
+  no fault; 1029 may stay unread while DUC is discarded, and prefix-only while not armed; beside a
+  DUC stream the High Priority figure is 10 ms; record version 1.2, 208 registers (B10.7, B2.3,
+  B4, B8-3, B11.7, Table M-6, Annex X1 D35; T-B4-12, T-B5-20, T-B5-25, T-B10-55 to T-B10-57).
 - 0141 accepted by ON8ST on 2026-12-15 (proposal (a)).
 - 0141 (accepted 2026-12-15): port 1029 gets burst figures as 1027 has (0054): the radio takes two
   DUC I&Q packets back to back with no third within 2.5 ms and any sequence at least 1 ms apart;

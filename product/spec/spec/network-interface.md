@@ -2388,6 +2388,12 @@ that a lost packet shows even when it repeats the state in force. The [CH394] da
 per-socket receive-overflow count for UDP sockets, so none is defined; a drop shows as a
 shortfall in `hp_rx`, and for a host that numbers its packets also in `gap_1027` (B11.6).
 
+**Beside a DUC stream** (0142). While a DUC I&Q stream runs on port 1029, item 1 holds as it is,
+and item 2 holds for High Priority packets at least 10 ms apart, not 1 ms: the reads of both ports
+at 1 ms do not fit on the bus (B10.7 "DDC0 beside a DUC stream"). Without a DUC stream items 1 and
+2 hold unchanged. A host SHOULD, while it streams DUC I&Q, send High Priority packets at least
+10 ms apart, merging the changes of 10 ms into one packet.
+
 Firmware note: with two packets in the 4 KB buffer (Table B2-2), a third fits only once the first
 has been read out, so item 2 means the firmware takes each packet out of port 1027 within 2 ms of
 its arrival, the read itself (about 0.7 ms) included: the time from a check that finds the socket
@@ -2734,7 +2740,7 @@ hardware" packets (0003, Decision option A). It is not in the discovery reply (0
 B4.2 **Place.** The record occupies `CAP_BASE` to `CAP_BASE + CAP_LENGTH − 1`, at most 239
 registers, so that one memory-mapped packet (240 pairs [P2]) carries the request echo plus the
 whole record and a host always sees one consistent copy (0003 §2). `CAP_BASE` = 0x0000
-(0003 §2; 0020 §3): the version 1.1 record occupies 0x0000–0x00CE, and the block
+(0003 §2; 0020 §3): the version 1.2 record occupies 0x0000–0x00CF, and the block
 0x0000–0x00FF is reserved for it (B8.3).
 
 B4.3 **Encoding.** One field per 32-bit register, big-endian ([P2] memory-mapped packets, Data
@@ -2814,18 +2820,18 @@ Dynamic state is not in the record: TX armed, fault state and limits in force, t
 values, current link speed and session refusal reason are separate status registers (B8;
 0003 §2).
 
-B4.8 **Fields, record version 1.1.** Offsets are relative to `CAP_BASE`. "HIS-nn" means the
+B4.8 **Fields, record version 1.2.** Offsets are relative to `CAP_BASE`. "HIS-nn" means the
 value is not known yet; the value shown is the current assumption (0003 §3). Offsets
 0x00–0xB8 are version 1.0 (0003 §3); offsets 0xB9–0xCE are added by version 1.1 (B4.9; 0020
-§26). The G7250 sends version 1.1.
+§26). The G7250 sends version 1.2 (0142).
 
-Table B4-1 — Capability record, version 1.1 (0003 §3; 0020 §26)
+Table B4-1 — Capability record, version 1.2 (0003 §3; 0020 §26; 0142)
 
 | Offset | Name | Content | Value / source |
 |--------|------|---------|----------------|
 | 0x00 | `cap_magic` | ASCII "G725" = 0x47373235; never changes | 0003 §3, §4 rule 5 |
-| 0x01 | `cap_version` | [31:16] major, [15:0] minor of the record format | 0x00010001 (1.1) (0020 §26) |
-| 0x02 | `cap_length` | number of registers in the record, header included | 0xCF (207) for version 1.1; 0xB9 (185) was version 1.0 (0003 §3, notes; 0020 §26) |
+| 0x01 | `cap_version` | [31:16] major, [15:0] minor of the record format | 0x00010002 (1.2) (0020 §26; 0142) |
+| 0x02 | `cap_length` | number of registers in the record, header included | 0xD0 (208) for version 1.2; 0xCF (207) was version 1.1, 0xB9 (185) version 1.0 (0003 §3, notes; 0020 §26; 0142) |
 | 0x03 | `regmap_version` | [31:16] major, [15:0] minor of the G7250 register map | 0x00010000 (1.0) (0020 §6) |
 | 0x04–0x07 | `product_name` | "G7250-P2", padded with 0x00: 0x47373235, 0x302D5032, 0, 0 | 0002, 0016 |
 | 0x08 | `fw_version` | [31:24] major, [23:16] minor, [15:0] build | as built; B3.5 |
@@ -2863,6 +2869,7 @@ Table B4-1 — Capability record, version 1.1 (0003 §3; 0020 §26)
 | 0xBD | `status_rates` | [31:16] High Priority status period when not transmitting, ms; [15:0] while transmitting, ms | 50, 1 (B9.4; 0020 §26) |
 | 0xBE | `tlm_count` | number of valid telemetry descriptors (max 8) | HIS-11 (0020 §26) |
 | 0xBF–0xCE | `tlm_desc[0..7]` | 2 registers each: [31:16] telemetry register address, [15:0] sensor update period in ms; [31:16] resolution, [15:0] hysteresis, both in the register's milli-units; a register is present when it has a descriptor | HIS-11 (0006; 0020 §26); unused entries 0 |
+| 0xCF | `ddc0_keyed_max` | highest DDC0 rate in ksps that runs while keyed beside a DUC I&Q stream; 0 none: DDC0 then pauses while keyed at every rate (B10.7 "DDC0 beside a DUC stream") | 0 until an emulator run shows DDC0 at 48 ksps beside a keyed DUC stream without loss and within the 2 ms bounds of B2.3 and B10.7, then 48; a faster bus clock raises it (P-NET-1; 0142) |
 
 Notes (0003 §3):
 
@@ -2882,7 +2889,9 @@ register presence, resolution, sensor update rate and hysteresis (`tlm_count`, `
 the telemetry rates in use (`tlm_rates`, `status_rates`); and "no reference PLL"
 (`clock_ref`; B9.2, byte 4 bit [4]). Version 1.0 (0003 §3) covered only part of this
 (`telemetry`, `cal_info`). Version 1.1 adds these fields at the end of the record (0003 §4
-rule 1; 0020 §26); a version 1.0 host ignores them (B4.10 rule 1).
+rule 1; 0020 §26); a version 1.0 host ignores them (B4.10 rule 1). Version 1.2 adds `ddc0_keyed_max`
+at the end (0142); a version 1.1 host ignores it, and for such a host it is absent (B4.10 rules 1
+and 2).
 
 B4.10 **Versioning rules** (0003 §4):
 
@@ -3432,7 +3441,7 @@ echoed with the value in force, B8.4)
 
 | Name | Address | Access | Content, units | Sent | Source |
 |------|---------|--------|----------------|------|--------|
-| capability record (Table B4-1) | 0x0000–0x00CE | RO | Table B4-1 | on `CAP_REQUEST`; once per session | 0003 §2, §3; 0020 §26 |
+| capability record (Table B4-1) | 0x0000–0x00CF | RO | Table B4-1 | on `CAP_REQUEST`; once per session | 0003 §2, §3; 0020 §26 |
 | `CAP_REQUEST` | 0x0100 | W, any host | 0x00000001 requests the record; other values `BAD_VALUE` | answer | 0003 §2; 0020 §5 |
 | `STREAM_STATUS` | 0x0101 | RO | one byte per stream: [7:0] DDC0, [15:8] DUC0, [23:16] microphone, [31:24] wideband; bit 7 running, [6:0] reason (Table B8-3) | on change | 0004 point 7; 0020 §8 |
 | `LINK_STATUS` | 0x0102 | RO | [15:0] speed in Mbit/s (0 = link down); bit 16 full duplex; bit 17 non-default P2 port not honoured (latched until the next session); [31:24] session refusal reason: 0 none, 1 link below 100 Mbit/s | on change; B5.8 | 0003 §2; 0004 point 9; 0020 §8, §13, §20 |
@@ -3499,7 +3508,7 @@ Table B8-3 — Reason and fault codes (0020 §8; 0022 §5, §19)
 | Drop reason (`TX_ARM_STATE` [23:16]; Table A3-1) | 0 none; 1 `HOST_DISARM`; 2 `RUN_CLEARED`; 3 `WATCHDOG`; 4 `TAKEOVER`; 5 `RESET`; 6 `FAULT` (events 6 and 13); 8 `LINK_DOWN`; 9 `SESSION_CHANGED`; 10 `LEVEL_CHANGE`; 11 `MAINTENANCE`; 12 `REDISCOVERY`; 13 `STOP` (TCI only: `STOP` command, part C C5.5.5 row 2); 14 `HOLDER_LOST` (TCI only: arm holder's connection closed, part C C5.5.5 row 3); 7 unused; 13 and 14 are never set over P2; 0x40 + limit id `LIMIT_<name>` (event 7: action `DISARM` only; a trip with action `FAULT` gives 6 `FAULT`, the cause in `FAULT_CODE`; 0022 §41) (0022 §30) |
 | Limit id (`TX_STATE` [31:24]; `LIMIT_STATUS` bit *n*; drop reason 0x40 + id) | 1 `LIMIT_TX_FREQ` (TX frequency); 2 `LIMIT_SWR` (SWR; host-tunable); 3 `LIMIT_PA_TEMP` (PA temperature; host-tunable); 4 `LIMIT_FWD_POWER` (forward power; host-tunable); 5 `LIMIT_SUPPLY_VOLTAGE` (supply voltage); 6 `LIMIT_CURRENT` (supply or PA current); 7 `LIMIT_TX_TIME` (maximum continuous TX time; host-tunable); 8 `LIMIT_ATU_TIME` (ATU tune time); 9 `LIMIT_SENSOR` (sensor plausibility); 10 `LIMIT_RF_NOT_KEYED` (RF while not keyed) |
 | Fault code (`FAULT_CODE`, `FAULT_FLAGS` bit) and class | 0 none; 2 `SWR_REPEATED` (3 SWR trips in 10 s), class 1; 3 `PA_OVERTEMP` (PA temperature at or above T4), class 1; 9 `SENSOR_IMPLAUSIBLE` (sensor missing, stuck or out of range), class 2; 10 `RF_NOT_KEYED` (RF while not keyed), class 2; 16 `TX_PATH_NOT_BLOCKED` (drop event 13), class 2; 17 `WDT_RESET_AT_START` (processor watchdog reset seen at start-up, HIS-13), class 1; 18 `SELFTEST_FAILED` (reserved for a later start-up self-test; not raised in this version, 0089), class 2; 19 `INTERNAL_ERROR` (flash work that fails, B2.3, 0065; a firmware consistency check that fails without stopping the firmware, its log entry naming the check by a short fixed code; 0089; a write to the PA drive or bias DAC that the firmware finds failed, so that it cannot set or hold the drive, is such a check, B10.8; so is a failed RF off write at an unkey, A3.9a item 1c, 0131), class 2; codes 1 and 4–8 reserved (those limits have no `FAULT` action) |
-| Stream reason (`STREAM_STATUS` [6:0] per byte) | 0 none or running; 1 not enabled by the host; 2 not offered by this firmware; 3 sample rate not offered; 4 sample size not offered; 5 data format not offered (General byte 39); 6 time stamp or VITA-49 requested; 7 wideband parameters not offered; 8 link below 100 Mbit/s; 9 run bit clear; 10 update in progress; 11 VNA mode requested; 12 EER requested; 13 frequency encoding mismatch (General byte 37 bit [3] differs from discovery byte 21, B3.8; 0022 §73 item 12); 14 TX not calibrated (record `tx` bit 4 = 0, A1.12; 0039). Where several apply to one stream, the byte carries the first in this order: 10, 8, 9 (radio-wide; so on a link below 100 Mbit/s every byte reads 8, B5.8; 0110), 1 (not enabled by the host), 13, 6, 11, 12, 5 (General-packet refusals), 2, 14 (not offered or not calibrated in this firmware), 3, 4, 7 (stream parameters) (0042). The order is the same for every stream byte: for DUC0, B10.6's rate and bit-width refusals give 3 and 4. The order ranks only the reasons that apply to a stream, and a refusal applies only to the streams its section names: 13 to DDC0 and DUC0 (B3.8), 5, 6 and 11 to DDC0 (B6.3, Table B7-1), 12 to DUC0 (Table B10-1), 7 to the wideband stream (B6.10); so the wideband byte takes no General-packet refusal |
+| Stream reason (`STREAM_STATUS` [6:0] per byte) | 0 none or running; 1 not enabled by the host; 2 not offered by this firmware; 3 sample rate not offered; 4 sample size not offered; 5 data format not offered (General byte 39); 6 time stamp or VITA-49 requested; 7 wideband parameters not offered; 8 link below 100 Mbit/s; 9 run bit clear; 10 update in progress; 11 VNA mode requested; 12 EER requested; 13 frequency encoding mismatch (General byte 37 bit [3] differs from discovery byte 21, B3.8; 0022 §73 item 12); 14 TX not calibrated (record `tx` bit 4 = 0, A1.12; 0039); 15 paused while keyed beside a DUC stream (DDC0 only; B10.7 "DDC0 beside a DUC stream"; 0142). Where several apply to one stream, the byte carries the first in this order: 10, 8, 9 (radio-wide; so on a link below 100 Mbit/s every byte reads 8, B5.8; 0110), 1 (not enabled by the host), 13, 6, 11, 12, 5 (General-packet refusals), 2, 14 (not offered or not calibrated in this firmware), 15 (the keyed pause), 3, 4, 7 (stream parameters) (0042; 0142). The order is the same for every stream byte: for DUC0, B10.6's rate and bit-width refusals give 3 and 4. The order ranks only the reasons that apply to a stream, and a refusal applies only to the streams its section names: 13 to DDC0 and DUC0 (B3.8), 5, 6 and 11 to DDC0 (B6.3, Table B7-1), 12 to DUC0 (Table B10-1), 7 to the wideband stream (B6.10); so the wideband byte takes no General-packet refusal |
 | Write reject reason (`WRITE_STATUS` [7:0]) | 1 `UNKNOWN_ADDRESS`; 2 `READ_ONLY`; 3 `NOT_OWNER`; 4 `BAD_VALUE`; 5 `LOOSER_LIMIT`; 6 `BUSY`; 7 `NOT_CLEARABLE`; 8 `KEYED` (RF-path change or ATU tune while keyed); 9 `NOT_ARMED`; 10 `NOT_KEYABLE` (ATU tune while another key condition of A3.1a fails, A3.9b); 11 `NOT_CALIBRATED` (ATU tune before the ATU parameters are set, A3.9b; 0032) (B8.4; 0022 §22, §51) |
 
 Names introduced in this part and not in the decisions 0003–0008 (`STREAM_STATUS`,
@@ -3963,7 +3972,8 @@ On port 1029 the G7250 MUST process without loss:
 These figures hold at the SPI clock known to work and do not depend on P-NET-1; a faster clock
 only adds margin. Packets beyond them may be lost at the CH394 without a count of their own; the
 loss shows in `gap_1029` (B11.6) and, keyed, as a DUC0 underflow (High Priority status byte 30
-bit [2], B10.5).
+bit [2], B10.5). These figures hold while keyed, and unkeyed only while DDC0 does not run (below;
+0142).
 
 Firmware note: as for port 1027 (B2.3 "High Priority bursts"), item 2 means the firmware takes
 each packet out of port 1029 within 2 ms of its arrival, the read itself (about 0.7 ms) included,
@@ -3975,6 +3985,29 @@ Host note: a host SHOULD send DUC I&Q packets at least 1 ms apart and never more
 back. A host that forms its TX signal in blocks SHOULD pace the packets of a block, for example by
 a send thread with a minimum spacing of 1 ms, which keeps the mean of one packet per 1.25 ms at
 192 ksps with margin (0141; Annex X1, D34).
+
+**DDC0 beside a DUC stream** (0142). The CH394 is reached over one bus; at the clock that works
+(about 17 MHz, P-NET-1) a DUC I&Q stream at 192 ksps alone takes about 65 % of it (measured on the
+emulator), and DDC0 adds about 17 % at 48 ksps, 33 % at 96 and 65 % at 192, so DDC0 and DUC0 at
+full rate do not fit together.
+
+1. **Keyed.** DDC0 runs while keyed beside a DUC I&Q stream only at a rate up to record
+   `ddc0_keyed_max` (B4.8). At a higher rate DDC0 pauses for the keyed interval as a planned
+   pause of the key and unkey sequence (B11.7): its sequence numbers skip by the packets not sent,
+   without byte 30 bit [0], counted in neither `rx_lost` nor `rx_late` (Table M-6), and
+   `STREAM_STATUS` shows DDC0 reason 15 (Table B8-3) for the time.
+2. **Unkeyed.** DDC0 has the bus first. Port 1029 is read as the budget allows; a DUC packet the
+   CH394 drops while unkeyed is not a fault and shows only in `gap_1029`. The FIFO below keeps the
+   newest samples it has read, at most 25 ms; from the first step of the key sequence on, the reads
+   of port 1029 come first. A host that sends its I&Q with or shortly before its PTT edge may
+   therefore lose its first samples while DDC0 runs.
+3. **DUC discarded anyway.** While the owner's DUC I&Q is discarded whole in any case (record
+   `tx` bit 1 or bit 4 = 0, or no session), the firmware MAY leave port 1029 unread and let the
+   CH394 drop it; `duc_not_tx` then counts only the packets read, and `gap_1029` shows nothing for
+   packets never read. While TX is not armed, it MAY read each packet only as far as the CH394's
+   header and the sequence number (for the owner check, `gap_1029` and the counts) and discard the
+   samples: no key comes before an arm (B10.2), and from the arm on it reads the samples in full,
+   so the FIFO holds at a key only samples received since the arm, at most 25 ms.
 
 **DUC FIFO while unkeyed** (0022 §63). A host may stream DUC I&Q continuously, keyed or not.
 While unkeyed, the G7250 MUST keep only the owner's most recent DUC I&Q, at most 4800 samples
@@ -4181,8 +4214,9 @@ B11.7 **Overruns.**
   the stop, and samples the radio's buffers hold or take in until the reading stops, are discarded
   without a skip, without byte 30 bit [0] and without counting in `rx_lost`: a stop is no loss.
   Samples the radio discards itself on a host's command or in its
-  own key and unkey sequence (for example at a DDC0 retune, B6.8, a rate change, B6.5, or the
-  FPGA write at a key or an unkey, A3.9a item 4; also samples that overflow a buffer while that
+  own key and unkey sequence (for example at a DDC0 retune, B6.8, a rate change, B6.5, the
+  FPGA write at a key or an unkey, A3.9a item 4, or DDC0's pause for a keyed interval beside a DUC
+  stream, B10.7 "DDC0 beside a DUC stream", 0142; also samples that overflow a buffer while that
   sequence holds the reading off, when a planned clear of the sequence then discards them; "holds
   the reading off" means the sequence itself has stopped the reading, so an overflow while the
   reading still runs, a slow pass during the settle included, is an unintended loss) are
@@ -4448,8 +4482,8 @@ in this order (Table M-1). Every counter other than `fault_<code>`, `reset_<caus
 | `duc_not_tx` | DUC I&Q packets from the owner discarded while record `tx` bit 1 or 4 is 0 | B10.7 (0039) |
 | `duc_cw_drop` | DUC I&Q packets received while keyed in CW, dropped | B10.5b item 3 |
 | `duc_fifo_drop` | DUC I&Q samples dropped from the FIFO (depth or age) | B10.7 (0022 §63) |
-| `rx_lost` | DDC0 packets lost without intent, each with byte 30 bit [0] set (B11.7): those dropped whole at a full CH394Q transmit buffer, and those skipped in the sequence numbers for samples lost before packing (counted or estimated); not the skips at a host's command or in the key and unkey sequence, nor samples discarded at a stop of DDC0 (B11.7) | B11.7 (0130); T-B11-18 |
-| `rx_late` | late services of the sample-ready signal, each a loss of unknown length counted by estimate ([HIS] HIS 80 F4-Q6); not the first read after a retune, a rate change or the key and unkey sequence has held the reading off, as the samples of that pause are a planned discard (B11.7) | B11.7 (0130); T-B11-18 |
+| `rx_lost` | DDC0 packets lost without intent, each with byte 30 bit [0] set (B11.7): those dropped whole at a full CH394Q transmit buffer, and those skipped in the sequence numbers for samples lost before packing (counted or estimated); not the skips at a host's command or in the key and unkey sequence (the keyed pause beside a DUC stream included, 0142), nor samples discarded at a stop of DDC0 (B11.7) | B11.7 (0130); T-B11-18 |
+| `rx_late` | late services of the sample-ready signal, each a loss of unknown length counted by estimate ([HIS] HIS 80 F4-Q6); not the first read after a retune, a rate change or the key and unkey sequence (the keyed pause of 0142 included) has held the reading off, as the samples of that pause are a planned discard (B11.7) | B11.7 (0130); T-B11-18 |
 | `cw_speed_clamped` | DUC-specific packets with keyer speed above 60 | B10.5a |
 | `cw_hang_clamped` | DUC-specific packets with hang delay above 2000 ms | B10.5b |
 | `ll_unprobed` | link-local addresses taken without probe | A1.11 |
@@ -4834,6 +4868,7 @@ open in the sections concerned.
 | D32 | Restart with the run bit keeps RX settings only | The session "can be re-started … by sending a High Priority Packet with the RUN bit set, if the same network session is still active" ([P2] "Detailed operation"); nothing on settings being reset | After a stop, watchdog standby or link loss, a High Priority packet with run = 1 from the last owner restarts the session with its RX-side settings; its TX settings (Table A3-4), mode class, keyed timeout and session limits are reset, and an arm needs a General packet of the new session or its set-up phase; after a reset, update, level or address change, and for another host, nothing carries over | 0022 §78 | A2.3, B5.4, A3.6, A3.6a |
 | D33 | CWX with iambic clear is a straight key | High Priority byte 5 bit [0] CWX: "A set bit will send a dot or dash at the speed selected by the DUC Specific packet" ([P2] High Priority packet byte 5, p. 34) | With iambic clear (DUC-specific byte 5 bit [3]) a dot or dash bit is key-down for as long as it is held, with no element timing and no weight, under the 1 s cap; with iambic set, elements at the keyer speed. Known limit: bit [3] is shared by the hardware keyer from KEY and by CWX, so iambic KEY and straight-key CWX (or the reverse) cannot be used at the same time | 0022 §82, §86 item 9 | B10.5a |
 | D34 | DUC I&Q pacing | Nothing on how a host spaces DUC I&Q packets ([P2] DUC I&Q Data packet) | The radio takes two packets back to back when no third follows within 2.5 ms, and any sequence at least 1 ms apart; a host SHOULD send them at least 1 ms apart, at most two back to back, pacing the packets of a block; more may be lost, shown in `gap_1029` and as a DUC0 underflow | 0141 | B10.7, B2.3 |
+| D35 | DDC0 beside a DUC stream | DDC and DUC streams run together (full duplex); nothing on a shared bus ([P2] "Detailed operation") | While keyed, DDC0 runs only up to record `ddc0_keyed_max` and pauses above it as a planned pause (numbers skip without byte 30 bit [0], `STREAM_STATUS` reason 15); unkeyed, DDC0 has the bus first and DUC packets may be lost; beside a DUC stream the High Priority figure is 10 ms, not 1 ms | 0142 | B10.7, B2.3, B4.8 |
 
 Not deviations, but G7250 choices within [P2]: board type 200 (0002); short discovery reply
 only, bytes 14–19 and 24–59 zero (0003); one DDC (0004; HIS-02); a contiguous subset of the
@@ -5146,7 +5181,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B4-09 | `ddc_rates`, `num_ddc`, `streams`, `duc_format`, `wb_format`, `wb_frame`, `link` and `tx` match the behaviour tested in B5, B6 and B10. |
 | T-B4-10 | Unused bits and unused range, band and calibration entries are zero (B4). |
 | T-B4-11 | `CAP_REQUEST` with a value other than 1 is rejected with `BAD_VALUE` and sends no record (B4). |
-| T-B4-12 | `cap_version` is 1.1, `cap_length` is 207, `mgmt` is 0x1C530001, `regmap_version` is 1.0, and the version 1.1 fields match the behaviour tested in B9. |
+| T-B4-12 | `cap_version` is 1.2, `cap_length` is 208, `mgmt` is 0x1C530001, `regmap_version` is 1.0, the version 1.1 fields match the behaviour tested in B9, and `ddc0_keyed_max` is 0 or the rate the build has shown (0142). |
 | T-B4-13 | A `CAP_REQUEST` from the future session socket before the first General packet is answered to that socket and does not make it the owner (B4.5). |
 | T-B4-14 | `CAP_REQUEST`s from a non-owner source at 10 per second are answered at most once per second; from 20 sources, at most 10 answers per second in total (B11.14). |
 | T-B4-15 | General packets from a source without a session get no record; under a takeover ping-pong between two hosts the unasked record reaches each destination at most once per second (B4). |
@@ -5178,11 +5213,12 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B5-17 | Host A streams DDC0 at 192 ksps on 7.1 MHz with PA enable and CW select set; its C&C is cut for 1.5 s (watchdog standby), after which it continues its High Priority keepalive with run = 1 unchanged: the first packet restarts the session without a run 0→1 edge, DDC0 resumes at 192 ksps on 7.1 MHz with sequence numbers continuing from before the standby, PA enable and CW select read cleared (Table A3-4), and an arm is rejected with `WATCHDOG_DISABLED` until A sends a General packet with byte 38 bit [0] set, then accepted (A2.3, B5.4, B2.7). The same after a link loss and return to 100 Mbit/s; after a stop and run the counters start at 0. |
 | T-B5-18 | After host A's session ends by a watchdog standby, a run bit alone from host B gives DDC0 `STREAM_STATUS` reason 1 and counters starting at 0; A's RX settings are not used for B (B5.4 item 3, B2.7). |
 | T-B5-19 | Host A with General bytes 31–32 = 50000 stops (run = 0) and restarts with a High Priority packet with run = 1 only: the unasked capability record arrives at port 50000 at the session start, unless an unasked record went there less than 1 s before (B4.4 item 2, B5.4). |
-| T-B5-20 | On port 1027: two High Priority packets back to back at wire speed, run = 1 then run = 0, and the reverse, with no third packet within 2 ms: both are processed, so the session ends (or starts) as the last one says; a sequence of 20 High Priority packets 1 ms apart: none is lost; in each case `GET_STATS` `hp_rx` rises by exactly the number of packets sent (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 "High Priority bursts", Table B2-2; 0053, 0054, 0058). |
+| T-B5-20 | On port 1027, with no DUC I&Q stream (beside one: T-B5-25; 0142): two High Priority packets back to back at wire speed, run = 1 then run = 0, and the reverse, with no third packet within 2 ms: both are processed, so the session ends (or starts) as the last one says; a sequence of 20 High Priority packets 1 ms apart: none is lost; in each case `GET_STATS` `hp_rx` rises by exactly the number of packets sent (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 "High Priority bursts", Table B2-2; 0053, 0054, 0058). |
 | T-B5-23 | The cases of T-B5-20 under load: while the owner streams DUC I&Q to port 1029 at 192 ksps, a management read (`GET_STATS`, `IDENTIFY`) is answered on port 7251 and, where DHCP is offered, a renewal borrows the management socket (A1.11): both back-to-back pairs are processed and none of the 20 packets 1 ms apart is lost; `GET_STATS` `hp_rx` rises by exactly the number of packets sent. A third packet within 2 ms of a back-to-back pair is outside the figures; its loss is not judged (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 "High Priority bursts" and "Flash work"; A3.10; 0054, 0055, 0058). |
 | T-B5-24 | Host A runs with DDC0 at 14.2 MHz and stops with a packet that carries DDC0 7.1 MHz: no RF-path relay moves after the stop (rf.log: the 14 MHz receive state is kept; were the stop packet applied, the relays would switch to the 7 MHz state); a restart packet with DDC0 at 14.2 MHz then moves no relay either, and DDC0 streams on 14.2 MHz (reference model; B5.4, A3.1b; 0108). |
 | T-B5-21 | While armed: `SET_FIRST_SECRET`, `CHANGE_SECRET`, `FACTORY_RESET` (as a commanded reset, A1.9) and `SET_CALIBRATION` get status 50 or first unkey and disarm as their rules say, and no flash work starts while TX is armed or keyed; unarmed, a `SET_CONFIG` is answered only after its flash write has ended (emulator; B2.3 "Flash work"; 0055). |
 | T-B5-22 | With every erase stretched to `t_erase_max` (emulator): during a `SET_CONFIG` with compaction and during an update, no watchdog reset, the RF control pins keep their A3.6 levels, no FPGA bus cycle is open across an erase: with the bus gate closed the emulator's FPGA bus model shows no MCU drive on PE0–PE10 for the whole run ("idle"); with it open (reference model) STB and CMD are driven low at every erase start and stay low until it ends, and after it RX, discovery and the management channel go on; a pin of Table A3-6b forced to the other level during a stretched erase gives `TX_PATH_NOT_BLOCKED` no later than 20 ms after the erase ends, and one forced and released within the erase gives no fault unless the firmware's samples in its wait loop saw it for 10 ms Reply time (0069): with every word program also at its maximum, a host that retransmits every 500 ms for 16 s completes an update, a `SET_CONFIG` with a compaction and an installer sector; each reply comes within 15 s of the request, each request is executed once although its retransmissions arrive during the erase, and flash.log shows at most one sector erase per request (B2.3 "Flash work"; A1.4; A3.6b; 0065, 0066, 0069). Time over flash work (0073): after N requests with flash work, uptime is behind the emulator's time by no more than N ms. |
+| T-B5-25 | While the owner streams DUC I&Q to port 1029 at 192 ksps: two High Priority packets back to back with no third within 2 ms, and a sequence of 20 High Priority packets 10 ms apart: none is lost, `hp_rx` rises by exactly the number sent, and `gap_1029` does not rise while keyed (B2.3 "High Priority bursts", "Beside a DUC stream"; 0142). |
 
 ### Streams (B6)
 
@@ -5322,6 +5358,9 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-52 | B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6) (was T-B10-E04, proposed; coverage audit) |
 | T-B10-53 | B10.10 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit) |
 | T-B10-54 | On port 1029, keyed (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), at the SPI clock known to work: two DUC I&Q packets back to back at wire speed with no third within 2.5 ms, and a sequence of 40 packets 1 ms apart: none is lost, `gap_1029` does not rise and High Priority status byte 30 bit [2] stays 0 (B10.7 "DUC I&Q bursts"; 0141). |
+| T-B10-55 | With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (emulator; the `emu-keys` build until a release build keys): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 "DDC0 beside a DUC stream" item 1; B11.7; 0142). |
+| T-B10-56 | Unkeyed, DDC0 at 192 ksps and a continuous DUC stream at 192 ksps (emulator `emu-ddc0`): DDC0 runs without a skip and with `rx_lost` unchanged; DUC packets may be lost, shown only in `gap_1029`; at the key the reads of port 1029 come first and the keyed interval shows no DUC0 underflow (B10.7 "DDC0 beside a DUC stream" item 2; 0142). |
+| T-B10-57 | With record `tx` bit 4 = 0 and a continuous DUC stream at 192 ksps from the owner, DDC0 at 192 ksps runs without a skip and with `rx_lost` unchanged (the firmware may leave port 1029 unread, B10.7 "DDC0 beside a DUC stream" item 3); `duc_not_tx` counts at most the packets sent (0142). |
 
 ### Error handling (B11)
 
