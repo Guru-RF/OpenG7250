@@ -329,6 +329,9 @@ mod run_t_b10_55 {
 enum Slots {
     /// Right after each of the pass's two ticks, one packet each (net.rs up to 1c2f46b2).
     AfterTicks,
+    /// After every check that leaves a DDC0 packet waiting, up to this many packets, then 1027
+    /// again (net.rs read_hp_drained while DDC0 is first); the two slots after the ticks too.
+    EveryCheck(usize),
 }
 
 /// The board's pass as net.rs runs it while DDC0 is first (unkeyed beside a DUC stream; 0142
@@ -383,6 +386,12 @@ impl Board {
     }
     fn check(&mut self) {
         self.read_1027();
+        if let Slots::EveryCheck(n) = self.slots
+            && self.backlog() > 0
+        {
+            self.slot(n);
+            self.read_1027();
+        }
         if self.backlog() == 0 {
             self.work(CHECK_US);
             if !self.duc.held.is_empty() {
@@ -392,21 +401,23 @@ impl Board {
             }
         }
     }
-    fn slot(&mut self) {
-        if self.backlog() > 0 {
-            self.work(PACKET_SPI_US);
-            self.sent += 1;
+    fn slot(&mut self, n: usize) {
+        for _ in 0..n {
+            if self.backlog() > 0 {
+                self.work(PACKET_SPI_US);
+                self.sent += 1;
+            }
         }
     }
     fn tick_and_slot(&mut self) {
         self.work(self.tick_us);
-        match self.slots {
-            Slots::AfterTicks => {
-                self.check();
-                self.slot();
-                self.check();
-            }
-        }
+        let n = match self.slots {
+            Slots::AfterTicks => 1,
+            Slots::EveryCheck(n) => n,
+        };
+        self.check();
+        self.slot(n);
+        self.check();
     }
     fn pass(&mut self) {
         self.check();
@@ -446,4 +457,29 @@ fn with_the_board_s_cpu_steps_ddc0_first_at_192_ksps_falls_behind_as_in_emu_s_t_
     b.mgmt_next = 50_000;
     b.run(300_000);
     assert!(b.ring_lost >= 50, "with management: {} lost, {} sent", b.ring_lost, b.sent);
+}
+
+#[test]
+fn ddc0_first_with_the_slot_after_every_check_keeps_up_at_192_ksps_with_the_board_s_cpu_steps_t_b10_56() {
+    // The fix for emu's T-B10-55 run on 1c2f46b2 (0142 item 2; spec 4358a9a0): unkeyed beside a
+    // DUC stream at 192 kS/s, DDC0 at 192 kS/s, with the run's step times (each at its longest,
+    // a management request every 100 ms), High Priority packets 10 ms apart and in pairs
+    // (T-B5-25), at many phases, whole 1029 reads (armed) and header-only (not armed): the slot
+    // after every check, up to ddc::DDC0_PER_SLOT_BESIDE_DUC packets, loses no DDC0 sample, and
+    // each 1027 packet is out within the 10 ms of B2.3 beside a DUC stream.
+    use g7250_radio::ddc::{DDC0_PER_SLOT_BESIDE_DUC, READ_BOUND_BESIDE_DUC_US};
+    for duc_us in [DATAGRAM_SPI_US, DUC_DISCARD_US] {
+        for ph in (0..1250).step_by(31) {
+            let pairs: Vec<u64> = (0..30).flat_map(|k| [ph + k * 10_000, ph + k * 10_000 + 1]).collect();
+            for hp in [every(10_000, 30)(ph), pairs] {
+                let mut b = Board::new(every(1250, 240)((ph * 7) % 1250), hp, duc_us, 1240, run_t_b10_55::TICK_US, Slots::EveryCheck(DDC0_PER_SLOT_BESIDE_DUC));
+                b.mgmt_us = run_t_b10_55::MGMT_US;
+                b.mgmt_every_us = 100_000;
+                b.mgmt_next = 50_000;
+                b.run(300_000);
+                assert_eq!((b.ring_lost, b.hp.dropped), (0, 0), "duc_us {duc_us} phase {ph}: {} sent", b.sent);
+                assert!(b.hp_wait_max < READ_BOUND_BESIDE_DUC_US, "a 1027 packet out within 10 ms: {}", b.hp_wait_max);
+            }
+        }
+    }
 }

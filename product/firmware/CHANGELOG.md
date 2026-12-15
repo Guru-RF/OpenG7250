@@ -59,6 +59,14 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   second, `passes_ps`, `checks_ps` (checks of 1027 and 1029), `ddc0_slots_ps`, `ddc0_sent_ps`,
   `tick_us_ps`, `mgmt_us_ps`, `duc_iq_us_ps` (emu's T-B10-55 run on 1c2f46b2: the step maxima
   could not say how often a DDC0 slot came; not in `GET_STATS`, which has no room left).
+- DDC0 first (unkeyed beside a DUC stream, or keyed CW or tune carrier; B10.7 "DDC0 beside a DUC
+  stream" item 2): the DDC0 slot follows every check of 1027 and 1029 that leaves a DDC0 packet
+  waiting, wherever the check stands, no longer only the two after the pass's ticks; beside a DUC
+  stream (unkeyed, the owner's I&Q on 1029 in the last 100 ms, `ddc::DUC_STREAM_HOLD_MS`, ours
+  until spec's rule for a stream's end) a slot sends up to four packets
+  (`ddc::DDC0_PER_SLOT_BESIDE_DUC`), 1027 within 10 ms (B2.3 firmware note; spec 4358a9a0); else
+  one, under the 2 ms bounds. emu's T-B10-55 run on 1c2f46b2: at 192 kS/s one packet per 4.3 ms
+  went, the rest lost.
 - A DRDY service is late, and counted in `rx_late` and `rx_lost`, only when it comes after the
   next DRDY edge was due: it is judged against a grid of the edges (the lowest latency seen, the
   DRDY period measured over 1024 services), no longer against the service before it, which

@@ -99,6 +99,24 @@ pub const CHECK_US: u64 = 2 * CHIP_ACCESS_US;
 /// ring fills and DDC0 gives way, counted (rx_lost, byte 30 bit [0]); the read bounds hold
 /// (radio tests/read_bounds.rs models the 1 ms worst cases).
 pub const DDC0_PER_SLOT: usize = 1;
+/// The read bound of port 1027 beside a DUC stream, µs: each High Priority packet out within
+/// 10 ms of its arrival, its read included (B2.3 firmware note, where item 2 holds at 10 ms;
+/// spec 4358a9a0, 0142). With no DUC stream [`READ_BOUND_US`] holds; keyed beside one, 1029 keeps
+/// its 2 ms and goes first.
+pub const READ_BOUND_BESIDE_DUC_US: u64 = 10_000;
+/// DDC0 packets one slot sends while DDC0 is first beside a DUC stream (unkeyed; B10.7 "DDC0
+/// beside a DUC stream" item 2: how many go between two reads of 1029 is the firmware's choice
+/// within the 10 ms bound of 1027; spec 4358a9a0). Four: a ring that a long step left half full
+/// (step_mgmt_us 3692 in emu's T-B10-55 run on 1c2f46b2, about three packets at 192 kS/s) empties
+/// in one or two slots, and a 1027 packet that arrives right after a check waits for a 1029 read,
+/// the slot and its own read, about 4.3 ms, well inside the bound (radio tests/read_bounds.rs,
+/// Board with the run's step times).
+pub const DDC0_PER_SLOT_BESIDE_DUC: usize = 4;
+const _: () = assert!(DDC0_PER_SLOT_BESIDE_DUC as u64 * PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US + 4 * CHECK_US < READ_BOUND_BESIDE_DUC_US);
+/// A DUC stream is taken as present while the owner's last datagram on port 1029 is at most this
+/// old, ms (net.rs reads 1029 at least once in this time whenever no DDC0 packet waits). Ours
+/// until spec's rule for the end of a DUC stream (0142, proposed 15 Dec).
+pub const DUC_STREAM_HOLD_MS: u64 = 100;
 // Every build, the emulator keying build included: with P-RF-4 set a High Priority read takes
 // byte 1443 alone (session::HP_TAIL), 251 us, not the whole packet (788 us, over the bound).
 const _: () = assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US + 4 * CHECK_US < READ_BOUND_US);

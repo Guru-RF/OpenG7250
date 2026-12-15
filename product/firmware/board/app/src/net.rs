@@ -247,6 +247,16 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
     crate::wakes::count(crate::wakes::Net::Checks, 1);
     let first = p2.ddc0_first();
     let mut any = read_1027(chip, p2, rx, hp_rx, steps);
+    // DDC0 first (0142 item 2): the slot after every check that leaves a DDC0 packet waiting,
+    // wherever the check stands (after the tick, a management request, DHCP, a P2 entry), and
+    // 1027 again right after it: the slot follows the bus, not the pass (emu's T-B10-55 run on
+    // 1c2f46b2: two slots per pass sent one packet per 4.3 ms at 192 kS/s). Beside a DUC stream
+    // it sends up to ddc::DDC0_PER_SLOT_BESIDE_DUC packets (1027 within 10 ms; spec 4358a9a0),
+    // else one (P2::ddc0_slot).
+    if first && p2.ddc0_backlog() {
+        p2.ddc0_slot(chip);
+        any |= read_1027(chip, p2, rx, hp_rx, steps);
+    }
     let duc_max = if !first {
         HP_DUC_PER_PASS
     } else if p2.ddc0_backlog() {

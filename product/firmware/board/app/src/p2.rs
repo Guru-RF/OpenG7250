@@ -124,6 +124,8 @@ pub struct P2 {
     /// (B11.6; gap_1027, gap_1029).
     pub gaps_1027: g7250_radio::gaps::Gaps,
     pub gaps_1029: g7250_radio::gaps::Gaps,
+    /// When the owner's last datagram on port 1029 came, ms (a DUC stream, ddc::DUC_STREAM_HOLD_MS).
+    duc_seen_ms: Option<u64>,
     /// Register packets shorter than a register packet (Table B11-1), dropped (drop_7250).
     pub dropped_reg_short: u64,
     /// The key path was keyed after the last call (to empty and arm the FIFO on a change).
@@ -220,6 +222,7 @@ impl P2 {
             addr_of_mut!((*p).duc_not_tx).write(0);
             addr_of_mut!((*p).gaps_1027).write(g7250_radio::gaps::Gaps::new(true));
             addr_of_mut!((*p).gaps_1029).write(g7250_radio::gaps::Gaps::new(false));
+            addr_of_mut!((*p).duc_seen_ms).write(None);
             addr_of_mut!((*p).dropped_reg_short).write(0);
             addr_of_mut!((*p).was_keyed).write(false);
             addr_of_mut!((*p).notices).write(g7250_radio::notice::Notices::new());
@@ -247,7 +250,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_seen_ms: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -1145,7 +1148,18 @@ impl P2 {
     /// other send shares its stretch.
     pub fn ddc0_slot(&mut self, chip: &mut Chip) {
         crate::wakes::count(crate::wakes::Net::Slots, 1);
-        self.ddc0_pass(chip, g7250_radio::ddc::DDC0_PER_SLOT);
+        let packets = self.ddc0_slot_packets(embassy_time::Instant::now().as_millis());
+        self.ddc0_pass(chip, packets);
+    }
+
+    /// The slot's cap: ddc::DDC0_PER_SLOT_BESIDE_DUC while DDC0 is first beside a DUC stream
+    /// (unkeyed, the owner's I&Q on 1029 within ddc::DUC_STREAM_HOLD_MS), where 1027's bound is
+    /// 10 ms (B2.3 firmware note, B10.7 item 2; spec 4358a9a0); else ddc::DDC0_PER_SLOT, under
+    /// the 2 ms bounds of 1027 and 1029 (no DUC stream; keyed beside one, 1029 first; keyed CW or
+    /// tune carrier, whose I&Q feeds no DUC).
+    fn ddc0_slot_packets(&self, now: u64) -> usize {
+        let stream = self.duc_seen_ms.is_some_and(|t| now.saturating_sub(t) <= g7250_radio::ddc::DUC_STREAM_HOLD_MS);
+        if self.ddc0_first() && !self.transmitting() && stream { g7250_radio::ddc::DDC0_PER_SLOT_BESIDE_DUC } else { g7250_radio::ddc::DDC0_PER_SLOT }
     }
 
     /// DDC0 has the bus first (B10.7 "DDC0 beside a DUC stream" item 2; 0142): DDC0 runs (its
@@ -1341,6 +1355,7 @@ impl P2 {
             self.old_owner_packet(chip, from, now);
         } else if let [a, b, c, d, ..] = *p {
             self.gaps_1029.on(u32::from_be_bytes([a, b, c, d]));
+            self.duc_seen_ms = Some(now);
         }
         // B10.7; 0124 (a): in a measurement build the flag counts as tx bit 4 for the owner's I&Q.
         let tx_ok = g7250_radio::duc_fifo::iq_tx_ok(self.tx.record_tx_bit1(), self.tx.record_tx_bit4(), self.measurement_flag());
