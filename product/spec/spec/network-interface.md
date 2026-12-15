@@ -4504,7 +4504,13 @@ fact; both are listed in `analysis/m4-evidence.md` section 7. It keys only with 
 identity present, checked in the key path (fw's `BoardRf::key` or its equivalent); the FPGA
 gate's DUC RF stays closed. Its keyed runs count for 0109 item 1, each named in
 `analysis/m4-evidence.md`, never for item 2. The Annex X3 tests that run "on the emulator, needs
-the TX path" run on it until a release build keys.
+the TX path" run on it until a release build keys. To make visible what it forms where the FPGA
+bus stays closed, the build MAY write the start and end of each CW element (B10.5a, B10.5b) to an
+emulator-only observation word, as for its other emulator observations. The write sits behind the
+same identity check as the key path and is never made with the identity absent, since on a radio
+the address may not exist; it carries no element to the DUC. Runs judged on these words are
+emulator evidence for the keyer rows (T-B10-33, T-B10-39, T-B10-43 to T-B10-46) for the element
+timing the firmware forms, not for the RF envelope or the ramps, which stay with the radio.
 
 **Emulator DDC0 build** (0134). The `emu-ddc0` feature MAY run DDC0 on the emulator, before
 P-RX-2 is set. It holds two simulated values, the FPGA bus permit and a simulated P-RX-2 frame,
