@@ -209,7 +209,30 @@ fn hp_may_read(chip: &mut Chip, p2: &mut crate::p2::P2) -> bool {
     p2.setup_first.hp_now(session, pending, Instant::now().as_millis())
 }
 
+/// A check of the High Priority socket, and of the DUC I&Q socket with it: 1027 emptied
+/// ([`read_1027`]), then what 1029 holds, one datagram at a time with 1027 checked again after
+/// each (at most one datagram between two checks of 1027, 0054). Every stretch of the loop that
+/// checks 1027 (a management request, a DHCP exchange, a late record, the pass's end) so reads
+/// 1029 as often (B10.7 "DUC I&Q bursts", 0141: 1029 read at least every 2 ms, keyed or not;
+/// a management request's handling alone could otherwise leave it unread for longer).
 fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
+    let mut any = read_1027(chip, p2, rx, hp_rx, steps);
+    for _ in 0..HP_DUC_PER_PASS {
+        // Keyed: the 1 ms status packet first, as before every entry of the pass (B9.4).
+        p2.status_keyed(chip);
+        let t = Instant::now();
+        let Ok(Some(d)) = chip.udp_recv(crate::p2::S1029, rx) else { break };
+        // DUC I&Q (B10.7): the FIFO, or discarded whole and counted.
+        p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], Instant::now().as_millis());
+        step(steps, 5, t);
+        any = true;
+        any |= read_1027(chip, p2, rx, hp_rx, steps);
+    }
+    any
+}
+
+/// The High Priority socket emptied (two datagrams at most, what its 4 KiB holds).
+fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
     let mut any = false;
     // Every call is a check of 1027, whether or not a datagram waits (0054; GET_STATS hp_gap_max_us).
     p2.hp_gap.check(Instant::now().as_micros(), p2.session.running());

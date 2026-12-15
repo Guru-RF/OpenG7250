@@ -842,12 +842,13 @@ fn board_code_and_block_at_read_strings_whole_d1() {
     }
 }
 
-/// B2.3-q: read_hp counts a High Priority datagram (GET_STATS hp_rx) right after it is read from
-/// 1027, before the P2 handler acts on it, so every datagram read is counted, acted on or not.
+/// B2.3-q: read_1027 (read_hp's 1027 part) counts a High Priority datagram (GET_STATS hp_rx)
+/// right after it is read from 1027, before the P2 handler acts on it, so every datagram read is
+/// counted, acted on or not.
 #[test]
 fn read_hp_counts_each_datagram_right_after_its_read_before_it_acts_b2_3_q() {
     let net = board_code("app/src/net.rs");
-    let body = fn_body(&net, "fnread_hp(");
+    let body = fn_body(&net, "fnread_1027(");
     let recv = body.find("chip.udp_recv(crate::p2::S1027,").expect("the read of 1027");
     let count = body.find("*hp_rx+=1;").expect("the count");
     let act = body.find("p2.cnc(chip,").expect("the P2 handler");
@@ -2651,4 +2652,20 @@ fn the_cw_element_word_is_stored_only_behind_the_identity_and_only_in_the_emu_ke
     for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/pa_dac.rs", "app/src/rx.rs"] {
         assert!(!board_code(f).contains("ELEMENT_ADDR"), "{f}");
     }
+}
+
+/// B10.7 "DUC I&Q bursts" (0141): every check of 1027 (read_hp) also empties 1029, one datagram at
+/// a time with 1027 checked again after each (0054), the keyed status packet first (B9.4); so every
+/// stretch of the loop that checks 1027 reads 1029 as often (at least every 2 ms, keyed or not).
+#[test]
+fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() {
+    let net = board_code("app/src/net.rs");
+    let body = fn_body(&net, "fnread_hp(");
+    let first = body.find("letmutany=read_1027(chip,p2,rx,hp_rx,steps);").expect("1027 first");
+    let duc = body.find("for_in0..HP_DUC_PER_PASS{p2.status_keyed(chip);").expect("then 1029, status first");
+    let recv = body.find("chip.udp_recv(crate::p2::S1029,rx)").expect("the 1029 read");
+    let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
+    let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}").expect("1027 again after each");
+    assert!(first < duc && duc < recv && recv < act && act < again);
+    assert!(net.matches("read_hp(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps)").count() >= 9, "the check points");
 }
