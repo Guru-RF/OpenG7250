@@ -711,6 +711,7 @@ TIMEOUTS: dict[str, int] = {
     # 40 s each), three sessions
     "T-B5-16": 300,
     "T-B10-54": 120,
+    "T-A3-51": 60,  # the hang delay's window of 5.6 s (an unclamped 5000 ms measured, ek43), the keyed timeout half
     "T-B5-25": 180, "T-B10-55": 300, "T-B10-56": 300, "T-B10-57": 180,  # 0142: 10 s runs and keyed cases, radio time
     # 60 s of radio time and the set-up; the emulation runs about ten times slower with the bus timed (wall, not here)
     "T-EMU-BUSLOAD-192": 180, "T-EMU-BUSLOAD-96": 180, "T-EMU-BUSLOAD-48": 180,  # the arm and the set, about 0.5 s of injected stream, the logs read

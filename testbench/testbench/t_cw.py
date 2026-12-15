@@ -66,7 +66,8 @@ def lengths(speed: int, weight: int) -> tuple[float, float, float]:
 
 RX_TR = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # T/R lines at their RX levels (HIS 85)
 INJECT_LEAD_US = 30_000  # the first injected packet this far after the net.inject call (emulated time)
-INJECT_TAIL_US = 10_000  # radio time waited past the last injected packet before key.log is read
+INJECT_TAIL_US = 10_000
+HANG_WINDOW_MS = 5600  # T-A3-51: the hang delay's window, past an unclamped 5000 ms  # radio time waited past the last injected packet before key.log is read
 
 
 def injects(ctx) -> bool:
@@ -487,6 +488,12 @@ def t_a3_51(ctx):
     hang_in_force(ctx)
 
 
+def tx_ends(rf: list | None, guard_us: int = 0) -> list[int]:
+    """The ends of transmission in rf.log events: key 0 only, less the RF-off guard (never a relay_word, tr or other
+    entry: openg7250, 15 Dec, ek43)."""
+    return [e["t_us"] - guard_us for e in (rf or []) if e.get("kind") == "key" and e.get("value") == 0]
+
+
 def hang_in_force(ctx):
     """T-A3-51's second half: with 5000 ms written the hang delay in force is 2000 ms; with the High Priority packets
     stopping inside it, it ends between KEYED_TIMEOUT and KEYED_TIMEOUT + 10 ms after the last packet, unkey reason 2,
@@ -510,14 +517,22 @@ def hang_in_force(ctx):
             h.send(PORT_DUC, duc_specific(cw=IAMBIC | BREAK_IN, speed=20, weight=50, hang=5000))
             cw.idle(0.05)
             # keepalives go on: the transmission ends with the hang delay in force, 2000 ms after the last mark
-            log = cw.play([(0, DOT), (20, 0)], 2500)
+            # the window covers a hang delay of 5000 ms too (HANG_WINDOW_MS), so an end that comes later than 2000 ms
+            # is measured and judged, not missed (openg7250, 15 Dec, ek43: no key 0 in a 2500 ms window)
+            log = cw.play([(0, DOT), (20, 0)], HANG_WINDOW_MS)
             from .t_reset_rf import rf_off_guard_us
             g = rf_off_guard_us(ctx)  # rf.log's key 0 is RF gone on a guard-time build (emu-keys): RF off is g before
             # the dot's end: cw.log's store where offered (emu-keys: an element forms no RF), else rf.log's rf 0
             off = ([b for _, b in log.marks] if log.from_cw else
                    [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 0])
-            end = [e["t_us"] - g for e in (log.rf or []) if e["kind"] == "key" and e["value"] == 0]
-            if ctx.check("the dot ended and the transmission ended", bool(off) and bool(end), f"{log.rf}"):
+            # the end of the transmission: rf.log's key 0 only (never another kind, such as relay_word)
+            end = tx_ends(log.rf, g)
+            keys = [e for e in (log.rf or []) if e["kind"] == "key"]
+            ctx.check("the dot ended (cw.log's store where offered, else rf.log's rf 0)", bool(off),
+                      f"marks {log.marks[:3]}" if log.from_cw else f"{log.rf}")
+            if ctx.check(f"the transmission ended within {HANG_WINDOW_MS} ms (rf.log key 0)", bool(off) and bool(end),
+                         f"rf.log key entries {keys[:6]} of {len(log.rf or [])} entries; kinds "
+                         f"{sorted({e['kind'] for e in (log.rf or [])})}"):
                 d = (end[0] - off[0]) / 1000
                 ctx.check("with 5000 written the hang delay in force is 2000 ms (end 2000-2010 ms after the mark)",
                           2000 <= d <= 2010, f"{d:.1f} ms")

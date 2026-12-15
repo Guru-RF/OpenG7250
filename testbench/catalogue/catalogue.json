@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "7ceb40e2",
+  "commit": "107bd4ed",
   "sha256_of_inputs": "16159f2a470cbab0489ee7d44b138f08bc2ce4b6954757f08a494bcde81bbc14"
  },
  "his": {
@@ -4140,7 +4140,8 @@
    "tx_part": true,
    "notes": [
     "only the clamp's log entry and counter are built (no arm needed); never a pass until the hang delay is"
-   ]
+   ],
+   "timeout_s": 60
   },
   {
    "id": "T-A3-52",

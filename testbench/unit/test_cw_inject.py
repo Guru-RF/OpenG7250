@@ -105,6 +105,19 @@ class A3_51KeyedLast(unittest.TestCase):
         self.assertIn("range(0, 20_001, 5_000)", part)
 
 
+class A3_51HangEnd(unittest.TestCase):
+    def test_only_key_0_ends_the_transmission(self):
+        """openg7250, 15 Dec (ek43): a relay_word entry is not an end of transmission."""
+        rf = [{"t_us": 21842815, "kind": "relay_word", "value": 16}, {"t_us": 100, "kind": "tr", "value": 0},
+              {"t_us": 5, "kind": "key", "value": 1}]
+        self.assertEqual(C.tx_ends(rf, 30_000), [])
+        self.assertEqual(C.tx_ends(rf + [{"t_us": 2_100_000, "kind": "key", "value": 0}], 30_000), [2_070_000])
+        self.assertEqual(C.tx_ends(None), [])
+
+    def test_the_window_covers_an_unclamped_hang(self):
+        self.assertGreaterEqual(C.HANG_WINDOW_MS, 5000 + 500)
+
+
 class NoElementOutput(unittest.TestCase):
     """fw-m3, 15 Dec (ek35): the emu-keys build's FPGA bus is closed, CW elements a no-op: parts there."""
 
