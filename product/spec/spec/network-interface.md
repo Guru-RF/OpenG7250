@@ -2869,7 +2869,7 @@ Table B4-1 — Capability record, version 1.2 (0003 §3; 0020 §26; 0142)
 | 0xBD | `status_rates` | [31:16] High Priority status period when not transmitting, ms; [15:0] while transmitting, ms | 50, 1 (B9.4; 0020 §26) |
 | 0xBE | `tlm_count` | number of valid telemetry descriptors (max 8) | HIS-11 (0020 §26) |
 | 0xBF–0xCE | `tlm_desc[0..7]` | 2 registers each: [31:16] telemetry register address, [15:0] sensor update period in ms; [31:16] resolution, [15:0] hysteresis, both in the register's milli-units; a register is present when it has a descriptor | HIS-11 (0006; 0020 §26); unused entries 0 |
-| 0xCF | `ddc0_keyed_max` | highest DDC0 rate in ksps that runs while keyed beside a DUC I&Q stream; 0 none: DDC0 then pauses while keyed at every rate (B10.7 "DDC0 beside a DUC stream") | 0 until a run on the emulator keying and DDC0 build (Annex P) shows DDC0 at 48 ksps beside a keyed DUC stream without loss and within the 2 ms bounds of B2.3 and B10.7, then 48; a faster bus clock raises it (P-NET-1; 0142) |
+| 0xCF | `ddc0_keyed_max` | highest DDC0 rate in ksps that runs while keyed beside a DUC I&Q stream; 0 none: DDC0 then pauses while keyed at every rate (B10.7 "DDC0 beside a DUC stream") | 0 until a run on the emulator keying and DDC0 build (Annex P) shows DDC0 at 48 ksps beside a keyed DUC stream without loss and within the 2 ms bounds of B2.3 and B10.7, then 48; the combined build carries 48 as its value under test (Annex P); a faster bus clock raises it (P-NET-1; 0142) |
 
 Notes (0003 §3):
 
@@ -3989,7 +3989,10 @@ a send thread with a minimum spacing of 1 ms, which keeps the mean of one packet
 **DDC0 beside a DUC stream** (0142). The CH394 is reached over one bus; at the clock that works
 (about 17 MHz, P-NET-1) a DUC I&Q stream at 192 ksps alone takes about 65 % of it (measured on the
 emulator), and DDC0 adds about 17 % at 48 ksps, 33 % at 96 and 65 % at 192, so DDC0 and DUC0 at
-full rate do not fit together.
+full rate do not fit together. "Beside a DUC stream" means while the owner's DUC I&Q feeds the DUC,
+so that port 1029 is read in full for it. Keyed with CW that the radio forms or with the tune
+carrier (A3.4c), the host's I&Q does not feed the DUC and is discarded as in item 3, so DDC0 runs
+at its rate.
 
 1. **Keyed.** DDC0 runs while keyed beside a DUC I&Q stream only at a rate up to record
    `ddc0_keyed_max` (B4.8). At a higher rate DDC0 pauses for the keyed interval as a planned
@@ -4002,7 +4005,8 @@ full rate do not fit together.
    of port 1029 come first. A host that sends its I&Q with or shortly before its PTT edge may
    therefore lose its first samples while DDC0 runs.
 3. **DUC discarded anyway.** While the owner's DUC I&Q is discarded whole in any case (record
-   `tx` bit 1 or bit 4 = 0, or no session), the firmware MAY leave port 1029 unread and let the
+   `tx` bit 1 or bit 4 = 0, no session, or keyed with the DUC fed by the radio's own CW or tune
+   carrier), the firmware MAY leave port 1029 unread and let the
    CH394 drop it; `duc_not_tx` then counts only the packets read, and `gap_1029` shows nothing for
    packets never read. While TX is not armed, it MAY read each packet only as far as the CH394's
    header and the sequence number (for the owner check, `gap_1029` and the counts) and discard the
@@ -4597,7 +4601,9 @@ values of both paragraphs above and each guard in its own path (the key path, th
 runs count only once the gate has reviewed the image. They are emulator evidence for the keyed
 DDC0 parts of T-B10-55 and T-B10-56 and for the run that sets `ddc0_keyed_max` to 48 (B4.8;
 B10.7 "DDC0 beside a DUC stream"), each named with the image in `analysis/m4-evidence.md`; never
-for 0109 item 2, P-RX-2 or a test that needs the radio.
+for 0109 item 2, P-RX-2 or a test that needs the radio. It MAY carry `ddc0_keyed_max` = 48 as its
+value under test, so that DDC0 at 48 ksps runs keyed for that run; every other build keeps 0 until
+the run has passed, and no build has a run-time override of the field.
 
 **Measurement build** (0105). The keyed steps of a unit's calibration (the values of Table P-1
 measured with RF on) run only with a measurement build: built from the same sources with one
