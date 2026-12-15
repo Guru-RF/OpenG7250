@@ -643,14 +643,15 @@ def t_b5_13(ctx: Ctx):
             o.idle(0.1)
             h.drain(0.02)
             link(ctx, 10)
-            got = h.recv(0.3)
-            pr = sum((pairs for _, pairs in reg_answers(got)), [])
-            ts = [v for a, v in pr if a == 0x0203]
-            st = [v for a, v in pr if a == TX_ARM_STATE]
+            h.recv(0.3)
+            # B5.8: on the slow link the radio answers a High Priority packet with run (and a CAP_REQUEST) with a
+            # register packet holding LINK_STATUS, and sends nothing else; the session's end (unkey, disarm with
+            # LINK_DOWN) is not pushed there (openg7250, 15 Dec, ek36: no push came): it is read in the next session
+            h.send(PORT_HP, high_priority(run=True))
+            pr = sum((pairs for _, pairs in reg_answers(h.recv(0.3, PORT_REG))), [])
             ls = [v for a, v in pr if a == LINK_STATUS]
-            ctx.check("unkeyed (a TX_STATE push with bit 0 clear)", any(v & 1 == 0 for v in ts), f"{ts}")
-            ctx.check("disarmed with LINK_DOWN", bool(st) and st[-1] & 0xF == 0 and st[-1] >> 16 & 0xFF == LINK_DOWN, f"{st}")
-            ctx.check("LINK_STATUS refusal reason 1", bool(ls) and ls[-1] >> 24 & 0xFF == 1, f"{ls}")
+            ctx.check("on the slow link a run is answered with LINK_STATUS refusal reason 1 (B5.8)",
+                      bool(ls) and ls[-1] >> 24 & 0xFF == 1, f"{ls}")
             h.drain(0.05)
             stream = lambda g: g[0] in (PORT_DDC0, PORT_DDC)
             none_for(ctx, h, "the streams stop (no DDC0, no status; 0.3 s of radio time)", 0.3, keep=stream)
@@ -666,6 +667,12 @@ def t_b5_13(ctx: Ctx):
             else:
                 from .p2 import EMU_DDC0
                 ctx.part("a run = 1 from the last owner restarts with its RX settings (DDC0 at 96 ksps): " + EMU_DDC0)
+            # the session's end, read in the restarted session: the drop reason stays until the next drop (Table A3-1)
+            st = read(h, TX_ARM_STATE)
+            ts = read(h, TX_STATE)
+            ctx.eq("the session ended disarmed with LINK_DOWN (TX_ARM_STATE [3:0] 0, drop reason [23:16] 8; B5.8)",
+                   None if st is None else (st & 0xF, st >> 16 & 0xFF), (0, LINK_DOWN))
+            ctx.eq("and unkeyed (TX_STATE bit 0)", None if ts is None else ts & 1, 0)
             h.running = False
             h.stop()
     finally:
@@ -760,8 +767,12 @@ def restarted_bare(ctx, label: str, end):
         h.send(PORT_DDC, ddc_specific())
         h.send(PORT_DUC, duc_specific())
         h.recv(0.1)
-        ctx.check(f"{label}: after General, DDC- and DUC-specific packets DDC0 streams",
-                  len(h.recv_alive(0.3, PORT_DDC0)) > 10, "few DDC0 packets")
+        if ddc0_here(ctx):
+            ctx.check(f"{label}: after General, DDC- and DUC-specific packets DDC0 streams",
+                      len(h.recv_alive(0.3, PORT_DDC0)) > 10, "few DDC0 packets")
+        else:  # openg7250, 15 Dec (ek36): the emu-keys image offers no DDC0
+            from .p2 import EMU_DDC0
+            ctx.part(f"{label}: after General, DDC- and DUC-specific packets DDC0 streams: " + EMU_DDC0)
         h.write([(0x0204, 1)])
         ctx.eq(f"{label}: and an arm is accepted", (arm_try(ctx, h) or (None,))[0], 1)
         h.write([(TX_ARM, 0)])

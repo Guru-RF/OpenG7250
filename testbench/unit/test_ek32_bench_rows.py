@@ -44,9 +44,17 @@ class Sources(unittest.TestCase):
         self.assertNotIn("rf.log", src.split('"""')[2])
 
     def test_ddc0_halves_are_parts_without_ddc0(self):
-        for fn in (t_b5_more.t_b5_13, t_b5_more.t_b5_17, t_proposed.t_b5_24):
+        for fn in (t_b5_more.t_b5_13, t_b5_more.t_b5_17, t_proposed.t_b5_24, t_b5_more.restarted_bare):
             src = inspect.getsource(fn)
             self.assertIn("EMU_DDC0", src, fn.__name__)
+
+    def test_t_b5_13_reads_the_session_end(self):
+        """openg7250, 15 Dec (ek36): no push came on the slow link; B5.8 has the radio answer a run with LINK_STATUS
+        there and send nothing else, so the disarm with LINK_DOWN and the unkey are read in the restarted session."""
+        src = inspect.getsource(t_b5_more.t_b5_13)
+        self.assertNotIn("a TX_STATE push", src)
+        self.assertLess(src.index("link(ctx, 10)"), src.index("a run is answered with LINK_STATUS refusal reason 1"))
+        self.assertLess(src.index("link(ctx, 100)"), src.index("disarmed with LINK_DOWN"))
 
     def test_t_b5_16_timeout(self):
         c = json.loads((Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
