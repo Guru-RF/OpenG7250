@@ -32,7 +32,7 @@ pub const DSP_CLOCK_HZ: u64 = 122_880_000; // B3.8
 
 pub mod reg {
     pub const CAP_BASE: u16 = 0x0000;
-    pub const CAP_LENGTH: u16 = 0xCF; // 207, record 1.1
+    pub const CAP_LENGTH: u16 = 0xD0; // 208, record 1.2 (0142)
     pub const CAP_REQUEST: u16 = 0x0100;
     pub const STREAM_STATUS: u16 = 0x0101;
     pub const LINK_STATUS: u16 = 0x0102;

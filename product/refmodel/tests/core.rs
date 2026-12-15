@@ -86,7 +86,9 @@ fn record_on_request_b4() {
     assert_eq!(out.len(), 1);
     let p = pairs(&out[0]);
     assert_eq!(p[0], (reg::CAP_REQUEST, 1));
-    assert_eq!(p.len(), 1 + 207);
+    assert_eq!(p.len(), 1 + 208);
+    assert_eq!(p[1 + 1], (1, 0x0001_0002), "record version 1.2 (0142)");
+    assert_eq!(p[1 + 0xCF], (0xCF, 0), "ddc0_keyed_max 0 (0142)");
     assert_eq!(p[1], (0, 0x4737_3235));
     assert_eq!(p[1 + 0x52], (0x52, 0x1C53_0001));
     assert_eq!(p[1 + 0x20].1 & 0b1_0010, 0b10, "tx bit 1 = 1 (0036), bit 4 = 0 until calibrated");

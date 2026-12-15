@@ -322,8 +322,8 @@ def t_b4_record(ctx):
         rec = record_of(pr[1:])
         ctx.eq("echo first", pr[0], (CAP_REQUEST, 1))
         ctx.eq("cap_magic", rec.get(0), 0x47373235)
-        ctx.eq("cap_version 1.1", rec.get(1), 0x00010001)
-        ctx.eq("cap_length 207", rec.get(2), 207)
+        ctx.eq("cap_version 1.2", rec.get(1), 0x00010002)
+        ctx.eq("cap_length 208", rec.get(2), 208)
         ctx.eq("cap_length = registers sent", len(rec), rec.get(2))
         ctx.eq("regmap_version 1.0", rec.get(3), 0x00010000)
         name = b"".join(struct.pack(">I", rec.get(i, 0)) for i in range(4, 8)).rstrip(b"\0")
@@ -331,6 +331,12 @@ def t_b4_record(ctx):
         ctx.eq("mgmt", rec.get(0x52), 0x1C530001)
         ctx.eq("dsp_clock_hz", rec.get(0x12), 122_880_000)
         ctx.eq("link 100", rec.get(0x54) & 0xFFFF, 100)
+        # 0142: 0, or 48 only on an image whose run setting it is named (the emulator keying and DDC0 build, Annex P)
+        k = rec.get(0xCF)
+        ctx.check("ddc0_keyed_max (0xCF) is 0 or 48 (0142)", k in (0, 48), f"{k}")
+        if k == 48:
+            ctx.check("information (not judged): ddc0_keyed_max 48 needs a named run on the emulator keying and DDC0 "
+                      "build (Annex P)", True, "48")
 
 
 @test("T-B4-04", "T-B4-13")

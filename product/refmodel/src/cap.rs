@@ -1,11 +1,11 @@
-//! Capability record, version 1.1 (spec B4.8, Table B4-1). Values marked PLACEHOLDER are not
+//! Capability record, version 1.2 (spec B4.8, Table B4-1; 0142). Values marked PLACEHOLDER are not
 //! fixed by the spec (TBD with an HIS id, or given only by reference to [G7250-MAN]); the model
 //! uses the stated assumption and the test bench must not assert them.
 
 use crate::codes::{reg, DSP_CLOCK_HZ, P2_VERSION};
 use crate::radio::Config;
 
-pub const LEN: usize = reg::CAP_LENGTH as usize; // 207
+pub const LEN: usize = reg::CAP_LENGTH as usize; // 208
 
 fn ascii4(s: &[u8]) -> u32 {
     let mut b = [0u8; 4];
@@ -41,7 +41,7 @@ pub fn regmap_groups(_cfg: &Config, _calibrated: bool) -> u32 {
 pub fn build(cfg: &Config, calibrated: bool, rx_offered: bool) -> Vec<u32> {
     let mut r = vec![0u32; LEN];
     r[0x00] = 0x4737_3235; // "G725"
-    r[0x01] = 0x0001_0001;
+    r[0x01] = 0x0001_0002; // 1.2 (0142)
     r[0x02] = LEN as u32;
     r[0x03] = 0x0001_0000;
     r[0x04] = ascii4(b"G725");
@@ -91,5 +91,8 @@ pub fn build(cfg: &Config, calibrated: bool, rx_offered: bool) -> Vec<u32> {
     r[0xBC] = (1000 << 16) | (10 << 8) | 1;
     r[0xBD] = (50 << 16) | 1;
     r[0xBE] = 0;
+    // ddc0_keyed_max (0142): 0 until a run on the emulator keying and DDC0 build shows 48; the model keys no DDC0
+    // beside a DUC stream at any rate
+    r[0xCF] = 0;
     r
 }
