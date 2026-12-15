@@ -635,6 +635,7 @@ def t_b5_13(ctx: Ctx):
     with Host(ctx.net) as h:
         if not tx_unlocked(ctx, h):
             raise Skip("needs an arm and a key (TX unlocked)")
+    ddc0 = ddc0_here(ctx)
     try:
         with Host(ctx.net) as h:
             o = keyed_owner(ctx, h)
@@ -659,12 +660,24 @@ def t_b5_13(ctx: Ctx):
             h.send(PORT_HP, high_priority(run=True))
             got = h.recv(1.0, PORT_DDC0)
             rate = len(got)
-            ctx.check("a run = 1 from the last owner restarts with its RX settings (DDC0 at 96 ksps: about 403 packets/s)",
-                      300 <= rate <= 500, f"{rate} DDC0 packets in 1 s")
+            if ddc0:
+                ctx.check("a run = 1 from the last owner restarts with its RX settings (DDC0 at 96 ksps: about 403 "
+                          "packets/s)", 300 <= rate <= 500, f"{rate} DDC0 packets in 1 s")
+            else:
+                from .p2 import EMU_DDC0
+                ctx.part("a run = 1 from the last owner restarts with its RX settings (DDC0 at 96 ksps): " + EMU_DDC0)
             h.running = False
             h.stop()
     finally:
         link(ctx, 100)
+
+
+def ddc0_here(ctx) -> bool:
+    """DDC0 offered by this build (record streams bit 0, B4.8; P-RX-2): openg7250, 14 Dec (ek32): the emu-keys image
+    offers none, so the DDC0 halves of T-B5-13, -17 and -24 are parts there (the emu-ddc0 build judges them)."""
+    from .p2 import ddc0_offered
+    with Host(ctx.net) as h:
+        return ddc0_offered(ctx, h)
 
 
 # ---- batch 3: session restarts and set-up carry-over (T-B5-15, -16, -17, -18, -19) ---------------------------------
@@ -818,6 +831,11 @@ def t_b5_17(ctx: Ctx):
         if not tx_unlocked(ctx, h):
             raise Skip("needs an arm (TX unlocked)")
     from .t_m3_rfpath import NO_BAND, S7, rf_offers
+    from .p2 import EMU_DDC0
+    ddc0 = ddc0_here(ctx)
+    if not ddc0:
+        ctx.part("DDC0 resuming at 192 ksps on 7.1 MHz with its sequence numbers, and the counters at 0 after a stop "
+                 "and run: " + EMU_DDC0)
 
     def case(label, cut):
         rf = "rf.log" in ctx.endpoint.get("fixtures", [])
@@ -835,14 +853,19 @@ def t_b5_17(ctx: Ctx):
                 ctx.fixture("rf.log", action="start")
             a.keepalive(ddc0_hz=7.1e6)  # run = 1 unchanged: no 0->1 edge
             after = seqs(a.recv_alive(1.0, PORT_DDC0))
-            ctx.check(f"{label}: the first keepalive restarts the session: DDC0 at 192 ksps (about 807 packets/s)",
-                      700 <= len(after) <= 900, f"{len(after)} packets in 1 s")
-            ctx.check(f"{label}: the sequence numbers continue from before", bool(before) and bool(after) and
-                      after[0] > before[-1], f"before up to {before[-1:]}, after from {after[:1]}")
+            if ddc0:
+                ctx.check(f"{label}: the first keepalive restarts the session: DDC0 at 192 ksps (about 807 packets/s)",
+                          700 <= len(after) <= 900, f"{len(after)} packets in 1 s")
+                ctx.check(f"{label}: the sequence numbers continue from before", bool(before) and bool(after) and
+                          after[0] > before[-1], f"before up to {before[-1:]}, after from {after[:1]}")
             if rf:
                 ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
                 rel = [e["value"] for e in ev if e["kind"] == "relay"]
-                if rf_offers(ctx, "relay"):
+                from .t_proposed import board_held
+                if not (ctx.kind == "refmodel" and board_held(ctx, "P-RF-1")):
+                    # spec 3354b2c4: the receive state follows DDC0 only once P-RF-1 maps the receive frequencies
+                    ctx.part(f"{label}: on 7.1 MHz (the receive state, rf.log): waits for P-RF-1")
+                elif rf_offers(ctx, "relay"):
                     ctx.eq(f"{label}: on 7.1 MHz (the RX band relays, rf.log)", rel[-1] if rel else None, S7)
                 else:
                     ctx.part(f"{label}: on 7.1 MHz (the RX band relays): " + NO_BAND)
@@ -859,8 +882,9 @@ def t_b5_17(ctx: Ctx):
             a.send(PORT_HP, high_priority(run=True, ddc0_hz=7.1e6))
             a.hp_kw = dict(ddc0_hz=7.1e6)
             restart = seqs(a.recv_alive(0.2, PORT_DDC0))
-            ctx.check(f"{label}: after a stop and run the counters start at 0", bool(restart) and restart[0] <= 1,
-                      f"from {restart[:1]}")
+            if ddc0:
+                ctx.check(f"{label}: after a stop and run the counters start at 0", bool(restart) and restart[0] <= 1,
+                          f"from {restart[:1]}")
             a.stop()
 
     case("after a watchdog standby", lambda a: radio_wait(ctx, 1.5))

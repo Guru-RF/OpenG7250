@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "57a5ef9e",
+  "commit": "7d7554bd",
   "sha256_of_inputs": "45fd3743d4e50817f10332fc38b5303f36acf92490bf6996909bcd1a8f9c0205"
  },
  "his": {
@@ -6151,7 +6151,8 @@
    "needs": [],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [],
+   "timeout_s": 300
   },
   {
    "id": "T-B5-17",

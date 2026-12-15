@@ -1151,18 +1151,28 @@ def t_b6_11(ctx: Ctx):
               f"+{off:g} Hz {up:.1f} dB, -{off:g} Hz {down:.1f} dB")
 
 
+FULL_SCALE_TONE_HZ, FULL_SCALE_LEVEL = 1000, 0.9  # T-B6-12's signal on the emulator (fpga.rx): |x| up to 0.9 x 2^23
+
+
 @test("T-B6-12", whole=True)
 def t_b6_12(ctx: Ctx):
     """Samples are signed two's complement, MSB first (full-scale positive and negative test signals). With a signal:
     the samples reach both signs near full scale (|x| > 2^22) and decode as two's complement without wrap (no jump
     between neighbours of more than 2^23)."""
     from .p2 import PORT_DDC0
-    with Host(ctx.net) as h:
-        offered_rates(ctx, h)
-        ddc_session(ctx, h, 48)
-        alive(h, 0.2, PORT_DDC0)
-        iq = ddc_iq([d for _, d, _ in alive(h, 0.5, PORT_DDC0)])
-        h.stop()
+    rx = "fpga.rx" in ctx.endpoint.get("fixtures", [])
+    if rx:  # openg7250, 15 Dec (ek32, emu-ddc0): without a level the platform's test tone is 0.01 of full scale
+        ctx.fixture("fpga.rx", tone_hz=FULL_SCALE_TONE_HZ, level=FULL_SCALE_LEVEL)
+    try:
+        with Host(ctx.net) as h:
+            offered_rates(ctx, h)
+            ddc_session(ctx, h, 48)
+            alive(h, 0.2, PORT_DDC0)
+            iq = ddc_iq([d for _, d, _ in alive(h, 0.5, PORT_DDC0)])
+            h.stop()
+    finally:
+        if rx and "clear" in ((ctx.endpoint.get("fixture_options") or {}).get("fpga.rx") or []):
+            ctx.fixture("fpga.rx", clear=True)
     if not tone_or_part(ctx, iq, "full-scale test signals"):
         return
     xs = [v for p in iq for v in p]
@@ -1176,28 +1186,21 @@ def t_b6_12(ctx: Ctx):
 @test("T-B6-17")
 def t_b6_17(ctx: Ctx):
     """A host that does not know board type 200 and never writes the register map still receives DDC0 data (0015),
-    tuned to the frequency it set as a phase word for a 122.88 MHz clock (B3.8, B4.11). The tuning, on the model: the
-    RX band relays follow the frequency of the phase word (rf.log), at 7.1 and at 21.2 MHz."""
-    from .p2 import PORT_DDC0, PORT_HP, high_priority
+    tuned to the frequency it set as a phase word for a 122.88 MHz clock (B3.8, B4.11). Judged: the data at 7.1 and
+    at 21.2 MHz. The tuning itself needs a tone at that frequency (the radio), a part. The RX band relays on a DDC0
+    change are not this row's claim (spec, 15 Dec: a bench addition; they are T-A3-70's since 3354b2c4, a part until
+    P-RF-1 maps the receive frequencies)."""
+    from .p2 import PORT_DDC0
     with Host(ctx.net) as h:
         offered_rates(ctx, h)
-    rf = "rf.log" in ctx.endpoint.get("fixtures", [])
-    from .t_m3_rfpath import S7, S21
-    for hz, state in ((7.1e6, S7), (21.2e6, S21)):
+    for hz in (7.1e6, 21.2e6):
         with Host(ctx.net) as h:
-            if rf:
-                ctx.fixture("rf.log", action="start")
             ddc_session(ctx, h, 192, hz)  # General, DDC- and DUC-specific, High Priority; no register write
             got = alive(h, 0.4, PORT_DDC0)
             ctx.check(f"DDC0 at {hz / 1e6:g} MHz: data without a register-map write", len(got) > 10, f"{len(got)} packets")
-            if rf:
-                ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
-                rel = [e["value"] for e in ev if e["kind"] == "relay"]
-                ctx.eq(f"tuned to {hz / 1e6:g} MHz by its phase word (122.88 MHz clock): the RX band relays (rf.log)",
-                       rel[-1] if rel else None, state)
             h.stop()
-    if not rf:
-        ctx.part("the tuning to the phase word's frequency: needs rf.log (model) or a tone (radio)")
+    ctx.part("tuned to the phase word's frequency (122.88 MHz clock): a tone at 7.1 and at 21.2 MHz in the samples "
+             "(the radio)")
 
 
 B6_28_STANDING = ("the frame write keying nothing, the 10 Hz + 1 ppm frequency check, f0 - delta, and the repeat after a "

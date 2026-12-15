@@ -54,6 +54,41 @@ def rate_of(pkts: list[tuple[int, float]]) -> float:
     return (pkts[-1][0] - pkts[0][0]) * SAMPLES / (pkts[-1][1] - pkts[0][1]) / 1000
 
 
+class RadioRates:
+    """DDC0 rates in radio time (openg7250, 15 Dec, ek32 on emu-ddc0: T-B6-15 and -16 measured 36.6 to 39.6 ksps in
+    host time; in radio time DDC0 ran 807 packets/s, 192 ksps): each window bracketed by hw.observe's t_us, the rate
+    from net.log's DDC0 sends (from_radio, port 1035) inside it. Where net.log or hw.observe is not offered (the model,
+    the radio), the host-time rate as before."""
+
+    def __init__(self, ctx):
+        from .t_a2 import netlog_start
+        fx = ctx.endpoint.get("fixtures", [])
+        self.ctx, self.entries = ctx, None
+        self.on = "hw.observe" in fx and "net.log" in fx and netlog_start(ctx)
+
+    def now(self) -> int | None:
+        return int((self.ctx.fixture("hw.observe") or {}).get("t_us", 0)) if self.on else None
+
+    def window(self, h: Host, secs: float = 0.5):
+        """steady(h, secs) with its radio-time span: (packets, (start us, end us) or None)."""
+        a = self.now()
+        pk = steady(h, secs)
+        return pk, (None if a is None else (a, self.now()))
+
+    def rate(self, pk, span) -> float:
+        if span is None:
+            return rate_of(pk)
+        if self.entries is None:
+            from .t_dhcpmode import netlog_entries
+            self.entries = netlog_entries(self.ctx)
+        ts = [e["t_us"] for e in self.entries if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_DDC0
+              and span[0] <= e["t_us"] <= span[1]]
+        return 0.0 if len(ts) < 2 else (len(ts) - 1) * SAMPLES / ((ts[-1] - ts[0]) / 1e6) / 1000
+
+    def basis(self) -> str:
+        return "radio time, net.log" if self.on else "host time"
+
+
 def steady(h: Host, secs: float = 0.5) -> list[tuple[int, float]]:
     """DDC0 packets over a fresh window (the socket drained first, as t_a2.fresh_rate)."""
     h.recv(0.05)
@@ -116,16 +151,18 @@ def t_b6_15(ctx: Ctx):
             ctx.part(f"a change between offered rates: only {rates} offered here")
             return
         r1, r2 = rates[-1], rates[-2]  # the two highest offered
+        rr = RadioRates(ctx)
         h.start(rate=r1)
-        before = steady(h)
-        ctx.check(f"{r1} ksps before (10 %)", abs(rate_of(before) - r1) <= 0.1 * r1, f"{rate_of(before):.1f} ksps")
+        before, sp1 = rr.window(h)
         h.send(PORT_DDC, ddc_specific(r2))
         across = ddc0(h.recv_alive(0.3, PORT_DDC0))
-        after = steady(h)
+        after, sp2 = rr.window(h)
         seqs = [s for s, _ in before + across + after]
         ctx.eq("the sequence counter goes on across the change (no restart, B6.5)",
                [b for b in seq_breaks(seqs) if b[1] < b[0]], [])
-        ctx.check(f"{r2} ksps after the change (10 %)", abs(rate_of(after) - r2) <= 0.1 * r2, f"{rate_of(after):.1f} ksps")
+        k1, k2 = rr.rate(before, sp1), rr.rate(after, sp2)
+        ctx.check(f"{r1} ksps before (10 %; {rr.basis()})", abs(k1 - r1) <= 0.1 * r1, f"{k1:.1f} ksps")
+        ctx.check(f"{r2} ksps after the change (10 %; {rr.basis()})", abs(k2 - r2) <= 0.1 * r2, f"{k2:.1f} ksps")
         gaps = [b - a for (_, a), (_, b) in zip(across, across[1:])]
         ctx.check("no stop: DDC0 packets throughout the change (no gap of 100 ms)", bool(across) and max(gaps, default=1)
                   < 0.1, f"{len(across)} packets, largest gap {max(gaps, default=0) * 1000:.0f} ms")
@@ -141,24 +178,29 @@ def t_b6_16(ctx: Ctx):
     with Host(ctx.net) as h:
         need_ddc0(ctx, h)
         rate = offered_rates(need_record(ctx, h))[-1]
+        rr = RadioRates(ctx)
         h.start(rate=rate)
-        base = steady(h)
-        ctx.check(f"{rate} ksps before (10 %)", abs(rate_of(base) - rate) <= 0.1 * rate, f"{rate_of(base):.1f} ksps")
-        changed = []
+        base, sp0 = rr.window(h)
+        seen = []
         for label, sets in IGNORED_B6:
             h.send(PORT_DDC, ddc_with(rate, sets))
-            now = steady(h, 0.3)
-            ss = value(h.write([(STREAM_STATUS, 0)]), STREAM_STATUS)
+            now, sp = rr.window(h, 0.3)
+            seen.append((label, now, sp, value(h.write([(STREAM_STATUS, 0)]), STREAM_STATUS)))
+            h.send(PORT_DDC, ddc_specific(rate))
+        k0 = rr.rate(base, sp0)  # net.log read once, after the windows
+        ctx.check(f"{rate} ksps before (10 %; {rr.basis()})", abs(k0 - rate) <= 0.1 * rate, f"{k0:.1f} ksps")
+        changed = []
+        for label, now, sp, ss in seen:
             bad = []
-            if abs(rate_of(now) - rate) > 0.1 * rate:
-                bad.append(f"{rate_of(now):.1f} ksps")
+            k = rr.rate(now, sp)
+            if abs(k - rate) > 0.1 * rate:
+                bad.append(f"{k:.1f} ksps")
             if [b for b in seq_breaks([s for s, _ in now]) if b[1] < b[0]]:
                 bad.append("sequence restarted")
             if ss is None or ss & 0xFF != 0x80:  # bit 7 running, reason 0
                 bad.append(f"STREAM_STATUS {ss}")
             if bad:
                 changed.append((label, bad))
-            h.send(PORT_DDC, ddc_specific(rate))
         ctx.eq(f"none of the {len(IGNORED_B6)} ignored rows of Table B6-2 changed the stream", changed, [])
         h.stop()
 

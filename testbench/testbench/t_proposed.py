@@ -254,7 +254,11 @@ def t_b5_24(ctx: Ctx):
                 got += h.recv(0.05, PORT_DDC0)
             ctx.eq("the restart with 14.2 MHz: no relay moves", [e for e in p.events() if e["t_us"] >= t1
                                                                   and e["kind"] == "relay"], [])
-            ctx.check("DDC0 streams after the restart", len(got) > 0, f"{len(got)} DDC0 packets in 0.3 s")
+            from .p2 import EMU_DDC0, ddc0_offered
+            if ddc0_offered(ctx, h):
+                ctx.check("DDC0 streams after the restart", len(got) > 0, f"{len(got)} DDC0 packets in 0.3 s")
+            else:  # openg7250, 14 Dec (ek32): the emu-keys image offers no DDC0
+                ctx.part("DDC0 streams after the restart: " + EMU_DDC0)
         finally:
             p.stop()
             h.stop()

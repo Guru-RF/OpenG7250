@@ -64,6 +64,33 @@ TX_TR = {k: 1 - v for k, v in RX_TR.items()}
 WHAT_50 = "SEND released at KEYED_TIMEOUT and after the TX IQ underrun, the arm kept"
 
 
+def netlog_start(ctx) -> bool:
+    from .t_a2 import netlog_start as start
+    return start(ctx)
+
+
+def netlog_entries(ctx) -> list:
+    from .t_dhcpmode import netlog_entries as entries
+    return entries(ctx)
+
+
+def release_after_last_hp(rep: dict, net: list) -> tuple[float | None, str]:
+    """T-B10-50: ms from the last High Priority packet to SEND released (key.log's first key off after it). The packet's
+    radio-time arrival from net.log (to_radio, port 1027) where given: openg7250, 14 Dec (ek32): against key.log's
+    hp times the release came 24-32 ms late (534.2 ms at 500, 132.1 ms at 100), the host-time delivery delay, as in
+    T-B10-16. Else key.log's hp times. (ms, the source named)."""
+    from .p2 import PORT_HP
+    hp = [e["t_us"] for e in net if e.get("dir") == "to_radio" and e.get("radio_port") == PORT_HP]
+    src = "net.log's arrival" if hp else "key.log"
+    if not hp:
+        hp = [e["t_us"] for e in rep.get("hp", [])]
+    keys = rep.get("key", [])
+    on = next((e["t_us"] for e in keys if e.get("on")), None)
+    off = next((e["t_us"] for e in keys if not e.get("on") and on is not None and e["t_us"] >= on), None)
+    before = [t for t in hp if off is not None and t <= off]
+    return ((off - max(before)) / 1000 if before else None), src
+
+
 @test("T-B10-50")
 @on_route
 def t_b10_e02(ctx: Ctx):
@@ -84,15 +111,15 @@ def t_b10_e02(ctx: Ctx):
                 if kt != 500:
                     ctx.eq(f"{label} written", value(h.write([(KEYED_TIMEOUT, kt)]), KEYED_TIMEOUT), kt)
                 ctx.fixture("key.log", action="start")
+                logged = netlog_start(ctx)
                 o.set(ptt=True)
                 o.idle(0.1)
                 ctx.eq(f"{label}: keyed first (TX_STATE bit 0)", keyed(h), 1)
                 h.recv(kt / 1000 + 0.25)  # no High Priority packet; the I&Q feed goes on
                 rep = read_all(ctx)
-                last = max((e["t_us"] for e in rep["hp"]), default=None)
-                offs = [e["t_us"] for e in rep["key"] if not e.get("on") and last is not None and e["t_us"] >= last]
-                d = (offs[0] - last) / 1000 if offs else None
-                ctx.check(f"{label}: SEND released {kt} to {kt + 10} ms after the last High Priority packet (key.log)",
+                net = netlog_entries(ctx) if logged else []
+                d, src = release_after_last_hp(rep, net)
+                ctx.check(f"{label}: SEND released {kt} to {kt + 10} ms after the last High Priority packet ({src})",
                           d is not None and kt <= d <= kt + 10, f"{d} ms")
                 ctx.eq(f"{label}: unkeyed (TX_STATE bit 0)", keyed(h), 0)
                 ctx.eq(f"{label}: the arm kept (TX_ARM_STATE 1)", (read(h, TX_ARM_STATE) or 0) & 0xF, 1)
@@ -186,11 +213,14 @@ def t_b10_e04(ctx: Ctx):
     (Table B8-3's order, as T-B10-10), so there the rate and bits reasons are a part; the no-SEND halves run."""
     from .t_b10_more import duc0_status, duc_raw
     ctx.need("hw.observe")
-    locked = None
+    # the set first, on a host of its own (openg7250, 14 Dec, ek32: 'armed first' got 0; tx_path's management writes
+    # inside the case's session, with no keepalive, could outlast its 1 s watchdog on an emulator at 0.6 of host time)
+    with Host(ctx.net) as h:
+        locked = not tx_path(ctx, h)
+        h.stop()
     for label, duc, reason in (("DUC0 rate 384", duc_raw(384, 24), SR_RATE), ("DUC0 bits 16", duc_raw(192, 16), SR_SIZE)):
         with Host(ctx.net) as h:
             pairs = up(h, mode_class=1)
-            locked = not tx_path(ctx, h)
             if not locked:
                 st = arm(ctx, h, pairs)
                 ctx.eq(f"{label}: armed first (TX_ARM_STATE [3:0] = 1)", None if st is None else st[0], 1)
