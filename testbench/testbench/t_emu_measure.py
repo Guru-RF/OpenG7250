@@ -2,10 +2,9 @@
 and a DUC stream, unkeyed, at DDC0 192, 96 and 48 kS/s (T-EMU-BUSLOAD-192, -96, -48).
 
 Each: a P2 session with DDC0 at the rate; the emulator's duc.feed (port 1029, 192 kS/s, amplitude 0.05) from the
-owner's port; bus.load started and GET_STATS read; 60 s of radio time with the session kept alive, the DDC0 sequence
-gaps and status byte 30 bit 0 counted from the packets; bus.load and GET_STATS read again; duc.feed stopped. Reported
-as information lines (no pass or fail): the counters' differences, the packet counts and bus.load's share and
-net_bus_busy_us.
+owner's port; bus.load from the session start, read every 100 ms of radio time until the session ends (or 60 s); the
+DDC0 sequence gaps and status byte 30 bit 0 counted from the packets; GET_STATS before and right after the end; a
+reset after it (IDENTIFY's uptime) and the log since the start. Reported as information lines (no pass or fail).
 
 GPL-3.0-or-later, (c) 2026 ON8ST.
 """
@@ -61,42 +60,88 @@ def radio_us(ctx) -> int:
     return int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
 
 
-def bus_load(ctx, rate: int):
-    from .mgmt import Mgmt, stats
+READ_EVERY_US = 100_000  # bus.load read every 100 ms of radio time while the session runs
+SESSION_GONE_US = 1_100_000  # no stream packet for this long, keepalives going on: the session has ended (B5.6)
+RESET_WATCH_US = 3_000_000  # after the end, IDENTIFY's uptime watched this long for a reset
+
+
+def mgmt_try(ctx, what):
+    """One management read (what(c)), or None where the radio does not answer (it may be resetting)."""
+    from .mgmt import Mgmt
     from .core import RadioClock
+    try:
+        with Mgmt(ctx.net) as c:
+            c.clock = RadioClock(ctx)
+            return what(c)
+    except Exception:  # noqa: BLE001 (information only: a radio that does not answer gives None)
+        return None
+
+
+def bus_load(ctx, rate: int):
+    """openg7250, 15 Dec (ek42, the bus timed): the session ended by the radio's watchdog about 1 s after its start
+    and the MCU reset about 1 s later, so a fixed 60 s window measured reboots. Now: bus.load from the session start,
+    read every 100 ms of radio time until the session ends (no stream packet for SESSION_GONE_US while the keepalives
+    go on) or RUN_US; GET_STATS before and right after the end; then IDENTIFY's uptime watched for a reset, and the
+    log's entries since the start. All information, not judged."""
+    from .mgmt import read_log, stats
+    from .t_store import uptime
     for f in ("duc.feed", "bus.load", "hw.observe"):
         ctx.need(f)
     info = lambda name, detail: ctx.check(f"information (not judged): {name}", True, detail)
     tally = Tally()
+    windows, ended, end_us = [], "the run's limit (60 s of radio time) with the session still running", None
+    s0 = mgmt_try(ctx, stats) or {}
+    up0 = mgmt_try(ctx, uptime)
+    log0 = max([e[0] for e in (mgmt_try(ctx, read_log) or [])], default=-1)
     with Host(ctx.net) as h:
         h._own_iq = True  # unkeyed throughout: no feed of the host's own
         h.start(rate=rate)
-        h.recv(0.2)
         ctx.fixture("duc.feed", host=0, from_port=h.port, to_port=PORT_DUCIQ, rate_ksps=192, amp=0.05, seq_start=1)
         try:
-            b0 = ctx.fixture("bus.load", action="start") or {}
-            with Mgmt(ctx.net) as c:
-                c.clock = RadioClock(ctx)
-                s0 = stats(c) or {}
-            t0, w0 = radio_us(ctx), time.monotonic()
-            while radio_us(ctx) - t0 < RUN_US and time.monotonic() - w0 < RUN_US / 1e6 * WALL_PER_RADIO:
+            ctx.fixture("bus.load", action="start")
+            t0 = last_pkt = next_read = radio_us(ctx)
+            w0 = time.monotonic()
+            while True:
+                now = radio_us(ctx)
+                if now >= next_read:
+                    windows.append(ctx.fixture("bus.load", action="read") or {})
+                    next_read += READ_EVERY_US
                 h.keepalive()
-                tally.add(h.recv(0.1))
-            t1, w1 = radio_us(ctx), time.monotonic()
-            b1 = ctx.fixture("bus.load", action="read") or {}
-            with Mgmt(ctx.net) as c:
-                c.clock = RadioClock(ctx)
-                s1 = stats(c) or {}
+                got = h.recv(0.02)
+                tally.add(got)
+                if any(p in (PORT_DDC0, PORT_DDC) for p, _, _ in got):
+                    last_pkt = now
+                if now - last_pkt > SESSION_GONE_US:
+                    ended, end_us = (f"no DDC0 or status packet for {SESSION_GONE_US / 1e6:g} s of radio time while "
+                                     "the keepalives went on: the radio ended the session"), last_pkt
+                    break
+                if now - t0 >= RUN_US or time.monotonic() - w0 > RUN_US / 1e6 * WALL_PER_RADIO:
+                    break
         finally:
             feed = ctx.fixture("duc.feed", stop=True) or {}
-            h.stop()
-    info(f"DDC0 at {rate} kS/s with duc.feed at 192 kS/s, unkeyed: the run", f"t_us {t0} -> {t1} "
-         f"({(t1 - t0) / 1e6:.3f} s of radio time), wall {w1 - w0:.1f} s")
-    info("GET_STATS differences", diff(s0, s1))
+            h.stop(settle=0)
+    s1 = mgmt_try(ctx, stats)  # right after the end, before a reset where the radio still answers
+    t_end = radio_us(ctx)
+    ups = []
+    while radio_us(ctx) - t_end < RESET_WATCH_US:
+        ups.append((radio_us(ctx), mgmt_try(ctx, uptime)))
+        time.sleep(0.05)
+    reset = next(((t, u) for t, u in ups if u is not None and up0 is not None and u < up0), None)
+    texts = [e[2] for e in (mgmt_try(ctx, lambda c: read_log(c, log0 + 1)) or [])]
+    info(f"DDC0 at {rate} kS/s with duc.feed at 192 kS/s, unkeyed: the session", f"from t_us {t0}; ended: {ended}"
+         + (f" (last stream packet at t_us {end_us}, {(end_us - t0) / 1e6:.3f} s after the start)" if end_us else ""))
+    info("bus.load every 100 ms of radio time (t_us, window_us, net_bus_busy_us, share)",
+         "; ".join(f"{w.get('t_us')}: {w.get('window_us')}, {w.get('net_bus_busy_us')}, {w.get('share')}"
+                   for w in windows) or "no read")
+    info("GET_STATS differences (before the session, right after its end)",
+         diff(s0, s1) if s1 else "GET_STATS did not answer after the end")
+    info("a reset after the end (IDENTIFY uptime below the one before the session)",
+         f"uptime {up0} s before; first lower reading {reset[1]} s at t_us {reset[0]}" if reset else
+         f"none seen in {RESET_WATCH_US / 1e6:g} s of radio time ({len(ups)} reads, "
+         f"{sum(u is None for _, u in ups)} unanswered)")
+    info("the log since the start (READ_LOG; restarts and session ends)", " | ".join(texts[-12:]) or "no entry read")
     for line in tally.lines():
         info("from the packets", line)
-    info("bus.load", f"share {b1.get('share')}, net_bus_busy_us {b1.get('net_bus_busy_us')}, window_us {b1.get('window_us')} "
-         f"(start t_us {b0.get('t_us')}, read t_us {b1.get('t_us')})")
     info("duc.feed", f"{feed}")
 
 

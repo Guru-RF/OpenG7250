@@ -25,35 +25,45 @@ class TallyDiff(unittest.TestCase):
 
 
 class Run(unittest.TestCase):
-    def test_the_calls_and_the_report(self):
+    """ek42 (the bus timed): the session ends about 1 s after its start, the MCU resets about 1 s later."""
+
+    def test_reads_until_the_session_ends_then_stats_reset_and_log(self):
         calls, now = [], {"t": 0}
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["duc.feed", "bus.load", "hw.observe"]})
 
         def fix(op, **a):
             calls.append((op, a))
             if op == "hw.observe":
-                now["t"] += 7_000_000
+                now["t"] += 25_000  # 25 ms of radio time per read
                 return {"t_us": now["t"]}
             if op == "bus.load":
-                return {"t_us": now["t"], "window_us": 60_000_000, "net_bus_busy_us": 1234, "share": 0.4}
-            return {"count": 48000} if a.get("stop") else {}
+                return {"t_us": now["t"], "window_us": 100_000, "net_bus_busy_us": 40_000, "share": 0.4}
+            return {"count": 800} if a.get("stop") else {}
         ctx.fixture = fix
         H = mock.MagicMock()
         H.return_value.__enter__.return_value = H.return_value
         H.return_value.port = 50400
-        H.return_value.recv.return_value = []
-        st = iter([{"rx_lost": 1, "gap_1029": 0}, {"rx_lost": 4, "gap_1029": 0}])
-        with mock.patch.object(E, "Host", H), mock.patch("testbench.mgmt.Mgmt"), \
-                mock.patch("testbench.mgmt.stats", lambda c: next(st)):
+        H.return_value.recv.side_effect = lambda s: ([(PORT_DDC0, b"\0\0\0\1x", 0)] if now["t"] < 1_000_000 else [])
+        answers = {"stats": iter([{"rx_lost": 1}, {"rx_lost": 9}]), "uptime": iter([50.0] + [3.0] * 1000)}
+
+        def mgmt_try(ctx_, what):
+            name = getattr(what, "__name__", "")
+            if name in answers:
+                return next(answers[name])
+            return [(7, 1, "start after a watchdog reset")]
+        with mock.patch.object(E, "Host", H), mock.patch.object(E, "mgmt_try", mgmt_try), \
+                mock.patch.object(E.time, "sleep", lambda s: None):
             E.t_emu_busload_96(ctx)
-        ops = [(op, a.get("action") or ("stop" if a.get("stop") else a.get("rate_ksps"))) for op, a in calls
-               if op != "hw.observe"]
-        self.assertEqual(ops, [("duc.feed", 192), ("bus.load", "start"), ("bus.load", "read"), ("duc.feed", "stop")])
+        reads = [a for op, a in calls if op == "bus.load" and a.get("action") == "read"]
+        self.assertTrue(8 <= len(reads) <= 25, len(reads))  # every 100 ms until the session's end (about 2.1 s)
         H.return_value.start.assert_called_once_with(rate=96)
         self.assertTrue(all(c["ok"] for c in ctx.checks))
-        text = " ".join(c["detail"] for c in ctx.checks)
-        self.assertIn("rx_lost +3", text)
-        self.assertIn("share 0.4, net_bus_busy_us 1234", text)
+        text = " | ".join(c["detail"] for c in ctx.checks)
+        self.assertIn("the radio ended the session", text)
+        self.assertIn("rx_lost +8", text)
+        self.assertIn("first lower reading 3.0 s", text)
+        self.assertIn("start after a watchdog reset", text)
+        self.assertIn("40000, 0.4", text)
 
 
 if __name__ == "__main__":

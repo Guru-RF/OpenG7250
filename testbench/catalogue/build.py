@@ -499,10 +499,11 @@ BENCH_TESTS = [
      "traffic, GET_STATS (all counters) before and after 60 s of radio time (time.advance), with "
      "the emulated t_us before and after and the wall time.", ["B11"], ["time.advance"]),
     *[(f"T-EMU-BUSLOAD-{r}", f"Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session "
-       f"with DDC0 at {r} kS/s and the emulator's duc.feed at 192 kS/s on port 1029 for 60 s of radio time; GET_STATS "
-       "(busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, "
-       "gap_1027) before and after, the DDC0 sequence gaps and status byte 30 bit 0 from the packets, and bus.load's "
-       "share and net_bus_busy_us.", ["B11", "0142"], ["duc.feed", "bus.load", "hw.observe"]) for r in (192, 96, 48)],
+       f"with DDC0 at {r} kS/s and the emulator's duc.feed at 192 kS/s on port 1029; bus.load from the session start, "
+       "read every 100 ms of radio time until the session ends (at most 60 s); GET_STATS (busy_pass_max_us, "
+       "busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and "
+       "right after the end; the DDC0 sequence gaps and status byte 30 bit 0 from the packets; the end's cause, a reset "
+       "after it (IDENTIFY uptime) and the log since the start.", ["B11", "0142"], ["duc.feed", "bus.load", "hw.observe"]) for r in (192, 96, 48)],
     ("T-B2-L01", "Socket buffers from the CH394 register-write log of a cold start (sock.log with writes; fw's proposal B2.3-m): "
      "both sizes of every socket are written before its first OPEN, the sizes per local port are those of Table B2-2, every "
      "size is 0, 1, 2, 4, 8 or 16 KB and each direction sums to 16 KB, and no size is written again through a session start "
