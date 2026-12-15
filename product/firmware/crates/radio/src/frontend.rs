@@ -356,13 +356,17 @@ mod tests {
 
     #[test]
     fn byte_1443_is_read_from_the_wire_once_p_rf_4_is_set_0101() {
-        // fw review H2: the net loop reads HP_BYTES_USED bytes and zero-fills the rest; once P-RF-4
-        // is set that must include byte 1443, or every packet would command the 0 dB step.
-        assert!(P_RF_4.is_none() || crate::session::HP_BYTES_USED > 1443);
+        // fw review H2: the net loop reads HP_BYTES_USED bytes and the tail byte (HP_TAIL) and
+        // zero-fills the rest; once P-RF-4 is set the tail must be byte 1443, or every packet would
+        // command the 0 dB step.
+        assert!(P_RF_4.is_none() || crate::session::HP_TAIL == Some(1443));
         let mut wire = std::vec![0u8; 1444];
         wire[1443] = 20;
         let mut read = wire.clone();
         read[crate::session::HP_BYTES_USED.min(1444)..].fill(0);
+        if let Some(t) = crate::session::HP_TAIL {
+            read[t] = wire[t];
+        }
         let mut f = FrontEnd::new(P_RF_4);
         f.on_packet(&read, false);
         assert_eq!(f.state() & 0xFF, if P_RF_4.is_some() { nearest_step(P_RF_4.unwrap().steps_db, 20).unwrap() as u32 } else { 0 });

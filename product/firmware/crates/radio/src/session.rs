@@ -113,20 +113,18 @@ impl CnC {
     }
 }
 
-/// Bytes of a High Priority packet ([P2], 1444 bytes) that this firmware parses: byte 4 (run,
-/// PTT), 5 (CWX), 329-332 (DUC0 frequency, A3.9), and up to 345 (drive level, B10.8, for the key
-/// sequence); and, once P-RF-4 is set, byte 1443 (the step attenuator, 0101), so the
-/// whole packet. The net loop reads only these over SPI (0054) and zero-fills the rest. The whole
-/// packet costs about 0.55 ms more SPI per packet at 16 MHz: checked against 0054 when P-RF-4
-/// comes; until then byte 1443 has no use and is not read.
-///
-/// TRIPWIRE for P-RF-4 (fw re-review N1): before setting P-RF-4, do not keep this switch to
-/// 1444. Read byte 1443 alone instead, at its offset in the socket's receive buffer (the
-/// datagram's start plus 1443), next to the first 346 bytes, so that a High Priority packet
-/// costs no more SPI time than today (B2.3 "High Priority bursts": 1027 read at least every
-/// 2 ms). The test `byte_1443_is_read_from_the_wire_once_p_rf_4_is_set_0101` then checks that
-/// read.
-pub const HP_BYTES_USED: usize = if crate::frontend::P_RF_4.is_some() { 1444 } else { 346 };
+/// Bytes of a High Priority packet ([P2], 1444 bytes) that this firmware parses from its start:
+/// byte 4 (run, PTT), 5 (CWX), 329-332 (DUC0 frequency, A3.9), and up to 345 (drive level,
+/// B10.8, for the key sequence). Once P-RF-4 is set, byte 1443 (the step attenuator, 0101) is
+/// read alone, at its offset ([`HP_TAIL`]), not the bytes between: a High Priority read then
+/// costs one register access more, not 0.55 ms more (B2.3 "High Priority bursts"; 0054; the
+/// tripwire of fw re-review N1, done for the emulator keying build's simulated P-RF-4). The net
+/// loop zero-fills the rest. The test `byte_1443_is_read_from_the_wire_once_p_rf_4_is_set_0101`
+/// checks that read.
+pub const HP_BYTES_USED: usize = 346;
+/// The one byte of a High Priority packet read past [`HP_BYTES_USED`]: byte 1443 once P-RF-4 is
+/// set (0101), else none.
+pub const HP_TAIL: Option<usize> = if crate::frontend::P_RF_4.is_some() { Some(1443) } else { None };
 /// Bytes of a DDC-specific packet that this firmware parses (7, 18-19, 22; Table B6-2).
 pub const DDC_BYTES_USED: usize = 64;
 
@@ -1099,6 +1097,9 @@ mod tests {
         full[5] = 0x07;
         let mut cut = full.clone();
         cut[HP_BYTES_USED..].fill(0);
+        if let Some(t) = HP_TAIL {
+            cut[t] = full[t];
+        }
         let r = |p: &[u8]| g7250_safety::keypath::Requests::parse(p);
         assert_eq!(r(&full), r(&cut));
         let mut s1 = Session::new();

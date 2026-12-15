@@ -13,9 +13,8 @@
 //! it. SPI times are
 //! ddc::PACKET_SPI_US, DATAGRAM_SPI_US, HP_READ_US and CHECK_US at 16 MHz; a socket's room is
 //! freed when its read ends. The DDC0 ring always holds a packet (the worst case for the reads).
-//! Not in the emulator keying build, which reads whole High Priority packets and runs no DDC0
-//! (ddc::DDC0_PER_SLOT).
-#![cfg(not(feature = "emu-keys"))]
+//! Every build: with P-RF-4 set (the emulator keying build) a High Priority read takes byte 1443
+//! alone (session::HP_TAIL), so HP_READ_US stays near a 346-byte read.
 
 use g7250_radio::ddc::{CHECK_US, DATAGRAM_SPI_US, DUC_DISCARD_US, HP_READ_US, PACKET_SPI_US, SAMPLES};
 

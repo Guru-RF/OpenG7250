@@ -82,8 +82,11 @@ pub const DUC_DISCARD_US: u64 = ((crate::session::DUC_DISCARD_BYTES as u64 + 8 +
 /// arrival, its read included (spec bca3978f).
 pub const READ_BOUND_US: u64 = 2000;
 /// One High Priority read's SPI time, µs: the parsed bytes (session::HP_BYTES_USED) with the
-/// 8-byte and 3-byte headers, and the register accesses of a read.
-pub const HP_READ_US: u64 = ((crate::session::HP_BYTES_USED as u64 + 8 + 3) * 8 * 1_000_000).div_ceil(SPI_HZ) + 6 * CHIP_ACCESS_US;
+/// 8-byte and 3-byte headers, and the register accesses of a read; once P-RF-4 is set, the tail
+/// byte 1443 with its 3-byte header as one access more (session::HP_TAIL; 0101).
+pub const HP_READ_US: u64 = ((crate::session::HP_BYTES_USED as u64 + 8 + 3) * 8 * 1_000_000).div_ceil(SPI_HZ)
+    + 6 * CHIP_ACCESS_US
+    + if crate::session::HP_TAIL.is_some() { ((1 + 3) * 8 * 1_000_000u64).div_ceil(SPI_HZ) + CHIP_ACCESS_US } else { 0 };
 /// A check that finds a socket empty, µs: Sn_RX_RSR read twice.
 pub const CHECK_US: u64 = 2 * CHIP_ACCESS_US;
 /// DDC0 packets one DDC0 slot sends ([`Ddc0::pass_max`]): one. The net loop runs a slot only
@@ -96,12 +99,8 @@ pub const CHECK_US: u64 = 2 * CHIP_ACCESS_US;
 /// ring fills and DDC0 gives way, counted (rx_lost, byte 30 bit [0]); the read bounds hold
 /// (radio tests/read_bounds.rs models the 1 ms worst cases).
 pub const DDC0_PER_SLOT: usize = 1;
-// Not in the emulator keying build: it reads the whole High Priority packet (its simulated P-RF-4
-// parses byte 1443, HP_BYTES_USED 1444, a 788 us read) and runs no DDC0 (its FPGA gate stays
-// closed: g7250-safety's compile_error against emulator-fpga-bus). A build that sets P-RF-4 for
-// real fails here: a DDC0 packet, a whole 1027 read and a 1029 read do not fit in 2 ms at
-// 16 MHz, and the slot's rule has to be looked at again then.
-#[cfg(not(feature = "emu-keys"))]
+// Every build, the emulator keying build included: with P-RF-4 set a High Priority read takes
+// byte 1443 alone (session::HP_TAIL), 251 us, not the whole packet (788 us, over the bound).
 const _: () = assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US + 4 * CHECK_US < READ_BOUND_US);
 /// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
 /// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs; the
@@ -2700,14 +2699,15 @@ mod tests {
         assert_eq!(n, 3);
     }
 
-    #[cfg(not(feature = "emu-keys"))]
     #[test]
     fn a_ddc0_slot_and_what_arrives_in_it_are_out_within_the_2_ms_read_bound_at_16_mhz_0054_0141() {
         // 1447 bytes at 16 MHz is 724 us, with 7 register accesses 794 us; a 1029 read of 1455
         // bytes 728 us, with 6 accesses 788 us; a 1027 read of 357 bytes 179 us, with 6 accesses
         // 239 us. A 1029 packet arriving just after the empty check: the slot, one 1027 read, its
         // own read and the checks, 1901 us, under 2000 (spec bca3978f).
-        assert_eq!((PACKET_SPI_US, DATAGRAM_SPI_US, HP_READ_US, CHECK_US), (794, 788, 239, 20));
+        // With P-RF-4 (the emulator keying build) byte 1443 adds 2 us and one access: 251 us.
+        let hp = if crate::session::HP_TAIL.is_some() { 251 } else { 239 };
+        assert_eq!((PACKET_SPI_US, DATAGRAM_SPI_US, HP_READ_US, CHECK_US), (794, 788, hp, 20));
         const { assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US + 4 * CHECK_US < READ_BOUND_US) };
         // Two packets in one slot would not.
         const { assert!(2 * PACKET_SPI_US + DATAGRAM_SPI_US > READ_BOUND_US) };

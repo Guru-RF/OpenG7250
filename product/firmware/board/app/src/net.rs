@@ -283,11 +283,20 @@ fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut
         }
         let t = Instant::now();
         let want = g7250_radio::session::HP_BYTES_USED.min(rx.len());
-        let Ok(Some(mut d)) = chip.udp_recv(crate::p2::S1027, &mut rx[..want]) else { break };
+        // Byte 1443 alone once P-RF-4 is set (session::HP_TAIL; 0101), not the bytes between.
+        let mut tail = [0u8; 1];
+        let (tail_at, tail) = match g7250_radio::session::HP_TAIL {
+            Some(t) => (t, &mut tail[..]),
+            None => (0, &mut tail[..0]),
+        };
+        let Ok(Some((mut d, got_tail))) = chip.udp_recv_tail(crate::p2::S1027, &mut rx[..want], tail_at, tail) else { break };
         if d.truncated > 0 {
             let full = (d.len + d.truncated).min(rx.len());
             rx[d.len..full].fill(0);
             d.len = full;
+        }
+        if got_tail && tail_at < d.len {
+            rx[tail_at] = tail[0];
         }
         *hp_rx += 1;
         p2.cnc(chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::HighPriority, &rx[..d.len], Instant::now().as_millis());

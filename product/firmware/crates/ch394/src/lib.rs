@@ -536,6 +536,14 @@ impl<S: DeferredWrite> Ch394<S> {
 
     /// Receive one datagram from socket `n` into `buf`, if one is waiting.
     pub fn udp_recv(&mut self, n: u8, buf: &mut [u8]) -> Result<Option<Datagram>, Error<S::Error>> {
+        Ok(self.udp_recv_tail(n, buf, 0, &mut [])?.map(|(d, _)| d))
+    }
+
+    /// [`Ch394::udp_recv`], and `tail.len()` bytes from the datagram's offset `tail_at` into
+    /// `tail` when the datagram holds them past what `buf` took: one more read of the receive
+    /// buffer at that offset, not the bytes between (a High Priority packet's byte 1443 next to
+    /// its first 346 bytes; 0101, 0054). The bool says whether the tail was read.
+    pub fn udp_recv_tail(&mut self, n: u8, buf: &mut [u8], tail_at: usize, tail: &mut [u8]) -> Result<Option<(Datagram, bool)>, Error<S::Error>> {
         let avail = self.read_u16_stable(bsb::sock_reg(n), sock::RX_RSR)? as usize;
         if avail < UDP_HDR {
             return Ok(None);
@@ -553,15 +561,22 @@ impl<S: DeferredWrite> Ch394<S> {
         if take > 0 {
             self.read(bsb::sock_rx(n), data_at, &mut buf[..take])?;
         }
+        let got_tail = !tail.is_empty() && tail_at >= take && tail_at + tail.len() <= len;
+        if got_tail {
+            self.read(bsb::sock_rx(n), data_at.wrapping_add(tail_at as u16), tail)?;
+        }
         let new_rd = data_at.wrapping_add(len as u16);
         self.write(bsb::sock_reg(n), sock::RX_RD, &new_rd.to_be_bytes())?;
         self.command(n, sock::CR_RECV)?;
-        Ok(Some(Datagram {
-            src_ip: [h[0], h[1], h[2], h[3]],
-            src_port: u16::from_be_bytes([h[4], h[5]]),
-            len: take,
-            truncated: len - take,
-        }))
+        Ok(Some((
+            Datagram {
+                src_ip: [h[0], h[1], h[2], h[3]],
+                src_port: u16::from_be_bytes([h[4], h[5]]),
+                len: take,
+                truncated: len - take,
+            },
+            got_tail,
+        )))
     }
 
     /// Open socket 0 in MACRAW mode ([CH394] 12.2.7): every Ethernet frame, MAC filter off

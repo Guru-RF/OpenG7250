@@ -502,6 +502,22 @@ fn udp_open_recv_send() {
     let g = c.udp_recv(0, &mut small).unwrap().unwrap();
     assert_eq!((g.src_port, g.len, g.truncated), (50124, 2, 1));
     assert_eq!(c.udp_recv(0, &mut buf).unwrap(), None);
+    // A head and one byte further on (a High Priority packet's byte 1443; 0101): only those
+    // are read, the datagram fully consumed; a tail past the datagram's end is not read.
+    let mut d = c.release().0;
+    let mut long = [0u8; 40];
+    for (i, b) in long.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    d.deliver(0, [192, 168, 1, 7], 50125, &long);
+    d.deliver(0, [192, 168, 1, 7], 50126, &long[..10]);
+    let mut c = Ch394::new(Dev(d));
+    let (mut head, mut tail) = ([0u8; 4], [0u8; 1]);
+    let (g, got) = c.udp_recv_tail(0, &mut head, 39, &mut tail).unwrap().unwrap();
+    assert_eq!((g.src_port, g.len, g.truncated, got, head, tail), (50125, 4, 36, true, [0, 1, 2, 3], [39]));
+    let (g, got) = c.udp_recv_tail(0, &mut head, 39, &mut tail).unwrap().unwrap();
+    assert_eq!((g.src_port, g.len, g.truncated, got), (50126, 4, 6, false));
+    assert_eq!(c.udp_recv(0, &mut buf).unwrap(), None);
     c.udp_send(0, [192, 168, 1, 5], 50123, &[1, 2, 3, 4]).unwrap();
     let d = c.release().0;
     assert_eq!(d.sent, vec![(0, [192, 168, 1, 5], 50123, vec![1, 2, 3, 4])]);

@@ -849,7 +849,7 @@ fn board_code_and_block_at_read_strings_whole_d1() {
 fn read_hp_counts_each_datagram_right_after_its_read_before_it_acts_b2_3_q() {
     let net = board_code("app/src/net.rs");
     let body = fn_body(&net, "fnread_1027(");
-    let recv = body.find("chip.udp_recv(crate::p2::S1027,").expect("the read of 1027");
+    let recv = body.find("chip.udp_recv_tail(crate::p2::S1027,&mutrx[..want],tail_at,tail)").expect("the read of 1027, byte 1443 alone with P-RF-4 (0101)");
     let count = body.find("*hp_rx+=1;").expect("the count");
     let act = body.find("p2.cnc(chip,").expect("the P2 handler");
     assert!(recv < count && count < act, "read, count, then act");
