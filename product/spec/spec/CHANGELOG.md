@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B10.7 "DDC0 beside a DUC stream" (0142): "beside a DUC stream" means while the owner's DUC
+  I&Q feeds the DUC; keyed with radio-formed CW or the tune carrier the host's I&Q is discarded as
+  in item 3 and DDC0 runs at its rate; Annex P and record `ddc0_keyed_max`: the combined emulator
+  build carries 48 as its value under test, other builds keep 0 until the run passes, no run-time
+  override (fw-m4) (2026-12-15).
 - Annex P "Emulator test builds" and a new "Emulator keying and DDC0 build" (0142 addendum,
   ON8ST's choice): one gate-reviewed emulator-only image may hold both features; the run that sets
   `ddc0_keyed_max` to 48 and the keyed DDC0 parts of T-B10-55 and T-B10-56 run on it; record
