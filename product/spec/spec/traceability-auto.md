@@ -87,7 +87,7 @@
 | 0083 | 0083 — DHCP again after a decline | 2 | 3 | network-interface: (top); network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0084 | 0084 — A band whose limit in force is 0 W is closed | 2 | 7 | network-interface: (top); network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Field table and register map (B7, B8); network-interface: Management channel, ownership, safety (A1–A3) … |  |
 | 0085 | 0085 — Drive capped at the key, before RF | 2 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0086 | 0086 — One drive path for every TX source | 2 | 2 | network-interface: B10 Transmit (milestone M4); network-interface: Transmit (B10) |  |
+| 0086 | 0086 — One drive path for every TX source | 2 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: B10 Transmit (milestone M4); network-interface: Transmit (B10) |  |
 | 0087 | 0087 — The AM field of the 50 MHz band entry | 1 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block |  |
 | 0088 | 0088 — The arm opens nothing; the TX path check runs whenever unkeyed | 2 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: B10 Transmit (milestone M4); network-interface: Management channel, ownership, safety (A1–A3); network-interface: Transmit (B10) |  |
 | 0089 | 0089 — No separate start-up self-test in r1.0 | 2 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
@@ -142,4 +142,5 @@
 | 0138 | 0138 — A PA temperature limit T3 set at or below T1 or T2 | 1 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0139 | 0139 — Tolerance of the High Priority status period | 1 | 2 | network-interface: B9 Telemetry; network-interface: Telemetry (B9) |  |
 | 0140 | 0140 — Tolerance of the register-map push periods and the wideband frame period | 1 | 4 | network-interface: B6 Streams from the radio: RX IQ, wideband, microphone; network-interface: B9 Telemetry; network-interface: Streams (B6); network-interface: Telemetry (B9) |  |
+| 0141 | 0141 — DUC I&Q bursts the radio must take without loss | 1 | 4 | network-interface: Annex X1 — Differences from standard P2; network-interface: B10 Transmit (milestone M4); network-interface: B2 Transport; network-interface: Transmit (B10) |  |
 

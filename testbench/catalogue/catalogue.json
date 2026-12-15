@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "7d7554bd",
-  "sha256_of_inputs": "45fd3743d4e50817f10332fc38b5303f36acf92490bf6996909bcd1a8f9c0205"
+  "sha256_of_inputs": "b2fa527d442f03bea591783a7368e0a9a63e1bfdb3bc88de42b670ee09aa1f6a"
  },
  "his": {
   "commit": "069ea0b"
@@ -8938,6 +8938,23 @@
    "notes": [
     "was T-B10-E05 (Annex X3, accepted 5 Dec); the halves that need the TX path are named parts (M4)"
    ]
+  },
+  {
+   "id": "T-B10-54",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "On port 1029, keyed (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), at the SPI clock known to work: two DUC I&Q packets back to back at wire speed with no third within 2.5 ms, and a sequence of 40 packets 1 ms apart: none is lost, `gap_1029` does not rise and High Priority status byte 30 bit [2] stays 0 (B10.7 \"DUC I&Q bursts\"; 0141).",
+   "reqs": [
+    "B10",
+    "B10.7"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [],
+   "pending": [],
+   "tx_part": true,
+   "notes": []
   },
   {
    "id": "T-B11-01",

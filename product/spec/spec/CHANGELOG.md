@@ -7,6 +7,14 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.9a item 6: the samples "fed to the DUC" (0022 §88 item 1, "after the drive scaling") are
+  the samples as the DUC gets them, after a scaling of the samples where the drive acts that way,
+  as received where it acts by DAC channel 1 alone; the drive level never makes a sample zero
+  (fw-m3) (2026-12-15).
+- Annex P "Emulator keying build" (0129): the build MAY write each CW element's start and end to
+  an emulator-only observation word behind the key path's identity check, never with the identity
+  absent and never to the DUC; runs on it are emulator evidence for the keyer rows' element
+  timing, not for the RF envelope or ramps (fw-m3 on the keyer rows) (2026-12-15).
 - T-A3-70: unkeyed, the RX band-pass segment follows DDC0 only once P-RF-1 maps the receive
   frequencies (before it, the receive state of the P-RF-1 row); the chain A low-pass relays do not
   move while unkeyed where chain A's output enable stays at its safe level, and are set at the
@@ -225,6 +233,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0141 accepted by ON8ST on 2026-12-15 (proposal (a)).
+- 0141 (accepted 2026-12-15): port 1029 gets burst figures as 1027 has (0054): the radio takes two
+  DUC I&Q packets back to back with no third within 2.5 ms and any sequence at least 1 ms apart;
+  a host SHOULD send them at least 1 ms apart, at most two back to back (B10.7, Table B2-2,
+  Annex X1 D34; T-B10-54).
 - 0140 accepted by ON8ST on 2026-12-14 (proposal (a)).
 - 0140 (accepted 2026-12-14): the fast-register, snapshot and wideband frame periods get 0139's
   tolerance on the wire: a mean ± 2 % over a window and a cap per gap of 15 ms (fast registers,

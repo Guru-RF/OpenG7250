@@ -4,7 +4,7 @@ Spec `spec/draft` at `7d7554bd`, HIS `069ea0b`. Target: the minimum environment 
 
 | Scope | host | emulator | needs-radio |
 |---|---|---|---|
-| v1.0 | 203 | 256 | 114 |
+| v1.0 | 203 | 257 | 114 |
 | after-G6 | 20 | 8 | 0 |
 | not-v1.0 | 1 | 4 | 0 |
 | from-M2 | 0 | 1 | 0 |
@@ -416,6 +416,7 @@ Spec `spec/draft` at `7d7554bd`, HIS `069ea0b`. Target: the minimum environment 
 | T-B10-51 | v1.0 | emulator |  |  | hw.observe |  | B10, B10.5b, A3.9a | B10.5b on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4) (was T-B10-E03, proposed; coverage audit) |
 | T-B10-52 | v1.0 | emulator |  |  | hw.observe |  | B10, B10.6, B8, Table B8-3 | B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6) (was T-B10-E04, proposed; coverage audit) |
 | T-B10-53 | v1.0 | emulator |  |  | hw.observe |  | B10, B10.10 | B10.10 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit) |
+| T-B10-54 | v1.0 | emulator |  | x |  |  | B10, B10.7 | On port 1029, keyed (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), at the SPI clock known to work: two DUC I&Q packets back to back at wire speed with no third within 2.5 ms, and a sequence of 40 packets 1 ms apart: none is lost, `gap_1029` does not rise and High Priority status byte 30 bit [2] stays 0 (B10.7 "DUC I&Q bursts"; 0141). |
 | T-B11-01 | v1.0 | emulator |  |  |  |  | B11, B11.3, Table B11-1 | Each packet type shorter than Table B11-1 is discarded with no effect (no watchdog feed, no takeover) (B11.3). |
 | T-B11-02 | v1.0 | needs-radio | host |  |  |  | B11, B11.3 | A truncated High Priority packet with PTT set does not key (B11.3). |
 | T-B11-03 | v1.0 | emulator |  |  |  |  | B11, B11.4 | Unknown command bytes on port 1024 get no reply and change nothing (B11.4). |

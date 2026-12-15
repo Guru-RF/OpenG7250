@@ -2138,6 +2138,10 @@ relay of A3.9.
    this check alone, "keyed" means RF commanded:
    - **PTT with DUC I&Q.** RF is commanded by the samples fed to the DUC (A3.4c: the host's
      DUC I&Q at the drive in force, and the zero samples fed during an underflow, B10.5).
+     "Fed to the DUC" is the samples as the DUC gets them: where the drive acts by scaling the
+     samples, after that scaling; where it acts by DAC channel 1 alone, the samples as received
+     (0086; B10.8). The drive level itself never makes a sample zero: a non-zero sample at drive
+     0 commands RF, as P-PWR-1 does not show that drive 0 gives no RF (HIS-12).
      Inside the PTT transmission RF is commanded from the PTT key (B10.5b) up to the last
      sample with I or Q non-zero, and ends there; the check runs from `t_blank` after that
      sample (or after the PTT key if no non-zero sample has been fed yet) until the next
@@ -2360,7 +2364,7 @@ Table B2-2 — Socket buffers (0053)
 | 1025 | 2 | one DDC-specific packet (1444 bytes); a host that sends a second at once may have to resend it | 1 | High Priority status (60 bytes) |
 | 1026 | 1 | DUC-specific packets (60 bytes) | 0 | no microphone stream in this version (B6.11; 0031) |
 | 1027 | 4 | two High Priority packets (1444 bytes each, 1452 with the receive header) | 2 | one wideband packet (1028 bytes); the processor keeps the frame and hands packets on as space frees (B6.10) |
-| 1029 | 4 | two DUC0 I&Q packets; at 192 ksps a packet arrives every 1.24 ms, so the firmware reads the socket at least every 2.5 ms (its own FIFO, B10.7, B11.7) | 0 | — |
+| 1029 | 4 | two DUC0 I&Q packets; at 192 ksps a packet arrives every 1.24 ms, so the firmware reads the socket at least every 2 ms (its own FIFO, B10.7, B11.7); the bursts it must take and the host's pacing: B10.7 "DUC I&Q bursts" (0141) | 0 | — |
 | 1035 | 0 | — | 8 | five DDC0 I&Q packets |
 | 7250 | 2 | one register-map packet of up to 1444 bytes | 2 | one register push or answer of up to 1444 bytes |
 | 7251 | 2 | management requests (at most 1000 bytes each, A1.4) | 2 | one reply (at most 1400 bytes) |
@@ -3943,6 +3947,28 @@ bit 4 is 0, DUC I&Q from the owner MUST also be discarded whole and counted in `
 `STREAM_STATUS` DUC0 reads not running with reason 2 (TX not implemented) or 14 (TX not
 calibrated) (0039).
 
+**DUC I&Q bursts** (0141). Reading one 1444-byte datagram from the CH394 takes about 0.7 ms at the
+SPI clock known to work (about 17 MHz, P-NET-1), against about 0.12 ms on a 100 Mbit/s wire, and
+port 1029 holds two packets (Table B2-2), so no firmware can take an unlimited burst at wire speed.
+On port 1029 the G7250 MUST process without loss:
+
+1. any two DUC I&Q packets that arrive back to back at wire speed, if no third one arrives within
+   2.5 ms of the first; and
+2. a sequence of any length in which the packets arrive at least 1 ms apart.
+
+These figures hold at the SPI clock known to work and do not depend on P-NET-1; a faster clock
+only adds margin. Packets beyond them may be lost at the CH394 without a count of their own; the
+loss shows in `gap_1029` (B11.6) and, keyed, as a DUC0 underflow (High Priority status byte 30
+bit [2], B10.5).
+
+Firmware note: with two packets in the 4 KB buffer, item 2 means the firmware reads port 1029 at
+least every 2 ms, keyed or not, into its own FIFO.
+
+Host note: a host SHOULD send DUC I&Q packets at least 1 ms apart and never more than two back to
+back. A host that forms its TX signal in blocks SHOULD pace the packets of a block, for example by
+a send thread with a minimum spacing of 1 ms, which keeps the mean of one packet per 1.25 ms at
+192 ksps with margin (0141; Annex X1, D34).
+
 **DUC FIFO while unkeyed** (0022 §63). A host may stream DUC I&Q continuously, keyed or not.
 While unkeyed, the G7250 MUST keep only the owner's most recent DUC I&Q, at most 4800 samples
 (25 ms at 192 ksps, 20 packets), and only samples received within the last 25 ms: a sample
@@ -4504,7 +4530,13 @@ fact; both are listed in `analysis/m4-evidence.md` section 7. It keys only with 
 identity present, checked in the key path (fw's `BoardRf::key` or its equivalent); the FPGA
 gate's DUC RF stays closed. Its keyed runs count for 0109 item 1, each named in
 `analysis/m4-evidence.md`, never for item 2. The Annex X3 tests that run "on the emulator, needs
-the TX path" run on it until a release build keys.
+the TX path" run on it until a release build keys. To make visible what it forms where the FPGA
+bus stays closed, the build MAY write the start and end of each CW element (B10.5a, B10.5b) to an
+emulator-only observation word, as for its other emulator observations. The write sits behind the
+same identity check as the key path and is never made with the identity absent, since on a radio
+the address may not exist; it carries no element to the DUC. Runs judged on these words are
+emulator evidence for the keyer rows (T-B10-33, T-B10-39, T-B10-43 to T-B10-46) for the element
+timing the firmware forms, not for the RF envelope or the ramps, which stay with the radio.
 
 **Emulator DDC0 build** (0134). The `emu-ddc0` feature MAY run DDC0 on the emulator, before
 P-RX-2 is set. It holds two simulated values, the FPGA bus permit and a simulated P-RX-2 frame,
@@ -4794,6 +4826,7 @@ open in the sections concerned.
 | D31 | CW keyer elements under the key rule; hang delay counts as keyed | DUC-specific bytes 11–12 give the CW hang delay ([P2] DUC specific packet); [P2] says nothing on relays or settings during it | Every keyer element (CWX, KEY, TCI `KEYER` and CW text) is a key under every condition of A3.1a, and a failed condition stops the keyer until a new edge; during the hang delay the radio counts as keyed for RF-path changes: a TX RF-path, relay or mode class change or PA enable cleared in a gap ends the hang delay, and relays move only after RF gone, SEND release and the T/R return; the hang delay is clamped to 2000 ms and the keyed timeout ends it | 0022 §74, §83 item 1 | A3.1a, A3.4d, A3.9, A3.9a, B10.5, B10.5a, B10.6, B10.9 |
 | D32 | Restart with the run bit keeps RX settings only | The session "can be re-started … by sending a High Priority Packet with the RUN bit set, if the same network session is still active" ([P2] "Detailed operation"); nothing on settings being reset | After a stop, watchdog standby or link loss, a High Priority packet with run = 1 from the last owner restarts the session with its RX-side settings; its TX settings (Table A3-4), mode class, keyed timeout and session limits are reset, and an arm needs a General packet of the new session or its set-up phase; after a reset, update, level or address change, and for another host, nothing carries over | 0022 §78 | A2.3, B5.4, A3.6, A3.6a |
 | D33 | CWX with iambic clear is a straight key | High Priority byte 5 bit [0] CWX: "A set bit will send a dot or dash at the speed selected by the DUC Specific packet" ([P2] High Priority packet byte 5, p. 34) | With iambic clear (DUC-specific byte 5 bit [3]) a dot or dash bit is key-down for as long as it is held, with no element timing and no weight, under the 1 s cap; with iambic set, elements at the keyer speed. Known limit: bit [3] is shared by the hardware keyer from KEY and by CWX, so iambic KEY and straight-key CWX (or the reverse) cannot be used at the same time | 0022 §82, §86 item 9 | B10.5a |
+| D34 | DUC I&Q pacing | Nothing on how a host spaces DUC I&Q packets ([P2] DUC I&Q Data packet) | The radio takes two packets back to back when no third follows within 2.5 ms, and any sequence at least 1 ms apart; a host SHOULD send them at least 1 ms apart, at most two back to back, pacing the packets of a block; more may be lost, shown in `gap_1029` and as a DUC0 underflow | 0141 | B10.7, B2.3 |
 
 Not deviations, but G7250 choices within [P2]: board type 200 (0002); short discovery reply
 only, bytes 14–19 and 24–59 zero (0003); one DDC (0004; HIS-02); a contiguous subset of the
@@ -5281,6 +5314,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-51 | B10.5b on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4) (was T-B10-E03, proposed; coverage audit) |
 | T-B10-52 | B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6) (was T-B10-E04, proposed; coverage audit) |
 | T-B10-53 | B10.10 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit) |
+| T-B10-54 | On port 1029, keyed (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), at the SPI clock known to work: two DUC I&Q packets back to back at wire speed with no third within 2.5 ms, and a sequence of 40 packets 1 ms apart: none is lost, `gap_1029` does not rise and High Priority status byte 30 bit [2] stays 0 (B10.7 "DUC I&Q bursts"; 0141). |
 
 ### Error handling (B11)
 
