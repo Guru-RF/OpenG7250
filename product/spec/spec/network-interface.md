@@ -2400,6 +2400,10 @@ its arrival, the read itself (about 0.7 ms) included: the time from a check that
 empty to the end of the next read is at most 2 ms, so the next read starts at most about 1.3 ms
 after that check. A read pass every 2 to 4 ms does not meet it, and neither does a 2 ms bound
 between the end of one read and the start of the next.
+Beside a DUC stream, where item 2 holds at 10 ms (above), the same reasoning gives 10 ms in
+place of 2 ms: each packet is out of port 1027 within 10 ms of its arrival, the read included,
+so a stretch of other bus work (for example two DDC0 packets in a row, B10.7 "DDC0 beside a DUC
+stream" item 2) fits between two checks of port 1027 (0142).
 
 Host note: a host that sends a High Priority packet on every change (as some [P2] hosts do) stays
 within these figures if it sends no more than two packets within 2 ms and otherwise keeps them
@@ -4003,7 +4007,9 @@ at its rate.
    CH394 drops while unkeyed is not a fault and shows only in `gap_1029`. The FIFO below keeps the
    newest samples it has read, at most 25 ms; from the first step of the key sequence on, the reads
    of port 1029 come first. A host that sends its I&Q with or shortly before its PTT edge may
-   therefore lose its first samples while DDC0 runs.
+   therefore lose its first samples while DDC0 runs. How many DDC0 packets the firmware sends between two
+   reads of port 1029, for example two in a row to catch up, is its choice, within the 10 ms bound
+   of port 1027 beside a DUC stream (B2.3 firmware note).
 3. **DUC discarded anyway.** While the owner's DUC I&Q is discarded whole in any case (record
    `tx` bit 1 or bit 4 = 0, no session, or keyed with the DUC fed by the radio's own CW or tune
    carrier), the firmware MAY leave port 1029 unread and let the

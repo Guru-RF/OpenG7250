@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B2.3 firmware note and B10.7 "DDC0 beside a DUC stream" item 2 (0142): beside a DUC stream, where
+  High Priority item 2 holds at 10 ms, each packet is out of port 1027 within 10 ms of its arrival;
+  unkeyed, how many DDC0 packets go between two reads of port 1029 (for example two in a row) is
+  the firmware's choice within that bound (fw-m4) (2026-12-15).
 - T-B6-09 and T-B5-23 follow 0142: T-B6-09 judges every rate without loss with no DUC stream and
   unkeyed beside one, keyed beside one only up to `ddc0_keyed_max` (the pause above it is
   T-B10-55's); T-B5-23 keeps the 1 ms sequence under management and DHCP load with no DUC stream
