@@ -311,6 +311,18 @@ OVERRIDES: dict[str, dict] = {
     "T-B10-54": {"target": "emulator", "also": ["host"], "needs": ["net.inject", "net.log", "hw.observe"],
                  "notes": ["the pair and the 40 at 1 ms placed with net.inject on port 1029, the High Priority "
                            "packets likewise on 1027; the model takes them on its own clock"]},
+    # 0142 (spec 750e4817, ad70470b): the model keys and runs DDC0 (ddc0_keyed_max 0), so these run there too; on the
+    # emulator the keyed DDC0 parts wait for the combined build (Annex P) and are skipped as waiting
+    "T-B5-25": {"target": "emulator", "also": ["host"],
+                "notes": ["the DUC stream by duc.feed where offered (else net.inject, else the host); the bursts "
+                          "placed with net.inject where offered; the keyed half needs an image that keys"]},
+    "T-B10-55": {"target": "emulator", "also": ["host"],
+                 "notes": ["on the emulator only the combined keying and DDC0 build (Annex P) runs it; the 48 ksps "
+                           "case only where the record carries ddc0_keyed_max 48"]},
+    "T-B10-56": {"target": "emulator", "also": ["host"],
+                 "notes": ["the unkeyed half on emu-ddc0 with 0142; the keyed half waits for the combined build"]},
+    "T-B10-57": {"target": "emulator", "also": ["host"],
+                 "notes": ["needs record tx bit 4 = 0: the emu-ddc0 build or the model locked"]},
     # Annex X3's emulator tests, accepted 5 Dec 2026 under numbered ids (spec bc0335a; the "was ..." note stays in each
     # row): the properties of their proposed rows kept, the fixtures their bodies use (t_emu_a3, t_emu_b10), never
     # pending, no keyed half on the radio: the halves that need the TX path are named parts (M4)
@@ -699,6 +711,7 @@ TIMEOUTS: dict[str, int] = {
     # 40 s each), three sessions
     "T-B5-16": 300,
     "T-B10-54": 120,
+    "T-B5-25": 180, "T-B10-55": 300, "T-B10-56": 300, "T-B10-57": 180,  # 0142: 10 s runs and keyed cases, radio time
     # 60 s of radio time and the set-up; the emulation runs about ten times slower with the bus timed (wall, not here)
     "T-EMU-BUSLOAD-192": 180, "T-EMU-BUSLOAD-96": 180, "T-EMU-BUSLOAD-48": 180,  # the arm and the set, about 0.5 s of injected stream, the logs read
 }

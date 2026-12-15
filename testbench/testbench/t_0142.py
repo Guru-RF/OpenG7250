@@ -1,0 +1,444 @@
+"""Decision 0142, DDC0 and DUC on one network bus (spec 750e4817, ad70470b): T-B5-25 (High Priority beside a DUC
+stream), T-B10-55 (DDC0's keyed pause), T-B10-56 (unkeyed, DDC0 first), T-B10-57 (DUC discarded anyway).
+
+The keyed DDC0 parts (T-B10-55, T-B10-56's keyed half) need an image that keys and runs DDC0: on the emulator the
+emulator keying and DDC0 build (Annex P, gate-reviewed); until it exists they are skipped as waiting, not failed. The
+model keys and runs DDC0 (record ddc0_keyed_max 0).
+
+GPL-3.0-or-later, (c) 2026 ON8ST.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+from .core import Blocked, Ctx, RadioClock, Skip, test
+from .p2 import (PORT_DDC, PORT_DDC0, PORT_HP, STREAM_STATUS, Host, ddc_specific, high_priority, need_record)
+
+KEYED_MAX = 0xCF  # record ddc0_keyed_max (B4.8, 0142)
+REASON_PAUSE = 15  # STREAM_STATUS DDC0 reason: paused while keyed beside a DUC stream (Table B8-3, 0142)
+FEED_AMP = 0.05  # the DUC I&Q amplitude (as T-A3-72 and the BUSLOAD rows)
+KEYED_S = 2.0  # T-B10-55: keyed for 2 s of radio time (the handoff's example)
+UNKEYED_S = 10.0  # T-B10-56, -57: at least 10 s of radio time
+SETTLE_S = 0.1  # after the key is seen (TX_STATE bit 0) or the unkey sent, before a window is judged
+HP_EVERY_S = 0.1  # the owner's keepalives, radio time
+WALL_PER_RADIO = 15  # a run's wall cap: the emulation runs slower with the bus timed
+WAIT_COMBINED = ("waits for the emulator keying and DDC0 build (Annex P, spec 750e4817; fw-m4, gate-reviewed): no image "
+                 "has both keyed and run DDC0")
+
+
+def period_s(rate: int) -> float:
+    """A DDC0 packet's period: 238 samples at the rate (B6)."""
+    return 238 / (rate * 1000)
+
+
+class RadioKeepalive:
+    """While the block runs, the owner's High Priority keepalive (run = 1 with h.hp_kw, the state it last set) every
+    HP_EVERY_S of radio time, from a thread: a loop that waits on a slow emulator does not let the watchdog end the
+    session (ek42), and a fast host does not flood port 1027 (one per 100 ms of radio time, not of host time)."""
+
+    def __init__(self, ctx, h: Host):
+        self.h, self.clock, self.stop_ev = h, RadioClock(ctx), threading.Event()
+        self.t = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        last = None
+        while not self.stop_ev.is_set():
+            now = self.clock.now()
+            if last is None or now - last >= HP_EVERY_S:
+                try:
+                    self.h.send(PORT_HP, high_priority(run=True, **getattr(self.h, "hp_kw", {})))
+                except OSError:
+                    return
+                last = now
+            self.stop_ev.wait(0.02)
+
+    def __enter__(self):
+        self.t.start()
+        return self
+
+    def __exit__(self, *a):
+        self.stop_ev.set()
+        self.t.join(2)
+        return False
+
+
+class Watch:
+    """DDC0 packets (radio time, sequence) and status packets (radio time, byte 30) as received."""
+
+    def __init__(self, ctx, h: Host):
+        self.h, self.clock, self.ddc0, self.status = h, RadioClock(ctx), [], []
+
+    def run(self, seconds: float):
+        t0, w0 = self.clock.now(), time.monotonic()
+        while self.clock.now() - t0 < seconds and time.monotonic() - w0 < seconds * WALL_PER_RADIO + 30:
+            got = self.h.recv(0.05)
+            now = self.clock.now()
+            for p, d, _ in got:
+                if p == PORT_DDC0 and len(d) >= 4:
+                    self.ddc0.append((now, int.from_bytes(d[:4], "big")))
+                elif p == PORT_DDC and len(d) > 30:
+                    self.status.append((now, d[30]))
+
+    def now(self) -> float:
+        return self.clock.now()
+
+
+def skips(seqs: list[int]) -> list[tuple[int, int]]:
+    """(index, step) wherever consecutive DDC0 numbers do not step by 1 (mod 2^32)."""
+    return [(i, (seqs[i] - seqs[i - 1]) & 0xFFFFFFFF) for i in range(1, len(seqs))
+            if (seqs[i] - seqs[i - 1]) & 0xFFFFFFFF != 1]
+
+
+def stats_now(ctx) -> dict | None:
+    from .mgmt import stats
+    from .t_emu_measure import mgmt_try
+    return mgmt_try(ctx, stats)
+
+
+def delta(a: dict | None, b: dict | None, k: str):
+    return None if a is None or b is None or a.get(k) is None or b.get(k) is None else b[k] - a[k]
+
+
+def flat(ctx, label: str, a: dict | None, b: dict | None, *names: str):
+    d = {k: delta(a, b, k) for k in names}
+    ctx.check(label, all(v == 0 for v in d.values()),
+              ", ".join(f"{k} {'+' + str(v) if v is not None else 'not read'}" for k, v in d.items()))
+
+
+def bus_load_info(ctx, label: str):
+    if "bus.load" in ctx.endpoint.get("fixtures", []):
+        r = ctx.fixture("bus.load", action="read") or {}
+        ctx.check(f"information (not judged): bus.load {label} (window_us, net_bus_busy_us, share)", True,
+                  f"{r.get('window_us')}, {r.get('net_bus_busy_us')}, {r.get('share')}")
+
+
+def bus_load_start(ctx):
+    if "bus.load" in ctx.endpoint.get("fixtures", []):
+        ctx.fixture("bus.load", action="start")
+
+
+def owner(ctx, h: Host, rate: int, arm: bool, wait: str = WAIT_COMBINED):
+    """The owner's session: DDC0 at `rate`, SSB, armed where `arm` (Owner.setup; on the emulator a build that cannot
+    key waits for `wait`: a skip, not a block). Unarmed: the session alone, with no arm route (a build with TX not
+    calibrated runs it)."""
+    from .p2 import PORT_DISC, PORT_DUC, duc_specific, general
+    from .t_m3_atu import CLASS_SSB, Owner
+    o = Owner(ctx, h)
+    if arm:
+        try:
+            o.setup(CLASS_SSB, arm=True)
+        except (Blocked, Skip) as e:
+            if ctx.kind == "emulator":
+                raise Skip(f"{wait} ({e})")
+            raise
+    else:
+        h.send(PORT_DISC, general(pa=True))
+        h.send(PORT_DDC, ddc_specific(192, True))
+        h.send(PORT_DUC, duc_specific(speed=20, weight=50))
+        h.send(PORT_HP, high_priority(run=True, **o.hp))
+        h.running, h.hp_kw = True, dict(o.hp)
+        h.recv(0.3)
+    if rate != 192:
+        h.send(PORT_DDC, ddc_specific(rate, True))
+    h.hp_kw = dict(o.hp)
+    return o
+
+
+def key(o, h: Host, on: bool):
+    o.hp = dict(o.hp, ptt=on)
+    h.hp_kw = dict(o.hp)
+    h.keepalive(**o.hp)
+
+
+def ddc0_reason(h: Host):
+    from .t_atu import read
+    v = read(h, STREAM_STATUS)
+    return None if v is None else v & 0x7F
+
+
+def keyed_record(ctx) -> tuple[int, int]:
+    """(streams bit 0, ddc0_keyed_max) of the record."""
+    with Host(ctx.net) as h:
+        rec = need_record(ctx, h)
+    return rec.get(0x0C, 0) & 1, rec.get(KEYED_MAX, 0) or 0
+
+
+def keyed_case(ctx, rate: int, paused: bool):
+    """DDC0 at `rate` and the owner's DUC I&Q at 192 ksps; 0.5 s unkeyed, KEYED_S keyed, 0.5 s after the unkey.
+    `paused`: the rate is above ddc0_keyed_max, so DDC0 pauses while keyed (item 1); else it runs on."""
+    from .t_m3_caps import iq_feed, wait_keyed
+    tag = f"[DDC0 {rate} ksps]"
+    with Host(ctx.net) as h:
+        o = owner(ctx, h, rate, arm=True)
+        w = Watch(ctx, h)
+        with iq_feed(ctx, h, FEED_AMP) as feed, RadioKeepalive(ctx, h):
+            bus_load_start(ctx)
+            w.run(0.5)
+            s0 = stats_now(ctx)
+            key(o, h, True)
+            if not ctx.check(f"keyed (TX_STATE bit 0) {tag}", wait_keyed(ctx, o, h), "not keyed"):
+                key(o, h, False)
+                return
+            t_key = w.now()
+            sk0 = stats_now(ctx)
+            w.run(SETTLE_S)
+            reason = ddc0_reason(h)
+            w.run(max(0.0, KEYED_S - (w.now() - t_key)))
+            sk1 = stats_now(ctx)
+            ddc_low = ddc0_reason(h)
+            t_unkey = w.now()
+            key(o, h, False)
+            w.run(0.5)
+            s1 = stats_now(ctx)
+            bus_load_info(ctx, f"over the run {tag}")
+        ctx.check(f"information (not judged): the DUC feed {tag}", True, f"{getattr(feed, 'result', None)}")
+        h.stop()
+    seqs = [s for _, s in w.ddc0]
+    inside = [t for t, _ in w.ddc0 if t_key + SETTLE_S <= t <= t_unkey]
+    sk = skips(seqs)
+    if paused:
+        ctx.eq(f"while keyed, STREAM_STATUS DDC0 reads reason 15 {tag}", reason, REASON_PAUSE)
+        ctx.check(f"while keyed, DDC0 sends no packet (paused) {tag}", not inside,
+                  f"{len(inside)} DDC0 packets from {SETTLE_S:g} s after the key to the unkey")
+        big = [(i, s) for i, s in sk if s > 1]
+        ctx.check(f"at the unkey DDC0 resumes with its sequence numbers skipped, and nowhere else {tag}",
+                  len(sk) == 1 and len(big) == 1 and w.ddc0[big[0][0]][0] >= t_unkey,
+                  f"steps other than 1: {sk[:5]} (index, step) of {len(seqs)} packets")
+        if big:
+            i, step = big[0]
+            gap_s = w.ddc0[i][0] - w.ddc0[i - 1][0]
+            ctx.check(f"information (not judged): the skip against the pause {tag}", True,
+                      f"{step - 1} numbers skipped; the pause {gap_s:.3f} s of radio time (by receive) / the packet "
+                      f"period {period_s(rate) * 1e3:.3f} ms = {gap_s / period_s(rate):.0f}; keyed "
+                      f"{t_unkey - t_key:.3f} s / period = {(t_unkey - t_key) / period_s(rate):.0f}")
+        ctx.check(f"information (not judged): STREAM_STATUS DDC0 reason late in the keyed interval {tag}", True,
+                  f"{ddc_low}")
+    else:
+        ctx.check(f"while keyed, DDC0 runs (not paused: rate {rate} up to ddc0_keyed_max) {tag}",
+                  len(inside) > 0.5 * (t_unkey - t_key - SETTLE_S) / period_s(rate),
+                  f"{len(inside)} packets in {t_unkey - t_key - SETTLE_S:.3f} s")
+        ctx.check(f"DDC0 without a skip {tag}", not sk, f"steps other than 1: {sk[:5]} of {len(seqs)} packets")
+    ctx.check(f"status byte 30 bit 0 clear throughout {tag}", not any(b & 1 for _, b in w.status),
+              f"{sum(b & 1 for _, b in w.status)} of {len(w.status)} status packets")
+    keyed_status = [b for t, b in w.status if t_key + SETTLE_S <= t <= t_unkey]
+    ctx.check(f"while keyed, no DUC0 underflow (status byte 30 bit 2 clear) {tag}",
+              bool(keyed_status) and not any(b & 4 for b in keyed_status),
+              f"{sum(1 for b in keyed_status if b & 4)} of {len(keyed_status)} status packets while keyed")
+    flat(ctx, f"rx_lost and rx_late unchanged over the run (GET_STATS) {tag}", s0, s1, "rx_lost", "rx_late")
+    flat(ctx, f"while keyed, gap_1029 does not rise (GET_STATS) {tag}", sk0, sk1, "gap_1029")
+
+
+@test("T-B10-55")
+def t_b10_55(ctx: Ctx):
+    """0142 item 1 (B10.7 "DDC0 beside a DUC stream"; B11.7): with ddc0_keyed_max 0 (or below the host's rate), DDC0 at
+    192 ksps and the owner's DUC stream at 192 ksps: keyed for 2 s, DDC0 pauses (STREAM_STATUS reason 15) and resumes
+    at the unkey with its numbers skipped by the packets not sent, byte 30 bit 0 clear, rx_lost and rx_late unchanged;
+    DUC0 no underflow and gap_1029 flat while keyed. The skip against the keyed time is reported. Where the image
+    carries ddc0_keyed_max 48 (the combined emulator build, Annex P), the case DDC0 at 48 ksps: no pause, no skip,
+    rx_lost flat (the run that sets the field)."""
+    offered, kmax = keyed_record(ctx)
+    if not offered:
+        raise Skip(f"{WAIT_COMBINED} (DDC0 not offered: record streams bit 0 clear)")
+    if kmax >= 192:
+        raise Skip(f"ddc0_keyed_max {kmax}: the row needs it below the host's rate (192)")
+    keyed_case(ctx, 192, paused=True)
+    if kmax >= 48:
+        keyed_case(ctx, 48, paused=False)
+    else:
+        ctx.part(f"the case DDC0 at 48 ksps (no pause): ddc0_keyed_max {kmax} on this image; only the combined emulator "
+                 "build carries 48 (Annex P, spec ad70470b)")
+
+
+def unkeyed_run(ctx, h: Host, seconds: float):
+    """The owner's DUC feed at 192 ksps beside DDC0, unkeyed, for `seconds` of radio time: (watch, stats before,
+    stats after, packets the feed sent or None)."""
+    from .t_m3_caps import iq_feed
+    w = Watch(ctx, h)
+    with iq_feed(ctx, h, FEED_AMP) as feed, RadioKeepalive(ctx, h):
+        bus_load_start(ctx)
+        w.run(0.3)
+        s0 = stats_now(ctx)
+        w.run(seconds)
+        s1 = stats_now(ctx)
+        bus_load_info(ctx, "over the unkeyed run")
+    res = getattr(feed, "result", None) or {}
+    sent = res.get("count") if isinstance(res, dict) and "count" in res else getattr(feed, "n", None)
+    return w, s0, s1, sent
+
+
+def unkeyed_judged(ctx, w: Watch, s0, s1, tag: str):
+    seqs = [s for _, s in w.ddc0]
+    sk = skips(seqs)
+    ctx.check(f"DDC0 runs without a skip {tag}", len(seqs) > 0 and not sk,
+              f"{len(seqs)} packets; steps other than 1: {sk[:5]}")
+    flat(ctx, f"rx_lost unchanged (GET_STATS) {tag}", s0, s1, "rx_lost")
+
+
+def unkeyed_info(ctx, s0, s1, sent, tag: str):
+    names = ("gap_1029", "duc_not_tx", "drop_1029", "duc_fifo_drop")
+    ctx.check(f"information (not judged): GET_STATS differences {tag}", True,
+              ", ".join(f"{k} {delta(s0, s1, k)}" for k in names) + f"; busy_pass_max_us "
+              f"{(s0 or {}).get('busy_pass_max_us')} -> {(s1 or {}).get('busy_pass_max_us')}; DUC packets sent {sent}")
+    d_ntx = delta(s0, s1, "duc_not_tx")
+    if d_ntx is not None and sent:
+        path = ("port 1029 read and discarded (duc_not_tx near the packets sent)" if d_ntx >= 0.9 * sent else
+                "port 1029 left unread in part or whole (item 3: duc_not_tx well below the packets sent)")
+        ctx.check(f"information (not judged): the path the image takes {tag}", True, f"duc_not_tx +{d_ntx} of {sent}: {path}")
+
+
+@test("T-B10-56")
+def t_b10_56(ctx: Ctx):
+    """0142 item 2 (B10.7 "DDC0 beside a DUC stream"): unkeyed, DDC0 at 192 ksps and the owner's DUC stream at 192 ksps
+    for 10 s of radio time: DDC0 without a skip, rx_lost unchanged; gap_1029 (allowed to rise), duc_not_tx, bus.load
+    and busy_pass_max_us reported, and which path (item 3) the counters show. Keyed half: at the key the reads of port
+    1029 come first: no DUC0 underflow while keyed (an image that keys and runs DDC0; on the emulator the combined
+    build)."""
+    from .p2 import EMU_DDC0
+    offered, kmax = keyed_record(ctx)
+    if not offered:
+        raise Skip(EMU_DDC0)
+    tag = "[unkeyed]"
+    with Host(ctx.net) as h:
+        owner(ctx, h, 192, arm=False)
+        w, s0, s1, sent = unkeyed_run(ctx, h, UNKEYED_S)
+        h.stop()
+    unkeyed_judged(ctx, w, s0, s1, tag)
+    unkeyed_info(ctx, s0, s1, sent, tag)
+    keyed_half(ctx, kmax)
+
+
+def keyed_half(ctx, kmax: int):
+    """T-B10-56's keyed half: DDC0 at 192 ksps, keyed beside the DUC stream: no DUC0 underflow while keyed."""
+    from .t_m3_caps import iq_feed, wait_keyed
+    tag = "[keyed]"
+    try:
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, 192, arm=True)
+            w = Watch(ctx, h)
+            with iq_feed(ctx, h, FEED_AMP), RadioKeepalive(ctx, h):
+                w.run(0.3)
+                key(o, h, True)
+                if not ctx.check(f"keyed (TX_STATE bit 0) {tag}", wait_keyed(ctx, o, h), "not keyed"):
+                    key(o, h, False)
+                    return
+                t_key = w.now()
+                w.run(KEYED_S)
+                t_unkey = w.now()
+                key(o, h, False)
+                w.run(0.3)
+            h.stop()
+    except (Skip, Blocked) as e:
+        ctx.part(f"the keyed half: {e}")
+        return
+    keyed_status = [b for t, b in w.status if t_key + SETTLE_S <= t <= t_unkey]
+    ctx.check(f"while keyed, no DUC0 underflow (status byte 30 bit 2 clear) {tag}",
+              bool(keyed_status) and not any(b & 4 for b in keyed_status),
+              f"{sum(1 for b in keyed_status if b & 4)} of {len(keyed_status)} status packets while keyed")
+
+
+@test("T-B10-57")
+def t_b10_57(ctx: Ctx):
+    """0142 item 3 (B10.7 "DDC0 beside a DUC stream"): with record tx bit 4 = 0 and the owner's DUC stream at 192
+    ksps, DDC0 at 192 ksps unkeyed for 10 s of radio time runs without a skip, rx_lost unchanged; duc_not_tx rises by
+    no more than the packets sent (the firmware may leave port 1029 unread); bus.load and gap_1029 reported."""
+    from .p2 import EMU_DDC0
+    with Host(ctx.net) as h:
+        rec = need_record(ctx, h)
+    if not rec.get(0x0C, 0) & 1:
+        raise Skip(EMU_DDC0)
+    if (rec.get(0x20, 0) >> 4) & 1:
+        raise Skip("needs record tx bit 4 = 0 (TX not calibrated): this build has it set (the model unlocked); "
+                   "the model locked or the emu-ddc0 build runs the row")
+    tag = "[tx bit 4 = 0]"
+    with Host(ctx.net) as h:
+        owner(ctx, h, 192, arm=False)
+        w, s0, s1, sent = unkeyed_run(ctx, h, UNKEYED_S)
+        h.stop()
+    unkeyed_judged(ctx, w, s0, s1, tag)
+    d = delta(s0, s1, "duc_not_tx")
+    ctx.check(f"duc_not_tx rises by no more than the DUC packets sent {tag}",
+              d is not None and sent is not None and 0 <= d <= sent, f"duc_not_tx +{d}, sent {sent}")
+    unkeyed_info(ctx, s0, s1, sent, tag)
+
+
+# ---- T-B5-25: High Priority beside a DUC stream ------------------------------------------------------------------
+WIRE_US = 121  # a 1444-byte High Priority packet on 100 Mbit/s with its framing (as T-B5-20)
+SPACED_US = 10_000  # 0142: beside a DUC stream, item 2 holds for packets at least 10 ms apart
+
+
+def hp_bursts(ctx, o, h: Host, tag: str) -> None:
+    """The pair back to back (no third within 2 ms) and 20 packets 10 ms apart, each judged by hp_rx; placed in radio
+    time with net.inject where offered, else paced by the host. The packets carry the owner's state (o.hp)."""
+    fx = ctx.endpoint.get("fixtures", [])
+    inject = "net.inject" in fx and "time.wait" in fx
+
+    def hp_rx():
+        st = stats_now(ctx)
+        return None if st is None else st.get("hp_rx")
+
+    def burst(name: str, offsets: list[int], n_want: int):
+        o.idle(0.05)  # a keepalive, then none for 2 ms before the burst
+        time.sleep(0.005)
+        a = hp_rx()
+        pkts = [high_priority(run=True, **o.hp)] * len(offsets)
+        if inject:
+            ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP, at_us=offsets,
+                        payloads=[x.hex() for x in pkts])
+            ctx.fixture("time.wait", _timeout=60, us=max(offsets) + 5_000)
+        else:
+            t0 = time.perf_counter()
+            for pkt, off in zip(pkts, offsets):
+                while time.perf_counter() - t0 < off / 1e6:
+                    pass
+                h.s.sendto(pkt, ctx.net.dest(PORT_HP))
+            time.sleep(0.01)
+        z = hp_rx()
+        got = None if a is None or z is None else z - a
+        ctx.check(f"{name}: none lost, hp_rx +{n_want} {tag}", got == n_want, f"hp_rx {a} -> {z}")
+
+    burst("two High Priority packets back to back, no third within 2 ms", [0, WIRE_US], 2)
+    burst("20 High Priority packets 10 ms apart", [k * SPACED_US for k in range(20)], 20)
+    ctx.notes.append(f"{tag} bursts placed in emulated time (net.inject, time.wait)" if inject else
+                     f"{tag} bursts paced by the host")
+
+
+@test("T-B5-25")
+def t_b5_25(ctx: Ctx):
+    """B2.3 "High Priority bursts", "Beside a DUC stream" (0142): while the owner streams DUC I&Q to port 1029 at 192
+    ksps, two High Priority packets back to back with no third within 2 ms, and 20 packets 10 ms apart: none lost,
+    hp_rx rises by exactly the number sent; keyed, gap_1029 does not rise. Unkeyed gap_1029 (DUC drops are allowed
+    unkeyed, item 2), bus.load and busy_pass_max_us reported. The keyed half needs an image that keys (emu-keys with
+    0142; DDC0 is not needed)."""
+    from .t_m3_caps import iq_feed, wait_keyed
+    with Host(ctx.net) as h:
+        o = owner(ctx, h, 192, arm=False)
+        with iq_feed(ctx, h, FEED_AMP):
+            bus_load_start(ctx)
+            o.idle(0.3)
+            s0 = stats_now(ctx)
+            hp_bursts(ctx, o, h, "[unkeyed]")
+            s1 = stats_now(ctx)
+            bus_load_info(ctx, "over the unkeyed bursts")
+        ctx.check("information (not judged): unkeyed GET_STATS (gap_1029 may rise unkeyed, 0142 item 2)", True,
+                  f"gap_1029 {delta(s0, s1, 'gap_1029')}, duc_not_tx {delta(s0, s1, 'duc_not_tx')}, busy_pass_max_us "
+                  f"{(s0 or {}).get('busy_pass_max_us')} -> {(s1 or {}).get('busy_pass_max_us')}")
+        h.stop()
+    try:
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, 192, arm=True, wait="waits for an emu-keys image with 0142 (T-B5-25's keyed half)")
+            with iq_feed(ctx, h, FEED_AMP):
+                o.idle(0.2)
+                key(o, h, True)
+                if not ctx.check("keyed (TX_STATE bit 0) [keyed]", wait_keyed(ctx, o, h), "not keyed"):
+                    key(o, h, False)
+                    return
+                k0 = stats_now(ctx)
+                hp_bursts(ctx, o, h, "[keyed]")
+                k1 = stats_now(ctx)
+                key(o, h, False)
+                o.idle(0.1)
+            h.stop()
+        flat(ctx, "keyed, gap_1029 does not rise (GET_STATS) [keyed]", k0, k1, "gap_1029")
+    except (Skip, Blocked) as e:
+        ctx.part(f"the keyed half: {e}")
