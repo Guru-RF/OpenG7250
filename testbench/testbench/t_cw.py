@@ -110,6 +110,39 @@ def inject_train(ctx, h: Host, train: list[tuple[int, bytes]]) -> list[int]:
     return placed
 
 
+def cw_marks(entries: list[dict]) -> tuple[list[tuple[float, float]], float | None]:
+    """The elements from cw.log (emu/bench 0c3fff91): each store {t_us, mark, n, ...}, mark 1 an element's start, 0
+    its end, the same n for both; (marks as (start, end) in radio us, the start of one still open at the log's end)."""
+    marks, open_ = [], {}
+    for e in sorted(entries, key=lambda e: e["t_us"]):
+        if e.get("mark") == 1:
+            open_[e.get("n")] = e["t_us"]
+        elif e.get("n") in open_:
+            marks.append((open_.pop(e.get("n")), e["t_us"]))
+    return sorted(marks), (min(open_.values()) if open_ else None)
+
+
+def cw_log_on(ctx) -> bool:
+    return "cw.log" in ctx.endpoint.get("fixtures", [])
+
+
+def cw_read(ctx, stop: bool = True) -> list[dict]:
+    """cw.log's entries, paged (from = next), then stopped; dropped entries fail the test."""
+    out, frm = [], 0
+    for _ in range(100):
+        r = ctx.fixture("cw.log", action="read", **{"from": frm}) or {}
+        out += r.get("entries", [])
+        if r.get("dropped"):
+            ctx.check("cw.log: no entries dropped", False, f"dropped {r.get('dropped')}")
+        nxt = r.get("next")
+        if nxt is None or nxt <= frm or len(out) >= r.get("count", 0):
+            break
+        frm = nxt
+    if stop:
+        ctx.fixture("cw.log", action="stop")
+    return out
+
+
 class Log:
     def __init__(self, rep: dict):
         self.key = [(e["t_us"], e["on"]) for e in rep["key"]]
@@ -122,14 +155,18 @@ class Log:
             or ("bias_nonzero" in e and not e["bias_nonzero"]))]
         self.carries_rf = any("tr" in e or "bias_nonzero" in e for e in rep["key"])
         self.marks: list[tuple[float, float]] = []
-        on = None
-        for t, v in self.key:
-            if v and on is None:
-                on = t
-            elif not v and on is not None:
-                self.marks.append((on, t))
-                on = None
-        self.open = on  # keyed at the end of the log
+        self.from_cw = rep.get("cw") is not None
+        if self.from_cw:  # the element stores (cw.log): a start and an end with the same n
+            self.marks, self.open = cw_marks(rep["cw"])
+        else:
+            on = None
+            for t, v in self.key:
+                if v and on is None:
+                    on = t
+                elif not v and on is not None:
+                    self.marks.append((on, t))
+                    on = None
+            self.open = on  # keyed at the end of the log
         # paddle edges as the radio received them: (t_us, dot, dash), the CWX bit included
         self.edges: list[tuple[float, bool, bool]] = []
         prev = None
@@ -183,7 +220,7 @@ NO_ELEMENTS = ("the CW elements: the emulator's FPGA bus gate is closed here (re
 def no_element_output(ctx, h: Host) -> bool:
     """On the emulator, a build whose FPGA bus gate is closed (record streams bit 0 clear, as t_flash reads it: DDC0
     offered means the gate open, 0042): the CW elements are a no-op there."""
-    if ctx.kind != "emulator":
+    if ctx.kind != "emulator" or cw_log_on(ctx):  # cw.log shows the elements (emu/bench 0c3fff91)
         return False
     from .p2 import ddc0_offered
     return not ddc0_offered(ctx, h)
@@ -253,6 +290,8 @@ class Cw:
         if self.prime:
             self.prime_transmission()
         start = ctx.fixture("key.log", action="start") or {}
+        if cw_log_on(ctx):  # the element stores (emu-keys: the FPGA bus is closed, key.log shows no element)
+            ctx.fixture("cw.log", action="start")
         rf = "rf.log" in ctx.endpoint.get("fixtures", [])
         if rf:  # model only: the A3.9a events, for the start of the key sequence (key-on, B10.5a item 4)
             ctx.fixture("rf.log", action="start")
@@ -275,6 +314,7 @@ class Cw:
                 break
             time.sleep(0.0005)
         rep = read_all(ctx)
+        rep["cw"] = cw_read(ctx) if cw_log_on(ctx) else None
         rep["rf"] = (ctx.fixture("rf.log", action="stop") or {}).get("events") if rf else None
         rep["start_t_us"] = start.get("t_us")
         log = Log(rep)
@@ -471,8 +511,12 @@ def hang_in_force(ctx):
             cw.idle(0.05)
             # keepalives go on: the transmission ends with the hang delay in force, 2000 ms after the last mark
             log = cw.play([(0, DOT), (20, 0)], 2500)
-            off = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 0]
-            end = [e["t_us"] for e in (log.rf or []) if e["kind"] == "key" and e["value"] == 0]
+            from .t_reset_rf import rf_off_guard_us
+            g = rf_off_guard_us(ctx)  # rf.log's key 0 is RF gone on a guard-time build (emu-keys): RF off is g before
+            # the dot's end: cw.log's store where offered (emu-keys: an element forms no RF), else rf.log's rf 0
+            off = ([b for _, b in log.marks] if log.from_cw else
+                   [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 0])
+            end = [e["t_us"] - g for e in (log.rf or []) if e["kind"] == "key" and e["value"] == 0]
             if ctx.check("the dot ended and the transmission ended", bool(off) and bool(end), f"{log.rf}"):
                 d = (end[0] - off[0]) / 1000
                 ctx.check("with 5000 written the hang delay in force is 2000 ms (end 2000-2010 ms after the mark)",
@@ -500,20 +544,24 @@ def hang_in_force(ctx):
             rep = read_all(ctx)
             ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
             last = max(e["t_us"] for e in rep["hp"]) if rep["hp"] else None
-            end = [e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0]
+            end = [e["t_us"] - g for e in ev if e["kind"] == "key" and e["value"] == 0]  # RF off
             if ctx.check("the packets stopped: the transmission ended", last is not None and bool(end), f"{ev}"):
                 kt = 500  # KEYED_TIMEOUT after a session start (B10.5, Table B8-2)
                 d = (end[0] - last) / 1000
                 ctx.check(f"it ends {kt}-{kt + 10} ms after the last packet (the keyed timeout)", kt <= d <= kt + 10,
                           f"{d:.1f} ms")
                 after = lambda kind, v: [e["t_us"] for e in ev if e["kind"] == kind and e["value"] == v and e["t_us"] >= end[0]]
-                s0, t0_ = after("send", 0), after("tr", 0)
-                ctx.check("then SEND released (after RF gone) and the T/R relay back, in that order",
-                          bool(s0) and bool(t0_) and s0[0] <= t0_[0], f"send {s0[:1]}, tr {t0_[:1]}")
-                from .t_m3_rfpath import t_rf_off_us
-                rf_off_us = t_rf_off_us(ctx)  # P-RF-3: the model's endpoint value, params, else 30 ms
-                ctx.check("SEND released no earlier than t_rf_off after the unkey (A3.9a item 1)",
-                          bool(s0) and s0[0] - end[0] >= rf_off_us - 2000, f"{(s0[0] - end[0]) / 1000 if s0 else None} ms")
+                from .t_m3_rfpath import rf_offers, t_rf_off_us
+                if rf_offers(ctx, "send"):  # the emulator's rf.log has no send event
+                    s0, t0_ = after("send", 0), after("tr", 0)
+                    ctx.check("then SEND released (after RF gone) and the T/R relay back, in that order",
+                              bool(s0) and bool(t0_) and s0[0] <= t0_[0], f"send {s0[:1]}, tr {t0_[:1]}")
+                    rf_off_us = t_rf_off_us(ctx)  # P-RF-3: the model's endpoint value, params, else 30 ms
+                    ctx.check("SEND released no earlier than t_rf_off after the unkey (A3.9a item 1)",
+                              bool(s0) and s0[0] - end[0] >= rf_off_us - 2000,
+                              f"{(s0[0] - end[0]) / 1000 if s0 else None} ms")
+                else:
+                    ctx.part("SEND released after RF gone, then the T/R relay back: this rf.log has no send event")
             from .t_atu import tx_state
             ts = tx_state(h)  # the session lasts (watchdog 1 s): read on the owner's host
             ctx.eq("TX_STATE: unkey reason 2 (keyed timeout)", None if ts is None else (ts >> 16) & 0xFF, 2)

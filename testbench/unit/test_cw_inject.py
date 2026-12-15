@@ -148,5 +148,38 @@ class GuardOffRfGone(unittest.TestCase):
             self.assertIn("rf_off_guard_us(ctx)", inspect.getsource(fn), fn.__name__)
 
 
+class CwLog(unittest.TestCase):
+    """emu/bench 0c3fff91: cw.log, the emu-keys build's element stores {t_us, mark, n, fw_us, resets}."""
+    E = [{"t_us": 100, "mark": 1, "n": 5}, {"t_us": 160, "mark": 0, "n": 5},
+         {"t_us": 220, "mark": 1, "n": 6}, {"t_us": 400, "mark": 0, "n": 6}, {"t_us": 460, "mark": 1, "n": 7}]
+
+    def test_marks(self):
+        self.assertEqual(C.cw_marks(self.E), ([(100, 160), (220, 400)], 460))
+
+    def test_read_pages_and_stops(self):
+        calls = []
+        pages = {0: {"count": 5, "next": 3, "entries": self.E[:3]}, 3: {"count": 5, "next": 5, "entries": self.E[3:]}}
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["cw.log"]})
+        ctx.fixture = lambda op, **a: calls.append(a) or (pages[a["from"]] if a.get("action") == "read" else {})
+        self.assertEqual(C.cw_read(ctx), self.E)
+        self.assertEqual([a.get("action") for a in calls], ["read", "read", "stop"])
+
+    def test_log_from_cw(self):
+        log = C.Log({"key": [], "hp": [], "cw": self.E})
+        self.assertTrue(log.from_cw)
+        self.assertEqual((log.mark_lens(), log.space_lens(), log.open), ([60, 180], [60], 460))
+
+    def test_cw_log_lifts_the_no_element_skip(self):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["cw.log"]})
+        with mock.patch("testbench.p2.ddc0_offered", lambda c, h: False):
+            self.assertFalse(C.no_element_output(ctx, None))
+
+    def test_element_events(self):
+        from testbench import t_b10_more as B
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["cw.log", "rf.log"]})
+        ctx.fixture = lambda op, **a: {"count": 5, "next": 5, "entries": self.E} if a.get("action") == "read" else {}
+        self.assertEqual(B.element_events(ctx, 200), [(220, 1), (400, 0), (460, 1)])
+
+
 if __name__ == "__main__":
     unittest.main()

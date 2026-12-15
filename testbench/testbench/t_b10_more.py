@@ -1379,7 +1379,19 @@ def cw_ptt_owner(ctx, h, cw_select: bool = True, rf_delay_ms: int = 0):
         h.send(PORT_DUC, bytes(b))
         o.idle(0.05)
     ctx.fixture("rf.log", action="start")
+    from .t_cw import cw_log_on
+    if cw_log_on(ctx):  # the element stores, where the build forms no element RF to see (emu-keys)
+        ctx.fixture("cw.log", action="start")
     return o
+
+
+def element_events(ctx, after: float = 0) -> list[tuple[int, int]]:
+    """The CW elements from `after` on as (t_us, 1 start | 0 end): cw.log's stores where offered (emu/bench 0c3fff91:
+    the emu-keys build's FPGA bus is closed, so an element forms no RF there), else rf.log's rf events."""
+    from .t_cw import cw_log_on, cw_read
+    if cw_log_on(ctx):
+        return [(e["t_us"], e["mark"]) for e in cw_read(ctx, stop=False) if e["t_us"] >= after]
+    return rf_events(ctx, "rf", after)
 
 
 def rf_events(ctx, kind: str, after: float = 0):
@@ -1556,7 +1568,7 @@ def t_b10_39(ctx: Ctx):
     if ctx.__dict__.get("_flag_route"):
         ctx.notes.append("on the measurement build's provisional t_settle (the model's simulated 20 ms), not P-RF-2's "
                          "measured value")
-    from .t_cw import NO_ELEMENTS, no_element_output
+    from .t_cw import NO_ELEMENTS, cw_log_on, no_element_output
     with Host(ctx.net) as h:
         if no_element_output(ctx, h):  # fw-m3, 15 Dec (ek35): CWX elements form no RF on this build
             raise Skip(NO_ELEMENTS)
@@ -1569,18 +1581,20 @@ def t_b10_39(ctx: Ctx):
             wait_radio(o, 0.1)
             o.set(cwx=CWX | DOT | DASH)  # the other bit while the first is still held
             wait_radio(o, 0.15)
-            ctx.eq("a bit raised in the settle and held, then the other: no RF", [v for _, v in rf_events(ctx, "rf", t0)], [])
+            ctx.eq("a bit raised in the settle and held, then the other: no RF", [v for _, v in element_events(ctx, t0)], [])
             o.set(cwx=0)
             wait_radio(o, 0.1)
             t1 = mark(ctx)
             o.set(cwx=CWX | DOT)
             wait_radio(o, 0.1)
-            ctx.check("both bits at 0, then a new rise: RF", 1 in [v for _, v in rf_events(ctx, "rf", t1)],
-                      f"{rf_events(ctx, 'rf', t1)}")
+            ctx.check("both bits at 0, then a new rise: RF", 1 in [v for _, v in element_events(ctx, t1)],
+                      f"{element_events(ctx, t1)}")
         finally:
             o.set(ptt=False, cwx=0)
             wait_radio(o, 0.1)
             ctx.fixture("rf.log", action="stop")
+            if cw_log_on(ctx):
+                ctx.fixture("cw.log", action="stop")
             h.stop()
     from .t_atu import tx_state
     from .t_m3_caps import Load
@@ -1597,12 +1611,14 @@ def t_b10_39(ctx: Ctx):
                 o.set(cwx=0)
                 wait_radio(o, 0.1)
                 ctx.eq("CW not selected: a CWX edge in the PTT transmission forms no RF of its own (no rf 0/1 change)",
-                       rf_events(ctx, "rf", t0), [])
+                       element_events(ctx, t0), [])
                 ctx.eq("and the transmission stays source 1 (not latched into a keyer)", (tx_state(h) or 0) >> 8 & 0xF, 1)
         finally:
             o.set(ptt=False, cwx=0)
             wait_radio(o, 0.1)
             ctx.fixture("rf.log", action="stop")
+            if cw_log_on(ctx):
+                ctx.fixture("cw.log", action="stop")
             h.stop()
 
 
