@@ -179,6 +179,8 @@ impl Default for Atu {
     }
 }
 pub const S: u64 = 1_000_000;
+/// 0142: a DUC I&Q stream runs while the owner's last DUC packet is at most this old (the FIFO's 25 ms, B10.7)
+pub const DUC_STREAM_US: u64 = 25 * MS;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -510,6 +512,10 @@ pub struct Radio {
     /// the last log line per port and reason (B11.1: once per second), and per foreign DUC I&Q source (B10.7)
     drop_log: HashMap<(u16, &'static str), u64>,
     duc_foreign_log: HashMap<Host, u64>,
+    /// 0142: the last DUC I&Q packet from the owner (a DUC stream runs while one came within DUC_STREAM_US), and
+    /// DDC0's keyed pause, held from the key (or the first DUC packet while keyed) to the unkey
+    last_owner_duc: Option<u64>,
+    ddc0_paused: bool,
     /// the address and netmask in force, as the management channel sees them (A1.10, 0074); the
     /// sockets stay where the shell bound them
     pub addr: (Ipv4Addr, Ipv4Addr),
@@ -879,6 +885,8 @@ impl Radio {
             stats: HashMap::new(), // GET_STATS lists the names of Table M-6 at 0 without an entry here
             drop_log: HashMap::new(),
             duc_foreign_log: HashMap::new(),
+            last_owner_duc: None,
+            ddc0_paused: false,
             addr: (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED), // set below
             log: Vec::new(),
             log_seq: 0,
@@ -1493,6 +1501,31 @@ impl Radio {
         let p = self.session.as_ref().map_or(false, |s| s.port_not_honoured);
         self.link_mbit as u32 | 1 << 16 | (p as u32) << 17 | refuse << 24
     }
+    /// 0142 item 1: DDC0 pauses while keyed with the owner's DUC I&Q feeding the DUC at a rate above record `ddc0_keyed_max` (0 in
+    /// this model, so at every rate); STREAM_STATUS is pushed where DDC0's reason changes.
+    fn set_ddc0_pause(&mut self, on: bool, out: &mut Vec<Tx>) {
+        // spec ad70470b: keyed with radio-formed CW (CWX, or PTT with CW selected and break-in clear) or the tune
+        // carrier the host's I&Q does not feed the DUC, so DDC0 runs
+        let fed = self.tx.keyed && self.tx.source == 1 && !self.ptt_cw;
+        let on = on && fed && self.record.get(0xCF).map_or(0, |v| *v) < self.ddc0_rate_ksps().unwrap_or(0);
+        if on == self.ddc0_paused {
+            return;
+        }
+        let before = self.ddc0_reason();
+        self.ddc0_paused = on;
+        if on {
+            self.logf("DDC0 paused while keyed beside a DUC stream");
+        }
+        if self.ddc0_reason() != before {
+            let w = self.stream_status();
+            self.push(&[(reg::STREAM_STATUS, w)], out);
+        }
+    }
+
+    fn ddc0_rate_ksps(&self) -> Option<u32> {
+        self.session.as_ref().and_then(|s| s.s.ddc.as_ref()).map(|d| be16(d, 18) as u32)
+    }
+
     /// The reason DDC0 does not run (0 = running), Table B8-3.
     /// Stream reason order of Table B8-3 (0042): 10, 9, 8 (radio-wide); 1 (not enabled by the
     /// host); 13, 6, 11, 12, 5 (General-packet refusals); 2, 14 (not offered, not calibrated);
@@ -1535,6 +1568,10 @@ impl Radio {
         // B6.1 (0042): DDC0 is not offered until the FPGA configuration frame is set (P-RX-2)
         if !self.has_param("P-RX-2") {
             return sr::NOT_OFFERED;
+        }
+        // 0142 (Table B8-3 order: 2, 14, then 15, then 3, 4, 7)
+        if self.ddc0_paused {
+            return sr::KEYED_PAUSE;
         }
         let d = s.s.ddc.as_ref().unwrap();
         if !self.rate_offered(be16(d, 18)) {
@@ -1660,6 +1697,7 @@ impl Radio {
                 self.tx.limit = 0;
             }
             self.tx.keyed = false;
+            self.set_ddc0_pause(false, out); // 0142 item 1: DDC0 resumes, its numbers skipped by the packets not sent
             self.tx.source = 0;
             self.tx.unkey = reason;
             self.last_unkey_at = Some(self.now);
@@ -1800,6 +1838,9 @@ impl Radio {
             self.ptt_cw = p.source == 1 && b5 & 0x02 != 0 && b5 & 0x80 == 0;
             self.ptt_cw_ready = false;
             self.ptt_cw_block = false;
+            // 0142 item 1: beside a DUC stream, the owner's DUC I&Q feeding the DUC (keyed by PTT, not CW selected)
+            let beside = self.last_owner_duc.map_or(false, |t| now.saturating_sub(t) <= DUC_STREAM_US);
+            self.set_ddc0_pause(beside, out);
             if let Some(s) = self.session.as_mut() {
                 s.keyed_at = Some(now);
             }
@@ -3194,6 +3235,10 @@ impl Radio {
             self.discard(port::DUC_IQ, "short");
             return;
         }
+        self.last_owner_duc = Some(self.now);
+        if self.tx.keyed {
+            self.set_ddc0_pause(true, out); // a DUC stream that starts while keyed: DDC0 pauses from here to the unkey
+        }
         self.gap(port::DUC_IQ, be32(rx.data, 0));
         if !self.tx_may_key() {
             // B10.7: while TX is not calibrated the owner's DUC I&Q is discarded and counted.
@@ -3871,6 +3916,22 @@ impl Radio {
                 out.push(Tx { src_port: port::DDC0_IQ, dst: owner, data });
                 next += period;
                 n += 1;
+            }
+            self.session.as_mut().unwrap().next_ddc = next;
+        } else if self.ddc0_reason() == sr::KEYED_PAUSE {
+            // 0142 item 1: a planned pause: the numbers (and the counter's samples) go on for the packets not sent, so
+            // DDC0 resumes at the unkey with a skip by them, no byte 30 bit 0, nothing in rx_lost or rx_late
+            let s = self.session.as_ref().unwrap();
+            let rate = be16(s.s.ddc.as_ref().unwrap(), 18) as u64;
+            let period = 238 * 1_000_000 / (rate.max(1) * 1000);
+            let mut next = s.next_ddc.max(now.saturating_sub(100 * MS));
+            while next <= now {
+                self.next_seq(port::DDC0_IQ);
+                if let Some(n) = self.rx_counter {
+                    let step = (384 / rate.max(1)) as u32;
+                    self.rx_counter = Some(n.wrapping_add(238 * step) & COUNTER_MASK);
+                }
+                next += period;
             }
             self.session.as_mut().unwrap().next_ddc = next;
         } else {

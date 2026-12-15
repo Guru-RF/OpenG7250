@@ -166,6 +166,8 @@ pub mod sr {
     pub const EER: u8 = 12;
     pub const FREQ_ENCODING: u8 = 13;
     pub const TX_NOT_CALIBRATED: u8 = 14;
+    /// DDC0 paused while keyed beside a DUC stream (B10.7 "DDC0 beside a DUC stream" item 1; 0142)
+    pub const KEYED_PAUSE: u8 = 15;
 }
 
 pub mod mgmt {

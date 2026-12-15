@@ -974,3 +974,104 @@ fn hw_observe_tr_lines_follow_the_relay_not_rf_on() {
     b.at(400 * MS); // the hang delay over and RF gone
     assert!(!b.r.rf.tr_tx && !b.r.tr_lines_tx(), "back to RX with the relay");
 }
+
+/// 0142 item 1 (B10.7 "DDC0 beside a DUC stream"): with `ddc0_keyed_max` 0, DDC0 at 192 ksps pauses while keyed
+/// beside the owner's DUC I&Q stream (STREAM_STATUS DDC0 reason 15) and resumes at the unkey with its numbers skipped
+/// by the packets not sent; keyed without a DUC stream it runs on.
+fn ddc0_run(b: &mut B, ms: u64, duc: bool, seq: &mut u32) -> Vec<(u64, u32)> {
+    let mut got = Vec::new();
+    for _ in 0..ms {
+        b.t += MS;
+        let t = b.t;
+        for x in b.r.tick(t).into_iter().filter(|x| x.src_port == port::DDC0_IQ) {
+            got.push((t, u32::from_be_bytes([x.data[0], x.data[1], x.data[2], x.data[3]])));
+        }
+        if t % (40 * MS) == 0 {
+            b.hp();
+        }
+        if duc && t / MS % 5 != 0 {
+            let mut p = vec![0u8; 1444];
+            p[0..4].copy_from_slice(&seq.to_be_bytes());
+            *seq += 1;
+            b.r.on_datagram(b.t, &rx(b.a, port::DUC_IQ, &p));
+        }
+    }
+    got
+}
+
+fn ddc0_on(b: &mut B) {
+    let mut d = vec![0u8; 1444];
+    d[7] = 1;
+    d[18..20].copy_from_slice(&192u16.to_be_bytes());
+    b.t += MS;
+    b.r.on_datagram(b.t, &rx(b.a, port::DDC_SPECIFIC, &d));
+}
+
+#[test]
+fn ddc0_pauses_while_keyed_beside_a_duc_stream_0142() {
+    let mut b = B::new(0);
+    ddc0_on(&mut b);
+    let mut seq = 1;
+    let before = ddc0_run(&mut b, 100, true, &mut seq);
+    assert!(before.len() > 60, "DDC0 runs unkeyed beside the stream: {}", before.len());
+    assert!(before.windows(2).all(|w| w[1].1 == w[0].1 + 1), "no skip unkeyed");
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 0);
+    b.ptt = true;
+    b.hp();
+    let key_t = b.t;
+    let keyed = ddc0_run(&mut b, 500, true, &mut seq);
+    assert!(b.r.tx.keyed);
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 15, "reason 15 while keyed");
+    let key_t = b.when("key", 1, key_t).expect("keyed"); // the key itself, after the T/R settle
+    assert!(keyed.iter().all(|(t, _)| *t <= key_t), "no DDC0 packet while keyed: {:?}", &keyed[..keyed.len().min(3)]);
+    b.ptt = false;
+    b.hp();
+    let unkey_t = b.t;
+    let after = ddc0_run(&mut b, 300, true, &mut seq);
+    assert!(!b.r.tx.keyed);
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 0, "running again");
+    let last = keyed.last().map_or(before.last().unwrap().1, |x| x.1);
+    let first = after.first().expect("DDC0 resumes").1;
+    let skipped = (first - last - 1) as u64;
+    let paused_us = after.first().unwrap().0 - key_t;
+    let expect = paused_us * 192_000 / 238 / 1_000_000;
+    assert!(skipped + 3 >= expect && skipped <= expect + 3, "skip {skipped} for {paused_us} us (about {expect})");
+    assert!(after.first().unwrap().0 >= unkey_t);
+    assert!(after.windows(2).all(|w| w[1].1 == w[0].1 + 1));
+}
+
+#[test]
+fn ddc0_runs_on_while_keyed_without_a_duc_stream_0142() {
+    let mut b = B::new(0);
+    b.r.cfg.underrun = false;
+    ddc0_on(&mut b);
+    let mut seq = 1;
+    ddc0_run(&mut b, 100, false, &mut seq);
+    b.ptt = true;
+    b.hp();
+    let keyed = ddc0_run(&mut b, 300, false, &mut seq);
+    assert!(b.r.tx.keyed);
+    assert!(keyed.len() > 200, "DDC0 runs keyed with no DUC stream: {}", keyed.len());
+    assert!(keyed.windows(2).all(|w| w[1].1 == w[0].1 + 1));
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 0);
+}
+
+#[test]
+fn ddc0_runs_on_keyed_with_cw_selected_beside_a_duc_stream_spec_ad70470b() {
+    // CW selected, break-in clear: the host's I&Q does not feed the DUC (B10.5b), so DDC0 runs at its rate
+    let mut b = B::new(0);
+    let mut duc = vec![0u8; 60];
+    duc[5] = 0x02;
+    b.t += MS;
+    b.r.on_datagram(b.t, &rx(b.a, port::DUC_SPECIFIC, &duc));
+    ddc0_on(&mut b);
+    let mut seq = 1;
+    ddc0_run(&mut b, 100, true, &mut seq);
+    b.ptt = true;
+    b.hp();
+    let keyed = ddc0_run(&mut b, 300, true, &mut seq);
+    assert!(b.r.tx.keyed);
+    assert!(keyed.len() > 200, "DDC0 runs: {}", keyed.len());
+    assert!(keyed.windows(2).all(|w| w[1].1 == w[0].1 + 1));
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 0);
+}
