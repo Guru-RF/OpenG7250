@@ -5,7 +5,7 @@ Each: a P2 session with DDC0 at the rate; the emulator's duc.feed (port 1029, 19
 owner's port; bus.load started and GET_STATS read; 60 s of radio time with the session kept alive, the DDC0 sequence
 gaps and status byte 30 bit 0 counted from the packets; bus.load and GET_STATS read again; duc.feed stopped. Reported
 as information lines (no pass or fail): the counters' differences, the packet counts and bus.load's share and
-spi6_busy_us.
+net_bus_busy_us.
 
 GPL-3.0-or-later, (c) 2026 ON8ST.
 """
@@ -95,7 +95,7 @@ def bus_load(ctx, rate: int):
     info("GET_STATS differences", diff(s0, s1))
     for line in tally.lines():
         info("from the packets", line)
-    info("bus.load", f"share {b1.get('share')}, spi6_busy_us {b1.get('spi6_busy_us')}, window_us {b1.get('window_us')} "
+    info("bus.load", f"share {b1.get('share')}, net_bus_busy_us {b1.get('net_bus_busy_us')}, window_us {b1.get('window_us')} "
          f"(start t_us {b0.get('t_us')}, read t_us {b1.get('t_us')})")
     info("duc.feed", f"{feed}")
 

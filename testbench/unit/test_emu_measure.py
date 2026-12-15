@@ -35,7 +35,7 @@ class Run(unittest.TestCase):
                 now["t"] += 7_000_000
                 return {"t_us": now["t"]}
             if op == "bus.load":
-                return {"t_us": now["t"], "window_us": 60_000_000, "spi6_busy_us": 1234, "share": 0.4}
+                return {"t_us": now["t"], "window_us": 60_000_000, "net_bus_busy_us": 1234, "share": 0.4}
             return {"count": 48000} if a.get("stop") else {}
         ctx.fixture = fix
         H = mock.MagicMock()
@@ -53,7 +53,7 @@ class Run(unittest.TestCase):
         self.assertTrue(all(c["ok"] for c in ctx.checks))
         text = " ".join(c["detail"] for c in ctx.checks)
         self.assertIn("rx_lost +3", text)
-        self.assertIn("share 0.4, spi6_busy_us 1234", text)
+        self.assertIn("share 0.4, net_bus_busy_us 1234", text)
 
 
 if __name__ == "__main__":
