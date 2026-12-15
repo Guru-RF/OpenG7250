@@ -2661,7 +2661,13 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     assert_eq!(ticks, 2);
     assert_eq!(net.matches("p2.ddc0_slot(&mut chip);").count(), 2, "the two slots above, no other");
     assert!(net.contains("if sock == crate::p2::S1027 {\n                        handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);\n                        continue;\n                    }"), "every 1027 entry of the pass is a whole check");
-    assert_eq!(net.matches("if p2.ddc0_backlog() {").count(), 2, "both sleeps end at once while a DDC0 packet waits");
+    // DDC0 first (0142 item 2): the pass's own 1029 entries step aside; 1029 only through read_hp.
+    assert!(net.contains("if sock == crate::p2::S1029 && p2.ddc0_first() {\n                        continue;\n                    }"));
+    let p2c = board_code("app/src/p2.rs");
+    assert_eq!(fn_body(&p2c, "pubfnddc0_first(&self)->bool{"), "{self.regs.stream_status asu8==g7250_radio::stream::RUNNING&&!self.keyed_beside_duc()}".replace(" ", ""));
+    assert_eq!(fn_body(&p2c, "fnkeyed_beside_duc(&self)->bool{"), "{self.transmitting()&&self.key.duc_iq_in_use()}");
+    assert_eq!(net.matches("if p2.ddc0_backlog() {").count(), 3, "both sleeps end at once while a DDC0 packet waits, and read_hp_drained's cap");
+    assert_eq!(net.matches("} else if p2.ddc0_backlog() {").count(), 1, "read_hp_drained's: none of 1029 while a DDC0 packet waits (0142 item 2)");
 }
 
 /// The takeover entry of A2.4 (at most one per second per pair) goes to the log READ_LOG reads,
@@ -2708,10 +2714,13 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     assert_eq!(fn_body(&net, "fnread_hp("), "{read_hp_drained(chip,p2,rx,hp_rx,steps).0}", "read_hp is read_hp_drained's check");
     let body = fn_body(&net, "fnread_hp_drained(");
     let first = body.find("letmutany=read_1027(chip,p2,rx,hp_rx,steps);").expect("1027 first");
-    let duc = body.find("for_in0..HP_DUC_PER_PASS{p2.status_keyed(chip);").expect("then 1029, status first");
+    let duc = body.find("for_in0..duc_max{p2.status_keyed(chip);").expect("then 1029, status first");
+    // 0142 item 2: two datagrams per check keyed beside a DUC stream; DDC0 first, one at most and
+    // none while a DDC0 packet's worth waits.
+    assert!(body.starts_with("{letfirst=p2.ddc0_first();letmutany=read_1027(chip,p2,rx,hp_rx,steps);letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){0}else{1};"), "{body}");
     let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,true),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
-    let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}(any,false)").expect("1027 again after each; the cap is no drained end");
+    let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}(any,first)").expect("1027 again after each; the cap is no drained end unless DDC0 is first");
     assert!(first < duc && duc < recv && recv < act && act < again);
     assert_eq!(body.matches("return(any,true)").count(), 1, "one drained end");
     assert!(net.matches("read_hp(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps)").count() >= 9, "the check points");

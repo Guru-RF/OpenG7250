@@ -1147,6 +1147,15 @@ impl P2 {
         self.ddc0_pass(chip, g7250_radio::ddc::DDC0_PER_SLOT);
     }
 
+    /// DDC0 has the bus first (B10.7 "DDC0 beside a DUC stream" item 2; 0142): DDC0 runs (its
+    /// `STREAM_STATUS` byte running, so offered and not in the keyed pause) and the radio is not
+    /// keyed beside a DUC stream (unkeyed, or keyed in CW or with the tune carrier, which discard
+    /// the host's I&Q; spec ad70470b). Then the net loop reads port 1029 as the budget allows
+    /// (net.rs read_hp_drained); keyed beside a DUC stream, 1029 comes first.
+    pub fn ddc0_first(&self) -> bool {
+        self.regs.stream_status as u8 == g7250_radio::stream::RUNNING && !self.keyed_beside_duc()
+    }
+
     /// Keyed beside a DUC I&Q stream (B10.7 "DDC0 beside a DUC stream"; 0142, spec ad70470b): from
     /// the first step of the key sequence to the unkey (transmitting), while the owner's DUC I&Q
     /// feeds the DUC (keypath duc_iq_in_use: SSB, AM, FM from port 1029; not keyed CW or the tune

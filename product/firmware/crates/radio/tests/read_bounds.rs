@@ -16,7 +16,7 @@
 //! Every build: with P-RF-4 set (the emulator keying build) a High Priority read takes byte 1443
 //! alone (session::HP_TAIL), so HP_READ_US stays near a 346-byte read.
 
-use g7250_radio::ddc::{CHECK_US, DATAGRAM_SPI_US, DUC_DISCARD_US, HP_READ_US, PACKET_SPI_US, SAMPLES};
+use g7250_radio::ddc::{CHECK_US, DATAGRAM_SPI_US, DUC_DISCARD_US, HP_READ_US, PACKET_SPI_US, READ_BOUND_US, SAMPLES};
 
 /// One socket of two datagrams: arrivals in time order, a drop when both places are taken.
 struct Socket {
@@ -52,6 +52,8 @@ enum Gate {
     ReadNothing,
     /// After every check (no rule).
     Every,
+    /// Never: the keyed pause (0142 item 1, DDC0 above ddc0_keyed_max).
+    Never,
 }
 
 struct Loop {
@@ -107,6 +109,7 @@ impl Loop {
                 Gate::Drained => drained,
                 Gate::ReadNothing => !any,
                 Gate::Every => true,
+                Gate::Never => false,
             };
             if slot {
                 self.work(PACKET_SPI_US);
@@ -216,4 +219,97 @@ fn a_prefix_read_of_1029_costs_a_tenth_of_a_whole_one() {
     // 4 bytes and the headers against 1444: about 70 µs against 790 at 16 MHz (emu's 0142: 815 µs
     // of each 1250 µs packet period on the SPI, unkeyed).
     assert_eq!((DUC_DISCARD_US, DATAGRAM_SPI_US), (68, 788));
+}
+
+/// DDC0 first (B10.7 "DDC0 beside a DUC stream" item 2; 0142; net.rs read_hp_drained): DDC0
+/// produces a packet every `period_us`, its ring holds about 8 (ddc::RING_SAMPLES); a check empties
+/// 1027 and reads at most one 1029 datagram, none while a DDC0 packet waits; the slot follows every
+/// check that leaves a packet waiting, then a check, then the rest of the pass.
+struct First {
+    t: u64,
+    duc: Socket,
+    hp: Socket,
+    duc_us: u64,
+    other_us: u64,
+    period_us: u64,
+    sent: u64,
+    ring_lost: u64,
+    hp_wait_max: u64,
+}
+
+impl First {
+    fn backlog(&self) -> u64 {
+        (self.t / self.period_us).saturating_sub(self.sent + self.ring_lost)
+    }
+    fn work(&mut self, us: u64) {
+        self.t += us;
+        self.duc.arrive(self.t);
+        self.hp.arrive(self.t);
+        let room = (g7250_radio::ddc::RING_SAMPLES / SAMPLES) as u64;
+        let b = self.backlog();
+        if b > room {
+            self.ring_lost += b - room;
+        }
+    }
+    fn read_1027(&mut self) {
+        self.work(CHECK_US);
+        let mut n = 0;
+        while !self.hp.held.is_empty() && n < 2 {
+            self.hp_wait_max = self.hp_wait_max.max(self.t + HP_READ_US - self.hp.held[0]);
+            self.work(HP_READ_US);
+            self.hp.held.remove(0);
+            n += 1;
+        }
+    }
+    fn check(&mut self) {
+        self.read_1027();
+        if self.backlog() == 0 {
+            self.work(CHECK_US);
+            if !self.duc.held.is_empty() {
+                self.work(self.duc_us);
+                self.duc.held.remove(0);
+                self.read_1027();
+            }
+        }
+    }
+    fn run(&mut self, until: u64) {
+        while self.t < until {
+            self.check();
+            if self.backlog() > 0 {
+                self.work(PACKET_SPI_US);
+                self.sent += 1;
+            }
+            self.check();
+            self.work(self.other_us);
+        }
+    }
+}
+
+#[test]
+fn ddc0_first_at_192_ksps_beside_a_duc_stream_loses_no_ddc0_and_no_high_priority_packet_t_b10_56_t_b5_25() {
+    // DDC0 at 192 kS/s (a packet every 1240 µs), a DUC stream at 192 kS/s, High Priority packets
+    // 10 ms apart and in back-to-back pairs (T-B5-25), at many phases; whole 1029 reads (armed)
+    // and header-only reads (not armed, 0142 item 3). DUC packets may be lost (item 2).
+    for duc_us in [DATAGRAM_SPI_US, DUC_DISCARD_US] {
+        for ph in (0..1250).step_by(31) {
+            let pairs: Vec<u64> = (0..30).flat_map(|k| [ph + k * 10_000, ph + k * 10_000 + 1]).collect();
+            for hp in [every(10_000, 30)(ph), pairs] {
+                let mut l = First { t: 0, duc: Socket::new(every(1250, 240)((ph * 7) % 1250)), hp: Socket::new(hp), duc_us, other_us: 200, period_us: 1240, sent: 0, ring_lost: 0, hp_wait_max: 0 };
+                l.run(300_000);
+                assert_eq!((l.hp.dropped, l.ring_lost), (0, 0), "duc_us {duc_us} phase {ph}");
+                assert!(l.hp_wait_max < READ_BOUND_US, "a 1027 packet out within 2 ms: {}", l.hp_wait_max);
+            }
+        }
+    }
+}
+
+#[test]
+fn keyed_beside_a_duc_stream_with_ddc0_paused_1029_and_1027_lose_nothing_t_b5_25_t_b10_55() {
+    // Keyed, ddc0_keyed_max below the rate: no slot (the keyed pause), 1029 first; DUC at
+    // 192 kS/s with High Priority packets 10 ms apart and in pairs: nothing lost on either.
+    let (duc, hp, _) = runs(every(1250, 64), every(10_000, 8), phases(1250, 13), Gate::Never, 200, DATAGRAM_SPI_US);
+    assert_eq!((duc, hp), (0, 0));
+    let pairs = |p: u64| (0..8).flat_map(|k| [p + k * 10_000, p + k * 10_000 + 1]).collect::<Vec<_>>();
+    let (duc, hp, _) = runs(every(1250, 64), pairs, phases(1250, 13), Gate::Never, 200, DATAGRAM_SPI_US);
+    assert_eq!((duc, hp), (0, 0));
 }

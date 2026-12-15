@@ -221,16 +221,30 @@ fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u
     read_hp_drained(chip, p2, rx, hp_rx, steps).0
 }
 
-/// [`read_hp`], and whether it ended on a check that found 1029 empty (not on its two-datagram
-/// cap or an error): 1027 was checked right before that check, so both sockets were just found
-/// empty, whatever the check read before. The DDC0 slot runs only after such a check (0054
-/// item 2, 0141 item 2; ddc::DDC0_PER_SLOT). A check that read DUC I&Q and then found 1029 empty
-/// leaves the slot the same stretch as one that read nothing: under a DUC I&Q stream the latter
-/// hardly ever comes, and DDC0 starved (emu's 0142 runs, ek45 on 8f62d9e2: 895 of about 5800
-/// packets at 48 kS/s).
+/// [`read_hp`], and whether the DDC0 slot may follow it (B10.7 "DDC0 beside a DUC stream";
+/// 0142):
+/// - Keyed beside a DUC stream (1029 first, 0141's figures): only when it ended on a check that
+///   found 1029 empty (not on its two-datagram cap or an error); 1027 was checked right before
+///   that check, so both sockets were just found empty, whatever the check read before (0054
+///   item 2, 0141 item 2; ddc::DDC0_PER_SLOT). A check that read DUC I&Q and then found 1029
+///   empty leaves the slot the same stretch as one that read nothing (emu's 0142 runs, ek45 on
+///   8f62d9e2: with "read nothing" DDC0 starved, 895 of about 5800 packets at 48 kS/s).
+/// - DDC0 first (P2::ddc0_first: DDC0 runs, not keyed beside a DUC stream; item 2): always. 1029
+///   is read as the budget allows: one datagram per check at most, none while a DDC0 packet's
+///   worth waits, so 1027 is checked again after at most one datagram and the slot follows (a
+///   1027 packet waits at most a 1029 read or the slot and its own read; T-B5-25 with packets
+///   10 ms apart). A DUC packet the CH394 then drops is no fault (gap_1029 only).
 fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> (bool, bool) {
+    let first = p2.ddc0_first();
     let mut any = read_1027(chip, p2, rx, hp_rx, steps);
-    for _ in 0..HP_DUC_PER_PASS {
+    let duc_max = if !first {
+        HP_DUC_PER_PASS
+    } else if p2.ddc0_backlog() {
+        0
+    } else {
+        1
+    };
+    for _ in 0..duc_max {
         // Keyed: the 1 ms status packet first, as before every entry of the pass (B9.4).
         p2.status_keyed(chip);
         let t = Instant::now();
@@ -248,7 +262,7 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
         any = true;
         any |= read_1027(chip, p2, rx, hp_rx, steps);
     }
-    (any, false)
+    (any, first)
 }
 
 /// The bytes of a 1029 datagram read over SPI: while TX is not armed (P2::duc_header_only) the
@@ -1729,6 +1743,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // datagram of the entry before (0054, 0141; ddc::READ_START_US).
                     if sock == crate::p2::S1027 {
                         handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                        continue;
+                    }
+                    // DDC0 first (0142 item 2): 1029 only through read_hp, one datagram per check
+                    // at most and none while a DDC0 packet's worth waits.
+                    if sock == crate::p2::S1029 && p2.ddc0_first() {
                         continue;
                     }
                     for _ in 0..per_pass {
