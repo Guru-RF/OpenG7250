@@ -93,6 +93,21 @@ fn p2_notes(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem
     if n & note::ENCODING_MATCH != 0 {
         server.log.push(now, format_args!("frequency encoding mismatch ended (General byte 37 bit 3 matches)"));
     }
+    // A2.4: the takeover entry, at most one per second per pair, in the log READ_LOG reads, the
+    // same text as the console line (ek35 on 7b918c61, T-A2-09).
+    for (old, new, skipped) in p2.take_takeover_entries() {
+        server.log.push(
+            now,
+            format_args!(
+                "p2: takeover: session of {}:{} taken over by {}:{} ({} more takeovers of this pair since the last entry)",
+                ip_str(old.0).as_str(),
+                old.1,
+                ip_str(new.0).as_str(),
+                new.1,
+                skipped
+            ),
+        );
+    }
 }
 
 /// A failed flash operation (error flag, or not done within 2 x t_erase_max) raises

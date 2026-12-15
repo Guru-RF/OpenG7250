@@ -164,6 +164,10 @@ pub struct P2 {
     /// A1.3's conflict in this session: the first General byte of the port field that asked for
     /// the management port, logged once per session ([`note::PORT_CONFLICT`]).
     port_conflict: Option<u8>,
+    /// The takeover entries of A2.4 for net.rs to write to the log READ_LOG reads (A1.7; at most
+    /// one per second per pair: (old owner, new owner, takeovers of this pair not logged since its
+    /// last entry); ek35 on 7b918c61, T-A2-09: they went to the console only).
+    takeover_entries: heapless::Vec<(Addr, Addr, u32), 4>,
 }
 
 /// The log entries P2 hands to net.rs (A1.7): a non-default port not honoured (B2.3), a
@@ -234,6 +238,7 @@ impl P2 {
             addr_of_mut!((*p).phase_mismatch).write(false);
             addr_of_mut!((*p).notes).write(0);
             addr_of_mut!((*p).port_conflict).write(None);
+            addr_of_mut!((*p).takeover_entries).write(heapless::Vec::new());
             addr_of_mut!((*p).hp_gap).write(g7250_radio::session::GapMeter::new());
         }
     }
@@ -242,7 +247,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -778,7 +783,14 @@ impl P2 {
                 new.1,
                 skipped
             );
+            // And the same entry in the log READ_LOG reads (A2.4; A1.7), written by net.rs.
+            let _ = self.takeover_entries.push((old, new, skipped));
         }
+    }
+
+    /// The takeover entries waiting for the log (A2.4), oldest first.
+    pub fn take_takeover_entries(&mut self) -> heapless::Vec<(Addr, Addr, u32), 4> {
+        core::mem::take(&mut self.takeover_entries)
     }
 
     /// `STREAM_STATUS` now (Table B8-3, with its reason order).

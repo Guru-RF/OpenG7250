@@ -2617,3 +2617,18 @@ fn every_set_ip_store_write_starts_its_60_s_at_its_end_rounded_up_b3_9_0121_emu_
     assert_eq!(net.matches("set_ip_writes.wrote(").count(), 2, "the write at the Set IP and the deferred write");
     assert_eq!(net.matches("set_ip_writes.wrote(netcfg::write_end_ms(Instant::now().as_micros()));").count(), 2);
 }
+
+/// The takeover entry of A2.4 (at most one per second per pair) goes to the log READ_LOG reads,
+/// not only to the console (A1.7; ek35 on 7b918c61, T-A2-09: console only). The board is not
+/// host-tested, so the text is checked here.
+#[test]
+fn the_takeover_entry_goes_to_the_read_log_log_as_well_as_the_console_a2_4_t_a2_09_emu_ek35() {
+    let p2 = board_code("app/src/p2.rs");
+    let log = fn_body(&p2, "fnlog_takeover(&mutself,new:Addr,now:u64){");
+    assert!(log.contains("println!(") && log.contains("self.takeover_entries.push((old,new,skipped));"), "console and the entry queue");
+    let net = board_code("app/src/net.rs");
+    let notes = fn_body(&net, "fnp2_notes(p2:&mutcrate::p2::P2,server:&mutServer<g7250_board::logmem::Mem>){");
+    assert!(notes.contains("for(old,new,skipped)inp2.take_takeover_entries(){server.log.push("), "net.rs writes each to the log");
+    assert!(notes.contains("takenoverby"));
+    assert!(net.contains("p2_notes(p2,server);"), "every pass");
+}
