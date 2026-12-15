@@ -33,6 +33,8 @@ use g7250_radio::mgmt::{Ctx, Server};
 /// VERIFIED), but about 17 MHz seen on the board link (MEDIUM) is the safe bound until the link
 /// is measured (P-NET-1). SPI6 kernel clock is PCLK4 = 64 MHz here; 64 / 4 = 16 MHz.
 const SPI_HZ: u32 = 16_000_000;
+// The DDC0 slot's budget (ddc::DDC0_PER_SLOT, PACKET_SPI_US) assumes SPI6 at least this fast.
+const _: () = assert!(SPI_HZ as u64 >= g7250_radio::ddc::SPI_HZ);
 const SOCK_DISCOVERY: u8 = 0;
 /// An effect that acts after the reply (A1.6, A1.9), without the store payloads of
 /// [`g7250_radio::mgmt::Effect`]: a few bytes, where an effect is 1 KB, so that the net task's
@@ -216,6 +218,17 @@ fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u
         any = true;
     }
     any
+}
+
+/// One DUC I&Q datagram from 1029, right after a DDC0 slot (p2 tick; ddc::DDC0_PER_SLOT): so
+/// 1029 is read at least every 2 ms whatever DDC0 sends (0141), as P2_PASS reads it. True if
+/// one was read.
+fn read_duc(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
+    let t = Instant::now();
+    let Ok(Some(d)) = chip.udp_recv(crate::p2::S1029, rx) else { return false };
+    p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], Instant::now().as_millis());
+    step(steps, 5, t);
+    true
 }
 
 /// The most datagrams read from the High Priority socket per check: what its 4 KiB holds (two
@@ -1353,6 +1366,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         chip_reset_link_down(p2, &mut last_link);
         p2.tick(&mut chip, Instant::now().as_millis());
         step(&mut steps, 0, t);
+        // The tick's DDC0 slot (one packet at most), then 1029 and 1027 (0141, 0054).
+        read_duc(&mut chip, p2, &mut rx, &mut steps);
         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
         // A late unasked record: the rest one part at a time, 1027 read between (0059; 0054).
         while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
@@ -1683,6 +1698,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 chip_reset_link_down(p2, &mut last_link);
                 p2.tick(&mut chip, Instant::now().as_millis());
                 step(&mut steps, 0, t);
+                // As at the pass's top: the DDC0 slot, then 1029 and 1027 (0141, 0054).
+                handled |= read_duc(&mut chip, p2, &mut rx, &mut steps);
                 handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
@@ -1799,6 +1816,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // Keyed: the 1 ms status packet's due time if sooner, as in the sleep below
                         // (B9.4).
                         let due = p2.status_due_us().map_or(due, |t| due.min(embassy_time::Instant::from_micros(t)));
+                        // A DDC0 packet's worth waits: the next pass at once (ddc::Ddc0::backlog).
+                        let due = if p2.ddc0_backlog() { embassy_time::Instant::now() } else { due };
                         // No datagram's SEND waits over the sleep with its data still going in
                         // and the chip select low (fw-m2's D1 on 7055069e).
                         let _ = chip.complete();
@@ -2196,6 +2215,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // (B9.4; T-B9-01; emu on 736638d5 keyed, ek23 on b95e09d2 unkeyed).
                     let wake = embassy_time::Instant::from_millis(due);
                     let wake = p2.status_due_us().map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
+                    // A DDC0 packet's worth waits (the slot's cap held it back): no sleep, the
+                    // next pass at once, after socket 7 above (ddc::Ddc0::backlog).
+                    let wake = if p2.ddc0_backlog() { Instant::now() } else { wake };
                     crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                     // As before the sleep above (fw-m2's D1).
                     let _ = chip.complete();

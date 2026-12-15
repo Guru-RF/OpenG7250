@@ -2617,3 +2617,28 @@ fn every_set_ip_store_write_starts_its_60_s_at_its_end_rounded_up_b3_9_0121_emu_
     assert_eq!(net.matches("set_ip_writes.wrote(").count(), 2, "the write at the Set IP and the deferred write");
     assert_eq!(net.matches("set_ip_writes.wrote(netcfg::write_end_ms(Instant::now().as_micros()));").count(), 2);
 }
+
+/// The DDC0 slot's read bounds (0054, 0141; ddc::DDC0_PER_SLOT): P2::tick's DDC0 pass sends one
+/// packet at most, and right after every p2.tick net.rs reads one 1029 datagram (read_duc) and
+/// then checks 1027 (read_hp); the loop does not sleep while a DDC0 packet's worth waits. The
+/// board loop is not host-tested, so its order is checked here as text.
+#[test]
+fn every_ddc0_slot_is_one_packet_followed_by_a_1029_read_and_a_1027_check_0054_0141() {
+    let p2 = std::fs::read_to_string(firmware_root().join("board/app/src/p2.rs")).unwrap();
+    assert_eq!(p2.matches("self.ddc0.pass_max(&mut board, &crate::rx::RING, &cal, want, rf_safe, g7250_radio::ddc::DDC0_PER_SLOT, |p| {").count(), 1, "p2's one DDC0 pass, capped");
+    assert_eq!(p2.matches("self.ddc0.pass(").count(), 0, "no uncapped DDC0 pass on the board");
+    let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
+    let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+    let mut ticks = 0;
+    for (i, l) in lines.iter().enumerate() {
+        if l.starts_with("p2.tick(") {
+            ticks += 1;
+            let after = &lines[i + 1..i + 4];
+            assert_eq!(after[0], "step(&mut steps, 0, t);");
+            assert!(after[1].contains("read_duc(&mut chip, p2, &mut rx, &mut steps);"), "net.rs: p2.tick without the 1029 read after it: {after:?}");
+            assert!(after[2].contains("read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);"), "net.rs: the 1029 read without the 1027 check after it: {after:?}");
+        }
+    }
+    assert_eq!(ticks, 2);
+    assert_eq!(net.matches("if p2.ddc0_backlog() {").count(), 2, "both sleeps end at once while a DDC0 packet waits");
+}

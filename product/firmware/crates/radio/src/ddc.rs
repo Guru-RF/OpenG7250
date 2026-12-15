@@ -53,6 +53,29 @@ pub const CHIP_ACCESS_US: u64 = 10;
 /// pass stalled the executor up to the watchdog (emu's R1 on ba4165fa, openg7250 13 Dec). Not
 /// shorter than udp_send's wait for SEND_OK (`send_wait_polls`, 100 reads).
 pub const CHIP_POLL_LIMIT: u32 = (TICK_MS * 1000 / CHIP_ACCESS_US) as u32;
+
+/// The SPI6 clock this budget assumes, Hz (board net.rs SPI_HZ, which checks that it is not
+/// slower).
+pub const SPI_HZ: u64 = 16_000_000;
+/// One DDC0 packet's SPI time, µs: its bytes with the 3-byte frame header, and the register
+/// accesses of one send (TX_FSR, TX_WR read and write, Sn_CR write and read, Sn_IR read and
+/// clear), CHIP_ACCESS_US each.
+pub const PACKET_SPI_US: u64 = ((LEN as u64 + 3) * 8 * 1_000_000).div_ceil(SPI_HZ) + 7 * CHIP_ACCESS_US;
+/// One received P2 datagram's SPI time, µs: the most the net loop reads of one (session::RX_BUF)
+/// with its 8-byte header and the 3-byte frame header, and the register accesses of a read
+/// (Sn_RX_RSR twice, Sn_RX_RD read and write, RECV, Sn_CR read).
+pub const DATAGRAM_SPI_US: u64 = ((crate::session::RX_BUF as u64 + 8 + 3) * 8 * 1_000_000).div_ceil(SPI_HZ) + 6 * CHIP_ACCESS_US;
+/// The read bound of ports 1027 (0054) and 1029 (0141), µs: each read at least every 2 ms.
+pub const READ_BOUND_US: u64 = 2000;
+/// DDC0 packets one DDC0 slot sends ([`Ddc0::pass_max`]): one, as every other entry between two
+/// reads of 1027 takes one datagram (session::P2_PASS; 0054). The net loop has a DDC0 slot in
+/// each tick, and reads 1029 right after it (0141), then 1027; so between two reads of 1027 a
+/// slot puts one packet and one 1029 datagram, and between two reads of 1029 at most one
+/// packet and one other datagram. At a load the SPI cannot carry (DDC0 and DUC I&Q at 192 kS/s
+/// together), the ring fills and DDC0 gives way, counted (rx_lost, byte 30 bit [0]); the read
+/// bounds hold.
+pub const DDC0_PER_SLOT: usize = 1;
+const _: () = assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + DATAGRAM_SPI_US < READ_BOUND_US);
 /// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
 /// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs; the
 /// packet the loss falls in is dropped, the sequence number skips the packets the loss would
@@ -454,6 +477,29 @@ impl Ddc0 {
         cal: &g7250_safety::rx_frame::RxCal,
         want: Option<Setup>,
         rf_safe: bool,
+        send: impl FnMut(&[u8; LEN]) -> bool,
+    ) -> bool {
+        // SAFETY: as for this function.
+        unsafe { self.pass_max(board, ring, cal, want, rf_safe, usize::MAX, send) }
+    }
+
+    /// [`Ddc0::pass`], streaming at most `max_packets` packets: the samples past them stay in the
+    /// ring, in order, for the next call ([`Ring::take_with_gaps_max`]), so a call costs the SPI
+    /// at most `max_packets` packet writes whatever the ring holds (0054, 0141: 1027 and 1029
+    /// keep their read bounds; [`DDC0_PER_SLOT`]). What the cap holds back is no loss; it becomes
+    /// one only if the ring then fills (counted as any ring overflow: rx_lost, byte 30 bit [0]).
+    ///
+    /// # Safety
+    /// As for [`Ddc0::pass`].
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn pass_max<const N: usize>(
+        &mut self,
+        board: &mut impl RxBoard,
+        ring: &Ring<N>,
+        cal: &g7250_safety::rx_frame::RxCal,
+        want: Option<Setup>,
+        rf_safe: bool,
+        max_packets: usize,
         mut send: impl FnMut(&[u8; LEN]) -> bool,
     ) -> bool {
         let mut lost = false;
@@ -520,10 +566,12 @@ impl Ddc0 {
                     self.reader_was_off(fresh);
                     board.reader_start(samples_per_drdy(i));
                 }
-                // The samples in order, with each loss where it fell (B11.7).
+                // The samples in order, with each loss where it fell (B11.7), at most what fills
+                // `max_packets` packets with the partial one.
+                let max = max_packets.saturating_mul(SAMPLES).saturating_sub(self.packer.n).saturating_mul(SAMPLE_BYTES);
                 // SAFETY: as above.
                 unsafe {
-                    ring.take_with_gaps(|piece| match piece {
+                    ring.take_with_gaps_max(max, |piece| match piece {
                         Piece::Bytes(s) => self.samples(cal, s, |p| {
                             if !send(p) {
                                 lost = true;
@@ -545,6 +593,13 @@ impl Ddc0 {
         }
         self.overrun |= lost;
         lost
+    }
+
+    /// A full packet waits: the ring and the partial packet hold at least one packet's samples
+    /// (the net loop then makes another pass at once instead of sleeping, so the cap of
+    /// [`Ddc0::pass_max`] holds the SPI back, not the stream).
+    pub fn backlog<const N: usize>(&self, ring: &Ring<N>) -> bool {
+        self.packer.n + ring.len() / SAMPLE_BYTES >= SAMPLES
     }
 
     /// Byte 30 bit [0] of the next status packet (B11.7): DDC0 data lost since the last one,
@@ -1140,7 +1195,19 @@ impl<const N: usize> Ring<N> {
     ///
     /// # Safety
     /// As for `take`.
-    pub unsafe fn take_with_gaps(&self, mut f: impl FnMut(Piece<'_>)) {
+    pub unsafe fn take_with_gaps(&self, f: impl FnMut(Piece<'_>)) {
+        // SAFETY: as for this function.
+        unsafe { self.take_with_gaps_max(usize::MAX, f) }
+    }
+
+    /// [`Ring::take_with_gaps`], but at most `max` bytes (rounded down to whole samples) of what
+    /// waits: the rest, and a loss at or after the end of what is taken, wait for the next take,
+    /// in order. A loss whose place is not kept (the full queue, see [`GAPS`]) still drops
+    /// everything up to the head, as in `take_with_gaps`.
+    ///
+    /// # Safety
+    /// As for `take`.
+    pub unsafe fn take_with_gaps_max(&self, max: usize, mut f: impl FnMut(Piece<'_>)) {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let tail = self.tail.load(Relaxed);
         // The head, then the overflow flag. Flag clear: any overflow is after the swap, so at or
@@ -1172,6 +1239,8 @@ impl<const N: usize> Ring<N> {
             f(Piece::Lost(lost.min(u32::MAX as usize) as u32));
             return;
         }
+        // At most `max` bytes: what lies past them waits, as a loss at the end does.
+        let n = n.min(max - max % SAMPLE_BYTES);
         // SAFETY: [tail, tail + n) was written before the producer's Release store of head.
         let buf = unsafe { &*self.buf.get() };
         let bytes = |from: usize, to: usize, f: &mut dyn FnMut(Piece<'_>)| {
@@ -2448,6 +2517,105 @@ mod tests {
         want.push(Got::Lost(16));
         want.extend(samples_from(24, 8));
         assert_eq!(v, want);
+    }
+
+    #[test]
+    fn a_capped_take_hands_over_at_most_its_bytes_and_the_rest_with_its_losses_waits_in_order() {
+        // Ring::take_with_gaps_max (ddc::DDC0_PER_SLOT; 0054, 0141): what lies past the cap, a
+        // loss at the cap included, comes at the next take, in stream order.
+        let r = Ring::<{ 64 * SAMPLE_BYTES }>::new();
+        assert!(unsafe { r.push(&numbered(0, 8)) });
+        unsafe { r.push_lost(16) };
+        assert!(unsafe { r.push(&numbered(24, 8)) });
+        let mut v = std::vec::Vec::new();
+        // A cap that is not whole samples is rounded down.
+        unsafe { r.take_with_gaps_max(4 * SAMPLE_BYTES + 2, |p| got_of(p, &mut v)) };
+        assert_eq!(v, samples_from(0, 4));
+        v.clear();
+        // Up to the loss: the loss at the end of what is taken waits.
+        unsafe { r.take_with_gaps_max(4 * SAMPLE_BYTES, |p| got_of(p, &mut v)) };
+        assert_eq!(v, samples_from(4, 4));
+        v.clear();
+        unsafe { r.take_with_gaps_max(5 * SAMPLE_BYTES, |p| got_of(p, &mut v)) };
+        let mut want = std::vec![Got::Lost(16)];
+        want.extend(samples_from(24, 5));
+        assert_eq!(v, want);
+        v.clear();
+        unsafe { r.take_with_gaps_max(0, |p| got_of(p, &mut v)) };
+        assert!(v.is_empty(), "a cap of nothing takes nothing");
+        unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+        assert_eq!(v, samples_from(29, 3));
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn a_ddc0_slot_sends_at_most_its_cap_and_the_rest_goes_at_the_next_with_no_gap_and_no_loss() {
+        // ddc::DDC0_PER_SLOT (0054, 0141): a slot puts at most one packet on the SPI whatever
+        // the ring holds (spec on fw-m4's keyed budget: a pass after a full ring sent up to 8.6
+        // packets, about 6.6 ms, past the 2 ms read bounds of 1027 and 1029). What the cap holds
+        // back goes at the next slots, numbered on without a gap, no loss counted, and backlog
+        // says when a packet's worth waits.
+        assert_eq!(DDC0_PER_SLOT, 1);
+        let ring: Ring<{ 4 * SAMPLES * SAMPLE_BYTES }> = Ring::new();
+        let c = cal(0);
+        let w = Setup { ksps: 192, word: 7 };
+        let mut d = Ddc0::new();
+        let mut b = LaxBoard::default();
+        let mut sent: std::vec::Vec<(u32, i32)> = std::vec::Vec::new();
+        let mut slot = |d: &mut Ddc0, sent: &mut std::vec::Vec<(u32, i32)>| unsafe {
+            d.pass_max(&mut b, &ring, &c, Some(w), true, DDC0_PER_SLOT, |p| {
+                sent.push((u32::from_be_bytes([p[0], p[1], p[2], p[3]]), s24(&p[16..19])));
+                true
+            })
+        };
+        assert!(!slot(&mut d, &mut sent), "the frame written, the reader on");
+        assert!(sent.is_empty());
+        // Three packets and a half wait, pushed 4 samples a DRDY.
+        let all = (3 * SAMPLES + SAMPLES / 2) as u32;
+        for k in (0..all).step_by(4) {
+            assert!(unsafe { ring.push(&numbered(k, 4.min(all - k))) });
+        }
+        let mut backlog = std::vec::Vec::new();
+        for _ in 0..4 {
+            assert!(!slot(&mut d, &mut sent), "no loss");
+            backlog.push(d.backlog(&ring));
+        }
+        let s = SAMPLES as i32;
+        assert_eq!(sent, std::vec![(0, 0), (1, s), (2, 2 * s)], "one a slot, numbered on, samples contiguous");
+        assert_eq!(backlog, std::vec![true, true, false, false], "half a packet is no backlog");
+        // The other half arrives: a packet's worth waits again, and goes at the next slot.
+        let rest = all + (SAMPLES / 2) as u32;
+        for k in (all..rest).step_by(4) {
+            assert!(unsafe { ring.push(&numbered(k, 4.min(rest - k))) });
+        }
+        assert!(d.backlog(&ring));
+        assert!(!slot(&mut d, &mut sent));
+        assert_eq!(sent.last(), Some(&(3, 3 * s)));
+        assert!(!d.backlog(&ring));
+        assert_eq!((d.rx_lost(), d.take_overrun(), ring.dropped()), (0, false, 0), "a cap is no loss");
+        // The uncapped pass sends everything at once, as before.
+        let mut e = Ddc0::new();
+        let mut n = 0;
+        let mut b2 = LaxBoard::default();
+        let _ = unsafe { e.pass(&mut b2, &ring, &c, Some(w), true, |_| true) };
+        for k in (0..all).step_by(4) {
+            assert!(unsafe { ring.push(&numbered(k, 4.min(all - k))) });
+        }
+        let _ = unsafe { e.pass(&mut b2, &ring, &c, Some(w), true, |_| {
+            n += 1;
+            true
+        }) };
+        assert_eq!(n, 3);
+    }
+
+    #[test]
+    fn a_ddc0_slot_and_one_1029_read_stay_inside_the_2_ms_read_bound_at_16_mhz_0054_0141() {
+        // 1447 bytes at 16 MHz is 724 us, with 7 register accesses 794 us; a 1029 read of 1455
+        // bytes 728 us, with 6 accesses 788 us: together 1582 us, under 2000.
+        assert_eq!((PACKET_SPI_US, DATAGRAM_SPI_US), (794, 788));
+        const { assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + DATAGRAM_SPI_US < READ_BOUND_US) };
+        // Two packets in one slot would not leave room for the 1029 read after it.
+        const { assert!(2 * PACKET_SPI_US + DATAGRAM_SPI_US > READ_BOUND_US) };
     }
 
     /// A ring with room for every loss test below, numbered samples and losses on it.

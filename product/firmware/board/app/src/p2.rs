@@ -1169,6 +1169,12 @@ impl P2 {
     /// samples of the old frame are dropped. While streaming, the samples the reader put in the
     /// ring go out in packets to the owner from port 1035 (B6.1); a packet the CH394 does not
     /// take, or samples the full ring dropped, set High Priority status byte 30 bit [0] (B11.7).
+    /// A DDC0 packet's worth waits for the next slot (ddc::Ddc0::backlog): the net loop then
+    /// makes its next pass at once instead of sleeping.
+    pub fn ddc0_backlog(&self) -> bool {
+        self.rx_cal.is_some() && self.ddc0.backlog(&crate::rx::RING)
+    }
+
     fn ddc0_pass(&mut self, chip: &mut Chip) {
         let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
         let Some(cal) = self.rx_cal else { return };
@@ -1182,7 +1188,9 @@ impl P2 {
         // The loss result stays in Ddc0 for the next status packet (Ddc0::take_overrun).
         // SAFETY: the tick is the ring's only consumer.
         let _ = unsafe {
-            self.ddc0.pass(&mut board, &crate::rx::RING, &cal, want, rf_safe, |p| {
+            // One packet at most (ddc::DDC0_PER_SLOT): the net loop reads 1029 and 1027 right
+            // after the tick (0141, 0054); what waits goes at the next slot.
+            self.ddc0.pass_max(&mut board, &crate::rx::RING, &cal, want, rf_safe, g7250_radio::ddc::DDC0_PER_SLOT, |p| {
                 // The packet's data goes to the chip by DMA while the next one is packed; its
                 // SEND follows at the next access to the chip (Ch394::udp_send_deferred).
                 // Err(SendTimeout) reports an earlier packet's TIMEOUT, counted through
