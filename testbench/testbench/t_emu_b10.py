@@ -119,7 +119,12 @@ def t_b10_e02(ctx: Ctx):
                 rep = read_all(ctx)
                 net = netlog_entries(ctx) if logged else []
                 d, src = release_after_last_hp(rep, net)
-                ctx.check(f"{label}: SEND released {kt} to {kt + 10} ms after the last High Priority packet ({src})",
+                from .t_reset_rf import rf_off_guard_us
+                g = rf_off_guard_us(ctx) / 1000  # openg7250, 15 Dec (ek36): 532.996 and 132.437 ms, the guard late
+                if d is not None:
+                    d -= g
+                ctx.check(f"{label}: the unkey (RF off: key.log's release" + (f" less t_rf_off {g:g} ms" if g else "")
+                          + f") {kt} to {kt + 10} ms after the last High Priority packet ({src})",
                           d is not None and kt <= d <= kt + 10, f"{d} ms")
                 ctx.eq(f"{label}: unkeyed (TX_STATE bit 0)", keyed(h), 0)
                 ctx.eq(f"{label}: the arm kept (TX_ARM_STATE 1)", (read(h, TX_ARM_STATE) or 0) & 0xF, 1)

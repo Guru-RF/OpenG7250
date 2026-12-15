@@ -143,7 +143,8 @@ class GuardOffRfGone(unittest.TestCase):
     def test_rows_use_it(self):
         import inspect
         from testbench import t_b10_more, t_m3_caps
-        for fn in (t_b10_more.t_b10_16, t_b10_more.t_b10_40, t_m3_caps.t_a3_13):
+        from testbench import t_emu_b10
+        for fn in (t_b10_more.t_b10_16, t_b10_more.t_b10_40, t_m3_caps.t_a3_13, t_emu_b10.t_b10_e02):
             self.assertIn("rf_off_guard_us(ctx)", inspect.getsource(fn), fn.__name__)
 
 
