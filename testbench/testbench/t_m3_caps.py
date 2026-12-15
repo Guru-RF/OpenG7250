@@ -515,6 +515,71 @@ def tune_order(ctx, label: str, ev: list, want_mw: float | None = None):
                   f"{ev[tp]['value']} mW")
 
 
+IQ_PERIOD_US = 1250  # one DUC I&Q packet (240 samples) at 192 ksps
+
+
+class InjectedFeed:
+    """The owner's DUC0 I&Q (port 1029) placed in emulated time with net.inject, at 192 ksps (a packet every 1250 us),
+    for as long as the block runs (openg7250, 15 Dec, ek35: a host-paced feed reached a slower emulator in bursts, half
+    the datagrams dropped for a full receive buffer and the gaps starved the FIFO, DUC0 underflow 58 ms after the key).
+    A thread keeps the placed stream AHEAD_US ahead of the radio's clock (hw.observe), one net.inject call per
+    CHUNK_US; the sequence numbers go on across calls. The host's own paced feed is stopped and kept off (_own_iq)."""
+    CHUNK_US, AHEAD_US, LEAD_US = 250_000, 150_000, 30_000
+
+    def __init__(self, ctx, h: Host, amp: float):
+        self.ctx, self.h, self.amp = ctx, h, amp
+        self.stop_ev, self.n, self.next_us, self.calls, self.error = threading.Event(), 0, None, 0, None
+        self.t = threading.Thread(target=self.run, daemon=True)
+
+    def now_us(self) -> int:
+        return int((self.ctx.fixture("hw.observe") or {}).get("t_us", 0))
+
+    def chunk(self, now: int):
+        """The packets from next_us (or LEAD_US from now) for CHUNK_US, placed by one net.inject call."""
+        start = now + self.LEAD_US if self.next_us is None else max(self.next_us, now + 1_000)
+        at = list(range(start - now, start - now + self.CHUNK_US, IQ_PERIOD_US))
+        pk = [packet(self.n + 1 + i, lambda k: self.amp, 240 * (self.n + i)).hex() for i in range(len(at))]
+        r = self.ctx.fixture("net.inject", host=0, from_port=self.h.port, to_port=PORT_DUCIQ, at_us=at, payloads=pk)
+        placed = (r or {}).get("t_us") or []
+        if len(placed) != len(at):
+            raise RuntimeError(f"net.inject placed {len(placed)} of {len(at)} DUC I&Q packets")
+        self.n += len(at)
+        self.next_us = placed[-1] + IQ_PERIOD_US
+        self.calls += 1
+
+    def run(self):
+        try:
+            while not self.stop_ev.is_set():
+                now = self.now_us()
+                if self.next_us is None or self.next_us - now < self.AHEAD_US:
+                    self.chunk(now)
+                self.stop_ev.wait(0.02)
+        except Exception as e:  # noqa: BLE001 (reported by __exit__ on the test's thread)
+            self.error = e
+
+    def __enter__(self):
+        self.h._own_iq = True  # the host's own quiet feed stays off: this one is the test's
+        self.h._stop_feed()
+        self.chunk(self.now_us())  # the first chunk before the caller keys
+        self.t.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop_ev.set()
+        self.t.join(5)
+        if self.error is not None and exc[0] is None:
+            from .core import RunnerFault
+            raise RunnerFault(f"the injected DUC I&Q feed: {self.error}")
+        return False
+
+
+def iq_feed(ctx, h: Host, amp: float):
+    """The test's DUC I&Q while keyed: in emulated time with net.inject where offered (InjectedFeed), else host-paced
+    (Load)."""
+    fx = ctx.endpoint.get("fixtures", [])
+    return InjectedFeed(ctx, h, amp) if "net.inject" in fx and "hw.observe" in fx else Load(h, amp)
+
+
 class Load:
     """The host's full DUC I&Q stream (192 ksps, 800 packets per second) at `amp` of full scale, on a thread of its
     own, from the owner's socket: the load of A3.10 under which the reaction times must hold."""

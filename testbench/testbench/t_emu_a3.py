@@ -589,8 +589,8 @@ def t_a3_e04(ctx: Ctx):
             # non-zero DUC I&Q for the whole keyed spell, as a PTT SSB host feeds it (fw-m3, 15 Dec, ek35: with no
             # samples commanding RF, the SWR injection's forward reading above P_rf_off was 'RF while not keyed' from
             # t_blank after the key, fault 10, A3.9a item 6; the second key then refused, arm dropped)
-            from .t_m3_caps import Load
-            feed = Load(h, FEED_AMP).__enter__()
+            from .t_m3_caps import iq_feed  # in emulated time (net.inject) on the emulator: openg7250, 15 Dec (ek35)
+            feed = iq_feed(ctx, h, FEED_AMP).__enter__()
             o.set(ptt=True)
             o.idle(0.2)
             steps.append(("keyed, SWR 1", now_us(ctx), "full"))

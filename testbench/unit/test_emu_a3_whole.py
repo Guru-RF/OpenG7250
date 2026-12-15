@@ -268,7 +268,7 @@ class T_A3_72_Caps(unittest.TestCase):
 
             def __exit__(self, *a):
                 events.append("feed off")
-        with mock.patch("testbench.t_m3_caps.Load", L):
+        with mock.patch("testbench.t_m3_caps.iq_feed", lambda c, h, amp: L(h, amp)):
             self.go([682, 341, 341, 682, 341, 341, 682])
         self.assertEqual(events, [("load", t_emu_a3.FEED_AMP), "feed on", "feed off"])
         self.assertGreater(t_emu_a3.FEED_AMP, 0)
