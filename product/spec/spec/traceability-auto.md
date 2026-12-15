@@ -142,4 +142,5 @@
 | 0138 | 0138 — A PA temperature limit T3 set at or below T1 or T2 | 1 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0139 | 0139 — Tolerance of the High Priority status period | 1 | 2 | network-interface: B9 Telemetry; network-interface: Telemetry (B9) |  |
 | 0140 | 0140 — Tolerance of the register-map push periods and the wideband frame period | 1 | 4 | network-interface: B6 Streams from the radio: RX IQ, wideband, microphone; network-interface: B9 Telemetry; network-interface: Streams (B6); network-interface: Telemetry (B9) |  |
+| 0141 | 0141 — DUC I&Q bursts the radio must take without loss | 1 | 4 | network-interface: Annex X1 — Differences from standard P2; network-interface: B10 Transmit (milestone M4); network-interface: B2 Transport; network-interface: Transmit (B10) |  |
 

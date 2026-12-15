@@ -233,6 +233,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0141 accepted by ON8ST on 2026-12-15 (proposal (a)).
+- 0141 (accepted 2026-12-15): port 1029 gets burst figures as 1027 has (0054): the radio takes two
+  DUC I&Q packets back to back with no third within 2.5 ms and any sequence at least 1 ms apart;
+  a host SHOULD send them at least 1 ms apart, at most two back to back (B10.7, Table B2-2,
+  Annex X1 D34; T-B10-54).
 - 0140 accepted by ON8ST on 2026-12-14 (proposal (a)).
 - 0140 (accepted 2026-12-14): the fast-register, snapshot and wideband frame periods get 0139's
   tolerance on the wire: a mean ± 2 % over a window and a cap per gap of 15 ms (fast registers,
