@@ -100,6 +100,58 @@ namespace Antmicro.Renode.Peripherals.SPI
             catch(Exception) { }
         }
 
+        // socket diagnostics (2026-12-15, the coordinator for fw-m4's DDC0 stall; off by default, nothing logged and no
+        // counted path changed when G7250_CH394_SOCK_DIAG is unset): G7250_CH394_SOCK_DIAG=<file>,<socket>,<from_us>,<to_us>
+        // [,<pc_us>[,<hex addr>:<bytes>]] (the last two read by the bench agent: PC samples, a write watch)
+        // gives one JSON line per event of that socket inside the window of emulated time: every image write to Sn_CR
+        // (cmd), Sn_IR (ir_clear, the bits written), TX_WR (tx_wr, at the write of its low byte, the 16-bit value); a run
+        // of image reads of Sn_CR (cr_reads: the count and the last value, closed by the socket's next logged event);
+        // an image read of Sn_IR whose value differs from the last logged one (ir_read); and each SEND the chip takes
+        // (send: TX_RD before it, TX_WR, the length). The bench agent adds the image's writes to the EXTI10 mask bit.
+        private readonly string sockDiagEnv = Environment.GetEnvironmentVariable("G7250_CH394_SOCK_DIAG");
+        private string sockDiagFile;
+        private int sockDiagSock = -1, sockDiagIr = -1, sockDiagCrReads, sockDiagCrLast;
+        private ulong sockDiagFrom, sockDiagTo;
+        private bool sockDiagParsed;
+
+        private bool SockDiagOn(int n)
+        {
+            if(!sockDiagParsed)
+            {
+                sockDiagParsed = true;
+                var w = (sockDiagEnv ?? "").Split(',');
+                if(w.Length >= 4 && int.TryParse(w[1], out var sk) && ulong.TryParse(w[2], out var f) && ulong.TryParse(w[3], out var t) && w[0].Length > 0)
+                {
+                    sockDiagFile = w[0]; sockDiagSock = sk; sockDiagFrom = f; sockDiagTo = t;
+                }
+                else if(!string.IsNullOrEmpty(sockDiagEnv))
+                    this.Log(LogLevel.Warning, "G7250_CH394_SOCK_DIAG must be <file>,<socket>,<from_us>,<to_us>[,<pc_us>[,<hex addr>:<bytes>]]: off");
+            }
+            if(sockDiagFile == null || n != sockDiagSock) return false;
+            ulong now = NowUs();
+            return now >= sockDiagFrom && now <= sockDiagTo;
+        }
+
+        private void SockDiag(int n, string ev, string rest)
+        {
+            if(!SockDiagOn(n)) return;
+            string pre = "";
+            if(ev != "cr_reads" && sockDiagCrReads > 0)
+            {
+                pre = "{\"t_us\": " + NowUs() + ", \"socket\": " + n + ", \"ev\": \"cr_reads\", \"reads\": " + sockDiagCrReads + ", \"last\": " + sockDiagCrLast + "}\n";
+                sockDiagCrReads = 0;
+            }
+            try { System.IO.File.AppendAllText(sockDiagFile, pre + "{\"t_us\": " + NowUs() + ", \"socket\": " + n + ", \"ev\": \"" + ev + "\"" + rest + "}\n"); }
+            catch(Exception) { }
+        }
+
+        private void SockDiagRead(int n, int a, int v)
+        {
+            if(!SockDiagOn(n)) return;
+            if(a == 0x01) { sockDiagCrReads++; sockDiagCrLast = v; }
+            else if(a == 0x02 && v != sockDiagIr) { sockDiagIr = v; SockDiag(n, "ir_read", ", \"v\": " + v); }
+        }
+
         private void IrqDiagRead(int a, int v)
         {
             if(string.IsNullOrEmpty(irqDiag)) return;
@@ -672,11 +724,12 @@ namespace Antmicro.Renode.Peripherals.SPI
             var r = sreg[n];
             switch(a)
             {
-                case 0x01: Command(n, v); r[0x01] = 0; return true;
-                case 0x02: r[0x02] &= (byte)~v; return true;              // Sn_IR: write 1 to clear
+                case 0x01: SockDiag(n, "cmd", ", \"v\": " + v); Command(n, v); r[0x01] = 0; return true;
+                case 0x02: SockDiag(n, "ir_clear", ", \"v\": " + v); r[0x02] &= (byte)~v; return true;   // Sn_IR: write 1 to clear
                 case 0x03: case 0x20: case 0x21: case 0x22: case 0x23: case 0x26: case 0x27: case 0x2A: case 0x2B: return false;   // read-only
                 default:
                     r[a] = v;
+                    if(a == 0x25) SockDiag(n, "tx_wr", ", \"v\": " + U16(r, 0x24));
                     if(SockWrites)
                     {
                         if(a == 0x00) LogSocketWrite(n, "mr", v);
@@ -703,7 +756,9 @@ namespace Antmicro.Renode.Peripherals.SPI
                     int used = (U16(r, 0x2A) - U16(r, 0x28)) & 0xFFFF;
                     return (byte)(a == 0x26 ? used >> 8 : used);
                 }
-                default: return r[a];
+                default:
+                    if(a == 0x01 || a == 0x02) SockDiagRead(n, a, r[a]);
+                    return r[a];
             }
         }
 
@@ -775,6 +830,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             int len = size == 0 ? 0 : (wr - rd) & 0xFFFF;
             var data = new byte[len];
             for(int i = 0; i < len; i++) data[i] = txbuf[n][((rd + i) & 0xFFFF) % size];
+            SockDiag(n, "send", ", \"tx_rd\": " + rd + ", \"tx_wr\": " + wr + ", \"len\": " + len);
             P16(r, 0x22, wr);
             r[0x02] |= 0x10;                                               // SEND_OK
             if(r[0x03] == 0x42)

@@ -1,0 +1,91 @@
+"""sock_diag_check.py (2026-12-15, the coordinator for fw-m4's DDC0 stall): G7250_CH394_SOCK_DIAG=<file>,<socket>,<from_us>,
+<to_us>, off by default. (1) net_test's UDP echo (runner self-check T-EMU-01, socket 0) with the variable over the whole
+run: the file has the image's writes of TX_WR and of SEND (0x20) to Sn_CR, a send line whose length is TX_WR minus TX_RD
+before it, and Sn_IR's SEND_OK (0x10) cleared (net_test reads neither Sn_CR nor Sn_IR); no line of
+another socket. (2) The same with a window that ends at 1 ms: no send line. (3) net_test's
+Fd (T-EMU-82, its own list: DRDY on EXTI10) with the variable, a PC sample every 1000 us and a write watch on the EXTI
+mask register: an exti10_mask line with v 1, PC samples in flash, the watch's write with bit 10.
+(4) Without the variable: no file. m1_smoke step [2zy] (Renode)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+E = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+bad = []
+
+
+def check(what, ok, detail=""):
+    print("  %s %s (%s)" % ("ok  " if ok else "FAIL", what, str(detail)[:300]))
+    if not ok:
+        bad.append(what)
+
+
+def lines(p):
+    if not os.path.exists(p):
+        return None
+    return [json.loads(l) for l in open(p) if l.strip()]
+
+
+def run_net(td, name, diag, lst="runner-selfcheck.json", tid="T-EMU-01"):
+    env = dict(os.environ)
+    env.pop("G7250_CH394_SOCK_DIAG", None)
+    if diag:
+        env["G7250_CH394_SOCK_DIAG"] = diag
+    env.update({"G7250_LANE_PORT_BASE": "20250", "G7250_LOG_RING": "0x2401E700", "G7250_NO_FIXED_PORTS": "1",
+                "G7250_TESTBENCH": os.path.join(E, "tests", "fakebench")})
+    d = json.load(open(os.path.join(E, "tests", "fakebench", lst)))
+    d["tests"] = [t for t in d["tests"] if t["id"] == tid]
+    lp = os.path.join(td, name + ".json")
+    json.dump(d, open(lp, "w"))
+    rid = "sockdiag-" + name + "-" + str(os.getpid())
+    r = subprocess.run([sys.executable, "harness/g7250emu/product_run.py", ".private/bench/net_test.elf", lp, "--run-id", rid],
+                       cwd=E, env=env, capture_output=True, text=True, timeout=900)
+    res = os.path.join(E, ".private", "product-runs", rid, "result.json")
+    st = json.load(open(res))["results"][0]["status"] if os.path.exists(res) else "no result (%s)" % r.stdout[-200:]
+    return st
+
+
+# net_test.elf: the smoke runs this step before its bench build ([6]), so build it here when missing
+if not os.path.exists(os.path.join(E, ".private", "bench", "net_test.elf")):
+    subprocess.run(["make", "-s", "-C", "firmware-tests/bench", "../../.private/bench/net_test.elf"], cwd=E, capture_output=True)
+if not os.path.exists(os.path.join(E, ".private", "bench", "net_test.elf")):
+    print("sock_diag_check: FAIL: no .private/bench/net_test.elf (make failed)")
+    sys.exit(1)
+with tempfile.TemporaryDirectory() as td:
+    f1 = os.path.join(td, "all.jsonl")
+    st = run_net(td, "all", f1 + ",0,0,1000000000000")
+    check("T-EMU-01 with the variable: pass", st == "pass", st)
+    L = lines(f1) or []
+    evs = [x["ev"] for x in L]
+    sends = [x for x in L if x["ev"] == "send"]
+    check("the image's TX_WR writes and SEND commands (0x20) are logged", "tx_wr" in evs and any(x["ev"] == "cmd" and x["v"] == 0x20 for x in L),
+          sorted(set(evs)))
+    check("a send line with its length TX_WR minus TX_RD", bool(sends) and all(x["len"] == (x["tx_wr"] - x["tx_rd"]) & 0xFFFF and x["len"] > 0 for x in sends),
+          sends[:2])
+    i = next((k for k, x in enumerate(L) if x["ev"] == "cmd" and x["v"] == 0x20), None)
+    after = L[i + 1:i + 6] if i is not None else []
+    check("after a SEND: SEND_OK (0x10) cleared in Sn_IR (net_test does not poll Sn_CR or read Sn_IR; reads are logged where an "
+          "image makes them)", any(x["ev"] == "ir_clear" and x["v"] & 0x10 for x in L), after)
+    check("only socket 0's lines", all(x.get("socket") == 0 for x in L if "socket" in x), sorted(set(x.get("socket") for x in L)))
+    f2 = os.path.join(td, "early.jsonl")
+    run_net(td, "early", f2 + ",0,0,1000")
+    check("a window that ends at 1 ms (before the first datagram): no send line", not [x for x in (lines(f2) or []) if x.get("ev") == "send"],
+          lines(f2))
+    f3 = os.path.join(td, "none.jsonl")
+    run_net(td, "none", "")
+    check("without the variable: no file", not os.path.exists(f3))
+    f4 = os.path.join(td, "fd.jsonl")
+    st = run_net(td, "fd", f4 + ",0,0,1000000000000,1000,58000080:4", "rx-signal.json", "T-EMU-82")
+    check("T-EMU-82 (net_test's Fd: DRDY on EXTI10) with the variable: pass", st == "pass", st)
+    A = lines(f4) or []
+    W = [x for x in A if x.get("ev") == "exti10_mask"]
+    check("the image's write unmasking EXTI10 logged, v 1", any(x["v"] == 1 for x in W), W[:3])
+    P = [x for x in A if x.get("ev") == "pc"]
+    check("PC samples every 1000 us of emulated time, in the image's flash", len(P) > 10 and all(0x08000000 <= int(x["pc"], 16) < 0x08100000 for x in P),
+          (len(P), P[:2]))
+    WW = [x for x in A if x.get("ev") == "watch_write"]
+    check("the write watch on the EXTI mask register: the image's write with bit 10 set, with its PC", any(int(x["v"]) & 0x400 for x in WW), WW[:2])
+print("sock_diag_check: %s" % ("ALL PASS" if not bad else "FAIL: " + "; ".join(bad)))
+sys.exit(1 if bad else 0)

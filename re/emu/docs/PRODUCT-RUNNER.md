@@ -374,6 +374,14 @@ or `power.cut` starts a new emulator):
   `build_prf3: none`) is a build with no P-RF-3 mode, given as `emulator.build_prf3: "none"` (explicit, unlike a
   folder without the line). Any other value, or a run value against the image's line, refuses the endpoint.
   run-info.json records the run's value as `build_prf3`.
+- `G7250_CH394_SOCK_DIAG=<file>,<socket>,<from_us>,<to_us>[,<pc_us>[,<hex addr>:<bytes>]]` (2026-12-15, the
+  coordinator for fw-m4's DDC0 stall; diagnostics only, off by default, never in a counted run): one JSON line per
+  event inside the window of emulated time, to the file: the image's writes to that socket's Sn_CR (`cmd`), Sn_IR
+  (`ir_clear`) and TX_WR (`tx_wr`, at its low byte), runs of Sn_CR reads (`cr_reads`: count, last value), Sn_IR reads
+  that change (`ir_read`), each SEND the chip takes (`send`: TX_RD, TX_WR, length); from the bench agent, every image
+  write to the EXTI CPU mask register 1 (`exti10_mask`: bit 10, changed), a PC sample every `pc_us` (`pc`), and every
+  image write into the watched range (`watch_write`: address, width, value, PC). tests/baseline/sock_diag_check.py
+  (m1_smoke [2zy]).
 - A row whose setup fails (2026-12-14, after the 5a33f2a7 count: a refused BUILD.txt line) frees what the setup
   opened at once (the bridge's ports, the fixture server, the agent, an emulator if one started) and is an error
   naming the cause (`runner: ...`); before, the row's bridge stayed bound and every later row of the lane waited

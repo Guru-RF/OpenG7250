@@ -1541,6 +1541,89 @@ namespace Antmicro.Renode.Peripherals.SPI
             FaultOnBoot();
             RcOnBoot();
             try { SrInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: AIRCR watch: {0}", e.Message); }
+            try { ExtiDiagInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: EXTI10 mask watch: {0}", e.Message); }
+        }
+
+        // G7250_CH394_SOCK_DIAG's EXTI10 part (2026-12-15, the coordinator for fw-m4's DDC0 stall; off by default): every
+        // image write to the EXTI CPU interrupt mask register 1 inside the window goes to the same file as
+        // {t_us, ev: "exti10_mask", v: bit 10 as written, changed}. Re-installed at every boot, as the AIRCR watch.
+        private const ulong ExtiImr1 = 0x58000080UL;
+        private readonly List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>> exHooks =
+            new List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>>();
+        private string exFile;
+        private ulong exFrom, exTo;
+        private int exLast = -1;
+
+        private void ExtiDiagInstall()
+        {
+            foreach(var t in exHooks) { try { machine.SystemBus.RemoveWatchpointHook(t.Item1, t.Item2); } catch(Exception) { } }
+            exHooks.Clear();
+            var w = (Environment.GetEnvironmentVariable("G7250_CH394_SOCK_DIAG") ?? "").Split(',');
+            if(exPcTimer != null) { exPcTimer.Enabled = false; exPcTimer = null; }
+            if(w.Length < 4 || w[0].Length == 0 || !ulong.TryParse(w[2], out exFrom) || !ulong.TryParse(w[3], out exTo)) return;
+            // optional 5th field: a PC sample every that many us of emulated time inside the window (0 or absent: none);
+            // optional 6th field <hex address>:<bytes>: every image write into that range inside the window, with value and PC
+            if(w.Length > 4 && ulong.TryParse(w[4], out var pcUs) && pcUs > 0)
+            {
+                exPcTimer = new LimitTimer(machine.ClockSource, 1000000, this, "diagpc", pcUs,
+                    direction: Direction.Ascending, enabled: true, workMode: WorkMode.Periodic, eventEnabled: true);
+                exPcTimer.LimitReached += ExtiDiagPc;
+            }
+            if(w.Length > 5)
+            {
+                var aw = w[5].Split(':');
+                if(aw.Length == 2 && ulong.TryParse(aw[0].Replace("0x", ""), System.Globalization.NumberStyles.HexNumber, null, out var wa)
+                   && int.TryParse(aw[1], out var wn) && wn > 0 && wn <= 64)
+                    foreach(var width in new[] { Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Byte, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Word,
+                                                 Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.DoubleWord })
+                        for(int o = 0; o < wn; o++)
+                        {
+                            ulong a = wa + (ulong)o;
+                            Antmicro.Renode.Peripherals.Bus.BusHookDelegate wh = (c, ad, wd, v) => ExtiDiagWatch(ad, wd, v);
+                            machine.SystemBus.AddWatchpointHook(a, width, Antmicro.Renode.Peripherals.Bus.Access.Write, wh);
+                            exHooks.Add(Tuple.Create(a, wh));
+                        }
+            }
+            exFile = w[0];
+            Antmicro.Renode.Peripherals.Bus.BusHookDelegate h = (c, ad, wd, v) => ExtiDiagWrite(v);
+            machine.SystemBus.AddWatchpointHook(ExtiImr1, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.DoubleWord,
+                                               Antmicro.Renode.Peripherals.Bus.Access.Write, h);
+            exHooks.Add(Tuple.Create(ExtiImr1, h));
+        }
+
+        private LimitTimer exPcTimer;
+
+        private void ExtiDiagLine(string body)
+        {
+            ulong now = NowUs();
+            if(exFile == null || now < exFrom || now > exTo) return;
+            try { System.IO.File.AppendAllText(exFile, "{\"t_us\": " + now + ", " + body + "}\n"); }
+            catch(Exception) { }
+        }
+
+        private void ExtiDiagPc()
+        {
+            var cpu = Core();
+            if(cpu == null) return;
+            ExtiDiagLine("\"ev\": \"pc\", \"pc\": \"0x" + ((ulong)cpu.PC).ToString("X8") + "\"");
+        }
+
+        private void ExtiDiagWatch(ulong ad, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth wd, ulong v)
+        {
+            var cpu = Core();
+            ExtiDiagLine("\"ev\": \"watch_write\", \"addr\": \"0x" + ad.ToString("X8") + "\", \"width\": \"" + wd + "\", \"v\": " + v
+                + ", \"pc\": \"0x" + (cpu == null ? 0UL : (ulong)cpu.PC).ToString("X8") + "\"");
+        }
+
+        private void ExtiDiagWrite(ulong v)
+        {
+            ulong now = NowUs();
+            int b = (int)((v >> 10) & 1);
+            bool changed = b != exLast;
+            exLast = b;
+            if(exFile == null || now < exFrom || now > exTo) return;
+            try { System.IO.File.AppendAllText(exFile, "{\"t_us\": " + now + ", \"ev\": \"exti10_mask\", \"v\": " + b + ", \"changed\": " + (changed ? "true" : "false") + "}\n"); }
+            catch(Exception) { }
         }
 
         // a reset of the MCU while the emulator keeps running (watchdog, software)

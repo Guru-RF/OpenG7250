@@ -126,6 +126,8 @@ echo "[2zw] the ADC1 conversion trace (G7250_ADC_TRACE=1: channel, result, the a
 python3 tests/baseline/adc_conv_trace_check.py >/dev/null 2>&1 && ok adc_conv_trace || bad adc_conv_trace
 echo "[2zx] a row whose setup fails frees its ports at once (the lane's pinned base free for the next row); BUILD.txt build_prf3: none accepted (no emulator)"
 python3 tests/baseline/setup_fail_check.py >/dev/null 2>&1 && ok setup_fail || bad setup_fail
+echo "[2zy] G7250_CH394_SOCK_DIAG: a socket's Sn_CR, Sn_IR and TX_WR accesses and its SENDs in a window, and the EXTI10 mask writes; off by default (Renode)"
+python3 tests/baseline/sock_diag_check.py >/dev/null 2>&1 && ok sock_diag || bad sock_diag
 echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"
