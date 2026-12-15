@@ -25,6 +25,12 @@ question: while TX is not armed, item 3 lets the firmware read each 1029 packet 
 the chip's header and the sequence number, since no key comes before an arm (B10.2) and from the
 arm on it reads in full.
 
+Addendum (2026-12-15, editorial, ON8ST's choice relayed by the openg7250 session): no emulator
+build both keyed and ran DDC0 (Annex P kept `emu-keys` and `emu-ddc0` apart). ON8ST allows one
+combined emulator-only image, built by fw-m4, never for a radio, gate-reviewed: the "emulator
+keying and DDC0 build" of Annex P. The run that sets `ddc0_keyed_max` to 48 (item 1) and the
+keyed DDC0 parts of T-B10-55 and T-B10-56 run on it.
+
 ## Context
 
 The CH394 is reached over one SPI bus. P2 runs DDC0 and DUC0 at once (full duplex), and a host

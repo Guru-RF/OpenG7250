@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P "Emulator test builds" and a new "Emulator keying and DDC0 build" (0142 addendum,
+  ON8ST's choice): one gate-reviewed emulator-only image may hold both features; the run that sets
+  `ddc0_keyed_max` to 48 and the keyed DDC0 parts of T-B10-55 and T-B10-56 run on it; record
+  `ddc0_keyed_max`, T-B10-55, T-B10-56 reworded (2026-12-15).
 - B2.3 "High Priority bursts" and B10.7 "DUC I&Q bursts" firmware notes, Table B2-2 row
   1029: item 2 (packets 1 ms apart, two in the buffer) means each packet is taken out of the socket
   within 2 ms of its arrival, the read included; neither a read started every 2 ms nor 2 ms from

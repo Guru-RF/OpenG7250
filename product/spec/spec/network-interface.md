@@ -2869,7 +2869,7 @@ Table B4-1 — Capability record, version 1.2 (0003 §3; 0020 §26; 0142)
 | 0xBD | `status_rates` | [31:16] High Priority status period when not transmitting, ms; [15:0] while transmitting, ms | 50, 1 (B9.4; 0020 §26) |
 | 0xBE | `tlm_count` | number of valid telemetry descriptors (max 8) | HIS-11 (0020 §26) |
 | 0xBF–0xCE | `tlm_desc[0..7]` | 2 registers each: [31:16] telemetry register address, [15:0] sensor update period in ms; [31:16] resolution, [15:0] hysteresis, both in the register's milli-units; a register is present when it has a descriptor | HIS-11 (0006; 0020 §26); unused entries 0 |
-| 0xCF | `ddc0_keyed_max` | highest DDC0 rate in ksps that runs while keyed beside a DUC I&Q stream; 0 none: DDC0 then pauses while keyed at every rate (B10.7 "DDC0 beside a DUC stream") | 0 until an emulator run shows DDC0 at 48 ksps beside a keyed DUC stream without loss and within the 2 ms bounds of B2.3 and B10.7, then 48; a faster bus clock raises it (P-NET-1; 0142) |
+| 0xCF | `ddc0_keyed_max` | highest DDC0 rate in ksps that runs while keyed beside a DUC I&Q stream; 0 none: DDC0 then pauses while keyed at every rate (B10.7 "DDC0 beside a DUC stream") | 0 until a run on the emulator keying and DDC0 build (Annex P) shows DDC0 at 48 ksps beside a keyed DUC stream without loss and within the 2 ms bounds of B2.3 and B10.7, then 48; a faster bus clock raises it (P-NET-1; 0142) |
 
 Notes (0003 §3):
 
@@ -4539,8 +4539,9 @@ is a fact, a drill result or a build value, no data in a set. A set holds unit i
 or an id marked "—" in a `SET_CALIBRATION` gets 48 (A1.12 item 1). P-SEN-3 and P-RF-2 ("unit or
 board") are unit values until a spec change marks them board.
 
-**Emulator test builds** (0129, 0134). Two test builds may run on the emulator only. The rules
-below hold for both; each paragraph after them adds its own. They cover only these two builds:
+**Emulator test builds** (0129, 0134, 0142). Three test builds may run on the emulator only. The
+rules below hold for each; each paragraph after them adds its own. They cover only these three
+builds:
 a measurement build (below) is not an emulator test build, and its images go to a folder of
 their own outside `out/` with that folder's own `SHA256SUMS`, which is not the release's. The name
 of an emulator build's sums file is fw's choice; the spec names none.
@@ -4548,7 +4549,8 @@ of an emulator build's sums file is fw's choice; the spec names none.
   the store map. Its image goes to a folder of its own outside `out/`, with its own sums file,
   and is never in `out/` or in the release's `SHA256SUMS`. It is never a release or a
   measurement build, which have no path to it, and the product image check refuses an image
-  that holds either feature. The two features are never built into one image.
+  that holds either feature. The two features are built into one image only as the emulator keying
+and DDC0 build below.
 - **The guard.** It acts only while the emulator's identity is present, checked in its own path
   (the key path, the bus path), not only at boot; with the identity absent it does nothing there
   and logs why. Its image header marks it a test image, and its start log names it, like the
@@ -4588,6 +4590,14 @@ opens only with the emulator's identity present, checked in the bus path; the FP
 closed. Its runs are emulator evidence for the DDC0 stream tests (T-B11-05, T-B11-17, T-B11-18),
 named in `analysis/r1.0-status.md`; never for P-RX-2, T-B6-28 or a test that needs the radio's
 own frame or the air.
+
+**Emulator keying and DDC0 build** (0142; ON8ST, 2026-12-15). One emulator-only image MAY hold both
+the `emu-keys` and the `emu-ddc0` feature, built by fw-m4, never for a radio, with the simulated
+values of both paragraphs above and each guard in its own path (the key path, the bus path). Its
+runs count only once the gate has reviewed the image. They are emulator evidence for the keyed
+DDC0 parts of T-B10-55 and T-B10-56 and for the run that sets `ddc0_keyed_max` to 48 (B4.8;
+B10.7 "DDC0 beside a DUC stream"), each named with the image in `analysis/m4-evidence.md`; never
+for 0109 item 2, P-RX-2 or a test that needs the radio.
 
 **Measurement build** (0105). The keyed steps of a unit's calibration (the values of Table P-1
 measured with RF on) run only with a measurement build: built from the same sources with one
@@ -5358,8 +5368,8 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-52 | B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6) (was T-B10-E04, proposed; coverage audit) |
 | T-B10-53 | B10.10 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit) |
 | T-B10-54 | On port 1029, keyed (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), at the SPI clock known to work: two DUC I&Q packets back to back at wire speed with no third within 2.5 ms, and a sequence of 40 packets 1 ms apart: none is lost, `gap_1029` does not rise and High Priority status byte 30 bit [2] stays 0 (B10.7 "DUC I&Q bursts"; 0141). |
-| T-B10-55 | With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (emulator; the `emu-keys` build until a release build keys): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 "DDC0 beside a DUC stream" item 1; B11.7; 0142). |
-| T-B10-56 | Unkeyed, DDC0 at 192 ksps and a continuous DUC stream at 192 ksps (emulator `emu-ddc0`): DDC0 runs without a skip and with `rx_lost` unchanged; DUC packets may be lost, shown only in `gap_1029`; at the key the reads of port 1029 come first and the keyed interval shows no DUC0 underflow (B10.7 "DDC0 beside a DUC stream" item 2; 0142). |
+| T-B10-55 | With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 "DDC0 beside a DUC stream" item 1; B11.7; 0142). |
+| T-B10-56 | Unkeyed, DDC0 at 192 ksps and a continuous DUC stream at 192 ksps (emulator `emu-ddc0`): DDC0 runs without a skip and with `rx_lost` unchanged; DUC packets may be lost, shown only in `gap_1029`; keyed half (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key the reads of port 1029 come first and the keyed interval shows no DUC0 underflow (B10.7 "DDC0 beside a DUC stream" item 2; 0142). |
 | T-B10-57 | With record `tx` bit 4 = 0 and a continuous DUC stream at 192 ksps from the owner, DDC0 at 192 ksps runs without a skip and with `rx_lost` unchanged (the firmware may leave port 1029 unread, B10.7 "DDC0 beside a DUC stream" item 3); `duc_not_tx` counts at most the packets sent (0142). |
 
 ### Error handling (B11)
