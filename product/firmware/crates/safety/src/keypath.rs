@@ -786,7 +786,11 @@ impl KeyPath {
         let since = self.key_wait_since;
         let keyed = still && self.try_key_from(s, since, now, tx, &ctx, rf);
         if !keyed && self.key_wait.is_none() {
-            // Released, refused by the rule, or failed on the board: given up.
+            // Released, refused by the rule, or failed on the board: given up. A CWX edge given
+            // up blocks the keyer until both paddles are released, as a refused edge (A3.9a item 3).
+            if s == Source::Cwx {
+                self.cwx_blocked = true;
+            }
             self.give_up_key(s, tx, rf);
         } else if keyed && s == Source::Ptt {
             self.cwx_ready = !self.req.cwx_request();
@@ -1269,8 +1273,11 @@ impl KeyPath {
                 // CWX keys by itself only with break-in set and a keyer speed (B10.5b item 1,
                 // Table B10-1); otherwise it forms no RF and is not latched (item 2.5).
                 let ok = self.duc.break_in && self.duc.speed_wpm != 0 && self.key_or_wait(Source::Cwx, now, tx, ctx, rf);
-                // A CWX edge that waits for the relays is not refused (yet): poll_relays decides.
-                if !ok && self.relay_wait != Some(Source::Cwx) {
+                // A CWX edge that waits for the relays, or whose key sequence runs over passes on
+                // the board (key_wait, fw's F2), is not refused (yet): poll_relays decides (emu
+                // ek43 on 8f62d9e2: taken as refused, the keyer got no paddle bits, no element and
+                // no hang delay).
+                if !ok && self.relay_wait != Some(Source::Cwx) && self.key_wait != Some(Source::Cwx) {
                     self.cwx_blocked = true;
                 }
             }
@@ -2071,6 +2078,43 @@ mod tests {
         k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
         drive(&mut k, &mut tx, &mut rf, 0, 800, |t| cwx(t < 20 || (200..220).contains(&t), false));
         assert_eq!(rf.log, ["key", "on", "off", "on", "off", "unkey"]);
+    }
+
+    #[test]
+    fn a_break_in_cwx_key_whose_sequence_runs_over_passes_forms_elements_and_holds_the_hang_delay_emu_ek43() {
+        // emu ek43 on 8f62d9e2-emu-keys (T-B10-46, T-B10-51): the board's key sequence runs over
+        // passes (fw's F2), so the edge's key_or_wait returns false with the key under way; the
+        // edge was then taken as refused (cwx_blocked), the keyer got no paddle bits until both
+        // were released: keyed for the press like a straight key, no element, no hang delay.
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 2;
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        // One dot press of 30 ms (T = 60 ms at 20 wpm), High Priority every 10 ms, a pass each ms.
+        for t in 0..600u64 {
+            if t % 10 == 0 {
+                k.on_high_priority(cwx(t < 30, false), t, &mut tx, &ctx(), &mut rf);
+            }
+            k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+            k.tick(t, 500, 300_000, &mut tx, &mut rf);
+            if t == 100 {
+                assert_eq!(k.keyed(), Some(Source::Cwx), "keyed through the release, the dot's mark and space");
+            }
+            if t == 250 {
+                assert_eq!(k.keyed(), Some(Source::Cwx), "in the hang delay (200 ms after the dot's end)");
+            }
+        }
+        assert_eq!(rf.log, ["key", "key", "key", "on", "off", "unkey"], "one dot formed, then the hang delay, then the unkey");
+        assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
+        // A CWX key under way that is given up (the board drops its run) still blocks the keyer
+        // until both paddles are released, as a refused edge does (A3.9a item 3: not latched).
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 5;
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        rf.drop_run = true;
+        k.poll_relays(2, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none());
+        assert!(k.cwx_blocked, "given up: blocked until release");
     }
 
     #[test]
