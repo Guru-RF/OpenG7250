@@ -573,10 +573,33 @@ class InjectedFeed:
         return False
 
 
+class DucFeed:
+    """The owner's DUC0 I&Q by the emulator's duc.feed fixture (emu/bench 0c3fff91): one packet per period placed in
+    radio time by the emulator itself, in t_m3_power.packet's layout byte for byte (4-byte sequence, 240 I/Q samples
+    of 3 bytes), until stopped; so a stalling emulation cannot starve DUC0 as a host loop ahead of it could. The
+    host's own paced feed is stopped and kept off."""
+
+    def __init__(self, ctx, h: Host, amp: float, rate_ksps: int = 192):
+        self.ctx, self.h, self.amp, self.rate, self.result = ctx, h, amp, rate_ksps, None
+
+    def __enter__(self):
+        self.h._own_iq = True
+        self.h._stop_feed()
+        self.ctx.fixture("duc.feed", host=0, from_port=self.h.port, to_port=PORT_DUCIQ, rate_ksps=self.rate,
+                         amp=self.amp, seq_start=1)
+        return self
+
+    def __exit__(self, *exc):
+        self.result = self.ctx.fixture("duc.feed", stop=True)
+        return False
+
+
 def iq_feed(ctx, h: Host, amp: float):
-    """The test's DUC I&Q while keyed: in emulated time with net.inject where offered (InjectedFeed), else host-paced
-    (Load)."""
+    """The test's DUC I&Q while keyed: the emulator's duc.feed where offered (DucFeed), else in emulated time with
+    net.inject (InjectedFeed), else host-paced (Load)."""
     fx = ctx.endpoint.get("fixtures", [])
+    if "duc.feed" in fx:
+        return DucFeed(ctx, h, amp)
     return InjectedFeed(ctx, h, amp) if "net.inject" in fx and "hw.observe" in fx else Load(h, amp)
 
 

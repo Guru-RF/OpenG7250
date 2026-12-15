@@ -57,6 +57,20 @@ class Feed(unittest.TestCase):
             with M.InjectedFeed(ctx, FakeH(), 0.05):
                 time.sleep(0.2)
 
+    def test_duc_feed_first(self):
+        calls = []
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["duc.feed", "net.inject", "hw.observe"]})
+        ctx.fixture = lambda op, **a: calls.append((op, a)) or {"count": 9}
+        h = FakeH()
+        f = M.iq_feed(ctx, h, 0.05)
+        self.assertIsInstance(f, M.DucFeed)
+        with f:
+            pass
+        self.assertEqual(calls[0], ("duc.feed", {"host": 0, "from_port": FakeH.port, "to_port": 1029, "rate_ksps": 192,
+                                                 "amp": 0.05, "seq_start": 1}))
+        self.assertEqual(calls[1], ("duc.feed", {"stop": True}))
+        self.assertTrue(h._own_iq and h.stopped == 1)
+
     def test_host_paced_without_net_inject(self):
         ctx = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": []})
         self.assertIsInstance(M.iq_feed(ctx, FakeH(), 0.05), M.Load)
