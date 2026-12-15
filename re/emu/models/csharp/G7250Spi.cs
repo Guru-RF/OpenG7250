@@ -60,6 +60,10 @@ namespace Antmicro.Renode.Peripherals.SPI
         private double lastReady;             // completion time of the newest received frame
         private readonly Queue<double> rxReady = new Queue<double>();   // completion time per received frame
         public bool Timed { get; set; }
+        // bus.load (2026-12-15, the coordinator for fw-m4's full-duplex bus estimate): the sum of the frame times the
+        // bus carried while timed (bits over f_SCK per frame), never reset; the agent takes differences
+        private double busyTotalNs;
+        public double BusyTotalNs { get { lock(sync) return busyTotalNs; } }
 
         public void SetKernelClock(long hz) { lock(sync) kernelHz = Math.Max(1, hz); }
         public long KernelClock { get { return kernelHz; } }
@@ -208,6 +212,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             {
                 double now = NowNs();
                 busyNs = Math.Max(now, busyNs) + FrameTimeNs();
+                busyTotalNs += FrameTimeNs();       // bus.load (2026-12-15): the bus time carried, for its busy share
                 ready = busyNs;
             }
             if(Comm() != 1)

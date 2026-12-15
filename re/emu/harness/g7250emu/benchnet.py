@@ -1174,7 +1174,7 @@ class FixtureServer:
                # format v1.6: datagram times and the keyer log, emulated time
                "net.log", "key.log", "cw.log", "eth.log", "arp.peer", "ip.conflict",
                # format v1.7: datagrams placed at exact emulated offsets; waits in emulated time
-               "net.inject", "duc.feed", "time.wait", "sock.log",
+               "net.inject", "duc.feed", "bus.load", "time.wait", "sock.log",
                # format v1.8
                "gpio.force", "dac.force", "time.advance", "console.log",
                # format v1.8 with the flash controller model (docs/FLASH-model.md)
@@ -2047,6 +2047,16 @@ class FixtureServer:
             page = ents[frm:frm + 5000]
             return {"ok": True, "value": {"t_us": agent.now_us() if agent else None, "count": len(ents), "dropped": 0,
                                           "from": frm, "next": frm + len(page), "entries": page}}
+        if op == "bus.load":
+            # bus.load (2026-12-15): the network chip's bus busy share over a window of radio time (SPI6 timing only)
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            if set(args) - {"action"} or args.get("action") not in ("start", "read"):
+                return {"ok": False, "error": "action must be start|read, no other argument"}
+            r = agent.ask("busload %s" % args["action"], timeout=30)
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": json.loads(r[3:])}
         if op == "duc.feed":
             # duc.feed (2026-12-15, tb 2b43eeea): a DUC0 feed the emulator makes on its radio clock (tb's packet layout)
             br = self.bridge_getter() if self.bridge_getter else None

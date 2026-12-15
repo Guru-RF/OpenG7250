@@ -24,6 +24,7 @@ of the runner itself against firmware-tests/bench/net_test.c:
   T-EMU-78  cpu.fault on_write (before, after, one STRD or two STRs, count) and next_boot (on_write, in_us, kept
             over a reset); in tests/fakebench/cpu-fault.json
   T-EMU-79  ram.cut: a watchdog reset that keeps RAM after the n-th store into a range reached it, or without it (drop)
+  T-EMU-87  bus.load: refused without SPI6 timing; with it, the bus busy share after 20 echoes
   T-EMU-86  duc.feed: a DUC0 feed at 192 ksps to net_test's echo port, tb's packet layout byte for byte, 1250 us apart
   T-EMU-80  a target host row with "emulator" in also and no needs runs (T-EMU-81: one whose need is not offered skips)
   T-EMU-82  rx.signal counter: DDC0 samples carry n at 384 kS/s (steps 1, 2, 8; +8 a block, gaps); off; in
@@ -2355,6 +2356,25 @@ def run_test(tid, ep):
                       "state %s entry %s" % (r.get("state"), r.get("entry"))),
                 check("no abort: after a watchdog reset the image answers again, and the state is kept",
                       w.get("ok") and back is not None and r2.get("state") == r.get("state"), "reset %s, answer %s, state %s" % (w, back is not None, r2.get("state")))]
+    if tid == "T-EMU-87":
+        # bus.load (2026-12-15): the network chip's bus busy share over a window of radio time. Without SPI6 timing
+        # (G7250_SPI6_TIMED unset, as in this list's usual run) start and read are refused naming the variable;
+        # with it (tests/baseline/bus_load_check.py), after 20 echoes the share is above 0 and below 1, the busy time
+        # above 0 and at most the window
+        r = ctl.op("bus.load", action="start")
+        bad = ctl.op("bus.load", action="stop")
+        if not r.get("ok"):
+            rr = ctl.op("bus.load", action="read")
+            return [check("SPI6 not timed: start refused, naming G7250_SPI6_TIMED", "G7250_SPI6_TIMED" in str(r.get("error")), r),
+                    check("and read refused the same way", not rr.get("ok") and "G7250_SPI6_TIMED" in str(rr.get("error")), rr),
+                    check("another action refused", not bad.get("ok"), bad)]
+        for k in range(20):
+            echo(ep, 0, c, b"bus-%d" % k)
+        rd = ctl.op("bus.load", action="read").get("value") or {}
+        return [check("SPI6 timed: start answers its radio time", isinstance((r.get("value") or {}).get("t_us"), int), r),
+                check("after 20 echoes: busy time above 0 and at most the window, share between 0 and 1",
+                      rd.get("net_bus_busy_us", 0) > 0 and rd.get("net_bus_busy_us", 0) <= rd.get("window_us", 0) and 0 < rd.get("share", 0) < 1, rd),
+                check("another action refused", not bad.get("ok"), bad)]
     if tid == "T-EMU-86":
         # duc.feed (2026-12-15, tb 2b43eeea): a DUC0 feed the emulator makes on its radio clock, here to net_test's echo
         # port 1024 so every packet comes back: one each 1250 us at 192 ksps, the sequence from 1 on by one, tb's layout

@@ -132,6 +132,8 @@ echo "[2zz] sensor.set while_keyed's RF on: the key, a bias and the drive above 
 python3 tests/baseline/rf_on_check.py >/dev/null 2>&1 && ok rf_on || bad rf_on
 echo "[2zza] cw.log: the CW element word's stores logged with their radio time, decoded, only while the log runs; the fixture's commands (Renode)"
 python3 tests/baseline/cw_log_check.py >/dev/null 2>&1 && ok cw_log || bad cw_log
+echo "[2zzb] bus.load with SPI6 timing: T-EMU-87's timed branch, the bus busy share after 20 echoes (Renode)"
+python3 tests/baseline/bus_load_check.py >/dev/null 2>&1 && ok bus_load || bad bus_load
 echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"

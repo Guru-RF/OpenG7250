@@ -690,6 +690,37 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
 
+        // ---- bus.load (2026-12-15, the coordinator for fw-m4): the network chip's bus (SPI6) busy share over a window
+        // of radio time: start takes the model's carried frame time; read gives the time carried since, the window and
+        // their ratio. Only with SPI6 timing (G7250_SPI6_TIMED=1); otherwise refused, never a 0 that reads as an idle bus.
+        private double blStartNs;
+        private ulong blStartUs;
+        private bool blOn;
+
+        private string BusLoadCommand(string[] w)
+        {
+            string act = w.Length > 1 ? w[1] : "";
+            if(act != "start" && act != "read") return "err bus.load action";
+            IPeripheral s;
+            if(!machine.TryGetByName("sysbus.spi6", out s)) return "err no SPI6 model";
+            var ty = s.GetType();
+            var tp = ty.GetProperty("Timed");
+            var bp = ty.GetProperty("BusyTotalNs");
+            if(tp == null || bp == null) return "err no SPI6 timing in the model";
+            if(!(bool)tp.GetValue(s)) return "err the network bus is not timed (G7250_SPI6_TIMED=1 needed)";
+            double b = (double)bp.GetValue(s);
+            ulong now = NowUs();
+            lock(sync)
+            {
+                if(act == "start") { blStartNs = b; blStartUs = now; blOn = true; return "ok {\"t_us\": " + now + "}"; }
+                if(!blOn) return "err not started";
+                double busy = (b - blStartNs) / 1000.0;
+                ulong win = now - blStartUs;
+                return string.Format(CultureInfo.InvariantCulture, "ok {{\"t_us\": {0}, \"window_us\": {1}, \"net_bus_busy_us\": {2:F1}, \"share\": {3:F4}}}",
+                                     now, win, busy, win > 0 ? busy / win : 0.0);
+            }
+        }
+
         private string KeyLogCommand(string[] w)
         {
             var ch = Ch394();
@@ -3199,6 +3230,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "resets": return "resets " + resetCount;
                     case "keylog": return KeyLogCommand(w);
                     case "cwlog": return CwLogCommand(w);
+                    case "busload": return BusLoadCommand(w);
                     case "rflog": return RfLogCommand(w);
                     case "resetflags":
                     {

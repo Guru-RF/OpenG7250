@@ -839,6 +839,18 @@
     "net.log"
    ],
    "timeout_s": 120
+  },
+  {
+   "id": "T-EMU-87",
+   "title": "bus.load: the network chip's bus busy share (refused without SPI6 timing)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "bus.load"
+   ]
   }
  ]
 }

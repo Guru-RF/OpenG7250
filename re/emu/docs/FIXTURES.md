@@ -339,6 +339,18 @@ answers "fixture not offered: <name>".
   the first packet). Each packet takes the bridged receive path as from that host and port, at an exact radio time,
   marked injected in net.log as net.inject's. It runs until stop or a power cycle or cut; name and shape proposed.
 
+## `bus.load`
+
+- Arguments: `action` "start" or "read", no other argument.
+- Answer: start `{t_us}`; read `{t_us, window_us, net_bus_busy_us, share}`: the time the network chip's bus carried
+  frames since start (each frame its bits over the bus clock the image set, as the emulator's bus timing charges it), the window of
+  radio time since start, and their ratio.
+- Refusals: "emulator not ready"; "action must be start|read, no other argument"; "the network bus is not timed
+  (G7250_SPI6_TIMED=1 needed)"; "not started" (a read before any start).
+- Limits: Limit: only with SPI6 timing (G7250_SPI6_TIMED=1, which slows the emulation about tenfold); without it the
+  bus costs no radio time, so the fixture refuses rather than answer an idle bus. The share counts the frames on the
+  bus, not the chip's own internal work.
+
 ## `time.wait`
 
 - Arguments: `us` (integer).
