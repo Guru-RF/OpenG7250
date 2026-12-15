@@ -3257,6 +3257,15 @@ namespace Antmicro.Renode.Peripherals.SPI
                         var r = Call(Ch394(), "Inject", w[1], int.Parse(w[2], CultureInfo.InvariantCulture), int.Parse(w[3], CultureInfo.InvariantCulture), w[4], w[5]);
                         return r == null ? "err inject failed" : "ok " + r;
                     }
+                    case "ducfeed":
+                    {
+                        if(w.Length == 2 && w[1] == "stop") { var s = Call(Ch394(), "DucFeedStop"); return s == null ? "err no CH394" : "ok " + s; }
+                        if(w.Length != 9 || w[1] != "start") return "err ducfeed start <ip> <from> <to> <rate> <amp> <tone> <seq> | ducfeed stop";
+                        var r = Call(Ch394(), "DucFeedStart", w[2], int.Parse(w[3], CultureInfo.InvariantCulture), int.Parse(w[4], CultureInfo.InvariantCulture),
+                                     int.Parse(w[5], CultureInfo.InvariantCulture), double.Parse(w[6], CultureInfo.InvariantCulture),
+                                     double.Parse(w[7], CultureInfo.InvariantCulture), long.Parse(w[8], CultureInfo.InvariantCulture));
+                        return r == null ? "err no CH394" : r.StartsWith("err") ? r : "ok " + r;
+                    }
                     case "wait":
                     {
                         // wait <us>: returns when emulated time has advanced by us

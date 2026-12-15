@@ -24,6 +24,7 @@ of the runner itself against firmware-tests/bench/net_test.c:
   T-EMU-78  cpu.fault on_write (before, after, one STRD or two STRs, count) and next_boot (on_write, in_us, kept
             over a reset); in tests/fakebench/cpu-fault.json
   T-EMU-79  ram.cut: a watchdog reset that keeps RAM after the n-th store into a range reached it, or without it (drop)
+  T-EMU-86  duc.feed: a DUC0 feed at 192 ksps to net_test's echo port, tb's packet layout byte for byte, 1250 us apart
   T-EMU-80  a target host row with "emulator" in also and no needs runs (T-EMU-81: one whose need is not offered skips)
   T-EMU-82  rx.signal counter: DDC0 samples carry n at 384 kS/s (steps 1, 2, 8; +8 a block, gaps); off; in
             tests/fakebench/rx-signal.json
@@ -2354,6 +2355,50 @@ def run_test(tid, ep):
                       "state %s entry %s" % (r.get("state"), r.get("entry"))),
                 check("no abort: after a watchdog reset the image answers again, and the state is kept",
                       w.get("ok") and back is not None and r2.get("state") == r.get("state"), "reset %s, answer %s, state %s" % (w, back is not None, r2.get("state")))]
+    if tid == "T-EMU-86":
+        # duc.feed (2026-12-15, tb 2b43eeea): a DUC0 feed the emulator makes on its radio clock, here to net_test's echo
+        # port 1024 so every packet comes back: one each 1250 us at 192 ksps, the sequence from 1 on by one, tb's layout
+        # (packet 1 at amp 0.05: 00000001 066666 000000 066666 000000 ...), 1444 B; marked injected in net.log; stop
+        # answers the count and the last sequence
+        h = ep["hosts"][0]
+        fp = h["ports"][0] + 40
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], fp))
+        sk.settimeout(0.5)
+        ctl.op("net.log", action="start")
+        r = ctl.op("duc.feed", from_port=fp, to_port=1024, rate_ksps=192, amp=0.05)
+        st = r.get("value") or {}
+        got = []
+        t0 = time.time()
+        while time.time() - t0 < 20.0 and len(got) < 40:
+            try:
+                got.append(sk.recv(2048))
+            except socket.timeout:
+                pass
+        again = ctl.op("duc.feed", from_port=fp, rate_ksps=192, amp=0.05)
+        sp = ctl.op("duc.feed", stop=True).get("value") or {}
+        bad = ctl.op("duc.feed", from_port=fp, rate_ksps=100, amp=0.05)
+        ents = (ctl.op("net.log", action="stop").get("value") or {}).get("entries", [])
+        # every packet of the feed is in net.log at its radio time with its length and first 16 bytes, taken into the
+        # socket or dropped for a full buffer (net_test echoes slowly, 512 bytes of each)
+        inj = [x for x in ents if x.get("dir") in ("to_radio", "dropped") and x.get("radio_port") == 1024 and x.get("injected")]
+        ts = [x["t_us"] for x in inj]
+        gaps = sorted(set(b - a for a, b in zip(ts, ts[1:])))
+        seqs = [int(x.get("head", "00000000")[:8], 16) for x in inj]
+        golden = bytes.fromhex("00000001" + "066666000000" * 240)
+        sk.close()
+        return [check("duc.feed starts: t_us and period_us 1250", r.get("ok") and st.get("period_us") == 1250, str(r)[:200]),
+                check("every packet in net.log, marked injected, 1444 B, placed 1250 us apart in radio time",
+                      len(inj) >= 50 and all(x.get("len") == 1444 for x in inj) and gaps == [1250], "%d, gaps %s" % (len(inj), gaps[:5])),
+                check("the sequence runs from 1 on by one", seqs == list(range(1, len(seqs) + 1)), seqs[:12]),
+                check("packet 1's first 16 bytes are tb's (00000001 066666 000000 066666 000000)",
+                      bool(inj) and inj[0].get("head", "")[:32] == golden[:16].hex(), inj[0].get("head") if inj else None),
+                check("packet 1 echoed by net_test: its first 512 bytes are tb's packet 1 at amp 0.05, byte for byte",
+                      bool(got) and got[0] == golden[:len(got[0])] and len(got[0]) >= 512, got[0][:16].hex() if got else None),
+                check("a second start while running is refused", not again.get("ok") and "running" in str(again.get("error")), again),
+                check("stop answers the count and the last sequence (the count at least the packets logged)",
+                      isinstance(sp.get("count"), int) and sp.get("count", 0) >= len(inj) and sp.get("last_seq") == sp.get("count"), sp),
+                check("a rate not in 48, 96, 192, 384 is refused", not bad.get("ok"), bad)]
     if tid == "T-EMU-36":
         # the radio moves address (net_test FI: SIPR written): radio.former names the address before the last
         # move, with a connect map of its own (B + 300 + P, format v1.10); a datagram to the current map is

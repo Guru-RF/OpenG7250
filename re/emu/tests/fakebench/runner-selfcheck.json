@@ -825,6 +825,20 @@
     "time.wait"
    ],
    "timeout_s": 300
+  },
+  {
+   "id": "T-EMU-86",
+   "title": "duc.feed: a DUC0 feed on the radio clock, tb's packet layout",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "duc.feed",
+    "net.log"
+   ],
+   "timeout_s": 120
   }
  ]
 }

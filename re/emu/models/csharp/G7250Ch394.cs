@@ -1238,6 +1238,94 @@ namespace Antmicro.Renode.Peripherals.SPI
         }
         private bool curInjectedNext;
 
+        // ---- duc.feed (2026-12-15, tb 2b43eeea through the coordinator): a DUC0 feed the emulator makes on its own radio
+        // clock, one packet each period into the receive path as from the host and port given, marked injected like
+        // net.inject's. Packet (tb's t_m3_power.packet, 1444 B): u32 big-endian sequence (first seq_start, +1 a packet);
+        // 240 samples of I then Q, each signed 24-bit two's complement big-endian; I = trunc(amp x 8388607 x cos(2 pi f n
+        // / rate)), Q = trunc(amp x 8388607 x sin(...)), n the sample index from the first packet (f = 0: I constant, Q 0).
+        // Period = 240 samples at the rate. Stops on DucFeedStop, and at a power cycle or cut (a new emulator).
+        private Antmicro.Renode.Peripherals.Timers.LimitTimer feedTimer;
+        private byte[] feedHead;            // the 9-byte receive-path header: source IP, ports, flags
+        private int feedRate;
+        private double feedAmp, feedTone;
+        private long feedSeq, feedN, feedCount;
+        private ulong feedFirstUs, feedLastUs;
+        public bool FeedRunning { get { return feedTimer != null && feedTimer.Enabled; } }
+
+        public string DucFeedStart(string srcIp, int fromPort, int toPort, int rateKsps, double amp, double toneHz, long seqStart)
+        {
+            var ip = srcIp.Split('.');
+            if(ip.Length != 4) return "err bad host";
+            if(FeedRunning) return "err running: stop first";
+            ulong period = (ulong)Math.Round(240.0 * 1000.0 / rateKsps);     // us
+            string res = null;
+            var done = new System.Threading.ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                lock(paceSync)
+                {
+                    feedHead = new byte[9];
+                    for(int i = 0; i < 4; i++) feedHead[i] = byte.Parse(ip[i], System.Globalization.CultureInfo.InvariantCulture);
+                    feedHead[4] = (byte)(fromPort >> 8); feedHead[5] = (byte)fromPort; feedHead[6] = (byte)(toPort >> 8); feedHead[7] = (byte)toPort; feedHead[8] = 0;
+                    feedRate = rateKsps; feedAmp = amp; feedTone = toneHz; feedSeq = seqStart; feedN = 0; feedCount = 0;
+                    feedTimer = new Antmicro.Renode.Peripherals.Timers.LimitTimer(machine.ClockSource, 1000000, this, "ducfeed", period,
+                        direction: Antmicro.Renode.Time.Direction.Ascending, enabled: false,
+                        workMode: Antmicro.Renode.Time.WorkMode.Periodic, eventEnabled: true);
+                    feedTimer.LimitReached += FeedTick;
+                    feedFirstUs = NowUs();
+                }
+                FeedTick();                 // the first packet now, the next each period
+                lock(paceSync) { feedTimer.Enabled = true; res = "{\"t_us\": " + feedFirstUs + ", \"period_us\": " + period + "}"; }
+                done.Set();
+            });
+            if(!done.Wait(30000)) return "err emulator not ready";
+            return res;
+        }
+
+        public string DucFeedStop()
+        {
+            lock(paceSync)
+            {
+                if(feedTimer != null) feedTimer.Enabled = false;
+                return "{\"count\": " + feedCount + ", \"last_seq\": " + (feedCount > 0 ? (feedSeq - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) : "null")
+                    + ", \"t_us\": " + NowUs() + "}";
+            }
+        }
+
+        // the packet body for the next sequence number, tb's layout byte for byte
+        public static byte[] DucPacket(long seq, long n0, double amp, double toneHz, int rateKsps)
+        {
+            var d = new byte[4 + 240 * 6];
+            d[0] = (byte)(seq >> 24); d[1] = (byte)(seq >> 16); d[2] = (byte)(seq >> 8); d[3] = (byte)seq;
+            const double FS = 8388607.0;
+            for(int k = 0; k < 240; k++)
+            {
+                double ph = 2 * Math.PI * toneHz * (n0 + k) / (rateKsps * 1000.0);
+                long i = (long)Math.Truncate(amp * FS * (toneHz == 0 ? 1.0 : Math.Cos(ph)));
+                long q = toneHz == 0 ? 0 : (long)Math.Truncate(amp * FS * Math.Sin(ph));
+                int o = 4 + 6 * k;
+                d[o] = (byte)(i >> 16); d[o + 1] = (byte)(i >> 8); d[o + 2] = (byte)i;
+                d[o + 3] = (byte)(q >> 16); d[o + 4] = (byte)(q >> 8); d[o + 5] = (byte)q;
+            }
+            return d;
+        }
+
+        private void FeedTick()
+        {
+            byte[] p;
+            lock(paceSync)
+            {
+                if(feedHead == null) return;
+                var d = DucPacket(feedSeq, feedN, feedAmp, feedTone, feedRate);
+                p = new byte[9 + d.Length];
+                Array.Copy(feedHead, p, 9);
+                Array.Copy(d, 0, p, 9, d.Length);
+                feedSeq = (feedSeq + 1) & 0xFFFFFFFFL; feedN += 240; feedCount++; feedLastUs = NowUs();
+            }
+            curInjectedNext = true;
+            Deliver(p, 0, 0);
+        }
+
         // ---- local link to the test-bench runner ----
         private void Connect()
         {

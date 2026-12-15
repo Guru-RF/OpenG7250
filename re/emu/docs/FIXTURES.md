@@ -324,6 +324,21 @@ answers "fixture not offered: <name>".
 - Limits: Limit: exact in emulated time; the datagram takes the bridged receive path and is marked `injected` in
   net.log.
 
+## `duc.feed`
+
+- Arguments: `from_port` (the source port on the host), `rate_ksps` (48, 96, 192 or 384), `amp` (0 to 1 of full
+  scale); optional `host` (index into hosts, default 0), `to_port` (default 1029), `tone_hz` (default 0), `seq_start`
+  (default 1); or `{stop: true}`.
+- Answer: start `{t_us, period_us}`, the radio time of the first packet and the period (240 samples at the rate:
+  1250 us at 192 ksps); stop `{count, last_seq, t_us}`.
+- Refusals: "emulator not ready"; "unknown arguments [...]"; "bad arguments: <text>"; "rate_ksps must be 48, 96, 192
+  or 384"; "stop must be true and alone"; "running: stop first" (a second start).
+- Limits: Limit: the emulator makes a DUC0 feed on its own radio clock (tb 2b43eeea's packet, 1444 bytes: the sequence
+  as 4 bytes most significant first, then 240 samples of I then Q, each a signed 24-bit value most significant first;
+  I is amp times full scale (2^23 - 1) truncated, Q 0; with tone_hz above 0, cosine and sine of the sample index from
+  the first packet). Each packet takes the bridged receive path as from that host and port, at an exact radio time,
+  marked injected in net.log as net.inject's. It runs until stop or a power cycle or cut; name and shape proposed.
+
 ## `time.wait`
 
 - Arguments: `us` (integer).

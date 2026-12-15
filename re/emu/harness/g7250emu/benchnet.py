@@ -1174,7 +1174,7 @@ class FixtureServer:
                # format v1.6: datagram times and the keyer log, emulated time
                "net.log", "key.log", "cw.log", "eth.log", "arp.peer", "ip.conflict",
                # format v1.7: datagrams placed at exact emulated offsets; waits in emulated time
-               "net.inject", "time.wait", "sock.log",
+               "net.inject", "duc.feed", "time.wait", "sock.log",
                # format v1.8
                "gpio.force", "dac.force", "time.advance", "console.log",
                # format v1.8 with the flash controller model (docs/FLASH-model.md)
@@ -2047,6 +2047,35 @@ class FixtureServer:
             page = ents[frm:frm + 5000]
             return {"ok": True, "value": {"t_us": agent.now_us() if agent else None, "count": len(ents), "dropped": 0,
                                           "from": frm, "next": frm + len(page), "entries": page}}
+        if op == "duc.feed":
+            # duc.feed (2026-12-15, tb 2b43eeea): a DUC0 feed the emulator makes on its radio clock (tb's packet layout)
+            br = self.bridge_getter() if self.bridge_getter else None
+            if not agent or br is None or not br.hosts:
+                return {"ok": False, "error": "emulator not ready"}
+            if args.get("stop") is not None:
+                if args != {"stop": True}:
+                    return {"ok": False, "error": "stop must be true and alone"}
+                r = agent.ask("ducfeed stop", timeout=30)
+            else:
+                known = {"host", "from_port", "to_port", "rate_ksps", "amp", "tone_hz", "seq_start"}
+                if set(args) - known:
+                    return {"ok": False, "error": "unknown arguments %s" % sorted(set(args) - known)}
+                try:
+                    hi = int(args.get("host", 0))
+                    h = br.hosts[hi]
+                    fp = int(args["from_port"]); tp = int(args.get("to_port", 1029))
+                    rate = int(args["rate_ksps"]); amp = float(args["amp"]); tone = float(args.get("tone_hz", 0))
+                    seq = int(args.get("seq_start", 1))
+                except (KeyError, IndexError, TypeError, ValueError) as ex:
+                    return {"ok": False, "error": "bad arguments: %s" % ex}
+                if rate not in (48, 96, 192, 384):
+                    return {"ok": False, "error": "rate_ksps must be 48, 96, 192 or 384"}
+                if not 0 <= amp <= 1 or tone < 0 or not 0 < fp < 65536 or not 0 < tp < 65536 or not 0 <= seq < 2 ** 32:
+                    return {"ok": False, "error": "bad arguments: amp 0..1, tone_hz >= 0, ports 1..65535, seq_start u32"}
+                r = agent.ask("ducfeed start %s %d %d %d %r %r %d" % (h["ip"], fp, tp, rate, amp, tone, seq), timeout=40)
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": json.loads(r[3:])}
         if op == "net.inject":
             br = self.bridge_getter() if self.bridge_getter else None
             if not agent or br is None or not br.hosts:
