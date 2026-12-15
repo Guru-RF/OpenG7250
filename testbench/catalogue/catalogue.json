@@ -12830,7 +12830,7 @@
    "id": "T-EMU-BUSLOAD-192",
    "origin": "testbench",
    "part": "A-B",
-   "title": "Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session with DDC0 at 192 kS/s and the emulator's duc.feed at 192 kS/s on port 1029; bus.load from the session start, read every 100 ms of radio time until the session ends (at most 60 s); GET_STATS (busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and right after the end; the DDC0 sequence gaps and status byte 30 bit 0 from the packets; the end's cause, a reset after it (IDENTIFY uptime) and the log since the start.",
+   "title": "Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session with DDC0 at 192 kS/s and the emulator's duc.feed at 192 kS/s on port 1029; bus.load from the session start, read every 100 ms of radio time until the session ends (at most 60 s); GET_STATS (busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and right after the end, and the values before and after of hp_gap_max_us, steps[0], steps[5], steps[9], steps[10], net_send_dropped and wdg_gap_max_ms (absent where the reply lacks one); the DDC0 sequence gaps and status byte 30 bit 0 from the packets; the end's cause, a reset after it (IDENTIFY uptime) and the log since the start.",
    "reqs": [
     "B11",
     "0142"
@@ -12856,7 +12856,7 @@
    "id": "T-EMU-BUSLOAD-96",
    "origin": "testbench",
    "part": "A-B",
-   "title": "Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session with DDC0 at 96 kS/s and the emulator's duc.feed at 192 kS/s on port 1029; bus.load from the session start, read every 100 ms of radio time until the session ends (at most 60 s); GET_STATS (busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and right after the end; the DDC0 sequence gaps and status byte 30 bit 0 from the packets; the end's cause, a reset after it (IDENTIFY uptime) and the log since the start.",
+   "title": "Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session with DDC0 at 96 kS/s and the emulator's duc.feed at 192 kS/s on port 1029; bus.load from the session start, read every 100 ms of radio time until the session ends (at most 60 s); GET_STATS (busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and right after the end, and the values before and after of hp_gap_max_us, steps[0], steps[5], steps[9], steps[10], net_send_dropped and wdg_gap_max_ms (absent where the reply lacks one); the DDC0 sequence gaps and status byte 30 bit 0 from the packets; the end's cause, a reset after it (IDENTIFY uptime) and the log since the start.",
    "reqs": [
     "B11",
     "0142"
@@ -12882,7 +12882,7 @@
    "id": "T-EMU-BUSLOAD-48",
    "origin": "testbench",
    "part": "A-B",
-   "title": "Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session with DDC0 at 48 kS/s and the emulator's duc.feed at 192 kS/s on port 1029; bus.load from the session start, read every 100 ms of radio time until the session ends (at most 60 s); GET_STATS (busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and right after the end; the DDC0 sequence gaps and status byte 30 bit 0 from the packets; the end's cause, a reset after it (IDENTIFY uptime) and the log since the start.",
+   "title": "Information for the emulator's bus-load analysis (0142), not judged: unkeyed, a P2 session with DDC0 at 48 kS/s and the emulator's duc.feed at 192 kS/s on port 1029; bus.load from the session start, read every 100 ms of radio time until the session ends (at most 60 s); GET_STATS (busy_pass_max_us, busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and right after the end, and the values before and after of hp_gap_max_us, steps[0], steps[5], steps[9], steps[10], net_send_dropped and wdg_gap_max_ms (absent where the reply lacks one); the DDC0 sequence gaps and status byte 30 bit 0 from the packets; the end's cause, a reset after it (IDENTIFY uptime) and the log since the start.",
    "reqs": [
     "B11",
     "0142"

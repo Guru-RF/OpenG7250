@@ -24,6 +24,18 @@ class TallyDiff(unittest.TestCase):
         self.assertIn("duc_not_tx None -> None", s)
 
 
+    def test_fields(self):
+        s = E.fields({"hp_gap_max_us": 900, "steps_5": 3, "steps[0]": 1, "net_send_dropped": 0},
+                     {"hp_gap_max_us": 120000, "steps_5": 7, "steps[0]": 4, "net_send_dropped": 2})
+        self.assertIn("hp_gap_max_us 900 -> 120000", s)
+        self.assertIn("steps[0] 1 -> 4", s)
+        self.assertIn("steps[5] 3 -> 7", s)
+        self.assertIn("steps[9] absent -> absent", s)
+        self.assertIn("net_send_dropped 0 -> 2", s)
+        self.assertIn("wdg_gap_max_ms absent -> absent", s)
+        self.assertIn("hp_gap_max_us no answer -> 5", E.fields(None, {"hp_gap_max_us": 5}))
+
+
 class Run(unittest.TestCase):
     """ek42 (the bus timed): the session ends about 1 s after its start, the MCU resets about 1 s later."""
 
@@ -61,6 +73,7 @@ class Run(unittest.TestCase):
         text = " | ".join(c["detail"] for c in ctx.checks)
         self.assertIn("the radio ended the session", text)
         self.assertIn("rx_lost +8", text)
+        self.assertIn("hp_gap_max_us absent -> absent", text)
         self.assertIn("first lower reading 3.0 s", text)
         self.assertIn("start after a watchdog reset", text)
         self.assertIn("40000, 0.4", text)

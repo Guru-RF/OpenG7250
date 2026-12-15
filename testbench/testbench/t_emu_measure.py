@@ -18,6 +18,9 @@ from .p2 import PORT_DDC, PORT_DDC0, PORT_DUCIQ, Host
 RUN_US = 60_000_000  # 60 s of radio time
 COUNTERS = ("busy_pass_max_us", "busy_net_us_ps", "rx_lost", "rx_late", "net_send_dropped", "duc_not_tx",
             "duc_fifo_drop", "gap_1029", "gap_1027")
+# openg7250, 15 Dec (fw-m4, to read 1029 loss under the DUC feed): these GET_STATS fields before and after the
+# session, both values, each 'absent' where the reply lacks it; a steps entry under any of its spellings
+FW_M4_FIELDS = ("hp_gap_max_us", "steps[0]", "steps[5]", "steps[9]", "steps[10]", "net_send_dropped", "wdg_gap_max_ms")
 WALL_PER_RADIO = 15  # the wall cap: the emulation runs about ten times slower with the network-chip bus timed
 
 
@@ -54,6 +57,22 @@ def diff(before: dict, after: dict) -> str:
         else:
             out.append(f"{k} +{b - a}" if a is not None and b is not None else f"{k} {a} -> {b}")
     return ", ".join(out)
+
+
+def field(st: dict | None, name: str):
+    """A GET_STATS value by name ('steps[5]' also as steps_5 or steps5); 'absent' where the reply lacks it, and
+    'no answer' where GET_STATS did not answer."""
+    if st is None:
+        return "no answer"
+    names = [name]
+    if name.endswith("]") and "[" in name:
+        base, i = name[:-1].split("[")
+        names += [f"{base}_{i}", f"{base}{i}"]
+    return next((st[n] for n in names if n in st), "absent")
+
+
+def fields(before: dict | None, after: dict | None) -> str:
+    return ", ".join(f"{k} {field(before, k)} -> {field(after, k)}" for k in FW_M4_FIELDS)
 
 
 def radio_us(ctx) -> int:
@@ -93,7 +112,8 @@ def bus_load(ctx, rate: int):
     info = lambda name, detail: ctx.check(f"information (not judged): {name}", True, detail)
     tally = Tally()
     windows, ended, end_us = [], "the run's limit (60 s of radio time) with the session still running", None
-    s0 = mgmt_try(ctx, stats) or {}
+    s0_read = mgmt_try(ctx, stats)
+    s0 = s0_read or {}
     up0 = mgmt_try(ctx, uptime)
     log0 = max([e[0] for e in (mgmt_try(ctx, read_log) or [])], default=-1)
     with Host(ctx.net) as h:
@@ -144,6 +164,8 @@ def bus_load(ctx, rate: int):
                    for w in windows) or "no read")
     info("GET_STATS differences (before the session, right after its end)",
          diff(s0, s1) if s1 else "GET_STATS did not answer after the end")
+    info("GET_STATS fields for 1029 loss under the DUC feed (before the session -> right after its end)",
+         fields(s0_read, s1))
     info("a reset after the end (IDENTIFY uptime below the one before the session)",
          f"uptime {up0} s before; first lower reading {reset[1]} s at t_us {reset[0]}" if reset else
          f"none seen in {RESET_WATCH_US / 1e6:g} s of radio time ({len(ups)} reads, "
