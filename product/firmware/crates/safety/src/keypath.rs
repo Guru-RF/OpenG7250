@@ -241,7 +241,12 @@ pub struct KeyPath {
     /// configuration (fail-closed; fw re-review N4).
     closed: u16,
     source: Option<Source>,
+    /// The key of A3.1a: the edge accepted, the first step of the key sequence (A3.9a item 4),
+    /// not the later moment RF is enabled. The maximum continuous TX time counts from it (0022
+    /// §88 item 2; T-B10-40; emu ek35 on 7b918c61: counted from the end of the key sequence).
     keyed_at: u64,
+    /// While the board's key sequence runs over passes (`key_wait`): when it started.
+    key_wait_since: u64,
     last_hp_ms: u64,
     dot_since: Option<u64>,
     dash_since: Option<u64>,
@@ -359,6 +364,7 @@ impl KeyPath {
             closed: u16::MAX,
             source: None,
             keyed_at: 0,
+            key_wait_since: 0,
             last_hp_ms: 0,
             dot_since: None,
             dash_since: None,
@@ -776,7 +782,9 @@ impl KeyPath {
         };
         // Through the relays, as at the edge: they were in place and settled when it started.
         let ctx = if self.relays.is_some() { KeyContext { rf_path_ready: true, ..*ctx } } else { *ctx };
-        let keyed = still && self.try_key(s, now, tx, &ctx, rf);
+        // The sequence goes on: the key of A3.1a stays when it started.
+        let since = self.key_wait_since;
+        let keyed = still && self.try_key_from(s, since, now, tx, &ctx, rf);
         if !keyed && self.key_wait.is_none() {
             // Released, refused by the rule, or failed on the board: given up.
             self.give_up_key(s, tx, rf);
@@ -972,6 +980,12 @@ impl KeyPath {
     }
 
     fn try_key(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        self.try_key_from(s, now, now, tx, ctx, rf)
+    }
+
+    /// [`Self::try_key`] for a key sequence that started at `since` (the key of A3.1a; `now` for
+    /// a new one).
+    fn try_key_from(&mut self, s: Source, since: u64, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         // An inhibit of Table A3-2 refuses the key, not latched (A3.1a; TX_STATE bit 5); so does
         // a TX path with no PEP estimate on a mean-only radio (A3.4c). Every source here is fed
         // through the DUC by the firmware, so it has an estimate (a path without one: HIS-18).
@@ -1034,7 +1048,7 @@ impl KeyPath {
         if keyed {
             self.key_wait = None;
             self.source = Some(s);
-            self.keyed_at = now;
+            self.keyed_at = since;
             // PTT with DUC I&Q: RF is commanded from the key up to the last non-zero sample, and
             // with none fed yet "RF while not keyed" runs from t_blank after the key (A3.9a item
             // 6), not at the key's first reading (emu, T-A3-73 on 1aa884f7: fault 10 50 µs after it).
@@ -1053,6 +1067,7 @@ impl KeyPath {
             // The board's key sequence runs over passes: the core keeps the transmission, and the
             // key goes on at the next pass (poll_relays), or is given up (fw's F2).
             self.key_wait = Some(s);
+            self.key_wait_since = since;
         } else {
             tx.unkeyed();
         }
@@ -2002,6 +2017,35 @@ mod tests {
         k.on_high_priority(ptt(true), 60_001, &mut tx, &ctx(), &mut rf);
         assert!(k.tick(60_001, 500, 60_000, &mut tx, &mut rf));
         assert_eq!(k.tx_state() >> 16, (LIMIT_TX_TIME_ID as u32) << 8 | UnkeyReason::Limit as u32);
+    }
+
+    #[test]
+    fn the_max_tx_time_counts_from_the_key_of_a3_1a_not_from_the_end_of_the_key_sequence_t_b10_40_emu_ek35() {
+        // 0022 §88 item 2: the key sequence (T/R, t_settle, SEND, RF delay) starts at the edge
+        // accepted under A3.1a, and the maximum continuous TX time counts from there, not from
+        // the moment RF is enabled. A sequence that runs 20 ms over passes: keyed at 20, the
+        // limit (1000 ms) still from 0 (emu ek35 on 7b918c61: from the end, 10051.6 ms).
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 2;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none(), "under way");
+        k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none(), "under way");
+        k.poll_relays(20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "RF enabled at 20");
+        for t in [500u64, 1000] {
+            k.on_high_priority(ptt(true), t, &mut tx, &ctx(), &mut rf);
+            assert!(!k.tick(t, 500, 1000, &mut tx, &mut rf), "{t}: inside 1000 ms of the key");
+        }
+        k.on_high_priority(ptt(true), 1001, &mut tx, &ctx(), &mut rf);
+        assert!(k.tick(1001, 500, 1000, &mut tx, &mut rf), "1001: past 1000 ms of the key at 0, not of RF at 20");
+        assert_eq!(k.tx_state() >> 16, (LIMIT_TX_TIME_ID as u32) << 8 | UnkeyReason::Limit as u32);
+        // A key at once (no sequence over passes) still counts from its own pass.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(ptt(true), 5000, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(ptt(true), 6000, &mut tx, &ctx(), &mut rf);
+        assert!(!k.tick(6000, 5000, 1000, &mut tx, &mut rf));
+        assert!(k.tick(6001, 5000, 1000, &mut tx, &mut rf));
     }
 
     #[test]
