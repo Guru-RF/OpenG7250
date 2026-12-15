@@ -25,15 +25,26 @@ class TallyDiff(unittest.TestCase):
 
 
     def test_fields(self):
-        s = E.fields({"hp_gap_max_us": 900, "steps_5": 3, "steps[0]": 1, "net_send_dropped": 0},
-                     {"hp_gap_max_us": 120000, "steps_5": 7, "steps[0]": 4, "net_send_dropped": 2})
+        s = E.fields({"hp_gap_max_us": 900, "net_send_dropped": 0}, {"hp_gap_max_us": 120000, "net_send_dropped": 2})
         self.assertIn("hp_gap_max_us 900 -> 120000", s)
-        self.assertIn("steps[0] 1 -> 4", s)
-        self.assertIn("steps[5] 3 -> 7", s)
-        self.assertIn("steps[9] absent -> absent", s)
         self.assertIn("net_send_dropped 0 -> 2", s)
         self.assertIn("wdg_gap_max_ms absent -> absent", s)
         self.assertIn("hp_gap_max_us no answer -> 5", E.fields(None, {"hp_gap_max_us": 5}))
+
+    def test_load_line(self):
+        entries = [{"t_us": 1, "line": "net: load step_tick_us=10 step_duc_iq_us=20 step_events_us=3 step_send_us=4"},
+                   {"t_us": 2, "line": "G7250 something else"},
+                   {"t_us": 3, "line": "net: load step_tick_us=11 step_duc_iq_us=700 step_events_us=5 step_send_us=6"},
+                   {"t_us": 4, "line": "dhcp: bound"}]
+        a, b = E.load_line(entries[:2]), E.load_line(entries)
+        self.assertEqual(b["step_duc_iq_us"], 700)
+        s = E.load_fields(a, b)
+        self.assertIn("step_tick_us 10 -> 11", s)
+        self.assertIn("step_duc_iq_us 20 -> 700", s)
+        self.assertIn("step_send_us 4 -> 6", s)
+        self.assertIn("lines at t_us 1 and 3", s)
+        self.assertIsNone(E.load_line([{"line": "x"}]))
+        self.assertIn("step_tick_us no load line -> 11", E.load_fields(None, b))
 
 
 class Run(unittest.TestCase):
@@ -74,6 +85,7 @@ class Run(unittest.TestCase):
         self.assertIn("the radio ended the session", text)
         self.assertIn("rx_lost +8", text)
         self.assertIn("hp_gap_max_us absent -> absent", text)
+        self.assertIn("no console.log", text)
         self.assertIn("first lower reading 3.0 s", text)
         self.assertIn("start after a watchdog reset", text)
         self.assertIn("40000, 0.4", text)

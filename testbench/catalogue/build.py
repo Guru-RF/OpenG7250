@@ -502,8 +502,9 @@ BENCH_TESTS = [
        f"with DDC0 at {r} kS/s and the emulator's duc.feed at 192 kS/s on port 1029; bus.load from the session start, "
        "read every 100 ms of radio time until the session ends (at most 60 s); GET_STATS (busy_pass_max_us, "
        "busy_net_us_ps, rx_lost, rx_late, net_send_dropped, duc_not_tx, duc_fifo_drop, gap_1029, gap_1027) before and "
-       "right after the end, and the values before and after of hp_gap_max_us, steps[0], steps[5], steps[9], "
-       "steps[10], net_send_dropped and wdg_gap_max_ms (absent where the reply lacks one); the DDC0 sequence gaps and status byte 30 bit 0 from the packets; the end's cause, a reset "
+       "right after the end, and the values before and after of hp_gap_max_us, net_send_dropped and "
+       "wdg_gap_max_ms (absent where the reply lacks one) and, from the console's last net load line before the "
+       "session and right after its end, step_tick_us, step_duc_iq_us, step_events_us and step_send_us; the DDC0 sequence gaps and status byte 30 bit 0 from the packets; the end's cause, a reset "
        "after it (IDENTIFY uptime) and the log since the start.", ["B11", "0142"], ["duc.feed", "bus.load", "hw.observe"]) for r in (192, 96, 48)],
     ("T-B2-L01", "Socket buffers from the CH394 register-write log of a cold start (sock.log with writes; fw's proposal B2.3-m): "
      "both sizes of every socket are written before its first OPEN, the sizes per local port are those of Table B2-2, every "

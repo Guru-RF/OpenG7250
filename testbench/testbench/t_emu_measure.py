@@ -19,8 +19,12 @@ RUN_US = 60_000_000  # 60 s of radio time
 COUNTERS = ("busy_pass_max_us", "busy_net_us_ps", "rx_lost", "rx_late", "net_send_dropped", "duc_not_tx",
             "duc_fifo_drop", "gap_1029", "gap_1027")
 # openg7250, 15 Dec (fw-m4, to read 1029 loss under the DUC feed): these GET_STATS fields before and after the
-# session, both values, each 'absent' where the reply lacks it; a steps entry under any of its spellings
-FW_M4_FIELDS = ("hp_gap_max_us", "steps[0]", "steps[5]", "steps[9]", "steps[10]", "net_send_dropped", "wdg_gap_max_ms")
+# session, both values, each 'absent' where the reply lacks it
+FW_M4_FIELDS = ("hp_gap_max_us", "net_send_dropped", "wdg_gap_max_ms")
+# and from the net task's console load line ('net: load step_tick_us=.. ...', maxima since the start; once at the
+# start, then every 60 s, every 10 s while DDC0 streams), the last line before the session and right after its end
+LOAD_FIELDS = ("step_tick_us", "step_duc_iq_us", "step_events_us", "step_send_us")
+LOAD_LINE = "net: load"
 WALL_PER_RADIO = 15  # the wall cap: the emulation runs about ten times slower with the network-chip bus timed
 
 
@@ -60,19 +64,49 @@ def diff(before: dict, after: dict) -> str:
 
 
 def field(st: dict | None, name: str):
-    """A GET_STATS value by name ('steps[5]' also as steps_5 or steps5); 'absent' where the reply lacks it, and
-    'no answer' where GET_STATS did not answer."""
+    """A GET_STATS value by name; 'absent' where the reply lacks it, and 'no answer' where GET_STATS did not
+    answer."""
     if st is None:
         return "no answer"
-    names = [name]
-    if name.endswith("]") and "[" in name:
-        base, i = name[:-1].split("[")
-        names += [f"{base}_{i}", f"{base}{i}"]
-    return next((st[n] for n in names if n in st), "absent")
+    return st.get(name, "absent")
 
 
 def fields(before: dict | None, after: dict | None) -> str:
     return ", ".join(f"{k} {field(before, k)} -> {field(after, k)}" for k in FW_M4_FIELDS)
+
+
+def console_all(ctx) -> list | None:
+    """Every console.log entry so far, in order (all boots: a reset after the end must not hide the line before
+    it); None where console.log is not offered."""
+    if "console.log" not in ctx.endpoint.get("fixtures", []):
+        return None
+    out: list = []
+    for _ in range(1000):
+        r = ctx.fixture("console.log", action="read", **{"from": len(out)}) or {}
+        got = r.get("entries", [])
+        out += got
+        if not got or len(out) >= r.get("count", 0):
+            break
+    return out
+
+
+def load_line(entries: list | None) -> dict | None:
+    """The last 'net: load' console line among the entries: its key=value pairs and its t_us; None if none."""
+    import re
+    for e in reversed(entries or []):
+        text = str(e.get("line", ""))
+        if LOAD_LINE in text:
+            d = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", text)}
+            d["t_us"] = e.get("t_us")
+            return d
+    return None
+
+
+def load_fields(before: dict | None, after: dict | None) -> str:
+    v = lambda d, k: "no load line" if d is None else d.get(k, "absent")
+    return (", ".join(f"{k} {v(before, k)} -> {v(after, k)}" for k in LOAD_FIELDS)
+            + f" (lines at t_us {None if before is None else before.get('t_us')} and "
+              f"{None if after is None else after.get('t_us')})")
 
 
 def radio_us(ctx) -> int:
@@ -115,6 +149,7 @@ def bus_load(ctx, rate: int):
     s0_read = mgmt_try(ctx, stats)
     s0 = s0_read or {}
     up0 = mgmt_try(ctx, uptime)
+    con0 = console_all(ctx)
     log0 = max([e[0] for e in (mgmt_try(ctx, read_log) or [])], default=-1)
     with Host(ctx.net) as h:
         h._own_iq = True  # unkeyed throughout: no feed of the host's own
@@ -150,6 +185,7 @@ def bus_load(ctx, rate: int):
             if not inject:
                 h.stop(settle=0)
     s1 = mgmt_try(ctx, stats)  # right after the end, before a reset where the radio still answers
+    con1 = console_all(ctx)
     t_end = radio_us(ctx)
     ups = []
     while radio_us(ctx) - t_end < RESET_WATCH_US:
@@ -166,6 +202,8 @@ def bus_load(ctx, rate: int):
          diff(s0, s1) if s1 else "GET_STATS did not answer after the end")
     info("GET_STATS fields for 1029 loss under the DUC feed (before the session -> right after its end)",
          fields(s0_read, s1))
+    info("the console's net load line (the last before the session -> the last right after its end)",
+         load_fields(load_line(con0), load_line(con1)) if con1 is not None else "no console.log")
     info("a reset after the end (IDENTIFY uptime below the one before the session)",
          f"uptime {up0} s before; first lower reading {reset[1]} s at t_us {reset[0]}" if reset else
          f"none seen in {RESET_WATCH_US / 1e6:g} s of radio time ({len(ups)} reads, "
