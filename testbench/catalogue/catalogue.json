@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "7d7554bd",
+  "commit": "0e0906f9",
   "sha256_of_inputs": "b2fa527d442f03bea591783a7368e0a9a63e1bfdb3bc88de42b670ee09aa1f6a"
  },
  "his": {
@@ -8950,11 +8950,20 @@
    ],
    "scope": "v1.0",
    "target": "emulator",
-   "also": [],
-   "needs": [],
+   "also": [
+    "host"
+   ],
+   "needs": [
+    "net.inject",
+    "net.log",
+    "hw.observe"
+   ],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [
+    "the pair and the 40 at 1 ms placed with net.inject on port 1029, the High Priority packets likewise on 1027; the model takes them on its own clock"
+   ],
+   "timeout_s": 120
   },
   {
    "id": "T-B11-01",

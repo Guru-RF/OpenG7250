@@ -307,6 +307,10 @@ OVERRIDES: dict[str, dict] = {
                  "notes": ["'with bit 4 = 1 the arm is accepted' part: reference model with a "
                            "calibration set (host)"]},
     "T-B10-42": {"target": "emulator", "also": ["host"], "tx_part": False, "needs": ["hw.observe"]},
+    # 0141 (spec 55f4b1e6): the DUC I&Q bursts placed in emulated time (net.inject), judged by net.log and the counters
+    "T-B10-54": {"target": "emulator", "also": ["host"], "needs": ["net.inject", "net.log", "hw.observe"],
+                 "notes": ["the pair and the 40 at 1 ms placed with net.inject on port 1029, the High Priority "
+                           "packets likewise on 1027; the model takes them on its own clock"]},
     # Annex X3's emulator tests, accepted 5 Dec 2026 under numbered ids (spec bc0335a; the "was ..." note stays in each
     # row): the properties of their proposed rows kept, the fixtures their bodies use (t_emu_a3, t_emu_b10), never
     # pending, no keyed half on the radio: the halves that need the TX path are named parts (M4)
@@ -686,6 +690,7 @@ TIMEOUTS: dict[str, int] = {
     # ek32: 'timeout: 30.0 s emulated'; a RESTART reached in up to 40 s, an address change and its return (up to
     # 40 s each), three sessions
     "T-B5-16": 300,
+    "T-B10-54": 120,  # the arm and the set, about 0.5 s of injected stream, the logs read
 }
 
 
