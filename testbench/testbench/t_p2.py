@@ -1619,17 +1619,18 @@ def t_b4_19(ctx):
 
 @test("T-B5-23")
 def t_b5_23(ctx):
-    """The cases of T-B5-20 under load (spec c98f5c2): while the owner streams DUC I&Q to port 1029 at 192 ksps and
-    management reads (GET_STATS, IDENTIFY) are answered on port 7251, both back-to-back pairs (run 1 then 0, and 0
-    then 1) are processed and none of 20 packets 1 ms apart is lost: GET_STATS hp_rx rises by the number sent
-    (B2.3 "High Priority bursts" and "Flash work": a read, a DHCP exchange and a DUC I&Q stream are no flash work;
-    A3.10; 0054, 0055, 0058). A third packet within 2 ms of a pair is outside B2.3's guarantee:
-    reported, not judged. Only Table M-6's hp_rx is read: the entries after Table M-6 are the firmware's own and a host
-    relies on none of them (Table M-1, spec c36e5d0). Where net.inject and time.wait are offered the bursts are
-    placed in emulated time; else the host paces them."""
+    """The cases of T-B5-20 under load (spec 173e47f4): while management reads (GET_STATS, IDENTIFY) are answered on
+    port 7251, (a) with no DUC I&Q stream both back-to-back pairs (run 1 then 0, and 0 then 1) are processed and none of
+    20 packets 1 ms apart is lost; (b) while the owner also streams DUC I&Q to port 1029 at 192 ksps, the pairs and 20
+    packets 10 ms apart (B2.3 "Beside a DUC stream"; 0142). In each case GET_STATS hp_rx rises by the number sent (B2.3
+    "High Priority bursts" and "Flash work"; A3.10; 0054, 0055, 0058). A third packet within 2 ms of a pair is outside
+    B2.3's figures: reported, not judged. Only Table M-6's hp_rx is read. Where net.inject and time.wait are offered
+    the bursts are placed in emulated time; else the host paces them. The DUC stream: duc.feed where offered, else
+    net.inject, else the host (t_m3_caps.iq_feed)."""
     import threading
+    from contextlib import nullcontext
     from .mgmt import Mgmt, stats
-    from .p2 import PORT_DUCIQ, QUIET_IQ
+    from .t_m3_caps import iq_feed
     fx = ctx.endpoint.get("fixtures", [])
     inject = "net.inject" in fx and "time.wait" in fx
     mg = Mgmt(ctx.net)
@@ -1639,75 +1640,68 @@ def t_b5_23(ctx):
         ctx.got(st, "GET_STATS")
         return st.get("hp_rx")
 
-    stop = threading.Event()
-    with Host(ctx.net) as h:
-        h.start()
-        h.feed_iq = False  # the load below is the test's own I&Q
+    def case(tag: str, duc: bool, spacing_us: int):
+        stop = threading.Event()
+        with Host(ctx.net) as h:
+            h.feed_iq = h.ask_iq = False  # no automatic feed: the DUC stream is case (b)'s own
+            h.start()
 
-        def duc():  # DUC I&Q from the owner's socket at 192 ksps (host time)
-            n, t0 = 0, time.perf_counter()
-            while not stop.is_set():
-                if time.perf_counter() - t0 >= n * 0.00125:
-                    h.s.sendto(struct.pack(">I", n + 1) + QUIET_IQ, ctx.net.dest(PORT_DUCIQ))
-                    n += 1
-                else:
-                    time.sleep(0.0002)
+            def mgmt_reads():  # management reads, paced (A1.10 S4): GET_STATS and IDENTIFY
+                from .mgmt import req_retransmit
+                with Mgmt(ctx.net) as m2:
+                    m2.pace = 10
+                    while not stop.is_set():
+                        stats(m2)
+                        req_retransmit(m2, "IDENTIFY")
 
-        def mgmt_reads():  # management reads, paced (A1.10 S4): GET_STATS and IDENTIFY
-            from .mgmt import req_retransmit
-            with Mgmt(ctx.net) as m2:
-                m2.pace = 10
-                while not stop.is_set():
-                    stats(m2)
-                    req_retransmit(m2, "IDENTIFY")
+            load = threading.Thread(target=mgmt_reads, daemon=True)
+            load.start()
+            try:
+                with (iq_feed(ctx, h, 0.05) if duc else nullcontext()):
+                    for _ in range(5):
+                        h.keepalive()
+                        h.recv(0.05)
 
-        loads = [threading.Thread(target=f, daemon=True) for f in (duc, mgmt_reads)]
-        for t in loads:
-            t.start()
-        try:
-            for _ in range(5):
-                h.keepalive()
-                h.recv(0.05)
+                    def burst(offsets_us, runs=None):
+                        time.sleep(0.01)  # no High Priority packet within 2 ms before it
+                        a = hp_rx()
+                        pkts = [high_priority(run=r) for r in (runs or [True] * len(offsets_us))]
+                        if inject:
+                            ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP, at_us=offsets_us,
+                                        payloads=[x.hex() for x in pkts])
+                            ctx.fixture("time.wait", _timeout=60, us=max(offsets_us) + 5_000)
+                        else:
+                            t0 = time.perf_counter()
+                            for pkt, off in zip(pkts, offsets_us):
+                                while time.perf_counter() - t0 < off / 1e6:
+                                    pass
+                                h.s.sendto(pkt, ctx.net.dest(PORT_HP))
+                            time.sleep(0.01)
+                        z = hp_rx()
+                        return None if a is None or z is None else z - a
 
-            def burst(name, offsets_us, runs=None):
-                time.sleep(0.01)  # no High Priority packet within 2 ms before it
-                a = hp_rx()
-                pkts = [high_priority(run=r) for r in (runs or [True] * len(offsets_us))]
-                if inject:
-                    ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP, at_us=offsets_us,
-                                payloads=[x.hex() for x in pkts])
-                    ctx.fixture("time.wait", _timeout=60, us=max(offsets_us) + 5_000)
-                else:
-                    t0 = time.perf_counter()
-                    for pkt, off in zip(pkts, offsets_us):
-                        while time.perf_counter() - t0 < off / 1e6:
-                            pass
-                        h.s.sendto(pkt, ctx.net.dest(PORT_HP))
-                    time.sleep(0.01)
-                z = hp_rx()
-                return None if a is None or z is None else z - a
+                    got = burst([0, WIRE_US], [True, False])
+                    h.running = False
+                    ctx.eq(f"{tag} run 1 then run 0 back to back, no third within 2 ms: hp_rx +2", got, 2)
+                    radio_pause(0.2)  # host and radio time (the host-clock audit, 2 Dec)
+                    got = burst([0, WIRE_US], [False, True])
+                    h.running = True
+                    ctx.eq(f"{tag} run 0 then run 1 back to back: hp_rx +2", got, 2)
+                    for _ in range(3):
+                        h.keepalive()
+                        h.recv(0.05)
+                    got = burst([k * spacing_us for k in range(20)])
+                    ctx.eq(f"{tag} 20 packets {spacing_us // 1000} ms apart: hp_rx +20", got, 20)
+                    got = burst([0, WIRE_US, 1000])
+                    ctx.notes.append(f"{tag} a third packet 1 ms after a pair (outside B2.3's figures): hp_rx +{got} "
+                                     "of 3, not judged")
+            finally:
+                stop.set()
+                load.join(2)
+                h.stop()
 
-            got = burst("pair run 1, run 0", [0, WIRE_US], [True, False])
-            h.running = False
-            ctx.eq("under load, run 1 then run 0 back to back, no third within 2 ms: hp_rx +2", got, 2)
-            radio_pause(0.2)  # host and radio time (the host-clock audit, 2 Dec)
-            got = burst("pair run 0, run 1", [0, WIRE_US], [False, True])
-            h.running = True
-            ctx.eq("under load, run 0 then run 1 back to back: hp_rx +2", got, 2)
-            for _ in range(3):
-                h.keepalive()
-                h.recv(0.05)
-            got = burst("1 ms stream", [k * 1000 for k in range(20)])
-            ctx.eq("under load, 20 packets 1 ms apart: hp_rx +20", got, 20)
-            got = burst("third within 2 ms", [0, WIRE_US, 1000])
-            ctx.notes.append(f"under load, a third packet 1 ms after a pair (outside B2.3's guarantee): hp_rx +{got} "
-                             "of 3, not judged")
-            ctx.notes.append("bursts placed in emulated time (net.inject, time.wait)" if inject else
-                             "bursts paced by the host")
-            ctx.part("a DHCP renewal during the bursts: not placed yet")
-        finally:
-            stop.set()
-            for t in loads:
-                t.join(2)
-            h.stop()
+    case("(a) under management load, no DUC stream:", False, 1000)
+    case("(b) under management load beside the owner's DUC stream at 192 ksps:", True, 10_000)
+    ctx.notes.append("bursts placed in emulated time (net.inject, time.wait)" if inject else "bursts paced by the host")
+    ctx.part("a DHCP renewal during the bursts: not placed yet")
     mg.close()

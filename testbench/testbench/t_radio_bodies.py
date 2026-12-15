@@ -1075,9 +1075,10 @@ def seq_gaps(packets: list[bytes]) -> list[tuple[int, int]]:
 @test("T-B6-09")
 def t_b6_09(ctx: Ctx):
     """Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX
-    IQ. Loss: a gap in the DDC0 sequence numbers; duration params b6_09_s (default 2 s). 0142 (spec 750e4817, B10.7
-    "DDC0 beside a DUC stream" item 1): keyed with the host's TX IQ, DDC0 runs only up to record ddc0_keyed_max and
-    pauses above it (T-B10-55), so the keyed half judges the rates up to it and reports the others as parts."""
+    IQ. Loss: a gap in the DDC0 sequence numbers; duration params b6_09_s (default 2 s). Spec 173e47f4 (0142): with no
+    DUC I&Q stream, and unkeyed beside the owner's DUC stream (192 ksps; duc.feed, net.inject or the host), each rate
+    without loss; keyed beside it only the rates up to record ddc0_keyed_max, a higher rate taking the planned pause of
+    B10.7 item 1 (judged in T-B10-55), reported as a part."""
     from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
     secs = float(ctx.params.get("b6_09_s", 2))
     with Host(ctx.net) as h:
@@ -1091,6 +1092,17 @@ def t_b6_09(ctx: Ctx):
             got = [d for _, d, _ in alive(h, secs, PORT_DDC0)]
             want = rate * 1000 / 238 * secs
             ctx.check(f"{rate} ksps, no TX IQ: {secs:g} s without loss (no sequence gap; about {want:.0f} packets)",
+                      not seq_gaps(got) and len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
+            h.stop()
+    from .t_m3_caps import iq_feed
+    for rate in rates:  # unkeyed beside the owner's DUC I&Q stream (spec 173e47f4; 0142 item 2: DDC0 has the bus first)
+        with Host(ctx.net) as h:
+            ddc_session(ctx, h, rate)
+            with iq_feed(ctx, h, 0.05):
+                alive(h, 0.2, PORT_DDC0)
+                got = [d for _, d, _ in alive(h, secs, PORT_DDC0)]
+            want = rate * 1000 / 238 * secs
+            ctx.check(f"{rate} ksps, unkeyed beside the owner's DUC stream: {secs:g} s without loss",
                       not seq_gaps(got) and len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
             h.stop()
     from .t_b10_more import armed_owner
