@@ -20,6 +20,35 @@ pub fn rf_off_word() -> u32 {
     unsafe { core::ptr::read_volatile(g7250_safety::emu_keys::RF_OFF_FAIL_ADDR as *const u32) }
 }
 
+/// The CW elements as stored to the observation word (`g7250_safety::emu_keys::Elements`).
+static ELEMENTS: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::emu_keys::Elements>> =
+    cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::emu_keys::Elements::new()));
+
+/// A CW element started (`true`) or ended (spec c8e72a5e, Annex P "Emulator keying build"): its
+/// word stored to `g7250_safety::emu_keys::ELEMENT_ADDR` at once, in the call where the keyer
+/// decided it (KeyPath::run_keyer through Keyer::cw_element), or at the unkey before RF off for an
+/// element cut short (BoardRf::unkey). Only behind the identity read just before the store: with
+/// the identity absent nothing is stored (on a radio the address may not exist). Nothing goes to
+/// the DUC.
+pub fn element(on: bool) {
+    let us = embassy_time::Instant::now().as_micros();
+    let word = cortex_m::interrupt::free(|cs| {
+        let c = ELEMENTS.borrow(cs);
+        let mut e = c.get();
+        let w = e.change(on, us);
+        c.set(e);
+        w
+    });
+    if let Some(w) = word
+        && g7250_safety::emu_keys::may_key(identity_word())
+    {
+        // SAFETY: an aligned 32-bit store to undefined space inside the PWR block, made only with
+        // the emulator's identity read there just before (so on the emulator, whose PWR model
+        // takes it); never on a radio, which reads 0 at the identity address ([HIS] HIS 10).
+        unsafe { core::ptr::write_volatile(g7250_safety::emu_keys::ELEMENT_ADDR as *mut u32, w) }
+    }
+}
+
 /// Whether the stored set calibrates TX in this build, for the start log and after every
 /// calibration write (emu's trial of 20fd60e6: the start line's NOT_CALIBRATED comes from the
 /// factory state, before the stored set is read, and nothing said whether the set lifted it).

@@ -39,6 +39,53 @@ pub const IDENTITY: u32 = 0x4737_454D;
 /// reads 0 on the Main, as 0x3FC does ([HIS] HIS 10, his/next d3da8b9e, gate review 33).
 pub const RF_OFF_FAIL_ADDR: usize = 0x5802_4BF8;
 
+/// The CW element observation word (spec c8e72a5e, Annex P "Emulator keying build"; agreed with emu
+/// through the coordinator, 15 Dec): PWR block offset 0x3F4, below the RF-off word, in the same
+/// undefined space. The build STORES to it (never reads it) at each CW element's start and end,
+/// each store behind a read of [`IDENTITY_ADDR`] that gives [`IDENTITY`] just before it: with the
+/// identity absent nothing is stored, since on a radio the address may not exist. It carries no
+/// element to the DUC; the FPGA gate stays closed.
+pub const ELEMENT_ADDR: usize = 0x5802_4BF4;
+
+/// The word stored at [`ELEMENT_ADDR`]: bit 31 1 at an element's start (its mark begins), 0 at its
+/// end; bits 30..24 the element's number mod 128, counted from the image's start (0 after a
+/// restart), the same in its start and its end; bits 23..0 the firmware's µs uptime mod 2^24, for
+/// cross-checks only (the emulator's own stamp of the store is the evidence).
+pub const fn element_word(start: bool, n: u8, us: u64) -> u32 {
+    (start as u32) << 31 | ((n & 0x7F) as u32) << 24 | (us & 0x00FF_FFFF) as u32
+}
+
+/// The elements as the board stores them: each start takes the next number, its end the same one;
+/// an end with no element on stores nothing (an unkey with no element on: a CW transmission in its
+/// hang delay, or not a CW transmission).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Elements {
+    next: u8,
+    on: Option<u8>,
+}
+
+impl Elements {
+    pub const fn new() -> Self {
+        Self { next: 0, on: None }
+    }
+    /// The keyer's element went on (`true`) or off: the word to store now, if any.
+    pub fn change(&mut self, on: bool, us: u64) -> Option<u32> {
+        match (on, self.on) {
+            (true, None) => {
+                let n = self.next;
+                self.next = (n + 1) & 0x7F;
+                self.on = Some(n);
+                Some(element_word(true, n, us))
+            }
+            (false, Some(n)) => {
+                self.on = None;
+                Some(element_word(false, n, us))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Whether a key may go on, given the word read at [`IDENTITY_ADDR`] just before it: only the
 /// emulator's identity. Every other value (0 on the Main) refuses: nothing keys.
 pub const fn may_key(identity_word: u32) -> bool {
@@ -423,9 +470,30 @@ mod tests {
     #[test]
     fn both_words_sit_in_the_pwr_blocks_undefined_space_his_10() {
         // PWR block 0x58024800-0x58024BFF; its registers end at offset 0x028 (HIS 10).
-        for a in [IDENTITY_ADDR, RF_OFF_FAIL_ADDR] {
+        for a in [IDENTITY_ADDR, RF_OFF_FAIL_ADDR, ELEMENT_ADDR] {
             assert!((0x5802_4800 + 0x028..=0x5802_4BFC).contains(&a) && a % 4 == 0, "{a:#x}");
         }
         assert_ne!(IDENTITY_ADDR, RF_OFF_FAIL_ADDR);
+        const { assert!(ELEMENT_ADDR != IDENTITY_ADDR && ELEMENT_ADDR != RF_OFF_FAIL_ADDR) };
+    }
+
+    #[test]
+    fn the_element_word_carries_start_or_end_the_number_and_the_us_clock_c8e72a5e() {
+        assert_eq!(element_word(true, 0, 0), 0x8000_0000);
+        assert_eq!(element_word(false, 5, 0x1234_5678), 0x0534_5678, "µs mod 2^24");
+        assert_eq!(element_word(true, 0x7F, 0xFF_FFFF), 0xFFFF_FFFF);
+        assert_eq!(element_word(true, 0x80, 0), 0x8000_0000, "the number mod 128");
+        // Start and end pair by number; numbers count on and wrap at 128; a lone end stores nothing.
+        let mut e = Elements::new();
+        assert_eq!(e.change(false, 1), None, "an end with no element on");
+        assert_eq!(e.change(true, 10), Some(element_word(true, 0, 10)));
+        assert_eq!(e.change(true, 11), None, "already on");
+        assert_eq!(e.change(false, 70), Some(element_word(false, 0, 70)));
+        assert_eq!(e.change(false, 71), None);
+        for k in 1..=128u32 {
+            let w = e.change(true, 0).unwrap();
+            assert_eq!(w >> 24 & 0x7F, k % 128);
+            assert_eq!(e.change(false, 0).unwrap() >> 24, k % 128, "its end, the same number");
+        }
     }
 }

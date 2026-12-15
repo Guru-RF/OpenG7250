@@ -444,6 +444,10 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
 
 impl RfActuator for BoardRf {
     fn unkey(&mut self) {
+        // The emulator keying build: an element cut short by this unkey ends here, before RF off
+        // (spec c8e72a5e; emu's point 2). No element on: nothing.
+        #[cfg(feature = "emu-keys")]
+        emu_keys::element(false);
         // The A3.9a unkey sequence (M4 S2-2): the drive to 0 first if it was written (S2-3) and RF
         // off now; the rest (SEND, the T/R lines, the bias, chain A, pins_back re-applying the
         // safe state and clearing PINS_OUT) once RF is gone, judged at each pass by unkey_poll
@@ -532,8 +536,12 @@ impl Keyer for BoardRf {
         cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get().pending())
     }
     /// The CW waveform goes through the DUC on the FPGA bus, which stays closed (fpga_gate):
-    /// nothing to write. Never called, since `key` never reports keyed.
-    fn cw_element(&mut self, _on: bool) {}
+    /// nothing to write. The emulator keying build stores each element's start and end to its
+    /// observation word here, where the keyer decides it (spec c8e72a5e; emu_keys::element).
+    fn cw_element(&mut self, _on: bool) {
+        #[cfg(feature = "emu-keys")]
+        emu_keys::element(_on);
+    }
     /// The ATU latches stay unwritten until P-ATU-1 (HIS 85, HIS-08): a cycle could not tune,
     /// so it fails at once. Never called: no cycle can start in this build.
     fn atu_step(&mut self, _now_ms: u64) -> Option<bool> {

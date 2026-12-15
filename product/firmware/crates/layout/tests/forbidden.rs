@@ -2632,3 +2632,23 @@ fn the_takeover_entry_goes_to_the_read_log_log_as_well_as_the_console_a2_4_t_a2_
     assert!(notes.contains("takenoverby"));
     assert!(net.contains("p2_notes(p2,server);"), "every pass");
 }
+
+/// The emulator keying build's CW element word (spec c8e72a5e, Annex P "Emulator keying build"):
+/// stored only in emu_keys::element, behind the identity read, from the keyer's own call
+/// (Keyer::cw_element) and at the unkey before RF off, and only in the emu-keys build. The board
+/// is not host-tested, so the text is checked here.
+#[test]
+fn the_cw_element_word_is_stored_only_behind_the_identity_and_only_in_the_emu_keys_build_c8e72a5e() {
+    let ek = board_code("app/src/emu_keys.rs");
+    let el = fn_body(&ek, "pubfnelement(on:bool){");
+    assert!(el.contains("ifletSome(w)=word&&g7250_safety::emu_keys::may_key(identity_word()){"), "behind the identity read");
+    assert!(el.contains("core::ptr::write_volatile(g7250_safety::emu_keys::ELEMENT_ADDR"));
+    assert_eq!(ek.matches("write_volatile(").count(), 1, "the one store of the build");
+    let main = board_code("app/src/main.rs");
+    assert!(main.contains("fncw_element(&mutself,_on:bool){#[cfg(feature=\"emu-keys\")]emu_keys::element(_on);}"));
+    assert!(main.contains("fnunkey(&mutself){#[cfg(feature=\"emu-keys\")]emu_keys::element(false);"), "before RF off");
+    assert_eq!(main.matches("emu_keys::element(").count(), 2);
+    for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/pa_dac.rs", "app/src/rx.rs"] {
+        assert!(!board_code(f).contains("ELEMENT_ADDR"), "{f}");
+    }
+}
