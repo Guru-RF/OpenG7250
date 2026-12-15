@@ -461,7 +461,7 @@ impl RegMap {
     /// Current value of a readable address, `None` if the address is not in the map.
     pub fn read(&self, a: u16, tx: &TxCore) -> Option<u32> {
         Some(match a {
-            0x0000..=0x00CE => self.record[a as usize],
+            0x0000..=0x00CF => self.record[a as usize],
             CAP_REQUEST => 0,
             STREAM_STATUS => self.stream_status,
             LINK_STATUS => self.link_status,
@@ -1082,7 +1082,9 @@ mod tests {
         assert_eq!(a.pairs[0], (CAP_REQUEST, 1));
         assert_eq!(a.pairs[1], (0, 0x4737_3235));
         let mut out = [0u8; MAX_LEN];
-        assert_eq!(encode(0, &a.pairs, &mut out), 4 + 6 * 208);
+        // The echo and the 208 registers of record 1.2 (0142): 1258 bytes.
+        assert_eq!(encode(0, &a.pairs, &mut out), 4 + 6 * (1 + record::LEN));
+        assert_eq!(record::LEN, 208);
         // Another value: BAD_VALUE, no record.
         let a = run(&mut m, &mut tx, false, &[(CAP_REQUEST, 2)]);
         assert!(!a.record_sent);
@@ -1104,7 +1106,7 @@ mod tests {
         assert_eq!(m.tx_mode_class, 0);
         // Read-only, the record included, answered with the current value.
         let a = run(&mut m, &mut tx, true, &[(0x0002, 5), (ATU_STATE, 1)]);
-        assert_eq!(a.pairs[0], (0x0002, 0xCF));
+        assert_eq!(a.pairs[0], (0x0002, 0xD0));
         assert_eq!(a.pairs[1].1 & 0xFF, 2);
         assert_eq!(a.pairs[2], (ATU_STATE, 5));
         // Unknown and absent-group addresses: value 0 and UNKNOWN_ADDRESS.

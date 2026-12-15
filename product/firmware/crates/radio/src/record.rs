@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! Capability record, version 1.1 (spec B4.8, Table B4-1; 0003, 0020 §26), 207 registers from
+//! Capability record, version 1.2 (spec B4.8, Table B4-1; 0003, 0020 §26, 0142), 208 registers from
 //! `CAP_BASE` = 0x0000. Values are constant for a session (B4.7).
 
-/// Registers in the record (`cap_length`, version 1.1).
-pub const LEN: usize = 0xCF;
+/// Registers in the record (`cap_length`, version 1.2; 0142).
+pub const LEN: usize = 0xD0;
 
 /// The 50 MHz maximum power P50, 0.1 W: the build's P-PWR-2 (its maximum power at 50 MHz, bytes
 /// 56 to 59, mW; 0079), from a value that decodes; 0 while the build holds none (a release: 0 W until P-PWR-2 is set by a
@@ -155,7 +155,7 @@ pub fn apply_sen(r: &mut [u32; LEN], cal: Option<&crate::calset::RecordCal>) {
 pub fn build(p: &Params) -> [u32; LEN] {
     let mut r = [0u32; LEN];
     r[0x00] = ascii4(b"G725"); // cap_magic
-    r[0x01] = 0x0001_0001; // cap_version 1.1
+    r[0x01] = 0x0001_0002; // cap_version 1.2 (0142)
     r[0x02] = LEN as u32; // cap_length
     r[0x03] = 0x0001_0000; // regmap_version 1.0
     r[0x04] = ascii4(b"G725"); // product_name "G7250-P2"
@@ -208,6 +208,8 @@ pub fn build(p: &Params) -> [u32; LEN] {
     let (n, d) = crate::telemetry::tlm_desc();
     r[0xBE] = n;
     r[0xBF..=0xCE].copy_from_slice(&d);
+    // ddc0_keyed_max (0142; B10.7 "DDC0 beside a DUC stream").
+    r[0xCF] = crate::ddc::DDC0_KEYED_MAX_KSPS;
     r
 }
 
@@ -279,8 +281,8 @@ mod tests {
     fn header_and_identity() {
         let r = rec();
         assert_eq!(r[0], 0x4737_3235);
-        assert_eq!(r[1], 0x0001_0001);
-        assert_eq!(r[2], 0xCF);
+        assert_eq!(r[1], 0x0001_0002);
+        assert_eq!(r[2], 0xD0);
         assert_eq!(&r[4..8], &[0x4737_3235, 0x302D_5032, 0, 0]);
         assert_eq!(r[9], 44);
         assert_eq!(r[0x0E], 1);
@@ -371,10 +373,13 @@ mod tests {
 
     #[test]
     fn unused_bits_the_calibration_block_and_the_version_1_1_words_t_b4_10_t_b4_12() {
-        // T-B4-10: unused bits and entries are 0. T-B4-12: cap_version 1.1, cap_length 207, mgmt
+        // T-B4-10: unused bits and entries are 0. T-B4-12: cap_version 1.2, cap_length 208, mgmt
         // 0x1C530001, regmap_version 1.0; status_fill and clock_ref from the record itself.
         let r = rec();
-        assert_eq!((r[0x01], r[0x02], r[0x03], r[0x52]), (0x0001_0001, 207, 0x0001_0000, 0x1C53_0001));
+        assert_eq!((r[0x01], r[0x02], r[0x03], r[0x52]), (0x0001_0002, 208, 0x0001_0000, 0x1C53_0001));
+        // T-B4-12 (0142): ddc0_keyed_max 0 until the run on the emulator keying and DDC0 build has
+        // shown 48 (Annex P).
+        assert_eq!(r[0xCF], 0, "ddc0_keyed_max");
         assert_eq!(r[0x20] >> 5, 0, "tx bits 5-31");
         assert_eq!(r[0x53] >> 7, 0, "streams bits 7-31");
         assert_eq!(r[0x54], 100, "link: 100 Mbit/s, nothing else");

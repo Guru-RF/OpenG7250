@@ -54,6 +54,13 @@ pub const CHIP_ACCESS_US: u64 = 10;
 /// shorter than udp_send's wait for SEND_OK (`send_wait_polls`, 100 reads).
 pub const CHIP_POLL_LIMIT: u32 = (TICK_MS * 1000 / CHIP_ACCESS_US) as u32;
 
+/// Record `ddc0_keyed_max` (B4.8, offset 0xCF; 0142): the highest DDC0 rate, ksps, that runs while
+/// keyed beside a DUC I&Q stream; above it DDC0 pauses for the keyed interval (B10.7 "DDC0 beside
+/// a DUC stream" item 1). 0 (DDC0 pauses at every rate) until a run on the emulator keying and DDC0
+/// build (Annex P) has shown 48 ksps without loss; no run-time override in any build (spec
+/// ad70470b).
+pub const DDC0_KEYED_MAX_KSPS: u32 = 0;
+
 /// The SPI6 clock this budget assumes, Hz (board net.rs SPI_HZ, which checks that it is not
 /// slower).
 pub const SPI_HZ: u64 = 16_000_000;

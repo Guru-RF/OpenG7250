@@ -10,7 +10,7 @@ use crate::record;
 use crate::session::Addr;
 use g7250_proto::ratelimit::apart;
 
-/// Pairs per part: 207 registers in three parts of up to 70 pairs (424 bytes each), so that one
+/// Pairs per part: 208 registers (record 1.2) in three parts of up to 70 pairs (424 bytes each), so that one
 /// send stays near a third of the whole (0054).
 pub const PART: usize = 70;
 /// All parts go within 50 ms of the first (0059); from 40 ms on, the rest goes at once.
