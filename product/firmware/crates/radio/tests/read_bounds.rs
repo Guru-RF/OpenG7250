@@ -483,3 +483,56 @@ fn ddc0_first_with_the_slot_after_every_check_keeps_up_at_192_ksps_with_the_boar
         }
     }
 }
+
+/// 0143 (B2.3 "Beside a DUC stream" items 1 and 2): a DUC stream runs from the owner's first DUC
+/// packet that feeds the DUC to 25 ms after its last one, a datagram held in 1029 counting as an
+/// arrival; it ends at once when the I&Q stops feeding the DUC (B10.7 item 3) or the owner
+/// changes, and a held datagram never starts one (its sender is unknown until read).
+#[test]
+fn a_duc_stream_runs_from_the_owner_s_first_feeding_packet_to_25_ms_after_its_last_0143_t_b5_26() {
+    use g7250_radio::ddc::{DUC_STREAM_END_MS, DucStream};
+    let owner: g7250_radio::session::Addr = ([192, 168, 1, 10], 50_000);
+    let other: g7250_radio::session::Addr = ([192, 168, 1, 11], 50_000);
+    // A copy, so asking past the end leaves the stream itself as it was.
+    let at = |s: DucStream, owner, feeds, now| {
+        let mut c = s;
+        c.running(owner, feeds, now)
+    };
+    let mut s = DucStream::default();
+    // No stream before a packet; a held datagram alone does not start one.
+    assert!(!s.running(Some(owner), true, 0));
+    s.held(Some(owner), true, 1);
+    assert!(!s.running(Some(owner), true, 1));
+    // Another host's packet starts none; one of the owner's that feeds no DUC starts none.
+    s.read(other, Some(owner), true, 2);
+    assert!(!s.running(Some(owner), true, 2));
+    s.read(owner, Some(owner), false, 3);
+    assert!(!s.running(Some(owner), true, 3));
+    // The owner's feeding packet starts it; it runs to 25 ms after the last arrival.
+    s.read(owner, Some(owner), true, 10);
+    assert!(s.running(Some(owner), true, 10 + DUC_STREAM_END_MS));
+    assert!(!at(s, Some(owner), true, 11 + DUC_STREAM_END_MS));
+    // A held datagram is an arrival of a running stream.
+    s.held(Some(owner), true, 30);
+    assert!(s.running(Some(owner), true, 30 + DUC_STREAM_END_MS));
+    assert!(!at(s, Some(owner), true, 31 + DUC_STREAM_END_MS));
+    // Item 2: ended at once when the I&Q stops feeding the DUC, and stays ended after.
+    let mut t = s;
+    assert!(!t.running(Some(owner), false, 31));
+    assert!(!t.running(Some(owner), true, 32));
+    t.held(Some(owner), true, 33);
+    assert!(!t.running(Some(owner), true, 33));
+    // Item 2: ended at once on an owner change, even back to the same host later.
+    let mut t = s;
+    assert!(!t.running(Some(other), true, 31));
+    assert!(!t.running(Some(owner), true, 32));
+    assert!(!at(s, None, true, 31));
+    // The owner's packet that no longer feeds the DUC ends it too.
+    s.read(owner, Some(owner), false, 40);
+    assert!(!s.running(Some(owner), true, 40));
+    // A packet from another host leaves a running stream as it is.
+    s.read(owner, Some(owner), true, 50);
+    s.read(other, Some(owner), true, 51);
+    assert!(s.running(Some(owner), true, 51));
+    assert_eq!(DUC_STREAM_END_MS, 25);
+}

@@ -62,11 +62,19 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
 - DDC0 first (unkeyed beside a DUC stream, or keyed CW or tune carrier; B10.7 "DDC0 beside a DUC
   stream" item 2): the DDC0 slot follows every check of 1027 and 1029 that leaves a DDC0 packet
   waiting, wherever the check stands, no longer only the two after the pass's ticks; beside a DUC
-  stream (unkeyed, the owner's I&Q on 1029 in the last 100 ms, `ddc::DUC_STREAM_HOLD_MS`, ours
-  until spec's rule for a stream's end) a slot sends up to four packets
+  stream (unkeyed, while a DUC stream runs by 0143's rule, below) a slot sends up to four packets
   (`ddc::DDC0_PER_SLOT_BESIDE_DUC`), 1027 within 10 ms (B2.3 firmware note; spec 4358a9a0); else
   one, under the 2 ms bounds. emu's T-B10-55 run on 1c2f46b2: at 192 kS/s one packet per 4.3 ms
   went, the rest lost.
+- When a DUC stream runs (B2.3 "Beside a DUC stream" items 1 and 2; 0143), for the DDC0 slot's
+  cap of four: from the owner's first DUC I&Q packet that feeds the DUC (read whole or its header
+  alone) to 25 ms after its last one (`ddc::DUC_STREAM_END_MS`, `ddc::DucStream`); a check that
+  leaves 1029 unread while a DDC0 packet waits reads 1029's received size, and a datagram held
+  there counts as an arrival of a running stream. Ended at once when the owner's I&Q stops feeding
+  the DUC (B10.7 "DDC0 beside a DUC stream" item 3: record `tx` bit 1 or 4 clear, no session, an
+  update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
+  changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
+  (`ddc::DUC_STREAM_HOLD_MS`, gone).
 - The tick's sends (the High Priority status packet, the register and telemetry pushes;
   `P2::tick_sends`) are a stretch of their own, with a check of 1027 and 1029 before and after,
   so the tick is no longer one stretch of up to 1.9 ms between two checks (emu's T-B10-55 run on

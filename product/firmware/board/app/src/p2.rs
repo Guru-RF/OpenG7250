@@ -124,8 +124,8 @@ pub struct P2 {
     /// (B11.6; gap_1027, gap_1029).
     pub gaps_1027: g7250_radio::gaps::Gaps,
     pub gaps_1029: g7250_radio::gaps::Gaps,
-    /// When the owner's last datagram on port 1029 came, ms (a DUC stream, ddc::DUC_STREAM_HOLD_MS).
-    duc_seen_ms: Option<u64>,
+    /// Whether a DUC stream runs (B2.3 "Beside a DUC stream" items 1 and 2; 0143).
+    duc_stream: g7250_radio::ddc::DucStream,
     /// Register packets shorter than a register packet (Table B11-1), dropped (drop_7250).
     pub dropped_reg_short: u64,
     /// The key path was keyed after the last call (to empty and arm the FIFO on a change).
@@ -222,7 +222,7 @@ impl P2 {
             addr_of_mut!((*p).duc_not_tx).write(0);
             addr_of_mut!((*p).gaps_1027).write(g7250_radio::gaps::Gaps::new(true));
             addr_of_mut!((*p).gaps_1029).write(g7250_radio::gaps::Gaps::new(false));
-            addr_of_mut!((*p).duc_seen_ms).write(None);
+            addr_of_mut!((*p).duc_stream).write(g7250_radio::ddc::DucStream::default());
             addr_of_mut!((*p).dropped_reg_short).write(0);
             addr_of_mut!((*p).was_keyed).write(false);
             addr_of_mut!((*p).notices).write(g7250_radio::notice::Notices::new());
@@ -250,7 +250,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_seen_ms: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -1162,12 +1162,12 @@ impl P2 {
     }
 
     /// The slot's cap: ddc::DDC0_PER_SLOT_BESIDE_DUC while DDC0 is first beside a DUC stream
-    /// (unkeyed, the owner's I&Q on 1029 within ddc::DUC_STREAM_HOLD_MS), where 1027's bound is
-    /// 10 ms (B2.3 firmware note, B10.7 item 2; spec 4358a9a0); else ddc::DDC0_PER_SLOT, under
+    /// (unkeyed, a DUC stream running by 0143's rule, P2::duc_stream_running), where 1027's bound
+    /// is 10 ms (B2.3 firmware note, B10.7 item 2; spec 4358a9a0); else ddc::DDC0_PER_SLOT, under
     /// the 2 ms bounds of 1027 and 1029 (no DUC stream; keyed beside one, 1029 first; keyed CW or
     /// tune carrier, whose I&Q feeds no DUC).
-    fn ddc0_slot_packets(&self, now: u64) -> usize {
-        let stream = self.duc_seen_ms.is_some_and(|t| now.saturating_sub(t) <= g7250_radio::ddc::DUC_STREAM_HOLD_MS);
+    fn ddc0_slot_packets(&mut self, now: u64) -> usize {
+        let stream = self.duc_stream_running(now);
         if self.ddc0_first() && !self.transmitting() && stream { g7250_radio::ddc::DDC0_PER_SLOT_BESIDE_DUC } else { g7250_radio::ddc::DDC0_PER_SLOT }
     }
 
@@ -1178,6 +1178,32 @@ impl P2 {
     /// (net.rs read_hp_drained); keyed beside a DUC stream, 1029 comes first.
     pub fn ddc0_first(&self) -> bool {
         self.regs.stream_status as u8 == g7250_radio::stream::RUNNING && !self.keyed_beside_duc()
+    }
+
+    /// Whether the owner's DUC I&Q feeds the DUC now (B10.7 "DDC0 beside a DUC stream" item 3):
+    /// the FIFO takes it (a session, record `tx` bits 1 and 4, no update, no refusal;
+    /// P2::duc_takes_iq) and the radio is not keyed with its own CW or the tune carrier.
+    fn duc_feeds(&self) -> bool {
+        self.duc_takes_iq() && !(self.transmitting() && !self.key.duc_iq_in_use())
+    }
+
+    /// Whether a DUC stream runs now (B2.3 "Beside a DUC stream" items 1 and 2; 0143): ended at
+    /// once on an owner change or when the owner's I&Q stops feeding the DUC, else 25 ms after its
+    /// last packet (ddc::DUC_STREAM_END_MS).
+    pub fn duc_stream_running(&mut self, now: u64) -> bool {
+        let (owner, feeds) = (self.session.owner(), self.duc_feeds());
+        self.duc_stream.running(owner, feeds, now)
+    }
+
+    /// A check that leaves port 1029 unread (DDC0 first with a DDC0 packet waiting; net.rs
+    /// read_hp_drained): while a DUC stream runs, a datagram held in the socket is an arrival
+    /// (0143 item 1, the socket's received size), so the stream does not end while its packets
+    /// wait unread. One register read of 1029, and only while a stream runs.
+    pub fn duc_check_held(&mut self, chip: &mut Chip, now: u64) {
+        if self.duc_stream_running(now) && chip.rx_pending(1 << S1029).is_ok_and(|m| m != 0) {
+            let (owner, feeds) = (self.session.owner(), self.duc_feeds());
+            self.duc_stream.held(owner, feeds, now);
+        }
     }
 
     /// Keyed beside a DUC I&Q stream (B10.7 "DDC0 beside a DUC stream"; 0142, spec ad70470b): from
@@ -1364,7 +1390,10 @@ impl P2 {
             self.old_owner_packet(chip, from, now);
         } else if let [a, b, c, d, ..] = *p {
             self.gaps_1029.on(u32::from_be_bytes([a, b, c, d]));
-            self.duc_seen_ms = Some(now);
+            // 0143 item 1: an arrival of the owner's packet, whole or its header alone; one that
+            // does not feed the DUC ends the stream (item 2).
+            let feeds = self.duc_feeds();
+            self.duc_stream.read(from, Some(from), feeds, now);
         }
         // B10.7; 0124 (a): in a measurement build the flag counts as tx bit 4 for the owner's I&Q.
         let tx_ok = g7250_radio::duc_fifo::iq_tx_ok(self.tx.record_tx_bit1(), self.tx.record_tx_bit4(), self.measurement_flag());

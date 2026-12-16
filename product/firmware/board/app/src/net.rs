@@ -260,6 +260,8 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
     let duc_max = if !first {
         HP_DUC_PER_PASS
     } else if p2.ddc0_backlog() {
+        // 1029 left unread: a datagram held there keeps a running DUC stream alive (0143 item 1).
+        p2.duc_check_held(chip, Instant::now().as_millis());
         0
     } else {
         1

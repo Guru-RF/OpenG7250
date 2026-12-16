@@ -2713,13 +2713,19 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     assert_eq!(p2.matches("self.ddc0_pass(").count(), 2);
     assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        crate::wakes::count(crate::wakes::Net::Slots, 1);\n        let packets = self.ddc0_slot_packets(embassy_time::Instant::now().as_millis());\n        self.ddc0_pass(chip, packets);\n    }"));
     // The slot's cap: four beside a DUC stream while DDC0 is first and unkeyed (1027 within 10 ms;
-    // spec 4358a9a0), else one (the 2 ms bounds; ddc.rs asserts both).
+    // spec 4358a9a0), else one (the 2 ms bounds; ddc.rs asserts both). The stream by 0143's rule
+    // (ddc::DucStream, host-tested in radio tests/read_bounds.rs).
     let p2c = board_code("app/src/p2.rs");
     assert_eq!(
-        fn_body(&p2c, "fnddc0_slot_packets(&self,now:u64)->usize{"),
-        "{letstream=self.duc_seen_ms.is_some_and(|t|now.saturating_sub(t)<=g7250_radio::ddc::DUC_STREAM_HOLD_MS);ifself.ddc0_first()&&!self.transmitting()&&stream{g7250_radio::ddc::DDC0_PER_SLOT_BESIDE_DUC}else{g7250_radio::ddc::DDC0_PER_SLOT}}"
+        fn_body(&p2c, "fnddc0_slot_packets(&mutself,now:u64)->usize{"),
+        "{letstream=self.duc_stream_running(now);ifself.ddc0_first()&&!self.transmitting()&&stream{g7250_radio::ddc::DDC0_PER_SLOT_BESIDE_DUC}else{g7250_radio::ddc::DDC0_PER_SLOT}}"
     );
-    assert_eq!(p2c.matches("self.duc_seen_ms=Some(").count(), 1, "the owner's datagram on 1029 only");
+    // 0143 item 1: an arrival is the owner's datagram read (whole or its header) or one held in
+    // 1029 at a check that leaves it unread; item 2: feeding the DUC as B10.7 item 3 says.
+    assert_eq!(p2c.matches("self.duc_stream.read(").count(), 1, "the owner's datagram on 1029 only");
+    assert_eq!(p2c.matches("self.duc_stream.held(").count(), 1, "a datagram held in 1029");
+    assert_eq!(fn_body(&p2c, "fnduc_feeds(&self)->bool{"), "{self.duc_takes_iq()&&!(self.transmitting()&&!self.key.duc_iq_in_use())}");
+    assert!(p2c.contains("}elseiflet[a,b,c,d,..]=*p{self.gaps_1029.on(u32::from_be_bytes([a,b,c,d]));letfeeds=self.duc_feeds();self.duc_stream.read(from,Some(from),feeds,now);}"), "read on the owner's branch of duc_iq");
     let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
     let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
     let mut ticks = 0;
@@ -2792,7 +2798,7 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     let duc = body.find("for_in0..duc_max{p2.status_keyed(chip);").expect("then 1029, status first");
     // 0142 item 2: two datagrams per check keyed beside a DUC stream; DDC0 first, one at most and
     // none while a DDC0 packet's worth waits.
-    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letfirst=p2.ddc0_first();letmutany=read_1027(chip,p2,rx,hp_rx,steps);iffirst&&p2.ddc0_backlog(){p2.ddc0_slot(chip);any|=read_1027(chip,p2,rx,hp_rx,steps);}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){0}else{1};"), "{body}");
+    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letfirst=p2.ddc0_first();letmutany=read_1027(chip,p2,rx,hp_rx,steps);iffirst&&p2.ddc0_backlog(){p2.ddc0_slot(chip);any|=read_1027(chip,p2,rx,hp_rx,steps);}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,Instant::now().as_millis());0}else{1};"), "{body}");
     let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,true),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
     let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}(any,first)").expect("1027 again after each; the cap is no drained end unless DDC0 is first");

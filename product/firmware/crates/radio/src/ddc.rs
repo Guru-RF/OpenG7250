@@ -113,10 +113,55 @@ pub const READ_BOUND_BESIDE_DUC_US: u64 = 10_000;
 /// Board with the run's step times).
 pub const DDC0_PER_SLOT_BESIDE_DUC: usize = 4;
 const _: () = assert!(DDC0_PER_SLOT_BESIDE_DUC as u64 * PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US + 4 * CHECK_US < READ_BOUND_BESIDE_DUC_US);
-/// A DUC stream is taken as present while the owner's last datagram on port 1029 is at most this
-/// old, ms (net.rs reads 1029 at least once in this time whenever no DDC0 packet waits). Ours
-/// until spec's rule for the end of a DUC stream (0142, proposed 15 Dec).
-pub const DUC_STREAM_HOLD_MS: u64 = 100;
+/// A DUC stream has ended this long after the owner's last DUC I&Q packet that feeds the DUC
+/// arrived, ms (B2.3 "Beside a DUC stream" item 2, the depth of B10.7 "DUC FIFO while unkeyed";
+/// 0143).
+pub const DUC_STREAM_END_MS: u64 = 25;
+
+/// When a DUC stream runs (B2.3 "Beside a DUC stream" items 1 and 2; 0143): from the first DUC
+/// I&Q packet from the owner that arrives at port 1029 while the owner's I&Q feeds the DUC, to
+/// [`DUC_STREAM_END_MS`] after the last one; at once ended when the I&Q stops feeding the DUC
+/// (B10.7 "DDC0 beside a DUC stream" item 3) or the owner changes. A packet has arrived when it
+/// is read (whole or its header alone) or found held in the socket.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DucStream {
+    /// The owner whose packet started the stream, and when its last packet arrived, ms.
+    last: Option<(crate::session::Addr, u64)>,
+}
+
+impl DucStream {
+    /// A DUC I&Q packet read from `from`: counts only from the owner while its I&Q feeds the DUC
+    /// (`feeds`); else the stream ends at once if `from` is the owner (item 2).
+    pub fn read(&mut self, from: crate::session::Addr, owner: Option<crate::session::Addr>, feeds: bool, now_ms: u64) {
+        if owner != Some(from) {
+            return;
+        }
+        self.last = feeds.then_some((from, now_ms));
+    }
+
+    /// A check found port 1029 holding a datagram: an arrival for a running stream (its sender is
+    /// known only when read, so a held datagram never starts one).
+    pub fn held(&mut self, owner: Option<crate::session::Addr>, feeds: bool, now_ms: u64) {
+        if self.running(owner, feeds, now_ms)
+            && let Some((o, _)) = self.last
+        {
+            self.last = Some((o, now_ms));
+        }
+    }
+
+    /// Whether the stream runs now; ends it at once on an owner change or when the owner's I&Q no
+    /// longer feeds the DUC, so the next one starts at a new first packet.
+    pub fn running(&mut self, owner: Option<crate::session::Addr>, feeds: bool, now_ms: u64) -> bool {
+        match self.last {
+            Some((o, t)) if feeds && owner == Some(o) => now_ms.saturating_sub(t) <= DUC_STREAM_END_MS,
+            Some(_) => {
+                self.last = None;
+                false
+            }
+            None => false,
+        }
+    }
+}
 // Every build, the emulator keying build included: with P-RF-4 set a High Priority read takes
 // byte 1443 alone (session::HP_TAIL), 251 us, not the whole packet (788 us, over the bound).
 const _: () = assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US + 4 * CHECK_US < READ_BOUND_US);
