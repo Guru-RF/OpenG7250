@@ -2,7 +2,7 @@
 
 Date: 2026-12-16. Reviewer: openg7250-gate (RE side). Cleared HIS base: his/next 40d38eb1.
 
-The images of this head follow as an addendum, after emu's rerun.
+The images of this head are reviewed in the addendum at the end.
 
 ## Ranges and gaps
 
@@ -91,4 +91,37 @@ CLEARED per range, no findings:
 - fw/v2-m4 3e99a61f
 - spec/draft 7f13ee4f
 
-Open: the images of 3e99a61f (addendum).
+## Addendum (2026-12-16): image set 3e99a61f
+
+There were four folders: 3e99a61f-repro, -emu-keys, -emu-ddc0 and -emu-keys-ddc0. They came from
+one build.sh --repro of commit 3e99a61f19a3618d with the three emulator-only images. The build log
+is repo g7250-fw-m4, file .work/logs/build-3e99a61f-set.log, with rgate-image-3e99a61f-set.raw.
+
+Both copies were checked, the shared images folder and fw-m4's own, with the same results:
+
+| Image | Sums file | shasum -a 256 -c | BUILD.txt |
+|---|---|---|---|
+| 3e99a61f-repro | SHA256SUMS | 24 of 24 OK | revision 3e99a61f19, repro yes, build_prf3 none |
+| 3e99a61f-emu-keys | EMU-SHA256SUMS | 8 of 8 OK | emu_keys_build true, build_prf3 mode1, repro yes |
+| 3e99a61f-emu-ddc0 | EMU-SHA256SUMS | 8 of 8 OK | emu_ddc0_build true, build_prf3 none, repro yes |
+| 3e99a61f-emu-keys-ddc0 | EMU-SHA256SUMS | 8 of 8 OK | emu_keys_build and emu_ddc0_build true, ddc0_keyed_max 48, build_prf3 mode1, repro yes |
+
+- All 23 image sums in openg7250's request are in the folders' sums files. The four BUILD.txt sums
+  match the request.
+- Every sums-file hash is in the build log or the .raw.
+- Of the emulator images, only g7250-boot.elf (57b9a586) is shared with the release sums, as
+  allowed.
+- The build log shows:
+  - "no test text" ×18;
+  - "out/ holds exactly what SHA256SUMS lists" ×1;
+  - "is refused as a product image" ×6;
+  - "marked a test image and refused for a first install" ×3, the emu-keys-ddc0 image's line
+    among them;
+  - the full commit id.
+- The .raw shows "rgate: ended DONE code 0".
+- openg7250 says boot.elf differs from 2e580c78's only because of the embedded commit id. That was
+  not checked here and is not needed for clearance.
+
+**Images CLEARED for the count**, no findings: 3e99a61f-repro, -emu-keys, -emu-ddc0 and
+-emu-keys-ddc0. Review 163 is complete. Open: nothing. The afaac685 images were never sent; the
+3e99a61f set replaces them.
