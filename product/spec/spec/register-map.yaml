@@ -390,7 +390,9 @@ code_sets:
       - value: 14
         text: "TX not calibrated (record `tx` bit 4 = 0, A1.12; 0039)"
       - value: 15
-        text: "paused while keyed beside a DUC stream (DDC0 only; B10.7 \"DDC0 beside a DUC stream\"; 0142). Where several apply to one stream, the byte carries the first in this order: 10, 8, 9 (radio-wide; so on a link below 100 Mbit/s every byte reads 8, B5.8; 0110), 1 (not enabled by the host), 13, 6, 11, 12, 5 (General-packet refusals), 2, 14 (not offered or not calibrated in this firmware), 15 (the keyed pause), 3, 4, 7 (stream parameters) (0042; 0142). The order is the same for every stream byte: for DUC0, B10.6's rate and bit-width refusals give 3 and 4. The order ranks only the reasons that apply to a stream, and a refusal applies only to the streams its section names: 13 to DDC0 and DUC0 (B3.8), 5, 6 and 11 to DDC0 (B6.3, Table B7-1), 12 to DUC0 (Table B10-1), 7 to the wideband stream (B6.10)"
+        text: "paused while keyed beside a DUC stream (DDC0 only; B10.7 \"DDC0 beside a DUC stream\"; 0142)"
+      - value: 16
+        text: "set-up waits for the safe state (DDC0 only: a new rate or frequency held while armed or keyed until its configuration frame can be written; B6.1; 0144). Where several apply to one stream, the byte carries the first in this order: 10, 8, 9 (radio-wide; so on a link below 100 Mbit/s every byte reads 8, B5.8; 0110), 1 (not enabled by the host), 13, 6, 11, 12, 5 (General-packet refusals), 2, 14 (not offered or not calibrated in this firmware), 15 (the keyed pause), 16 (the set-up that waits for the safe state), 3, 4, 7 (stream parameters) (0042; 0142; 0144). A rate that is not offered is refused with 3 and is no set-up held, so 16 does not apply to it. The order is the same for every stream byte: for DUC0, B10.6's rate and bit-width refusals give 3 and 4. The order ranks only the reasons that apply to a stream, and a refusal applies only to the streams its section names: 13 to DDC0 and DUC0 (B3.8), 5, 6 and 11 to DDC0 (B6.3, Table B7-1), 12 to DUC0 (Table B10-1), 7 to the wideband stream (B6.10)"
   - set: "Write reject reason (`WRITE_STATUS` [7:0])"
     values:
       - value: 1

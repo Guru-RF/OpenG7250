@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "2e03d296",
-  "sha256_of_inputs": "5299ee1ee0141b30731df5ce1f5f51bf53c3780b6c8ade3fbda958600febb4a8"
+  "sha256_of_inputs": "190c674d57704f2eedba1e4b17b845dddd31412e0076f097d6f1a79b152e3ee3"
  },
  "his": {
   "commit": "069ea0b"
@@ -7017,6 +7017,29 @@
    ]
   },
   {
+   "id": "T-B6-29",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "DDC0 running at 48 ksps, TX armed and not keyed, no DUC stream (the emulator keying and DDC0 build, Annex P, until a release build arms and runs DDC0): a DDC-specific packet with rate 96, and in a second run a High Priority packet with a new DDC0 frequency (bytes 9–12), each give `STREAM_STATUS` DDC0 not running with reason 16, pushed on change (B8.2), and no DDC0 packet until the disarm; after the disarm DDC0 resumes at the new rate or frequency, its first sequence number skips at least one past the last one sent, byte 30 bit [0] stays clear and `rx_lost` and `rx_late` are unchanged; a second change while armed replaces the first, and only the last takes effect (B6.1, B6.5, B6.8; B11.7; Table B8-3; 0144).",
+   "reqs": [
+    "B6",
+    "B8.2",
+    "B6.1",
+    "B6.5",
+    "B6.8",
+    "B11.7",
+    "B8",
+    "Table B8-3"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [],
+   "pending": [],
+   "tx_part": true,
+   "notes": []
+  },
+  {
    "id": "T-B7-01",
    "origin": "spec",
    "part": "A-B",
@@ -9017,11 +9040,12 @@
    "id": "T-B10-55",
    "origin": "spec",
    "part": "A-B",
-   "title": "With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; 0142).",
+   "title": "With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; 0142). Each DDC0 rate of the run (48 without the pause on the build that carries `ddc0_keyed_max` 48, 192 for the pause) is set while TX is disarmed, before the arm; the run changes no rate while armed, so reason 16 does not occur here and is judged in T-B6-29 (0144).",
    "reqs": [
     "B10",
     "B10.7",
-    "B11.7"
+    "B11.7",
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",
