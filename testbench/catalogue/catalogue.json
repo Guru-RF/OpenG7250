@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "107bd4ed",
-  "sha256_of_inputs": "16159f2a470cbab0489ee7d44b138f08bc2ce4b6954757f08a494bcde81bbc14"
+  "sha256_of_inputs": "5299ee1ee0141b30731df5ce1f5f51bf53c3780b6c8ade3fbda958600febb4a8"
  },
  "his": {
   "commit": "069ea0b"
@@ -6390,6 +6390,24 @@
     "the DUC stream by duc.feed where offered (else net.inject, else the host); the bursts placed with net.inject where offered; the keyed half needs an image that keys"
    ],
    "timeout_s": 180
+  },
+  {
+   "id": "T-B5-26",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "The owner streams DUC I&Q to port 1029 at 192 ksps, unkeyed, with High Priority packets 10 ms apart, then stops the stream; from 25 ms after its last DUC packet it sends two High Priority packets back to back with no third within 2 ms, and a sequence of 20 High Priority packets 1 ms apart: none is lost and `hp_rx` rises by exactly the number sent; the same after the stream stops feeding the DUC by a disarm (B10.7 \"DDC0 beside a DUC stream\" item 3), from the disarm on (emulator, at the SPI clock known to work; B2.3 \"Beside a DUC stream\" items 1 to 3; 0143).",
+   "reqs": [
+    "B5",
+    "B10.7",
+    "B2.3"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [],
+   "pending": [],
+   "tx_part": false,
+   "notes": []
   },
   {
    "id": "T-B6-01",

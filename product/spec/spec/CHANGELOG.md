@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B2.3 firmware note and B10.7 "DDC0 beside a DUC stream" item 2 (0142): beside a DUC stream, where
+  High Priority item 2 holds at 10 ms, each packet is out of port 1027 within 10 ms of its arrival;
+  unkeyed, how many DDC0 packets go between two reads of port 1029 (for example two in a row) is
+  the firmware's choice within that bound (fw-m4) (2026-12-15).
 - T-B6-09 and T-B5-23 follow 0142: T-B6-09 judges every rate without loss with no DUC stream and
   unkeyed beside one, keyed beside one only up to `ddc0_keyed_max` (the pause above it is
   T-B10-55's); T-B5-23 keeps the 1 ms sequence under management and DHCP load with no DUC stream
@@ -250,6 +254,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0143 accepted by ON8ST on 2026-12-15 (proposal (a)).
+- 0143 (accepted 2026-12-15): a DUC stream runs from the owner's first DUC packet that feeds the
+  DUC and ends 25 ms after the last one, or at once when B10.7 "DDC0 beside a DUC stream" item 3
+  applies or the owner changes; then High Priority is back to the 1 ms figure; a host that stops
+  its stream SHOULD keep 10 ms until then (B2.3, B10.7, Annex X1 D35; T-B5-26).
 - 0142 accepted by ON8ST on 2026-12-15 (proposal (a)).
 - 0142 (accepted 2026-12-15): DDC0 and DUC0 share the network bus: keyed, DDC0 runs only up to
   the new record field `ddc0_keyed_max` (0 until an emulator run shows 48 ksps without loss) and
