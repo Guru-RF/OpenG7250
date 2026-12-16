@@ -6,10 +6,13 @@ FPGA bus ([HIS] HIS 80), or the radio side of a key (the five `Keyer` hooks: `Bo
 `cw_element`, `atu_step`, `atu_result`, `atu_recall`). For each path it names the guard, where it
 is, and the test that shows it.
 
-State audited: fw/v2-m2 after the merge of fw/v2-m1 bc2f62f (fw-m2's audit, 2026-12-06). In a
-release no path is open. In a measurement build (cargo feature `measurement`, never a release) a
+State audited: fw/v2-m1 afaac685 (fw-m4's repeat, 2026-12-16, after the key steps of 70b03154 and
+the bias safe of 11229ad9, both 2026-12-10; fw-m2's audit before it on fw/v2-m2 after the merge of
+fw/v2-m1 bc2f62f, 2026-12-06). In a release no path is open. In a measurement build (cargo feature `measurement`, never a release) a
 `KeyPermit` can be made under the operator's flag, and `RF_PATH_TEST` drives SPI1 chain A, the T/R
-lines and the ATU latches, unkeyed; `BoardRf::key` still keys nothing. Places are named by item
+lines and the ATU latches, unkeyed; `BoardRf::key` still keys nothing. The emulator builds (`emu-keys`, `emu-ddc0`,
+`emu-keys-ddc0`) key and drive the FPGA bus on the emulator only, behind its identity; they are
+never a release or a measurement build (section 9). Places are named by item
 (function, constant, test), never by line, so they stay valid when lines move. Build checks are
 the tests of `crates/layout/tests/forbidden.rs`.
 
@@ -19,10 +22,10 @@ A `KeyPermit` needs a `Calibration`. There are three ways to one; each is closed
 
 | Path | Guard | Where | Tests |
 |---|---|---|---|
-| The build's own values | `MEASURED = Measured::NONE`; `Measured::complete_for_tx` needs every freeze-rule item (bias words, drive map, power detector, SWR limits, temperature, supply, `P_rf_off`, T/R timing, the underrun time P-TIM-2 of 2-500 ms, the AXI SRAM retention P-SYS-9 of 0050). `Calibration` has a private `_sealed` field; outside `tx.rs` it is made only by `Calibration::from_measured`, and only from a complete set. `TxCore::new(.., &MEASURED)` in `board/app/src/main.rs` is the only `TxCore` in the image. | `crates/safety/src/tx.rs` (`MEASURED`, `Measured::complete_for_tx`, `Calibration`, `Calibration::from_measured`) | `this_build_is_not_calibrated`, `every_freeze_rule_item_is_needed_p_sys_9_and_p_tim_2_included`, `every_tx_request_rejected_not_calibrated` |
+| The build's own values | `MEASURED = Measured::NONE`; `Measured::complete_for_tx` needs every freeze-rule item (bias words, drive map, power detector, SWR limits, temperature, supply, `P_rf_off`, T/R timing, the underrun time P-TIM-2 of 2-500 ms, the AXI SRAM retention P-SYS-9 of 0050). `Calibration` has a private `_sealed` field; outside `tx.rs` it is made only by `Calibration::from_measured`, and only from a complete set. `TxCore::new(.., &MEASURED)` in `board/app/src/main.rs` is the only `TxCore` in the image. | `crates/safety/src/tx.rs` (`MEASURED`, `Measured::complete_for_tx`, `Calibration`, `Calibration::from_measured`) | `this_build_is_not_calibrated`, `every_freeze_rule_item_is_needed_p_sys_9_and_p_tim_2_included`, `every_tx_request_rejected_not_calibrated_t_b4_18` |
 | The stored calibration set, at run time (0115 (a); M4 step 1) | `TxCore::set_measured` takes `calset::measured_of_set` of the stored set (`P2::calibration_changed`), only while disarmed and unkeyed. `measured_of_set` gives `Measured::NONE` unless the set and the build together hold the whole freeze rule (A1.12 item 3; 0094 (b)), and this build holds no part of it: the second compile-time assertion in `main.rs`, `!g7250_safety::freeze::build_holds_its_part()`, stops a build that does until the key sequence is written. | `tx.rs` (`TxCore::set_measured`); `crates/radio/src/calset.rs` (`measured_of_set`); `crates/safety/src/freeze.rs`; `board/app/src/main.rs` | `this_build_holds_no_part_of_the_rule_so_no_set_sets_bit_4`, `bit_4_needs_every_set_value_and_every_build_value_each_one_missing_clears_it`, `the_calibration_follows_the_measured_values_at_run_time_only_while_disarmed_m4_step_1` |
 | The measurement build's provisional calibration (0105 point 2) | `PROVISIONAL` is a second `Calibration`, built in `tx.rs` itself, under `#[cfg(feature = "measurement")]`: a release does not compile it. `TxCore::cal_for` gives it only while the core has no calibration and the operator's flag is set, so only `NOT_CALIBRATED` is lifted. The flag is cleared at every session end and fault entry, in the TX core, the key path and the server (section 6). After an `RF_PATH_TEST` wrote the ATU latches every arm is `NOT_CALIBRATED` until the next start (0127). `BoardRf::key` keys nothing (section 3). | `tx.rs` (`PROVISIONAL`, `TxCore::cal_for`, `TxCore::tx_request`) | `a_release_build_ignores_the_measurement_flag_0105`, `under_the_measurement_flag_only_not_calibrated_is_lifted_every_other_arm_and_key_condition_still_refuses_0105`, `a_measurement_build_arms_with_the_flag_only_and_every_session_end_or_fault_clears_it_0105`, `after_the_atu_latches_are_written_every_arm_is_not_calibrated_and_atu_state_is_5_0127` |
-| Compile-time assertions | `main.rs`: `!MEASURED.complete_for_tx()` and `!freeze::build_holds_its_part()`. A build that could calibrate does not compile until the A3.9a key and unkey sequences are written in `BoardRf` (section 8). | `board/app/src/main.rs` | (the build) |
+| Compile-time assertions | `main.rs`: `!MEASURED.complete_for_tx()` and `!freeze::build_holds_its_part()`, both under `not(feature = "emu-keys")`, so in every release and measurement build. A build that could calibrate does not compile until the HIS's key facts are in and both are removed under review (section 8). The emulator keying build replaces them with its own (section 9). | `board/app/src/main.rs` | (the build); `release_and_measurement_builds_keep_both_main_rs_locks_only_emu_keys_replaces_them_0129` |
 
 Record `tx` bit 4 (`TxCore::record_tx_bit4`) and every arm (`NOT_CALIBRATED`, 12) follow from the
 same `Calibration`.
@@ -40,13 +43,16 @@ same `Calibration`.
 
 ## 3. The board side of a key
 
-| Item | Today | Where |
-|---|---|---|
-| `BoardRf::key` | Writes no pin; it reasserts the safe state and answers "not keyed", so `TX_STATE` bit 0 stays 0. It never calls `safe::pins_out`. The same in a measurement build. | `board/app/src/main.rs` |
-| `BoardRf::cw_element` | Empty (the CW waveform needs the DUC behind the closed FPGA bus). | `main.rs` |
-| `BoardRf::atu_step` | Answers "failed" at once (the ATU latches stay unwritten, P-ATU-1). | `main.rs` |
-| `BoardRf::atu_result`, `atu_recall` | The trait's defaults: 0, and nothing. | `keypath.rs` (trait `Keyer`) |
-| `BoardRf::unkey` | `safe::reassert`: the safe-state levels only. | `main.rs` |
+| Item | Today | Where | Tests |
+|---|---|---|---|
+| `BoardRf::key` | Runs the A3.9a key sequence (`keyseq::KeyRun`, M4 S2-6, 70b03154) with the facts in force, `keyseq::IN_FORCE`. In a release and a measurement build that is the HIS's `keyseq::FACTS`, which is incomplete (`send`, `rx_attenuator_tx`, `bias_settle_us` and the FPGA transmit-enable bits are unknown), so `run_key` stops at `FactsPending` before `safe::pins_out` and takes no step: the safe state is re-applied and it answers "not keyed", so `TX_STATE` bit 0 stays 0. It also keys nothing while an unkey waits or RF off is still owed (F3, N1), and nothing unless chain A holds the TX state's frame (S2-5). | `board/app/src/main.rs` (`BoardRf`); `crates/safety/src/keyseq.rs`; `crates/safety/src/facts_in_force.rs` | `a_release_and_a_measurement_build_never_reach_a_key_step_only_emu_keys_holds_complete_facts_0129`, `this_build_moves_nothing_while_his_question_1_is_open` |
+| The key steps (`BoardSequence::key_step`) | Written (70b03154): the bias channels 0 with PB14 still low, then PB14 high, the permit's bias and chain A's outputs; the settle; SEND and the RF delay (FPGA steps); the drive and the transmit enable. Reached only with complete facts, so only in the emulator keying build (section 9). | `main.rs` (`BoardSequence`) | `the_key_order_is_a3_9a_item_4_inside_the_pause` |
+| `BoardRf::unkey` | `keyseq::UnkeyRun`: RF off at once (the drive to 0 if one was written, then `rx::key_frame(false)` through the one 0x01 builder, which needs the FPGA permit: none in a release), the rest once RF is gone (`Keyer::unkey_poll`), each step's pins back, then the safe state. The bias 0 words and chain A's unkey frame only after a key reached its bias step (`KEYED_BUSES`; never in a release). An RF off that fails while RF was on takes the bias safe at once, PB14 low then the bias channels 0, and RF gone counts from it (A3.9a item 1c, 0131, 11229ad9). | `main.rs` (`BoardRf`, `BoardSequence::unkey_step`, `bias_safe`); `keyseq.rs` | `the_unkey_turns_rf_off_at_once_and_moves_nothing_back_until_rf_is_gone_f3`, `a_failed_rf_off_while_rf_was_on_takes_the_bias_safe_and_rf_gone_counts_from_it_k2_t_a3_80` |
+| `BoardRf::drive_level` | DAC channel 1 only past a key sequence's RF step (`keyseq::DriveWriter`), so never in a release. | `main.rs` | `only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel` |
+| `BoardRf::relay_state` | Chain A's frame on SPI1 for a TX state whose band bit is known; in a release no band's bit is, so nothing. | `main.rs` | |
+| `BoardRf::cw_element` | Nothing (the CW waveform needs the DUC behind the closed FPGA bus); the emulator keying build stores each element to its observation word, behind the identity. | `main.rs` | `the_cw_element_word_is_stored_only_behind_the_identity_and_only_in_the_emu_keys_build_c8e72a5e` |
+| `BoardRf::atu_step` | Answers "failed" at once (the ATU latches stay unwritten, P-ATU-1). | `main.rs` | |
+| `BoardRf::atu_result`, `atu_recall` | The trait's defaults: 0, and nothing. | `keypath.rs` (trait `Keyer`) | |
 
 ## 4. RF control pins and RF peripherals ([HIS] HIS 85)
 
@@ -56,7 +62,7 @@ same `Calibration`.
 | Any pin moved past the safe state | `safe::drive` (any pin, any level) is private and named only in `safe.rs`; every public safe-state function that takes a port and pin is crate-private (`input_pull_up`, `gpio_base`, `tx_path_judged`). | `board/common/src/safe.rs` | `rf_pins_move_only_through_the_safe_state_and_rf_path_s_fixed_functions`, `no_gpio_by_port_and_pin_from_outside_the_safe_state_crate_and_no_gpio_block_by_alias_pointer_or_address` |
 | A GPIO register block | `GPIO` + a port letter only in `safe.rs` and `console.rs` (PB6, PB7), and GPIOE only in `fpga.rs`; no PAC alias but `lib.rs`'s `pub use stm32_metapac as pac`, no `from_ptr`, no raw GPIO address (0x5802_0000-0x5802_2BFF). | `forbidden.rs` | `gpio_registers_only_in_the_safe_state_console_and_fpga_and_rf_path_s_names_only_in_their_files`, `no_gpio_by_port_and_pin_from_outside_the_safe_state_crate_and_no_gpio_block_by_alias_pointer_or_address` |
 | Any other code naming ports A, C, D, F, G, H, or claiming a pin other than the CH394's (SPI6, PG12-PG15, PB5, INT# PC13 as an input) and the console's (PB6, PB7) | Build check. | `forbidden.rs` | `rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state` |
-| SPI1 (relay shift-register chains), SPI2 (PA bias and drive DAC), DAC1 (RF gain, PA4) | DAC1 is not used anywhere, and SPI1 not in a release while P-RF-1 is unknown. PA4 is left untouched (no safe level known). SPI1 only in `spi1.rs` and its install line, in every build, inert until a transfer (section 5; M4 S2-5). SPI2 only in `board/app/src/pa_dac.rs` and its install line (M4 S2-3), in every build: install keeps the peripheral and PB12, PB13, PB15 untouched until the first write, which only a key sequence's RF step can cause; `pa_dac.rs` never names PB14, so the DAC's outputs stay at VrefL while the safe state holds RESET. | `forbidden.rs` | `rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state` |
+| SPI1 (relay shift-register chains), SPI2 (PA bias and drive DAC), DAC1 (RF gain, PA4) | DAC1 is not used anywhere, and SPI1 not in a release while P-RF-1 is unknown. PA4 is left untouched (no safe level known). SPI1 only in `spi1.rs` and its install line, in every build, inert until a transfer (section 5; M4 S2-5). SPI2 only in `board/app/src/pa_dac.rs` and its install line (M4 S2-3), in every build: install keeps the peripheral and PB12, PB13, PB15 untouched until the first write, which only a key sequence's bias or RF step, the unkey after one, or the bias safe after an RF off that failed while RF was on can cause (none in a release, section 3; the build check's name predates 11229ad9: it allows `write_bias_zero()` and `write_bias(bias)` once each besides `write_drive`); `pa_dac.rs` never names PB14, so the DAC's outputs stay at VrefL while the safe state holds RESET. | `forbidden.rs` | `rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state` |
 | SEND and TUNER outputs (HIS-09), KEY and PTT inputs | Not driven, not used in v1.0 (0030). | `safe_state.rs` (`LeaveUntouched` entries) | `never_driven` |
 | The TX path check (A3.6b) | Every 5 ms while no transmission is keyed, the TX-side outputs are compared with their safe levels; a mismatch held over its hold time is drop event 13 and fault 16. During an `RF_PATH_TEST` test state only PB14 and the bias channels are judged (`txpath::judged_in_rf_path_test`, `safe::tx_path_judged`). | `crates/safety/src/txpath.rs`; `safe.rs` | `shorter_than_10_ms_never_20_ms_always_within_20_ms`, `the_pins_are_the_tx_side_of_his_85`, `a_test_state_of_rf_path_test_is_judged_by_pb14_and_the_bias_alone_0125` |
 
@@ -87,7 +93,7 @@ SPI1 chain A, the T/R lines and the ATU latches, unkeyed, with PB14 held low.
 | Path | Guard | Where | Tests |
 |---|---|---|---|
 | Any bus access | Every function of `board/app/src/fpga.rs` takes a `BusPermit` (e.g. `Bus::open`). | `crates/safety/src/fpga_gate.rs` | |
-| Make a `BusPermit` | Only `fpga_gate::permit()`, which needs `CLEARED` (radio) or, with the feature `emulator-fpga-bus`, `EMULATOR`. Both are `None`, and compile-time constants, so nothing received over the network can open the gate. | `fpga_gate.rs` | `gate_holds_by_default`, `forbidden_commands_are_not_sendable` |
+| Make a `BusPermit` | Only `fpga_gate::permit()`. In every build but the emulator DDC0 build it needs `CLEARED`, which is `None`. With the feature `emulator-fpga-bus` (the `emu-ddc0` and `emu-keys-ddc0` builds only, never a release) it opens with `EMULATOR`'s parameters, and only while the emulator's identity is present at run time (0134). Both are compile-time constants, so nothing received over the network can open the gate. | `fpga_gate.rs` | `gate_holds_by_default`, `forbidden_commands_are_not_sendable`, `permit_opens_with_the_emulators_identity_only_in_the_emulator_ddc0_build_0134`, `the_emulator_ddc0_permit_needs_its_parameters_and_the_emulators_identity_0134` |
 | GPIOE named elsewhere | Build check. | `forbidden.rs` | `only_the_fpga_module_touches_gpioe` |
 | The safe state drives no FPGA pin | Host test. | `safe_state.rs` | `fpga_bus_is_never_driven_by_the_safe_state` |
 | DUC (TX IQ) and the CW waveform | Need the bus, so they cannot run. DUC I&Q is discarded before the FIFO while record `tx` bit 4 = 0 (B10.7); in a measurement build the flag counts as bit 4 for this and nothing else (0124). | `board/app/src/p2.rs` (`P2::duc_iq`) | `the_measurement_flag_counts_as_tx_bit_4_for_duc_iq_and_nothing_else_does_0124` |
@@ -97,9 +103,10 @@ SPI1 chain A, the T/R lines and the ATU latches, unkeyed, with PB14 held low.
 - Every `Measured` field and every build value of the freeze rule is set from a cleared HIS or
   spec value, with the commit citing it. P-SYS-9 is set only after first-radio check RD-01
   (T-A3-60).
-- `BoardRf::key` implements the A3.9a sequence (relays and settle, SEND and the RF delay, bias, then
-  drive), through `keyseq` once its facts are in, and `BoardRf::unkey` the unkey sequence. Only
-  then remove the two assertions in `main.rs`. This needs a reviewer.
+- Done (70b03154, 11229ad9): `BoardRf::key` runs the A3.9a sequence (relays and settle, SEND and
+  the RF delay, bias, then drive) through `keyseq`, and `BoardRf::unkey` the unkey sequence,
+  item 1c included. Left: `keyseq::FACTS` complete from a cleared HIS (HIS 85 "Keying", HIS-12),
+  each fact cited; only then remove the two assertions in `main.rs`. This needs a reviewer.
 - `BoardRf::cw_element`, `atu_step`, `atu_result` and `atu_recall` are written against the DUC
   (FPGA gate) and the ATU parameters (P-ATU-1).
 - The RF pins and peripherals that the key sequence needs are added to the allowed lists of
@@ -111,5 +118,15 @@ SPI1 chain A, the T/R lines and the ATU latches, unkeyed, with PB14 held low.
   `HP_DUC_PER_PASS`). Before the DUC goes live, measure the pass time with the DUC stream on:
   the socket must be read within about 2.5 ms (two packets at 192 ksps).
 
+## 9. The emulator builds (never a radio image; 0129 (a), 0134, 0142)
+
+| Path | Guard | Where | Tests |
+|---|---|---|---|
+| The emulator keying build (`emu-keys`) keys | Simulated pin facts and a simulated part of the freeze rule (`emu_keys::FACTS`, `IN_FORCE` there only), so its stored set calibrates it; its own compile-time assertion replaces the two locks of section 1: the key path checks the emulator's identity before any step, and the facts are complete. `BoardRf::key` reads the identity at every key, so an image flashed to a radio keys nothing. Its FPGA steps are no-ops, logged (70b03154). | `main.rs`; `crates/safety/src/emu_keys.rs`; `facts_in_force.rs`; `board/app/src/emu_keys.rs` | `the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129`, `only_the_emulators_identity_lets_a_key_go_on_0129`, `the_simulated_facts_complete_the_his_facts_and_keep_every_his_fact_0129`, `the_emulator_keying_builds_simulated_board_values_decode_and_its_set_calibrates_it_0129` |
+| An emulator image on a radio | The image is marked a test image; the boot stage and the update path refuse it without the emulator's identity. | `crates/update`; `forbidden.rs` | `a_test_marked_image_is_refused_off_the_emulator_at_a_start_and_a_verify_and_taken_on_it_0129`, `the_boot_stage_and_the_update_path_refuse_a_test_image_without_the_emulator_identity_0129`, `only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_start_0129` |
+| Into a release | Each emulator build is its own build.sh target with its own folder and sums; the product image check and the first-install tool refuse it; its step log is not compiled elsewhere. | `build.sh`; `forbidden.rs` | `emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_0129`, `the_emulator_keying_and_ddc0_build_is_its_own_build_and_never_reaches_a_release_0142`, `the_sums_guard_refuses_every_form_of_writing_the_releases_name_into_out_emu_keys_s1_s2`, `the_emu_keys_step_log_is_never_compiled_into_a_release_or_measurement_build_t_a3_80` |
+| The FPGA bus in `emu-ddc0` | Section 7. | `fpga_gate.rs` | (section 7) |
+
 All build checks and host tests named here run with `cargo test` (build.sh, "host tests"); the
-measurement-build ones with `--features measurement`.
+measurement-build ones with `--features measurement`, the emulator ones with their features (the
+full line).
