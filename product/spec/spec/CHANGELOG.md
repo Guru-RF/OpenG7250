@@ -254,6 +254,12 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0144 accepted by ON8ST on 2026-12-16 (proposal (a)).
+- 0144 (accepted 2026-12-16): a new DDC0 rate or frequency while armed or keyed takes effect at the
+  next A3.6 safe state (the disarm, or an unkey that ends in it), since B6.1 forbids the
+  configuration frame before; until then `STREAM_STATUS` DDC0 reason 16 "set-up waits for the safe
+  state" (after 15 in the order of Table B8-3) and no DDC0 packet, a planned pause of B11.7 (B6.1,
+  B6.5, B6.8, B11.7, Annex P; T-B10-55 sets its rates while disarmed; new T-B6-29).
 - 0143 accepted by ON8ST on 2026-12-15 (proposal (a)).
 - 0143 (accepted 2026-12-15): a DUC stream runs from the owner's first DUC packet that feeds the
   DUC and ends 25 ms after the last one, or at once when B10.7 "DDC0 beside a DUC stream" item 3
