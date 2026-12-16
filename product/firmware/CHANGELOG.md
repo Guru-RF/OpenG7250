@@ -75,6 +75,13 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- The console finds long passes (emu's prove55 run on 1c2f46b2: `busy_pass_max_us` 53393 and
+  `wdg_gap_max_ms` 339 in a keyed span, which the step maxima did not explain): two more step
+  maxima on the load line, `step_slot_us` (the DDC0 slot, a frame write included) and
+  `step_catchup_us` (one part of the record's catch-up), and a line `net: long pass <busy|tail|general>
+  N us: <step>=<us>[x<count>] ... other=<us>` for each pass over 10 ms that is the longest so far
+  (`mgmt::LongPass`), with the time of each step in that pass and the time no step covers. The
+  load line's worst case is now 1116 bytes of the 2048-byte console ring.
 - DDC0 `STREAM_STATUS` reason 16, "set-up waits for the safe state" (spec 0144, 16a19412; B6.1,
   Table B8-3 right after 15; T-B6-29): a new DDC0 rate or frequency, or the first set-up, while
   armed or keyed waits for the A3.6 safe state for its frame, as before, and now says so: reason

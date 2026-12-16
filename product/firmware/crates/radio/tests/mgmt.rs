@@ -1749,9 +1749,12 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.wakes_per_s = [u64::MAX; 5];
     s.stats.busy_us_per_s = [u64::MAX; 5];
     s.stats.pass_per_s = [u64::MAX; g7250_radio::mgmt::PASSES];
-    // Under 1100 bytes, at most about half of the ring (step_ticksnd_us and step_mghandle_us,
-    // emu's T-B10-55 run on 1c2f46b2, took it past 1024).
-    assert!(format!("net: {}", LoadReport(&s.stats)).len() < 1100);
+    // Under 1200 bytes of the console's 2048-byte ring (step_ticksnd_us and step_mghandle_us,
+    // emu's T-B10-55 run on 1c2f46b2, took it past 1024; step_slot_us and step_catchup_us, emu's
+    // prove55 53 ms busy pass, to 1116 with every figure at u64::MAX).
+    let line = format!("net: {}", LoadReport(&s.stats));
+    assert!(line.len() < 1200, "{}", line.len());
+    assert!(line.contains(" step_slot_us=18446744073709551615 step_catchup_us=18446744073709551615 "));
 }
 
 #[test]
@@ -3596,4 +3599,58 @@ fn a_busy_pass_goes_on_to_the_management_socket_and_the_load_line_every_10_ms() 
     assert_eq!(tails, 1500);
     assert!(gap_max <= BUSY_TAIL_MS);
     assert_eq!(lines, 1);
+}
+
+/// emu's prove55 run on 1c2f46b2: busy_pass_max_us 53393 that no step maximum explained. The net
+/// loop sums each step's time within a pass; a pass over 10 ms that is the longest so far gives one
+/// console line with its parts, the steps that ran more than once with their count, and the time
+/// no step covers.
+#[test]
+fn a_long_pass_gives_one_console_line_per_new_maximum_with_its_parts() {
+    use g7250_radio::mgmt::{LongPass, PassKind, LONG_PASS_US, STEPS, STEP_CATCHUP, STEP_SLOT};
+    assert_eq!((LONG_PASS_US, STEPS, STEP_SLOT, STEP_CATCHUP), (10_000, 15, 13, 14));
+    let mut l = LongPass::new();
+    // 10 ms is not over the threshold: no line.
+    l.begin();
+    l.add(0, 9_000);
+    assert_eq!(l.end(PassKind::Busy, 10_000), None);
+    // A keyed busy pass: the tick, six slots, twenty DUC I&Q datagrams, one catch-up part.
+    l.begin();
+    l.add(0, 1_900);
+    for _ in 0..6 {
+        l.add(STEP_SLOT, 3_200);
+    }
+    for _ in 0..20 {
+        l.add(5, 900);
+    }
+    l.add(STEP_CATCHUP, 300);
+    let line = l.end(PassKind::Busy, 53_393).expect("over 10 ms, the first");
+    assert_eq!(line.other_us, 53_393 - 1_900 - 6 * 3_200 - 20 * 900 - 300);
+    assert_eq!(
+        format!("net: {line}"),
+        "net: long pass busy 53393 us: tick=1900 duc_iq=18000x20 slot=19200x6 catchup=300 other=13993"
+    );
+    // A shorter long pass after it: no line (one per new maximum); a longer one: a line.
+    l.begin();
+    l.add(8, 30_000);
+    assert_eq!(l.end(PassKind::Tail, 40_000), None);
+    l.begin();
+    l.add(7, 60_000);
+    let line = l.end(PassKind::General, 61_000).expect("a new maximum");
+    assert_eq!(format!("{line}"), "long pass general 61000 us: disc=60000 other=1000");
+    // Parts over the total (a step that straddles a pass end) leave other at 0, never negative.
+    l.begin();
+    l.add(0, 90_000);
+    assert_eq!(l.end(PassKind::Busy, 80_000).map(|x| x.other_us), Some(0));
+    // An index past the steps is ignored.
+    l.begin();
+    l.add(STEPS, 1);
+    // The longest line fits the console well: every step with u64::MAX and a count.
+    let mut l = LongPass::new();
+    for i in 0..STEPS {
+        l.add(i, u64::MAX / 32);
+        l.add(i, u64::MAX / 32);
+    }
+    let line = l.end(PassKind::Busy, u64::MAX).unwrap();
+    assert!(format!("net: {line}").len() < 700);
 }

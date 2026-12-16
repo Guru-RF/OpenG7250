@@ -1142,7 +1142,11 @@ fn the_load_line_prints_on_an_idle_pass_inside_its_measured_span_on_a_buffered_c
     assert!(net[branch_end..].starts_with("\n                } else {\n                    pass_start\n                };"), "an idle pass's from the pass's start");
     assert!(net[branch_end..].find("if let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, &mut mrx) {").is_some(), "the management socket in the tail");
     assert!(branch_end < print, "the load line is not in the handled branch");
-    let measured = net.find("idle_pass_max_us = idle_pass_max_us.max(crate::since(tail_start).as_micros());").expect("the idle pass measured");
+    let measured = net.find("idle_pass_max_us = idle_pass_max_us.max(tail_us);").expect("the idle pass measured");
+    assert!(net[..measured].ends_with("let tail_us = crate::since(tail_start).as_micros();\n                "), "from the tail's start");
+    // The long-pass line (mgmt::LongPass) after the measurement: a print only at a new maximum
+    // over 10 ms, so at most a few in a run, outside the span it reports.
+    assert!(net[measured..].starts_with("idle_pass_max_us = idle_pass_max_us.max(tail_us);\n                pass_end(g7250_radio::mgmt::PassKind::Tail, tail_us);"));
     assert!(print < measured, "the load line inside the measured idle pass");
     let sleep = measured + net[measured..].find("embassy_futures::yield_now().await;").expect("the idle sleep after it");
     assert!(!net[measured..sleep].contains("println!"), "nothing printed after the measurement, before the sleep");
@@ -2717,7 +2721,7 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     assert_eq!(p2.matches("self.ddc0_pass(chip, packets);").count(), 1, "the slot's pass");
     assert_eq!(p2.matches("self.ddc0_pass(chip, 0);").count(), 1, "the pause's drain");
     assert_eq!(p2.matches("self.ddc0_pass(").count(), 2);
-    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        crate::wakes::count(crate::wakes::Net::Slots, 1);\n        let packets = self.ddc0_slot_packets(embassy_time::Instant::now().as_millis());\n        self.ddc0_pass(chip, packets);\n    }"));
+    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        crate::wakes::count(crate::wakes::Net::Slots, 1);\n        let t = embassy_time::Instant::now();\n        let packets = self.ddc0_slot_packets(t.as_millis());\n        self.ddc0_pass(chip, packets);\n        let us = crate::since(t).as_micros();\n        self.max_slot_us = self.max_slot_us.max(us);\n        crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);\n    }"));
     // The slot's cap: four beside a DUC stream while DDC0 is first and unkeyed (1027 within 10 ms;
     // spec 4358a9a0), else one (the 2 ms bounds; ddc.rs asserts both). The stream by 0143's rule
     // (ddc::DucStream, host-tested in radio tests/read_bounds.rs).

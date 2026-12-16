@@ -144,6 +144,10 @@ pub struct P2 {
     /// GET_STATS since 9fa8e8de).
     pub max_events_us: u64,
     pub max_send_us: u64,
+    /// The longest DDC0 slot (P2::ddc0_slot, a frame write included), µs (load line step_slot_us).
+    pub max_slot_us: u64,
+    /// The longest part of the record's catch-up (P2::record_catch_up), µs (step_catchup_us).
+    pub max_catchup_us: u64,
     /// Takeovers since start (`GET_STATS`; A2.4), and the log limit: one entry per second per
     /// pair of hosts, with the count of the takeovers not logged (A2.4).
     pub takeovers: u64,
@@ -231,6 +235,8 @@ impl P2 {
             addr_of_mut!((*p).event_batch).write(g7250_radio::pushed::Events::new());
             addr_of_mut!((*p).max_events_us).write(0);
             addr_of_mut!((*p).max_send_us).write(0);
+            addr_of_mut!((*p).max_slot_us).write(0);
+            addr_of_mut!((*p).max_catchup_us).write(0);
             addr_of_mut!((*p).takeovers).write(0);
             addr_of_mut!((*p).takeover_log).write(g7250_radio::notice::TakeoverLog::new());
             addr_of_mut!((*p).dropped_record).write(0);
@@ -250,7 +256,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, max_slot_us: _, max_catchup_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -719,7 +725,11 @@ impl P2 {
     pub fn record_catch_up(&mut self, chip: &mut Chip, now: u64) -> bool {
         match self.unasked.catch_up(self.session.register_destination(), now) {
             Some(p) => {
+                let t = embassy_time::Instant::now();
                 self.send_record_part(chip, p);
+                let us = crate::since(t).as_micros();
+                self.max_catchup_us = self.max_catchup_us.max(us);
+                crate::net::pass_part(g7250_radio::mgmt::STEP_CATCHUP, us);
                 true
             }
             None => false,
@@ -1161,8 +1171,12 @@ impl P2 {
     /// other send shares its stretch.
     pub fn ddc0_slot(&mut self, chip: &mut Chip) {
         crate::wakes::count(crate::wakes::Net::Slots, 1);
-        let packets = self.ddc0_slot_packets(embassy_time::Instant::now().as_millis());
+        let t = embassy_time::Instant::now();
+        let packets = self.ddc0_slot_packets(t.as_millis());
         self.ddc0_pass(chip, packets);
+        let us = crate::since(t).as_micros();
+        self.max_slot_us = self.max_slot_us.max(us);
+        crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);
     }
 
     /// The slot's cap: ddc::DDC0_PER_SLOT_BESIDE_DUC while DDC0 is first beside a DUC stream

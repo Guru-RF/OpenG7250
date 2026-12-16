@@ -193,9 +193,34 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
 /// abandonment wake it at their own time (0073 point 2).
 const IDLE_MAX_MS: u64 = 1000;
 /// Record the time of a pass step (the console's load line, step_*_us).
+/// The times of the steps within the pass under way (mgmt::LongPass): a pass over
+/// mgmt::LONG_PASS_US that is the longest so far gets a console line with its parts (emu's prove55
+/// run on 1c2f46b2: busy_pass_max_us 53393 that the step maxima did not explain). Only the net
+/// task uses it (thread mode); P2 adds its slot and catch-up through [`pass_part`].
+static LONG: embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, core::cell::RefCell<g7250_radio::mgmt::LongPass>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(g7250_radio::mgmt::LongPass::new()));
+
+/// Step `i` took `us` in the pass under way (mgmt::LongPass::add).
+pub fn pass_part(i: usize, us: u64) {
+    LONG.lock(|l| l.borrow_mut().add(i, us));
+}
+
+/// A pass starts (mgmt::LongPass::begin).
+fn pass_begin() {
+    LONG.lock(|l| l.borrow_mut().begin());
+}
+
+/// A pass ends, `total_us` long: the console line if it is the longest over 10 ms so far.
+fn pass_end(kind: g7250_radio::mgmt::PassKind, total_us: u64) {
+    if let Some(line) = LONG.lock(|l| l.borrow_mut().end(kind, total_us)) {
+        println!("net: {}", line);
+    }
+}
+
 fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
     let us = crate::since(t).as_micros();
     steps[i] = steps[i].max(us);
+    pass_part(i, us);
     // The tick, a management request and a DUC I&Q datagram also by the second (the load line's
     // tick_us_ps, mgmt_us_ps, duc_iq_us_ps; wakes::Net).
     match i {
@@ -1430,6 +1455,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         let pass_start = Instant::now();
         // A CH394 reset in the last pass, from any path: the session ends first (fw-m4 on 0132).
         chip_reset_link_down(p2, &mut last_link);
+        pass_begin();
         crate::wakes::count(crate::wakes::Net::Passes, 1);
         // Console bytes into the USART FIFO (never waits): the loop may not yield for a while.
         g7250_board::console::pump();
@@ -1656,6 +1682,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 p2.cnc(&mut chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::General, &rx[..d.len], now);
                 step(&mut steps, 7, t);
                 read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                pass_end(g7250_radio::mgmt::PassKind::General, crate::since(pass_start).as_micros());
             }
             Ok(Some(d)) => {
                 let now = Instant::now().as_millis();
@@ -1866,11 +1893,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // run on 1c2f46b2). Its tail is measured from here: the pass before it is in
                 // busy_pass_max_us.
                 let tail_start = if handled {
-                    busy_pass_max_us = busy_pass_max_us.max(crate::since(pass_start).as_micros());
+                    let busy_us = crate::since(pass_start).as_micros();
+                    busy_pass_max_us = busy_pass_max_us.max(busy_us);
+                    pass_end(g7250_radio::mgmt::PassKind::Busy, busy_us);
                     let now = Instant::now().as_millis();
                     if !g7250_radio::mgmt::busy_tail_due(busy_tail_ms, now) {
                         continue;
                     }
+                    pass_begin();
                     busy_tail_ms = Some(now);
                     Instant::now()
                 } else {
@@ -1892,6 +1922,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 server.stats.resets = k.resets.map(|v| v as u64);
                 steps[9] = p2.max_events_us;
                 steps[10] = p2.max_send_us;
+                steps[g7250_radio::mgmt::STEP_SLOT] = p2.max_slot_us;
+                steps[g7250_radio::mgmt::STEP_CATCHUP] = p2.max_catchup_us;
                 server.stats.steps = steps;
                 for (s, v) in server.stats.pass_per_s.iter_mut().zip(crate::wakes::net_rates()) {
                     *s = v as u64;
@@ -2344,7 +2376,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // here too (conservative; fw-m2's I1). Passes that left by continue above
                 // (recover_chip, relink, a reconfiguration) are not measured (fw-m2's I2). A busy
                 // pass's tail is measured from the tail's start (mgmt::BUSY_TAIL_MS).
-                idle_pass_max_us = idle_pass_max_us.max(crate::since(tail_start).as_micros());
+                let tail_us = crate::since(tail_start).as_micros();
+                idle_pass_max_us = idle_pass_max_us.max(tail_us);
+                pass_end(g7250_radio::mgmt::PassKind::Tail, tail_us);
                 server.stats.idle_pass_max_us = idle_pass_max_us;
                 // Idle: sleep until the CH394 signals a received datagram (INT# low), at most
                 // 2 ms for the housekeeping. Yield once first: with INT# held low (a datagram

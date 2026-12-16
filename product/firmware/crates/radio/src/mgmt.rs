@@ -267,8 +267,11 @@ impl core::fmt::Display for LoadReport<'_> {
 /// the loop's tick, the DHCP client, one datagram (read and handled) of each P2 socket,
 /// discovery, management, and inside the P2 handler the session events and the slowest single
 /// register-packet send; then the tick's sends (P2::tick_sends, a stretch of its own) and a
-/// management request's handling alone (Server::handle, without the receive, effects and reply).
-pub const STEPS: usize = 13;
+/// management request's handling alone (Server::handle, without the receive, effects and reply);
+/// then the DDC0 slot (P2::ddc0_slot, a frame write included) and one part of the record's
+/// catch-up (P2::record_catch_up), which had none (emu's prove55 run on 1c2f46b2: a 53 ms busy
+/// pass that the step maxima did not explain).
+pub const STEPS: usize = 15;
 pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_tick_us",
     b"step_dhcp_us",
@@ -283,7 +286,108 @@ pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_send_us",
     b"step_ticksnd_us",
     b"step_mghandle_us",
+    b"step_slot_us",
+    b"step_catchup_us",
 ];
+
+/// The index of the DDC0 slot in [`STEP_NAMES`].
+pub const STEP_SLOT: usize = 13;
+/// The index of the record's catch-up in [`STEP_NAMES`].
+pub const STEP_CATCHUP: usize = 14;
+
+/// A pass longer than this is shown on the console with its parts ([`LongPass`]), µs.
+pub const LONG_PASS_US: u64 = 10_000;
+
+/// Which end of a pass [`LongPass::end`] saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassKind {
+    /// A pass that handled a P2 datagram, to `if handled` (GET_STATS busy_pass_max_us).
+    Busy,
+    /// The loop's tail, from its start to the idle measurement (idle_pass_max_us).
+    Tail,
+    /// A General packet on port 1024, to the check after it.
+    General,
+}
+
+/// The time of each step within one pass, for a console line when a pass is long (emu's prove55
+/// run on 1c2f46b2: busy_pass_max_us 53393, not explained by the step maxima). The net loop adds
+/// every timed step's time ([`LongPass::add`]) and ends the pass at its measured end
+/// ([`LongPass::end`]); a pass over [`LONG_PASS_US`] that is the longest so far gives a
+/// [`LongPassLine`], so the console gets one line per new maximum, never one per pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LongPass {
+    parts: [u64; STEPS],
+    counts: [u32; STEPS],
+    max_us: u64,
+}
+
+/// One long pass: its kind, its length and its parts (µs), and the time no step covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LongPassLine {
+    pub kind: PassKind,
+    pub total_us: u64,
+    pub parts: [u64; STEPS],
+    pub counts: [u32; STEPS],
+    pub other_us: u64,
+}
+
+impl LongPass {
+    pub const fn new() -> Self {
+        Self { parts: [0; STEPS], counts: [0; STEPS], max_us: 0 }
+    }
+
+    /// A pass starts: the parts of the last one are dropped (a pass that ended by `continue`
+    /// elsewhere is not reported).
+    pub fn begin(&mut self) {
+        self.parts = [0; STEPS];
+        self.counts = [0; STEPS];
+    }
+
+    /// Step `i` took `us` in this pass.
+    pub fn add(&mut self, i: usize, us: u64) {
+        if let (Some(p), Some(c)) = (self.parts.get_mut(i), self.counts.get_mut(i)) {
+            *p = p.saturating_add(us);
+            *c = c.saturating_add(1);
+        }
+    }
+
+    /// The pass ends, `total_us` long: its line if it is over [`LONG_PASS_US`] and longer than
+    /// every pass reported before. The parts are kept until the next [`LongPass::begin`] (a busy
+    /// pass that goes on to the loop's tail begins again at the tail's start).
+    pub fn end(&mut self, kind: PassKind, total_us: u64) -> Option<LongPassLine> {
+        if total_us <= LONG_PASS_US || total_us <= self.max_us {
+            return None;
+        }
+        self.max_us = total_us;
+        let covered = self.parts.iter().fold(0u64, |a, &p| a.saturating_add(p));
+        Some(LongPassLine { kind, total_us, parts: self.parts, counts: self.counts, other_us: total_us.saturating_sub(covered) })
+    }
+}
+
+impl core::fmt::Display for LongPassLine {
+    /// "long pass busy 53393 us: tick=1913 slot=12000x6 ... other=..." (steps with no time this
+    /// pass left out; xN where a step ran more than once).
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let kind = match self.kind {
+            PassKind::Busy => "busy",
+            PassKind::Tail => "tail",
+            PassKind::General => "general",
+        };
+        write!(f, "long pass {} {} us:", kind, self.total_us)?;
+        for ((n, &us), &c) in STEP_NAMES.iter().zip(&self.parts).zip(&self.counts) {
+            if c == 0 {
+                continue;
+            }
+            let name = core::str::from_utf8(n).unwrap_or("?");
+            let name = name.strip_prefix("step_").and_then(|n| n.strip_suffix("_us")).unwrap_or(name);
+            write!(f, " {}={}", name, us)?;
+            if c > 1 {
+                write!(f, "x{}", c)?;
+            }
+        }
+        write!(f, " other={}", self.other_us)
+    }
+}
 
 /// B11.1: the reason of discarded packets is logged at most once per second per port and reason
 /// (0074). One slot per (port, reason); [`DropReasons::step`] takes that reason's running count
