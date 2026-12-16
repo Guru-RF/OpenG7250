@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "107bd4ed",
+  "commit": "2e03d296",
   "sha256_of_inputs": "5299ee1ee0141b30731df5ce1f5f51bf53c3780b6c8ade3fbda958600febb4a8"
  },
  "his": {
@@ -6403,11 +6403,16 @@
    ],
    "scope": "v1.0",
    "target": "emulator",
-   "also": [],
+   "also": [
+    "host"
+   ],
    "needs": [],
    "pending": [],
    "tx_part": false,
-   "notes": []
+   "notes": [
+    "the DUC stream by duc.feed where offered (else net.inject, else the host); the bursts placed with net.inject where offered, 30 ms after the last DUC packet or 1 ms after the disarm; armed where the image arms, else the stop case unarmed and the disarm case a part"
+   ],
+   "timeout_s": 180
   },
   {
    "id": "T-B6-01",

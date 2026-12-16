@@ -1,5 +1,6 @@
 """Decision 0142, DDC0 and DUC on one network bus (spec 750e4817, ad70470b): T-B5-25 (High Priority beside a DUC
-stream), T-B10-55 (DDC0's keyed pause), T-B10-56 (unkeyed, DDC0 first), T-B10-57 (DUC discarded anyway).
+stream), T-B10-55 (DDC0's keyed pause), T-B10-56 (unkeyed, DDC0 first), T-B10-57 (DUC discarded anyway); and 0143
+(spec 8c97c592): T-B5-26 (the end of a DUC stream).
 
 The keyed DDC0 parts (T-B10-55, T-B10-56's keyed half) need an image that keys and runs DDC0: on the emulator the
 emulator keying and DDC0 build (Annex P, gate-reviewed); until it exists they are skipped as waiting, not failed. The
@@ -55,8 +56,8 @@ class RadioKeepalive:
     HP_EVERY_S of radio time, from a thread: a loop that waits on a slow emulator does not let the watchdog end the
     session (ek42), and a fast host does not flood port 1027 (one per 100 ms of radio time, not of host time)."""
 
-    def __init__(self, ctx, h: Host):
-        self.h, self.clock, self.stop_ev = h, RadioClock(ctx), threading.Event()
+    def __init__(self, ctx, h: Host, every: float = HP_EVERY_S):
+        self.h, self.clock, self.stop_ev, self.every = h, RadioClock(ctx), threading.Event(), every
         self.lock = threading.Lock()  # held while a burst is counted (quiet): no keepalive in it
         self.t = threading.Thread(target=self.run, daemon=True)
 
@@ -64,14 +65,14 @@ class RadioKeepalive:
         last = None
         while not self.stop_ev.is_set():
             now = self.clock.now()
-            if last is None or now - last >= HP_EVERY_S:
+            if last is None or now - last >= self.every:
                 with self.lock:
                     try:
                         self.h.send(PORT_HP, high_priority(run=True, **getattr(self.h, "hp_kw", {})))
                     except OSError:
                         return
                 last = self.clock.now()
-            self.stop_ev.wait(0.02)
+            self.stop_ev.wait(min(0.02, self.every / 2))
 
     def quiet(self):
         """No keepalive while the block runs (a burst counted by hp_rx)."""
@@ -519,3 +520,122 @@ def t_b5_25(ctx: Ctx):
         flat(ctx, "keyed, gap_1029 does not rise (GET_STATS) [keyed]", k0, k1, "gap_1029")
     except (Skip, Blocked) as e:
         ctx.part(f"the keyed half: {e}")
+
+
+# ---- T-B5-26: the end of a DUC stream (0143) -----------------------------------------------------------------------
+STREAM_END_US = 25_000  # B2.3 "Beside a DUC stream" item 2: ended 25 ms after the last DUC packet (0143)
+AFTER_END_US = STREAM_END_US + 5_000  # the burst's first packet 30 ms after the last DUC packet
+AFTER_DISARM_US = 1_000  # "from the disarm on": the burst's first packet 1 ms after the disarm's answer
+STREAM_S = 0.5  # the stream before its end, radio time
+HP_STREAM_S = 0.01  # High Priority 10 ms apart while the stream runs (B2.3 host SHOULD)
+SPACED_1MS_US = 1_000
+
+
+def radio_idle(ctx, h: Host, seconds: float):
+    """`seconds` of radio time, the host's socket drained."""
+    clock = RadioClock(ctx)
+    t0, w0 = clock.now(), time.monotonic()
+    while clock.now() - t0 < seconds and time.monotonic() - w0 < seconds * WALL_PER_RADIO + 30:
+        h.recv(0.05)
+
+
+def radio_us(ctx) -> int:
+    return int(RadioClock(ctx).now() * 1e6)
+
+
+def last_duc_us(ctx, feed) -> int:
+    """The radio time of the stream's last DUC packet, read once the feed is stopped: an injected feed's last placed
+    packet (it runs ahead of the clock), else the time now (duc.feed and the host's feed send no more once stopped)."""
+    from .t_m3_caps import IQ_PERIOD_US
+    now = radio_us(ctx)
+    nxt = getattr(feed, "next_us", None)
+    return max(now, nxt - IQ_PERIOD_US) if isinstance(nxt, int) else now
+
+
+def placed_burst(ctx, h: Host, pkt: bytes, offsets: list[int], first_at_us: int) -> str:
+    """The burst's packets to port 1027, the first at radio time first_at_us (or as soon after as can be): net.inject
+    with time.wait where offered, else paced by the host (radio time on a non-emulator). How it was placed."""
+    fx = ctx.endpoint.get("fixtures", [])
+    if "net.inject" in fx and "time.wait" in fx:
+        lead = max(first_at_us - radio_us(ctx), 1_000)
+        at = [lead + off for off in offsets]
+        ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP, at_us=at, payloads=[pkt.hex()] * len(at))
+        ctx.fixture("time.wait", _timeout=60, us=max(at) + 5_000)
+        return "net.inject"
+    wait = (first_at_us - radio_us(ctx)) / 1e6
+    if wait > 0:
+        time.sleep(wait)
+    t0 = time.perf_counter()
+    for off in offsets:
+        while time.perf_counter() - t0 < off / 1e6:
+            pass
+        h.s.sendto(pkt, ctx.net.dest(PORT_HP))
+    time.sleep(0.01)
+    return "host-paced"
+
+
+def end_cycle(ctx, h: Host, o, name: str, offsets: list[int], disarm: bool, tag: str) -> None:
+    """One stream and its end: the owner's DUC I&Q at 192 ksps for STREAM_S with High Priority packets 10 ms apart,
+    then (disarm False) the stream stopped and the burst from AFTER_END_US after its last DUC packet, or (disarm True)
+    the stream kept up, the owner's disarm and the burst from AFTER_DISARM_US after it; hp_rx +len(offsets)."""
+    from .p2 import TX_ARM, TX_ARM_STATE, value
+    from .t_m3_caps import iq_feed
+    pkt = high_priority(run=True, **o.hp)
+    with iq_feed(ctx, h, FEED_AMP) as feed:
+        with RadioKeepalive(ctx, h, every=HP_STREAM_S):
+            radio_idle(ctx, h, STREAM_S)
+        if disarm:
+            # the write's own keepalive goes first (Host.write), so hp_rx is read after it; the feed runs on, so only
+            # the disarm can have ended the stream
+            st = value(h.write([(TX_ARM, 0)], 0.2), TX_ARM_STATE)
+            if not ctx.check(f"disarmed by the owner (TX_ARM_STATE [3:0] = 0) {tag}", st is not None and st & 0xF == 0,
+                             f"TX_ARM_STATE {st}"):
+                return
+        a = stats_now(ctx)  # no High Priority packet from here to the burst
+        if disarm:
+            how = placed_burst(ctx, h, pkt, offsets, radio_us(ctx) + AFTER_DISARM_US)
+    if not disarm:
+        how = placed_burst(ctx, h, pkt, offsets, last_duc_us(ctx, feed) + AFTER_END_US)
+    z = stats_now(ctx)
+    d = delta(a, z, "hp_rx")
+    ctx.check(f"{name}: none lost, hp_rx +{len(offsets)} {tag}", d == len(offsets),
+              f"hp_rx {'not read' if d is None else '+' + str(d)} ({how})")
+    o.idle(0.05)
+
+
+def end_case(ctx, disarm: bool, tag: str) -> None:
+    """The pair and the 20 packets 1 ms apart, each after a stream of its own (a fresh session each, armed where the
+    image arms: armed, the owner's DUC I&Q feeds the DUC; B10.7 "DDC0 beside a DUC stream")."""
+    for name, offsets in (("two High Priority packets back to back, no third within 2 ms", [0, WIRE_US]),
+                          ("20 High Priority packets 1 ms apart", [k * SPACED_1MS_US for k in range(20)])):
+        with Host(ctx.net) as h:
+            try:
+                o = owner(ctx, h, 192, arm=True, wait="waits for an image that arms (T-B5-26)")
+                armed = True
+            except (Skip, Blocked) as e:
+                if disarm:
+                    raise
+                ctx.notes.append(f"{tag} not armed ({e}): the DUC I&Q never fed the DUC, so no stream ran; the case "
+                                 "shows only that the 1 ms figure holds")
+                o, armed = owner(ctx, h, 192, arm=False), False
+            end_cycle(ctx, h, o, name, offsets, disarm, tag + ("" if armed else " [not armed]"))
+            if not disarm and armed:
+                from .p2 import TX_ARM
+                h.write([(TX_ARM, 0)], 0.1)
+            h.stop()
+
+
+@test("T-B5-26")
+def t_b5_26(ctx: Ctx):
+    """B2.3 "Beside a DUC stream" items 1 to 3 (0143): the owner streams DUC I&Q to port 1029 at 192 ksps, unkeyed,
+    with High Priority packets 10 ms apart, then stops the stream; from 25 ms after its last DUC packet (here 30 ms,
+    placed in radio time with net.inject where offered) two High Priority packets back to back with no third within
+    2 ms, and 20 packets 1 ms apart: none lost, hp_rx rises by exactly the number sent. The same with the stream kept
+    up and the owner's disarm (B10.7 "DDC0 beside a DUC stream" item 3: the DUC I&Q no longer feeds the DUC), from the
+    disarm on (1 ms after hp_rx is read once the disarm is answered). Armed where the image arms; an image that cannot arm runs the stop case unarmed (no
+    stream ran: a note) and gives the disarm case as a part."""
+    end_case(ctx, disarm=False, tag="[stream stopped]")
+    try:
+        end_case(ctx, disarm=True, tag="[disarmed]")
+    except (Skip, Blocked) as e:
+        ctx.part(f"the disarm case: {e}")

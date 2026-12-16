@@ -209,5 +209,104 @@ class ThirdAfter2ms(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+class StreamEnd(unittest.TestCase):
+    """T-B5-26 (0143): after the stream's end (25 ms after the last DUC packet) or a disarm, High Priority at 1 ms."""
+
+    def go(self, disarm=False, hp=(10, 12), arm_state=0, next_us=None, offsets=(0, 121), fixtures=("net.inject", "time.wait")):
+        c = ctx(fixtures)
+        calls, it = [], iter(hp)
+        feed = mock.MagicMock()
+        feed.__enter__.return_value = feed
+        feed.next_us = next_us
+        cm = mock.MagicMock()
+        cm.__enter__.return_value = cm
+        h = mock.MagicMock()
+        h.port = 50000
+        h.write.return_value = [(0x0202, arm_state)]
+        with mock.patch.object(c, "fixture", lambda op, **a: calls.append((op, a)) or {}), \
+                mock.patch.object(Z, "stats_now", lambda c_: {"hp_rx": next(it)}), \
+                mock.patch.object(Z, "RadioKeepalive", lambda *a, **k: cm), \
+                mock.patch.object(Z, "radio_idle", lambda *a: None), \
+                mock.patch.object(Z, "radio_us", lambda c_: 5_000_000), \
+                mock.patch("testbench.t_m3_caps.iq_feed", lambda *a, **k: feed):
+            Z.end_cycle(c, h, mock.MagicMock(hp={}), "burst", list(offsets), disarm, "[t]")
+        self.h = h
+        return c, [a for op, a in calls if op == "net.inject"]
+
+    def test_stop_then_the_pair_30_ms_after_the_last_packet(self):
+        c, inj = self.go()
+        self.assertEqual(inj[0]["at_us"], [30_000, 30_121])
+        self.assertEqual(inj[0]["to_port"], 1027)
+        self.assertEqual([k["ok"] for k in c.checks], [True])
+
+    def test_an_injected_feed_runs_ahead_of_the_clock(self):
+        # the last placed DUC packet at 5.1 s (next 5.10125 s): the burst from 30 ms after it
+        c, inj = self.go(next_us=5_101_250)
+        self.assertEqual(inj[0]["at_us"][0], 100_000 + 30_000)
+
+    def test_one_lost_fails(self):
+        c, _ = self.go(hp=(10, 11))
+        self.assertEqual([k["ok"] for k in c.checks], [False])
+        self.assertIn("+1", c.checks[0]["detail"])
+
+    def test_disarm_then_the_burst_1_ms_after(self):
+        c, inj = self.go(disarm=True, hp=(0, 20), offsets=[k * 1000 for k in range(20)])
+        self.assertEqual(inj[0]["at_us"][:2], [1_000, 2_000])
+        self.assertEqual([k["ok"] for k in c.checks], [True, True])
+        self.h.write.assert_called_with([(0x0201, 0)], 0.2)
+
+    def test_hp_rx_is_read_after_the_disarm(self):
+        # the model's run: Host.write's own keepalive was counted (hp_rx +3 for the pair) when read before the disarm
+        order = []
+        c = ctx(("net.inject", "time.wait"))
+        feed = mock.MagicMock()
+        feed.__enter__.return_value = feed
+        feed.next_us = None
+        cm = mock.MagicMock()
+        cm.__enter__.return_value = cm
+        h = mock.MagicMock()
+        h.write.side_effect = lambda *a: order.append("write") or [(0x0202, 0)]
+        hp = iter((0, 2))
+        with mock.patch.object(c, "fixture", lambda op, **a: {}), \
+                mock.patch.object(Z, "stats_now", lambda c_: order.append("stats") or {"hp_rx": next(hp)}), \
+                mock.patch.object(Z, "RadioKeepalive", lambda *a, **k: cm), mock.patch.object(Z, "radio_idle", lambda *a: None), \
+                mock.patch.object(Z, "radio_us", lambda c_: 0), mock.patch("testbench.t_m3_caps.iq_feed", lambda *a, **k: feed):
+            Z.end_cycle(c, h, mock.MagicMock(hp={}), "pair", [0, 121], True, "[t]")
+        self.assertEqual(order, ["write", "stats", "stats"])
+        self.assertEqual([k["ok"] for k in c.checks], [True, True])
+
+    def test_not_disarmed_fails_with_no_burst(self):
+        c, inj = self.go(disarm=True, arm_state=1)
+        self.assertEqual([k["ok"] for k in c.checks], [False])
+        self.assertEqual(inj, [])
+
+    def test_without_inject_on_the_model_host_paced(self):
+        c = ctx((), kind="refmodel")
+        h = mock.MagicMock()
+        with mock.patch.object(Z, "radio_us", lambda c_: 0), mock.patch("time.sleep"), \
+                mock.patch.object(core.Ctx, "net", mock.MagicMock()):
+            how = Z.placed_burst(c, h, b"x", [0, 121], 0)
+        self.assertEqual(how, "host-paced")
+        self.assertEqual(h.s.sendto.call_count, 2)
+
+    def test_an_image_that_cannot_arm(self):
+        c = ctx()
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        cycles = []
+
+        def own(c_, h_, rate, arm, wait=""):
+            if arm:
+                raise core.Skip("waits")
+            return mock.MagicMock()
+        with mock.patch.object(Z, "Host", lambda net: h), mock.patch.object(Z, "owner", own), \
+                mock.patch.object(Z, "end_cycle", lambda c_, h_, o, name, off, disarm, tag: cycles.append((len(off), disarm, tag))):
+            Z.t_b5_26(c)
+        self.assertEqual(cycles, [(2, False, "[stream stopped] [not armed]"), (20, False, "[stream stopped] [not armed]")])
+        self.assertEqual(len(c.parts), 1)
+        self.assertIn("the disarm case", c.parts[0])
+        self.assertTrue(any("no stream ran" in n for n in c.notes))
+
+
 if __name__ == "__main__":
     unittest.main()
