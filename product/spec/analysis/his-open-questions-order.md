@@ -54,9 +54,11 @@ themselves.
 | 15 | HIS-05 Frequency reference | whether the reference can be calibrated or locked to an external 10 MHz | the P2 "10 MHz PLL locked" bit stays 0 | the VersaClock 6 crystal and inputs (HIS 30), then a frequency check against a counter |
 | 16 | HIS-03 Second ADC or TX feedback | whether a second ADC or a TX feedback path exists | no PureSignal or synchronous DDCs, as now | the parts list (HIS fact) |
 | 17 | HIS-16 Public sources | the links to the network-reception sources (the HDSDR tutorial, the "Temporarily Offline" video) | citations in `sources.md` only | links from ON8ST or the RE side |
+| 18 | HIS-02 (0144 part, added 2026-12-16) | whether the 0x01 frame may be written while armed and not keyed with its transmit bits off: which bits enable transmit, whether the write moves anything toward transmit, any transient, whether the receive part applies without them (`analysis/his-questions-ddc0-frame-while-armed-2026-12-16.md`) | while armed or keyed a DDC0 retune or rate change waits for the safe state (B6.1, reason 16; 0144 (a)): a host that arms for a session loses reception at a VFO move until the disarm | the transmit bits as HIS facts (HIS 80), then on the radio with a test build that arms, ON8ST's go and a dummy load: frames written while armed with those bits off, no forward power, SEND released, the lines of Table A3-6b at rest, the tone at the new frequency or rate |
 
-HIS-07 appears twice, its receive part under r1.0 (2) and its TX timing under M4 (7), so the list
-has 17 rows for 16 questions.
+HIS-07 appears twice, its receive part under r1.0 (2) and its TX timing under M4 (7), and HIS-02
+twice, its receive frame under r1.0 (1) and the frame while armed (0144) under later (18), so the
+list has 18 rows for 16 questions.
 
 ## 4. What the RE side can take first
 
@@ -67,4 +69,5 @@ has 17 rows for 16 questions.
    then the unkeyed checks of HIS-06 and HIS-08 (8, 9). P-SYS-9 and P-SYS-2 (5) need no RF.
 3. **Before the first key:** P-SYS-1 (5) and HIS-10 (6).
 4. **During the keyed steps:** HIS-07's TX timing (7) and HIS-21 (10).
-5. **Any time:** the "later" group (11–17).
+5. **Any time:** the "later" group (11–18); 18 needs the radio only once the transmit bits are
+   known (1).

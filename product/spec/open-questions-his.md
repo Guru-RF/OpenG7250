@@ -37,6 +37,11 @@ that would close each: `analysis/his-open-questions-order.md` (2026-12-01).
   the values the factory firmware writes into bytes 0 and 9–18 of the 0x01 frame, and if so
   where and in what layout? Until answered, P-RX-2 is taken from a capture of the frames on
   PE0–PE10 (HIS 90).
+- Added by 0144 (2026-12-16): may the 0x01 frame be written while TX is armed but not keyed, with
+  its transmit bits off, so that a DDC0 retune or rate change need not wait for the disarm (0144
+  (c))? The question, its parts, the spec rows that depend on it and the radio check that would
+  settle it: `analysis/his-questions-ddc0-frame-while-armed-2026-12-16.md`. Until answered, 0144
+  (a) holds (B6.1, reason 16).
 - Why: P2 reports the number of DDCs in the discovery reply [P2]. Each DDC adds one I&Q
   socket and its bandwidth (`analysis/ch394-network-budget.md`).
 - Known: "one receiver" comes from the start brief (0001) and is not stated in
