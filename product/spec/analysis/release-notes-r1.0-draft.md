@@ -8,8 +8,8 @@
   the host-visible editorial changes after 1.1; updated 2026-12-13 for 0135–0138, the DDC0 loss
   note, and what transmit needs besides the stored set, on fw's release-notes check against the
   release build of fw/v2-m1 37c15733, and for the host-visible editorial changes of 2026-12-11 and
-  2026-12-12).
-- Sources: the spec at spec/draft e2eef642 (header, parts A and B, Annex P, Annex X1); design note
+  2026-12-12; updated 2026-12-16 for 0139–0144 and the host-visible editorial changes after 0142).
+- Sources: the spec at spec/draft 16a19412 (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
@@ -85,8 +85,9 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   (2026-12-05, each (a)). `spec/CHANGELOG.md` lists them under "1.1".
 - After 1.1, accepted by ON8ST on 2026-12-06: 0122 (b), 0123–0128 (each (a)), listed under "After
   1.1" (not a version). Accepted after them: 0129–0133 (2026-12-09) and 0134 (2026-12-10), each
-  (a). Then 0135 (2026-12-11), 0136 and 0137 (2026-12-12) and 0138 (2026-12-13), each (a). r1.0
-  implements 1.1 with 0122–0138; whether a 1.2 tag holds them before the release is
+  (a). Then 0135 (2026-12-11), 0136 and 0137 (2026-12-12) and 0138 (2026-12-13), each (a); 0139
+  (2026-12-13), 0140 (2026-12-14), 0141–0143 (2026-12-15) and 0144 (2026-12-16), each (a). r1.0
+  implements 1.1 with 0122–0144; whether a 1.2 tag holds them before the release is
   ON8ST's.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
@@ -105,7 +106,12 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
     destinations and sources the rate limits track (0133); how many addresses the
     authentication-failure limit tracks (0135); a P-PWR-1 whose power falls as drive rises is
     refused (0136); P-SEN-2's plausible raw-word range per sensor (0137); a T3 set below T2 or T1
-    lowers them in force (0138);
+    lowers them in force (0138); the tolerance of the High Priority status period (0139) and of the
+    register-map push and wideband frame periods (0140); the DUC I&Q bursts port 1029 takes without
+    loss (0141); DDC0 and DUC I&Q on one network bus: DDC0's pause while keyed above the new record
+    field `ddc0_keyed_max`, capability record version 1.2, and High Priority at 10 ms beside a DUC
+    stream (0142); when a DUC stream has ended (0143); a DDC0 set-up that waits for the safe state
+    while armed or keyed (0144);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
   - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
     at most once per 60 s);
@@ -134,7 +140,7 @@ the build (0094 (b)).
 | P-PWR-5 (bias) and P-PWR-1 (drive to power, per band or one mapping; power must not fall as drive rises, a flat top allowed, else 48, 0136) | the first keyed step; the drive cap (0085); the freeze rule | 6 |
 | P-RF-1, P-RF-2, P-RF-4, P-RF-5; P-TX-1; P-ATU-1 (a board value, 0122); P-ANT-1; P-SEN-4, P-SEN-6; P-TIM | the RF path in transmit; filters, ATU (bypassed, `ATU_STATE` 5 until set, 0032), antenna (not selectable until set) | per the radio checks the HIS names (`analysis/his-questions-transmit-2026-11-30.md`) |
 | P-SYS-9, the persist block over a reset | the fault counters over a reset (T-A3-60); the freeze rule | radio check of HIS 90 |
-| P-NET-1, the SPI clock that works | 384 ksps (about 17 MHz seen; about 50 MHz needed) | throughput run |
+| P-NET-1, the SPI clock that works | 384 ksps (about 17 MHz seen; about 50 MHz needed); a faster clock raises `ddc0_keyed_max`, the DDC0 rate that runs while keyed beside a DUC stream (0142) | throughput run |
 
 Before any of it: drill F1 (P-SYS-5) before the first flash, and P-SYS-1 shown, or a mitigation
 decided, before the first key (0093).
@@ -147,6 +153,9 @@ decided, before the first key (0093).
   section 3. Transmit stays locked after the stored set is complete, until a build holds the board
   values of the freeze rule, P-TX-1 and P-SYS-9, and keying waits for the key sequence (section 1). After P-RX-2, reception depends on P-RF-1 and P-RF-5: a weak or silent DDC0 is
   possible and is not an error.
+- While keyed beside a DUC I&Q stream, DDC0 pauses at every rate until record `ddc0_keyed_max`
+  is set: 0 in every build until an emulator run shows DDC0 at 48 ksps beside a keyed DUC stream
+  without loss, then 48 (B4.8, B10.7; 0142).
 
 ### 4.2 What the tests have not shown
 
@@ -230,6 +239,36 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   A resume after a stop goes on without a skip, and samples dropped at the stop set no bit [0]
   and count in no counter. No DDC0 packet holds samples of two rates.
 - After a stop or the watchdog's standby no stream packet is sent later than 100 ms (B5.4; 0132).
+- Periodic packets keep their nominal period as a mean, judged on the wire, each with a cap per
+  gap: High Priority status 100 gaps in 100 ms ± 1 % while transmitting, at most 2 ms each, else
+  20 gaps in 1 s ± 2 %, at most 55 ms each (B9.4; 0139); fast registers while transmitting at most
+  15 ms apart, the 1 s snapshot at most 1.005 s apart, wideband frames at most 55 ms apart, a gap
+  that spans a drop under B11.7 not judged (B9.4, B6.10; 0140). Immediate and on-change pushes
+  are extra packets.
+- Send DUC I&Q packets at least 1 ms apart and never more than two back to back; a host that forms
+  its TX signal in blocks should pace them (a send thread with 1 ms minimum spacing). Packets
+  beyond these figures may be lost at the network chip; the loss shows in `gap_1029` and as an
+  underflow, status byte 30 bit [2] (B10.7 "DUC I&Q bursts"; 0141).
+- DDC0 and DUC I&Q share one bus to the network chip (B10.7 "DDC0 beside a DUC stream"; 0142),
+  "beside a DUC stream" meaning while the owner's I&Q feeds the DUC (not with the radio's own CW
+  or the tune carrier). Keyed, DDC0 above record `ddc0_keyed_max` pauses: its sequence numbers
+  skip without byte 30 bit [0], no counter rises, and `STREAM_STATUS` shows DDC0 reason 15.
+  Unkeyed, DDC0 has the bus first and DUC packets may be lost, shown only in `gap_1029`; I&Q sent
+  with or shortly before the PTT edge may lose its first samples. While DUC I&Q is discarded anyway
+  (`tx` bit 4 = 0) the radio may leave port 1029 unread.
+- The capability record is version 1.2, `cap_length` 208, with `ddc0_keyed_max` at 0xCF (B4.8;
+  0142). A host reads `cap_length` and ignores registers beyond the fields it knows (B4.10).
+- While streaming DUC I&Q, send High Priority packets at least 10 ms apart, merging the changes of
+  10 ms into one packet; the radio then takes each one out of port 1027 within 10 ms. Keep the
+  10 ms until 25 ms after your last DUC I&Q packet; after that the 1 ms figure holds again. A
+  stream also ends at once when the owner's I&Q stops feeding the DUC or the owner changes (B2.3
+  "Beside a DUC stream"; 0142, 0143).
+- A DDC0 rate change or retune while TX is armed or keyed takes effect only when the RF section is
+  back in its safe state (the disarm, or an unkey that ends in it), since the receive frame is not
+  written outside it. Until then `STREAM_STATUS` shows DDC0 not running with reason 16 and no DDC0
+  packet comes; only the newest change is kept, and the resume skips at least one sequence number
+  without byte 30 bit [0] and without a count in `rx_lost` (B6.1; 0144). Hosts that arm for a whole
+  session lose reception at a VFO move until the disarm.
 - `LINK_STATUS` speed 0 means the link is down, for whatever cause; refusal reason 1 covers both a
   link down and a slow link (B5.8). Read the speed before reporting a speed fault.
 - The management channel's rate limits apply to every source, a P2 owner's included (A1.10,
@@ -291,7 +330,7 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0138 after it, or a later tag
+- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0144 after it, or a later tag
   (ON8ST).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.
