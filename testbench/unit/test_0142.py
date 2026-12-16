@@ -289,6 +289,26 @@ class StreamEnd(unittest.TestCase):
         self.assertEqual(how, "host-paced")
         self.assertEqual(h.s.sendto.call_count, 2)
 
+    def test_radio_us_is_hw_observe_time(self):
+        # the model's run of 16 Dec: a fresh RadioClock counted from 0, so the burst came a whole uptime late
+        c = ctx(("hw.observe",))
+        with mock.patch.object(c, "fixture", lambda op, **a: {"t_us": 123_456_789}):
+            self.assertEqual(Z.radio_us(c), 123_456_789)
+        with mock.patch("time.monotonic", lambda: 5.0):
+            self.assertEqual(Z.radio_us(ctx()), 5_000_000)
+
+    def test_an_injected_feed_s_burst_lead_is_short(self):
+        c = ctx(("net.inject", "time.wait", "hw.observe"))
+        calls = []
+        h = mock.MagicMock()
+        h.port = 50000
+        feed = mock.MagicMock(next_us=600_101_250)  # 100 ms of feed still placed ahead
+        now = {"t_us": 600_000_000}
+        with mock.patch.object(c, "fixture", lambda op, **a: calls.append((op, a)) or (now if op == "hw.observe" else {})):
+            Z.placed_burst(c, h, b"x", [0, 121], Z.last_duc_us(c, feed) + Z.AFTER_END_US)
+        inj = next(a for op, a in calls if op == "net.inject")
+        self.assertEqual(inj["at_us"], [130_000, 130_121])
+
     def test_an_image_that_cannot_arm(self):
         c = ctx()
         h = mock.MagicMock()

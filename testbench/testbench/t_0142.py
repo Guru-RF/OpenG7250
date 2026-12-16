@@ -547,7 +547,15 @@ def radio_idle(ctx, h: Host, seconds: float):
 
 
 def radio_us(ctx) -> int:
-    return int(RadioClock(ctx).now() * 1e6)
+    """The radio's absolute time in us: hw.observe t_us where offered (the emulator and the model; the clock that
+    net.inject's placed times and an injected feed's next_us are in), else the host's monotonic clock. Not a fresh
+    RadioClock: that counts from its own start, so set against hw.observe times it put the burst a whole uptime late
+    (the model's run of 16 Dec: time.wait timed out once the model had run for more than 60 s)."""
+    if "hw.observe" in ctx.endpoint.get("fixtures", []):
+        t = (ctx.fixture("hw.observe") or {}).get("t_us")
+        if t is not None:
+            return int(t)
+    return int(time.monotonic() * 1e6)
 
 
 def last_duc_us(ctx, feed) -> int:
