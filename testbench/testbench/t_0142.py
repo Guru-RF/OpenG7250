@@ -536,6 +536,7 @@ AFTER_DISARM_US = 1_000  # "from the disarm on": the burst's first packet 1 ms a
 STREAM_S = 0.5  # the stream before its end, radio time
 HP_STREAM_S = 0.01  # High Priority 10 ms apart while the stream runs (B2.3 host SHOULD)
 SPACED_1MS_US = 1_000
+KEEPALIVE_SETTLE_S = 0.03  # after the stream's keepalives stop, before hp_rx is read
 
 
 def radio_idle(ctx, h: Host, seconds: float):
@@ -599,6 +600,9 @@ def end_cycle(ctx, h: Host, o, name: str, offsets: list[int], disarm: bool, tag:
     with iq_feed(ctx, h, FEED_AMP) as feed:
         with RadioKeepalive(ctx, h, every=HP_STREAM_S):
             radio_idle(ctx, h, STREAM_S)
+        # the last keepalive (up to 10 ms before) may still be on its way: read hp_rx only once it is counted (the
+        # model's baseline run on 800c90ef, 16 Dec: the pair counted +3)
+        radio_idle(ctx, h, KEEPALIVE_SETTLE_S)
         if disarm:
             # the write's own keepalive goes first (Host.write), so hp_rx is read after it; the feed runs on, so only
             # the disarm can have ended the stream

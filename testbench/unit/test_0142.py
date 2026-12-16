@@ -289,6 +289,26 @@ class StreamEnd(unittest.TestCase):
         self.assertEqual(how, "host-paced")
         self.assertEqual(h.s.sendto.call_count, 2)
 
+    def test_hp_rx_read_after_the_keepalives_settle(self):
+        # the model's baseline run (16 Dec): the last 10 ms keepalive was counted in the pair's hp_rx (+3)
+        order = []
+        c = ctx(("net.inject", "time.wait"))
+        feed = mock.MagicMock()
+        feed.__enter__.return_value = feed
+        feed.next_us = None
+        cm = mock.MagicMock()
+        cm.__enter__.side_effect = lambda: order.append("keepalives on")
+        cm.__exit__.side_effect = lambda *a: order.append("keepalives off")
+        hp = iter((0, 2))
+        with mock.patch.object(c, "fixture", lambda op, **a: {}), \
+                mock.patch.object(Z, "stats_now", lambda c_: order.append("stats") or {"hp_rx": next(hp)}), \
+                mock.patch.object(Z, "RadioKeepalive", lambda *a, **k: cm), \
+                mock.patch.object(Z, "radio_idle", lambda c_, h_, s: order.append(("idle", s))), \
+                mock.patch.object(Z, "radio_us", lambda c_: 0), mock.patch("testbench.t_m3_caps.iq_feed", lambda *a, **k: feed):
+            Z.end_cycle(c, mock.MagicMock(), mock.MagicMock(hp={}), "pair", [0, 121], False, "[t]")
+        i = order.index("keepalives off")
+        self.assertEqual(order[i + 1:i + 3], [("idle", Z.KEEPALIVE_SETTLE_S), "stats"])
+
     def test_radio_us_is_hw_observe_time(self):
         # the model's run of 16 Dec: a fresh RadioClock counted from 0, so the burst came a whole uptime late
         c = ctx(("hw.observe",))
