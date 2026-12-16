@@ -308,5 +308,139 @@ class StreamEnd(unittest.TestCase):
         self.assertTrue(any("no stream ran" in n for n in c.notes))
 
 
+class RateBeforeTheArm(unittest.TestCase):
+    """0144 (spec 16a19412): T-B10-55 sets each rate while disarmed, before the arm, and changes none while armed."""
+
+    def test_armed_owner_sets_the_rate_in_the_set_up(self):
+        h = mock.MagicMock()
+        seen = {}
+        with mock.patch("testbench.t_m3_atu.Owner.setup", lambda self, *a, **k: seen.update(k)):
+            Z.owner(ctx(), h, 48, arm=True)
+        self.assertEqual(seen.get("rate"), 48)
+        self.assertFalse([c for c in h.send.call_args_list if c.args and c.args[0] == Z.PORT_DDC],
+                         "no DDC-specific packet after the arm")
+
+    def test_unarmed_owner_sends_the_rate_once(self):
+        h = mock.MagicMock()
+        Z.owner(ctx(), h, 48, arm=False)
+        ddc = [c.args[1] for c in h.send.call_args_list if c.args[0] == Z.PORT_DDC]
+        self.assertEqual(len(ddc), 1)
+        self.assertEqual(int.from_bytes(ddc[0][18:20], "big"), 48)
+
+    def test_setup_sends_the_rate_before_the_arm(self):
+        from testbench import t_m3_atu
+        h = mock.MagicMock()
+        h.recv.return_value = []
+        order = []
+        h.send.side_effect = lambda port, d: order.append(("send", port, int.from_bytes(d[18:20], "big")
+                                                           if port == Z.PORT_DDC else None))
+        h.write.side_effect = lambda pairs, *a, **k: order.append(("write", pairs[0][0])) or [(0x0202, 1)]
+        c = ctx()
+        with mock.patch("testbench.t_b10_more.route_or_block", lambda *a: None), \
+                mock.patch.object(t_m3_atu, "need_record", lambda *a: {}), \
+                mock.patch.object(t_m3_atu, "need_token", lambda *a: 5):
+            o = t_m3_atu.Owner(c, h)
+            o.idle = lambda s: None
+            o.setup(1, arm=True, rate=96)
+        ddc = [i for i, x in enumerate(order) if x[:2] == ("send", Z.PORT_DDC)]
+        arm = [i for i, x in enumerate(order) if x == ("write", 0x0201)]
+        self.assertEqual([order[i][2] for i in ddc], [96])
+        self.assertLess(ddc[0], arm[0])
+
+
+class HeldWatch:
+    """DDC0 in radio time: `rate` in force, `held` (no packet sent, the numbers going on); a STREAM_STATUS push with
+    reason 16 when the hold starts (push=False: none)."""
+
+    def __init__(self, push=True):
+        self.rate, self.held, self.push = 48, False, push
+        self.t, self.next, self.seq = 0.0, 0.0, 10
+        self.ddc0, self.status, self.pushes, self.data, self.start = [], [], [], [], None
+
+    def hold(self, on):
+        if on and not self.held and self.push:
+            self.pushes.append((self.t, 16))
+        self.held = on
+
+    def run(self, seconds):
+        if self.start is None:
+            self.start = self.t
+        end = self.t + seconds
+        while self.next <= end:
+            if not self.held:
+                self.ddc0.append((self.next, self.seq))
+            self.seq += 1
+            self.next += Z.period_s(self.rate)
+        k = int(self.t / 0.01)
+        while k * 0.01 <= end:
+            self.status.append((k * 0.01, 0))
+            k += 1
+        self.t = end
+
+    def now(self):
+        return self.t
+
+
+class T_B6_29(unittest.TestCase):
+    """0144: reason 16 while armed after a rate change or retune, no DDC0 packet; after the disarm the newest set-up,
+    at least one number skipped, byte 30 bit 0 clear, rx_lost and rx_late flat."""
+
+    def go(self, new_rate=192, apply_rate=None, leak=False, push=True, reasons=None, disarmed=0):
+        c = ctx()
+        w = HeldWatch(push)
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        ka = mock.MagicMock()
+        ka.__enter__.return_value = ka
+        rs = iter(reasons or [16, 16, 0])
+
+        def write(pairs, *a):
+            if pairs == [(0x0201, 0)]:
+                w.held = False
+                w.rate = apply_rate or new_rate
+            return [(0x0202, disarmed)]
+        h.write.side_effect = write
+
+        def first(o, h_):
+            w.hold(True)
+            if leak:
+                w.ddc0.append((w.t + 0.2, w.seq))
+
+        with mock.patch.object(Z, "Host", lambda net: h), mock.patch.object(Z, "owner", lambda *a, **k: mock.MagicMock()), \
+                mock.patch.object(Z, "Watch", lambda *a, **k: w), mock.patch.object(Z, "RadioKeepalive", lambda *a, **k: ka), \
+                mock.patch.object(Z, "stats_now", lambda c_: {"rx_lost": 0, "rx_late": 0}), \
+                mock.patch.object(Z, "ddc0_reason", lambda h_: next(rs)):
+            Z.held_case(c, "rate", first, lambda o, h_: None, new_rate, "x")
+        return {k["name"].rsplit(" [", 1)[0]: k["ok"] for k in c.checks}
+
+    def test_the_hold_and_the_resume_pass(self):
+        r = self.go()
+        self.assertTrue(all(r.values()), r)
+
+    def test_resume_at_the_first_change_not_the_newest_fails(self):
+        r = self.go(new_rate=192, apply_rate=96)
+        self.assertFalse(r["it resumes at 192 ksps (x)"], r)
+
+    def test_a_packet_while_held_fails(self):
+        r = self.go(leak=True)
+        self.assertFalse(r["no DDC0 packet while the set-up waits"], r)
+
+    def test_no_push_fails(self):
+        r = self.go(push=False)
+        self.assertFalse(r["and it is pushed on change (B8.2)"], r)
+
+    def test_reason_not_16_fails(self):
+        r = self.go(reasons=[0, 16, 0])
+        self.assertFalse(r["while armed after the change, STREAM_STATUS DDC0 reads reason 16, not running"], r)
+
+    def test_not_disarmed_fails(self):
+        r = self.go(disarmed=1)
+        self.assertFalse(r["disarmed (TX_ARM_STATE [3:0] = 0)"], r)
+
+    def test_count_ceiling(self):
+        self.assertEqual(Z.count_ceiling(1.0, 96), 485)
+        self.assertLess(Z.count_ceiling(0.9, 96), Z.count_floor(0.9, 192))
+
+
 if __name__ == "__main__":
     unittest.main()

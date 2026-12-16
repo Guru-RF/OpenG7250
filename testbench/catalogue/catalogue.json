@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "2e03d296",
+  "commit": "21d831fe",
   "sha256_of_inputs": "190c674d57704f2eedba1e4b17b845dddd31412e0076f097d6f1a79b152e3ee3"
  },
  "his": {
@@ -7033,11 +7033,16 @@
    ],
    "scope": "v1.0",
    "target": "emulator",
-   "also": [],
+   "also": [
+    "host"
+   ],
    "needs": [],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [
+    "on the emulator the keying and DDC0 build (Annex P); the samples of the new set-up by the counter signal (rx.signal) where offered; the new frequency itself is not visible"
+   ],
+   "timeout_s": 180
   },
   {
    "id": "T-B7-01",

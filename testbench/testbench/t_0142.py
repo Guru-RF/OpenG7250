@@ -1,6 +1,7 @@
 """Decision 0142, DDC0 and DUC on one network bus (spec 750e4817, ad70470b): T-B5-25 (High Priority beside a DUC
 stream), T-B10-55 (DDC0's keyed pause), T-B10-56 (unkeyed, DDC0 first), T-B10-57 (DUC discarded anyway); and 0143
-(spec 8c97c592): T-B5-26 (the end of a DUC stream).
+(spec 8c97c592): T-B5-26 (the end of a DUC stream); and 0144 (spec 16a19412): T-B6-29 (a DDC0 set-up while armed waits
+for the safe state).
 
 The keyed DDC0 parts (T-B10-55, T-B10-56's keyed half) need an image that keys and runs DDC0: on the emulator the
 emulator keying and DDC0 build (Annex P, gate-reviewed); until it exists they are skipped as waiting, not failed. The
@@ -14,7 +15,8 @@ import threading
 import time
 
 from .core import Blocked, Ctx, RadioClock, Skip, test
-from .p2 import (PORT_DDC, PORT_DDC0, PORT_HP, STREAM_STATUS, Host, ddc_specific, high_priority, need_record)
+from .p2 import (PORT_DDC, PORT_DDC0, PORT_HP, PORT_REG, STREAM_STATUS, Host, ddc_specific, high_priority, need_record,
+                 parse_regs)
 
 KEYED_MAX = 0xCF  # record ddc0_keyed_max (B4.8, 0142)
 REASON_PAUSE = 15  # STREAM_STATUS DDC0 reason: paused while keyed beside a DUC stream (Table B8-3, 0142)
@@ -91,8 +93,9 @@ class RadioKeepalive:
 class Watch:
     """DDC0 packets (radio time, sequence) and status packets (radio time, byte 30) as received."""
 
-    def __init__(self, ctx, h: Host):
+    def __init__(self, ctx, h: Host, keep: bool = False):
         self.h, self.clock, self.ddc0, self.status, self.start = h, RadioClock(ctx), [], [], None
+        self.keep, self.data, self.pushes = keep, [], []  # keep: the DDC0 packets too; STREAM_STATUS pushes (t, value)
 
     def run(self, seconds: float):
         t0, w0 = self.clock.now(), time.monotonic()
@@ -104,6 +107,10 @@ class Watch:
             for p, d, _ in got:
                 if p == PORT_DDC0 and len(d) >= 4:
                     self.ddc0.append((now, int.from_bytes(d[:4], "big")))
+                    if self.keep:
+                        self.data.append(d)
+                elif p == PORT_REG:
+                    self.pushes += [(now, v) for a, v in parse_regs(d) if a == STREAM_STATUS]
                 elif p == PORT_DDC and len(d) > 30:
                     self.status.append((now, d[30]))
 
@@ -148,26 +155,25 @@ def bus_load_start(ctx):
 def owner(ctx, h: Host, rate: int, arm: bool, wait: str = WAIT_COMBINED):
     """The owner's session: DDC0 at `rate`, SSB, armed where `arm` (Owner.setup; on the emulator a build that cannot
     key waits for `wait`: a skip, not a block). Unarmed: the session alone, with no arm route (a build with TX not
-    calibrated runs it)."""
+    calibrated runs it). The rate is set before the arm (0144, spec 16a19412: a rate set while armed waits for the
+    safe state, reason 16; T-B10-55 changes no rate while armed)."""
     from .p2 import PORT_DISC, PORT_DUC, duc_specific, general
     from .t_m3_atu import CLASS_SSB, Owner
     o = Owner(ctx, h)
     if arm:
         try:
-            o.setup(CLASS_SSB, arm=True)
+            o.setup(CLASS_SSB, arm=True, rate=rate)
         except (Blocked, Skip) as e:
             if ctx.kind == "emulator":
                 raise Skip(f"{wait} ({e})")
             raise
     else:
         h.send(PORT_DISC, general(pa=True))
-        h.send(PORT_DDC, ddc_specific(192, True))
+        h.send(PORT_DDC, ddc_specific(rate, True))
         h.send(PORT_DUC, duc_specific(speed=20, weight=50))
         h.send(PORT_HP, high_priority(run=True, **o.hp))
         h.running, h.hp_kw = True, dict(o.hp)
         h.recv(0.3)
-    if rate != 192:
-        h.send(PORT_DDC, ddc_specific(rate, True))
     h.hp_kw = dict(o.hp)
     return o
 
@@ -316,7 +322,8 @@ def t_b10_55(ctx: Ctx):
     the resume no skip and at least rate / 238 packets per second less a tolerance (count_floor). Keyed, port 1027's
     2 ms (third_after_2ms). The skip against the keyed time is reported. Where the image
     carries ddc0_keyed_max 48 (the combined emulator build, Annex P), the case DDC0 at 48 ksps: no pause, no skip,
-    rx_lost flat (the run that sets the field)."""
+    rx_lost flat (the run that sets the field). Each rate is set while disarmed, before the arm, and none while armed,
+    so only reason 15 is judged here (reason 16: T-B6-29; 0144, spec 16a19412)."""
     offered, kmax = keyed_record(ctx)
     if not offered:
         raise Skip(f"{WAIT_COMBINED} (DDC0 not offered: record streams bit 0 clear)")
@@ -639,3 +646,137 @@ def t_b5_26(ctx: Ctx):
         end_case(ctx, disarm=True, tag="[disarmed]")
     except (Skip, Blocked) as e:
         ctx.part(f"the disarm case: {e}")
+
+
+# ---- T-B6-29: a DDC0 set-up while armed waits for the safe state (0144) -----------------------------------------------
+REASON_SETUP_WAIT = 16  # STREAM_STATUS DDC0: set-up waits for the safe state (Table B8-3, 0144)
+F_START, F_NEW, F_NEWEST = 7.1e6, 7.15e6, 7.2e6
+RATE_BITS = {48: 0, 96: 1, 192: 2, 384: 3}  # record ddc rates mask (0x10)
+HOLD_S = 0.5  # armed with the change held, radio time
+RESUME_S = 1.0  # after the disarm
+
+
+def count_ceiling(seconds: float, rate: int) -> int:
+    """The most DDC0 packets for `seconds` of radio time at `rate` (rate / 238 per second, plus the tolerance)."""
+    return int((seconds * (1 + COUNT_SHARE) + COUNT_SLACK_S) / period_s(rate)) + 1
+
+
+def first_steps(ctx, w: Watch, i: int) -> set | None:
+    """The counter's steps per sample in DDC0 packet i (rx.signal counter; the form found on the stream's packets)."""
+    from .t_b5_more import iq_form, iq_of, steps_of
+    form = iq_form([d for d in w.data if len(d) == 1444])
+    if form is None or i >= len(w.data):
+        return None
+    _, n_of, _ = form
+    return steps_of([n_of(a, b) for a, b in iq_of(w.data[i])])
+
+
+def held_case(ctx, kind: str, first, second, end_rate: int, end_note: str):
+    """DDC0 at 48 ksps, armed and not keyed, no DUC stream: `first` then `second` (each a function of (o, h) that
+    sends the change) while armed; then the disarm. Judged: reason 16 and its push, no DDC0 packet while held, the
+    resume after the disarm at end_rate with at least one number skipped, byte 30 bit 0 clear, rx_lost and rx_late
+    unchanged; with the counter signal the first packet after the resume holds samples of the new set-up only."""
+    from .p2 import TX_ARM, TX_ARM_STATE, value
+    tag = f"[{kind}]"
+    counter = "rx.signal" in ctx.endpoint.get("fixtures", [])
+    with Host(ctx.net) as h:
+        h.feed_iq = h.ask_iq = False  # no DUC stream (the bench's own quiet feed off)
+        o = owner(ctx, h, 48, arm=True, wait="waits for the emulator keying and DDC0 build (Annex P; T-B6-29)")
+        w = Watch(ctx, h, keep=counter)
+        if counter:
+            ctx.fixture("rx.signal", kind="counter")
+        try:
+            with RadioKeepalive(ctx, h):
+                w.run(0.5)
+                s0 = stats_now(ctx)
+                t_change = w.now()
+                first(o, h)
+                w.run(SETTLE_S)
+                r1 = ddc0_reason(h)
+                w.run(HOLD_S / 2)
+                second(o, h)
+                w.run(HOLD_S / 2)
+                r2 = ddc0_reason(h)
+                st = value(h.write([(TX_ARM, 0)], 0.2), TX_ARM_STATE)
+                t_disarm = w.now()
+                w.run(RESUME_S)
+                t_end = w.now()
+                r3 = ddc0_reason(h)
+                s1 = stats_now(ctx)
+        finally:
+            if counter:
+                ctx.fixture("rx.signal", kind="off")
+        h.stop()
+    ctx.eq(f"while armed after the change, STREAM_STATUS DDC0 reads reason 16, not running {tag}",
+           None if r1 is None else r1, REASON_SETUP_WAIT)
+    ctx.check(f"and it is pushed on change (B8.2) {tag}",
+              any(t >= t_change and v & 0x7F == REASON_SETUP_WAIT and not v >> 7 & 1 for t, v in w.pushes),
+              f"STREAM_STATUS pushes after the change: {[hex(v) for t, v in w.pushes if t >= t_change][:4]}")
+    ctx.eq(f"after the second change, still reason 16 {tag}", r2, REASON_SETUP_WAIT)
+    ctx.check(f"disarmed (TX_ARM_STATE [3:0] = 0) {tag}", st is not None and st & 0xF == 0, f"TX_ARM_STATE {st}")
+    held = [s for t, s in w.ddc0 if t_change + SETTLE_S <= t <= t_disarm]
+    ctx.check(f"no DDC0 packet while the set-up waits {tag}", not held,
+              f"{len(held)} DDC0 packets from {SETTLE_S:g} s after the change to the disarm")
+    pre = [(i, s) for i, (t, s) in enumerate(w.ddc0) if t < t_change]
+    post = [(i, t, s) for i, (t, s) in enumerate(w.ddc0) if t > t_disarm]
+    ctx.check(f"after the disarm DDC0 resumes {tag}", bool(post) and bool(pre), f"{len(pre)} before, {len(post)} after")
+    ctx.eq(f"after the disarm, STREAM_STATUS DDC0 running, reason 0 {tag}", r3, 0)
+    if pre and post:
+        last, first_ = pre[-1][1], post[0][2]
+        step = (first_ - last) & 0xFFFFFFFF
+        ctx.check(f"its first number skips at least one past the last one sent {tag}", 2 <= step < 1 << 31,
+                  f"last before {last}, first after {first_}")
+        span = t_end - post[0][1]
+        n = len(post)
+        lo, hi = count_floor(span, end_rate), count_ceiling(span, end_rate)
+        ctx.check(f"it resumes at {end_rate} ksps ({end_note}) {tag}", lo <= n <= hi and not skips([s for _, _, s in post]),
+                  f"{n} packets in {span:.3f} s (from {lo} to {hi}); steps other than 1: {skips([s for _, _, s in post])[:3]}")
+        if counter:
+            st_ = first_steps(ctx, w, post[0][0])
+            want = {next(k for k, v in STEPS_OF.items() if v == end_rate)}
+            ctx.check(f"the first packet after the resume holds samples of the new set-up only (counter step) {tag}",
+                      st_ == want, f"steps {st_}, want {want}")
+    ctx.check(f"status byte 30 bit 0 clear throughout {tag}", bool(w.status) and not any(b & 1 for _, b in w.status),
+              f"{sum(b & 1 for _, b in w.status)} of {len(w.status)} status packets")
+    flat(ctx, f"rx_lost and rx_late unchanged (GET_STATS) {tag}", s0, s1, "rx_lost", "rx_late")
+
+
+STEPS_OF = {8: 48, 4: 96, 2: 192, 1: 384}  # the counter's step per sample: the rate (t_b5_more.STEPS)
+
+
+@test("T-B6-29")
+def t_b6_29(ctx: Ctx):
+    """0144 (B6.1, B6.5, B6.8; B11.7; Table B8-3): DDC0 at 48 ksps, TX armed and not keyed, no DUC stream. Rate: a
+    DDC-specific packet with rate 96, then a second change, 192 where offered (else a retune): STREAM_STATUS DDC0
+    reason 16, pushed on change, no DDC0
+    packet until the disarm; after the disarm DDC0 resumes at the newest set-up, its first number skipping at least
+    one, byte 30 bit 0 clear, rx_lost and rx_late unchanged. Retune: a High Priority packet with a new DDC0 frequency,
+    then a newer one: the same; that DDC0 is tuned to the newest frequency the bench cannot see (a note). With the
+    counter signal (rx.signal) the first packet after the resume holds samples of the new rate only. On the emulator
+    the keying and DDC0 build (Annex P)."""
+    offered, _ = keyed_record(ctx)
+    if not offered:
+        raise Skip(f"{WAIT_COMBINED} (DDC0 not offered: record streams bit 0 clear)")
+    with Host(ctx.net) as h:
+        mask = need_record(ctx, h).get(0x10, 0)
+    rates = [r for r, b in RATE_BITS.items() if mask >> b & 1]
+    if 48 not in rates or 96 not in rates:
+        raise Skip(f"needs 48 and 96 ksps offered (record ddc rates {rates})")
+    newest = 192 if 192 in rates else 96
+
+    def to(rate):
+        return lambda o, h: h.send(PORT_DDC, ddc_specific(rate, True))
+
+    def retune(o, h, f):
+        o.hp = dict(o.hp, ddc0_hz=f)
+        h.hp_kw = dict(o.hp)
+        h.keepalive(**o.hp)
+
+    second = to(newest) if newest != 96 else (lambda o, h: retune(o, h, F_NEW))
+    held_case(ctx, "rate", to(96), second, newest,
+              "the newest of 96 and 192" if newest != 96 else "96, with a retune as the second change")
+
+    held_case(ctx, "retune", lambda o, h: retune(o, h, F_NEW), lambda o, h: retune(o, h, F_NEWEST), 48,
+              "the rate unchanged")
+    ctx.notes.append(f"[retune] DDC0 tuned to the newest frequency ({F_NEWEST / 1e6:g} MHz) after the disarm: not "
+                     "visible to the bench (no tone at a known frequency); reason 16, the pause and the resume judged")

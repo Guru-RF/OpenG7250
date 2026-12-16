@@ -33,12 +33,14 @@ class Owner:
     def __init__(self, ctx: Ctx, h: Host):
         self.ctx, self.h, self.hp = ctx, h, dict(duc0_hz=F_TX)
 
-    def setup(self, mode_class: int, cw_opts: int = 0, arm: bool = True, hang: int = 0):
+    def setup(self, mode_class: int, cw_opts: int = 0, arm: bool = True, hang: int = 0, rate: int = 192):
+        """`rate`: DDC0's rate, set here while disarmed, before the arm (0144: a rate set while armed waits for the
+        safe state, reason 16)."""
         ctx, h = self.ctx, self.h
         from .t_b10_more import route_or_block
         route_or_block(ctx, need_record(ctx, h), h)  # the measurement-build route sets the flag here (0124)
         h.send(PORT_DISC, general(pa=True))
-        h.send(PORT_DDC, ddc_specific(192, True))
+        h.send(PORT_DDC, ddc_specific(rate, True))
         h.send(PORT_DUC, duc_specific(cw=cw_opts, speed=20, weight=50, hang=hang))  # a keyer speed in range (B10.5a)
         h.send(PORT_HP, high_priority(run=True, **self.hp))
         h.running, h.hp_kw = True, dict(self.hp)
