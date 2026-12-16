@@ -337,7 +337,10 @@ fn duc_whole(rx: &mut [u8], want: usize, mut d: g7250_ch394::Datagram) -> g7250_
 fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
     let mut any = false;
     // Every call is a check of 1027, whether or not a datagram waits (0054; GET_STATS hp_gap_max_us).
-    p2.hp_gap.check(Instant::now().as_micros(), p2.session.running());
+    // The stretch counts against the bound in force: 10 ms beside a DUC stream (0143), else 2 ms.
+    let now = Instant::now();
+    let beside = p2.duc_stream_running(now.as_millis());
+    p2.hp_gap.check_beside(now.as_micros(), p2.session.running(), beside);
     for _ in 0..HP_DUC_PER_PASS {
         if !hp_may_read(chip, p2) {
             break;
@@ -1909,6 +1912,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // Counters of the key path for GET_STATS (Table B10-1, B10.5a item 1).
                 server.stats.net_busy_pass_max_us = busy_pass_max_us;
                 server.stats.hp_gap_max_us = p2.hp_gap.max_us;
+                server.stats.hp_gap_duc_max_us = p2.hp_gap.duc_max_us;
                 let unprobed = UNPROBED_CLAIMS.load(core::sync::atomic::Ordering::Relaxed);
                 server.stats.ll_unprobed = unprobed as u64;
                 server.stats.console_dropped = g7250_board::console::DROPPED.load(core::sync::atomic::Ordering::Relaxed) as u64;

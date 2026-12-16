@@ -75,6 +75,13 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- The 1027 read gap in two figures, each against its bound (openg7250's (A); F3 on 1c2f46b2:
+  `hp_gap_max_us` 2178 and 2450 beside a DUC stream, read against 2 ms): `hp_gap_max_us` keeps only
+  stretches that end with no DUC stream (B2.3, 2 ms), and the new own `GET_STATS` entry
+  `hp_gap_beside_us` (after `hp_gap_max_us`; 16 characters, A1.4) those that end beside one
+  (0143's rule, `P2::duc_stream_running`; B2.3 "Beside a DUC stream", 10 ms), where a slot of four
+  DDC0 packets makes a stretch of up to about 3.7 ms by design. Both also end the console's load
+  line. `GET_STATS` now leaves 75 bytes of A1.4's 1400 free (`mgmt::STATS_ROOM_FREE`, was 100).
 - The console finds long passes (emu's prove55 run on 1c2f46b2: `busy_pass_max_us` 53393 and
   `wdg_gap_max_ms` 339 in a keyed span, which the step maxima did not explain): two more step
   maxima on the load line, `step_slot_us` (the DDC0 slot, a frame write included) and

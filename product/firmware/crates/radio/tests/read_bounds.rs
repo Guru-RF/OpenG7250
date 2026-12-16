@@ -355,11 +355,15 @@ struct Board {
     sent: u64,
     ring_lost: u64,
     hp_wait_max: u64,
+    /// The longest stretch between two checks of 1027 (session::GapMeter, GET_STATS
+    /// hp_gap_max_us / hp_gap_beside_us), and the last check's time.
+    gap_max: u64,
+    last_check: Option<u64>,
 }
 
 impl Board {
     fn new(duc: Vec<u64>, hp: Vec<u64>, duc_us: u64, period_us: u64, tick_us: u64, slots: Slots) -> Self {
-        Board { t: 0, duc: Socket::new(duc), hp: Socket::new(hp), duc_us, period_us, tick_us, entry_us: 50, mgmt_us: 0, mgmt_every_us: u64::MAX, mgmt_next: u64::MAX, slots, sent: 0, ring_lost: 0, hp_wait_max: 0 }
+        Board { t: 0, duc: Socket::new(duc), hp: Socket::new(hp), duc_us, period_us, tick_us, entry_us: 50, mgmt_us: 0, mgmt_every_us: u64::MAX, mgmt_next: u64::MAX, slots, sent: 0, ring_lost: 0, hp_wait_max: 0, gap_max: 0, last_check: None }
     }
     fn backlog(&self) -> u64 {
         (self.t / self.period_us).saturating_sub(self.sent + self.ring_lost)
@@ -375,7 +379,11 @@ impl Board {
         }
     }
     fn read_1027(&mut self) {
+        if let Some(l) = self.last_check {
+            self.gap_max = self.gap_max.max(self.t - l);
+        }
         self.work(CHECK_US);
+        self.last_check = Some(self.t);
         let mut n = 0;
         while !self.hp.held.is_empty() && n < 2 {
             self.hp_wait_max = self.hp_wait_max.max(self.t + HP_READ_US - self.hp.held[0]);
@@ -481,6 +489,40 @@ fn ddc0_first_with_the_slot_after_every_check_keeps_up_at_192_ksps_with_the_boar
                 assert!(b.hp_wait_max < READ_BOUND_BESIDE_DUC_US, "a 1027 packet out within 10 ms: {}", b.hp_wait_max);
             }
         }
+    }
+}
+
+/// openg7250's (A), 16 Dec (F3 on 1c2f46b2: hp_gap_max_us 2178 and 2450 at DDC0 96 and 192 beside
+/// a DUC stream at 192, unkeyed): with the slot after every check, beside a DUC stream, the
+/// longest stretch between two checks of 1027 is a slot of up to four DDC0 packets with the check
+/// before it, over 2 ms but far within the 10 ms that holds there (B2.3 "Beside a DUC stream";
+/// 4358a9a0, 0143). So it counts in hp_gap_beside_us, not in hp_gap_max_us (session::GapMeter).
+/// The prediction for the rerun on afaac685 and later, without management requests, which the
+/// model takes as one stretch while the board checks in the middle of one.
+#[test]
+fn beside_a_duc_stream_the_1027_gap_is_a_four_packet_slot_over_2_ms_within_10_ms_f3() {
+    use g7250_radio::ddc::{DDC0_PER_SLOT_BESIDE_DUC, READ_BOUND_BESIDE_DUC_US};
+    // A check (two High Priority reads at most) and a slot of four packets, then the next check.
+    // About 3.7 ms (HP_READ_US 239, 251 once P-RF-4 adds the tail read).
+    let slot_gap = 2 * CHECK_US + 2 * HP_READ_US + DDC0_PER_SLOT_BESIDE_DUC as u64 * PACKET_SPI_US;
+    assert!((3600..3800).contains(&slot_gap), "{slot_gap}");
+    for period in [2480, 1240] {
+        let mut gap = 0;
+        for duc_us in [DATAGRAM_SPI_US, DUC_DISCARD_US] {
+            for ph in (0..1250).step_by(31) {
+                let pairs: Vec<u64> = (0..30).flat_map(|k| [ph + k * 10_000, ph + k * 10_000 + 1]).collect();
+                for hp in [every(10_000, 30)(ph), pairs] {
+                    let mut b = Board::new(every(1250, 240)((ph * 7) % 1250), hp, duc_us, period, run_t_b10_55::TICK_US, Slots::EveryCheck(DDC0_PER_SLOT_BESIDE_DUC));
+                    b.run(300_000);
+                    assert_eq!((b.ring_lost, b.hp.dropped), (0, 0), "period {period} duc_us {duc_us} phase {ph}");
+                    gap = gap.max(b.gap_max);
+                }
+            }
+        }
+        // Over the 2 ms of no stream (so F3's figures over 2 ms are expected here), within the
+        // slot's own bound and far within 10 ms (Python port of this model: 2485 us at 96 kS/s,
+        // 3678 us at 192).
+        assert!(gap > READ_BOUND_US && gap <= slot_gap && gap < READ_BOUND_BESIDE_DUC_US, "period {period}: {gap}");
     }
 }
 

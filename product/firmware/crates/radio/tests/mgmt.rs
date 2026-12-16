@@ -1686,6 +1686,7 @@ fn get_stats_lists_table_m6_first_t_a1_95() {
     assert!(got[..48].iter().all(|(n, v)| *v == 0 && n.len() <= 16), "{got:?}");
     assert!(names.len() > 48, "the firmware's own after them");
     assert_eq!(names[48], "hp_gap_max_us", "the 1027 read gap first after them, so it always fits (0054)");
+    assert_eq!(names[49], "hp_gap_beside_us", "the gap beside a DUC stream right after it (0143)");
     assert!(!names[48..].iter().any(|n| M6.contains(n)), "no name twice");
     // Every name, the firmware's own too, at most 16 ASCII characters (Table M-1 GET_STATS).
     let long: Vec<_> = names.iter().filter(|n| n.len() > 16 || !n.is_ascii()).collect();
@@ -1749,11 +1750,15 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.wakes_per_s = [u64::MAX; 5];
     s.stats.busy_us_per_s = [u64::MAX; 5];
     s.stats.pass_per_s = [u64::MAX; g7250_radio::mgmt::PASSES];
-    // Under 1200 bytes of the console's 2048-byte ring (step_ticksnd_us and step_mghandle_us,
+    s.stats.hp_gap_max_us = u64::MAX;
+    s.stats.hp_gap_duc_max_us = u64::MAX;
+    // Under 1300 bytes of the console's 2048-byte ring (step_ticksnd_us and step_mghandle_us,
     // emu's T-B10-55 run on 1c2f46b2, took it past 1024; step_slot_us and step_catchup_us, emu's
-    // prove55 53 ms busy pass, to 1116 with every figure at u64::MAX).
+    // prove55 53 ms busy pass, to 1116; the two 1027 gaps, openg7250's (A), to about 1190, with
+    // every figure at u64::MAX).
     let line = format!("net: {}", LoadReport(&s.stats));
-    assert!(line.len() < 1200, "{}", line.len());
+    assert!(line.len() < 1300, "{}", line.len());
+    assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615"));
     assert!(line.contains(" step_slot_us=18446744073709551615 step_catchup_us=18446744073709551615 "));
 }
 

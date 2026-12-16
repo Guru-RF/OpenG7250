@@ -387,31 +387,44 @@ pub const P2_PASS: [(P2Socket, usize); 11] = [
 ];
 
 /// The longest stretch the net loop spends between two checks of port 1027 while a session
-/// runs, in µs (`GET_STATS` `hp_gap_max_us`). B2.3 "High Priority bursts" (0054): with two
+/// runs, in µs, in two maxima by the bound in force when the stretch ends: `max_us` with no DUC
+/// stream (`GET_STATS` `hp_gap_max_us`, 2 ms), `duc_max_us` beside one (`hp_gap_beside_us`,
+/// 10 ms; B2.3 "Beside a DUC stream", 4358a9a0, 0143), so a 4-packet DDC0 slot beside a stream
+/// (allowed) never reads as a breach of the 2 ms bound. B2.3 "High Priority bursts" (0054): with two
 /// datagrams in the socket buffer, port 1027 must be read at least every 2 ms. A sleep that INT#
 /// ends (an arrival on 1027 wakes the loop) and flash work (exempt, B2.3 "Flash work") restart the
 /// reference without counting; every other wait counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GapMeter {
     from_us: Option<u64>,
-    /// The longest stretch seen since the start.
+    /// The longest stretch seen since the start with no DUC stream (the 2 ms bound).
     pub max_us: u64,
+    /// The longest stretch seen since the start that ended beside a DUC stream (the 10 ms bound).
+    pub duc_max_us: u64,
 }
 
 impl GapMeter {
     pub const fn new() -> Self {
-        GapMeter { from_us: None, max_us: 0 }
+        GapMeter { from_us: None, max_us: 0, duc_max_us: 0 }
     }
 
     /// A check of port 1027 at `now_us` (whether or not a datagram was waiting). `session`: a
     /// session runs; without one nothing is measured.
     pub fn check(&mut self, now_us: u64, session: bool) {
+        self.check_beside(now_us, session, false);
+    }
+
+    /// [`GapMeter::check`], with `beside`: a DUC stream runs at this check (P2::duc_stream_running,
+    /// 0143), so the stretch that ends here counts in `duc_max_us`, else in `max_us`.
+    pub fn check_beside(&mut self, now_us: u64, session: bool, beside: bool) {
         if !session {
             self.from_us = None;
             return;
         }
         if let Some(f) = self.from_us {
-            self.max_us = self.max_us.max(now_us.saturating_sub(f));
+            let gap = now_us.saturating_sub(f);
+            let m = if beside { &mut self.duc_max_us } else { &mut self.max_us };
+            *m = (*m).max(gap);
         }
         self.from_us = Some(now_us);
     }
@@ -744,6 +757,28 @@ mod tests {
         assert_eq!(g.max_us, 0);
         g.check(800, true);
         assert_eq!(g.max_us, 300);
+    }
+
+    #[test]
+    fn a_stretch_beside_a_duc_stream_counts_apart_from_the_2_ms_ones_0143() {
+        // openg7250's (A): hp_gap_max_us holds only stretches with no DUC stream (2 ms bound),
+        // hp_gap_duc_max_us those that end beside one (10 ms; a 4-packet DDC0 slot is allowed).
+        let mut g = GapMeter::new();
+        g.check_beside(0, true, false);
+        g.check_beside(1_500, true, false);
+        g.check_beside(5_000, true, true);
+        g.check_beside(6_000, true, true);
+        assert_eq!((g.max_us, g.duc_max_us), (1_500, 3_500));
+        g.check_beside(7_900, true, false);
+        assert_eq!((g.max_us, g.duc_max_us), (1_900, 3_500));
+        // No session: nothing counts, and the next stretch starts at the next check.
+        g.check_beside(20_000, false, true);
+        g.check_beside(30_000, true, true);
+        g.check_beside(30_100, true, true);
+        assert_eq!((g.max_us, g.duc_max_us), (1_900, 3_500));
+        // check() is the no-stream case.
+        g.check(32_100, true);
+        assert_eq!(g.max_us, 2_000);
     }
 
     #[test]

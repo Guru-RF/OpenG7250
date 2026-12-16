@@ -68,9 +68,13 @@ pub struct Stats {
     /// before the measurement (recover_chip after a CH394 reset, relink, a reconfiguration) are
     /// not measured (fw-m2's I2).
     pub idle_pass_max_us: u64,
-    /// The longest stretch between two checks of port 1027 while a session runs, µs (B2.3
-    /// "High Priority bursts": under 2 ms; 0054; session::GapMeter).
+    /// The longest stretch between two checks of port 1027 while a session runs with no DUC
+    /// stream, µs (B2.3 "High Priority bursts": under 2 ms; 0054; session::GapMeter).
     pub hp_gap_max_us: u64,
+    /// The same, for stretches that end beside a DUC stream, µs (`GET_STATS` and load line name
+    /// `hp_gap_beside_us`; B2.3 "Beside a DUC stream": under 10 ms; 4358a9a0, 0143;
+    /// session::GapMeter::duc_max_us).
+    pub hp_gap_duc_max_us: u64,
     /// Datagrams not sent because the previous send on their socket was still in its ARP
     /// (dropped, not queued; 0054).
     pub net_send_dropped: u64,
@@ -167,8 +171,10 @@ const FAULT_NAMES: [(&[u8], Option<usize>); 8] = [
 /// This firmware's own `GET_STATS` names, after Table M-6, in this order: the 1027 read gap first
 /// (0054). With Table M-6 they leave at least [`STATS_ROOM_FREE`] bytes of the reply free, so all
 /// are in every reply and a new Table M-6 name fails a test instead of pushing one out.
-pub const OWN_NAMES: [&[u8]; 15] = [
+pub const OWN_NAMES: [&[u8]; 16] = [
     b"hp_gap_max_us",
+    // The stretch beside a DUC stream (Stats::hp_gap_duc_max_us); 16 characters, A1.4's limit.
+    b"hp_gap_beside_us",
     b"mgmt_requests",
     b"mgmt_replies",
     b"mg_drop_source",
@@ -185,8 +191,9 @@ pub const OWN_NAMES: [&[u8]; 15] = [
     b"wdg_gap_max_ms",
 ];
 
-/// The least room `GET_STATS` leaves free in A1.4's reply of 1400 bytes (openg7250, 10 Dec).
-pub const STATS_ROOM_FREE: usize = 100;
+/// The least room `GET_STATS` leaves free in A1.4's reply of 1400 bytes (openg7250, 10 Dec: 100;
+/// 75 since hp_gap_beside_us, openg7250's (A) on the 1027 gap beside a DUC stream, 16 Dec).
+pub const STATS_ROOM_FREE: usize = 75;
 
 /// The per-second loads of the tasks (wakes, busy us), on the console's load line
 /// ([`LoadReport`]) with the step maxima; no longer in `GET_STATS` (the reply had no room).
@@ -259,7 +266,8 @@ impl core::fmt::Display for LoadReport<'_> {
         for (n, v) in STEP_NAMES.iter().zip(s.steps).chain(LOAD_NAMES.iter().zip(s.load_values())).chain(PASS_NAMES.iter().zip(s.pass_per_s)) {
             write!(f, " {}={}", core::str::from_utf8(n).unwrap_or("?"), v)?;
         }
-        Ok(())
+        // The two 1027 gaps, each against its bound (2 ms; 10 ms beside a DUC stream).
+        write!(f, " hp_gap_max_us={} hp_gap_beside_us={}", s.hp_gap_max_us, s.hp_gap_duc_max_us)
     }
 }
 
@@ -522,6 +530,7 @@ impl Stats {
     fn own_values(&self) -> [u64; OWN_NAMES.len()] {
         [
             self.hp_gap_max_us,
+            self.hp_gap_duc_max_us,
             self.mgmt_requests,
             self.mgmt_replies,
             self.mgmt_dropped_source,
@@ -861,6 +870,7 @@ impl<W: logring::Words> Server<W> {
                     net_busy_pass_max_us: 0,
                     idle_pass_max_us: 0,
                     hp_gap_max_us: 0,
+                    hp_gap_duc_max_us: 0,
                     net_send_dropped: 0,
                     ll_unprobed: 0,
                     tx_check_first_us: 0,
