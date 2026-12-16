@@ -121,6 +121,8 @@ impl Radio {
             update: false,
             keyed_beside_duc: self.keyed_beside_duc,
             keyed_max_ksps: self.keyed_max_ksps,
+            // Reason 16 as p2.rs stream_status computes it (0144).
+            setup_waits: self.d.waits_for_safe_state(ddc::asked(self.s.ddc, self.s.ddc0_word, self.cal.rate_mask() & 0x07), !self.armed),
         })
     }
 
@@ -1125,4 +1127,110 @@ fn a_ring_overflow_during_the_keyed_pause_is_still_a_loss_0142() {
     r.tick();
     assert!(r.lost, "byte 30 bit [0]");
     assert_eq!(r.d.rx_lost(), lost_before + 1, "rx_lost, one packet's worth");
+}
+
+/// 0144 (emu's T-B10-55 run on 1c2f46b2, the 48 kS/s session: a rate change while armed stopped
+/// DDC0 for good with `STREAM_STATUS` still running). A new set-up while armed waits for the safe
+/// state (B6.1) and DDC0 reads reason 16 from the packet that brings it until its frame is written;
+/// no packet goes, nothing counts as lost; at the disarm the frame goes and the stream goes on at
+/// the new set-up, skipping at least one number, without byte 30 bit [0] or rx_lost (B11.7). Only
+/// the newest held set-up takes effect: a retune after the rate change while armed is taken with it.
+#[test]
+fn a_rate_change_or_a_retune_while_armed_reads_reason_16_until_the_disarm_writes_its_frame_t_b6_29_0144() {
+    let mut r = streaming();
+    r.stream(2);
+    r.take_out();
+    r.armed = true;
+    assert_eq!(r.status(), stream::RUNNING, "armed alone changes nothing");
+    // The rate change of emu's run: 192 to 48 kS/s, frequency kept.
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 48));
+    assert_eq!(r.status(), stream::SETUP_WAITS, "reason 16 from the packet on");
+    for _ in 0..20 {
+        r.drdy(16);
+        r.tick();
+        assert_eq!(r.status(), stream::SETUP_WAITS);
+    }
+    assert_eq!(r.fake.frames.len(), 1, "no frame while armed");
+    assert!(r.take_out().is_empty(), "no packet while the set-up waits");
+    // A retune while it waits: still reason 16, still no frame.
+    r.cnc(A, CnC::HighPriority, &hp(true, W2));
+    assert_eq!(r.status(), stream::SETUP_WAITS);
+    r.tick();
+    assert_eq!(r.fake.frames.len(), 1);
+    // Back to the frame in force while armed: no write needed, so no reason 16.
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 192));
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), stream::RUNNING, "the set-up in force needs no frame");
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 48));
+    r.cnc(A, CnC::HighPriority, &hp(true, W2));
+    assert_eq!(r.status(), stream::SETUP_WAITS);
+    r.tick();
+    let before = r.out.len();
+    // The disarm: 16 until the pass that writes the frame (0144 item 3), then running, the
+    // frame for 48 kS/s at W2, and packets at 1 sample per DRDY.
+    r.armed = false;
+    assert_eq!(r.status(), stream::SETUP_WAITS, "16 until the frame is written, not only until the safe state");
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 48, word: W2 }));
+    assert_eq!(r.fake.per_drdy, 1);
+    assert_eq!(r.status(), stream::RUNNING);
+    r.stream(2);
+    let out = r.take_out();
+    assert_eq!(before, 0);
+    assert_eq!(out.len(), 2, "DDC0 goes on after the disarm");
+    assert!(out[0].seq >= 3, "numbers 0 and 1 went before; at least one skipped: {}", out[0].seq);
+    assert_eq!(out[1].seq, out[0].seq + 1);
+    assert!(!r.lost, "no byte 30 bit [0]: the wait was the host's command");
+    assert_eq!(r.d.rx_lost(), 0, "no rx_lost (0130)");
+}
+
+/// 0144: the first set-up of a session while armed waits too, with reason 16; DDC0 starts at the
+/// disarm, its first packet number 0.
+#[test]
+fn a_first_ddc0_set_up_while_armed_reads_reason_16_and_starts_at_the_disarm_0144() {
+    let mut r = Radio::new();
+    r.armed = true;
+    r.cnc(A, CnC::General, &general());
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 96));
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), stream::SETUP_WAITS);
+    r.tick();
+    assert!(r.fake.frames.is_empty());
+    r.armed = false;
+    assert_eq!(r.status(), stream::SETUP_WAITS, "until the frame write");
+    r.tick();
+    assert_eq!(r.status(), stream::RUNNING);
+    assert_eq!(r.fake.frames, vec![Setup { ksps: 96, word: W1 }]);
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!((out[0].to, out[0].seq), (A, 0));
+    assert!(!r.lost);
+    // A rate DDC0 cannot run with, while armed: reason 3, not 16 (16 applies only to a set-up
+    // DDC0 can run with); an offered one: 16 again.
+    r.armed = true;
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 384));
+    assert_eq!(r.status(), 3);
+    r.tick();
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 48));
+    assert_eq!(r.status(), stream::SETUP_WAITS);
+    // A change while safe never reads 16: its frame goes at the next pass.
+    r.armed = false;
+    r.tick();
+    assert_eq!(r.status(), stream::RUNNING);
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 192));
+    assert_eq!(r.status(), stream::RUNNING, "unarmed: no reason 16 before the frame write");
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W1 }));
+    // A frame write that fails at the disarm keeps 16 until a write succeeds.
+    r.armed = true;
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 96));
+    r.tick();
+    r.armed = false;
+    r.fake.refuse = true;
+    r.tick();
+    assert_eq!(r.status(), stream::SETUP_WAITS, "the frame not written yet");
+    r.fake.refuse = false;
+    r.tick();
+    assert_eq!(r.status(), stream::RUNNING);
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 96, word: W1 }));
 }

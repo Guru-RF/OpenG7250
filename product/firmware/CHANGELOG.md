@@ -75,6 +75,16 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- DDC0 `STREAM_STATUS` reason 16, "set-up waits for the safe state" (spec 0144, 16a19412; B6.1,
+  Table B8-3 right after 15; T-B6-29): a new DDC0 rate or frequency, or the first set-up, while
+  armed or keyed waits for the A3.6 safe state for its frame, as before, and now says so: reason
+  16 from the packet that brings it (pushed on change) until the safe state lets its frame be
+  written, running clear and no DDC0 packet meanwhile; only the newest held set-up takes effect.
+  At the frame write the stream goes on at the new set-up, skipping at least one number, without
+  byte 30 bit [0], `rx_lost` or `rx_late`. A rate that is not offered stays reason 3. Before, the
+  byte kept reading running (emu's T-B10-55 run on 1c2f46b2: a change from 192 to 48 kS/s while
+  armed stopped DDC0 for the rest of the session with 0x0f pushed). `stream::SETUP_WAITS`,
+  `ddc::asked`, `Ddc0::waits_for_safe_state`, `P2::rf_safe`.
 - A busy pass (one that handled a P2 datagram) goes on to the loop's tail once every 10 ms
   (`mgmt::BUSY_TAIL_MS`): the `GET_STATS` copy, the console's load line, a management request on
   7251, the chip's interrupt flags (IP conflict, port unreachable) and the link check. Before, a

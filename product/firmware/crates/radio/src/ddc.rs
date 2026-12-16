@@ -354,6 +354,10 @@ pub struct Ddc0 {
     /// The keyed pause is under way: the partial packet and every sample since its start are in
     /// `discarded`, and the first pass after it skips their packets ([`Ddc0::pause_ended`]).
     paused: bool,
+    /// A set-up was held back for the safe state ([`Ddc0::step`] Idle with a set-up) and its
+    /// frame is not written yet: reason 16 holds until the write, also on the pass that finds
+    /// the safe state (0144 item 3; [`Ddc0::waits_for_safe_state`]).
+    held: bool,
 }
 
 impl Default for Ddc0 {
@@ -364,7 +368,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0, sends_seen: 0, ended_at_sends: None, pause_wanted: false, paused: false }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0, sends_seen: 0, ended_at_sends: None, pause_wanted: false, paused: false, held: false }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -379,14 +383,17 @@ impl Ddc0 {
             self.packer.reset();
             self.fresh = true;
             self.paused = false;
+            self.held = false;
             return Step::Idle;
         };
         if self.written == Some(w) {
             self.fresh = false;
+            self.held = false;
             Step::Stream
         } else if rf_safe {
             Step::WriteFrame(w)
         } else {
+            self.held = true;
             Step::Idle
         }
     }
@@ -415,6 +422,7 @@ impl Ddc0 {
         self.paused = false;
         self.written = Some(w);
         self.fresh = false;
+        self.held = false;
     }
 
     /// The ring was cleared for a frame to be written, with `samples` in it (lost samples waiting
@@ -565,18 +573,38 @@ pub fn keyed_pause(ddc0_status: u8) -> bool {
 }
 
 /// The set-up DDC0 should run with: `Some` while the DDC0 byte of `STREAM_STATUS` is running,
-/// or in the keyed pause (reason 15), with the DDC-specific rate and the High Priority phase word
-/// (B6.5, B6.8).
+/// in the keyed pause (reason 15) or while its set-up waits for the safe state (reason 16), with
+/// the DDC-specific rate and the High Priority phase word (B6.5, B6.8).
 pub fn want(ddc0_status: u8, ddc: Option<crate::session::Ddc>, word: Option<u32>) -> Option<Setup> {
     // The keyed pause (reason 15) keeps the set-up: DDC0 runs on in the radio, its packets not
-    // sent ([`keyed_pause`]; 0142).
-    match (ddc0_status == crate::stream::RUNNING || keyed_pause(ddc0_status), ddc, word) {
+    // sent ([`keyed_pause`]; 0142). Reason 16 keeps it too: [`Ddc0::step`] holds it back until
+    // the safe state, so it is written then (0144).
+    let kept = ddc0_status == crate::stream::RUNNING || keyed_pause(ddc0_status) || ddc0_status == crate::stream::SETUP_WAITS;
+    match (kept, ddc, word) {
         (true, Some(d), Some(word)) => Some(Setup { ksps: d.rate_ksps, word }),
         _ => None,
     }
 }
 
+/// The set-up the session asks DDC0 for, if DDC0 can run with it: enabled, a rate in `rates`
+/// (record `ddc_rates`, Table B4-2) and sample size 24 or 0, with a phase word. Reason 16's
+/// input alone (stream::DdcInputs::setup_waits); the other reasons come from the session.
+pub fn asked(ddc: Option<crate::session::Ddc>, word: Option<u32>, rates: u8) -> Option<Setup> {
+    let d = ddc.filter(|d| d.enable && crate::stream::rate_offered(d.rate_ksps, rates) && (d.size == 24 || d.size == 0))?;
+    Some(Setup { ksps: d.rate_ksps, word: word? })
+}
+
 impl Ddc0 {
+    /// Whether `asked` ([`asked`]) waits for the safe state for its frame (`STREAM_STATUS`
+    /// reason 16; B6.1; 0144 item 3): not the frame written last, and either not `rf_safe` (armed
+    /// or keyed) or a set-up already held back whose frame is not written yet, so 16 holds until
+    /// the pass that writes the frame (a failed write included), not only until the safe state.
+    /// A change while safe never reads 16. A frame still in the FPGA from before a stop needs no
+    /// write, so a resume at it does not wait.
+    pub fn waits_for_safe_state(&self, asked: Option<Setup>, rf_safe: bool) -> bool {
+        asked.is_some_and(|w| self.written != Some(w)) && (!rf_safe || self.held)
+    }
+
     /// The session events for DDC0 (p2.rs calls it for each): every end drops the partial
     /// packet; the port 1035 counter restarts at a stop, a takeover and a start by a host other
     /// than the last owner (B2.7).

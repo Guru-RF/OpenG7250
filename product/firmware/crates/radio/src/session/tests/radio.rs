@@ -78,7 +78,7 @@ fn a_restart_after_a_watchdog_standby_needs_no_run_edge_and_keeps_the_rx_setting
 /// DDC0's STREAM_STATUS byte from the session's state, as the board computes it (192 ksps offered,
 /// DDC0 built, link up, no update).
 fn ddc0_byte(s: &Session) -> u8 {
-    crate::stream::ddc0(&crate::stream::DdcInputs { link_ok: true, running: s.running(), general: s.general, ddc: s.ddc, rates: 0b0100, ddc0_built: true, update: false, keyed_beside_duc: false, keyed_max_ksps: 0 })
+    crate::stream::ddc0(&crate::stream::DdcInputs { link_ok: true, running: s.running(), general: s.general, ddc: s.ddc, rates: 0b0100, ddc0_built: true, update: false, keyed_beside_duc: false, keyed_max_ksps: 0, setup_waits: false })
 }
 
 /// A General packet with the hardware timer, phase words and, if `pa`, PA enable.

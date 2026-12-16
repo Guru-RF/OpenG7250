@@ -811,6 +811,9 @@ impl P2 {
             update: self.update_in_progress,
             keyed_beside_duc: self.keyed_beside_duc(),
             keyed_max_ksps: g7250_radio::ddc::DDC0_KEYED_MAX_KSPS,
+            // Reason 16 (0144): the set-up the session asks for waits for the safe state, from
+            // the packet that brings it (cnc's update_stream_status) to the pass that writes it.
+            setup_waits: self.ddc0.waits_for_safe_state(g7250_radio::ddc::asked(self.session.ddc, self.session.ddc0_word, self.regs.record[0x10] as u8), self.rf_safe()),
         };
         let duc = stream::duc0(&stream::DucInputs {
             update: self.update_in_progress,
@@ -1129,7 +1132,8 @@ impl P2 {
             // DUC settings deferred while keyed apply at the unkey (EER: DUC0 reason 12).
             self.update_stream_status(chip);
         }
-        // DDC0 reason 15 comes and goes with the key and the mode (0142): pushed on change.
+        // DDC0 reason 15 comes and goes with the key and the mode (0142), reason 16 with the arm
+        // and the key while a new set-up waits (0144): pushed on change.
         self.update_stream_status(chip);
         // The keyed pause (0142): the ring drained at every tick, its samples counted into the
         // skip at the unkey; no packet, so nothing over the network bus and no read bound
@@ -1270,6 +1274,12 @@ impl P2 {
         self.rx_cal.is_some() && self.ddc0.backlog(&crate::rx::RING)
     }
 
+    /// The RF section in the safe state of A3.6 for a DDC0 frame write: not armed, not keyed
+    /// (B6.1; [HIS] HIS 80, HIS 85). Else a new set-up waits (Ddc0::step; reason 16, 0144).
+    fn rf_safe(&self) -> bool {
+        self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none()
+    }
+
     /// `max_packets`: the slot's cap, or 0 for the keyed pause's drain from the tick (no packet
     /// is sent while paused, so it reads nothing over the network bus).
     fn ddc0_pass(&mut self, chip: &mut Chip, max_packets: usize) {
@@ -1279,7 +1289,7 @@ impl P2 {
         let want = g7250_radio::ddc::want(status, self.session.ddc, self.session.ddc0_word);
         // Reason 15: the keyed pause beside a DUC stream (0142; ddc::Ddc0::set_keyed_pause).
         self.ddc0.set_keyed_pause(g7250_radio::ddc::keyed_pause(status));
-        let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
+        let rf_safe = self.rf_safe();
         let owner = self.session.owner();
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };
         // Packets accepted as sent whose data then failed to reach the chip, or whose SEND
@@ -1302,6 +1312,11 @@ impl P2 {
                 sent
             })
         };
+        // Reason 16 ends at the pass that writes the frame (0144 item 3): running pushed from
+        // that pass, not a tick later (Ddc0::waits_for_safe_state).
+        if status == g7250_radio::stream::SETUP_WAITS {
+            self.update_stream_status(chip);
+        }
     }
 
     /// Unkey and drop the arm with `MAINTENANCE` (Table A3-1 event 11) before flash work or a

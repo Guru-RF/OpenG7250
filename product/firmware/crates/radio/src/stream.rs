@@ -31,12 +31,22 @@ pub struct DdcInputs {
     pub keyed_beside_duc: bool,
     /// Record `ddc0_keyed_max`, ksps (B4.8; ddc::DDC0_KEYED_MAX_KSPS).
     pub keyed_max_ksps: u32,
+    /// A new DDC0 set-up waits for the safe state of A3.6 to have its frame written (reason 16;
+    /// B6.1; 0144): ddc::Ddc0::waits_for_safe_state.
+    pub setup_waits: bool,
 }
 
 /// DDC0 reason 15: paused while keyed beside a DUC stream at a rate above record
 /// `ddc0_keyed_max` (Table B8-3; B10.7 "DDC0 beside a DUC stream" item 1; 0142). A planned pause:
 /// DDC0 runs on in the radio and its numbers skip by the packets not sent (ddc::Ddc0).
 pub const KEYED_PAUSE: u8 = 15;
+
+/// DDC0 reason 16: a new set-up (a rate or a frequency, or the first frame) waits for the safe
+/// state of A3.6, because a configuration frame is written only then (B6.1; Table B8-3; 0144):
+/// from the first pass that holds it until its frame is written. No DDC0 packet goes meanwhile;
+/// at the frame write the stream goes on at the new set-up, skipping at least one number
+/// without byte 30 bit [0] (B11.7; ddc::Ddc0::frame_written).
+pub const SETUP_WAITS: u8 = 16;
 
 /// Byte 39 values read as the offered format (Big-Endian, 3-byte): 0x00, and only bit [0]
 /// and/or bit [2] set (B6.3; Annex X2, C9).
@@ -71,8 +81,8 @@ fn radio_wide(update: bool, running: bool, link_ok: bool) -> Option<u8> {
     }
 }
 
-/// DDC0 byte of `STREAM_STATUS`, in the order of Table B8-3 (spec/draft 2469917; 0110): 10, 8, 9;
-/// 1; 13, 6, 11, 12, 5; 2, 14; 3, 4, 7.
+/// DDC0 byte of `STREAM_STATUS`, in the order of Table B8-3 (spec/draft 2469917; 0110; 0142;
+/// 0144): 10, 8, 9; 1; 13, 6, 11, 12, 5; 2, 14; 15, 16; 3, 4, 7.
 pub fn ddc0(i: &DdcInputs) -> u8 {
     if let Some(r) = radio_wide(i.update, i.running, i.link_ok) {
         return r;
@@ -103,6 +113,11 @@ pub fn ddc0(i: &DdcInputs) -> u8 {
     // 15 after 2 and 14 (14 applies to DUC0 only), before the stream parameters (0142).
     if i.keyed_beside_duc && u32::from(d.rate_ksps) > i.keyed_max_ksps {
         return KEYED_PAUSE;
+    }
+    // 16 right after 15 (0144). It applies only to a set-up DDC0 can run with (an offered rate
+    // and sample size; ddc::asked), so it never stands in for 3 or 4.
+    if i.setup_waits {
+        return SETUP_WAITS;
     }
     if !rate_offered(d.rate_ksps, i.rates) {
         return 3;
@@ -228,7 +243,30 @@ mod tests {
             update: false,
             keyed_beside_duc: false,
             keyed_max_ksps: 0,
+            setup_waits: false,
         }
+    }
+
+    #[test]
+    fn reason_16_a_set_up_waiting_for_the_safe_state_right_after_15_in_table_b8_3_order_0144() {
+        let mut i = ok();
+        i.setup_waits = true;
+        assert_eq!(SETUP_WAITS, 16);
+        assert_eq!(ddc0(&i), SETUP_WAITS);
+        i.keyed_beside_duc = true;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "15 before 16");
+        i.keyed_beside_duc = false;
+        i.ddc0_built = false;
+        assert_eq!(ddc0(&i), 2, "2 before 16");
+        i.ddc0_built = true;
+        i.running = false;
+        assert_eq!(ddc0(&i), 9, "the radio-wide reasons before 16");
+        i.running = true;
+        i.ddc = Some(Ddc { enable: false, rate_ksps: 192, size: 24 });
+        assert_eq!(ddc0(&i), 1, "1 before 16");
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 192, size: 24 });
+        i.setup_waits = false;
+        assert_eq!(ddc0(&i), RUNNING);
     }
 
     #[test]
