@@ -2,7 +2,7 @@
 
 Date: 2026-12-16. Reviewer: openg7250-gate (RE side). Cleared HIS base: his/next 40d38eb1.
 
-The image set at 2e580c78 is still building. Its part follows in an addendum to this review.
+The image set at 2e580c78 is reviewed in the addendum at the end.
 
 ## Ranges and gaps
 
@@ -117,5 +117,37 @@ CLEARED per range, no findings:
 - tb/v1.1 5cbeb8ce
 - spec/draft a98479a8
 
-Review 160's observation (DUC_STREAM_HOLD_MS) is closed by f680007c. Open: the image part of 161
-(the image set at 2e580c78: repro, emu-keys, emu-ddc0, emu-keys-ddc0).
+Review 160's observation (DUC_STREAM_HOLD_MS) is closed by f680007c.
+
+## Addendum (2026-12-16): image set 2e580c78
+
+There were four folders: 2e580c78-repro, -emu-keys, -emu-ddc0 and -emu-keys-ddc0. Each had a
+BUILD.txt beside it. They came from one build.sh --repro of commit 2e580c78b1542cd8 with the three
+emulator-only images. The build log is repo g7250-fw-m4, file .work/logs/build-2e580c78-set.log,
+with rgate-image-2e580c78-set.raw.
+
+| Image | Sums file | shasum -a 256 -c | BUILD.txt |
+|---|---|---|---|
+| 2e580c78-repro | SHA256SUMS | 24 of 24 OK | revision 2e580c78b1, repro yes, build_prf3 none |
+| 2e580c78-emu-keys | EMU-SHA256SUMS | 8 of 8 OK | emu_keys_build true, build_prf3 mode1, repro yes |
+| 2e580c78-emu-ddc0 | EMU-SHA256SUMS | 8 of 8 OK | emu_ddc0_build true, build_prf3 none, repro yes |
+| 2e580c78-emu-keys-ddc0 | EMU-SHA256SUMS | 8 of 8 OK | emu_keys_build and emu_ddc0_build true, ddc0_keyed_max 48, build_prf3 mode1, repro yes |
+
+- All 23 sums in openg7250's request are in the folders' sums files, and every sums-file hash is
+  in the build log or the .raw.
+- Of the emulator images, only g7250-boot.elf (c25c28e9) is shared with the release sums, as
+  allowed.
+- The log shows:
+  - "no test text" ×18;
+  - "out/ holds exactly what SHA256SUMS lists" ×1;
+  - "is refused as a product image" ×6;
+  - "marked a test image and refused for a first install" ×3, the emu-keys-ddc0 image's line
+    among them;
+  - the full commit id.
+- The .raw shows "rgate: ended DONE code 0".
+
+Observation, not a finding: the 2e580c78 folders are in fw-m4's own .work/images, not yet in the
+shared images folder that earlier sets used. The content checks do not depend on the place.
+
+**Images CLEARED for the count**, no findings: 2e580c78-repro, -emu-keys, -emu-ddc0 and
+-emu-keys-ddc0. Review 161 is complete. Open: nothing.
