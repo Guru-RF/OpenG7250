@@ -413,12 +413,44 @@ def duc_format_keyed(ctx, unlocked: bool):
             h.stop()
 
 
+def paced_requests(ctx, h: Host, port: int, payload: bytes, every_s: float, total_s: float) -> tuple[list, str]:
+    """`payload` from h to the radio's `port` every `every_s` for `total_s`, paced in radio time where the bench offers
+    it: net.inject placing them all (with time.wait over them), else each sent and followed by time.wait, else paced
+    on the host clock (the model and the radio, where it is the radio's). Returns the datagrams received over it and
+    after (the answers; with the first two read once the requests are placed, so their receive times carry nothing:
+    the spacing is judged on net.log's send times, t_a2.send_times) and how they were paced. (openg7250, 16 Dec: on
+    emu's 1c2f46b2 count, requests paced 20 ms apart on the host came 42 to 101 ms apart in radio time on a slower
+    emulator, so an image limited to one answer per 100 ms answered every third.)"""
+    from .p2 import Elapsed
+    fx = ctx.endpoint.get("fixtures", [])
+    n = max(1, int(round(total_s / every_s)))
+    every_us = int(every_s * 1e6)
+    if "net.inject" in fx and "time.wait" in fx:
+        at = [1_000 + k * every_us for k in range(n)]
+        ctx.fixture("net.inject", host=0, from_port=h.port, to_port=port, at_us=at, payloads=[payload.hex()] * n)
+        ctx.fixture("time.wait", _timeout=total_s + 60, us=at[-1] + every_us)
+        return h.recv(0.05), "radio time (net.inject)"
+    if "time.wait" in fx:
+        got = []
+        for _ in range(n):
+            h.send(port, payload)
+            ctx.fixture("time.wait", _timeout=60, us=every_us)
+            got += h.recv(0.0001)
+        return got + h.recv(0.05), "radio time (time.wait)"
+    got, e = [], Elapsed(total_s)
+    while e.more():
+        h.send(port, payload)
+        got += h.recv(min(every_s, e.left()))
+    return got, "host time"
+
+
 @test("T-B4-16")
 def t_b4_16(ctx: Ctx):
     """On a 10 Mbit/s link a CAP_REQUEST is answered with the record and with LINK_STATUS and STREAM_STATUS; the
     status answers are at most one per 100 ms per source and 10 per second in total (B5.8; B11.14). One source sends a
-    CAP_REQUEST every 20 ms for 1 s; then 20 sources for 1 s. Times from net.log where offered (t_a2.send_times)."""
-    from .p2 import regs as h_regs
+    CAP_REQUEST every 20 ms for 1 s, paced in radio time where offered (paced_requests); then 20 sources for 1 s
+    (judged only at most, so host-paced). Times from net.log where offered (t_a2.send_times)."""
+    from .p2 import Elapsed, regs as h_regs
     from .t_a2 import floor_of, netlog_start, send_times
     from .t_p2 import most_in_window
     ctx.need("link.set")
@@ -437,16 +469,11 @@ def t_b4_16(ctx: Ctx):
         logged = netlog_start(ctx)
         radio_wait(ctx, 1.1)
         with Host(ctx.net) as h:
-            got, e = [], None
-            from .p2 import Elapsed
-            e = Elapsed(1.0)
-            while e.more():
-                h.send(PORT_REG, h_regs([(CAP_REQUEST, 1)]))
-                got += h.recv(min(0.02, e.left()), PORT_REG)
-            got += h.recv(0.2, PORT_REG)
+            got, how = paced_requests(ctx, h, PORT_REG, h_regs([(CAP_REQUEST, 1)]), 0.02, 1.0)
+            got = [x for x in got + h.recv(0.2) if x[0] == PORT_REG]
             st = link_answers(got)
             ctx.check("one source, a request every 20 ms for 1 s: status answered about every 100 ms (8 to 11; B5.8: each "
-                      "CAP_REQUEST answered, at most once per 100 ms)", 8 <= len(st) <= 11, f"{len(st)} answers")
+                      "CAP_REQUEST answered, at most once per 100 ms)", 8 <= len(st) <= 11, f"{len(st)} answers (paced in {how})")
             r = send_times(ctx, "one source: status at most once per 100 ms", st, h.port, logged)
             if r:
                 ts, basis = r
@@ -578,17 +605,14 @@ def t_b5_12(ctx: Ctx):
             h.recv(0.15)
             from .t_a2 import judge_spacing, netlog_start
             logged = netlog_start(ctx)  # the answers' send times in emulated time (judge_spacing)
-            got = []
-            t0 = time.monotonic()
-            while time.monotonic() - t0 < 1.0:  # a run request every 20 ms
-                h.send(PORT_HP, high_priority(run=True))
-                got += h.recv(0.02)
+            # a run request every 20 ms for 1 s, in radio time where offered (paced_requests; openg7250, 16 Dec)
+            got, how = paced_requests(ctx, h, PORT_HP, high_priority(run=True), 0.02, 1.0)
             h.running = True
             ctx.eq("no High Priority status packet (port 1025)", sum(1 for p, _, _ in got if p == PORT_DDC), 0)
             ans = [(t, pr) for t, pr in reg_answers(got) if find(pr, LINK_STATUS) is not None]
             both = all(find(pr, STREAM_STATUS) is not None for _, pr in ans)
             ctx.check("run requests answered with LINK_STATUS and STREAM_STATUS", bool(ans) and both, f"{len(ans)} answers")
-            ctx.check("50 run requests in 1 s: 6 to 11 answers", 6 <= len(ans) <= 11, f"{len(ans)} answers")
+            ctx.check("50 run requests in 1 s: 6 to 11 answers", 6 <= len(ans) <= 11, f"{len(ans)} answers (paced in {how})")
             judge_spacing(ctx, "at most once per 100 ms", link_answers(got), h.port, logged)
             # the reason value: decision 0110 (accepted 5 Dec 2026): every stream byte reads 8 on a slow link
             vals = sorted({f"{find(pr, STREAM_STATUS) & 0x7F7F7F7F:#010x}" for _, pr in ans})

@@ -98,6 +98,93 @@ class T_B5_12(unittest.TestCase):
         self.assertEqual(order[-1], "link 100")
 
 
+class PacedRequests(unittest.TestCase):
+    """openg7250, 16 Dec (emu's 1c2f46b2 count, T-B4-16: 7 status answers for 8 to 11): requests 20 ms apart in radio
+    time where the bench offers it (net.inject, else time.wait), host-paced elsewhere."""
+
+    def go(self, fixtures):
+        ctx = FakeCtx()
+        ctx.endpoint = {"fixtures": list(fixtures)}
+        h = mock.MagicMock()
+        h.port = 50001
+        h.recv.return_value = [(1024, b"a", 0.0)]
+        got, how = B.paced_requests(ctx, h, 1024, b"\x01\x02", 0.02, 1.0)
+        return ctx, h, got, how
+
+    def test_net_inject_places_50_requests_20_ms_apart(self):
+        ctx, h, got, how = self.go(["net.inject", "time.wait"])
+        inj = next(kw for name, kw in ctx.calls if name == "net.inject")
+        self.assertEqual(len(inj["at_us"]), 50)
+        self.assertEqual({b - a for a, b in zip(inj["at_us"], inj["at_us"][1:])}, {20_000})
+        self.assertEqual((inj["from_port"], inj["to_port"], inj["payloads"][0]), (50001, 1024, "0102"))
+        wait = next(kw for name, kw in ctx.calls if name == "time.wait")
+        self.assertGreaterEqual(wait["us"], inj["at_us"][-1])
+        h.send.assert_not_called()
+        self.assertIn("net.inject", how)
+
+    def test_time_wait_alone_waits_20_ms_of_radio_time_after_each(self):
+        ctx, h, got, how = self.go(["time.wait"])
+        self.assertEqual(h.send.call_count, 50)
+        waits = [kw["us"] for name, kw in ctx.calls if name == "time.wait"]
+        self.assertEqual(waits, [20_000] * 50)
+        self.assertIn("time.wait", how)
+
+    def test_elsewhere_host_paced(self):
+        t = [0.0]
+
+        def recv(s):
+            t[0] += s
+            return []
+        ctx = FakeCtx()
+        ctx.endpoint = {"fixtures": []}
+        h = mock.MagicMock()
+        h.recv.side_effect = recv
+
+        class E:
+            def __init__(self, s):
+                self.s = s
+
+            def more(self):
+                return t[0] < self.s - 1e-9
+
+            def left(self):
+                return self.s - t[0]
+        with mock.patch("testbench.p2.Elapsed", E):
+            got, how = B.paced_requests(ctx, h, 1024, b"x", 0.02, 1.0)
+        self.assertEqual(h.send.call_count, 50)
+        self.assertEqual(ctx.calls, [])
+        self.assertEqual(how, "host time")
+
+
+class T_B4_16(unittest.TestCase):
+    def test_runs_through_both_parts(self):
+        # the model's run of 16 Dec: the 20-source part's Elapsed was no longer imported (NameError)
+        ctx = FakeCtx()
+        ctx.need = lambda f: None
+        ctx.endpoint = {"fixtures": []}
+        ctx.check = mock.MagicMock()
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        h.recv.return_value = []
+
+        class E:
+            def __init__(self, s):
+                self.n = 2
+
+            def more(self):
+                self.n -= 1
+                return self.n >= 0
+
+            def left(self):
+                return 0.01
+        with mock.patch.object(B, "Host", lambda net: h), mock.patch.object(B, "link", lambda c, m: None), \
+                mock.patch.object(B, "radio_wait", lambda c, s: None), mock.patch("testbench.p2.Elapsed", E), \
+                mock.patch("testbench.t_a2.netlog_start", lambda c: False), \
+                mock.patch("testbench.t_a2.send_times", lambda *a: None):
+            B.t_b4_16(ctx)
+        self.assertGreaterEqual(h.send.call_count, 20)
+
+
 class LinkDownSpeed0(unittest.TestCase):
     """B5.8, spec b57999f: a link down for any cause, a CH394 reset by the firmware included, is LINK_STATUS speed 0
     with refusal reason 1: accepted, not a speed fault."""
