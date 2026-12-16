@@ -3565,3 +3565,35 @@ fn once_the_build_holds_s2_and_t3_c3_tags_9_and_10_are_answered_and_written_up_t
         assert_eq!(fx.is_empty(), *want != Status::Ok, "{fx:?}");
     }
 }
+
+/// emu's T-B10-55 run on 1c2f46b2: with every pass busy (a DUC stream on 1029, DDC0 first) the
+/// management requests from 31.59 to 45.00 s were never read and no load line came. A busy pass
+/// goes on to the loop's tail (the stats, the load line, socket 7251) once every BUSY_TAIL_MS, so
+/// a request waits at most that long plus a pass, and the load line keeps its 10 s period.
+#[test]
+fn a_busy_pass_goes_on_to_the_management_socket_and_the_load_line_every_10_ms() {
+    use g7250_radio::mgmt::{busy_tail_due, load_report_due, BUSY_TAIL_MS};
+    assert_eq!(BUSY_TAIL_MS, 10);
+    assert!(busy_tail_due(None, 0), "the first busy pass at once");
+    assert!(!busy_tail_due(Some(100), 109));
+    assert!(busy_tail_due(Some(100), 110));
+    // 15 s of busy passes every 0.5 ms: a tail every 10 ms, the load line every 10 s in them.
+    let (mut last, mut tails, mut load, mut lines) = (None, 0u32, Some(0u64), 0u32);
+    let mut gap_max = 0u64;
+    let mut prev = 0u64;
+    for t in (0..15_000_000u64).step_by(500).map(|us| us / 1000) {
+        if busy_tail_due(last, t) {
+            last = Some(t);
+            tails += 1;
+            gap_max = gap_max.max(t - prev);
+            prev = t;
+            if load_report_due(load, t, true) {
+                load = Some(t);
+                lines += 1;
+            }
+        }
+    }
+    assert_eq!(tails, 1500);
+    assert!(gap_max <= BUSY_TAIL_MS);
+    assert_eq!(lines, 1);
+}

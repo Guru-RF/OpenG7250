@@ -1403,6 +1403,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut busy_pass_max_us: u64 = 0;
     // The longest pass that goes on to the idle sleep (GET_STATS idle_pass_max_us; 0054).
     let mut idle_pass_max_us: u64 = 0;
+    // When a busy pass last went on to the loop's tail (mgmt::busy_tail_due).
+    let mut busy_tail_ms: Option<u64> = None;
     // The longest time of each step of a pass, us (the console's load line, step_*_us; STEP_NAMES),
     // and the High Priority packets read (GET_STATS hp_rx; 0058).
     let mut steps = [0u64; g7250_radio::mgmt::STEPS];
@@ -1858,10 +1860,22 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 }
-                if handled {
+                // A busy pass ends here, but every mgmt::BUSY_TAIL_MS one goes on to the tail (the
+                // stats, the load line, a management request, the chip's flags, the link), so a
+                // stream that keeps every pass busy leaves none of them unserved (emu's T-B10-55
+                // run on 1c2f46b2). Its tail is measured from here: the pass before it is in
+                // busy_pass_max_us.
+                let tail_start = if handled {
                     busy_pass_max_us = busy_pass_max_us.max(crate::since(pass_start).as_micros());
-                    continue;
-                }
+                    let now = Instant::now().as_millis();
+                    if !g7250_radio::mgmt::busy_tail_due(busy_tail_ms, now) {
+                        continue;
+                    }
+                    busy_tail_ms = Some(now);
+                    Instant::now()
+                } else {
+                    pass_start
+                };
                 // Counters of the key path for GET_STATS (Table B10-1, B10.5a item 1).
                 server.stats.net_busy_pass_max_us = busy_pass_max_us;
                 server.stats.hp_gap_max_us = p2.hp_gap.max_us;
@@ -2328,8 +2342,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // this long for its read (0054; GET_STATS idle_pass_max_us; openg7250's (p3), 10
                 // Dec). Its main receive step handled nothing, but read_hp's 1027 handling counts
                 // here too (conservative; fw-m2's I1). Passes that left by continue above
-                // (recover_chip, relink, a reconfiguration) are not measured (fw-m2's I2).
-                idle_pass_max_us = idle_pass_max_us.max(crate::since(pass_start).as_micros());
+                // (recover_chip, relink, a reconfiguration) are not measured (fw-m2's I2). A busy
+                // pass's tail is measured from the tail's start (mgmt::BUSY_TAIL_MS).
+                idle_pass_max_us = idle_pass_max_us.max(crate::since(tail_start).as_micros());
                 server.stats.idle_pass_max_us = idle_pass_max_us;
                 // Idle: sleep until the CH394 signals a received datagram (INT# low), at most
                 // 2 ms for the housekeeping. Yield once first: with INT# held low (a datagram

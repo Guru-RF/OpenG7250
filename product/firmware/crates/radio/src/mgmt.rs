@@ -231,6 +231,19 @@ pub const LOAD_REPORT_MS: u64 = 60_000;
 /// the net task's busy time (busy_net_us_ps) on the console (openg7250, 12 Dec).
 pub const LOAD_REPORT_STREAMING_MS: u64 = 10_000;
 
+/// A busy pass (one that handled a P2 datagram) goes on to the loop's tail at most this often, ms:
+/// the GET_STATS copy, the load line, the management socket 7251, the chip's interrupt flags and
+/// the link check. Without it a stream that keeps every pass busy (DUC I&Q on 1029, DDC0 first)
+/// left management requests unread for its whole length and the load line unprinted (emu's
+/// T-B10-55 run on 1c2f46b2: requests from 31.59 to 45.00 s never read).
+pub const BUSY_TAIL_MS: u64 = 10;
+
+/// Whether a busy pass goes on to the loop's tail at `now_ms` ([`BUSY_TAIL_MS`] after the last
+/// busy pass that did, or at once when none has).
+pub fn busy_tail_due(last_ms: Option<u64>, now_ms: u64) -> bool {
+    last_ms.is_none_or(|t| now_ms >= t.saturating_add(BUSY_TAIL_MS))
+}
+
 /// Whether the load line is due at `now_ms`: at once when none was printed yet (`last_ms`
 /// None), then one period after the last, the streaming period while DDC0 streams. The period is
 /// taken at each check, so a stream that starts within a 60 s period gets its line within 10 s.

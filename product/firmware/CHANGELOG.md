@@ -75,6 +75,13 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- A busy pass (one that handled a P2 datagram) goes on to the loop's tail once every 10 ms
+  (`mgmt::BUSY_TAIL_MS`): the `GET_STATS` copy, the console's load line, a management request on
+  7251, the chip's interrupt flags (IP conflict, port unreachable) and the link check. Before, a
+  stream that kept every pass busy (DUC I&Q on 1029, DDC0 first) left all of them out for its whole
+  length (emu's T-B10-55 run on 1c2f46b2: requests from 31.59 to 45.00 s never read, no load line
+  from 27.41 s). `idle_pass_max_us` measures such a tail from its start; the busy part is in
+  `busy_pass_max_us`.
 - The tick's sends (the High Priority status packet, the register and telemetry pushes;
   `P2::tick_sends`) are a stretch of their own, with a check of 1027 and 1029 before and after,
   so the tick is no longer one stretch of up to 1.9 ms between two checks (emu's T-B10-55 run on

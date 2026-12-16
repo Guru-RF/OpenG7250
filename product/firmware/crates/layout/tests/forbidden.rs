@@ -1121,10 +1121,12 @@ fn once_hands_out_its_mut_reference_once_from_an_unsafe_cell() {
 }
 
 /// The console's load line (mgmt::LoadReport) costs the net loop time on the pass that prints it
-/// (openg7250's (p3), 10 Dec; 0054): it prints only on a pass that handled nothing (after the
-/// handled branch's continue), inside the span idle_pass_max_us measures, and only once the
-/// console is buffered (set before main's first await after the net task is spawned, so the net
-/// task never runs on a blocking console).
+/// (openg7250's (p3), 10 Dec; 0054): it prints only on a pass that handled nothing or on a busy
+/// pass's tail, every mgmt::BUSY_TAIL_MS (after the handled branch, whose other busy passes end
+/// by continue; emu's T-B10-55 run on 1c2f46b2: a stream that kept every pass busy left the load
+/// line and the management requests out), inside the span idle_pass_max_us measures (from the
+/// tail's start on a busy pass), and only once the console is buffered (set before main's first
+/// await after the net task is spawned, so the net task never runs on a blocking console).
 #[test]
 fn the_load_line_prints_on_an_idle_pass_inside_its_measured_span_on_a_buffered_console_0054() {
     let root = firmware_root().join("board/app/src");
@@ -1134,9 +1136,13 @@ fn the_load_line_prints_on_an_idle_pass_inside_its_measured_span_on_a_buffered_c
     let print = net.find(PRINT).expect("the load line's println");
     let handled = net[..print].rfind("if handled {").expect("the handled branch before it");
     let branch_end = handled + net[handled..].find("\n                }").expect("its end");
-    assert!(net[handled..branch_end].contains("continue;"), "the handled branch ends the pass");
+    assert!(net[handled..branch_end].contains("if !g7250_radio::mgmt::busy_tail_due(busy_tail_ms, now) {\n                        continue;\n                    }"), "the handled branch ends the pass unless its tail is due");
+    assert!(net[..handled].ends_with("let tail_start = "), "the tail measured from its start");
+    assert!(net[handled..branch_end].ends_with("busy_tail_ms = Some(now);\n                    Instant::now()"), "a busy pass's tail starts here");
+    assert!(net[branch_end..].starts_with("\n                } else {\n                    pass_start\n                };"), "an idle pass's from the pass's start");
+    assert!(net[branch_end..].find("if let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, &mut mrx) {").is_some(), "the management socket in the tail");
     assert!(branch_end < print, "the load line is not in the handled branch");
-    let measured = net.find("idle_pass_max_us = idle_pass_max_us.max(crate::since(pass_start).as_micros());").expect("the idle pass measured");
+    let measured = net.find("idle_pass_max_us = idle_pass_max_us.max(crate::since(tail_start).as_micros());").expect("the idle pass measured");
     assert!(print < measured, "the load line inside the measured idle pass");
     let sleep = measured + net[measured..].find("embassy_futures::yield_now().await;").expect("the idle sleep after it");
     assert!(!net[measured..sleep].contains("println!"), "nothing printed after the measurement, before the sleep");
