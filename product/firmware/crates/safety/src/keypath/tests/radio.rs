@@ -1978,3 +1978,37 @@ fn with_cw_selected_a_ptt_transmission_keeps_the_tx_state_between_elements_and_r
     k.poll_relays(205, &mut tx, &ctx(), &mut rf);
     assert_eq!(relay_state(&k), RX_7, "back to receive once RF is gone");
 }
+
+#[test]
+fn a_key_whose_only_relay_movement_is_the_t_r_side_is_not_held_by_the_relay_wait_and_keys_when_item_4_ends_t_a3_35() {
+    // T-A3-35 (A3.9a items 3, 4): with the RF path already in the TX state for the band (keyed
+    // before, RF gone, no receive state to return to), a new PTT edge moves no relay of the path,
+    // so it enters no wait for the relays (item 3); the board's key sequence starts at the edge
+    // (Keyer::key) and the key lands when that sequence ends (item 4, whose own settle covers the
+    // T/R relays and the RX attenuator: keyseq::key_settle_us, tested in keyseq.rs), here two
+    // passes later, not one t_settle (10 ms) on top.
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_100_000)), ..Default::default() };
+    let tx14 = crate::relays::PathState::Tx(band_of(14_100_000));
+    k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "the first key switched the path and waited t_settle");
+    k.on_high_priority(hp(false), 20, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(25, &mut tx, &ctx(), &mut rf);
+    assert_eq!((k.keyed(), relay_state(&k)), (None, tx14), "unkeyed, RF gone, the path still in the TX state");
+    let switches = rf.relay_states.len();
+    let keys = |rf: &Rf| rf.log.iter().filter(|s| **s == "key").count();
+    let before = keys(&rf);
+    // The edge at 40: no relay wait, the board's sequence starts at once and is under way for
+    // two passes (its settle), then keyed.
+    rf.pending = 2;
+    k.on_high_priority(hp(true), 40, &mut tx, &ctx(), &mut rf);
+    assert_eq!((k.relay_wait(), k.keyed()), (None, None), "item 3: no wait; item 4 under way");
+    assert_eq!(keys(&rf), before + 1, "the key sequence started at the edge");
+    k.poll_relays(41, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "item 4 still under way");
+    k.poll_relays(42, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "keyed when item 4 ends, 2 ms after the edge, not t_settle later");
+    assert_eq!(rf.relay_states.len(), switches, "no relay of the RF path commanded for this key");
+}
