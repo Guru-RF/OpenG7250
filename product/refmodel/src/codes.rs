@@ -168,6 +168,8 @@ pub mod sr {
     pub const TX_NOT_CALIBRATED: u8 = 14;
     /// DDC0 paused while keyed beside a DUC stream (B10.7 "DDC0 beside a DUC stream" item 1; 0142)
     pub const KEYED_PAUSE: u8 = 15;
+    /// DDC0 set-up waits for the safe state: a new rate or frequency held while armed or keyed (B6.1; 0144)
+    pub const SETUP_WAIT: u8 = 16;
 }
 
 pub mod mgmt {

@@ -1075,3 +1075,84 @@ fn ddc0_runs_on_keyed_with_cw_selected_beside_a_duc_stream_spec_ad70470b() {
     assert!(keyed.windows(2).all(|w| w[1].1 == w[0].1 + 1));
     assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 0);
 }
+
+/// 0144 (B6.1): while armed or keyed a new DDC0 rate or frequency waits for the safe state: STREAM_STATUS DDC0 reason
+/// 16, no DDC0 packet (a planned pause, the numbers going on), only the newest held set-up written at the disarm.
+fn ddc0_rate(b: &mut B, rate: u16) {
+    let mut d = vec![0u8; 1444];
+    d[7] = 1;
+    d[18..20].copy_from_slice(&rate.to_be_bytes());
+    b.t += MS;
+    b.r.on_datagram(b.t, &rx(b.a, port::DDC_SPECIFIC, &d));
+}
+
+fn reason(b: &B) -> u32 {
+    b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F
+}
+
+#[test]
+fn ddc0_rate_change_while_armed_waits_for_the_disarm_0144() {
+    let mut b = B::new(0);
+    ddc0_rate(&mut b, 48); // the first set-up of the session: written at once
+    let mut seq = 1;
+    let before = ddc0_run(&mut b, 200, false, &mut seq);
+    assert!(before.len() >= 38, "DDC0 at 48 ksps: {}", before.len());
+    assert_eq!(reason(&b), 0);
+    ddc0_rate(&mut b, 96);
+    let mut pushed = Vec::new();
+    for _ in 0..5 {
+        b.t += MS;
+        pushed.extend(b.r.tick(b.t).into_iter().filter(|x| x.src_port == port::REGMAP));
+    }
+    assert!(!pushed.is_empty(), "STREAM_STATUS pushed on the change");
+    assert_eq!(reason(&b), 16, "reason 16 while armed");
+    let held = ddc0_run(&mut b, 200, false, &mut seq);
+    assert!(held.is_empty(), "no DDC0 packet while the set-up waits: {}", held.len());
+    ddc0_rate(&mut b, 192); // a second change replaces the first
+    assert_eq!(reason(&b), 16);
+    ddc0_run(&mut b, 100, false, &mut seq);
+    b.w(&[(reg::TX_ARM, 0)]); // the disarm: the safe state
+    let after = ddc0_run(&mut b, 300, false, &mut seq);
+    assert_eq!(reason(&b), 0, "running again");
+    assert!(after.len() > 200, "resumes at 192 ksps, the newest set-up, not 96: {}", after.len());
+    let (last, first) = (before.last().unwrap().1, after.first().unwrap().1);
+    assert!(first > last + 1, "the numbers skip by the packets not sent: {last} then {first}");
+    assert!(after.windows(2).all(|w| w[1].1 == w[0].1 + 1));
+}
+
+#[test]
+fn ddc0_retune_while_armed_waits_for_the_disarm_0144() {
+    let mut b = B::new(0);
+    ddc0_rate(&mut b, 48);
+    let mut seq = 1;
+    let before = ddc0_run(&mut b, 100, false, &mut seq);
+    b.ddc = 7.15e6;
+    b.hp();
+    b.t += MS;
+    b.r.tick(b.t);
+    assert_eq!(reason(&b), 16, "reason 16 after a retune while armed");
+    let held = ddc0_run(&mut b, 200, false, &mut seq);
+    assert!(held.is_empty(), "no DDC0 packet: {}", held.len());
+    b.w(&[(reg::TX_ARM, 0)]);
+    let after = ddc0_run(&mut b, 200, false, &mut seq);
+    assert_eq!(reason(&b), 0);
+    assert!(after.first().unwrap().1 > before.last().unwrap().1 + 1);
+}
+
+#[test]
+fn ddc0_back_to_the_set_up_in_force_or_a_rate_not_offered_holds_nothing_0144() {
+    let mut b = B::new(0);
+    ddc0_rate(&mut b, 48);
+    let mut seq = 1;
+    ddc0_run(&mut b, 50, false, &mut seq);
+    ddc0_rate(&mut b, 96);
+    ddc0_run(&mut b, 5, false, &mut seq);
+    assert_eq!(reason(&b), 16);
+    ddc0_rate(&mut b, 48); // back to the rate in force: nothing to write
+    ddc0_run(&mut b, 5, false, &mut seq);
+    assert_eq!(reason(&b), 0);
+    assert!(ddc0_run(&mut b, 100, false, &mut seq).len() >= 18, "DDC0 runs on at 48");
+    ddc0_rate(&mut b, 384); // not offered in this model: refused (3), no set-up held
+    ddc0_run(&mut b, 5, false, &mut seq);
+    assert_eq!(reason(&b), 3);
+}

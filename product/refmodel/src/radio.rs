@@ -516,6 +516,10 @@ pub struct Radio {
     /// DDC0's keyed pause, held from the key (or the first DUC packet while keyed) to the unkey
     last_owner_duc: Option<u64>,
     ddc0_paused: bool,
+    /// 0144: DDC0's set-up in force (rate in ksps, DDC0 phase word), written only in the safe state (B6.1); a newer
+    /// set-up asked for while armed or keyed is held (reason 16) until the disarm or an unkey into the safe state
+    ddc0_applied: Option<(u16, u32)>,
+    ddc0_held: bool,
     /// the address and netmask in force, as the management channel sees them (A1.10, 0074); the
     /// sockets stay where the shell bound them
     pub addr: (Ipv4Addr, Ipv4Addr),
@@ -887,6 +891,8 @@ impl Radio {
             duc_foreign_log: HashMap::new(),
             last_owner_duc: None,
             ddc0_paused: false,
+            ddc0_applied: None,
+            ddc0_held: false,
             addr: (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED), // set below
             log: Vec::new(),
             log_seq: 0,
@@ -1522,6 +1528,52 @@ impl Radio {
         }
     }
 
+    /// 0144: the DDC0 set-up the owner asks for now (rate, DDC0 phase word), None without a session or DDC packet.
+    fn ddc0_asked(&self) -> Option<(u16, u32)> {
+        let s = self.session.as_ref()?;
+        s.s.ddc.as_ref().map(|d| (be16(d, 18), s.s.hp.ddc0_phase))
+    }
+
+    /// 0144: applies the asked set-up in the safe state (not armed, not keyed), else holds it while it differs from the
+    /// one in force (only the newest is held: the asked one); a rate not offered is refused (3), not held. Pushes
+    /// STREAM_STATUS where DDC0's reason changes.
+    fn ddc0_setup_step(&mut self, out: &mut Vec<Tx>) {
+        let before = self.ddc0_reason();
+        match self.ddc0_asked() {
+            None => {
+                self.ddc0_applied = None;
+                self.ddc0_held = false;
+            }
+            Some(asked) => {
+                let safe = !self.armed() && !self.tx.keyed;
+                if safe || self.ddc0_applied.is_none() || !self.rate_offered(asked.0) {
+                    if self.ddc0_held && safe {
+                        self.logf("DDC0 set-up written in the safe state");
+                    }
+                    self.ddc0_held = false;
+                    if safe || self.ddc0_applied.is_none() {
+                        self.ddc0_applied = Some(asked);
+                    }
+                } else {
+                    let held = self.ddc0_applied != Some(asked);
+                    if held && !self.ddc0_held {
+                        self.logf("DDC0 set-up waits for the safe state");
+                    }
+                    self.ddc0_held = held;
+                }
+            }
+        }
+        if self.ddc0_reason() != before && self.session.is_some() {
+            let w = self.stream_status();
+            self.push(&[(reg::STREAM_STATUS, w)], out);
+        }
+    }
+
+    /// The DDC0 rate in force (0144: the applied set-up's), else the asked one.
+    fn ddc0_rate_in_force(&self) -> u64 {
+        self.ddc0_applied.map(|a| a.0).or_else(|| self.ddc0_asked().map(|a| a.0)).unwrap_or(0) as u64
+    }
+
     fn ddc0_rate_ksps(&self) -> Option<u32> {
         self.session.as_ref().and_then(|s| s.s.ddc.as_ref()).map(|d| be16(d, 18) as u32)
     }
@@ -1572,6 +1624,10 @@ impl Radio {
         // 0142 (Table B8-3 order: 2, 14, then 15, then 3, 4, 7)
         if self.ddc0_paused {
             return sr::KEYED_PAUSE;
+        }
+        // 0144: after 15, before 3, 4, 7 (a rate not offered is refused, not held: ddc0_setup_step)
+        if self.ddc0_held {
+            return sr::SETUP_WAIT;
         }
         let d = s.s.ddc.as_ref().unwrap();
         if !self.rate_offered(be16(d, 18)) {
@@ -3897,9 +3953,12 @@ impl Radio {
             out.push(Tx { src_port: port::DDC_SPECIFIC, dst: owner, data: p });
         }
         // DDC0 I&Q
+        if self.session.is_some() {
+            self.ddc0_setup_step(&mut out);
+        }
         if self.ddc0_reason() == 0 {
+            let rate = self.ddc0_rate_in_force();
             let s = self.session.as_ref().unwrap();
-            let rate = be16(s.s.ddc.as_ref().unwrap(), 18) as u64;
             let period = 238 * 1_000_000 / (rate * 1000);
             let mut next = s.next_ddc.max(now.saturating_sub(100 * MS));
             let mut n = 0;
@@ -3918,11 +3977,12 @@ impl Radio {
                 n += 1;
             }
             self.session.as_mut().unwrap().next_ddc = next;
-        } else if self.ddc0_reason() == sr::KEYED_PAUSE {
+        } else if matches!(self.ddc0_reason(), sr::KEYED_PAUSE | sr::SETUP_WAIT) {
             // 0142 item 1: a planned pause: the numbers (and the counter's samples) go on for the packets not sent, so
             // DDC0 resumes at the unkey with a skip by them, no byte 30 bit 0, nothing in rx_lost or rx_late
+            // 0144: so too while a set-up waits for the safe state (reason 16), at the rate in force
+            let rate = self.ddc0_rate_in_force();
             let s = self.session.as_ref().unwrap();
-            let rate = be16(s.s.ddc.as_ref().unwrap(), 18) as u64;
             let period = 238 * 1_000_000 / (rate.max(1) * 1000);
             let mut next = s.next_ddc.max(now.saturating_sub(100 * MS));
             while next <= now {
