@@ -90,3 +90,33 @@ answer belongs to spec and tb. The gate's reading of the cleared spec text:
 CLEARED, no findings: fw/v2-m4 9e0edb2e (code part). The images will follow as an addendum.
 
 Open: nothing.
+
+## Addendum: image set 9e0edb2e
+
+One run of build.sh --repro with the three emulator-only images, at 9e0edb2e (rustc 1.100.1).
+
+- **Sums:** in both copies, the shared folder (/Users/Shared/work/og7250/g7250-fw/.work/images)
+  and fw-m4's (.work/images), shasum -a 256 -c passes:
+  - 9e0edb2e-repro: SHA256SUMS 24 of 24;
+  - 9e0edb2e-emu-keys, -emu-ddc0 and -emu-keys-ddc0: EMU-SHA256SUMS 8 of 8 each.
+
+  The sums files in the two copies are byte for byte the same.
+- **Given hashes:** all 27 hashes in openg7250's message are in the sums files. Each is also in
+  both logs: repo g7250-fw-m4, files .work/logs/build-9e0edb2e-set.log and
+  .work/logs/rgate-image-9e0edb2e-set.raw.
+- **Per log:**
+  - "no test text" ×18;
+  - "out/ holds exactly what SHA256SUMS lists" ×1;
+  - "is refused as a product image" ×6;
+  - "marked a test image and refused for a first install" ×3;
+  - DONE code 0 in the .raw.
+
+  The only warnings are the known embassy-stm32 max_value deprecation, ×11.
+- **BUILD.txt:**
+  - Every set reads revision 9e0edb2e69 and rustc 1.100.1.
+  - -emu-keys has emu_keys_build true. -emu-ddc0 has emu_ddc0_build true and build_prf3 none.
+  - -emu-keys-ddc0 has both markers, ddc0_keyed_max 48 and build_prf3 mode1, as at 3e99a61f.
+- **Sharing:** the only file the emulator images share with the release set is g7250-boot.elf
+  (6c7e9cbe…). The same file appears in all four sets.
+
+Images 9e0edb2e ×4: CLEARED for the count. This doc names images by image id only.
