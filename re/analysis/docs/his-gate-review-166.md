@@ -172,3 +172,67 @@ Checks:
   at least 5 ms, so it cannot cause a DUC underflow, and the TX limits are untouched.
 
 Verdict: spec/draft c3ffe6ce **CLEARED**, no findings.
+
+## Addendum: fw/v2-m4 6e2488be..2a89969e (the F1 fix and 0145)
+
+6e2488be is an ancestor of 2a89969e. There are three commits, all by on8st:
+
+- 12881f30, the merge of spec/draft c3ffe6ce;
+- 6dd44fe2;
+- 2a89969e.
+
+**12881f30, the merge.**
+
+- The spec it brings in is the range cleared above.
+- `git diff c3ffe6ce 2a89969e -- product/spec` is empty.
+- The remerge diff shows no conflict resolution.
+- It changes only spec, so it has no full-line log of its own. That is acceptable.
+
+**2a89969e, the fix for F1.**
+
+- P2::end_if_link_down holds the guard from 73a5ed6f: on a down link, a running session ends
+  through session.end_on_link_down, with its events. It is now the first statement of P2::cnc
+  (after its short-packet discard) and of P2::tick_key.
+- tick_limits always runs after tick_key, both in read_hp_drained and at the pass's tick sites.
+  So after a CH394 reset the safety tick ends the session before tick_key or tick_limits sends
+  any push.
+- The first 1027 read of a check comes before the safety tick, and it goes through cnc's same
+  guard.
+- Layout guards:
+  - end_on_link_down has one caller, end_if_link_down;
+  - end_if_link_down is called in exactly two places, cnc and tick_key;
+  - tick_key starts with it;
+  - tick_key and tick_limits are called equally often.
+- Host test (stop_bound.rs): after a reset with the safety tick due, the session ends and nothing
+  goes to the owner. The same rig without the guard shows F1's STREAM_STATUS push, so the test
+  can fail.
+- The unkey and the dropped arm come from the session end on the link loss (B5.8). That is the
+  same end the session tick would have made one step later.
+- **F1 is closed.**
+
+**6dd44fe2, 0145 (c) and T-B10-58.**
+
+- In read_hp_drained, after a 1029 read and its 1027 check, P2::keyed_slot_ok allows one DDC0
+  packet. All of these must hold:
+  - keyed beside a DUC stream;
+  - DDC0 running, so at or below ddc0_keyed_max and not in the keyed pause;
+  - a DDC0 packet's worth of samples waiting;
+  - the DUC FIFO holding at least 5 ms of samples (ddc::KEYED_SLOT_DUC_MARGIN_MS, 960 samples at
+    192 a millisecond).
+- The existing compile-time assertion bounds one packet plus a High Priority read, a datagram and
+  four checks below the 2 ms read bound.
+- This is spec 0145 as cleared above.
+- The slot sends from the ring. It writes no FPGA 0x01 frame (those still wait for the safe
+  state, 0144; HIS 80). No HIS 80 or HIS 85 fact is touched.
+
+Checks:
+
+- **Token scan** (.work/clean-room/r166/m4b.diff): CH394 ×8, in comments and the test, already
+  used in fw. The commit messages hit CH394 ×1. No pin, no register value, no stock behaviour.
+- **Safety (0023, 0025):** not touched. The TX lock is unchanged.
+- **Full line,** repo g7250-fw-m4, files .work/logs/rgate-test-6dd44fe2.log and
+  rgate-test-2a89969e.log. Each shows test result: ok ×285, FAILED 0, FULL-LINE-OK,
+  rgate: ended DONE code 0, and an ==COMMIT== line and rgate-job line that match the commit.
+
+Verdict: fw/v2-m4 6e2488be and 2a89969e (code part) **CLEARED**, and F1 is closed. The cleared
+fw/v2-m4 head is now 2a89969e. The image set at 2a89969e follows as an addendum.
