@@ -133,3 +133,42 @@ it cannot happen. 6e2488be clears once the fix is reviewed.
 
 Open: F1; the spec range 7f13ee4f..ab24d9bf (T-A3-81, 0145) is not yet reviewed; HIS-21 is a
 priority for the radio.
+
+## Addendum: spec/draft 7f13ee4f..c3ffe6ce
+
+openg7250 asked for 415d532d..c3ffe6ce. The cleared spec head is 7f13ee4f (review 163), and
+415d532d is the first commit after it, so the gate read 7f13ee4f..c3ffe6ce. That covers 415d532d
+as well. 7f13ee4f is an ancestor of c3ffe6ce. There are six commits, all by on8st, with no merges,
+in 6 files (+217 -26).
+
+- **415d532d, c3ffe6ce:** the r1.0 PR checklist (editorial): the TX lock audit's docs commit on
+  fw/v2-m1, and the counts after T-A3-81 (607 ids).
+- **b7b86d0f, 96e2fd4a (0145, proposed, then accepted as (c) with N = 5 ms):**
+  - Keyed beside a DUC stream, at a rate up to ddc0_keyed_max, DDC0 takes a slot ahead of port
+    1029 only while the DUC FIFO holds at least 5 ms and within 0141's 2 ms read bound.
+  - A DDC0 loss while it waits is unintended (byte 30 bit [0], rx_lost).
+  - B10.7 items 1 and 2 change, T-B10-55 gains a second half, T-B10-56 gets a reading note, and
+    T-B10-58 is new.
+  - The context is emu's run on fw 3e99a61f, at about 1.74 ms per DUC packet against one every
+    1.25 ms. It is labelled as the image's cost, not as a HIS fact.
+  - "This clock" and "a faster clock (P-NET-1)" refer to the firmware's own clock choice and the
+    spec's P-NET-1 parameter. No core or crystal frequency is named.
+- **0b7de805:** Annex X1 D35 and the release notes for 0145. These are host-facing behaviour
+  only.
+- **ab24d9bf:** T-A3-81, A3.10 under a DUC stream on the emulator keying build.
+  - The keyed timeout must act within B10.5's tolerance, and an SWR UNKEY and REDUCE within
+    10 ms of the injected sample.
+  - The sensor words are simulated values per Annex P.
+  - This is the test that fw 6e2488be answers.
+
+Checks:
+
+- **Token scan** (.work/clean-room/r166/spec.diff): two hits, "CH394" in 0145's context (the
+  chip drops the rest, gap_1029) and "SPI" in T-A3-81's row. Both are terms the spec already
+  uses.
+- **Commit messages:** no hits.
+- No pin, no register map, and no stock sequence, timing or value.
+- **Safety (0023, 0025):** not touched. 0145 lets DDC0 take a slot only while the DUC FIFO holds
+  at least 5 ms, so it cannot cause a DUC underflow, and the TX limits are untouched.
+
+Verdict: spec/draft c3ffe6ce **CLEARED**, no findings.
