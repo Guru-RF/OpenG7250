@@ -218,14 +218,18 @@ fn pass_end(kind: g7250_radio::mgmt::PassKind, total_us: u64) {
 }
 
 fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
-    let us = crate::since(t).as_micros();
+    step_us(steps, i, crate::since(t).as_micros());
+}
+
+/// [`step`] with the time given, µs.
+fn step_us(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, us: u64) {
     steps[i] = steps[i].max(us);
     pass_part(i, us);
     // The tick, a management request and a DUC I&Q datagram also by the second (the load line's
     // tick_us_ps, mgmt_us_ps, duc_iq_us_ps; wakes::Net).
     match i {
         0 | 11 | g7250_radio::mgmt::STEP_TICK_KEY | g7250_radio::mgmt::STEP_TICK_LIMITS => crate::wakes::count(crate::wakes::Net::TickUs, us),
-        5 => crate::wakes::count(crate::wakes::Net::DucIqUs, us),
+        5 | g7250_radio::mgmt::STEP_DUC_HANDLE => crate::wakes::count(crate::wakes::Net::DucIqUs, us),
         8 => crate::wakes::count(crate::wakes::Net::MgmtUs, us),
         _ => {}
     }
@@ -303,9 +307,13 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
             Err(_) => break,
         };
         let d = duc_whole(rx, want, d);
+        // The read (step 5), then its handling (STEP_DUC_HANDLE): proposal item 4a on emu's prove
+        // run on 3e99a61f (keyed, 1.74 ms a datagram).
+        step(steps, 5, t);
+        let t = Instant::now();
         // DUC I&Q (B10.7): the FIFO, or discarded whole and counted.
         p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], whole, Instant::now().as_millis());
-        step(steps, 5, t);
+        step(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, t);
         any = true;
         any |= read_1027(chip, p2, rx, hp_rx, steps);
     }
@@ -1857,6 +1865,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         };
                         let now = Instant::now().as_millis();
                         let from = (d.src_ip, d.src_port);
+                        // A 1029 datagram's read and its handling apart (step 5, STEP_DUC_HANDLE).
+                        let handle = Instant::now();
                         match (sock, kind) {
                             (_, Some(k)) => p2.cnc(&mut chip, from, k, &rx[..d.len], now),
                             (crate::p2::S7250, None) => {
@@ -1876,7 +1886,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             (crate::p2::S1029, None) => p2.duc_iq(&mut chip, from, &rx[..d.len], want == rx.len(), now),
                             _ => {}
                         }
-                        step(&mut steps, i, t);
+                        if sock == crate::p2::S1029 {
+                            step_us(&mut steps, 5, (handle - t).as_micros());
+                            step(&mut steps, g7250_radio::mgmt::STEP_DUC_HANDLE, handle);
+                        } else {
+                            step(&mut steps, i, t);
+                        }
                         handled = true;
                     }
                 }
@@ -1947,6 +1962,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 steps[10] = p2.max_send_us;
                 steps[g7250_radio::mgmt::STEP_SLOT] = p2.max_slot_us;
                 steps[g7250_radio::mgmt::STEP_CATCHUP] = p2.max_catchup_us;
+                steps[g7250_radio::mgmt::STEP_STATUS_KEYED] = p2.max_status_keyed_us;
                 server.stats.steps = steps;
                 for (s, v) in server.stats.pass_per_s.iter_mut().zip(crate::wakes::net_rates()) {
                     *s = v as u64;

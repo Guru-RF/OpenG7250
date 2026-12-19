@@ -1277,7 +1277,7 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     let tick_sends = fn_body(&p2, "pubfntick_sends(&mutself,chip:&mutChip,now:u64){");
     assert_eq!(tick_sends.matches("self.status_pass(chip);").count(), 1, "the tick's sends send the status packet through status_pass");
     let keyed = fn_body(&p2, "pubfnstatus_keyed(&mutself,chip:&mutChip){");
-    assert_eq!(keyed, "{ifself.transmitting()&&self.status_due_us().is_some(){self.status_pass(chip);}}", "status_keyed: transmitting (from the key) with an owner only");
+    assert_eq!(keyed, "{ifself.transmitting()&&self.status_due_us().is_some(){lett=embassy_time::Instant::now();self.status_pass(chip);letus=crate::since(t).as_micros();self.max_status_keyed_us=self.max_status_keyed_us.max(us);crate::net::pass_part(g7250_radio::mgmt::STEP_STATUS_KEYED,us);}}", "status_keyed: transmitting (from the key) with an owner only, timed (step_stkeyed_us)");
     assert_eq!(p2.matches("self.status_pass(chip);").count(), 2, "status_pass from the tick and status_keyed only");
     let pass = fn_body(&p2, "fnstatus_pass(&mutself,chip:&mutChip){");
     let owner = pass.find("ifletSome(owner)=self.session.owner(){").expect("the status packet's owner check");

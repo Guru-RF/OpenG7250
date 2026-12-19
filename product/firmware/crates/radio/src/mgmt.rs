@@ -280,8 +280,11 @@ impl core::fmt::Display for LoadReport<'_> {
 /// catch-up (P2::record_catch_up), which had none (emu's prove55 run on 1c2f46b2: a 53 ms busy
 /// pass that the step maxima did not explain); then the tick's key path part and its DUC and
 /// limits part (P2::tick_key, P2::tick_limits; emu's prove run on 3e99a61f: the tick up to 1983 us
-/// as one stretch).
-pub const STEPS: usize = 17;
+/// as one stretch); then a DUC I&Q datagram's handling alone (P2::duc_iq: the owner and gap
+/// checks, the packet's power, the FIFO push), apart from its SPI read (`step_duc_iq_us` since
+/// proposal item 4a on emu's prove run on 3e99a61f, keyed 1.74 ms a packet), and the keyed status
+/// packet sent between the entries of a pass (P2::status_keyed).
+pub const STEPS: usize = 19;
 pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_tick_us",
     b"step_dhcp_us",
@@ -300,6 +303,8 @@ pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_catchup_us",
     b"step_tickkey_us",
     b"step_ticklim_us",
+    b"step_ducproc_us",
+    b"step_stkeyed_us",
 ];
 
 /// The index of the DDC0 slot in [`STEP_NAMES`].
@@ -310,6 +315,10 @@ pub const STEP_CATCHUP: usize = 14;
 pub const STEP_TICK_KEY: usize = 15;
 /// The index of the tick's DUC and limits part in [`STEP_NAMES`].
 pub const STEP_TICK_LIMITS: usize = 16;
+/// The index of a DUC I&Q datagram's handling in [`STEP_NAMES`] (its SPI read is step 5).
+pub const STEP_DUC_HANDLE: usize = 17;
+/// The index of the keyed status packet between the entries of a pass in [`STEP_NAMES`].
+pub const STEP_STATUS_KEYED: usize = 18;
 
 /// A pass longer than this is shown on the console with its parts ([`LongPass`]), µs.
 pub const LONG_PASS_US: u64 = 10_000;

@@ -75,6 +75,11 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- A DUC I&Q datagram's time in two step maxima: `step_duc_iq_us` is now its SPI read alone, and
+  `step_ducproc_us` its handling (the owner and gap checks, the packet's power, the FIFO push). The
+  keyed status packet sent between a pass's entries gets its own maximum, `step_stkeyed_us`. The
+  long-pass line shows each with its count (emu's prove run on 3e99a61f: keyed, 1.74 ms a datagram
+  against one every 1.25 ms, with only about 0.73 ms of it SPI at 16 MHz).
 - The tick is three stretches with a check of 1027 and 1029 between them (0054):
   - `P2::tick`, the session part: the session tick, the record part, the notices.
   - `P2::tick_key`: the keyed timeout, the TX time, the relays.
