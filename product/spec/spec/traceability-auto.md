@@ -146,5 +146,5 @@
 | 0142 | 0142 — DDC0 and DUC I&Q on one network bus | 1 | 13 | annex-aethersdr: G-02 Capability record (0003) — M; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: Annex X1 — Differences from standard P2; network-interface: B10 Transmit (milestone M4); network-interface: B11 Error handling and robustness … |  |
 | 0143 | 0143 — When a DUC stream has ended (High Priority back to the 1 ms figure) | 1 | 4 | network-interface: Annex X1 — Differences from standard P2; network-interface: B10 Transmit (milestone M4); network-interface: B2 Transport; network-interface: Session, ownership, watchdog (B5) |  |
 | 0144 | 0144 — A DDC0 set-up that waits for the safe state | 1 | 6 | network-interface: Annex P — Pending hardware parameters; network-interface: B11 Error handling and robustness; network-interface: B6 Streams from the radio: RX IQ, wideband, microphone; network-interface: B8 G7250 register map; network-interface: Streams (B6); network-interface: Transmit (B10) |  |
-| 0145 | 0145 — A DDC0 slot while keyed beside a DUC stream | 0 | 0 |  | proposed, not applied |
+| 0145 | 0145 — A DDC0 slot while keyed beside a DUC stream | 1 | 3 | network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: Transmit (B10) |  |
 

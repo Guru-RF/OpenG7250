@@ -1,8 +1,8 @@
 # 0145 — A DDC0 slot while keyed beside a DUC stream
 
-- Status: proposed (2026-12-19), for ON8ST; not accepted, nothing applied. From fw-m4's proposal 4b
-  after the emulator's proving run on fw 3e99a61f, relayed by the openg7250 session; draft by this
-  session the same day.
+- Status: accepted (ON8ST, 2026-12-19, (c) with N = 5 ms, relayed by the openg7250 session);
+  proposed 2026-12-19. From fw-m4's proposal 4b after the emulator's proving run on fw 3e99a61f,
+  relayed by the openg7250 session; draft by this session the same day.
 - Date: 2026-12-19
 - Builds on: 0142 item 1 (keyed beside a DUC stream, DDC0 runs only up to record
   `ddc0_keyed_max`, a planned pause above it, reason 15) and item 2 (from the first step of the key
@@ -17,6 +17,12 @@
 - Question for ON8ST: while keyed beside a DUC stream, may DDC0 at a rate up to `ddc0_keyed_max`
   take a slot ahead of port 1029, and if so, on what condition ((a) always, (b) never, (c) only
   while the DUC FIFO holds at least N ms)?
+
+Applied (2026-12-19, at acceptance of (c), N = 5 ms): B10.7 "DDC0 beside a DUC stream" item 1 (the
+bounded slot; a loss while DDC0 waits is unintended) and item 2 (a pointer); T-B10-55 a second half
+at or below `ddc0_keyed_max`, with no DUC underflow; T-B10-56 a reading note; new T-B10-58 (the
+FIFO kept below 5 ms). The 1.74 ms finding stands as recorded in Context: the image's per-packet
+cost is fw-m4's to bring below the packet period, under (c) as under every option.
 
 ## Context
 
@@ -91,7 +97,7 @@ N ms of samples, and only where the slot does not break 0141's read bound on 102
 at least every 2 ms keyed, B10.7 firmware note). N covers the longest DDC0 slot plus one DUC
 packet period, so the FIFO cannot run empty because of DDC0. Proposed N = 5 ms (a DDC0 slot of
 about one packet read, under 1 ms, plus 1.25 ms, with margin; below the FIFO's keyed capacity,
-P-TIM-2); the firmware states the N it uses. Where the condition does not hold, DDC0 waits; a DDC0
+P-TIM-2). ON8ST fixed N at 5 ms at acceptance. Where the condition does not hold, DDC0 waits; a DDC0
 sample lost while it waits at a rate up to `ddc0_keyed_max` is a loss the radio did not intend
 (`rx_lost`, byte 30 bit [0], B11.7), because the host was told that rate runs keyed.
 
@@ -111,7 +117,7 @@ sample lost while it waits at a rate up to `ddc0_keyed_max` is a loss the radio 
 
 ## Recommendation
 
-(c). It keeps the order 0142 chose (the transmit stream before reception) as a guarantee, not a
+(c), accepted by ON8ST with N = 5 ms. It keeps the order 0142 chose (the transmit stream before reception) as a guarantee, not a
 preference: DDC0 may use the DUC's slack but never its samples, so no transmission is cut or
 gapped for a receive feature, and 0141's figures keep binding while keyed. It lets DDC0 run keyed
 as soon as the image is fast enough, without a further decision, and the existing route for
@@ -134,8 +140,10 @@ can follow later without changing (b)'s rows.
 
 ## Consequences
 
-None until ON8ST accepts an option; then the spec text and rows of that option are applied in one
-commit, and the emulator keying and DDC0 build's 48 ksps run is judged under it.
+- Applied as above ((c), N = 5 ms). fw: the FIFO-level check (5 ms) and the bounded slot within
+  0141's read bound; separately, the DUC handling below 1.25 ms per packet at 192 ksps (0141,
+  T-B10-54), without which DDC0 does not run keyed. tb: T-B10-55's second half, T-B10-56's note,
+  T-B10-58. The 48 ksps run on the emulator keying and DDC0 build is judged under this rule.
 
 ## Sources
 

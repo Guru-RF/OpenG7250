@@ -254,10 +254,13 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0145 (proposed 2026-12-19, not applied): a DDC0 slot while keyed beside a DUC stream, after the
-  emulator's run on fw 3e99a61f (about 1.74 ms per DUC packet against 1.25 ms): (a) fw-m4's 4b, a
-  slot per DDC0 period whatever the DUC FIFO holds; (b) keep 0142 item 2; (c) the slot only while
-  the DUC FIFO holds at least N ms (5 ms proposed); recommended (c).
+- 0145 accepted by ON8ST on 2026-12-19 (proposal (c), N = 5 ms).
+- 0145 (accepted 2026-12-19): keyed beside a DUC stream at a rate up to `ddc0_keyed_max`, DDC0
+  takes a slot ahead of port 1029 only while the DUC FIFO holds at least 5 ms and within 0141's
+  2 ms read bound, so DDC0 never causes a DUC underflow; a DDC0 loss while it waits is unintended
+  (byte 30 bit [0], `rx_lost`). After the emulator's run on fw 3e99a61f (about 1.74 ms per DUC
+  packet against one every 1.25 ms, the image's to fix) (B10.7 items 1 and 2; T-B10-55 second
+  half, T-B10-56 note, new T-B10-58).
 - 0144 accepted by ON8ST on 2026-12-16 (proposal (a)).
 - 0144 (accepted 2026-12-16): a new DDC0 rate or frequency while armed or keyed takes effect at the
   next A3.6 safe state (the disarm, or an unkey that ends in it), since B6.1 forbids the

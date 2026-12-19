@@ -4022,10 +4022,19 @@ at its rate.
    pause of the key and unkey sequence (B11.7): its sequence numbers skip by the packets not sent,
    without byte 30 bit [0], counted in neither `rx_lost` nor `rx_late` (Table M-6), and
    `STREAM_STATUS` shows DDC0 reason 15 (Table B8-3) for the time.
+   At a rate up to `ddc0_keyed_max`, DDC0 runs keyed only in the DUC's slack (0145): the firmware
+   MUST NOT take a DDC0 slot ahead of port 1029 while keyed unless the DUC FIFO holds at least
+   5 ms of samples and the slot keeps the 2 ms read bound of port 1029 ("DUC I&Q bursts",
+   firmware note); otherwise the reads of port 1029 come first and DDC0 waits. A slot sends at
+   most one DDC0 packet. So DDC0 never causes a DUC underflow, and 0141's figures hold while
+   keyed. A DDC0 sample lost while DDC0 waits at such a rate is a loss the radio did not intend:
+   byte 30 bit [0] and `rx_lost` (B11.7; Table M-6), not a planned pause and not reason 15.
+   `ddc0_keyed_max` becomes 48 only once a run shows DDC0 at 48 keyed without loss and the DUC
+   without underflow under this rule (B4.8).
 2. **Unkeyed.** DDC0 has the bus first. Port 1029 is read as the budget allows; a DUC packet the
    CH394 drops while unkeyed is not a fault and shows only in `gap_1029`. The FIFO below keeps the
    newest samples it has read, at most 25 ms; from the first step of the key sequence on, the reads
-   of port 1029 come first. A host that sends its I&Q with or shortly before its PTT edge may
+   of port 1029 come first, except the bounded DDC0 slot of item 1 (0145). A host that sends its I&Q with or shortly before its PTT edge may
    therefore lose its first samples while DDC0 runs. How many DDC0 packets the firmware sends between two
    reads of port 1029, for example two in a row to catch up, is its choice, within the 10 ms bound
    of port 1027 beside a DUC stream (B2.3 firmware note).
@@ -4625,7 +4634,7 @@ own frame or the air.
 the `emu-keys` and the `emu-ddc0` feature, built by fw-m4, never for a radio, with the simulated
 values of both paragraphs above and each guard in its own path (the key path, the bus path). Its
 runs count only once the gate has reviewed the image. They are emulator evidence for the keyed
-DDC0 parts of T-B10-55 and T-B10-56, for T-B6-29 (0144) and for the run that sets `ddc0_keyed_max` to 48 (B4.8;
+DDC0 parts of T-B10-55 and T-B10-56, for T-B10-58 (0145), for T-B6-29 (0144) and for the run that sets `ddc0_keyed_max` to 48 (B4.8;
 B10.7 "DDC0 beside a DUC stream"), each named with the image in `analysis/m4-evidence.md`; never
 for 0109 item 2, P-RX-2 or a test that needs the radio. It MAY carry `ddc0_keyed_max` = 48 as its
 value under test, so that DDC0 at 48 ksps runs keyed for that run; every other build keeps 0 until
@@ -5402,9 +5411,10 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-52 | B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6) (was T-B10-E04, proposed; coverage audit) |
 | T-B10-53 | B10.10 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit) |
 | T-B10-54 | On port 1029, keyed (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), at the SPI clock known to work: two DUC I&Q packets back to back at wire speed with no third within 2.5 ms, and a sequence of 40 packets 1 ms apart: none is lost, `gap_1029` does not rise and High Priority status byte 30 bit [2] stays 0 (B10.7 "DUC I&Q bursts"; 0141). |
-| T-B10-55 | With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 "DDC0 beside a DUC stream" item 1; B11.7; 0142). Each DDC0 rate of the run (48 without the pause on the build that carries `ddc0_keyed_max` 48, 192 for the pause) is set while TX is disarmed, before the arm; the run changes no rate while armed, so reason 16 does not occur here and is judged in T-B6-29 (0144). |
-| T-B10-56 | Unkeyed, DDC0 at 192 ksps and a continuous DUC stream at 192 ksps (emulator `emu-ddc0`): DDC0 runs without a skip and with `rx_lost` unchanged; DUC packets may be lost, shown only in `gap_1029`; keyed half (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key the reads of port 1029 come first and the keyed interval shows no DUC0 underflow (B10.7 "DDC0 beside a DUC stream" item 2; 0142). |
+| T-B10-55 | With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 "DDC0 beside a DUC stream" item 1; B11.7; 0142). Each DDC0 rate of the run (48 without the pause on the build that carries `ddc0_keyed_max` 48, 192 for the pause) is set while TX is disarmed, before the arm; the run changes no rate while armed, so reason 16 does not occur here and is judged in T-B6-29 (0144). Second half, at or below the field (0145): with `ddc0_keyed_max` 48 (the combined build's value under test, Annex P) and DDC0 at 48 ksps beside the same DUC stream, the host's I&Q at least 10 ms ahead at the key: DDC0 runs while keyed without a skip, `rx_lost` and `rx_late` unchanged and `STREAM_STATUS` DDC0 running; DUC0 shows no underflow (byte 30 bit [2] clear) and `gap_1029` does not rise while keyed (B10.7 "DDC0 beside a DUC stream" item 1, the bounded slot; 0145). |
+| T-B10-56 | Unkeyed, DDC0 at 192 ksps and a continuous DUC stream at 192 ksps (emulator `emu-ddc0`): DDC0 runs without a skip and with `rx_lost` unchanged; DUC packets may be lost, shown only in `gap_1029`; keyed half (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key the reads of port 1029 come first and the keyed interval shows no DUC0 underflow (B10.7 "DDC0 beside a DUC stream" item 2; 0142). In the keyed half, "the reads of port 1029 come first" is read as: except the bounded DDC0 slot of item 1, taken only while the DUC FIFO holds at least 5 ms and within the 2 ms read bound of port 1029 (0145). |
 | T-B10-57 | With record `tx` bit 4 = 0 and a continuous DUC stream at 192 ksps from the owner, DDC0 at 192 ksps runs without a skip and with `rx_lost` unchanged (the firmware may leave port 1029 unread, B10.7 "DDC0 beside a DUC stream" item 3); `duc_not_tx` counts at most the packets sent (0142). |
+| T-B10-58 | Keyed beside the owner's DUC stream at 192 ksps, DDC0 at 48 ksps and `ddc0_keyed_max` 48 (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0), the host sending its I&Q at the nominal rate with less than 5 ms of samples ahead at the key, so that the DUC FIFO stays below 5 ms: no DDC0 slot is taken ahead of port 1029, DUC0 shows no underflow (byte 30 bit [2] clear) and `gap_1029` does not rise while keyed; DDC0 packets lost meanwhile show as sequence skips with byte 30 bit [0] set and in `rx_lost`, never as a planned pause (no reason 15); then, in a second run with the host's I&Q at least 10 ms ahead, DDC0 runs keyed without loss (B10.7 "DDC0 beside a DUC stream" item 1; B11.7; 0145). |
 
 ### Error handling (B11)
 
