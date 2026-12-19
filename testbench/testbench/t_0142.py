@@ -97,6 +97,7 @@ class Watch:
     def __init__(self, ctx, h: Host, keep: bool = False, probe=None):
         self.h, self.clock, self.ddc0, self.status, self.start = h, RadioClock(ctx), [], [], None
         self.probe, self.probes = probe, []  # probe: a value sampled each receive step, (t, value) in probes
+        self.regs = []  # every register pair received (the answers to reason())
         self.keep, self.data, self.pushes = keep, [], []  # keep: the DDC0 packets too; STREAM_STATUS pushes (t, value)
 
     def run(self, seconds: float):
@@ -112,7 +113,9 @@ class Watch:
                     if self.keep:
                         self.data.append(d)
                 elif p == PORT_REG:
-                    self.pushes += [(now, v) for a, v in parse_regs(d) if a == STREAM_STATUS]
+                    pairs = parse_regs(d)
+                    self.regs += pairs
+                    self.pushes += [(now, v) for a, v in pairs if a == STREAM_STATUS]
                 elif p == PORT_DDC and len(d) > 30:
                     self.status.append((now, d[30]))
             if self.probe is not None:
@@ -120,6 +123,21 @@ class Watch:
 
     def now(self) -> float:
         return self.clock.now()
+
+    def reason(self) -> int | None:
+        """STREAM_STATUS DDC0's reason, read by a write (as t_atu.read, the keepalive first as Host.write sends it)
+        while the watch goes on: Host.write keeps only the register port while it waits, so the DDC0 and status
+        packets of those 50 ms were lost to the bench (the model's run of 19 Dec: skips of 11 at 48 ksps at each read,
+        none sent missing)."""
+        from .p2 import regs as reg_pkt
+        from .t_atu import known
+        if getattr(self.h, "running", False):
+            self.h.keepalive(**getattr(self.h, "hp_kw", {}))
+        n = len(self.regs)
+        self.h.send(PORT_REG, reg_pkt([(STREAM_STATUS, 0)]))
+        self.run(0.05)
+        v = known(self.regs[n:], STREAM_STATUS)
+        return None if v is None else v & 0x7F
 
 
 def skips(seqs: list[int]) -> list[tuple[int, int]]:
@@ -261,11 +279,11 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
             t_key = w.now()
             sk0 = stats_now(ctx)
             w.run(SETTLE_S)
-            reason = ddc0_reason(h)
+            reason = w.reason()
             third_after_2ms(ctx, o, h, ka, tag)
             w.run(max(0.0, KEYED_S - (w.now() - t_key)))
             sk1 = stats_now(ctx)
-            ddc_low = ddc0_reason(h)
+            ddc_low = w.reason()
             t_unkey = w.now()
             key(o, h, False)
             w.run(0.5)
@@ -725,16 +743,16 @@ def held_case(ctx, kind: str, first, second, end_rate: int, end_note: str):
                 t_change = w.now()
                 first(o, h)
                 w.run(SETTLE_S)
-                r1 = ddc0_reason(h)
+                r1 = w.reason()
                 w.run(HOLD_S / 2)
                 second(o, h)
                 w.run(HOLD_S / 2)
-                r2 = ddc0_reason(h)
+                r2 = w.reason()
                 st = value(h.write([(TX_ARM, 0)], 0.2), TX_ARM_STATE)
                 t_disarm = w.now()
                 w.run(RESUME_S)
                 t_end = w.now()
-                r3 = ddc0_reason(h)
+                r3 = w.reason()
                 s1 = stats_now(ctx)
         finally:
             if counter:
@@ -902,7 +920,7 @@ def low_lead_run(ctx, tag: str) -> None:
                 w.run(0.05)
                 fills.append(fifo_ms(ctx))
                 if len(fills) % 5 == 0:
-                    reasons.append(ddc0_reason(h))
+                    reasons.append(w.reason())
             s1 = stats_now(ctx)
             t_unkey = w.now()
             key(o, h, False)

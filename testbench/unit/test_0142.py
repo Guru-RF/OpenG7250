@@ -110,6 +110,9 @@ class FakeWatch:
     def now(self):
         return self.t
 
+    def reason(self):
+        return Z.REASON_PAUSE if self.keyed and self.paused else 0
+
 
 class KeyedCase(unittest.TestCase):
     """openg7250, 15 Dec (emu's proving run of T-B10-55): DDC0 loss judged over the whole session outside the pause,
@@ -133,7 +136,6 @@ class KeyedCase(unittest.TestCase):
         with mock.patch.object(Z, "Host", lambda net: h), mock.patch.object(Z, "owner", lambda *a, **k: mock.MagicMock()), \
                 mock.patch.object(Z, "Watch", lambda c_, h_, **k: w), mock.patch.object(Z, "RadioKeepalive", lambda c_, h_: ka), \
                 mock.patch.object(Z, "key", key), mock.patch.object(Z, "stats_now", stats), \
-                mock.patch.object(Z, "ddc0_reason", lambda h_: Z.REASON_PAUSE if w.keyed and paused else 0), \
                 mock.patch.object(Z, "third_after_2ms", lambda *a: thirds.append(a[-1])), \
                 mock.patch("testbench.t_m3_caps.iq_feed", lambda *a, **k: feed), \
                 mock.patch("testbench.t_m3_caps.wait_keyed", lambda *a: True):
@@ -450,7 +452,8 @@ class T_B6_29(unittest.TestCase):
         with mock.patch.object(Z, "Host", lambda net: h), mock.patch.object(Z, "owner", lambda *a, **k: mock.MagicMock()), \
                 mock.patch.object(Z, "Watch", lambda *a, **k: w), mock.patch.object(Z, "RadioKeepalive", lambda *a, **k: ka), \
                 mock.patch.object(Z, "stats_now", lambda c_: {"rx_lost": 0, "rx_late": 0}), \
-                mock.patch.object(Z, "ddc0_reason", lambda h_: next(rs)):
+                mock.patch.object(Z, "ddc0_reason", lambda h_: 0):
+            w.reason = lambda: next(rs)
             Z.held_case(c, "rate", first, lambda o, h_: None, new_rate, "x")
         return {k["name"].rsplit(" [", 1)[0]: k["ok"] for k in c.checks}
 
@@ -554,3 +557,20 @@ class T_B10_58(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatchReason(unittest.TestCase):
+    def test_the_read_keeps_the_stream(self):
+        # the model's run of 19 Dec: Host.write kept only the register port, the DDC0 packets of its 50 ms were lost
+        c = ctx()
+        h = mock.MagicMock()
+        h.running, h.hp_kw = True, {}
+        from testbench.p2 import regs
+        h.recv.side_effect = [[(Z.PORT_DDC0, (7).to_bytes(4, "big") + bytes(4), 0.0),
+                               (Z.PORT_REG, regs([(Z.STREAM_STATUS, 0x0F)]), 0.0)]] + [[]] * 50
+        with mock.patch("testbench.core.RadioClock.now", side_effect=[0.0, 0.0, 0.01, 0.06, 0.06] + [0.07] * 20):
+            w = Z.Watch(c, h)
+            r = w.reason()
+        self.assertEqual(r, 15)
+        self.assertEqual([s for _, s in w.ddc0], [7], "the DDC0 packet kept")
+        h.keepalive.assert_called_once()
