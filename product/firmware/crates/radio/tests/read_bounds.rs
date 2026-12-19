@@ -647,3 +647,96 @@ fn a_duc_stream_runs_from_the_owner_s_first_feeding_packet_to_25_ms_after_its_la
     assert!(s.running(Some(owner), true, 51));
     assert_eq!(DUC_STREAM_END_MS, 25);
 }
+
+/// The keyed loop at 192 kS/s with DDC0 paused (0142 item 1), as emu's proving rerun on
+/// 9e0edb2e measured it: the pass's stretches (the tick's parts and the rest), a check of 1027 and
+/// 1029 after each, up to two DUC I&Q datagrams a check (each its read and its handling), and the
+/// keyed status packet at its 1 ms period (B9.4). DUC I&Q arrives every 1250 us; port 1029 holds
+/// two datagrams (Table B2-2) and drops the next.
+struct Keyed {
+    t: u64,
+    next: u64,
+    held: u32,
+    dropped: u32,
+    read: u32,
+    status_at: u64,
+    read_us: u64,
+    handle_us: u64,
+    status_us: u64,
+}
+
+impl Keyed {
+    fn work(&mut self, us: u64) {
+        self.t += us;
+        while self.next <= self.t {
+            if self.held >= 2 {
+                self.dropped += 1;
+            } else {
+                self.held += 1;
+            }
+            self.next += 1250;
+        }
+    }
+    fn status(&mut self) {
+        if self.t >= self.status_at {
+            self.work(self.status_us);
+            self.status_at += 1000;
+        }
+    }
+    fn check(&mut self, max: u32) {
+        self.work(CHECK_US);
+        let mut n = 0;
+        while self.held > 0 && n < max {
+            self.status();
+            self.held -= 1;
+            self.work(self.read_us + self.handle_us);
+            self.read += 1;
+            n += 1;
+        }
+    }
+    /// `span_us` of keyed time; the datagrams dropped by port 1029.
+    fn run(handle_us: u64, status_us: u64, phase_us: u64, span_us: u64) -> (u32, u32) {
+        let mut k = Keyed { t: 0, next: phase_us, held: 0, dropped: 0, read: 0, status_at: 0, read_us: 890, handle_us, status_us };
+        // The run's pass, keyed at 192: tick 15, its sends 290, tick_key 15, tick_limits 470, at
+        // each of the pass's two ticks; the untimed rest (about 1.6 ms) in 200 us pieces; then the
+        // P2 pass's six 1027 entries and its two 1029 entries (one datagram each).
+        let parts = [15, 290, 15, 470, 15, 290, 15, 470, 200, 200, 200, 200, 200, 200, 200, 200];
+        while k.t < span_us {
+            for p in parts {
+                k.status();
+                k.work(p);
+                k.check(2);
+            }
+            for _ in 0..6 {
+                k.status();
+                k.check(2);
+                k.work(50);
+            }
+            for _ in 0..2 {
+                k.status();
+                k.check(1);
+            }
+        }
+        (k.dropped, k.read)
+    }
+}
+
+/// Proposal item 1 on emu's proving rerun on 9e0edb2e (T-B10-55 keyed at 192: DUC0 underflow in 72
+/// of 1242 status packets, gap_1029 +207; long-pass lines: a datagram's read 890 us, of which 728 us
+/// is its SPI, its handling 260 us, the keyed status packet 145 us at its 1 ms period). The bound:
+/// with the run's handling and status costs the loop falls behind and 1029 drops datagrams (about
+/// 110 a second, close to the run); with the handling at or below 150 us and the status packet at
+/// or below 80 us it keeps up with no drop. The read itself (the bus) stays as it is.
+#[test]
+fn keyed_at_192_the_duc_i_q_keeps_up_only_with_handling_and_status_cut_to_150_and_80_us_0141() {
+    for phase in [0, 400, 900] {
+        let (dropped, _) = Keyed::run(260, 145, phase, 2_000_000);
+        assert!(dropped > 150, "the run's costs: 1029 drops ({dropped} in 2 s)");
+        let (dropped, read) = Keyed::run(150, 80, phase, 2_000_000);
+        assert_eq!(dropped, 0, "the target costs: no drop");
+        assert!(read >= 1590, "every datagram of 2 s read: {read}");
+        // Either cost alone is not enough.
+        assert!(Keyed::run(150, 145, phase, 2_000_000).0 > 0, "handling alone");
+        assert!(Keyed::run(260, 80, phase, 2_000_000).0 > 0, "status alone");
+    }
+}
