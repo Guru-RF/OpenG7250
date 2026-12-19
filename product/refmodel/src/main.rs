@@ -95,6 +95,7 @@ fn main() {
                 o => panic!("--relays settle|redirect, not {o}"),
             },
             "--t-rf-off-ms" => cfg.t_rf_off_ms = v.parse().expect("--t-rf-off-ms N"),
+            "--ddc0-keyed-max" => cfg.ddc0_keyed_max = v.parse().expect("--ddc0-keyed-max N (ksps, 0 or 48)"),
             "--sensor-noise" => cfg.sensor_noise = v.parse().expect("--sensor-noise N (raw counts)"),
             "--arm-confirm-delay-ms" => cfg.arm_confirm_delay_us = v.parse::<u64>().expect("--arm-confirm-delay-ms N") * 1000,
             "--control" => control = Some(v),
@@ -184,6 +185,7 @@ fn main() {
                               ("f1_gate", J::Str(if cfg.f1_open { "open" } else { "closed" }.into())),
                               ("relays", J::Str(if cfg.relays_settle { "settle" } else { "redirect" }.into())),
                               ("t_rf_off_ms", J::Num((if cfg.t_rf_off_ms == 0 { 30 } else { cfg.t_rf_off_ms }) as f64)),
+                              ("ddc0_keyed_max", J::Num(cfg.ddc0_keyed_max as f64)),
                               // the proposed decisions this model follows (--proposed), for the bench of branch
                               // tb/proposed: a test of a proposed row runs only where its switch is listed
                               // the simulated sensor conversion: engineering = raw x scale + offset (safety::SIM_CONV)

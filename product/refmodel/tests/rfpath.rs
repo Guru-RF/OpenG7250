@@ -1156,3 +1156,88 @@ fn ddc0_back_to_the_set_up_in_force_or_a_rate_not_offered_holds_nothing_0144() {
     ddc0_run(&mut b, 5, false, &mut seq);
     assert_eq!(reason(&b), 3);
 }
+
+/// 0145 (B10.7 "DDC0 beside a DUC stream" item 1): with `ddc0_keyed_max` 48 and DDC0 at 48 ksps, keyed beside the
+/// owner's DUC stream, DDC0 takes a slot only while the DUC FIFO holds at least 5 ms; else it waits and the packets that
+/// fall due are lost without intent (skips, rx_lost, byte 30 bit [0]), never reason 15.
+fn keyed_max_48() -> B {
+    let mut b = B::new(0);
+    b.r.cfg.ddc0_keyed_max = 48;
+    b.r.record[0xCF] = 48;
+    ddc0_rate(&mut b, 48);
+    b
+}
+
+/// ms of ticks with the DUC I&Q fed at the nominal rate while `feed(t)`: the DDC0 (t, seq) and the status byte 30s.
+fn run_0145(b: &mut B, ms: u64, seq: &mut u32, feed: &dyn Fn(u64) -> bool) -> (Vec<(u64, u32)>, Vec<u8>) {
+    let (mut ddc, mut st) = (Vec::new(), Vec::new());
+    for _ in 0..ms {
+        b.t += MS;
+        let t = b.t;
+        for x in b.r.tick(t) {
+            if x.src_port == port::DDC0_IQ {
+                ddc.push((t, u32::from_be_bytes([x.data[0], x.data[1], x.data[2], x.data[3]])));
+            } else if x.src_port == port::DDC_SPECIFIC && x.data.len() > 30 {
+                st.push(x.data[30]);
+            }
+        }
+        if t % (40 * MS) == 0 {
+            b.hp();
+        }
+        if feed(t) && t / MS % 5 != 0 {
+            let mut p = vec![0u8; 1444];
+            p[0..4].copy_from_slice(&seq.to_be_bytes());
+            *seq += 1;
+            b.r.on_datagram(b.t, &rx(b.a, port::DUC_IQ, &p));
+        }
+    }
+    (ddc, st)
+}
+
+#[test]
+fn ddc0_runs_keyed_in_the_duc_slack_at_or_below_the_field_0145() {
+    let mut b = keyed_max_48();
+    let mut seq = 1;
+    run_0145(&mut b, 200, &mut seq, &|_| true); // the FIFO about 25 ms ahead at the key
+    b.ptt = true;
+    b.hp();
+    let (keyed, st) = run_0145(&mut b, 500, &mut seq, &|_| true);
+    assert!(b.r.tx.keyed);
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 0, "running, no reason 15");
+    assert!(keyed.len() >= 90, "DDC0 at 48 ksps keyed: {} packets in 500 ms", keyed.len());
+    assert!(keyed.windows(2).all(|w| w[1].1 == w[0].1 + 1), "no skip");
+    assert!(st.iter().all(|x| x & 1 == 0), "byte 30 bit 0 clear");
+    assert_eq!(b.r.stats.get("rx_lost").copied().unwrap_or(0), 0);
+}
+
+#[test]
+fn ddc0_waits_and_loses_keyed_with_the_duc_fifo_below_5_ms_0145() {
+    let mut b = keyed_max_48();
+    let mut seq = 1;
+    run_0145(&mut b, 200, &mut seq, &|_| false);
+    run_0145(&mut b, 3, &mut seq, &|_| true); // the I&Q starts 3 ms before the key
+    b.ptt = true;
+    b.hp();
+    run_0145(&mut b, 40, &mut seq, &|_| true); // the key sequence: the samples gather until RF on
+    assert!(b.r.tx.keyed);
+    // the host holds its I&Q until about 3 ms remain, then sends at the nominal rate: the FIFO stays under 5 ms
+    let fill_ms = b.r.duc_fifo.fill() as u64 / 192;
+    run_0145(&mut b, fill_ms.saturating_sub(3), &mut seq, &|_| false);
+    let t0 = b.t;
+    let mut low = true;
+    let (mut keyed, mut st) = (Vec::new(), Vec::new());
+    for _ in 0..100 {
+        let (k, s) = run_0145(&mut b, 5, &mut seq, &|_| true);
+        keyed.extend(k);
+        st.extend(s);
+        low &= b.r.duc_fifo.fill() < 5 * 192 && b.r.duc_fifo.fill() > 0;
+    }
+    assert!(b.r.tx.keyed, "still keyed: no underflow unkey");
+    assert!(low, "the FIFO stayed between 0 and 5 ms");
+    let reason = b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F;
+    assert_ne!(reason, 15, "never the planned pause");
+    let lost = b.r.stats.get("rx_lost").copied().unwrap_or(0);
+    assert!(lost >= 90, "packets lost without intent: rx_lost {lost}");
+    assert!(st.iter().any(|x| x & 1 == 1), "byte 30 bit 0 set");
+    assert!(keyed.iter().all(|(t, _)| *t <= t0), "no slot with the FIFO below 5 ms: {} packets", keyed.len());
+}

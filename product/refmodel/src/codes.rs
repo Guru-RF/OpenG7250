@@ -15,7 +15,8 @@ pub mod port {
 }
 
 /// The counters of `GET_STATS`, Table M-6 (0074, 0080, 0130), in the order of the table. rx_lost and rx_late (0130):
-/// the model loses no DDC0 packet and has no sample-ready signal, so both stay 0.
+/// the model has no sample-ready signal, so rx_late stays 0; rx_lost counts only the DDC0 packets lost while DDC0 waits
+/// for the DUC's slack keyed beside a DUC stream (0145).
 pub const COUNTERS: [&str; 48] = [
     "mg_not_request", "mg_rate_drop", "mg_cap_drop", "mg_auth_required", "disc_rate_drop", "disc_src1024", "setip_ignored",
     "gen1024_ignored", "cap_rate_drop", "notowner_drop", "reg7250_drop", "takeovers", "icmp_unreach", "hp_rx",

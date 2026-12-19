@@ -181,6 +181,8 @@ impl Default for Atu {
 pub const S: u64 = 1_000_000;
 /// 0142: a DUC I&Q stream runs while the owner's last DUC packet is at most this old (the FIFO's 25 ms, B10.7)
 pub const DUC_STREAM_US: u64 = 25 * MS;
+/// 0145: keyed beside a DUC stream at a rate up to `ddc0_keyed_max`, a DDC0 slot only while the DUC FIFO holds this much
+pub const DDC0_SLOT_FIFO_US: u64 = 5 * MS;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -228,6 +230,10 @@ pub struct Config {
     /// model variants of P-RF-2 and P-RF-3 for T-A3-54; named in the endpoint's `model` entry
     pub relays_settle: bool,
     pub t_rf_off_ms: u64,
+    /// --ddc0-keyed-max N (0142, 0145): record `ddc0_keyed_max` (0xCF), the highest DDC0 rate that runs keyed beside
+    /// a DUC stream; 0 (default) pauses DDC0 keyed at every rate. A model variant for the half of T-B10-55 at or below
+    /// the field, named in the endpoint's `model` entry
+    pub ddc0_keyed_max: u32,
     /// Noise on the forward and reverse power words, in raw counts (0 to n, a fixed pseudo-random sequence), for a
     /// rehearsal of P-SEN-3's noise measurement (--sensor-noise N; default 0: the tests compare raw words exactly)
     pub sensor_noise: u16,
@@ -271,6 +277,7 @@ impl Default for Config {
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
+            ddc0_keyed_max: 0,
             sensor_noise: 0,
             arm_confirm_delay_us: 0,
         }
@@ -520,6 +527,8 @@ pub struct Radio {
     /// set-up asked for while armed or keyed is held (reason 16) until the disarm or an unkey into the safe state
     ddc0_applied: Option<(u16, u32)>,
     ddc0_held: bool,
+    /// B11.7: a DDC0 packet lost without intent since the last status packet (byte 30 bit [0] in the next one; 0145)
+    ddc0_lost_flag: bool,
     /// the address and netmask in force, as the management channel sees them (A1.10, 0074); the
     /// sockets stay where the shell bound them
     pub addr: (Ipv4Addr, Ipv4Addr),
@@ -893,6 +902,7 @@ impl Radio {
             ddc0_paused: false,
             ddc0_applied: None,
             ddc0_held: false,
+            ddc0_lost_flag: false,
             addr: (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED), // set below
             log: Vec::new(),
             log_seq: 0,
@@ -1572,6 +1582,13 @@ impl Radio {
     /// The DDC0 rate in force (0144: the applied set-up's), else the asked one.
     fn ddc0_rate_in_force(&self) -> u64 {
         self.ddc0_applied.map(|a| a.0).or_else(|| self.ddc0_asked().map(|a| a.0)).unwrap_or(0) as u64
+    }
+
+    /// 0142, 0145: keyed with the owner's DUC I&Q feeding the DUC (PTT, not CW selected) and a DUC packet from the
+    /// owner within DUC_STREAM_US: DDC0 is beside a DUC stream.
+    fn ddc0_keyed_beside(&self, now: u64) -> bool {
+        self.tx.keyed && self.tx.source == 1 && !self.ptt_cw
+            && self.last_owner_duc.map_or(false, |t| now.saturating_sub(t) <= DUC_STREAM_US)
     }
 
     fn ddc0_rate_ksps(&self) -> Option<u32> {
@@ -3950,6 +3967,10 @@ impl Radio {
             p[14..16].copy_from_slice(&w[0].to_be_bytes());
             p[22..24].copy_from_slice(&w[1].to_be_bytes());
             p[49..51].copy_from_slice(&w[3].to_be_bytes());
+            // B11.7: byte 30 bit [0] after a DDC0 packet lost without intent (0145: DDC0 waiting for the DUC's slack)
+            if std::mem::take(&mut self.ddc0_lost_flag) {
+                p[30] |= 1;
+            }
             out.push(Tx { src_port: port::DDC_SPECIFIC, dst: owner, data: p });
         }
         // DDC0 I&Q
@@ -3961,8 +3982,33 @@ impl Radio {
             let s = self.session.as_ref().unwrap();
             let period = 238 * 1_000_000 / (rate * 1000);
             let mut next = s.next_ddc.max(now.saturating_sub(100 * MS));
+            // 0145: keyed beside a DUC stream (running here, so at a rate up to ddc0_keyed_max), a slot only while
+            // the DUC FIFO holds at least 5 ms, one packet per slot; else DDC0 waits and the packets that fall due
+            // are lost without intent: numbers advanced, rx_lost, byte 30 bit [0]; never reason 15
+            if self.ddc0_keyed_beside(now) {
+                let fifo_us = self.duc_fifo.fill() as u64 * 1000 / crate::duc::SAMPLES_PER_MS;
+                if fifo_us < DDC0_SLOT_FIFO_US {
+                    let mut lost = 0;
+                    while next <= now {
+                        self.next_seq(port::DDC0_IQ);
+                        if let Some(c) = self.rx_counter {
+                            let step = (384 / rate.max(1)) as u32;
+                            self.rx_counter = Some(c.wrapping_add(238 * step) & COUNTER_MASK);
+                        }
+                        next += period;
+                        lost += 1;
+                    }
+                    if lost > 0 {
+                        self.count_n("rx_lost", lost);
+                        self.ddc0_lost_flag = true;
+                    }
+                    self.session.as_mut().unwrap().next_ddc = next;
+                    return out;
+                }
+            }
+            let one_slot = self.ddc0_keyed_beside(now);
             let mut n = 0;
-            while next <= now && n < 64 {
+            while next <= now && n < 64 && !(one_slot && n >= 1) {
                 let seq = self.next_seq(port::DDC0_IQ);
                 let mut data = ddc_packet(seq);
                 if let Some(n) = self.rx_counter {

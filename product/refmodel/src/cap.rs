@@ -92,7 +92,7 @@ pub fn build(cfg: &Config, calibrated: bool, rx_offered: bool) -> Vec<u32> {
     r[0xBD] = (50 << 16) | 1;
     r[0xBE] = 0;
     // ddc0_keyed_max (0142): 0 until a run on the emulator keying and DDC0 build shows 48; the model keys no DDC0
-    // beside a DUC stream at any rate
-    r[0xCF] = 0;
+    // beside a DUC stream at any rate, unless run with --ddc0-keyed-max (0145's half at or below the field)
+    r[0xCF] = cfg.ddc0_keyed_max;
     r
 }
