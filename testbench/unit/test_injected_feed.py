@@ -51,6 +51,27 @@ class Feed(unittest.TestCase):
         self.assertEqual({b - a for a, b in zip(ts, ts[1:])}, {M.IQ_PERIOD_US}, "one packet every 1250 us, no gap")
         self.assertEqual(seqs, list(range(1, len(seqs) + 1)), "sequence numbers go on across calls")
 
+    def test_chunks_join_despite_the_call_latency(self):
+        # the model's run of 19 Dec: net.inject places from its own receipt time, 6 ms after the clock the offsets
+        # were taken from, so each chunk began 6 ms late and the stream ran below 192 ksps
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["net.inject", "hw.observe"]})
+        placed = []
+        clock = {"now": 1_000_000}
+
+        def fix(op, **a):
+            t0 = clock["now"] + 6_000  # the call's latency
+            ts = [t0 + us for us in a["at_us"]]
+            placed.extend(ts)
+            return {"t_us": ts}
+        ctx.fixture = fix
+        f = M.InjectedFeed(ctx, FakeH(), 0.05)
+        for k in range(4):
+            f.chunk(clock["now"])
+            clock["now"] += 200_000
+        gaps = {b - a for a, b in zip(placed, placed[1:])}
+        later = [b - a for a, b in zip(placed[len(placed) // 4:], placed[len(placed) // 4 + 1:])]
+        self.assertEqual(set(later), {M.IQ_PERIOD_US}, sorted(gaps))
+
     def test_a_placing_failure_is_reported(self):
         ctx, _ = ctx_for(fail_at=2)
         with self.assertRaises(core.RunnerFault):

@@ -529,20 +529,27 @@ class InjectedFeed:
     def __init__(self, ctx, h: Host, amp: float):
         self.ctx, self.h, self.amp = ctx, h, amp
         self.stop_ev, self.n, self.next_us, self.calls, self.error = threading.Event(), 0, None, 0, None
+        self.lag_us = 0  # how late net.inject places against the clock read before it (its own receipt time)
         self.t = threading.Thread(target=self.run, daemon=True)
 
     def now_us(self) -> int:
         return int((self.ctx.fixture("hw.observe") or {}).get("t_us", 0))
 
     def chunk(self, now: int):
-        """The packets from next_us (or LEAD_US from now) for CHUNK_US, placed by one net.inject call."""
+        """The packets from next_us (or LEAD_US from now) for CHUNK_US, placed by one net.inject call. net.inject
+        places at_us from its own time at the call's receipt, later than `now` by the call's latency: the offsets
+        are taken that much earlier (the latency of the last call), so the chunks join with no gap and the stream
+        keeps 192 ksps (the model's run of 19 Dec: about 6 ms lost per chunk, the keyed DUC FIFO drained from 40 ms
+        to under 5 ms in 1.7 s and DDC0's bounded slot (0145) lost packets)."""
         start = now + self.LEAD_US if self.next_us is None else max(self.next_us, now + 1_000)
-        at = list(range(start - now, start - now + self.CHUNK_US, IQ_PERIOD_US))
+        first = max(0, start - now - self.lag_us)
+        at = list(range(first, first + self.CHUNK_US, IQ_PERIOD_US))
         pk = [packet(self.n + 1 + i, lambda k: self.amp, 240 * (self.n + i)).hex() for i in range(len(at))]
         r = self.ctx.fixture("net.inject", host=0, from_port=self.h.port, to_port=PORT_DUCIQ, at_us=at, payloads=pk)
         placed = (r or {}).get("t_us") or []
         if len(placed) != len(at):
             raise RuntimeError(f"net.inject placed {len(placed)} of {len(at)} DUC I&Q packets")
+        self.lag_us = max(0, int(placed[0]) - (now + first))  # this call's latency, for the next chunk
         self.n += len(at)
         self.next_us = placed[-1] + IQ_PERIOD_US
         self.calls += 1
