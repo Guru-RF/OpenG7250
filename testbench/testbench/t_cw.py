@@ -66,8 +66,9 @@ def lengths(speed: int, weight: int) -> tuple[float, float, float]:
 
 RX_TR = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # T/R lines at their RX levels (HIS 85)
 INJECT_LEAD_US = 30_000  # the first injected packet this far after the net.inject call (emulated time)
-INJECT_TAIL_US = 10_000
-HANG_WINDOW_MS = 5600  # T-A3-51: the hang delay's window, past an unclamped 5000 ms  # radio time waited past the last injected packet before key.log is read
+INJECT_TAIL_US = 10_000  # radio time waited past the last injected packet before key.log is read
+HANG_WINDOW_MS = 5600  # T-A3-51: the hang delay's window, past an unclamped 5000 ms
+DOT_MS = 60  # T-A3-51: one dot at 20 wpm (1200 / 20 ms), longer than t_settle (P-RF-2, 20 ms in the simulated set)
 
 
 def injects(ctx) -> bool:
@@ -519,7 +520,9 @@ def hang_in_force(ctx):
             # keepalives go on: the transmission ends with the hang delay in force, 2000 ms after the last mark
             # the window covers a hang delay of 5000 ms too (HANG_WINDOW_MS), so an end that comes later than 2000 ms
             # is measured and judged, not missed (openg7250, 15 Dec, ek43: no key 0 in a 2500 ms window)
-            log = cw.play([(0, DOT), (20, 0)], HANG_WINDOW_MS)
+            # one dot at the speed (20 wpm: 60 ms), longer than t_settle (P-RF-2, 20 ms in the simulated set): a 20 ms
+            # dot ends as the relay wait ends and is never keyed (A3.9a items 3 and 4; openg7250, 19 Dec, ek3e)
+            log = cw.play([(0, DOT), (DOT_MS, 0)], HANG_WINDOW_MS)
             from .t_reset_rf import rf_off_guard_us
             g = rf_off_guard_us(ctx)  # rf.log's key 0 is RF gone on a guard-time build (emu-keys): RF off is g before
             # the dot's end: cw.log's store where offered (emu-keys: an element forms no RF), else rf.log's rf 0
@@ -542,16 +545,17 @@ def hang_in_force(ctx):
             ctx.fixture("rf.log", action="start")
             # the last packet keeps the key bits, then none for more than KEYED_TIMEOUT (openg7250, 15 Dec, ek35: a
             # released last packet unkeyed the radio 0.43 ms after it, so no 500 ms gap followed a keyed packet)
-            if injects(ctx):  # the 20 ms press in emulated time (ek32: 32.3 ms, reason 1)
-                press = [(us, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT)) for us in range(0, 20_001, 5_000)]
+            if injects(ctx):  # the press (one dot, DOT_MS) in emulated time (ek32: 32.3 ms, reason 1)
+                press = [(us, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
+                         for us in range(0, DOT_MS * 1000 + 1, 5_000)]
                 r = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP,
                                 at_us=[INJECT_LEAD_US + us for us, _ in press], payloads=[p.hex() for _, p in press])
                 if len((r or {}).get("t_us") or []) != len(press):
                     raise RunnerFault(f"net.inject placed not every packet of the press: {r}")
             else:
                 t0 = time.monotonic()
-                k = scale()  # 20 ms of radio time on a faster emulator
-                while (time.monotonic() - t0) * k < 0.02:
+                k = scale()  # DOT_MS of radio time on a faster emulator
+                while (time.monotonic() - t0) * k < DOT_MS / 1000:
                     h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
                     time.sleep(0.005 / k)
                 h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))  # the last packet, still keyed

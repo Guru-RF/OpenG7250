@@ -102,7 +102,7 @@ class A3_51KeyedLast(unittest.TestCase):
         part = src[src.index("the last packet keeps the key bits"):src.index("h.recv(0.9)")]
         self.assertNotIn("high_priority(run=True, duc0_hz=F_TX).hex()", part)
         self.assertNotIn("high_priority(run=True, duc0_hz=F_TX))", part)
-        self.assertIn("range(0, 20_001, 5_000)", part)
+        self.assertIn("range(0, DOT_MS * 1000 + 1, 5_000)", part)  # one dot, DOT_MS (openg7250, 19 Dec)
 
 
 class A3_51HangEnd(unittest.TestCase):
@@ -116,6 +116,13 @@ class A3_51HangEnd(unittest.TestCase):
 
     def test_the_window_covers_an_unclamped_hang(self):
         self.assertGreaterEqual(C.HANG_WINDOW_MS, 5000 + 500)
+
+    def test_the_dot_fits_the_speed_and_outlasts_t_settle(self):
+        # openg7250, 19 Dec (ek3e): a 20 ms dot equals the set's t_settle (P-RF-2, 20 ms) and is never keyed
+        from testbench.encodings import P4
+        t_settle_ms = int.from_bytes(P4["P-RF-2"][:4], "big") / 1000
+        self.assertEqual(C.DOT_MS, 1200 // 20)
+        self.assertGreater(C.DOT_MS, t_settle_ms)
 
 
 class NoElementOutput(unittest.TestCase):
