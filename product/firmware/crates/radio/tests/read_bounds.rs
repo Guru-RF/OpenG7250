@@ -880,3 +880,132 @@ fn keyed_ddc0_takes_a_slot_only_in_the_duc_s_slack_of_5_ms_and_its_losses_are_un
         assert!(fifo_min >= KEYED_SLOT_DUC_MARGIN_MS * 192, "phase {phase}: a slot with the FIFO at {fifo_min} samples");
     }
 }
+
+/// The unkeyed pass with no DUC stream, DDC0 first, as net.rs runs it at 9e0edb2e and after the
+/// empty-check gate: a check reads up to two High Priority packets (the read, then their handling,
+/// about 300 us of CPU each: the long-pass lines' hp=610 for two), a DDC0 slot is one packet (its
+/// packing, 160 us of CPU, then its SPI), and the CPU steps are stretched by the DRDY service's
+/// share. `gate`: the slot only after a check that found 1027 empty (a check more first if the last
+/// handled packets), at read_hp_drained's slot and at the tick site's. The longest time a High
+/// Priority packet waits from its arrival to the end of its read, and the packets the 1027 socket
+/// dropped.
+fn hp_wait_no_stream(period_us: u64, drdy_pct: u64, gate: bool, hp: &[u64]) -> (u64, u32) {
+    struct M<'a> {
+        t: u64,
+        hp: &'a [u64],
+        next: usize,
+        held: Vec<u64>,
+        dropped: u32,
+        wait: u64,
+        sent: u64,
+        lost: u64,
+        period: u64,
+        pct: u64,
+    }
+    impl M<'_> {
+        fn work(&mut self, us: u64) {
+            self.t += us;
+            while self.next < self.hp.len() && self.hp[self.next] <= self.t {
+                if self.held.len() >= 2 {
+                    self.dropped += 1;
+                } else {
+                    self.held.push(self.hp[self.next]);
+                }
+                self.next += 1;
+            }
+            let b = (self.t / self.period).saturating_sub(self.sent + self.lost);
+            if b > 8 {
+                self.lost += b - 8;
+            }
+        }
+        fn cpu(&mut self, us: u64) {
+            self.work(us * 100 / (100 - self.pct));
+        }
+        fn backlog(&self) -> bool {
+            self.t / self.period > self.sent + self.lost
+        }
+        fn read27(&mut self) -> bool {
+            self.cpu(CHECK_US);
+            let mut n = 0;
+            while !self.held.is_empty() && n < 2 {
+                let a = self.held.remove(0);
+                self.work(HP_READ_US);
+                self.wait = self.wait.max(self.t - a);
+                self.cpu(300);
+                n += 1;
+            }
+            n > 0
+        }
+        fn slot(&mut self) {
+            if self.backlog() {
+                self.cpu(160);
+                self.work(PACKET_SPI_US);
+                self.sent += 1;
+            }
+        }
+        fn check(&mut self, gate: bool) -> bool {
+            let mut h = self.read27();
+            if self.backlog() {
+                if gate && h {
+                    h = self.read27();
+                }
+                if !gate || !h {
+                    self.slot();
+                    h = self.read27();
+                }
+            }
+            h
+        }
+        fn tick_site(&mut self, gate: bool) {
+            self.cpu(260);
+            let h = self.check(gate);
+            if self.backlog() && (!gate || !h) {
+                self.slot();
+                self.read27();
+            }
+            for p in [300, 15, 200] {
+                self.cpu(p);
+                self.check(gate);
+            }
+        }
+    }
+    let mut m = M { t: 0, hp, next: 0, held: Vec::new(), dropped: 0, wait: 0, sent: 0, lost: 0, period: period_us, pct: drdy_pct };
+    while m.t < 300_000 {
+        m.check(gate);
+        m.tick_site(gate);
+        for _ in 0..6 {
+            m.check(gate);
+            m.cpu(50);
+        }
+        m.tick_site(gate);
+    }
+    (m.wait, m.dropped)
+}
+
+/// emu's F3 on 9e0edb2e (no DUC stream): hp_gap_max_us 1869 at 48, 2227 at 96, 2838 at 192; the
+/// long-pass lines: a slot about 1.1 ms with its SPI, two High Priority packets handled about
+/// 610 us. A check that handled packets, then a slot, held 1027 for over 2 ms. With the slot only
+/// after a check that found 1027 empty, at 96 kS/s (the DRDY service at about 40 % of the CPU) the
+/// worst wait falls by more than 0.5 ms and no High Priority packet is dropped; at 48 (about 26 %)
+/// both stay within 2 ms. At 192 (about 67 %) the CPU steps alone pass 2 ms: that waits on the
+/// core clock (gate's board check), not on the order.
+#[test]
+fn with_no_stream_the_ddc0_slot_follows_only_an_empty_check_of_1027_f3_0054() {
+    let (mut worst, mut worst_gate, mut drop96, mut drop96_gate, mut worst48) = (0, 0, 0, 0, 0);
+    for ph in (0..1000).step_by(37) {
+        let ones: Vec<u64> = (0..290).map(|k| ph + k * 1000).collect();
+        let pairs: Vec<u64> = (0..140).flat_map(|k| [ph + k * 2100, ph + k * 2100 + 5]).collect();
+        for hp in [&ones, &pairs] {
+            let (w, d) = hp_wait_no_stream(2480, 40, false, hp);
+            let (wg, dg) = hp_wait_no_stream(2480, 40, true, hp);
+            worst = worst.max(w);
+            worst_gate = worst_gate.max(wg);
+            drop96 += d;
+            drop96_gate += dg;
+            worst48 = worst48.max(hp_wait_no_stream(4960, 26, false, hp).0).max(hp_wait_no_stream(4960, 26, true, hp).0);
+        }
+    }
+    assert!(worst_gate + 500 < worst, "96 kS/s: the gate cuts the worst wait ({worst} to {worst_gate} us)");
+    assert!(drop96 > 0 && drop96_gate == 0, "96 kS/s: no High Priority packet dropped with the gate ({drop96} without)");
+    assert!(worst48 < READ_BOUND_US, "48 kS/s: within 2 ms ({worst48} us)");
+}

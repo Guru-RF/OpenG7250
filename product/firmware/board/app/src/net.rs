@@ -274,7 +274,11 @@ fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u
 ///   10 ms apart). A DUC packet the CH394 then drops is no fault (gap_1029 only).
 fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> (bool, bool) {
     crate::wakes::count(crate::wakes::Net::Checks, 1);
-    let mut any = read_1027(chip, p2, rx, hp_rx, steps);
+    // `last`: whether the latest check of 1027 handled a packet. The DDC0 slot follows only a
+    // check that found 1027 empty (0054 item 2; emu's F3 on 9e0edb2e: with no DUC stream a check
+    // that handled two High Priority packets, then a slot, held 1027 for over 2 ms).
+    let mut last = read_1027(chip, p2, rx, hp_rx, steps);
+    let mut any = last;
     // The safety tick from any check once due (A3.10; T-A3-81): the keyed timeout and the limits
     // of Table A3-2 keep their times whatever the pass's length (emu's proving rerun on 9e0edb2e:
     // keyed passes of 48 to 62 ms, the tick once a pass). Each part with 1027 checked after it.
@@ -282,11 +286,13 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
         let t = Instant::now();
         p2.tick_key(chip, Instant::now().as_millis());
         step(steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
-        any |= read_1027(chip, p2, rx, hp_rx, steps);
+        last = read_1027(chip, p2, rx, hp_rx, steps);
+        any |= last;
         let t = Instant::now();
         p2.tick_limits(chip, Instant::now().as_millis());
         step(steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
-        any |= read_1027(chip, p2, rx, hp_rx, steps);
+        last = read_1027(chip, p2, rx, hp_rx, steps);
+        any |= last;
     }
     let first = p2.ddc0_first();
     // DDC0 first (0142 item 2): the slot after every check that leaves a DDC0 packet waiting,
@@ -295,9 +301,18 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
     // 1c2f46b2: two slots per pass sent one packet per 4.3 ms at 192 kS/s). Beside a DUC stream
     // it sends up to ddc::DDC0_PER_SLOT_BESIDE_DUC packets (1027 within 10 ms; spec 4358a9a0),
     // else one (P2::ddc0_slot).
+    // Only after a check that found 1027 empty: once more if the last one handled packets, and
+    // no slot at this check if that one did too (the next check takes it).
     if first && p2.ddc0_backlog() {
-        p2.ddc0_slot(chip);
-        any |= read_1027(chip, p2, rx, hp_rx, steps);
+        if last {
+            last = read_1027(chip, p2, rx, hp_rx, steps);
+            any |= last;
+        }
+        if !last {
+            p2.ddc0_slot(chip);
+            last = read_1027(chip, p2, rx, hp_rx, steps);
+            any |= last;
+        }
     }
     let duc_max = if !first {
         HP_DUC_PER_PASS
@@ -316,7 +331,9 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
         let whole = want == rx.len();
         let d = match chip.udp_recv(crate::p2::S1029, &mut rx[..want]) {
             Ok(Some(d)) => d,
-            Ok(None) => return (any, true),
+            // Drained: keyed beside a DUC stream, 1029 found empty; DDC0 first, the last check
+            // of 1027 found it empty too, so the caller's slot follows an empty check.
+            Ok(None) => return (any, !first || !last),
             Err(_) => break,
         };
         let d = duc_whole(rx, want, d);
@@ -328,15 +345,17 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
         p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], whole, Instant::now().as_millis());
         step(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, t);
         any = true;
-        any |= read_1027(chip, p2, rx, hp_rx, steps);
+        last = read_1027(chip, p2, rx, hp_rx, steps);
+        any |= last;
         // Keyed: a DDC0 slot of one packet in the DUC's slack, right after this read and check
         // (0145 (c): the FIFO at least 5 ms ahead, 1029's 2 ms bound kept; T-B10-58).
         if !first && p2.keyed_slot_ok() {
             p2.ddc0_slot(chip);
-            any |= read_1027(chip, p2, rx, hp_rx, steps);
+            last = read_1027(chip, p2, rx, hp_rx, steps);
+            any |= last;
         }
     }
-    (any, first)
+    (any, first && !last)
 }
 
 /// The bytes of a 1029 datagram read over SPI: while TX is not armed (P2::duc_header_only) the

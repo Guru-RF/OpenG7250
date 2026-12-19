@@ -80,6 +80,12 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   of samples (`ddc::KEYED_SLOT_DUC_MARGIN_MS`, `P2::keyed_slot_ok`; B10.7 item 1, spec 0145 (c),
   96e2fd4a; T-B10-58); otherwise 1029 comes first and DDC0 waits, a loss meanwhile being an
   unintended one (byte 30 bit [0], `rx_lost`), not reason 15.
+- With DDC0 first (no DUC stream, or unkeyed beside one), the DDC0 slot follows only a check of
+  1027 that found it empty: if the last check handled High Priority packets, 1027 is checked once
+  more, and if that check handles some too, the slot waits for the next check. The tick site's
+  slot follows the same rule (`read_hp_drained` reports drained only then). Before, a check that
+  handled two packets followed by a slot of about 1.1 ms held 1027 for over 2 ms (emu's F3 on
+  9e0edb2e: `hp_gap_max_us` 2227 at 96 kS/s, 2838 at 192).
 - The safety tick ends a running session on a down link before it sends anything
   (`P2::end_if_link_down` at the start of `P2::tick_key`, as `P2::cnc` already did; 0132; gate
   review 166 F1): after a CH394 reset it could run before the pass's tick and push the changed

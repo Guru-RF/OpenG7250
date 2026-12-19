@@ -2839,29 +2839,32 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     let net = board_code("app/src/net.rs");
     assert_eq!(fn_body(&net, "fnread_hp("), "{read_hp_drained(chip,p2,rx,hp_rx,steps).0}", "read_hp is read_hp_drained's check");
     let body = fn_body(&net, "fnread_hp_drained(");
-    let first = body.find("letmutany=read_1027(chip,p2,rx,hp_rx,steps);").expect("1027 first");
+    let first = body.find("letmutlast=read_1027(chip,p2,rx,hp_rx,steps);letmutany=last;").expect("1027 first");
     let duc = body.find("for_in0..duc_max{p2.status_keyed(chip);").expect("then 1029, status first");
     // 0142 item 2: two datagrams per check keyed beside a DUC stream; DDC0 first, one at most and
     // none while a DDC0 packet's worth waits.
     // The safety tick from any check once due (A3.10; T-A3-81; emu's proving rerun on 9e0edb2e),
     // after the first 1027 read, each part with 1027 checked after it; DDC0 first is judged after
     // it, so a key or unkey it made counts at this check.
-    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letmutany=read_1027(chip,p2,rx,hp_rx,steps);ifp2.safety_tick_due(Instant::now().as_micros()){lett=Instant::now();p2.tick_key(chip,Instant::now().as_millis());step(steps,g7250_radio::mgmt::STEP_TICK_KEY,t);any|=read_1027(chip,p2,rx,hp_rx,steps);lett=Instant::now();p2.tick_limits(chip,Instant::now().as_millis());step(steps,g7250_radio::mgmt::STEP_TICK_LIMITS,t);any|=read_1027(chip,p2,rx,hp_rx,steps);}letfirst=p2.ddc0_first();iffirst&&p2.ddc0_backlog(){p2.ddc0_slot(chip);any|=read_1027(chip,p2,rx,hp_rx,steps);}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,Instant::now().as_millis());0}else{1};"), "{body}");
+    // DDC0 first: the slot only after a check that found 1027 empty, a check more first if the
+    // last one handled packets (0054 item 2; emu's F3 on 9e0edb2e, hp_gap_max_us 2227 at 96).
+    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letmutlast=read_1027(chip,p2,rx,hp_rx,steps);letmutany=last;ifp2.safety_tick_due(Instant::now().as_micros()){lett=Instant::now();p2.tick_key(chip,Instant::now().as_millis());step(steps,g7250_radio::mgmt::STEP_TICK_KEY,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;lett=Instant::now();p2.tick_limits(chip,Instant::now().as_millis());step(steps,g7250_radio::mgmt::STEP_TICK_LIMITS,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}letfirst=p2.ddc0_first();iffirst&&p2.ddc0_backlog(){iflast{last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}if!last{p2.ddc0_slot(chip);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,Instant::now().as_millis());0}else{1};"), "{body}");
     let p2c = board_code("app/src/p2.rs");
     assert_eq!(fn_body(&p2c, "pubfnsafety_tick_due(&self,now_us:u64)->bool{"), "{now_us.saturating_sub(self.safety_tick_us)>=g7250_radio::session::SAFETY_TICK_DUE_US}");
     let lim = fn_body(&p2c, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
     assert!(lim.ends_with("self.safety_tick_us=embassy_time::Instant::now().as_micros();}"), "the safety tick's time set at its end, at every tick_limits");
     assert_eq!(p2c.matches("self.safety_tick_us=").count(), 1);
-    let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,true),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty");
+    let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,!first||!last),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty, and with DDC0 first the last 1027 check empty too");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
-    let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);if!first&&p2.keyed_slot_ok(){p2.ddc0_slot(chip);any|=read_1027(chip,p2,rx,hp_rx,steps);}}(any,first)").expect("1027 again after each, then keyed the bounded DDC0 slot of 0145 (c) with 1027 after it; the cap is no drained end unless DDC0 is first");
+    let again = body.find("last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;if!first&&p2.keyed_slot_ok(){p2.ddc0_slot(chip);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}}(any,first&&!last)").expect("1027 again after each, then keyed the bounded DDC0 slot of 0145 (c) with 1027 after it; the cap is no drained end unless DDC0 is first");
     // 0145 (c): the keyed slot only in the DUC's slack (the FIFO at least 5 ms ahead), keyed beside
     // a DUC stream with DDC0 running (not paused) and a packet waiting; one packet (ddc0_slot's
     // cap is DDC0_PER_SLOT while transmitting).
     let p2c = board_code("app/src/p2.rs");
     assert_eq!(fn_body(&p2c, "pubfnkeyed_slot_ok(&self)->bool{"), "{self.keyed_beside_duc()&&self.regs.stream_statusasu8==g7250_radio::stream::RUNNING&&self.ddc0_backlog()&&g7250_radio::ddc::keyed_slot_allowed(duc(|f|f.len_samples()))}");
     assert!(first < duc && duc < recv && recv < act && act < again);
-    assert_eq!(body.matches("return(any,true)").count(), 1, "one drained end");
+    assert_eq!(body.matches("return(any,!first||!last)").count(), 1, "one drained end");
+    assert_eq!(body.matches("any|=read_1027(").count(), 0, "every check sets last");
     assert!(net.matches("read_hp(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps)").count() >= 9, "the check points");
 }
 
