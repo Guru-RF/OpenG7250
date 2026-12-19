@@ -87,6 +87,7 @@ class FakeWatch:
         self.p, self.paused, self.lost, self.every, self.stop_at = Z.period_s(rate), paused, lost, every, stop_at
         self.t, self.next, self.seq, self.n, self.keyed = 0.0, 0.0, 100, 0, False
         self.ddc0, self.status, self.start, self.st_next = [], [], None, 0.0
+        self.probes = []
 
     def run(self, seconds):
         if self.start is None:
@@ -130,7 +131,7 @@ class KeyedCase(unittest.TestCase):
             w.keyed = on
         thirds = []
         with mock.patch.object(Z, "Host", lambda net: h), mock.patch.object(Z, "owner", lambda *a, **k: mock.MagicMock()), \
-                mock.patch.object(Z, "Watch", lambda c_, h_: w), mock.patch.object(Z, "RadioKeepalive", lambda c_, h_: ka), \
+                mock.patch.object(Z, "Watch", lambda c_, h_, **k: w), mock.patch.object(Z, "RadioKeepalive", lambda c_, h_: ka), \
                 mock.patch.object(Z, "key", key), mock.patch.object(Z, "stats_now", stats), \
                 mock.patch.object(Z, "ddc0_reason", lambda h_: Z.REASON_PAUSE if w.keyed and paused else 0), \
                 mock.patch.object(Z, "third_after_2ms", lambda *a: thirds.append(a[-1])), \
@@ -480,6 +481,75 @@ class T_B6_29(unittest.TestCase):
     def test_count_ceiling(self):
         self.assertEqual(Z.count_ceiling(1.0, 96), 485)
         self.assertLess(Z.count_ceiling(0.9, 96), Z.count_floor(0.9, 192))
+
+
+class T_B10_58(unittest.TestCase):
+    """0145: keyed with the DUC FIFO under 5 ms, no DDC0 slot; DDC0's losses as an unintended loss, never reason 15."""
+
+    def watch(self, during=(), status_low=1, resume=200):
+        w = mock.MagicMock()
+        w.ddc0 = [(0.1, 10), (0.2, 11)] + [(t, 12 + i) for i, t in enumerate(during)] + [(3.0, resume)]
+        w.status = [(0.1, 0)] + [(1.0 + k * 0.05, status_low) for k in range(10)]
+        return w
+
+    def go(self, **kw):
+        c = ctx()
+        fills = kw.pop("fills", [3.0, 3.2, 2.9])
+        reasons = kw.pop("reasons", [0, 0])
+        s1 = kw.pop("s1", {"rx_lost": 40, "gap_1029": 0})
+        Z.judge_b10_58(c, self.watch(**kw), 0.5, 2.0, fills, reasons, {"rx_lost": 0, "gap_1029": 0}, s1, "[t]")
+        return {k["name"].rsplit(" [", 1)[0]: k["ok"] for k in c.checks}
+
+    def test_the_loss_as_intended_by_the_rule_passes(self):
+        r = self.go()
+        self.assertTrue(all(r.values()), r)
+
+    def test_a_slot_with_the_fifo_low_fails(self):
+        r = self.go(during=[1.2])
+        self.assertFalse(r["no DDC0 slot ahead of port 1029: no DDC0 packet while the FIFO is under 5 ms"], r)
+
+    def test_reason_15_fails(self):
+        r = self.go(reasons=[0, 15])
+        self.assertFalse(r["never a planned pause: STREAM_STATUS DDC0 not reason 15"], r)
+
+    def test_no_rx_lost_or_bit_0_fails(self):
+        r = self.go(s1={"rx_lost": 0, "gap_1029": 0}, status_low=0)
+        self.assertFalse(r["DDC0's packets lost meanwhile counted in rx_lost (GET_STATS)"], r)
+        self.assertFalse(r["and shown by byte 30 bit 0"], r)
+
+    def test_an_underflow_or_a_fifo_not_held_fails(self):
+        r = self.go(status_low=1 | 4, fills=[3.0, 6.0])
+        self.assertFalse(r["no DUC0 underflow while keyed (byte 30 bit 2 clear)"], r)
+        self.assertFalse(r["the DUC FIFO held under 5 ms and above 0 while keyed (duc.fifo)"], r)
+
+    def test_needs_the_field_at_48(self):
+        with mock.patch.object(Z, "keyed_record", lambda c: (1, 0)):
+            with self.assertRaises(core.Skip) as e:
+                Z.t_b10_58(ctx())
+        self.assertIn("ddc0_keyed_max 48", str(e.exception))
+
+    def test_without_duc_fifo_the_low_run_is_a_part(self):
+        c = ctx()
+        cases = []
+        with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), \
+                mock.patch.object(Z, "low_lead_run", lambda *a: cases.append("low")), \
+                mock.patch.object(Z, "keyed_case", lambda c_, r, paused, tag=None: cases.append((r, paused, tag))):
+            Z.t_b10_58(c)
+        self.assertEqual(cases, [(48, False, "[I&Q at least 10 ms ahead]")])
+        self.assertTrue(any("duc.fifo" in p for p in c.parts))
+        c = ctx(("duc.fifo",))
+        cases.clear()
+        with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), \
+                mock.patch.object(Z, "low_lead_run", lambda *a: cases.append("low")), \
+                mock.patch.object(Z, "keyed_case", lambda c_, r, paused, tag=None: cases.append((r, paused, tag))):
+            Z.t_b10_58(c)
+        self.assertEqual(cases[0], "low")
+
+    def test_fifo_ms(self):
+        c = ctx(("duc.fifo",))
+        with mock.patch.object(c, "fixture", lambda op, **a: {"fill": 960}):
+            self.assertEqual(Z.fifo_ms(c), 5.0)
+        self.assertIsNone(Z.fifo_ms(ctx()))
 
 
 if __name__ == "__main__":

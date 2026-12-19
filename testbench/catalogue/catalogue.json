@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "b90fa3f6",
+  "commit": "d0dcc5f7",
   "sha256_of_inputs": "48a8dd7961ed9ef74dbf68213f5069578a9d2c487f6c6249ac354350bd67a1de"
  },
  "his": {
@@ -9120,14 +9120,17 @@
     "B11.7"
    ],
    "scope": "v1.0",
-   "target": "needs-radio",
+   "target": "emulator",
    "also": [
     "host"
    ],
    "needs": [],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [
+    "needs ddc0_keyed_max 48 (the combined emulator build, Annex P; the model with --ddc0-keyed-max 48); the run under 5 ms ahead holds the DUC FIFO by its level (duc.fifo), else a part"
+   ],
+   "timeout_s": 180
   },
   {
    "id": "T-B11-01",

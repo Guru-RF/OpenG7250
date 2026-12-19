@@ -1,7 +1,8 @@
 """Decision 0142, DDC0 and DUC on one network bus (spec 750e4817, ad70470b): T-B5-25 (High Priority beside a DUC
 stream), T-B10-55 (DDC0's keyed pause), T-B10-56 (unkeyed, DDC0 first), T-B10-57 (DUC discarded anyway); and 0143
 (spec 8c97c592): T-B5-26 (the end of a DUC stream); and 0144 (spec 16a19412): T-B6-29 (a DDC0 set-up while armed waits
-for the safe state).
+for the safe state); and 0145 (spec 96e2fd4a): T-B10-55's half at or below ddc0_keyed_max, T-B10-58 (the bounded DDC0
+slot keyed, the DUC FIFO under 5 ms).
 
 The keyed DDC0 parts (T-B10-55, T-B10-56's keyed half) need an image that keys and runs DDC0: on the emulator the
 emulator keying and DDC0 build (Annex P, gate-reviewed); until it exists they are skipped as waiting, not failed. The
@@ -93,8 +94,9 @@ class RadioKeepalive:
 class Watch:
     """DDC0 packets (radio time, sequence) and status packets (radio time, byte 30) as received."""
 
-    def __init__(self, ctx, h: Host, keep: bool = False):
+    def __init__(self, ctx, h: Host, keep: bool = False, probe=None):
         self.h, self.clock, self.ddc0, self.status, self.start = h, RadioClock(ctx), [], [], None
+        self.probe, self.probes = probe, []  # probe: a value sampled each receive step, (t, value) in probes
         self.keep, self.data, self.pushes = keep, [], []  # keep: the DDC0 packets too; STREAM_STATUS pushes (t, value)
 
     def run(self, seconds: float):
@@ -113,6 +115,8 @@ class Watch:
                     self.pushes += [(now, v) for a, v in parse_regs(d) if a == STREAM_STATUS]
                 elif p == PORT_DDC and len(d) > 30:
                     self.status.append((now, d[30]))
+            if self.probe is not None:
+                self.probes.append((now, self.probe()))
 
     def now(self) -> float:
         return self.clock.now()
@@ -235,18 +239,21 @@ def third_after_2ms(ctx, o, h: Host, ka: RadioKeepalive, tag: str) -> None:
               f" ({'net.inject' if inject else 'host-paced'})")
 
 
-def keyed_case(ctx, rate: int, paused: bool):
+def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
     """DDC0 at `rate` and the owner's DUC I&Q at 192 ksps; 0.5 s unkeyed, KEYED_S keyed, 0.5 s after the unkey.
     `paused`: the rate is above ddc0_keyed_max, so DDC0 pauses while keyed (item 1); else it runs on."""
     from .t_m3_caps import iq_feed, wait_keyed
-    tag = f"[DDC0 {rate} ksps]"
+    tag = tag or f"[DDC0 {rate} ksps]"
+    lead = None
     with Host(ctx.net) as h:
         o = owner(ctx, h, rate, arm=True)
-        w = Watch(ctx, h)
+        has_fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
+        w = Watch(ctx, h, probe=(lambda: fifo_ms(ctx)) if has_fifo and not paused else None)
         with iq_feed(ctx, h, FEED_AMP) as feed, RadioKeepalive(ctx, h) as ka:
             bus_load_start(ctx)
             w.run(0.5)
             s0 = stats_now(ctx)
+            lead = fifo_ms(ctx)  # the host's I&Q ahead at the key (0145: at least 10 ms), where the bench can read it
             key(o, h, True)
             if not ctx.check(f"keyed (TX_STATE bit 0) {tag}", wait_keyed(ctx, o, h), "not keyed"):
                 key(o, h, False)
@@ -299,6 +306,17 @@ def keyed_case(ctx, rate: int, paused: bool):
         ctx.check(f"information (not judged): STREAM_STATUS DDC0 reason late in the keyed interval {tag}", True,
                   f"{ddc_low}")
     else:
+        # 0145: at or below ddc0_keyed_max, the bounded slot: DDC0 running (no reason), the host's I&Q ahead
+        ctx.eq(f"while keyed, STREAM_STATUS DDC0 running, no reason (0145) {tag}", reason, 0)
+        ctx.check(f"information (not judged): the DUC FIFO at the key (duc.fifo; 0145 wants at least 10 ms) {tag}", True,
+                  "not read (no duc.fifo)" if lead is None else f"{lead:.1f} ms")
+        kf = [(t, v) for t, v in w.probes if t_key <= t <= t_unkey and v is not None]
+        if kf:
+            low = [round(t - t_key, 3) for t, v in kf if v < SLOT_FIFO_MS]
+            ctx.check(f"information (not judged): the DUC FIFO while keyed (duc.fifo) {tag}", True,
+                      f"{min(v for _, v in kf):.2f} to {max(v for _, v in kf):.2f} ms over {len(kf)} reads; under "
+                      f"5 ms at {low[:8]} s after the key; DDC0 skips at "
+                      f"{[round(w.ddc0[i][0] - t_key, 3) for i, _ in skips(seqs)][:8]} s")
         lo = count_floor(t_unkey - t_key - SETTLE_S, rate)
         ctx.check(f"while keyed, DDC0 runs at the rate (not paused: rate {rate} up to ddc0_keyed_max) {tag}",
                   len(inside) >= lo, f"{len(inside)} packets in {t_unkey - t_key - SETTLE_S:.3f} s (at least {lo})")
@@ -322,7 +340,9 @@ def t_b10_55(ctx: Ctx):
     the resume no skip and at least rate / 238 packets per second less a tolerance (count_floor). Keyed, port 1027's
     2 ms (third_after_2ms). The skip against the keyed time is reported. Where the image
     carries ddc0_keyed_max 48 (the combined emulator build, Annex P), the case DDC0 at 48 ksps: no pause, no skip,
-    rx_lost flat (the run that sets the field). Each rate is set while disarmed, before the arm, and none while armed,
+    rx_lost flat (the run that sets the field); 0145's second half: there DDC0 runs keyed in the DUC's slack (the
+    bounded slot), STREAM_STATUS DDC0 running, the host's I&Q ahead (about 25 ms after 0.5 s of feed; the FIFO level
+    reported where duc.fifo is offered). Each rate is set while disarmed, before the arm, and none while armed,
     so only reason 15 is judged here (reason 16: T-B6-29; 0144, spec 16a19412)."""
     offered, kmax = keyed_record(ctx)
     if not offered:
@@ -378,7 +398,8 @@ def t_b10_56(ctx: Ctx):
     for 10 s of radio time: DDC0 without a skip, rx_lost unchanged; gap_1029 (allowed to rise), duc_not_tx, bus.load
     and busy_pass_max_us reported, and which path (item 3) the counters show. Keyed half: at the key the reads of port
     1029 come first: no DUC0 underflow while keyed (an image that keys and runs DDC0; on the emulator the combined
-    build)."""
+    build). Read under 0145: "the reads of port 1029 come first" except the bounded DDC0 slot (only while the DUC FIFO
+    holds at least 5 ms, within the 2 ms read bound); the check itself is unchanged."""
     from .p2 import EMU_DDC0
     offered, kmax = keyed_record(ctx)
     if not offered:
@@ -792,3 +813,122 @@ def t_b6_29(ctx: Ctx):
               "the rate unchanged")
     ctx.notes.append(f"[retune] DDC0 tuned to the newest frequency ({F_NEWEST / 1e6:g} MHz) after the disarm: not "
                      "visible to the bench (no tone at a known frequency); reason 16, the pause and the resume judged")
+
+
+# ---- T-B10-58: the bounded DDC0 slot keyed, the DUC FIFO under 5 ms (0145) ---------------------------------------
+SLOT_FIFO_MS = 5.0  # B10.7 "DDC0 beside a DUC stream" item 1 (0145): a DDC0 slot only with at least 5 ms in the FIFO
+LOW_LEAD_MS = 3.0  # T-B10-58: the FIFO held at about this, under 5 ms and above 0
+LOW_S = 1.0  # keyed with the FIFO low, radio time
+SAMPLES_PER_MS = 192  # DUC I&Q at 192 ksps
+
+
+def fifo_ms(ctx) -> float | None:
+    """The DUC FIFO's fill in ms of samples at 192 ksps (duc.fifo, the model); None where not offered."""
+    if "duc.fifo" not in ctx.endpoint.get("fixtures", []):
+        return None
+    f = (ctx.fixture("duc.fifo") or {}).get("fill")
+    return None if f is None else f / SAMPLES_PER_MS
+
+
+class GapFeed:
+    """The owner's DUC I&Q at 192 ksps placed with net.inject a little ahead of the radio's clock (t_m3_caps'
+    InjectedFeed with a short lead), so that a gap in time (gap) takes effect within about 50 ms: the FIFO then
+    drains by the gap and the feed goes on at the nominal rate, the numbers contiguous."""
+
+    def __new__(cls, ctx, h: Host, amp: float):
+        from .t_m3_caps import InjectedFeed
+
+        class _Feed(InjectedFeed):
+            CHUNK_US, AHEAD_US, LEAD_US = 20_000, 30_000, 5_000
+
+            def gap(self, us: int):
+                if self.next_us is not None:
+                    self.next_us += us
+        return _Feed(ctx, h, amp)
+
+
+def judge_b10_58(ctx, w: Watch, t_low: float, t_unkey: float, fills: list, reasons: list, s0, s1, tag: str) -> None:
+    """T-B10-58's first run, from t_low (the FIFO under 5 ms) to the unkey: the FIFO held between 0 and 5 ms (the
+    precondition); no DDC0 packet (no slot ahead of port 1029); DDC0's losses as an unintended loss: rx_lost rising,
+    byte 30 bit 0 set, the numbers skipped at the resume; never reason 15; no DUC0 underflow (byte 30 bit 2) and
+    gap_1029 flat."""
+    held = [f for f in fills if f is not None]
+    ctx.check(f"the DUC FIFO held under 5 ms and above 0 while keyed (duc.fifo) {tag}",
+              bool(held) and all(0 < f < SLOT_FIFO_MS for f in held),
+              f"{len(held)} reads, {min(held, default=None)} to {max(held, default=None)} ms")
+    inside = [s for t, s in w.ddc0 if t_low + SETTLE_S <= t <= t_unkey]
+    ctx.check(f"no DDC0 slot ahead of port 1029: no DDC0 packet while the FIFO is under 5 ms {tag}", not inside,
+              f"{len(inside)} DDC0 packets")
+    d = delta(s0, s1, "rx_lost")
+    ctx.check(f"DDC0's packets lost meanwhile counted in rx_lost (GET_STATS) {tag}", d is not None and d > 0,
+              f"rx_lost {'not read' if d is None else '+' + str(d)}")
+    low = [b for t, b in w.status if t_low + SETTLE_S <= t <= t_unkey]
+    ctx.check(f"and shown by byte 30 bit 0 {tag}", any(b & 1 for b in low),
+              f"{sum(b & 1 for b in low)} of {len(low)} status packets")
+    before = [s for t, s in w.ddc0 if t < t_low]
+    after = [s for t, s in w.ddc0 if t > t_unkey]
+    ctx.check(f"and as a skip in the sequence numbers {tag}",
+              bool(before) and bool(after) and ((after[0] - before[-1]) & 0xFFFFFFFF) > 1,
+              f"last before {before[-1:]}, first after {after[:1]}")
+    seen = [r for r in reasons if r is not None]
+    ctx.check(f"never a planned pause: STREAM_STATUS DDC0 not reason 15 {tag}", bool(seen) and REASON_PAUSE not in seen,
+              f"reasons read {seen}")
+    ctx.check(f"no DUC0 underflow while keyed (byte 30 bit 2 clear) {tag}", bool(low) and not any(b & 4 for b in low),
+              f"{sum(1 for b in low if b & 4)} of {len(low)} status packets")
+    flat(ctx, f"gap_1029 does not rise while keyed (GET_STATS) {tag}", s0, s1, "gap_1029")
+
+
+def low_lead_run(ctx, tag: str) -> None:
+    """T-B10-58's first run: DDC0 at 48 ksps, the owner's DUC I&Q at 192 ksps; once keyed (the samples gather during
+    the key sequence) the feed leaves a gap that drains the FIFO to about 3 ms, then goes on at the nominal rate."""
+    from .t_m3_caps import wait_keyed
+    with Host(ctx.net) as h:
+        o = owner(ctx, h, 48, arm=True)
+        w = Watch(ctx, h)
+        fills, reasons = [], []
+        with GapFeed(ctx, h, FEED_AMP) as feed, RadioKeepalive(ctx, h):
+            w.run(0.3)
+            key(o, h, True)
+            if not ctx.check(f"keyed (TX_STATE bit 0) {tag}", wait_keyed(ctx, o, h), "not keyed"):
+                key(o, h, False)
+                return
+            w.run(0.1)  # the key sequence over, RF on: the DUC takes its samples
+            f0 = fifo_ms(ctx) or 0.0
+            feed.gap(int(max(0.0, f0 - LOW_LEAD_MS) * 1000))
+            w.run(0.1 + max(0.0, f0 - LOW_LEAD_MS) / 1000)  # the gap placed and drained
+            t_low = w.now()
+            s0 = stats_now(ctx)
+            while w.now() - t_low < LOW_S:
+                w.run(0.05)
+                fills.append(fifo_ms(ctx))
+                if len(fills) % 5 == 0:
+                    reasons.append(ddc0_reason(h))
+            s1 = stats_now(ctx)
+            t_unkey = w.now()
+            key(o, h, False)
+            w.run(0.3)
+        h.stop()
+    judge_b10_58(ctx, w, t_low, t_unkey, fills, reasons, s0, s1, tag)
+
+
+@test("T-B10-58")
+def t_b10_58(ctx: Ctx):
+    """0145 (B10.7 "DDC0 beside a DUC stream" item 1; B11.7): keyed beside the owner's DUC stream at 192 ksps, DDC0 at
+    48 ksps and ddc0_keyed_max 48. First run, the host's I&Q under 5 ms ahead (the FIFO drained to about 3 ms once
+    keyed, then fed at the nominal rate; held so by reading duc.fifo): no DDC0 slot ahead of port 1029, no DUC0
+    underflow, gap_1029 flat; DDC0's packets lost meanwhile as an unintended loss (skips, byte 30 bit 0, rx_lost),
+    never reason 15 (judge_b10_58). Second run, the host's I&Q at least 10 ms ahead: DDC0 keyed without loss
+    (keyed_case). Needs ddc0_keyed_max 48: the combined emulator build (Annex P), the model with --ddc0-keyed-max 48.
+    The first run needs the FIFO's level (duc.fifo): elsewhere a part."""
+    offered, kmax = keyed_record(ctx)
+    if not offered:
+        raise Skip(f"{WAIT_COMBINED} (DDC0 not offered: record streams bit 0 clear)")
+    if kmax < 48:
+        raise Skip(f"needs ddc0_keyed_max 48 (here {kmax}): the combined emulator build (Annex P), the model with "
+                   "--ddc0-keyed-max 48")
+    if "duc.fifo" in ctx.endpoint.get("fixtures", []):
+        low_lead_run(ctx, "[I&Q under 5 ms ahead]")
+    else:
+        ctx.part("the run with the host's I&Q under 5 ms ahead: holding the DUC FIFO under 5 ms needs its level "
+                 "(duc.fifo, not offered here)")
+    keyed_case(ctx, 48, paused=False, tag="[I&Q at least 10 ms ahead]")
