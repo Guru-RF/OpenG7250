@@ -75,6 +75,11 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- A plain `udp_send` (the keyed status packet, the pushes, the management replies) reads the free
+  room once and writes the destination only when it changes, as `udp_send_deferred` already does:
+  three chip accesses fewer per datagram (emu's proving rerun on 9e0edb2e: 145 us per keyed
+  status packet at its 1 ms period). A datagram larger than the free room is refused before
+  anything is written.
 - The DRDY service reads the FPGA bus straight into the sample ring (`ddc::Ring::push_with`),
   no longer through a scratch buffer and a copy (emu's DRDY diagnostic on 3e99a61f: memcpy about
   10 % of the CPU at 192 kS/s). A block that is late, skipped or finds the ring full is still read

@@ -720,11 +720,19 @@ impl<S: DeferredWrite> Ch394<S> {
         if data.len() > cap {
             return Err(Error::TooLarge);
         }
-        let free = self.read_u16_stable(bsb::sock_reg(n), sock::TX_FSR)? as usize;
+        // One read of Sn_TX_FSR and the destination only when it changes, as udp_send_deferred
+        // (its reasoning below; fw-m4's per-datagram cut, here for the keyed status packet: emu's
+        // proving rerun on 9e0edb2e, 145 us a packet, about seven chip accesses). The previous
+        // SEND on this socket has ended (previous_send above, HIS 40's flow: one SEND at a time),
+        // so the free size can only have risen since; a datagram larger than it is refused here
+        // and nothing is written to the buffer.
+        let free = self.read_u16(bsb::sock_reg(n), sock::TX_FSR)? as usize;
         if data.len() > free {
             return Err(Error::TooLarge);
         }
-        self.write_dest(n, ip, port)?;
+        if self.dest[n as usize] != Some((ip, port)) {
+            self.write_dest(n, ip, port)?;
+        }
         let wr = self.read_u16(bsb::sock_reg(n), sock::TX_WR)?;
         self.write(bsb::sock_tx(n), wr, data)?;
         self.write(bsb::sock_reg(n), sock::TX_WR, &wr.wrapping_add(data.len() as u16).to_be_bytes())?;

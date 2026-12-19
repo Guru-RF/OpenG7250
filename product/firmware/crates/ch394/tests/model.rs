@@ -399,17 +399,19 @@ fn a_deferred_send_writes_the_destination_only_when_it_changes_and_reads_tx_fsr_
     // So does a close.
     c.udp_close(5).unwrap();
     c.udp_send_deferred(5, b.0, 50_000, &[7; 10]).unwrap();
-    // A plain udp_send writes them itself and keeps the cache in step: none after it to the same.
+    // A plain udp_send writes them on a change too and keeps the cache in step: none after it to
+    // the same, and none for a second udp_send to the same.
     c.udp_send(5, a.0, a.1, &[8; 10]).unwrap();
     c.udp_send_deferred(5, a.0, a.1, &[9; 10]).unwrap();
+    c.udp_send(5, a.0, a.1, &[10; 10]).unwrap();
     let d = c.release().0;
-    assert_eq!(d.dipr_writes[5], 6, "a, b, port change, after open, after close, udp_send");
+    assert_eq!(d.dipr_writes[5], 6, "a, b, port change, after open, after close, udp_send's change");
     assert_eq!(d.dport_writes[5], 6);
-    assert_eq!(d.fsr_reads[5], 8 + 2, "one per deferred datagram, two for udp_send's stable read");
+    assert_eq!(d.fsr_reads[5], 10, "one per datagram, udp_send's included");
     let to: Vec<([u8; 4], u16, u8)> = d.sent.iter().map(|x| (x.1, x.2, x.3[0])).collect();
     assert_eq!(
         to,
-        vec![(a.0, a.1, 1), (a.0, a.1, 2), (a.0, a.1, 3), (b.0, b.1, 4), (b.0, 50_000, 5), (b.0, 50_000, 6), (b.0, 50_000, 7), (a.0, a.1, 8), (a.0, a.1, 9)],
+        vec![(a.0, a.1, 1), (a.0, a.1, 2), (a.0, a.1, 3), (b.0, b.1, 4), (b.0, 50_000, 5), (b.0, 50_000, 6), (b.0, 50_000, 7), (a.0, a.1, 8), (a.0, a.1, 9), (a.0, a.1, 10)],
         "every datagram to its destination"
     );
 }
@@ -861,4 +863,30 @@ fn a_port_unreachable_is_taken_with_its_address_and_port_read_before_the_flag_is
     let irq = c.take_irq().unwrap();
     assert_eq!((irq.flags, irq.unreach), (0x80, None));
     assert_eq!(c.take_irq().unwrap().flags, 0, "nothing left");
+}
+
+#[test]
+fn a_plain_send_larger_than_the_free_room_is_refused_and_writes_nothing_one_that_fits_goes() {
+    // The keyed status packet's cut (one Sn_TX_FSR read, the destination only on a change): a
+    // datagram larger than the free room the chip reports is refused before anything is written,
+    // so a full buffer is never overrun; one that fits goes, to its destination.
+    let to = ([192, 168, 1, 5], 50_000u16);
+    let mut c = chip();
+    c.udp_open(1, 1025).unwrap();
+    let mut d = c.release().0;
+    d.sreg[1][0x20..0x22].copy_from_slice(&50u16.to_be_bytes());
+    let wr = [d.sreg[1][0x24], d.sreg[1][0x25]];
+    let mut c = Ch394::new(Dev(d));
+    assert!(matches!(c.udp_send(1, to.0, to.1, &[9u8; 60]), Err(Error::TooLarge)));
+    let d = c.release().0;
+    assert!(d.sent.is_empty(), "nothing sent");
+    assert_eq!([d.sreg[1][0x24], d.sreg[1][0x25]], wr, "TX_WR untouched: nothing written to the buffer");
+    assert_eq!((d.dipr_writes[1], d.dport_writes[1]), (0, 0), "not even the destination");
+    let mut c = Ch394::new(Dev(d));
+    c.udp_send(1, to.0, to.1, &[7u8; 50]).unwrap();
+    c.udp_send(1, to.0, to.1, &[8u8; 50]).unwrap();
+    let d = c.release().0;
+    assert_eq!(d.sent.iter().map(|x| (x.1, x.2, x.3.len())).collect::<Vec<_>>(), vec![(to.0, to.1, 50), (to.0, to.1, 50)]);
+    assert_eq!((d.dipr_writes[1], d.dport_writes[1]), (1, 1), "the destination once");
+    assert_eq!(d.fsr_reads[1], 3, "one read per datagram");
 }
