@@ -355,9 +355,18 @@ fn send_logged(socks: &[(u16, UdpSocket)], mut out: Vec<g7250_refmodel::radio::T
 }
 
 fn send(socks: &[(u16, UdpSocket)], out: Vec<g7250_refmodel::radio::Tx>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static FAILED: AtomicU64 = AtomicU64::new(0);
     for t in out {
         if let Some((_, s)) = socks.iter().find(|(p, _)| *p == t.src_port) {
-            let _ = s.send_to(&t.data, t.dst);
+            if let Err(e) = s.send_to(&t.data, t.dst) {
+                // a send the host's stack refused (e.g. no buffer space in a burst): the packet is lost on the way
+                // out, its number used; on stderr (the model log), the first 20
+                let n = FAILED.fetch_add(1, Ordering::Relaxed);
+                if n < 20 {
+                    eprintln!("send failed from port {} ({} bytes): {e}", t.src_port, t.data.len());
+                }
+            }
         }
     }
 }
