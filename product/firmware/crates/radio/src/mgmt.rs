@@ -278,8 +278,10 @@ impl core::fmt::Display for LoadReport<'_> {
 /// management request's handling alone (Server::handle, without the receive, effects and reply);
 /// then the DDC0 slot (P2::ddc0_slot, a frame write included) and one part of the record's
 /// catch-up (P2::record_catch_up), which had none (emu's prove55 run on 1c2f46b2: a 53 ms busy
-/// pass that the step maxima did not explain).
-pub const STEPS: usize = 15;
+/// pass that the step maxima did not explain); then the tick's key path part and its DUC and
+/// limits part (P2::tick_key, P2::tick_limits; emu's prove run on 3e99a61f: the tick up to 1983 us
+/// as one stretch).
+pub const STEPS: usize = 17;
 pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_tick_us",
     b"step_dhcp_us",
@@ -296,12 +298,18 @@ pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_mghandle_us",
     b"step_slot_us",
     b"step_catchup_us",
+    b"step_tickkey_us",
+    b"step_ticklim_us",
 ];
 
 /// The index of the DDC0 slot in [`STEP_NAMES`].
 pub const STEP_SLOT: usize = 13;
 /// The index of the record's catch-up in [`STEP_NAMES`].
 pub const STEP_CATCHUP: usize = 14;
+/// The index of the tick's key path part in [`STEP_NAMES`].
+pub const STEP_TICK_KEY: usize = 15;
+/// The index of the tick's DUC and limits part in [`STEP_NAMES`].
+pub const STEP_TICK_LIMITS: usize = 16;
 
 /// A pass longer than this is shown on the console with its parts ([`LongPass`]), µs.
 pub const LONG_PASS_US: u64 = 10_000;

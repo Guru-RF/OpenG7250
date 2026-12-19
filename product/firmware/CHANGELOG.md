@@ -75,6 +75,15 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- The tick is three stretches with a check of 1027 and 1029 between them (0054):
+  - `P2::tick`, the session part: the session tick, the record part, the notices.
+  - `P2::tick_key`: the keyed timeout, the TX time, the relays.
+  - `P2::tick_limits`: the DUC's take, the silence check, the limits and sensors, the underrun,
+    the TX state, the stream status and the keyed pause's drain, in emu ek26's order.
+  The last two run after the tick's sends, each with its own step maximum on the load line
+  (`step_tickkey_us`, `step_ticklim_us`). Before, the tick was one stretch of up to 1983 us, which
+  held 1027 over the 2 ms bound with no DUC stream (emu's prove run on 3e99a61f: `hp_gap_max_us`
+  2115 before the key, 3333 in F3 at 192).
 - The keyed pause (`STREAM_STATUS` DDC0 reason 15; 0142 item 1) stops the DRDY reader at its
   first pass and starts it again at the first pass after it. The skip at the unkey counts the
   samples discarded and the samples of the time the reader was off, at the rate, at least one

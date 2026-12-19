@@ -1237,9 +1237,29 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
     // after its session tick; the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty).
     // The tick runs it only for the keyed pause's drain, which sends nothing (cap 0; 0142), after
     // the session tick.
-    assert_eq!(body.matches("self.ddc0_pass(").count(), 1, "the pause's drain only");
-    let drain = body.find("if self.ddc0.paused() || g7250_radio::ddc::keyed_pause(self.regs.stream_status as u8) {\n            self.ddc0_pass(chip, 0);\n        }").expect("the keyed pause's drain, cap 0, started from the status");
-    assert!(drain > session_tick);
+    // Since proposal item 3 on emu's prove run on 3e99a61f, the drain is in P2::tick_limits, the
+    // tick's DUC and limits part; it and P2::tick_key, the key path part, run only after a p2.tick
+    // of the same pass, each a stretch of its own with a check after it.
+    assert_eq!(body.matches("self.ddc0_pass(").count(), 0, "no DDC0 pass in the session part");
+    let _ = session_tick;
+    let lim = fn_body(&code, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
+    assert_eq!(lim.matches("self.ddc0_pass(").count(), 1, "the pause's drain only");
+    assert!(lim.contains("ifself.ddc0.paused()||g7250_radio::ddc::keyed_pause(self.regs.stream_statusasu8){self.ddc0_pass(chip,0);}"), "the keyed pause's drain, cap 0, started from the status");
+    for (part, idx) in [("p2.tick_key(", "g7250_radio::mgmt::STEP_TICK_KEY"), ("p2.tick_limits(", "g7250_radio::mgmt::STEP_TICK_LIMITS")] {
+        let mut n = 0;
+        for (i, l) in lines.iter().enumerate() {
+            if l.starts_with(part) {
+                n += 1;
+                let tick = lines[..i].iter().rposition(|l| l.starts_with("p2.tick(")).expect("a p2.tick before it");
+                let sends = lines[..i].iter().rposition(|l| l.starts_with("p2.tick_sends(")).expect("the tick's sends before it");
+                assert!(tick < sends && i - tick <= 24, "net.rs: {part} not after its p2.tick and its sends");
+                assert!(!lines[tick..i].iter().any(|l| *l == "let pass_start = Instant::now();" || l.starts_with("continue")), "in the same pass");
+                assert_eq!(lines[i + 1], format!("step(&mut steps, {idx}, t);"));
+                assert!(lines[i + 2].contains("read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);"), "a check after {part}");
+            }
+        }
+        assert_eq!(n, 2, "{part} after each of the two ticks");
+    }
 }
 
 /// 0132 for the status packet and the register pushes (r1.0 readiness A2): radio's
@@ -2616,7 +2636,7 @@ fn the_duc_takes_its_samples_before_the_silence_check_and_the_limits_of_the_pass
     // fault 10 came at 20.269669: the pass judged "RF while not keyed" on the last non-zero
     // sample before it let the DUC take the refill.
     let p2 = board_code("app/src/p2.rs");
-    let tick = fn_body(&p2, "pubfntick(&mutself,chip:&mutChip,now:u64){");
+    let tick = fn_body(&p2, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
     let take = tick.find("f.consume_into(now,Some(w));").expect("the DUC takes the host's I&Q");
     let silent = tick.find("f.silent_since(now.saturating_sub(1))").expect("the silence check");
     let ended = tick.find("self.key.iq_rf_ended(t);").expect("t_blank from the last non-zero sample");

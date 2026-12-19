@@ -1078,6 +1078,13 @@ impl P2 {
         }
         // The second and third copy of the takeover notice, about 10 ms apart (A2.4 step 1).
         self.notices.due(now, |n| Self::send_notice(chip, n));
+    }
+
+    /// The key path's part of the tick (proposal item 3 on emu's prove run on 3e99a61f: the
+    /// tick, up to 1983 us as one stretch, held 1027 over the 2 ms bound with no DUC stream): the
+    /// keyed timeout and TX time, and the relays. net.rs runs it after the tick's sends, with a
+    /// check of 1027 before and after (0054).
+    pub fn tick_key(&mut self, chip: &mut Chip, now: u64) {
         // Keyed timeout, CWX cap, maximum TX time, hang delay (B10.5, B10.5a, B10.5b, Table A3-2).
         let mut rf = crate::BoardRf;
         let max_tx_ms = self.regs.tx_time_in_force();
@@ -1089,6 +1096,19 @@ impl P2 {
         // edge keyed once settled or refused at the bound); a no-op without relays (this build).
         let kctx = self.key_ctx(&[]);
         changed |= self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
+        if changed {
+            self.sync_tx_state(chip, now);
+            self.update_stream_status(chip);
+        }
+    }
+
+    /// The DUC's and the limits' part of the tick, one stretch, in the order emu ek26 asks: the
+    /// DUC takes its samples, then the silence check and t_blank's start, then the limits and the
+    /// sensors; then the underrun, the TX state and the stream status, and the keyed pause's
+    /// drain. net.rs runs it after [`P2::tick_key`], with a check of 1027 before and after.
+    pub fn tick_limits(&mut self, chip: &mut Chip, now: u64) {
+        let mut rf = crate::BoardRf;
+        let mut changed = false;
         // The DUC takes its samples while keyed; unkeyed, old I&Q ages out (B10.7). The underrun
         // check needs the underrun time of the calibration set (P-TIM-2), none in this build.
         // Before the silence check and the limits below, so that they see the samples the DUC

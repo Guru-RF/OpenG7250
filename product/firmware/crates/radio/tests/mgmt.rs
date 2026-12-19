@@ -1754,8 +1754,9 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.hp_gap_duc_max_us = u64::MAX;
     // Under 1300 bytes of the console's 2048-byte ring (step_ticksnd_us and step_mghandle_us,
     // emu's T-B10-55 run on 1c2f46b2, took it past 1024; step_slot_us and step_catchup_us, emu's
-    // prove55 53 ms busy pass, to 1116; the two 1027 gaps, openg7250's (A), to about 1190, with
-    // every figure at u64::MAX).
+    // prove55 53 ms busy pass, to 1116; the two 1027 gaps, openg7250's (A), to about 1190;
+    // step_tickkey_us and step_ticklim_us, the tick's parts, to about 1263, with every figure at
+    // u64::MAX).
     let line = format!("net: {}", LoadReport(&s.stats));
     assert!(line.len() < 1300, "{}", line.len());
     assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615"));
@@ -3612,8 +3613,8 @@ fn a_busy_pass_goes_on_to_the_management_socket_and_the_load_line_every_10_ms() 
 /// no step covers.
 #[test]
 fn a_long_pass_gives_one_console_line_per_new_maximum_with_its_parts() {
-    use g7250_radio::mgmt::{LongPass, PassKind, LONG_PASS_US, STEPS, STEP_CATCHUP, STEP_SLOT};
-    assert_eq!((LONG_PASS_US, STEPS, STEP_SLOT, STEP_CATCHUP), (10_000, 15, 13, 14));
+    use g7250_radio::mgmt::{LongPass, PassKind, LONG_PASS_US, STEPS, STEP_CATCHUP, STEP_SLOT, STEP_TICK_KEY, STEP_TICK_LIMITS};
+    assert_eq!((LONG_PASS_US, STEPS, STEP_SLOT, STEP_CATCHUP, STEP_TICK_KEY, STEP_TICK_LIMITS), (10_000, 17, 13, 14, 15, 16));
     let mut l = LongPass::new();
     // 10 ms is not over the threshold: no line.
     l.begin();

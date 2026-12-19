@@ -366,11 +366,14 @@ struct Board {
     /// The DRDY service's share of the CPU, %: CPU steps take 100 / (100 - share) times as long,
     /// SPI transfers (DMA) do not (emu's prove run on 3e99a61f: about 47 % at 192 kS/s).
     drdy_pct: u64,
+    /// The tick in this many parts, a check of 1027 between two (P2::tick, tick_key,
+    /// tick_limits; proposal item 3 on emu's prove run on 3e99a61f); 1: one stretch.
+    tick_parts: u64,
 }
 
 impl Board {
     fn new(duc: Vec<u64>, hp: Vec<u64>, duc_us: u64, period_us: u64, tick_us: u64, slots: Slots) -> Self {
-        Board { t: 0, duc: Socket::new(duc), hp: Socket::new(hp), duc_us, period_us, tick_us, entry_us: 50, mgmt_us: 0, mgmt_every_us: u64::MAX, mgmt_next: u64::MAX, slots, sent: 0, ring_lost: 0, hp_wait_max: 0, gap_max: 0, last_check: None, pack_us: 0, drdy_pct: 0 }
+        Board { t: 0, duc: Socket::new(duc), hp: Socket::new(hp), duc_us, period_us, tick_us, entry_us: 50, mgmt_us: 0, mgmt_every_us: u64::MAX, mgmt_next: u64::MAX, slots, sent: 0, ring_lost: 0, hp_wait_max: 0, gap_max: 0, last_check: None, pack_us: 0, drdy_pct: 0, tick_parts: 1 }
     }
     fn backlog(&self) -> u64 {
         (self.t / self.period_us).saturating_sub(self.sent + self.ring_lost)
@@ -430,7 +433,12 @@ impl Board {
         }
     }
     fn tick_and_slot(&mut self) {
-        self.cpu(self.tick_us);
+        for k in 0..self.tick_parts {
+            if k > 0 {
+                self.read_1027();
+            }
+            self.cpu(self.tick_us / self.tick_parts);
+        }
         let n = match self.slots {
             Slots::AfterTicks => 1,
             Slots::EveryCheck(n) => n,
@@ -484,6 +492,29 @@ fn with_no_stream_the_drdy_service_s_cpu_share_holds_ddc0_at_192_below_its_rate_
     assert!(run(1240, 47) > 0, "192 kS/s with the service's share falls behind");
     assert_eq!(run(2480, 47), 0, "96 kS/s keeps up");
     assert_eq!(run(1240, 0), 0, "192 kS/s without the share keeps up");
+}
+
+/// Item 3 of the proposal on emu's prove run on 3e99a61f (hp_gap_max_us 2115 before the key with
+/// no stream, 3333 in F3 at 192; the tick up to 1983 us as one stretch): with no stream and 1-packet
+/// slots the tick as one stretch holds 1027 over the 2 ms bound; in its three parts with a check
+/// between (session; key path; DUC and limits) every stretch is within it, and nothing is lost.
+#[test]
+fn the_tick_in_three_parts_with_a_check_between_keeps_1027_within_2_ms_with_no_stream_0054() {
+    let gap = |parts: u64, period: u64| {
+        let mut gap = 0;
+        for ph in (0..1250).step_by(61) {
+            let mut b = Board::new(Vec::new(), every(10_000, 30)(ph), DUC_DISCARD_US, period, run_t_b10_55::TICK_US, Slots::EveryCheck(g7250_radio::ddc::DDC0_PER_SLOT));
+            b.tick_parts = parts;
+            b.run(300_000);
+            assert_eq!((b.ring_lost, b.hp.dropped), (0, 0), "parts {parts} period {period} phase {ph}");
+            gap = gap.max(b.gap_max);
+        }
+        gap
+    };
+    for period in [2480, 1240] {
+        assert!(gap(1, period) > READ_BOUND_US, "one stretch: over 2 ms");
+        assert!(gap(3, period) < READ_BOUND_US, "three parts: within 2 ms ({})", gap(3, period));
+    }
 }
 
 #[test]

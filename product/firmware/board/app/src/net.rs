@@ -224,7 +224,7 @@ fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
     // The tick, a management request and a DUC I&Q datagram also by the second (the load line's
     // tick_us_ps, mgmt_us_ps, duc_iq_us_ps; wakes::Net).
     match i {
-        0 | 11 => crate::wakes::count(crate::wakes::Net::TickUs, us),
+        0 | 11 | g7250_radio::mgmt::STEP_TICK_KEY | g7250_radio::mgmt::STEP_TICK_LIMITS => crate::wakes::count(crate::wakes::Net::TickUs, us),
         5 => crate::wakes::count(crate::wakes::Net::DucIqUs, us),
         8 => crate::wakes::count(crate::wakes::Net::MgmtUs, us),
         _ => {}
@@ -1536,6 +1536,16 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         p2.tick_sends(&mut chip, Instant::now().as_millis());
         step(&mut steps, 11, t);
         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        // The tick's key path part and its DUC and limits part, each a stretch of its own between
+        // two checks (P2::tick_key, P2::tick_limits; 0054).
+        let t = Instant::now();
+        p2.tick_key(&mut chip, Instant::now().as_millis());
+        step(&mut steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
+        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        let t = Instant::now();
+        p2.tick_limits(&mut chip, Instant::now().as_millis());
+        step(&mut steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
+        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
         // A late unasked record: the rest one part at a time, 1027 read between (0059; 0054).
         while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
             read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
@@ -1886,6 +1896,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 let t = Instant::now();
                 p2.tick_sends(&mut chip, Instant::now().as_millis());
                 step(&mut steps, 11, t);
+                handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                // As at the pass's top: the tick's other two parts, each between two checks.
+                let t = Instant::now();
+                p2.tick_key(&mut chip, Instant::now().as_millis());
+                step(&mut steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
+                handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                let t = Instant::now();
+                p2.tick_limits(&mut chip, Instant::now().as_millis());
+                step(&mut steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
                 handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
