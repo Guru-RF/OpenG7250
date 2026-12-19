@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "21d831fe",
-  "sha256_of_inputs": "190c674d57704f2eedba1e4b17b845dddd31412e0076f097d6f1a79b152e3ee3"
+  "commit": "b90fa3f6",
+  "sha256_of_inputs": "48a8dd7961ed9ef74dbf68213f5069578a9d2c487f6c6249ac354350bd67a1de"
  },
  "his": {
   "commit": "069ea0b"
@@ -9045,7 +9045,7 @@
    "id": "T-B10-55",
    "origin": "spec",
    "part": "A-B",
-   "title": "With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; 0142). Each DDC0 rate of the run (48 without the pause on the build that carries `ddc0_keyed_max` 48, 192 for the pause) is set while TX is disarmed, before the arm; the run changes no rate while armed, so reason 16 does not occur here and is judged in T-B6-29 (0144).",
+   "title": "With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; 0142). Each DDC0 rate of the run (48 without the pause on the build that carries `ddc0_keyed_max` 48, 192 for the pause) is set while TX is disarmed, before the arm; the run changes no rate while armed, so reason 16 does not occur here and is judged in T-B6-29 (0144). Second half, at or below the field (0145): with `ddc0_keyed_max` 48 (the combined build's value under test, Annex P) and DDC0 at 48 ksps beside the same DUC stream, the host's I&Q at least 10 ms ahead at the key: DDC0 runs while keyed without a skip, `rx_lost` and `rx_late` unchanged and `STREAM_STATUS` DDC0 running; DUC0 shows no underflow (byte 30 bit [2] clear) and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1, the bounded slot; 0145).",
    "reqs": [
     "B10",
     "B10.7",
@@ -9069,7 +9069,7 @@
    "id": "T-B10-56",
    "origin": "spec",
    "part": "A-B",
-   "title": "Unkeyed, DDC0 at 192 ksps and a continuous DUC stream at 192 ksps (emulator `emu-ddc0`): DDC0 runs without a skip and with `rx_lost` unchanged; DUC packets may be lost, shown only in `gap_1029`; keyed half (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key the reads of port 1029 come first and the keyed interval shows no DUC0 underflow (B10.7 \"DDC0 beside a DUC stream\" item 2; 0142).",
+   "title": "Unkeyed, DDC0 at 192 ksps and a continuous DUC stream at 192 ksps (emulator `emu-ddc0`): DDC0 runs without a skip and with `rx_lost` unchanged; DUC packets may be lost, shown only in `gap_1029`; keyed half (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key the reads of port 1029 come first and the keyed interval shows no DUC0 underflow (B10.7 \"DDC0 beside a DUC stream\" item 2; 0142). In the keyed half, \"the reads of port 1029 come first\" is read as: except the bounded DDC0 slot of item 1, taken only while the DUC FIFO holds at least 5 ms and within the 2 ms read bound of port 1029 (0145).",
    "reqs": [
     "B10",
     "B10.7"
@@ -9108,6 +9108,26 @@
     "needs record tx bit 4 = 0: the emu-ddc0 build or the model locked"
    ],
    "timeout_s": 180
+  },
+  {
+   "id": "T-B10-58",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "Keyed beside the owner's DUC stream at 192 ksps, DDC0 at 48 ksps and `ddc0_keyed_max` 48 (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0), the host sending its I&Q at the nominal rate with less than 5 ms of samples ahead at the key, so that the DUC FIFO stays below 5 ms: no DDC0 slot is taken ahead of port 1029, DUC0 shows no underflow (byte 30 bit [2] clear) and `gap_1029` does not rise while keyed; DDC0 packets lost meanwhile show as sequence skips with byte 30 bit [0] set and in `rx_lost`, never as a planned pause (no reason 15); then, in a second run with the host's I&Q at least 10 ms ahead, DDC0 runs keyed without loss (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; 0145).",
+   "reqs": [
+    "B10",
+    "B10.7",
+    "B11.7"
+   ],
+   "scope": "v1.0",
+   "target": "needs-radio",
+   "also": [
+    "host"
+   ],
+   "needs": [],
+   "pending": [],
+   "tx_part": true,
+   "notes": []
   },
   {
    "id": "T-B11-01",
