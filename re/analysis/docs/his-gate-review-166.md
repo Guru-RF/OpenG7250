@@ -236,3 +236,37 @@ Checks:
 
 Verdict: fw/v2-m4 6e2488be and 2a89969e (code part) **CLEARED**, and F1 is closed. The cleared
 fw/v2-m4 head is now 2a89969e. The image set at 2a89969e follows as an addendum.
+
+## Addendum: image set 2a89969e
+
+One run of build.sh --repro with the three emulator-only images, at 2a89969e (rustc 1.100.1).
+
+- **Sums:** shasum -a 256 -c passes in both the shared images folder and fw-m4's:
+  - 2a89969e-repro: SHA256SUMS 24 of 24;
+  - 2a89969e-emu-keys, -emu-ddc0 and -emu-keys-ddc0: EMU-SHA256SUMS 8 of 8 each.
+
+  The sums files in the two copies are byte for byte the same.
+- **Given hashes:** all 27 hashes in openg7250's message are in the sums files and in the logs
+  (repo g7250-fw-m4, files .work/logs/build-2a89969e-set.log and
+  .work/logs/rgate-image-2a89969e-set.raw).
+- **Per log:**
+  - "no test text" ×18;
+  - "out/ holds exactly what SHA256SUMS lists" ×1;
+  - "is refused as a product image" ×6;
+  - "marked a test image and refused for a first install" ×3;
+  - DONE code 0 in the .raw.
+
+  The only warnings are the known embassy-stm32 max_value deprecation, ×11.
+- **BUILD.txt:**
+  - Every set reads revision 2a89969e9d and rustc 1.100.1.
+  - -repro has build_prf3 none.
+  - -emu-keys has emu_keys_build true and build_prf3 mode1.
+  - -emu-ddc0 has emu_ddc0_build true and build_prf3 none.
+  - -emu-keys-ddc0 has both markers, ddc0_keyed_max 48 and build_prf3 mode1.
+- **Sharing:** the only file the emulator images share with the release set is g7250-boot.elf
+  (2eb4309c…). The same file appears in all four sets.
+
+Images 2a89969e ×4: CLEARED for the count. Images are named by image id only.
+
+Review 166 is complete. Cleared heads: fw/v2-m4 2a89969e (code and images), spec/draft
+c3ffe6ce. Open: nothing.
