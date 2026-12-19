@@ -68,9 +68,32 @@ class Feed(unittest.TestCase):
         for k in range(4):
             f.chunk(clock["now"])
             clock["now"] += 200_000
-        gaps = {b - a for a, b in zip(placed, placed[1:])}
-        later = [b - a for a, b in zip(placed[len(placed) // 4:], placed[len(placed) // 4 + 1:])]
-        self.assertEqual(set(later), {M.IQ_PERIOD_US}, sorted(gaps))
+        # the mean rate 192 ksps: the lateness made up by extra packets (one per 1.25 ms of it)
+        span = placed[-1] - placed[0]
+        self.assertLessEqual(abs(span / (len(placed) - 1) - M.IQ_PERIOD_US), 20, (len(placed), span))
+        self.assertTrue(all(b > a for a, b in zip(placed, placed[1:])), "in order")
+        self.assertGreaterEqual(min(b - a for a, b in zip(placed, placed[1:])), 1_000, "never closer than 1 ms")
+
+    def test_jittery_latency_never_overlaps(self):
+        # the model's full run of 20 Dec (T-B10-55 keyed, gap_1029 +1): a chunk placed early overlapped the last one's
+        # tail; with the smallest recent latency as the lead no chunk lands before the last one's end
+        import random as R
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["net.inject", "hw.observe"]})
+        placed, clock, rng = [], {"now": 1_000_000}, R.Random(7)
+
+        def fix(op, **a):
+            t0 = clock["now"] + rng.randint(1_000, 9_000)
+            ts = [t0 + us for us in a["at_us"]]
+            placed.extend(ts)
+            return {"t_us": ts}
+        ctx.fixture = fix
+        f = M.InjectedFeed(ctx, FakeH(), 0.05)
+        for _ in range(40):
+            f.chunk(clock["now"])
+            clock["now"] += 200_000
+        self.assertTrue(all(b > a for a, b in zip(placed, placed[1:])), "in order: no chunk lands in the last one's tail")
+        span = placed[-1] - placed[0]
+        self.assertLessEqual(abs(span / (len(placed) - 1) - M.IQ_PERIOD_US), 40, "the mean rate kept")
 
     def test_a_placing_failure_is_reported(self):
         ctx, _ = ctx_for(fail_at=2)
