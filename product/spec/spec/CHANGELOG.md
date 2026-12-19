@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-81 new (A3.10 under a DUC stream, emulator keying build): keyed with the owner's DUC I&Q
+  at 192 ksps on port 1029 throughout, the keyed timeout acts within B10.5's tolerance and an SWR
+  `UNKEY` and `REDUCE` of Table A3-2 within 10 ms of the injected sample, each 100 times at a
+  random phase, the latest time judged; no existing row had a DUC stream as the load (T-A3-13 is
+  a flood, T-A3-02 the reference model, T-B10-50 and T-A3-73 no load) (fw-m4's run) (2026-12-20).
 - B2.3 firmware note and B10.7 "DDC0 beside a DUC stream" item 2 (0142): beside a DUC stream, where
   High Priority item 2 holds at 10 ms, each packet is out of port 1027 within 10 ms of its arrival;
   unkeyed, how many DDC0 packets go between two reads of port 1029 (for example two in a row) is
@@ -254,6 +259,13 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0145 accepted by ON8ST on 2026-12-19 (proposal (c), N = 5 ms).
+- 0145 (accepted 2026-12-19): keyed beside a DUC stream at a rate up to `ddc0_keyed_max`, DDC0
+  takes a slot ahead of port 1029 only while the DUC FIFO holds at least 5 ms and within 0141's
+  2 ms read bound, so DDC0 never causes a DUC underflow; a DDC0 loss while it waits is unintended
+  (byte 30 bit [0], `rx_lost`). After the emulator's run on fw 3e99a61f (about 1.74 ms per DUC
+  packet against one every 1.25 ms, the image's to fix) (B10.7 items 1 and 2; T-B10-55 second
+  half, T-B10-56 note, new T-B10-58).
 - 0144 accepted by ON8ST on 2026-12-16 (proposal (a)).
 - 0144 (accepted 2026-12-16): a new DDC0 rate or frequency while armed or keyed takes effect at the
   next A3.6 safe state (the disarm, or an unkey that ends in it), since B6.1 forbids the

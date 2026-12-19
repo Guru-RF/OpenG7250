@@ -8,8 +8,9 @@
   the host-visible editorial changes after 1.1; updated 2026-12-13 for 0135–0138, the DDC0 loss
   note, and what transmit needs besides the stored set, on fw's release-notes check against the
   release build of fw/v2-m1 37c15733, and for the host-visible editorial changes of 2026-12-11 and
-  2026-12-12; updated 2026-12-16 for 0139–0144 and the host-visible editorial changes after 0142).
-- Sources: the spec at spec/draft 16a19412 (header, parts A and B, Annex P, Annex X1); design note
+  2026-12-12; updated 2026-12-16 for 0139–0144 and the host-visible editorial changes after 0142;
+  updated 2026-12-19 for 0145).
+- Sources: the spec at spec/draft 96e2fd4a (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
@@ -86,8 +87,8 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
 - After 1.1, accepted by ON8ST on 2026-12-06: 0122 (b), 0123–0128 (each (a)), listed under "After
   1.1" (not a version). Accepted after them: 0129–0133 (2026-12-09) and 0134 (2026-12-10), each
   (a). Then 0135 (2026-12-11), 0136 and 0137 (2026-12-12) and 0138 (2026-12-13), each (a); 0139
-  (2026-12-13), 0140 (2026-12-14), 0141–0143 (2026-12-15) and 0144 (2026-12-16), each (a). r1.0
-  implements 1.1 with 0122–0144; whether a 1.2 tag holds them before the release is
+  (2026-12-13), 0140 (2026-12-14), 0141–0143 (2026-12-15) and 0144 (2026-12-16), each (a), and 0145 (2026-12-19, (c)). r1.0
+  implements 1.1 with 0122–0145; whether a 1.2 tag holds them before the release is
   ON8ST's.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
@@ -111,7 +112,7 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
     loss (0141); DDC0 and DUC I&Q on one network bus: DDC0's pause while keyed above the new record
     field `ddc0_keyed_max`, capability record version 1.2, and High Priority at 10 ms beside a DUC
     stream (0142); when a DUC stream has ended (0143); a DDC0 set-up that waits for the safe state
-    while armed or keyed (0144);
+    while armed or keyed (0144); DDC0 keyed beside a DUC stream only in the DUC's slack (0145);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
   - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
     at most once per 60 s);
@@ -155,7 +156,9 @@ decided, before the first key (0093).
   possible and is not an error.
 - While keyed beside a DUC I&Q stream, DDC0 pauses at every rate until record `ddc0_keyed_max`
   is set: 0 in every build until an emulator run shows DDC0 at 48 ksps beside a keyed DUC stream
-  without loss, then 48 (B4.8, B10.7; 0142).
+  without loss, and the DUC without underflow, then 48 (B4.8, B10.7; 0142, 0145). On the emulator
+  the image does not yet keep up with a keyed DUC stream at 192 ksps (about 1.74 ms per packet
+  against 1.25 ms; 0145), so DDC0 does not run keyed there yet.
 
 ### 4.2 What the tests have not shown
 
@@ -253,6 +256,10 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   "beside a DUC stream" meaning while the owner's I&Q feeds the DUC (not with the radio's own CW
   or the tune carrier). Keyed, DDC0 above record `ddc0_keyed_max` pauses: its sequence numbers
   skip without byte 30 bit [0], no counter rises, and `STREAM_STATUS` shows DDC0 reason 15.
+  At or below it, DDC0 uses only the DUC's slack: the radio gives it a slot ahead of the DUC
+  stream only while its DUC FIFO holds at least 5 ms, so reception never causes a DUC underflow.
+  Send your I&Q well ahead (10 ms or more) to keep DDC0 running keyed; with less, DDC0 may lose
+  packets, shown as sequence skips with byte 30 bit [0] and in `rx_lost` (B10.7 item 1; 0145).
   Unkeyed, DDC0 has the bus first and DUC packets may be lost, shown only in `gap_1029`; I&Q sent
   with or shortly before the PTT edge may lose its first samples. While DUC I&Q is discarded anyway
   (`tx` bit 4 = 0) the radio may leave port 1029 unread.
@@ -330,7 +337,7 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0144 after it, or a later tag
+- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0145 after it, or a later tag
   (ON8ST).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.
