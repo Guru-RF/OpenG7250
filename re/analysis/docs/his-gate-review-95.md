@@ -17,7 +17,7 @@ On origin:
 ## The image 444bdd92-emu-keys
 
 - Build log: g7250-fw-m3 .work/logs/rgate-lit-img444bdd92.log.
-- Image folder: /Users/Shared/work/og7250/g7250-fw/.work/images/444bdd92-emu-keys.
+- Image: 444bdd92-emu-keys, in the shared images folder.
 - BUILD.txt: emu_keys_build true, build_prf3 mode1, revision 444bdd92e5, repro yes.
 - `shasum -a 256 -c EMU-SHA256SUMS` passes all 8 entries, and every hash appears in the log.
 - The log has 17 "no test text" lines, one "out/ holds exactly what SHA256SUMS lists", and ends
