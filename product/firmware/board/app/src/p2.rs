@@ -1145,10 +1145,13 @@ impl P2 {
         // DDC0 reason 15 comes and goes with the key and the mode (0142), reason 16 with the arm
         // and the key while a new set-up waits (0144): pushed on change.
         self.update_stream_status(chip);
-        // The keyed pause (0142): the ring drained at every tick, its samples counted into the
-        // skip at the unkey; no packet, so nothing over the network bus and no read bound
-        // touched (the slot may not come for a while beside a keyed DUC stream).
-        if self.ddc0.paused() {
+        // The keyed pause (0142): started, and the reader stopped, from the tick as soon as the
+        // status says reason 15, ended at the first DDC0 pass without it; no packet, so nothing
+        // over the network bus and no read bound touched. The slot may never come beside a keyed
+        // DUC stream (only after a check that found 1029 empty): emu's prove run on 3e99a61f
+        // showed the pause never started in Ddc0, the ring full of samples from the key went out
+        // as 8 packets after the unkey, and the rest as a loss of 1790 numbers.
+        if self.ddc0.paused() || g7250_radio::ddc::keyed_pause(self.regs.stream_status as u8) {
             self.ddc0_pass(chip, 0);
         }
     }
@@ -1307,7 +1310,7 @@ impl P2 {
         let status = self.stream_status() as u8;
         let want = g7250_radio::ddc::want(status, self.session.ddc, self.session.ddc0_word);
         // Reason 15: the keyed pause beside a DUC stream (0142; ddc::Ddc0::set_keyed_pause).
-        self.ddc0.set_keyed_pause(g7250_radio::ddc::keyed_pause(status));
+        self.ddc0.set_keyed_pause(g7250_radio::ddc::keyed_pause(status), embassy_time::Instant::now().as_micros());
         let rf_safe = self.rf_safe();
         let owner = self.session.owner();
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };

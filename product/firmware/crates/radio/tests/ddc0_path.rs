@@ -66,6 +66,9 @@ struct Radio {
     /// Keyed beside a DUC stream, and record ddc0_keyed_max (0142; p2.rs stream_status).
     keyed_beside_duc: bool,
     keyed_max_ksps: u32,
+    /// DRDYs since the start, with the reader on or off (the FPGA's clock): the time of
+    /// [`Radio::us`], for the keyed pause's count by time.
+    drdys: u64,
 }
 
 fn s24(b: &[u8]) -> i32 {
@@ -90,6 +93,7 @@ impl Radio {
             built: true,
             keyed_beside_duc: false,
             keyed_max_ksps: 0,
+            drdys: 0,
         }
     }
 
@@ -130,7 +134,7 @@ impl Radio {
     fn tick(&mut self) {
         let status = self.status();
         let want = ddc::want(status, self.s.ddc, self.s.ddc0_word);
-        self.d.set_keyed_pause(ddc::keyed_pause(status));
+        self.d.set_keyed_pause(ddc::keyed_pause(status), self.us());
         let owner = self.s.owner();
         let (out, ok) = (&mut self.out, self.send_ok);
         let lost = unsafe {
@@ -150,8 +154,14 @@ impl Radio {
     }
 
     /// `n` DRDYs: while the reader is on, each pushes its samples (k, -k - 1), k counting on.
+    /// The time, µs, at DRDYs 48 000 a second (ddc::DRDY_HZ).
+    fn us(&self) -> u64 {
+        self.drdys * 1_000_000 / ddc::DRDY_HZ as u64
+    }
+
     fn drdy(&mut self, n: usize) {
         for _ in 0..n {
+            self.drdys += 1;
             if self.fake.per_drdy == 0 {
                 continue;
             }
@@ -1064,40 +1074,79 @@ fn rx_lost_is_never_more_than_the_numbers_missing_from_the_stream_t_b11_18() {
 
 #[test]
 fn keyed_beside_a_duc_stream_ddc0_pauses_with_reason_15_and_skips_exactly_the_packets_not_sent_t_b10_55() {
-    // 0142 item 1 (T-B10-55): ddc0_keyed_max 0, DDC0 at 192 kS/s, keyed beside a DUC stream.
+    // 0142 item 1 (T-B10-55): ddc0_keyed_max 0, DDC0 at 192 kS/s, keyed beside a DUC stream. The
+    // pause's first pass stops the DRDY reader (its service takes no CPU from the keyed DUC I&Q;
+    // emu's prove run on 3e99a61f), and the unkey skips once by the samples discarded and the
+    // samples of the time the reader was off, at the rate.
     let mut r = streaming();
     r.stream(2);
     let out = r.take_out();
     let last = out.last().expect("packets before the key");
     let (last_seq, last_first) = (last.seq, last.first);
     let lost_before = r.d.rx_lost();
+    r.drdy(10);
     r.keyed_beside_duc = true;
     assert_eq!(r.status(), stream::KEYED_PAUSE, "STREAM_STATUS DDC0 reason 15 while keyed");
-    // The keyed interval: 30 passes of 16 DRDYs; the reader runs on, nothing goes out.
+    // Read but not sent when the pause starts: the packer's and the ring's samples.
+    let read = (r.fake.next - (last_first + SAMPLES as i32)) as usize;
+    let t0 = r.us();
+    r.tick();
+    assert!(!r.fake.reader_on(), "the pause's first pass stops the reader");
+    assert!(r.ring.is_empty());
     for _ in 0..30 {
         r.drdy(16);
         r.tick();
-        assert!(r.fake.reader_on(), "the reader runs on through the pause");
-        assert!(r.ring.is_empty(), "each pass drains the ring");
+        assert!(!r.fake.reader_on(), "off through the pause");
+        assert!(r.ring.is_empty(), "nothing read while off");
     }
     assert!(r.take_out().is_empty(), "no DDC0 packet while paused");
-    // The unkey: DDC0 resumes at its rate.
+    // The unkey: the reader starts again at the next pass, DDC0 resumes at its rate.
     r.keyed_beside_duc = false;
     assert_eq!(r.status(), stream::RUNNING);
+    r.drdy(16);
+    let off = ((r.us() - t0) * 192 / 1000) as usize;
+    r.tick();
+    assert!(r.fake.reader_on(), "on again after the pause");
     r.stream(2);
     let out = r.take_out();
     let next = &out[0];
-    // Every sample between the last packet before the key and the first after it was discarded
-    // in the pause: the number skips by the packets they would have filled, at least one.
-    let skipped = (next.first - (last_first + SAMPLES as i32)) as usize;
-    assert!(skipped > 0);
-    assert_eq!(next.seq, last_seq + 1 + skipped.div_ceil(SAMPLES).max(1) as u32, "the numbers skip by the packets not sent");
+    assert_eq!(next.seq, last_seq + 1 + (read + off).div_ceil(SAMPLES).max(1) as u32, "the numbers skip once, by the samples read and the time off");
     for (k, o) in out.iter().enumerate() {
         assert_eq!(o.seq, next.seq + k as u32, "consecutive after the pause");
         assert_eq!(o.first, next.first + (k * SAMPLES) as i32, "contiguous after the pause");
     }
     assert!(!r.lost, "a planned pause: no byte 30 bit [0]");
     assert_eq!(r.d.rx_lost(), lost_before, "and no rx_lost");
+}
+
+/// emu's prove run on 3e99a61f (T-B10-55 at 192, keyed 19.88 to 22.13 s): keyed beside a DUC
+/// stream the slot runs only after a check that found 1029 empty, which never came, so the pause
+/// never started in Ddc0; the ring filled with samples from the key and went out as 8 packets
+/// with the old numbers after the unkey, the rest as a loss of 1790 numbers. The board's tick now
+/// starts the pause from the status (P2::tick: `keyed_pause(status)`), so a pause with no slot at
+/// all stops the reader at once; here a tick with no slot is a pass of the tick's drain alone.
+#[test]
+fn the_keyed_pause_starts_at_the_first_tick_with_no_slot_and_no_old_sample_goes_out_after_it() {
+    let mut r = streaming();
+    r.stream(2);
+    let last = r.take_out().last().map(|o| (o.seq, o.first)).expect("packets");
+    r.keyed_beside_duc = true;
+    r.tick();
+    assert!(!r.fake.reader_on());
+    // A long keyed interval with no slot: nothing is read, nothing overflows.
+    for _ in 0..200 {
+        r.drdy(16);
+    }
+    assert!(r.ring.is_empty() && !r.lost);
+    r.keyed_beside_duc = false;
+    r.drdy(1);
+    let at = r.fake.next;
+    r.tick();
+    r.stream(2);
+    let out = r.take_out();
+    assert!(out[0].seq > last.0 + 1, "the skip comes first");
+    assert_eq!(out[0].first, at, "the first packet after the pause starts where the reader started again: no sample from before it");
+    assert!(!r.lost);
 }
 
 #[test]
@@ -1115,18 +1164,22 @@ fn at_or_below_ddc0_keyed_max_ddc0_runs_on_while_keyed_beside_a_duc_stream_0142(
 }
 
 #[test]
-fn a_ring_overflow_during_the_keyed_pause_is_still_a_loss_0142() {
-    // The reader runs on in the pause, so an overflow there is no planned discard (B11.7).
+fn a_ring_overflow_before_the_keyed_pause_s_first_pass_is_still_a_loss_0142() {
+    // The reader runs until the pause's first pass stops it, so an overflow before that pass is
+    // no planned discard (B11.7); after it nothing is read, so none can follow.
     let mut r = streaming();
     r.stream(1);
     r.tick();
     let lost_before = r.d.rx_lost();
     r.keyed_beside_duc = true;
-    r.tick();
     r.drdy(74); // 64 DRDYs fit the 256-sample ring at 4 per DRDY: 10 dropped
     r.tick();
     assert!(r.lost, "byte 30 bit [0]");
     assert_eq!(r.d.rx_lost(), lost_before + 1, "rx_lost, one packet's worth");
+    assert!(!r.fake.reader_on());
+    r.drdy(200);
+    r.tick();
+    assert_eq!(r.d.rx_lost(), lost_before + 1, "nothing more while paused");
 }
 
 /// 0144 (emu's T-B10-55 run on 1c2f46b2, the 48 kS/s session: a rate change while armed stopped

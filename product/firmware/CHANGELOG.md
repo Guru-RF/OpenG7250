@@ -75,6 +75,14 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- The keyed pause (`STREAM_STATUS` DDC0 reason 15; 0142 item 1) stops the DRDY reader at its
+  first pass and starts it again at the first pass after it. The skip at the unkey counts the
+  samples discarded and the samples of the time the reader was off, at the rate, at least one
+  packet, with no byte 30 bit [0] and no `rx_lost` (B11.7). The tick starts the pause from the status. Before,
+  only a DDC0 pass could start it, and keyed beside a DUC stream none came (emu's prove run on
+  3e99a61f, T-B10-55 at 192): the reader ran on through the key and took about 47 % of the CPU,
+  and the ring overflowed. After the unkey, 8 packets of samples from the key went out with the
+  old numbers, then a loss of 1790 numbers (`rx_lost` +1820, byte 30 bit [0] in 11 status packets).
 - The DDC0 slot's time (`step_slot_us`, the long-pass line's `slot`) now ends with its last
   packet's SPI DMA (`chip.complete()` in `P2::ddc0_slot`). Before, the wait for that DMA fell into
   the 1027 check after the slot and showed as untimed `other`, about 0.8 ms a packet (emu's prove

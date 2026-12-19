@@ -354,6 +354,13 @@ pub struct Ddc0 {
     /// The keyed pause is under way: the partial packet and every sample since its start are in
     /// `discarded`, and the first pass after it skips their packets ([`Ddc0::pause_ended`]).
     paused: bool,
+    /// When the keyed pause stopped the DRDY reader, µs ([`Ddc0::set_keyed_pause`]'s time): the
+    /// samples the FPGA gave while it was off count into the pause's skip by time at the rate
+    /// (proposal item 2 on emu's prove run on 3e99a61f: the reader ran on through the pause and
+    /// took about 47 % of the CPU from the keyed DUC I&Q).
+    pause_stop_us: Option<u64>,
+    /// The time [`Ddc0::set_keyed_pause`] was last given, µs.
+    now_us: u64,
     /// A set-up was held back for the safe state ([`Ddc0::step`] Idle with a set-up) and its
     /// frame is not written yet: reason 16 holds until the write, also on the pass that finds
     /// the safe state (0144 item 3; [`Ddc0::waits_for_safe_state`]).
@@ -368,7 +375,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0, sends_seen: 0, ended_at_sends: None, pause_wanted: false, paused: false, held: false }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0, sends_seen: 0, ended_at_sends: None, pause_wanted: false, paused: false, held: false, pause_stop_us: None, now_us: 0 }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -383,6 +390,7 @@ impl Ddc0 {
             self.packer.reset();
             self.fresh = true;
             self.paused = false;
+            self.pause_stop_us = None;
             self.held = false;
             return Step::Idle;
         };
@@ -420,6 +428,7 @@ impl Ddc0 {
         self.discarded = 0;
         // A pause's samples were counted into this skip (or a fresh frame skips none).
         self.paused = false;
+        self.pause_stop_us = None;
         self.written = Some(w);
         self.fresh = false;
         self.held = false;
@@ -519,15 +528,17 @@ impl Ddc0 {
     }
 
     /// The keyed pause beside a DUC stream for the next pass (`STREAM_STATUS` DDC0 reason 15,
-    /// [`keyed_pause`]; B10.7 "DDC0 beside a DUC stream" item 1; 0142). While it holds, the
-    /// reader runs on and each pass discards what the ring holds, with the partial packet, into
-    /// the count of the pause: no packet goes out, and nothing is read over the network bus.
-    /// The first pass without it skips the sequence number by the packets those samples would
-    /// have filled, at least one, as a planned discard of the key and unkey sequence: no byte 30
-    /// bit [0], neither rx_lost nor rx_late (B11.7, Table M-6). A ring overflow while the reader
-    /// runs stays a loss, as at every clear.
-    pub fn set_keyed_pause(&mut self, on: bool) {
+    /// [`keyed_pause`]; B10.7 "DDC0 beside a DUC stream" item 1; 0142), with the time now, µs.
+    /// Its first pass stops the DRDY reader and discards what the ring holds, with the partial
+    /// packet, into the count of the pause: no packet goes out, nothing is read over the network
+    /// bus, and the reader's service takes no CPU. The first pass without it restarts the reader
+    /// and skips the sequence number by the packets those samples and the samples of the time
+    /// the reader was off would have filled, at least one, as a planned discard of the key and
+    /// unkey sequence: no byte 30 bit [0], neither rx_lost nor rx_late (B11.7, Table M-6). A ring
+    /// overflow before the reader stopped stays a loss, as at every clear.
+    pub fn set_keyed_pause(&mut self, on: bool, now_us: u64) {
         self.pause_wanted = on;
+        self.now_us = now_us;
     }
 
     /// Whether the keyed pause is under way (p2.rs drains the ring at every tick then).
@@ -539,7 +550,13 @@ impl Ddc0 {
     /// skip their packets, at least one (as [`Ddc0::reader_was_off`] for a pause that kept the
     /// frame; B11.7, 0142).
     fn pause_ended(&mut self) {
-        let n = self.packer.n + self.discarded;
+        // The samples of the time the reader was off for the pause, at the rate of the frame in
+        // force (none read, none in `discarded`).
+        let off = match (self.pause_stop_us.take(), self.written) {
+            (Some(t0), Some(w)) => (self.now_us.saturating_sub(t0) * u64::from(w.ksps) / 1000) as usize,
+            _ => 0,
+        };
+        let n = self.packer.n + self.discarded + off;
         self.seq = self.seq.wrapping_add(n.div_ceil(SAMPLES).max(1) as u32);
         self.packer.reset();
         self.discarded = 0;
@@ -707,6 +724,30 @@ impl Ddc0 {
             Step::Stream => {
                 // The frame in force is the set-up wanted, but the reader may be off: after a
                 // stop, a standby or a refusal DDC0 resumes without a new frame (B5.4; T-B5-17).
+                if self.pause_wanted {
+                    // The keyed pause (0142): the DRDY reader stops at its first pass, so its
+                    // service takes no CPU from the keyed DUC I&Q and the ring cannot overflow in
+                    // it; what the ring held, and an overflow absorbed as a loss, go to the pause's
+                    // count, the time it is off is counted at its end ([`Ddc0::pause_ended`]).
+                    if board.reader_on() {
+                        board.reader_stop();
+                    }
+                    if self.pause_stop_us.is_none() {
+                        self.pause_stop_us = Some(self.now_us);
+                    }
+                    // SAFETY: the caller is the only consumer.
+                    let (waiting, absorbed) = unsafe { ring.clear_counted() };
+                    self.frame_cleared(waiting + absorbed);
+                    self.absorbed_loss(absorbed);
+                    self.paused = true;
+                    let dropped = ring.dropped();
+                    if dropped != self.dropped_seen {
+                        self.dropped_seen = dropped;
+                        lost = true;
+                    }
+                    self.overrun |= lost;
+                    return lost;
+                }
                 if !board.reader_on()
                     && let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps))
                 {
@@ -726,24 +767,14 @@ impl Ddc0 {
                     // discard is the pause with the reader stopped: the skip of at least one
                     // number below, without bit [0] (B11.7, spec b7d6d47; 7421728).
                     self.absorbed_loss(absorbed);
-                    self.reader_was_off(fresh);
-                    board.reader_start(samples_per_drdy(i));
-                }
-                if self.pause_wanted {
-                    // The keyed pause (0142): the ring's samples, and a ring overflow absorbed as
-                    // a loss, go to the pause's count; nothing is packed or sent.
-                    // SAFETY: as above.
-                    let (waiting, absorbed) = unsafe { ring.clear_counted() };
-                    self.frame_cleared(waiting + absorbed);
-                    self.absorbed_loss(absorbed);
-                    self.paused = true;
-                    let dropped = ring.dropped();
-                    if dropped != self.dropped_seen {
-                        self.dropped_seen = dropped;
-                        lost = true;
+                    // The pause's end skips once, its off time included; any other stop of the
+                    // reader skips as before.
+                    if self.paused {
+                        self.pause_ended();
+                    } else {
+                        self.reader_was_off(fresh);
                     }
-                    self.overrun |= lost;
-                    return lost;
+                    board.reader_start(samples_per_drdy(i));
                 }
                 if self.paused {
                     self.pause_ended();
