@@ -85,7 +85,7 @@ class FakeWatch:
 
     def __init__(self, rate, paused, lost=None, every=1, stop_at=None):
         self.p, self.paused, self.lost, self.every, self.stop_at = Z.period_s(rate), paused, lost, every, stop_at
-        self.t, self.next, self.seq, self.n, self.keyed = 0.0, 0.0, 100, 0, False
+        self.t, self.next, self.seq, self.n, self.is_keyed = 0.0, 0.0, 100, 0, False
         self.ddc0, self.status, self.start, self.st_next = [], [], None, 0.0
         self.probes = []
 
@@ -95,7 +95,7 @@ class FakeWatch:
         end = self.t + seconds
         while self.next <= end:
             t = self.next
-            if not (self.keyed and self.paused) and not (self.lost and self.lost[0] <= t < self.lost[1]) \
+            if not (self.is_keyed and self.paused) and not (self.lost and self.lost[0] <= t < self.lost[1]) \
                     and not (self.stop_at is not None and t >= self.stop_at):
                 if self.n % self.every == 0:
                     self.ddc0.append((t, self.seq))
@@ -111,7 +111,10 @@ class FakeWatch:
         return self.t
 
     def reason(self):
-        return Z.REASON_PAUSE if self.keyed and self.paused else 0
+        return Z.REASON_PAUSE if self.is_keyed and self.paused else 0
+
+    def keyed(self, wait_s=1.0):
+        return self.is_keyed
 
 
 class KeyedCase(unittest.TestCase):
@@ -131,7 +134,7 @@ class KeyedCase(unittest.TestCase):
         h.__enter__.return_value = h
 
         def key(o, h_, on):
-            w.keyed = on
+            w.is_keyed = on
         thirds = []
         with mock.patch.object(Z, "Host", lambda net: h), mock.patch.object(Z, "owner", lambda *a, **k: mock.MagicMock()), \
                 mock.patch.object(Z, "Watch", lambda c_, h_, **k: w), mock.patch.object(Z, "RadioKeepalive", lambda c_, h_: ka), \
@@ -574,3 +577,33 @@ class WatchReason(unittest.TestCase):
         self.assertEqual(r, 15)
         self.assertEqual([s for _, s in w.ddc0], [7], "the DDC0 packet kept")
         h.keepalive.assert_called_once()
+
+
+class WatchKeyed(unittest.TestCase):
+    def test_reads_tx_state_through_the_watch(self):
+        c = ctx()
+        w = Z.Watch(c, mock.MagicMock())
+        vals = iter([0, 0, 1])
+        t = [0.0]
+        w.now = lambda: t[0]
+        w.read = lambda a: next(vals)
+        w.run = lambda s: t.__setitem__(0, t[0] + s)
+        self.assertTrue(w.keyed(0.5))
+
+    def test_gives_up_after_the_wait(self):
+        c = ctx()
+        w = Z.Watch(c, mock.MagicMock())
+        t = [0.0]
+        w.now = lambda: t[0]
+        w.read = lambda a: 0
+        w.run = lambda s: t.__setitem__(0, t[0] + s)
+        self.assertFalse(w.keyed(0.1))
+
+
+class GapFeedShift(unittest.TestCase):
+    def test_a_gap_shifts_the_host_paced_schedule(self):
+        h = mock.MagicMock()
+        f = Z.GapFeed(ctx(), h, 0.05)
+        f.gap(38_000)
+        f.gap(2_000)
+        self.assertAlmostEqual(f.shift_s, 0.040)
