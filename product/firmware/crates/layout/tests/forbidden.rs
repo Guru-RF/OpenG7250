@@ -729,11 +729,21 @@ fn p2_cnc_ends_the_session_on_a_down_link_before_the_packet_acts_b5_8() {
     // Bounded at cnc's closing brace (fw-m2's N1): a call moved into a later function fails.
     let body = fn_body(&p2, "pubfncnc(&mutself,chip:&mutChip,from:Addr,kind:CnC,p:&[u8],now:u64)");
     let short = body.find("ifself.session.discard_short(kind,p){return;}").expect("the short-packet discard");
-    let end = body.find("if!self.link_ok&&letSome(e)=self.session.end_on_link_down(){self.events(chip,&[e],now);}").expect("the end on a down link");
+    let end = body.find("self.end_if_link_down(chip,now);").expect("the end on a down link");
     let hp = body.find("hp_before_session(").expect("the High Priority order filter");
     let on_cnc = body.find("self.session.on_cnc(").expect("the session layer");
     assert!(short < end && end < hp && hp < on_cnc, "discard, end on a down link, then the filter and the session layer");
-    assert_eq!(p2.matches("end_on_link_down(").count(), 1, "one caller");
+    assert_eq!(fn_body(&p2, "fnend_if_link_down(&mutself,chip:&mutChip,now:u64){"), "{if!self.link_ok&&letSome(e)=self.session.end_on_link_down(){self.events(chip,&[e],now);}}");
+    assert_eq!(p2.matches("end_on_link_down(").count(), 1, "one caller, end_if_link_down");
+    // Gate review 166 F1 on 6e2488be (0132): the safety tick (tick_key, then tick_limits) runs from
+    // any check, before the pass's p2.tick after a CH394 reset; tick_key ends a running session on
+    // the down link before anything of it or of tick_limits sends.
+    let key = fn_body(&p2, "pubfntick_key(&mutself,chip:&mutChip,now:u64){");
+    assert!(key.starts_with("{self.end_if_link_down(chip,now);"), "tick_key starts with the end on a down link: {key}");
+    assert_eq!(p2.matches("self.end_if_link_down(chip,now);").count(), 2, "cnc and tick_key");
+    // tick_limits runs only after tick_key, at the pass's sites and in read_hp_drained.
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("p2.tick_limits(").count(), net.matches("p2.tick_key(").count());
 }
 
 /// The board-only rows of the re-audit (.work's reaudit-built-untested, 7-8 Dec) that are order or

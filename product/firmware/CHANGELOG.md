@@ -80,6 +80,10 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   of samples (`ddc::KEYED_SLOT_DUC_MARGIN_MS`, `P2::keyed_slot_ok`; B10.7 item 1, spec 0145 (c),
   96e2fd4a; T-B10-58); otherwise 1029 comes first and DDC0 waits, a loss meanwhile being an
   unintended one (byte 30 bit [0], `rx_lost`), not reason 15.
+- The safety tick ends a running session on a down link before it sends anything
+  (`P2::end_if_link_down` at the start of `P2::tick_key`, as `P2::cnc` already did; 0132; gate
+  review 166 F1): after a CH394 reset it could run before the pass's tick and push the changed
+  `STREAM_STATUS` to the owner of the ended link.
 - The safety tick runs from any check of 1027 once 2.5 ms have passed since it last ran
   (`session::SAFETY_TICK_DUE_US`), besides the pass's own tick sites: `P2::tick_key` (the keyed
   timeout, the TX time, the hang delay, the relays), then `P2::tick_limits` (the DUC take, the

@@ -941,10 +941,7 @@ impl P2 {
         // session, before the High Priority order filter or anything else acts on it (fw-m4 on
         // 73a5ed6f: after a CH394 reset the first pass read the owner's packet before its tick,
         // with the session still running). Session::on_cnc ends it too, for its own callers.
-        if !self.link_ok
-            && let Some(e) = self.session.end_on_link_down() {
-                self.events(chip, &[e], now);
-            }
+        self.end_if_link_down(chip, now);
         let first_general = kind == CnC::General && self.session.owner() == Some(from);
         // The owner's High Priority packet while its session runs, before the session layer
         // (session::hp_before_session; B11.6a, B5.6; 0108 (a)): a stop goes through the order
@@ -1092,6 +1089,10 @@ impl P2 {
     /// keyed timeout and TX time, and the relays. net.rs runs it after the tick's sends, with a
     /// check of 1027 before and after (0054).
     pub fn tick_key(&mut self, chip: &mut Chip, now: u64) {
+        // 0132 (gate review 166 F1 on 6e2488be): the safety tick runs from any check, so after a
+        // CH394 reset it can come before the pass's p2.tick; a running session on the down link
+        // ends here first, before tick_key's or tick_limits' TX state and stream status pushes.
+        self.end_if_link_down(chip, now);
         // Keyed timeout, CWX cap, maximum TX time, hang delay (B10.5, B10.5a, B10.5b, Table A3-2).
         let mut rf = crate::BoardRf;
         let max_tx_ms = self.regs.tx_time_in_force();
@@ -1106,6 +1107,18 @@ impl P2 {
         if changed {
             self.sync_tx_state(chip, now);
             self.update_stream_status(chip);
+        }
+    }
+
+    /// B5.8, 0132: a running session ends on a link that is down (or below 100 Mbit/s) before
+    /// anything else acts or sends (fw-m4 on 73a5ed6f: after a CH394 reset the first pass read the
+    /// owner's packet before its tick; gate review 166 F1: the safety tick could push before it).
+    /// The first statement of P2::cnc after its short-packet discard, and of P2::tick_key.
+    fn end_if_link_down(&mut self, chip: &mut Chip, now: u64) {
+        if !self.link_ok
+            && let Some(e) = self.session.end_on_link_down()
+        {
+            self.events(chip, &[e], now);
         }
     }
 

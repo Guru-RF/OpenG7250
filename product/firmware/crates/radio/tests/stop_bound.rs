@@ -134,6 +134,32 @@ impl Radio {
         }
     }
 
+    /// p2.rs's safety tick from a check (net.rs read_hp_drained: P2::tick_key, then
+    /// P2::tick_limits, once due): tick_key first ends a running session on a down link
+    /// (P2::end_if_link_down; gate review 166 F1 on 6e2488be), then tick_limits'
+    /// update_stream_status pushes STREAM_STATUS to the register destination when it changed (the
+    /// link is one of its inputs). `guard` false restates 6e2488be, without the end. Returns
+    /// whether the session ended here (the board's events then unkey and drop the arm:
+    /// regmap::end_session).
+    fn safety_tick(&mut self, now: u64, guard: bool) -> bool {
+        let mut ended = false;
+        if guard
+            && !self.link_ok
+            && let Some(e) = self.s.end_on_link_down()
+        {
+            self.events(&[e], now);
+            ended = true;
+        }
+        let v = if self.link_ok { self.stream_status } else { 0x0808_0808 };
+        if let Some(dest) = self.s.register_destination()
+            && !self.pushed.due(&[(addr::STREAM_STATUS, v)]).is_empty()
+        {
+            self.send(Kind::Push, dest, now);
+            self.pushed.note(&[(addr::STREAM_STATUS, v)]);
+        }
+        ended
+    }
+
     /// One pass: `sync_faults` (an event register that changes at every pass, so the batch is
     /// never empty for long), then `P2::tick`: the session tick first, and `P2::tick_sends`, which
     /// net.rs runs right after it in the same pass: the status packet to the owner,
@@ -394,5 +420,35 @@ fn the_keyed_mid_pass_status_sends_stop_at_the_end_the_pass_s_tick_finds_0132() 
         assert_eq!(r.out.len(), n, "{end:?}: no mid-pass send after the end: {:?}", &r.out[n..]);
         let last = r.out.iter().filter(|s| s.kind == Kind::Status).map(|s| s.at).max().unwrap();
         assert!(last <= ended_at && last <= bound_from + BOUND_MS, "{end:?}: the last status packet at {last}, the end at {ended_at}");
+    }
+}
+
+#[test]
+fn after_a_ch394_reset_the_safety_tick_ends_the_session_before_it_pushes_anything_0132_f1() {
+    // Gate review 166 F1 on 6e2488be: after a CH394 reset the link is taken as down
+    // (chip_reset_link_down), and the safety tick, due after the reset's 200 ms, can run at the
+    // pass's first check, before the pass's p2.tick ends the session. tick_limits'
+    // update_stream_status then pushed the changed STREAM_STATUS to the owner, against 0132.
+    // With tick_key ending the session first, nothing goes to the owner after the reset, and the
+    // session end (which unkeys and drops the arm) comes at that safety tick, not a pass later.
+    for guard in [false, true] {
+        let mut r = Radio::new();
+        r.keyed = true;
+        let now = running(&mut r);
+        let n = r.out.len();
+        // The reset: the link taken as down. The pass's first check runs the safety tick.
+        r.link_ok = false;
+        let ended = r.safety_tick(now + 200, guard);
+        if guard {
+            assert!(ended, "the session ends at the safety tick");
+            assert_eq!(r.s.owner(), None);
+            assert_eq!(r.out.len(), n, "nothing to the owner after the reset");
+            // The pass's tick and its sends after it: still nothing.
+            r.pass(now + 200);
+            r.status_keyed((now + 200) * 1_000 + 500);
+            assert_eq!(r.out.len(), n);
+        } else {
+            assert!(r.out.len() > n, "without the end first, STREAM_STATUS went to the ended owner (F1)");
+        }
     }
 }
