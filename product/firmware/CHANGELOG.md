@@ -75,6 +75,10 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- A DUC I&Q datagram's power (`fwd_window::packet_power`, for the crest factor and the last
+  non-zero sample) is taken in one pass per 48-sample segment, with no divide per sample and no
+  byte scan: a sample is non-zero exactly when its power is. Same result, host-tested against the
+  old form (emu's proving rerun on 9e0edb2e: 260 us of handling per datagram keyed at 192).
 - A plain `udp_send` (the keyed status packet, the pushes, the management replies) reads the free
   room once and writes the destination only when it changes, as `udp_send_deferred` already does:
   three chip accesses fewer per datagram (emu's proving rerun on 9e0edb2e: 145 us per keyed

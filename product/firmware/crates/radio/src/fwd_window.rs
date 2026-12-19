@@ -99,16 +99,29 @@ pub struct PacketPower {
 }
 
 /// [`PacketPower`] of a payload of 6-byte samples ([`iq_power`]).
+///
+/// One pass a segment, for the DUC I&Q datagram's handling (item 3 of the proposal on emu's
+/// proving rerun on 9e0edb2e: 260 us a datagram keyed at 192, the bound in radio tests/read_bounds.rs
+/// wants 150 or less): no divide or remainder per sample, a plain sum (a sample's power is below
+/// 2^47, so a segment's 48 stay below 2^53), and a sample is non-zero exactly when its power is
+/// (I and Q are 24-bit, I² + Q² = 0 only for I = Q = 0), so no byte scan.
 pub fn packet_power(payload: &[u8]) -> PacketPower {
     let mut p = PacketPower::default();
-    for (i, smp) in payload.as_chunks::<6>().0.iter().take(PACKET_SAMPLES).enumerate() {
-        let w = iq_power(smp);
-        let seg = i / SEGMENT;
-        p.max = p.max.max(w);
-        p.sum[seg] = p.sum[seg].saturating_add(w);
-        if smp.iter().any(|&b| b != 0) {
-            p.last_nz[seg] = (i % SEGMENT + 1) as u8;
+    let samples = payload.as_chunks::<6>().0;
+    let samples = &samples[..samples.len().min(PACKET_SAMPLES)];
+    for (seg, part) in samples.chunks(SEGMENT).enumerate() {
+        let (mut sum, mut max, mut last) = (0u64, 0u64, 0u8);
+        for (j, smp) in part.iter().enumerate() {
+            let w = iq_power(smp);
+            sum += w;
+            max = max.max(w);
+            if w != 0 {
+                last = j as u8 + 1;
+            }
         }
+        p.sum[seg] = sum;
+        p.max = p.max.max(max);
+        p.last_nz[seg] = last;
     }
     p
 }
@@ -257,6 +270,66 @@ impl FwdWindows {
 
 #[cfg(test)]
 mod tests {
+    /// packet_power as it was before item 3 (one sample at a time, a byte scan for non-zero): the
+    /// reference the one-pass form must match.
+    fn packet_power_ref(payload: &[u8]) -> super::PacketPower {
+        let mut p = super::PacketPower::default();
+        for (i, smp) in payload.as_chunks::<6>().0.iter().take(super::PACKET_SAMPLES).enumerate() {
+            let w = super::iq_power(smp);
+            let seg = i / super::SEGMENT;
+            p.max = p.max.max(w);
+            p.sum[seg] = p.sum[seg].saturating_add(w);
+            if smp.iter().any(|&b| b != 0) {
+                p.last_nz[seg] = (i % super::SEGMENT + 1) as u8;
+            }
+        }
+        p
+    }
+
+    #[test]
+    fn the_one_pass_packet_power_equals_the_sample_by_sample_one_on_every_kind_of_packet() {
+        // Item 3 on emu's proving rerun on 9e0edb2e: the same max, segment sums and last non-zero
+        // samples as before, on random packets, full scale, all zero, sparse ones, single bytes
+        // set, and payloads shorter and longer than a packet.
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let full = super::PACKET_SAMPLES * 6;
+        let mut cases: std::vec::Vec<std::vec::Vec<u8>> = std::vec::Vec::new();
+        for _ in 0..200 {
+            cases.push((0..full).map(|_| rnd() as u8).collect());
+        }
+        cases.push(std::vec![0u8; full]);
+        cases.push(std::vec![0x7Fu8; full]);
+        cases.push(std::vec![0x80u8; full]);
+        for k in [0usize, 1, 2, 3, 5, 6, 287, 288, full - 1] {
+            let mut v = std::vec![0u8; full];
+            v[k] = 1;
+            cases.push(v);
+            let mut v = std::vec![0u8; full];
+            v[k] = 0xFF;
+            cases.push(v);
+        }
+        for _ in 0..50 {
+            let mut v = std::vec![0u8; full];
+            for _ in 0..(rnd() % 8) {
+                let at = (rnd() as usize) % full;
+                v[at] = rnd() as u8;
+            }
+            cases.push(v);
+        }
+        for len in [0usize, 5, 6, 47 * 6, 48 * 6 + 3, full + 6, full + 100] {
+            cases.push((0..len).map(|_| rnd() as u8).collect());
+        }
+        for c in &cases {
+            assert_eq!(super::packet_power(c), packet_power_ref(c), "length {}", c.len());
+        }
+    }
+
     use super::*;
 
     fn iq(i: i32, q: i32) -> [u8; 6] {
