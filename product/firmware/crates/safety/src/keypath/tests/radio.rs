@@ -2012,3 +2012,50 @@ fn a_key_whose_only_relay_movement_is_the_t_r_side_is_not_held_by_the_relay_wait
     assert_eq!(k.keyed(), Some(Source::Ptt), "keyed when item 4 ends, 2 ms after the edge, not t_settle later");
     assert_eq!(rf.relay_states.len(), switches, "no relay of the RF path commanded for this key");
 }
+
+#[test]
+fn a_cwx_dot_released_before_its_key_lands_is_not_keyed_and_one_held_until_then_is_t_a3_51_emu() {
+    // emu's T-A3-51 on 3e99a61f-emu-keys: break-in, iambic, 20 wpm; one CWX dot held 20 ms was
+    // never keyed. B10.5a: the TX request is asserted while bit [0] and a paddle bit are 1, and
+    // its 0→1 edge is the key edge of A3.1a; a key that must wait (A3.9a item 3, the relays'
+    // t_settle; item 4, the board's sequence) goes ahead only if the request is still held when
+    // the wait ends. A dot shorter than the key latency is therefore not keyed; one held until
+    // the key lands is, and the keyer then forms the element.
+    let hp = |dot: bool| Requests { duc0: Some(word(14_100_000)), ..cwx(dot, false) };
+    // Item 3: the path must switch to the 14 MHz TX state, t_settle 20 ms.
+    let (mut tx, mut k, mut rf) = path();
+    k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+    k.set_relays(Some(relays_20(crate::relays::RfGoneBy::Guard { t_rf_off_us: 5_000 })));
+    k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.relay_wait(), Some(Source::Cwx), "the dot's edge waits for the relays");
+    k.on_high_priority(hp(false), 15, &mut tx, &ctx(), &mut rf);
+    for t in 16..=40u64 {
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+    }
+    assert_eq!(k.keyed(), None, "released at 15 ms, before t_settle: never keyed");
+    assert!(!rf.log.contains(&"key"));
+    // Held until the wait ends: keyed at t_settle, and the keyer forms the dot.
+    k.on_high_priority(hp(true), 50, &mut tx, &ctx(), &mut rf);
+    for t in 51..=200u64 {
+        if t % 10 == 0 {
+            k.on_high_priority(hp(t < 80), t, &mut tx, &ctx(), &mut rf);
+        }
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+    }
+    assert!(rf.log.contains(&"key"), "a dot held past the key's latency is keyed");
+    assert!(rf.log.contains(&"on"), "and the keyer forms its element");
+    // Item 4 alone: the path already in the TX state, the board's key sequence under way for two
+    // passes; a dot released meanwhile is given up, not keyed.
+    let (mut tx, mut k, mut rf) = path();
+    k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+    rf.pending = 2;
+    k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "under way on the board");
+    k.on_high_priority(cwx(false, false), 1, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(2, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(3, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "released while under way: given up");
+    assert_eq!(rf.log.iter().filter(|e| **e == "key").count(), 1, "the sequence started once and was given up");
+}
