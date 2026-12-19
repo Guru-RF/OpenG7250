@@ -1362,6 +1362,33 @@ impl<const N: usize> Ring<N> {
         true
     }
 
+    /// [`Ring::push`] without the copy: `len` bytes written in place by `fill`, which gets the free
+    /// space at the head as two parts (the second empty unless it wraps) and must fill both, in
+    /// order (the DRDY service reads the FPGA bus straight into them; emu's DRDY diagnostic on
+    /// 3e99a61f: memcpy about 10 % of the CPU at 192 kS/s). False, `fill` not called and the drop
+    /// counted as by `push`, when `len` is not whole samples or does not fit.
+    ///
+    /// # Safety
+    /// As [`Ring::push`]: the only producer, never concurrently with another push.
+    pub unsafe fn push_with(&self, len: usize, fill: impl FnOnce(&mut [u8], &mut [u8])) -> bool {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let head = self.head.load(Relaxed);
+        let used = (head + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN;
+        if !len.is_multiple_of(SAMPLE_BYTES) || len > N - used {
+            self.dropped.fetch_add(1, Relaxed);
+            self.note_loss(head, len.div_ceil(SAMPLE_BYTES) as u32);
+            return false;
+        }
+        let at = head % N;
+        let first = len.min(N - at);
+        // SAFETY: [head, head + len) is free: the consumer reads only [tail, head).
+        let buf = unsafe { &mut *self.buf.get() };
+        let (low, high) = buf.split_at_mut(at);
+        fill(&mut high[..first], &mut low[..len - first]);
+        self.head.store((head + len) % Self::SPAN, Release);
+        true
+    }
+
     /// Samples lost before the next push, by the producer's own count (a late DRDY service,
     /// [`DrdyWatch`]; a block not read): a loss at the head as for a dropped DRDY, counted in
     /// `dropped`, so the stream drops the packet it falls in, skips its numbers and reports
@@ -2395,6 +2422,49 @@ mod tests {
 
     fn samples_from(k: i32, n: i32) -> std::vec::Vec<Got> {
         (k..k + n).map(Got::S).collect()
+    }
+
+    #[test]
+    fn push_with_fills_in_place_as_push_copies_across_the_wrap_and_drops_alike_when_full() {
+        // The DRDY service's push without the copy (emu's DRDY diagnostic on 3e99a61f): the same
+        // ring state, samples and losses as push, the wrap split into two parts in order.
+        let a = Ring::<48>::new(); // 8 samples
+        let b = Ring::<48>::new();
+        let take = |r: &Ring<48>| {
+            let mut v = std::vec::Vec::new();
+            unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+            v
+        };
+        let with = |r: &Ring<48>, data: &[u8]| unsafe {
+            r.push_with(data.len(), |x, y| {
+                assert_eq!(x.len() + y.len(), data.len());
+                x.copy_from_slice(&data[..x.len()]);
+                y.copy_from_slice(&data[x.len()..]);
+            })
+        };
+        // 3 samples, take them, then 4 and 4: the second push wraps (head at 7 of 8).
+        let mut k = 0;
+        for n in [3u32, 4, 4] {
+            let d = numbered(k, n);
+            assert_eq!(unsafe { a.push(&d) }, with(&b, &d), "push {k}");
+            k += n;
+            if n == 3 {
+                assert_eq!(take(&a), take(&b));
+            }
+        }
+        assert_eq!(take(&a), take(&b), "the same samples across the wrap");
+        // Full: both drop and count the same, and `fill` is not called.
+        for _ in 0..2 {
+            assert!(unsafe { a.push(&numbered(k, 4)) });
+            assert!(with(&b, &numbered(k, 4)));
+            k += 4;
+        }
+        assert!(!unsafe { a.push(&numbered(k, 4)) });
+        assert!(!unsafe { b.push_with(24, |_, _| panic!("not called when full")) });
+        assert_eq!(a.dropped(), b.dropped());
+        assert_eq!(take(&a), take(&b), "the same samples and the same loss after them");
+        // A part of a sample is refused as by push.
+        assert!(!unsafe { b.push_with(5, |_, _| panic!("not called")) });
     }
 
     #[test]

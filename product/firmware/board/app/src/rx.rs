@@ -145,19 +145,34 @@ unsafe fn serve_drdy(bus: &crate::fpga::Bus, n: usize) {
         let read_buf: &mut [u8; MAX_PER_DRDY * SAMPLE_BYTES] = unsafe { &mut *core::ptr::addr_of_mut!(READ) };
         let b = &mut read_buf[..n * SAMPLE_BYTES];
         let read = bus.command(g7250_safety::fpga_gate::Command::RxIq).is_ok();
-        if read {
-            bus.read(b);
-        }
         // SAFETY: this handler is the ring's only producer and does not nest with itself.
         unsafe {
             match late {
-                Service::Lost(blocks) => RING.push_lost(blocks.saturating_mul(n as u32)),
-                Service::Skip => {}
+                // A block taken goes from the bus straight into the ring, no copy (Ring::push_with;
+                // emu's DRDY diagnostic on 3e99a61f). On a full ring it is still read, into the
+                // scratch buffer, so the bus cycle is the same; the drop is counted by push_with.
                 Service::Take if read => {
-                    RING.push(b);
+                    if !RING.push_with(b.len(), |x, y| {
+                        bus.read(x);
+                        bus.read(y);
+                    }) {
+                        bus.read(b);
+                    }
                 }
                 // A block not read is lost too, where it fell.
                 Service::Take => RING.push_lost(n as u32),
+                // Late or skipped: read and not kept, as before.
+                Service::Lost(blocks) => {
+                    if read {
+                        bus.read(b);
+                    }
+                    RING.push_lost(blocks.saturating_mul(n as u32));
+                }
+                Service::Skip => {
+                    if read {
+                        bus.read(b);
+                    }
+                }
             }
         }
     }

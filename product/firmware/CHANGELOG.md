@@ -75,6 +75,10 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- The DRDY service reads the FPGA bus straight into the sample ring (`ddc::Ring::push_with`),
+  no longer through a scratch buffer and a copy (emu's DRDY diagnostic on 3e99a61f: memcpy about
+  10 % of the CPU at 192 kS/s). A block that is late, skipped or finds the ring full is still read
+  over the bus, into the scratch buffer, so the bus cycle is the same; losses count as before.
 - A DUC I&Q datagram's time in two step maxima: `step_duc_iq_us` is now its SPI read alone, and
   `step_ducproc_us` its handling (the owner and gap checks, the packet's power, the FIFO push). The
   keyed status packet sent between a pass's entries gets its own maximum, `step_stkeyed_us`. The
