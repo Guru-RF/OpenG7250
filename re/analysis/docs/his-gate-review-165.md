@@ -95,8 +95,7 @@ Open: nothing.
 
 One run of build.sh --repro with the three emulator-only images, at 9e0edb2e (rustc 1.100.1).
 
-- **Sums:** in both copies, the shared folder (/Users/Shared/work/og7250/g7250-fw/.work/images)
-  and fw-m4's (.work/images), shasum -a 256 -c passes:
+- **Sums:** in both copies, the shared images folder and fw-m4's, shasum -a 256 -c passes:
   - 9e0edb2e-repro: SHA256SUMS 24 of 24;
   - 9e0edb2e-emu-keys, -emu-ddc0 and -emu-keys-ddc0: EMU-SHA256SUMS 8 of 8 each.
 
