@@ -359,11 +359,18 @@ struct Board {
     /// hp_gap_max_us / hp_gap_beside_us), and the last check's time.
     gap_max: u64,
     last_check: Option<u64>,
+    /// The CPU time to pack one DDC0 packet, µs; its SPI time (PACKET_SPI_US) comes after it, as
+    /// the slot ends with the DMA's end (P2::ddc0_slot's chip.complete(); emu's prove run on
+    /// 3e99a61f: about 300 µs a packet with the DRDY service).
+    pack_us: u64,
+    /// The DRDY service's share of the CPU, %: CPU steps take 100 / (100 - share) times as long,
+    /// SPI transfers (DMA) do not (emu's prove run on 3e99a61f: about 47 % at 192 kS/s).
+    drdy_pct: u64,
 }
 
 impl Board {
     fn new(duc: Vec<u64>, hp: Vec<u64>, duc_us: u64, period_us: u64, tick_us: u64, slots: Slots) -> Self {
-        Board { t: 0, duc: Socket::new(duc), hp: Socket::new(hp), duc_us, period_us, tick_us, entry_us: 50, mgmt_us: 0, mgmt_every_us: u64::MAX, mgmt_next: u64::MAX, slots, sent: 0, ring_lost: 0, hp_wait_max: 0, gap_max: 0, last_check: None }
+        Board { t: 0, duc: Socket::new(duc), hp: Socket::new(hp), duc_us, period_us, tick_us, entry_us: 50, mgmt_us: 0, mgmt_every_us: u64::MAX, mgmt_next: u64::MAX, slots, sent: 0, ring_lost: 0, hp_wait_max: 0, gap_max: 0, last_check: None, pack_us: 0, drdy_pct: 0 }
     }
     fn backlog(&self) -> u64 {
         (self.t / self.period_us).saturating_sub(self.sent + self.ring_lost)
@@ -378,11 +385,15 @@ impl Board {
             self.ring_lost += b - room;
         }
     }
+    /// CPU work of `us`, stretched by the DRDY service's share.
+    fn cpu(&mut self, us: u64) {
+        self.work(us * 100 / (100 - self.drdy_pct));
+    }
     fn read_1027(&mut self) {
         if let Some(l) = self.last_check {
             self.gap_max = self.gap_max.max(self.t - l);
         }
-        self.work(CHECK_US);
+        self.cpu(CHECK_US);
         self.last_check = Some(self.t);
         let mut n = 0;
         while !self.hp.held.is_empty() && n < 2 {
@@ -401,7 +412,7 @@ impl Board {
             self.read_1027();
         }
         if self.backlog() == 0 {
-            self.work(CHECK_US);
+            self.cpu(CHECK_US);
             if !self.duc.held.is_empty() {
                 self.work(self.duc_us);
                 self.duc.held.remove(0);
@@ -412,13 +423,14 @@ impl Board {
     fn slot(&mut self, n: usize) {
         for _ in 0..n {
             if self.backlog() > 0 {
+                self.cpu(self.pack_us);
                 self.work(PACKET_SPI_US);
                 self.sent += 1;
             }
         }
     }
     fn tick_and_slot(&mut self) {
-        self.work(self.tick_us);
+        self.cpu(self.tick_us);
         let n = match self.slots {
             Slots::AfterTicks => 1,
             Slots::EveryCheck(n) => n,
@@ -432,12 +444,12 @@ impl Board {
         self.tick_and_slot();
         for _ in 0..6 {
             self.check();
-            self.work(self.entry_us);
+            self.cpu(self.entry_us);
         }
         self.tick_and_slot();
         if self.t >= self.mgmt_next {
             self.mgmt_next += self.mgmt_every_us;
-            self.work(self.mgmt_us);
+            self.cpu(self.mgmt_us);
             self.check();
         }
     }
@@ -446,6 +458,32 @@ impl Board {
             self.pass();
         }
     }
+}
+
+/// Item 1 of the proposal on emu's prove run on 3e99a61f (F3 on 3e99a61f-emu-ddc0, no DUC stream:
+/// 4649 numbers missing at 192 kS/s in 60 s, none worth naming at 96): a slot costs the packing and
+/// the packet's SPI time one after the other (the slot ends with the DMA's end), and the DRDY
+/// service takes about 47 % of the CPU at 192. With 1-packet slots (the 2 ms bounds) and the run's
+/// tick (493 µs with the service, so about 260 µs of CPU), DDC0 at 192 falls behind; at 96 it keeps
+/// up; and without the service's share it would keep up at 192 too: the share, not the slot rule,
+/// is what is missing (a cheaper DRDY handler, HIS 80).
+#[test]
+fn with_no_stream_the_drdy_service_s_cpu_share_holds_ddc0_at_192_below_its_rate_in_1_packet_slots_f3() {
+    let run = |period: u64, drdy_pct: u64| {
+        let mut lost = 0;
+        for ph in (0..1250).step_by(61) {
+            let mut b = Board::new(Vec::new(), every(10_000, 30)(ph), DUC_DISCARD_US, period, 260, Slots::EveryCheck(g7250_radio::ddc::DDC0_PER_SLOT));
+            b.pack_us = 160;
+            b.drdy_pct = drdy_pct;
+            b.run(300_000);
+            assert_eq!(b.hp.dropped, 0);
+            lost = lost.max(b.ring_lost);
+        }
+        lost
+    };
+    assert!(run(1240, 47) > 0, "192 kS/s with the service's share falls behind");
+    assert_eq!(run(2480, 47), 0, "96 kS/s keeps up");
+    assert_eq!(run(1240, 0), 0, "192 kS/s without the share keeps up");
 }
 
 #[test]

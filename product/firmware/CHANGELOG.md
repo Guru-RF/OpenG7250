@@ -75,6 +75,11 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- The DDC0 slot's time (`step_slot_us`, the long-pass line's `slot`) now ends with its last
+  packet's SPI DMA (`chip.complete()` in `P2::ddc0_slot`). Before, the wait for that DMA fell into
+  the 1027 check after the slot and showed as untimed `other`, about 0.8 ms a packet (emu's prove
+  run on 3e99a61f: about 15 ms of `other` in a 21 ms pass with 16 slots). It costs no throughput:
+  the next access to the chip waits for the DMA anyway.
 - The 1027 read gap in two figures, each against its bound (openg7250's (A); F3 on 1c2f46b2:
   `hp_gap_max_us` 2178 and 2450 beside a DUC stream, read against 2 ms): `hp_gap_max_us` keeps only
   stretches that end with no DUC stream (B2.3, 2 ms), and the new own `GET_STATS` entry

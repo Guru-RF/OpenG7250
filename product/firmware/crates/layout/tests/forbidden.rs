@@ -2721,7 +2721,7 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     assert_eq!(p2.matches("self.ddc0_pass(chip, packets);").count(), 1, "the slot's pass");
     assert_eq!(p2.matches("self.ddc0_pass(chip, 0);").count(), 1, "the pause's drain");
     assert_eq!(p2.matches("self.ddc0_pass(").count(), 2);
-    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        crate::wakes::count(crate::wakes::Net::Slots, 1);\n        let t = embassy_time::Instant::now();\n        let packets = self.ddc0_slot_packets(t.as_millis());\n        self.ddc0_pass(chip, packets);\n        let us = crate::since(t).as_micros();\n        self.max_slot_us = self.max_slot_us.max(us);\n        crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);\n    }"));
+    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        crate::wakes::count(crate::wakes::Net::Slots, 1);\n        let t = embassy_time::Instant::now();\n        let packets = self.ddc0_slot_packets(t.as_millis());\n        self.ddc0_pass(chip, packets);\n        let _ = chip.complete();\n        let us = crate::since(t).as_micros();\n        self.max_slot_us = self.max_slot_us.max(us);\n        crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);\n    }"));
     // The slot's cap: four beside a DUC stream while DDC0 is first and unkeyed (1027 within 10 ms;
     // spec 4358a9a0), else one (the 2 ms bounds; ddc.rs asserts both). The stream by 0143's rule
     // (ddc::DucStream, host-tested in radio tests/read_bounds.rs).

@@ -1168,12 +1168,17 @@ impl P2 {
 
     /// The DDC0 slot (B6): one packet at most (ddc::DDC0_PER_SLOT). The net loop calls it right
     /// after each tick, between two checks of 1027 and 1029 (net.rs read_hp; 0054, 0141), so no
-    /// other send shares its stretch.
+    /// other send shares its stretch. The last packet's SPI DMA ends inside the slot's time
+    /// (`chip.complete()`), not in the 1027 check after it, whose first access would wait for it
+    /// anyway (Ch394::udp_send_deferred; emu's prove run on 3e99a61f: about 0.8 ms per packet
+    /// showed as untimed "other" in the long-pass lines); packing still overlaps the DMA within a
+    /// slot of several packets.
     pub fn ddc0_slot(&mut self, chip: &mut Chip) {
         crate::wakes::count(crate::wakes::Net::Slots, 1);
         let t = embassy_time::Instant::now();
         let packets = self.ddc0_slot_packets(t.as_millis());
         self.ddc0_pass(chip, packets);
+        let _ = chip.complete();
         let us = crate::since(t).as_micros();
         self.max_slot_us = self.max_slot_us.max(us);
         crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);
