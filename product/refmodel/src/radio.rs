@@ -4001,6 +4001,7 @@ impl Radio {
                     if lost > 0 {
                         self.count_n("rx_lost", lost);
                         self.ddc0_lost_flag = true;
+                        self.logf(&format!("DDC0 waits for the DUC's slack: FIFO {fifo_us} us, {lost} packets lost"));
                     }
                     self.session.as_mut().unwrap().next_ddc = next;
                     return out;
