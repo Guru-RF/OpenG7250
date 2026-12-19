@@ -151,6 +151,8 @@ pub struct P2 {
     /// The longest keyed status packet between a pass's entries (P2::status_keyed), µs
     /// (step_stkeyed_us).
     pub max_status_keyed_us: u64,
+    /// When the safety tick (tick_key, then tick_limits) last ended, µs (P2::safety_tick_due).
+    safety_tick_us: u64,
     /// Takeovers since start (`GET_STATS`; A2.4), and the log limit: one entry per second per
     /// pair of hosts, with the count of the takeovers not logged (A2.4).
     pub takeovers: u64,
@@ -241,6 +243,7 @@ impl P2 {
             addr_of_mut!((*p).max_slot_us).write(0);
             addr_of_mut!((*p).max_catchup_us).write(0);
             addr_of_mut!((*p).max_status_keyed_us).write(0);
+            addr_of_mut!((*p).safety_tick_us).write(0);
             addr_of_mut!((*p).takeovers).write(0);
             addr_of_mut!((*p).takeover_log).write(g7250_radio::notice::TakeoverLog::new());
             addr_of_mut!((*p).dropped_record).write(0);
@@ -260,7 +263,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, max_slot_us: _, max_catchup_us: _, max_status_keyed_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, max_slot_us: _, max_catchup_us: _, max_status_keyed_us: _, safety_tick_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -1106,6 +1109,13 @@ impl P2 {
         }
     }
 
+    /// Whether the safety tick is due at `now_us` (session::SAFETY_TICK_DUE_US since the last
+    /// one ended): net.rs read_hp_drained then runs tick_key and tick_limits, each with a check
+    /// after it (A3.10; T-A3-81).
+    pub fn safety_tick_due(&self, now_us: u64) -> bool {
+        now_us.saturating_sub(self.safety_tick_us) >= g7250_radio::session::SAFETY_TICK_DUE_US
+    }
+
     /// The DUC's and the limits' part of the tick, one stretch, in the order emu ek26 asks: the
     /// DUC takes its samples, then the silence check and t_blank's start, then the limits and the
     /// sensors; then the underrun, the TX state and the stream status, and the keyed pause's
@@ -1178,6 +1188,8 @@ impl P2 {
         if self.ddc0.paused() || g7250_radio::ddc::keyed_pause(self.regs.stream_status as u8) {
             self.ddc0_pass(chip, 0);
         }
+        // The safety tick has run (P2::safety_tick_due).
+        self.safety_tick_us = embassy_time::Instant::now().as_micros();
     }
 
     /// The tick's sends: the High Priority status packet when due (B9.4) and the pushes of the

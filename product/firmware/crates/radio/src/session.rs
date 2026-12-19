@@ -367,6 +367,15 @@ impl P2Socket {
 /// two packets take to arrive (T-B5-20).
 pub const HP_DUC_PER_PASS: usize = 2;
 
+/// The safety tick (P2::tick_key, then P2::tick_limits: the keyed timeout, the TX time, the hang
+/// delay, the relays, the DUC take and the limits of Table A3-2) runs from any check of 1027 once
+/// its last run is this old, µs, besides the pass's own tick sites, so the keyed timeout (B10.5,
+/// +10 ms) and every reaction of Table A3-2 (10 ms) hold under any load (A3.10; T-A3-81). Emu's
+/// proving rerun on 9e0edb2e: keyed beside a DUC stream at 192 a pass lasted 48 to 62 ms, and the
+/// tick ran once a pass. With a check at most about 2.4 ms after another, the longest gap is about
+/// 5 ms (radio tests/read_bounds.rs Keyed).
+pub const SAFETY_TICK_DUE_US: u64 = 2_500;
+
 /// One pass of the net loop over the P2 sockets, after 1024: (socket, datagrams at most). Port
 /// 1027 is checked before and after every other entry, and every other entry takes one datagram,
 /// so at most one datagram (≤ 1444 bytes, about 0.75 ms over SPI) is read between two checks of

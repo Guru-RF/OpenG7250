@@ -1248,7 +1248,9 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
     for (part, idx) in [("p2.tick_key(", "g7250_radio::mgmt::STEP_TICK_KEY"), ("p2.tick_limits(", "g7250_radio::mgmt::STEP_TICK_LIMITS")] {
         let mut n = 0;
         for (i, l) in lines.iter().enumerate() {
-            if l.starts_with(part) {
+            // The pass's two sites (&mut chip); read_hp_drained's safety tick (chip) is checked in
+            // every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141.
+            if l.starts_with(&format!("{part}&mut chip")) {
                 n += 1;
                 let tick = lines[..i].iter().rposition(|l| l.starts_with("p2.tick(")).expect("a p2.tick before it");
                 let sends = lines[..i].iter().rposition(|l| l.starts_with("p2.tick_sends(")).expect("the tick's sends before it");
@@ -2831,7 +2833,15 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     let duc = body.find("for_in0..duc_max{p2.status_keyed(chip);").expect("then 1029, status first");
     // 0142 item 2: two datagrams per check keyed beside a DUC stream; DDC0 first, one at most and
     // none while a DDC0 packet's worth waits.
-    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letfirst=p2.ddc0_first();letmutany=read_1027(chip,p2,rx,hp_rx,steps);iffirst&&p2.ddc0_backlog(){p2.ddc0_slot(chip);any|=read_1027(chip,p2,rx,hp_rx,steps);}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,Instant::now().as_millis());0}else{1};"), "{body}");
+    // The safety tick from any check once due (A3.10; T-A3-81; emu's proving rerun on 9e0edb2e),
+    // after the first 1027 read, each part with 1027 checked after it; DDC0 first is judged after
+    // it, so a key or unkey it made counts at this check.
+    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letmutany=read_1027(chip,p2,rx,hp_rx,steps);ifp2.safety_tick_due(Instant::now().as_micros()){lett=Instant::now();p2.tick_key(chip,Instant::now().as_millis());step(steps,g7250_radio::mgmt::STEP_TICK_KEY,t);any|=read_1027(chip,p2,rx,hp_rx,steps);lett=Instant::now();p2.tick_limits(chip,Instant::now().as_millis());step(steps,g7250_radio::mgmt::STEP_TICK_LIMITS,t);any|=read_1027(chip,p2,rx,hp_rx,steps);}letfirst=p2.ddc0_first();iffirst&&p2.ddc0_backlog(){p2.ddc0_slot(chip);any|=read_1027(chip,p2,rx,hp_rx,steps);}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,Instant::now().as_millis());0}else{1};"), "{body}");
+    let p2c = board_code("app/src/p2.rs");
+    assert_eq!(fn_body(&p2c, "pubfnsafety_tick_due(&self,now_us:u64)->bool{"), "{now_us.saturating_sub(self.safety_tick_us)>=g7250_radio::session::SAFETY_TICK_DUE_US}");
+    let lim = fn_body(&p2c, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
+    assert!(lim.ends_with("self.safety_tick_us=embassy_time::Instant::now().as_micros();}"), "the safety tick's time set at its end, at every tick_limits");
+    assert_eq!(p2c.matches("self.safety_tick_us=").count(), 1);
     let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,true),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
     let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}(any,first)").expect("1027 again after each; the cap is no drained end unless DDC0 is first");

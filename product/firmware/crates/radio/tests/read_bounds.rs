@@ -663,9 +663,27 @@ struct Keyed {
     read_us: u64,
     handle_us: u64,
     status_us: u64,
+    /// The safety tick from any check once this old (session::SAFETY_TICK_DUE_US); None: only at
+    /// the pass's two tick sites, as before 9e0edb2e's rerun found the 48 to 62 ms passes.
+    due_us: Option<u64>,
+    /// When the safety tick last ran, and the longest gap between two.
+    safety_at: u64,
+    safety_gap_max: u64,
 }
 
 impl Keyed {
+    /// The safety tick: tick_key (15 us), a check, tick_limits (a fixed 100 us plus its DUC take,
+    /// about 40 us per ms since the last one: the run's 942 us after a 45 ms pass, the take scaling
+    /// with the samples), a check.
+    fn safety(&mut self) {
+        self.safety_gap_max = self.safety_gap_max.max(self.t - self.safety_at);
+        let elapsed = self.t - self.safety_at;
+        self.work(15);
+        self.work(CHECK_US);
+        self.work(100 + 40 * elapsed / 1000);
+        self.work(CHECK_US);
+        self.safety_at = self.t;
+    }
     fn work(&mut self, us: u64) {
         self.t += us;
         while self.next <= self.t {
@@ -685,6 +703,9 @@ impl Keyed {
     }
     fn check(&mut self, max: u32) {
         self.work(CHECK_US);
+        if self.due_us.is_some_and(|d| self.t - self.safety_at >= d) {
+            self.safety();
+        }
         let mut n = 0;
         while self.held > 0 && n < max {
             self.status();
@@ -696,15 +717,30 @@ impl Keyed {
     }
     /// `span_us` of keyed time; the datagrams dropped by port 1029.
     fn run(handle_us: u64, status_us: u64, phase_us: u64, span_us: u64) -> (u32, u32) {
-        let mut k = Keyed { t: 0, next: phase_us, held: 0, dropped: 0, read: 0, status_at: 0, read_us: 890, handle_us, status_us };
+        let k = Self::run_with(handle_us, status_us, phase_us, span_us, None);
+        (k.dropped, k.read)
+    }
+    fn run_with(handle_us: u64, status_us: u64, phase_us: u64, span_us: u64, due_us: Option<u64>) -> Keyed {
+        let mut k = Keyed { t: 0, next: phase_us, held: 0, dropped: 0, read: 0, status_at: 0, read_us: 890, handle_us, status_us, due_us, safety_at: 0, safety_gap_max: 0 };
         // The run's pass, keyed at 192: tick 15, its sends 290, tick_key 15, tick_limits 470, at
         // each of the pass's two ticks; the untimed rest (about 1.6 ms) in 200 us pieces; then the
         // P2 pass's six 1027 entries and its two 1029 entries (one datagram each).
         let parts = [15, 290, 15, 470, 15, 290, 15, 470, 200, 200, 200, 200, 200, 200, 200, 200];
         while k.t < span_us {
-            for p in parts {
+            for (i, p) in parts.into_iter().enumerate() {
                 k.status();
-                k.work(p);
+                // The pass's own tick_limits (parts 3 and 7) is a safety tick once it runs from the
+                // checks too.
+                if k.due_us.is_some() && (i == 3 || i == 7) {
+                    k.safety();
+                } else {
+                    if i == 3 || i == 7 {
+                        // Once a pass: the tick's gap measured at its own sites.
+                        k.safety_gap_max = k.safety_gap_max.max(k.t - k.safety_at);
+                        k.safety_at = k.t;
+                    }
+                    k.work(p);
+                }
                 k.check(2);
             }
             for _ in 0..6 {
@@ -717,7 +753,7 @@ impl Keyed {
                 k.check(1);
             }
         }
-        (k.dropped, k.read)
+        k
     }
 }
 
@@ -738,5 +774,28 @@ fn keyed_at_192_the_duc_i_q_keeps_up_only_with_handling_and_status_cut_to_150_an
         // Either cost alone is not enough.
         assert!(Keyed::run(150, 145, phase, 2_000_000).0 > 0, "handling alone");
         assert!(Keyed::run(260, 80, phase, 2_000_000).0 > 0, "status alone");
+    }
+}
+
+/// Item 5 (a) on emu's proving rerun on 9e0edb2e, the firmware side of T-A3-81 (A3.10 under a full
+/// DUC stream at 192 keyed: the keyed timeout within KEYED_TIMEOUT + 10 ms, an SWR UNKEY and REDUCE
+/// within 10 ms of the sample, at random phase): those act at the safety tick, so the bound is on
+/// its period. Once a pass it was up to 45 ms apart in this model (48 to 62 ms in the run); from any
+/// check once 2.5 ms old (session::SAFETY_TICK_DUE_US) it is at most 5 ms at every phase tried,
+/// and with the handling at or below 120 us and the status packet at or below 60 us no DUC I&Q
+/// datagram is dropped (the safety tick's own cost tightens item 1's 150 and 80).
+#[test]
+fn keyed_at_192_the_safety_tick_from_any_check_keeps_its_gap_within_5_ms_t_a3_81() {
+    use g7250_radio::session::SAFETY_TICK_DUE_US;
+    assert_eq!(SAFETY_TICK_DUE_US, 2_500);
+    for phase in (0..1250).step_by(125) {
+        let once_a_pass = Keyed::run_with(120, 60, phase, 2_000_000, None);
+        assert!(once_a_pass.safety_gap_max > 20_000, "phase {phase}: once a pass the gap is long: {}", once_a_pass.safety_gap_max);
+        let k = Keyed::run_with(120, 60, phase, 2_000_000, Some(SAFETY_TICK_DUE_US));
+        assert!(k.safety_gap_max <= 5_000, "phase {phase}: the safety tick's longest gap {} us", k.safety_gap_max);
+        assert_eq!(k.dropped, 0, "phase {phase}: no DUC I&Q datagram dropped at the target costs");
+        // The run's costs still fall behind; the gap holds there too.
+        let run = Keyed::run_with(260, 145, phase, 2_000_000, Some(SAFETY_TICK_DUE_US));
+        assert!(run.dropped > 0 && run.safety_gap_max <= 6_000, "phase {phase}: {} dropped, gap {}", run.dropped, run.safety_gap_max);
     }
 }

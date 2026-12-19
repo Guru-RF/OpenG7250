@@ -274,8 +274,21 @@ fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u
 ///   10 ms apart). A DUC packet the CH394 then drops is no fault (gap_1029 only).
 fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> (bool, bool) {
     crate::wakes::count(crate::wakes::Net::Checks, 1);
-    let first = p2.ddc0_first();
     let mut any = read_1027(chip, p2, rx, hp_rx, steps);
+    // The safety tick from any check once due (A3.10; T-A3-81): the keyed timeout and the limits
+    // of Table A3-2 keep their times whatever the pass's length (emu's proving rerun on 9e0edb2e:
+    // keyed passes of 48 to 62 ms, the tick once a pass). Each part with 1027 checked after it.
+    if p2.safety_tick_due(Instant::now().as_micros()) {
+        let t = Instant::now();
+        p2.tick_key(chip, Instant::now().as_millis());
+        step(steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
+        any |= read_1027(chip, p2, rx, hp_rx, steps);
+        let t = Instant::now();
+        p2.tick_limits(chip, Instant::now().as_millis());
+        step(steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
+        any |= read_1027(chip, p2, rx, hp_rx, steps);
+    }
+    let first = p2.ddc0_first();
     // DDC0 first (0142 item 2): the slot after every check that leaves a DDC0 packet waiting,
     // wherever the check stands (after the tick, a management request, DHCP, a P2 entry), and
     // 1027 again right after it: the slot follows the bus, not the pass (emu's T-B10-55 run on

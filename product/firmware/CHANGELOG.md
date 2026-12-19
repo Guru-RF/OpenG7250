@@ -75,6 +75,13 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- The safety tick runs from any check of 1027 once 2.5 ms have passed since it last ran
+  (`session::SAFETY_TICK_DUE_US`), besides the pass's own tick sites: `P2::tick_key` (the keyed
+  timeout, the TX time, the hang delay, the relays), then `P2::tick_limits` (the DUC take, the
+  limits of Table A3-2, the sensors), each with a check after it. The keyed timeout (B10.5) and
+  every reaction of Table A3-2 now keep their times under any load (A3.10; T-A3-81). Before, they
+  ran once a pass, and keyed beside a DUC stream at 192 a pass lasted 48 to 62 ms (emu's proving
+  rerun on 9e0edb2e), so they could come up to about 60 ms late.
 - A DUC I&Q datagram's power (`fwd_window::packet_power`, for the crest factor and the last
   non-zero sample) is taken in one pass per 48-sample segment, with no divide per sample and no
   byte scan: a sample is non-zero exactly when its power is. Same result, host-tested against the
