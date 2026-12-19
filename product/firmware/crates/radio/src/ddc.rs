@@ -165,6 +165,20 @@ impl DucStream {
 // Every build, the emulator keying build included: with P-RF-4 set a High Priority read takes
 // byte 1443 alone (session::HP_TAIL), 251 us, not the whole packet (788 us, over the bound).
 const _: () = assert!(DDC0_PER_SLOT as u64 * PACKET_SPI_US + HP_READ_US + DATAGRAM_SPI_US + 4 * CHECK_US < READ_BOUND_US);
+
+/// Keyed beside a DUC stream at a rate up to `ddc0_keyed_max`, a DDC0 slot may go ahead of port
+/// 1029 only while the DUC FIFO holds at least this much, ms of samples (B10.7 "DDC0 beside a DUC
+/// stream" item 1; 0145 (c), spec 96e2fd4a; T-B10-58): a slot of one packet then takes from the
+/// FIFO's slack, never its last samples, so DDC0 causes no DUC underflow.
+pub const KEYED_SLOT_DUC_MARGIN_MS: u64 = 5;
+
+/// Whether the DUC FIFO's `duc_fifo_samples` allow a keyed DDC0 slot ahead of port 1029
+/// ([`KEYED_SLOT_DUC_MARGIN_MS`] at the DUC's 192 samples a millisecond). The slot is one packet
+/// ([`DDC0_PER_SLOT`]) and is taken right after a 1029 read and its 1027 check, so with the
+/// assertion above it keeps the 2 ms read bound of port 1029 ("DUC I&Q bursts", firmware note).
+pub fn keyed_slot_allowed(duc_fifo_samples: u64) -> bool {
+    duc_fifo_samples >= KEYED_SLOT_DUC_MARGIN_MS * crate::duc_fifo::SAMPLES_PER_MS
+}
 /// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
 /// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs; the
 /// packet the loss falls in is dropped, the sequence number skips the packets the loss would
@@ -2422,6 +2436,14 @@ mod tests {
 
     fn samples_from(k: i32, n: i32) -> std::vec::Vec<Got> {
         (k..k + n).map(Got::S).collect()
+    }
+
+    #[test]
+    fn a_keyed_slot_needs_5_ms_of_duc_samples_ahead_0145() {
+        assert!(!keyed_slot_allowed(0));
+        assert!(!keyed_slot_allowed(5 * 192 - 1));
+        assert!(keyed_slot_allowed(5 * 192));
+        assert!(keyed_slot_allowed(u64::MAX));
     }
 
     #[test]

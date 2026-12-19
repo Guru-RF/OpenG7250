@@ -75,6 +75,11 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   update, a DUC-specific refusal, keyed with the radio's own CW or the tune carrier) or the owner
   changes; then one packet per slot and the 2 ms bounds. Replaces the 100 ms of our own
   (`ddc::DUC_STREAM_HOLD_MS`, gone).
+- Keyed beside a DUC stream at a DDC0 rate up to `ddc0_keyed_max`, a DDC0 slot of one packet may
+  go ahead of port 1029 right after a 1029 read, but only while the DUC FIFO holds at least 5 ms
+  of samples (`ddc::KEYED_SLOT_DUC_MARGIN_MS`, `P2::keyed_slot_ok`; B10.7 item 1, spec 0145 (c),
+  96e2fd4a; T-B10-58); otherwise 1029 comes first and DDC0 waits, a loss meanwhile being an
+  unintended one (byte 30 bit [0], `rx_lost`), not reason 15.
 - The safety tick runs from any check of 1027 once 2.5 ms have passed since it last ran
   (`session::SAFETY_TICK_DUE_US`), besides the pass's own tick sites: `P2::tick_key` (the keyed
   timeout, the TX time, the hang delay, the relays), then `P2::tick_limits` (the DUC take, the

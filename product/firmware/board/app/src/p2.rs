@@ -1268,6 +1268,19 @@ impl P2 {
         }
     }
 
+    /// A keyed DDC0 slot ahead of port 1029 (B10.7 "DDC0 beside a DUC stream" item 1; 0145 (c);
+    /// T-B10-58): keyed beside a DUC stream, DDC0 running (at or below `ddc0_keyed_max`, so not in
+    /// the keyed pause), a DDC0 packet's worth waiting, and the DUC FIFO holding at least
+    /// ddc::KEYED_SLOT_DUC_MARGIN_MS of samples. net.rs read_hp_drained then sends one packet right
+    /// after a 1029 read and its 1027 check. Otherwise 1029 comes first and DDC0 waits; a sample
+    /// it loses meanwhile is an unintended loss (byte 30 bit [0], rx_lost), not reason 15.
+    pub fn keyed_slot_ok(&self) -> bool {
+        self.keyed_beside_duc()
+            && self.regs.stream_status as u8 == g7250_radio::stream::RUNNING
+            && self.ddc0_backlog()
+            && g7250_radio::ddc::keyed_slot_allowed(duc(|f| f.len_samples()))
+    }
+
     /// Keyed beside a DUC I&Q stream (B10.7 "DDC0 beside a DUC stream"; 0142, spec ad70470b): from
     /// the first step of the key sequence to the unkey (transmitting), while the owner's DUC I&Q
     /// feeds the DUC (keypath duc_iq_in_use: SSB, AM, FM from port 1029; not keyed CW or the tune

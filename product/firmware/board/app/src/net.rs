@@ -329,6 +329,12 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
         step(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, t);
         any = true;
         any |= read_1027(chip, p2, rx, hp_rx, steps);
+        // Keyed: a DDC0 slot of one packet in the DUC's slack, right after this read and check
+        // (0145 (c): the FIFO at least 5 ms ahead, 1029's 2 ms bound kept; T-B10-58).
+        if !first && p2.keyed_slot_ok() {
+            p2.ddc0_slot(chip);
+            any |= read_1027(chip, p2, rx, hp_rx, steps);
+        }
     }
     (any, first)
 }

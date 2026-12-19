@@ -2776,7 +2776,7 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     }
     assert_eq!(ticks, 2);
     assert_eq!(net.matches("p2.ddc0_slot(&mut chip);").count(), 2, "the two slots above");
-    assert_eq!(net.matches("p2.ddc0_slot(").count(), 3, "and read_hp_drained's, while DDC0 is first");
+    assert_eq!(net.matches("p2.ddc0_slot(").count(), 4, "and read_hp_drained's two: while DDC0 is first, and keyed in the DUC's slack (0145 (c))");
     assert!(net.contains("if sock == crate::p2::S1027 {\n                        handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);\n                        continue;\n                    }"), "every 1027 entry of the pass is a whole check");
     // DDC0 first (0142 item 2): the pass's own 1029 entries step aside; 1029 only through read_hp.
     assert!(net.contains("if sock == crate::p2::S1029 && p2.ddc0_first() {\n                        continue;\n                    }"));
@@ -2844,7 +2844,12 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     assert_eq!(p2c.matches("self.safety_tick_us=").count(), 1);
     let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,true),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
-    let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);}(any,first)").expect("1027 again after each; the cap is no drained end unless DDC0 is first");
+    let again = body.find("any|=read_1027(chip,p2,rx,hp_rx,steps);if!first&&p2.keyed_slot_ok(){p2.ddc0_slot(chip);any|=read_1027(chip,p2,rx,hp_rx,steps);}}(any,first)").expect("1027 again after each, then keyed the bounded DDC0 slot of 0145 (c) with 1027 after it; the cap is no drained end unless DDC0 is first");
+    // 0145 (c): the keyed slot only in the DUC's slack (the FIFO at least 5 ms ahead), keyed beside
+    // a DUC stream with DDC0 running (not paused) and a packet waiting; one packet (ddc0_slot's
+    // cap is DDC0_PER_SLOT while transmitting).
+    let p2c = board_code("app/src/p2.rs");
+    assert_eq!(fn_body(&p2c, "pubfnkeyed_slot_ok(&self)->bool{"), "{self.keyed_beside_duc()&&self.regs.stream_statusasu8==g7250_radio::stream::RUNNING&&self.ddc0_backlog()&&g7250_radio::ddc::keyed_slot_allowed(duc(|f|f.len_samples()))}");
     assert!(first < duc && duc < recv && recv < act && act < again);
     assert_eq!(body.matches("return(any,true)").count(), 1, "one drained end");
     assert!(net.matches("read_hp(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps)").count() >= 9, "the check points");

@@ -799,3 +799,84 @@ fn keyed_at_192_the_safety_tick_from_any_check_keeps_its_gap_within_5_ms_t_a3_81
         assert!(run.dropped > 0 && run.safety_gap_max <= 6_000, "phase {phase}: {} dropped, gap {}", run.dropped, run.safety_gap_max);
     }
 }
+
+/// 0145 (c) (B10.7 "DDC0 beside a DUC stream" item 1; T-B10-58): keyed beside the owner's DUC
+/// stream at 192 kS/s with DDC0 at 48 kS/s at or below ddc0_keyed_max, a DDC0 slot (one packet)
+/// goes ahead of port 1029 only right after a 1029 read and only while the DUC FIFO holds at least
+/// 5 ms of samples. The keyed loop of Keyed with the safety tick, the DUC FIFO's level (240 samples
+/// a datagram read, 192 a millisecond taken by the DUC) and DDC0's ring (eight packets).
+fn keyed_ddc0(fifo_start: u64, phase_us: u64) -> (u32, u32, u64) {
+    let (read_us, handle_us, status_us, due_us, period_us, pack_us) = (890u64, 120u64, 60u64, 2_500u64, 4_960u64, 300u64);
+    let (mut t, mut next, mut held, mut st, mut last) = (0u64, phase_us, 0u32, 0u64, 0u64);
+    // The FIFO in 1/1000 samples, so the DUC's 0.192 a microsecond is exact.
+    let mut fifo = fifo_start * 1000;
+    let (mut sent, mut lost, mut slots) = (0u64, 0u64, 0u32);
+    let mut fifo_min_at_slot = u64::MAX;
+    let work = |us: u64, t: &mut u64, next: &mut u64, held: &mut u32, fifo: &mut u64, sent: u64, lost: &mut u64| {
+        *t += us;
+        while *next <= *t {
+            if *held < 2 {
+                *held += 1;
+            }
+            *next += 1250;
+        }
+        *fifo = fifo.saturating_sub(192 * us);
+        let backlog = (*t / period_us).saturating_sub(sent + *lost);
+        if backlog > 8 {
+            *lost += backlog - 8;
+        }
+    };
+    let parts = [15u64, 290, 15, 470, 15, 290, 15, 470, 200, 200, 200, 200, 200, 200, 200, 200];
+    while t < 2_000_000 {
+        for (i, p) in parts.into_iter().enumerate() {
+            if t >= st {
+                work(status_us, &mut t, &mut next, &mut held, &mut fifo, sent, &mut lost);
+                st += 1000;
+            }
+            if i == 3 || i == 7 || t - last >= due_us {
+                let el = t - last;
+                work(155 + 40 * el / 1000, &mut t, &mut next, &mut held, &mut fifo, sent, &mut lost);
+                last = t;
+            }
+            if i != 3 && i != 7 {
+                work(p, &mut t, &mut next, &mut held, &mut fifo, sent, &mut lost);
+            }
+            work(CHECK_US, &mut t, &mut next, &mut held, &mut fifo, sent, &mut lost);
+            let mut n = 0;
+            while held > 0 && n < 2 {
+                held -= 1;
+                work(read_us + handle_us, &mut t, &mut next, &mut held, &mut fifo, sent, &mut lost);
+                fifo += 240 * 1000;
+                n += 1;
+                work(CHECK_US, &mut t, &mut next, &mut held, &mut fifo, sent, &mut lost);
+                let backlog = (t / period_us).saturating_sub(sent + lost);
+                if backlog > 0 && g7250_radio::ddc::keyed_slot_allowed(fifo / 1000) {
+                    fifo_min_at_slot = fifo_min_at_slot.min(fifo / 1000);
+                    work(pack_us + PACKET_SPI_US, &mut t, &mut next, &mut held, &mut fifo, sent, &mut lost);
+                    sent += 1;
+                    slots += 1;
+                    work(CHECK_US, &mut t, &mut next, &mut held, &mut fifo, sent, &mut lost);
+                }
+            }
+        }
+    }
+    (slots, lost as u32, fifo_min_at_slot)
+}
+
+#[test]
+fn keyed_ddc0_takes_a_slot_only_in_the_duc_s_slack_of_5_ms_and_its_losses_are_unintended_0145_t_b10_58() {
+    use g7250_radio::ddc::{keyed_slot_allowed, KEYED_SLOT_DUC_MARGIN_MS};
+    assert_eq!(KEYED_SLOT_DUC_MARGIN_MS, 5);
+    assert!(!keyed_slot_allowed(959) && keyed_slot_allowed(960), "5 ms at 192 samples a millisecond");
+    for phase in (0..1250).step_by(250) {
+        // The host less than 5 ms ahead: no slot ahead of 1029; DDC0 waits and loses (counted as
+        // an unintended loss by the ring, never a pause).
+        let (slots, lost, _) = keyed_ddc0(100, phase);
+        assert_eq!(slots, 0, "phase {phase}: no DDC0 slot while the FIFO is under 5 ms");
+        assert!(lost > 0, "phase {phase}: DDC0 waits and its ring overflows");
+        // The host 10 ms ahead: slots are taken, each with the FIFO at 5 ms or more.
+        let (slots, _, fifo_min) = keyed_ddc0(1920, phase);
+        assert!(slots > 0, "phase {phase}: slots in the DUC's slack");
+        assert!(fifo_min >= KEYED_SLOT_DUC_MARGIN_MS * 192, "phase {phase}: a slot with the FIFO at {fifo_min} samples");
+    }
+}
