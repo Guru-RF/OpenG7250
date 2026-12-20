@@ -72,27 +72,75 @@ def latest(ds: list) -> str:
             if v else f"none of {len(ds)} measured")
 
 
+def keylog_read(ctx) -> dict:
+    """key.log (v1.5) read page by page: {key, hp, dropped}."""
+    key, hp, dropped = [], [], 0
+    for _ in range(1000):
+        r = ctx.fixture("key.log", action="read", from_key=len(key), from_hp=len(hp)) or {}
+        key += r.get("key", [])
+        hp += r.get("hp", [])
+        dropped = r.get("dropped", 0) or dropped
+        if len(key) >= r.get("count_key", 0) and len(hp) >= r.get("count_hp", 0):
+            break
+    return dict(key=key, hp=hp, dropped=dropped)
+
+
+def keylog_timing(log: dict, stop_us: int) -> tuple[int | None, int | None]:
+    """From one trial's key.log: the last High Priority packet received on 1027 at or before stop_us (hp, its time
+    entering the CH394 socket buffer) and the first key-off after it (key on 0: chain A bit 7 cleared or its enable
+    off, the PA unkeyed), both on the radio's clock."""
+    hps = [e["t_us"] for e in log.get("hp", []) if e.get("t_us") is not None and e["t_us"] <= stop_us]
+    last = max(hps) if hps else None
+    if last is None:
+        return None, None
+    off = next((e["t_us"] for e in sorted(log.get("key", []), key=lambda e: e.get("t_us", 0))
+                if e.get("on") == 0 and e.get("t_us", -1) >= last), None)
+    return last, off
+
+
 def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int, guard_us: int) -> None:
-    """(a): for each trial the time from the last High Priority packet (net.log) to SEND released (less t_rf_off on a
-    guard-time build), between KEYED_TIMEOUT and + 10 ms, the latest judged; reason 2 and the arm kept in every one."""
+    """(a): for each trial the time from the last High Priority packet to SEND released (less t_rf_off on a
+    guard-time build), between KEYED_TIMEOUT and + 10 ms, the latest judged; reason 2 and the arm kept in every one.
+    Both times from the trial's key.log where it was read (off_us), else SEND from hw.trace (chain A bit 7) against
+    the trial's net.log (last_hp_us), else the whole run's net.log."""
     tag = f"[KEYED_TIMEOUT {kt_ms} ms]"
     ds = []
     for tr in trials:
-        # the trial's own net.log (started before it, read after it: run_timeout), else the whole run's
         last = tr["last_hp_us"] if "last_hp_us" in tr else last_hp_before(netlog, port, tr["stop_us"])
-        rel = None if last is None else send_released_at(events, last)
-        ds.append(None if rel is None else rel - guard_us - last)
+        if "off_us" in tr:
+            rel = tr["off_us"]
+        else:
+            rel = None if last is None else send_released_at(events, last)
+        ds.append(None if rel is None or last is None else rel - guard_us - last)
     v = [d for d in ds if d is not None]
     lo, hi = kt_ms * 1000, kt_ms * 1000 + REACT_US
     g = f", less t_rf_off {guard_us // 1000} ms" if guard_us else ""
+    basis = "key.log" if any("off_us" in tr for tr in trials) else "hw.trace chain A bit 7, net.log"
     ctx.check(f"(a) SEND released {kt_ms} to {kt_ms + 10} ms after the last High Priority packet in every trial "
-              f"(chain A bit 7{g}; net.log; the latest judged) {tag}",
+              f"({basis}{g}; the latest judged) {tag}",
               len(v) == len(ds) and bool(v) and min(v) >= lo and max(v) <= hi, latest(ds))
     bad = [(i, tr.get("ts"), tr.get("arm")) for i, tr in enumerate(trials)
            if tr.get("ts") is None or tr["ts"] & 1 or tr["ts"] >> 16 & 0xFF != REASON_TIMEOUT
            or tr.get("arm") is None or tr["arm"] & 0xF != 1]
     ctx.check(f"(a) every trial: unkeyed with reason 2 (TX_STATE [23:16]) and the arm kept (TX_ARM_STATE [3:0] = 1) "
               f"{tag}", bool(trials) and not bad, f"{len(bad)} of {len(trials)} not: {bad[:3]}")
+
+
+def timing_info(ctx, events, trials: list[dict], tag: str) -> None:
+    """Information (not judged): where the (a) timing came from and what was missing (emu run on e69e873d, 20 Dec:
+    none of 100 measured): trials without a last High Priority packet, without a release after it, entries dropped;
+    and what the trace holds (chain A frames decoded, the SPI1 transfer lengths, the chain A latch edges)."""
+    from .trace import CHAIN_A_LATCH, chain_a_frames
+    no_last = sum(1 for tr in trials if tr.get("ts") is not None and tr.get("last_hp_us") is None)
+    no_off = sum(1 for tr in trials if tr.get("last_hp_us") is not None and tr.get("off_us", 0) is None)
+    dropped = sum(tr.get("keylog_dropped", 0) or 0 for tr in trials)
+    lens = sorted({len(bytes.fromhex(e.get("data", ""))) for e in events if e.get("kind") == "spi"
+                   and e.get("bus") == "SPI1"})
+    latch = sum(1 for e in events if e.get("kind") == "gpio" and e.get("pin") == CHAIN_A_LATCH)
+    ctx.check(f"information (not judged): the (a) timing's sources {tag}", True,
+              f"{no_last} trials with no last High Priority packet, {no_off} with no key-off after it in key.log, "
+              f"{dropped} key.log entries dropped; trace: {len(events)} events, {len(chain_a_frames(events))} chain A "
+              f"frames, SPI1 transfer lengths {lens}, {latch} chain A latch edges")
 
 
 def judge_unkey(ctx, events, trials: list[dict], guard_us: int) -> None:
@@ -176,7 +224,7 @@ class Session:
         self.o.hp = dict(duc0_hz=F_TX, drive=255)
         self.o.setup(CLASS_SSB)
         self.o.write([(LIMIT_FWD_POWER, LIMITS_MW[0])])
-        self.ka, self.key_fails = None, []
+        self.ka, self.key_fails, self.ka_sent = None, [], 0
 
     def keepalives(self, on: bool):
         if on and self.ka is None:
@@ -184,6 +232,7 @@ class Session:
             self.ka = WallKeepalive(self.h).__enter__()
         elif not on and self.ka is not None:
             self.ka.__exit__(None, None, None)
+            self.ka_sent += self.ka.sent
             self.ka = None
 
     def ptt(self, on: bool):
@@ -221,12 +270,14 @@ def trial_last_hp(ctx, port: int, stop_us: int) -> tuple[int | None, int]:
     return last_hp_before(nl, port, stop_us), len(nl)
 
 
-def run_timeout(ctx, s: Session, rng, kt_ms: int) -> list[dict]:
+def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[dict]:
+    """(a)'s trials. Each trial's own log, started before it and read after it: key.log where offered (both the last
+    High Priority packet and the key-off on the radio's clock), else net.log (the last packet; SEND from hw.trace)."""
     out = []
     s.o.write([(KEYED_TIMEOUT, kt_ms)])
     for _ in range(TRIALS):
         s.keepalives(True)
-        ctx.fixture("net.log", action="start")  # this trial's log only, far below the cap
+        ctx.fixture("key.log" if keylog else "net.log", action="start")  # this trial's log only, far below the cap
         if not s.key():
             out.append(dict(stop_us=radio_us(ctx), ts=None, arm=None, last_hp_us=None))
             continue
@@ -235,8 +286,15 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int) -> list[dict]:
         stop = radio_us(ctx)
         wait_ms(ctx, kt_ms + AFTER_MS)
         tr = dict(stop_us=stop, ts=read(s.h, TX_STATE), arm=read(s.h, TX_ARM_STATE))
-        tr["last_hp_us"], tr["netlog_n"] = trial_last_hp(ctx, s.h.port, stop)
+        if keylog:
+            log = keylog_read(ctx)
+            tr["last_hp_us"], tr["off_us"] = keylog_timing(log, stop)
+            tr["keylog_dropped"] = log["dropped"]
+        else:
+            tr["last_hp_us"], tr["netlog_n"] = trial_last_hp(ctx, s.h.port, stop)
         out.append(tr)
+    if keylog:
+        ctx.fixture("key.log", action="stop")
     s.keepalives(True)
     return out
 
@@ -246,8 +304,10 @@ def key_info(ctx, s: Session, case: str, trials: list[dict]) -> None:
     fails = s.key_fails
     ctx.check(f"information (not judged): keys confirmed {case}", True,
               f"{len(trials) - len(fails)} of {len(trials)}; not confirmed, TX_STATE read: "
-              f"{[None if v is None else hex(v) for v in fails[:8]]}; keepalives sent {getattr(s.ka, 'sent', None)}")
+              f"{[None if v is None else hex(v) for v in fails[:8]]}; keepalives sent "
+              f"{s.ka_sent + getattr(s.ka, 'sent', 0)}")
     s.key_fails = []
+    s.ka_sent = -getattr(s.ka, "sent", 0)  # the case's own count from here
 
 
 def run_swr(ctx, s: Session, rng, rev_mw: int) -> list[dict]:
@@ -290,6 +350,7 @@ def t_a3_81(ctx: Ctx):
     rng = random.Random(seed)
     ctx.notes.append(f"T-A3-81: random phases from seed {seed}; {TRIALS} trials per case")
     netlog = "net.log" in ctx.endpoint.get("fixtures", [])  # started before each trial of (a) (run_timeout)
+    keylog = "key.log" in ctx.endpoint.get("fixtures", [])  # preferred for (a): both times on the radio's clock
     timeouts, unkeys, reduces, port = {}, [], [], None
     try:
         with Host(ctx.net) as h:
@@ -297,11 +358,12 @@ def t_a3_81(ctx: Ctx):
             s = Session(ctx, h)
             with iq_feed(ctx, h, 0.05):  # duc.feed where offered (the radio clock), else net.inject, else the host
                 for kt in TIMEOUTS_MS:
-                    if netlog:
-                        timeouts[kt] = run_timeout(ctx, s, rng, kt)
+                    if keylog or netlog:
+                        timeouts[kt] = run_timeout(ctx, s, rng, kt, keylog=keylog)
                         key_info(ctx, s, f"[KEYED_TIMEOUT {kt} ms]", timeouts[kt])
-                if not netlog:
-                    ctx.part("(a) the keyed timeout's time from the last packet: needs net.log (the packet's arrival)")
+                if not (keylog or netlog):
+                    ctx.part("(a) the keyed timeout's time from the last packet: needs key.log or net.log (the "
+                             "packet's arrival)")
                 s.o.write([(KEYED_TIMEOUT, 500)])
                 if holds_while_keyed(ctx):
                     unkeys = run_swr(ctx, s, rng, REV_OVER_S2_MW)
@@ -321,6 +383,7 @@ def t_a3_81(ctx: Ctx):
     guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
     for kt, trials in timeouts.items():
         judge_timeout(ctx, events, [], port, trials, kt, guard)
+        timing_info(ctx, events, trials, f"[KEYED_TIMEOUT {kt} ms]")
     if unkeys:
         judge_unkey(ctx, events, unkeys, guard)
     if reduces:

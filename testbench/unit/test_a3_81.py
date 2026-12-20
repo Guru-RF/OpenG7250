@@ -164,7 +164,7 @@ class Run381(unittest.TestCase):
     def session(self, reads):
         from unittest import mock
         s = A.Session.__new__(A.Session)
-        s.ctx, s.h, s.ka, s.key_fails = ctx(), mock.MagicMock(), None, []
+        s.ctx, s.h, s.ka, s.key_fails, s.ka_sent = ctx(), mock.MagicMock(), None, [], 0
         s.o = mock.MagicMock()
         s.o.hp = {}
         it = iter(reads)
@@ -211,3 +211,67 @@ class Run381(unittest.TestCase):
         self.assertIn("98 of 100", c.checks[0]["detail"])
         self.assertIn("0x20000", c.checks[0]["detail"])
         self.assertEqual(s.key_fails, [])
+
+
+class KeyLogTiming(unittest.TestCase):
+    """emu's run on e69e873d (20 Dec): (a) keyed and timed out in every trial but its SEND timing measured none;
+    (a) now takes both times from the trial's key.log where offered."""
+
+    def test_last_packet_and_the_key_off_after_it(self):
+        log = dict(hp=[dict(t_us=100), dict(t_us=200), dict(t_us=900)],  # 900: the read's keepalive after the stop
+                   key=[dict(t_us=50, on=1), dict(t_us=705, on=0), dict(t_us=950, on=1)])
+        self.assertEqual(A.keylog_timing(log, stop_us=300), (200, 705))
+        self.assertEqual(A.keylog_timing(dict(hp=[], key=[]), 300), (None, None))
+        self.assertEqual(A.keylog_timing(dict(hp=[dict(t_us=10)], key=[dict(t_us=5, on=0)]), 300), (10, None))
+
+    def test_keylog_read_pages(self):
+        c = ctx()
+        pages = iter([dict(key=[{}], hp=[{}, {}], count_key=2, count_hp=3, dropped=0),
+                      dict(key=[{}], hp=[{}], count_key=2, count_hp=3, dropped=0)])
+        c.fixture = lambda op, **a: next(pages)
+        r = A.keylog_read(c)
+        self.assertEqual((len(r["key"]), len(r["hp"]), r["dropped"]), (2, 3, 0))
+
+    def test_judge_takes_the_key_log_times(self):
+        c = ctx()
+        trials = [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=1_000_000, off_us=1_000_000 + 504_000)]
+        A.judge_timeout(c, [], [], 50000, trials, 500, 0)  # no trace events at all: key.log alone
+        self.assertTrue(c.checks[0]["ok"], c.checks[0])
+        self.assertIn("key.log", c.checks[0]["name"])
+        self.assertIn("latest 504.00 ms", c.checks[0]["detail"])
+        c = ctx()
+        trials[0]["off_us"] = None
+        A.judge_timeout(c, [], [], 50000, trials, 500, 0)
+        self.assertFalse(c.checks[0]["ok"])
+
+    def test_run_timeout_starts_and_reads_key_log_per_trial(self):
+        from unittest import mock
+        s = A.Session.__new__(A.Session)
+        s.ctx, s.h, s.ka, s.key_fails, s.ka_sent = ctx(), mock.MagicMock(), None, [], 0
+        s.o = mock.MagicMock()
+        s.key = lambda: True
+        s.keepalives = lambda on: None
+        calls = []
+
+        def fixture(op, **a):
+            calls.append((op, a.get("action")))
+            if op == "key.log" and a.get("action") == "read":
+                return dict(key=[dict(t_us=600, on=0)], hp=[dict(t_us=90)], count_key=1, count_hp=1, dropped=0)
+            return {"t_us": 100}
+        s.ctx.fixture = fixture
+        with mock.patch.object(A, "TRIALS", 2), mock.patch.object(A, "wait_ms", lambda c_, ms: None), \
+                mock.patch.object(A, "read", lambda h, a: 0x20000):
+            out = A.run_timeout(s.ctx, s, __import__("random").Random(1), 500, keylog=True)
+        self.assertEqual([(t["last_hp_us"], t["off_us"]) for t in out], [(90, 600), (90, 600)])
+        self.assertEqual([c for c in calls if c[0] == "key.log"],
+                         [("key.log", "start"), ("key.log", "read")] * 2 + [("key.log", "stop")])
+        self.assertFalse([c for c in calls if c[0] == "net.log"], "no net.log with key.log")
+
+    def test_timing_info_counts(self):
+        c = ctx()
+        ev = send_frame(100, 0x80) + [dict(t_us=200, kind="spi", bus="SPI1", data="8001")]
+        trials = [dict(ts=1, last_hp_us=None), dict(ts=1, last_hp_us=5, off_us=None), dict(ts=1, last_hp_us=5, off_us=9)]
+        A.timing_info(c, ev, trials, "[t]")
+        d = c.checks[0]["detail"]
+        self.assertIn("1 trials with no last High Priority packet, 1 with no key-off", d)
+        self.assertIn("1 chain A frames, SPI1 transfer lengths [1, 2], 1 chain A latch edges", d)
