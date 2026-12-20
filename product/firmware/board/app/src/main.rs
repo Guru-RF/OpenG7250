@@ -1105,6 +1105,14 @@ pub(crate) fn since(t: embassy_time::Instant) -> embassy_time::Duration {
     crate::now().saturating_duration_since(t)
 }
 
+/// A timer `ms` from now, out of line: embassy_time's Timer::after_millis was inlined at about
+/// 18 places, about 48 bytes each (flash savings item 3, openg7250 on the flash at 87.7 %). The
+/// same timer: its deadline is taken at the call, as before.
+#[inline(never)]
+pub(crate) fn after_ms(ms: u64) -> embassy_time::Timer {
+    embassy_time::Timer::after_millis(ms)
+}
+
 const _: () = assert!(console::CORE_HZ == g7250_safety::timekeep::CYCLES_PER_US * 1_000_000);
 // The flash limit and the wait for a late end after it (until the watchdog at most) are inside
 // the span timekeep trusts the cycle counter for.
@@ -1127,7 +1135,7 @@ async fn console_pump() {
         console::pump();
         wakes::note(wakes::Task::Console, crate::since(t0).as_micros());
         if console::pending() {
-            Timer::after_millis(1).await;
+            after_ms(1).await;
         }
     }
 }

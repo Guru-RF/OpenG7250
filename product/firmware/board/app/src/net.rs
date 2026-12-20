@@ -973,10 +973,10 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::
     // time is still open. 10 ms low (after the time since start) and 200 ms before the first
     // access are well outside both.
     let mut rst = Output::new(pins.rst, Level::Low, Speed::Low);
-    Timer::after_millis(10).await;
+    crate::after_ms(10).await;
     rst.set_high();
     core::mem::forget(rst); // keep the pin driven high for the rest of the run
-    Timer::after_millis(200).await;
+    crate::after_ms(200).await;
 
     let mut cfg = spi::Config::default();
     cfg.frequency = Hertz(SPI_HZ);
@@ -993,7 +993,7 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::
         if last.is_ok() {
             break;
         }
-        Timer::after_millis(100).await;
+        crate::after_ms(100).await;
     }
     let v = last?;
     println!("net: CH394 answers, version register {:#04x}", v);
@@ -1013,7 +1013,7 @@ async fn wait_link(chip: &mut Chip) -> g7250_ch394::Link {
         match chip.link() {
             Ok(l) if l.up => return l,
             Ok(l) if crate::since(start) > Duration::from_secs(5) => return l,
-            _ => Timer::after_millis(100).await,
+            _ => crate::after_ms(100).await,
         }
     }
 }
@@ -1067,7 +1067,7 @@ async fn wait_reply(chip: &mut Chip, rx: &mut [u8], xid: u32, mac: [u8; 6], want
                 }
             }
         } else {
-            Timer::after_millis(5).await;
+            crate::after_ms(5).await;
         }
     }
     None
@@ -1090,7 +1090,7 @@ async fn claim_link_local(chip: &mut Chip, claim: &mut ipv4ll::Claim) -> NetConf
         if open.is_ok() {
             break;
         }
-        Timer::after_millis(10).await;
+        crate::after_ms(10).await;
     }
     if let Err(e) = open {
         let c = claim.candidate();
@@ -1139,7 +1139,7 @@ async fn claim_link_local(chip: &mut Chip, claim: &mut ipv4ll::Claim) -> NetConf
             }
             ipv4ll::Action::None => {}
         }
-        Timer::after_millis(2).await;
+        crate::after_ms(2).await;
     }
 }
 
@@ -1184,7 +1184,7 @@ async fn close_sent(chip: &mut Chip, n: u8) -> bool {
                 reset_chip(chip).await;
                 return true;
             }
-            Err(ChError::SendUnderWay) => Timer::after_millis(1).await,
+            Err(ChError::SendUnderWay) => crate::after_ms(1).await,
             _ => return false,
         }
     }
@@ -1217,12 +1217,12 @@ async fn reset_chip(chip: &mut Chip) {
         g7250_radio::dhcp_client::SEND_END_MS,
         lost
     );
-    Timer::after_millis(200).await;
+    crate::after_ms(200).await;
     for _ in 0..10 {
         if chip.probe().is_ok() {
             break;
         }
-        Timer::after_millis(100).await;
+        crate::after_ms(100).await;
     }
     let _ = chip.set_buffers(BUF_RX_KIB, BUF_TX_KIB);
     let _ = chip.enable_recv_interrupts(0xFF);
@@ -1396,7 +1396,7 @@ async fn address_change(chip: &mut Chip, p2: &mut crate::p2::P2) {
     let since = crate::now_ms();
     p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged, chip, since);
     if p2.events_waiting() {
-        Timer::after_millis(1).await;
+        crate::after_ms(1).await;
         p2.flush_before_reply(chip, crate::now_ms());
     }
     p2.address_changed(chip, since);
@@ -1428,12 +1428,12 @@ async fn rf_gone_wait(chip: &mut Chip, p2: &mut crate::p2::P2, since: u64) -> bo
                 if crate::fault::now().active() || crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some()) {
                     break;
                 }
-                Timer::after_millis(1).await;
+                crate::after_ms(1).await;
             }
             p2.sync_faults(chip, crate::now_ms());
             return crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some());
         }
-        Timer::after_millis(1).await;
+        crate::after_ms(1).await;
         p2.rf_off_pass(crate::now_ms());
     }
 }
@@ -1468,7 +1468,7 @@ async fn send_decline(chip: &mut Chip, mac: [u8; 6], xid: u32, declined: Ip, ser
         let mut b = [0u8; dhcp::MSG_LEN];
         let n = dhcp::decline(xid, mac, declined, server, &mut b);
         let _ = chip.udp_send(SOCK_MGMT, [255; 4], dhcp::SERVER_PORT, &b[..n]);
-        Timer::after_millis(20).await; // let it leave the CH394
+        crate::after_ms(20).await; // let it leave the CH394
     }
 }
 
@@ -1908,7 +1908,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         }
                         server.reply_sent(to, crate::now_ms());
                     }
-                    Timer::after_millis(20).await; // let the reply leave the CH394
+                    crate::after_ms(20).await; // let the reply leave the CH394
                     // Again right before the reset (fw-m2's B1): the main task runs during the
                     // 20 ms, and a key started after the unkey (an arm and an edge read during
                     // the wait) must not be under way at the reset (A1.9: "The reset MUST NOT
@@ -2512,7 +2512,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // T-A1-38: the pushes of an unkey (TX_STATE, TX_ARM_STATE) leave before the
                     // reply; one still within B9.4's 1 ms of the last event packet goes after it.
                     if p2.events_waiting() {
-                        Timer::after_millis(1).await;
+                        crate::after_ms(1).await;
                         p2.flush_before_reply(&mut chip, crate::now_ms());
                     }
                     // A1.9 step 2 (fw-m2's G1): a commanded reset accepted while RF is not gone (an
@@ -2590,7 +2590,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 // reply), RF gone (else the reply waits: reset_wait), reply sent, relays to
                                 // the A3.6 state, then the reset. A factory reset writes the items of
                                 // Table A1-4 only now, between steps 4 and 5 (A1.6a).
-                                Timer::after_millis(20).await; // let the reply leave the CH394
+                                crate::after_ms(20).await; // let the reply leave the CH394
                                 step(&mut steps, 8, t_mgmt);
                                 steps_before_reset(&mut steps, &printed_steps, p2);
                                 crate::safe_reset(mgmt, reason);
@@ -2765,7 +2765,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 if ms >= g7250_ch394::RECV_FAULT_PAUSE_MS {
                     println!("net: receive error {:?}", e);
                 }
-                Timer::after_millis(ms).await;
+                crate::after_ms(ms).await;
             }
         }
     }

@@ -953,7 +953,7 @@ fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1
     let net = board_code("app/src/net.rs");
     let run = fn_body(&net, "pubasyncfnrun(");
     let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,crate::now_ms());").expect("the unkey before flash work");
-    let wait = run.find("ifp2.events_waiting(){Timer::after_millis(1).await;p2.flush_before_reply(&mutchip,crate::now_ms());}").expect("the 1 ms wait and the flush");
+    let wait = run.find("ifp2.events_waiting(){crate::after_ms(1).await;p2.flush_before_reply(&mutchip,crate::now_ms());}").expect("the 1 ms wait and the flush");
     let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
     assert!(disarmed < wait && wait < reply, "unkey, its pushes, then the reply");
     assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
@@ -984,7 +984,7 @@ fn a_commanded_reset_holds_its_reply_until_rf_gone_and_judges_it_again_before_th
     let at = run.find("ifletSome((reason,since,replied))=reset_wait").expect("the wait");
     let wait = block_at(run, at);
     let release = wait.find("server.release_reset_reply(&mutmtx)").expect("the held reply released");
-    let settle = wait.find("Timer::after_millis(20).await;").expect("20 ms for the reply");
+    let settle = wait.find("crate::after_ms(20).await;").expect("20 ms for the reply");
     let again = wait.find(&format!("if{gone}{{steps_before_reset(&mutsteps,&printed_steps,p2);crate::safe_reset(mgmt,reason);}}")).expect("RF gone judged again right before the reset");
     let rewait = wait.find("p2.disarm_for_maintenance(&mutchip,now);").expect("a key started meanwhile unkeyed");
     let anew = wait.find("reset_wait=Some((reason,now,true));").expect("waited for anew, the reply out");
@@ -2680,7 +2680,7 @@ fn at_t_reset_wait_with_rf_not_gone_the_fault_is_entered_and_pushed_before_the_w
     // raised RF_NOT_KEYED, so the store write and the OK reply came with RF present and no fault.
     let net = board_code("app/src/net.rs");
     let rf = fn_body(&net, "asyncfnrf_gone_wait(chip:&mutChip,p2:&mutcrate::p2::P2,since:u64)->bool{");
-    let fallback = "ifgone{returntrue;}for_in0..BOUND_PASSES{p2.rf_off_pass(crate::now_ms());ifcrate::fault::now().active()||crate::rf_gone_for_reset(p2.key.keyed().is_some()||p2.tx.keyed().is_some()){break;}Timer::after_millis(1).await;}p2.sync_faults(chip,crate::now_ms());returncrate::rf_gone_for_reset(";
+    let fallback = "ifgone{returntrue;}for_in0..BOUND_PASSES{p2.rf_off_pass(crate::now_ms());ifcrate::fault::now().active()||crate::rf_gone_for_reset(p2.key.keyed().is_some()||p2.tx.keyed().is_some()){break;}crate::after_ms(1).await;}p2.sync_faults(chip,crate::now_ms());returncrate::rf_gone_for_reset(";
     assert!(rf.contains(fallback), "passes past the bound until the fault or RF gone, then sync_faults, before returning");
     assert_eq!(rf.matches("return").count(), 2, "no other way out");
     assert!(net.contains("constBOUND_PASSES:u32=10;"), "at least a pass past the unkey run's bound");
@@ -2706,12 +2706,12 @@ fn every_address_change_waits_for_rf_gone_before_the_new_address_a1_11a_t_a1_35(
     assert_eq!(net.matches("p2.address_changed(").count(), 1, "the session end of an address change only in address_change");
     let wait = fn_body(&net, "asyncfnaddress_change(chip:&mutChip,p2:&mutcrate::p2::P2){");
     assert!(
-        wait.starts_with("{letsince=crate::now_ms();p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged,chip,since);ifp2.events_waiting(){Timer::after_millis(1).await;p2.flush_before_reply(chip,crate::now_ms());}p2.address_changed(chip,since);if!rf_gone_wait(chip,p2,since).await{"),
+        wait.starts_with("{letsince=crate::now_ms();p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged,chip,since);ifp2.events_waiting(){crate::after_ms(1).await;p2.flush_before_reply(chip,crate::now_ms());}p2.address_changed(chip,since);if!rf_gone_wait(chip,p2,since).await{"),
         "the drop pushed to the owner from the old address, then the session end, then the wait (emu ek23)"
     );
     let rf = fn_body(&net, "asyncfnrf_gone_wait(chip:&mutChip,p2:&mutcrate::p2::P2,since:u64)->bool{");
     assert!(rf.contains("ifg7250_radio::mgmt::address_change_proceeds(since,now,gone){ifgone{returntrue;}"), "RF gone or t_reset_wait");
-    assert!(rf.contains("Timer::after_millis(1).await;p2.rf_off_pass(crate::now_ms());"), "the key path's pass runs the unkey sequence meanwhile");
+    assert!(rf.contains("crate::after_ms(1).await;p2.rf_off_pass(crate::now_ms());"), "the key path's pass runs the unkey sequence meanwhile");
     let p2 = board_code("app/src/p2.rs");
     let pass = fn_body(&p2, "pubfnrf_off_pass(&mutself,now:u64){");
     assert!(pass.contains("self.key.tick(") && pass.contains("self.key.poll_relays(") && pass.contains("crate::telemetry::limits_step("), "the unkey poll, the relays, the readings");
