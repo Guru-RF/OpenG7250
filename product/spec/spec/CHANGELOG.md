@@ -259,6 +259,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0146 (proposed 2026-12-20, not applied): the TX enable bit in P-RX-2's byte 0, after HIS 80
+  on his/next 72c99f8b (gate review 186: bit 2 most likely the FPGA's TX enable, kept clear outside
+  a passed key sequence) and fw-m4's finding that byte 0 is written as stored: (a) a P-RX-2 with
+  bit 2 set in any entry is refused with 48, a stored one is not held at start, new T-A1 row; (b)
+  accepted and cleared in every frame, logged; (c) the firmware guard alone; recommended (a).
 - 0145 accepted by ON8ST on 2026-12-19 (proposal (c), N = 5 ms).
 - 0145 (accepted 2026-12-19): keyed beside a DUC stream at a rate up to `ddc0_keyed_max`, DDC0
   takes a slot ahead of port 1029 only while the DUC FIFO holds at least 5 ms and within 0141's
