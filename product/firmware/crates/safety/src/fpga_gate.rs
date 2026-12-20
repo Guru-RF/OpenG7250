@@ -115,6 +115,21 @@ pub const fn drdy_after_embassy(masked: bool, reader_on: bool) -> (bool, bool) {
     (masked && reader_on, masked && reader_on)
 }
 
+/// The EXTI lines embassy's EXTI handler acts on: PR bits 0 to 15 (vendored embassy-stm32 0.6.0,
+/// exti on_irq: `bits & 0x0000FFFF`).
+pub const EMBASSY_EXTI_LINES: u32 = 0x0000_FFFF;
+
+/// Whether EXTI15_10's entry runs embassy's EXTI handler (rx.rs EmbassyIfPending, bound in its
+/// place; Q3 on emu's IMR1 record of tr15: about 48 000 IMR1 writes a second, one an entry): only
+/// when `pr`, EXTI PR1 read once, has a line pending that the handler acts on. With none, its run
+/// changes nothing: it masks IMR1 with `!0` (IMR1 written back unchanged), wakes no waker and
+/// writes 0 to PR1 (no bit cleared). So skipping it leaves the same register state. An edge that
+/// comes after the read sets its pending bit and pends the vector again; the next entry serves it,
+/// as an edge after embassy's own read always was.
+pub const fn embassy_needed(pr: u32) -> bool {
+    pr & EMBASSY_EXTI_LINES != 0
+}
+
 /// GPIOE BSRR for D0-D7 (PE0-PE7) at `byte`: each pin's set bit (0-7) where its bit is 1, its
 /// reset bit (16-23) where it is 0, no other pin touched. One write, without a loop over the
 /// pins (fw-m4's cost trim of the DRDY handler: the bit loop was ~80 instructions a bus byte).
@@ -420,6 +435,43 @@ mod tests {
         // Reader off: nothing served, a stray pending bit cleared, the line left as stop left it.
         assert_eq!(drdy_first(true, false), (false, true));
         assert_eq!(drdy_after_embassy(true, false), (false, false));
+    }
+
+    /// embassy's on_irq on the registers (vendored embassy-stm32 0.6.0, exti): the lines found
+    /// pending are masked, their wakers woken, their pending bits cleared (write 1 to clear).
+    fn embassy_on_irq(imr: &mut u32, pr: &mut u32, woken: &mut u32) {
+        let bits = *pr & 0x0000_FFFF;
+        *imr &= !bits;
+        *woken |= bits;
+        *pr &= !bits;
+    }
+
+    #[test]
+    fn embassy_runs_only_when_a_line_it_acts_on_is_pending_and_skipping_it_leaves_the_same_state_q3() {
+        // Q3 on emu's IMR1 record of tr15: the decision on PR1, and that a skipped run is one that
+        // would have changed nothing (IMR1, PR1, no waker).
+        assert!(!embassy_needed(0));
+        for line in 0..32 {
+            assert_eq!(embassy_needed(1 << line), line < 16, "line {line}");
+        }
+        assert!(embassy_needed(1 << 10 | 1 << 13), "DRDY and the CH394 INT#");
+        assert!(!embassy_needed(0xFFFF_0000), "lines 16 to 31: not embassy's");
+        let mut x: u32 = 0x9E37_79B9;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for k in 0..20_000 {
+            let imr0 = rnd();
+            // Every fourth PR1 with lines 0 to 15 clear, so both outcomes are covered.
+            let pr0 = if k % 4 == 0 { rnd() & 0xFFFF_0000 } else { rnd() };
+            let (mut imr, mut pr, mut woken) = (imr0, pr0, 0u32);
+            embassy_on_irq(&mut imr, &mut pr, &mut woken);
+            let changed = (imr, pr, woken) != (imr0, pr0, 0);
+            assert_eq!(embassy_needed(pr0), changed, "PR1 {pr0:#010x} IMR1 {imr0:#010x}");
+        }
     }
 
     #[test]

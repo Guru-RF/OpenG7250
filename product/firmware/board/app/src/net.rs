@@ -666,11 +666,18 @@ embassy_stm32::bind_interrupts!(struct Spi6DmaIrqs {
 embassy_stm32::bind_interrupts!(struct Ch394IntIrqs {
     // DRDY's handler first, by line 10's pending bit, so embassy's never masks line 10; the one
     // after embassy's serves an edge that came during the first (rx.rs; fw-m4's report on the
-    // wfe residual). Line 13 (the CH394 INT) is embassy's, unchanged.
+    // wfe residual). Line 13 (the CH394 INT) is embassy's, its handler run by EmbassyIfPending only
+    // when a line is pending (Q3).
     // ExtiEnter and ExtiLeave around them: the vector's entries and time for the load line
     // (wakes.rs; openg7250's P0), the cycle counter read only.
-    EXTI15_10 => crate::wakes::ExtiEnter, crate::rx::DrdyHandler, embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>, crate::rx::DrdyAfterEmbassy, crate::wakes::ExtiLeave;
+    EXTI15_10 => crate::wakes::ExtiEnter, crate::rx::DrdyHandler, crate::rx::EmbassyIfPending, crate::rx::DrdyAfterEmbassy, crate::wakes::ExtiLeave;
 });
+
+// SAFETY: embassy's EXTI handler is bound to EXTI15_10 through crate::rx::EmbassyIfPending, which
+// runs it at every entry with a line it acts on pending (fpga_gate::embassy_needed); at an entry
+// with none it would change nothing (Q3 on emu's IMR1 record of tr15). ExtiInput::new (the CH394's
+// INT#) asks for this binding.
+unsafe impl embassy_stm32::interrupt::typelevel::Binding<embassy_stm32::interrupt::typelevel::EXTI15_10, embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>> for Ch394IntIrqs {}
 
 impl CsDevice<'_> {
     /// One full-duplex transfer of `data` in place by BDMA, through the SRAM4 buffer, waited for

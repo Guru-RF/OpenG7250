@@ -3074,7 +3074,14 @@ fn no_interrupt_or_other_executor_reaches_the_chip_bus_gate_172_c2() {
     assert!(net.contains("BDMA_CHANNEL0=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH0>;BDMA_CHANNEL1=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;"), "the channels' own handlers");
     // ExtiEnter and ExtiLeave (wakes.rs, openg7250's P0) only read the cycle counter and count;
     // wakes.rs names none of the chip bus's names (the loop above).
-    assert!(net.contains("EXTI15_10=>crate::wakes::ExtiEnter,crate::rx::DrdyHandler,embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>,crate::rx::DrdyAfterEmbassy,crate::wakes::ExtiLeave;"), "EXTI15_10: the DRDY service and embassy's waker, between the load line's two counters");
+    // Q3 on emu's IMR1 record of tr15: embassy's handler behind EmbassyIfPending, run only when a
+    // line it acts on is pending (fpga_gate::embassy_needed).
+    assert!(net.contains("EXTI15_10=>crate::wakes::ExtiEnter,crate::rx::DrdyHandler,crate::rx::EmbassyIfPending,crate::rx::DrdyAfterEmbassy,crate::wakes::ExtiLeave;"), "EXTI15_10: the DRDY service and embassy's waker, between the load line's two counters");
+    let rx = board_code("app/src/rx.rs");
+    assert!(rx.contains("ifg7250_safety::fpga_gate::embassy_needed(embassy_stm32::pac::EXTI.pr(0).read().0){unsafe{<embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>asembassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>>::on_interrupt()};}"), "embassy's own handler, only when a line is pending");
+    assert_eq!(rx.matches("exti::InterruptHandler").count(), 1, "called from EmbassyIfPending only");
+    assert!(net.contains("unsafeimplembassy_stm32::interrupt::typelevel::Binding<embassy_stm32::interrupt::typelevel::EXTI15_10,embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>>forCh394IntIrqs{}"), "the CH394 INT# binding, by hand");
+    assert_eq!(net.matches("unsafeimpl").count(), 1, "no other binding by hand");
     assert_eq!(net.matches("bind_interrupts!(").count(), 2);
 }
 

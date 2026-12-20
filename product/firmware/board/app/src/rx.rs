@@ -129,6 +129,23 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
     }
 }
 
+/// Bound to EXTI15_10 in place of embassy's EXTI handler, between DrdyHandler and
+/// DrdyAfterEmbassy (net.rs; Q3 on emu's IMR1 record of tr15): reads EXTI PR1 once and runs
+/// embassy's handler only when a line it acts on is pending (fpga_gate::embassy_needed,
+/// host-tested). DrdyHandler has cleared line 10's pending bit before, so at most DRDY entries
+/// PR1 is 0 and embassy's run, its IMR1 read and write and its PR1 write, would change nothing.
+/// Needs no permit: embassy's handler never did.
+pub struct EmbassyIfPending;
+
+impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for EmbassyIfPending {
+    unsafe fn on_interrupt() {
+        if g7250_safety::fpga_gate::embassy_needed(embassy_stm32::pac::EXTI.pr(0).read().0) {
+            // SAFETY: embassy's own EXTI handler, from the vector it was bound to before.
+            unsafe { <embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10> as embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>>::on_interrupt() };
+        }
+    }
+}
+
 /// One DRDY service: `n` samples read and pushed, or the loss counted.
 ///
 /// # Safety
