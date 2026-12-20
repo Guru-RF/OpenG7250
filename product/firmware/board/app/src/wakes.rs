@@ -15,8 +15,12 @@ pub enum Task {
     Watchdog = 2,
     Console = 3,
     Main = 4,
+    /// EXTI15_10: not a task, the vector of the DRDY service and the CH394 INT# (ExtiEnter and
+    /// ExtiLeave around its handlers; openg7250's P0 on emu's keyed 48 run).
+    Exti = 5,
 }
-pub const TASKS: usize = 5;
+pub const TASKS: usize = 6;
+const _: () = assert!(TASKS == g7250_radio::mgmt::LOADS);
 
 static WAKES: [AtomicU32; TASKS] = [const { AtomicU32::new(0) }; TASKS];
 static BUSY_US: [AtomicU32; TASKS] = [const { AtomicU32::new(0) }; TASKS];
@@ -54,8 +58,37 @@ pub fn count(c: Net, n: u64) {
     NET[c as usize].fetch_add(n.min(u32::MAX as u64) as u32, Relaxed);
 }
 
+/// EXTI15_10's entry time and its cycles in this second (ExtiEnter, ExtiLeave).
+static EXTI_ENTER: AtomicU32 = AtomicU32::new(0);
+static EXTI_CYCLES: AtomicU32 = AtomicU32::new(0);
+
+/// Bound first to EXTI15_10 (net.rs), before the DRDY handler: the vector's entry time. Reads the
+/// cycle counter only; no pending bit, mask or line is touched, so DrdyHandler's first look at
+/// line 10 is as before.
+pub struct ExtiEnter;
+
+impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for ExtiEnter {
+    unsafe fn on_interrupt() {
+        EXTI_ENTER.store(g7250_board::flash::cycles_now(), Relaxed);
+    }
+}
+
+/// Bound last to EXTI15_10 (net.rs), after DrdyAfterEmbassy: one entry and its cycles. A second
+/// at 64 MHz is 64e6 cycles, inside a u32.
+pub struct ExtiLeave;
+
+impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for ExtiLeave {
+    unsafe fn on_interrupt() {
+        let c = g7250_board::flash::cycles_now().wrapping_sub(EXTI_ENTER.load(Relaxed));
+        EXTI_CYCLES.fetch_add(c, Relaxed);
+        WAKES[Task::Exti as usize].fetch_add(1, Relaxed);
+    }
+}
+
 /// Once a second (the main task): the counts of the second that ended become the rates.
 pub fn roll() {
+    let cycles = EXTI_CYCLES.swap(0, Relaxed);
+    BUSY_US[Task::Exti as usize].store(cycles / (g7250_board::console::CORE_HZ / 1_000_000), Relaxed);
     for i in 0..TASKS {
         LAST_WAKES[i].store(WAKES[i].swap(0, Relaxed), Relaxed);
         LAST_BUSY_US[i].store(BUSY_US[i].swap(0, Relaxed), Relaxed);

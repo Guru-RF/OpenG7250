@@ -90,8 +90,8 @@ pub struct Stats {
     pub resets: [u64; 5],
     /// The last whole second, per task (net, tx_path, watchdog, console, main): wakes and busy
     /// microseconds (idle analysis; emulator time.advance).
-    pub wakes_per_s: [u64; 5],
-    pub busy_us_per_s: [u64; 5],
+    pub wakes_per_s: [u64; LOADS],
+    pub busy_us_per_s: [u64; LOADS],
     /// Console bytes dropped because the console's ring was full (the console never blocks).
     pub console_dropped: u64,
     /// The longest time between two DRDY services of one run since power-on, µs
@@ -197,18 +197,23 @@ pub const STATS_ROOM_FREE: usize = 75;
 
 /// The per-second loads of the tasks (wakes, busy us), on the console's load line
 /// ([`LoadReport`]) with the step maxima; no longer in `GET_STATS` (the reply had no room).
-pub const LOAD_NAMES: [&[u8]; 10] = [
+pub const LOAD_NAMES: [&[u8]; 2 * LOADS] = [
     b"wake_net_ps",
     b"wake_txpath_ps",
     b"wake_wdog_ps",
     b"wake_console_ps",
     b"wake_main_ps",
+    b"wake_exti_ps",
     b"busy_net_us_ps",
     b"busy_txpath_usps",
     b"busy_wdog_us_ps",
     b"busy_cons_us_ps",
     b"busy_main_us_ps",
+    b"busy_exti_us_ps",
 ];
+/// The per-second loads on the load line: the five tasks, then EXTI15_10 (the DRDY service and
+/// the CH394 INT# on one vector: its entries and its time; openg7250's P0 on emu's keyed 48 run).
+pub const LOADS: usize = 6;
 
 /// The net loop's own per-second figures on the console's load line ([`Stats::pass_per_s`]), after
 /// [`LOAD_NAMES`]: passes, checks (read_hp), DDC0 slots, DDC0 packets sent, and the busy
@@ -615,7 +620,7 @@ impl Stats {
     /// The values of [`LOAD_NAMES`], in its order: wakes per second, then busy us per second.
     fn load_values(&self) -> [u64; LOAD_NAMES.len()] {
         let (w, b) = (self.wakes_per_s, self.busy_us_per_s);
-        [w[0], w[1], w[2], w[3], w[4], b[0], b[1], b[2], b[3], b[4]]
+        core::array::from_fn(|i| if i < LOADS { w[i] } else { b[i - LOADS] })
     }
 
     fn encode(&self, out: &mut [u8]) -> usize {
@@ -940,8 +945,8 @@ impl<W: logring::Words> Server<W> {
                     tx_check_first_us: 0,
                     fault_entries: [0; 3],
                     resets: [0; 5],
-                    wakes_per_s: [0; 5],
-                    busy_us_per_s: [0; 5],
+                    wakes_per_s: [0; LOADS],
+                    busy_us_per_s: [0; LOADS],
                     console_dropped: 0,
                     drdy_gap_max_us: 0,
                     wdg_gap_max_ms: 0,

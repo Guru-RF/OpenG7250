@@ -667,7 +667,9 @@ embassy_stm32::bind_interrupts!(struct Ch394IntIrqs {
     // DRDY's handler first, by line 10's pending bit, so embassy's never masks line 10; the one
     // after embassy's serves an edge that came during the first (rx.rs; fw-m4's report on the
     // wfe residual). Line 13 (the CH394 INT) is embassy's, unchanged.
-    EXTI15_10 => crate::rx::DrdyHandler, embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>, crate::rx::DrdyAfterEmbassy;
+    // ExtiEnter and ExtiLeave around them: the vector's entries and time for the load line
+    // (wakes.rs; openg7250's P0), the cycle counter read only.
+    EXTI15_10 => crate::wakes::ExtiEnter, crate::rx::DrdyHandler, embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>, crate::rx::DrdyAfterEmbassy, crate::wakes::ExtiLeave;
 });
 
 impl CsDevice<'_> {

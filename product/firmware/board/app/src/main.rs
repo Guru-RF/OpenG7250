@@ -836,6 +836,9 @@ async fn main(spawner: Spawner) {
 
     // The ADC1 metering inputs (PLAN 22; [HIS] HIS 85): set up once, read on demand (telemetry.rs).
     telemetry::init();
+    // The cycle counter from here on, not only from the first flash operation: the load line's
+    // EXTI15_10 time (wakes::ExtiEnter, ExtiLeave) reads it.
+    g7250_board::flash::cycle_counter_on();
 
     spawner.spawn(watchdog(wd).unwrap());
 

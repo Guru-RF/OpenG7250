@@ -219,8 +219,9 @@ unsafe fn sample_pins(p: &RamPins) -> Option<u8> {
     None
 }
 
-/// Start the DWT cycle counter (idempotent).
-fn cycle_counter_on() {
+/// Start the DWT cycle counter (idempotent). The flash operations start it, and main at start
+/// (the load line's EXTI15_10 time, wakes.rs).
+pub fn cycle_counter_on() {
     use core::ptr::{read_volatile as rd, write_volatile as wr};
     // SAFETY: core debug registers, always present on the Cortex-M7; only the counter is enabled.
     unsafe {

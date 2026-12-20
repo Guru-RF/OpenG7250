@@ -3070,7 +3070,9 @@ fn no_interrupt_or_other_executor_reaches_the_chip_bus_gate_172_c2() {
     assert_eq!(main.matches("#[interrupt]").count(), 1, "CEC only");
     let net = board_code("app/src/net.rs");
     assert!(net.contains("BDMA_CHANNEL0=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH0>;BDMA_CHANNEL1=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;"), "the channels' own handlers");
-    assert!(net.contains("EXTI15_10=>crate::rx::DrdyHandler,embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>,crate::rx::DrdyAfterEmbassy;"), "EXTI15_10: the DRDY service and embassy's waker");
+    // ExtiEnter and ExtiLeave (wakes.rs, openg7250's P0) only read the cycle counter and count;
+    // wakes.rs names none of the chip bus's names (the loop above).
+    assert!(net.contains("EXTI15_10=>crate::wakes::ExtiEnter,crate::rx::DrdyHandler,embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>,crate::rx::DrdyAfterEmbassy,crate::wakes::ExtiLeave;"), "EXTI15_10: the DRDY service and embassy's waker, between the load line's two counters");
     assert_eq!(net.matches("bind_interrupts!(").count(), 2);
 }
 
