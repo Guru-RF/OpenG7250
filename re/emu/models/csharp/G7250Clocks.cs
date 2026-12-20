@@ -54,6 +54,8 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public long Apb1TimerHz { get; private set; }
         public long Apb2TimerHz { get; private set; }
         public long Spi6KernelHz { get; private set; }
+        public long AdcKernelHz { get; private set; }   // adc_ker_ck_input (RCC_D3CCIPR ADCSEL); 0 = not known
+        public long AdcSclkHz { get; private set; }     // adc_sclk: sys_ck if HPRE is 0, else sys_ck / 2 (RM0468)
 
         private void ResetValues()
         {
@@ -67,6 +69,11 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             reg[0x2C] = 0x01FF0000;     // PLLCFGR reset value
             reg[0x30] = 0x01010280;     // PLL1DIVR reset value
             reg[0x34] = 0;              // PLL1FRACR
+            reg[0x38] = 0x01010280;     // PLL2DIVR reset value (ADC clock, 2026-12-20)
+            reg[0x3C] = 0;              // PLL2FRACR
+            reg[0x40] = 0x01010280;     // PLL3DIVR reset value
+            reg[0x44] = 0;              // PLL3FRACR
+            reg[0x4C] = 0;              // D1CCIPR (CKPERSEL: per_ck)
         }
 
         // called by the RCC write hook (G7250Iwdg) for every RCC write
@@ -107,6 +114,25 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             return (long)(vco / p);
         }
 
+        // PLL2 P and PLL3 R (2026-12-20, the ADC kernel clock): PLLCKSELR DIVM2 bits 17:12, DIVM3 bits 25:20 from the
+        // same PLLSRC as PLL1; PLLxDIVR N bits 8:0, P bits 15:9, R bits 30:24; PLLCFGR PLL2FRACEN bit 4, PLL3FRACEN bit 8;
+        // RCC_CR PLL2ON bit 26, PLL3ON bit 28 (off: 0, the clock not running)
+        private long PllOut(int k, int outShift)
+        {
+            uint sel = reg[0x28];
+            if((reg[0x00] & (1u << (24 + 2 * (k - 1)))) == 0) return 0;
+            long src;
+            switch(sel & 3) { case 0: src = HsiHz(); break; case 1: src = 4000000; break; case 2: src = hseHz; break; default: return 0; }
+            uint m = k == 2 ? (sel >> 12) & 0x3F : (sel >> 20) & 0x3F;
+            if(m == 0) return 0;
+            uint div = reg[k == 2 ? 0x38 : 0x40];
+            double n = (div & 0x1FF) + 1;
+            if((reg[0x2C] & (1u << (4 * (k - 1)))) != 0) n += ((reg[k == 2 ? 0x3C : 0x44] >> 3) & 0x1FFF) / 8192.0;
+            double vco = src / (double)m * n;
+            uint o = ((div >> outShift) & 0x7F) + 1;
+            return (long)(vco / o);
+        }
+
         private long HsiHz() { return 64000000L >> (int)((reg[0x00] >> 3) & 3); }
 
         private void Apply()
@@ -136,6 +162,19 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             if(s6 != 0 && s6 != 3) this.Log(LogLevel.Warning, "not modelled: RCC/D3CCIPR SPI6SEL {0} (pclk4 used)", s6);
             Spi6KernelHz = s6 == 3 ? HsiHz() : pclk4;
             Set("sysbus.spi6", Spi6KernelHz);
+            // ADC kernel clock (2026-12-20, the coordinator for fw-m4: the conversion time from the image's own setting):
+            // RCC_D3CCIPR ADCSEL bits 17:16: 00 pll2_p_ck, 01 pll3_r_ck, 10 per_ck (RCC_D1CCIPR CKPERSEL bits 29:28:
+            // 00 hsi_ker_ck, 01 csi_ker_ck 4 MHz, 10 hse_ck); adc_sclk for the synchronous modes
+            uint asel = (reg[0x58] >> 16) & 3, cper = (reg[0x4C] >> 28) & 3;
+            long per = cper == 0 ? HsiHz() : cper == 1 ? 4000000 : cper == 2 ? hseHz : 0;
+            AdcKernelHz = asel == 0 ? PllOut(2, 9) : asel == 1 ? PllOut(3, 24) : asel == 2 ? per : 0;
+            AdcSclkHz = (d1 & 0xF) < 8 ? SysHz : SysHz / 2;
+            IPeripheral adc;
+            if(machine.TryGetByName("sysbus.adc12", out adc))
+            {
+                var mi = adc.GetType().GetMethod("SetAdcClocks");
+                if(mi != null) mi.Invoke(adc, new object[] { AdcKernelHz, AdcSclkHz });
+            }
             // DWT CYCCNT counts core clock cycles (Arm v7-M); Renode's DWT has a fixed platform
             // frequency (250 MHz in stm32h7.repl), so it follows the core clock here
             Set("sysbus.dwt", CoreHz);

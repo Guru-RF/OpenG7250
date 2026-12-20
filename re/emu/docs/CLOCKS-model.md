@@ -29,6 +29,13 @@ Follows every RCC write (through the RCC hook of the watchdog model):
   twice it; TIMPRE = 1: hclk if the prescaler is 1, 2 or 4, else four times the
   APB clock) for TIM2–7, 12–14 (APB1) and TIM1, 8, 15–17 (APB2).
 
+## ADC clocks (2026-12-20)
+
+PLL2 P and PLL3 R (PLLCKSELR DIVM2, DIVM3 from the same source as PLL1; PLL2DIVR, PLL3DIVR N, P, R; their fractional
+parts with PLL2FRACEN, PLL3FRACEN; 0 while PLL2ON or PLL3ON is clear) give the ADC kernel clock as RCC_D3CCIPR ADCSEL
+chooses it (00 pll2_p_ck, 01 pll3_r_ck, 10 per_ck from RCC_D1CCIPR CKPERSEL: hsi_ker_ck, csi_ker_ck, hse_ck), and
+adc_sclk (sys_ck, or sys_ck / 2 when HPRE is set); both go to the ADC model at every RCC write (docs/ADC-model.md).
+
 ## Own general-purpose timers (TIM2–5, TIM12–14)
 
 `models/csharp/G7250Tim.cs` with `platforms/g7250_main_tim.repl` replaces

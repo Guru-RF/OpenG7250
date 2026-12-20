@@ -17,9 +17,12 @@
 //     interrupt line from IER; DR read clears EOC
 //   - DMA: a request edge per conversion when DMNGT is one-shot (01) or
 //     circular (11)
-// Not modelled: conversion timing from sampling time and clock (each conversion
-// takes 1 / conversionRate of virtual time), external triggers (a sequence
-// started with EXTEN != 0 runs at the same fixed rate and logs that once), injected conversions, oversampling, offsets, analog watchdogs,
+//   - conversion time (2026-12-20) from the image's ADC clock (the clock model's
+//     adc_ker_ck_input or adc_sclk, ADC_CCR CKMODE and PRESC, the analog block's
+//     /2), the channel's sampling time (SMPR1/2) and T_SAR by resolution, as
+//     RM0468 gives it (ConversionUs); with no ADC clock known, 1 / conversionRate
+// Not modelled: BOOST and the ADC clock limit, external triggers (a sequence
+// started with EXTEN != 0 runs at the same timing and logs that once), injected conversions, oversampling, offsets, analog watchdogs,
 // differential inputs, dual mode, ADC2 conversions, calibration values.
 using System;
 using System.Collections.Generic;
@@ -81,11 +84,70 @@ namespace Antmicro.Renode.Peripherals.Analog
             vref = referenceVoltage;
             IRQ = new GPIO();
             DmaRequest = new GPIO();
-            timer = new LimitTimer(machine.ClockSource, (ulong)conversionRate, this, "conversion", 1,
+            // the timer ticks at TickHz; each conversion's ticks come from ConvTicks (2026-12-20): the image's ADC clock and
+            // sampling time where the clock model knows the clock, else the platform's fixed rate (conversionRate a second)
+            fixedTicks = (ulong)Math.Max(1L, TickHz / Math.Max(1L, conversionRate));
+            timer = new LimitTimer(machine.ClockSource, (ulong)TickHz, this, "conversion", fixedTicks,
                                    direction: Direction.Descending, enabled: false,
                                    workMode: WorkMode.Periodic, eventEnabled: true);
             timer.LimitReached += Conversion;
             Reset();
+        }
+
+        // ---- conversion time (2026-12-20, the coordinator for fw-m4) from the image's own ADC setting, RM0468 28.4.3,
+        // 28.4.13, 28.4.17, table 228:
+        //   ADC clock in: CKMODE (ADC_CCR bits 17:16) 00: adc_ker_ck_input (RCC ADCSEL) / PRESC (ADC_CCR bits 21:18:
+        //   1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256); 01, 10, 11: adc_sclk / 1, 2, 4; in both cases the clock
+        //   of the analog block is that divided by 2 (f_ADC);
+        //   T_CONV = T_SMPL + T_SAR: T_SMPL from SMPx (SMPR1 channels 0-9, SMPR2 10-19, 3 bits each): 1.5, 2.5, 8.5,
+        //   16.5, 32.5, 64.5, 387.5, 810.5 cycles; T_SAR by RES: 16 bit 8.5, 14 bit 7.5, 12 bit 6.5, 10 bit 5.5,
+        //   8 bit 4.5 cycles; T_CONV / f_ADC of virtual time per conversion.
+        // Not modelled: BOOST and the datasheet's ADC clock limit (an over-fast clock converts at that speed), the
+        // conversion-to-conversion delay, oversampling. With no ADC clock known (a PLL off or not set), the fixed rate.
+        private const long TickHz = 100000000;          // 10 ns resolution
+        private readonly ulong fixedTicks;
+        private long adcKerHz, adcSclkHz;
+        private bool clockNoted;
+        private static readonly double[] SmpCycles = { 1.5, 2.5, 8.5, 16.5, 32.5, 64.5, 387.5, 810.5 };
+        private static readonly int[] PrescDiv = { 1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256 };
+        public void SetAdcClocks(long kerHz, long sclkHz) { lock(sync) { adcKerHz = kerHz; adcSclkHz = sclkHz; } }
+        public double AdcClockHz()
+        {
+            lock(sync)
+            {
+                uint ccr = common[0x08 / 4];
+                uint ck = (ccr >> 16) & 3, pre = (ccr >> 18) & 0xF;
+                double fin = ck == 0 ? (pre < PrescDiv.Length ? adcKerHz / (double)PrescDiv[pre] : 0) : adcSclkHz / (double)(1 << (int)(ck - 1));
+                return fin / 2.0;
+            }
+        }
+        private double SarCycles()
+        {
+            switch(Bits()) { case 16: return 8.5; case 14: return 7.5; case 12: return 6.5; case 10: return 5.5; default: return 4.5; }
+        }
+        public double ConversionUs(int ch)
+        {
+            double f = AdcClockHz();
+            if(f <= 0 || ch < 0 || ch > 19) return -1;
+            uint reg = ch < 10 ? adc1[0x14 / 4] : adc1[0x18 / 4];
+            int smp = (int)((reg >> (3 * (ch % 10))) & 7);
+            return (SmpCycles[smp] + SarCycles()) / f * 1e6;
+        }
+        private ulong ConvTicks(int ch)
+        {
+            double us = ConversionUs(ch);
+            if(us <= 0)
+            {
+                if(!clockNoted) { clockNoted = true; this.Log(LogLevel.Warning, "ADC: no ADC clock known (kernel {0} Hz, sclk {1} Hz): the fixed conversion rate", adcKerHz, adcSclkHz); }
+                return fixedTicks;
+            }
+            return (ulong)Math.Max(1.0, Math.Round(us * TickHz / 1e6));
+        }
+        private void ArmNext()
+        {
+            ulong t = ConvTicks(SeqChannel(rank));
+            timer.Limit = t;
+            timer.Value = t;
         }
 
         public GPIO IRQ { get; private set; }
@@ -256,6 +318,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                     }
                 }
                 dma = dmngt == 1 || dmngt == 3;
+                if(running) ArmNext();
             }
             if(pend != null) TraceConv(pend);
             if(dma) { DmaRequest.Unset(); DmaRequest.Set(); }
@@ -353,7 +416,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                     triggerNoted = true;
                     this.Log(LogLevel.Warning, "not modelled: ADC1/CFGR EXTEN (external trigger); conversions run at the fixed rate");
                 }
-                timer.Value = 1;
+                ArmNext();
                 timer.Enabled = true;
             }
             Cr = cr;

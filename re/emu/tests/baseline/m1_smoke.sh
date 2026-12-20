@@ -136,6 +136,8 @@ echo "[2zzb] bus.load with SPI6 timing: T-EMU-87's timed branch, the bus busy sh
 python3 tests/baseline/bus_load_check.py >/dev/null 2>&1 && ok bus_load || bad bus_load
 echo "[2zzc] duc.fifo: the FPGA model's DUC FIFO filled by TX I/Q writes, drained from the key latch at 192 kS/s, an underflow held and resumed; the fixture's forms (Renode)"
 python3 tests/baseline/duc_fifo_check.py >/dev/null 2>&1 && ok duc_fifo || bad duc_fifo
+echo "[2zzd] the ADC conversion time from the image's ADC clock (clock model ADCSEL, PLL2, CKMODE, PRESC, the /2), sampling time and resolution (Renode)"
+python3 tests/baseline/adc_timing_check.py >/dev/null 2>&1 && ok adc_timing || bad adc_timing
 echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"

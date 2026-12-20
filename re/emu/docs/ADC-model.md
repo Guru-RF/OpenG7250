@@ -47,11 +47,29 @@ metering inputs").
   IER.
 - DMA: a request edge per conversion with DMNGT one-shot (01) or circular (11).
 
+## Conversion time (2026-12-20)
+
+Each conversion takes T_CONV / f_ADC of virtual time, from the image's own setting, as RM0468 (sections 28.4.3,
+28.4.13, 28.4.17, table 228) gives it:
+
+- the ADC input clock: ADC_CCR CKMODE (bits 17:16) 00: adc_ker_ck_input divided by PRESC (ADC_CCR bits 21:18: 1, 2,
+  4, 6, 8, 10, 12, 16, 32, 64, 128, 256); 01, 10, 11: adc_sclk divided by 1, 2 or 4. adc_ker_ck_input comes from the
+  clock model (RCC_D3CCIPR ADCSEL: pll2_p_ck, pll3_r_ck or per_ck, RCC_D1CCIPR CKPERSEL: hsi_ker_ck, csi_ker_ck or
+  hse_ck), adc_sclk is sys_ck when HPRE is 0, else sys_ck / 2;
+- f_ADC, the analog block's clock: that input clock divided by 2 (both schemes);
+- T_CONV = T_SMPL + T_SAR in f_ADC cycles: T_SMPL from the channel's SMPx (SMPR1 channels 0 to 9, SMPR2 10 to 19,
+  3 bits each): 1.5, 2.5, 8.5, 16.5, 32.5, 64.5, 387.5 or 810.5 cycles; T_SAR by CFGR RES: 8.5 (16 bit), 7.5
+  (14), 6.5 (12), 5.5 (10), 4.5 (8).
+
+With no ADC clock known (the chosen PLL off or unset, a reserved PRESC), a conversion takes 1 / conversionRate (50 us
+at the platform's 20000 a second, the timing before 2026-12-20) and the model logs that once. Before this change every
+conversion took 50 us, so a five-channel read took 250 us where the radio takes a few microseconds per channel.
+
 ## Not modelled (documented assumptions)
 
-Conversion time from sampling time and ADC clock (fixed rate instead),
-external triggers (a sequence started with EXTEN ≠ 0 runs at the same fixed
-rate and logs "not modelled: ADC1/CFGR EXTEN" once), injected conversions,
+BOOST and the datasheet's ADC clock limit (an over-fast clock converts at that speed), the delay between
+conversions, external triggers (a sequence started with EXTEN ≠ 0 runs at the same
+timing and logs "not modelled: ADC1/CFGR EXTEN" once), injected conversions,
 oversampling, offsets, analog watchdogs, differential inputs, dual mode, ADC2
 conversions, calibration values, left alignment, ADC3.
 
