@@ -9157,7 +9157,7 @@
    "pending": [],
    "tx_part": true,
    "notes": [
-    "needs ddc0_keyed_max 48 (the combined emulator build, Annex P; the model with --ddc0-keyed-max 48); the run under 5 ms ahead holds the DUC FIFO by its level (duc.fifo; on the emulator emu's FIFO model, the gap by duc.feed stopped and started again with time.wait), else a part"
+    "needs ddc0_keyed_max 48 (the combined emulator build, Annex P; the model with --ddc0-keyed-max 48); the FIFO's level is the image's DUC depth in status bytes 35-36 (record status_fill bit 8): under 5 ms below 960 samples, at least 10 ms at or above 1920; on the emulator the gap by duc.feed stopped and started again with time.wait; else a part"
    ],
    "timeout_s": 180
   },

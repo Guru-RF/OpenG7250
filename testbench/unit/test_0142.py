@@ -83,8 +83,9 @@ class FakeWatch:
     (start, end) drops the numbers in that time span; `every` sends one packet in `every` (an image that sends too
     few, the numbers still stepping by 1); a status packet every 10 ms."""
 
-    def __init__(self, rate, paused, lost=None, every=1, stop_at=None):
+    def __init__(self, rate, paused, lost=None, every=1, stop_at=None, depth=4800):
         self.p, self.paused, self.lost, self.every, self.stop_at = Z.period_s(rate), paused, lost, every, stop_at
+        self.depth_keyed, self.depth = depth, []  # the status packets' DUC depth while keyed (samples)
         self.t, self.next, self.seq, self.n, self.is_keyed = 0.0, 0.0, 100, 0, False
         self.ddc0, self.status, self.start, self.st_next = [], [], None, 0.0
         self.probes = []
@@ -104,6 +105,8 @@ class FakeWatch:
             self.next += self.p
         while self.st_next <= end:
             self.status.append((self.st_next, 0))
+            if self.is_keyed:
+                self.depth.append((self.st_next, self.depth_keyed))
             self.st_next += 0.01
         self.t = end
 
@@ -170,6 +173,12 @@ class KeyedCase(unittest.TestCase):
         r = self.go(rate=48, paused=False)
         self.assertTrue(all(r.values()), r)
         self.assertIn("DDC0 without loss over the session (no skip, at the rate)", r)
+
+    def test_48_the_lead_judged_from_the_status_depth(self):
+        key = "the host's I&Q at least 10 ms ahead while keyed: the DUC depth at or above 1920 samples in every status " \
+              "packet (bytes 35-36)"
+        self.assertTrue(self.go(rate=48, paused=False)[key])
+        self.assertFalse(self.go(rate=48, paused=False, depth=1900)[key])
 
     def test_48_a_single_packet_fails(self):
         # emu's proving run: 'without a skip' passed on a single packet
@@ -500,7 +509,7 @@ class T_B10_58(unittest.TestCase):
 
     def go(self, **kw):
         c = ctx()
-        fills = kw.pop("fills", [3.0, 3.2, 2.9])
+        fills = kw.pop("fills", [576, 614, 557])
         reasons = kw.pop("reasons", [0, 0])
         s1 = kw.pop("s1", {"rx_lost": 40, "gap_1029": 0})
         Z.judge_b10_58(c, self.watch(**kw), 0.5, 2.0, fills, reasons, {"rx_lost": 0, "gap_1029": 0}, s1, "[t]")
@@ -524,9 +533,12 @@ class T_B10_58(unittest.TestCase):
         self.assertFalse(r["and shown by byte 30 bit 0"], r)
 
     def test_an_underflow_or_a_fifo_not_held_fails(self):
-        r = self.go(status_low=1 | 4, fills=[3.0, 6.0])
+        r = self.go(status_low=1 | 4, fills=[576, 1152])
         self.assertFalse(r["no DUC0 underflow while keyed (byte 30 bit 2 clear)"], r)
-        self.assertFalse(r["the DUC FIFO held under 5 ms and above 0 while keyed (duc.fifo)"], r)
+        self.assertFalse(r["the DUC FIFO held under 5 ms while keyed: depth below 960 samples in every status packet"
+                           " (bytes 35-36)"], r)
+        self.assertFalse(self.go(fills=[])["the DUC FIFO held under 5 ms while keyed: depth below 960 samples in "
+                                            "every status packet (bytes 35-36)"], "no depth read")
 
     def test_needs_the_field_at_48(self):
         with mock.patch.object(Z, "keyed_record", lambda c: (1, 0)):
@@ -534,18 +546,18 @@ class T_B10_58(unittest.TestCase):
                 Z.t_b10_58(ctx())
         self.assertIn("ddc0_keyed_max 48", str(e.exception))
 
-    def test_without_duc_fifo_the_low_run_is_a_part(self):
-        c = ctx()
+    def test_without_the_status_depth_the_low_run_is_a_part(self):
+        c = ctx(("duc.fifo",))
         cases = []
-        with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), \
+        with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), mock.patch.object(Z, "status_depth", lambda c_: 0), \
                 mock.patch.object(Z, "low_lead_run", lambda *a: cases.append("low")), \
                 mock.patch.object(Z, "keyed_case", lambda c_, r, paused, tag=None: cases.append((r, paused, tag))):
             Z.t_b10_58(c)
         self.assertEqual(cases, [(48, False, "[I&Q at least 10 ms ahead]")])
-        self.assertTrue(any("duc.fifo" in p for p in c.parts))
-        c = ctx(("duc.fifo",))
+        self.assertTrue(any("status_fill bit 8" in p for p in c.parts))
+        c = ctx()
         cases.clear()
-        with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), \
+        with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), mock.patch.object(Z, "status_depth", lambda c_: 1), \
                 mock.patch.object(Z, "low_lead_run", lambda *a: cases.append("low")), \
                 mock.patch.object(Z, "keyed_case", lambda c_, r, paused, tag=None: cases.append((r, paused, tag))):
             Z.t_b10_58(c)
@@ -610,7 +622,22 @@ class GapFeedShift(unittest.TestCase):
 
 
 class EmuFifo(unittest.TestCase):
-    """emu's duc.fifo (emu/bench c950dd1e): start, read, log, stop; the model's duc.fifo {} apart by the kind."""
+    """emu's duc.fifo (emu/bench c950dd1e): start, read, log, stop; the model's duc.fifo {} apart by the kind. Kept
+    behind EMU_DUC_FIFO_USED (off: no evidence on the emulator, openg7250 20 Dec)."""
+
+    def setUp(self):
+        p = mock.patch.object(Z, "EMU_DUC_FIFO_USED", True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_off_by_default_no_call_on_the_emulator(self):
+        with mock.patch.object(Z, "EMU_DUC_FIFO_USED", False):
+            c = ctx(("duc.fifo",))
+            calls = self.fake(c, {("duc.fifo", "read"): {"queued_us": 3125}})
+            self.assertIsNone(Z.fifo_ms(c))
+            Z.fifo_start(c)
+            self.assertIsNone(Z.fifo_stop(c))
+            self.assertEqual(calls, [])
 
     def fake(self, c, answers=None, refuse=()):
         calls = []
@@ -739,3 +766,63 @@ class EmuGap(unittest.TestCase):
             Z.low_lead_run(c, "[t]")
         H.assert_not_called()
         self.assertTrue(any("duc.feed" in p for p in c.parts))
+
+
+class StatusDepth(unittest.TestCase):
+    """The image's own DUC depth, status bytes 35-36 (B9.2, 0004; fw-m4 20 Dec), judges the leads of 0145."""
+
+    def status(self, depth: int, b30: int = 0) -> bytes:
+        d = bytearray(60)
+        d[30] = b30
+        d[35:37] = depth.to_bytes(2, "big")
+        return bytes(d)
+
+    def test_the_watch_keeps_the_depth(self):
+        h = mock.MagicMock()
+        h.recv.side_effect = [[(Z.PORT_DDC, self.status(1234), 0.0), (Z.PORT_DDC, bytes(31), 0.0)]] + [[]] * 50
+        with mock.patch("testbench.core.RadioClock.now", side_effect=[0.0, 0.0, 0.01] + [1.0] * 20):
+            w = Z.Watch(ctx(), h)
+            w.run(0.5)
+        self.assertEqual(w.depth, [(0.01, 1234)], "a 31-byte packet has no depth")
+        self.assertEqual(len(w.status), 2)
+        self.assertAlmostEqual(Z.last_depth_ms(w), 1234 / 192)
+
+    def watch(self, ds):
+        w = mock.MagicMock()
+        w.depth = [(0.1 * i, d) for i, d in enumerate(ds)]
+        return w
+
+    def test_lead_at_least_10_ms(self):
+        c = ctx()
+        Z.lead_ok(c, self.watch([3000, 1920, 2500]), 0.0, 1.0, "[t]")
+        Z.lead_ok(c, self.watch([3000, 1919, 2500]), 0.0, 1.0, "[t]")
+        Z.lead_ok(c, self.watch([100, 3000]), 0.05, 1.0, "[t]")  # before t0: not judged
+        self.assertEqual([k["ok"] for k in c.checks], [True, False, True])
+
+    def test_lead_without_depth_is_information(self):
+        c = ctx()
+        Z.lead_ok(c, self.watch([]), 0.0, 1.0, "[t]")
+        self.assertTrue(c.checks[0]["ok"])
+        self.assertIn("information", c.checks[0]["name"])
+
+    def test_the_record_bit(self):
+        c = ctx()
+        H = mock.MagicMock()
+        H.return_value.__enter__.return_value = mock.MagicMock()
+        for fill, want in ((1 << 8, True), ((1 << 7) | (1 << 9), False)):
+            with mock.patch.object(Z, "Host", H), mock.patch.object(Z, "need_record", lambda c_, h: {0xB9: fill}):
+                self.assertEqual(Z.status_depth(c), want)
+
+    def test_drain_takes_the_level_given(self):
+        c = ctx(("duc.feed", "time.wait"))
+        calls = []
+        c.fixture = lambda op, **a: calls.append((op, a)) or ({"last_seq": 9, "t_us": 1} if a.get("stop") else {"t_us": 2})
+        h = mock.MagicMock()
+        h.port = 48800
+        f = Z.DucGapFeed(c, h, 0.05)
+        levels = iter([25.0, 25.0, 3.1])
+        with f:
+            got = Z.drain_emu(c, mock.MagicMock(), f, level=lambda: next(levels))
+        self.assertEqual(got, 3.1)
+        self.assertEqual([a["us"] for op, a in calls if op == "time.wait"], [22_000])
+        self.assertFalse([1 for op, a in calls if op == "duc.fifo"], "no duc.fifo call")

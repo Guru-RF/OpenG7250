@@ -92,13 +92,15 @@ class RadioKeepalive:
 
 
 class Watch:
-    """DDC0 packets (radio time, sequence) and status packets (radio time, byte 30) as received."""
+    """DDC0 packets (radio time, sequence) and status packets (radio time, byte 30) as received; with each status
+    packet of 37 bytes or more its DUC buffer depth (radio time, samples; bytes 35-36, B9.2)."""
 
     def __init__(self, ctx, h: Host, keep: bool = False, probe=None):
         self.h, self.clock, self.ddc0, self.status, self.start = h, RadioClock(ctx), [], [], None
         self.probe, self.probes = probe, []  # probe: a value sampled each receive step, (t, value) in probes
         self.regs = []  # every register pair received (the answers to reason())
         self.keep, self.data, self.pushes = keep, [], []  # keep: the DDC0 packets too; STREAM_STATUS pushes (t, value)
+        self.depth = []  # (t, DUC buffer depth in samples) from status bytes 35-36
 
     def run(self, seconds: float):
         t0, w0 = self.clock.now(), time.monotonic()
@@ -118,6 +120,8 @@ class Watch:
                     self.pushes += [(now, v) for a, v in pairs if a == STREAM_STATUS]
                 elif p == PORT_DDC and len(d) > 30:
                     self.status.append((now, d[30]))
+                    if len(d) > 36:
+                        self.depth.append((now, int.from_bytes(d[35:37], "big")))
             if self.probe is not None:
                 self.probes.append((now, self.probe()))
 
@@ -346,6 +350,7 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
         ctx.eq(f"while keyed, STREAM_STATUS DDC0 running, no reason (0145) {tag}", reason, 0)
         ctx.check(f"information (not judged): the DUC FIFO at the key (duc.fifo; 0145 wants at least 10 ms) {tag}", True,
                   "not read (no duc.fifo)" if lead is None else f"{lead:.1f} ms")
+        lead_ok(ctx, w, t_key + SETTLE_S, t_unkey, tag)
         kf = [(t, v) for t, v in w.probes if t_key <= t <= t_unkey and v is not None]
         if kf:
             low = [round(t - t_key, 3) for t, v in kf if v < SLOT_FIFO_MS]
@@ -858,16 +863,23 @@ LOW_S = 1.0  # keyed with the FIFO low, radio time
 SAMPLES_PER_MS = 192  # DUC I&Q at 192 ksps
 
 
+EMU_DUC_FIFO_USED = False  # openg7250, 20 Dec: emu's duc.fifo is no evidence (no build writes TX I/Q to the FPGA, so
+# it reads 0 by design); the image's own depth in the status packet is (status_depth). The code stays for later.
+
+
 def fifo_emu(ctx) -> bool:
-    """emu's duc.fifo (emu/bench c950dd1e): a FIFO model the bench starts empty (action start), reads, pages the log of and
-    stops; the reference model's duc.fifo {} answers at once with its own FIFO (fill in samples)."""
-    return "duc.fifo" in ctx.endpoint.get("fixtures", []) and not is_model(ctx.endpoint)
+    """emu's duc.fifo (emu/bench c950dd1e) in use: a FIFO model the bench starts empty (action start), reads, pages
+    the log of and stops; the reference model's duc.fifo {} answers at once with its own FIFO (fill in samples). Off
+    while EMU_DUC_FIFO_USED is false."""
+    return EMU_DUC_FIFO_USED and "duc.fifo" in ctx.endpoint.get("fixtures", []) and not is_model(ctx.endpoint)
 
 
 def fifo_read(ctx) -> dict | None:
     """duc.fifo's state; None where not offered, or where emu refuses it (not started)."""
     if "duc.fifo" not in ctx.endpoint.get("fixtures", []):
         return None
+    if not is_model(ctx.endpoint) and not fifo_emu(ctx):
+        return None  # emu's FIFO model, not used (EMU_DUC_FIFO_USED)
     try:
         return (ctx.fixture("duc.fifo", action="read") if fifo_emu(ctx) else ctx.fixture("duc.fifo")) or {}
     except Skip:
@@ -939,6 +951,44 @@ def fifo_log_info(ctx, t0_us, t1_us, tag: str) -> None:
               f"{counts}; queued {min(q, default=None)} to {max(q, default=None)} samples; {dropped} entries dropped")
 
 
+SLOT_DEPTH = 960  # 5 ms at 192 ksps: under it no DDC0 slot (0145)
+LEAD_DEPTH = 1920  # 10 ms at 192 ksps: the host's I&Q at least this far ahead (0145's host note)
+STATUS_FILL = 0xB9  # record status_fill; bit 8: bytes 31-36 filled
+DEPTH_FILL_BIT = 8
+
+
+def status_depth(ctx) -> bool:
+    """The record says status bytes 31-36 are filled (status_fill bit 8): the image's DUC buffer depth in samples in
+    bytes 35-36 of every status packet (B9.2, 0004; fw-m4, 20 Dec: DucFifo::len_samples when the packet is built)."""
+    with Host(ctx.net) as h:
+        rec = need_record(ctx, h)
+    return bool(rec.get(STATUS_FILL, 0) >> DEPTH_FILL_BIT & 1)
+
+
+def depths(w: Watch, t0: float, t1: float) -> list[int]:
+    """The status packets' DUC depths (samples) received from t0 to t1 (radio time)."""
+    return [d for t, d in w.depth if t0 <= t <= t1]
+
+
+def last_depth_ms(w: Watch) -> float | None:
+    """The latest status packet's DUC depth in ms (a status packet every 1 ms keyed)."""
+    return w.depth[-1][1] / SAMPLES_PER_MS if w.depth else None
+
+
+def lead_ok(ctx, w: Watch, t0: float, t1: float, tag: str) -> None:
+    """0145's host note, the precondition of the keyed runs at or below ddc0_keyed_max: the host's I&Q at least 10 ms
+    ahead, judged as the image's DUC depth at or above 1920 samples in every status packet from t0 to t1 (bytes
+    35-36); where the image reports no depth, information."""
+    ds = depths(w, t0, t1)
+    if not w.depth:
+        ctx.check(f"information (not judged): the DUC depth while keyed (status bytes 35-36) {tag}", True,
+                  "not reported (status packets of 36 bytes or fewer)")
+        return
+    ctx.check(f"the host's I&Q at least 10 ms ahead while keyed: the DUC depth at or above {LEAD_DEPTH} samples in "
+              f"every status packet (bytes 35-36) {tag}", bool(ds) and min(ds) >= LEAD_DEPTH,
+              f"{len(ds)} packets, {min(ds, default=None)} to {max(ds, default=None)} samples")
+
+
 class DucGapFeed:
     """emu: the owner's DUC I&Q by duc.feed on the radio clock, with a gap: duc.feed runs until stopped, so a gap is a
     stop, a wait and a start again with seq_start = last_seq + 1, the numbers contiguous (openg7250, 20 Dec)."""
@@ -980,11 +1030,13 @@ DRAIN_MARGIN_MS = 60.0  # emu: drained by the watch to this above the target, th
 LOW_HIGH_MS = 4.5  # emu: a level above this after a gap is drained again
 
 
-def drain_emu(ctx, w: Watch, feed, tries: int = 3) -> float | None:
+def drain_emu(ctx, w: Watch, feed, tries: int = 3, level=None) -> float | None:
     """emu: drain the FIFO to about LOW_LEAD_MS with the feed stopped. A long drain runs by the watch (the keepalive
     and the stream go on), the last DRAIN_MARGIN_MS by time.wait on a fresh level; then the feed starts again. Done
-    again while the level is above LOW_HIGH_MS."""
-    f = fifo_ms(ctx)
+    again while the level is above LOW_HIGH_MS. `level`: the level in ms now (the latest status depth after a short
+    watch; fifo_ms where not given)."""
+    level = level or (lambda: fifo_ms(ctx))
+    f = level()
     for _ in range(tries):
         if f is None or f <= LOW_HIGH_MS:
             break
@@ -992,13 +1044,13 @@ def drain_emu(ctx, w: Watch, feed, tries: int = 3) -> float | None:
         coarse = f - LOW_LEAD_MS - DRAIN_MARGIN_MS
         if coarse > 0:
             w.run(coarse / 1000)
-        f = fifo_ms(ctx) or 0.0
+        f = level() or 0.0
         us = int(max(0.0, f - LOW_LEAD_MS) * 1000)
         if us:
             ctx.fixture("time.wait", us=us)
         feed.resume()
         w.run(0.05)
-        f = fifo_ms(ctx)
+        f = level()
     return f
 
 
@@ -1035,15 +1087,15 @@ class GapFeed:
         return _Feed(h, amp)
 
 
-def judge_b10_58(ctx, w: Watch, t_low: float, t_unkey: float, fills: list, reasons: list, s0, s1, tag: str) -> None:
+def judge_b10_58(ctx, w: Watch, t_low: float, t_unkey: float, held: list, reasons: list, s0, s1, tag: str) -> None:
     """T-B10-58's first run, from t_low (the FIFO under 5 ms) to the unkey: the FIFO held between 0 and 5 ms (the
     precondition); no DDC0 packet (no slot ahead of port 1029); DDC0's losses as an unintended loss: rx_lost rising,
     byte 30 bit 0 set, the numbers skipped at the resume; never reason 15; no DUC0 underflow (byte 30 bit 2) and
-    gap_1029 flat."""
-    held = [f for f in fills if f is not None]
-    ctx.check(f"the DUC FIFO held under 5 ms and above 0 while keyed (duc.fifo) {tag}",
-              bool(held) and all(0 < f < SLOT_FIFO_MS for f in held),
-              f"{len(held)} reads, {min(held, default=None)} to {max(held, default=None)} ms")
+    gap_1029 flat. `held`: the image's DUC depths (samples, status bytes 35-36) in the low interval; never 0 is the
+    underflow check's (byte 30 bit 2)."""
+    ctx.check(f"the DUC FIFO held under 5 ms while keyed: depth below {SLOT_DEPTH} samples in every status packet "
+              f"(bytes 35-36) {tag}", bool(held) and max(held) < SLOT_DEPTH,
+              f"{len(held)} packets, {min(held, default=None)} to {max(held, default=None)} samples")
     inside = [s for t, s in w.ddc0 if t_low + SETTLE_S <= t <= t_unkey]
     ctx.check(f"no DDC0 slot ahead of port 1029: no DDC0 packet while the FIFO is under 5 ms {tag}", not inside,
               f"{len(inside)} DDC0 packets")
@@ -1067,58 +1119,63 @@ def judge_b10_58(ctx, w: Watch, t_low: float, t_unkey: float, fills: list, reaso
 
 
 def low_lead_run(ctx, tag: str) -> None:
-    """T-B10-58's first run: DDC0 at 48 ksps, the owner's DUC I&Q at 192 ksps; once keyed (the samples gather during
-    the key sequence) the feed leaves a gap that drains the FIFO to about 3 ms, then goes on at the nominal rate. The
-    model: host-paced (GapFeed). emu: duc.feed stopped and started again (DucGapFeed, drain_emu), the level read from
-    emu's FIFO model (duc.fifo, started before the arm); elsewhere a part."""
+    """T-B10-58's first run: DDC0 at 48 ksps, the owner's DUC I&Q at 192 ksps. The level is the image's own DUC depth
+    from the status packets (bytes 35-36, every 1 ms keyed; openg7250 and fw-m4, 20 Dec). The drain starts at RF on,
+    after t_settle (fw-m4): the gap is placed from the depth read once RF is on, not from the key. It drains the FIFO
+    to about 3 ms; then the feed goes on at the nominal rate. The model: host-paced (GapFeed). The emulator: duc.feed
+    stopped and started again (DucGapFeed, drain_emu); without duc.feed or time.wait there, a part."""
     from .t_m3_caps import KEYED_WAIT_S
     fx = ctx.endpoint.get("fixtures", [])
-    emu = fifo_emu(ctx)
+    emu = not is_model(ctx.endpoint)
     if emu and not ("duc.feed" in fx and "time.wait" in fx):
         ctx.part("the run with the host's I&Q under 5 ms ahead: on the emulator it needs duc.feed and time.wait to "
                  "leave the gap on the radio clock")
         return
     with Host(ctx.net) as h:
-        fifo_start(ctx)
         o = owner(ctx, h, 48, arm=True)
         w = Watch(ctx, h)
-        fills, reasons = [], []
-        t_us = [None, None]
+        reasons = []
+
+        def level():
+            w.run(0.01)  # a fresh status packet (one each 1 ms keyed)
+            return last_depth_ms(w)
         feed = DucGapFeed(ctx, h, FEED_AMP) if emu else GapFeed(ctx, h, FEED_AMP)
         with feed, RadioKeepalive(ctx, h):
             w.run(0.3)
             key(o, h, True)
             if not ctx.check(f"keyed (TX_STATE bit 0) {tag}", w.keyed(KEYED_WAIT_S), "not keyed"):
                 key(o, h, False)
-                fifo_stop(ctx)
                 return
-            w.run(0.1)  # the key sequence over, RF on: the DUC takes its samples
+            w.run(0.1)  # the key sequence and t_settle over: RF on, the drain running (fw-m4: from RF on)
+            f0 = level()
+            if f0 is None:
+                key(o, h, False)
+                ctx.part("the run with the host's I&Q under 5 ms ahead: no DUC depth in the status packets (bytes "
+                         "35-36)")
+                return
             if emu:
-                f0 = fifo_ms(ctx)
-                f1 = drain_emu(ctx, w, feed)
-                ctx.check(f"information (not judged): the FIFO model's level drained (duc.fifo) {tag}", True,
-                          f"{f0} ms after the key, {f1} ms after {len(feed.gaps)} gaps of {feed.gaps} us")
+                f1 = drain_emu(ctx, w, feed, level=level)
+                gaps = f"{len(feed.gaps)} gaps of {feed.gaps} us"
             else:
-                f0 = fifo_ms(ctx) or 0.0
                 feed.gap(int(max(0.0, f0 - LOW_LEAD_MS) * 1000))
                 w.run(0.1 + max(0.0, f0 - LOW_LEAD_MS) / 1000)  # the gap placed and drained
+                f1, gaps = level(), f"a gap of {max(0.0, f0 - LOW_LEAD_MS):.1f} ms"
+            ctx.check(f"information (not judged): the DUC depth drained (status bytes 35-36) {tag}", True,
+                      f"{f0:.2f} ms once RF was on, {f1} ms after {gaps}")
             t_low = w.now()
-            t_us[0] = (fifo_read(ctx) or {}).get("t_us")
             s0 = stats_now(ctx)
+            n = 0
             while w.now() - t_low < LOW_S:
                 w.run(0.05)
-                fills.append(fifo_ms(ctx))
-                if len(fills) % 5 == 0:
+                n += 1
+                if n % 5 == 0:
                     reasons.append(w.reason())
             s1 = stats_now(ctx)
-            t_us[1] = (fifo_read(ctx) or {}).get("t_us")
             t_unkey = w.now()
             key(o, h, False)
             w.run(0.3)
         h.stop()
-    fifo_log_info(ctx, t_us[0], t_us[1], tag)
-    fifo_stop(ctx)
-    judge_b10_58(ctx, w, t_low, t_unkey, fills, reasons, s0, s1, tag)
+    judge_b10_58(ctx, w, t_low, t_unkey, depths(w, t_low + SETTLE_S, t_unkey), reasons, s0, s1, tag)
 
 
 @test("T-B10-58")
@@ -1129,17 +1186,18 @@ def t_b10_58(ctx: Ctx):
     underflow, gap_1029 flat; DDC0's packets lost meanwhile as an unintended loss (skips, byte 30 bit 0, rx_lost),
     never reason 15 (judge_b10_58). Second run, the host's I&Q at least 10 ms ahead: DDC0 keyed without loss
     (keyed_case). Needs ddc0_keyed_max 48: the combined emulator build (Annex P), the model with --ddc0-keyed-max 48.
-    The first run needs the FIFO's level (duc.fifo: the model's, or emu's FIFO model with duc.feed and time.wait for
-    the gap): elsewhere a part."""
+    The FIFO's level in both runs is the image's own DUC depth in the status packets (bytes 35-36; record
+    status_fill bit 8): under 5 ms is a depth below 960 samples, at least 10 ms one at or above 1920 (lead_ok). The
+    first run needs that depth, and on the emulator duc.feed and time.wait for the gap: elsewhere a part."""
     offered, kmax = keyed_record(ctx)
     if not offered:
         raise Skip(f"{WAIT_COMBINED} (DDC0 not offered: record streams bit 0 clear)")
     if kmax < 48:
         raise Skip(f"needs ddc0_keyed_max 48 (here {kmax}): the combined emulator build (Annex P), the model with "
                    "--ddc0-keyed-max 48")
-    if "duc.fifo" in ctx.endpoint.get("fixtures", []):
+    if status_depth(ctx):
         low_lead_run(ctx, "[I&Q under 5 ms ahead]")
     else:
-        ctx.part("the run with the host's I&Q under 5 ms ahead: holding the DUC FIFO under 5 ms needs its level "
-                 "(duc.fifo, not offered here)")
+        ctx.part("the run with the host's I&Q under 5 ms ahead: holding the DUC FIFO under 5 ms needs the image's "
+                 "DUC depth (status bytes 35-36; record status_fill bit 8 clear here)")
     keyed_case(ctx, 48, paused=False, tag="[I&Q at least 10 ms ahead]")

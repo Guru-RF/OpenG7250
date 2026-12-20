@@ -333,9 +333,9 @@ OVERRIDES: dict[str, dict] = {
     # 0145 (spec 96e2fd4a): the bounded DDC0 slot keyed; the model runs it with --ddc0-keyed-max 48
     "T-B10-58": {"target": "emulator", "also": ["host"],
                  "notes": ["needs ddc0_keyed_max 48 (the combined emulator build, Annex P; the model with "
-                           "--ddc0-keyed-max 48); the run under 5 ms ahead holds the DUC FIFO by its level (duc.fifo; on the "
-                           "emulator emu's FIFO model, the gap by duc.feed stopped and started again with time.wait), "
-                           "else a part"]},
+                           "--ddc0-keyed-max 48); the FIFO's level is the image's DUC depth in status bytes 35-36 (record "
+                           "status_fill bit 8): under 5 ms below 960 samples, at least 10 ms at or above 1920; on the "
+                           "emulator the gap by duc.feed stopped and started again with time.wait; else a part"]},
     "T-B10-55": {"target": "emulator", "also": ["host"],
                  "notes": ["on the emulator only the combined keying and DDC0 build (Annex P) runs it; the 48 ksps "
                            "case only where the record carries ddc0_keyed_max 48"]},
