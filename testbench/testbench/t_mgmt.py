@@ -274,13 +274,14 @@ def tx_bit4(h: Host) -> int | None:
 
 def simulated_prx2() -> bytes:
     """A P-RX-2 value in the encoding Table P-1 fixes (0060): flags 0 (no swap, no inversion), tuning-word offset 1,
-    the other tuning word and the word at offset 19 zero, then three entries for rates 0-2 (384, 192, 96 ksps as
-    [HIS] HIS 80 reads them), each with byte 23 the same number, byte 0 zero and bytes 9-18 zero but for the rate in
+    the other tuning word and the word at offset 19 zero, then one entry for each rate 0-3 (384, 192, 96, 48 ksps as
+    [HIS] HIS 80 reads them; each offered rate needs exactly one, spec d62e87bf, so every rate a build may offer has
+    its entry), each with byte 23 the same number, byte 0 zero and bytes 9-18 zero but for the rate in
     byte 18 bits 7:6 (spec 9b27f505: an entry's rate is there, byte 23 written as captured; until then the rates
     were in byte 23 only, and every entry's byte 18 named rate 0). Simulated, not the unit's factory values: it only
     decodes (A1.12 item 1)."""
     v = bytes([0, 1]) + bytes(8)
-    for r in range(3):
+    for r in range(4):
         v += bytes([r, 0]) + bytes(9) + bytes([r << 6])
     return v
 

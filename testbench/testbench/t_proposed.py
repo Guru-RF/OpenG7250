@@ -1707,16 +1707,52 @@ def prx2_entries(byte0: int, index: int = PRX2_RATE_INDEX) -> dict:
     return e
 
 
+DDC_RATES = 0x10  # record ddc_rates (B4.8): bit 0 48, 1 96, 2 192, 3 384 ksps
+
+
+def rate_bit(index: int) -> int:
+    """The ddc_rates bit of a P-RX-2 entry's rate index ([HIS] HIS 80: 0 to 3 for 384 to 48 ksps)."""
+    return 3 - index
+
+
+def prx2_rate_cases(offered: int) -> dict[str, bytes]:
+    """Spec d62e87bf: each offered rate exactly one entry, matched by byte 18 bits 7:6. From the simulated value (one
+    entry per rate 0-3) and the lowest offered rate o: "a duplicate rate", another entry renamed to o; "a missing
+    rate", o's entry left out. Each is a whole P-RX-2 value."""
+    from .t_mgmt import simulated_prx2
+    v = simulated_prx2()
+    head, ents = v[:10], [bytearray(v[10 + 12 * i:22 + 12 * i]) for i in range((len(v) - 10) // 12)]
+    o = next(i for i in range(4) if offered >> rate_bit(i) & 1)
+    k = next(i for i, e in enumerate(ents) if e[11] >> 6 != o)
+    dup = [bytearray(e) for e in ents]
+    dup[k][11] = (dup[k][11] & 0x3F) | o << 6
+    return {"a duplicate rate": head + b"".join(dup),
+            "a missing rate": head + b"".join(e for e in ents if e[11] >> 6 != o)}
+
+
 FRAME_LINE = re.compile(r"fpga: 0x01 frame written: rate index (\d+) byte 0 0x([0-9a-f]{2})")
 
 
-def frames_byte0(ctx) -> list[int | None] | None:
-    """Byte 0 of every 0x01 frame written so far: the reference model's log lines of this start (its record of the
-    bus), else hw.trace (trace.frames_01) where the test has one; None where neither is there."""
+def log_mark(ctx) -> int | None:
+    """The reference model's last log entry number now (None elsewhere): frames_byte0 reads the lines after it."""
+    from .core import is_model
+    if not is_model(ctx.endpoint):
+        return None
+    from .t_log import entries
+    log = entries(ctx)
+    return log[-1][0] if log else -1
+
+
+def frames_byte0(ctx, after: int | None = None) -> list[int | None] | None:
+    """Byte 0 of every 0x01 frame written: on the reference model its log lines after entry `after` (log_mark, taken
+    before the session; its record of the bus), else hw.trace (trace.frames_01) where the test has one; None where
+    neither is there. Not "since the start entry": in a long run the start entry has left the model's log ring (512
+    entries), and the full run of ec0b531c read no frame so."""
     from .core import is_model
     if is_model(ctx.endpoint):
-        from .t_stale import run_texts
-        return [int(m.group(2), 16) for t in run_texts(ctx) if (m := FRAME_LINE.search(t))]
+        from .t_log import entries
+        return [int(m.group(2), 16) for n, _, t in entries(ctx)
+                if (after is None or n > after) and (m := FRAME_LINE.search(t))]
     if not ctx.trace_file:
         return None
     from .trace import frames_01, load
@@ -1742,7 +1778,8 @@ def ddc0_session(ctx, rate: int = 192, then=None) -> tuple[int, int | None]:
 def t_a1_112(ctx: Ctx):
     """0146: P-RX-2's byte 0 bit 2 (reference model; the bus on the emulator DDC0 build's hw.trace). SET_CALIBRATION
     with a P-RX-2 whose entry for one offered rate has byte 0 bit 2 set gets 48 and changes nothing; the same set with
-    bit 2 clear and bit 0 set is accepted and its byte 0 written as stored; a stored set with bit 2 set in one entry
+    bit 2 clear and bit 0 set is accepted and its byte 0 written as stored; (spec d62e87bf) one with two entries naming
+    the same rate, or an offered rate (record ddc_rates) with none, by byte 18 bits 7:6, gets 48 and changes nothing; a stored set with bit 2 set in one entry
     (cal.plant, as an earlier build would have written it) makes P-RX-2 not held at the next start, logged once with
     its id, DDC0 not offered (streams bit 0 = 0, STREAM_STATUS reason 2), the other entries used (SENSOR_VALID bits 0
     and 1 from P-SEN-1); with frame.fault setting bit 2 in a frame after the check at the write, the frame is not
@@ -1753,10 +1790,14 @@ def t_a1_112(ctx: Ctx):
     from .core import is_model
     from .p2 import PORT_DDC, ddc0_offered, ddc_specific, wait_reachable
     from .t_m3_faults import state
-    from .t_stale import run_texts
     from .t_update import secret, updating
     for fx in ("cal.plant", "power.cycle"):
         ctx.need(fx)
+    from .p2 import need_record
+    with Host(ctx.net) as h:
+        offered = need_record(ctx, h).get(DDC_RATES, 0) & 0x0F
+    if not offered:
+        raise Skip("no DDC0 rate offered (record ddc_rates 0)")
     s = secret(ctx)
     with updating(ctx, s, restart_at_end=False) as u:
         before = cal_read(u)
@@ -1767,12 +1808,18 @@ def t_a1_112(ctx: Ctx):
             ctx.eq(f"P-RX-2 with byte 0 bit 2 set in the entry of rate index {PRX2_RATE_INDEX}: SET_CALIBRATION 48",
                    cal_write(ctx, u, prx2_entries(PRX2_TX_ENABLE | PRX2_RX_ENABLE)), 48)
             ctx.eq("and changes nothing (GET_CALIBRATION as before)", cal_read(u), before)
+            for name, v in prx2_rate_cases(offered).items():  # spec d62e87bf: each offered rate exactly one entry
+                e = dict(prx2_entries(0), **{"P-RX-2": v})
+                ctx.eq(f"P-RX-2 with {name} (byte 18 bits 7:6; offered ddc_rates {offered:#x}): SET_CALIBRATION 48",
+                       cal_write(ctx, u, e), 48)
+                ctx.eq(f"and changes nothing ({name})", cal_read(u), before)
             ok = ctx.eq("the same set with bit 2 clear and bit 0 set: 0",
                         cal_write(ctx, u, prx2_entries(PRX2_RX_ENABLE)), 0)
         if ok:
+            mark = log_mark(ctx)
             n, reason = ddc0_session(ctx)
             ctx.check("with it DDC0 runs (a session at 192 ksps)", n > 0, f"{n} DDC0 packets, reason {reason}")
-            b0 = frames_byte0(ctx)
+            b0 = frames_byte0(ctx, mark)
             if b0 is None:
                 ctx.part("byte 0 written as stored: no record of the bus here (no hw.trace for this test)")
             else:
@@ -1784,6 +1831,7 @@ def t_a1_112(ctx: Ctx):
             ctx.check("a stored P-RX-2 with bit 2 set in one entry: not held after the start, DDC0 not offered "
                       "(record streams bit 0 = 0)", not ddc0_offered(ctx, h), "")
         held = {}
+        mark = log_mark(ctx)
         n, reason = ddc0_session(ctx, then=lambda h: held.update(sv=read(h, SENSOR_VALID)))
         ctx.eq("STREAM_STATUS DDC0 reason 2 (not offered)", reason, 2)
         ctx.eq("no DDC0 packet", n, 0)
@@ -1792,7 +1840,7 @@ def t_a1_112(ctx: Ctx):
                   sv is not None and sv & 0b11 == 0b11, f"SENSOR_VALID {sv if sv is None else hex(sv)}")
         ctx.eq("the start logs P-RX-2 once", start_lines(ctx, "P-RX-2"), 1)
         if is_model(ctx.endpoint):  # the trace holds the whole test: read once at the end there
-            written += frames_byte0(ctx) or []
+            written += frames_byte0(ctx, mark) or []
         if "frame.fault" not in ctx.endpoint.get("fixtures", []):
             ctx.part("a fault setting bit 2 after the check at the write: needs frame.fault (reference model)")
         else:
@@ -1806,15 +1854,17 @@ def t_a1_112(ctx: Ctx):
                     h.send(PORT_DDC, ddc_specific(96))  # a new set-up: its frame gets bit 2 after the write check
                     h.recv_alive(0.3)
                     st.update(state(h))
+                mark = log_mark(ctx)
                 ddc0_session(ctx, then=inject)
                 faulted = True
                 ctx.eq("bit 2 set in a frame after the check at the write: the fault state with INTERNAL_ERROR, class 2 "
                        "(SAFETY_STATE, FAULT_CODE, FAULT_CLASS)", (st.get("safety"), st.get("code"), st.get("class")),
                        (1, INTERNAL_ERROR, 2))
                 if is_model(ctx.endpoint):
+                    from .t_log import entries
                     ctx.check("and that frame not written (the log)",
-                              any("bit 2 set not written" in t for t in run_texts(ctx)), "")
-                    written += frames_byte0(ctx) or []
+                              any(n > mark and "bit 2 set not written" in t for n, _, t in entries(ctx)), "")
+                    written += frames_byte0(ctx, mark) or []
         if not is_model(ctx.endpoint):
             written += frames_byte0(ctx) or []
         bad = [b for b in written if b is None or b & PRX2_TX_ENABLE]

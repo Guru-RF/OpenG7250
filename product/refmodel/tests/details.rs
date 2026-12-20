@@ -608,13 +608,16 @@ fn a_p_rx_2_that_does_not_decode_gets_48_a1_12() {
     let before = b.plain(A, GET_CALIBRATION, &[]).p;
     assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-RX-2", vec![1])])).status, st::INVALID_CONFIG);
     assert_eq!(b.plain(A, GET_CALIBRATION, &[]).p, before, "nothing changed");
-    let mut v = vec![0u8, 1];
-    v.extend_from_slice(&[0; 8]);
-    for r in 0..3u8 {
-        v.push(r);
-        v.push(0);
-        v.extend_from_slice(&[0; 10]);
-    }
+    // spec d62e87bf: each offered rate (default ddc_rates 0x07: 48, 96, 192) exactly one entry, by byte 18 bits 7:6
+    let v = g7250_refmodel::prx2::simulated(); // entries for rate indexes 0-3
+    let mut dup = v.clone();
+    dup[10 + 11] = 1 << 6; // the 384 entry names 192 too
+    assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-RX-2", dup)])).status, st::INVALID_CONFIG, "a duplicate rate");
+    let missing = v[..10 + 36].to_vec(); // entries 384, 192, 96: 48 offered with none
+    assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-RX-2", missing)])).status, st::INVALID_CONFIG, "48 offered, no entry");
+    assert_eq!(b.plain(A, GET_CALIBRATION, &[]).p, before, "nothing changed");
+    let no_384: Vec<u8> = v[..10].iter().chain(&v[22..]).copied().collect(); // 384 not offered: no entry needed
+    assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-RX-2", no_384)])).status, st::OK, "a rate not offered needs none");
     assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-RX-2", v)])).status, st::OK);
 }
 
@@ -627,7 +630,7 @@ fn the_model_s_own_simulated_sets_hold_a_p_rx_2_that_decodes_a1_12() {
         let v = &c.entries.iter().find(|(k, _)| k == "P-RX-2").expect(name).1;
         assert!(g7250_refmodel::prx2::decode(v).is_some(), "{name}: P-RX-2 does not decode");
     }
-    assert_eq!(g7250_refmodel::prx2::simulated().len(), 10 + 3 * 12);
+    assert_eq!(g7250_refmodel::prx2::simulated().len(), 10 + 4 * 12);
 }
 
 /// Spec d65c131 (point 7), A1.12 item 1 in its strict reading: an entry with no encoding in Annex P does not decode,

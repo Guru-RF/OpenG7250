@@ -265,6 +265,9 @@ Decisions:
   changes), an entry's rate is byte 18 bits 7:6; Annex P "Emulator DDC0 build": the simulated frame
   carries the index in byte 18 and, for the model's H3, in byte 23; P-TX-1: offset 19 the transmit
   word, now PROBABLE; `analysis/measurement-protocols.md` 1.3 follows.
+- Table P-1 P-RX-2, part of the 0060 correction (tb and fw-m4): entries matched to the offered
+  rates by byte 18 bits 7:6, exactly one per offered rate; two entries for one rate, or an offered
+  rate with none, do not decode (48), a stored one is not held at start (2026-12-20).
 - 0146 accepted by ON8ST on 2026-12-20 (proposal (a)).
 - 0146 (accepted 2026-12-20): P-RX-2's byte 0 bit 2, most likely the FPGA's TX enable ([HIS]
   HIS 80, his/next 72c99f8b, gate review 186), MUST be 0 in every rate's entry: a set with it does

@@ -1018,6 +1018,15 @@ impl Radio {
         };
     }
 
+    /// A1.12 item 1: whether a set's entry decodes on this build: encodings::decodes, and P-RX-2's entries matched to
+    /// the offered rates (prx2::decode_offered, spec d62e87bf).
+    pub fn entry_decodes(&self, id: &str, v: &[u8]) -> bool {
+        if id == "P-RX-2" {
+            return crate::prx2::decode_offered(v, self.cfg.ddc_rates).is_some();
+        }
+        crate::encodings::decodes(id, v)
+    }
+
     /// 0119: whether a set's entry keeps the rules that join it to this build's board values. Today one: P-SEN-3's
     /// threshold (its first u32, mW) at or below P_rf_off while the build's P-RF-3 is in mode 0.
     pub fn build_rules_ok(&self, id: &str, v: &[u8]) -> bool {
@@ -1031,7 +1040,7 @@ impl Radio {
     /// rules); a failing one counts as not held, logged once per start with its id; the set is kept as stored.
     pub fn check_stored_set(&mut self) {
         let bad: Vec<String> = self.cal.as_ref().map_or(Vec::new(), |c| c.entries.iter()
-            .filter(|(k, v)| !(crate::encodings::decodes(k, v) && self.build_rules_ok(k, v)))
+            .filter(|(k, v)| !(self.entry_decodes(k, v) && self.build_rules_ok(k, v)))
             .map(|(k, _)| k.clone()).collect());
         for k in &bad {
             self.logf(&format!("calibration: stored {k} not accepted by this build: not held (0120)"));
@@ -1605,6 +1614,15 @@ impl Radio {
             return;
         }
         self.logf(&format!("fpga: 0x01 frame written: rate index {} byte 0 0x{b0:02x}", r.rate_index()));
+    }
+
+    /// A new calibration set (or none): the frame in the FPGA was written from the old P-RX-2, so the next DDC0 set-up
+    /// writes it again from the new one, whatever the set-up in force (B6.1). Kept otherwise across sessions, as the
+    /// FPGA keeps its configuration (the full run of ec0b531c: T-A1-112's set-up equal to the one left in force by an
+    /// earlier row wrote no frame).
+    pub fn frame_stale(&mut self) {
+        self.ddc0_applied = None;
+        self.ddc0_held = false;
     }
 
     /// The DDC0 rate in force (0144: the applied set-up's), else the asked one.

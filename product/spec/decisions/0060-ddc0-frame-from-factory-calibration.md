@@ -101,7 +101,10 @@ encoding above read "the rate index (byte 23)"; they now read "byte 23, as captu
 index is byte 18 bits 7:6, inside bytes 9–18. The encoding's bytes are unchanged: the field once
 named the rate index is frame byte 23, captured and written as before, so no stored set and no
 tool output changes. What changes is how a rate's entry is told: by byte 18 bits 7:6 (Annex P,
-Table P-1 P-RX-2). Byte 18 bits 2 and 3 are most likely the transmit frequency's Nyquist zone
+Table P-1 P-RX-2). The entries are matched to the offered rates by byte 18 bits 7:6, each
+offered rate has exactly one entry, and an encoding in which two entries name the same rate, or an
+offered rate has none, does not decode (48, A1.12 item 1; a stored one is not held at start, item
+2), so every implementation refuses it alike (tb and fw-m4, 2026-12-20). Byte 18 bits 2 and 3 are most likely the transmit frequency's Nyquist zone
 (PROBABLE), clear below 61.44 MHz; in a receive capture they are taken as captured.
 
 ## Alternatives considered

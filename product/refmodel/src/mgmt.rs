@@ -750,8 +750,8 @@ impl Mgmt {
                 }
                 // A1.12 item 1 (spec d65c131, the strict reading): a value that does not decode gets 48 and changes
                 // nothing; a value with no encoding in Annex P (P-ATU-1, the one unit id without one) never decodes
-                Some(c) if c.entries.iter().any(|(k, v)| !crate::encodings::decodes(k, v)) => {
-                    let bad: Vec<&str> = c.entries.iter().filter(|(k, v)| !crate::encodings::decodes(k, v))
+                Some(c) if c.entries.iter().any(|(k, v)| !r.entry_decodes(k, v)) => {
+                    let bad: Vec<&str> = c.entries.iter().filter(|(k, v)| !r.entry_decodes(k, v))
                         .map(|(k, _)| k.as_str()).collect();
                     r.logf(&format!("calibration refused: does not decode (Annex P): {}", bad.join(", ")));
                     (st::INVALID_CONFIG, vec![], None)
@@ -775,6 +775,7 @@ impl Mgmt {
                         }
                     }
                     r.cal = Some(c);
+                    r.frame_stale(); // the next DDC0 set-up writes its frame from the new P-RX-2
                     r.rebuild_record();
                     // the reply's "TX calibrated" is record tx bit 4 as it now stands: the set's part of the freeze rule
                     // and the build's board values (P-PWR-2, P-ATU-1; A1.12 item 3, 0094, 0122), not the set alone
@@ -786,6 +787,7 @@ impl Mgmt {
             },
             CLEAR_CALIBRATION => {
                 r.cal = None;
+                r.frame_stale();
                 r.rebuild_record();
                 r.logf(&format!("calibration cleared by {}", rx.src));
                 (st::OK, vec![], None)

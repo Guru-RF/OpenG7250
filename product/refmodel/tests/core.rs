@@ -1053,3 +1053,18 @@ fn a_stored_p_rx_2_with_byte0_bit2_is_not_held_at_start_and_writes_no_frame_0146
     assert!(frame_lines(&r).is_empty());
     assert_eq!(r.faults.code, 0);
 }
+
+#[test]
+fn a_new_calibration_set_writes_the_frame_again_at_the_same_set_up() {
+    let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    r.tick(MS);
+    assert_eq!(frame_lines(&r).len(), 1);
+    r.on_datagram(2 * MS, &rx(a, port::DDC_SPECIFIC, &ddc(192))); // the same set-up: the FPGA keeps its frame
+    r.tick(3 * MS);
+    assert_eq!(frame_lines(&r).len(), 1);
+    r.frame_stale(); // SET_CALIBRATION or CLEAR_CALIBRATION accepted
+    r.tick(4 * MS);
+    assert_eq!(frame_lines(&r).len(), 2, "written again from the new set");
+}

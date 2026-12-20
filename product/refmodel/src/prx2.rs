@@ -3,7 +3,9 @@
 //! inverted), tuning-word offset (u8: 1 or 5), the other receive tuning word (u32), the word at
 //! offset 19 (u32), then per offered rate: byte 23 (u8), byte 0 (u8), bytes 9-18 (10 bytes), each as captured.
 //! An entry's rate index is byte 18 bits 7:6 (spec 9b27f505, HIS 80: 0 to 3 for 384 to 48 ksps); byte 23, once read
-//! as the rate index, is written as captured.
+//! as the rate index, is written as captured. The entries are matched to the offered rates by that index: each
+//! offered rate exactly one entry; two entries naming the same rate, or an offered rate with none, do not decode
+//! (spec d62e87bf; decode_offered).
 //! The flags act on the 0x04 samples bit 0 first, then bit 1 (negate Q after any swap): both set
 //! give (Q, -I). In every rate's entry byte 0 bit 2 (the FPGA's TX enable, HIS 80, PROBABLE) must be 0: an entry
 //! with it set does not decode (0146, spec e9c8deb2), so SET_CALIBRATION gets 48 and a stored one is not held.
@@ -36,13 +38,13 @@ impl Rate {
 }
 
 /// A simulated P-RX-2 in this encoding, the same value as the bench's simulated_prx2(): flags 0, tuning-word offset 1,
-/// the other tuning word and the word at offset 19 zero, then entries for rate indexes 0-2, each with byte 23 the
-/// same number, byte 0 zero and bytes 9-18 zero but for the rate in byte 18 bits 7:6. Not a unit's factory values: it
-/// only decodes (A1.12 item 1).
+/// the other tuning word and the word at offset 19 zero, then one entry for each rate index 0-3 (384 to 48 ksps, so
+/// every rate a build may offer has its entry, spec d62e87bf), each with byte 23 the same number, byte 0 zero and
+/// bytes 9-18 zero but for the rate in byte 18 bits 7:6. Not a unit's factory values: it only decodes (A1.12 item 1).
 pub fn simulated() -> Vec<u8> {
     let mut v = vec![0, 1];
     v.extend_from_slice(&[0; 8]);
-    for r in 0..3u8 {
+    for r in 0..4u8 {
         v.extend_from_slice(&[r, 0]);
         v.extend_from_slice(&[0; 9]);
         v.push(r << 6);
@@ -75,6 +77,27 @@ pub fn decode(v: &[u8]) -> Option<Prx2> {
         return None;
     }
     Some(Prx2 { swap_iq: v[0] & 1 != 0, invert: v[0] & 2 != 0, tuning_offset: off, other_tuning_word: rd(2), word19: rd(6), rates })
+}
+
+/// The ddc_rates bit of a rate index (HIS 80: 0 to 3 for 384, 192, 96, 48 ksps; ddc_rates bits 3 to 0, B4.8).
+pub fn rate_bit(index: u8) -> u32 {
+    3 - index.min(3) as u32
+}
+
+/// Decode a P-RX-2 value against the offered rates (record ddc_rates, B4.8): as decode, and its entries matched to
+/// them by byte 18 bits 7:6, each offered rate exactly one entry; two entries naming the same rate, or an offered rate
+/// with none, do not decode (spec d62e87bf). An entry for a rate not offered is taken as captured.
+pub fn decode_offered(v: &[u8], ddc_rates: u32) -> Option<Prx2> {
+    let p = decode(v)?;
+    let mut seen = 0u32;
+    for r in &p.rates {
+        let b = 1 << rate_bit(r.rate_index());
+        if seen & b != 0 {
+            return None;
+        }
+        seen |= b;
+    }
+    (ddc_rates & 0x0F & !seen == 0).then_some(p)
 }
 
 impl Prx2 {
@@ -115,8 +138,22 @@ mod tests {
     #[test]
     fn the_simulated_value_names_each_rate_once_in_byte_18() {
         let p = decode(&simulated()).unwrap();
-        assert_eq!(p.rates.iter().map(Rate::rate_index).collect::<Vec<_>>(), vec![0, 1, 2]);
-        assert_eq!(p.rates.iter().map(|r| r.index).collect::<Vec<_>>(), vec![0, 1, 2], "byte 23 as before");
+        assert_eq!(p.rates.iter().map(Rate::rate_index).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        assert_eq!(p.rates.iter().map(|r| r.index).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        assert!(decode_offered(&simulated(), 0x0F).is_some(), "every rate a build may offer");
+    }
+
+    #[test]
+    fn each_offered_rate_exactly_one_entry_d62e87bf() {
+        let v = value(0, 1, 3); // rate indexes 0, 1, 2: 384, 192, 96 ksps
+        assert!(decode_offered(&v, 0b1110).is_some()); // 96, 192, 384 offered
+        assert!(decode_offered(&v, 0b0110).is_some(), "an entry for a rate not offered is taken");
+        assert!(decode_offered(&v, 0b0111).is_none(), "48 offered, no entry for it");
+        let mut d = v.clone();
+        d[10 + 2 * 12 + 11] = 1 << 6; // the third entry names 192 too
+        assert!(decode(&d).is_some(), "the structure alone decodes");
+        assert!(decode_offered(&d, 0b0100).is_none(), "two entries naming the same rate");
+        assert_eq!((rate_bit(0), rate_bit(3)), (3, 0));
     }
 
     #[test]
