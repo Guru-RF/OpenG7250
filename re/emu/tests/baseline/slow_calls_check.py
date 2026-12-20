@@ -35,6 +35,9 @@ class Srv(benchnet.FixtureServer):
         if op == "time.advance":               # a stand-in advance: blocks over SLOW_CALL_S, as a real one does
             time.sleep(0.8)
             return {"ok": True, "value": {"t_us": 0}}
+        if op == "time.wait":                  # a stand-in wait: takes sleep_s of wall time; fail true answers an error
+            time.sleep(float(args.get("sleep_s", 0)))
+            return {"ok": False, "error": "stand-in"} if args.get("fail") else {"ok": True, "value": {"t_us": 0}}
         return super().handle(op, args)
 
 
@@ -88,10 +91,41 @@ check("slow_limit: time.advance 2 s gets 120 s, 100 s gets 160 s, other calls SL
       benchnet.slow_limit("time.advance", {"us": 2_000_000}) == 120.0 and benchnet.slow_limit("time.advance", {"us": 100_000_000}) == 160.0
       and benchnet.slow_limit("power.cycle", {}) == benchnet.SLOW_CALL_S and benchnet.slow_limit("time.advance", {"us": "x"}) == 120.0)
 t3 = time.time()
-check("slow_limit: time.wait 10 s gets SLOW_CALL_S + 20 s, a bad us SLOW_CALL_S (2026-12-10)",
-      benchnet.slow_limit("time.wait", {"us": 10_000_000}) == benchnet.SLOW_CALL_S + 20.0
-      and benchnet.slow_limit("time.wait", {"us": "x"}) == benchnet.SLOW_CALL_S
-      and benchnet.slow_limit("time.wait", {"us": -5}) == benchnet.SLOW_CALL_S)
+near = lambda a, b: abs(a - b) < 1e-9  # noqa: E731
+check("slow_limit: time.wait 10 s gets SLOW_CALL_S + 15 s with no ratio, + 60 s at ratio 0.25, + 150 s at ratio 0.05 "
+      "(the 0.1 floor); a bad us SLOW_CALL_S (2026-12-20)",
+      near(benchnet.slow_limit("time.wait", {"us": 10_000_000}), benchnet.SLOW_CALL_S + 15.0)
+      and near(benchnet.slow_limit("time.wait", {"us": 10_000_000}, 0.25), benchnet.SLOW_CALL_S + 60.0)
+      and near(benchnet.slow_limit("time.wait", {"us": 10_000_000}, 0.05), benchnet.SLOW_CALL_S + 150.0)
+      and benchnet.slow_limit("time.wait", {"us": "x"}, 0.25) == benchnet.SLOW_CALL_S
+      and benchnet.slow_limit("time.wait", {"us": -5}) == benchnet.SLOW_CALL_S
+      and benchnet.slow_limit("power.cycle", {}, 0.25) == benchnet.SLOW_CALL_S)
+check("wait_ratio_median: None with none, the median of the last 20, at least 0.1",
+      benchnet.wait_ratio_median([]) is None
+      and near(benchnet.wait_ratio_median([9.0] * 5 + [0.2] * 20), 0.2)
+      and near(benchnet.wait_ratio_median([0.2, 0.3, 0.4]), 0.3)
+      and near(benchnet.wait_ratio_median([0.01, 0.02]), 0.1))
+# the row's own ratio, live (SLOW_CALL_S 0.4 here): a 0.2 s wait taking 0.5 s (no ratio yet: limit 0.7 s) is not
+# noted and gives 0.4; one taking 0.9 s (limit 0.4 + 0.3 / 0.4 = 1.15 s) is not noted and gives 0.222; one taking
+# 2.0 s (limit 0.4 + 0.3 / 0.311 = 1.36 s) is noted with its limit and ratio; short and failed waits give no ratio
+tw = time.time()
+srv.row_t0 = tw
+call("time.wait", args={"us": 50_000, "sleep_s": 0.05})
+call("time.wait", args={"us": 200_000, "sleep_s": 0.05, "fail": True})
+check("a wait under 100 ms and a failed wait give no ratio", srv.wait_ratio() is None, str(srv.wait_ratios))
+call("time.wait", args={"us": 200_000, "sleep_s": 0.5})
+r1 = srv.wait_ratio()
+check("an answered 0.2 s wait of about 0.5 s gives about 0.4 and is not noted",
+      r1 is not None and 0.3 < r1 <= 0.4 and srv.slow_since(tw) == [], "%s %s" % (r1, srv.slow_since(tw)))
+call("time.wait", args={"us": 200_000, "sleep_s": 0.9})
+check("a 0.9 s wait inside its row-scaled limit is not noted", srv.slow_since(tw) == [], str(srv.slow_since(tw)))
+call("time.wait", args={"us": 200_000, "sleep_s": 2.0})
+v = srv.slow_since(tw)
+check("a 2.0 s wait over its row-scaled limit is noted with limit_s and ratio",
+      len(v) == 1 and v[0]["op"] == "time.wait" and 1.1 < v[0].get("limit_s", 0) < 1.6 and 0.2 < (v[0].get("ratio") or 0) < 0.4, str(v))
+srv.row_t0 = time.time()
+check("a new row starts without a ratio (an earlier row's do not count)", srv.wait_ratio() is None, str(srv.wait_ratios))
+t3 = time.time()
 call("time.advance", args={"us": 2_000_000})
 check("a time.advance over SLOW_CALL_S but inside its own limit is not noted", srv.slow_since(t3) == [], str(srv.slow_since(t3)))
 t4 = time.time()

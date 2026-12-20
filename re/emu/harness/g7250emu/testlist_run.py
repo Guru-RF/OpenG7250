@@ -579,6 +579,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
             continue
         if per_list:
             shared = bt
+        bt.fixtures.row_t0 = test_t0      # time.wait's limit uses this row's own radio-to-wall ratio only
         why = bt.wait_ready()
         if why:
             results.append({"id": t["id"], "status": "error", "reason": why})
@@ -708,8 +709,9 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         if slow:
             e.setdefault("emulator", {})["slow_fixture_calls"] = slow
             n_slow += len(slow)
-            txt = "fixture call over its limit (10 s; time.advance: the advance plus 60 s, at least 120 s; time.wait: 10 s plus twice the wait): " + ", ".join("%s %.1f s%s%s" % (
-                x["op"], x["wait_s"], " (not answered)" if x.get("not_answered") else "",
+            txt = "fixture call over its limit (10 s; time.advance: the advance plus 60 s, at least 120 s; time.wait: 10 s plus 1.5 times the wait divided by the row's radio-to-wall ratio): " + ", ".join("%s %.1f s%s%s%s" % (
+                x["op"], x["wait_s"], " (limit %.1f s, ratio %s)" % (x["limit_s"], x["ratio"]) if "limit_s" in x else "",
+                " (not answered)" if x.get("not_answered") else "",
                 " (start of the emulator %.1f s, quit %.1f s)" % (x["parts"]["start_s"], x["parts"]["quit_s"]) if x.get("parts") else "") for x in slow)
             e["reason"] = txt + ("; " + e["reason"] if e.get("reason") else "")
         fx = [x for x in bt.fixtures.fx_records if x["t_wall"] >= test_t0]

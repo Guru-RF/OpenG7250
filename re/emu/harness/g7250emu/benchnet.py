@@ -39,6 +39,7 @@ import queue
 import re
 import select
 import socket
+import statistics
 import struct
 import sys
 import threading
@@ -1095,11 +1096,25 @@ def env_time_scale():
     return f
 
 
-def slow_limit(op, args):
+WAIT_RATIO_N = 20            # time.wait's limit (2026-12-20): the median of the row's last 20 radio-to-wall ratios
+WAIT_RATIO_MIN_US = 100000   # of time.wait calls of 100 ms or more
+WAIT_RATIO_FLOOR = 0.1       # never below 0.1, so a stall is still noted
+
+
+def wait_ratio_median(ratios):
+    """The radio-to-wall ratio time.wait's limit uses: the median of the last WAIT_RATIO_N ratios given, at least
+    WAIT_RATIO_FLOOR; None with none."""
+    rs = list(ratios)[-WAIT_RATIO_N:]
+    return max(WAIT_RATIO_FLOOR, statistics.median(rs)) if rs else None
+
+
+def slow_limit(op, args, ratio=None):
     """The wall time over which a fixture call is noted as slow in the result (only a note, never a status). A
     time.advance blocks by design for the advance asked: its limit is the bench's own wall timeout for it, the advance
     plus 60 s and at least 120 s (tb, 2026-12-02), so a normal advance is not noted and a stalled one still is. A
-    time.wait gets SLOW_CALL_S plus twice its wait (2026-12-10)."""
+    time.wait gets SLOW_CALL_S plus 1.5 times its wait divided by ratio, the row's measured radio-to-wall ratio
+    (wait_ratio_median; 1.0 before the row has one) (2026-12-20, the coordinator for a381f: at about 0.22 with the
+    image keyed at 192 kS/s every paced 5.2 s wait of T-A3-81 (b) went over the old SLOW_CALL_S plus twice the wait)."""
     if op == "time.advance":
         try:
             us = int((args or {}).get("us", 0))
@@ -1107,14 +1122,16 @@ def slow_limit(op, args):
             us = 0
         return max(120.0, us / 1e6 + 60.0)
     if op == "time.wait":
-        # time.wait (2026-12-10): it waits for its us of emulated time, which takes longer in wall time when the
-        # emulator runs below real time (about 0.79 here: 10 s took 12.7 s in every count's T-A1-100); its limit is
-        # SLOW_CALL_S plus twice the wait, so a wait at half speed is not noted and a stalled one still is
+        # time.wait: it waits for its us of emulated time, which takes longer in wall time when the emulator runs
+        # below real time (about 0.79 unkeyed: 10 s took 12.7 s in every count's T-A1-100; about 0.22 keyed at
+        # 192 kS/s); its limit is SLOW_CALL_S plus 1.5 times the wall time the row's own ratio gives, so a wait at
+        # the row's speed is not noted and a stalled one still is
         try:
             us = int((args or {}).get("us", 0))
         except (TypeError, ValueError):
             us = 0
-        return SLOW_CALL_S + 2.0 * max(0, us) / 1e6
+        r = max(WAIT_RATIO_FLOOR, ratio) if ratio is not None else 1.0
+        return SLOW_CALL_S + 1.5 * max(0, us) / 1e6 / r
     return SLOW_CALL_S
 SLOW_ASK_S = 1.0        # an agent request that took longer is named with it
 
@@ -1257,6 +1274,8 @@ class FixtureServer:
         # flash.log across power cycles; what a new emulator must carry over
         self.fl_entries = []
         self.slow_calls = []                  # fixture calls over SLOW_CALL_S
+        self.wait_ratios = []                 # (t_wall, radio-to-wall ratio) of time.wait calls of WAIT_RATIO_MIN_US or more
+        self.row_t0 = 0.0                     # the row's start (the runner sets it): ratios from before it do not count
         self.calls_open = {}                  # calls not answered yet (a hang stays visible)
         self.local = threading.local()        # .parts: seconds of the power cycle this thread's call made
         self.fx_records = []
@@ -1312,7 +1331,9 @@ class FixtureServer:
             try:
                 req = json.loads(line)
                 key, t = object(), time.time()
-                self.calls_open[key] = (req.get("op"), t, self.boot_no, slow_limit(req.get("op"), req.get("args")))
+                ratio = self.wait_ratio() if req.get("op") == "time.wait" else None
+                lim = slow_limit(req.get("op"), req.get("args"), ratio)
+                self.calls_open[key] = (req.get("op"), t, self.boot_no, lim)
                 agent = self.agent_getter()
                 n = len(agent.slow_asks) if agent else 0
                 self.local.parts = None
@@ -1331,13 +1352,19 @@ class FixtureServer:
                         mark_error(rep, why, agent is None)
                 finally:
                     self.calls_open.pop(key, None)
-                    if time.time() - t > slow_limit(req.get("op"), req.get("args")):
-                        v = {"op": req.get("op"), "boot": self.boot_no, "t_wall": t, "wait_s": round(time.time() - t, 3)}
+                    took = time.time() - t
+                    if took > lim:
+                        v = {"op": req.get("op"), "boot": self.boot_no, "t_wall": t, "wait_s": round(took, 3)}
+                        if req.get("op") == "time.wait":
+                            v["limit_s"] = round(lim, 3)
+                            v["ratio"] = None if ratio is None else round(ratio, 3)
                         if self.local.parts:
                             v["parts"] = self.local.parts
                         v["load_1min"] = round(os.getloadavg()[0], 1)
                         v["agent_requests_over_1s"] = list(agent.slow_asks[n:]) if agent else []
                         self.slow_calls.append(v)
+                if req.get("op") == "time.wait" and isinstance(rep, dict) and rep.get("ok"):
+                    self.note_wait(t, (req.get("args") or {}).get("us"), took)
                 self.record(req.get("op"), req.get("args") or {}, rep)
                 # every request and its answer in the fixture log (2026-11-28): name, time, wall time, ok or the
                 # error with carried_out, the waits for a power cycle and why an agent request got no answer
@@ -1366,6 +1393,22 @@ class FixtureServer:
                     pass
             f.write(json.dumps(rep) + "\n")
             f.flush()
+
+    def note_wait(self, t, us, took):
+        """A time.wait answered ok: its radio-to-wall ratio (us of radio time over the call's wall seconds) is kept
+        when it waited WAIT_RATIO_MIN_US or more (shorter ones are mostly call overhead)."""
+        try:
+            us = int(us)
+        except (TypeError, ValueError):
+            return
+        if us >= WAIT_RATIO_MIN_US and took > 0:
+            self.wait_ratios.append((t, us / 1e6 / took))
+            del self.wait_ratios[:-WAIT_RATIO_N]
+
+    def wait_ratio(self):
+        """The ratio time.wait's limit uses now: the median of this row's last WAIT_RATIO_N (wait_ratio_median), None
+        before the row has one."""
+        return wait_ratio_median(r for t, r in list(self.wait_ratios) if t >= self.row_t0)
 
     def slow_since(self, t0):
         """Fixture calls of a test that took over their slow_limit (SLOW_CALL_S; a time.advance its own), also one

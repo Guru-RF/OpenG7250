@@ -453,9 +453,14 @@ every call over 10 s is in the result: `emulator.slow_fixture_calls` of its test
 power cycle, agent requests over 1 s inside the call, the 1-minute load), a line in its `reason` also
 when it passes, and a count `slow_fixture_calls` for the run. A call not answered at the end of the
 test is listed as such. A `time.advance` has its own limit (the advance plus 60 s, at least 120 s), and a
-`time.wait` 10 s plus twice its wait (2026-12-10: it waits in emulated time, which here runs at about 0.79 of real
-time, so a 10 s wait took 12.7 s and was noted in every count's T-A1-100 without being slow). Checked without an
-emulator by tests/baseline/slow_calls_check.py.
+`time.wait` 10 s plus 1.5 times its wait divided by r, the row's own radio-to-wall ratio. A `time.wait` waits in
+emulated time, which runs below real time: about 0.79 unkeyed (a 10 s wait took 12.7 s in every count's T-A1-100),
+about 0.22 with the image keyed at 192 kS/s (T-A3-81 (b)'s paced 5.2 s waits took 22.8 to 33.5 s). r is the median
+of the row's last 20 answered `time.wait` calls of 100 ms or more (each one's wait over its wall seconds), at least
+0.1, and 1.0 before the row has one; ratios of an earlier row do not count. So a wait at the row's own speed is not
+noted, and a stalled one still is. A noted `time.wait` carries its limit and r (`limit_s`, `ratio`). (Before
+2026-12-20 the limit was 10 s plus twice the wait.) The note never sets a status. Checked without an emulator by
+tests/baseline/slow_calls_check.py.
 
 ## Shifted bursts: not evidence
 Each test's `emulator.bursts` lists the bursts of datagrams the bridge delivered, with the largest delivery shift in
