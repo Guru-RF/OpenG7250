@@ -1,7 +1,9 @@
 //! P-RX-2 (Annex P, Table P-1, spec/draft 90097d9): the FPGA configuration frame values from the
 //! unit's factory calibration. Encoding: flags (u8: bit 0 I and Q swapped, bit 1 spectrum
 //! inverted), tuning-word offset (u8: 1 or 5), the other receive tuning word (u32), the word at
-//! offset 19 (u32), then per offered rate: rate index (u8), byte 0 (u8), bytes 9-18 (10 bytes).
+//! offset 19 (u32), then per offered rate: byte 23 (u8), byte 0 (u8), bytes 9-18 (10 bytes), each as captured.
+//! An entry's rate index is byte 18 bits 7:6 (spec 9b27f505, HIS 80: 0 to 3 for 384 to 48 ksps); byte 23, once read
+//! as the rate index, is written as captured.
 //! The flags act on the 0x04 samples bit 0 first, then bit 1 (negate Q after any swap): both set
 //! give (Q, -I). In every rate's entry byte 0 bit 2 (the FPGA's TX enable, HIS 80, PROBABLE) must be 0: an entry
 //! with it set does not decode (0146, spec e9c8deb2), so SET_CALIBRATION gets 48 and a stored one is not held.
@@ -10,6 +12,7 @@
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rate {
+    /// frame byte 23 as captured (read as the rate index until spec 9b27f505)
     pub index: u8,
     pub byte0: u8,
     pub bytes9_18: [u8; 10],
@@ -25,15 +28,24 @@ pub struct Prx2 {
     pub rates: Vec<Rate>,
 }
 
+impl Rate {
+    /// The entry's rate index: byte 18 bits 7:6 (spec 9b27f505; HIS 80 reads 0 to 3 as 384, 192, 96, 48 ksps).
+    pub fn rate_index(&self) -> u8 {
+        self.bytes9_18[9] >> 6
+    }
+}
+
 /// A simulated P-RX-2 in this encoding, the same value as the bench's simulated_prx2(): flags 0, tuning-word offset 1,
-/// the other tuning word and the word at offset 19 zero, then rate indexes 0-2 with byte 0 and bytes 9-18 zero. Not a
-/// unit's factory values: it only decodes (A1.12 item 1).
+/// the other tuning word and the word at offset 19 zero, then entries for rate indexes 0-2, each with byte 23 the
+/// same number, byte 0 zero and bytes 9-18 zero but for the rate in byte 18 bits 7:6. Not a unit's factory values: it
+/// only decodes (A1.12 item 1).
 pub fn simulated() -> Vec<u8> {
     let mut v = vec![0, 1];
     v.extend_from_slice(&[0; 8]);
     for r in 0..3u8 {
         v.extend_from_slice(&[r, 0]);
-        v.extend_from_slice(&[0; 10]);
+        v.extend_from_slice(&[0; 9]);
+        v.push(r << 6);
     }
     v
 }
@@ -84,7 +96,8 @@ mod tests {
         for r in 0..rates {
             v.push(r);
             v.push(0xA0 + r);
-            v.extend_from_slice(&[r; 10]);
+            v.extend_from_slice(&[r; 9]);
+            v.push(r << 6 | r); // byte 18: the rate in bits 7:6
         }
         v
     }
@@ -95,7 +108,15 @@ mod tests {
         assert!(p.swap_iq && p.invert);
         assert_eq!((p.tuning_offset, p.other_tuning_word, p.word19), (5, 0x1122_3344, 0x5566_7788));
         assert_eq!(p.rates.len(), 3);
-        assert_eq!(p.rates[2], Rate { index: 2, byte0: 0xA2, bytes9_18: [2; 10] });
+        assert_eq!(p.rates[2], Rate { index: 2, byte0: 0xA2, bytes9_18: [2, 2, 2, 2, 2, 2, 2, 2, 2, 0x82] });
+        assert_eq!(p.rates.iter().map(Rate::rate_index).collect::<Vec<_>>(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn the_simulated_value_names_each_rate_once_in_byte_18() {
+        let p = decode(&simulated()).unwrap();
+        assert_eq!(p.rates.iter().map(Rate::rate_index).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(p.rates.iter().map(|r| r.index).collect::<Vec<_>>(), vec![0, 1, 2], "byte 23 as before");
     }
 
     #[test]

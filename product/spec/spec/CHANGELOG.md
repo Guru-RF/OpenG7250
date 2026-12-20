@@ -259,6 +259,12 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0060 and 0134 corrected (2026-12-20) after HIS 80 at his/next 4333c01a (gate review 187): the
+  rate index is most likely byte 18 bits 7:6, not byte 23. Table P-1 P-RX-2: the per-rate field
+  once named the rate index is frame byte 23 as captured (the same bytes; no set or tool output
+  changes), an entry's rate is byte 18 bits 7:6; Annex P "Emulator DDC0 build": the simulated frame
+  carries the index in byte 18 and, for the model's H3, in byte 23; P-TX-1: offset 19 the transmit
+  word, now PROBABLE; `analysis/measurement-protocols.md` 1.3 follows.
 - 0146 accepted by ON8ST on 2026-12-20 (proposal (a)).
 - 0146 (accepted 2026-12-20): P-RX-2's byte 0 bit 2, most likely the FPGA's TX enable ([HIS]
   HIS 80, his/next 72c99f8b, gate review 186), MUST be 0 in every rate's entry: a set with it does

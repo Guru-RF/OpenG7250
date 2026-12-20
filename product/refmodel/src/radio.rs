@@ -1585,7 +1585,8 @@ impl Radio {
     }
 
     /// B6.1 (0042, 0146): the 0x01 configuration frame for a DDC0 set-up, from the held P-RX-2: the entry whose rate
-    /// index is the rate's (HIS 80 reads 0, 1, 2, 3 as 384, 192, 96, 48 ksps), else the first entry (the model's
+    /// index (byte 18 bits 7:6, spec 9b27f505) is the rate's (HIS 80 reads 0, 1, 2, 3 as 384, 192, 96, 48 ksps), else
+    /// the first entry (the model's
     /// simplification: a frame per set-up). Byte 0 as stored, checked again before the write: with bit 2 set (only
     /// by frame.fault, the check at the write refusing it in the set) the frame is not written and the radio enters
     /// the fault state with INTERNAL_ERROR. Each write and refusal is a log line, the bus's record on the model.
@@ -1593,17 +1594,17 @@ impl Radio {
         let Some(p) = self.held_cal().and_then(|c| c.entries.iter().find(|(k, _)| k == "P-RX-2").map(|(_, v)| v.clone()))
             .and_then(|v| crate::prx2::decode(&v)) else { return };
         let idx = match ksps { 384 => 0, 192 => 1, 96 => 2, 48 => 3, _ => u8::MAX };
-        let Some(r) = p.rates.iter().find(|r| r.index == idx).or(p.rates.first()) else { return };
+        let Some(r) = p.rates.iter().find(|r| r.rate_index() == idx).or(p.rates.first()) else { return };
         let mut b0 = r.byte0;
         if std::mem::take(&mut self.frame_fault) {
             b0 |= crate::prx2::TX_ENABLE;
         }
         if b0 & crate::prx2::TX_ENABLE != 0 {
-            self.logf(&format!("fpga: 0x01 frame with byte 0 bit 2 set not written (rate index {}, byte 0 0x{b0:02x}; 0146)", r.index));
+            self.logf(&format!("fpga: 0x01 frame with byte 0 bit 2 set not written (rate index {}, byte 0 0x{b0:02x}; 0146)", r.rate_index()));
             self.enter_fault(crate::safety::code::INTERNAL_ERROR, out);
             return;
         }
-        self.logf(&format!("fpga: 0x01 frame written: rate index {} byte 0 0x{b0:02x}", r.index));
+        self.logf(&format!("fpga: 0x01 frame written: rate index {} byte 0 0x{b0:02x}", r.rate_index()));
     }
 
     /// The DDC0 rate in force (0144: the applied set-up's), else the asked one.

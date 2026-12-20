@@ -339,10 +339,12 @@ Readings: per rate: f₀, Δ, the frequency and level of the tone and of its ima
 }
 ```
 
-`rate_index` is byte 23 of the captured frame, as captured (0060); `bytes_9_18` is 10 bytes in
-frame order. Only rates that passed 1.1 and 1.2 appear. Kind: unit.
-Checks: 1.3-a the value agrees with the capture (byte 0, bytes 9–18, the rate index as frame
-byte 23, and the two u32 words from the capture at its lowest frequency); 1.3-b the value holds
+`rate_index` keeps its name in the file format and holds byte 23 of the captured frame, as
+captured; byte 23 is not the rate index ([HIS] HIS 80 at his/next 4333c01a; correction to 0060,
+2026-12-20). The rate index is byte 18 bits 7:6, the last of `bytes_9_18` (PROBABLE); `bytes_9_18`
+is 10 bytes in frame order. Only rates that passed 1.1 and 1.2 appear. Kind: unit.
+Checks: 1.3-a the value agrees with the capture (byte 0, bytes 9–18, frame byte 23 as captured, the
+rate index in byte 18 bits 7:6 matching the rate captured, and the two u32 words from the capture at its lowest frequency); 1.3-b the value holds
 exactly the rates that both runs of 1.2 measured. For 1.1-c the bytes compared are 0, 9–18,
 19–22 and 23, between a frame with one other setting changed and the default frame at the same
 rate and frequency.

@@ -2,7 +2,8 @@
 
 - Status: accepted (ON8ST, 2026-12-10, (a), relayed by the openg7250 session); proposed
   2026-12-10. From fw-m4's note, relayed by the openg7250
-  session; reading by this session the same day.
+  session; reading by this session the same day. Corrected 2026-12-20 (byte 18 the rate index,
+  HIS 80 at his/next 4333c01a; section Correction).
 - Date: 2026-12-10
 - Builds on: 0042 (DDC0 not offered until the FPGA configuration frame is understood), 0060
   (P-RX-2 from the unit's factory calibration, confirmed on the radio), 0035 (freeze rule), 0129
@@ -106,6 +107,19 @@ choice; on the radio P-RX-2 says which of offsets 1 and 5 is DDC0's, a unit valu
 F4-Q3), and is written again at each retune, recorded by the model with no effect on the samples
 (H4). So a retune still makes the frame
 write, and its planned discard, that T-B11-17 judges (note of 2026-12-10, fw-m4 on c0a7cb2e).
+
+
+## Correction (2026-12-20, HIS 80 at his/next 4333c01a)
+
+HIS 80 at his/next 4333c01a (gate review 187, cited by its id; `his/80-rf-fpga.md` line 29) withdraws
+the byte 23 line H3 cited: the radio's rate index is most likely byte 18 bits 7:6 (PROBABLE), and
+byte 23 is not the rate index. H2 and H3 stay as the model's behaviour (the model acts on byte 23
+bits 0-1), but they no longer follow HIS 80, and H3's "HIS 80 says only that byte 23 is most likely
+the rate index" no longer holds. So the build's simulated P-RX-2 carries the rate index in both
+places: byte 18 bits 7:6, as HIS 80 now gives it, and byte 23 for the model, until the model
+follows HIS 80 (emu's). The other bytes stay 0 as above, the transmit enable included. Runs on the
+build stay evidence for the stream rows only, as before (never for P-RX-2 or T-B6-28), so no run
+recorded so far changes its standing.
 
 ## Alternatives considered
 

@@ -25,7 +25,9 @@ class SimulatedSet(unittest.TestCase):
         v = simulated_prx2()
         self.assertEqual((len(v) - 10) % 12, 0)  # flags, offset, 2 x u32, then 12 bytes per rate
         self.assertIn(v[1], (1, 5))  # tuning-word offset
-        self.assertEqual([v[10 + 12 * i] for i in range((len(v) - 10) // 12)], [0, 1, 2])
+        self.assertEqual([v[10 + 12 * i] for i in range((len(v) - 10) // 12)], [0, 1, 2])  # byte 23, as captured
+        # spec 9b27f505: an entry's rate is byte 18 bits 7:6 (the entry's last byte), each rate once
+        self.assertEqual([v[10 + 12 * i + 11] >> 6 for i in range((len(v) - 10) // 12)], [0, 1, 2])
 
     def test_the_set_holds_every_freeze_parameter_and_that_p_rx_2(self):
         """0094 (b), accepted 5 Dec 2026: a set holds the unit values only (Table P-4's board values are the build's);

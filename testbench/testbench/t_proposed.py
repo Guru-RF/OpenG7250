@@ -1691,14 +1691,15 @@ def t_a1_108(ctx: Ctx):
 
 # ---- 0146 (accepted 20 Dec 2026): P-RX-2's byte 0 bit 2, the FPGA's TX enable ([HIS] HIS 80) ------------------------
 PRX2_TX_ENABLE, PRX2_RX_ENABLE = 0b100, 0b001  # byte 0 bits 2 and 0 of a rate's entry ([HIS] HIS 80, PROBABLE)
-PRX2_RATE_INDEX = 1  # the entry the bench changes: rate index 1, 192 ksps as HIS 80 reads it (MEDIUM)
+PRX2_RATE_INDEX = 1  # the entry the bench changes: the second, rate index 1 (byte 18 bits 7:6), 192 ksps (HIS 80)
 INTERNAL_ERROR = 19  # Table B8-3, class 2
 SENSOR_VALID = 0x0307
 
 
 def prx2_entries(byte0: int, index: int = PRX2_RATE_INDEX) -> dict:
     """The simulated set with byte 0 of P-RX-2's entry for one offered rate replaced (Table P-1: flags, offset, two
-    u32, then per rate index, byte 0, bytes 9-18; the simulated value has rate indexes 0 to 2)."""
+    u32, then per rate byte 23, byte 0, bytes 9-18, the entry's rate in byte 18 bits 7:6 since spec 9b27f505; the
+    simulated value has entries for rates 0 to 2, in that order)."""
     e = encoded_entries()
     v = bytearray(e["P-RX-2"])
     v[10 + 12 * index + 1] = byte0

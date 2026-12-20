@@ -1,7 +1,8 @@
 # 0060 — DDC0 frame values from the unit's factory calibration, confirmed on the radio
 
 - Status: accepted (ON8ST, 2026-11-21, relayed by the openg7250 session); written on ON8ST's
-  choice of route (b) confirmed by (a)
+  choice of route (b) confirmed by (a). Corrected 2026-12-20 (byte 18 the rate index, HIS 80 at
+  his/next 4333c01a; section Correction).
 - Date: 2026-11-21
 - Builds on: 0035 (Annex P, freeze rule), 0039 (calibration set, A1.12), 0042 (DDC0 gate,
   point 5 left this open); [HIS] HIS 15 rule 3, HIS 80, HIS 90 (`5292ba8`).
@@ -89,6 +90,19 @@ Routes:
    outside the A3.6 safe state. P-RX-2 is written into a unit's calibration set only with the
    values that passed point 3 on that unit; the calibration source (A1.12 item 2) names the
    capture and the confirmation.
+
+
+## Correction (2026-12-20, HIS 80 at his/next 4333c01a)
+
+HIS 80 at his/next 4333c01a (gate review 187, cited by its id; `his/80-rf-fpga.md` line 29) withdraws
+the line that byte 23 is most likely the rate index: the rate index is most likely byte 18 bits 7:6
+(PROBABLE), and byte 23 is not the rate index, its meaning not known. Decision points 2.2 and the
+encoding above read "the rate index (byte 23)"; they now read "byte 23, as captured", and the rate
+index is byte 18 bits 7:6, inside bytes 9–18. The encoding's bytes are unchanged: the field once
+named the rate index is frame byte 23, captured and written as before, so no stored set and no
+tool output changes. What changes is how a rate's entry is told: by byte 18 bits 7:6 (Annex P,
+Table P-1 P-RX-2). Byte 18 bits 2 and 3 are most likely the transmit frequency's Nyquist zone
+(PROBABLE), clear below 61.44 MHz; in a receive capture they are taken as captured.
 
 ## Alternatives considered
 
