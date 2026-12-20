@@ -66,6 +66,24 @@ mod tests {
     }
 
     #[test]
+    fn sha256_gives_the_fips_180_answers_in_the_backend_the_image_uses() {
+        // The board builds SHA-256 in sha2's compact software form (board/.cargo/config.toml), and
+        // so do the host tests (.cargo/config.toml): the empty message, "abc", the two-block
+        // 448-bit message of FIPS 180-2, and 1000 bytes of 'a' (many blocks).
+        let hex = |s: &str| -> [u8; 32] {
+            let mut o = [0u8; 32];
+            for (i, b) in o.iter_mut().enumerate() {
+                *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+            }
+            o
+        };
+        assert_eq!(sha256(b""), hex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+        assert_eq!(sha256(b"abc"), hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert_eq!(sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), hex("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+        assert_eq!(sha256(&[b'a'; 1000]), hex("41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"));
+    }
+
+    #[test]
     fn trailer_covers_challenge_then_message() {
         let s = [7u8; 32];
         let c = [1u8; 16];

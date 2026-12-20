@@ -80,6 +80,11 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   of samples (`ddc::KEYED_SLOT_DUC_MARGIN_MS`, `P2::keyed_slot_ok`; B10.7 item 1, spec 0145 (c),
   96e2fd4a; T-B10-58); otherwise 1029 comes first and DDC0 waits, a loss meanwhile being an
   unintended one (byte 30 bit [0], `rx_lost`), not reason 15.
+- SHA-256 (management authentication, the update's image check) is built in sha2's compact
+  software form, the same digest from a rolled loop: 6.6 KB less flash in each application slot
+  (slot A 236772 to 230116 bytes, 87.8 %). The image check of an update (about 256 KB, with no
+  session running) takes longer; nothing on a stream or a bound path hashes. The host tests use the
+  same backend, checked against the FIPS 180 and RFC 4231 known answers.
 - With DDC0 first (no DUC stream, or unkeyed beside one), the DDC0 slot follows only a check of
   1027 that found it empty: if the last check handled High Priority packets, 1027 is checked once
   more, and if that check handles some too, the slot waits for the next check. The tick site's

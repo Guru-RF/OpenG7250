@@ -2916,3 +2916,17 @@ fn a_1029_datagram_is_read_only_to_its_sequence_number_while_tx_is_not_armed_014
     assert!(body.contains("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],whole,"));
     assert!(net.contains("(crate::p2::S1029,None)=>p2.duc_iq(&mutchip,from,&rx[..d.len],want==rx.len(),now),"));
 }
+
+/// The flash budget (fw-m4, 20 Dec): SHA-256 in sha2's compact software form saves 6.6 KB of the
+/// application slot. The board's cargo config and the host tests' carry the same two cfgs, so the
+/// known-answer tests of g7250-proto (mgmt::auth) run the backend the image uses.
+#[test]
+fn the_board_and_the_host_tests_build_sha256_in_the_same_compact_form() {
+    let board = std::fs::read_to_string(firmware_root().join("board/.cargo/config.toml")).unwrap();
+    let host = std::fs::read_to_string(firmware_root().join(".cargo/config.toml")).unwrap();
+    for cfg in [r#""--cfg", "sha2_backend=\"soft\"""#, r#""--cfg", "sha2_backend_soft=\"compact\"""#] {
+        assert!(board.contains(cfg), "board/.cargo/config.toml: {cfg}");
+        assert!(host.contains(cfg), ".cargo/config.toml: {cfg}");
+    }
+    assert!(board.contains(r#""-C", "link-arg=-Tlink.x", "-C", "link-arg=--nmagic""#), "the board's link arguments kept");
+}
