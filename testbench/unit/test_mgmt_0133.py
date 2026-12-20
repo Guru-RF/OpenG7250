@@ -37,6 +37,7 @@ def go(table, bound=16):
         return out
     with mock.patch.object(M, "open_sources", lambda ctx, idx, most: [C() for _ in range(min(most, bound))]), \
             mock.patch.object(M, "flood_per", flood_per), mock.patch.object(M, "radio_pause", lambda s: None), \
+            mock.patch.object(M, "drain_per", lambda c_, socks, counts, want: 0), \
             mock.patch.object(M, "m", lambda ctx: C()), \
             mock.patch("testbench.mgmt.stats", lambda c: {"mg_rate_drop": drops["n"]}):
         M.tracked_sources(ctx)
@@ -63,3 +64,43 @@ class Tracked(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DrainPer(unittest.TestCase):
+    """emu's count 3683aa56: replies 3 to 5 of each source came after flood_per's wall-time window; drain_per reads on
+    until each source has its replies or the radio is quiet for DRAIN_QUIET_S of its time."""
+
+    def socks(self, n):
+        import socket
+        pairs = [socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM) for _ in range(n)]
+        self.addCleanup(lambda: [s.close() for p in pairs for s in p])
+        return [type("S", (), {"s": a})() for a, _ in pairs], [b for _, b in pairs]
+
+    def ctx(self):
+        from testbench import core
+        return core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}})
+
+    def test_late_replies_counted_until_each_has_its_count(self):
+        import threading
+        import time
+        from testbench import t_mgmt as M
+        socks, peers = self.socks(3)
+        counts = [2, 2, 5]
+
+        def late():
+            time.sleep(0.3)
+            for p in peers[:2]:
+                for _ in range(3):
+                    p.send(b"r")
+        threading.Thread(target=late).start()
+        n = M.drain_per(self.ctx(), socks, counts, 5)
+        self.assertEqual((counts, n), ([5, 5, 5], 6))
+
+    def test_stops_when_the_radio_is_quiet(self):
+        from unittest import mock
+        from testbench import t_mgmt as M
+        socks, peers = self.socks(2)
+        counts = [1, 5]
+        with mock.patch.object(M, "DRAIN_QUIET_S", 0.3):
+            self.assertEqual(M.drain_per(self.ctx(), socks, counts, 5), 0)
+        self.assertEqual(counts, [1, 5])

@@ -160,11 +160,14 @@ def tracked_sources(ctx) -> None:
             d0 = (stats(c) or {}).get("mg_rate_drop")
         counts = flood_per(socks, "GET_STATS", 1.0, TRACKED_EVERY_S)
         sent = round(1.0 / TRACKED_EVERY_S)
+        late = drain_per(ctx, socks, counts, sent)
         with m(ctx) as c:
             d1 = (stats(c) or {}).get("mg_rate_drop")
         short = [(i, n) for i, n in enumerate(counts) if n < sent]
         ctx.eq(f"{TRACKED} sources at {sent} per second each: every request answered (A1.10 tracks at least {TRACKED} "
                "sources; 0133): (source, replies) short", short, [])
+        if late:
+            ctx.notes.append(f"T-A1-26: {late} replies read after the sending's wall-time window, on the radio's clock")
         ctx.eq("and mg_rate_drop does not rise", None if d0 is None or d1 is None else d1 - d0, 0)
     finally:
         for c in socks:
@@ -658,6 +661,33 @@ def open_sources(ctx, idx: int, most: int) -> list[Mgmt]:
 def flood(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1) -> int:
     """Each socket sends `cmd` every `every` s for `secs` (unpaced); the replies are drained and counted."""
     return sum(flood_per(socks, cmd, secs, every))
+
+
+DRAIN_QUIET_S = 2.0  # radio time with no reply after which the radio is done with the requests (as burst)
+DRAIN_WALL_S = 60.0  # wall-time bound of the drain
+
+
+def drain_per(ctx, socks: list[Mgmt], counts: list[int], want: int) -> int:
+    """After flood_per: the replies still on their way read on, counted per socket into `counts`, until every socket
+    has `want` or the radio has sent none for DRAIN_QUIET_S of its own time (wall-time bound DRAIN_WALL_S). flood_per
+    stops reading 0.3 s of wall time after its last send; on a loaded emulator host its 80 requests went out over 0.8 s
+    of wall time and landed in 73 ms of radio time, and replies 3 to 5 of each source came after that (emu's count
+    3683aa56: 2 replies per source counted, 5 sent by the radio, mg_rate_drop 0). Returns the replies read here."""
+    import select
+    from .core import RadioClock
+    clock = RadioClock(ctx)
+    idx = {id(c.s): i for i, c in enumerate(socks)}
+    last, w0, n = clock.now(), time.monotonic(), 0
+    while min(counts) < want and time.monotonic() - w0 < DRAIN_WALL_S:
+        r, _, _ = select.select([c.s for c in socks], [], [], 0.2)
+        for sk in r:
+            sk.recvfrom(4096)
+            counts[idx[id(sk)]] += 1
+            n += 1
+            last = clock.now()
+        if not r and clock.now() - last > DRAIN_QUIET_S:
+            break
+    return n
 
 
 def flood_per(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1) -> list[int]:
