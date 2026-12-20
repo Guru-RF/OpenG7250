@@ -134,18 +134,19 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
 def timing_info(ctx, events, trials: list[dict], tag: str) -> None:
     """Information (not judged): where the (a) timing came from and what was missing (emu run on e69e873d, 20 Dec:
     none of 100 measured): trials without a last High Priority packet, without a release after it, entries dropped;
-    and what the trace holds (chain A frames decoded, the SPI1 transfer lengths, the chain A latch edges)."""
-    from .trace import CHAIN_A_LATCH, chain_a_frames
+    and what the trace holds (chain A frames decoded, the SPI1 bytes by event kind, the chain A latch line's events
+    and rising edges). emu run a381f: 0 frames, no "spi" event, the bytes all "spi_byte" (now read too)."""
+    from .trace import CHAIN_A_LATCH, chain_a_frames, latch_edges, spi1_bytes_of
     no_last = sum(1 for tr in trials if tr.get("ts") is not None and tr.get("last_hp_us") is None)
     no_off = sum(1 for tr in trials if tr.get("last_hp_us") is not None and tr.get("off_us", 0) is None)
     dropped = sum(tr.get("keylog_dropped", 0) or 0 for tr in trials)
-    lens = sorted({len(bytes.fromhex(e.get("data", ""))) for e in events if e.get("kind") == "spi"
-                   and e.get("bus") == "SPI1"})
+    by_kind = {k: sum(len(spi1_bytes_of(e)) for e in events if e.get("kind") == k) for k in ("spi", "spi_byte")}
     latch = sum(1 for e in events if e.get("kind") == "gpio" and e.get("pin") == CHAIN_A_LATCH)
     ctx.check(f"information (not judged): the (a) timing's sources {tag}", True,
               f"{no_last} trials with no last High Priority packet, {no_off} with no key-off after it in key.log, "
               f"{dropped} key.log entries dropped; trace: {len(events)} events, {len(chain_a_frames(events))} chain A "
-              f"frames, SPI1 transfer lengths {lens}, {latch} chain A latch edges")
+              f"frames, SPI1 bytes {by_kind['spi']} in spi and {by_kind['spi_byte']} in spi_byte events, {latch} "
+              f"chain A latch events ({len(latch_edges(events, CHAIN_A_LATCH))} rising edges)")
 
 
 def judge_unkey(ctx, events, trials: list[dict], guard_us: int) -> None:

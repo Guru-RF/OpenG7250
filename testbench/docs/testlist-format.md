@@ -360,6 +360,16 @@ A change of mode alone is also an event.
   watched pin as `gpio` events.
 - `kind` `spi`: one transfer between chip-select edges on `SPI1` or `SPI2`; `cs` is the
   chip-select pin or `null`; `data` is the bytes as hex.
+- `kind` `spi_byte`: `{seq, t_us, kind, bus, data}`, one byte shifted on `bus`, `data` one byte
+  as hex. The emulator gives one where the image sets no transfer length, since its SPI1 never
+  ends a transfer without one; there the `spi` event does not come (emu FIXTURES.md; run a381f:
+  every SPI1 byte an `spi_byte`, each followed by the chain A latch PA11 at 0 and then 1 at its
+  `t_us`). The bench reads `spi` and `spi_byte` alike as the bytes shifted on SPI1, in trace order:
+  a chain A frame is the last byte shifted before a PA11 edge, a chain B frame the last 3 before a
+  PH12 edge (the rising edge for timing, HIS 85; any edge in the safe-state check, which is never
+  weaker). The safe-state check fails where the trace has SPI1 bytes or PA11 level changes but no
+  chain A frame decoded (a decoder gap; until tb read `spi_byte`, its chain A checks passed with
+  no frame on the emulator).
 - `kind` `reset`: `cause` `power`, `wdt` or `software`.
 - **(v1.4)** `kind` `boot`: `{"seq": n, "t_us": T, "kind": "boot", "at": "0x08020000", "pc":
   "0x0802xxxx"}`. The core executes its first instruction after a reset (power-on,

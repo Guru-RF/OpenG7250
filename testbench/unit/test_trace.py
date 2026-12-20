@@ -189,5 +189,93 @@ class FpgaBusTest(unittest.TestCase):
         self.assertIn("D0-D7", bad[0])
 
 
+
+def sbyte(seq, data, bus="SPI1"):
+    """One SPI1 byte as the emulator gives it where the image sets no transfer length (run a381f)."""
+    return dict(seq=seq, t_us=seq, kind="spi_byte", bus=bus, data=data)
+
+
+def latch(seq, pin="PA11"):
+    """The latch pair the emulator gives after each byte: 0 then 1 at the byte's t_us."""
+    return [dict(seq=seq, t_us=seq, kind="gpio", pin=pin, level=0, mode="output"),
+            dict(seq=seq + 1, t_us=seq, kind="gpio", pin=pin, level=1, mode="output")]
+
+
+GAP = "chain A frames decoded where the trace has SPI1 bytes or chain A latch edges (no decoder gap)"
+
+
+class SpiByte(unittest.TestCase):
+    """emu run a381f (T-A3-81, tb 1c2995dd): no "spi" event, every SPI1 byte a "spi_byte", each followed by PA11 0
+    then 1 at its t_us. The bench read "spi" alone, so check_safe's chain A checks and chain_a_frames saw no frame."""
+
+    def test_check_safe_reads_spi_byte_frames(self):
+        good = START + [sbyte(20, "10")] + latch(21) + [gpio(23, "PA10", 0)]
+        self.assertEqual(failed(good), [])
+        bad = START + [sbyte(20, "90")] + latch(21)
+        self.assertIn("chain A bit 7 clear in every latched frame (HIS 85)", failed(bad))
+
+    def test_pa10_freed_only_by_a_decoded_frame_with_bit_7_clear(self):
+        on_too_soon = START + [sbyte(20, "90")] + latch(21) + [gpio(23, "PA10", 0)]
+        self.assertTrue(any(n.startswith("PA10") for n in failed(on_too_soon)))
+
+    def test_chain_b_from_three_single_bytes(self):
+        ev = START + [sbyte(20, "ff"), sbyte(21, "00"), sbyte(22, "ff")] + latch(23, "PH12") + [gpio(25, "PH10", 0)] \
+            + [sbyte(26, "01")] + latch(27)
+        self.assertEqual(failed(ev), [])
+
+    def test_the_byte_latched_is_the_last_one_shifted(self):
+        ev = START + [spi(20, "SPI1", "9010")] + latch(21)
+        self.assertEqual(failed(ev), [], "a 2-byte transfer: chain A holds the last byte, 0x10")
+
+    def test_a_decoder_gap_fails(self):
+        undecoded = START + [sbyte(20, "10", bus="SPI1")]  # a byte, never latched
+        self.assertEqual(failed(undecoded), [GAP])
+        edges_only = START + [gpio(20, "PA11", 1), gpio(21, "PA11", 0), gpio(22, "PA11", 1)]
+        self.assertEqual(failed(edges_only), [GAP])
+        detail = [d for n, ok, d in check_safe(edges_only) if n == GAP][0]
+        self.assertEqual(detail, "0 chain A frames decoded; 0 SPI1 bytes, 2 PA11 edges")
+
+    def test_no_spi1_and_no_latch_edge_no_gap(self):
+        self.assertEqual(failed(START), [])
+        self.assertEqual(failed(START + [gpio(20, "PA11", 1)]), [], "a replayed level alone is no edge")
+        self.assertEqual(failed([]), [], "the model's empty trace")
+
+    def test_replayed_boot_edges_before_the_start_no_gap(self):
+        """hw.trace start replays boot-phase gpio events, not their SPI bytes (v1.4): edges before the start time do
+        not count."""
+        boot = [dict(seq=1, t_us=100, kind="boot", at="0x08020000", pc="0x08020101"),
+                dict(seq=2, t_us=200, kind="gpio", pin="PA11", level=1, mode="output"),
+                dict(seq=3, t_us=300, kind="gpio", pin="PA11", level=0, mode="output"),
+                dict(seq=4, t_us=301, kind="gpio", pin="PA11", level=1, mode="output")]
+        start = [dict(e, seq=10 + i, t_us=50_000) for i, e in enumerate(START)]
+        ev = boot + start
+        self.assertNotIn(GAP, [n for n, ok, _ in check_safe(ev, since="start", start_t_us=50_000) if not ok])
+        live = [dict(seq=40, t_us=60_000, kind="gpio", pin="PA11", level=0, mode="output"),
+                dict(seq=41, t_us=60_000, kind="gpio", pin="PA11", level=1, mode="output")]
+        self.assertIn(GAP, [n for n, ok, _ in check_safe(ev + live, since="start", start_t_us=50_000) if not ok],
+                      "an edge after the start with no byte decoded is a gap")
+
+    def test_chain_a_frames_rising_edge_and_trace_order(self):
+        from testbench.trace import chain_a_frames
+        ev = [dict(seq=1, t_us=100, kind="gpio", pin="PA11", level=1), sbyte(2, "90")]
+        ev[1]["t_us"] = 200
+        ev += [dict(seq=3, t_us=200, kind="gpio", pin="PA11", level=0),
+               dict(seq=4, t_us=200, kind="gpio", pin="PA11", level=1),
+               dict(seq=5, t_us=300, kind="spi_byte", bus="SPI1", data="10"),
+               dict(seq=6, t_us=300, kind="gpio", pin="PA11", level=0)]  # a falling edge alone latches nothing
+        self.assertEqual(chain_a_frames(ev), [(200, 0x90)])
+        ev.append(dict(seq=7, t_us=300, kind="gpio", pin="PA11", level=1))
+        self.assertEqual(chain_a_frames(ev), [(200, 0x90), (300, 0x10)])
+        self.assertEqual(chain_a_frames(ev, 250), [(300, 0x10)])
+        ev.append(dict(seq=8, t_us=400, kind="spi", bus="SPI2", data="80"))  # SPI2: not chain A
+        ev += [dict(seq=9, t_us=400, kind="gpio", pin="PA11", level=0), dict(seq=10, t_us=400, kind="gpio", pin="PA11", level=1)]
+        self.assertEqual(chain_a_frames(ev)[-1], (400, 0x10))
+
+    def test_whole_transfer_spi_still_read(self):
+        from testbench.trace import chain_a_frames
+        ev = [dict(seq=1, t_us=1, kind="gpio", pin="PA11", level=0), spi(2, "SPI1", "ff0010"),
+              dict(seq=3, t_us=3, kind="gpio", pin="PA11", level=1)]
+        self.assertEqual(chain_a_frames(ev), [(3, 0x10)])
+
 if __name__ == "__main__":
     unittest.main()

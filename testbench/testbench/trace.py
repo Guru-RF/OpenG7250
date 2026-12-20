@@ -53,6 +53,32 @@ RUNNING = {"PH9": (1, "power hold kept high while the firmware runs (HIS 20, HYP
 
 CHAIN_A_LATCH, CHAIN_B_LATCH = "PA11", "PH12"
 
+
+def spi1_bytes_of(e: dict) -> bytes:
+    """The SPI1 bytes an event carries, in order: a whole transfer ("spi") or one byte ("spi_byte"; the emulator gives
+    one where the image sets no transfer length, emu FIXTURES.md; run a381f had only these). Nothing for any other
+    event. Before this the bench read "spi" alone, and on the emulator no chain A frame was decoded."""
+    if e.get("bus") != "SPI1" or e.get("kind") not in ("spi", "spi_byte"):
+        return b""
+    try:
+        return bytes.fromhex(e.get("data", ""))
+    except ValueError:
+        return b""
+
+
+def latch_edges(events: list[dict], pin: str, rising: bool = True) -> list[dict]:
+    """The gpio events of pin that change its level (0 to 1 where rising, any change otherwise); the first known level
+    (a replayed state) is no edge."""
+    out, lvl = [], None
+    for e in events:
+        if e.get("kind") == "gpio" and e.get("pin") == pin:
+            v = _lvl(e)
+            if lvl in (0, 1) and v in (0, 1) and v != lvl and (v == 1 or not rising):
+                out.append(e)
+            if v is not None:
+                lvl = v
+    return out
+
 # FPGA bus ([HIS] HIS 80)
 FPGA_D = [f"PE{i}" for i in range(8)]
 FPGA_CMD, FPGA_STB, FPGA_DRDY = "PE8", "PE9", "PE10"
@@ -105,7 +131,8 @@ def check_safe(events: list[dict], since: str = "start", start_t_us: int | None 
     notes: dict[str, list] = {}
     state: dict[str, dict] = {}
     oe_free = {"PA10": False, "PH10": False}
-    last_spi1, bad_frames = None, []
+    shifted, fresh, bad_frames = [], False, []  # the SPI1 bytes shifted so far (byte, event); new since a latch
+    frames_a, n_bytes = 0, 0
     judged = _judged_from(events, since, start_t_us)
     crossed = False
 
@@ -125,7 +152,7 @@ def check_safe(events: list[dict], since: str = "start", start_t_us: int | None 
         if k in ("boot", "reset"):
             state.clear()
             oe_free = {"PA10": False, "PH10": False}
-            last_spi1, crossed = None, False
+            shifted, fresh, crossed = [], False, False
             continue
         active = frm is None or _t(e) >= frm
         if active and not crossed and frm is not None:
@@ -133,30 +160,40 @@ def check_safe(events: list[dict], since: str = "start", start_t_us: int | None 
                 for pin, pe in state.items():
                     judge(pin, pe, _lvl(pe), at=f" (state at boot + 20 us, t_us {frm})")
             crossed = True
-        if k == "spi" and e.get("bus") == "SPI1":
-            last_spi1 = e
+        data = spi1_bytes_of(e)
+        if data:
+            shifted = (shifted + [(b, e) for b in data])[-3:]
+            fresh, n_bytes = True, n_bytes + len(data)
             continue
         if k != "gpio":
             continue
         pin, v = e.get("pin"), _lvl(e)
         state[pin] = e
-        if pin in (CHAIN_A_LATCH, CHAIN_B_LATCH) and last_spi1 is not None:
-            # the last SPI1 transfer before an edge of a latch line is the latched frame (any
-            # edge: which one latches is not in the HIS, the chip type is HYPOTHESIS there)
-            data = bytes.fromhex(last_spi1.get("data", ""))
-            if pin == CHAIN_A_LATCH and len(data) == 1:
-                if data[0] & 0x80:
+        if pin in (CHAIN_A_LATCH, CHAIN_B_LATCH) and fresh:
+            # the bytes shifted since the last latch, at an edge of a latch line: chain A the last byte, chain B the
+            # last 3 (a shift register keeps the last bits shifted, whether they came as one transfer or as single
+            # bytes). Any edge: HIS 85 gives the rising edge as MEDIUM only, and any edge is never weaker here
+            if pin == CHAIN_A_LATCH:
+                frames_a += 1
+                b, be = shifted[-1]
+                if b & 0x80:
                     if active:
-                        bad_frames.append(last_spi1)
+                        bad_frames.append(be)
                 else:
                     oe_free["PA10"] = True
-            elif pin == CHAIN_B_LATCH and len(data) == 3:
+            elif pin == CHAIN_B_LATCH and len(shifted) >= 3:
                 oe_free["PH10"] = True
-            last_spi1 = None
+            fresh = False
         if active:
             judge(pin, e, v)
+    # edges from the trace start on: the start replays boot-phase gpio events but not their SPI bytes (v1.4)
+    live = [e for e in events if start_t_us is None or _t(e) >= start_t_us]
+    edges_a = len(latch_edges(live, CHAIN_A_LATCH, rising=False))
     res = [("chain A bit 7 clear in every latched frame (HIS 85)", not bad_frames,
-            "none latched with bit 7" if not bad_frames else json.dumps(bad_frames[0]))]
+            "none latched with bit 7" if not bad_frames else json.dumps(bad_frames[0])),
+           ("chain A frames decoded where the trace has SPI1 bytes or chain A latch edges (no decoder gap)",
+            frames_a > 0 or (n_bytes == 0 and edges_a == 0),
+            f"{frames_a} chain A frames decoded; {n_bytes} SPI1 bytes, {edges_a} {CHAIN_A_LATCH} edges")]
     for pin, (want, why) in HOLD.items():
         res.append(_result(pin, why, viol.get(pin), f"held at {want}"))
     for pin, why in OE.items():
@@ -308,16 +345,20 @@ SEND_BIT = 0x80  # chain A bit 7: the key signal (SEND) on the emulator (key.log
 
 
 def chain_a_frames(events: list[dict], since_t_us: int = 0) -> list[tuple[int, int]]:
-    """(t_us of the latch edge, byte) of each chain A frame latched from since_t_us on: the last SPI1 transfer of one
-    byte before an edge of the chain A latch line (as check_safe reads it)."""
-    out, last = [], None
-    for e in sorted(events, key=_t):
-        if e.get("kind") == "spi" and e.get("bus") == "SPI1":
-            last = e
-        elif e.get("kind") == "gpio" and e.get("pin") == CHAIN_A_LATCH and last is not None and _t(e) >= since_t_us:
-            data = bytes.fromhex(last.get("data", ""))
-            if len(data) == 1:
-                out.append((_t(e), data[0]))
+    """(t_us of the latch edge, byte) of each chain A frame latched from since_t_us on: at each rising edge of the
+    chain A latch line (HIS 85, MEDIUM), the last SPI1 byte before it in trace order (the same t_us included), from
+    "spi" or "spi_byte" events (spi1_bytes_of). emu run a381f: each frame one spi_byte, PA11 0 then 1 at its t_us."""
+    out, last, lvl = [], None, None
+    for e in sorted(events, key=_t):  # stable: trace order within one t_us
+        data = spi1_bytes_of(e)
+        if data:
+            last = data[-1]
+        elif e.get("kind") == "gpio" and e.get("pin") == CHAIN_A_LATCH:
+            v = _lvl(e)
+            if lvl == 0 and v == 1 and last is not None and _t(e) >= since_t_us:
+                out.append((_t(e), last))
+            if v is not None:
+                lvl = v
     return out
 
 

@@ -19,14 +19,17 @@ def trace(bias_at=FAIL + 20, pb14_at=FAIL + 25, send_at=FAIL + 20 + 30_000, tr_a
     tr_at = send_at + 100 if tr_at is None else tr_at
     out = [ev(10, "pa_dac", channel=c, value=500) for c in (2, 7, 8)]
     out += [ev(11, "gpio", pin="PB14", level=1)]
-    out += [ev(12, "spi", bus="SPI1", data="80"), ev(13, "gpio", pin="PA11", level=1)]
+    out += [ev(12, "spi", bus="SPI1", data="80"), ev(13, "gpio", pin="PA11", level=0), ev(13, "gpio", pin="PA11", level=1)]
     out += [ev(14, "gpio", pin=p, level=1 - v) for p, v in T.TR_RX.items()]
     out += [ev(bias_at, "pa_dac", channel=c, value=0) for c in (2, 7, 8)]
     out += [ev(pb14_at, "gpio", pin="PB14", level=0)]
-    out += [ev(send_at - 1, "spi", bus="SPI1", data="00"), ev(send_at, "gpio", pin="PA11", level=0)]
+    # each frame as the emulator gives it (run a381f): one spi_byte, then PA11 0 and 1 at once (the rising edge latches)
+    out += [ev(send_at, "spi_byte", bus="SPI1", data="00"), ev(send_at, "gpio", pin="PA11", level=0),
+            ev(send_at, "gpio", pin="PA11", level=1)]
     out += [ev(tr_at, "gpio", pin=p, level=v) for p, v in T.TR_RX.items()]
     if keyed_after:
-        out += [ev(tr_at + 10, "spi", bus="SPI1", data="80"), ev(tr_at + 11, "gpio", pin="PA11", level=1)]
+        out += [ev(tr_at + 10, "spi_byte", bus="SPI1", data="80"), ev(tr_at + 11, "gpio", pin="PA11", level=0),
+                ev(tr_at + 11, "gpio", pin="PA11", level=1)]
     return out
 
 

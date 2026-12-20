@@ -12,8 +12,10 @@ def ctx():
 
 
 def send_frame(t_us: int, byte: int) -> list[dict]:
-    """A chain A frame latched at t_us: an SPI1 byte, then the latch edge (trace.chain_a_frames)."""
-    return [dict(t_us=t_us - 5, kind="spi", bus="SPI1", data=f"{byte:02x}"),
+    """A chain A frame latched at t_us as the emulator gives it (run a381f): one spi_byte on SPI1, then the latch line
+    0 and 1, all at t_us (trace.chain_a_frames: the rising edge)."""
+    return [dict(t_us=t_us, kind="spi_byte", bus="SPI1", data=f"{byte:02x}"),
+            dict(t_us=t_us, kind="gpio", pin=T.CHAIN_A_LATCH, level=0),
             dict(t_us=t_us, kind="gpio", pin=T.CHAIN_A_LATCH, level=1)]
 
 
@@ -272,7 +274,8 @@ class KeyLogTiming(unittest.TestCase):
         A.timing_info(c, ev, trials, "[t]")
         d = c.checks[0]["detail"]
         self.assertIn("1 trials with no last High Priority packet, 1 with no key-off", d)
-        self.assertIn("1 chain A frames, SPI1 transfer lengths [1, 2], 1 chain A latch edges", d)
+        self.assertIn("1 chain A frames, SPI1 bytes 2 in spi and 1 in spi_byte events, 2 chain A latch events (1 "
+                      "rising edges)", d)
 
 
 class SwrPerTrial(unittest.TestCase):
