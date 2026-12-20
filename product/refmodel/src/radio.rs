@@ -3967,6 +3967,11 @@ impl Radio {
             p[14..16].copy_from_slice(&w[0].to_be_bytes());
             p[22..24].copy_from_slice(&w[1].to_be_bytes());
             p[49..51].copy_from_slice(&w[3].to_be_bytes());
+            // B9.2 (0004): bytes 31-32 and 35-36, the DDC and the DUC buffer depth in samples from the firmware's own
+            // buffers, big-endian, saturating (record status_fill bit 8): the model holds no DDC samples (each DDC0
+            // packet is sent when due), so 31-32 stay 0; 35-36 the DUC FIFO's fill when the packet is built
+            let duc_depth = self.duc_fifo.fill().min(u16::MAX as usize) as u16;
+            p[35..37].copy_from_slice(&duc_depth.to_be_bytes());
             // B11.7: byte 30 bit [0] after a DDC0 packet lost without intent (0145: DDC0 waiting for the DUC's slack)
             if std::mem::take(&mut self.ddc0_lost_flag) {
                 p[30] |= 1;

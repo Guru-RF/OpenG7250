@@ -1241,3 +1241,39 @@ fn ddc0_waits_and_loses_keyed_with_the_duc_fifo_below_5_ms_0145() {
     assert!(st.iter().any(|x| x & 1 == 1), "byte 30 bit 0 set");
     assert!(keyed.iter().all(|(t, _)| *t <= t0), "no slot with the FIFO below 5 ms: {} packets", keyed.len());
 }
+
+/// B9.2 (0004): status bytes 35-36 carry the DUC FIFO's depth in samples (big-endian) when the packet is built; 31-32
+/// (the DDC depth) stay 0 in the model, which holds no DDC samples.
+#[test]
+fn status_bytes_35_36_carry_the_duc_fifo_depth() {
+    let mut b = keyed_max_48();
+    let mut seq = 1;
+    run_0145(&mut b, 200, &mut seq, &|_| true);
+    b.ptt = true;
+    b.hp();
+    let mut seen = 0;
+    for _ in 0..200 {
+        b.t += MS;
+        let t = b.t;
+        for x in b.r.tick(t) {
+            if x.src_port == port::DDC_SPECIFIC && x.data.len() > 36 {
+                let depth = u16::from_be_bytes([x.data[35], x.data[36]]) as usize;
+                assert_eq!(depth, b.r.duc_fifo.fill(), "the fill at the build of the packet");
+                assert_eq!(&x.data[31..33], &[0, 0], "no DDC depth in the model");
+                seen += 1;
+            }
+        }
+        if t % (40 * MS) == 0 {
+            b.hp();
+        }
+        if t / MS % 5 != 0 {
+            // the I&Q at the nominal rate (run_0145's feed), so the key holds
+            let mut p = vec![0u8; 1444];
+            p[0..4].copy_from_slice(&seq.to_be_bytes());
+            seq += 1;
+            b.r.on_datagram(b.t, &rx(b.a, port::DUC_IQ, &p));
+        }
+    }
+    assert!(b.r.tx.keyed);
+    assert!(seen >= 150, "a status packet every 1 ms keyed: {seen}");
+}
