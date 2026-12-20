@@ -26,6 +26,15 @@ use g7250_safety::limits::FwdWindow;
 pub const WINDOW_MS: u64 = 100;
 /// One bin per millisecond of the window.
 pub const BINS: usize = WINDOW_MS as usize;
+/// The bins of one block, ms: the window keeps each block's totals as its bins are written, so
+/// that it adds up the blocks wholly inside it and walks only the bins of the two at its ends
+/// (item 2 on emu's 1 us split on 2a89969e: the walk of all 100 bins at every safety tick was
+/// about 196 us keyed at 192, 62 % of tick_limits).
+pub const BLOCK_MS: u64 = 10;
+/// One more block than the window holds: the window reaches into up to 11 blocks (a partial one
+/// at each end), and no two of those may share a slot.
+const BLOCKS: usize = BINS / BLOCK_MS as usize + 1;
+const _: () = assert!(BINS.is_multiple_of(BLOCK_MS as usize));
 
 /// The DUC's samples per millisecond (192 kHz, B10.7).
 pub const SAMPLES_PER_MS: u32 = crate::duc_fifo::SAMPLES_PER_MS as u32;
@@ -46,10 +55,67 @@ struct Bin {
     fwd_amp_sum: u64,
 }
 
+/// The totals of one block of [`BLOCK_MS`] bins ([`FwdWindows`]): the same seven quantities a walk
+/// of its bins gives, kept up to date at every write to one of them. All-zero: no block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Block {
+    /// The block's first millisecond (a multiple of BLOCK_MS), valid while `used`.
+    start: u64,
+    used: bool,
+    max: u64,
+    sum: u64,
+    n: u64,
+    fwd_n: u64,
+    fwd_sum: u64,
+    fwd_max: u32,
+    amp_sum: u64,
+}
+
+/// What the window adds up: max and saturating sums as the walk of the bins has always taken
+/// them, n, fwd_n and fwd_sum as plain sums. Every operation is associative and commutative, so
+/// any grouping of the bins (blocks, then the bins at the ends) gives the walk's result exactly.
+#[derive(Clone, Copy, Default)]
+struct Acc {
+    max: u64,
+    sum: u64,
+    n: u64,
+    fwd_n: u64,
+    fwd_sum: u64,
+    fwd_max: u32,
+    amp_sum: u64,
+}
+
+impl Acc {
+    fn bin(&mut self, b: &Bin) {
+        self.max = self.max.max(b.max);
+        self.sum = self.sum.saturating_add(b.sum);
+        self.n += b.n as u64;
+        self.fwd_n += b.fwd_n as u64;
+        self.fwd_sum += b.fwd_sum;
+        self.fwd_max = self.fwd_max.max(b.fwd_max);
+        self.amp_sum = self.amp_sum.saturating_add(b.fwd_amp_sum);
+    }
+    fn block(&mut self, b: &Block) {
+        self.max = self.max.max(b.max);
+        self.sum = self.sum.saturating_add(b.sum);
+        self.n += b.n;
+        self.fwd_n += b.fwd_n;
+        self.fwd_sum += b.fwd_sum;
+        self.fwd_max = self.fwd_max.max(b.fwd_max);
+        self.amp_sum = self.amp_sum.saturating_add(b.amp_sum);
+    }
+}
+
 /// The window's bins (all-zero: empty).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FwdWindows {
     bins: [Bin; BINS],
+    /// Each block's totals, in slot (start / BLOCK_MS) % BLOCKS, for the block whose first
+    /// millisecond is `start`.
+    blocks: [Block; BLOCKS],
+    /// The latest millisecond written: a block's bins are all still its own while this is below
+    /// its start + BINS (none of them overwritten by the ring yet).
+    newest: u64,
     /// The last millisecond a constant envelope was fed up to ([`FwdWindows::constant`]).
     const_ms: u64,
     /// The key in force started at this millisecond ([`FwdWindows::keyed_at`]): the window never
@@ -158,40 +224,77 @@ impl PacketPower {
 impl FwdWindows {
     pub const fn new() -> Self {
         const Z: Bin = Bin { ms: 0, max: 0, sum: 0, n: 0, fwd_n: 0, fwd_sum: 0, fwd_max: 0, fwd_amp_sum: 0 };
-        Self { bins: [Z; BINS], const_ms: 0, key_ms: 0, keyed: false }
+        const B: Block = Block { start: 0, used: false, max: 0, sum: 0, n: 0, fwd_n: 0, fwd_sum: 0, fwd_max: 0, amp_sum: 0 };
+        Self { bins: [Z; BINS], blocks: [B; BLOCKS], newest: 0, const_ms: 0, key_ms: 0, keyed: false }
     }
 
-    fn bin(&mut self, ms: u64) -> &mut Bin {
-        let b = &mut self.bins[(ms % BINS as u64) as usize];
-        if b.ms != ms {
-            *b = Bin { ms, ..Bin::default() };
+    /// `f` on the bin of `ms` (a fresh one if its slot held another millisecond), and its block's
+    /// totals brought up to date: every field of a bin only grows, so each total takes the bin's
+    /// growth with the operation the walk would take it with (exact, whatever the order).
+    fn with_bin(&mut self, ms: u64, f: impl FnOnce(&mut Bin)) {
+        let i = self.slot(ms);
+        let old = self.bins[i];
+        f(&mut self.bins[i]);
+        self.grown(ms, i, &old);
+    }
+
+    /// The ring's slot of `ms`, made fresh if it held another millisecond. Not inlined: the
+    /// writers share it (flash).
+    #[inline(never)]
+    fn slot(&mut self, ms: u64) -> usize {
+        let i = (ms % BINS as u64) as usize;
+        if self.bins[i].ms != ms {
+            self.bins[i] = Bin { ms, ..Bin::default() };
         }
-        b
+        i
+    }
+
+    /// The block of `ms` takes the growth of bin `i` from `old` (see with_bin). Not inlined: the
+    /// writers share it (flash).
+    #[inline(never)]
+    fn grown(&mut self, ms: u64, i: usize, old: &Bin) {
+        let new = self.bins[i];
+        self.newest = self.newest.max(ms);
+        let start = ms - ms % BLOCK_MS;
+        let blk = &mut self.blocks[((ms / BLOCK_MS) % BLOCKS as u64) as usize];
+        if !blk.used || blk.start != start {
+            // A block's slot taken by a new block: the bins of the old one in it are stale (the
+            // walk skips them too) and come back fresh when written.
+            *blk = Block { start, used: true, ..Block::default() };
+        }
+        blk.max = blk.max.max(new.max);
+        blk.sum = blk.sum.saturating_add(new.sum - old.sum);
+        blk.n += (new.n - old.n) as u64;
+        blk.fwd_n += (new.fwd_n - old.fwd_n) as u64;
+        blk.fwd_sum += new.fwd_sum - old.fwd_sum;
+        blk.fwd_max = blk.fwd_max.max(new.fwd_max);
+        blk.amp_sum = blk.amp_sum.saturating_add(new.fwd_amp_sum - old.fwd_amp_sum);
     }
 
     /// One sample the DUC took at `ms`, of power `power` (I² + Q², [`iq_power`]; a zero the DUC
     /// gets while the FIFO is empty is a sample of power 0).
     pub fn sample(&mut self, ms: u64, power: u64) {
-        let b = self.bin(ms);
-        b.max = b.max.max(power);
-        b.sum = b.sum.saturating_add(power);
-        b.n = b.n.saturating_add(1);
+        self.with_bin(ms, |b| {
+            b.max = b.max.max(power);
+            b.sum = b.sum.saturating_add(power);
+            b.n = b.n.saturating_add(1);
+        });
     }
 
     /// `n` samples taken at `ms` at once, their largest power `max` and their sum `sum` (the DUC
     /// pass sums each millisecond's run first: one bin update per run, not per sample, inside the
     /// DUC FIFO's critical section).
     pub fn run(&mut self, ms: u64, max: u64, sum: u64, n: u32) {
-        let b = self.bin(ms);
-        b.max = b.max.max(max);
-        b.sum = b.sum.saturating_add(sum);
-        b.n = b.n.saturating_add(n);
+        self.with_bin(ms, |b| {
+            b.max = b.max.max(max);
+            b.sum = b.sum.saturating_add(sum);
+            b.n = b.n.saturating_add(n);
+        });
     }
 
     /// `n` samples of power 0 at `ms` (the DUC's zeros while the FIFO is empty).
     pub fn zeros(&mut self, ms: u64, n: u32) {
-        let b = self.bin(ms);
-        b.n = b.n.saturating_add(n);
+        self.with_bin(ms, |b| b.n = b.n.saturating_add(n));
     }
 
     /// The keyer's CW waveform or the tune carrier, a constant envelope (`on`, or off in a CW
@@ -200,12 +303,13 @@ impl FwdWindows {
     pub fn constant(&mut self, now: u64, on: bool) {
         let from = (self.const_ms + 1).max((now + 1).saturating_sub(WINDOW_MS));
         for ms in from..=now {
-            let b = self.bin(ms);
-            if on {
-                b.max = b.max.max(1);
-                b.sum = b.sum.saturating_add(SAMPLES_PER_MS as u64);
-            }
-            b.n = b.n.saturating_add(SAMPLES_PER_MS);
+            self.with_bin(ms, |b| {
+                if on {
+                    b.max = b.max.max(1);
+                    b.sum = b.sum.saturating_add(SAMPLES_PER_MS as u64);
+                }
+                b.n = b.n.saturating_add(SAMPLES_PER_MS);
+            });
         }
         self.const_ms = self.const_ms.max(now);
     }
@@ -229,11 +333,12 @@ impl FwdWindows {
 
     /// One forward-power reading of the coupler at `ms`, mW.
     pub fn fwd(&mut self, ms: u64, mw: u32) {
-        let b = self.bin(ms);
-        b.fwd_n = b.fwd_n.saturating_add(1);
-        b.fwd_sum = b.fwd_sum.saturating_add(mw as u64);
-        b.fwd_max = b.fwd_max.max(mw);
-        b.fwd_amp_sum = b.fwd_amp_sum.saturating_add(((mw as u64) << 16).isqrt());
+        self.with_bin(ms, |b| {
+            b.fwd_n = b.fwd_n.saturating_add(1);
+            b.fwd_sum = b.fwd_sum.saturating_add(mw as u64);
+            b.fwd_max = b.fwd_max.max(mw);
+            b.fwd_amp_sum = b.fwd_amp_sum.saturating_add(((mw as u64) << 16).isqrt());
+        });
     }
 
     /// The window ending at `now` (the last [`WINDOW_MS`] milliseconds): `None` without a coupler
@@ -242,17 +347,24 @@ impl FwdWindows {
     pub fn window(&self, now: u64) -> Option<FwdWindow> {
         // The last 100 ms, never before the key in force (W1).
         let first = (now + 1).saturating_sub(WINDOW_MS).max(self.key_ms);
-        let (mut max, mut sum, mut n, mut fwd_n, mut fwd_sum) = (0u64, 0u64, 0u64, 0u64, 0u64);
-        let (mut fwd_max, mut amp_sum) = (0u32, 0u64);
-        for b in self.bins.iter().filter(|b| (first..=now).contains(&b.ms)) {
-            max = max.max(b.max);
-            sum = sum.saturating_add(b.sum);
-            n += b.n as u64;
-            fwd_n += b.fwd_n as u64;
-            fwd_sum += b.fwd_sum;
-            fwd_max = fwd_max.max(b.fwd_max);
-            amp_sum = amp_sum.saturating_add(b.fwd_amp_sum);
+        // The blocks wholly inside first..=now from their totals, the bins of the rest one by one
+        // (at most 2 * BLOCK_MS - 2 of them): the walk of every bin in the window, regrouped.
+        let mut a = Acc::default();
+        let mut ms = first;
+        while ms <= now {
+            let i = (ms % BINS as u64) as usize;
+            let blk = &self.blocks[((ms / BLOCK_MS) % BLOCKS as u64) as usize];
+            if ms.is_multiple_of(BLOCK_MS) && ms + BLOCK_MS - 1 <= now && blk.used && blk.start == ms && self.newest < ms + BINS as u64 {
+                a.block(blk);
+                ms += BLOCK_MS;
+            } else {
+                if self.bins[i].ms == ms {
+                    a.bin(&self.bins[i]);
+                }
+                ms += 1;
+            }
         }
+        let Acc { max, sum, n, fwd_n, fwd_sum, fwd_max, amp_sum } = a;
         if fwd_n == 0 {
             return None;
         }
@@ -270,6 +382,94 @@ impl FwdWindows {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// FwdWindows::window as it was before item 2's blocks: every bin walked. The reference the
+    /// block form must match exactly.
+    fn window_ref(w: &FwdWindows, now: u64) -> Option<FwdWindow> {
+        let first = (now + 1).saturating_sub(WINDOW_MS).max(w.key_ms);
+        let (mut max, mut sum, mut n, mut fwd_n, mut fwd_sum) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        let (mut fwd_max, mut amp_sum) = (0u32, 0u64);
+        for b in w.bins.iter().filter(|b| (first..=now).contains(&b.ms)) {
+            max = max.max(b.max);
+            sum = sum.saturating_add(b.sum);
+            n += b.n as u64;
+            fwd_n += b.fwd_n as u64;
+            fwd_sum += b.fwd_sum;
+            fwd_max = fwd_max.max(b.fwd_max);
+            amp_sum = amp_sum.saturating_add(b.fwd_amp_sum);
+        }
+        if fwd_n == 0 {
+            return None;
+        }
+        let crest_x1000 = match (n, sum) {
+            (0, _) => None,
+            (_, 0) => Some(0),
+            _ => Some((max as u128 * 1000 * n as u128 / sum as u128).min(u32::MAX as u128) as u32),
+        };
+        let amp = amp_sum.div_ceil(fwd_n) as u128;
+        let carrier = (amp * amp).div_ceil(1 << 16).min(u32::MAX as u128) as u32;
+        Some(FwdWindow { mean_mw: (fwd_sum / fwd_n).min(u32::MAX as u64) as u32, pep_mw: Some(fwd_max), carrier_mw: Some(carrier), crest_x1000 })
+    }
+
+    /// Item 2 on emu's 1 us split (2a89969e): the window from its block totals equals the walk of
+    /// every bin, after every step of random runs of the writers the board uses (the DUC's runs and
+    /// zeros, single samples, the constant envelope, coupler readings, keys and unkeys), with time
+    /// moving on by 0 to 30 ms a step (gaps past whole blocks and the window, the ring's wrap,
+    /// keys inside a block), late writes to earlier milliseconds, values from 0 to full scale (and
+    /// near u64::MAX, where the saturating sums saturate), and window asked at now and before it.
+    #[test]
+    fn the_window_from_its_block_totals_equals_the_walk_of_every_bin_item_2() {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for run in 0..300u64 {
+            let mut w = FwdWindows::new();
+            let mut now = rnd() % 5_000;
+            let big = run % 7 == 0;
+            for _ in 0..400 {
+                now += rnd() % 31;
+                let ms = now.saturating_sub(rnd() % 4);
+                let v = if big { u64::MAX - rnd() % 1000 } else { rnd() % (1u64 << 49) };
+                match rnd() % 9 {
+                    0 | 1 => w.run(ms, v, v.saturating_mul(rnd() % 3 + 1), (rnd() % 240) as u32),
+                    2 => w.zeros(ms, (rnd() % 192) as u32),
+                    3 => w.sample(ms, v),
+                    4 => w.constant(now, rnd() % 2 == 0),
+                    5 | 6 => w.fwd(ms, (rnd() % 200_000) as u32),
+                    7 => w.track_key(rnd() % 3 != 0, now),
+                    _ => w.keyed_at(now.saturating_sub(rnd() % 15)),
+                }
+                for at in [now, now.saturating_sub(rnd() % 120), now + rnd() % 3] {
+                    assert_eq!(w.window(at), window_ref(&w, at), "run {run}, now {now}, at {at}");
+                }
+            }
+        }
+    }
+
+    /// Item 2: with a full window of 100 ms keyed, window() walks at most 18 bins and merges at
+    /// most 10 blocks, against 100 bins before.
+    #[test]
+    fn a_full_window_walks_at_most_eighteen_bins_item_2() {
+        for now in 1_000..1_200u64 {
+            let first = (now + 1).saturating_sub(WINDOW_MS);
+            let (mut bins, mut blocks, mut ms) = (0, 0, first);
+            while ms <= now {
+                if ms.is_multiple_of(BLOCK_MS) && ms + BLOCK_MS - 1 <= now {
+                    blocks += 1;
+                    ms += BLOCK_MS;
+                } else {
+                    bins += 1;
+                    ms += 1;
+                }
+            }
+            assert!(bins <= 18 && blocks <= 10, "now {now}: {bins} bins, {blocks} blocks");
+        }
+    }
     /// packet_power as it was before item 3 (one sample at a time, a byte scan for non-zero): the
     /// reference the one-pass form must match.
     fn packet_power_ref(payload: &[u8]) -> super::PacketPower {
@@ -329,8 +529,6 @@ mod tests {
             assert_eq!(super::packet_power(c), packet_power_ref(c), "length {}", c.len());
         }
     }
-
-    use super::*;
 
     fn iq(i: i32, q: i32) -> [u8; 6] {
         let (i, q) = (i.to_be_bytes(), q.to_be_bytes());
