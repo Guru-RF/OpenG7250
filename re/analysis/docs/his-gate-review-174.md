@@ -119,3 +119,36 @@ These guards show that no ISR and no other executor reaches SPI6, its BDMA chann
 - The code changes no safety path. The safety tick, end_if_link_down and the limits of review 171 are unchanged.
 - The interrupt executor runs only `tx_path`, as before.
 - F1 is the safety point of this review, in the radio docs.
+
+## Addendum: F1 fix, fw/v2-m4 e69e873d..e73170ed
+
+- Range: one commit, no merges, docs only. It changes only product/firmware/docs/ddc0-bring-up.md. e69e873d is an ancestor of e73170ed.
+- Verdict: **CLEARED, F1 CLOSED.** Cleared fw/v2-m4 head e73170ed.
+
+### The opening line
+
+It now reads: "TX stays off throughout sections 0 to 7 and 9: none of them keys the radio. Section 8 is the one keyed check and has its own preconditions; skip it unless every one of them holds."
+
+This removes the contradiction.
+
+### Section 8's preconditions
+
+Section 8 now opens with "This section keys the radio", the rule to stop at once (release PTT, end the session) if any precondition stops holding, and five preconditions:
+
+1. ON8ST's go for keying on the radio, for that session, before the first key.
+2. A dummy load rated for full power, or the HackRF only behind the rated 60 dB attenuator. Never an antenna, and never the HackRF without the attenuator.
+3. Low drive, and a low-level test signal.
+4. The limits in force: Table A3-2's TX limits (`tx` bit 4), the keyed timeout at its default or shorter, and the SWR and forward-power limits not disabled.
+5. A keyed image only: a release, or the measurement build of docs/radio-day-build.md (which exists at e73170ed), with or without duc-read-blocking. Never an emulator image on the radio.
+
+The measurement line now refers to the preconditions, and the test signal is at low level.
+
+### Assessment
+
+- This meets what F1 asked: a dummy load or the attenuated HackRF, low drive, the limits in force, and the keyed image only.
+- It adds the explicit go and the stop rule, in line with 0023 and 0025.
+
+### Scans
+
+- The token scan of the diff: no hits.
+- The commit-message scan: no hits.
