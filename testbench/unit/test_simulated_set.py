@@ -125,10 +125,6 @@ class EncodedOnly(unittest.TestCase):
         self.assertIsNone(sen6_law(bytes([1, 2, 0, 0]) + u32(5) + u32(0)), "a linear scale of 0 (spec dcfccb3)")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class StoredSets(unittest.TestCase):
     """0119, 0120 (T-A1-107, T-A1-108): the entries the bench writes or plants, and the planted payload."""
 
@@ -184,3 +180,7 @@ class AtuBoardValue(unittest.TestCase):
         c = self.ctx({"emulator": {}})
         self.assertTrue(atu_not_held(c))
         self.assertIn("judged as a build without it", c.notes[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

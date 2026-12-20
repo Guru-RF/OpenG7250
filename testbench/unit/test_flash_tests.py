@@ -317,10 +317,6 @@ class UnfiredEraseCut(unittest.TestCase):
         self.assertTrue(any("the C-3 writes of 0072: not run" in p for p in ctx.parts), ctx.parts)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CompactionCauses(unittest.TestCase):
     """0104 items 2 and 4: the causes are fixed words; "(forced)" never where the bench forced none (a release build
     never logs it)."""
@@ -341,3 +337,7 @@ class CompactionCauses(unittest.TestCase):
 
     def test_an_unknown_cause_fails(self):
         self.assertTrue(any("one of 0104's causes" in n for n in self.judge(["store: compaction (whatever)"])))
+
+
+if __name__ == "__main__":
+    unittest.main()

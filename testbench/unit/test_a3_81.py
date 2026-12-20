@@ -129,9 +129,6 @@ class Helpers(unittest.TestCase):
         self.assertIsNone(A.send_released_at(ev, 400))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class Waiting(unittest.TestCase):
     def test_an_image_that_does_not_key_skips(self):
@@ -171,12 +168,12 @@ class Run381(unittest.TestCase):
         return s, mock.patch.object(A, "read", lambda h, a: next(it)), mock.patch.object(A, "wait_ms", lambda c, ms: None)
 
     def test_key_reads_again_once_and_keeps_the_fails(self):
-        s, r, w = self.session([None, 0x1, None, None, 0x20000])
+        s, r, w = self.session([None, 0x1, None, None, 0, 0, 0x02040000, 1, 2])
         with r, w:
             self.assertTrue(s.key())
             self.assertFalse(s.key())
             self.assertFalse(s.key())
-        self.assertEqual(s.key_fails, [None, 0x20000])
+        self.assertEqual(s.key_fails, [dict(ts=None, safety=0, code=0), dict(ts=0x02040000, safety=1, code=2)])
 
     def test_net_log_per_trial_and_its_last_packet(self):
         from unittest import mock
@@ -205,11 +202,12 @@ class Run381(unittest.TestCase):
 
     def test_key_info(self):
         s, r, w = self.session([])
-        s.key_fails = [None, 0x20000]
+        s.key_fails = [dict(ts=None, safety=None, code=None), dict(ts=0x2040000, safety=1, code=2)]
         c = s.ctx
         A.key_info(c, s, "[t]", [{}] * 100)
         self.assertIn("98 of 100", c.checks[0]["detail"])
-        self.assertIn("0x20000", c.checks[0]["detail"])
+        self.assertIn("('0x2040000', 1, 2)", c.checks[0]["detail"])
+        self.assertIn("SAFETY_STATE, FAULT_CODE", c.checks[0]["detail"])
         self.assertEqual(s.key_fails, [])
 
 
@@ -325,3 +323,104 @@ class SwrPerTrial(unittest.TestCase):
                                        ("sensor.set", "rev_power_mw", 0, None),
                                        ("sensor.set", "fwd_power_mw", 0, None)])
         self.assertEqual(out[0]["inj_us"], 1000)
+
+
+class SwrRepeated(unittest.TestCase):
+    """emu run a38194-T-A3-81-t1 (94faaf5f): (b)'s third trip within 10 s entered FAULT SWR_REPEATED (A3.5), so 3 of
+    100 keys in (b) and none in (c) were confirmed. (b) is paced; a fault is cleared and the arm taken again."""
+
+    def session(self):
+        from unittest import mock
+        s = A.Session.__new__(A.Session)
+        s.ctx, s.h, s.ka, s.key_fails, s.ka_sent = ctx(), mock.MagicMock(), None, [], 0
+        s.o = mock.MagicMock()
+        s.o.hp = {}
+        s.keepalives = lambda on: None
+        return s
+
+    def keys_of(self, paced, n=3):
+        from unittest import mock
+        s = self.session()
+        clock, keys, waits = [0], [], []
+        s.key = lambda: keys.append(clock[0]) or True
+        s.ptt = lambda on: None
+
+        def fixture(op, **a):
+            return {"t_us": clock[0]}
+
+        def wait(c_, ms):
+            waits.append(ms)
+            clock[0] += int(ms * 1000)
+        s.ctx.fixture = fixture
+        with mock.patch.object(A, "TRIALS", n), mock.patch.object(A, "wait_ms", wait), \
+                mock.patch.object(A, "read", lambda h, a: 0x02040000):
+            A.run_swr(s.ctx, s, __import__("random").Random(1), A.REV_OVER_S2_MW, paced=paced)
+        return keys
+
+    def test_b_keys_at_least_the_gap_apart(self):
+        keys = self.keys_of(True, 4)
+        self.assertEqual(len(keys), 4)
+        gaps = [b - a for a, b in zip(keys, keys[1:])]
+        self.assertTrue(all(g >= A.TRIP_GAP_US for g in gaps), gaps)
+        self.assertGreater(2 * A.TRIP_GAP_US, 10_000_000, "3 trips span more than 10 s")
+
+    def test_c_not_paced(self):
+        keys = self.keys_of(False, 3)
+        self.assertTrue(all(b - a < A.TRIP_GAP_US for a, b in zip(keys, keys[1:])))
+
+    def recover(self, reads, rej=()):
+        from unittest import mock
+        s = self.session()
+        log = []
+        s.ptt = lambda on: log.append(("ptt", on))
+        it = iter(reads)
+
+        def write(pairs, timeout=0.05):
+            log.append(("write", pairs[0][0]))
+            if pairs[0][0] == A.FAULT_CLEAR:
+                return [(0x0215, 0, r) for r in rej]
+            return [(A.TX_ARM_STATE, 1)]
+        s.o.write = write
+        with mock.patch.object(A, "read", lambda h, a: next(it)), \
+                mock.patch.object(A, "wait_ms", lambda c_, ms: log.append(("wait", ms))), \
+                mock.patch("testbench.p2.need_token", lambda c_, h_: 5), \
+                mock.patch("testbench.p2.write_status", lambda p: [x for x in p if x[0] == 0x0215]):
+            s.recover("before (c)")
+        return s, log
+
+    def test_no_fault_nothing_done(self):
+        s, log = self.recover([0])
+        self.assertEqual((log, s.ctx.notes), ([], []))
+
+    def test_fault_cleared_after_10_s_and_re_armed(self):
+        from testbench.p2 import TX_ARM
+        s, log = self.recover([1, 2, 0])
+        self.assertEqual(log, [("ptt", False), ("wait", A.CLEAR_AFTER_MS), ("write", A.FAULT_CLEAR), ("write", TX_ARM)])
+        self.assertGreaterEqual(A.CLEAR_AFTER_MS, 10_000)
+        self.assertIn("FAULT_CODE 2; FAULT_CLEAR accepted, SAFETY_STATE then 0; re-armed: TX_ARM_STATE 1",
+                      s.ctx.notes[0])
+
+
+class Before_a(unittest.TestCase):
+    """openg7250, 20 Dec (for fw-m4): both power readings cleared before (a); (a)'s information names the RF-gone
+    mode the radio reports."""
+
+    def test_rf_gone_mode_from_the_log(self):
+        from unittest import mock
+        c = ctx()
+        m = mock.MagicMock()
+        m.__enter__.return_value = m
+        lines = [(1, 0, "start"), (2, 0, "measurement build: P-RF-2 none P-RF-3 0100000000000075 30")]
+        with mock.patch("testbench.mgmt.Mgmt", lambda net: m), mock.patch("testbench.mgmt.read_log", lambda c_: lines):
+            self.assertIn("P-RF-3 0100000000000075", A.rf_gone_mode(c))
+        with mock.patch("testbench.mgmt.Mgmt", lambda net: m), mock.patch("testbench.mgmt.read_log", lambda c_: []):
+            self.assertIn("not reported", A.rf_gone_mode(c))
+
+    def test_rf_gone_mode_on_the_model(self):
+        c = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "model": {"t_rf_off_ms": 10}})
+        self.assertTrue(core.is_model(c.endpoint))
+        self.assertIn("guard time, t_rf_off 10 ms", A.rf_gone_mode(c))
+
+
+if __name__ == "__main__":
+    unittest.main()

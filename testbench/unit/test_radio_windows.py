@@ -162,10 +162,6 @@ class FormerAddress(unittest.TestCase):
         self.assertEqual(sent, ["discovery", "IDENTIFY"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RecvMulti(unittest.TestCase):
     """t_a2.recv_multi with ctx (T-A2-13): the window is radio time; capped, a part."""
 
@@ -201,3 +197,7 @@ class RecvMulti(unittest.TestCase):
         hs["a"].s.close()
         self.assertTrue(ctx.no_pass)
         self.assertTrue(any("wall cap" in p for p in ctx.parts))
+
+
+if __name__ == "__main__":
+    unittest.main()

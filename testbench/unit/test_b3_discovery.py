@@ -130,10 +130,6 @@ class NonOwnerWhileStreaming(unittest.TestCase):
         self.assertEqual(self.go(hosts=1)["status"], "skip")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class B6_27_Counted(unittest.TestCase):
     """fw (30 Nov): STREAM_STATUS before any session reads 9 in all four bytes; after a takeover by a High Priority
     packet alone DDC0 has reason 2 before P-RX-2 (both in T-B6-27)."""
@@ -203,3 +199,7 @@ class FrameWord(unittest.TestCase):
         w = t_p2.phase(7.1e6)
         self.assertEqual(self.go([self.frame(w, w, 1)], offered=False)["status"], "skip")
         self.assertEqual(self.go([self.frame(w, w, 1)], ddc0=False)["status"], "skip")
+
+
+if __name__ == "__main__":
+    unittest.main()

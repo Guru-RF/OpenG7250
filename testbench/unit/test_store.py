@@ -499,10 +499,6 @@ class OldSecret(unittest.TestCase):
         self.assertTrue(any("no flash.log entry of the planned cut" in p for p in ctx.parts), ctx.parts)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FullAtStart(unittest.TestCase):
     """PLAN 25: T-A1-92's 'other store writes at a start compact when the live sector is full', judged by the
     cause in 0104's log line (the start's own line, read through run_texts; the other log reads stubbed as in
@@ -530,3 +526,6 @@ class FullAtStart(unittest.TestCase):
         self.assertTrue(any("the fill itself compacted" in p for p in ctx.parts), ctx.parts)
         self.assertEqual([f for f in failed(ctx) if "full live sector" in f], [])
 
+
+if __name__ == "__main__":
+    unittest.main()

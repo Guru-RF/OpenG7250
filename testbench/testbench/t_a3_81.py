@@ -16,7 +16,7 @@ import random
 import threading
 
 from .core import Ctx, Skip, test
-from .p2 import KEYED_TIMEOUT, TX_ARM_STATE, TX_STATE, Host
+from .p2 import FAULT_CLEAR, FAULT_CODE, KEYED_TIMEOUT, SAFETY_STATE, TX_ARM_STATE, TX_STATE, Host
 from .t_atu import F_TX, read
 
 TRIALS = 100  # each case at least 100 times (the row)
@@ -34,6 +34,9 @@ FWD_MW = 10_000  # above P_min (1 W, tb's simulated P-PWR-2), inside L
 REV_OVER_S2_MW = 3_600  # SWR 4.0 at 10 W forward: above S2 (3.0)
 REV_S1_S2_MW = 1_837  # SWR 2.5: above S1 (2.0), below S2 (3.0) (t_emu_a3.SWR_25)
 CHAIN_A_SEND = 0x80  # chain A bit 7: SEND (trace.SEND_BIT)
+TRIP_GAP_US = 5_200_000  # (b): a key at least this long after the previous trip, so no 3 SWR UNKEY trips fall within
+# 10 s (Table A3-2: 3 within 10 s enter FAULT SWR_REPEATED, A3.5)
+CLEAR_AFTER_MS = 10_500  # FAULT_CLEAR: 10 s since the latest fault entry (B8 FAULT_CLEAR, A3.5)
 
 
 def radio_us(ctx) -> int:
@@ -251,9 +254,26 @@ class Session:
         if ts is None:
             ts = read(self.h, TX_STATE)
         if ts is None or not ts & 1:
-            self.key_fails.append(ts)
+            self.key_fails.append(dict(ts=ts, safety=read(self.h, SAFETY_STATE), code=read(self.h, FAULT_CODE)))
             return False
         return True
+
+    def recover(self, where: str) -> None:
+        """Noted, not judged: where the radio is in FAULT (SAFETY_STATE 1; (b)'s third trip within 10 s would be
+        SWR_REPEATED), the key released, 10 s of radio time waited, FAULT_CLEAR with the current code, then the arm
+        again (a clear does not re-arm, A3.5)."""
+        from .p2 import ARM_MAGIC, TX_ARM, need_token, value
+        from .p2 import write_status
+        if read(self.h, SAFETY_STATE) != 1:
+            return
+        code = read(self.h, FAULT_CODE)
+        self.ptt(False)
+        wait_ms(self.ctx, CLEAR_AFTER_MS)
+        rej = [r for _, _, r in write_status(self.o.write([(FAULT_CLEAR, code or 0)], 0.1))]
+        st = value(self.o.write([(TX_ARM, need_token(self.ctx, self.h) ^ ARM_MAGIC)]), TX_ARM_STATE)
+        self.ctx.notes.append(f"T-A3-81 {where}: SAFETY_STATE 1, FAULT_CODE {code}; FAULT_CLEAR "
+                              f"{'accepted' if not rej else rej}, SAFETY_STATE then {read(self.h, SAFETY_STATE)}; "
+                              f"re-armed: TX_ARM_STATE {st}")
 
 
 def sensors(ctx, **kv):
@@ -302,9 +322,12 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[
 def key_info(ctx, s: Session, case: str, trials: list[dict]) -> None:
     """Information (not judged): keys confirmed, the reads of the ones that were not, the keepalives sent."""
     fails = s.key_fails
+
+    def h(v):
+        return None if v is None else hex(v)
     ctx.check(f"information (not judged): keys confirmed {case}", True,
-              f"{len(trials) - len(fails)} of {len(trials)}; not confirmed, TX_STATE read: "
-              f"{[None if v is None else hex(v) for v in fails[:8]]}; keepalives sent "
+              f"{len(trials) - len(fails)} of {len(trials)}; not confirmed, TX_STATE, SAFETY_STATE, FAULT_CODE read: "
+              f"{[(h(f['ts']), f['safety'], f['code']) for f in fails[:8]]}; keepalives sent "
               f"{s.ka_sent + getattr(s.ka, 'sent', 0)}")
     s.key_fails = []
     s.ka_sent = -getattr(s.ka, "sent", 0)  # the case's own count from here
@@ -319,14 +342,40 @@ def clear_swr(ctx) -> None:
         ctx.fixture("sensor.set", name=k, value=0)
 
 
-def run_swr(ctx, s: Session, rng, rev_mw: int) -> list[dict]:
+def rf_gone_mode(ctx) -> str:
+    """The RF-gone mode (P-RF-3) the radio reports, for (a)'s information line (openg7250, 20 Dec): the reference
+    model's from its endpoint; elsewhere the log line of a measurement build ("measurement build: P-RF-2 .. P-RF-3
+    ..", Annex P, 0105) through READ_LOG; else not reported. P-RF-3 is a board value, not in the stored set."""
+    from .core import is_model
+    if is_model(ctx.endpoint):
+        ms = (ctx.endpoint.get("model") or {}).get("t_rf_off_ms") or 30
+        return f"the model's build: guard time, t_rf_off {ms} ms"
+    try:
+        from .mgmt import Mgmt, read_log
+        with Mgmt(ctx.net) as c:
+            lines = [e[2] for e in read_log(c) if "P-RF-3" in e[2]]
+    except Exception as e:  # information only: a log that cannot be read is named
+        return f"not reported (READ_LOG: {type(e).__name__}: {e})"
+    return f"the log: {lines[-1]!r}" if lines else "not reported (no P-RF-3 line in the radio's log; not a measurement build)"
+
+
+def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False) -> list[dict]:
     """(b)'s or (c)'s trials: no reverse power at the key; after the key is confirmed the forward power, then at a
     random phase the reverse power (the emulator applies a sensor.set at once: the injection time is the call's radio
-    time), the states read, and both cleared right after, before the next key."""
+    time), the states read, and both cleared right after, before the next key. `paced` ((b), a trip each trial): each
+    key at least TRIP_GAP_US of radio time after the previous trial's read, which is after its trip, so no 3 trips
+    fall within 10 s (emu run a38194-T-A3-81-t1, 94faaf5f: the third trip entered SWR_REPEATED and no later key in
+    (b) or (c) was confirmed, 3 of 100 and 0 of 100)."""
     out = []
     s.keepalives(True)
     clear_swr(ctx)  # nothing left from (a) or the case before
+    last = None
     for _ in range(TRIALS):
+        if paced and last is not None:
+            s.ptt(False)
+            left = last + TRIP_GAP_US - radio_us(ctx)
+            if left > 0:
+                wait_ms(ctx, left / 1000)
         if not s.key():
             out.append(dict(inj_us=radio_us(ctx), ts=None, ls=None))
             continue
@@ -336,6 +385,8 @@ def run_swr(ctx, s: Session, rng, rev_mw: int) -> list[dict]:
         inj = radio_us(ctx)  # after the call: at or after the sample (never stricter than the row)
         wait_ms(ctx, AFTER_MS)
         tr = dict(inj_us=inj, ts=read(s.h, TX_STATE), ls=read(s.h, LIMIT_STATUS))
+        if paced:
+            last = radio_us(ctx)  # at or after the trip
         clear_swr(ctx)  # right after the trip (or the REDUCE), before the next key
         out.append(tr)
     return out
@@ -370,6 +421,8 @@ def t_a3_81(ctx: Ctx):
         with Host(ctx.net) as h:
             port = h.port
             s = Session(ctx, h)
+            clear_swr(ctx)  # (a): no forward or reverse reading left by an earlier row (a threshold-mode RF-gone
+            # wait would wait for forward power below P_rf_off; openg7250, 20 Dec)
             with iq_feed(ctx, h, 0.05):  # duc.feed where offered (the radio clock), else net.inject, else the host
                 for kt in TIMEOUTS_MS:
                     if keylog or netlog:
@@ -380,10 +433,12 @@ def t_a3_81(ctx: Ctx):
                              "packet's arrival)")
                 s.o.write([(KEYED_TIMEOUT, 500)])
                 if holds_while_keyed(ctx):
-                    unkeys = run_swr(ctx, s, rng, REV_OVER_S2_MW)
+                    unkeys = run_swr(ctx, s, rng, REV_OVER_S2_MW, paced=True)
                     key_info(ctx, s, "[(b) above S2]", unkeys)
+                    s.recover("before (c)")
                     reduces = run_swr(ctx, s, rng, REV_S1_S2_MW)
                     key_info(ctx, s, "[(c) above S1, below S2]", reduces)
+                    s.recover("at the end")
                 else:
                     ctx.part("(b) and (c): need a reading that holds while keyed whatever the drive (sensor.set "
                              "follow_drive false, emu/bench eaf2e287)")
@@ -394,6 +449,8 @@ def t_a3_81(ctx: Ctx):
         clear_swr(ctx)
     events = load(ctx.trace_file)
     guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
+    if timeouts:
+        ctx.check("information (not judged): (a) the RF-gone mode (P-RF-3) the radio reports", True, rf_gone_mode(ctx))
     for kt, trials in timeouts.items():
         judge_timeout(ctx, events, [], port, trials, kt, guard)
         timing_info(ctx, events, trials, f"[KEYED_TIMEOUT {kt} ms]")

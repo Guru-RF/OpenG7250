@@ -193,10 +193,6 @@ class Addresses(unittest.TestCase):
         self.assertEqual(renewals(log, ip), [5, 9])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FaultRecord(unittest.TestCase):
     """T-A3-62 with cpu.fault: the fault line of A3.6 and the mode of the record."""
 
@@ -407,3 +403,7 @@ class B1104Fifo(unittest.TestCase):
             self.assertEqual(D.fifo_counts(c), want, kind)
         c = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": []})
         self.assertFalse(D.fifo_counts(c))
+
+
+if __name__ == "__main__":
+    unittest.main()

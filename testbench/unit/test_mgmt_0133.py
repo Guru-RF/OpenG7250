@@ -62,10 +62,6 @@ class Tracked(unittest.TestCase):
         self.assertEqual(M.TRACKED * round(1 / M.TRACKED_EVERY_S), 80)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DrainPer(unittest.TestCase):
     """emu's count 3683aa56: replies 3 to 5 of each source came after flood_per's wall-time window; drain_per reads on
     until each source has its replies or the radio is quiet for DRAIN_QUIET_S of its time."""
@@ -104,3 +100,7 @@ class DrainPer(unittest.TestCase):
         with mock.patch.object(M, "DRAIN_QUIET_S", 0.3):
             self.assertEqual(M.drain_per(self.ctx(), socks, counts, 5), 0)
         self.assertEqual(counts, [1, 5])
+
+
+if __name__ == "__main__":
+    unittest.main()

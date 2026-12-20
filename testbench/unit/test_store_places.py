@@ -164,10 +164,6 @@ class UnreadableRecord(unittest.TestCase):
         self.assertFalse(all(c["ok"] for c in ctx.checks))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LostStateGuard(unittest.TestCase):
     """Run 6ef35ed: on a build without S2 and T3 the lost state unreadable_record makes cannot end; it is a part there,
     and its result is passed on by stricter_record."""
@@ -186,3 +182,7 @@ class LostStateGuard(unittest.TestCase):
         import inspect
         src = inspect.getsource(t_stale.stricter_record)
         self.assertIn("return unreadable_record(", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

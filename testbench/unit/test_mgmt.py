@@ -298,10 +298,6 @@ class PackageFile(unittest.TestCase):
                 parse_package(bad)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class StatsRetransmit(unittest.TestCase):
     """stats(): a GET_STATS lost in a socket borrow is covered by the A1.4 retransmission (T-A1-95)."""
 
@@ -414,3 +410,7 @@ class BurstOnRadioTime(unittest.TestCase):
         chk = next(c for c in ctx.checks if "at most 20 replies" in c["name"])
         self.assertTrue(chk["ok"], chk)
         self.assertIn("16 replies", chk["detail"])
+
+
+if __name__ == "__main__":
+    unittest.main()

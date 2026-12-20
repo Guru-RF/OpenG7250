@@ -114,10 +114,6 @@ class KeyOrder0088(unittest.TestCase):
         self.assertIn("not every step", why)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 from testbench.trace import check_fpga  # noqa: E402
 
 
@@ -191,3 +187,7 @@ class FpgaBusTest(unittest.TestCase):
         bad = [n for n, ok, _ in check_fpga(ev) if not ok]
         self.assertEqual(len(bad), 1)
         self.assertIn("D0-D7", bad[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

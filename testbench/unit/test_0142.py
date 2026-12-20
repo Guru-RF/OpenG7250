@@ -570,10 +570,6 @@ class T_B10_58(unittest.TestCase):
         self.assertIsNone(Z.fifo_ms(ctx()))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class WatchReason(unittest.TestCase):
     def test_the_read_keeps_the_stream(self):
         # the model's run of 19 Dec: Host.write kept only the register port, the DDC0 packets of its 50 ms were lost
@@ -865,3 +861,7 @@ class StatusDepth(unittest.TestCase):
         self.assertEqual(got, 3.1)
         self.assertEqual([a["us"] for op, a in calls if op == "time.wait"], [22_000])
         self.assertFalse([1 for op, a in calls if op == "duc.fifo"], "no duc.fifo call")
+
+
+if __name__ == "__main__":
+    unittest.main()
