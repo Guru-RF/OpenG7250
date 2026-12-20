@@ -225,10 +225,21 @@ impl core::fmt::Write for Console {
     }
 }
 
+/// One console line: `args`, then the line end. Out of line, so that each `println!` is a call
+/// and not its own copy of `write_fmt` (67 places, about 20 bytes each; openg7250 on the flash at
+/// 87.7 %). The bytes are those of `writeln!`: the text, then "\n", which `write_str` turns into
+/// "\r\n" as before.
+#[doc(hidden)]
+#[inline(never)]
+pub fn print_line(args: core::fmt::Arguments) {
+    use core::fmt::Write as _;
+    let _ = Console.write_fmt(args);
+    let _ = Console.write_str("\n");
+}
+
 #[macro_export]
 macro_rules! println {
     ($($arg:tt)*) => {{
-        use core::fmt::Write as _;
-        let _ = writeln!($crate::console::Console, $($arg)*);
+        $crate::console::print_line(format_args!($($arg)*));
     }};
 }

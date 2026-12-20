@@ -3139,3 +3139,12 @@ fn the_duc_fifo_is_in_dtcm_zeroed_by_main_before_any_task() {
     let body = &body[..body.find("\n}").unwrap()];
     assert!(!body.contains("Option<"), "no Option field: its none is not all-zero bytes by contract");
 }
+
+/// openg7250 on the flash at 87.7 %: println! is one call to console::print_line, kept out of
+/// line, which writes the text and then "\n" (write_str's "\r\n"), the bytes writeln! gave.
+#[test]
+fn println_is_one_out_of_line_call_with_writeln_s_bytes() {
+    let c = board_code("common/src/console.rs");
+    assert!(c.contains("macro_rules!println{($($arg:tt)*)=>{{$crate::console::print_line(format_args!($($arg)*));}};}"), "the macro");
+    assert!(c.contains("#[inline(never)]pubfnprint_line(args:core::fmt::Arguments){usecore::fmt::Writeas_;let_=Console.write_fmt(args);let_=Console.write_str(\"\\n\");}"), "the line: text, then the line end");
+}
