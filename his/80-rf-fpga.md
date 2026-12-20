@@ -26,9 +26,9 @@ The RF I/Q front end is an **FPGA reached over an 8-bit parallel bus on GPIOE**
 | Code | Function |
 | --- | --- |
 | 0x00 | loopback/test register: a written byte reads back |
-| 0x01 | 24-byte config frame: byte 0 status flags; three big-endian 32-bit NCO words at byte offsets 1, 5 and 19 (HIGH); bytes 9–18 other fields incl. per-rate calibration (meanings unknown); byte 23 most likely the rate index (MEDIUM). F4-Q2: the meaning of byte 0 and of bytes 9–18 and safe values for them are **not known**; the values the factory image writes are per-unit data and are not given here |
+| 0x01 | 24-byte config frame: byte 0 status flags; three big-endian 32-bit NCO words at byte offsets 1, 5 and 19 (HIGH); bytes 9–18 other fields incl. per-rate calibration (meanings unknown); byte 23 most likely the rate index (MEDIUM). Byte 0: bit 2 is most likely the FPGA's TX enable and bit 0 its RX enable (PROBABLE, **rests on disassembly** of factory firmware V1.0.1 and V2.0.1); bits 1 and 3–7: meaning not known. New firmware **MUST** keep bit 2 clear in every 0x01 write outside a key sequence that passed all A3 conditions; the safe-state rule of `85-rf-control.md` stays; bit 0's effect is a radio check. F4-Q2: the meaning of the other bits of byte 0 and of bytes 9–18 and safe values for them are **not known**; the values the factory image writes are per-unit data and are not given here |
 | 0x02 | status read (flag bits + three 16-bit values incl. ADC peak) |
-| 0x03 | TX I/Q write — two signed 24-bit values per sample |
+| 0x03 | TX I/Q write — two signed 24-bit values per sample, each sent most significant byte first (PROBABLE, **rests on disassembly** of factory firmware V1.0.1 and V2.0.1); I/Q order not known. TX sample pacing against DRDY: not known (F4-Q8, `90-needs-hardware.md`) |
 | 0x04 | RX I/Q read — two signed 24-bit values per sample, 8/4/2/1 per DRDY for rate index 0–3 |
 | 0x05/0x06, 0x09/0x0A | exist (two pulse commands); role unknown. **MUST NOT** be sent |
 | 0x08 | 3-byte FPGA version read |
@@ -135,7 +135,8 @@ given here (stock timing).
   measured. Bus contention is a hardware risk.
 - 0x01 frame: the meaning of bytes 9–18 and safe values for the per-rate
   calibration bytes among them are unknown; the meaning of the flag bits in
-  byte 0 is unknown; the position of the spectral-inversion flag in the frame
+  byte 0 is unknown apart from bits 2 and 0 (most likely TX and RX enable,
+  PROBABLE, see the table); the position of the spectral-inversion flag in the frame
   is unknown.
 - The three NCO words: offsets 1 and 5 each set a receive-path tuning frequency,
   independently of each other (MEDIUM: inferred from the values the factory
