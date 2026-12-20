@@ -74,3 +74,40 @@ Answer: **(c)**, no HIS change. The run stays RE-side evidence. Reasons:
    rate index on the radio (T-B6-28). The emulator run gives no evidence on it, as emu says.
 
 The run is well documented on the RE side (r18k.out, tools/r18k_rates.py) and in this review.
+
+## Addendum: image set 1594966a (byte 18 plan step 4)
+
+Requested by openg7250, 2026-12-20. Commit 1594966a, cleared in review 194, on fw/v2-m4. Its
+images write the rate index in byte 18 (since 3df66481, review 189) and pair with emu's model at
+e4c933ee above. One build.sh --repro run with the three emulator-only images, built on rgate.
+
+- Sums: in both the shared images folder and fw-m4's, repro SHA256SUMS 26 of 26 OK, and
+  emu-keys, emu-ddc0 and emu-keys-ddc0 EMU-SHA256SUMS 8 of 8 OK each. The sums files are
+  identical in both copies.
+- The 17 hashes openg7250 gave are all in the sums files, in build-1594966a-set.log and in
+  rgate-image-1594966a-set.raw.
+- Logs (the .raw and the build log):
+  - "no test text" x18;
+  - "out/ holds exactly what SHA256SUMS lists" x1;
+  - "is refused as a product image" x6;
+  - "marked a test image and refused for a first install" x3;
+  - 24 warning lines with 24 max_value lines, the known 12 warnings;
+  - check-ramfunc 24 lines, all "no branch out of RAM";
+  - the .raw: "rgate: ended DONE code 0" and ==COMMIT== 1594966a868a7024c100329389b8ab53bf73ee7b.
+- BUILD.txt (in each folder): revision 1594966a86 in all four.
+  - repro: build_prf3 none.
+  - emu-keys: emu_keys_build true, build_prf3 mode1.
+  - emu-ddc0: emu_ddc0_build true, build_prf3 none.
+  - emu-keys-ddc0: both emu markers, ddc0_keyed_max 48, build_prf3 mode1.
+
+  Each emulator folder says "never a release, never on a radio".
+- Only g7250-boot.elf is shared between the sets.
+- Flash slot A, from size.txt, the same as the request: 229700 (87.6 %), 237236 (90.5 %),
+  238612 (91.0 %), 246100 (93.9 %).
+- Note: axi RAM is at 94.0 to 94.1 % with WARN in all four. That is not a gate matter, but the
+  RAM margin is getting small.
+
+Verdict: CLEARED, no findings. The 1594966a set may be used with emu e4c933ee for emu's rerun and
+the count. The count should carry the next-count items: review 193 O1 (UPDATE_VERIFY time against
+697 ms) and review 194 O1 and O2 (T-A1-94's two reply-to-reset times against 100 ms, and the
+console ring's fill at the flush).
