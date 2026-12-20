@@ -180,6 +180,12 @@ pub const TX_ENABLE_BIT: u8 = 1 << 2;
 /// Whether a 0x01 frame may go on the bus (0146; B6.1): byte 0 bit 2 ([`TX_ENABLE_BIT`]) clear.
 /// The board asks it before each write; false: the frame is not written and the firmware enters
 /// the fault state with `INTERNAL_ERROR` (A3.5).
+///
+/// It refuses any frame with bit 2, the key frame included (gate review 189, O1). That is right
+/// while keyseq::FACTS gives no transmit-enable bit, so no key sequence asks for bit 2. If the HIS
+/// ever gives bit 2 to the key sequence, this must admit exactly that key frame, written by a key
+/// sequence that passed all A3 conditions (HIS 80's MUST), and still refuse bit 2 in every other
+/// frame.
 pub const fn frame_writable(f: &[u8; 24]) -> bool {
     f[0] & TX_ENABLE_BIT == 0
 }
