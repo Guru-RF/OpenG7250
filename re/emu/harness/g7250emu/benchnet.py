@@ -2265,7 +2265,8 @@ class FixtureServer:
             elif op == "cw.log":
                 cmd = "cwlog %s %d" % (action, int(args.get("from", 0)))
             else:
-                cmd = "keylog %s %d %d" % (action, int(args.get("from_key", 0)), int(args.get("from_hp", 0)))
+                cmd = "keylog %s %d %d %d" % (action, int(args.get("from_key", 0)), int(args.get("from_hp", 0)),
+                                              int(args.get("from_rf", 0)))
             r = agent.ask(cmd, timeout=30)
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}

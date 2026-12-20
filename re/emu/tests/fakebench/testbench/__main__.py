@@ -332,6 +332,10 @@ def run_test(tid, ep):
                 check("net.log stop", n2.get("ok"), str(n2)[:200]),
                 check("key.log start/stop, no key changes", k0.get("ok") and k1.get("ok") and (k1.get("value") or {}).get("count_key") == 0,
                       str(k1)[:200]),
+                # the rf list (2026-12-20): present and empty without a keyer, with its paging fields
+                check("key.log rf list empty without a keyer (count_rf 0, next_rf 0, rf [])",
+                      (k1.get("value") or {}).get("count_rf") == 0 and (k1.get("value") or {}).get("next_rf") == 0
+                      and (k1.get("value") or {}).get("rf") == [], str(k1)[:200]),
                 check("link event in the trace", bool(link) and link[-1].get("up") == 1, json.dumps(link[-1:]))]
     if tid == "T-EMU-18":
         # format v1.7: net.inject places datagrams at exact emulated offsets through the

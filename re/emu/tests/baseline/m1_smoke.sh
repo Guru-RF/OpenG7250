@@ -138,6 +138,8 @@ echo "[2zzc] duc.fifo: the FPGA model's DUC FIFO filled by TX I/Q writes, draine
 python3 tests/baseline/duc_fifo_check.py >/dev/null 2>&1 && ok duc_fifo || bad duc_fifo
 echo "[2zzd] the ADC conversion time from the image's ADC clock (clock model ADCSEL, PLL2, CKMODE, PRESC, the /2), sampling time and resolution (Renode)"
 python3 tests/baseline/adc_timing_check.py >/dev/null 2>&1 && ok adc_timing || bad adc_timing
+echo "[2zze] key.log's rf list: RF on at key and drive, RF off at the drive back to 0 or the key off or the DAC reset, from_rf paging, cleared at start (Renode)"
+python3 tests/baseline/key_rf_check.py >/dev/null 2>&1 && ok key_rf || bad key_rf
 echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"

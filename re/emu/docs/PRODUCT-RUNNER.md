@@ -308,14 +308,21 @@ or `power.cut` starts a new emulator):
   `peer` (ip:port as the radio sees it, the endpoint's host addresses), `len`,
   `head` (first 16 payload bytes, hex). Pages of at most 5000 entries
   (`from`, `next`, `count`); a cap of 100000 entries, beyond it `dropped`.
-- `key.log {action: start|read|stop, from_key?, from_hp?}`: `key` = chain A's
+- `key.log {action: start|read|stop, from_key?, from_hp?, from_rf?}`: `key` = chain A's
   latched frame has bit 7 set and its output enable PA10 is low (the bench's
   choice from HIS 85); every change with `tr` (the four T/R levels) and
   `bias_nonzero` (PA DAC channel 2, 7 or 8 written non-zero). While the log runs
   the port A write hook stays active, so PA10 changes are exact. `hp`: every
   datagram received on radio port 1027 with `seq` (payload bytes 0-3, big
-  endian), `b4`, `b5`. Pages and caps as net.log (`count_key`, `count_hp`,
-  `next_key`, `next_hp`, `dropped`).
+  endian), `b4`, `b5`. `rf` (2026-12-20, tb's T-A3-81, spec f4b990b6): every
+  change of RF on as rf.log's `rf` (key 1 AND PA DAC channel 1, the drive, above
+  0), `{t_us, on}`, so `on` 0 at the drive's latch to 0 (the image's RF off,
+  30 to 32 ms before the key bit clears in the 3683aa56 runs), at the key off or
+  at the DAC reset; checked at every chain A latch edge, port A write and PA DAC
+  latch or reset (the plant reports these whether or not a trace runs). Pages and
+  caps as net.log (`count_key`, `count_hp`, `count_rf`, `next_key`, `next_hp`,
+  `next_rf`, `dropped`; `rf` shares key's cap). tests/baseline/key_rf_check.py
+  (m1_smoke [2zze]); runner self-check T-EMU-17 (empty on net_test).
 - Trace event `{"kind": "link", "up", "speed", "t_us"}`: the CH394's link at
   power-on (at the boot event) and every change (link.set, a reset of the chip by
   RST#). A trace start replays the last one after the boot phase. The model does

@@ -379,9 +379,33 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
 
+        // key.log's rf list (2026-12-20, the coordinator for tb's T-A3-81 and spec f4b990b6, tb's option 1): every change of
+        // the image's RF state as the model sees it, {t_us, on}: on 1 when key.log's key is 1 and the drive output (PA DAC
+        // channel 1) is above 0, on 0 at the first of the drive back to 0 (the image's RF off) or the key back to 0; the
+        // same RF state as rf.log's rf. Checked at each chain A latch edge, port A write and PA DAC latch or reset while
+        // key.log runs; start takes the present state as the base (no entry for it). Shares key.log's cap and dropped.
+        private readonly List<string> keyRf = new List<string>();
+        private int keyRfState = -1;
+
+        private void KeyRfCheck()
+        {
+            if(!keyLogOn) return;
+            bool drive = DriveNonzero();
+            lock(sync)
+            {
+                if(!keyLogOn) return;
+                int rf = (KeyNow() == 1 && drive) ? 1 : 0;
+                if(rf == keyRfState) return;
+                keyRfState = rf;
+                if(keyRf.Count >= KeyCap) { keyLogDropped++; return; }
+                keyRf.Add("{\"t_us\": " + NowUs() + ", \"on\": " + rf + "}");
+            }
+        }
+
         // CPU thread: after a chain A latch edge or a port A write
         private void KeyCheck()
         {
+            KeyRfCheck();
             int k;
             lock(sync) k = KeyNow();
             if(k == lastKey) return;
@@ -733,24 +757,34 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
 
+        // for the self-check (key_rf_check.py), which runs no boot: the key.log command from the monitor
+        public string KeyLog(string action, int fromKey, int fromHp, int fromRf)
+        {
+            return KeyLogCommand(new[] { "keylog", action, fromKey.ToString(CultureInfo.InvariantCulture),
+                                         fromHp.ToString(CultureInfo.InvariantCulture), fromRf.ToString(CultureInfo.InvariantCulture) });
+        }
+
         private string KeyLogCommand(string[] w)
         {
             var ch = Ch394();
             string act = w.Length > 1 ? w[1] : "";
             int fk = w.Length > 2 ? int.Parse(w[2], CultureInfo.InvariantCulture) : 0;
             int fh = w.Length > 3 ? int.Parse(w[3], CultureInfo.InvariantCulture) : 0;
+            int fr = w.Length > 4 ? int.Parse(w[4], CultureInfo.InvariantCulture) : 0;
             if(act == "start")
             {
                 // port A shadow from the bus first (outside the lock), then exact hooks on port A
                 ulong b = 0x58020000UL;
                 var v = new uint[] { machine.SystemBus.ReadDoubleWord(b), machine.SystemBus.ReadDoubleWord(b + 4),
                                      machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
+                bool drive = DriveNonzero();
                 Call(ch, "HpLogStart");
                 lock(sync)
                 {
                     shadow[0] = v;
-                    keyLog.Clear(); keyLogDropped = 0;
+                    keyLog.Clear(); keyLogDropped = 0; keyRf.Clear();
                     lastKey = KeyNow();
+                    keyRfState = (lastKey == 1 && drive) ? 1 : 0;
                     keyLogOn = true;
                     return "ok {\"t_us\": " + NowUs() + "}";
                 }
@@ -766,10 +800,14 @@ namespace Antmicro.Renode.Peripherals.SPI
                 string hpList = hp.Substring(hp.IndexOf("\"hp\": [") + 6);
                 hpList = hpList.Substring(0, hpList.Length - 1);
                 string hpCount = Field(hp, "count"), hpDropped = Field(hp, "dropped"), hpNext = Field(hp, "next");
+                fr = Math.Max(0, Math.Min(fr, keyRf.Count));
+                int tr = Math.Min(keyRf.Count, fr + 5000);
                 return "ok {\"t_us\": " + NowUs() + ", \"count_key\": " + keyLog.Count + ", \"count_hp\": " + hpCount
+                    + ", \"count_rf\": " + keyRf.Count
                     + ", \"dropped\": " + (keyLogDropped + int.Parse(hpDropped, CultureInfo.InvariantCulture))
-                    + ", \"next_key\": " + to + ", \"next_hp\": " + hpNext
-                    + ", \"key\": [" + string.Join(", ", keyLog.GetRange(fk, to - fk)) + "], \"hp\": " + hpList + "}";
+                    + ", \"next_key\": " + to + ", \"next_hp\": " + hpNext + ", \"next_rf\": " + tr
+                    + ", \"key\": [" + string.Join(", ", keyLog.GetRange(fk, to - fk)) + "], \"hp\": " + hpList
+                    + ", \"rf\": [" + string.Join(", ", keyRf.GetRange(fr, tr - fr)) + "]}";
             }
         }
 
@@ -1212,6 +1250,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 if(tracing) Send("ev {\"seq\": " + (seq++) + ", " + b + "}");
             }
             if(rfLogOn && body.Contains("\"pa_dac")) RfCheck();     // a PA DAC latch or reset (rf.log)
+            if(keyLogOn && body.Contains("\"pa_dac")) KeyRfCheck(); // the same for key.log's rf list
         }
 
         // ---- pins ----

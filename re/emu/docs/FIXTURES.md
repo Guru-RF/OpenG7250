@@ -268,12 +268,19 @@ answers "fixture not offered: <name>".
 
 ## `key.log`
 
-- Arguments: `action` "start", "read" or "stop"; `from_key`, `from_hp` (integers, default 0).
-- Answer: the emulator's page: key changes (with the four T/R levels and whether a bias channel is non-zero) and
-  `hp` datagrams (`seq`, `b4`, `b5`), with `count_key`, `count_hp`, `next_key`, `next_hp`, `dropped`.
+- Arguments: `action` "start", "read" or "stop"; `from_key`, `from_hp`, `from_rf` (integers, default 0).
+- Answer: the emulator's page: key changes (with the four T/R levels and whether a bias channel is non-zero),
+  `hp` datagrams (`seq`, `b4`, `b5`) and `rf` changes (`t_us`, `on`), with `count_key`, `count_hp`, `count_rf`,
+  `next_key`, `next_hp`, `next_rf`, `dropped`.
+- `rf` (2026-12-20, the coordinator for tb's T-A3-81 and spec f4b990b6): the image's RF on and off as the emulator
+  sees them, the same RF state as rf.log's `rf`: `on` 1 when the key is 1 and the drive output is above 0; `on` 0 at
+  the first of the drive back to 0 (the image's RF off), the key back to 0, or the drive's reset. Checked at each key
+  latch, each write of the key's enable port and each drive or bias word latched or reset while the log runs. Start
+  takes the present state as the base and writes no entry for it. An image that never keys leaves the list empty.
 - Refusals: "action must be start|read|stop"; "emulator not ready".
-- Limits: Limit: "key" is the bench's choice from the HIS (chain A's key bit with its output enabled); a power cycle
-  ends the log.
+- Limits: Limit: "key" is the bench's choice from the HIS (chain A's key bit with its output enabled); `rf` is the
+  emulator's model of RF from the drive word, not a measured RF output; `rf` shares the cap (100000) and `dropped`
+  with `key`; a power cycle ends the log.
 
 ## `cw.log`
 
