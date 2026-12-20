@@ -9,12 +9,14 @@
   note, and what transmit needs besides the stored set, on fw's release-notes check against the
   release build of fw/v2-m1 37c15733, and for the host-visible editorial changes of 2026-12-11 and
   2026-12-12; updated 2026-12-16 for 0139–0144 and the host-visible editorial changes after 0142;
-  updated 2026-12-19 for 0145).
+  updated 2026-12-19 for 0145; updated 2026-12-20 for the firmware at fw/v2-m1 3683aa56, cleared by
+  the gate up to review 182: section 4.4).
 - Sources: the spec at spec/draft 96e2fd4a (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
-  the spec cites it. Facts come from the spec and the project's status only.
+  the spec cites it; for section 4.4 the firmware's `CHANGELOG.md`, history and
+  `docs/ddc0-bring-up.md` on fw/v2-m1 3683aa56. Facts come from the spec and the project's status only.
 
 ## 1. What r1.0 is
 
@@ -73,7 +75,7 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   (0017).
 - No standalone operation of the controller while level 1 runs (A3.7).
 - No return to stock over the network: the streaming installer of A1.8a item 3 is not in r1.0
-  (0114 (b)); see 4.4.
+  (0114 (b)); see 5.4.
 - Package signatures: the signature field of the update header is reserved and empty (A1.8).
 - No confidentiality on the management channel (A1.10).
 
@@ -156,9 +158,10 @@ decided, before the first key (0093).
   possible and is not an error.
 - While keyed beside a DUC I&Q stream, DDC0 pauses at every rate until record `ddc0_keyed_max`
   is set: 0 in every build until an emulator run shows DDC0 at 48 ksps beside a keyed DUC stream
-  without loss, and the DUC without underflow, then 48 (B4.8, B10.7; 0142, 0145). On the emulator
-  the image does not yet keep up with a keyed DUC stream at 192 ksps (about 1.74 ms per packet
-  against 1.25 ms; 0145), so DDC0 does not run keyed there yet.
+  without loss, and the DUC without underflow, then 48 (B4.8, B10.7; 0142, 0145). 0145's slot is
+  built (section 4.4), but the firmware's own model shows DDC0 at 48 ksps keyed beside a DUC
+  stream at 192 ksps not yet keeping up at its target costs (T-B10-58's second half), so the run
+  that sets 48 has not passed; it waits on lower per-packet costs or a faster core clock.
 
 ### 4.2 What the tests have not shown
 
@@ -284,6 +287,41 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   between versions; rely only on Table M-6's names.
 - The differences from standard P2 are listed in Annex X1.
 
+### 4.4 The firmware at fw/v2-m1 3683aa56
+
+What changed in the image up to 3683aa56 (2026-12-20; gate review 182, cited by its id), as the
+firmware's `CHANGELOG.md` and commits record it. None of it changes what a host sees against the
+spec, so there is no host note; where a build behaved outside the spec before, it now follows it.
+
+- **Safety timing under load (A3.10).** On the emulator keying build, keyed beside a DUC stream at
+  192 ksps, passes of 48 to 62 ms let the keyed timeout (B10.5) and the reactions of Table A3-2
+  come up to about 60 ms late; no release keys, so only that build was affected. Now the safety
+  tick runs from any check of port 1027 once 2 ms have passed since it last ran (6e2488be,
+  60ba7743), and the limits take a fresh sensor reading at every tick (60ba7743; before, a reading
+  was converted only every 10 ms). The firmware's model puts the chain from a threshold crossing to
+  the action at about 7.5 ms at most with the emulator's step times, which are lower bounds for the
+  radio. T-A3-81 checks it on the emulator; on the radio, T-A3-81 on the radio day is the check.
+- **The 1029 read, keyed beside a DUC stream.** Each DUC I&Q datagram's data is read into memory
+  by DMA while the processor handles the datagram before it (e69e873d; gate reviews 172 and 174).
+  The network chip's receive pointer is then released up to about 0.2 ms later than with a plain
+  read, a time for which neither HIS 40 nor the CH394 datasheet gives a bound. The build feature
+  `duc-read-blocking` switches back to the plain read. The radio check is
+  `docs/ddc0-bring-up.md` section 8 on fw/v2-m1: keyed at 192 ksps for at least a minute, with
+  and without the switch back, every datagram's samples intact and no more underflow than without.
+  It is the checklist's one keyed check and runs only with its own preconditions: ON8ST's go for
+  that session, a dummy load rated for full power (or the HackRF behind the rated 60 dB
+  attenuator), low drive and a low-level signal, the limits of Table A3-2 in force, and a keyed
+  image only, never an emulator image. If the data is not intact, release images take the switch
+  back.
+- **0145's slot** for DDC0 keyed beside a DUC stream is built (6dd44fe2), with `ddc0_keyed_max` 0
+  in every build but the emulator keying and DDC0 build (section 4.1).
+- **The High Priority status packet, unkeyed,** goes from every check of port 1027 once due
+  (d65ef6df), so its gaps stay within B9.4's 55 ms also around a long DDC0 catch-up pass after an
+  unkey (71 to 77 ms were seen on the emulator before).
+- **SHA-256** (management authentication, the stored configuration's id, the update's image check)
+  is built in a compact form to save flash (8d74f1fb): the same digests, checked against the
+  FIPS 180-2 test vectors; the update's image check takes longer.
+
 ## 5. Install and restore
 
 ### 5.1 First install (stock to r1.0)
@@ -346,4 +384,7 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
 - Drill F1 before the first flash; P-SYS-1 before the first key (0093); the measurement days
   (section 3).
 - The licence statements (PLAN 41), for the owner's decision (Guru-RF).
+- The radio checks of section 4.4: T-A3-81 on the radio day, and the overlapped DUC I&Q read
+  (`docs/ddc0-bring-up.md` section 8 on the firmware branch), which decides whether release images
+  keep it or take `duc-read-blocking`.
 - The go for the PR to `main` (ON8ST).
