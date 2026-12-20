@@ -5,7 +5,8 @@ item: how to measure it, the value expected, and what the result decides in the 
 Bench-interface terms: management requests (`GET_STATS`, `SET_CALIBRATION`, `IDENTIFY`), the
 console, P2 packets. Pins are named only as HIS 80 names them.
 
-TX stays off throughout. Nothing here keys the radio.
+TX stays off throughout sections 0 to 7 and 9: none of them keys the radio. Section 8 is the one
+keyed check and has its own preconditions; skip it unless every one of them holds.
 
 The emulator results these are compared with are fw/v2-m4 4ad95e47. On the emulator, DDC0 at 48 and
 192 kS/s is clean within a handful of packets in 15 s; see section 6 for the one residual.
@@ -149,14 +150,29 @@ past the ring at 192 kS/s and above.
 
 ## 8. The overlapped DUC I&Q read (item 3; gate review 172)
 
+**This section keys the radio.** Run it only when all of these hold, and stop at once (release
+PTT, end the session) if any stops holding:
+
+1. **ON8ST's go for keying on the radio**, for this session, given before the first key.
+2. **The RF output into a dummy load** rated for the radio's full power, or into the HackRF only
+   behind the rated 60 dB attenuator. Never an antenna, never the HackRF without the attenuator.
+3. **Low drive:** the lowest drive the host can set, and the host's DUC I&Q at a low level, so that
+   the output stays well under the dummy load's (or the attenuator's) rating.
+4. **The limits in force:** a calibration set with the TX limits of Table A3-2 (`tx` bit 4), the
+   keyed timeout at its default or shorter; the SWR and forward power limits not disabled.
+5. **The keyed image only:** a build that keys on the radio (a release, or the measurement build of
+   `docs/radio-day-build.md`), with or without the `duc-read-blocking` feature; never an
+   emulator image (`emu-keys`, `emu-ddc0`, `emu-keys-ddc0`) on the radio.
+
 Keyed beside a DUC stream, `net.rs` reads each 1029 datagram's data by BDMA while the CPU handles
 the datagram before (`DUC_READ_OVERLAP`; `ch394` `udp_recv_start` and `RecvPending::finish`). The
 bus transcript is a plain read's, but RX_RD and RECV come later after the data: up to the
 handling's time, about 0.2 ms more. HIS 40 and the CH394 datasheet give no bound on that time and
 do not say it matters (the receive flow is host-paced): MEDIUM, an absent bound.
 
-- **Measure on the radio:** keyed with the owner's DUC I&Q at 192 kS/s (SSB, a known test signal
-  from the host, for example a two-tone with a counter in its samples), for at least a minute:
+- **Measure on the radio** (the preconditions above holding): keyed with the owner's DUC I&Q at
+  192 kS/s (SSB, a known test signal from the host at low level, for example a two-tone with a
+  counter in its samples), for at least a minute:
   `gap_1029`, DUC0 underflow in the status packet, `duc_iq_ignored`, and the RF output (or the DUC
   loopback, if one exists then) against the samples sent. The same with the switch-back image,
   `out/test/g7250-duc-blocking.elf` (build feature `duc-read-blocking`, from `build.sh`).
