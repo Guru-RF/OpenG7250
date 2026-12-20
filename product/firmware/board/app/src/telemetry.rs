@@ -270,6 +270,11 @@ pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
 static PUB_REGS: ThreadMutex<Option<PubRegs>> = ThreadMutex::new(core::cell::RefCell::new(None));
 /// [`PUB_REGS`]'s entry: the published reading, the band, the calibration's generation, the registers.
 type PubRegs = (Option<Raw>, Option<usize>, u32, g7250_radio::telemetry::Registers);
+/// The laws in force (telemetry::sensor_cal_in_force) for the calibration's generation and the
+/// band, while they do not follow the reading (telemetry::sensor_cal_follows_reading; item D).
+static LAWS: ThreadMutex<Option<Laws>> = ThreadMutex::new(core::cell::RefCell::new(None));
+/// [`LAWS`]'s entry: the calibration's generation, the band, the laws.
+type Laws = (u32, Option<usize>, g7250_radio::telemetry::SensorCal);
 /// Bumped at every write of CAL or P6, so a cached register set is never from another calibration.
 static CAL_GEN: ThreadMutex<u32> = ThreadMutex::new(core::cell::RefCell::new(0));
 
@@ -328,16 +333,43 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
     // interrupts on: the DRDY interrupt must never wait for this conversion. The registers from
     // the published reading: the new one's when they are the same reading, else the cached ones
     // when the published reading, the band and the calibration are unchanged (item 2 E).
+    // The laws in force are kept, by reference, while the calibration and the band are unchanged
+    // and they do not follow the reading (item D: each PSen1::sensor_cal built and copied a
+    // 264-byte SensorCal twice, about 21 us at every tick on the emulator).
     let (mut s, regs) = CAL.lock(|c| {
         P6.lock(|p6| {
             let (c, p6) = (c.borrow(), p6.borrow());
-            let (s, regs) = g7250_radio::telemetry::limits_input(raw.as_ref(), c.as_ref(), p6.as_ref(), band, now);
-            let regs = match cached {
-                _ if published == raw => regs,
-                Some(r) => r,
-                None => g7250_radio::telemetry::limits_input(published.as_ref(), c.as_ref(), p6.as_ref(), band, now).1,
-            };
-            (s, regs)
+            LAWS.lock(|l| {
+                use g7250_radio::telemetry::{limits_input_cal, sensor_cal_follows_reading, sensor_cal_in_force};
+                let mut l = l.borrow_mut();
+                let follows = sensor_cal_follows_reading(c.as_ref(), band);
+                let own;
+                let laws = if follows {
+                    own = sensor_cal_in_force(c.as_ref(), p6.as_ref(), band, raw.as_ref());
+                    &own
+                } else {
+                    if !l.as_ref().is_some_and(|(g, b, _)| *g == generation && *b == band) {
+                        *l = Some((generation, band, sensor_cal_in_force(c.as_ref(), p6.as_ref(), band, None)));
+                    }
+                    &l.as_ref().expect("set just above").2
+                };
+                let (s, regs) = limits_input_cal(raw.as_ref(), laws, now);
+                let regs = match cached {
+                    _ if published == raw => regs,
+                    Some(r) => r,
+                    None => {
+                        let pub_own;
+                        let pub_laws = if follows {
+                            pub_own = sensor_cal_in_force(c.as_ref(), p6.as_ref(), band, published.as_ref());
+                            &pub_own
+                        } else {
+                            laws
+                        };
+                        limits_input_cal(published.as_ref(), pub_laws, now).1
+                    }
+                };
+                (s, regs)
+            })
         })
     });
     PUB_REGS.lock(|r| *r.borrow_mut() = Some((published, band, generation, regs)));

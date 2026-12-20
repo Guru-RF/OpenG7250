@@ -534,7 +534,12 @@ impl Registers {
     /// `TLM_SWR` needs both powers and forward power above `P_min`, as the safety core uses it.
     pub fn from_reading(raw: Option<&Raw>, cal: Option<&SensorCal>) -> Self {
         let (Some(raw), Some(cal)) = (raw, cal) else { return Registers::default() };
-        let v = cal.values(raw);
+        Self::from_values(&cal.values(raw), cal.p_min_mw)
+    }
+
+    /// [`Registers::from_reading`] from a reading's values already computed (`cal.values(raw)`)
+    /// and the calibration's P_min (item D: limits_input converts each reading once).
+    pub fn from_values(v: &Values, p_min_mw: Option<u32>) -> Self {
         let mut r = Registers::default();
         if let Some(t) = v.pa_temp_mc {
             r.pa_temp = t;
@@ -553,7 +558,7 @@ impl Registers {
         if v.rev_mw.is_some() {
             r.sensor_valid |= valid::REV_POWER;
         }
-        if let (Some(f), Some(rv), Some(p_min)) = (v.fwd_mw, v.rev_mw, cal.p_min_mw)
+        if let (Some(f), Some(rv), Some(p_min)) = (v.fwd_mw, v.rev_mw, p_min_mw)
             && f > p_min {
                 r.swr = swr_x1000(f, rv);
             }
@@ -655,11 +660,30 @@ impl TlmClock {
 /// or no law a value is `None` (not judged as a value; the plausibility row judges a missing
 /// sensor). The board's sensor step is this and the key path (PLAN 34: host-testable).
 pub fn limits_input(raw: Option<&Raw>, p_sen_1: Option<&crate::calset::PSen1>, p_sen_6: Option<&PSen6>, band: Option<usize>, now_ms: u64) -> (g7250_safety::limits::Sample, Registers) {
-    // P-SEN-6: the stored set's held one (calset::p_sen_6_of_set); this build's own only if it
-    // has one (none: Table P-1 names no build value).
-    let cal = crate::calset::sensor_cal_for(p_sen_1, band, raw).with_p_sen_6(p_sen_6.or(P_SEN_6.as_ref()));
+    limits_input_cal(raw, &sensor_cal_in_force(p_sen_1, p_sen_6, band, raw), now_ms)
+}
+
+/// The laws in force for a reading: P-SEN-1's for the band (calset::sensor_cal_for), with P-SEN-6:
+/// the stored set's held one (calset::p_sen_6_of_set), this build's own only if it has one (none:
+/// Table P-1 names no build value).
+#[inline(never)]
+pub fn sensor_cal_in_force(p_sen_1: Option<&crate::calset::PSen1>, p_sen_6: Option<&PSen6>, band: Option<usize>, raw: Option<&Raw>) -> SensorCal {
+    crate::calset::sensor_cal_for(p_sen_1, band, raw).with_p_sen_6(p_sen_6.or(P_SEN_6.as_ref()))
+}
+
+/// Whether [`sensor_cal_in_force`] depends on the reading: only with several P-SEN-1 sets and no
+/// band among them, where the highest law per word is taken (calset::sensor_cal_for). Otherwise
+/// the board keeps the laws from one reading to the next (item D).
+pub fn sensor_cal_follows_reading(p_sen_1: Option<&crate::calset::PSen1>, band: Option<usize>) -> bool {
+    p_sen_1.is_some_and(|p| p.set_count != 1 && band.is_none_or(|b| b >= p.set_count))
+}
+
+/// [`limits_input`] with the laws in force given ([`sensor_cal_in_force`]): each reading converted
+/// once, for the sample and the registers both.
+#[inline(never)]
+pub fn limits_input_cal(raw: Option<&Raw>, cal: &SensorCal, now_ms: u64) -> (g7250_safety::limits::Sample, Registers) {
     let v = raw.map(|r| cal.values(r)).unwrap_or_default();
-    let regs = Registers::from_reading(raw, Some(&cal));
+    let regs = if raw.is_some() { Registers::from_values(&v, cal.p_min_mw) } else { Registers::default() };
     // The raw words too: the plausibility row judges them, not the converted values (0137).
     let raw_words = raw.map(|r| [r.fwd, r.rev, r.pa_temp, r.supply, r.pa_current]);
     let s = g7250_safety::limits::Sample { now_ms, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, raw: raw_words, ..Default::default() };

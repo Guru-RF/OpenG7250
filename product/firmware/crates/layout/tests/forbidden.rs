@@ -2948,7 +2948,7 @@ fn the_limits_take_a_new_reading_at_every_tick_and_the_registers_the_published_o
     let tel = board_code("app/src/telemetry.rs");
     let step = fn_body(&tel, "pubfnlimits_step(");
     assert!(step.contains("letraw=fresh();") && step.contains("letpublished=latest();"), "limits_step's readings");
-    assert!(step.contains("limits_input(raw.as_ref(),") && step.contains("limits_input(published.as_ref(),"), "the sample from the new reading, the registers from the published one");
+    assert!(step.contains("limits_input_cal(raw.as_ref(),laws,now)") && step.contains("limits_input_cal(published.as_ref(),"), "the sample from the new reading, the registers from the published one");
     let fresh = fn_body(&tel, "pubfnfresh()->Option<Raw>{");
     assert!(fresh.contains("letraw=convert_all()?;"), "fresh converts at every call");
     assert!(fresh.contains(">=pending::SENSOR_READ_MS{publish(raw,now);}"), "fresh publishes at the published cadence only");
@@ -3079,7 +3079,11 @@ fn the_published_registers_cache_is_keyed_on_the_reading_the_band_and_the_calibr
     assert_eq!(tel.matches("P6.lock(|c|*c.borrow_mut()=p)").count(), 1, "one writer of P6");
     let step = fn_body(&tel, "pubfnlimits_step(");
     assert!(step.contains("filter(|&(p,b,g,_)|p==published&&b==band&&g==generation)"), "the key");
-    assert!(step.contains("letregs=matchcached{_ifpublished==raw=>regs,Some(r)=>r,None=>g7250_radio::telemetry::limits_input(published.as_ref(),"), "the order");
+    assert!(step.contains("letregs=matchcached{_ifpublished==raw=>regs,Some(r)=>r,None=>{letpub_own;letpub_laws=iffollows{pub_own=sensor_cal_in_force(c.as_ref(),p6.as_ref(),band,published.as_ref());&pub_own}else{laws};limits_input_cal(published.as_ref(),pub_laws,now).1}};"), "the order");
+    // Item D: the laws kept by generation and band only where they do not follow the reading.
+    assert!(step.contains("letfollows=sensor_cal_follows_reading(c.as_ref(),band);"));
+    assert!(step.contains("if!l.as_ref().is_some_and(|(g,b,_)|*g==generation&&*b==band){*l=Some((generation,band,sensor_cal_in_force(c.as_ref(),p6.as_ref(),band,None)));}"), "rebuilt on a new generation or band");
+    assert!(step.contains("letlaws=iffollows{own=sensor_cal_in_force(c.as_ref(),p6.as_ref(),band,raw.as_ref());&own}"), "the reading's own laws where they follow it");
     assert!(step.contains("PUB_REGS.lock(|r|*r.borrow_mut()=Some((published,band,generation,regs)));"), "stored with its key");
 }
 

@@ -1234,6 +1234,57 @@ mod tests {
         v
     }
 
+    /// Item D: limits_input as the board now runs it (the laws in force, kept between readings
+    /// unless they follow the reading, then each reading converted once) gives what the old path
+    /// gave (the laws for each reading, the registers converted again): random readings, one and
+    /// several sets, every band and none, with and without P-SEN-6's laws.
+    #[test]
+    fn the_laws_kept_between_readings_and_one_conversion_give_the_old_limits_input_item_d() {
+        use crate::telemetry::{Raw, Registers, limits_input_cal, sensor_cal_follows_reading, sensor_cal_in_force};
+        let one = PSen1::decode(&p_sen_1_value()).unwrap();
+        let mut several = one;
+        several.set_count = 4;
+        for (k, set) in several.sets.iter_mut().enumerate().take(4) {
+            for (j, c) in set.iter_mut().enumerate() {
+                *c = c.wrapping_mul(k as u32 + 1).wrapping_add(j as u32 * 1000);
+            }
+        }
+        // The old path, as limits_input was before item D.
+        let old = |raw: Option<&Raw>, p: Option<&PSen1>, band: Option<usize>, now: u64| {
+            let cal = sensor_cal_for(p, band, raw).with_p_sen_6(None.or(crate::telemetry::P_SEN_6.as_ref()));
+            let v = raw.map(|r| cal.values(r)).unwrap_or_default();
+            let regs = Registers::from_reading(raw, Some(&cal));
+            (v, regs, now)
+        };
+        let mut x: u32 = 0x1234_5678;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for p in [None, Some(&one), Some(&several)] {
+            for band in [None, Some(0), Some(2), Some(3), Some(9)] {
+                let follows = sensor_cal_follows_reading(p, band);
+                let kept = sensor_cal_in_force(p, None, band, None);
+                for i in 0..200u64 {
+                    let mut w = || (rnd() % 4096) as u16;
+                    let raw = (i % 9 != 0).then(|| Raw { fwd: w(), rev: w(), pa_current: w(), pa_temp: w(), supply: w() });
+                    let cal = if follows { sensor_cal_in_force(p, None, band, raw.as_ref()) } else { kept };
+                    if !follows {
+                        assert_eq!(cal, sensor_cal_in_force(p, None, band, raw.as_ref()), "the laws do not follow the reading here");
+                    }
+                    let (s, regs) = limits_input_cal(raw.as_ref(), &cal, i);
+                    let (v, want, _) = old(raw.as_ref(), p, band, i);
+                    assert_eq!(regs, want, "registers, band {band:?}");
+                    assert_eq!((s.fwd_mw, s.rev_mw, s.pa_temp_mc, s.supply_mv, s.current_ma), (v.fwd_mw, v.rev_mw, v.pa_temp_mc, v.supply_mv, v.pa_current_ma));
+                    assert_eq!(s.now_ms, i);
+                }
+            }
+        }
+        assert!(!sensor_cal_follows_reading(Some(&one), None) && sensor_cal_follows_reading(Some(&several), None) && !sensor_cal_follows_reading(Some(&several), Some(3)) && sensor_cal_follows_reading(Some(&several), Some(4)));
+    }
+
     /// Item 2 E: the board caches the published reading's registers between new readings, keyed
     /// on the reading, the band and the calibration in force (telemetry.rs limits_step); so
     /// limits_input's registers depend on nothing else, not on the time. With a decoded P-SEN-1,
