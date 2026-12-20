@@ -172,7 +172,7 @@ fn tb_set() -> std::vec::Vec<u8> {
 
 /// The DUC0 phase word of `hz` (B3.8), rounded up so that `phase_to_hz` gives `hz` back.
 fn phase(hz: u64) -> u32 {
-    (((hz << 32) + DSP_CLOCK_HZ - 1) / DSP_CLOCK_HZ) as u32
+    (hz << 32).div_ceil(DSP_CLOCK_HZ) as u32
 }
 
 /// tb's set in force, the relays from it, the key path open for 14.2 MHz, armed: as the emu-keys
