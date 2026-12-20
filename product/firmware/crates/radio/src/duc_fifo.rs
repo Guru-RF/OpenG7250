@@ -28,6 +28,14 @@ pub const PACKET_LEN: usize = 4 + PAYLOAD;
 pub const PACKET_SAMPLES: u64 = 240;
 /// 192 ksps (B10.7).
 pub const SAMPLES_PER_MS: u64 = 192;
+
+/// A sample count as whole milliseconds and the samples into the last one, `(n / 192, n % 192)`
+/// with 32-bit divides (item B; crate::udiv): the same values.
+#[inline]
+fn per_ms(n: u64) -> (u64, u64) {
+    let (q, r) = crate::udiv::div_rem(n, SAMPLES_PER_MS as u32);
+    (q, r as u64)
+}
 /// Unkeyed depth: 4800 samples, 20 packets (B10.7).
 pub const UNKEYED_PACKETS: usize = 20;
 /// Unkeyed age limit (B10.7).
@@ -235,7 +243,7 @@ impl<const N: usize> DucFifo<N> {
             // sum is exact (fw-m2's N1 on 7b9e02ac).
             debug_assert!(lo.is_multiple_of(crate::fwd_window::SEGMENT) && hi.is_multiple_of(crate::fwd_window::SEGMENT), "{lo}..{hi}");
             if let (_, _, Some(i)) = power.range(lo, hi) {
-                self.last_nonzero_ms = Some(start + (taken + (i - lo) as u64) / SAMPLES_PER_MS);
+                self.last_nonzero_ms = Some(start + per_ms(taken + (i - lo) as u64).0);
             }
             if let Some(w) = win.as_mut() {
                 // One millisecond's run at a time: whole 48-sample segments, so its sum is exact
@@ -243,9 +251,10 @@ impl<const N: usize> DucFifo<N> {
                 let mut k = 0u64;
                 while k < n {
                     let idx = taken + k;
-                    let run = (SAMPLES_PER_MS - idx % SAMPLES_PER_MS).min(n - k);
+                    let (idx_ms, idx_in) = per_ms(idx);
+                    let run = (SAMPLES_PER_MS - idx_in).min(n - k);
                     let (max, sum, _) = power.range(lo + k as usize, lo + (k + run) as usize);
-                    w.run(start + idx / SAMPLES_PER_MS, max, sum, run as u32);
+                    w.run(start + idx_ms, max, sum, run as u32);
                     k += run;
                 }
             }
@@ -259,14 +268,15 @@ impl<const N: usize> DucFifo<N> {
         if let Some(w) = win.as_mut() {
             let mut k = taken;
             while k < want {
-                let end = ((k / SAMPLES_PER_MS + 1) * SAMPLES_PER_MS).min(want);
-                w.zeros(start + k / SAMPLES_PER_MS, (end - k) as u32);
+                let k_ms = per_ms(k).0;
+                let end = ((k_ms + 1) * SAMPLES_PER_MS).min(want);
+                w.zeros(start + k_ms, (end - k) as u32);
                 k = end;
             }
         }
         if taken < want && self.underflow_since.is_none() {
             // It ran empty inside this period, at the moment its last sample went out.
-            let ran_out = now.saturating_sub((want - taken) / SAMPLES_PER_MS);
+            let ran_out = now.saturating_sub(per_ms(want - taken).0);
             self.underflow_since = Some(ran_out);
         }
         taken

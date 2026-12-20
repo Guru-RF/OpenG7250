@@ -30,3 +30,4 @@ pub mod stream;
 pub mod telemetry;
 pub mod unasked;
 pub mod wideband;
+pub mod udiv;

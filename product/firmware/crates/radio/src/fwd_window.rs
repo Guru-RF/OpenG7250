@@ -242,7 +242,7 @@ impl FwdWindows {
     /// writers share it (flash).
     #[inline(never)]
     fn slot(&mut self, ms: u64) -> usize {
-        let i = (ms % BINS as u64) as usize;
+        let i = crate::udiv::div_rem(ms, BINS as u32).1 as usize;
         if self.bins[i].ms != ms {
             self.bins[i] = Bin { ms, ..Bin::default() };
         }
@@ -255,8 +255,10 @@ impl FwdWindows {
     fn grown(&mut self, ms: u64, i: usize, old: &Bin) {
         let new = self.bins[i];
         self.newest = self.newest.max(ms);
-        let start = ms - ms % BLOCK_MS;
-        let blk = &mut self.blocks[((ms / BLOCK_MS) % BLOCKS as u64) as usize];
+        // The block and its slot with 32-bit divides (item B; udiv), the same values as u64 / and %.
+        let (block_no, off) = crate::udiv::div_rem(ms, BLOCK_MS as u32);
+        let start = ms - off as u64;
+        let blk = &mut self.blocks[crate::udiv::div_rem(block_no, BLOCKS as u32).1 as usize];
         if !blk.used || blk.start != start {
             // A block's slot taken by a new block: the bins of the old one in it are stale (the
             // walk skips them too) and come back fresh when written.
@@ -351,17 +353,32 @@ impl FwdWindows {
         // (at most 2 * BLOCK_MS - 2 of them): the walk of every bin in the window, regrouped.
         let mut a = Acc::default();
         let mut ms = first;
+        // The bin's slot, the offset in its block and the block's slot, divided once and then
+        // stepped with `ms` (item B: a u64 / or % is the 64-bit division routine on the target).
+        let (block_no, off) = crate::udiv::div_rem(first, BLOCK_MS as u32);
+        let (mut i, mut off) = (crate::udiv::div_rem(first, BINS as u32).1 as usize, off as u64);
+        let mut k = crate::udiv::div_rem(block_no, BLOCKS as u32).1 as usize;
         while ms <= now {
-            let i = (ms % BINS as u64) as usize;
-            let blk = &self.blocks[((ms / BLOCK_MS) % BLOCKS as u64) as usize];
-            if ms.is_multiple_of(BLOCK_MS) && ms + BLOCK_MS - 1 <= now && blk.used && blk.start == ms && self.newest < ms + BINS as u64 {
+            let blk = &self.blocks[k];
+            if off == 0 && ms + BLOCK_MS - 1 <= now && blk.used && blk.start == ms && self.newest < ms + BINS as u64 {
                 a.block(blk);
                 ms += BLOCK_MS;
+                i += BLOCK_MS as usize;
+                if i >= BINS {
+                    i -= BINS;
+                }
+                k = if k + 1 == BLOCKS { 0 } else { k + 1 };
             } else {
                 if self.bins[i].ms == ms {
                     a.bin(&self.bins[i]);
                 }
                 ms += 1;
+                i = if i + 1 == BINS { 0 } else { i + 1 };
+                off += 1;
+                if off == BLOCK_MS {
+                    off = 0;
+                    k = if k + 1 == BLOCKS { 0 } else { k + 1 };
+                }
             }
         }
         let Acc { max, sum, n, fwd_n, fwd_sum, fwd_max, amp_sum } = a;
