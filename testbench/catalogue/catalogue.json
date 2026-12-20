@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "d13e6be0",
-  "sha256_of_inputs": "83202fbf9333b3e558e0632d9d5b4d23df21c603c719d9ad95670e1a35217d06"
+  "sha256_of_inputs": "bc632e3ecee963b979e5afb60bfa43b4ebd1c3219ee178b0d104c44e04e20f3b"
  },
  "his": {
   "commit": "069ea0b"
@@ -2590,6 +2590,34 @@
    ],
    "pending": [],
    "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A1-112",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "P-RX-2's byte 0 bit 2 (reference model; the bus on the emulator DDC0 build's `hw.trace`): `SET_CALIBRATION` with a P-RX-2 whose entry for one offered rate has byte 0 bit 2 set gets 48 and changes nothing; the same set with bit 2 clear and bit 0 set is accepted and its byte 0 written as stored; a stored set with bit 2 set in one entry (as an earlier build would have written it) makes P-RX-2 not held at the next start, logged once with its id, DDC0 not offered (`streams` bit 0 = 0, `STREAM_STATUS` reason 2), the other entries used; with a fault injected that sets bit 2 in a frame after the check at the write, the frame is not written and the radio enters the fault state with `INTERNAL_ERROR` (19, class 2); no 0x01 frame with bit 2 set is written in any case (A1.12 items 1 and 2, B6.1, A3.5, Table P-1 P-RX-2; [HIS] HIS 80; 0146).",
+   "reqs": [
+    "A1",
+    "A1.12",
+    "B6.1",
+    "A3.5"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "cal.plant",
+    "power.cycle"
+   ],
+   "pending": [
+    "P-RX-2"
+   ],
+   "tx_part": false,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
    ]

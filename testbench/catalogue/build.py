@@ -655,6 +655,7 @@ NEEDS_ADD = {
     "T-A1-29": ["rf.log"],
     "T-A1-107": ["build.prf3", "cal.plant", "power.cycle"],
     "T-A1-108": ["cal.plant", "power.cycle"],
+    "T-A1-112": ["cal.plant", "power.cycle"],  # frame.fault (model) for its fault case, a part without it
     "T-A1-106": ["hw.observe"],
     "T-A1-10": ["eth.log", "ip.conflict", "power.cycle"],
     "T-A1-56": ["flash.log"],

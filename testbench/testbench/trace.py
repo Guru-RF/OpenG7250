@@ -254,6 +254,34 @@ def check_fpga(events: list[dict]):
     ]
 
 
+def frames_01(events: list[dict]) -> list[tuple[int, int | None]]:
+    """[HIS] HIS 80: each 0x01 configuration frame's byte 0 as (t_us, byte or None where D0-D7 were not driven): the
+    first data byte after the command byte 0x01, latched by STB rising while CMD is low (a command byte: STB rising
+    while CMD is high, as check_fpga reads it). 0146: bit 2 of it most likely the FPGA's TX enable."""
+    lv: dict[str, object] = {}
+    out, pending = [], None
+    for e in events:
+        if e.get("kind") in ("boot", "reset"):
+            lv.clear()
+            pending = None
+            continue
+        if e.get("kind") != "gpio":
+            continue
+        pin, v = e.get("pin"), _lvl(e)
+        rising = pin == FPGA_STB and v == 1 and lv.get(FPGA_STB) == 0
+        lv[pin] = v
+        if not rising:
+            continue
+        bits = [lv.get(d) for d in FPGA_D]
+        byte = sum(b << i for i, b in enumerate(bits)) if all(b in (0, 1) for b in bits) else None
+        if lv.get(FPGA_CMD) == 1:
+            pending = _t(e) if byte == 0x01 else None
+        elif pending is not None:
+            out.append((pending, byte))
+            pending = None
+    return out
+
+
 # 0088 (accepted 5 Dec 2026): at a key the bias (PA DAC channels 2, 7, 8) and chain A's output enable (PA10)
 # leave their safe levels before the T/R relay moves (T-A3-21). hw.trace: pa_dac events (emu b9d61da) and gpio.
 BIAS_CHANNELS = (2, 7, 8)

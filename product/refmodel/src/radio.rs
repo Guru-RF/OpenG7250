@@ -527,6 +527,9 @@ pub struct Radio {
     /// set-up asked for while armed or keyed is held (reason 16) until the disarm or an unkey into the safe state
     ddc0_applied: Option<(u16, u32)>,
     ddc0_held: bool,
+    /// model fixture frame.fault (0146; T-A1-112): the next configuration frame gets byte 0 bit 2 set after the check
+    /// at the write, so the firmware's check before the write finds it
+    pub frame_fault: bool,
     /// B11.7: a DDC0 packet lost without intent since the last status packet (byte 30 bit [0] in the next one; 0145)
     ddc0_lost_flag: bool,
     /// the address and netmask in force, as the management channel sees them (A1.10, 0074); the
@@ -902,6 +905,7 @@ impl Radio {
             ddc0_paused: false,
             ddc0_applied: None,
             ddc0_held: false,
+            frame_fault: false,
             ddc0_lost_flag: false,
             addr: (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED), // set below
             log: Vec::new(),
@@ -1561,8 +1565,9 @@ impl Radio {
                         self.logf("DDC0 set-up written in the safe state");
                     }
                     self.ddc0_held = false;
-                    if safe || self.ddc0_applied.is_none() {
+                    if (safe || self.ddc0_applied.is_none()) && self.ddc0_applied != Some(asked) {
                         self.ddc0_applied = Some(asked);
+                        self.write_frame(asked.0, out);
                     }
                 } else {
                     let held = self.ddc0_applied != Some(asked);
@@ -1577,6 +1582,28 @@ impl Radio {
             let w = self.stream_status();
             self.push(&[(reg::STREAM_STATUS, w)], out);
         }
+    }
+
+    /// B6.1 (0042, 0146): the 0x01 configuration frame for a DDC0 set-up, from the held P-RX-2: the entry whose rate
+    /// index is the rate's (HIS 80 reads 0, 1, 2, 3 as 384, 192, 96, 48 ksps), else the first entry (the model's
+    /// simplification: a frame per set-up). Byte 0 as stored, checked again before the write: with bit 2 set (only
+    /// by frame.fault, the check at the write refusing it in the set) the frame is not written and the radio enters
+    /// the fault state with INTERNAL_ERROR. Each write and refusal is a log line, the bus's record on the model.
+    fn write_frame(&mut self, ksps: u16, out: &mut Vec<Tx>) {
+        let Some(p) = self.held_cal().and_then(|c| c.entries.iter().find(|(k, _)| k == "P-RX-2").map(|(_, v)| v.clone()))
+            .and_then(|v| crate::prx2::decode(&v)) else { return };
+        let idx = match ksps { 384 => 0, 192 => 1, 96 => 2, 48 => 3, _ => u8::MAX };
+        let Some(r) = p.rates.iter().find(|r| r.index == idx).or(p.rates.first()) else { return };
+        let mut b0 = r.byte0;
+        if std::mem::take(&mut self.frame_fault) {
+            b0 |= crate::prx2::TX_ENABLE;
+        }
+        if b0 & crate::prx2::TX_ENABLE != 0 {
+            self.logf(&format!("fpga: 0x01 frame with byte 0 bit 2 set not written (rate index {}, byte 0 0x{b0:02x}; 0146)", r.index));
+            self.enter_fault(crate::safety::code::INTERNAL_ERROR, out);
+            return;
+        }
+        self.logf(&format!("fpga: 0x01 frame written: rate index {} byte 0 0x{b0:02x}", r.index));
     }
 
     /// The DDC0 rate in force (0144: the applied set-up's), else the asked one.

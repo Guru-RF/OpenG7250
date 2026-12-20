@@ -8,6 +8,8 @@ GPL-3.0-or-later, (c) 2026 ON8ST.
 """
 from __future__ import annotations
 
+import re
+
 from .core import Ctx, Skip, test
 from .p2 import ARM_MAGIC, TX_ARM, TX_ARM_STATE, Host, need_token, value
 from .t_atu import read, tx_state
@@ -1683,6 +1685,147 @@ def t_a1_108(ctx: Ctx):
                    None if got is None else parse_calibration(got)[1:], (1_764_547_200, "earlier build", planted))
             ctx.eq(f"{label}: the log names P-SEN-6 once in this start", start_lines(ctx, "P-SEN-6"), 1)
     finally:
+        with updating(ctx, s, restart_at_end=False) as u:
+            put_back_calibration(ctx, u, before)
+
+
+# ---- 0146 (accepted 20 Dec 2026): P-RX-2's byte 0 bit 2, the FPGA's TX enable ([HIS] HIS 80) ------------------------
+PRX2_TX_ENABLE, PRX2_RX_ENABLE = 0b100, 0b001  # byte 0 bits 2 and 0 of a rate's entry ([HIS] HIS 80, PROBABLE)
+PRX2_RATE_INDEX = 1  # the entry the bench changes: rate index 1, 192 ksps as HIS 80 reads it (MEDIUM)
+INTERNAL_ERROR = 19  # Table B8-3, class 2
+SENSOR_VALID = 0x0307
+
+
+def prx2_entries(byte0: int, index: int = PRX2_RATE_INDEX) -> dict:
+    """The simulated set with byte 0 of P-RX-2's entry for one offered rate replaced (Table P-1: flags, offset, two
+    u32, then per rate index, byte 0, bytes 9-18; the simulated value has rate indexes 0 to 2)."""
+    e = encoded_entries()
+    v = bytearray(e["P-RX-2"])
+    v[10 + 12 * index + 1] = byte0
+    e["P-RX-2"] = bytes(v)
+    return e
+
+
+FRAME_LINE = re.compile(r"fpga: 0x01 frame written: rate index (\d+) byte 0 0x([0-9a-f]{2})")
+
+
+def frames_byte0(ctx) -> list[int | None] | None:
+    """Byte 0 of every 0x01 frame written so far: the reference model's log lines of this start (its record of the
+    bus), else hw.trace (trace.frames_01) where the test has one; None where neither is there."""
+    from .core import is_model
+    if is_model(ctx.endpoint):
+        from .t_stale import run_texts
+        return [int(m.group(2), 16) for t in run_texts(ctx) if (m := FRAME_LINE.search(t))]
+    if not ctx.trace_file:
+        return None
+    from .trace import frames_01, load
+    return [b for _, b in frames_01(load(ctx.trace_file))]
+
+
+def ddc0_session(ctx, rate: int = 192, then=None) -> tuple[int, int | None]:
+    """A session with DDC0 at `rate` for 0.3 s (its set-up writes a frame where DDC0 is offered); `then(h)` after it,
+    in the same session. (DDC0 packets received, STREAM_STATUS DDC0 reason)."""
+    from .p2 import PORT_DDC0
+    from .t_0142 import ddc0_reason
+    with Host(ctx.net) as h:
+        h.start(rate=rate)
+        got = h.recv_alive(0.3, PORT_DDC0)
+        reason = ddc0_reason(h)
+        if then:
+            then(h)
+        h.stop()
+    return len(got), reason
+
+
+@test("T-A1-112")
+def t_a1_112(ctx: Ctx):
+    """0146: P-RX-2's byte 0 bit 2 (reference model; the bus on the emulator DDC0 build's hw.trace). SET_CALIBRATION
+    with a P-RX-2 whose entry for one offered rate has byte 0 bit 2 set gets 48 and changes nothing; the same set with
+    bit 2 clear and bit 0 set is accepted and its byte 0 written as stored; a stored set with bit 2 set in one entry
+    (cal.plant, as an earlier build would have written it) makes P-RX-2 not held at the next start, logged once with
+    its id, DDC0 not offered (streams bit 0 = 0, STREAM_STATUS reason 2), the other entries used (SENSOR_VALID bits 0
+    and 1 from P-SEN-1); with frame.fault setting bit 2 in a frame after the check at the write, the frame is not
+    written and the radio enters the fault state with INTERNAL_ERROR (19, class 2); no 0x01 frame with bit 2 set is
+    written in any case (A1.12 items 1 and 2, B6.1, A3.5, Table P-1 P-RX-2; [HIS] HIS 80). The set in force before is
+    put back, after a power cycle that ends the class 2 fault. On the model the frames are its log lines, which a
+    start empties: each phase's frames are read before the next start."""
+    from .core import is_model
+    from .p2 import PORT_DDC, ddc0_offered, ddc_specific, wait_reachable
+    from .t_m3_faults import state
+    from .t_stale import run_texts
+    from .t_update import secret, updating
+    for fx in ("cal.plant", "power.cycle"):
+        ctx.need(fx)
+    s = secret(ctx)
+    with updating(ctx, s, restart_at_end=False) as u:
+        before = cal_read(u)
+    written: list[int | None] = []
+    faulted = False
+    try:
+        with updating(ctx, s, restart_at_end=False) as u:
+            ctx.eq(f"P-RX-2 with byte 0 bit 2 set in the entry of rate index {PRX2_RATE_INDEX}: SET_CALIBRATION 48",
+                   cal_write(ctx, u, prx2_entries(PRX2_TX_ENABLE | PRX2_RX_ENABLE)), 48)
+            ctx.eq("and changes nothing (GET_CALIBRATION as before)", cal_read(u), before)
+            ok = ctx.eq("the same set with bit 2 clear and bit 0 set: 0",
+                        cal_write(ctx, u, prx2_entries(PRX2_RX_ENABLE)), 0)
+        if ok:
+            n, reason = ddc0_session(ctx)
+            ctx.check("with it DDC0 runs (a session at 192 ksps)", n > 0, f"{n} DDC0 packets, reason {reason}")
+            b0 = frames_byte0(ctx)
+            if b0 is None:
+                ctx.part("byte 0 written as stored: no record of the bus here (no hw.trace for this test)")
+            else:
+                written += b0
+                ctx.check("its byte 0 written as stored (0x01) in the frame of the set-up", PRX2_RX_ENABLE in b0,
+                          f"byte 0 of the frames written: {[None if b is None else hex(b) for b in b0]}")
+        plant(ctx, prx2_entries(PRX2_TX_ENABLE))
+        with Host(ctx.net) as h:
+            ctx.check("a stored P-RX-2 with bit 2 set in one entry: not held after the start, DDC0 not offered "
+                      "(record streams bit 0 = 0)", not ddc0_offered(ctx, h), "")
+        held = {}
+        n, reason = ddc0_session(ctx, then=lambda h: held.update(sv=read(h, SENSOR_VALID)))
+        ctx.eq("STREAM_STATUS DDC0 reason 2 (not offered)", reason, 2)
+        ctx.eq("no DDC0 packet", n, 0)
+        sv = held.get("sv")
+        ctx.check("the other entries used: P-SEN-1 in force (SENSOR_VALID bits 0 and 1)",
+                  sv is not None and sv & 0b11 == 0b11, f"SENSOR_VALID {sv if sv is None else hex(sv)}")
+        ctx.eq("the start logs P-RX-2 once", start_lines(ctx, "P-RX-2"), 1)
+        if is_model(ctx.endpoint):  # the trace holds the whole test: read once at the end there
+            written += frames_byte0(ctx) or []
+        if "frame.fault" not in ctx.endpoint.get("fixtures", []):
+            ctx.part("a fault setting bit 2 after the check at the write: needs frame.fault (reference model)")
+        else:
+            with updating(ctx, s, restart_at_end=False) as u:
+                ok = ctx.eq("a set with bit 2 clear written again: 0", cal_write(ctx, u, prx2_entries(PRX2_RX_ENABLE)), 0)
+            if ok:
+                st = {}
+
+                def inject(h):
+                    ctx.fixture("frame.fault")
+                    h.send(PORT_DDC, ddc_specific(96))  # a new set-up: its frame gets bit 2 after the write check
+                    h.recv_alive(0.3)
+                    st.update(state(h))
+                ddc0_session(ctx, then=inject)
+                faulted = True
+                ctx.eq("bit 2 set in a frame after the check at the write: the fault state with INTERNAL_ERROR, class 2 "
+                       "(SAFETY_STATE, FAULT_CODE, FAULT_CLASS)", (st.get("safety"), st.get("code"), st.get("class")),
+                       (1, INTERNAL_ERROR, 2))
+                if is_model(ctx.endpoint):
+                    ctx.check("and that frame not written (the log)",
+                              any("bit 2 set not written" in t for t in run_texts(ctx)), "")
+                    written += frames_byte0(ctx) or []
+        if not is_model(ctx.endpoint):
+            written += frames_byte0(ctx) or []
+        bad = [b for b in written if b is None or b & PRX2_TX_ENABLE]
+        ctx.check("no 0x01 frame with byte 0 bit 2 set written in any case", bool(written) and not bad,
+                  f"{len(written)} frames, byte 0 {sorted({hex(b) for b in written if b is not None})}, "
+                  f"{len(bad)} with bit 2 set or not read")
+    finally:
+        if "frame.fault" in ctx.endpoint.get("fixtures", []):
+            ctx.fixture("frame.fault", clear=True)
+        if faulted:
+            ctx.fixture("power.cycle")  # the class 2 fault ends only by a reset
+            wait_reachable(ctx, "a power cycle after INTERNAL_ERROR", 40)
         with updating(ctx, s, restart_at_end=False) as u:
             put_back_calibration(ctx, u, before)
 

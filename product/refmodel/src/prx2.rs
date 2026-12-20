@@ -3,7 +3,8 @@
 //! inverted), tuning-word offset (u8: 1 or 5), the other receive tuning word (u32), the word at
 //! offset 19 (u32), then per offered rate: rate index (u8), byte 0 (u8), bytes 9-18 (10 bytes).
 //! The flags act on the 0x04 samples bit 0 first, then bit 1 (negate Q after any swap): both set
-//! give (Q, -I).
+//! give (Q, -I). In every rate's entry byte 0 bit 2 (the FPGA's TX enable, HIS 80, PROBABLE) must be 0: an entry
+//! with it set does not decode (0146, spec e9c8deb2), so SET_CALIBRATION gets 48 and a stored one is not held.
 //!
 //! GPL-3.0-or-later, (c) 2026 ON8ST.
 
@@ -37,7 +38,10 @@ pub fn simulated() -> Vec<u8> {
     v
 }
 
-/// Decode a P-RX-2 value; None if it does not have the structure above.
+/// Byte 0 bit 2 of a rate's entry: the FPGA's TX enable (HIS 80; 0146).
+pub const TX_ENABLE: u8 = 0b100;
+
+/// Decode a P-RX-2 value; None if it does not have the structure above, or a rate's byte 0 has bit 2 set (0146).
 pub fn decode(v: &[u8]) -> Option<Prx2> {
     if v.len() < 10 || (v.len() - 10) % 12 != 0 {
         return None;
@@ -54,7 +58,10 @@ pub fn decode(v: &[u8]) -> Option<Prx2> {
             b.copy_from_slice(&c[2..12]);
             Rate { index: c[0], byte0: c[1], bytes9_18: b }
         })
-        .collect();
+        .collect::<Vec<Rate>>();
+    if rates.iter().any(|r| r.byte0 & TX_ENABLE != 0) {
+        return None;
+    }
     Some(Prx2 { swap_iq: v[0] & 1 != 0, invert: v[0] & 2 != 0, tuning_offset: off, other_tuning_word: rd(2), word19: rd(6), rates })
 }
 
@@ -96,6 +103,17 @@ mod tests {
         assert!(decode(&value(0, 2, 1)).is_none()); // offset neither 1 nor 5
         assert!(decode(&value(0, 1, 1)[..15]).is_none()); // a rate entry cut short
         assert!(decode(&[1]).is_none());
+    }
+
+    #[test]
+    fn byte0_bit2_does_not_decode_bit0_does() {
+        let mut v = value(0, 1, 3);
+        v[10 + 12 + 1] = 0b101; // the second rate's byte 0: TX enable and RX enable
+        assert!(decode(&v).is_none());
+        v[10 + 12 + 1] = 0b001; // RX enable only: taken as captured
+        assert_eq!(decode(&v).unwrap().rates[1].byte0, 1);
+        v[10 + 12 + 1] = 0xFB; // every bit but 2
+        assert!(decode(&v).is_some());
     }
 
     #[test]

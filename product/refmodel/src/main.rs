@@ -148,7 +148,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "seq.set", "token.set", "rx.signal", "net.log", "flash.log", "net.drop"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "frame.fault", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "seq.set", "token.set", "rx.signal", "net.log", "flash.log", "net.drop"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -773,6 +773,12 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             // model only: the C-3 record cannot be read from the next start on, as after a double ECC
             // error in it (0072); C-3 is then lost until a SET_CONFIG of every C-3 item
             r.c3_unreadable = true;
+            ok(J::Null)
+        }
+        "frame.fault" => {
+            // model only (0146; T-A1-112): the next 0x01 configuration frame gets byte 0 bit 2 set after the check at
+            // the write; {clear: true} drops it unfired
+            r.frame_fault = !matches!(args.get("clear"), Some(J::Bool(true)));
             ok(J::Null)
         }
         "store.full" => {

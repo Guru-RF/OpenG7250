@@ -1011,3 +1011,45 @@ fn limit_swr_1_to_999_bad_value_1000_accepted_7e4b018c() {
     let out = r.on_datagram(MS, &rx(a, port::REGMAP, &regw(&[(reg::LIMIT_SWR, 500)])));
     assert_eq!(find(&out, reg::WRITE_STATUS).unwrap() & 0xFF, wr::BAD_VALUE as u32);
 }
+
+fn frame_lines(r: &Radio) -> Vec<String> {
+    r.log.iter().map(|(_, _, m)| m.clone()).filter(|m| m.starts_with("fpga: 0x01")).collect()
+}
+
+#[test]
+fn p_rx_2_byte0_as_stored_in_the_frame_bit2_found_before_the_write_faults_0146() {
+    let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
+    let a = host(50000);
+    // the stored P-RX-2 with RX enable (bit 0) in the 192 ksps entry (rate index 1): taken as captured
+    let c = r.cal.as_mut().unwrap();
+    let v = &mut c.entries.iter_mut().find(|(k, _)| k == "P-RX-2").unwrap().1;
+    v[10 + 12 + 1] = 0b001;
+    session(&mut r, a, 0);
+    r.tick(MS);
+    assert_eq!(frame_lines(&r), vec!["fpga: 0x01 frame written: rate index 1 byte 0 0x01".to_string()]);
+    assert_eq!(r.faults.code, 0);
+    // a fault sets bit 2 after the check at the write: the frame is not written, INTERNAL_ERROR (class 2)
+    r.frame_fault = true;
+    r.on_datagram(10 * MS, &rx(a, port::DDC_SPECIFIC, &ddc(96)));
+    r.tick(11 * MS);
+    let l = frame_lines(&r);
+    assert_eq!(l.len(), 2);
+    assert!(l[1].contains("bit 2 set not written"), "{l:?}");
+    assert_eq!((r.faults.code, r.faults.class()), (19, 2));
+    assert!(!r.frame_fault, "one frame only");
+}
+
+#[test]
+fn a_stored_p_rx_2_with_byte0_bit2_is_not_held_at_start_and_writes_no_frame_0146() {
+    let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
+    let c = r.cal.as_mut().unwrap();
+    let v = &mut c.entries.iter_mut().find(|(k, _)| k == "P-RX-2").unwrap().1;
+    v[10 + 1] = 0b100; // the first rate's byte 0: TX enable
+    r.check_stored_set();
+    assert_eq!(r.cal_unheld, vec!["P-RX-2".to_string()]);
+    assert!(!r.has_param("P-RX-2"));
+    session(&mut r, host(50000), 0);
+    r.tick(MS);
+    assert!(frame_lines(&r).is_empty());
+    assert_eq!(r.faults.code, 0);
+}
