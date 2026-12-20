@@ -486,6 +486,8 @@ fn duc_whole(rx: &mut [u8], want: usize, mut d: g7250_ch394::Datagram) -> g7250_
 /// The High Priority socket emptied (two datagrams at most, what its 4 KiB holds).
 fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
     let mut any = false;
+    // Unkeyed, the status packet at every check once due (B9.4; P2::status_check).
+    p2.status_check(chip);
     // Every call is a check of 1027, whether or not a datagram waits (0054; GET_STATS hp_gap_max_us).
     // The stretch counts against the bound in force: 10 ms beside a DUC stream (0143), else 2 ms.
     let now = Instant::now();

@@ -1344,6 +1344,18 @@ impl P2 {
     /// While keyed with an owner, the status packet if due: the net task calls this between the
     /// entries of session::P2_PASS (B9.4; T-B9-01: two DUC I&Q datagrams, about 1.5 ms over SPI,
     /// in one pass).
+    /// The status packet when due while not transmitting, from every check of 1027 (B9.4; T-B9-01:
+    /// every unkeyed gap at most 55 ms). The pass's tick alone held it 71 to 77 ms in an 82 ms
+    /// DDC0 catch-up pass after an unkey (emu's proving job on e69e873d). Keyed, status_keyed
+    /// sends it before every 1029 read and pass entry, as before. The clock counts each period
+    /// from the last due time, so a gap is at most 50 ms plus the longest stretch between checks
+    /// (one 4-packet DDC0 slot, about 4 ms; radio tests/read_bounds.rs).
+    pub fn status_check(&mut self, chip: &mut Chip) {
+        if !self.transmitting() && self.status_due_us().is_some() {
+            self.status_pass(chip);
+        }
+    }
+
     pub fn status_keyed(&mut self, chip: &mut Chip) {
         if self.transmitting() && self.status_due_us().is_some() {
             let t = embassy_time::Instant::now();

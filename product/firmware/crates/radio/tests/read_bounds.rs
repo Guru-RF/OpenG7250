@@ -1044,3 +1044,50 @@ fn keyed_at_192_the_overlapped_read_keeps_up_at_emu_s_measured_costs_item_3() {
         assert!(k.read >= 1590 && k.safety_gap_max <= 4_000, "phase {phase}: every datagram read ({}), the tick's gap {}", k.read, k.safety_gap_max);
     }
 }
+
+/// B9.4 under a long pass (T-B9-01: unkeyed, every gap at most 55 ms; emu's proving job on
+/// e69e873d: gaps of 71 to 77 ms around an 82 ms DDC0 catch-up pass after an unkey, the status
+/// packet then sent only at the pass's tick). The pass as emu's line has it: the tick, 20 slots of
+/// four DDC0 packets (step_slot_us 3979 at most), a check of 1027 around each, the safety tick from
+/// the checks, the tick again. With P2::status_check at every check the clock's late sends never
+/// pass 55 ms; at the tick alone they pass 70.
+#[test]
+fn unkeyed_the_status_packet_keeps_55_ms_through_a_long_catch_up_pass_from_every_check_b9_4() {
+    use g7250_radio::telemetry::StatusClock;
+    let gaps = |from_checks: bool| -> u64 {
+        let mut c = StatusClock::default();
+        c.start(0);
+        let (mut t, mut last, mut worst) = (0u64, None::<u64>, 0u64);
+        let send = |t: u64, c: &mut StatusClock, last: &mut Option<u64>, worst: &mut u64| {
+            if c.due_us(t, false, [0, 0]) {
+                if let Some(l) = *last {
+                    *worst = (*worst).max(t - l);
+                }
+                *last = Some(t);
+            }
+        };
+        for pass in 0..40u64 {
+            // Short passes of 2 ms with the tick, then every fifth pass a catch-up pass.
+            send(t, &mut c, &mut last, &mut worst);
+            if pass % 5 == 4 {
+                for k in 0..20u64 {
+                    // A check of 1027 (and the safety tick from it every second one), then a slot.
+                    if from_checks {
+                        send(t, &mut c, &mut last, &mut worst);
+                    }
+                    t += CHECK_US + if k % 2 == 0 { 700 } else { 0 };
+                    t += 3_979;
+                }
+            } else {
+                t += 2_000;
+            }
+            send(t, &mut c, &mut last, &mut worst);
+            t += 300;
+        }
+        worst
+    };
+    let checks = gaps(true);
+    let tick_only = gaps(false);
+    assert!(checks <= 55_000, "from every check: {checks} us");
+    assert!(tick_only > 70_000, "at the tick alone: {tick_only} us");
+}

@@ -1291,7 +1291,13 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     assert_eq!(tick_sends.matches("self.status_pass(chip);").count(), 1, "the tick's sends send the status packet through status_pass");
     let keyed = fn_body(&p2, "pubfnstatus_keyed(&mutself,chip:&mutChip){");
     assert_eq!(keyed, "{ifself.transmitting()&&self.status_due_us().is_some(){lett=embassy_time::Instant::now();self.status_pass(chip);letus=crate::since(t).as_micros();self.max_status_keyed_us=self.max_status_keyed_us.max(us);crate::net::pass_part(g7250_radio::mgmt::STEP_STATUS_KEYED,us);}}", "status_keyed: transmitting (from the key) with an owner only, timed (step_stkeyed_us)");
-    assert_eq!(p2.matches("self.status_pass(chip);").count(), 2, "status_pass from the tick and status_keyed only");
+    // And unkeyed from every check of 1027 once due (status_check; T-B9-01's 55 ms; emu on
+    // e69e873d: 71 to 77 ms gaps in an 82 ms catch-up pass).
+    assert_eq!(fn_body(&p2, "pubfnstatus_check(&mutself,chip:&mutChip){"), "{if!self.transmitting()&&self.status_due_us().is_some(){self.status_pass(chip);}}");
+    let net = board_code("app/src/net.rs");
+    assert!(fn_body(&net, "fnread_1027(").starts_with("{letmutany=false;p2.status_check(chip);"), "at the start of every check");
+    assert_eq!(net.matches("p2.status_check(").count(), 1);
+    assert_eq!(p2.matches("self.status_pass(chip);").count(), 3, "status_pass from status_check, the tick and status_keyed only");
     let pass = fn_body(&p2, "fnstatus_pass(&mutself,chip:&mutChip){");
     let owner = pass.find("ifletSome(owner)=self.session.owner(){").expect("the status packet's owner check");
     let block = block_at(pass, owner);
