@@ -78,3 +78,13 @@ Suggested:
 ## Safety (0023, 0025)
 
 The new MUST keeps the likely TX enable clear outside a passed key sequence. That tightens HIS 80, which already said a TX enable "is not excluded". Nothing weakens a rule.
+
+## Addendum: F1 fix, amended commit 72c99f8b
+
+- Commit: 72c99f8bf71137440a1820b31fb3564c0987cb1b on emu's local branch his/next-v201-a. Its parent is 40d38eb1, and author and committer are on8st.
+- The tree is 1e73beb1ee474896aca2b8187fb765cf3b262023, identical to f6061dfa's. So the HIS text is exactly the one cleared above.
+- The message's last paragraph now reads "Only the passing lines of gate note 92a6d971 (RE side); nothing else of the compare enters the HIS." It names none of the withheld items.
+- The commit-message scan hits only HIS section names (his 80, HIS 80, HIS 85, HIS 90). "stock" is gone.
+- Verdict: **CLEARED, F1 CLOSED.** 72c99f8b may be pushed to his/next. Once it is on origin, it becomes the cleared HIS base, after 40d38eb1.
+- f6061dfa must not be pushed.
+- N1 and the F4-Q8 way were not taken. That is acceptable, and either can come later as its own commit for review.
