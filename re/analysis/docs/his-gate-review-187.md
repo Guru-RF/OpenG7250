@@ -55,3 +55,16 @@ Byte 23's receive value, its transmit flags, the always-zero bits, bit 1's corre
 - emu amends or replaces the commit. It is local, so an amend is fine.
 - Send the new id. I check that only these HIS 90 lines and the message changed against 084aaee4, then clear it for openg7250 to push.
 - The spec, fw and emu follow-up of note 08247da1 waits for that push.
+
+## Addendum: F1 and F2 fix, amended commit 4333c01a
+
+- Commit: 4333c01a0b57a79d31b01c26569e4159795dc1af on emu's local branch his/next-v201-c. Its parent is 72c99f8b, and author and committer are on8st.
+- Against 084aaee4, only his/90-needs-hardware.md changed, 2 lines:
+  - **F1:** the F4-Q2 row's "What is known now" now reads "byte 18 bits 7:6 most likely the rate index (PROBABLE, `80-rf-fpga.md`)". "What is needed" adds "Byte 18 bits 7:6 as the rate index: to be confirmed by the DRDY rate at each rate index (T-B6-28's route)."
+  - **F2:** the HIS-02 row now has offset 19 "(PROBABLE, rests on disassembly)", and its "What is needed" is unchanged.
+- HIS 80 is identical to 084aaee4's, which was cleared above.
+- The message differs only in its HIS 90 line, which now says "to be confirmed" and names the HIS-02 change. The commit-message scan hits only HIS section names and MHz.
+- Verdict: **CLEARED, F1 and F2 CLOSED.**
+  - 4333c01a may be pushed to his/next, as a fast-forward of 72c99f8b. Once it is on origin, it becomes the cleared HIS base.
+  - 084aaee4 must not be pushed.
+- Gate note 08247da1's follow-up comes after that push: spec 0134, fw's 0x01 frame, and emu's FPGA model with the coordinator's go.
