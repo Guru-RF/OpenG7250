@@ -55,7 +55,9 @@ Each conversion takes T_CONV / f_ADC of virtual time, from the image's own setti
 - the ADC input clock: ADC_CCR CKMODE (bits 17:16) 00: adc_ker_ck_input divided by PRESC (ADC_CCR bits 21:18: 1, 2,
   4, 6, 8, 10, 12, 16, 32, 64, 128, 256); 01, 10, 11: adc_sclk divided by 1, 2 or 4. adc_ker_ck_input comes from the
   clock model (RCC_D3CCIPR ADCSEL: pll2_p_ck, pll3_r_ck or per_ck, RCC_D1CCIPR CKPERSEL: hsi_ker_ck, csi_ker_ck or
-  hse_ck), adc_sclk is sys_ck when HPRE is 0, else sys_ck / 2;
+  hse_ck), adc_sclk is sys_ck when HPRE is 0, else sys_ck / 2. With hse_ck, or a PLL fed by HSE, the conversion time
+  rests on the clock model's parameter hseHz (25 MHz by default), not a board fact (the HSE of the board is not
+  recorded, his/10; docs/CLOCKS-model.md);
 - f_ADC, the analog block's clock: that input clock divided by 2 (both schemes);
 - T_CONV = T_SMPL + T_SAR in f_ADC cycles: T_SMPL from the channel's SMPx (SMPR1 channels 0 to 9, SMPR2 10 to 19,
   3 bits each): 1.5, 2.5, 8.5, 16.5, 32.5, 64.5, 387.5 or 810.5 cycles; T_SAR by CFGR RES: 8.5 (16 bit), 7.5
