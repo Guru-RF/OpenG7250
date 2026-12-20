@@ -325,6 +325,11 @@ OVERRIDES: dict[str, dict] = {
                 "notes": ["the DUC stream by duc.feed where offered (else net.inject, else the host); the bursts "
                           "placed with net.inject where offered, 30 ms after the last DUC packet or 1 ms after the "
                           "disarm; armed where the image arms, else the stop case unarmed and the disarm case a part"]},
+    # spec ab24d9bf: A3.10 under a DUC stream on the emulator keying build (t_a3_81)
+    "T-A3-81": {"target": "emulator", "also": [], "tx_part": False, "pending": [],
+                "needs": ["hw.observe", "hw.trace", "sensor.set", "time.wait"],
+                "notes": ["the emu-keys build; sensor.set with follow_drive for (b) and (c), net.log for (a); 100 trials "
+                          "per case at a random phase, the latest time judged"]},
     # 0145 (spec 96e2fd4a): the bounded DDC0 slot keyed; the model runs it with --ddc0-keyed-max 48
     "T-B10-58": {"target": "emulator", "also": ["host"],
                  "notes": ["needs ddc0_keyed_max 48 (the combined emulator build, Annex P; the model with "
@@ -726,7 +731,7 @@ TIMEOUTS: dict[str, int] = {
     "T-B5-16": 300,
     "T-B10-54": 120,
     "T-A3-51": 60,  # the hang delay's window of 5.6 s (an unclamped 5000 ms measured, ek43), the keyed timeout half
-    "T-B5-25": 180, "T-B5-26": 180, "T-B6-29": 180, "T-B10-55": 300, "T-B10-56": 300, "T-B10-57": 180, "T-B10-58": 180,  # 0142: 10 s runs and keyed cases, radio time
+    "T-A3-81": 3600, "T-B5-25": 180, "T-B5-26": 180, "T-B6-29": 180, "T-B10-55": 300, "T-B10-56": 300, "T-B10-57": 180, "T-B10-58": 180,  # 0142: 10 s runs and keyed cases, radio time
     # 60 s of radio time and the set-up; the emulation runs about ten times slower with the bus timed (wall, not here)
     "T-EMU-BUSLOAD-192": 180, "T-EMU-BUSLOAD-96": 180, "T-EMU-BUSLOAD-48": 180,  # the arm and the set, about 0.5 s of injected stream, the logs read
 }

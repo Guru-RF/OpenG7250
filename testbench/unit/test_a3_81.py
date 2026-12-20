@@ -1,0 +1,146 @@
+"""T-A3-81 (spec ab24d9bf): the judges of A3.10 under a DUC stream on synthetic traces: the keyed timeout from the
+last High Priority packet, the SWR UNKEY and REDUCE from the injected sample, the latest time judged. No network.
+GPL-3.0-or-later, (c) 2026 ON8ST."""
+import unittest
+
+from testbench import core, t_a3_81 as A
+from testbench import trace as T
+
+
+def ctx():
+    return core.Ctx({"kind": "emulator", "radio": {"ip": "x"}})
+
+
+def send_frame(t_us: int, byte: int) -> list[dict]:
+    """A chain A frame latched at t_us: an SPI1 byte, then the latch edge (trace.chain_a_frames)."""
+    return [dict(t_us=t_us - 5, kind="spi", bus="SPI1", data=f"{byte:02x}"),
+            dict(t_us=t_us, kind="gpio", pin=T.CHAIN_A_LATCH, level=1)]
+
+
+def hp(t_us: int, port: int = 50000) -> dict:
+    return dict(t_us=t_us, dir="to_radio", radio_port=1027, peer=f"127.0.0.1:{port}")
+
+
+def checks(c):
+    return {k["name"].split(" (")[0]: (k["ok"], k["detail"]) for k in c.checks}
+
+
+class Timeout(unittest.TestCase):
+    def go(self, after_ms, ts=0x00020000, arm=1, guard=0):
+        events, nl, trials = [], [], []
+        for i, ms in enumerate(after_ms):
+            last = 1_000_000 * (i + 1)
+            nl.append(hp(last - 20_000))
+            nl.append(hp(last))
+            events += send_frame(last - 500_000, 0x80)  # keyed before
+            events += send_frame(last + int(ms * 1000) + guard, 0x00)
+            trials.append(dict(stop_us=last + 3_000, ts=ts, arm=arm))
+        c = ctx()
+        A.judge_timeout(c, events, nl, 50000, trials, 500, guard)
+        return c
+
+    def test_inside_the_window_passes(self):
+        c = self.go([500.5, 503.0, 509.9])
+        self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
+        self.assertIn("latest 509.90 ms", c.checks[0]["detail"])
+
+    def test_the_latest_late_fails(self):
+        c = self.go([501] * 99 + [512])
+        self.assertFalse(c.checks[0]["ok"])
+        self.assertIn("latest 512.00 ms", c.checks[0]["detail"])
+
+    def test_early_fails(self):
+        self.assertFalse(self.go([499.0, 501]).checks[0]["ok"])
+
+    def test_guard_time_build_takes_t_rf_off_off(self):
+        c = self.go([505], guard=30_000)
+        self.assertTrue(c.checks[0]["ok"], c.checks[0])
+
+    def test_reason_and_arm(self):
+        self.assertFalse(self.go([505], ts=0x00040000).checks[1]["ok"])  # reason 4, not 2
+        self.assertFalse(self.go([505], arm=0).checks[1]["ok"])  # disarmed
+        self.assertFalse(self.go([505], ts=0x00020001).checks[1]["ok"])  # still keyed
+
+
+class Unkey(unittest.TestCase):
+    def go(self, after_ms, ts=(A.LIMIT_SWR_ID << 24) | (A.REASON_LIMIT << 16)):
+        events, trials = [], []
+        for i, ms in enumerate(after_ms):
+            inj = 1_000_000 * (i + 1)
+            events += send_frame(inj - 100_000, 0x80)
+            events += send_frame(inj + int(ms * 1000), 0x00)
+            trials.append(dict(inj_us=inj, ts=ts))
+        c = ctx()
+        A.judge_unkey(c, events, trials, 0)
+        return c
+
+    def test_within_10_ms_passes(self):
+        c = self.go([2, 9.9, 4])
+        self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
+
+    def test_one_late_fails(self):
+        self.assertFalse(self.go([2] * 99 + [48]).checks[0]["ok"])  # a pass of 48 ms with no safety check
+
+    def test_a_trial_never_released_fails(self):
+        c = ctx()
+        A.judge_unkey(c, send_frame(500, 0x80), [dict(inj_us=1000, ts=0)], 0)
+        self.assertFalse(c.checks[0]["ok"])
+        self.assertIn("none of 1", c.checks[0]["detail"])
+
+    def test_wrong_reason_or_limit(self):
+        self.assertFalse(self.go([2], ts=A.REASON_LIMIT << 16 | 4 << 24).checks[1]["ok"])
+
+
+class Reduce(unittest.TestCase):
+    def go(self, after_ms, cap=341, code=341, ts=0b101, ls=1 << A.LIMIT_SWR_ID):
+        events, trials = [], []
+        for i, ms in enumerate(after_ms):
+            inj = 1_000_000 * (i + 1)
+            events.append(dict(t_us=inj - 50_000, kind="pa_dac", channel=1, value=682))
+            events.append(dict(t_us=inj + int(ms * 1000), kind="pa_dac", channel=1, value=code))
+            trials.append(dict(inj_us=inj, ts=ts, ls=ls))
+        c = ctx()
+        A.judge_reduce(c, events, trials, cap)
+        return c
+
+    def test_capped_within_10_ms_passes(self):
+        c = self.go([1, 6, 9])
+        self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
+
+    def test_late_or_not_down_to_the_cap_fails(self):
+        self.assertFalse(self.go([1, 14]).checks[0]["ok"])
+        self.assertFalse(self.go([1], code=400).checks[0]["ok"])
+
+    def test_states(self):
+        self.assertFalse(self.go([1], ts=0b001).checks[1]["ok"])  # no REDUCE bit
+        self.assertFalse(self.go([1], ls=0).checks[1]["ok"])  # LIMIT_STATUS bit 2 clear
+        self.assertFalse(self.go([1], ts=0b100).checks[1]["ok"])  # unkeyed
+
+
+class Helpers(unittest.TestCase):
+    def test_last_hp_before_takes_only_this_port(self):
+        nl = [hp(100), hp(200), hp(300, port=1), dict(t_us=250, dir="from_radio", radio_port=1027, peer="x:50000")]
+        self.assertEqual(A.last_hp_before(nl, 50000, 299), 200)
+        self.assertIsNone(A.last_hp_before(nl, 50000, 50))
+
+    def test_send_released_at(self):
+        ev = send_frame(100, 0x80) + send_frame(300, 0x00) + send_frame(500, 0x80)
+        self.assertEqual(A.send_released_at(ev, 0), 300)
+        self.assertIsNone(A.send_released_at(ev, 400))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class Waiting(unittest.TestCase):
+    def test_an_image_that_does_not_key_skips(self):
+        from unittest import mock
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"},
+                      "fixtures": ["hw.observe", "sensor.set", "hw.trace", "time.wait"]})
+        h = mock.MagicMock()
+        h.__enter__.return_value = h
+        with mock.patch.object(A, "Host", lambda net: h), mock.patch("testbench.t_emu_a3.tx_path", lambda c_, h_: False):
+            with self.assertRaises(core.Skip) as e:
+                A.t_a3_81(c)
+        self.assertIn("emu-keys", str(e.exception))

@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-81 new (A3.10 under a DUC stream, emulator keying build): keyed with the owner's DUC I&Q
+  at 192 ksps on port 1029 throughout, the keyed timeout acts within B10.5's tolerance and an SWR
+  `UNKEY` and `REDUCE` of Table A3-2 within 10 ms of the injected sample, each 100 times at a
+  random phase, the latest time judged; no existing row had a DUC stream as the load (T-A3-13 is
+  a flood, T-A3-02 the reference model, T-B10-50 and T-A3-73 no load) (fw-m4's run) (2026-12-20).
 - B2.3 firmware note and B10.7 "DDC0 beside a DUC stream" item 2 (0142): beside a DUC stream, where
   High Priority item 2 holds at 10 ms, each packet is out of port 1027 within 10 ms of its arrival;
   unkeyed, how many DDC0 packets go between two reads of port 1029 (for example two in a row) is
