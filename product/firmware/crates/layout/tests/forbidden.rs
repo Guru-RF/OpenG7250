@@ -3087,3 +3087,16 @@ fn the_published_registers_cache_is_keyed_on_the_reading_the_band_and_the_calibr
     assert!(step.contains("PUB_REGS.lock(|r|*r.borrow_mut()=Some((published,band,generation,regs)));"), "stored with its key");
 }
 
+
+/// B10.7 "DDC0 beside a DUC stream" item 1 (0145 (c); emu's proving job on 3683aa56, T-B10-58):
+/// while DDC0 runs keyed beside a DUC stream and waits for the keyed slot, the safety tick's
+/// tick_limits runs Ddc0::wait_drop, so the ring keeps its newest samples and what it cannot keep
+/// is counted as it happens (rx_lost, the 1035 number, byte 30 bit 0); the keyed pause keeps its
+/// own drain. Host-tested in radio tests/ddc0_path.rs.
+#[test]
+fn while_ddc0_waits_keyed_beside_a_duc_stream_the_safety_tick_drops_and_counts_0145_c() {
+    let p2 = board_code("app/src/p2.rs");
+    let lim = fn_body(&p2, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
+    assert!(lim.contains("ifself.ddc0.paused()||g7250_radio::ddc::keyed_pause(self.regs.stream_statusasu8){self.ddc0_pass(chip,0);}elseifself.keyed_beside_duc()&&self.regs.stream_statusasu8==g7250_radio::stream::RUNNING{let_=unsafe{self.ddc0.wait_drop(&crate::rx::RING)};}"), "the keyed pause's drain, else the waiting pass");
+    assert_eq!(p2.matches("wait_drop(").count(), 1);
+}

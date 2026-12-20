@@ -1206,6 +1206,13 @@ impl P2 {
         // as 8 packets after the unkey, and the rest as a loss of 1790 numbers.
         if self.ddc0.paused() || g7250_radio::ddc::keyed_pause(self.regs.stream_status as u8) {
             self.ddc0_pass(chip, 0);
+        } else if self.keyed_beside_duc() && self.regs.stream_status as u8 == g7250_radio::stream::RUNNING {
+            // Keyed beside a DUC stream at or below ddc0_keyed_max, DDC0 waiting for 0145 (c)'s
+            // slot: the ring keeps its newest samples, what it cannot keep is an unintended loss
+            // as it happens (B10.7 item 1; Ddc0::wait_drop). The slot still takes packets when
+            // the FIFO's margin allows.
+            // SAFETY: the tick is the ring's only consumer (as ddc0_pass).
+            let _ = unsafe { self.ddc0.wait_drop(&crate::rx::RING) };
         }
         // The safety tick has run (P2::safety_tick_due).
         self.safety_tick_us = crate::now().as_micros();

@@ -352,6 +352,10 @@ pub struct Ddc0 {
     /// loss of one session never shows in the next session's first status packet (B11.7, B2.7;
     /// fw-m4's F1).
     overrun: bool,
+    /// Samples [`Ddc0::wait_drop`] dropped past its last whole packet counted: the packet they
+    /// fall in, counted once at the next pass (or with more of them), so the number skips the
+    /// packets the lost samples would have filled, rounded up once, not at every drop.
+    wait_lost: usize,
     /// The board's count of packets lost after their send on port 1035 when
     /// [`Ddc0::failed_sends`] last saw it (Ch394::accepted_lost, wrapping).
     failed_seen: u32,
@@ -389,7 +393,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, failed_seen: 0, sends_seen: 0, ended_at_sends: None, pause_wanted: false, paused: false, held: false, pause_stop_us: None, now_us: 0 }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true, lost_packets: 0, overrun: false, wait_lost: 0, failed_seen: 0, sends_seen: 0, ended_at_sends: None, pause_wanted: false, paused: false, held: false, pause_stop_us: None, now_us: 0 }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -406,6 +410,8 @@ impl Ddc0 {
             self.paused = false;
             self.pause_stop_us = None;
             self.held = false;
+            // A stop is no loss (B6.7, B11.7): nothing waits to be counted.
+            self.wait_lost = 0;
             return Step::Idle;
         };
         if self.written == Some(w) {
@@ -699,6 +705,7 @@ impl Ddc0 {
         let mut lost = false;
         let mut unsent = 0u64;
         let fresh = self.fresh;
+        self.wait_ended();
         match self.step(want, rf_safe) {
             Step::WriteFrame(w) => {
                 board.reader_stop();
@@ -827,6 +834,60 @@ impl Ddc0 {
     /// [`Ddc0::pass_max`] holds the SPI back, not the stream).
     pub fn backlog<const N: usize>(&self, ring: &Ring<N>) -> bool {
         self.packer.n + ring.len() / SAMPLE_BYTES >= SAMPLES
+    }
+
+    /// While DDC0 runs keyed beside a DUC stream at or below ddc0_keyed_max and 0145 (c)'s slot is
+    /// withheld (B10.7 "DDC0 beside a DUC stream" item 1; the FIFO under its 5 ms margin), no pass
+    /// takes from the ring: the safety tick calls this instead. Once the ring is within a packet
+    /// of full, its oldest whole packets are dropped, with the partial packet before them, so the
+    /// ring keeps its newest samples and never overflows. Each is an unintended loss as it
+    /// happens: rx_lost, the port 1035 number by the packets they would have filled
+    /// ([`Ddc0::samples_lost`]), and byte 30 bit [0] of the next status packet; losses the ring
+    /// already held among them count with them. Before this the ring overflowed unread for the
+    /// whole wait, marked nowhere until the unkey, and its stale samples went out first after it
+    /// (emu's proving job on 3683aa56, T-B10-58: 1.28 s, bit 0 in 0 of 834 status packets).
+    /// Returns whether a loss was counted.
+    ///
+    /// # Safety
+    /// As for [`Ddc0::pass`]: the caller is the ring's only consumer.
+    pub unsafe fn wait_drop<const N: usize>(&mut self, ring: &Ring<N>) -> bool {
+        let cap = N / SAMPLE_BYTES;
+        let waiting = ring.len() / SAMPLE_BYTES;
+        let overflowed = ring.dropped() != self.dropped_seen;
+        if waiting + SAMPLES < cap && !overflowed {
+            return false;
+        }
+        // Whole packets from the oldest, enough to leave a packet's room.
+        let drop = ((waiting + SAMPLES).saturating_sub(cap)).div_ceil(SAMPLES).max(1) * SAMPLES;
+        // The partial packet goes with them, and what an earlier drop left past its last packet.
+        let mut lost = self.wait_lost + self.packer.n;
+        self.packer.reset();
+        // SAFETY: as for this function.
+        unsafe {
+            ring.take_with_gaps_max(drop * SAMPLE_BYTES, |piece| match piece {
+                Piece::Bytes(b) => lost += b.len() / SAMPLE_BYTES,
+                Piece::Lost(n) => lost += n as usize,
+            })
+        };
+        self.dropped_seen = ring.dropped();
+        // Whole packets now; the rest waits for more or for the next pass (wait_lost).
+        let packets = lost / SAMPLES;
+        self.seq = self.seq.wrapping_add(packets as u32);
+        self.lost_packets = self.lost_packets.saturating_add(packets as u64);
+        self.wait_lost = lost % SAMPLES;
+        self.overrun = true;
+        true
+    }
+
+    /// The packet the last samples of a wait fall in ([`Ddc0::wait_drop`]), at the first pass
+    /// after it: dropped and counted, as any loss's (B11.7).
+    fn wait_ended(&mut self) {
+        if self.wait_lost > 0 {
+            self.wait_lost = 0;
+            self.seq = self.seq.wrapping_add(1);
+            self.lost_packets = self.lost_packets.saturating_add(1);
+            self.packer.reset();
+        }
     }
 
     /// Byte 30 bit [0] of the next status packet (B11.7): DDC0 data lost since the last one,

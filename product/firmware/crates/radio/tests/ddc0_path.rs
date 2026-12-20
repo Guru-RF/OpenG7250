@@ -1287,3 +1287,68 @@ fn a_first_ddc0_set_up_while_armed_reads_reason_16_and_starts_at_the_disarm_0144
     assert_eq!(r.status(), stream::RUNNING);
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 96, word: W1 }));
 }
+
+/// A run at 48 kS/s, then `keyed beside a DUC stream at ddc0_keyed_max 48` for `drdys` DRDYs with
+/// no pass (0145 (c)'s slot withheld, as p2.rs while the DUC FIFO is under its 5 ms margin),
+/// with `wait_drop` at every 128 DRDYs (the safety tick, about 2.7 ms) or not, then the unkey
+/// and passes again. Returns the last number before, the packets after, the losses counted, and
+/// whether byte 30 bit 0 was taken by a status packet during the wait; and the sample counter
+/// at the wait's end.
+fn keyed_wait_at_48(drdys: usize, wait_drop: bool) -> (u32, Vec<Out>, u64, bool, i32) {
+    let mut r = Radio::new();
+    r.cnc(A, CnC::General, &general());
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 48));
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    r.stream(20);
+    let last = r.take_out().last().unwrap().seq;
+    let lost0 = r.d.rx_lost();
+    let _ = r.d.take_overrun();
+    r.keyed_beside_duc = true;
+    r.keyed_max_ksps = 48;
+    assert_eq!(r.status(), stream::RUNNING, "at or below ddc0_keyed_max: no reason 15");
+    let mut bit0 = false;
+    for _ in 0..drdys / 128 {
+        r.drdy(128);
+        if wait_drop {
+            let _ = unsafe { r.d.wait_drop(&r.ring) };
+        }
+        bit0 |= r.d.take_overrun();
+    }
+    let end = r.fake.next;
+    r.keyed_beside_duc = false;
+    r.stream(10);
+    (last, r.take_out(), r.d.rx_lost() - lost0, bit0, end)
+}
+
+/// B10.7 "DDC0 beside a DUC stream" item 1 (0145 (c)); emu's proving job on 3683aa56, T-B10-58:
+/// while DDC0 waits for the keyed slot, a sample it loses is an unintended loss, marked while it
+/// happens. Over 1.28 s at 48 kS/s (258 packet periods) with the waiting pass, byte 30 bit 0
+/// goes out during the wait; the losses counted are the periods less what the ring keeps (within
+/// one), and the port 1035 number skips exactly the counted losses; the first packet after the
+/// wait carries samples from its last ring's worth, not stale ones. Without it (as up to
+/// 3683aa56) nothing is marked during the wait and the stale samples go out.
+#[test]
+fn while_ddc0_waits_for_the_keyed_slot_its_losses_are_marked_as_they_happen_and_no_stale_sample_goes_out_0145_c() {
+    let drdys = 61_440;
+    let periods = (drdys / SAMPLES) as u64;
+    let ring = 256;
+    let (last, after, lost, bit0, end) = keyed_wait_at_48(drdys, true);
+    assert!(bit0, "byte 30 bit 0 during the wait");
+    let first = &after[0];
+    let skip = (first.seq - last - 1) as u64;
+    assert_eq!(skip, lost, "the number skips the counted losses: {skip} against {lost}");
+    let kept = (ring / SAMPLES) as u64;
+    assert!(lost + 1 >= periods - kept && lost <= periods + 1, "losses {lost} against {periods} periods");
+    assert!(first.first >= end - ring as i32 - SAMPLES as i32, "no stale sample: first {} against the wait's end {end}", first.first);
+    // In order after it, with no gap inside a packet (the rig's own check) and none between.
+    for w in after.windows(2) {
+        assert_eq!(w[1].seq, w[0].seq + 1);
+    }
+    // As up to 3683aa56: nothing marked while waiting, and the oldest samples first after it.
+    let (last, after, _, bit0, end) = keyed_wait_at_48(drdys, false);
+    assert!(!bit0, "without the waiting pass nothing is marked during the wait");
+    assert_eq!(after[0].seq, last + 1);
+    assert!(after[0].first < end - drdys as i32 + ring as i32, "and the samples from the wait's start, over a second old, go out first");
+}
+
