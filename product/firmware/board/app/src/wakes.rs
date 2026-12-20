@@ -46,9 +46,13 @@ pub enum Net {
     TickUs = 4,
     MgmtUs = 5,
     DucIqUs = 6,
+    /// The DUC FIFO push's time with interrupts off: the sum in the second, and the longest
+    /// ([`duc_lock`]; set at [`roll`] from cycles).
+    DucLockUs = 7,
+    DucLockMaxUs = 8,
 }
 pub const NETS: usize = g7250_radio::mgmt::PASSES;
-const _: () = assert!(Net::DucIqUs as usize + 1 == NETS);
+const _: () = assert!(Net::DucLockMaxUs as usize + 1 == NETS);
 
 static NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
 static LAST_NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
@@ -56,6 +60,17 @@ static LAST_NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
 /// `n` more of the net loop's count `c` in this second.
 pub fn count(c: Net, n: u64) {
     NET[c as usize].fetch_add(n.min(u32::MAX as u64) as u32, Relaxed);
+}
+
+/// The DUC FIFO push under its lock (interrupts off) in this second: its cycles, and the longest.
+static DUC_LOCK_CYCLES: AtomicU32 = AtomicU32::new(0);
+static DUC_LOCK_MAX: AtomicU32 = AtomicU32::new(0);
+
+/// One DUC FIFO push with interrupts off took `cycles` (p2.rs, inside DUC's lock; openg7250 on
+/// emu's tr15: the payload's copy delays the DRDY service).
+pub fn duc_lock(cycles: u32) {
+    DUC_LOCK_CYCLES.fetch_add(cycles, Relaxed);
+    DUC_LOCK_MAX.fetch_max(cycles, Relaxed);
 }
 
 /// EXTI15_10's entry time and its cycles in this second (ExtiEnter, ExtiLeave).
@@ -87,8 +102,12 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
 
 /// Once a second (the main task): the counts of the second that ended become the rates.
 pub fn roll() {
+    const PER_US: u32 = g7250_board::console::CORE_HZ / 1_000_000;
     let cycles = EXTI_CYCLES.swap(0, Relaxed);
-    BUSY_US[Task::Exti as usize].store(cycles / (g7250_board::console::CORE_HZ / 1_000_000), Relaxed);
+    BUSY_US[Task::Exti as usize].store(cycles / PER_US, Relaxed);
+    // The DUC push's sum rounded down, its longest up (never shown shorter than it was).
+    NET[Net::DucLockUs as usize].store(DUC_LOCK_CYCLES.swap(0, Relaxed) / PER_US, Relaxed);
+    NET[Net::DucLockMaxUs as usize].store(DUC_LOCK_MAX.swap(0, Relaxed).div_ceil(PER_US), Relaxed);
     for i in 0..TASKS {
         LAST_WAKES[i].store(WAKES[i].swap(0, Relaxed), Relaxed);
         LAST_BUSY_US[i].store(BUSY_US[i].swap(0, Relaxed), Relaxed);

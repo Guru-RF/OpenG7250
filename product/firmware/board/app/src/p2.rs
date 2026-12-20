@@ -1558,7 +1558,13 @@ impl P2 {
         // The packet's power for the crest factor (A3.4c) before the FIFO's lock, so its
         // per-sample work runs with interrupts enabled (DRDY, B11.7).
         let power = g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));
-        let _ = duc(|f| f.push_with(p, now, power));
+        // Its time with interrupts off, on the load line (duc_lock_us_ps, duc_lock_max_us).
+        let _ = duc(|f| {
+            let t0 = g7250_board::flash::cycles_now();
+            let r = f.push_with(p, now, power);
+            crate::wakes::duc_lock(g7250_board::flash::cycles_now().wrapping_sub(t0));
+            r
+        });
         old_owner
     }
 

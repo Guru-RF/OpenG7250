@@ -1738,13 +1738,15 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.pass_per_s[2] = 789;
     s.stats.wakes_per_s[5] = 3200;
     s.stats.busy_us_per_s[5] = 260_000;
+    s.stats.pass_per_s[7] = 24_000;
+    s.stats.pass_per_s[8] = 31;
     let line = format!("{}", LoadReport(&s.stats));
     assert!(line.starts_with("load "), "{line}");
     for n in STEP_NAMES.iter().chain(LOAD_NAMES.iter()).chain(PASS_NAMES.iter()) {
         let n = String::from_utf8_lossy(n);
         assert_eq!(line.matches(&format!(" {n}=")).count(), 1, "{n} once in: {line}");
     }
-    for (n, v) in [("step_tick_us", 123u64), ("wake_txpath_ps", 7), ("busy_main_us_ps", 456), ("ddc0_slots_ps", 789), ("wake_exti_ps", 3200), ("busy_exti_us_ps", 260_000)] {
+    for (n, v) in [("step_tick_us", 123u64), ("wake_txpath_ps", 7), ("busy_main_us_ps", 456), ("ddc0_slots_ps", 789), ("wake_exti_ps", 3200), ("busy_exti_us_ps", 260_000), ("duc_lock_us_ps", 24_000), ("duc_lock_max_us", 31)] {
         assert!(line.contains(&format!(" {n}={v}")), "{n}={v} in: {line}");
     }
     // At its longest (every value u64::MAX) it fits the console's 2048-byte ring with room.
@@ -1759,7 +1761,8 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     // prove55 53 ms busy pass, to 1116; the two 1027 gaps, openg7250's (A), to about 1190;
     // step_tickkey_us and step_ticklim_us, the tick's parts, to about 1263; step_ducproc_us and
     // step_stkeyed_us to about 1337, under 1400 of the 2048-byte ring, with every figure at
-    // u64::MAX; wake_exti_ps and busy_exti_us_ps, openg7250's P0, to about 1412, under 1500).
+    // u64::MAX; wake_exti_ps and busy_exti_us_ps, openg7250's P0, to about 1412; duc_lock_us_ps and
+    // duc_lock_max_us, the DUC push's time with interrupts off, to about 1485, under 1500).
     let line = format!("net: {}", LoadReport(&s.stats));
     assert!(line.len() < 1500, "{}", line.len());
     assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615"));

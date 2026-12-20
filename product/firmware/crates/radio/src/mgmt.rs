@@ -216,10 +216,12 @@ pub const LOAD_NAMES: [&[u8]; 2 * LOADS] = [
 pub const LOADS: usize = 6;
 
 /// The net loop's own per-second figures on the console's load line ([`Stats::pass_per_s`]), after
-/// [`LOAD_NAMES`]: passes, checks (read_hp), DDC0 slots, DDC0 packets sent, and the busy
-/// microseconds of the tick, the management requests and the DUC I&Q datagrams. Not in
+/// [`LOAD_NAMES`]: passes, checks (read_hp), DDC0 slots, DDC0 packets sent, the busy
+/// microseconds of the tick, the management requests and the DUC I&Q datagrams, then the time
+/// with interrupts off of the DUC FIFO's push (its lock, the payload's copy): the sum in the
+/// second and the longest one (openg7250 on emu's tr15: it delays the DRDY service). Not in
 /// `GET_STATS`: the reply has no room ([`STATS_ROOM_FREE`]).
-pub const PASSES: usize = 7;
+pub const PASSES: usize = 9;
 pub const PASS_NAMES: [&[u8]; PASSES] = [
     b"passes_ps",
     b"checks_ps",
@@ -228,6 +230,8 @@ pub const PASS_NAMES: [&[u8]; PASSES] = [
     b"tick_us_ps",
     b"mgmt_us_ps",
     b"duc_iq_us_ps",
+    b"duc_lock_us_ps",
+    b"duc_lock_max_us",
 ];
 
 /// The console's load line: every step maximum ([`STEP_NAMES`]), every per-second load

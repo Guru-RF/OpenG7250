@@ -299,12 +299,13 @@ fn a_short_duc_iq_packet_is_discarded_before_the_old_owner_notice_and_the_gap_co
     let body = fn_body(&p2, "pubfnduc_iq_cpu(");
     let subnet = body.find("if!self.subnet.admit(g7250_radio::session::SUBNET_1029,from){").expect("the subnet check");
     let short = body.find("ifp.len()<g7250_radio::duc_fifo::PACKET_LEN{self.duc_iq_ignored+=1;returnfalse;}").expect("the length check, counted, returning");
-    // The FIFO call as fw/v2-m3 has it (the packet's power for A3.4c goes with it); one push.
-    for later in ["letold_owner=self.session.owner()!=Some(from);", "self.gaps_1029.on(", "duc(|f|f.push_with(p,now,power))"] {
+    // The FIFO call as fw/v2-m3 has it (the packet's power for A3.4c goes with it), timed under
+    // the lock since openg7250 on emu's tr15 (duc_lock_us_ps); one push.
+    for later in ["letold_owner=self.session.owner()!=Some(from);", "self.gaps_1029.on(", "letr=f.push_with(p,now,power);"] {
         let at = body.find(later).unwrap_or_else(|| panic!("{later} in duc_iq"));
         assert!(subnet < short && short < at, "the length check before {later}");
     }
-    assert_eq!(body.matches("duc(|f|f.push").count(), 1, "one FIFO push in duc_iq");
+    assert_eq!(body.matches("f.push").count(), 1, "one FIFO push in duc_iq");
 }
 
 #[test]
@@ -2263,7 +2264,8 @@ fn the_crest_factors_per_sample_work_runs_outside_the_duc_fifos_critical_section
         assert!(!consume.contains(w), "consume_into works per sample: {w}");
     }
     let p2 = board_code("app/src/p2.rs");
-    assert!(p2.contains("letpower=g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));let_=duc(|f|f.push_with(p,now,power));"), "the board takes the power before the lock");
+    // Under the lock only the push and its time (two reads of the cycle counter, the counts).
+    assert!(p2.contains("letpower=g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));let_=duc(|f|{lett0=g7250_board::flash::cycles_now();letr=f.push_with(p,now,power);crate::wakes::duc_lock(g7250_board::flash::cycles_now().wrapping_sub(t0));r});"), "the board takes the power before the lock");
     assert!(!p2.contains("f.push(p"), "no push that would take it inside the lock");
     // fw-m2's C1-b: the window (fwd, its 100-bin walk) under a thread-mode lock, never a critical
     // section, and walked only while keyed.
@@ -2920,7 +2922,7 @@ fn a_1029_datagram_is_read_only_to_its_sequence_number_while_tx_is_not_armed_014
     let gap = duc_iq.find("self.gaps_1029.on(").expect("the gap counter");
     let ok = duc_iq.find("letok=self.session.owner()==Some(from)&&self.duc_takes_iq();").expect("the FIFO's own test");
     let part = duc_iq.find("if!whole{returnold_owner;}").expect("a header-only read never reaches the FIFO");
-    let push = duc_iq.find("duc(|f|f.push_with(p,now,power))").expect("the FIFO");
+    let push = duc_iq.find("letr=f.push_with(p,now,power);").expect("the FIFO");
     assert!(gap < ok && ok < part && part < push, "gap counter and counts first, then no FIFO for a part read");
     let net = board_code("app/src/net.rs");
     assert_eq!(fn_body(&net, "fnduc_want(p2:&crate::p2::P2,all:usize)->usize{"), "{ifp2.duc_header_only(){g7250_radio::session::DUC_DISCARD_BYTES.min(all)}else{all}}");
