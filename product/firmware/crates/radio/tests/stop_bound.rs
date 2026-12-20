@@ -452,3 +452,51 @@ fn after_a_ch394_reset_the_safety_tick_ends_the_session_before_it_pushes_anythin
         }
     }
 }
+
+/// The whole chain of Table A3-2 under load, from a threshold crossing (T-A3-81 (b) and (c): the
+/// injected sample, at a random phase) to its action (A3.10: at most 10 ms). The limits act at
+/// tick_limits on the reading they take there. Each step at its maximum in emu's proving rerun on
+/// 2a89969e-emu-keys-ddc0: tick_limits 555 us, tick_key 884 us, the longest stretch before a check
+/// of 1027 (a DDC0 slot, step_slot_us 2964), a check (about 100 us); the five conversions at most
+/// 200 us more in each tick_limits. The sample is taken near the start of tick_limits (after the
+/// DUC take), the action is at its end; the next safety tick is due SAFETY_TICK_DUE_US after the
+/// end of one (P2::safety_tick_due). `read_period_us`: the reading is new only when the last one is
+/// this old (telemetry::latest's SENSOR_READ_MS, 10 ms, before 1a); 0: a new reading at every
+/// tick (telemetry::fresh). Returns the latest crossing-to-action time over the phases.
+fn limits_chain_worst_us(read_period_us: u64) -> u64 {
+    use g7250_radio::session::SAFETY_TICK_DUE_US;
+    let (tick_limits, conv, tick_key, check, stretch) = (555u64, 200u64, 884u64, 100u64, 2_964u64);
+    // Every tick at its slowest: from the end of one tick_limits to the sample in the next.
+    let to_sample = SAFETY_TICK_DUE_US + stretch + check + tick_key;
+    let period = to_sample + tick_limits + conv;
+    // The ticks' sample times, each tick's reading time, and its action.
+    let mut ticks = Vec::new();
+    let mut last_read: Option<u64> = None;
+    for k in 0..40u64 {
+        let sample = 1_000 + k * period;
+        let read = match last_read {
+            Some(r) if sample - r < read_period_us => r,
+            _ => sample,
+        };
+        last_read = Some(read);
+        ticks.push((read, sample + tick_limits + conv));
+    }
+    let mut worst = 0;
+    for c in (2_000..30_000).step_by(10) {
+        // The first tick whose reading came after the crossing.
+        let action = ticks.iter().find(|(read, _)| *read > c).expect("a later reading").1;
+        worst = worst.max(action - c);
+    }
+    worst
+}
+
+#[test]
+fn a_limit_acts_within_7_5_ms_of_the_crossing_with_a_new_reading_at_every_safety_tick_t_a3_81() {
+    let fresh = limits_chain_worst_us(0);
+    assert_eq!(g7250_radio::session::SAFETY_TICK_DUE_US, 2_000);
+    assert!(fresh <= 7_500, "a new reading at every safety tick: at most {fresh} us");
+    assert!(fresh < 10_000, "A3.10");
+    // The reading new only every 10 ms (as up to 8d74f1fb): the chain passes 10 ms.
+    let lazy = limits_chain_worst_us(10_000);
+    assert!(lazy > 10_000, "the 10 ms read cadence on top: {lazy} us");
+}

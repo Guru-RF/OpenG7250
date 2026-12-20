@@ -373,8 +373,12 @@ pub const HP_DUC_PER_PASS: usize = 2;
 /// +10 ms) and every reaction of Table A3-2 (10 ms) hold under any load (A3.10; T-A3-81). Emu's
 /// proving rerun on 9e0edb2e: keyed beside a DUC stream at 192 a pass lasted 48 to 62 ms, and the
 /// tick ran once a pass. With a check at most about 2.4 ms after another, the longest gap is about
-/// 5 ms (radio tests/read_bounds.rs Keyed).
-pub const SAFETY_TICK_DUE_US: u64 = 2_500;
+/// 5 ms (radio tests/read_bounds.rs Keyed). 2 ms since fw-m4's 1a: the limits take a new reading
+/// at every safety tick (telemetry::fresh), and from a threshold crossing to its action is then one
+/// tick period and the next tick_limits, at most 7458 us with every step at its maximum in emu's
+/// rerun on 2a89969e (radio tests/stop_bound.rs), with margin under A3.10's 10 ms for the radio,
+/// whose steps are slower than the emulator's (wait states); T-A3-81 on the radio checks it.
+pub const SAFETY_TICK_DUE_US: u64 = 2_000;
 
 /// One pass of the net loop over the P2 sockets, after 1024: (socket, datagrams at most). Port
 /// 1027 is checked before and after every other entry, and every other entry takes one datagram,

@@ -781,19 +781,22 @@ fn keyed_at_192_the_duc_i_q_keeps_up_only_with_handling_and_status_cut_to_150_an
 /// DUC stream at 192 keyed: the keyed timeout within KEYED_TIMEOUT + 10 ms, an SWR UNKEY and REDUCE
 /// within 10 ms of the sample, at random phase): those act at the safety tick, so the bound is on
 /// its period. Once a pass it was up to 45 ms apart in this model (48 to 62 ms in the run); from any
-/// check once 2.5 ms old (session::SAFETY_TICK_DUE_US) it is at most 5 ms at every phase tried,
-/// and with the handling at or below 120 us and the status packet at or below 60 us no DUC I&Q
-/// datagram is dropped (the safety tick's own cost tightens item 1's 150 and 80).
+/// check once 2 ms old (session::SAFETY_TICK_DUE_US; 2.5 ms up to 8d74f1fb) it is at most 5 ms at every phase tried,
+/// and with the handling at or below 110 us and the status packet at or below 50 us (120 and 60
+/// at the 2.5 ms due time up to 8d74f1fb) no DUC I&Q datagram is dropped (the safety tick's own cost tightens item 1's 150 and 80).
 #[test]
 fn keyed_at_192_the_safety_tick_from_any_check_keeps_its_gap_within_5_ms_t_a3_81() {
     use g7250_radio::session::SAFETY_TICK_DUE_US;
-    assert_eq!(SAFETY_TICK_DUE_US, 2_500);
+    assert_eq!(SAFETY_TICK_DUE_US, 2_000);
     for phase in (0..1250).step_by(125) {
         let once_a_pass = Keyed::run_with(120, 60, phase, 2_000_000, None);
         assert!(once_a_pass.safety_gap_max > 20_000, "phase {phase}: once a pass the gap is long: {}", once_a_pass.safety_gap_max);
-        let k = Keyed::run_with(120, 60, phase, 2_000_000, Some(SAFETY_TICK_DUE_US));
-        assert!(k.safety_gap_max <= 5_000, "phase {phase}: the safety tick's longest gap {} us", k.safety_gap_max);
+        // At 2 ms (fw-m4's 1a) the extra ticks tighten the targets to 110 and 50 us (120 and 60 at
+        // 2.5 ms); 120 and 60 now drop.
+        let k = Keyed::run_with(110, 50, phase, 2_000_000, Some(SAFETY_TICK_DUE_US));
+        assert!(k.safety_gap_max <= 4_000, "phase {phase}: the safety tick's longest gap {} us", k.safety_gap_max);
         assert_eq!(k.dropped, 0, "phase {phase}: no DUC I&Q datagram dropped at the target costs");
+        assert_eq!(Keyed::run_with(110, 50, phase, 2_000_000, Some(2_500)).dropped, 0, "phase {phase}: at 2.5 ms too");
         // The run's costs still fall behind; the gap holds there too.
         let run = Keyed::run_with(260, 145, phase, 2_000_000, Some(SAFETY_TICK_DUE_US));
         assert!(run.dropped > 0 && run.safety_gap_max <= 6_000, "phase {phase}: {} dropped, gap {}", run.dropped, run.safety_gap_max);
@@ -806,7 +809,7 @@ fn keyed_at_192_the_safety_tick_from_any_check_keeps_its_gap_within_5_ms_t_a3_81
 /// 5 ms of samples. The keyed loop of Keyed with the safety tick, the DUC FIFO's level (240 samples
 /// a datagram read, 192 a millisecond taken by the DUC) and DDC0's ring (eight packets).
 fn keyed_ddc0(fifo_start: u64, phase_us: u64) -> (u32, u32, u64) {
-    let (read_us, handle_us, status_us, due_us, period_us, pack_us) = (890u64, 120u64, 60u64, 2_500u64, 4_960u64, 300u64);
+    let (read_us, handle_us, status_us, due_us, period_us, pack_us) = (890u64, 120u64, 60u64, g7250_radio::session::SAFETY_TICK_DUE_US, 4_960u64, 300u64);
     let (mut t, mut next, mut held, mut st, mut last) = (0u64, phase_us, 0u32, 0u64, 0u64);
     // The FIFO in 1/1000 samples, so the DUC's 0.192 a microsecond is exact.
     let mut fifo = fifo_start * 1000;

@@ -175,7 +175,9 @@ fn convert(c: u8) -> Option<u16> {
 }
 
 /// The latest reading, new if the last one is `SENSOR_READ_MS` old; `None` while ADC1 is not
-/// ready. A conversion that does not end marks the ADC failed (logged once).
+/// ready. A conversion that does not end marks the ADC failed (logged once). This is the
+/// published reading: the TLM_* registers (B9.4, fast registers every 10 ms), the status packet's
+/// words and SENSORS_RAW take it, at its 10 ms cadence. The limits take [`fresh`].
 pub fn latest() -> Option<Raw> {
     let now = Instant::now().as_millis();
     let r = free(|cs| READER.borrow(cs).get());
@@ -186,6 +188,32 @@ pub fn latest() -> Option<Raw> {
     if r.last.is_some() && now.saturating_sub(r.at_ms) < pending::SENSOR_READ_MS {
         return r.last;
     }
+    let raw = convert_all()?;
+    publish(raw, now);
+    Some(raw)
+}
+
+/// A new reading at every call, for the limits of Table A3-2 at the safety tick: the time from a
+/// threshold to its action is then one tick gap and this conversion, not the published reading's
+/// 10 ms on top (T-A3-81 (b) and (c), "within 10 ms of the injected sample"; radio
+/// tests/stop_bound.rs). It is published too when the published reading is `SENSOR_READ_MS` old,
+/// so the published cadence stays as it was. `None` while ADC1 is not ready or has failed.
+pub fn fresh() -> Option<Raw> {
+    let now = Instant::now().as_millis();
+    let r = free(|cs| READER.borrow(cs).get());
+    match r.state {
+        State::Ready => {}
+        State::Off | State::Failed => return None,
+    }
+    let raw = convert_all()?;
+    if r.last.is_none() || now.saturating_sub(r.at_ms) >= pending::SENSOR_READ_MS {
+        publish(raw, now);
+    }
+    Some(raw)
+}
+
+/// The five channels converted now; a conversion that does not end marks the ADC failed.
+fn convert_all() -> Option<Raw> {
     let mut w = [0u16; 5];
     for (i, c) in CHANNELS.into_iter().enumerate() {
         match convert(c) {
@@ -203,7 +231,11 @@ pub fn latest() -> Option<Raw> {
             }
         }
     }
-    let raw = Raw { fwd: w[0], rev: w[1], pa_current: w[2], pa_temp: w[3], supply: w[4] };
+    Some(Raw { fwd: w[0], rev: w[1], pa_current: w[2], pa_temp: w[3], supply: w[4] })
+}
+
+/// `raw`, read at `now`, becomes the published reading.
+fn publish(raw: Raw, now: u64) {
     free(|cs| {
         let cell = READER.borrow(cs);
         let mut s = cell.get();
@@ -211,7 +243,6 @@ pub fn latest() -> Option<Raw> {
         s.at_ms = now;
         cell.set(s);
     });
-    Some(raw)
 }
 
 /// The sensor calibration in force: P-SEN-1 has no encoding yet (0095), so no law is
@@ -267,11 +298,21 @@ pub fn fwd_window<R>(f: impl FnOnce(&mut g7250_radio::fwd_window::FwdWindows) ->
 /// (DucFifo::silent_since), so RF is not commanded and "RF while not keyed" runs in that gap
 /// once it is longer than `t_blank` (A3.9a item 6; P-SEN-3).
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
-    let raw = latest();
+    // The limits take a new reading at every safety tick (fresh); the registers keep the published
+    // one at its 10 ms cadence (latest, B9.4), as before.
+    let raw = fresh();
+    let published = latest();
     let band = key.tx_band();
-    // The sample and registers of this reading (host-tested in g7250_radio::telemetry), with
+    // The sample and registers of these readings (host-tested in g7250_radio::telemetry), with
     // interrupts on: the DRDY interrupt must never wait for this conversion.
-    let (mut s, regs) = CAL.lock(|c| P6.lock(|p6| g7250_radio::telemetry::limits_input(raw.as_ref(), c.borrow().as_ref(), p6.borrow().as_ref(), band, now)));
+    let (mut s, regs) = CAL.lock(|c| {
+        P6.lock(|p6| {
+            let (c, p6) = (c.borrow(), p6.borrow());
+            let (s, regs) = g7250_radio::telemetry::limits_input(raw.as_ref(), c.as_ref(), p6.as_ref(), band, now);
+            let regs = if published == raw { regs } else { g7250_radio::telemetry::limits_input(published.as_ref(), c.as_ref(), p6.as_ref(), band, now).1 };
+            (s, regs)
+        })
+    });
     // The coupler's reading into the 100 ms window, and the window into the sample (A3.4c); the
     // forward-power row acts on it only while keyed and once its thresholds are set.
     // The window only while keyed (the row judges only keyed samples): no walk over its bins in RX.

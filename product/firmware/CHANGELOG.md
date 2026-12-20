@@ -80,6 +80,14 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   of samples (`ddc::KEYED_SLOT_DUC_MARGIN_MS`, `P2::keyed_slot_ok`; B10.7 item 1, spec 0145 (c),
   96e2fd4a; T-B10-58); otherwise 1029 comes first and DDC0 waits, a loss meanwhile being an
   unintended one (byte 30 bit [0], `rx_lost`), not reason 15.
+- The limits of Table A3-2 take a new reading at every safety tick (`telemetry::fresh`), no longer
+  the reading of up to 10 ms before (`SENSOR_READ_MS`): from a threshold crossing to its action
+  is now at most one tick period and the next limits step: 7458 us with every step at its slowest
+  in the emulator under load, within A3.10's 10 ms with margin for the radio's slower steps
+  (T-A3-81 (b) and (c); up to about 17 ms before). The safety tick is due from any check after
+  2 ms (was 2.5 ms), so it runs a little more often. The TLM_*
+  registers, the status packet's sensor words and SENSORS_RAW keep the published reading and its
+  10 ms cadence (B9.4).
 - SHA-256 (management authentication, the update's image check) is built in sha2's compact
   software form, the same digest from a rolled loop: 6.6 KB less flash in each application slot
   (slot A 236772 to 230116 bytes, 87.8 %). The image check of an update (about 256 KB, with no

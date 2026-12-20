@@ -2930,3 +2930,33 @@ fn the_board_and_the_host_tests_build_sha256_in_the_same_compact_form() {
     }
     assert!(board.contains(r#""-C", "link-arg=-Tlink.x", "-C", "link-arg=--nmagic""#), "the board's link arguments kept");
 }
+
+/// Fw-m4's 1a (T-A3-81 (b) and (c); A3.10, Table A3-2: at most 10 ms from the threshold to the
+/// action): the limits take a new reading at every safety tick (telemetry::fresh), not the
+/// published one of telemetry::latest with its 10 ms cadence, which stays for the TLM_* registers,
+/// the status packet and SENSORS_RAW (B9.4).
+#[test]
+fn the_limits_take_a_new_reading_at_every_tick_and_the_registers_the_published_one() {
+    let tel = board_code("app/src/telemetry.rs");
+    let step = fn_body(&tel, "pubfnlimits_step(");
+    assert!(step.contains("letraw=fresh();") && step.contains("letpublished=latest();"), "limits_step's readings");
+    assert!(step.contains("limits_input(raw.as_ref(),") && step.contains("limits_input(published.as_ref(),"), "the sample from the new reading, the registers from the published one");
+    let fresh = fn_body(&tel, "pubfnfresh()->Option<Raw>{");
+    assert!(fresh.contains("letraw=convert_all()?;"), "fresh converts at every call");
+    assert!(fresh.contains(">=pending::SENSOR_READ_MS{publish(raw,now);}"), "fresh publishes at the published cadence only");
+    let latest = fn_body(&tel, "pubfnlatest()->Option<Raw>{");
+    assert!(latest.contains("<pending::SENSOR_READ_MS{returnr.last;}"), "latest keeps its 10 ms cadence");
+    // Only limits_step takes the new reading.
+    let app = firmware_root().join("board/app/src");
+    let mut n = 0;
+    for e in std::fs::read_dir(&app).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "rs") {
+            // Calls only, whole names: refresh() and the like are other functions, and the
+            // definition reads "pubfnfresh()" with the whitespace removed.
+            let code = code_of(&std::fs::read_to_string(&p).unwrap());
+            n += code.match_indices("fresh()").filter(|(i, _)| *i == 0 || !code.as_bytes()[i - 1].is_ascii_alphanumeric() && code.as_bytes()[i - 1] != b'_').count();
+        }
+    }
+    assert_eq!(n, 1, "fresh() called in limits_step only");
+}
