@@ -985,7 +985,7 @@ fn a_commanded_reset_holds_its_reply_until_rf_gone_and_judges_it_again_before_th
     let wait = block_at(run, at);
     let release = wait.find("server.release_reset_reply(&mutmtx)").expect("the held reply released");
     let settle = wait.find("Timer::after_millis(20).await;").expect("20 ms for the reply");
-    let again = wait.find(&format!("if{gone}{{crate::safe_reset(mgmt,reason);}}")).expect("RF gone judged again right before the reset");
+    let again = wait.find(&format!("if{gone}{{steps_before_reset(&mutsteps,&printed_steps,p2);crate::safe_reset(mgmt,reason);}}")).expect("RF gone judged again right before the reset");
     let rewait = wait.find("p2.disarm_for_maintenance(&mutchip,now);").expect("a key started meanwhile unkeyed");
     let anew = wait.find("reset_wait=Some((reason,now,true));").expect("waited for anew, the reply out");
     assert!(release < settle && settle < again && again < rewait && rewait < anew, "release, 20 ms, judge again, else unkey and wait");
@@ -2345,6 +2345,11 @@ fn the_radio_resets_itself_only_on_a_commanded_reset_or_the_stop_path_never_to_c
     assert_eq!(net.matches("safe_reset(").count(), 3);
     assert_eq!(net.matches("crate::safe_reset(mgmt,reason);").count(), 2);
     assert_eq!(net.matches("crate::safe_reset(mgmt,g7250_radio::mgmt::Reason::UpdateAbandoned);").count(), 1);
+    // Each restart of the net task prints the step maxima risen since the last load line right
+    // before it (mgmt::RisenSteps; emu on T-A1-94), the trial limit's when it is due.
+    assert_eq!(net.matches("steps_before_reset(&mutsteps,&printed_steps,p2);crate::safe_reset(mgmt,").count(), 3);
+    assert!(net.contains("ifcrate::update::trial_state().limit_due(crate::now_ms()){steps_before_reset(&mutsteps,&printed_steps,p2);}crate::trial_limit();"));
+    assert!(net.contains("println!(\"net:{}\",g7250_radio::mgmt::LoadReport(&server.stats));printed_steps=server.stats.steps;"), "what the load line printed");
     let write = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/mgmt/write.rs")).unwrap());
     let reason = block_at(&write, write.find("pubenumReason").expect("the Reason enum"));
     assert_eq!(reason, "{Restart,FactoryReset,Activated{slot:u8,version:u32},Rollback(super::Rollback),UpdateAbandoned,TrialUnconfirmed,}", "every reset reason is a command or the trial's end");

@@ -217,6 +217,26 @@ fn pass_end(kind: g7250_radio::mgmt::PassKind, total_us: u64) {
     }
 }
 
+/// The step maxima P2 keeps itself, into the load line's array.
+fn p2_steps(steps: &mut [u64; g7250_radio::mgmt::STEPS], p2: &crate::p2::P2) {
+    steps[9] = p2.max_events_us;
+    steps[10] = p2.max_send_us;
+    steps[g7250_radio::mgmt::STEP_SLOT] = p2.max_slot_us;
+    steps[g7250_radio::mgmt::STEP_CATCHUP] = p2.max_catchup_us;
+    steps[g7250_radio::mgmt::STEP_STATUS_KEYED] = p2.max_status_keyed_us;
+}
+
+/// Just before a deliberate restart: the step maxima that rose since the last load line, on one
+/// short line (mgmt::RisenSteps; emu on T-A1-94), so that a long pass right before the restart
+/// is seen. The commanded reset's flush sends it. Out of line: four callers.
+#[inline(never)]
+fn steps_before_reset(steps: &mut [u64; g7250_radio::mgmt::STEPS], printed: &[u64; g7250_radio::mgmt::STEPS], p2: &crate::p2::P2) {
+    p2_steps(steps, p2);
+    if let Some(l) = (g7250_radio::mgmt::RisenSteps { now: steps, printed }).line() {
+        println!("net: {}", l);
+    }
+}
+
 /// Not inlined (21 places, about 107 bytes each; the flash budget).
 #[inline(never)]
 fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
@@ -1687,6 +1707,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // The longest time of each step of a pass, us (the console's load line, step_*_us; STEP_NAMES),
     // and the High Priority packets read (GET_STATS hp_rx; 0058).
     let mut steps = [0u64; g7250_radio::mgmt::STEPS];
+    // The step maxima as the last load line printed them (steps_before_reset).
+    let mut printed_steps = [0u64; g7250_radio::mgmt::STEPS];
     // When the console's load line is next due (0: at the first idle pass, so once at start).
     let mut last_load_ms: Option<u64> = None;
     let mut hp_rx: u64 = 0;
@@ -1856,6 +1878,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // The listed limits that act on their own, before this pass reads a management request:
         // one that fell due during the flash work of the previous request acts first (0073 point
         // 2). The trial's 60 s (A1.8): as in the main task.
+        if crate::update::trial_state().limit_due(crate::now_ms()) {
+            steps_before_reset(&mut steps, &printed_steps, p2);
+        }
         crate::trial_limit();
         // A commanded reset waiting for RF gone (A1.9 step 2), at each pass, while the key path's
         // passes run the unkey and RX goes on: RF gone, the held reply (0) goes out, then the
@@ -1890,6 +1915,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // start before RF is gone"; HIS-13). Then unkey and disarm again and wait
                     // for RF gone anew, the reply already out.
                     if crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some()) {
+                        steps_before_reset(&mut steps, &printed_steps, p2);
                         crate::safe_reset(mgmt, reason);
                     }
                     let now = crate::now_ms();
@@ -1928,6 +1954,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             mgmt.update.stager.abort(crate::now_ms());
             println!("net: update abandoned (10 min); restarting into the running image");
             if crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some()) {
+                steps_before_reset(&mut steps, &printed_steps, p2);
                 crate::safe_reset(mgmt, g7250_radio::mgmt::Reason::UpdateAbandoned);
             }
             if reset_wait.is_none() {
@@ -2210,11 +2237,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 let k = g7250_board::persist::get();
                 server.stats.fault_entries = k.entries.map(|v| v as u64);
                 server.stats.resets = k.resets.map(|v| v as u64);
-                steps[9] = p2.max_events_us;
-                steps[10] = p2.max_send_us;
-                steps[g7250_radio::mgmt::STEP_SLOT] = p2.max_slot_us;
-                steps[g7250_radio::mgmt::STEP_CATCHUP] = p2.max_catchup_us;
-                steps[g7250_radio::mgmt::STEP_STATUS_KEYED] = p2.max_status_keyed_us;
+                p2_steps(&mut steps, p2);
                 server.stats.steps = steps;
                 for (s, v) in server.stats.pass_per_s.iter_mut().zip(crate::wakes::net_rates()) {
                     *s = v as u64;
@@ -2226,6 +2249,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 if g7250_radio::mgmt::load_report_due(last_load_ms, now_load, crate::rx::on()) {
                     last_load_ms = Some(now_load);
                     println!("net: {}", g7250_radio::mgmt::LoadReport(&server.stats));
+                    printed_steps = server.stats.steps;
                 }
                 if unprobed != unprobed_logged {
                     unprobed_logged = unprobed;
@@ -2567,6 +2591,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 // the A3.6 state, then the reset. A factory reset writes the items of
                                 // Table A1-4 only now, between steps 4 and 5 (A1.6a).
                                 Timer::after_millis(20).await; // let the reply leave the CH394
+                                step(&mut steps, 8, t_mgmt);
+                                steps_before_reset(&mut steps, &printed_steps, p2);
                                 crate::safe_reset(mgmt, reason);
                             }
                             Later::UpdateStarted => {

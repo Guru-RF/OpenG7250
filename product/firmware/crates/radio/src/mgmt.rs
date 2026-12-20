@@ -271,6 +271,53 @@ impl core::fmt::Display for LoadReport<'_> {
     }
 }
 
+/// The step maxima that rose since the last load line, printed once just before a deliberate
+/// restart (emu on T-A1-94, 3683aa56: an UPDATE_BLOCK whose erase ended after the give-up took
+/// 8.1 s, and the restart came before the next load line, so no line showed it). Only a rise of
+/// at least [`RISEN_MIN_US`], at most [`RISEN_MAX`] names, then "+N more": the line is at most
+/// 240 bytes (values up to 10 digits), about 21 ms of the console at 115200 baud, which the commanded reset's flush
+/// adds before the reset (T-A1-94: the restart within 100 ms after the reply). `None` when no
+/// step rose so far.
+pub struct RisenSteps<'a> {
+    pub now: &'a [u64; STEPS],
+    pub printed: &'a [u64; STEPS],
+}
+
+/// A rise below this, us, is left to the next start's load lines.
+pub const RISEN_MIN_US: u64 = 10_000;
+/// The most names on the line.
+pub const RISEN_MAX: usize = 6;
+
+impl RisenSteps<'_> {
+    fn risen(&self, i: usize) -> bool {
+        self.now[i] >= self.printed[i].saturating_add(RISEN_MIN_US)
+    }
+    /// The line, or `None` when no step rose by [`RISEN_MIN_US`].
+    pub fn line(&self) -> Option<&Self> {
+        (0..STEPS).any(|i| self.risen(i)).then_some(self)
+    }
+}
+
+impl core::fmt::Display for RisenSteps<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("steps risen since the last load line:")?;
+        let mut k = 0;
+        for i in 0..STEPS {
+            if !self.risen(i) {
+                continue;
+            }
+            if k < RISEN_MAX {
+                write!(f, " {}={}", core::str::from_utf8(STEP_NAMES[i]).unwrap_or("?"), self.now[i])?;
+            }
+            k += 1;
+        }
+        if k > RISEN_MAX {
+            write!(f, " +{} more", k - RISEN_MAX)?;
+        }
+        Ok(())
+    }
+}
+
 /// Steps of the net loop timed for the console's load line (`step_<name>_us`, [`LoadReport`]):
 /// the loop's tick, the DHCP client, one datagram (read and handled) of each P2 socket,
 /// discovery, management, and inside the P2 handler the session events and the slowest single

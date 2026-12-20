@@ -3661,3 +3661,28 @@ fn a_long_pass_gives_one_console_line_per_new_maximum_with_its_parts() {
     let line = l.end(PassKind::Busy, u64::MAX).unwrap();
     assert!(format!("net: {line}").len() < 700);
 }
+
+#[test]
+fn the_steps_risen_since_the_last_load_line_are_printed_before_a_restart_bounded() {
+    // emu on T-A1-94 (3683aa56): an 8.1 s step before a restart never reached a load line.
+    use g7250_radio::mgmt::{RISEN_MAX, RISEN_MIN_US, RisenSteps, STEPS};
+    let printed = [100u64; STEPS];
+    // Nothing rose by 10 ms: no line.
+    let mut now = printed;
+    now[3] += RISEN_MIN_US - 1;
+    assert!(RisenSteps { now: &now, printed: &printed }.line().is_none());
+    // One step rose: only it.
+    now[12] = 8_118_000;
+    let l = format!("{}", RisenSteps { now: &now, printed: &printed }.line().unwrap());
+    assert_eq!(l, "steps risen since the last load line: step_mghandle_us=8118000");
+    // Every step rose: RISEN_MAX names, then the rest counted; the line stays short.
+    let all = [9_999_999_999u64; STEPS]; // 10 digits: up to 2.7 h a step
+    let l = format!("{}", RisenSteps { now: &all, printed: &printed }.line().unwrap());
+    assert_eq!(l.matches('=').count(), RISEN_MAX);
+    assert!(l.ends_with(&format!(" +{} more", STEPS - RISEN_MAX)), "{l}");
+    // At most 240 bytes with the net prefix and the line end: about 21 ms at 115200 baud (10 bits
+    // a byte).
+    assert!(l.len() + "net: ".len() + 2 <= 240, "{} bytes", l.len());
+    // A wrap-safe printed value never panics.
+    assert!(RisenSteps { now: &printed, printed: &[u64::MAX; STEPS] }.line().is_none());
+}
