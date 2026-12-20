@@ -16,7 +16,12 @@ use g7250_radio::duc_fifo::DucFifo;
 use g7250_safety::keypath::{KeyPath, Requests};
 use g7250_safety::tx::{ArmContext, DropReason, KeyContext, TxCore};
 
-/// The DUC FIFO (B10.7), 20 packets; static, so its 29 KB stay out of the task's stack.
+/// The DUC FIFO (B10.7), 20 packets; static, so its 29 KB stay out of the task's stack. In DTCM,
+/// out of the AXI RAM of the stack (openg7250 on the AXI RAM at 94 %, 1594966a): only the CPU
+/// touches it (filled by copy from the CH394 read, whose BDMA reaches only SRAM4; drained to the
+/// FPGA bus on GPIOE, no DMA). The section is NOLOAD and main zeroes it at start
+/// (rx::clear_dtcm), and all-zero bytes are DucFifo::new() (duc_fifo tests).
+#[unsafe(link_section = ".dtcm")]
 static DUC: Mutex<CriticalSectionRawMutex, RefCell<DucFifo<20>>> = Mutex::new(RefCell::new(DucFifo::new()));
 
 fn duc<R>(f: impl FnOnce(&mut DucFifo<20>) -> R) -> R {

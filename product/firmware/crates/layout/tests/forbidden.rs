@@ -3120,3 +3120,22 @@ fn the_one_0x01_write_checks_the_tx_enable_bit_first_and_faults_0146() {
     assert!(w.starts_with("{if!g7250_safety::rx_frame::frame_writable(f){crate::fault::raise_internal(g7250_safety::fault::internal::FRAME_TX_BIT);returnfalse;}letbus=crate::fpga::Bus::open(permit);"), "the check before the bus: {w}");
 }
 
+
+/// openg7250 on the AXI RAM at 94 % (1594966a): the DUC FIFO (p2::DUC, about 30 KB) is in DTCM,
+/// out of the AXI RAM of the stack. DTCM is NOLOAD and zeroed by main before anything runs, so the
+/// FIFO's initializer is never applied there: its empty state is all-zero bytes (duc_fifo tests).
+/// board/check-dtcm.py checks the symbol's address in each image.
+#[test]
+fn the_duc_fifo_is_in_dtcm_zeroed_by_main_before_any_task() {
+    let p2 = board_code("app/src/p2.rs");
+    assert!(p2.contains("#[unsafe(link_section=\".dtcm\")]staticDUC:Mutex<CriticalSectionRawMutex,RefCell<DucFifo<20>>>"), "p2::DUC in .dtcm");
+    let main = board_code("app/src/main.rs");
+    let clear = main.find("rx::clear_dtcm();").expect("main zeroes DTCM");
+    let spawn = main.find("spawner.spawn(").expect("the first spawn");
+    let safety = main.find("safety.spawn(").expect("the safety executor's spawn");
+    assert!(clear < spawn && clear < safety, "DTCM zeroed before any task runs");
+    let fifo = std::fs::read_to_string(firmware_root().join("crates/radio/src/duc_fifo.rs")).unwrap();
+    let body = &fifo[fifo.find("pub struct DucFifo<const N: usize> {").unwrap()..];
+    let body = &body[..body.find("\n}").unwrap()];
+    assert!(!body.contains("Option<"), "no Option field: its none is not all-zero bytes by contract");
+}

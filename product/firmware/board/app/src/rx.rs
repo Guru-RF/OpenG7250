@@ -15,8 +15,9 @@ use g7250_radio::ddc::{DrdyWatch, Ring, Service, MAX_PER_DRDY, RING_SAMPLES, SAM
 pub const RING_BYTES: usize = RING_SAMPLES * SAMPLE_BYTES;
 
 /// Zero the DTCM section (`.dtcm`, memory-slot-*.x) with word stores. Called first thing in
-/// main, before any interrupt is enabled and before anything uses the ring: the section is
-/// NOLOAD, and an all-zero `Ring` is `Ring::new()` (ddc tests). Word stores also leave every
+/// main, before any interrupt is enabled and before anything uses the ring or the DUC FIFO: the
+/// section is NOLOAD, and an all-zero `Ring` is `Ring::new()` (ddc tests), all-zero bytes are an
+/// empty `DucFifo` (duc_fifo tests) and an empty forward-power window (fwd_window). Word stores also leave every
 /// word with a valid ECC before the reader writes it byte by byte (RM0468: TCM ECC).
 pub fn clear_dtcm() {
     unsafe extern "C" {

@@ -41,6 +41,23 @@ pub const UNKEYED_PACKETS: usize = 20;
 /// Unkeyed age limit (B10.7).
 pub const UNKEYED_MAX_AGE_MS: u64 = 25;
 
+/// A time in ms, or none, whose none is all-zero bytes: the time + 1, 0 for none. So the FIFO's
+/// empty state ([`DucFifo::new`]) is all-zero bytes and the board can keep it in its zeroed DTCM
+/// section (openg7250 on the AXI RAM, 1594966a). Times are ms since start; u64::MAX ms (never
+/// reached) would read back as none.
+#[derive(Clone, Copy)]
+struct Ms(u64);
+
+impl Ms {
+    const NONE: Ms = Ms(0);
+    fn at(t: u64) -> Ms {
+        Ms(t.wrapping_add(1))
+    }
+    fn get(self) -> Option<u64> {
+        self.0.checked_sub(1)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Slot {
     at: u64,
@@ -61,10 +78,10 @@ pub struct DucFifo<const N: usize> {
     /// The keyer forms the RF: no I&Q enters (B10.5b item 2.3).
     drop_all: bool,
     last_ms: u64,
-    underflow_since: Option<u64>,
+    underflow_since: Ms,
     /// The time of the last non-zero sample the DUC took in this transmission (A3.9a item 6:
-    /// with DUC I&Q, RF is commanded only up to it); `None` before the first one.
-    last_nonzero_ms: Option<u64>,
+    /// with DUC I&Q, RF is commanded only up to it); none before the first one.
+    last_nonzero_ms: Ms,
     /// Counted for `GET_STATS` (B10.7, B11.7).
     pub dropped_old: u64,
     pub dropped_full: u64,
@@ -87,8 +104,8 @@ impl<const N: usize> DucFifo<N> {
             keyed: false,
             drop_all: false,
             last_ms: 0,
-            underflow_since: None,
-            last_nonzero_ms: None,
+            underflow_since: Ms::NONE,
+            last_nonzero_ms: Ms::NONE,
             dropped_old: 0,
             dropped_full: 0,
             dropped_cw: 0,
@@ -112,7 +129,7 @@ impl<const N: usize> DucFifo<N> {
     /// Since when the DUC has had no samples while keyed (High Priority status byte 30 bit [2];
     /// the underrun check of B10.5).
     pub fn underflow_since(&self) -> Option<u64> {
-        self.underflow_since
+        self.underflow_since.get()
     }
 
     fn pop(&mut self) {
@@ -167,7 +184,7 @@ impl<const N: usize> DucFifo<N> {
         self.slots[i].data.copy_from_slice(&p[4..PACKET_LEN]);
         self.slots[i].power = power;
         self.len += 1;
-        self.underflow_since = None;
+        self.underflow_since = Ms::NONE;
         true
     }
 
@@ -183,14 +200,14 @@ impl<const N: usize> DucFifo<N> {
     pub fn key(&mut self, now: u64, iq: bool) {
         self.keyed = true;
         self.last_ms = now;
-        self.last_nonzero_ms = None;
+        self.last_nonzero_ms = Ms::NONE;
         if iq {
             self.expire(now);
-            self.underflow_since = (self.len == 0).then_some(now);
+            self.underflow_since = if self.len == 0 { Ms::at(now) } else { Ms::NONE };
         } else {
             self.clear();
             self.drop_all = true;
-            self.underflow_since = None;
+            self.underflow_since = Ms::NONE;
         }
     }
 
@@ -199,13 +216,13 @@ impl<const N: usize> DucFifo<N> {
         self.clear();
         self.keyed = false;
         self.drop_all = false;
-        self.underflow_since = None;
+        self.underflow_since = Ms::NONE;
     }
 
     /// The time of the last non-zero sample the DUC took in this transmission, if any: with DUC
     /// I&Q the end of the RF-commanded interval, where t_blank starts (A3.9a item 6).
     pub fn last_nonzero_ms(&self) -> Option<u64> {
-        self.last_nonzero_ms
+        self.last_nonzero_ms.get()
     }
 
     /// Whether the DUC has had only zero samples since `since` ms (inclusive), the zeros of an
@@ -213,7 +230,7 @@ impl<const N: usize> DucFifo<N> {
     /// (A3.9a item 6), so such a run is a gap where "RF while not keyed" runs once it is longer
     /// than `t_blank`. True while unkeyed or before the first non-zero sample.
     pub fn silent_since(&self, since: u64) -> bool {
-        self.last_nonzero_ms.is_none_or(|t| t < since)
+        self.last_nonzero_ms.get().is_none_or(|t| t < since)
     }
 
     /// The DUC takes its samples up to `now` (192 per ms). Returns how many it took from the
@@ -243,7 +260,7 @@ impl<const N: usize> DucFifo<N> {
             // sum is exact (fw-m2's N1 on 7b9e02ac).
             debug_assert!(lo.is_multiple_of(crate::fwd_window::SEGMENT) && hi.is_multiple_of(crate::fwd_window::SEGMENT), "{lo}..{hi}");
             if let (_, _, Some(i)) = power.range(lo, hi) {
-                self.last_nonzero_ms = Some(start + per_ms(taken + (i - lo) as u64).0);
+                self.last_nonzero_ms = Ms::at(start + per_ms(taken + (i - lo) as u64).0);
             }
             if let Some(w) = win.as_mut() {
                 // One millisecond's run at a time: whole 48-sample segments, so its sum is exact
@@ -274,10 +291,10 @@ impl<const N: usize> DucFifo<N> {
                 k = end;
             }
         }
-        if taken < want && self.underflow_since.is_none() {
+        if taken < want && self.underflow_since.get().is_none() {
             // It ran empty inside this period, at the moment its last sample went out.
             let ran_out = now.saturating_sub(per_ms(want - taken).0);
-            self.underflow_since = Some(ran_out);
+            self.underflow_since = Ms::at(ran_out);
         }
         taken
     }
@@ -294,6 +311,28 @@ pub fn iq_tx_ok(tx_bit1: bool, tx_bit4: bool, measurement_flag: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// openg7250 on the AXI RAM (1594966a): the board keeps the FIFO in DTCM, a NOLOAD section
+    /// that main zeroes at start (rx::clear_dtcm), so the empty FIFO must be all-zero bytes, and
+    /// all-zero bytes the empty FIFO.
+    #[test]
+    fn the_empty_fifo_is_all_zero_bytes_for_its_place_in_dtcm() {
+        use core::mem::{MaybeUninit, size_of};
+        let mut buf = MaybeUninit::<DucFifo<20>>::zeroed();
+        // SAFETY: a write of a whole value into its own buffer; the bytes are read back as u8.
+        unsafe { buf.as_mut_ptr().write(DucFifo::new()) };
+        let bytes = unsafe { core::slice::from_raw_parts(buf.as_ptr() as *const u8, size_of::<DucFifo<20>>()) };
+        assert!(bytes.iter().all(|&b| b == 0), "new() is all-zero bytes");
+        // SAFETY: every field is an integer, a bool or an array of them; all-zero is valid.
+        let z = unsafe { MaybeUninit::<DucFifo<20>>::zeroed().assume_init() };
+        assert_eq!((z.len_packets(), z.len_samples(), z.oldest_ms(), z.underflow_since(), z.last_nonzero_ms()), (0, 0, None, None, None));
+        assert!(z.silent_since(0) && (z.dropped_old, z.dropped_full, z.dropped_cw) == (0, 0, 0));
+        // The time's encoding keeps its meaning, 0 ms included.
+        for t in [0u64, 1, 25, 1 << 40, u64::MAX - 1] {
+            assert_eq!(Ms::at(t).get(), Some(t));
+        }
+        assert_eq!(Ms::NONE.get(), None);
+    }
 
     #[test]
     fn the_measurement_flag_counts_as_tx_bit_4_for_duc_iq_and_nothing_else_does_0124() {
