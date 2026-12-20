@@ -163,7 +163,9 @@ decided, before the first key (0093).
   without loss, and the DUC without underflow, then 48 (B4.8, B10.7; 0142, 0145). 0145's slot is
   built (section 4.4), but the firmware's own model shows DDC0 at 48 ksps keyed beside a DUC
   stream at 192 ksps not yet keeping up at its target costs (T-B10-58's second half), so the run
-  that sets 48 has not passed; it waits on lower per-packet costs or a faster core clock.
+  that sets 48 has not passed; it waits on lower per-packet costs or a faster core clock. In the
+  counted emulator run of 2026-12-20 (section 4.4) the keyed DUC stream at 192 ksps was nearly
+  clean, with underflow in 6 of 1761 status packets on the proving run.
 
 ### 4.2 What the tests have not shown
 
@@ -330,6 +332,13 @@ spec, so there is no host note; where a build behaved outside the spec before, i
 - **SHA-256** (management authentication, the stored configuration's id, the update's image check)
   is built in a compact form to save flash (8d74f1fb): the same digests, checked against the
   FIPS 180-2 test vectors; the update's image check takes longer.
+- **The counted emulator run** of 2026-12-20 on this image (emulator 535c02bd, tb/v1.1 48b18d20):
+  pass 200, fail 2, skip 93, blocked 29, error 1, of 325. Neither fail is evidence against the
+  firmware: T-A1-26 failed on the bench's read window (fixed in tb 0a1b587b), and T-A3-13 did not
+  reach the radio time under the flood of the full run and is to be rerun alone. Keyed beside a
+  DUC stream at 192 ksps the DUC is nearly clean: underflow in 6 of 1761 status packets on the
+  proving run. The image since has 0146 and the byte 18 rate index (fw/v2-m1 12d05d7a), not yet
+  in a counted run (`analysis/r1.0-pr-checklist.md` section 4).
 
 ## 5. Install and restore
 
