@@ -7,6 +7,14 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B10.5, the Table A3-2 note, T-A3-81 and T-A3-73 (what the spec meant, 0022 §80): "unkeyed" in
+  B10.5's tolerance, and in every timed unkey (underrun time, Table A3-2's reaction times, maximum
+  TX time, ATU tune time), is the unkey's first step of A3.9a item 4: RF off, `TX_STATE` bit 0
+  clear. SEND follows once RF is gone (A3.9a item 1), so in the guard-time mode `t_rf_off` later;
+  A3.10 bounds that step too: SEND between `t_rf_off` and `t_rf_off` + 10 ms after RF off, or no
+  later than 10 ms after the first reading below `P_rf_off`. T-A3-81 (a) and (b) judge RF off
+  within the bound and SEND after it; T-A3-73 likewise. Before, T-A3-81 judged SEND within
+  +10 ms, which no image can meet while keeping A3.9a's order (fw-m4) (2026-12-20).
 - T-A3-81 new (A3.10 under a DUC stream, emulator keying build): keyed with the owner's DUC I&Q
   at 192 ksps on port 1029 throughout, the keyed timeout acts within B10.5's tolerance and an SWR
   `UNKEY` and `REDUCE` of Table A3-2 within 10 ms of the injected sample, each 100 times at a
