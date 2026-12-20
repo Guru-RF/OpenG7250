@@ -760,6 +760,45 @@ class EmuGap(unittest.TestCase):
                 self.assertEqual(Z.drain_emu(c, mock.MagicMock(), f), 3.5)
         self.assertFalse([1 for op, a in calls if op == "time.wait"])
 
+    def hold(self, windows):
+        """hold_low over watched windows of depths (samples); the watch's clock moves 0.05 s a run."""
+        c, f, calls = self.feed()
+        w = mock.MagicMock()
+        w.depth, t, it = [], [0.0], iter(windows)
+
+        def run(s_):
+            t[0] += s_
+            w.depth += [(t[0] - 0.03 + i * 0.001, d) for i, d in enumerate(next(it))]
+        w.run.side_effect = run
+        w.now.side_effect = lambda: t[0]
+        drains = []
+        with mock.patch.object(Z, "drain_emu", lambda *a, **k: drains.append(1)):
+            with f:
+                steps = Z.hold_low(c, w, f, level=lambda: None)
+        return steps, f, calls, drains
+
+    def test_hold_low_tops_up_a_drain_that_overshot(self):
+        steps, f, calls, drains = self.hold([[0, 240, 0, 240], [480, 720, 480, 600]])
+        self.assertEqual(f.top_ups, [2], "mean 0.625 ms: 2 packets to 3 ms")
+        self.assertEqual(f.h.send.call_count, 2)
+        sent = [c.args[1][:4] for c in f.h.send.call_args_list]
+        self.assertEqual([int.from_bytes(b, "big") for b in sent], [401, 402], "the numbers after last_seq")
+        starts = [a["seq_start"] for op, a in calls if op == "duc.feed" and not a.get("stop")]
+        self.assertEqual(starts, [1, 403], "the feed goes on after the host's packets")
+        self.assertEqual(steps[-1], "held 480 to 720 samples")
+        self.assertFalse(drains)
+
+    def test_hold_low_a_single_zero_tops_up_and_high_drains(self):
+        steps, f, calls, drains = self.hold([[480, 0, 720], [1000, 900, 900], [600, 600]])
+        self.assertEqual(f.top_ups, [1], "a reading at 0 with the mean above 1.5 ms: one packet")
+        self.assertEqual(drains, [1], "960 or more: drained again")
+        self.assertEqual(steps[-1], "held 600 to 600 samples")
+
+    def test_hold_low_stops_after_its_tries(self):
+        steps, f, calls, drains = self.hold([[0]] * 4)
+        self.assertEqual(steps[-1], "not settled")
+        self.assertEqual(len(f.top_ups), 4)
+
     def test_emu_without_duc_feed_is_a_part(self):
         c = ctx(("duc.fifo",))
         with mock.patch.object(Z, "Host") as H:

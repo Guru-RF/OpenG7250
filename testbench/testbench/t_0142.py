@@ -12,6 +12,7 @@ GPL-3.0-or-later, (c) 2026 ON8ST.
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 
@@ -1016,13 +1017,25 @@ class DucGapFeed:
                 self.gaps.append(None if t0 is None or t1 is None else t1 - t0)
                 return r
 
+            def top_up(self, n: int) -> None:
+                """n packets more ahead: the feed stopped, n packets sent by the host at once on the numbers that
+                follow, the feed started again after them (duc.feed has no burst)."""
+                from .t_m3_caps import PORT_DUCIQ, packet
+                self.pause()
+                for i in range(n):
+                    seq = self.seq_start + i
+                    self.h.send(PORT_DUCIQ, packet(seq, lambda k: self.amp, 240 * (seq - 1)))
+                self.seq_start += n
+                self.top_ups.append(n)
+                self.resume()
+
             def __exit__(self, *exc):
                 if self.running:
                     return super().__exit__(*exc)
                 self.result = getattr(self, "stopped", None)
                 return False
         f = _Feed(ctx, h, amp)
-        f.gaps = []
+        f.gaps, f.top_ups = [], []
         return f
 
 
@@ -1052,6 +1065,41 @@ def drain_emu(ctx, w: Watch, feed, tries: int = 3, level=None) -> float | None:
         w.run(0.05)
         f = level()
     return f
+
+
+LOW_MIN_MS = 1.5  # emu: a mean depth below this after the drain is topped up
+HOLD_CHECK_S = 0.05  # emu: watched after each step; its last HOLD_WINDOW_S judged
+HOLD_WINDOW_S = 0.04
+PACKET_MS = 1.25  # one DUC packet, 240 samples at 192 ksps
+
+
+def hold_low(ctx, w: Watch, feed, level, tries: int = 4) -> list[str]:
+    """emu: after drain_emu, the depth checked over the last HOLD_WINDOW_S of a short watch and corrected until no
+    status packet reads 0, the mean is at least LOW_MIN_MS and every depth is under SLOT_DEPTH. Too low: topped up by
+    the packets missing to LOW_LEAD_MS (DucGapFeed.top_up); too high: drained again. emu's job 3683aa56 (tb 48b18d20):
+    the drain overshot, the low interval read 0 to 576 samples and 333 of the key's 1038 status packets read 0 (the
+    feed's restart and its first packet's way through the bus come after the time.wait), so the underflow was the
+    bench's. The steps taken are returned for the information line."""
+    steps = []
+    for _ in range(tries):
+        w.run(HOLD_CHECK_S)
+        ds = depths(w, w.now() - HOLD_WINDOW_S, w.now())
+        if not ds:
+            steps.append("no depth read")
+            return steps
+        lo, hi, mean = min(ds), max(ds), sum(ds) / len(ds) / SAMPLES_PER_MS
+        if lo > 0 and mean >= LOW_MIN_MS and hi < SLOT_DEPTH:
+            steps.append(f"held {lo} to {hi} samples")
+            return steps
+        if hi >= SLOT_DEPTH or mean > LOW_HIGH_MS:
+            steps.append(f"{lo} to {hi} samples: drained again")
+            drain_emu(ctx, w, feed, level=level)
+            continue
+        n = max(1, math.ceil((LOW_LEAD_MS - mean) / PACKET_MS))
+        steps.append(f"{lo} to {hi} samples: topped up by {n} packets")
+        feed.top_up(n)
+    steps.append("not settled")
+    return steps
 
 
 class GapFeed:
@@ -1123,7 +1171,8 @@ def low_lead_run(ctx, tag: str) -> None:
     from the status packets (bytes 35-36, every 1 ms keyed; openg7250 and fw-m4, 20 Dec). The drain starts at RF on,
     after t_settle (fw-m4): the gap is placed from the depth read once RF is on, not from the key. It drains the FIFO
     to about 3 ms; then the feed goes on at the nominal rate. The model: host-paced (GapFeed). The emulator: duc.feed
-    stopped and started again (DucGapFeed, drain_emu); without duc.feed or time.wait there, a part."""
+    stopped and started again (DucGapFeed, drain_emu), then checked and topped up or drained again until no status
+    packet reads 0 (hold_low); without duc.feed or time.wait there, a part."""
     from .t_m3_caps import KEYED_WAIT_S
     fx = ctx.endpoint.get("fixtures", [])
     emu = not is_model(ctx.endpoint)
@@ -1155,7 +1204,9 @@ def low_lead_run(ctx, tag: str) -> None:
                 return
             if emu:
                 f1 = drain_emu(ctx, w, feed, level=level)
-                gaps = f"{len(feed.gaps)} gaps of {feed.gaps} us"
+                held = hold_low(ctx, w, feed, level)
+                f1 = last_depth_ms(w)
+                gaps = f"{len(feed.gaps)} gaps of {feed.gaps} us; then {'; '.join(held)}"
             else:
                 feed.gap(int(max(0.0, f0 - LOW_LEAD_MS) * 1000))
                 w.run(0.1 + max(0.0, f0 - LOW_LEAD_MS) / 1000)  # the gap placed and drained
