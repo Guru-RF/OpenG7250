@@ -260,6 +260,24 @@ static CAL: ThreadMutex<Option<g7250_radio::calset::PSen1>> = ThreadMutex::new(c
 /// The valid P-SEN-1 of the stored set (0095 point 6; calset::p_sen_1_of_set).
 pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
     CAL.lock(|c| *c.borrow_mut() = p);
+    cal_changed();
+}
+
+/// The published reading's registers (item 2 E): the reading they were made from, the band, the
+/// calibration's generation, and the registers. The published reading is new only every 10 ms,
+/// and limits_input's registers depend only on it, the band and the P-SEN-1 and P-SEN-6 in
+/// force, so between new readings the second limits_input of limits_step is not run again.
+static PUB_REGS: ThreadMutex<Option<PubRegs>> = ThreadMutex::new(core::cell::RefCell::new(None));
+/// [`PUB_REGS`]'s entry: the published reading, the band, the calibration's generation, the registers.
+type PubRegs = (Option<Raw>, Option<usize>, u32, g7250_radio::telemetry::Registers);
+/// Bumped at every write of CAL or P6, so a cached register set is never from another calibration.
+static CAL_GEN: ThreadMutex<u32> = ThreadMutex::new(core::cell::RefCell::new(0));
+
+fn cal_changed() {
+    CAL_GEN.lock(|g| {
+        let mut g = g.borrow_mut();
+        *g = g.wrapping_add(1);
+    });
 }
 
 /// The PA temperature and current laws: the stored set's held P-SEN-6 (0094 point 6, 0102, Table
@@ -270,6 +288,7 @@ static P6: ThreadMutex<Option<g7250_radio::telemetry::PSen6>> = ThreadMutex::new
 /// The held P-SEN-6 of the stored set (calset::p_sen_6_of_set).
 pub fn set_p_sen_6(p: Option<g7250_radio::telemetry::PSen6>) {
     P6.lock(|c| *c.borrow_mut() = p);
+    cal_changed();
 }
 
 /// The sliding 100 ms forward-power window with the PEP estimate's crest factor (A3.4c;
@@ -303,16 +322,25 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
     let raw = fresh();
     let published = latest();
     let band = key.tx_band();
+    let generation = CAL_GEN.lock(|g| *g.borrow());
+    let cached = PUB_REGS.lock(|r| r.borrow().filter(|&(p, b, g, _)| p == published && b == band && g == generation).map(|(.., regs)| regs));
     // The sample and registers of these readings (host-tested in g7250_radio::telemetry), with
-    // interrupts on: the DRDY interrupt must never wait for this conversion.
+    // interrupts on: the DRDY interrupt must never wait for this conversion. The registers from
+    // the published reading: the new one's when they are the same reading, else the cached ones
+    // when the published reading, the band and the calibration are unchanged (item 2 E).
     let (mut s, regs) = CAL.lock(|c| {
         P6.lock(|p6| {
             let (c, p6) = (c.borrow(), p6.borrow());
             let (s, regs) = g7250_radio::telemetry::limits_input(raw.as_ref(), c.as_ref(), p6.as_ref(), band, now);
-            let regs = if published == raw { regs } else { g7250_radio::telemetry::limits_input(published.as_ref(), c.as_ref(), p6.as_ref(), band, now).1 };
+            let regs = match cached {
+                _ if published == raw => regs,
+                Some(r) => r,
+                None => g7250_radio::telemetry::limits_input(published.as_ref(), c.as_ref(), p6.as_ref(), band, now).1,
+            };
             (s, regs)
         })
     });
+    PUB_REGS.lock(|r| *r.borrow_mut() = Some((published, band, generation, regs)));
     // The coupler's reading into the 100 ms window, and the window into the sample (A3.4c); the
     // forward-power row acts on it only while keyed and once its thresholds are set.
     // The window only while keyed (the row judges only keyed samples): no walk over its bins in RX.

@@ -1234,6 +1234,30 @@ mod tests {
         v
     }
 
+    /// Item 2 E: the board caches the published reading's registers between new readings, keyed
+    /// on the reading, the band and the calibration in force (telemetry.rs limits_step); so
+    /// limits_input's registers depend on nothing else, not on the time. With a decoded P-SEN-1,
+    /// with and without a band, and with no calibration.
+    #[test]
+    fn limits_input_s_registers_depend_on_the_reading_the_calibration_and_the_band_only_item_2_e() {
+        use crate::telemetry::{Raw, limits_input};
+        let p = PSen1::decode(&p_sen_1_value()).unwrap();
+        let raws = [None, Some(Raw { fwd: 0x0123, rev: 0x0456, pa_current: 0x0789, pa_temp: 0x0abc, supply: 0x0def }), Some(Raw { fwd: 0, rev: 0x0FFF, pa_current: 1, pa_temp: 0x0800, supply: 0x0FFF })];
+        for cal in [None, Some(&p)] {
+            for band in [None, Some(0), Some(3)] {
+                for raw in raws {
+                    let a = limits_input(raw.as_ref(), cal, None, band, 7).1;
+                    for now in [0u64, 8, 10_000, u64::MAX] {
+                        assert_eq!(limits_input(raw.as_ref(), cal, None, band, now).1, a, "band {band:?} raw {raw:?} now {now}");
+                    }
+                }
+            }
+        }
+        // The calibration does count: a decoded P-SEN-1 gives the supply register the empty set does not.
+        let r = Some(Raw { fwd: 0, rev: 0, pa_current: 0, pa_temp: 0, supply: 0x0800 });
+        assert_ne!(limits_input(r.as_ref(), Some(&p), None, None, 0).1, limits_input(r.as_ref(), None, None, None, 0).1);
+    }
+
     #[test]
     fn p_sen_1_decodes_fills_the_record_fields_and_gives_the_laws_0095() {
         let p = PSen1::decode(&p_sen_1_value()).unwrap();

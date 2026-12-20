@@ -3064,3 +3064,22 @@ fn no_interrupt_or_other_executor_reaches_the_chip_bus_gate_172_c2() {
     assert!(net.contains("EXTI15_10=>crate::rx::DrdyHandler,embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>,crate::rx::DrdyAfterEmbassy;"), "EXTI15_10: the DRDY service and embassy's waker");
     assert_eq!(net.matches("bind_interrupts!(").count(), 2);
 }
+
+/// Item 2 E: limits_step takes the published reading's registers from a cache while the
+/// published reading, the band and the calibration are unchanged (the registers depend on nothing
+/// else: radio telemetry's item 2 E test). Every write of P-SEN-1 or P-SEN-6 bumps the generation,
+/// and the cache is written at every step with the key it was made under.
+#[test]
+fn the_published_registers_cache_is_keyed_on_the_reading_the_band_and_the_calibration_item_2_e() {
+    let tel = board_code("app/src/telemetry.rs");
+    assert!(fn_body(&tel, "pubfnset_p_sen_1(").ends_with("cal_changed();}"), "a P-SEN-1 write bumps the generation");
+    assert!(fn_body(&tel, "pubfnset_p_sen_6(").ends_with("cal_changed();}"), "a P-SEN-6 write bumps the generation");
+    assert_eq!(tel.matches("cal_changed();").count(), 2);
+    assert_eq!(tel.matches("CAL.lock(|c|*c.borrow_mut()=p)").count(), 1, "one writer of CAL");
+    assert_eq!(tel.matches("P6.lock(|c|*c.borrow_mut()=p)").count(), 1, "one writer of P6");
+    let step = fn_body(&tel, "pubfnlimits_step(");
+    assert!(step.contains("filter(|&(p,b,g,_)|p==published&&b==band&&g==generation)"), "the key");
+    assert!(step.contains("letregs=matchcached{_ifpublished==raw=>regs,Some(r)=>r,None=>g7250_radio::telemetry::limits_input(published.as_ref(),"), "the order");
+    assert!(step.contains("PUB_REGS.lock(|r|*r.borrow_mut()=Some((published,band,generation,regs)));"), "stored with its key");
+}
+
