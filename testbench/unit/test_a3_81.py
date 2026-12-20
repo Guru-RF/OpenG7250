@@ -369,11 +369,15 @@ class SwrRepeated(unittest.TestCase):
         self.assertTrue(all(b - a < A.TRIP_GAP_US for a, b in zip(keys, keys[1:])))
 
     def recover(self, reads, rej=()):
+        """reads: per register, a value or a list read in turn (the last one kept)."""
         from unittest import mock
         s = self.session()
         log = []
         s.ptt = lambda on: log.append(("ptt", on))
-        it = iter(reads)
+
+        def rd(h, a):
+            v = reads.get(a, 0)
+            return (v.pop(0) if len(v) > 1 else v[0]) if isinstance(v, list) else v
 
         def write(pairs, timeout=0.05):
             log.append(("write", pairs[0][0]))
@@ -381,7 +385,7 @@ class SwrRepeated(unittest.TestCase):
                 return [(0x0215, 0, r) for r in rej]
             return [(A.TX_ARM_STATE, 1)]
         s.o.write = write
-        with mock.patch.object(A, "read", lambda h, a: next(it)), \
+        with mock.patch.object(A, "read", rd), \
                 mock.patch.object(A, "wait_ms", lambda c_, ms: log.append(("wait", ms))), \
                 mock.patch("testbench.p2.need_token", lambda c_, h_: 5), \
                 mock.patch("testbench.p2.write_status", lambda p: [x for x in p if x[0] == 0x0215]):
@@ -389,16 +393,77 @@ class SwrRepeated(unittest.TestCase):
         return s, log
 
     def test_no_fault_nothing_done(self):
-        s, log = self.recover([0])
+        s, log = self.recover({A.SAFETY_STATE: 0})
         self.assertEqual((log, s.ctx.notes), ([], []))
 
     def test_fault_cleared_after_10_s_and_re_armed(self):
         from testbench.p2 import TX_ARM
-        s, log = self.recover([1, 2, 0])
+        s, log = self.recover({A.SAFETY_STATE: [1, 1, 0], A.FAULT_CLASS: 1, A.FAULT_CODE: 2})
         self.assertEqual(log, [("ptt", False), ("wait", A.CLEAR_AFTER_MS), ("write", A.FAULT_CLEAR), ("write", TX_ARM)])
         self.assertGreaterEqual(A.CLEAR_AFTER_MS, 10_000)
         self.assertIn("FAULT_CODE 2; FAULT_CLEAR accepted, SAFETY_STATE then 0; re-armed: TX_ARM_STATE 1",
                       s.ctx.notes[0])
+
+
+class SensorsAlive(unittest.TestCase):
+    """emu run 1594966a-emu-keys (tb 1c2995dd): (b), paced, gave FAULT_CODE 9 SENSOR_IMPLAUSIBLE (class 2) from trial
+    65, past 600 s after the one PA temperature set (likely stuck, fw-m4). Each trial moves the PA temperature and
+    supply words; a class 2 fault is not cleared and ends (b) and (c)."""
+
+    def emu_ctx(self):
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["sensor.set", "hw.observe"],
+                      "control": {"address": "127.0.0.1:1"}})
+        return c
+
+    def test_every_trial_moves_both_words(self):
+        from unittest import mock
+        s = SwrRepeated().session()
+        s.ctx = self.emu_ctx()
+        sets = []
+        s.key = lambda: True
+        s.ptt = lambda on: None
+        s.ctx.fixture = lambda op, **a: (sets.append((a["name"], a["raw"])) if op == "sensor.set" and "raw" in a
+                                         else None) or {"t_us": 0}
+        with mock.patch.object(A, "TRIALS", 3), mock.patch.object(A, "wait_ms", lambda c_, ms: None), \
+                mock.patch.object(A, "read", lambda h, a: 0x02040000 if a != A.SAFETY_STATE else 0):
+            A.run_swr(s.ctx, s, __import__("random").Random(1), A.REV_OVER_S2_MW, paced=True)
+        temp = [r for k, r in sets if k == "pa_temp_mc"]
+        supply = [r for k, r in sets if k == "supply_mv"]
+        self.assertEqual(temp, [1501, 1500, 1501])
+        self.assertEqual(supply, [2761, 2760, 2761])
+        self.assertNotIn("pa_temp_mc", s.ctx.__dict__.get("_sensors_test") or set(), "not the test's own set")
+        self.assertEqual(sum("sensors_alive" in n for n in s.ctx.notes), 1)
+
+    def test_a_class_2_fault_ends_the_trials_and_is_not_cleared(self):
+        from unittest import mock
+        s2 = SwrRepeated().session()
+        s2.ptt = lambda on: None
+        keys2 = iter([True, False, True, True])
+        s2.key = lambda: next(keys2)
+        s2.ctx.fixture = lambda op, **a: {"t_us": 0}
+        calls = {"k": 0}
+
+        def rd2(h, a):
+            if a == A.SAFETY_STATE:
+                return 1 if calls["k"] else 0
+            return {A.FAULT_CLASS: 2, A.FAULT_CODE: 9}.get(a, 0x02040000)
+
+        def key2():
+            ok = next(keys2)
+            if not ok:
+                calls["k"] = 1
+            return ok
+        s2.key = key2
+        writes = []
+        s2.o.write = lambda pairs, timeout=0.05: writes.append(pairs) or []
+        with mock.patch.object(A, "TRIALS", 4), mock.patch.object(A, "wait_ms", lambda c_, ms: None), \
+                mock.patch.object(A, "read", rd2):
+            out = A.run_swr(s2.ctx, s2, __import__("random").Random(1), A.REV_OVER_S2_MW, paced=False)
+            s2.recover("before (c)")
+        self.assertEqual(len(out), 1, "the trials after the class 2 fault not run")
+        self.assertEqual(s2.latched, 9)
+        self.assertEqual(writes, [], "no FAULT_CLEAR, no arm: a class 2 fault needs a reset")
+        self.assertTrue(any("FAULT_CLASS 2" in n and "FAULT_CODE 9" in n for n in s2.ctx.notes), s2.ctx.notes)
 
 
 class Before_a(unittest.TestCase):

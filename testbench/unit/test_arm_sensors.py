@@ -305,5 +305,34 @@ class CoreRecordsTheTestsSensors(unittest.TestCase):
         self.assertEqual(ctx.__dict__["_sensors_test"], {"supply_mv"})
 
 
+
+class SensorsAlive(unittest.TestCase):
+    """A long row moves the PA temperature and supply words by one LSB in turn, so none reads stuck past P-SEN-2's
+    detection time (Table A3-2; emu 1594966a-emu-keys, T-A3-81 (b) code 9 from trial 65)."""
+
+    def test_alternates_one_lsb_notes_once_not_the_tests_own(self):
+        ctx = ctx_for()
+        f = Fake(ctx)
+        ns = [E.sensors_alive(ctx) for _ in range(3)]
+        self.assertEqual(ns, [1, 2, 3])
+        self.assertEqual(f.sets, [("supply_mv", 2761), ("pa_temp_mc", 1501), ("supply_mv", 2760), ("pa_temp_mc", 1500),
+                                  ("supply_mv", 2761), ("pa_temp_mc", 1501)])
+        self.assertEqual(sum("sensors_alive" in n for n in ctx.notes), 1)
+        self.assertNotIn("_sensors_test", ctx.__dict__)
+        self.assertFalse(ctx.__dict__.get("_arm_sensor_call"))
+
+    def test_a_sensor_the_test_set_is_left_alone(self):
+        ctx = ctx_for()
+        ctx.__dict__["_sensors_test"] = {"pa_temp_mc"}
+        f = Fake(ctx)
+        E.sensors_alive(ctx)
+        self.assertEqual(f.sets, [("supply_mv", 2761)])
+
+    def test_model_or_no_sensor_set_nothing(self):
+        for c in (ctx_for(kind="refmodel"), ctx_for(fixtures=("hw.observe",))):
+            f = Fake(c)
+            self.assertIsNone(E.sensors_alive(c))
+            self.assertEqual(f.sets, [])
+
 if __name__ == "__main__":
     unittest.main()

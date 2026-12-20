@@ -17,6 +17,8 @@ import threading
 
 from .core import Ctx, Skip, test
 from .p2 import FAULT_CLEAR, FAULT_CODE, KEYED_TIMEOUT, SAFETY_STATE, TX_ARM_STATE, TX_STATE, Host
+
+FAULT_CLASS = 0x0213  # Table B8-2: 0 none, 1 host-clearable, 2 latched until reset
 from .t_atu import F_TX, read
 
 TRIALS = 100  # each case at least 100 times (the row)
@@ -258,13 +260,28 @@ class Session:
             return False
         return True
 
+    def latched_fault(self) -> int | None:
+        """The fault code if the radio is in a class 2 fault (FAULT_CLASS 2, latched until reset; FAULT_CLEAR does
+        not lift it, A3.5), else None. Once one is seen it is kept (self.latched): no later key can be confirmed."""
+        if getattr(self, "latched", None) is not None:
+            return self.latched
+        if read(self.h, SAFETY_STATE) == 1 and read(self.h, FAULT_CLASS) == 2:
+            self.latched = read(self.h, FAULT_CODE)
+            self.ctx.notes.append(f"T-A3-81: SAFETY_STATE 1, FAULT_CLASS 2 (latched until reset), FAULT_CODE "
+                                  f"{self.latched}: the trials after it not run")
+            return self.latched
+        return None
+
     def recover(self, where: str) -> None:
         """Noted, not judged: where the radio is in FAULT (SAFETY_STATE 1; (b)'s third trip within 10 s would be
         SWR_REPEATED), the key released, 10 s of radio time waited, FAULT_CLEAR with the current code, then the arm
-        again (a clear does not re-arm, A3.5)."""
+        again (a clear does not re-arm, A3.5). A class 2 fault is not cleared (latched_fault); the sensor words are
+        moved during the wait (sensors_alive)."""
         from .p2 import ARM_MAGIC, TX_ARM, need_token, value
         from .p2 import write_status
-        if read(self.h, SAFETY_STATE) != 1:
+        from .t_emu_a3 import sensors_alive
+        sensors_alive(self.ctx)
+        if read(self.h, SAFETY_STATE) != 1 or self.latched_fault() is not None:
             return
         code = read(self.h, FAULT_CODE)
         self.ptt(False)
@@ -295,7 +312,9 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[
     High Priority packet and the key-off on the radio's clock), else net.log (the last packet; SEND from hw.trace)."""
     out = []
     s.o.write([(KEYED_TIMEOUT, kt_ms)])
+    from .t_emu_a3 import sensors_alive
     for _ in range(TRIALS):
+        sensors_alive(ctx)  # no PA temperature or supply word stuck in a long row (Table A3-2)
         s.keepalives(True)
         ctx.fixture("key.log" if keylog else "net.log", action="start")  # this trial's log only, far below the cap
         if not s.key():
@@ -369,14 +388,20 @@ def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False) -> list[dict
     out = []
     s.keepalives(True)
     clear_swr(ctx)  # nothing left from (a) or the case before
+    from .t_emu_a3 import sensors_alive
     last = None
     for _ in range(TRIALS):
+        if getattr(s, "latched", None) is not None:
+            break  # a class 2 fault: no key can be confirmed until a reset
+        sensors_alive(ctx)  # no PA temperature or supply word stuck in a long row (Table A3-2)
         if paced and last is not None:
             s.ptt(False)
             left = last + TRIP_GAP_US - radio_us(ctx)
             if left > 0:
                 wait_ms(ctx, left / 1000)
         if not s.key():
+            if s.latched_fault() is not None:
+                break
             out.append(dict(inj_us=radio_us(ctx), ts=None, ls=None))
             continue
         sensors(ctx, fwd_power_mw=FWD_MW)  # each trial's own injections, at its own phase
@@ -436,9 +461,13 @@ def t_a3_81(ctx: Ctx):
                     unkeys = run_swr(ctx, s, rng, REV_OVER_S2_MW, paced=True)
                     key_info(ctx, s, "[(b) above S2]", unkeys)
                     s.recover("before (c)")
-                    reduces = run_swr(ctx, s, rng, REV_S1_S2_MW)
-                    key_info(ctx, s, "[(c) above S1, below S2]", reduces)
-                    s.recover("at the end")
+                    if getattr(s, "latched", None) is None:
+                        reduces = run_swr(ctx, s, rng, REV_S1_S2_MW)
+                        key_info(ctx, s, "[(c) above S1, below S2]", reduces)
+                        s.recover("at the end")
+                    if getattr(s, "latched", None) is not None:
+                        ctx.part(f"(b) and (c): FAULT_CLASS 2 (FAULT_CODE {s.latched}, latched until reset) after "
+                                 f"{len(unkeys)} trials of (b) and {len(reduces)} of (c): the rest not run")
                 else:
                     ctx.part("(b) and (c): need a reading that holds while keyed whatever the drive (sensor.set "
                              "follow_drive false, emu/bench eaf2e287)")

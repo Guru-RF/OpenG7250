@@ -153,6 +153,36 @@ def arm_sensors(ctx, h: Host | None = None) -> None:
             radio_pause(left)
 
 
+def sensors_alive(ctx) -> int | None:
+    """On the emulator, in a long row: the PA temperature and supply raw words moved by one LSB, base and base + 1 in
+    turn (arm_sensors' words), so neither reads the same word for longer than P-SEN-2's detection time. The spec
+    judges a temperature or supply word stuck once tx bit 4 = 1 when it holds for longer than that time (Table A3-2;
+    0090, 0137). A real PA's words always move. emu run 1594966a-emu-keys (tb 1c2995dd) shows T-A3-81 (b), paced,
+    with FAULT_CODE 9 SENSOR_IMPLAUSIBLE (class 2) from trial 65, past 600 s after the one set. The likely cause
+    (fw-m4) is the stuck PA temperature word.
+    One LSB is about 0.1 degC and a few mV: inside the plausible range, far from T1 and the supply limits. A sensor
+    the test set itself is left as it is. The call is not recorded as the test's own (core's _sensors_test). It
+    returns the step count, or None where nothing is set (not the emulator, or no sensor.set)."""
+    if ctx.kind != "emulator" or "sensor.set" not in ctx.endpoint.get("fixtures", []):
+        return None
+    mine = ctx.__dict__.get("_sensors_test") or set()
+    todo = {k: v for k, v in ARM_SENSORS.items() if k not in mine}
+    n = ctx.__dict__.get("_sensors_alive", 0) + 1
+    ctx.__dict__["_arm_sensor_call"] = True
+    try:
+        for k, v in todo.items():
+            ctx.fixture("sensor.set", name=k, raw=arm_raw(k, v) + (n & 1))
+    finally:
+        ctx.__dict__["_arm_sensor_call"] = False
+    ctx.__dict__["_sensors_alive"] = n
+    if n == 1 and todo:
+        ctx.notes.append("long row: " + ", ".join(f"{k} raw {arm_raw(k, v)} and {arm_raw(k, v) + 1}" for k, v in
+                                                  todo.items())
+                         + " in turn, one LSB (sensors_alive), so no word reads stuck past P-SEN-2's detection time "
+                         "(Table A3-2)")
+    return n
+
+
 def tx_path(ctx, h: Host) -> bool:
     """Record tx bit 4: TX unlocked (a calibration set in force). On the emulator with TX locked, tb's simulated set is
     written first (emu_calibrate, once per run) and the record read again. On the emulator the supply and PA temperature
