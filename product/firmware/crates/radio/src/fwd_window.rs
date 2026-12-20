@@ -171,19 +171,37 @@ pub struct PacketPower {
 /// wants 150 or less): no divide or remainder per sample, a plain sum (a sample's power is below
 /// 2^47, so a segment's 48 stay below 2^53), and a sample is non-zero exactly when its power is
 /// (I and Q are 24-bit, I² + Q² = 0 only for I = Q = 0), so no byte scan.
+///
+/// Two samples (12 bytes) at a time as three big-endian 32-bit words, I and Q taken out with
+/// shifts (Q1 on emu's PC samples of tr15: 6 byte loads a sample from the payload in AXI SRAM, the
+/// data cache off, made packet_power 8 to 10 % of the CPU at 800 datagrams a second); the same
+/// values as [`iq_power`] sample by sample, so the same result bit for bit (host-tested).
 pub fn packet_power(payload: &[u8]) -> PacketPower {
     let mut p = PacketPower::default();
-    let samples = payload.as_chunks::<6>().0;
-    let samples = &samples[..samples.len().min(PACKET_SAMPLES)];
-    for (seg, part) in samples.chunks(SEGMENT).enumerate() {
+    let n = (payload.len() / 6).min(PACKET_SAMPLES);
+    for (seg, part) in payload[..n * 6].chunks(SEGMENT * 6).enumerate() {
         let (mut sum, mut max, mut last) = (0u64, 0u64, 0u8);
-        for (j, smp) in part.iter().enumerate() {
-            let w = iq_power(smp);
+        let mut one = |j: usize, i: i32, q: i32| {
+            let w = ((i as i64) * (i as i64) + (q as i64) * (q as i64)) as u64;
             sum += w;
             max = max.max(w);
             if w != 0 {
                 last = j as u8 + 1;
             }
+        };
+        let (pairs, rest) = part.as_chunks::<12>();
+        for (k, pr) in pairs.iter().enumerate() {
+            let w = pr.as_chunks::<4>().0;
+            let (a, b, c) = (u32::from_be_bytes(w[0]), u32::from_be_bytes(w[1]), u32::from_be_bytes(w[2]));
+            // Bytes 0-2 I, 3-5 Q of the first sample, 6-8 I, 9-11 Q of the second: each 24-bit
+            // half moved to the top of a word, then an arithmetic shift down (sign extended).
+            one(2 * k, (a as i32) >> 8, ((a << 24 | b >> 8) as i32) >> 8);
+            one(2 * k + 1, ((b << 16 | c >> 16) as i32) >> 8, ((c << 8) as i32) >> 8);
+        }
+        // A short payload's odd last sample.
+        if let [smp] = rest.as_chunks::<6>().0 {
+            let v = |b: &[u8]| ((b[0] as i32) << 24 | (b[1] as i32) << 16 | (b[2] as i32) << 8) >> 8;
+            one(2 * pairs.len(), v(&smp[0..3]), v(&smp[3..6]));
         }
         p.sum[seg] = sum;
         p.max = p.max.max(max);
@@ -544,6 +562,50 @@ mod tests {
         }
         for c in &cases {
             assert_eq!(super::packet_power(c), packet_power_ref(c), "length {}", c.len());
+        }
+    }
+
+    #[test]
+    fn the_word_load_packet_power_equals_the_reference_bit_for_bit_q1() {
+        // Q1 on emu's tr15: random payloads, the edge values in every I and Q, a lone non-zero
+        // byte at every index, and every length from 0 to past a packet.
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let full = super::PACKET_SAMPLES * 6;
+        let check = |c: &[u8]| assert_eq!(super::packet_power(c), packet_power_ref(c), "length {}: {:?}", c.len(), &c[..c.len().min(24)]);
+        for _ in 0..500 {
+            let v: std::vec::Vec<u8> = (0..full).map(|_| rnd() as u8).collect();
+            check(&v);
+        }
+        const EDGES: [i32; 7] = [-8_388_608, -8_388_607, -1, 0, 1, 8_388_606, 8_388_607];
+        for _ in 0..300 {
+            let mut v = std::vec::Vec::with_capacity(full);
+            for _ in 0..super::PACKET_SAMPLES {
+                v.extend_from_slice(&iq(EDGES[(rnd() % 7) as usize], EDGES[(rnd() % 7) as usize]));
+            }
+            check(&v);
+        }
+        for &e in &EDGES {
+            for &f in &EDGES {
+                let v: std::vec::Vec<u8> = (0..super::PACKET_SAMPLES).flat_map(|_| iq(e, f)).collect();
+                check(&v);
+            }
+        }
+        for k in 0..full {
+            for b in [0x01u8, 0x80, 0xFF] {
+                let mut v = std::vec![0u8; full];
+                v[k] = b;
+                check(&v);
+            }
+        }
+        for len in 0..=full + 13 {
+            let v: std::vec::Vec<u8> = (0..len).map(|_| rnd() as u8).collect();
+            check(&v);
         }
     }
 
