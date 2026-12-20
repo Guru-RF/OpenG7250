@@ -8,7 +8,10 @@ is, and the test that shows it.
 
 State audited: fw/v2-m1 afaac685 (fw-m4's repeat, 2026-12-16, after the key steps of 70b03154 and
 the bias safe of 11229ad9, both 2026-12-10; fw-m2's audit before it on fw/v2-m2 after the merge of
-fw/v2-m1 bc2f62f, 2026-12-06). In a release no path is open. In a measurement build (cargo feature `measurement`, never a release) a
+fw/v2-m1 bc2f62f, 2026-12-06). Re-checked unchanged on 3683aa56 (fw-m4, 2026-12-20): since afaac685
+the key path runs from more places in the same net task (the safety tick from any check), the read
+path and the clock reads changed, but no permit, fact, hook caller, write, order or bound of a path
+below, and every test named here still exists and passes. In a release no path is open. In a measurement build (cargo feature `measurement`, never a release) a
 `KeyPermit` can be made under the operator's flag, and `RF_PATH_TEST` drives SPI1 chain A, the T/R
 lines and the ATU latches, unkeyed; `BoardRf::key` still keys nothing. The emulator builds (`emu-keys`, `emu-ddc0`,
 `emu-keys-ddc0`) key and drive the FPGA bus on the emulator only, behind its identity; they are
@@ -96,7 +99,7 @@ SPI1 chain A, the T/R lines and the ATU latches, unkeyed, with PB14 held low.
 | Make a `BusPermit` | Only `fpga_gate::permit()`. In every build but the emulator DDC0 build it needs `CLEARED`, which is `None`. With the feature `emulator-fpga-bus` (the `emu-ddc0` and `emu-keys-ddc0` builds only, never a release) it opens with `EMULATOR`'s parameters, and only while the emulator's identity is present at run time (0134). Both are compile-time constants, so nothing received over the network can open the gate. | `fpga_gate.rs` | `gate_holds_by_default`, `forbidden_commands_are_not_sendable`, `permit_opens_with_the_emulators_identity_only_in_the_emulator_ddc0_build_0134`, `the_emulator_ddc0_permit_needs_its_parameters_and_the_emulators_identity_0134` |
 | GPIOE named elsewhere | Build check. | `forbidden.rs` | `only_the_fpga_module_touches_gpioe` |
 | The safe state drives no FPGA pin | Host test. | `safe_state.rs` | `fpga_bus_is_never_driven_by_the_safe_state` |
-| DUC (TX IQ) and the CW waveform | Need the bus, so they cannot run. DUC I&Q is discarded before the FIFO while record `tx` bit 4 = 0 (B10.7); in a measurement build the flag counts as bit 4 for this and nothing else (0124). | `board/app/src/p2.rs` (`P2::duc_iq`) | `the_measurement_flag_counts_as_tx_bit_4_for_duc_iq_and_nothing_else_does_0124` |
+| DUC (TX IQ) and the CW waveform | Need the bus, so they cannot run. DUC I&Q is discarded before the FIFO while record `tx` bit 4 = 0 (B10.7); in a measurement build the flag counts as bit 4 for this and nothing else (0124). | `board/app/src/p2.rs` (`P2::duc_iq`, and `P2::duc_iq_cpu`, which holds the check since e69e873d) | `the_measurement_flag_counts_as_tx_bit_4_for_duc_iq_and_nothing_else_does_0124` |
 
 ## 8. Before the first calibrated build (checklist)
 
