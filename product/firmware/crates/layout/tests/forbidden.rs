@@ -295,11 +295,12 @@ fn a_short_duc_iq_packet_is_discarded_before_the_old_owner_notice_and_the_gap_co
     // effect. In p2.rs duc_iq the length check comes after the subnet check (B11.15) and before the
     // old-owner notice, the gap counter and the FIFO, and it counts the discard and returns.
     let p2 = board_code("app/src/p2.rs");
-    let body = fn_body(&p2, "pubfnduc_iq(");
+    // duc_iq is duc_iq_cpu and then the notice it asks for (item 3): the order is duc_iq_cpu's.
+    let body = fn_body(&p2, "pubfnduc_iq_cpu(");
     let subnet = body.find("if!self.subnet.admit(g7250_radio::session::SUBNET_1029,from){").expect("the subnet check");
-    let short = body.find("ifp.len()<g7250_radio::duc_fifo::PACKET_LEN{self.duc_iq_ignored+=1;return;}").expect("the length check, counted, returning");
+    let short = body.find("ifp.len()<g7250_radio::duc_fifo::PACKET_LEN{self.duc_iq_ignored+=1;returnfalse;}").expect("the length check, counted, returning");
     // The FIFO call as fw/v2-m3 has it (the packet's power for A3.4c goes with it); one push.
-    for later in ["self.old_owner_packet(", "self.gaps_1029.on(", "duc(|f|f.push_with(p,now,power))"] {
+    for later in ["letold_owner=self.session.owner()!=Some(from);", "self.gaps_1029.on(", "duc(|f|f.push_with(p,now,power))"] {
         let at = body.find(later).unwrap_or_else(|| panic!("{later} in duc_iq"));
         assert!(subnet < short && short < at, "the length check before {later}");
     }
@@ -1239,7 +1240,7 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
             assert!(i - tick <= 14, "net.rs: p2.tick_sends not right after its p2.tick");
             assert!(!lines[tick..i].iter().any(|l| *l == "let pass_start = Instant::now();" || l.starts_with("continue")), "in the same pass");
             assert_eq!(lines[i + 1], "step(&mut steps, 11, t);");
-            assert!(lines[i + 2].contains("read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);"), "a check after the sends");
+            assert!(lines[i + 2].contains("read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);"), "a check after the sends");
         }
     }
     assert_eq!(sends, 2, "after each of the two ticks");
@@ -1267,7 +1268,7 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
                 assert!(tick < sends && i - tick <= 24, "net.rs: {part} not after its p2.tick and its sends");
                 assert!(!lines[tick..i].iter().any(|l| *l == "let pass_start = Instant::now();" || l.starts_with("continue")), "in the same pass");
                 assert_eq!(lines[i + 1], format!("step(&mut steps, {idx}, t);"));
-                assert!(lines[i + 2].contains("read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);"), "a check after {part}");
+                assert!(lines[i + 2].contains("read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);"), "a check after {part}");
             }
         }
         assert_eq!(n, 2, "{part} after each of the two ticks");
@@ -2770,7 +2771,7 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     assert_eq!(p2c.matches("self.duc_stream.read(").count(), 1, "the owner's datagram on 1029 only");
     assert_eq!(p2c.matches("self.duc_stream.held(").count(), 1, "a datagram held in 1029");
     assert_eq!(fn_body(&p2c, "fnduc_feeds(&self)->bool{"), "{self.duc_takes_iq()&&!(self.transmitting()&&!self.key.duc_iq_in_use())}");
-    assert!(p2c.contains("}elseiflet[a,b,c,d,..]=*p{self.gaps_1029.on(u32::from_be_bytes([a,b,c,d]));letfeeds=self.duc_feeds();self.duc_stream.read(from,Some(from),feeds,now);}"), "read on the owner's branch of duc_iq");
+    assert!(p2c.contains("if!old_owner&&let[a,b,c,d,..]=*p{self.gaps_1029.on(u32::from_be_bytes([a,b,c,d]));letfeeds=self.duc_feeds();self.duc_stream.read(from,Some(from),feeds,now);}"), "read on the owner's branch of duc_iq_cpu");
     let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
     let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
     let mut ticks = 0;
@@ -2779,15 +2780,15 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
             ticks += 1;
             let after = &lines[i + 1..i + 9];
             assert_eq!(after[0], "step(&mut steps, 0, t);");
-            let gate = ["if read_hp_drained(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps).1 {", "p2.ddc0_slot(&mut chip);", "read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);", "}"];
-            let gate_handled = ["let (read, drained) = read_hp_drained(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);", "handled |= read;", "if drained {", "p2.ddc0_slot(&mut chip);", "handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);", "}"];
+            let gate = ["if read_hp_drained(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps).1 {", "p2.ddc0_slot(&mut chip);", "read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);", "}"];
+            let gate_handled = ["let (read, drained) = read_hp_drained(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);", "handled |= read;", "if drained {", "p2.ddc0_slot(&mut chip);", "handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);", "}"];
             assert!(after[1..5] == gate || after[1..7] == gate_handled, "net.rs: p2.tick without the gated DDC0 slot after it: {after:?}");
         }
     }
     assert_eq!(ticks, 2);
     assert_eq!(net.matches("p2.ddc0_slot(&mut chip);").count(), 2, "the two slots above");
     assert_eq!(net.matches("p2.ddc0_slot(").count(), 4, "and read_hp_drained's two: while DDC0 is first, and keyed in the DUC's slack (0145 (c))");
-    assert!(net.contains("if sock == crate::p2::S1027 {\n                        handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);\n                        continue;\n                    }"), "every 1027 entry of the pass is a whole check");
+    assert!(net.contains("if sock == crate::p2::S1027 {\n                        handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);\n                        continue;\n                    }"), "every 1027 entry of the pass is a whole check");
     // DDC0 first (0142 item 2): the pass's own 1029 entries step aside; 1029 only through read_hp.
     assert!(net.contains("if sock == crate::p2::S1029 && p2.ddc0_first() {\n                        continue;\n                    }"));
     assert_eq!(fn_body(&p2c, "pubfnddc0_first(&self)->bool{"), "{self.regs.stream_status asu8==g7250_radio::stream::RUNNING&&!self.keyed_beside_duc()}".replace(" ", ""));
@@ -2837,7 +2838,7 @@ fn the_cw_element_word_is_stored_only_behind_the_identity_and_only_in_the_emu_ke
 #[test]
 fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() {
     let net = board_code("app/src/net.rs");
-    assert_eq!(fn_body(&net, "fnread_hp("), "{read_hp_drained(chip,p2,rx,hp_rx,steps).0}", "read_hp is read_hp_drained's check");
+    assert_eq!(fn_body(&net, "fnread_hp("), "{read_hp_drained(chip,p2,rx,held,hp_rx,steps).0}", "read_hp is read_hp_drained's check");
     let body = fn_body(&net, "fnread_hp_drained(");
     let first = body.find("letmutlast=read_1027(chip,p2,rx,hp_rx,steps);letmutany=last;").expect("1027 first");
     let duc = body.find("for_in0..duc_max{p2.status_keyed(chip);").expect("then 1029, status first");
@@ -2863,9 +2864,10 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     let p2c = board_code("app/src/p2.rs");
     assert_eq!(fn_body(&p2c, "pubfnkeyed_slot_ok(&self)->bool{"), "{self.keyed_beside_duc()&&self.regs.stream_statusasu8==g7250_radio::stream::RUNNING&&self.ddc0_backlog()&&g7250_radio::ddc::keyed_slot_allowed(duc(|f|f.len_samples()))}");
     assert!(first < duc && duc < recv && recv < act && act < again);
-    assert_eq!(body.matches("return(any,!first||!last)").count(), 1, "one drained end");
+    // One drained end for each way of reading 1029 (item 3: overlapped, or read then handled).
+    assert_eq!(body.matches("return(any,!first||!last)").count(), 2, "one drained end each");
     assert_eq!(body.matches("any|=read_1027(").count(), 0, "every check sets last");
-    assert!(net.matches("read_hp(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps)").count() >= 9, "the check points");
+    assert!(net.matches("read_hp(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps)").count() >= 9, "the check points");
 }
 
 /// The MCU watchdog's feeder must run under any network load (emu's 0142 runs, ek42: a DUC I&Q
@@ -2899,10 +2901,10 @@ fn every_net_pass_starts_with_an_executor_round_so_the_watchdog_task_runs_emu_01
 fn a_1029_datagram_is_read_only_to_its_sequence_number_while_tx_is_not_armed_0142_item_3() {
     let p2 = board_code("app/src/p2.rs");
     assert_eq!(fn_body(&p2, "pubfnduc_header_only(&self)->bool{"), "{self.tx.state()!=g7250_safety::tx::ArmState::Armed&&self.tx.keyed().is_none()&&self.key.keyed().is_none()}");
-    let duc_iq = fn_body(&p2, "pubfnduc_iq(");
+    let duc_iq = fn_body(&p2, "pubfnduc_iq_cpu(");
     let gap = duc_iq.find("self.gaps_1029.on(").expect("the gap counter");
     let ok = duc_iq.find("letok=self.session.owner()==Some(from)&&self.duc_takes_iq();").expect("the FIFO's own test");
-    let part = duc_iq.find("if!whole{return;}").expect("a header-only read never reaches the FIFO");
+    let part = duc_iq.find("if!whole{returnold_owner;}").expect("a header-only read never reaches the FIFO");
     let push = duc_iq.find("duc(|f|f.push_with(p,now,power))").expect("the FIFO");
     assert!(gap < ok && ok < part && part < push, "gap counter and counts first, then no FIFO for a part read");
     let net = board_code("app/src/net.rs");
@@ -2959,4 +2961,100 @@ fn the_limits_take_a_new_reading_at_every_tick_and_the_registers_the_published_o
         }
     }
     assert_eq!(n, 1, "fresh() called in limits_step only");
+}
+
+/// Item 3 (gate review 172): the overlapped 1029 read's window. Between the read's start
+/// (`udp_recv_start`) and its end (`RecvPending::finish`) only the CPU's handling of the datagram
+/// before runs. `pending` holds the Ch394 (a borrow, so any chip call there would not compile);
+/// the window's code names no `chip`, handles through DucHeld::handle_cpu and P2::duc_iq_cpu,
+/// neither of which takes the chip; the held buffer is refilled only by `finish`, after it was
+/// handled. The switch back is the build feature duc-read-blocking.
+#[test]
+fn the_overlapped_duc_read_runs_only_cpu_work_in_its_window_item_3() {
+    let net = board_code("app/src/net.rs");
+    let body = fn_body(&net, "fnread_hp_drained(");
+    let from = body.find("leth=Instant::now();let(handled,notice)=held.handle_cpu(p2);").expect("the handling first in the window");
+    let to = body.find("letr=pending.finish(&mutheld.data);").expect("the read's end");
+    assert!(from < to, "handled, then the buffer refilled");
+    assert!(body.contains("matchchip.udp_recv_start(crate::p2::S1029,want){Ok(Some(pending))=>{leth=Instant::now();"), "the read's start, the window in its arm");
+    let window = &body[from..to];
+    assert!(!window.contains("chip") && !window.contains("p2.duc_iq("), "no chip access in the window: {window}");
+    // After the window, its results out with no borrow; the notice once the match has ended.
+    let after = &body[to..];
+    assert!(after.starts_with("letr=pending.finish(&mutheld.data);out=Some((r.map_err(|_|()),handled,handled_us,notice));}Ok(None)=>drained=true,Err(_)=>{}}letSome((r,handled,handled_us,notice))=outelse{duc_flush(chip,p2,held,steps);ifdrained{return(any,!first||!last);}break;};ifletSome(from)=notice{p2.duc_old_owner(chip,from,"), "the notice after the read's end: {after}");
+    let handle = fn_body(&net, "fnhandle_cpu(&mutself,p2:&mutcrate::p2::P2)->(bool,Option<g7250_radio::session::Addr>){");
+    assert!(!handle.contains("chip") && handle.contains("p2.duc_iq_cpu(from,&self.data[..len],whole,"), "handle_cpu: the CPU only");
+    let p2 = board_code("app/src/p2.rs");
+    let cpu = fn_body(&p2, "pubfnduc_iq_cpu(&mutself,from:Addr,p:&[u8],whole:bool,now:u64)->bool{");
+    assert!(!cpu.contains("chip") && !cpu.contains("send"), "duc_iq_cpu touches no chip");
+    assert_eq!(fn_body(&p2, "pubfnduc_iq(&mutself,chip:&mutChip,from:Addr,p:&[u8],whole:bool,now:u64){"), "{ifself.duc_iq_cpu(from,p,whole,now){self.old_owner_packet(chip,from,now);}}", "duc_iq is duc_iq_cpu and the notice");
+    // The held buffer: written by hold (after finish) and finish only, read by handle_cpu.
+    assert_eq!(net.matches("held.data").count(), 1, "finish is the only writer outside DucHeld");
+    assert_eq!(net.matches("self.data").count(), 2, "hold and handle_cpu");
+    // The overlap: keyed beside a DUC stream, DDC0 not first, unless the switch-back feature.
+    assert!(net.contains("pubconstDUC_READ_OVERLAP:bool=!cfg!(feature=\"duc-read-blocking\");"));
+    assert_eq!(fn_body(&net, "fnduc_overlap(p2:&crate::p2::P2,first:bool)->bool{"), "{DUC_READ_OVERLAP&&!first&&p2.keyed_beside_duc()}");
+    // A held datagram is handled before every other 1029 read and before each sleep.
+    assert!(body.contains("letoverlap=duc_overlap(p2,first);if!overlap{duc_flush(chip,p2,held,steps);}"), "before read_hp_drained's blocking reads");
+    assert_eq!(net.matches("letr=pending.finish(").count(), 1);
+    assert_eq!(net.matches("chip.udp_recv(crate::p2::S1029,").count(), 1, "read_hp_drained's blocking read; the pass's entry reads `sock`");
+    assert!(net.contains("ifsock==crate::p2::S1029{ifduc_overlap(p2,false){handled|=read_hp(") && net.contains("}duc_flush(&mutchip,p2,&mutheld,&mutsteps);}"), "the pass's 1029 entry");
+    assert_eq!(net.matches("let_=chip.complete();duc_flush(&mutchip,p2,&mutheld,&mutsteps);").count(), 2, "both sleeps flush");
+    let cargo = std::fs::read_to_string(firmware_root().join("board/app/Cargo.toml")).unwrap();
+    assert!(cargo.contains("\nduc-read-blocking = []\n"), "the feature");
+    let build = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
+    assert!(build.contains("--features duc-read-blocking"), "build.sh builds the switch-back image");
+}
+
+/// Gate review 172 C2: nothing but the net task reaches the chip bus, its BDMA channels or the
+/// chip select while a read is open. SPI6, its pins and channels, CsDevice and the CH394 driver
+/// are named only in net.rs, p2.rs (the net task's P2, `Chip`) and main.rs's one line that hands
+/// the peripherals to net::run; the net task runs on the thread-mode executor. The only other
+/// executor (SAFETY_EXECUTOR, interrupt CEC) runs only tx_path, which names none of them; the
+/// only `#[interrupt]` is CEC's; the interrupts net.rs binds are the BDMA channels' own handlers
+/// (embassy's, for the transfer itself) and EXTI15_10 (the DRDY service in rx.rs, over the FPGA
+/// bus in fpga.rs, and embassy's EXTI waker), and rx.rs and fpga.rs name none of them.
+#[test]
+fn no_interrupt_or_other_executor_reaches_the_chip_bus_gate_172_c2() {
+    let names = ["SPI6", "PG15", "PG13", "PG14", "PG12", "BDMA", "CsDevice", "Ch394", "g7250_ch394", "Chip", "SPI6_DMA", "DEFERRED"];
+    for dir in ["board/app/src", "board/common/src"] {
+        for e in std::fs::read_dir(firmware_root().join(dir)).unwrap() {
+            let p = e.unwrap().path();
+            let f = p.file_name().unwrap().to_string_lossy().to_string();
+            if !f.ends_with(".rs") || (dir == "board/app/src" && ["net.rs", "p2.rs", "main.rs"].contains(&f.as_str())) {
+                continue;
+            }
+            let code = code_of(&std::fs::read_to_string(&p).unwrap());
+            for n in names {
+                // `Chip` is also part of other words (ChipSelect); whole words only.
+                let hit = code.match_indices(n).any(|(i, _)| {
+                    let b = code.as_bytes();
+                    let before = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+                    let j = i + n.len();
+                    let after = j >= b.len() || !(b[j].is_ascii_alphanumeric() || b[j] == b'_');
+                    before && after
+                });
+                assert!(!hit, "{dir}/{f} names {n}");
+            }
+        }
+    }
+    let main = board_code("app/src/main.rs");
+    for n in ["SPI6", "PG15", "BDMA", "Ch394", "CsDevice", "Chip"] {
+        let hits: Vec<usize> = main.match_indices(n).map(|(i, _)| i).collect();
+        let pins = main.find("letpins=net::NetPins{").expect("the hand-over");
+        let end = pins + main[pins..].find("};").unwrap();
+        assert!(hits.iter().all(|&i| i > pins && i < end), "main.rs names {n} outside the hand-over to net::run");
+    }
+    assert!(main.contains("spawner.spawn(net::run(pins,"), "the net task on the thread-mode executor");
+    assert_eq!(main.matches("safety.spawn(").count(), 1);
+    assert!(main.contains("safety.spawn(tx_path().unwrap());"), "the interrupt executor runs tx_path only");
+    let tx = fn_body(&main, "asyncfntx_path(){");
+    for n in ["chip", "net::", "p2", "SPI6", "BDMA"] {
+        assert!(!tx.contains(n), "tx_path names {n}");
+    }
+    assert_eq!(main.matches("#[interrupt]").count(), 1, "CEC only");
+    let net = board_code("app/src/net.rs");
+    assert!(net.contains("BDMA_CHANNEL0=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH0>;BDMA_CHANNEL1=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;"), "the channels' own handlers");
+    assert!(net.contains("EXTI15_10=>crate::rx::DrdyHandler,embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>,crate::rx::DrdyAfterEmbassy;"), "EXTI15_10: the DRDY service and embassy's waker");
+    assert_eq!(net.matches("bind_interrupts!(").count(), 2);
 }

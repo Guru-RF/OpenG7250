@@ -209,6 +209,77 @@ pub trait DeferredWrite: SpiDevice {
     }
 }
 
+/// An SPI device that can leave the data of a read coming in (a DMA transfer into its own buffer)
+/// and hand it over at a later call, so that the caller works meanwhile ([`Ch394::udp_recv_start`]:
+/// keyed beside a DUC stream, a DUC I&Q datagram is handled while the next one's 1444 bytes come
+/// from the chip; fw-m4's item 3 on emu's proving rerun on 2a89969e, gate review 172). The
+/// defaults read at once in [`DeferredRead::finish_read`], in one transaction, as `read` does.
+pub trait DeferredRead: DeferredWrite {
+    /// `head`, then `len` bytes read (zeros sent) into the device's own buffer, the chip select
+    /// held over both. Ok(true): the bytes are still coming in and the transaction stays open
+    /// until [`DeferredRead::finish_read`] or [`DeferredRead::abort_read`]; Ok(false): nothing
+    /// started, `finish_read` reads them. The device takes no other transaction before then.
+    fn start_read(&mut self, head: &[u8], len: usize) -> Result<bool, Self::Error> {
+        let _ = (head, len);
+        Ok(false)
+    }
+
+    /// The bytes of the read [`DeferredRead::start_read`] left coming in, into `out` (the read's
+    /// length), and its transaction closed. With none started: `head`, then `out` read now, in
+    /// one transaction.
+    fn finish_read(&mut self, head: &[u8], out: &mut [u8]) -> Result<(), Self::Error> {
+        self.transaction(&mut [Operation::Write(head), Operation::Read(out)])
+    }
+
+    /// A read [`DeferredRead::start_read`] left coming in ends unused, its transaction closed.
+    /// Nothing to do when none is open.
+    fn abort_read(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+/// A datagram whose data [`Ch394::udp_recv_start`] left coming in. It holds the driver, so no
+/// other access to the chip can come before [`RecvPending::finish`]: the transcript on the bus is
+/// that of [`Ch394::udp_recv`], in the same order, only the time between the data and the RX_RD
+/// write longer. Dropped without `finish`, the read ends unused and the datagram stays in the
+/// chip (RX_RD not moved, no RECV), to be read again.
+pub struct RecvPending<'a, S: DeferredRead> {
+    chip: &'a mut Ch394<S>,
+    n: u8,
+    head: [u8; 3],
+    new_rd: u16,
+    d: Datagram,
+    done: bool,
+}
+
+impl<S: DeferredRead> RecvPending<'_, S> {
+    /// The datagram's header (its source, and `len`: the bytes [`RecvPending::finish`] gives).
+    pub fn datagram(&self) -> Datagram {
+        self.d
+    }
+
+    /// The data into `out[..len]`, then RX_RD and RECV, as [`Ch394::udp_recv`] ends. A failed
+    /// transfer leaves the datagram in the chip (as a failed read in `udp_recv` does).
+    pub fn finish(mut self, out: &mut [u8]) -> Result<Datagram, Error<S::Error>> {
+        self.done = true;
+        let n = self.n;
+        if self.d.len > 0 {
+            self.chip.spi.finish_read(&self.head, &mut out[..self.d.len]).map_err(Error::Spi)?;
+        }
+        self.chip.write(bsb::sock_reg(n), sock::RX_RD, &self.new_rd.to_be_bytes())?;
+        self.chip.command(n, sock::CR_RECV)?;
+        Ok(self.d)
+    }
+}
+
+impl<S: DeferredRead> Drop for RecvPending<'_, S> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.chip.spi.abort_read();
+        }
+    }
+}
+
 pub struct Ch394<S> {
     spi: S,
     /// A datagram whose data is still going into socket `.0`'s transmit buffer
@@ -773,5 +844,35 @@ impl<S: DeferredWrite> Ch394<S> {
             self.complete()?;
         }
         if timed_out { Err(Error::SendTimeout) } else { Ok(()) }
+    }
+}
+
+impl<S: DeferredRead> Ch394<S> {
+    /// [`Ch394::udp_recv`] up to the datagram's data, which is left coming in
+    /// ([`DeferredRead::start_read`]): Sn_RX_RSR, the RECV flag cleared, RX_RD and the 8-byte
+    /// header, then the read of the data (`max` bytes at most) started. The caller works while it
+    /// comes in and ends it with [`RecvPending::finish`]; until then it holds the driver. None:
+    /// the socket holds no datagram.
+    pub fn udp_recv_start(&mut self, n: u8, max: usize) -> Result<Option<RecvPending<'_, S>>, Error<S::Error>> {
+        let avail = self.read_u16_stable(bsb::sock_reg(n), sock::RX_RSR)? as usize;
+        if avail < UDP_HDR {
+            return Ok(None);
+        }
+        // As udp_recv_tail: INT_RECV cleared before the read.
+        self.write(bsb::sock_reg(n), sock::IR, &[sock::IR_RECV])?;
+        let rd = self.read_u16(bsb::sock_reg(n), sock::RX_RD)?;
+        let mut h = [0u8; UDP_HDR];
+        self.read(bsb::sock_rx(n), rd, &mut h)?;
+        let len = u16::from_be_bytes([h[6], h[7]]) as usize;
+        let take = len.min(max);
+        let data_at = rd.wrapping_add(UDP_HDR as u16);
+        // The header `read` would send for the data (no deferred send is open: `read` above
+        // completed it).
+        let head = [(data_at >> 8) as u8, data_at as u8, Self::ctrl(bsb::sock_rx(n), false)];
+        if take > 0 {
+            self.spi.start_read(&head, take).map_err(Error::Spi)?;
+        }
+        let d = Datagram { src_ip: [h[0], h[1], h[2], h[3]], src_port: u16::from_be_bytes([h[4], h[5]]), len: take, truncated: len - take };
+        Ok(Some(RecvPending { chip: self, n, head, new_rd: data_at.wrapping_add(len as u16), d, done: false }))
     }
 }

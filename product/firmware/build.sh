@@ -226,6 +226,13 @@ python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g
 $tool seal app-a "$out/test/g7250-app-a-compact.elf"
 $tool merge "$out/test/g7250-compact.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-compact.elf"
 
+echo "== switch-back build: each DUC I&Q datagram read, then handled, no overlap (item 3; gate review 172; docs/ddc0-bring-up.md section 8)"
+(cd board && cargo build --release -p g7250-app --features duc-read-blocking --target-dir target/duc-blocking)
+cp board/target/duc-blocking/thumbv7em-none-eabihf/release/g7250-app "$out/test/g7250-app-a-duc-blocking.elf"
+sh board/check-ramfunc.sh "$out/test/g7250-app-a-duc-blocking.elf"
+$tool seal app-a "$out/test/g7250-app-a-duc-blocking.elf"
+$tool merge "$out/test/g7250-duc-blocking.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-duc-blocking.elf"
+
 echo "== test build: store filled at start, 6 words left (emulator only; T-A1-04, T-A1-16)"
 (cd board && cargo build --release -p g7250-app --features test-fill-store --target-dir target/test-fill)
 cp board/target/test-fill/thumbv7em-none-eabihf/release/g7250-app "$out/test/g7250-app-a-fill.elf"
@@ -679,6 +686,7 @@ release_files="BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250
 release_files="$release_files ./g7250-app-a.bin ./g7250-app-b.bin ./g7250-boot.bin ./g7250-first-install.bin"
 release_files="$release_files ./$pkg_a ./$pkg_b g7250-store-map.txt"
 release_files="$release_files test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf"
+release_files="$release_files test/g7250-app-a-duc-blocking.elf test/g7250-duc-blocking.elf"
 for case in bad-entry bad-hw bad-kind; do
   for slot in a b; do
     release_files="$release_files test/g7250-test-$case-$slot.pkg"

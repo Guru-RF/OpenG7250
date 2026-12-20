@@ -16,6 +16,10 @@ bench = false
 default = []
 # Link for slot B instead of slot A (an image is linked for one slot; g7250-layout SLOT_A/SLOT_B).
 slot-b = []
+# Item 3's switch back (gate review 172 C1): every DUC I&Q datagram read and then handled, with
+# no overlap of the read and the handling (net.rs DUC_READ_OVERLAP); for the radio check of
+# docs/ddc0-bring-up.md section 8.
+duc-read-blocking = []
 # Test build for the emulator: compact the store at every start (never in a product image).
 test-compact-at-start = ["g7250-store/force-compaction"]
 # Measurement build (0105; never a release): knows SET_MEASUREMENT_FLAG and arms under its flag.

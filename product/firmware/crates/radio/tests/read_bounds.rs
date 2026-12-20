@@ -653,6 +653,10 @@ fn a_duc_stream_runs_from_the_owner_s_first_feeding_packet_to_25_ms_after_its_la
 /// 1029 after each, up to two DUC I&Q datagrams a check (each its read and its handling), and the
 /// keyed status packet at its 1 ms period (B9.4). DUC I&Q arrives every 1250 us; port 1029 holds
 /// two datagrams (Table B2-2) and drops the next.
+/// A DUC I&Q datagram's 1444 bytes of data on SPI6 at 16 MHz: the part of its read the handling
+/// of the datagram before overlaps (item 3).
+const DUC_DATA_SPI_US: u64 = (g7250_radio::duc_fifo::PACKET_LEN as u64 * 8 * 1_000_000).div_ceil(g7250_radio::ddc::SPI_HZ);
+
 struct Keyed {
     t: u64,
     next: u64,
@@ -669,6 +673,9 @@ struct Keyed {
     /// When the safety tick last ran, and the longest gap between two.
     safety_at: u64,
     safety_gap_max: u64,
+    /// Item 3 (gate review 172): the handling of a datagram runs while the next one's data comes
+    /// in over SPI6 (DUC_DATA_SPI_US of its read), so only what is left of it after that counts.
+    overlap: bool,
 }
 
 impl Keyed {
@@ -710,7 +717,8 @@ impl Keyed {
         while self.held > 0 && n < max {
             self.status();
             self.held -= 1;
-            self.work(self.read_us + self.handle_us);
+            let handle = if self.overlap { self.handle_us.saturating_sub(DUC_DATA_SPI_US) } else { self.handle_us };
+            self.work(self.read_us + handle);
             self.read += 1;
             n += 1;
         }
@@ -721,7 +729,10 @@ impl Keyed {
         (k.dropped, k.read)
     }
     fn run_with(handle_us: u64, status_us: u64, phase_us: u64, span_us: u64, due_us: Option<u64>) -> Keyed {
-        let mut k = Keyed { t: 0, next: phase_us, held: 0, dropped: 0, read: 0, status_at: 0, read_us: 890, handle_us, status_us, due_us, safety_at: 0, safety_gap_max: 0 };
+        Self::run_full(handle_us, status_us, phase_us, span_us, due_us, false)
+    }
+    fn run_full(handle_us: u64, status_us: u64, phase_us: u64, span_us: u64, due_us: Option<u64>, overlap: bool) -> Keyed {
+        let mut k = Keyed { t: 0, next: phase_us, held: 0, dropped: 0, read: 0, status_at: 0, read_us: 890, handle_us, status_us, due_us, safety_at: 0, safety_gap_max: 0, overlap };
         // The run's pass, keyed at 192: tick 15, its sends 290, tick_key 15, tick_limits 470, at
         // each of the pass's two ticks; the untimed rest (about 1.6 ms) in 200 us pieces; then the
         // P2 pass's six 1027 entries and its two 1029 entries (one datagram each).
@@ -1011,4 +1022,25 @@ fn with_no_stream_the_ddc0_slot_follows_only_an_empty_check_of_1027_f3_0054() {
     assert!(worst_gate + 500 < worst, "96 kS/s: the gate cuts the worst wait ({worst} to {worst_gate} us)");
     assert!(drop96 > 0 && drop96_gate == 0, "96 kS/s: no High Priority packet dropped with the gate ({drop96} without)");
     assert!(worst48 < READ_BOUND_US, "48 kS/s: within 2 ms ({worst48} us)");
+}
+
+/// Item 3 (gate review 172): keyed beside a DUC stream at 192 kS/s with the 2 ms safety tick, at
+/// the costs emu's proving rerun on 2a89969e measured (a datagram's handling 176 us, the keyed
+/// status packet 125 us), the loop that reads each datagram and then handles it falls behind and
+/// port 1029 drops datagrams (over 200 in 2 s at the worst phase); with the handling overlapped by
+/// the next datagram's 722 us of data on SPI6, none is dropped at any phase. At 9e0edb2e's costs
+/// (260, 145) the overlap still cuts the drops. The model leaves out the tick's conversions
+/// (60ba7743) and the bus's register accesses around the data, so emu's rerun is the measure.
+#[test]
+fn keyed_at_192_the_overlapped_read_keeps_up_at_emu_s_measured_costs_item_3() {
+    use g7250_radio::session::SAFETY_TICK_DUE_US;
+    assert_eq!(DUC_DATA_SPI_US, 722);
+    let worst = |h: u64, st: u64, overlap: bool| (0..1250).step_by(125).map(|phase| Keyed::run_full(h, st, phase, 2_000_000, Some(SAFETY_TICK_DUE_US), overlap).dropped).max().unwrap();
+    assert!(worst(176, 125, false) > 200, "blocking at emu's costs: {}", worst(176, 125, false));
+    assert_eq!(worst(176, 125, true), 0, "overlapped at emu's costs");
+    assert!(worst(260, 145, true) < worst(260, 145, false) / 10, "9e0edb2e's costs: {} against {}", worst(260, 145, true), worst(260, 145, false));
+    for phase in (0..1250).step_by(125) {
+        let k = Keyed::run_full(176, 125, phase, 2_000_000, Some(SAFETY_TICK_DUE_US), true);
+        assert!(k.read >= 1590 && k.safety_gap_max <= 4_000, "phase {phase}: every datagram read ({}), the tick's gap {}", k.read, k.safety_gap_max);
+    }
 }

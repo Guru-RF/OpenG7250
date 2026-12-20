@@ -392,6 +392,12 @@ impl P2 {
     /// A packet from the old owner that does not make it the owner again (DUC I&Q, a register
     /// packet): within 5 s of the takeover, one copy of the notice, at most once per 100 ms.
     /// Its own limit, apart from the `NOT_OWNER` limit of B8.5 (A2.4, "Notice destination").
+    /// The old-owner notice [`P2::duc_iq_cpu`] asked for (net.rs sends it after the read that
+    /// held the chip ends; fw-m4's item 3).
+    pub fn duc_old_owner(&mut self, chip: &mut Chip, from: Addr, now: u64) {
+        self.old_owner_packet(chip, from, now);
+    }
+
     fn old_owner_packet(&mut self, chip: &mut Chip, from: Addr, now: u64) {
         if let Some(n) = self.notices.old_owner_packet(from, now) {
             Self::send_notice(chip, n);
@@ -1298,7 +1304,7 @@ impl P2 {
     /// the first step of the key sequence to the unkey (transmitting), while the owner's DUC I&Q
     /// feeds the DUC (keypath duc_iq_in_use: SSB, AM, FM from port 1029; not keyed CW or the tune
     /// carrier, which discard the host's I&Q).
-    fn keyed_beside_duc(&self) -> bool {
+    pub fn keyed_beside_duc(&self) -> bool {
         self.transmitting() && self.key.duc_iq_in_use()
     }
 
@@ -1479,19 +1485,28 @@ impl P2 {
     /// the owner check, the gap counter and the counts as for a whole packet, and the samples
     /// discarded, never the FIFO (B10.7 "DDC0 beside a DUC stream" item 3; 0142).
     pub fn duc_iq(&mut self, chip: &mut Chip, from: Addr, p: &[u8], whole: bool, now: u64) {
+        if self.duc_iq_cpu(from, p, whole, now) {
+            self.old_owner_packet(chip, from, now);
+        }
+    }
+
+    /// [`P2::duc_iq`] without the chip: everything but the old-owner notice, which the caller
+    /// sends when this returns true (net.rs runs this while the next datagram's data comes in
+    /// over SPI6, with the chip held by the read: fw-m4's item 3, gate review 172). The notice's
+    /// state (session::Notices) is apart from what this changes, so sending it after is the same.
+    pub fn duc_iq_cpu(&mut self, from: Addr, p: &[u8], whole: bool, now: u64) -> bool {
         // B11.15: discarded before the old-owner notice and the gap counter.
         if !self.subnet.admit(g7250_radio::session::SUBNET_1029, from) {
-            return;
+            return false;
         }
         // B11.3: a packet shorter than Table B11-1 is discarded whole with no effect: no
         // old-owner notice, no gap counter, not the FIFO; counted as a discard on 1029.
         if p.len() < g7250_radio::duc_fifo::PACKET_LEN {
             self.duc_iq_ignored += 1;
-            return;
+            return false;
         }
-        if self.session.owner() != Some(from) {
-            self.old_owner_packet(chip, from, now);
-        } else if let [a, b, c, d, ..] = *p {
+        let old_owner = self.session.owner() != Some(from);
+        if !old_owner && let [a, b, c, d, ..] = *p {
             self.gaps_1029.on(u32::from_be_bytes([a, b, c, d]));
             // 0143 item 1: an arrival of the owner's packet, whole or its header alone; one that
             // does not feed the DUC ends the stream (item 2).
@@ -1508,18 +1523,19 @@ impl P2 {
             } else if !tx_ok {
                 self.duc_not_tx += 1;
             }
-            return;
+            return old_owner;
         }
         // 0142 item 3: not armed, the samples were not read; no key comes before an arm (B10.2),
         // and from the arm on they are read in full.
         if !whole {
-            return;
+            return old_owner;
         }
         // A full FIFO while keyed, or I&Q while the keyer forms the RF: counted in the FIFO.
         // The packet's power for the crest factor (A3.4c) before the FIFO's lock, so its
         // per-sample work runs with interrupts enabled (DRDY, B11.7).
         let power = g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));
         let _ = duc(|f| f.push_with(p, now, power));
+        old_owner
     }
 
     /// Whether the FIFO may take a DUC I&Q packet from the owner now (B10.7: a session, record

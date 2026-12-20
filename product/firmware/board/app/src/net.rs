@@ -255,8 +255,8 @@ fn hp_may_read(chip: &mut Chip, p2: &mut crate::p2::P2) -> bool {
 /// checks 1027 (a management request, a DHCP exchange, a late record, the pass's end) so reads
 /// 1029 as often (B10.7 "DUC I&Q bursts", 0141: 1029 read at least every 2 ms, keyed or not;
 /// a management request's handling alone could otherwise leave it unread for longer).
-fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
-    read_hp_drained(chip, p2, rx, hp_rx, steps).0
+fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held: &mut DucHeld, hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
+    read_hp_drained(chip, p2, rx, held, hp_rx, steps).0
 }
 
 /// [`read_hp`], and whether the DDC0 slot may follow it (B10.7 "DDC0 beside a DUC stream";
@@ -272,7 +272,7 @@ fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u
 ///   worth waits, so 1027 is checked again after at most one datagram and the slot follows (a
 ///   1027 packet waits at most a 1029 read or the slot and its own read; T-B5-25 with packets
 ///   10 ms apart). A DUC packet the CH394 then drops is no fault (gap_1029 only).
-fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> (bool, bool) {
+fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held: &mut DucHeld, hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> (bool, bool) {
     crate::wakes::count(crate::wakes::Net::Checks, 1);
     // `last`: whether the latest check of 1027 handled a packet. The DDC0 slot follows only a
     // check that found 1027 empty (0054 item 2; emu's F3 on 9e0edb2e: with no DUC stream a check
@@ -323,27 +323,80 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
     } else {
         1
     };
+    // Item 3 (gate review 172): keyed beside a DUC stream, each datagram's data comes in by BDMA
+    // while the datagram before is handled (DucHeld); otherwise read and handled in turn. A held
+    // datagram is handled before any 1029 read that does not overlap, so they go in order.
+    let overlap = duc_overlap(p2, first);
+    if !overlap {
+        duc_flush(chip, p2, held, steps);
+    }
     for _ in 0..duc_max {
         // Keyed: the 1 ms status packet first, as before every entry of the pass (B9.4).
         p2.status_keyed(chip);
         let t = Instant::now();
         let want = duc_want(p2, rx.len());
         let whole = want == rx.len();
-        let d = match chip.udp_recv(crate::p2::S1029, &mut rx[..want]) {
-            Ok(Some(d)) => d,
-            // Drained: keyed beside a DUC stream, 1029 found empty; DDC0 first, the last check
-            // of 1027 found it empty too, so the caller's slot follows an empty check.
-            Ok(None) => return (any, !first || !last),
-            Err(_) => break,
-        };
-        let d = duc_whole(rx, want, d);
-        // The read (step 5), then its handling (STEP_DUC_HANDLE): proposal item 4a on emu's prove
-        // run on 3e99a61f (keyed, 1.74 ms a datagram).
-        step(steps, 5, t);
-        let t = Instant::now();
-        // DUC I&Q (B10.7): the FIFO, or discarded whole and counted.
-        p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], whole, Instant::now().as_millis());
-        step(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, t);
+        if overlap {
+            // The window, inside the arm that holds the read: `pending` holds the chip, so
+            // nothing there reaches the CH394, and only the CPU's handling of the datagram before
+            // runs (P2::duc_iq_cpu; layout guard). The longer time from the data to RX_RD and
+            // RECV is not bounded by HIS 40 or the datasheet, nor said to matter (the receive
+            // flow is host-paced): MEDIUM, an absent bound; checked on the radio
+            // (docs/ddc0-bring-up.md section 8; gate review 172 C1). What it gives goes out with
+            // no borrow, so the chip is free again after the match.
+            let mut out = None;
+            let mut drained = false;
+            match chip.udp_recv_start(crate::p2::S1029, want) {
+                Ok(Some(pending)) => {
+                    let h = Instant::now();
+                    let (handled, notice) = held.handle_cpu(p2);
+                    let handled_us = crate::since(h).as_micros();
+                    // The data into the held buffer, now free: its datagram was handled above.
+                    let r = pending.finish(&mut held.data);
+                    out = Some((r.map_err(|_| ()), handled, handled_us, notice));
+                }
+                Ok(None) => drained = true,
+                Err(_) => {}
+            }
+            // Drained (as below), or a failed start: the held datagram is handled now (no read
+            // to overlap).
+            let Some((r, handled, handled_us, notice)) = out else {
+                duc_flush(chip, p2, held, steps);
+                if drained {
+                    return (any, !first || !last);
+                }
+                break;
+            };
+            if let Some(from) = notice {
+                p2.duc_old_owner(chip, from, Instant::now().as_millis());
+            }
+            if handled {
+                step_us(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, handled_us);
+            }
+            match r {
+                Ok(d) => held.hold(d, want, whole),
+                Err(_) => break,
+            }
+            // The read (step 5) without the handling inside it, so that the long-pass line's
+            // parts still add up to the pass.
+            step_us(steps, 5, crate::since(t).as_micros().saturating_sub(handled_us));
+        } else {
+            let d = match chip.udp_recv(crate::p2::S1029, &mut rx[..want]) {
+                Ok(Some(d)) => d,
+                // Drained: keyed beside a DUC stream, 1029 found empty; DDC0 first, the last
+                // check of 1027 found it empty too, so the caller's slot follows an empty check.
+                Ok(None) => return (any, !first || !last),
+                Err(_) => break,
+            };
+            let d = duc_whole(rx, want, d);
+            // The read (step 5), then its handling (STEP_DUC_HANDLE): proposal item 4a on emu's
+            // prove run on 3e99a61f (keyed, 1.74 ms a datagram).
+            step(steps, 5, t);
+            let t = Instant::now();
+            // DUC I&Q (B10.7): the FIFO, or discarded whole and counted.
+            p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], whole, Instant::now().as_millis());
+            step(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, t);
+        }
         any = true;
         last = read_1027(chip, p2, rx, hp_rx, steps);
         any |= last;
@@ -363,6 +416,57 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx
 /// (B11.6) and the counts, the chip moving past the rest as for 1027 (0054); from the arm on the
 /// whole datagram (B10.7 "DDC0 beside a DUC stream" item 3; 0142). P2::duc_iq takes the samples
 /// only from a whole one.
+/// Item 3's switch (gate review 172): the build feature `duc-read-blocking` reads every DUC I&Q
+/// datagram and then handles it, as before, with no overlap.
+pub const DUC_READ_OVERLAP: bool = !cfg!(feature = "duc-read-blocking");
+
+/// Whether read_hp_drained overlaps a 1029 read with the handling of the datagram before (item
+/// 3): keyed beside a DUC stream only (DDC0 not first), where the DUC I&Q is CPU-bound at 192.
+fn duc_overlap(p2: &crate::p2::P2, first: bool) -> bool {
+    DUC_READ_OVERLAP && !first && p2.keyed_beside_duc()
+}
+
+/// A DUC I&Q datagram read in full by an overlapped read and not yet handled (item 3): handled in
+/// the next read's window, or by [`duc_flush`] before anything else reads 1029 and before the net
+/// task sleeps. Owned by the net task (a local of `run`), passed down as `rx` is.
+pub struct DucHeld {
+    data: [u8; g7250_radio::duc_fifo::PACKET_LEN],
+    /// The datagram: its source, the bytes in `data`, and whether it was read whole.
+    d: Option<(g7250_radio::session::Addr, usize, bool)>,
+}
+
+impl DucHeld {
+    fn new() -> Self {
+        DucHeld { data: [0; g7250_radio::duc_fifo::PACKET_LEN], d: None }
+    }
+
+    /// The datagram just read into `data` (as duc_whole keeps its length).
+    fn hold(&mut self, d: g7250_ch394::Datagram, want: usize, whole: bool) {
+        let d = duc_whole(&mut self.data, want, d);
+        self.d = Some(((d.src_ip, d.src_port), d.len, whole));
+    }
+
+    /// The held datagram handled by the CPU alone (P2::duc_iq_cpu): whether one was, and the
+    /// source of an old-owner notice to send once the chip is free.
+    fn handle_cpu(&mut self, p2: &mut crate::p2::P2) -> (bool, Option<g7250_radio::session::Addr>) {
+        let Some((from, len, whole)) = self.d.take() else { return (false, None) };
+        let notice = p2.duc_iq_cpu(from, &self.data[..len], whole, Instant::now().as_millis());
+        (true, notice.then_some(from))
+    }
+}
+
+/// The held datagram, if any, handled now, its old-owner notice sent (item 3).
+fn duc_flush(chip: &mut Chip, p2: &mut crate::p2::P2, held: &mut DucHeld, steps: &mut [u64; g7250_radio::mgmt::STEPS]) {
+    let t = Instant::now();
+    let (handled, notice) = held.handle_cpu(p2);
+    if let Some(from) = notice {
+        p2.duc_old_owner(chip, from, Instant::now().as_millis());
+    }
+    if handled {
+        step(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, t);
+    }
+}
+
 fn duc_want(p2: &crate::p2::P2, all: usize) -> usize {
     if p2.duc_header_only() { g7250_radio::session::DUC_DISCARD_BYTES.min(all) } else { all }
 }
@@ -460,6 +564,23 @@ pub struct CsDevice<'d> {
     /// CsDevice must not move or drop: it lives in the net task's Ch394 for the whole run (never
     /// moved after the first send), and Drop finishes the transfer first (fw-m2's I1).
     deferred: Option<Deferred>,
+    /// A read's BDMA transfer left coming in ([`g7250_ch394::DeferredRead`]; item 3), kept in
+    /// `deferred` as a write is: what became of it.
+    reading: Option<Reading>,
+}
+
+/// A read [`g7250_ch394::DeferredRead::start_read`] left coming in (fw-m4's item 3; gate review
+/// 172): its bytes go into SPI6_DMA, and [`g7250_ch394::DeferredRead::finish_read`] copies them out.
+#[derive(Clone, Copy)]
+enum Reading {
+    /// Still coming in: its future is the one in `deferred`. The length.
+    Coming(usize),
+    /// Ended and closed at its first poll; the bytes in SPI6_DMA. The length and the result.
+    Ended(usize, Result<(), spi::Error>),
+    /// Ended by another transaction first ([`g7250_ch394::DeferredWrite::finish_write`]), which
+    /// may reuse SPI6_DMA: the bytes are gone. RecvPending holds the driver, so this does not
+    /// happen in the firmware; finish_read then fails and the datagram stays in the chip.
+    Lost,
 }
 
 impl Drop for CsDevice<'_> {
@@ -593,11 +714,89 @@ impl g7250_ch394::DeferredWrite for CsDevice<'_> {
         if self.deferred.is_none() {
             return Ok(());
         }
+        // A kept read ended here, by the transaction that comes next: its bytes are lost.
+        if let Some(Reading::Coming(_)) = self.reading {
+            self.reading = Some(Reading::Lost);
+        }
         loop {
             if let Some(r) = self.poll_deferred_once() {
                 return self.close(r);
             }
         }
+    }
+}
+
+impl g7250_ch394::DeferredRead for CsDevice<'_> {
+    /// The header by the CPU, then `len` bytes by BDMA into SPI6_DMA (zeros sent), started and
+    /// left coming in: the 1444 bytes of a DUC I&Q datagram take 722 us at 16 MHz, in which the
+    /// net task handles the datagram before it (fw-m4's item 3; gate review 172). Short reads, or
+    /// longer than the buffer, are left to finish_read, which reads them at once. The transfer is
+    /// the one `dma_in_place` makes, in the same transaction: only the time it is waited for moves.
+    fn start_read(&mut self, head: &[u8], len: usize) -> Result<bool, spi::Error> {
+        g7250_ch394::DeferredWrite::finish_write(self)?;
+        if !(DMA_MIN..=DMA_BUF).contains(&len) {
+            return Ok(false);
+        }
+        spi6_clear_errors();
+        self.cs.set_low();
+        let mut h = [0u8; 8];
+        let h = &mut h[..head.len().min(8)];
+        h.copy_from_slice(&head[..h.len()]);
+        if let Err(e) = SpiBus::transfer_in_place(&mut self.bus, h) {
+            self.cs.set_high();
+            spi6_clear_errors();
+            return Err(e);
+        }
+        // SAFETY: SPI6_DMA is used only by this CsDevice, one transfer at a time: the one before
+        // has ended (finish_write above), and none starts before finish_read or abort_read (the
+        // driver's RecvPending holds the Ch394, so no access to the chip comes between).
+        let buf = unsafe { &mut (*core::ptr::addr_of_mut!(SPI6_DMA)).assume_init_mut()[..len] };
+        buf.fill(0);
+        let kept = keep(self.bus.transfer_in_place(buf));
+        self.deferred = Some(kept);
+        self.reading = Some(Reading::Coming(len));
+        // The first poll starts the transfer; it may also end it.
+        if let Some(r) = self.poll_deferred_once() {
+            let r = self.close(r);
+            self.reading = Some(Reading::Ended(len, r));
+        }
+        Ok(true)
+    }
+
+    fn finish_read(&mut self, head: &[u8], out: &mut [u8]) -> Result<(), spi::Error> {
+        let len = match self.reading.take() {
+            None => return self.transaction(&mut [Operation::Write(head), Operation::Read(out)]),
+            Some(Reading::Lost) => return Err(spi::Error::Overrun),
+            Some(Reading::Ended(len, r)) => {
+                r?;
+                len
+            }
+            Some(Reading::Coming(len)) => {
+                let r = loop {
+                    if let Some(r) = self.poll_deferred_once() {
+                        break r;
+                    }
+                };
+                self.close(r)?;
+                len
+            }
+        };
+        // SAFETY: as in start_read; the transfer has ended, the bytes are the read's.
+        let buf = unsafe { &(*core::ptr::addr_of!(SPI6_DMA)).assume_init_ref()[..len] };
+        let n = len.min(out.len());
+        out[..n].copy_from_slice(&buf[..n]);
+        Ok(())
+    }
+
+    fn abort_read(&mut self) -> Result<(), spi::Error> {
+        if let Some(Reading::Coming(_)) = self.reading.take() {
+            loop {
+                if let Some(r) = self.poll_deferred_once() {
+                    return self.close(r);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -760,7 +959,7 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::
     cfg.mode = spi::MODE_0;
     let bus = Spi::new(pins.spi, pins.sck, pins.mosi, pins.miso, pins.tx_dma, pins.rx_dma, Spi6DmaIrqs, cfg);
     let cs = Output::new(pins.cs, Level::High, Speed::VeryHigh);
-    let mut chip = Ch394::new(CsDevice { bus, cs, deferred: None });
+    let mut chip = Ch394::new(CsDevice { bus, cs, deferred: None, reading: None });
     // A stuck access stalls the loop about one tick gap, not the driver's default of about 1 s
     // (g7250_radio::ddc::CHIP_POLL_LIMIT; emu's R1 on ba4165fa, openg7250 13 Dec).
     chip.poll_limit = g7250_radio::ddc::CHIP_POLL_LIMIT;
@@ -1464,6 +1663,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let id = Identity { mac, ..id };
     let mut limit: RateLimit<16> = RateLimit::new(10, 50);
     let mut rx = [0u8; 1444];
+    // A DUC I&Q datagram read and not yet handled (item 3; read_hp_drained).
+    let mut held = DucHeld::new();
     let mut dropped_1024: u32 = 0;
     // B11.1: the reason of a discard logged at most once per second per port and reason: short
     // packets on 1024-1027 (slots 0-3, B11.3) and stale High Priority packets (slot 4, B11.6a).
@@ -1528,7 +1729,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         }
         // B11.15: the subnet is the address and netmask in force this pass.
         p2.subnet.set(cfg.ip, cfg.mask);
-        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         // Session watchdog and status first, on every pass, so that no branch below can delay
         // the standby beyond B5.6's 1100 ms (T-B5-10).
         flash_failures(server);
@@ -1573,28 +1774,28 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // finding 1027 and 1029 empty (read_hp_drained), and a check right after it: a packet
         // that arrives during the slot is read out within 2 ms of its arrival, its read included
         // (0054 item 2, 0141 item 2; spec bca3978f; host model in radio tests/read_bounds.rs).
-        if read_hp_drained(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps).1 {
+        if read_hp_drained(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps).1 {
             p2.ddc0_slot(&mut chip);
-            read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+            read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         }
         // The tick's sends, a stretch of their own between two checks (P2::tick_sends; 0054).
         let t = Instant::now();
         p2.tick_sends(&mut chip, Instant::now().as_millis());
         step(&mut steps, 11, t);
-        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         // The tick's key path part and its DUC and limits part, each a stretch of its own between
         // two checks (P2::tick_key, P2::tick_limits; 0054).
         let t = Instant::now();
         p2.tick_key(&mut chip, Instant::now().as_millis());
         step(&mut steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
-        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         let t = Instant::now();
         p2.tick_limits(&mut chip, Instant::now().as_millis());
         step(&mut steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
-        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         // A late unasked record: the rest one part at a time, 1027 read between (0059; 0054).
         while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
-            read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+            read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         }
         // DHCP after the power-on exchange (A1.11), also on every pass: no traffic on the other
         // sockets can hold a borrow of socket 7 past its 2 s (0041).
@@ -1621,7 +1822,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 continue;
             }
             step(&mut steps, 1, t);
-            read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+            read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
             if relink_now {
                 // Lease end or DHCPNAK: the link-local address is probed again (0049).
                 claim.restart(Instant::now().as_millis());
@@ -1740,7 +1941,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 let t = Instant::now();
                 p2.cnc(&mut chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::General, &rx[..d.len], now);
                 step(&mut steps, 7, t);
-                read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 pass_end(g7250_radio::mgmt::PassKind::General, crate::since(pass_start).as_micros());
             }
             Ok(Some(d)) => {
@@ -1865,13 +2066,22 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // datagram (read_hp), so between two checks of either lies at most the one
                     // datagram of the entry before (0054, 0141; ddc::READ_START_US).
                     if sock == crate::p2::S1027 {
-                        handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                        handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                         continue;
                     }
                     // DDC0 first (0142 item 2): 1029 only through read_hp, one datagram per check
                     // at most and none while a DDC0 packet's worth waits.
                     if sock == crate::p2::S1029 && p2.ddc0_first() {
                         continue;
+                    }
+                    // Item 3: keyed beside a DUC stream, the entry reads 1029 overlapped, through
+                    // read_hp; otherwise a held datagram is handled before this entry's reads.
+                    if sock == crate::p2::S1029 {
+                        if duc_overlap(p2, false) {
+                            handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
+                            continue;
+                        }
+                        duc_flush(&mut chip, p2, &mut held, &mut steps);
                     }
                     for _ in 0..per_pass {
                         let t = Instant::now();
@@ -1939,28 +2149,28 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 step(&mut steps, 0, t);
                 // As at the pass's top: the DDC0 slot only after a check that ended finding 1027
                 // and 1029 empty, and a check right after it (0054, 0141).
-                let (read, drained) = read_hp_drained(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                let (read, drained) = read_hp_drained(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 handled |= read;
                 if drained {
                     p2.ddc0_slot(&mut chip);
-                    handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                    handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 }
                 // The tick's sends between two checks, as at the pass's top.
                 let t = Instant::now();
                 p2.tick_sends(&mut chip, Instant::now().as_millis());
                 step(&mut steps, 11, t);
-                handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 // As at the pass's top: the tick's other two parts, each between two checks.
                 let t = Instant::now();
                 p2.tick_key(&mut chip, Instant::now().as_millis());
                 step(&mut steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
-                handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 let t = Instant::now();
                 p2.tick_limits(&mut chip, Instant::now().as_millis());
                 step(&mut steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
-                handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
-                    handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                    handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 }
                 // A busy pass ends here, but every mgmt::BUSY_TAIL_MS one goes on to the tail (the
                 // stats, the load line, a management request, the chip's flags, the link), so a
@@ -2102,6 +2312,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // No datagram's SEND waits over the sleep with its data still going in
                         // and the chip select low (fw-m2's D1 on 7055069e).
                         let _ = chip.complete();
+                        // Nor a DUC I&Q datagram unhandled (item 3).
+                        duc_flush(&mut chip, p2, &mut held, &mut steps);
                         let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(due), crate::fault::WAKE.wait()).await;
                         woke = Instant::now();
                         p2.hp_gap.restart(woke.as_micros(), p2.session.running());
@@ -2112,7 +2324,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // 1027 between the request's receipt and its handling, and again before the
                     // reply (B2.3 "High Priority bursts"; 0054): a management request is never one
                     // stretch without a read.
-                    read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                    read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                     let now = Instant::now().as_millis();
                     let t_mgmt = Instant::now();
                     let mut ident = mgmt.identify;
@@ -2289,7 +2501,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         after.retain(|l| !matches!(l, Later::Reset(_)));
                     }
                     if let Some(n) = reply {
-                        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                        read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                         if chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]).is_ok() {
                             // A borrow's bound counts from this SEND (fw-m2's B1, B2 on fb569f9d).
                             take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
@@ -2361,7 +2573,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         }
                     }
                     step(&mut steps, 8, t_mgmt);
-                    read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                    read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                     continue;
                 }
                 if let Ok(g7250_ch394::Irq { flags: irq, unreach }) = chip.take_irq() {
@@ -2506,8 +2718,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // next pass at once, after socket 7 above (ddc::Ddc0::backlog).
                     let wake = if p2.ddc0_backlog() { Instant::now() } else { wake };
                     crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
-                    // As before the sleep above (fw-m2's D1).
+                    // As before the sleep above (fw-m2's D1), and the held datagram (item 3).
                     let _ = chip.complete();
+                    duc_flush(&mut chip, p2, &mut held, &mut steps);
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(wake), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
                     // An arrival on 1027 would have ended this sleep (INT#): it is no stretch

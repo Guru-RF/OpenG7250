@@ -48,11 +48,16 @@ struct Chip {
     end_after_ir_reads: u32,
     /// The next read of an Sn_CR fails (a bus error), once.
     fail_cr_read_once: bool,
+    /// Every transaction: its header, then each operation (a write's bytes, a read's length).
+    frames: Vec<Frame>,
 }
+
+/// One transaction's header, and its operations: (write, a write's bytes, the length).
+type Frame = ([u8; 3], Vec<(bool, Vec<u8>, usize)>);
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, rsr_moving: false, transactions: 0, fail_txwr_once: false, end_after_ir_reads: 0, fail_cr_read_once: false };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, rsr_moving: false, transactions: 0, fail_txwr_once: false, end_after_ir_reads: 0, fail_cr_read_once: false, frames: vec![] };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -137,6 +142,15 @@ impl SpiDevice for Dev {
         assert_eq!(h[2] & 0x03, 0, "variable data length mode");
         let c = &mut self.0;
         c.transactions += 1;
+        let ops: Frame = (h, rest
+            .iter()
+            .map(|op| match op {
+                Operation::Write(d) => (true, d.to_vec(), d.len()),
+                Operation::Read(b) => (false, vec![], b.len()),
+                _ => (false, vec![], usize::MAX),
+            })
+            .collect());
+        c.frames.push(ops);
         if block % 4 == 1 {
             let n = (block / 4) as usize;
             match (write, addr) {
@@ -222,6 +236,7 @@ impl SpiDevice for Dev {
 }
 
 impl DeferredWrite for Dev {}
+impl DeferredRead for Dev {}
 
 /// A device that leaves every write's data going out until `finish_write`, as the board's BDMA
 /// path does, and refuses any transaction meanwhile (the driver must complete the write first).
@@ -889,4 +904,68 @@ fn a_plain_send_larger_than_the_free_room_is_refused_and_writes_nothing_one_that
     assert_eq!(d.sent.iter().map(|x| (x.1, x.2, x.3.len())).collect::<Vec<_>>(), vec![(to.0, to.1, 50), (to.0, to.1, 50)]);
     assert_eq!((d.dipr_writes[1], d.dport_writes[1]), (1, 1), "the destination once");
     assert_eq!(d.fsr_reads[1], 3, "one read per datagram");
+}
+
+/// A chip with socket 4's read pointer at `rd` (to cross the 16-bit wrap) and datagrams of
+/// `lens` bytes waiting on it.
+fn recv_chip(rd: u16, lens: &[usize]) -> Chip {
+    let mut d = Chip::new();
+    d.sreg[4][0x28..0x2A].copy_from_slice(&rd.to_be_bytes());
+    d.rx_base[4] = rd;
+    for (k, &len) in lens.iter().enumerate() {
+        let data: Vec<u8> = (0..len).map(|i| (i * 7 + k) as u8).collect();
+        d.deliver(4, [192, 168, 1, 9], 50000 + k as u16, &data);
+    }
+    d.frames.clear();
+    d
+}
+
+/// Item 3 (gate review 172): udp_recv_start and RecvPending::finish put on the bus exactly what
+/// udp_recv does, transaction for transaction and byte for byte, in the same order, and give the
+/// same datagrams and the same chip state, at every length (none, short, a DUC I&Q datagram's
+/// 1444 bytes, more than the buffer) and across RX_RD's 16-bit wrap.
+#[test]
+fn a_started_and_finished_receive_is_udp_recv_on_the_bus_item_3() {
+    for rd in [0u16, 0x0700, 0xFFF0, 0xFA00] {
+        // What a socket of the model's 2 KiB holds (the board's 1029 has 4 KiB, two datagrams).
+        for (lens, max) in [(vec![1444usize], 1444usize), (vec![1000, 1000], 1444), (vec![0, 3, 1444], 1444), (vec![1500], 1444), (vec![1444], 4), (vec![40, 1000], 64)] {
+            let mut plain = Ch394::new(Dev(recv_chip(rd, &lens)));
+            let mut split = Ch394::new(Dev(recv_chip(rd, &lens)));
+            for _ in 0..=lens.len() {
+                let mut a = vec![0u8; max];
+                let mut b = vec![0u8; max];
+                let da = plain.udp_recv(4, &mut a).unwrap();
+                let db = match split.udp_recv_start(4, max).unwrap() {
+                    Some(p) => {
+                        let early = p.datagram();
+                        let d = p.finish(&mut b).unwrap();
+                        assert_eq!(early, d, "the header before the data");
+                        Some(d)
+                    }
+                    None => None,
+                };
+                assert_eq!(da, db, "rd {rd:#x} lens {lens:?}");
+                assert_eq!(a, b, "the data");
+            }
+            let (pa, pb) = (plain.release().0, split.release().0);
+            assert_eq!(pa.frames, pb.frames, "the transcript, rd {rd:#x} lens {lens:?}");
+            assert_eq!(pa.sreg[4], pb.sreg[4], "the socket's registers");
+        }
+    }
+}
+
+/// A RecvPending dropped without finish ends its read unused and leaves the datagram in the chip
+/// (no RX_RD write, no RECV): the next receive reads it whole.
+#[test]
+fn a_receive_dropped_unfinished_leaves_the_datagram_in_the_chip_item_3() {
+    let mut c = Ch394::new(Dev(recv_chip(0x0100, &[1444])));
+    {
+        let p = c.udp_recv_start(4, 1444).unwrap().unwrap();
+        assert_eq!(p.datagram().len, 1444);
+    }
+    let mut b = vec![0u8; 1444];
+    let d = c.udp_recv(4, &mut b).unwrap().unwrap();
+    assert_eq!((d.len, d.truncated, d.src_port), (1444, 0, 50000));
+    assert_eq!(b[..4], [0, 7, 14, 21]);
+    assert_eq!(c.udp_recv(4, &mut b).unwrap(), None);
 }

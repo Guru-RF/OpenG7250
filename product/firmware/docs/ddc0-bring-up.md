@@ -147,7 +147,28 @@ past the ring at 192 kS/s and above.
     read tighter than `CHIP_POLL_LIMIT` (its own limit in `ch394`), so the stack fits the ring.
   - Losses only during a flood the spec allows to cost the stream: recorded, no change.
 
-## 8. What goes back into the firmware, in one place
+## 8. The overlapped DUC I&Q read (item 3; gate review 172)
+
+Keyed beside a DUC stream, `net.rs` reads each 1029 datagram's data by BDMA while the CPU handles
+the datagram before (`DUC_READ_OVERLAP`; `ch394` `udp_recv_start` and `RecvPending::finish`). The
+bus transcript is a plain read's, but RX_RD and RECV come later after the data: up to the
+handling's time, about 0.2 ms more. HIS 40 and the CH394 datasheet give no bound on that time and
+do not say it matters (the receive flow is host-paced): MEDIUM, an absent bound.
+
+- **Measure on the radio:** keyed with the owner's DUC I&Q at 192 kS/s (SSB, a known test signal
+  from the host, for example a two-tone with a counter in its samples), for at least a minute:
+  `gap_1029`, DUC0 underflow in the status packet, `duc_iq_ignored`, and the RF output (or the DUC
+  loopback, if one exists then) against the samples sent. The same with the switch-back image,
+  `out/test/g7250-duc-blocking.elf` (build feature `duc-read-blocking`, from `build.sh`).
+- **Expected:** every datagram's samples arrive intact (no counter jump in the output not
+  matched by a `gap_1029` step), and the underflow is no higher with the overlap than without.
+- **Decides:**
+  - Intact and no worse: the overlap stays.
+  - Data corrupted, or the chip misbehaving with the later RECV: release images take the
+    switch-back feature until the cause is found, and this goes to the HIS as a question on the
+    CH394's receive timing.
+
+## 9. What goes back into the firmware, in one place
 
 | Measured | Constant or file | Check that guards it |
 |---|---|---|
@@ -158,4 +179,5 @@ past the ring at 192 kS/s and above.
 | SPI6 clock | `net.rs` `SPI_HZ` (≤ HIS 40's board-link bound) | none in code: the bound is the HIS's |
 | bus timing | `fpga_gate::CLEARED` | gate review; `fpga_gate` tests |
 | Sn_RX_RSR stable reads under a flood to every port | a stable-read bound in `ch394` (none yet) | net.rs ring compile check (one read a pass) |
+| DUC I&Q intact with the overlapped read (section 8) | `net.rs` `DUC_READ_OVERLAP`, or the `duc-read-blocking` feature | layout guards on the window; `ch394` transcript test |
 | Sn_CR clear times, one access's time | `ddc::CHIP_POLL_LIMIT`, `ddc::CHIP_ACCESS_US` | `the_net_task_s_chip_poll_bound_is_one_tick_gap_and_no_shorter_than_the_send_wait`; net.rs watchdog assert |

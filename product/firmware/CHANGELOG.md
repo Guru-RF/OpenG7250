@@ -80,6 +80,11 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   of samples (`ddc::KEYED_SLOT_DUC_MARGIN_MS`, `P2::keyed_slot_ok`; B10.7 item 1, spec 0145 (c),
   96e2fd4a; T-B10-58); otherwise 1029 comes first and DDC0 waits, a loss meanwhile being an
   unintended one (byte 30 bit [0], `rx_lost`), not reason 15.
+- Keyed beside a DUC stream, each DUC I&Q datagram's data now comes in from the CH394 by DMA
+  while the datagram before it is handled, instead of the CPU waiting for the transfer (about
+  0.7 ms a datagram at 192 ksps). The bytes on the bus and their order are unchanged; RX_RD and
+  RECV come up to the handling's time later. The build feature `duc-read-blocking` (image
+  `out/test/g7250-duc-blocking.elf`) reads and then handles each datagram, as before.
 - The limits of Table A3-2 take a new reading at every safety tick (`telemetry::fresh`), no longer
   the reading of up to 10 ms before (`SENSOR_READ_MS`): from a threshold crossing to its action
   is now at most one tick period and the next limits step: 7458 us with every step at its slowest
