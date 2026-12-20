@@ -83,7 +83,9 @@ impl Events {
     }
 
     /// Changed event registers, in the order of their changes; a register already waiting
-    /// takes the new value in its place.
+    /// takes the new value in its place. Not inlined: 9 callers in the board, about 70 bytes
+    /// each (flash savings item 2, openg7250 on the flash at 87.7 %).
+    #[inline(never)]
     pub fn add(&mut self, pairs: &[Pair]) {
         for &(a, v) in pairs {
             match self.pending.iter_mut().find(|p| p.0 == a) {
