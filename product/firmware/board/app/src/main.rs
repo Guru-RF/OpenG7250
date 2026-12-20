@@ -627,7 +627,8 @@ static HEADER: [u8; header::HEADER_LEN] = header::to_bytes(
 const IMAGE_MARKS: u8 = if cfg!(any(feature = "emu-keys", feature = "emu-ddc0")) { header::MARK_TEST_IMAGE } else { 0 };
 
 /// The watchdog is refreshed from its own task, so a stalled executor resets the MCU.
-const WDG_PET: Duration = Duration::from_millis(250);
+pub(crate) const WDG_PET_MS: u64 = 250;
+const WDG_PET: Duration = Duration::from_millis(WDG_PET_MS);
 
 #[embassy_executor::task]
 async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripherals::IWDG1>) {

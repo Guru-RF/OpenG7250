@@ -21,6 +21,26 @@ use g7250_layout::{FLASH_WORD, FlashGuard, Op, Range, SECTOR_SIZE, SLOT_A, SLOT_
 use g7250_store::{FlashIo, Store};
 use sha2::{Digest, Sha256};
 
+/// UPDATE_VERIFY's worst case, ms, against the IWDG (openg7250 on emu's 3683aa56 count: 741 ms
+/// there, a lower bound). The verify runs synchronously in the net task: the watchdog task (the
+/// IWDG's only feeder outside a flash operation's wait loop) cannot run, and the image check's
+/// poll does nothing, so from the hash's first byte to the image check's last nothing feeds the
+/// IWDG. Over the largest image (a whole slot, 256 KiB) it reads the slot twice: the SHA-256 and
+/// one image check (the board's judgement of the other slot reuses it, [`Stager::take_checked`]).
+/// Cycles a byte at one instruction a cycle (64 MHz HSI, no PLL):
+/// - the compact SHA-256: about 57 (fw-m4's estimate from the host ratio, 8d74f1fb);
+/// - the table CRC-32 (g7250_layout::crc32): about 8;
+/// - the two byte-at-a-time copies of flash::read_tolerant: about 5 each.
+///
+/// That is 75; doubled for pipeline stalls the count does not see, 150; plus the two data reads
+/// of each byte from flash (not cached; at most 10 cycles each, an allowance, not measured), 170.
+/// The board asserts that this, plus the watchdog task's period, is inside the IWDG's timeout
+/// (board/app update.rs), and that the core clock is the one taken here.
+pub const VERIFY_CYCLES_PER_BYTE: u64 = 2 * (57 + 8 + 2 * 5) + 2 * 10;
+pub const VERIFY_CORE_HZ: u64 = 64_000_000;
+pub const VERIFY_BOUND_MS: u64 = (SLOT_A.len() as u64 * VERIFY_CYCLES_PER_BYTE * 1000).div_ceil(VERIFY_CORE_HZ);
+const _: () = assert!(VERIFY_BOUND_MS == 697);
+
 /// Block data size (Table M-1 `UPDATE_BLOCK`; `UPDATE_BEGIN` reply).
 pub const BLOCK: u32 = 512;
 /// Blocks in one 128 KiB flash sector, sectors and blocks in a slot.
@@ -134,6 +154,10 @@ pub struct Stager {
     /// Why the last UPDATE_VERIFY failed, for the log (A1.7 "every update step"): "missing-blocks",
     /// "hash", a word of the image check, or "header" (0067).
     verify_failed: Option<&'static str>,
+    /// The image check of the last good verify (the staging slot's record), taken once by
+    /// [`Self::take_checked`]: the caller's judgement of the other slot reuses it instead of a
+    /// second pass over the slot (no IWDG feed in the verify; its bound at [`VERIFY_BOUND_MS`]).
+    checked: Option<header::Header>,
 }
 
 impl Default for Stager {
@@ -144,7 +168,7 @@ impl Default for Stager {
 
 impl Stager {
     pub const fn new() -> Self {
-        Stager { phase: Phase::Idle, offer: None, received: [0; BLOCKS / 32], next: 0, prepared: [false; SECTORS], marked: false, room_made: false, count: 0, last_ms: 0, verify_failed: None }
+        Stager { phase: Phase::Idle, offer: None, received: [0; BLOCKS / 32], next: 0, prepared: [false; SECTORS], marked: false, room_made: false, count: 0, last_ms: 0, verify_failed: None, checked: None }
     }
 
     pub fn phase(&self) -> Phase {
@@ -401,8 +425,10 @@ impl Stager {
             self.verify_failed = None;
             return Err(Refusal::VerifyFailed);
         }
+        self.checked = None;
         match self.checks(io, run) {
-            Ok(hash) => {
+            Ok((hash, h)) => {
+                self.checked = Some(h);
                 self.verify_failed = None;
                 self.phase = Phase::Verified;
                 self.last_ms = now; // answered with 0
@@ -417,7 +443,7 @@ impl Stager {
     }
 
     /// The three checks of a verify; the word of the first that fails.
-    fn checks<F: FlashIo>(&self, io: &mut F, run: &Running) -> Result<[u8; 32], &'static str> {
+    fn checks<F: FlashIo>(&self, io: &mut F, run: &Running) -> Result<([u8; 32], header::Header), &'static str> {
         let o = match self.offer {
             Some(o) if self.received() == self.count => o,
             _ => return Err("missing-blocks"),
@@ -432,7 +458,15 @@ impl Stager {
         if h.length != o.length || h.fw_version != o.version || !slot_ok {
             return Err("header");
         }
-        Ok(hash)
+        Ok((hash, h))
+    }
+
+    /// The image check of the staging slot (the other slot) from the last good verify, once:
+    /// `image::check_for` over that slot as at a start, with the running image's RAM range and
+    /// emulator test. Nothing writes the slot between that check and this call when it follows
+    /// the verify at once, so the caller's judgement of the other slot may use it as its own.
+    pub fn take_checked(&mut self) -> Option<header::Header> {
+        self.checked.take()
     }
 
     /// A block or a verify made room in the store since the last call (for the log).

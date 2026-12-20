@@ -1247,3 +1247,40 @@ fn a_test_marked_image_is_refused_off_the_emulator_at_a_start_and_a_verify_and_t
     // The stager's verify uses check_for with Running::on_emulator, false in every test run here.
     assert!(!(running(Slot::A, V1).on_emulator)());
 }
+
+#[test]
+fn a_good_verify_hands_its_image_check_to_the_judgement_once() {
+    // openg7250 on emu's 3683aa56 count: the board's judgement of the other slot after a good
+    // verify reuses the verify's image check (Stager::take_checked) instead of a second pass over
+    // the slot. It must be exactly what image::check_for gives for that slot, and only once.
+    let (s, _) = installed(false);
+    let img = image(Slot::B, V2, 2000, 7);
+    let run = running(Slot::A, V1);
+    let s = core::cell::RefCell::new(s);
+    let mut io = Shared(&s);
+    let mut st = Store::open(Shared(&s), Writer::Application { running: Slot::A }).unwrap();
+    let mut g = Stager::new();
+    let n = g.begin(&offer(&img, V2), &run, 0).unwrap();
+    g.block_marked(Some(&mut st), &mut io, &run, 0, true, block_of(&img, 0), 1).unwrap();
+    // Blocks missing: the verify fails and hands nothing.
+    assert!(g.verify_marked(Some(&mut st), &mut io, &run, 2).is_err());
+    assert_eq!(g.take_checked(), None);
+    for k in 1..n {
+        g.block_marked(Some(&mut st), &mut io, &run, k, true, block_of(&img, k), 3).unwrap();
+    }
+    g.verify_marked(Some(&mut st), &mut io, &run, 4).unwrap();
+    let own = crate::image::check_for(&mut io, ImgKind::Application, Slot::B.range(), run.app_ram, &mut || {}, run.on_emulator);
+    assert!(own.is_ok());
+    assert_eq!(g.take_checked(), own.ok());
+    assert_eq!(g.take_checked(), None, "once");
+}
+
+#[test]
+fn the_verify_bound_is_inside_the_iwdg() {
+    // The bound of stage::VERIFY_BOUND_MS: a whole slot at 170 cycles a byte at 64 MHz, against the
+    // IWDG's 2 s less the watchdog task's 250 ms period (the board asserts the same with its own
+    // constants). emu's 741 ms on 3683aa56 was the old path (three passes, a bitwise CRC).
+    const _: () = assert!(stage::VERIFY_BOUND_MS + 250 <= 2000);
+    assert_eq!(stage::VERIFY_BOUND_MS, 697);
+    assert_eq!(stage::VERIFY_BOUND_MS, (256 * 1024 * 170 * 1000u64).div_ceil(64_000_000));
+}

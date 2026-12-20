@@ -82,6 +82,12 @@ const MARK_ROOM: u32 = 4096;
 
 const APP_RAM: Range = Range::new(0x2400_0000, 0x2402_0000);
 
+// UPDATE_VERIFY's bound (g7250_update::stage::VERIFY_BOUND_MS, a whole slot) and the watchdog
+// task's period inside the IWDG's timeout: nothing feeds the IWDG during the verify's hash and
+// image check. The bound was worked out at this core clock.
+const _: () = assert!(g7250_update::stage::VERIFY_CORE_HZ == g7250_board::console::CORE_HZ as u64);
+const _: () = assert!(g7250_update::stage::VERIFY_BOUND_MS + crate::WDG_PET_MS <= g7250_board::wdg::TIMEOUT_MS as u64);
+
 pub struct BoardUpdate {
     pub stager: Stager,
     pub run: Running,
@@ -108,10 +114,22 @@ impl BoardUpdate {
 
     /// Judge the other slot: at start, at a good verify, at each `ROLLBACK` (0067 point 4).
     pub fn judge(&mut self, store: Option<&mut NvStore>) {
+        self.judge_with(store, None);
+    }
+
+    /// [`Self::judge`], with the other slot's image check already made when `checked` is given:
+    /// a good verify's, of the same slot with the same RAM range and emulator test
+    /// (Stager::take_checked), and nothing has written the slot since.
+    fn judge_with(&mut self, store: Option<&mut NvStore>, checked: Option<g7250_layout::header::Header>) {
         let other = self.run.slot.other();
         let open = store.and_then(|s| boot::staging_open(s).ok().flatten()) == Some(other);
-        let mut io = RawFlash::new(Writer::Application { running: self.run.slot });
-        let c = image::check_for(&mut io, ImageKind::Application, other.range(), APP_RAM, &mut || {}, g7250_board::emulator::present);
+        let c = match checked {
+            Some(h) => Ok(h),
+            None => {
+                let mut io = RawFlash::new(Writer::Application { running: self.run.slot });
+                image::check_for(&mut io, ImageKind::Application, other.range(), APP_RAM, &mut || {}, g7250_board::emulator::present)
+            }
+        };
         self.other = boot::integrity(open, &c);
         self.other_version = if self.other == 1 { c.map_or(0, |h| h.fw_version) } else { 0 };
         self.other_failed = c.err().map(|e| e.word());
@@ -198,7 +216,10 @@ impl Updater for Port<'_> {
     fn verify(&mut self, now: u64) -> Result<[u8; 32], Status> {
         let mut io = RawFlash::new(Writer::Application { running: self.u.run.slot });
         let h = self.u.stager.verify_marked(self.store.as_deref_mut(), &mut io, &self.u.run, now).map_err(status)?;
-        self.u.judge(self.store.as_deref_mut());
+        // The judgement of the other slot reuses the verify's image check of that slot: one pass
+        // over it, not two, while nothing feeds the IWDG (stage::VERIFY_BOUND_MS).
+        let checked = self.u.stager.take_checked();
+        self.u.judge_with(self.store.as_deref_mut(), checked);
         Ok(h)
     }
 

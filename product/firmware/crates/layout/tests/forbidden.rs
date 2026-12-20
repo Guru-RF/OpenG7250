@@ -2094,7 +2094,11 @@ fn the_boot_stage_and_the_update_path_refuse_a_test_image_without_the_emulator_i
     let raw = |p: &str| -> String { std::fs::read_to_string(firmware_root().join(p)).unwrap().split_whitespace().collect() };
     assert!(raw("board/boot/src/main.rs").contains("image::check_for(&mutio,Kind::Application,s.range(),APP_RAM,&mutsafe::boot_poll,g7250_board::emulator::present);"), "the boot stage asks only for a marked image (gate review 39, N1)");
     let upd = raw("board/app/src/update.rs");
-    assert!(upd.contains("image::check_for(&mutio,ImageKind::Application,other.range(),APP_RAM,&mut||{},g7250_board::emulator::present);"));
+    assert!(upd.contains("image::check_for(&mutio,ImageKind::Application,other.range(),APP_RAM,&mut||{},g7250_board::emulator::present)"));
+    // After a good verify the judgement reuses the verify's check_for of the same slot, with the
+    // same RAM range and identity (stage::Stager::take_checked; openg7250 on emu's 3683aa56 count).
+    assert!(upd.contains("letchecked=self.u.stager.take_checked();self.u.judge_with(self.store.as_deref_mut(),checked);"));
+    assert!(upd.contains("on_emulator:g7250_board::emulator::present}")&&upd.contains("app_ram:APP_RAM,"), "the verify's check uses the judgement's RAM range and identity");
     assert!(upd.contains("on_emulator:g7250_board::emulator::present}"), "a function, called only for a marked image");
     assert!(raw("crates/update/src/stage.rs").contains("image::check_for(io,header::Kind::Application,other.range(),run.app_ram,&mut||{},run.on_emulator)"));
     for (f, code) in code_lines() {
