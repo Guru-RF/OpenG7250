@@ -26,9 +26,9 @@ The RF I/Q front end is an **FPGA reached over an 8-bit parallel bus on GPIOE**
 | Code | Function |
 | --- | --- |
 | 0x00 | loopback/test register: a written byte reads back |
-| 0x01 | 24-byte config frame: byte 0 status flags; three big-endian 32-bit NCO words at byte offsets 1, 5 and 19 (HIGH); bytes 9–18 other fields incl. per-rate calibration (meanings unknown); byte 23 most likely the rate index (MEDIUM). Byte 0: bit 2 is most likely the FPGA's TX enable and bit 0 its RX enable (PROBABLE, **rests on disassembly** of factory firmware V1.0.1 and V2.0.1); bits 1 and 3–7: meaning not known. New firmware **MUST** keep bit 2 clear in every 0x01 write outside a key sequence that passed all A3 conditions; the safe-state rule of `85-rf-control.md` stays; bit 0's effect is a radio check. F4-Q2: the meaning of the other bits of byte 0 and of bytes 9–18 and safe values for them are **not known**; the values the factory image writes are per-unit data and are not given here |
+| 0x01 | 24-byte config frame: byte 0 status flags; three big-endian 32-bit NCO words at byte offsets 1, 5 and 19 (HIGH); bytes 9–17, and byte 18's other bits, other fields incl. per-rate calibration (meanings unknown). Byte 18: bits 7:6 most likely the rate index (0–3); bits 2 and 3 most likely the transmit frequency's Nyquist zone (a TX spectral-inversion flag), both clear in the first zone below 61.44 MHz; bits 0, 1, 4 and 5: meaning not known. Byte 23 is not the rate index; meaning of its bits not known. (Byte 18 and byte 23: PROBABLE, **rests on disassembly** of factory firmware V1.0.1 and V2.0.1.) Byte 0: bit 2 is most likely the FPGA's TX enable and bit 0 its RX enable (PROBABLE, **rests on disassembly** of factory firmware V1.0.1 and V2.0.1); bits 1 and 3–7: meaning not known. New firmware **MUST** keep bit 2 clear in every 0x01 write outside a key sequence that passed all A3 conditions; the safe-state rule of `85-rf-control.md` stays; bit 0's effect is a radio check. F4-Q2: the meaning of the other bits of byte 0 and of bytes 9–17, and byte 18's other bits, and safe values for them are **not known**; the values the factory image writes are per-unit data and are not given here |
 | 0x02 | status read (flag bits + three 16-bit values incl. ADC peak) |
-| 0x03 | TX I/Q write — two signed 24-bit values per sample, each sent most significant byte first (PROBABLE, **rests on disassembly** of factory firmware V1.0.1 and V2.0.1); I/Q order not known. TX sample pacing against DRDY: not known (F4-Q8, `90-needs-hardware.md`) |
+| 0x03 | TX I/Q write — two signed 24-bit values per sample, each sent most significant byte first (PROBABLE, **rests on disassembly** of factory firmware V1.0.1 and V2.0.1); I/Q order not known. In an even Nyquist zone of the 122.88 MHz scale (transmit frequency above 61.44 MHz) the transmit spectrum is mirrored, and the FPGA most likely does not undo this itself: the two values' order must be swapped there. Below 61.44 MHz no swap. Which value is I is not known (PROBABLE, **rests on disassembly** of factory firmware V1.0.1 and V2.0.1). TX sample pacing against DRDY: not known (F4-Q8, `90-needs-hardware.md`) |
 | 0x04 | RX I/Q read — two signed 24-bit values per sample, 8/4/2/1 per DRDY for rate index 0–3 |
 | 0x05/0x06, 0x09/0x0A | exist (two pulse commands); role unknown. **MUST NOT** be sent |
 | 0x08 | 3-byte FPGA version read |
@@ -36,7 +36,7 @@ The RF I/Q front end is an **FPGA reached over an 8-bit parallel bus on GPIOE**
 
 ## 0x01 frame and DDC0 (F4-Q2)
 
-- **DDC0 cannot run until byte 0 and bytes 9–18 of the 0x01 frame are
+- **DDC0 cannot run until byte 0, bytes 9–17, and byte 18's other bits of the 0x01 frame are
   understood.** Tuning DDC0 or setting its rate needs a full frame, and safe
   values for those bytes are not known. The route is a measurement on the radio
   (`90-needs-hardware.md`). Reusing the unit's factory calibration values would
@@ -121,8 +121,9 @@ given here (stock timing).
 - **NCO:** 32-bit phase words, f × 2³² / f_clk (formula VERIFIED), with
   f_clk = 122.88 MHz as the phase-word scale (MEDIUM: inferred from the scale
   the factory image uses; not measured). The words are given for the first Nyquist zone (0 to f_clk/2).
-  Whether the 0x01 frame carries a spectral-inversion flag, and where, is **not
-  known** (F4-Q2).
+  For transmit, byte 18 bits 2 and 3 are most likely the transmit frequency's
+  Nyquist zone (PROBABLE, see the table). Whether the 0x01 frame carries a
+  receive spectral-inversion flag, and where, is **not known** (F4-Q2).
 - **Which NCO word is DDC0 (F4-Q3):** offsets 1 and 5 each set a receive-path
   tuning frequency (MEDIUM, see "Open"); which of them drives ADC0/DDC0 is
   **not known** and needs the capture of `90-needs-hardware.md`.
@@ -133,16 +134,17 @@ given here (stock timing).
 
 - Strobe polarity and timing, and bus turnaround (who drives D0–D7 when): not
   measured. Bus contention is a hardware risk.
-- 0x01 frame: the meaning of bytes 9–18 and safe values for the per-rate
-  calibration bytes among them are unknown; the meaning of the flag bits in
-  byte 0 is unknown apart from bits 2 and 0 (most likely TX and RX enable,
-  PROBABLE, see the table); the position of the spectral-inversion flag in the frame
-  is unknown.
+- 0x01 frame: the meaning of bytes 9–17, and byte 18's other bits, and safe
+  values for the per-rate calibration bytes among them are unknown; the meaning
+  of the flag bits in byte 0 is unknown apart from bits 2 and 0 (most likely TX
+  and RX enable, PROBABLE, see the table); the spectral-inversion flag is
+  answered for transmit only (byte 18 bits 2 and 3, PROBABLE, see the table);
+  for receive its position is unknown.
 - The three NCO words: offsets 1 and 5 each set a receive-path tuning frequency,
   independently of each other (MEDIUM: inferred from the values the factory
   image writes in the emulator; FPGA use not observed); offset
-  19 is a third tuning word, most likely for the transmit path (HYPOTHESIS: the
-  transmit side was not exercised). The configuration frame carries transmit
+  19 is a third tuning word, most likely the transmit tuning word (PROBABLE,
+  **rests on disassembly** of factory firmware V1.0.1 and V2.0.1). The configuration frame carries transmit
   status bits: that they are the FPGA's transmit enable is PROBABLE, and that
   they sit in the status byte (byte 0) is PROBABLE. Which physical receive path each of offsets
   1 and 5 drives, and the transmit role of offset 19, need a capture on the
