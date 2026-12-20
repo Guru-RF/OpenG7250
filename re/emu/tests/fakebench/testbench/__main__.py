@@ -25,6 +25,7 @@ of the runner itself against firmware-tests/bench/net_test.c:
             over a reset); in tests/fakebench/cpu-fault.json
   T-EMU-79  ram.cut: a watchdog reset that keeps RAM after the n-th store into a range reached it, or without it (drop)
   T-EMU-87  bus.load: refused without SPI6 timing; with it, the bus busy share after 20 echoes
+  T-EMU-88  duc.fifo: start, read, log and stop through the agent; empty and not draining on net_test (no key)
   T-EMU-86  duc.feed: a DUC0 feed at 192 ksps to net_test's echo port, tb's packet layout byte for byte, 1250 us apart
   T-EMU-80  a target host row with "emulator" in also and no needs runs (T-EMU-81: one whose need is not offered skips)
   T-EMU-82  rx.signal counter: DDC0 samples carry n at 384 kS/s (steps 1, 2, 8; +8 a block, gaps); off; in
@@ -2356,6 +2357,31 @@ def run_test(tid, ep):
                       "state %s entry %s" % (r.get("state"), r.get("entry"))),
                 check("no abort: after a watchdog reset the image answers again, and the state is kept",
                       w.get("ok") and back is not None and r2.get("state") == r.get("state"), "reset %s, answer %s, state %s" % (w, back is not None, r2.get("state")))]
+    if tid == "T-EMU-88":
+        # duc.fifo (2026-12-19, the coordinator for tb's T-B10-58): the FPGA model's DUC FIFO end to end through the
+        # agent. net_test passes no transmit samples and never keys, so the FIFO stays empty and does not drain; the
+        # model's fill, drain and underflow are tests/baseline/duc_fifo_check.py's
+        bad = ctl.op("duc.fifo", action="start", rate_ksps=0)
+        pre = ctl.op("duc.fifo", action="read")
+        st = ctl.op("duc.fifo", action="start")
+        w = ctl.op("time.wait", us=20000)
+        rd = ctl.op("duc.fifo", action="read")
+        lg = ctl.op("duc.fifo", action="log")
+        sp = ctl.op("duc.fifo", action="stop")
+        after = ctl.op("duc.fifo", action="read")
+        s, r, l, p = (x.get("value") or {} for x in (st, rd, lg, sp))
+        ev = [e.get("event") for e in l.get("entries", [])]
+        return [check("a bad rate_ksps refused", not bad.get("ok") and "rate_ksps" in str(bad.get("error")), bad),
+                check("read before start refused (not started)", not pre.get("ok") and "not started" in str(pre.get("error")), pre),
+                check("start: empty, not draining (net_test never keys), rate 192, depth stated",
+                      st.get("ok") and s.get("queued_samples") == 0 and s.get("draining") is False and s.get("rate_ksps") == 192
+                      and s.get("depth_samples") == 1048576 and s.get("running") is True, st),
+                check("20 ms later: still empty, nothing written, no underflow",
+                      w.get("ok") and r.get("queued_samples") == 0 and r.get("written_samples") == 0 and r.get("underflows") == 0
+                      and r.get("t_us", 0) >= s.get("t_us", 0) + 20000, (r, s)),
+                check("log: one start entry, nothing else", lg.get("ok") and ev == ["start"], l),
+                check("stop: running false; a read after it refused",
+                      sp.get("ok") and p.get("running") is False and not after.get("ok"), (sp, after))]
     if tid == "T-EMU-87":
         # bus.load (2026-12-15): the network chip's bus busy share over a window of radio time. Without SPI6 timing
         # (G7250_SPI6_TIMED unset, as in this list's usual run) start and read are refused naming the variable;

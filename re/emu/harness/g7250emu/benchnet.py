@@ -1177,7 +1177,7 @@ class FixtureServer:
                # format v1.6: datagram times and the keyer log, emulated time
                "net.log", "key.log", "cw.log", "eth.log", "arp.peer", "ip.conflict",
                # format v1.7: datagrams placed at exact emulated offsets; waits in emulated time
-               "net.inject", "duc.feed", "bus.load", "time.wait", "sock.log",
+               "net.inject", "duc.feed", "duc.fifo", "bus.load", "time.wait", "sock.log",
                # format v1.8
                "gpio.force", "dac.force", "time.advance", "console.log",
                # format v1.8 with the flash controller model (docs/FLASH-model.md)
@@ -2062,6 +2062,36 @@ class FixtureServer:
             if set(args) - {"action"} or args.get("action") not in ("start", "read"):
                 return {"ok": False, "error": "action must be start|read, no other argument"}
             r = agent.ask("busload %s" % args["action"], timeout=30)
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": json.loads(r[3:])}
+        if op == "duc.fifo":
+            # duc.fifo (2026-12-19, the coordinator for tb's T-B10-58, spec 0145 (c)): the FPGA model's DUC FIFO, read-only
+            # for the image. {action: start, rate_ksps (default 192)} starts it empty from now; {action: read} -> the
+            # state; {action: log, from (default 0)} -> its change log in radio time (drain_start, drain_stop, underflow,
+            # resume, a level entry at most every 1 ms of radio time while samples arrive); {action: stop} -> the
+            # last state. Model assumptions (depth, drain from the key latch at rate_ksps, empty = underflow, hold,
+            # resume): FIXTURES.md.
+            act = args.get("action")
+            if act not in ("start", "read", "log", "stop"):
+                return {"ok": False, "error": "action must be start, read, log or stop"}
+            allowed = {"start": {"action", "rate_ksps"}, "read": {"action"}, "log": {"action", "from"}, "stop": {"action"}}[act]
+            if not set(args) <= allowed:
+                return {"ok": False, "error": "unknown arguments %s for %s" % (sorted(set(args) - allowed), act)}
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            if act == "start":
+                rate = args.get("rate_ksps", 192)
+                if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0 < rate <= 10000:
+                    return {"ok": False, "error": "rate_ksps must be a number above 0 and at most 10000"}
+                r = agent.ask("ducfifo start %s" % repr(float(rate)), timeout=40)
+            elif act == "log":
+                fr = args.get("from", 0)
+                if isinstance(fr, bool) or not isinstance(fr, int) or fr < 0:
+                    return {"ok": False, "error": "from must be an integer 0 or more"}
+                r = agent.ask("ducfifo log %d" % fr)
+            else:
+                r = agent.ask("ducfifo %s" % act)
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": json.loads(r[3:])}

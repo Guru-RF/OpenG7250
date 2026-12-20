@@ -15,7 +15,8 @@
 //   0x01 24-byte configuration frame: recorded (FrameHex, NcoWord(offset),
 //        RateIndex = byte 23 & 3), logged at Info
 //   0x02 status read: 7 bytes (flags + three 16-bit values), settable
-//   0x03 TX I/Q write: bytes counted (TxBytes); TX is not modelled further
+//   0x03 TX I/Q write: bytes counted (TxBytes); with duc.fifo running, whole 6-byte samples fill the DUC FIFO
+//        model (2026-12-19, model assumptions below); TX is not modelled further
 //   0x04 RX I/Q read: two signed 24-bit values per sample (I then Q), 8/4/2/1
 //        samples per DRDY for rate index 0-3; source: a complex tone, or with
 //        the bench's rx.signal counter (2026-12-08, tb, T-B11-17) a sample index
@@ -88,6 +89,128 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         private double openEdgeUs;
         private ulong openEdgePc, openMissed, drdyLate, lateTraced, framesSeen, framesTraced;
         private readonly List<string> pendingEv = new List<string>();     // sent to the agent outside this model's lock
+        // ---- DUC FIFO (duc.fifo, 2026-12-19, the coordinator for tb's T-B10-58, spec 0145 (c)) ----
+        // MODEL ASSUMPTIONS, not hardware facts (HIS 80 gives no transmit FIFO, no DUC rate and no drain rule):
+        //   depth DucDepth samples (5.46 s at 192 kS/s: generous, so the model never overflows first; a sample written
+        //   into a full FIFO is counted as an overflow and dropped);
+        //   one sample = 6 bytes of the TX I/Q write (two 24-bit values, HIS 80), whole samples only;
+        //   drain from the key latch (the agent's key: chain A's latch with its key bit, as key.log) at ducRate samples
+        //   per second (192000 by default: the protocol's DUC stream rate; the fixture may set another), not while unkeyed;
+        //   empty while draining: one underflow counted, the drain holds, and resumes with the next sample written.
+        // Only counts and drains: the image sees no difference (no status bit, no stall). Tracked from duc.fifo start to
+        // stop; a power cycle ends it (the fields as built).
+        public const ulong DucDepth = 1048576;
+        private const int DucLogCap = 20000;
+        private bool ducOn, ducDraining, ducEmpty;
+        private double ducRate = 192000.0, ducDrained, ducLastUs, ducSnapUs = -1;
+        private ulong ducWritten, ducUnder, ducOver;
+        private int ducByte;
+        private int ducLogDropped;
+        private readonly List<string> ducLog = new List<string>();
+        private ulong DucQueued() { return ducWritten - (ulong)Math.Floor(ducDrained + 1e-9); }
+        private void DucLog(double t, string ev)
+        {
+            if(ducLog.Count >= DucLogCap) { ducLogDropped++; return; }
+            ducLog.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "{{\"t_us\": {0:F1}, \"event\": \"{1}\", \"queued\": {2}}}", t, ev, DucQueued()));
+        }
+        // the drain up to now (under sync): at the rate while keyed and not held empty; an empty FIFO is logged at the
+        // moment it ran dry (the last sample's drain time), not at the call
+        private void DucAdvance(double now)
+        {
+            if(ducDraining && !ducEmpty && now > ducLastUs)
+            {
+                double avail = ducWritten - ducDrained;
+                double d = (now - ducLastUs) * ducRate / 1e6;
+                if(d >= avail)
+                {
+                    double tEmpty = ducLastUs + avail * 1e6 / ducRate;
+                    ducDrained = ducWritten; ducEmpty = true; ducUnder++;
+                    DucLog(tEmpty, "underflow");
+                }
+                else ducDrained += d;
+            }
+            ducLastUs = now;
+        }
+        private void DucSample()
+        {
+            double now = NowUs();
+            DucAdvance(now);
+            if(DucQueued() >= DucDepth) { ducOver++; return; }
+            ducWritten++;
+            if(ducEmpty && ducDraining) { ducEmpty = false; DucLog(now, "resume"); }
+            if(ducSnapUs < 0 || now - ducSnapUs >= 1000.0) { ducSnapUs = now; DucLog(now, "level"); }
+        }
+        // the agent's key latch change (true: keyed)
+        public void DucKey(bool keyed)
+        {
+            lock(sync)
+            {
+                if(!ducOn || keyed == ducDraining) return;
+                double now = NowUs();
+                DucAdvance(now);
+                ducDraining = keyed;
+                ducEmpty = false;
+                DucLog(now, keyed ? "drain_start" : "drain_stop");
+            }
+        }
+        public string DucStart(double rateKsps, bool keyed)
+        {
+            lock(sync)
+            {
+                if(rateKsps <= 0 || rateKsps > 10000) return "err rate_ksps must be above 0 and at most 10000";
+                ducOn = true; ducRate = rateKsps * 1000.0; ducDraining = keyed; ducEmpty = false;
+                ducDrained = 0; ducWritten = ducUnder = ducOver = 0; ducByte = 0; ducSnapUs = -1;
+                ducLog.Clear(); ducLogDropped = 0;
+                ducLastUs = NowUs();
+                DucLog(ducLastUs, keyed ? "start_keyed" : "start");
+                return "ok " + DucState();
+            }
+        }
+        private string DucState()
+        {
+            ulong q = DucQueued();
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "{{\"t_us\": {0:F1}, \"queued_samples\": {1}, \"queued_us\": {2:F1}, \"written_samples\": {3}, \"drained_samples\": {4}, "
+                + "\"underflows\": {5}, \"overflows\": {6}, \"draining\": {7}, \"empty_hold\": {8}, \"rate_ksps\": {9}, \"depth_samples\": {10}, \"running\": {11}}}",
+                NowUs(), q, q * 1e6 / ducRate, ducWritten, (ulong)Math.Floor(ducDrained + 1e-9), ducUnder, ducOver,
+                ducDraining ? "true" : "false", ducEmpty ? "true" : "false", ducRate / 1000.0, DucDepth, ducOn ? "true" : "false");
+        }
+        public string DucRead()
+        {
+            lock(sync)
+            {
+                if(!ducOn) return "err not started";
+                DucAdvance(NowUs());
+                return "ok " + DucState();
+            }
+        }
+        public string DucLogRead(int from)
+        {
+            lock(sync)
+            {
+                if(!ducOn && ducLog.Count == 0) return "err not started";
+                DucAdvance(NowUs());
+                from = Math.Max(0, Math.Min(from, ducLog.Count));
+                int to = Math.Min(ducLog.Count, from + 5000);
+                return "ok {\"t_us\": " + NowUs().ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + ", \"count\": " + ducLog.Count
+                    + ", \"dropped\": " + ducLogDropped + ", \"from\": " + from + ", \"next\": " + to
+                    + ", \"entries\": [" + string.Join(", ", ducLog.GetRange(from, to - from)) + "]}";
+            }
+        }
+        public string DucStop()
+        {
+            lock(sync)
+            {
+                if(!ducOn) return "err not started";
+                DucAdvance(NowUs());
+                DucLog(NowUs(), "stop");
+                string s = DucState();
+                ducOn = false; ducDraining = false;
+                return "ok " + s.Replace("\"running\": true", "\"running\": false");
+            }
+        }
+        public bool DucRunning { get { return ducOn; } }
         public double DrdyLateLimitUs { get; set; } = 31.0;
         public ulong DrdyLateCount { get { return drdyLate; } }
         public ulong FramesSeen { get { return framesSeen; } }
@@ -298,6 +421,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                     FlushFrame();
                     cmd = (int)(odr & 0xFF); readIdx = 0;
                     cmdCount[cmd]++;
+                    ducByte = 0;                  // DUC FIFO: a sample is 6 bytes of one TX I/Q write (no carry across commands)
                     if(cmd == 0x04)
                     {
                         sampleByte = 0;           // the counter's place in its block runs on (an image may read sample by sample)
@@ -329,7 +453,11 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                     byte d = (byte)(odr & 0xFF);
                     if(cmd == 0x00) { testReg = d; dataOut = d; }
                     else if(cmd == 0x01 && frame.Count < 64) frame.Add(d);
-                    else if(cmd == 0x03) txBytes++;
+                    else if(cmd == 0x03)
+                    {
+                        txBytes++;
+                        if(ducOn && ++ducByte == 6) { ducByte = 0; DucSample(); }
+                    }
                 }
                 else dataOut = NextReadByte();
             }

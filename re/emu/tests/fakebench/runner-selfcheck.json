@@ -851,6 +851,19 @@
    "needs": [
     "bus.load"
    ]
+  },
+  {
+   "id": "T-EMU-88",
+   "title": "duc.fifo: the FPGA model's DUC FIFO through the agent (start, read, log, stop; empty on net_test)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "duc.fifo",
+    "time.wait"
+   ]
   }
  ]
 }

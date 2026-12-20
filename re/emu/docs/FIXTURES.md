@@ -339,6 +339,29 @@ answers "fixture not offered: <name>".
   the first packet). Each packet takes the bridged receive path as from that host and port, at an exact radio time,
   marked injected in net.log as net.inject's. It runs until stop or a power cycle or cut; name and shape proposed.
 
+## `duc.fifo`
+
+- Arguments: `action` "start", "read", "log" or "stop"; with start, `rate_ksps` (number above 0, at most 10000;
+  default 192); with log, `from` (integer, default 0).
+- Answer: start, read and stop: `{t_us, queued_samples, queued_us, written_samples, drained_samples, underflows,
+  overflows, draining, empty_hold, rate_ksps, depth_samples, running}` (stop: the last state, running false); log:
+  `{t_us, count, dropped, from, next, entries}`, each entry `{t_us, event, queued}` with event "start" or
+  "start_keyed", "drain_start", "drain_stop", "underflow", "resume", "level" (at most one each 1 ms of radio time
+  while samples arrive) or "stop"; at most 5000 entries a page, 20000 kept.
+- Refusals: "action must be start, read, log or stop"; "unknown arguments [...] for <action>"; "rate_ksps must be a
+  number above 0 and at most 10000"; "from must be an integer 0 or more"; "not started" (read, log or stop before
+  a start, or read after a stop); "the supply is cut"; "emulator not ready".
+- Limits: Limit: read-only for the image: the emulator only counts and drains, the image sees no difference (no
+  status, no stall). It starts empty at start and counts the DUC I&Q samples the image passes on to the FPGA from
+  then on. MODEL ASSUMPTIONS, not hardware facts (the hardware facts give no transmit FIFO, no DUC rate and no drain
+  rule; the coordinator's choices, 2026-12-19): depth 1048576 samples (5.46 s at 192 kS/s, so the model never
+  overflows first; a sample into a full FIFO counts as an overflow and is dropped); one sample is 6 bytes of one
+  transmit I&Q write (two 24-bit values), whole samples only; the drain runs from the key latch (key.log's key 1)
+  at rate_ksps (192 by default: the protocol's DUC stream rate, the rate of duc.feed) and stops at the key's end;
+  empty while draining: one underflow counted, the drain holds and resumes with the next sample. While it runs the
+  key latch is watched as for key.log. A power cycle or cut ends it. Name and shape proposed (tb's T-B10-58,
+  spec 0145 (c)).
+
 ## `bus.load`
 
 - Arguments: `action` "start" or "read", no other argument.

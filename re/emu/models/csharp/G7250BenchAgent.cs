@@ -155,7 +155,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 }
                 if(ev != null) Send("ev " + ev);
             }
-            if(number == 0 && (keyLogOn || pdfMode == 1)) KeyCheck();
+            if(number == 0 && (keyLogOn || pdfMode == 1 || ducKeyOn)) KeyCheck();
             if(number == 0 && rfLogOn) RfCheck();
         }
 
@@ -262,7 +262,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private bool ShadowLive(int port)
         {
             return shadow.ContainsKey(port) && portsHooked
-                && (portHooksActive || ((keyLogOn || pdfMode == 1) && port == 0) || (rfLogOn && RfPort(port)));
+                && (portHooksActive || ((keyLogOn || pdfMode == 1 || ducKeyOn) && port == 0) || (rfLogOn && RfPort(port)));
         }
 
         private int TrMask()
@@ -387,6 +387,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(k == lastKey) return;
             string tr = "{\"PF4\": " + Level("PF4") + ", \"PF6\": " + Level("PF6") + ", \"PC7\": " + Level("PC7") + ", \"PH11\": " + Level("PH11") + "}";
             bool bias = BiasNonzero();
+            if(ducKeyOn) DucFpgaKey(k == 1);
             lock(sync)
             {
                 if(k == 1) { PdfKey(); RofKey(); }
@@ -1474,7 +1475,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 shadow[pn] = new uint[] { machine.SystemBus.ReadDoubleWord(b), machine.SystemBus.ReadDoubleWord(b + 4),
                                           machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
                 machine.SystemBus.SetHookBeforePeripheralWrite<uint>((Antmicro.Renode.Peripherals.Bus.IBusPeripheral)gp,
-                    (value, offset) => { if(portHooksActive || ((keyLogOn || pdfMode == 1) && pn == 0) || (rfLogOn && RfPort(pn))) PortWrite(pn, offset, value); return value; });
+                    (value, offset) => { if(portHooksActive || ((keyLogOn || pdfMode == 1 || ducKeyOn) && pn == 0) || (rfLogOn && RfPort(pn))) PortWrite(pn, offset, value); return value; });
             }
             portsHooked = true;
         }
@@ -1542,7 +1543,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private void PortWrite(int port, long offset, uint value)
         {
             PortWriteInner(port, offset, value);
-            if(port == 0 && (keyLogOn || pdfMode == 1)) KeyCheck();
+            if(port == 0 && (keyLogOn || pdfMode == 1 || ducKeyOn)) KeyCheck();
             if(rfLogOn && RfPort(port)) RfCheck();
         }
 
@@ -2763,7 +2764,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                                              machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
                         lock(sync)
                         {
-                            if(!keyLogOn) { shadow[0] = v; lastKey = KeyNow(); }
+                            if(!keyLogOn && !ducKeyOn) { shadow[0] = v; lastKey = KeyNow(); }
                             t = NowUs();
                             pdfMode = w[2] == "key" ? 1 : 2; pdfChannel = ch; pdfKeySeen = false; pdfState = "armed";
                             pdfArmedUs = (long)t; pdfFiredUs = -1; pdfWrite = "null"; pdfLatchPulsed = false;
@@ -2788,6 +2789,61 @@ namespace Antmicro.Renode.Peripherals.SPI
                 return "err usage: rxoverrun <ms>";
             var r = Call(Ch394(), "RxOverrun", ms);
             return r ?? "err no CH394";
+        }
+
+        // ---- duc.fifo (2026-12-19, the coordinator for tb's T-B10-58): the FPGA model's DUC FIFO (model assumptions in
+        // G7250Gpioe and FIXTURES), fed by the image's TX I/Q writes, drained from the key latch. The key is key.log's
+        // (chain A's latch with its key bit and PA10 low); while the FIFO runs, port A and chain A are watched as for
+        // key.log. "ducfifo start <rate_ksps>" | "read" | "log <from>" | "stop" ----
+        private volatile bool ducKeyOn;
+        private void DucFpgaKey(bool keyed)
+        {
+            IPeripheral f;
+            if(machine.TryGetByName("sysbus.gpioPortE", out f)) Call(f, "DucKey", keyed);
+        }
+
+        private string DucFifoCommand(string[] w)
+        {
+            IPeripheral f;
+            if(!machine.TryGetByName("sysbus.gpioPortE", out f)) return "err no FPGA model";
+            string act = w.Length > 1 ? w[1] : "";
+            if(act == "read" && w.Length == 2) return Call(f, "DucRead") ?? "err no FPGA model";
+            int from;
+            if(act == "log" && w.Length == 3 && int.TryParse(w[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out from))
+                return Call(f, "DucLogRead", from) ?? "err no FPGA model";
+            if(act == "stop" && w.Length == 2)
+            {
+                ducKeyOn = false;
+                return Call(f, "DucStop") ?? "err no FPGA model";
+            }
+            double rate;
+            if(act != "start" || w.Length != 3 || !double.TryParse(w[2], NumberStyles.Float, CultureInfo.InvariantCulture, out rate))
+                return "err usage: ducfifo start <rate_ksps> | read | log <from> | stop";
+            if(PowerOff) return "err the supply is cut";
+            string r = null;
+            var done = new ManualResetEventSlim(false);
+            // in a synced state: port A's shadow and its hooks, the key as now, then the FIFO from this instant
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                try
+                {
+                    HookPorts();
+                    ulong b = 0x58020000UL;
+                    var v = new uint[] { machine.SystemBus.ReadDoubleWord(b), machine.SystemBus.ReadDoubleWord(b + 4),
+                                         machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
+                    int k;
+                    lock(sync)
+                    {
+                        if(!keyLogOn && pdfMode != 1 && !ducKeyOn) shadow[0] = v;
+                        k = KeyNow(); lastKey = k;
+                    }
+                    r = Call(f, "DucStart", rate, k == 1);
+                    if(r != null && r.StartsWith("ok")) ducKeyOn = true;
+                }
+                finally { done.Set(); }
+            });
+            if(!done.Wait(30000)) return "err emulator not ready (no synced state in 30 s)";
+            return r ?? "err no FPGA model";
         }
 
         private string RxLateCommand(string[] w)
@@ -2906,7 +2962,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                                              machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
                         lock(sync)
                         {
-                            if(!keyLogOn) { shadow[0] = v; lastKey = KeyNow(); }
+                            if(!keyLogOn && !ducKeyOn) { shadow[0] = v; lastKey = KeyNow(); }
                             t = NowUs();
                             rofMode = w[2] == "key" ? 1 : 2; rofKeySeen = false; rofFiring = false; rofState = "armed";
                             rofArmedUs = (long)t; rofFirstUs = -1; rofAttempts = 0; rofTakenUs = -1; rofAwaitTake = false;
@@ -3218,6 +3274,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "roffail": return RfOffFailCommand(w);
                     case "rxoverrun": return RxOverrunCommand(w);
                     case "rxlate": return RxLateCommand(w);
+                    case "ducfifo": return DucFifoCommand(w);
                     case "ft": return FlashTiming(w);
                     case "sockwrites":     // sock.log writes: "sockwrites 0|1"
                     {

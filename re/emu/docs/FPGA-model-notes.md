@@ -11,7 +11,9 @@ does follows `his/80-rf-fpga.md`, not a particular firmware:
   STB with CMD high latches a command, with CMD low it moves one data byte;
 - 0x00 loopback; 0x01 24-byte frame recorded (`FrameHex`, `NcoWord(offset)`,
   `RateIndex` from byte 23) and logged; 0x02 seven status bytes (settable);
-  0x03 TX I/Q bytes counted (`TxBytes`); 0x04 RX I/Q, two signed 24-bit values
+  0x03 TX I/Q bytes counted (`TxBytes`), and with the duc.fifo fixture running whole 6-byte samples
+  fill a DUC FIFO model (depth, drain from the key latch at 192 kS/s and the empty rule are model assumptions,
+  FIXTURES.md); 0x04 RX I/Q, two signed 24-bit values
   per sample, 8/4/2/1 samples per DRDY by rate index, from a complex tone
   (settable); 0x08 version (settable, default 1.0.0); 0x05/0x06/0x09/0x0A
   counted (`ForbiddenCommands`) and logged as a warning;

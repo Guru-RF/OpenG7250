@@ -134,6 +134,8 @@ echo "[2zza] cw.log: the CW element word's stores logged with their radio time, 
 python3 tests/baseline/cw_log_check.py >/dev/null 2>&1 && ok cw_log || bad cw_log
 echo "[2zzb] bus.load with SPI6 timing: T-EMU-87's timed branch, the bus busy share after 20 echoes (Renode)"
 python3 tests/baseline/bus_load_check.py >/dev/null 2>&1 && ok bus_load || bad bus_load
+echo "[2zzc] duc.fifo: the FPGA model's DUC FIFO filled by TX I/Q writes, drained from the key latch at 192 kS/s, an underflow held and resumed; the fixture's forms (Renode)"
+python3 tests/baseline/duc_fifo_check.py >/dev/null 2>&1 && ok duc_fifo || bad duc_fifo
 echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"
