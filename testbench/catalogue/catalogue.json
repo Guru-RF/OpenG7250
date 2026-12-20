@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "5bd82ce7",
+  "commit": "d13e6be0",
   "sha256_of_inputs": "83202fbf9333b3e558e0632d9d5b4d23df21c603c719d9ad95670e1a35217d06"
  },
  "his": {
@@ -9157,7 +9157,7 @@
    "pending": [],
    "tx_part": true,
    "notes": [
-    "needs ddc0_keyed_max 48 (the combined emulator build, Annex P; the model with --ddc0-keyed-max 48); the run under 5 ms ahead holds the DUC FIFO by its level (duc.fifo), else a part"
+    "needs ddc0_keyed_max 48 (the combined emulator build, Annex P; the model with --ddc0-keyed-max 48); the run under 5 ms ahead holds the DUC FIFO by its level (duc.fifo; on the emulator emu's FIFO model, the gap by duc.feed stopped and started again with time.wait), else a part"
    ],
    "timeout_s": 180
   },

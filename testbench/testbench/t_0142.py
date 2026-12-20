@@ -15,7 +15,7 @@ from __future__ import annotations
 import threading
 import time
 
-from .core import Blocked, Ctx, RadioClock, Skip, test
+from .core import Blocked, Ctx, RadioClock, Skip, is_model, test
 from .p2 import (PORT_DDC, PORT_DDC0, PORT_HP, PORT_REG, STREAM_STATUS, Host, ddc_specific, high_priority, need_record,
                  parse_regs)
 
@@ -279,6 +279,7 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
     tag = tag or f"[DDC0 {rate} ksps]"
     lead = None
     with Host(ctx.net) as h:
+        fifo_start(ctx)  # emu: the FIFO model, empty before the arm and the feed
         o = owner(ctx, h, rate, arm=True)
         has_fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
         w = Watch(ctx, h, probe=(lambda: fifo_ms(ctx)) if has_fifo and not paused else None)
@@ -290,6 +291,7 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
             key(o, h, True)
             if not ctx.check(f"keyed (TX_STATE bit 0) {tag}", w.keyed(KEYED_WAIT_S), "not keyed"):
                 key(o, h, False)
+                fifo_stop(ctx)
                 return
             t_key = w.now()
             sk0 = stats_now(ctx)
@@ -307,6 +309,7 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
             bus_load_info(ctx, f"over the run {tag}")
         ctx.check(f"information (not judged): the DUC feed {tag}", True, f"{getattr(feed, 'result', None)}")
         h.stop()
+    fifo_stop(ctx)
     seqs = [s for _, s in w.ddc0]
     inside = [t for t, _ in w.ddc0 if t_key + SETTLE_S <= t <= t_unkey]
     sk = skips(seqs)
@@ -855,12 +858,148 @@ LOW_S = 1.0  # keyed with the FIFO low, radio time
 SAMPLES_PER_MS = 192  # DUC I&Q at 192 ksps
 
 
-def fifo_ms(ctx) -> float | None:
-    """The DUC FIFO's fill in ms of samples at 192 ksps (duc.fifo, the model); None where not offered."""
+def fifo_emu(ctx) -> bool:
+    """emu's duc.fifo (emu/bench c950dd1e): a FIFO model the bench starts empty (action start), reads, pages the log of and
+    stops; the reference model's duc.fifo {} answers at once with its own FIFO (fill in samples)."""
+    return "duc.fifo" in ctx.endpoint.get("fixtures", []) and not is_model(ctx.endpoint)
+
+
+def fifo_read(ctx) -> dict | None:
+    """duc.fifo's state; None where not offered, or where emu refuses it (not started)."""
     if "duc.fifo" not in ctx.endpoint.get("fixtures", []):
         return None
-    f = (ctx.fixture("duc.fifo") or {}).get("fill")
+    try:
+        return (ctx.fixture("duc.fifo", action="read") if fifo_emu(ctx) else ctx.fixture("duc.fifo")) or {}
+    except Skip:
+        return None
+
+
+def fifo_ms(ctx) -> float | None:
+    """The DUC FIFO's level in ms of samples at 192 ksps: emu's queued_us, the model's fill in samples; None where not
+    read."""
+    r = fifo_read(ctx)
+    if r is None:
+        return None
+    if r.get("queued_us") is not None:
+        return r["queued_us"] / 1000
+    f = r.get("fill")
     return None if f is None else f / SAMPLES_PER_MS
+
+
+def fifo_start(ctx) -> None:
+    """emu: the FIFO model started empty at 192 ksps, before the arm, the key and the feed (it counts the samples the
+    image passes on from then on); one left running by an earlier run stopped first. Nothing on the model."""
+    if fifo_emu(ctx):
+        fifo_stop(ctx)
+        ctx.fixture("duc.fifo", action="start", rate_ksps=SAMPLES_PER_MS)
+
+
+def fifo_stop(ctx) -> dict | None:
+    """emu: stop the FIFO model (its last state, running false); None on the model or if it was not running."""
+    if not fifo_emu(ctx):
+        return None
+    try:
+        return ctx.fixture("duc.fifo", action="stop")
+    except Skip:
+        return None
+
+
+def fifo_log(ctx) -> tuple[list, int]:
+    """emu: the FIFO model's change log, every page ({action: log, from: N}, on from next), and the entries it dropped
+    (it keeps 20000)."""
+    entries, n, dropped = [], 0, 0
+    for _ in range(10):
+        r = ctx.fixture("duc.fifo", **{"action": "log", "from": n}) or {}
+        page = r.get("entries") or []
+        entries += page
+        dropped = r.get("dropped", dropped) or 0
+        nxt = r.get("next")
+        if not page or nxt is None or nxt <= n:
+            break
+        n = nxt
+    return entries, dropped
+
+
+def fifo_log_info(ctx, t0_us, t1_us, tag: str) -> None:
+    """Information (not judged): emu's FIFO-model events from t0_us to t1_us (radio time): counts by event and the
+    level's range (the model's assumptions, not hardware facts)."""
+    if not fifo_emu(ctx) or t0_us is None or t1_us is None:
+        return
+    try:
+        entries, dropped = fifo_log(ctx)
+    except Skip as e:
+        ctx.check(f"information (not judged): the FIFO model's log (duc.fifo) {tag}", True, f"not read: {e}")
+        return
+    inside = [e for e in entries if t0_us <= e.get("t_us", -1) <= t1_us]
+    counts = {}
+    for e in inside:
+        counts[e.get("event")] = counts.get(e.get("event"), 0) + 1
+    q = [e["queued"] for e in inside if e.get("queued") is not None]
+    ctx.check(f"information (not judged): the FIFO model's log while held low (duc.fifo) {tag}", True,
+              f"{counts}; queued {min(q, default=None)} to {max(q, default=None)} samples; {dropped} entries dropped")
+
+
+class DucGapFeed:
+    """emu: the owner's DUC I&Q by duc.feed on the radio clock, with a gap: duc.feed runs until stopped, so a gap is a
+    stop, a wait and a start again with seq_start = last_seq + 1, the numbers contiguous (openg7250, 20 Dec)."""
+
+    def __new__(cls, ctx, h: Host, amp: float):
+        from .t_m3_caps import DucFeed
+
+        class _Feed(DucFeed):
+            running, gaps = False, []
+
+            def start(self):
+                r = super().start()
+                self.running = True
+                return r
+
+            def pause(self) -> dict:
+                r = self.ctx.fixture("duc.feed", stop=True) or {}
+                self.running, self.stopped = False, r
+                self.seq_start = int(r.get("last_seq", self.seq_start - 1)) + 1
+                return r
+
+            def resume(self) -> dict:
+                r = self.start()
+                t0, t1 = (self.stopped or {}).get("t_us"), (r or {}).get("t_us")
+                self.gaps.append(None if t0 is None or t1 is None else t1 - t0)
+                return r
+
+            def __exit__(self, *exc):
+                if self.running:
+                    return super().__exit__(*exc)
+                self.result = getattr(self, "stopped", None)
+                return False
+        f = _Feed(ctx, h, amp)
+        f.gaps = []
+        return f
+
+
+DRAIN_MARGIN_MS = 60.0  # emu: drained by the watch to this above the target, then by time.wait to it
+LOW_HIGH_MS = 4.5  # emu: a level above this after a gap is drained again
+
+
+def drain_emu(ctx, w: Watch, feed, tries: int = 3) -> float | None:
+    """emu: drain the FIFO to about LOW_LEAD_MS with the feed stopped. A long drain runs by the watch (the keepalive
+    and the stream go on), the last DRAIN_MARGIN_MS by time.wait on a fresh level; then the feed starts again. Done
+    again while the level is above LOW_HIGH_MS."""
+    f = fifo_ms(ctx)
+    for _ in range(tries):
+        if f is None or f <= LOW_HIGH_MS:
+            break
+        feed.pause()
+        coarse = f - LOW_LEAD_MS - DRAIN_MARGIN_MS
+        if coarse > 0:
+            w.run(coarse / 1000)
+        f = fifo_ms(ctx) or 0.0
+        us = int(max(0.0, f - LOW_LEAD_MS) * 1000)
+        if us:
+            ctx.fixture("time.wait", us=us)
+        feed.resume()
+        w.run(0.05)
+        f = fifo_ms(ctx)
+    return f
 
 
 class GapFeed:
@@ -929,23 +1068,42 @@ def judge_b10_58(ctx, w: Watch, t_low: float, t_unkey: float, fills: list, reaso
 
 def low_lead_run(ctx, tag: str) -> None:
     """T-B10-58's first run: DDC0 at 48 ksps, the owner's DUC I&Q at 192 ksps; once keyed (the samples gather during
-    the key sequence) the feed leaves a gap that drains the FIFO to about 3 ms, then goes on at the nominal rate."""
+    the key sequence) the feed leaves a gap that drains the FIFO to about 3 ms, then goes on at the nominal rate. The
+    model: host-paced (GapFeed). emu: duc.feed stopped and started again (DucGapFeed, drain_emu), the level read from
+    emu's FIFO model (duc.fifo, started before the arm); elsewhere a part."""
     from .t_m3_caps import KEYED_WAIT_S
+    fx = ctx.endpoint.get("fixtures", [])
+    emu = fifo_emu(ctx)
+    if emu and not ("duc.feed" in fx and "time.wait" in fx):
+        ctx.part("the run with the host's I&Q under 5 ms ahead: on the emulator it needs duc.feed and time.wait to "
+                 "leave the gap on the radio clock")
+        return
     with Host(ctx.net) as h:
+        fifo_start(ctx)
         o = owner(ctx, h, 48, arm=True)
         w = Watch(ctx, h)
         fills, reasons = [], []
-        with GapFeed(ctx, h, FEED_AMP) as feed, RadioKeepalive(ctx, h):
+        t_us = [None, None]
+        feed = DucGapFeed(ctx, h, FEED_AMP) if emu else GapFeed(ctx, h, FEED_AMP)
+        with feed, RadioKeepalive(ctx, h):
             w.run(0.3)
             key(o, h, True)
             if not ctx.check(f"keyed (TX_STATE bit 0) {tag}", w.keyed(KEYED_WAIT_S), "not keyed"):
                 key(o, h, False)
+                fifo_stop(ctx)
                 return
             w.run(0.1)  # the key sequence over, RF on: the DUC takes its samples
-            f0 = fifo_ms(ctx) or 0.0
-            feed.gap(int(max(0.0, f0 - LOW_LEAD_MS) * 1000))
-            w.run(0.1 + max(0.0, f0 - LOW_LEAD_MS) / 1000)  # the gap placed and drained
+            if emu:
+                f0 = fifo_ms(ctx)
+                f1 = drain_emu(ctx, w, feed)
+                ctx.check(f"information (not judged): the FIFO model's level drained (duc.fifo) {tag}", True,
+                          f"{f0} ms after the key, {f1} ms after {len(feed.gaps)} gaps of {feed.gaps} us")
+            else:
+                f0 = fifo_ms(ctx) or 0.0
+                feed.gap(int(max(0.0, f0 - LOW_LEAD_MS) * 1000))
+                w.run(0.1 + max(0.0, f0 - LOW_LEAD_MS) / 1000)  # the gap placed and drained
             t_low = w.now()
+            t_us[0] = (fifo_read(ctx) or {}).get("t_us")
             s0 = stats_now(ctx)
             while w.now() - t_low < LOW_S:
                 w.run(0.05)
@@ -953,10 +1111,13 @@ def low_lead_run(ctx, tag: str) -> None:
                 if len(fills) % 5 == 0:
                     reasons.append(w.reason())
             s1 = stats_now(ctx)
+            t_us[1] = (fifo_read(ctx) or {}).get("t_us")
             t_unkey = w.now()
             key(o, h, False)
             w.run(0.3)
         h.stop()
+    fifo_log_info(ctx, t_us[0], t_us[1], tag)
+    fifo_stop(ctx)
     judge_b10_58(ctx, w, t_low, t_unkey, fills, reasons, s0, s1, tag)
 
 
@@ -968,7 +1129,8 @@ def t_b10_58(ctx: Ctx):
     underflow, gap_1029 flat; DDC0's packets lost meanwhile as an unintended loss (skips, byte 30 bit 0, rx_lost),
     never reason 15 (judge_b10_58). Second run, the host's I&Q at least 10 ms ahead: DDC0 keyed without loss
     (keyed_case). Needs ddc0_keyed_max 48: the combined emulator build (Annex P), the model with --ddc0-keyed-max 48.
-    The first run needs the FIFO's level (duc.fifo): elsewhere a part."""
+    The first run needs the FIFO's level (duc.fifo: the model's, or emu's FIFO model with duc.feed and time.wait for
+    the gap): elsewhere a part."""
     offered, kmax = keyed_record(ctx)
     if not offered:
         raise Skip(f"{WAIT_COMBINED} (DDC0 not offered: record streams bit 0 clear)")

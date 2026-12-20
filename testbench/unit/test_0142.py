@@ -552,7 +552,7 @@ class T_B10_58(unittest.TestCase):
         self.assertEqual(cases[0], "low")
 
     def test_fifo_ms(self):
-        c = ctx(("duc.fifo",))
+        c = ctx(("duc.fifo",), kind="refmodel")
         with mock.patch.object(c, "fixture", lambda op, **a: {"fill": 960}):
             self.assertEqual(Z.fifo_ms(c), 5.0)
         self.assertIsNone(Z.fifo_ms(ctx()))
@@ -607,3 +607,135 @@ class GapFeedShift(unittest.TestCase):
         f.gap(38_000)
         f.gap(2_000)
         self.assertAlmostEqual(f.shift_s, 0.040)
+
+
+class EmuFifo(unittest.TestCase):
+    """emu's duc.fifo (emu/bench c950dd1e): start, read, log, stop; the model's duc.fifo {} apart by the kind."""
+
+    def fake(self, c, answers=None, refuse=()):
+        calls = []
+
+        def fixture(op, **a):
+            calls.append((op, a))
+            if (op, a.get("action")) in refuse:
+                raise core.Skip("not started")
+            return (answers or {}).get((op, a.get("action")), {})
+        c.fixture = fixture
+        return calls
+
+    def test_read_takes_queued_us(self):
+        c = ctx(("duc.fifo",))
+        calls = self.fake(c, {("duc.fifo", "read"): {"queued_us": 3125, "queued_samples": 600}})
+        self.assertAlmostEqual(Z.fifo_ms(c), 3.125)
+        self.assertEqual(calls, [("duc.fifo", {"action": "read"})])
+
+    def test_a_refused_read_is_none(self):
+        c = ctx(("duc.fifo",))
+        self.fake(c, refuse={("duc.fifo", "read")})
+        self.assertIsNone(Z.fifo_ms(c))
+
+    def test_the_model_form_has_no_action(self):
+        c = ctx(("duc.fifo",), kind="refmodel")
+        calls = self.fake(c, {("duc.fifo", None): {"fill": 576}})
+        self.assertAlmostEqual(Z.fifo_ms(c), 3.0)
+        self.assertEqual(calls, [("duc.fifo", {})])
+        Z.fifo_start(c)
+        self.assertIsNone(Z.fifo_stop(c))
+        self.assertEqual(len(calls), 1, "no start or stop on the model")
+
+    def test_start_stops_a_running_one_first(self):
+        c = ctx(("duc.fifo",))
+        calls = self.fake(c, refuse={("duc.fifo", "stop")})
+        Z.fifo_start(c)
+        self.assertEqual(calls, [("duc.fifo", {"action": "stop"}), ("duc.fifo", {"action": "start", "rate_ksps": 192})])
+
+    def test_log_pages_on_next(self):
+        c = ctx(("duc.fifo",))
+        pages = {0: {"entries": [{"t_us": 1, "event": "start", "queued": 0}] * 2, "next": 2, "dropped": 0},
+                 2: {"entries": [{"t_us": 5, "event": "underflow", "queued": 0}], "next": 3, "dropped": 0},
+                 3: {"entries": [], "next": 3, "dropped": 0}}
+        c.fixture = lambda op, **a: pages[a["from"]]
+        entries, dropped = Z.fifo_log(c)
+        self.assertEqual(len(entries), 3)
+        self.assertEqual(dropped, 0)
+
+    def test_log_info_counts_the_window(self):
+        c = ctx(("duc.fifo",))
+        c.fixture = lambda op, **a: {"entries": [{"t_us": 10, "event": "level", "queued": 900},
+                                                 {"t_us": 20, "event": "underflow", "queued": 0},
+                                                 {"t_us": 99, "event": "level", "queued": 50}], "next": 3} \
+            if a["from"] == 0 else {"entries": [], "next": 3}
+        Z.fifo_log_info(c, 5, 30, "[t]")
+        d = c.checks[0]["detail"]
+        self.assertIn("'level': 1", d)
+        self.assertIn("'underflow': 1", d)
+        self.assertIn("0 to 900 samples", d)
+
+
+class EmuGap(unittest.TestCase):
+    """emu: duc.feed has no gap; stopped, waited in radio time, started again on last_seq + 1."""
+
+    def feed(self):
+        c = ctx(("duc.fifo", "duc.feed", "time.wait"))
+        calls = []
+
+        def fixture(op, **a):
+            calls.append((op, a))
+            if op == "duc.feed" and a.get("stop"):
+                return {"count": 400, "last_seq": 400, "t_us": 1_000_000}
+            if op == "duc.feed":
+                return {"t_us": 1_040_000, "period_us": 1250}
+            return {}
+        c.fixture = fixture
+        h = mock.MagicMock()
+        h.port = 48800
+        return c, Z.DucGapFeed(c, h, 0.05), calls
+
+    def test_pause_and_resume_keep_the_numbers(self):
+        c, f, calls = self.feed()
+        with f:
+            f.pause()
+            f.resume()
+        starts = [a["seq_start"] for op, a in calls if op == "duc.feed" and not a.get("stop")]
+        self.assertEqual(starts, [1, 401])
+        self.assertEqual(f.gaps, [40_000])
+        self.assertEqual(sum(1 for op, a in calls if a.get("stop")), 2, "stopped at the pause and at the end")
+
+    def test_no_second_stop_while_paused(self):
+        c, f, calls = self.feed()
+        with f:
+            f.pause()
+        self.assertEqual(sum(1 for op, a in calls if a.get("stop")), 1)
+
+    def test_drain_long_by_the_watch_then_time_wait(self):
+        c, f, calls = self.feed()
+        levels = iter([200.0, 63.5, 3.2])
+        w = mock.MagicMock()
+        with mock.patch.object(Z, "fifo_ms", lambda c_: next(levels)):
+            with f:
+                got = Z.drain_emu(c, w, f)
+        self.assertEqual(got, 3.2)
+        self.assertAlmostEqual(w.run.call_args_list[0].args[0], (200 - 3 - 60) / 1000)
+        waits = [a["us"] for op, a in calls if op == "time.wait"]
+        self.assertEqual(waits, [60_500])
+
+    def test_drain_again_while_high_and_not_at_all_when_low(self):
+        c, f, calls = self.feed()
+        levels = iter([10.0, 10.0, 6.0, 6.0, 3.0])
+        w = mock.MagicMock()
+        with mock.patch.object(Z, "fifo_ms", lambda c_: next(levels)):
+            with f:
+                self.assertEqual(Z.drain_emu(c, w, f), 3.0)
+        self.assertEqual([a["us"] for op, a in calls if op == "time.wait"], [7000, 3000])
+        c, f, calls = self.feed()
+        with mock.patch.object(Z, "fifo_ms", lambda c_: 3.5):
+            with f:
+                self.assertEqual(Z.drain_emu(c, mock.MagicMock(), f), 3.5)
+        self.assertFalse([1 for op, a in calls if op == "time.wait"])
+
+    def test_emu_without_duc_feed_is_a_part(self):
+        c = ctx(("duc.fifo",))
+        with mock.patch.object(Z, "Host") as H:
+            Z.low_lead_run(c, "[t]")
+        H.assert_not_called()
+        self.assertTrue(any("duc.feed" in p for p in c.parts))

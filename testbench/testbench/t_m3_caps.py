@@ -648,15 +648,21 @@ class DucFeed:
     of 3 bytes), until stopped; so a stalling emulation cannot starve DUC0 as a host loop ahead of it could. The
     host's own paced feed is stopped and kept off."""
 
-    def __init__(self, ctx, h: Host, amp: float, rate_ksps: int = 192):
+    def __init__(self, ctx, h: Host, amp: float, rate_ksps: int = 192, seq_start: int = 1):
         self.ctx, self.h, self.amp, self.rate, self.result = ctx, h, amp, rate_ksps, None
+        self.seq_start, self.started = seq_start, None
 
     def __enter__(self):
         self.h._own_iq = True
         self.h._stop_feed()
-        self.ctx.fixture("duc.feed", host=0, from_port=self.h.port, to_port=PORT_DUCIQ, rate_ksps=self.rate,
-                         amp=self.amp, seq_start=1)
+        self.start()
         return self
+
+    def start(self):
+        """duc.feed's start: {t_us, period_us}, the first packet's radio time (emu/bench c950dd1e)."""
+        self.started = self.ctx.fixture("duc.feed", host=0, from_port=self.h.port, to_port=PORT_DUCIQ,
+                                        rate_ksps=self.rate, amp=self.amp, seq_start=self.seq_start)
+        return self.started
 
     def __exit__(self, *exc):
         self.result = self.ctx.fixture("duc.feed", stop=True)
