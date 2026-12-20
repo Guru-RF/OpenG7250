@@ -138,6 +138,7 @@ unsafe fn serve_drdy(bus: &crate::fpga::Bus, n: usize) {
         // Late against the DRDY edges (ddc::DrdyWatch's grid): after the next edge was due, the
         // missed blocks and this one are a loss of their own count (HIS 80, F4-Q6: what a late
         // read returns is not known; B11.7).
+        // The clock inlined here, not crate::now: the DRDY service stays free of calls out of it.
         let late = WATCH.on_drdy(embassy_time::Instant::now().as_micros() as u32);
         // SAFETY: READ is this handler's alone, and the handler does not nest with itself; a
         // static buffer is not cleared at every DRDY (fw-m4's cost trim: a 48-byte memclr).

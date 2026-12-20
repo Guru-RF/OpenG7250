@@ -405,7 +405,7 @@ impl P2 {
     }
 
     fn send_regs(&mut self, chip: &mut Chip, to: Addr, pairs: &[Pair]) {
-        let t = embassy_time::Instant::now();
+        let t = crate::now();
         Self::send_counted(chip, &mut self.seq7250.owner, to, pairs);
         self.pushed.note(pairs);
         self.max_send_us = self.max_send_us.max(crate::since(t).as_micros());
@@ -468,7 +468,7 @@ impl P2 {
 
     /// Register packets to a host that is not the owner, on the non-owner counter (B2.7; 0051).
     fn send_regs_other(&mut self, chip: &mut Chip, to: Addr, pairs: &[Pair]) {
-        let t = embassy_time::Instant::now();
+        let t = crate::now();
         Self::send_counted(chip, &mut self.seq7250.other, to, pairs);
         self.max_send_us = self.max_send_us.max(crate::since(t).as_micros());
     }
@@ -607,7 +607,7 @@ impl P2 {
 
     /// Apply session events: drops (A3.2), session values (A3.6), pushes and counters (B2.7).
     fn events(&mut self, chip: &mut Chip, ev: &[Event], now: u64) {
-        let t = embassy_time::Instant::now();
+        let t = crate::now();
         self.events_inner(chip, ev, now);
         self.max_events_us = self.max_events_us.max(crate::since(t).as_micros());
     }
@@ -738,7 +738,7 @@ impl P2 {
     pub fn record_catch_up(&mut self, chip: &mut Chip, now: u64) -> bool {
         match self.unasked.catch_up(self.session.register_destination(), now) {
             Some(p) => {
-                let t = embassy_time::Instant::now();
+                let t = crate::now();
                 self.send_record_part(chip, p);
                 let us = crate::since(t).as_micros();
                 self.max_catchup_us = self.max_catchup_us.max(us);
@@ -1208,7 +1208,7 @@ impl P2 {
             self.ddc0_pass(chip, 0);
         }
         // The safety tick has run (P2::safety_tick_due).
-        self.safety_tick_us = embassy_time::Instant::now().as_micros();
+        self.safety_tick_us = crate::now().as_micros();
     }
 
     /// The tick's sends: the High Priority status packet when due (B9.4) and the pushes of the
@@ -1233,7 +1233,7 @@ impl P2 {
     /// slot of several packets.
     pub fn ddc0_slot(&mut self, chip: &mut Chip) {
         crate::wakes::count(crate::wakes::Net::Slots, 1);
-        let t = embassy_time::Instant::now();
+        let t = crate::now();
         let packets = self.ddc0_slot_packets(t.as_millis());
         self.ddc0_pass(chip, packets);
         let _ = chip.complete();
@@ -1317,7 +1317,7 @@ impl P2 {
             // changes (at most one per 1 ms). Bytes 4 and 5 are 0 in this build (no PTT/KEY input
             // in v1.0, 0030; FPGA bus closed), so only the periods act. The clock runs in µs: the
             // net task wakes at its next due time while keyed (status_due_us), so the 1 ms holds.
-            let now_us = embassy_time::Instant::now().as_micros();
+            let now_us = crate::now().as_micros();
             if self.status_clock.due_us(now_us, self.transmitting(), [0, 0]) {
                 // Table B9-1, built and tested in g7250_radio::telemetry::status_packet: byte 30
                 // bit [2] DUC underflow (B10.7) and bit [0] DDC0 data lost since the last status
@@ -1358,7 +1358,7 @@ impl P2 {
 
     pub fn status_keyed(&mut self, chip: &mut Chip) {
         if self.transmitting() && self.status_due_us().is_some() {
-            let t = embassy_time::Instant::now();
+            let t = crate::now();
             self.status_pass(chip);
             let us = crate::since(t).as_micros();
             self.max_status_keyed_us = self.max_status_keyed_us.max(us);
@@ -1394,7 +1394,7 @@ impl P2 {
         let status = self.stream_status() as u8;
         let want = g7250_radio::ddc::want(status, self.session.ddc, self.session.ddc0_word);
         // Reason 15: the keyed pause beside a DUC stream (0142; ddc::Ddc0::set_keyed_pause).
-        self.ddc0.set_keyed_pause(g7250_radio::ddc::keyed_pause(status), embassy_time::Instant::now().as_micros());
+        self.ddc0.set_keyed_pause(g7250_radio::ddc::keyed_pause(status), crate::now().as_micros());
         let rf_safe = self.rf_safe();
         let owner = self.session.owner();
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };

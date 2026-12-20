@@ -952,8 +952,8 @@ fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1
     assert!(fn_body(&p2, "pubfnflush_before_reply(").contains("self.flush_events(chip,now);"));
     let net = board_code("app/src/net.rs");
     let run = fn_body(&net, "pubasyncfnrun(");
-    let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,Instant::now().as_millis());").expect("the unkey before flash work");
-    let wait = run.find("ifp2.events_waiting(){Timer::after_millis(1).await;p2.flush_before_reply(&mutchip,Instant::now().as_millis());}").expect("the 1 ms wait and the flush");
+    let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,crate::now_ms());").expect("the unkey before flash work");
+    let wait = run.find("ifp2.events_waiting(){Timer::after_millis(1).await;p2.flush_before_reply(&mutchip,crate::now_ms());}").expect("the 1 ms wait and the flush");
     let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
     assert!(disarmed < wait && wait < reply, "unkey, its pushes, then the reply");
     assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
@@ -975,7 +975,7 @@ fn a_commanded_reset_holds_its_reply_until_rf_gone_and_judges_it_again_before_th
     let flag = handle + run[handle..].find("p2.reset_under_way=server.reset_under_way();").expect("the reset flag after a request");
     let cond = run.find(&format!("&&!{gone}{{server.hold_reset_reply((d.src_ip,d.src_port));")).expect("the hold, on RF not gone");
     let hold = block_at(run, cond);
-    for step in ["reset_wait=Some((r,Instant::now().as_millis(),false));", "reply=None;", "after.retain(|l|!matches!(l,Later::Reset(_)));"] {
+    for step in ["reset_wait=Some((r,crate::now_ms(),false));", "reply=None;", "after.retain(|l|!matches!(l,Later::Reset(_)));"] {
         assert!(hold.contains(step), "the hold block: {step}");
     }
     let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
@@ -1013,7 +1013,7 @@ fn a_commanded_reset_holds_its_reply_until_rf_gone_and_judges_it_again_before_th
 fn a_c3_change_applies_its_limits_before_the_reply_t_a1_30() {
     let net = board_code("app/src/net.rs");
     let run = fn_body(&net, "pubasyncfnrun(");
-    let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,Instant::now().as_millis());").expect("the unkey before flash work");
+    let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,crate::now_ms());").expect("the unkey before flash work");
     let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
     for call in [
         "p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));",
@@ -1037,7 +1037,7 @@ fn the_trial_limit_and_the_abandonment_come_before_the_management_read_b2_3_ad()
     let all = board_code("app/src/net.rs");
     let run = fn_body(&all, "pubasyncfnrun(");
     // The pass: the loop block that starts with pass_start, to its closing brace.
-    let pass = block_at(run, run.find("loop{embassy_futures::yield_now().await;letpass_start=Instant::now();").expect("the pass loop"));
+    let pass = block_at(run, run.find("loop{embassy_futures::yield_now().await;letpass_start=crate::now();").expect("the pass loop"));
     let limit = pass.find("crate::trial_limit();").expect("the trial limit in the pass");
     let abandon = pass.find("mgmt.update.stager.abandoned(").expect("the abandonment in the pass");
     let read = pass.find("ifletOk(Some(d))=chip.udp_recv(SOCK_MGMT,&mutmrx){").expect("the management read in the pass");
@@ -1078,7 +1078,7 @@ fn socket_0_is_closed_only_by_the_probe_and_close_all_b3_1_a() {
     let run = fn_body(&net, "pubasyncfnrun(");
     let opens: Vec<usize> = run.match_indices(OPEN).map(|(i, _)| i).collect();
     assert_eq!(opens.len(), 4, "four in run");
-    let pass = run.find("loop{embassy_futures::yield_now().await;letpass_start=Instant::now();").expect("the pass loop");
+    let pass = run.find("loop{embassy_futures::yield_now().await;letpass_start=crate::now();").expect("the pass loop");
     assert!(opens[0] < pass, "the first at bring-up, before the pass loop");
     for w in opens.windows(2) {
         assert!(run[w[0]..w[1]].contains("close_all(&mutchip).await;"), "every later P2::open after a close_all since the previous one");
@@ -1149,7 +1149,7 @@ fn the_load_line_prints_on_an_idle_pass_inside_its_measured_span_on_a_buffered_c
     let branch_end = handled + net[handled..].find("\n                }").expect("its end");
     assert!(net[handled..branch_end].contains("if !g7250_radio::mgmt::busy_tail_due(busy_tail_ms, now) {\n                        continue;\n                    }"), "the handled branch ends the pass unless its tail is due");
     assert!(net[..handled].ends_with("let tail_start = "), "the tail measured from its start");
-    assert!(net[handled..branch_end].ends_with("busy_tail_ms = Some(now);\n                    Instant::now()"), "a busy pass's tail starts here");
+    assert!(net[handled..branch_end].ends_with("busy_tail_ms = Some(now);\n                    crate::now()"), "a busy pass's tail starts here");
     assert!(net[branch_end..].starts_with("\n                } else {\n                    pass_start\n                };"), "an idle pass's from the pass's start");
     assert!(net[branch_end..].find("if let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, &mut mrx) {").is_some(), "the management socket in the tail");
     assert!(branch_end < print, "the load line is not in the handled branch");
@@ -1192,13 +1192,13 @@ fn after_a_ch394_reset_the_session_ends_before_any_send_0132() {
             let after: Vec<&str> = lines[i + 1..].iter().copied().filter(|l| !l.is_empty() && !l.starts_with("//")).take(4).collect();
             assert!(after.contains(&CHECK), "net.rs line {}: recover_chip without the reset check after it: {after:?}", i + 1);
         }
-        if *l == "let pass_start = Instant::now();" {
+        if *l == "let pass_start = crate::now();" {
             let after = lines[i + 1..].iter().copied().find(|l| !l.is_empty() && !l.starts_with("//"));
             assert_eq!(after, Some(CHECK), "net.rs line {}: the pass does not start with the reset check", i + 1);
         }
     }
     assert_eq!(ticks, 2, "net.rs ticks P2 in two places, both checked");
-    assert_eq!(net.matches("let pass_start = Instant::now();").count(), 1, "the one pass start, checked above");
+    assert_eq!(net.matches("let pass_start = crate::now();").count(), 1, "the one pass start, checked above");
     assert_eq!(net.matches("CHIP_RESET.swap(").count(), 1, "the flag is taken only by chip_reset_link_down");
     assert!(net.matches("if !recover_chip(").count() >= 1);
 }
@@ -1238,7 +1238,7 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
             sends += 1;
             let tick = lines[..i].iter().rposition(|l| l.starts_with("p2.tick(")).expect("a p2.tick before p2.tick_sends");
             assert!(i - tick <= 14, "net.rs: p2.tick_sends not right after its p2.tick");
-            assert!(!lines[tick..i].iter().any(|l| *l == "let pass_start = Instant::now();" || l.starts_with("continue")), "in the same pass");
+            assert!(!lines[tick..i].iter().any(|l| *l == "let pass_start = crate::now();" || l.starts_with("continue")), "in the same pass");
             assert_eq!(lines[i + 1], "step(&mut steps, 11, t);");
             assert!(lines[i + 2].contains("read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);"), "a check after the sends");
         }
@@ -1266,7 +1266,7 @@ fn p2_tick_ends_the_session_before_its_first_send_0132() {
                 let tick = lines[..i].iter().rposition(|l| l.starts_with("p2.tick(")).expect("a p2.tick before it");
                 let sends = lines[..i].iter().rposition(|l| l.starts_with("p2.tick_sends(")).expect("the tick's sends before it");
                 assert!(tick < sends && i - tick <= 24, "net.rs: {part} not after its p2.tick and its sends");
-                assert!(!lines[tick..i].iter().any(|l| *l == "let pass_start = Instant::now();" || l.starts_with("continue")), "in the same pass");
+                assert!(!lines[tick..i].iter().any(|l| *l == "let pass_start = crate::now();" || l.starts_with("continue")), "in the same pass");
                 assert_eq!(lines[i + 1], format!("step(&mut steps, {idx}, t);"));
                 assert!(lines[i + 2].contains("read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);"), "a check after {part}");
             }
@@ -1290,7 +1290,7 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     let tick_sends = fn_body(&p2, "pubfntick_sends(&mutself,chip:&mutChip,now:u64){");
     assert_eq!(tick_sends.matches("self.status_pass(chip);").count(), 1, "the tick's sends send the status packet through status_pass");
     let keyed = fn_body(&p2, "pubfnstatus_keyed(&mutself,chip:&mutChip){");
-    assert_eq!(keyed, "{ifself.transmitting()&&self.status_due_us().is_some(){lett=embassy_time::Instant::now();self.status_pass(chip);letus=crate::since(t).as_micros();self.max_status_keyed_us=self.max_status_keyed_us.max(us);crate::net::pass_part(g7250_radio::mgmt::STEP_STATUS_KEYED,us);}}", "status_keyed: transmitting (from the key) with an owner only, timed (step_stkeyed_us)");
+    assert_eq!(keyed, "{ifself.transmitting()&&self.status_due_us().is_some(){lett=crate::now();self.status_pass(chip);letus=crate::since(t).as_micros();self.max_status_keyed_us=self.max_status_keyed_us.max(us);crate::net::pass_part(g7250_radio::mgmt::STEP_STATUS_KEYED,us);}}", "status_keyed: transmitting (from the key) with an owner only, timed (step_stkeyed_us)");
     // And unkeyed from every check of 1027 once due (status_check; T-B9-01's 55 ms; emu on
     // e69e873d: 71 to 77 ms gaps in an 82 ms catch-up pass).
     assert_eq!(fn_body(&p2, "pubfnstatus_check(&mutself,chip:&mutChip){"), "{if!self.transmitting()&&self.status_due_us().is_some(){self.status_pass(chip);}}");
@@ -1731,7 +1731,7 @@ fn a_failed_drive_write_enters_the_fault_never_a_bare_reassert_t_a3_79() {
     // are write_drive's only false returns after the word is built, in this order.
     let pa: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/pa_dac.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
     let write = pa.find("ifd.spi.blocking_write(&word).is_err(){returnfalse;}").expect("the driver's error is a failure");
-    let txc = pa.find("if!g7250_safety::keyseq::bounded_wait(||embassy_time::Instant::now()>end,||embassy_stm32::pac::SPI2.sr().read().txc()){returnfalse;}").expect("TXC past the bound is a failure");
+    let txc = pa.find("if!g7250_safety::keyseq::bounded_wait(||crate::now()>end,||embassy_stm32::pac::SPI2.sr().read().txc()){returnfalse;}").expect("TXC past the bound is a failure");
     assert!(write < txc);
     assert_eq!(pa[write..].matches("returnfalse").count(), 2, "no other failure after the write: no read-back");
     let driver = std::fs::read_to_string(firmware_root().join("board/vendor/embassy-stm32-0.6.0/src/spi/mod.rs")).unwrap();
@@ -2078,9 +2078,9 @@ fn only_the_emu_keys_build_marks_its_image_a_test_image_and_names_itself_at_star
     }
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
     assert!(net.contains("#[cfg(feature=\"emu-keys\")]{println!(\"app:TESTemu-keysbuild:"), "the start line, printed");
-    assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-keysbuild:"), "and logged");
+    assert!(net.contains("server.log.push(crate::now_ms(),format_args!(\"TESTemu-keysbuild:"), "and logged");
     assert!(net.contains("#[cfg(feature=\"emu-ddc0\")]{println!(\"app:TESTemu-ddc0build:"), "the emu-ddc0 start line, printed");
-    assert!(net.contains("server.log.push(Instant::now().as_millis(),format_args!(\"TESTemu-ddc0build:"), "and logged");
+    assert!(net.contains("server.log.push(crate::now_ms(),format_args!(\"TESTemu-ddc0build:"), "and logged");
     let check = std::fs::read_to_string(firmware_root().join("board/check-no-test-text.py")).unwrap();
     assert!(check.contains("b\"emu-keys build:\", b\"emu-ddc0 build:\"]"), "both start lines are product-image FORBID text");
 }
@@ -2621,7 +2621,7 @@ fn the_net_task_wakes_at_the_keyed_status_due_time_b9_4() {
     assert_eq!(net.matches(sleep).count(), 1, "the sleep's timer is the wake");
     assert!(at < net.find(sleep).unwrap(), "the wake before the sleep");
     // The 2 ms wait while DHCP has socket 7 takes the same keyed due time.
-    let dhcp = "letdue=embassy_time::Instant::now()+embassy_time::Duration::from_millis(2);letdue=p2.status_due_us().map_or(due,|t|due.min(embassy_time::Instant::from_micros(t)));";
+    let dhcp = "letdue=crate::now()+embassy_time::Duration::from_millis(2);letdue=p2.status_due_us().map_or(due,|t|due.min(embassy_time::Instant::from_micros(t)));";
     assert_eq!(net.matches(dhcp).count(), 1, "the DHCP wait's due time with the status clock");
     assert!(net.find(dhcp).unwrap() < net.find("select3(int.wait_for_low(),Timer::at(due),crate::fault::WAKE.wait())").expect("the DHCP wait"));
     assert_eq!(net.matches("Timer::at(").count(), 2, "no other timer in the net task's sleeps");
@@ -2671,7 +2671,7 @@ fn at_t_reset_wait_with_rf_not_gone_the_fault_is_entered_and_pushed_before_the_w
     // raised RF_NOT_KEYED, so the store write and the OK reply came with RF present and no fault.
     let net = board_code("app/src/net.rs");
     let rf = fn_body(&net, "asyncfnrf_gone_wait(chip:&mutChip,p2:&mutcrate::p2::P2,since:u64)->bool{");
-    let fallback = "ifgone{returntrue;}for_in0..BOUND_PASSES{p2.rf_off_pass(Instant::now().as_millis());ifcrate::fault::now().active()||crate::rf_gone_for_reset(p2.key.keyed().is_some()||p2.tx.keyed().is_some()){break;}Timer::after_millis(1).await;}p2.sync_faults(chip,Instant::now().as_millis());returncrate::rf_gone_for_reset(";
+    let fallback = "ifgone{returntrue;}for_in0..BOUND_PASSES{p2.rf_off_pass(crate::now_ms());ifcrate::fault::now().active()||crate::rf_gone_for_reset(p2.key.keyed().is_some()||p2.tx.keyed().is_some()){break;}Timer::after_millis(1).await;}p2.sync_faults(chip,crate::now_ms());returncrate::rf_gone_for_reset(";
     assert!(rf.contains(fallback), "passes past the bound until the fault or RF gone, then sync_faults, before returning");
     assert_eq!(rf.matches("return").count(), 2, "no other way out");
     assert!(net.contains("constBOUND_PASSES:u32=10;"), "at least a pass past the unkey run's bound");
@@ -2684,7 +2684,7 @@ fn a_set_config_while_armed_runs_the_unkey_to_rf_gone_before_its_store_write_b2_
     // emu ek23 on b95e09d2 (T-A1-30, C-3 change): the drop 0.135 ms after drive 0, then the bias
     // at 0 and SEND released together 1.328 s later: the store write's erase stalled the unkey.
     let net = board_code("app/src/net.rs");
-    let pre = "letdisarm=matchserver.effects.first(){Some(g7250_radio::mgmt::Effect::DisarmForMaintenance)=>Some(g7250_safety::tx::DropReason::Maintenance),Some(g7250_radio::mgmt::Effect::DisarmForAddressChange)=>Some(g7250_safety::tx::DropReason::SessionChanged),_=>None,};ifletSome(r)=disarm{letsince=Instant::now().as_millis();p2.disarm_with(r,&mutchip,since);if!rf_gone_wait(&mutchip,p2,since).await{";
+    let pre = "letdisarm=matchserver.effects.first(){Some(g7250_radio::mgmt::Effect::DisarmForMaintenance)=>Some(g7250_safety::tx::DropReason::Maintenance),Some(g7250_radio::mgmt::Effect::DisarmForAddressChange)=>Some(g7250_safety::tx::DropReason::SessionChanged),_=>None,};ifletSome(r)=disarm{letsince=crate::now_ms();p2.disarm_with(r,&mutchip,since);if!rf_gone_wait(&mutchip,p2,since).await{";
     let at = net.find(pre).expect("the disarm and the wait for RF gone");
     let effects = net.find("foreinserver.take_effects(){").expect("the effects loop");
     assert!(at < effects && !net[at..effects].contains("apply_stored"), "before any store write");
@@ -2697,12 +2697,12 @@ fn every_address_change_waits_for_rf_gone_before_the_new_address_a1_11a_t_a1_35(
     assert_eq!(net.matches("p2.address_changed(").count(), 1, "the session end of an address change only in address_change");
     let wait = fn_body(&net, "asyncfnaddress_change(chip:&mutChip,p2:&mutcrate::p2::P2){");
     assert!(
-        wait.starts_with("{letsince=Instant::now().as_millis();p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged,chip,since);ifp2.events_waiting(){Timer::after_millis(1).await;p2.flush_before_reply(chip,Instant::now().as_millis());}p2.address_changed(chip,since);if!rf_gone_wait(chip,p2,since).await{"),
+        wait.starts_with("{letsince=crate::now_ms();p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged,chip,since);ifp2.events_waiting(){Timer::after_millis(1).await;p2.flush_before_reply(chip,crate::now_ms());}p2.address_changed(chip,since);if!rf_gone_wait(chip,p2,since).await{"),
         "the drop pushed to the owner from the old address, then the session end, then the wait (emu ek23)"
     );
     let rf = fn_body(&net, "asyncfnrf_gone_wait(chip:&mutChip,p2:&mutcrate::p2::P2,since:u64)->bool{");
     assert!(rf.contains("ifg7250_radio::mgmt::address_change_proceeds(since,now,gone){ifgone{returntrue;}"), "RF gone or t_reset_wait");
-    assert!(rf.contains("Timer::after_millis(1).await;p2.rf_off_pass(Instant::now().as_millis());"), "the key path's pass runs the unkey sequence meanwhile");
+    assert!(rf.contains("Timer::after_millis(1).await;p2.rf_off_pass(crate::now_ms());"), "the key path's pass runs the unkey sequence meanwhile");
     let p2 = board_code("app/src/p2.rs");
     let pass = fn_body(&p2, "pubfnrf_off_pass(&mutself,now:u64){");
     assert!(pass.contains("self.key.tick(") && pass.contains("self.key.poll_relays(") && pass.contains("crate::telemetry::limits_step("), "the unkey poll, the relays, the readings");
@@ -2739,7 +2739,7 @@ fn ddc0_counts_packets_lost_after_a_send_through_accepted_lost_only() {
 fn every_set_ip_store_write_starts_its_60_s_at_its_end_rounded_up_b3_9_0121_emu_ek30() {
     let net = board_code("app/src/net.rs");
     assert_eq!(net.matches("set_ip_writes.wrote(").count(), 2, "the write at the Set IP and the deferred write");
-    assert_eq!(net.matches("set_ip_writes.wrote(netcfg::write_end_ms(Instant::now().as_micros()));").count(), 2);
+    assert_eq!(net.matches("set_ip_writes.wrote(netcfg::write_end_ms(crate::now().as_micros()));").count(), 2);
 }
 
 /// The DDC0 slot's read bounds (0054 item 2, 0141 item 2; spec bca3978f; ddc::DDC0_PER_SLOT):
@@ -2763,7 +2763,7 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     // prove run on 3e99a61f: keyed beside a DUC stream no slot came and the pause never started).
     assert!(p2.contains("if self.ddc0.paused() || g7250_radio::ddc::keyed_pause(self.regs.stream_status as u8) {\n            self.ddc0_pass(chip, 0);\n        }"));
     assert_eq!(p2.matches("self.ddc0_pass(").count(), 2);
-    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        crate::wakes::count(crate::wakes::Net::Slots, 1);\n        let t = embassy_time::Instant::now();\n        let packets = self.ddc0_slot_packets(t.as_millis());\n        self.ddc0_pass(chip, packets);\n        let _ = chip.complete();\n        let us = crate::since(t).as_micros();\n        self.max_slot_us = self.max_slot_us.max(us);\n        crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);\n    }"));
+    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        crate::wakes::count(crate::wakes::Net::Slots, 1);\n        let t = crate::now();\n        let packets = self.ddc0_slot_packets(t.as_millis());\n        self.ddc0_pass(chip, packets);\n        let _ = chip.complete();\n        let us = crate::since(t).as_micros();\n        self.max_slot_us = self.max_slot_us.max(us);\n        crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);\n    }"));
     // The slot's cap: four beside a DUC stream while DDC0 is first and unkeyed (1027 within 10 ms;
     // spec 4358a9a0), else one (the 2 ms bounds; ddc.rs asserts both). The stream by 0143's rule
     // (ddc::DucStream, host-tested in radio tests/read_bounds.rs).
@@ -2855,11 +2855,11 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     // it, so a key or unkey it made counts at this check.
     // DDC0 first: the slot only after a check that found 1027 empty, a check more first if the
     // last one handled packets (0054 item 2; emu's F3 on 9e0edb2e, hp_gap_max_us 2227 at 96).
-    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letmutlast=read_1027(chip,p2,rx,hp_rx,steps);letmutany=last;ifp2.safety_tick_due(Instant::now().as_micros()){lett=Instant::now();p2.tick_key(chip,Instant::now().as_millis());step(steps,g7250_radio::mgmt::STEP_TICK_KEY,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;lett=Instant::now();p2.tick_limits(chip,Instant::now().as_millis());step(steps,g7250_radio::mgmt::STEP_TICK_LIMITS,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}letfirst=p2.ddc0_first();iffirst&&p2.ddc0_backlog(){iflast{last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}if!last{p2.ddc0_slot(chip);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,Instant::now().as_millis());0}else{1};"), "{body}");
+    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letmutlast=read_1027(chip,p2,rx,hp_rx,steps);letmutany=last;ifp2.safety_tick_due(crate::now().as_micros()){lett=crate::now();p2.tick_key(chip,crate::now_ms());step(steps,g7250_radio::mgmt::STEP_TICK_KEY,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;lett=crate::now();p2.tick_limits(chip,crate::now_ms());step(steps,g7250_radio::mgmt::STEP_TICK_LIMITS,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}letfirst=p2.ddc0_first();iffirst&&p2.ddc0_backlog(){iflast{last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}if!last{p2.ddc0_slot(chip);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,crate::now_ms());0}else{1};"), "{body}");
     let p2c = board_code("app/src/p2.rs");
     assert_eq!(fn_body(&p2c, "pubfnsafety_tick_due(&self,now_us:u64)->bool{"), "{now_us.saturating_sub(self.safety_tick_us)>=g7250_radio::session::SAFETY_TICK_DUE_US}");
     let lim = fn_body(&p2c, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
-    assert!(lim.ends_with("self.safety_tick_us=embassy_time::Instant::now().as_micros();}"), "the safety tick's time set at its end, at every tick_limits");
+    assert!(lim.ends_with("self.safety_tick_us=crate::now().as_micros();}"), "the safety tick's time set at its end, at every tick_limits");
     assert_eq!(p2c.matches("self.safety_tick_us=").count(), 1);
     let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,!first||!last),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty, and with DDC0 first the last 1027 check empty too");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
@@ -2886,12 +2886,12 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
 fn every_net_pass_starts_with_an_executor_round_so_the_watchdog_task_runs_emu_0142() {
     let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
     let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-    let at = lines.iter().position(|l| *l == "let pass_start = Instant::now();").expect("the pass start");
+    let at = lines.iter().position(|l| *l == "let pass_start = crate::now();").expect("the pass start");
     assert_eq!(lines[at - 1], "embassy_futures::yield_now().await;", "the pass starts with an executor round");
     assert_eq!(lines[at - 2], "loop {", "right at the top of the loop, before anything of the pass");
     assert!(net.contains("server.stats.wdg_gap_max_ms = crate::update::watchdog_gap_max_ms() as u64;"));
     let main = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
-    let pet = main.find("        wd.pet();\n        update::watchdog_petted(Instant::now().as_millis());").expect("the refresh, then its note");
+    let pet = main.find("        wd.pet();\n        update::watchdog_petted(crate::now_ms());").expect("the refresh, then its note");
     assert!(main[..pet].contains("async fn watchdog("), "in the watchdog task");
     assert_eq!(main.matches("update::watchdog_petted(").count(), 1, "noted by the watchdog task only");
 }
@@ -2979,10 +2979,10 @@ fn the_limits_take_a_new_reading_at_every_tick_and_the_registers_the_published_o
 fn the_overlapped_duc_read_runs_only_cpu_work_in_its_window_item_3() {
     let net = board_code("app/src/net.rs");
     let body = fn_body(&net, "fnread_hp_drained(");
-    let from = body.find("leth=Instant::now();let(handled,notice)=held.handle_cpu(p2);").expect("the handling first in the window");
+    let from = body.find("leth=crate::now();let(handled,notice)=held.handle_cpu(p2);").expect("the handling first in the window");
     let to = body.find("letr=pending.finish(&mutheld.data);").expect("the read's end");
     assert!(from < to, "handled, then the buffer refilled");
-    assert!(body.contains("matchchip.udp_recv_start(crate::p2::S1029,want){Ok(Some(pending))=>{leth=Instant::now();"), "the read's start, the window in its arm");
+    assert!(body.contains("matchchip.udp_recv_start(crate::p2::S1029,want){Ok(Some(pending))=>{leth=crate::now();"), "the read's start, the window in its arm");
     let window = &body[from..to];
     assert!(!window.contains("chip") && !window.contains("p2.duc_iq("), "no chip access in the window: {window}");
     // After the window, its results out with no borrow; the notice once the match has ended.

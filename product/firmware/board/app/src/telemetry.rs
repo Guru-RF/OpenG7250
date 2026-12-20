@@ -27,7 +27,6 @@ use cortex_m::interrupt::{Mutex, free};
 use embassy_stm32::pac;
 use embassy_stm32::pac::adc::vals::{Adcaldif, Boost, Difsel, Pcsel, Res, SampleTime};
 use embassy_stm32::pac::adccommon::vals::{Ckmode, Presc};
-use embassy_time::Instant;
 use g7250_board::println;
 use g7250_radio::telemetry::{Raw, pending};
 
@@ -65,7 +64,7 @@ static READER: Mutex<Cell<Reader>> = Mutex::new(Cell::new(Reader { state: State:
 
 /// Wait until `done` holds, at most `us` microseconds.
 fn wait(us: u64, done: impl Fn() -> bool) -> bool {
-    let t = Instant::now();
+    let t = crate::now();
     while !done() {
         if crate::since(t).as_micros() > us {
             return false;
@@ -116,7 +115,7 @@ fn start() -> Result<(), &'static str> {
         w.set_advregen(true);
         w.set_boost(Boost::LT50);
     });
-    let t = Instant::now();
+    let t = crate::now();
     while crate::since(t).as_micros() < REGULATOR_US {}
 
     adc.difsel().write(|w| {
@@ -179,7 +178,7 @@ fn convert(c: u8) -> Option<u16> {
 /// published reading: the TLM_* registers (B9.4, fast registers every 10 ms), the status packet's
 /// words and SENSORS_RAW take it, at its 10 ms cadence. The limits take [`fresh`].
 pub fn latest() -> Option<Raw> {
-    let now = Instant::now().as_millis();
+    let now = crate::now_ms();
     let r = free(|cs| READER.borrow(cs).get());
     match r.state {
         State::Ready => {}
@@ -199,7 +198,7 @@ pub fn latest() -> Option<Raw> {
 /// tests/stop_bound.rs). It is published too when the published reading is `SENSOR_READ_MS` old,
 /// so the published cadence stays as it was. `None` while ADC1 is not ready or has failed.
 pub fn fresh() -> Option<Raw> {
-    let now = Instant::now().as_millis();
+    let now = crate::now_ms();
     let r = free(|cs| READER.borrow(cs).get());
     match r.state {
         State::Ready => {}

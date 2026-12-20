@@ -464,7 +464,7 @@ impl RfActuator for BoardRf {
         let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
         // RF off that did not reach the FPGA while RF was on: INTERNAL_ERROR, and the run tries it
         // again at each pass, moving nothing else until it succeeds (fw-m2's K2).
-        if !unkey_run(|u| u.start(&mut BoardSequence, Instant::now().as_micros(), timing.as_ref(), rf_was_on)) {
+        if !unkey_run(|u| u.start(&mut BoardSequence, crate::now().as_micros(), timing.as_ref(), rf_was_on)) {
             fault::raise_internal(g7250_safety::fault::internal::RF_OFF);
         }
     }
@@ -514,7 +514,7 @@ impl Keyer for BoardRf {
         let mut run = cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get());
         let was_pending = run.pending();
         let out = if latched {
-            run.start(&g7250_safety::keyseq::IN_FORCE, timing.as_ref(), &mut BoardSequence, Instant::now().as_micros())
+            run.start(&g7250_safety::keyseq::IN_FORCE, timing.as_ref(), &mut BoardSequence, crate::now().as_micros())
         } else {
             // Chain A no longer holds the TX frame: a run under way is given up (the key path then
             // unkeys); a new key takes nothing.
@@ -633,7 +633,7 @@ const WDG_PET: Duration = Duration::from_millis(250);
 async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripherals::IWDG1>) {
     let mut t = Ticker::every(WDG_PET);
     loop {
-        let t0 = Instant::now();
+        let t0 = crate::now();
         // Not transmitting: the safe state must hold. If it does not, put it back; the fault path
         // comes with the safety core (F3). The TX-side pins are the TX path check's (tx_path
         // task, A3.6b); the other safety pins here. While the TX path check is paused (keyed, or
@@ -654,7 +654,7 @@ async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripheral
             println!("app: FAULT safe state found not held; re-applied");
         }
         wd.pet();
-        update::watchdog_petted(Instant::now().as_millis());
+        update::watchdog_petted(crate::now_ms());
         wakes::note(wakes::Task::Watchdog, crate::since(t0).as_micros());
         t.next().await;
     }
@@ -746,7 +746,7 @@ async fn main(spawner: Spawner) {
     let safety = SAFETY_EXECUTOR.start(embassy_stm32::interrupt::CEC);
     safety.spawn(tx_path().unwrap());
     // The log line of an unexpected stop carries this run's uptime (stop.rs).
-    g7250_board::stop::set_uptime(|| Instant::now().as_millis() as u32);
+    g7250_board::stop::set_uptime(|| crate::now_ms() as u32);
     // A processor watchdog reset seen at start-up, or a start the boot stage judged an unexpected
     // stop (0075 point 4; 0078): WDT_RESET_AT_START, class 1 (A3.5 "Entry"; HIS-13); its third
     // since power-on is escalated (counted over resets in persist.rs).
@@ -867,7 +867,7 @@ async fn main(spawner: Spawner) {
     // The trial's limit wakes this task at its time, not at the next tick (0073 point 2).
     let limit = Instant::from_millis(g7250_update::trial::LIMIT_MS);
     loop {
-        if update::trial_pending() && Instant::now() < limit {
+        if update::trial_pending() && crate::now() < limit {
             if let embassy_futures::select::Either::Second(()) = embassy_futures::select::select(tick.next(), Timer::at(limit)).await {
                 trial_limit();
                 continue;
@@ -875,14 +875,14 @@ async fn main(spawner: Spawner) {
         } else {
             tick.next().await;
         }
-        let t0 = Instant::now();
+        let t0 = crate::now();
         wakes::roll();
         n += 1;
         // Here too, not only in the network task, so that it also holds when the network never
         // comes up.
         trial_limit();
         if n.is_multiple_of(10) {
-            println!("app: alive {} s", Instant::now().as_secs());
+            println!("app: alive {} s", crate::now().as_secs());
         }
         wakes::note(wakes::Task::Main, crate::since(t0).as_micros());
     }
@@ -912,17 +912,17 @@ pub fn safe_reset(mgmt: &mut mgmt_init::MgmtInit, reason: Reason) -> ! {
     if reason == Reason::FactoryReset {
         if let Err(e) = mgmt_init::factory_reset_store(mgmt) {
             println!("app: FAULT factory reset of the store failed ({})", e);
-            let up = Instant::now().as_millis() as u32;
+            let up = crate::now_ms() as u32;
             g7250_board::logmem::last(|r| r.log(up, format_args!("store: factory reset not finished; the next start finishes it")));
         }
         // Each compaction of the reset, with its cause (0104 point 2), kept over the reset.
         while let Some(c) = mgmt.store.as_mut().and_then(|s| s.take_compaction()) {
             println!("app: {}", c.line());
-            let up = Instant::now().as_millis() as u32;
+            let up = crate::now_ms() as u32;
             g7250_board::logmem::last(|r| r.log(up, format_args!("{}", c.line())));
         }
         if let Some(k) = mgmt.store.as_mut().map(|s| s.take_lost_compactions()).filter(|&k| k > 0) {
-            let up = Instant::now().as_millis() as u32;
+            let up = crate::now_ms() as u32;
             g7250_board::logmem::last(|r| r.log(up, format_args!("store: compaction (and {k} more)")));
         }
     }
@@ -935,7 +935,7 @@ pub fn safe_reset(mgmt: &mut mgmt_init::MgmtInit, reason: Reason) -> ! {
 /// fell due during flash work acts before a request received meanwhile (0073 point 2). Nothing
 /// is keyed in this build (no RF to wait for).
 pub fn trial_limit() {
-    if update::trial_state().limit_due(Instant::now().as_millis()) {
+    if update::trial_state().limit_due(crate::now_ms()) {
         println!("app: FAULT trial image not confirmed 60 s after start; restarting into the previous image");
         safe::reassert();
         commanded_reset(Reason::TrialUnconfirmed);
@@ -944,7 +944,7 @@ pub fn trial_limit() {
 
 /// The reason, then the reset; the caller has put the relays in the A3.6 state.
 fn commanded_reset(reason: Reason) -> ! {
-    let up = Instant::now().as_millis() as u32;
+    let up = crate::now_ms() as u32;
     let mut seq = None;
     g7250_board::logmem::last(|r| {
         reason.log(r, up);
@@ -1007,7 +1007,7 @@ async fn tx_path() {
             } else if let Some((_, since_ms)) = h.open {
                 let now_boot_ms = (first / 1000) as u64;
                 let open_ms = now_boot_ms.saturating_sub(since_ms as u64);
-                let _ = c.after_flash(Instant::now().as_millis(), false, Some(open_ms));
+                let _ = c.after_flash(crate::now_ms(), false, Some(open_ms));
             }
         }
         // No boot stage handover (a start without it): the time of this first check.
@@ -1017,7 +1017,7 @@ async fn tx_path() {
     g7250_board::flash::on_operation_end(|| FLASH_ENDED.signal(()));
     loop {
         let open = safe::tx_check_paused();
-        let t0 = Instant::now();
+        let t0 = crate::now();
         let now = t0.as_millis();
         // The wait-loop samples of flash work since the last check: a mismatch they saw for
         // 10 ms is the fault now; one open at the end counts from its first sample.
@@ -1085,8 +1085,23 @@ fn keep_time(op: &mut dyn FnMut()) {
 /// ticks unchecked and overflow-checks cover it, so `Instant::elapsed()` and `Instant - Instant`
 /// panic if the time ever steps back. timekeep keeps it monotonic; this keeps a step from being a
 /// stop all the same (T-A1-85 on 3f4508ed).
+/// embassy_time's Instant::now, out of line: called from about 130 places, it was inlined at
+/// each (about 36 bytes a site, 4.8 KB in all; the flash budget, fw-m4 20 Dec). The same clock.
+#[inline(never)]
+pub(crate) fn now() -> embassy_time::Instant {
+    embassy_time::Instant::now()
+}
+
+/// [`now`] in milliseconds, out of line (as_millis' division at each of about 90 places, 1.2 KB).
+#[inline(never)]
+pub(crate) fn now_ms() -> u64 {
+    now().as_millis()
+}
+
+/// Not inlined (15 places, about 57 bytes each; the flash budget).
+#[inline(never)]
 pub(crate) fn since(t: embassy_time::Instant) -> embassy_time::Duration {
-    embassy_time::Instant::now().saturating_duration_since(t)
+    crate::now().saturating_duration_since(t)
 }
 
 const _: () = assert!(console::CORE_HZ == g7250_safety::timekeep::CYCLES_PER_US * 1_000_000);
@@ -1107,7 +1122,7 @@ async fn console_pump() {
         if !console::pending() {
             CONSOLE_OUT.wait().await;
         }
-        let t0 = Instant::now();
+        let t0 = crate::now();
         console::pump();
         wakes::note(wakes::Task::Console, crate::since(t0).as_micros());
         if console::pending() {

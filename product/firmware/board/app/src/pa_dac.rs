@@ -147,8 +147,8 @@ fn write_word(word: [u8; 2]) -> bool {
         }
         // The end of the transfer (TXC), so CLK no longer changes when LD rises.
         // A preemption cannot fail it: keyseq::bounded_wait reads the time before TXC (N2).
-        let end = embassy_time::Instant::now() + embassy_time::Duration::from_micros(TXC_WAIT_US);
-        if !g7250_safety::keyseq::bounded_wait(|| embassy_time::Instant::now() > end, || embassy_stm32::pac::SPI2.sr().read().txc()) {
+        let end = crate::now() + embassy_time::Duration::from_micros(TXC_WAIT_US);
+        if !g7250_safety::keyseq::bounded_wait(|| crate::now() > end, || embassy_stm32::pac::SPI2.sr().read().txc()) {
             return false;
         }
         d.ld.set_high();

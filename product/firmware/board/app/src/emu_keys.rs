@@ -31,7 +31,7 @@ static ELEMENTS: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::emu_k
 /// the identity absent nothing is stored (on a radio the address may not exist). Nothing goes to
 /// the DUC.
 pub fn element(on: bool) {
-    let us = embassy_time::Instant::now().as_micros();
+    let us = crate::now().as_micros();
     let word = cortex_m::interrupt::free(|cs| {
         let c = ELEMENTS.borrow(cs);
         let mut e = c.get();

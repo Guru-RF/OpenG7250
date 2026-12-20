@@ -66,11 +66,11 @@ impl Later {
 fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7250_board::logmem::Mem>) {
     while let Some(c) = mgmt.store.as_mut().and_then(|s| s.take_compaction()) {
         println!("net: {}", c.line());
-        server.log.push(Instant::now().as_millis(), format_args!("{}", c.line()));
+        server.log.push(crate::now_ms(), format_args!("{}", c.line()));
     }
     if let Some(k) = mgmt.store.as_mut().map(|s| s.take_lost_compactions()).filter(|&k| k > 0) {
         println!("net: store: compaction (and {} more)", k);
-        server.log.push(Instant::now().as_millis(), format_args!("store: compaction (and {k} more)"));
+        server.log.push(crate::now_ms(), format_args!("store: compaction (and {k} more)"));
     }
 }
 
@@ -80,7 +80,7 @@ fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7
 fn p2_notes(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem>) {
     use crate::p2::note;
     let n = p2.take_notes();
-    let now = Instant::now().as_millis();
+    let now = crate::now_ms();
     if n & note::PORT_CONFLICT != 0
         && let Some(at) = p2.port_conflict()
     {
@@ -115,7 +115,7 @@ fn p2_notes(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem
 /// A failed flash operation (error flag, or not done within 2 x t_erase_max) raises
 /// INTERNAL_ERROR (class 2) and is logged; every fault entered is logged once (A3.5; A1.7).
 fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
-    let now = Instant::now().as_millis();
+    let now = crate::now_ms();
     if let Some(sr) = g7250_board::flash::take_failure() {
         let how = if sr == g7250_board::flash::TIMEOUT {
             "did not end within 2 x t_erase_max"
@@ -217,6 +217,8 @@ fn pass_end(kind: g7250_radio::mgmt::PassKind, total_us: u64) {
     }
 }
 
+/// Not inlined (21 places, about 107 bytes each; the flash budget).
+#[inline(never)]
 fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
     step_us(steps, i, crate::since(t).as_micros());
 }
@@ -246,7 +248,7 @@ fn hp_may_read(chip: &mut Chip, p2: &mut crate::p2::P2) -> bool {
     let session = p2.session.running();
     let mask = (1 << crate::p2::S1024) | (1 << crate::p2::S1025) | (1 << crate::p2::S1026);
     let pending = !session && chip.rx_pending(mask).is_ok_and(|m| m != 0);
-    p2.setup_first.hp_now(session, pending, Instant::now().as_millis())
+    p2.setup_first.hp_now(session, pending, crate::now_ms())
 }
 
 /// A check of the High Priority socket, and of the DUC I&Q socket with it: 1027 emptied
@@ -282,14 +284,14 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held:
     // The safety tick from any check once due (A3.10; T-A3-81): the keyed timeout and the limits
     // of Table A3-2 keep their times whatever the pass's length (emu's proving rerun on 9e0edb2e:
     // keyed passes of 48 to 62 ms, the tick once a pass). Each part with 1027 checked after it.
-    if p2.safety_tick_due(Instant::now().as_micros()) {
-        let t = Instant::now();
-        p2.tick_key(chip, Instant::now().as_millis());
+    if p2.safety_tick_due(crate::now().as_micros()) {
+        let t = crate::now();
+        p2.tick_key(chip, crate::now_ms());
         step(steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
         last = read_1027(chip, p2, rx, hp_rx, steps);
         any |= last;
-        let t = Instant::now();
-        p2.tick_limits(chip, Instant::now().as_millis());
+        let t = crate::now();
+        p2.tick_limits(chip, crate::now_ms());
         step(steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
         last = read_1027(chip, p2, rx, hp_rx, steps);
         any |= last;
@@ -318,7 +320,7 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held:
         HP_DUC_PER_PASS
     } else if p2.ddc0_backlog() {
         // 1029 left unread: a datagram held there keeps a running DUC stream alive (0143 item 1).
-        p2.duc_check_held(chip, Instant::now().as_millis());
+        p2.duc_check_held(chip, crate::now_ms());
         0
     } else {
         1
@@ -333,7 +335,7 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held:
     for _ in 0..duc_max {
         // Keyed: the 1 ms status packet first, as before every entry of the pass (B9.4).
         p2.status_keyed(chip);
-        let t = Instant::now();
+        let t = crate::now();
         let want = duc_want(p2, rx.len());
         let whole = want == rx.len();
         if overlap {
@@ -348,7 +350,7 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held:
             let mut drained = false;
             match chip.udp_recv_start(crate::p2::S1029, want) {
                 Ok(Some(pending)) => {
-                    let h = Instant::now();
+                    let h = crate::now();
                     let (handled, notice) = held.handle_cpu(p2);
                     let handled_us = crate::since(h).as_micros();
                     // The data into the held buffer, now free: its datagram was handled above.
@@ -368,7 +370,7 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held:
                 break;
             };
             if let Some(from) = notice {
-                p2.duc_old_owner(chip, from, Instant::now().as_millis());
+                p2.duc_old_owner(chip, from, crate::now_ms());
             }
             if handled {
                 step_us(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, handled_us);
@@ -392,9 +394,9 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held:
             // The read (step 5), then its handling (STEP_DUC_HANDLE): proposal item 4a on emu's
             // prove run on 3e99a61f (keyed, 1.74 ms a datagram).
             step(steps, 5, t);
-            let t = Instant::now();
+            let t = crate::now();
             // DUC I&Q (B10.7): the FIFO, or discarded whole and counted.
-            p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], whole, Instant::now().as_millis());
+            p2.duc_iq(chip, (d.src_ip, d.src_port), &rx[..d.len], whole, crate::now_ms());
             step(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, t);
         }
         any = true;
@@ -450,17 +452,17 @@ impl DucHeld {
     /// source of an old-owner notice to send once the chip is free.
     fn handle_cpu(&mut self, p2: &mut crate::p2::P2) -> (bool, Option<g7250_radio::session::Addr>) {
         let Some((from, len, whole)) = self.d.take() else { return (false, None) };
-        let notice = p2.duc_iq_cpu(from, &self.data[..len], whole, Instant::now().as_millis());
+        let notice = p2.duc_iq_cpu(from, &self.data[..len], whole, crate::now_ms());
         (true, notice.then_some(from))
     }
 }
 
 /// The held datagram, if any, handled now, its old-owner notice sent (item 3).
 fn duc_flush(chip: &mut Chip, p2: &mut crate::p2::P2, held: &mut DucHeld, steps: &mut [u64; g7250_radio::mgmt::STEPS]) {
-    let t = Instant::now();
+    let t = crate::now();
     let (handled, notice) = held.handle_cpu(p2);
     if let Some(from) = notice {
-        p2.duc_old_owner(chip, from, Instant::now().as_millis());
+        p2.duc_old_owner(chip, from, crate::now_ms());
     }
     if handled {
         step(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, t);
@@ -490,14 +492,14 @@ fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut
     p2.status_check(chip);
     // Every call is a check of 1027, whether or not a datagram waits (0054; GET_STATS hp_gap_max_us).
     // The stretch counts against the bound in force: 10 ms beside a DUC stream (0143), else 2 ms.
-    let now = Instant::now();
+    let now = crate::now();
     let beside = p2.duc_stream_running(now.as_millis());
     p2.hp_gap.check_beside(now.as_micros(), p2.session.running(), beside);
     for _ in 0..HP_DUC_PER_PASS {
         if !hp_may_read(chip, p2) {
             break;
         }
-        let t = Instant::now();
+        let t = crate::now();
         let want = g7250_radio::session::HP_BYTES_USED.min(rx.len());
         // Byte 1443 alone once P-RF-4 is set (session::HP_TAIL; 0101), not the bytes between.
         let mut tail = [0u8; 1];
@@ -515,7 +517,7 @@ fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut
             rx[tail_at] = tail[0];
         }
         *hp_rx += 1;
-        p2.cnc(chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::HighPriority, &rx[..d.len], Instant::now().as_millis());
+        p2.cnc(chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::HighPriority, &rx[..d.len], crate::now_ms());
         step(steps, 2, t);
         any = true;
     }
@@ -986,7 +988,7 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::
 }
 
 async fn wait_link(chip: &mut Chip) -> g7250_ch394::Link {
-    let start = Instant::now();
+    let start = crate::now();
     loop {
         match chip.link() {
             Ok(l) if l.up => return l,
@@ -1033,7 +1035,7 @@ async fn dhcp(chip: &mut Chip, mac: [u8; 6], xid: u32) -> Option<(NetConfig, g72
 }
 
 async fn wait_reply(chip: &mut Chip, rx: &mut [u8], xid: u32, mac: [u8; 6], want: u8) -> Option<dhcp::Reply> {
-    let start = Instant::now();
+    let start = crate::now();
     while crate::since(start) < Duration::from_millis(g7250_radio::dhcp_client::WAIT_MS) {
         if let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, rx) {
             if let Some(r) = dhcp::parse(&rx[..d.len], xid, mac) {
@@ -1083,7 +1085,7 @@ async fn claim_link_local(chip: &mut Chip, claim: &mut ipv4ll::Claim) -> NetConf
     // Every probe and announcement must have left the chip for "probed and announced".
     let mut send_failed = 0u32;
     loop {
-        let now = Instant::now().as_millis();
+        let now = crate::now_ms();
         while let Ok(Some(n)) = chip.macraw_recv(&mut f) {
             let (before, cand) = (claim.conflicts(), claim.candidate().ip);
             claim.on_frame(&f[..n], now);
@@ -1155,7 +1157,7 @@ async fn close_all(chip: &mut Chip) {
 /// [`g7250_radio::dhcp_client::SEND_END_MS`] the chip is not responding: [`reset_chip`] instead
 /// of a CLOSE. Returns true if the chip was reset (every socket is closed then).
 async fn close_sent(chip: &mut Chip, n: u8) -> bool {
-    let start = Instant::now();
+    let start = crate::now();
     loop {
         match chip.udp_close(n) {
             Err(ChError::SendUnderWay) if crate::since(start).as_millis() >= g7250_radio::dhcp_client::SEND_END_MS => {
@@ -1248,11 +1250,11 @@ async fn configure(chip: &mut Chip, mac: [u8; 6], want: NetConfig, claim: &mut i
         let _ = chip.set_ip(want.ip, want.mask, want.gateway);
         return (want, Source::Static, None);
     }
-    let xid = u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]) ^ Instant::now().as_ticks() as u32;
+    let xid = u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]) ^ crate::now().as_ticks() as u32;
     let found = dhcp(chip, mac, xid).await;
     // The client's timers start now, after the power-on exchange: started before it, the first
     // retry fell due at once and borrowed socket 7 just as the management port opened.
-    let now = Instant::now().as_millis();
+    let now = crate::now_ms();
     if let Some((c, lease, server)) = found {
         // Not probed yet: it is probed when the client falls back to it (A1.11; 0049).
         let ll = claim.candidate();
@@ -1266,7 +1268,7 @@ async fn configure(chip: &mut Chip, mac: [u8; 6], want: NetConfig, claim: &mut i
     claim.restart(now);
     let ll = claim_link_local(chip, claim).await;
     println!("net: no DHCP lease; link-local, DHCP keeps trying (A1.11)");
-    let now = Instant::now().as_millis();
+    let now = crate::now_ms();
     (ll, Source::LinkLocal, Some(DhcpClient::new(mac, xid.wrapping_add(16), ll, None, now)))
 }
 
@@ -1371,11 +1373,11 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &m
 /// 1 ms of the last event packet 1 ms later. The session end clears the owner, so after it no
 /// push could go (emu ek23 on b95e09d2: in T-A1-35 no drop push before the new address).
 async fn address_change(chip: &mut Chip, p2: &mut crate::p2::P2) {
-    let since = Instant::now().as_millis();
+    let since = crate::now_ms();
     p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged, chip, since);
     if p2.events_waiting() {
         Timer::after_millis(1).await;
-        p2.flush_before_reply(chip, Instant::now().as_millis());
+        p2.flush_before_reply(chip, crate::now_ms());
     }
     p2.address_changed(chip, since);
     if !rf_gone_wait(chip, p2, since).await {
@@ -1395,24 +1397,24 @@ const BOUND_PASSES: u32 = 10;
 /// address (fw-m2's F1 on dcdf63ab: the store write and the OK reply came before the fault).
 async fn rf_gone_wait(chip: &mut Chip, p2: &mut crate::p2::P2, since: u64) -> bool {
     loop {
-        let now = Instant::now().as_millis();
+        let now = crate::now_ms();
         let gone = crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some());
         if g7250_radio::mgmt::address_change_proceeds(since, now, gone) {
             if gone {
                 return true;
             }
             for _ in 0..BOUND_PASSES {
-                p2.rf_off_pass(Instant::now().as_millis());
+                p2.rf_off_pass(crate::now_ms());
                 if crate::fault::now().active() || crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some()) {
                     break;
                 }
                 Timer::after_millis(1).await;
             }
-            p2.sync_faults(chip, Instant::now().as_millis());
+            p2.sync_faults(chip, crate::now_ms());
             return crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some());
         }
         Timer::after_millis(1).await;
-        p2.rf_off_pass(Instant::now().as_millis());
+        p2.rf_off_pass(crate::now_ms());
     }
 }
 
@@ -1488,7 +1490,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     println!("net: link {} Mbit/s {}", link.speed(), if link.full_duplex { "full duplex" } else { "half duplex" });
 
     // The RFC 3927 claim lives as long as the radio: its conflict count drives the rate limit.
-    let mut claim = ipv4ll::Claim::new(mac, Instant::now().as_millis());
+    let mut claim = ipv4ll::Claim::new(mac, crate::now_ms());
     // The C-1 configuration in force (its mode is not that of `cfg`: a link-local fall-back holds
     // a link-local address under either mode), the one before the last change, and the stored
     // items before a SET_CONFIG change, for the fall-back of A1.6 C-4 (0049).
@@ -1561,7 +1563,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // Made in place: the server is 14 KB (Server::init_at; board/check-stack.py).
     // SAFETY: init_at writes every field of the server.
     let server = unsafe { SERVER.init_in_place(|p| Server::init_at(p, log)) };
-    server.network_up(Instant::now().as_millis());
+    server.network_up(crate::now_ms());
     // A measurement build logs its kind and check 0.7's values once per start, for ctl's
     // preflight (provisional_rf::start_lines; FORBID text, never in a release).
     // The emulator keying build names itself once per start (0129 (a) item 2: "its start log
@@ -1569,40 +1571,40 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     #[cfg(feature = "emu-keys")]
     {
         println!("app: TEST emu-keys build: simulated board values and pin facts; keys only with the emulator's identity");
-        server.log.push(Instant::now().as_millis(), format_args!("TEST emu-keys build: simulated board values and pin facts; keys only with the emulator's identity"));
+        server.log.push(crate::now_ms(), format_args!("TEST emu-keys build: simulated board values and pin facts; keys only with the emulator's identity"));
         let set = mgmt.calibration.get(32..).unwrap_or(&[]);
         crate::emu_keys::tx_line(set, |a| println!("app: TEST {}", a));
-        crate::emu_keys::tx_line(set, |a| server.log.push(Instant::now().as_millis(), format_args!("TEST {}", a)));
+        crate::emu_keys::tx_line(set, |a| server.log.push(crate::now_ms(), format_args!("TEST {}", a)));
         crate::emu_keys::identity_line(|a| println!("app: TEST {}", a));
-        crate::emu_keys::identity_line(|a| server.log.push(Instant::now().as_millis(), format_args!("TEST {}", a)));
+        crate::emu_keys::identity_line(|a| server.log.push(crate::now_ms(), format_args!("TEST {}", a)));
     }
     // The emulator keying and DDC0 build names itself too, before the two lines of its parts
     // (0142 Annex P: emulator-only, never for a radio; ddc0_keyed_max its value under test).
     #[cfg(feature = "emu-keys-ddc0")]
     {
         println!("app: TEST emu-keys-ddc0 build: emulator only, never for a radio; keys and runs DDC0, each guard in its own path; ddc0_keyed_max {} under test", g7250_radio::ddc::DDC0_KEYED_MAX_KSPS);
-        server.log.push(Instant::now().as_millis(), format_args!("TEST emu-keys-ddc0 build: emulator only, never for a radio; keys and runs DDC0, each guard in its own path; ddc0_keyed_max {} under test", g7250_radio::ddc::DDC0_KEYED_MAX_KSPS));
+        server.log.push(crate::now_ms(), format_args!("TEST emu-keys-ddc0 build: emulator only, never for a radio; keys and runs DDC0, each guard in its own path; ddc0_keyed_max {} under test", g7250_radio::ddc::DDC0_KEYED_MAX_KSPS));
     }
     // The emulator DDC0 build likewise (0134 (a) item 3).
     #[cfg(feature = "emu-ddc0")]
     {
         println!("app: TEST emu-ddc0 build: emulator bus permit and simulated P-RX-2 (0134 H1 to H6: byte 23 the rate index, P-RX-2's other bytes 0); the FPGA bus gate opens only with the emulator's identity");
-        server.log.push(Instant::now().as_millis(), format_args!("TEST emu-ddc0 build: emulator bus permit and simulated P-RX-2 (0134 H1 to H6: byte 23 the rate index, P-RX-2's other bytes 0); the FPGA bus gate opens only with the emulator's identity"));
+        server.log.push(crate::now_ms(), format_args!("TEST emu-ddc0 build: emulator bus permit and simulated P-RX-2 (0134 H1 to H6: byte 23 the rate index, P-RX-2's other bytes 0); the FPGA bus gate opens only with the emulator's identity"));
     }
     #[cfg(feature = "measurement")]
     for l in g7250_radio::provisional_rf::start_lines() {
         println!("app: {}", l.as_str());
-        server.log.push(Instant::now().as_millis(), format_args!("{}", l.as_str()));
+        server.log.push(crate::now_ms(), format_args!("{}", l.as_str()));
     }
     mgmt.identify.mac = mac;
     // The first TX path check, from the boot stage's start (A3.6b; 0066 addendum: <= 100 ms).
     let first = crate::TX_CHECK_FIRST_US.load(core::sync::atomic::Ordering::Relaxed);
     server.stats.tx_check_first_us = first as u64;
-    server.log.push(Instant::now().as_millis(), format_args!("TX path check first at {} us after the boot stage start", first));
+    server.log.push(crate::now_ms(), format_args!("TX path check first at {} us after the boot stage start", first));
     // 0117 (a), T-B3-35: the fallback address, once per start, with the CH394 value rejected.
     if let Some(r) = rejected {
         server.log.push(
-            Instant::now().as_millis(),
+            crate::now_ms(),
             format_args!(
                 "MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} from MCU unique ID; CH394 held {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], r[0], r[1], r[2], r[3], r[4], r[5]
@@ -1612,16 +1614,16 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     println!("net: TX path check first at {} us after the boot stage start", first);
     for n in &mgmt.store_notes {
         println!("net: {}", n);
-        server.log.push(Instant::now().as_millis(), format_args!("{n}"));
+        server.log.push(crate::now_ms(), format_args!("{n}"));
     }
     // The compactions of the start (a factory reset finished, a test build's), each with its
     // cause (0104 point 2).
     log_compactions(mgmt, server);
-    server.log.push(Instant::now().as_millis(), format_args!("{start_note}"));
+    server.log.push(crate::now_ms(), format_args!("{start_note}"));
     // 0120 (A1.12 item 2; T-A1-108): each stored calibration entry that today's checks refuse is
     // not held; named once per start. The stored set stays as it is.
     if let Ok(h) = g7250_proto::mgmt::payload::parse_set_calibration(mgmt.calibration.get(32..).unwrap_or(&[])) {
-        let now = Instant::now().as_millis();
+        let now = crate::now_ms();
         for id in g7250_radio::calset::failing_entries(h.entries) {
             let id = core::str::from_utf8(id).unwrap_or("?");
             server.log.push(now, format_args!("calibration: stored {id} fails today's checks; not held"));
@@ -1630,7 +1632,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // Unreadable store words (double ECC error, 0065 point 5; T-A1-87): logged once per start,
     // with each item that then had no readable record. No fault, no reset.
     if mgmt.store_unreadable > 0 {
-        let now = Instant::now().as_millis();
+        let now = crate::now_ms();
         server.log.push(now, format_args!("store: {} unreadable flash words (ECC) skipped; the older records are used", mgmt.store_unreadable));
         let (cfg_f, cal_f, sec_f) = mgmt.fell_back;
         if cfg_f {
@@ -1656,7 +1658,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         g7250_update::boot::UpdateState::Normal => {}
     }
     p2.trial = mgmt.update.run.trial;
-    let loop_start = Instant::now().as_millis();
+    let loop_start = crate::now_ms();
     let mut last_confirm_try: u64 = 0;
     println!("net: management listening on UDP {} (protocol {}.{})", m::PORT, m::VERSION_MAJOR, m::VERSION_MINOR);
     let mut mrx = [0u8; 1100];
@@ -1691,7 +1693,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // Unprobed link-local claims already written to the log.
     let mut unprobed_logged: u32 = 0;
     // When the loop last woke from a sleep (idle wakes, GET_STATS).
-    let mut woke = Instant::now();
+    let mut woke = crate::now();
     // A commanded reset whose reply waits for RF gone (A1.9 step 2; fw-m2's G1, G2): its reason,
     // the start of the wait (the unkey, in the pass of the command's receipt), and whether its
     // reply went out already (a key that came after it is unkeyed and waited for again; B1).
@@ -1704,7 +1706,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // into the stream (emu's 0142 runs, ek42 on 438ef563 and 5a33f2a7). The round costs the
         // other tasks' own short steps (the watchdog's is the safe-state check).
         embassy_futures::yield_now().await;
-        let pass_start = Instant::now();
+        let pass_start = crate::now();
         // A CH394 reset in the last pass, from any path: the session ends first (fw-m4 on 0132).
         chip_reset_link_down(p2, &mut last_link);
         pass_begin();
@@ -1720,7 +1722,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 *u = matches!(chip.send_done(n as u8), Ok(false));
             }
         }
-        if let Some(n) = send_watch.pass(under_way, chip.sends, Instant::now().as_millis()) {
+        if let Some(n) = send_watch.pass(under_way, chip.sends, crate::now_ms()) {
             println!("net: a SEND on socket {} has not ended within {} ms", n, g7250_radio::dhcp_client::SEND_END_MS);
             if !recover_chip(&mut chip, &mut dhcp_borrowed).await {
                 return;
@@ -1738,12 +1740,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         p2_notes(p2, server);
         // 0121: a waiting Set IP store write, once 60 s have passed and no P2 session runs (B2.3:
         // no flash work of its own during a session).
-        let now_ms = Instant::now().as_millis();
+        let now_ms = crate::now_ms();
         if let Some(w) = set_ip_writes.poll(now_ms, p2.session.running()) {
             match crate::mgmt_init::store_set_ip(mgmt, &w) {
                 Ok(true) => {
                     // The end of the write, rounded up: the next one a full 60 s after it (0121).
-                    set_ip_writes.wrote(netcfg::write_end_ms(Instant::now().as_micros()));
+                    set_ip_writes.wrote(netcfg::write_end_ms(crate::now().as_micros()));
                     server.log.push(now_ms, format_args!("Set IP: address {} stored (written after the 60 s)", ip_str(w.ip).as_str()));
                 }
                 Ok(false) => {}
@@ -1754,7 +1756,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             }
             flash_failures(server);
         }
-        p2.sync_faults(&mut chip, Instant::now().as_millis());
+        p2.sync_faults(&mut chip, crate::now_ms());
         // 0105: a session end or a fault entry cleared the TX core's measurement flag.
         #[cfg(feature = "measurement")]
         crate::measurement::sync(p2, server, &mgmt.config);
@@ -1764,13 +1766,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         if let Some(o) = rf_out.as_deref_mut() {
             if server.rf_path_end_if(p2.session.running(), crate::fault::now().active(), o) {
                 println!("net: RF path test ended (session start or fault)");
-            } else if server.rf_path_poll(Instant::now().as_millis(), o) {
+            } else if server.rf_path_poll(crate::now_ms(), o) {
                 println!("net: RF path test ended (2 s after the last request)");
             }
         }
-        let t = Instant::now();
+        let t = crate::now();
         chip_reset_link_down(p2, &mut last_link);
-        p2.tick(&mut chip, Instant::now().as_millis());
+        p2.tick(&mut chip, crate::now_ms());
         step(&mut steps, 0, t);
         // The DDC0 slot (one packet at most, ddc::DDC0_PER_SLOT) only after a check that ended
         // finding 1027 and 1029 empty (read_hp_drained), and a check right after it: a packet
@@ -1781,31 +1783,31 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         }
         // The tick's sends, a stretch of their own between two checks (P2::tick_sends; 0054).
-        let t = Instant::now();
-        p2.tick_sends(&mut chip, Instant::now().as_millis());
+        let t = crate::now();
+        p2.tick_sends(&mut chip, crate::now_ms());
         step(&mut steps, 11, t);
         read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         // The tick's key path part and its DUC and limits part, each a stretch of its own between
         // two checks (P2::tick_key, P2::tick_limits; 0054).
-        let t = Instant::now();
-        p2.tick_key(&mut chip, Instant::now().as_millis());
+        let t = crate::now();
+        p2.tick_key(&mut chip, crate::now_ms());
         step(&mut steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
         read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
-        let t = Instant::now();
-        p2.tick_limits(&mut chip, Instant::now().as_millis());
+        let t = crate::now();
+        p2.tick_limits(&mut chip, crate::now_ms());
         step(&mut steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
         read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         // A late unasked record: the rest one part at a time, 1027 read between (0059; 0054).
-        while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
+        while p2.record_catch_up(&mut chip, crate::now_ms()) {
             read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
         }
         // DHCP after the power-on exchange (A1.11), also on every pass: no traffic on the other
         // sockets can hold a borrow of socket 7 past its 2 s (0041).
         if let Some(c) = dhcpc.as_mut() {
-            let t = Instant::now();
+            let t = crate::now();
             let mut stuck = false;
             let mut lease = None;
-            let relink_now = dhcp_step(&mut chip, c, &mut dhcp_borrowed, &mut take_gates, &mut stuck, &mut cfg, &mut lease, &mut mrx, Instant::now().as_millis());
+            let relink_now = dhcp_step(&mut chip, c, &mut dhcp_borrowed, &mut take_gates, &mut stuck, &mut cfg, &mut lease, &mut mrx, crate::now_ms());
             // A renewal or rebinding with another address or netmask (A1.11a): the session ends,
             // and the new address is taken only after RF is gone (T-A1-35).
             if let Some(new) = lease {
@@ -1827,7 +1829,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
             if relink_now {
                 // Lease end or DHCPNAK: the link-local address is probed again (0049).
-                claim.restart(Instant::now().as_millis());
+                claim.restart(crate::now_ms());
                 if !relink(&mut chip, &mut claim, p2, &mut dhcpc, &mut cfg, &mut dhcp_borrowed).await {
                     return;
                 }
@@ -1837,12 +1839,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // Trial boot: self-confirmation by the criterion of 0044 (network up: this loop runs only
         // then). The 60 s limit is in the main task. A failed write is tried again once a second.
         if mgmt.update.run.trial {
-            let now = Instant::now().as_millis();
+            let now = crate::now_ms();
             if crate::update::may_confirm(now, loop_start) && now.saturating_sub(last_confirm_try) >= 1000 {
                 last_confirm_try = now;
                 let confirmed = mgmt.update.confirm(mgmt.store.as_mut(), now, loop_start);
                 // The confirmation writes flash: exempt from the 1027 bound (B2.3; 0054).
-                p2.hp_gap.restart(Instant::now().as_micros(), p2.session.running());
+                p2.hp_gap.restart(crate::now().as_micros(), p2.session.running());
                 if confirmed {
                     p2.trial = false;
                     mgmt.identify.update_state = 0;
@@ -1867,7 +1869,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         if let Some((reason, since, replied)) = reset_wait
             && !dhcp_borrowed
         {
-            let now = Instant::now().as_millis();
+            let now = crate::now_ms();
             let keyed = p2.key.keyed().is_some() || p2.tx.keyed().is_some();
             match g7250_radio::mgmt::reset_wait(since, now, crate::rf_gone_for_reset(keyed)) {
                 g7250_radio::mgmt::ResetWait::Wait => {}
@@ -1877,9 +1879,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // read).
                     if !replied && let Some((to, n)) = server.release_reset_reply(&mut mtx) {
                         if chip.udp_send(SOCK_MGMT, to.0, to.1, &mtx[..n]).is_ok() {
-                            take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
+                            take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], crate::now_ms());
                         }
-                        server.reply_sent(to, Instant::now().as_millis());
+                        server.reply_sent(to, crate::now_ms());
                     }
                     Timer::after_millis(20).await; // let the reply leave the CH394
                     // Again right before the reset (fw-m2's B1): the main task runs during the
@@ -1890,7 +1892,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     if crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some()) {
                         crate::safe_reset(mgmt, reason);
                     }
-                    let now = Instant::now().as_millis();
+                    let now = crate::now_ms();
                     p2.disarm_for_maintenance(&mut chip, now);
                     println!("net: keyed again during the reset's wait; unkeyed, waiting for RF gone");
                     server.log.push(now, format_args!("reset waits again: keyed after the unkey"));
@@ -1910,9 +1912,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     p2.reset_under_way = server.reset_under_way();
                     if let Some((to, n)) = refused {
                         if chip.udp_send(SOCK_MGMT, to.0, to.1, &mtx[..n]).is_ok() {
-                            take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
+                            take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], crate::now_ms());
                         }
-                        server.reply_sent(to, Instant::now().as_millis());
+                        server.reply_sent(to, crate::now_ms());
                     }
                 }
             }
@@ -1922,14 +1924,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // It follows A1.9's rule without a reply (T-A1-37): with RF not gone it waits as a
         // commanded reset does (reset_wait above), and at t_reset_wait it does not restart: logged,
         // the radio stays in the update state and in fault.
-        if mgmt.update.stager.abandoned(Instant::now().as_millis()) {
-            mgmt.update.stager.abort(Instant::now().as_millis());
+        if mgmt.update.stager.abandoned(crate::now_ms()) {
+            mgmt.update.stager.abort(crate::now_ms());
             println!("net: update abandoned (10 min); restarting into the running image");
             if crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some()) {
                 crate::safe_reset(mgmt, g7250_radio::mgmt::Reason::UpdateAbandoned);
             }
             if reset_wait.is_none() {
-                reset_wait = Some((g7250_radio::mgmt::Reason::UpdateAbandoned, Instant::now().as_millis(), true));
+                reset_wait = Some((g7250_radio::mgmt::Reason::UpdateAbandoned, crate::now_ms(), true));
             }
         }
         // A deferred DDC0 datagram first: an error in its TX_WR or SEND write is counted in lost
@@ -1939,15 +1941,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         match chip.udp_recv(SOCK_DISCOVERY, &mut rx) {
             // General packet on 1024: byte 4 = 0x00 (B11.4; Table B11-1).
             Ok(Some(d)) if d.len >= 5 && rx[4] == 0x00 && d.src_port != discovery::PORT => {
-                let now = Instant::now().as_millis();
-                let t = Instant::now();
+                let now = crate::now_ms();
+                let t = crate::now();
                 p2.cnc(&mut chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::General, &rx[..d.len], now);
                 step(&mut steps, 7, t);
                 read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 pass_end(g7250_radio::mgmt::PassKind::General, crate::since(pass_start).as_micros());
             }
             Ok(Some(d)) => {
-                let now = Instant::now().as_millis();
+                let now = crate::now_ms();
                 // The decision (discovery::on_1024, host-tested: B2.4-a, B3.1-c, B3.2-d, B3.9-b, -c,
                 // -g, -h, -l); the sends, the rate limit and the reconfiguration are made here.
                 match discovery::on_1024(&rx[..d.len], (d.src_ip, d.src_port), mac, &cfg) {
@@ -2004,7 +2006,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 Some(w) => match crate::mgmt_init::store_set_ip(mgmt, &w) {
                                     Ok(true) => {
                                         // The end of the write, rounded up (0121; emu ek30).
-                                        set_ip_writes.wrote(netcfg::write_end_ms(Instant::now().as_micros()));
+                                        set_ip_writes.wrote(netcfg::write_end_ms(crate::now().as_micros()));
                                         Some(before)
                                     }
                                     Ok(false) => None,
@@ -2086,7 +2088,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         duc_flush(&mut chip, p2, &mut held, &mut steps);
                     }
                     for _ in 0..per_pass {
-                        let t = Instant::now();
+                        let t = crate::now();
                         // Only the bytes the firmware parses are read over SPI (0054); the chip
                         // moves past the whole datagram, and the rest of the buffer is zeroed so
                         // that the packet keeps its length for the checks.
@@ -2113,10 +2115,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             crate::p2::S1029 => 5,
                             _ => 6,
                         };
-                        let now = Instant::now().as_millis();
+                        let now = crate::now_ms();
                         let from = (d.src_ip, d.src_port);
                         // A 1029 datagram's read and its handling apart (step 5, STEP_DUC_HANDLE).
-                        let handle = Instant::now();
+                        let handle = crate::now();
                         match (sock, kind) {
                             (_, Some(k)) => p2.cnc(&mut chip, from, k, &rx[..d.len], now),
                             (crate::p2::S7250, None) => {
@@ -2145,9 +2147,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         handled = true;
                     }
                 }
-                let t = Instant::now();
+                let t = crate::now();
                 chip_reset_link_down(p2, &mut last_link);
-                p2.tick(&mut chip, Instant::now().as_millis());
+                p2.tick(&mut chip, crate::now_ms());
                 step(&mut steps, 0, t);
                 // As at the pass's top: the DDC0 slot only after a check that ended finding 1027
                 // and 1029 empty, and a check right after it (0054, 0141).
@@ -2158,20 +2160,20 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 }
                 // The tick's sends between two checks, as at the pass's top.
-                let t = Instant::now();
-                p2.tick_sends(&mut chip, Instant::now().as_millis());
+                let t = crate::now();
+                p2.tick_sends(&mut chip, crate::now_ms());
                 step(&mut steps, 11, t);
                 handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 // As at the pass's top: the tick's other two parts, each between two checks.
-                let t = Instant::now();
-                p2.tick_key(&mut chip, Instant::now().as_millis());
+                let t = crate::now();
+                p2.tick_key(&mut chip, crate::now_ms());
                 step(&mut steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
                 handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
-                let t = Instant::now();
-                p2.tick_limits(&mut chip, Instant::now().as_millis());
+                let t = crate::now();
+                p2.tick_limits(&mut chip, crate::now_ms());
                 step(&mut steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
                 handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
-                while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
+                while p2.record_catch_up(&mut chip, crate::now_ms()) {
                     handled |= read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                 }
                 // A busy pass ends here, but every mgmt::BUSY_TAIL_MS one goes on to the tail (the
@@ -2183,13 +2185,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     let busy_us = crate::since(pass_start).as_micros();
                     busy_pass_max_us = busy_pass_max_us.max(busy_us);
                     pass_end(g7250_radio::mgmt::PassKind::Busy, busy_us);
-                    let now = Instant::now().as_millis();
+                    let now = crate::now_ms();
                     if !g7250_radio::mgmt::busy_tail_due(busy_tail_ms, now) {
                         continue;
                     }
                     pass_begin();
                     busy_tail_ms = Some(now);
-                    Instant::now()
+                    crate::now()
                 } else {
                     pass_start
                 };
@@ -2220,14 +2222,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // The step maxima and the per-second loads, on the console once at start, then
                 // every 60 s, every 10 s while DDC0 streams (no longer in GET_STATS, which had no
                 // room for them; openg7250, 10 and 12 Dec; mgmt::load_report_due).
-                let now_load = Instant::now().as_millis();
+                let now_load = crate::now_ms();
                 if g7250_radio::mgmt::load_report_due(last_load_ms, now_load, crate::rx::on()) {
                     last_load_ms = Some(now_load);
                     println!("net: {}", g7250_radio::mgmt::LoadReport(&server.stats));
                 }
                 if unprobed != unprobed_logged {
                     unprobed_logged = unprobed;
-                    server.log.push(Instant::now().as_millis(), format_args!("link-local {} used without a complete RFC 3927 probe ({} times)", ip_str(cfg.ip).as_str(), unprobed));
+                    server.log.push(crate::now_ms(), format_args!("link-local {} used without a complete RFC 3927 probe ({} times)", ip_str(cfg.ip).as_str(), unprobed));
                 }
                 // IDENTIFY tag 24: only while the address in use is that unprobed link-local one.
                 mgmt.identify.ll_unprobed = cfg.ip[..2] == [169, 254] && LL_UNPROBED_NOW.load(core::sync::atomic::Ordering::Relaxed);
@@ -2235,10 +2237,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // A clamped hang delay or keyer speed is logged (A1.7) with the text of Table B10-1
                 // and B10.5a item 1, once per rise of its counter (not once per packet).
                 if p2.key.cw_hang_clamped > server.stats.cw_hang_clamped {
-                    server.log.push(Instant::now().as_millis(), format_args!("p2: CW hang delay {} clamped to 2000", p2.key.cw_hang_last));
+                    server.log.push(crate::now_ms(), format_args!("p2: CW hang delay {} clamped to 2000", p2.key.cw_hang_last));
                 }
                 if p2.key.cw_speed_clamped > server.stats.cw_speed_clamped {
-                    server.log.push(Instant::now().as_millis(), format_args!("p2: CW speed {} used as 60", p2.key.cw_speed_last));
+                    server.log.push(crate::now_ms(), format_args!("p2: CW speed {} used as 60", p2.key.cw_speed_last));
                 }
                 server.stats.cw_hang_clamped = p2.key.cw_hang_clamped;
                 server.stats.cw_speed_clamped = p2.key.cw_speed_clamped;
@@ -2265,13 +2267,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // A stale packet also counts in drop_1027 (B11.1; Stats::set_hp_order).
                 let o = &p2.key.order;
                 for _ in 0..server.stats.set_hp_order(o.stale, o.resync, o.release) {
-                    server.log.push(Instant::now().as_millis(), format_args!("p2: High Priority numbering resynchronised (unnumbered again)"));
+                    server.log.push(crate::now_ms(), format_args!("p2: High Priority numbering resynchronised (unnumbered again)"));
                 }
                 // Short C&C packets are discards of their port as well (B11.1, B11.3; 0078).
                 let short = p2.session.short_by_port;
                 server.stats.drop_port[0] = dropped_1024 as u64 + server.stats.discovery_dropped_rate + short[0];
                 server.stats.set_short_drops(short);
-                let now_ms = Instant::now().as_millis();
+                let now_ms = crate::now_ms();
                 for (i, port) in g7250_radio::session::CNC_PORTS.iter().enumerate() {
                     if let Some(n) = drop_reasons.step(i, short[i], now_ms) {
                         server.log.push(now_ms, format_args!("p2: {n} short packet(s) on {port} discarded (B11.3)"));
@@ -2305,19 +2307,19 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     embassy_futures::yield_now().await;
                     if chip.rx_pending(0xFF).map_or(true, |m| m == 0) {
                         crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
-                        let due = embassy_time::Instant::now() + embassy_time::Duration::from_millis(2);
+                        let due = crate::now() + embassy_time::Duration::from_millis(2);
                         // Keyed: the 1 ms status packet's due time if sooner, as in the sleep below
                         // (B9.4).
                         let due = p2.status_due_us().map_or(due, |t| due.min(embassy_time::Instant::from_micros(t)));
                         // A DDC0 packet's worth waits: the next pass at once (ddc::Ddc0::backlog).
-                        let due = if p2.ddc0_backlog() { embassy_time::Instant::now() } else { due };
+                        let due = if p2.ddc0_backlog() { crate::now() } else { due };
                         // No datagram's SEND waits over the sleep with its data still going in
                         // and the chip select low (fw-m2's D1 on 7055069e).
                         let _ = chip.complete();
                         // Nor a DUC I&Q datagram unhandled (item 3).
                         duc_flush(&mut chip, p2, &mut held, &mut steps);
                         let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(due), crate::fault::WAKE.wait()).await;
-                        woke = Instant::now();
+                        woke = crate::now();
                         p2.hp_gap.restart(woke.as_micros(), p2.session.running());
                     }
                     continue;
@@ -2327,8 +2329,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // reply (B2.3 "High Priority bursts"; 0054): a management request is never one
                     // stretch without a read.
                     read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
-                    let now = Instant::now().as_millis();
-                    let t_mgmt = Instant::now();
+                    let now = crate::now_ms();
+                    let t_mgmt = crate::now();
                     let mut ident = mgmt.identify;
                     crate::mgmt_init::other_slot(&mut ident, &mgmt.update);
                     ident.uptime_ms = now as u32;
@@ -2360,7 +2362,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).
-                    let t_handle = Instant::now();
+                    let t_handle = crate::now();
                     let mut reply = server.handle((d.src_ip, d.src_port), &mrx[..d.len], &mut ctx, &mut mtx);
                     // An accepted SET_MEASUREMENT_FLAG goes to the TX core and the key path now, before
                     // this block can enter a fault (sync_faults below): that fault entry then clears
@@ -2393,7 +2395,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         _ => None,
                     };
                     if let Some(r) = disarm {
-                        let since = Instant::now().as_millis();
+                        let since = crate::now_ms();
                         p2.disarm_with(r, &mut chip, since);
                         if !rf_gone_wait(&mut chip, p2, since).await {
                             println!("net: store write after t_reset_wait with RF not gone");
@@ -2407,11 +2409,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             e,
                             g7250_radio::mgmt::Effect::DisarmForMaintenance | g7250_radio::mgmt::Effect::Restart(_) | g7250_radio::mgmt::Effect::FactoryReset
                         ) {
-                            p2.disarm_for_maintenance(&mut chip, Instant::now().as_millis());
+                            p2.disarm_for_maintenance(&mut chip, crate::now_ms());
                         }
                         // An address change while armed: SESSION_CHANGED (A1.6 C-1; T-A1-30).
                         if matches!(e, g7250_radio::mgmt::Effect::DisarmForAddressChange) {
-                            p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged, &mut chip, Instant::now().as_millis());
+                            p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged, &mut chip, crate::now_ms());
                         }
                         // Test build only: a P-RX-2 candidate (T-B6-28 route; 0060) goes to RAM for
                         // the next session and never to the store; a reset or a calibration write
@@ -2435,7 +2437,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             {
                                 let set = mgmt.calibration.get(32..).unwrap_or(&[]);
                                 crate::emu_keys::tx_line(set, |a| println!("app: TEST {}", a));
-                                crate::emu_keys::tx_line(set, |a| server.log.push(Instant::now().as_millis(), format_args!("TEST {}", a)));
+                                crate::emu_keys::tx_line(set, |a| server.log.push(crate::now_ms(), format_args!("TEST {}", a)));
                             }
                         }
                         match r {
@@ -2450,13 +2452,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 // its old values (mgmt_init changes nothing before the write
                                 // succeeds), the reply becomes 55, logged; INTERNAL_ERROR below.
                                 println!("net: FAULT store write failed ({})", msg);
-                                server.log.push(Instant::now().as_millis(), format_args!("store write failed ({msg}); old values kept"));
+                                server.log.push(crate::now_ms(), format_args!("store write failed ({msg}); old values kept"));
                                 store_failed = true;
                             }
                         }
                     }
                     if flash_work {
-                        p2.hp_gap.restart(Instant::now().as_micros(), p2.session.running());
+                        p2.hp_gap.restart(crate::now().as_micros(), p2.session.running());
                     }
                     if store_failed && reply.is_some() {
                         reply = server.fail_reply((d.src_ip, d.src_port), m::Status::VerificationFailed, &mut mtx);
@@ -2482,12 +2484,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // 0105: the measurement flag of this request, in a measurement build only.
                     #[cfg(feature = "measurement")]
                     crate::measurement::sync(p2, server, &mgmt.config);
-                    p2.sync_faults(&mut chip, Instant::now().as_millis());
+                    p2.sync_faults(&mut chip, crate::now_ms());
                     // T-A1-38: the pushes of an unkey (TX_STATE, TX_ARM_STATE) leave before the
                     // reply; one still within B9.4's 1 ms of the last event packet goes after it.
                     if p2.events_waiting() {
                         Timer::after_millis(1).await;
-                        p2.flush_before_reply(&mut chip, Instant::now().as_millis());
+                        p2.flush_before_reply(&mut chip, crate::now_ms());
                     }
                     // A1.9 step 2 (fw-m2's G1): a commanded reset accepted while RF is not gone (an
                     // unkey above still waiting for it) holds its reply until RF is gone, or
@@ -2498,7 +2500,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         && !crate::rf_gone_for_reset(p2.key.keyed().is_some() || p2.tx.keyed().is_some())
                     {
                         server.hold_reset_reply((d.src_ip, d.src_port));
-                        reset_wait = Some((r, Instant::now().as_millis(), false));
+                        reset_wait = Some((r, crate::now_ms(), false));
                         reply = None;
                         after.retain(|l| !matches!(l, Later::Reset(_)));
                     }
@@ -2506,10 +2508,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                         if chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]).is_ok() {
                             // A borrow's bound counts from this SEND (fw-m2's B1, B2 on fb569f9d).
-                            take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], Instant::now().as_millis());
+                            take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], crate::now_ms());
                         }
                         // The repeat window counts from the reply, after the flash work (0069).
-                        server.reply_sent((d.src_ip, d.src_port), Instant::now().as_millis());
+                        server.reply_sent((d.src_ip, d.src_port), crate::now_ms());
                     }
                     for e in after {
                         match e {
@@ -2538,8 +2540,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                         // an address change unless it keeps address and netmask.
                                         let static_held = cfg.ip[..2] != [169, 254];
                                         let ll = if static_held { claim.candidate() } else { cfg };
-                                        let xid = u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]) ^ Instant::now().as_ticks() as u32;
-                                        dhcpc = Some(DhcpClient::start(mac, xid, ll, static_held, Instant::now().as_millis()));
+                                        let xid = u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]) ^ crate::now().as_ticks() as u32;
+                                        dhcpc = Some(DhcpClient::start(mac, xid, ll, static_held, crate::now_ms()));
                                         dhcp_borrowed = false;
                                         continue;
                                     }
@@ -2570,7 +2572,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             Later::UpdateStarted => {
                                 // A1.8: the session ends, streams stop, arms get MAINTENANCE,
                                 // until a restart.
-                                p2.enter_update(Instant::now().as_millis());
+                                p2.enter_update(crate::now_ms());
                             }
                         }
                     }
@@ -2583,7 +2585,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // An ICMP port unreachable ([CH394] GINT UNREACH, UNIP, UNPORT; HIS 40),
                         // its address and port read before the flag was cleared: for the owner's
                         // port counted and logged once; the session is only read (B11.9, B11.10).
-                        if server.port_unreachable(&p2.session, at, Instant::now().as_millis()) {
+                        if server.port_unreachable(&p2.session, at, crate::now_ms()) {
                             println!("net: ICMP port unreachable for the owner's port {}:{}", ip_str(at.0).as_str(), at.1);
                         }
                     }
@@ -2591,7 +2593,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // Another host uses our address ([CH394] GINT IP_CONFLI): give it up at once,
                         // no defending ARP (RFC 3927 2.5 option (a)); each case an address change of
                         // A1.11a; every conflict logged (A1.11; 0049).
-                        let now = Instant::now().as_millis();
+                        let now = crate::now_ms();
                         println!("net: address conflict on {}", ip_str(cfg.ip).as_str());
                         server.log.push(now, format_args!("address conflict on {}", ip_str(cfg.ip).as_str()));
                         let leased = dhcpc.as_ref().is_some_and(|d| d.lease().is_some_and(|l| l.0.ip == cfg.ip));
@@ -2604,7 +2606,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                     address_change(&mut chip, p2).await;
                                     send_decline(&mut chip, mac, xid, ip, srv).await;
                                     // The 10 s count from the DECLINE on the wire (0083 point 1).
-                                    d.decline_sent(Instant::now().as_millis());
+                                    d.decline_sent(crate::now_ms());
                                     println!("net: DHCPDECLINE for {} sent; link-local, DHCP again in 10 s", ip_str(ip).as_str());
                                 }
                             }
@@ -2688,7 +2690,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // IDLE_MAX_MS (link check, trial confirmation; IP conflict and port unreachable also
                     // raise INT#).
                     // WFE in between.
-                    let now = Instant::now().as_millis();
+                    let now = crate::now_ms();
                     let due = if p2.needs_tick() {
                         now + g7250_radio::ddc::TICK_MS
                     } else {
@@ -2718,13 +2720,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     let wake = p2.status_due_us().map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
                     // A DDC0 packet's worth waits (the slot's cap held it back): no sleep, the
                     // next pass at once, after socket 7 above (ddc::Ddc0::backlog).
-                    let wake = if p2.ddc0_backlog() { Instant::now() } else { wake };
+                    let wake = if p2.ddc0_backlog() { crate::now() } else { wake };
                     crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
                     // As before the sleep above (fw-m2's D1), and the held datagram (item 3).
                     let _ = chip.complete();
                     duc_flush(&mut chip, p2, &mut held, &mut steps);
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(wake), crate::fault::WAKE.wait()).await;
-                    woke = Instant::now();
+                    woke = crate::now();
                     // An arrival on 1027 would have ended this sleep (INT#): it is no stretch
                     // without a read (0054).
                     p2.hp_gap.restart(woke.as_micros(), p2.session.running());

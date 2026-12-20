@@ -90,8 +90,8 @@ pub fn shift_then(byte: u8, latch: impl FnOnce()) -> bool {
         // The last bit has left SPI1 (TXC), whatever end-of-transfer wait the driver made.
         // A preemption (DRDY, the TX path check) cannot fail it: g7250_safety::keyseq::bounded_wait
         // reads the time before TXC (fw-m2's review of 4a88615, N2).
-        let end = embassy_time::Instant::now() + embassy_time::Duration::from_micros(TXC_WAIT_US);
-        if !g7250_safety::keyseq::bounded_wait(|| embassy_time::Instant::now() > end, || embassy_stm32::pac::SPI1.sr().read().txc()) {
+        let end = crate::now() + embassy_time::Duration::from_micros(TXC_WAIT_US);
+        if !g7250_safety::keyseq::bounded_wait(|| crate::now() > end, || embassy_stm32::pac::SPI1.sr().read().txc()) {
             return false;
         }
         latch();

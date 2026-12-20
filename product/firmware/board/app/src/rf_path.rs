@@ -96,7 +96,7 @@ impl Pins for Board {
     }
 
     fn now_us(&mut self) -> u64 {
-        embassy_time::Instant::now().as_micros()
+        crate::now().as_micros()
     }
 }
 

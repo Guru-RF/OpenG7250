@@ -62,7 +62,7 @@ pub fn raise(code: u8) -> bool {
     if !g7250_safety::fault::may_raise(code) {
         return false;
     }
-    let now = embassy_time::Instant::now().as_millis();
+    let now = crate::now_ms();
     let new = cortex_m::interrupt::free(|cs| {
         let mut l = LATCH.borrow(cs).borrow_mut();
         if l.flags() & (1 << code) != 0 {
