@@ -49,8 +49,9 @@ and of 30000 to 38299 (the emulator runner's). The other options: `--cal`, `--f1
 `--underrun`, `--t-rf-off-ms`, `--ip`, `--netmask`, `--mac`, `--control`, `--build-pwr2` (0094: whether the
 build holds S2 and T3) and `--build release|measurement` (0105).
 
-`tools/run_refmodel.sh` does all of it in one step: it builds the model, finds a free port base,
-starts it, runs the implemented v1.0 tests and stops it:
+`tools/run_refmodel.sh` does all of it in one step: it builds the model, starts it on the fixed
+port base 39800 (above the emulator's lane ports; the run fails if a port of it is in use, with no
+other base tried), runs the implemented v1.0 tests and stops it:
 
     tools/run_refmodel.sh out --tx locked
 

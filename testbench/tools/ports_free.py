@@ -13,6 +13,9 @@ import subprocess
 import sys
 
 SPEC_PORTS = (1024, 1025, 1026, 1027, 1029, 1035, 7250, 7251)
+# run_refmodel.sh's fixed base: above every emulator lane port (the highest 40799), clear of
+# 1024-7251 and 30000-38299, below the ephemeral ports (49152 and up)
+DEFAULT_BASE = 39800
 
 
 def wanted(base: int) -> set[int]:
@@ -31,7 +34,7 @@ def in_use() -> set[int]:
 
 
 def main() -> int:
-    base = int(sys.argv[1]) if len(sys.argv) > 1 else 20000
+    base = int(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_BASE
     clash = sorted(wanted(base) & in_use())
     if clash:
         print(f"ports in use for base {base}: {clash[:20]}{' ...' if len(clash) > 20 else ''}", file=sys.stderr)
