@@ -153,6 +153,11 @@ def arm_sensors(ctx, h: Host | None = None) -> None:
             radio_pause(left)
 
 
+def alive_here(ctx) -> bool:
+    """Where sensors_alive sets anything: the emulator with sensor.set."""
+    return ctx.kind == "emulator" and "sensor.set" in ctx.endpoint.get("fixtures", [])
+
+
 def sensors_alive(ctx) -> int | None:
     """On the emulator, in a long row: the PA temperature and supply raw words moved by one LSB, base and base + 1 in
     turn (arm_sensors' words), so neither reads the same word for longer than P-SEN-2's detection time. The spec
@@ -163,7 +168,7 @@ def sensors_alive(ctx) -> int | None:
     One LSB is about 0.1 degC and a few mV: inside the plausible range, far from T1 and the supply limits. A sensor
     the test set itself is left as it is. The call is not recorded as the test's own (core's _sensors_test). It
     returns the step count, or None where nothing is set (not the emulator, or no sensor.set)."""
-    if ctx.kind != "emulator" or "sensor.set" not in ctx.endpoint.get("fixtures", []):
+    if not alive_here(ctx):
         return None
     mine = ctx.__dict__.get("_sensors_test") or set()
     todo = {k: v for k, v in ARM_SENSORS.items() if k not in mine}

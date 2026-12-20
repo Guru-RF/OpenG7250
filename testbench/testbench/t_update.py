@@ -649,7 +649,39 @@ def t_a1_81(ctx: Ctx):
 ADVANCE_WALL = lambda s: 2 * s + 180  # wall seconds allowed for a time.advance of s radio seconds (advance())
 
 
+ALIVE_STEP_S = 300  # the longest advance in one go on the emulator with sensor.set (half P-SEN-2's 600 s)
+
+
 def advance(ctx, s: float):
+    """time.advance of s seconds (advance_once). On the emulator with sensor.set, an advance longer than ALIVE_STEP_S
+    goes in steps of at most ALIVE_STEP_S. Between the steps there is one sensors_alive call, outside any step, and its
+    radio time is noted. So no PA temperature or supply word reads stuck past P-SEN-2's detection time (600 s in tb's
+    simulated set; Table A3-2). In T-A3-81 on 1594966a-emu-keys (tb 1c2995dd, emu a381f), FAULT_CODE 9 came 602.8 s
+    after both words were set once. Every row gets a new boot on the emulator (emu, 20 Dec), so only a row whose own
+    radio time passes 600 s after the last set needs this. A row that times a restart counts the s seconds of the steps; the calls between them pass
+    little radio time, and the note gives it."""
+    from .t_emu_a3 import alive_here, sensors_alive
+    if s <= ALIVE_STEP_S or not alive_here(ctx):
+        advance_once(ctx, s)
+        return
+    obs = "hw.observe" in ctx.endpoint.get("fixtures", [])
+    left, steps, at = s, [], []
+    while left > ALIVE_STEP_S:
+        advance_once(ctx, ALIVE_STEP_S)
+        steps.append(ALIVE_STEP_S)
+        left -= ALIVE_STEP_S
+        t0 = (ctx.fixture("hw.observe") or {}).get("t_us") if obs else None
+        sensors_alive(ctx)
+        t1 = (ctx.fixture("hw.observe") or {}).get("t_us") if obs else None
+        at.append(f"{t0} to {t1} us" if t0 is not None and t1 is not None else "radio time not read")
+    if left > 0:
+        advance_once(ctx, left)
+        steps.append(left)
+    ctx.notes.append(f"time.advance {s:g} s in {len(steps)} steps ({', '.join(f'{x:g}' for x in steps)} s); the "
+                     f"sensor words stepped between them (sensors_alive) at {'; '.join(at)}")
+
+
+def advance_once(ctx, s: float):
     """time.advance: s seconds of radio time pass; the bench sends nothing meanwhile and the
     answer comes when they have passed. Wall time allowed: ADVANCE_WALL(s) = 2 s + 180 s: twice the radio time (a loaded
     host runs the image at about half speed or less while it is busy) plus 180 s for the fixed costs (a restart inside a

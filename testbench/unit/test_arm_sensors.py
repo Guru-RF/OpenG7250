@@ -328,6 +328,15 @@ class SensorsAlive(unittest.TestCase):
         E.sensors_alive(ctx)
         self.assertEqual(f.sets, [("supply_mv", 2761)])
 
+    def test_alive_after_an_arm_changes_the_word(self):
+        ctx = ctx_for()
+        f = Fake(ctx)
+        with mock.patch("testbench.p2.radio_pause", f.pause):
+            E.arm_sensors(ctx)
+        E.sensors_alive(ctx)
+        temps = [r for k, r in f.sets if k == "pa_temp_mc"]
+        self.assertEqual(temps, [1500, 1501])
+
     def test_model_or_no_sensor_set_nothing(self):
         for c in (ctx_for(kind="refmodel"), ctx_for(fixtures=("hw.observe",))):
             f = Fake(c)
