@@ -3100,3 +3100,14 @@ fn while_ddc0_waits_keyed_beside_a_duc_stream_the_safety_tick_drops_and_counts_0
     assert!(lim.contains("ifself.ddc0.paused()||g7250_radio::ddc::keyed_pause(self.regs.stream_statusasu8){self.ddc0_pass(chip,0);}elseifself.keyed_beside_duc()&&self.regs.stream_statusasu8==g7250_radio::stream::RUNNING{let_=unsafe{self.ddc0.wait_drop(&crate::rx::RING)};}"), "the keyed pause's drain, else the waiting pass");
     assert_eq!(p2.matches("wait_drop(").count(), 1);
 }
+
+/// 0146 (a) (B6.1, A3.5; [HIS] HIS 80): the one 0x01 write checks byte 0 bit 2 first; a frame with
+/// it set is not written and enters the fault state with INTERNAL_ERROR (frame-tx-bit).
+/// rx_frame::frame_writable and the P-RX-2 decode refusal are host-tested in g7250-safety.
+#[test]
+fn the_one_0x01_write_checks_the_tx_enable_bit_first_and_faults_0146() {
+    let rx = board_code("app/src/rx.rs");
+    let w = fn_body(&rx, "fnwrite_config(permit:&g7250_safety::fpga_gate::BusPermit,f:&[u8;24])->bool{");
+    assert!(w.starts_with("{if!g7250_safety::rx_frame::frame_writable(f){crate::fault::raise_internal(g7250_safety::fault::internal::FRAME_TX_BIT);returnfalse;}letbus=crate::fpga::Bus::open(permit);"), "the check before the bus: {w}");
+}
+

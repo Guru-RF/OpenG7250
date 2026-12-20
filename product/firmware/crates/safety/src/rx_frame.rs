@@ -102,7 +102,8 @@ impl RxCal {
         let mut rates = [None; 4];
         for e in rest.as_chunks::<ENTRY>().0 {
             let i = e[0] as usize;
-            if i >= 4 || rates[i].is_some() {
+            // 0146 (a): byte 0 bit 2, the FPGA's TX enable ([HIS] HIS 80), MUST be 0.
+            if i >= 4 || rates[i].is_some() || e[1] & TX_ENABLE_BIT != 0 {
                 return Err(Bad);
             }
             let mut b = [0u8; 10];
@@ -139,12 +140,24 @@ impl RxCal {
     }
 }
 
-/// Byte 0 bit 2 of the 0x01 frame: most likely the FPGA's TX enable ([HIS] HIS 80, 72c99f8b:
-/// PROBABLE, rests on disassembly). HIS 80: new firmware MUST keep it clear in every 0x01 write
-/// outside a key sequence that passed all A3 conditions. So a receive frame never carries it,
-/// whatever P-RX-2's byte 0 holds ([`config_frame`]); only the key overlay of [`ConfigFrame`] may
-/// set it, and none does while the HIS gives no transmit-enable bits to keyseq::FACTS.
+/// Byte 0 bit 2 of the 0x01 frame: most likely the FPGA's TX enable ([HIS] HIS 80: PROBABLE,
+/// rests on disassembly). HIS 80: new firmware MUST keep it clear in every 0x01 write outside a
+/// key sequence that passed all A3 conditions. 0146 (a) (B6.1, A3.5, Table P-1 P-RX-2):
+/// - a P-RX-2 entry with it set does not decode ([`RxCal::decode`]): `SET_CALIBRATION` gets 48, a
+///   stored set with it is not held at start (A1.12 items 1 and 2), DDC0 not offered (reason 2);
+/// - the board checks it again before each 0x01 write ([`frame_writable`]): a frame with it set is
+///   not written, and the firmware enters the fault state with `INTERNAL_ERROR`.
+///
+/// No key overlay sets it while the HIS gives keyseq::FACTS no transmit-enable bits; a build
+/// that gives a key sequence bit 2 must let [`frame_writable`] pass that key frame alone.
 pub const TX_ENABLE_BIT: u8 = 1 << 2;
+
+/// Whether a 0x01 frame may go on the bus (0146; B6.1): byte 0 bit 2 ([`TX_ENABLE_BIT`]) clear.
+/// The board asks it before each write; false: the frame is not written and the firmware enters
+/// the fault state with `INTERNAL_ERROR` (A3.5).
+pub const fn frame_writable(f: &[u8; 24]) -> bool {
+    f[0] & TX_ENABLE_BIT == 0
+}
 
 /// The 0x01 configuration frame in receive for DDC0 at `ksps`, tuned by the phase word `word`
 /// (B3.8; High Priority bytes 9-12), or `None` if P-RX-2 has no frame for that rate. The other
@@ -154,8 +167,8 @@ pub(crate) fn config_frame(_permit: &BusPermit, cal: &RxCal, ksps: u16, word: u3
     let idx = cal.rate_index(ksps)?;
     let r = cal.rates[idx as usize]?;
     let mut f = [0u8; 24];
-    // P-RX-2's byte 0 without the TX enable ([`TX_ENABLE_BIT`]; HIS 80's MUST).
-    f[0] = r.byte0 & !TX_ENABLE_BIT;
+    // P-RX-2's byte 0 as stored: its decode refuses bit 2 (0146 (a)).
+    f[0] = r.byte0;
     let o = cal.ddc0_offset as usize;
     f[o..o + 4].copy_from_slice(&word.to_be_bytes());
     let other = if o == 1 { 5 } else { 1 };
@@ -294,24 +307,33 @@ impl ConfigFrame {
 mod tests {
     use super::*;
 
-    /// HIS 80 (72c99f8b): byte 0 bit 2, most likely the FPGA's TX enable, MUST stay clear in every
-    /// 0x01 write outside a key sequence that passed all A3 conditions. For every value P-RX-2's
-    /// byte 0 can hold, the receive frame, the builder's frame in receive, its RF-off frame and a
-    /// retune keep bit 2 clear and every other bit of byte 0 as P-RX-2 gives it.
+    /// 0146 (a), T-A1-112's decode and write cases (B6.1, Table P-1 P-RX-2; [HIS] HIS 80): for
+    /// every byte 0, an entry with bit 2 set does not decode, and one without it decodes and goes
+    /// into the frame as stored (bit 0 included). frame_writable refuses exactly the frames with
+    /// bit 2 set; every frame the builder gives from a decoded P-RX-2 (receive, RF off, a retune)
+    /// is writable.
     #[test]
-    fn no_receive_or_rf_off_frame_carries_the_tx_enable_bit_for_any_byte_0_his_80() {
+    fn p_rx_2_with_byte_0_bit_2_does_not_decode_and_no_frame_with_it_is_writable_0146() {
         let p = BusPermit::for_test();
         for v in 0..=255u8 {
-            let c = RxCal { rates: [None, Some(RateFrame { byte0: v, bytes_9_18: [0; 10] }), None, None], ..EMULATOR_PRX2 };
+            let decoded = RxCal::decode(&value(0, 1, &[entry(1, v, 0)]));
+            let mut f = [0u8; 24];
+            f[0] = v;
+            assert_eq!(frame_writable(&f), v & TX_ENABLE_BIT == 0, "byte 0 {v:#04x}");
+            if v & TX_ENABLE_BIT != 0 {
+                assert_eq!(decoded, Err(Bad), "bit 2 set, byte 0 {v:#04x}: does not decode");
+                continue;
+            }
+            let c = decoded.expect("bit 2 clear: decodes");
             let f = config_frame(&p, &c, 192, 0x0ECB_1C2A).unwrap();
-            assert_eq!(f[0], v & !TX_ENABLE_BIT, "byte 0 {v:#04x}");
+            assert_eq!(f[0], v, "byte 0 {v:#04x} as stored");
             let mut b = ConfigFrame::new();
-            let r = b.receive(&p, &c, 192, 0x0ECB_1C2A).unwrap();
-            assert_eq!(r[0] & TX_ENABLE_BIT, 0, "receive, byte 0 {v:#04x}");
-            assert_eq!(b.tx_disable(&p).unwrap()[0] & TX_ENABLE_BIT, 0, "RF off, byte 0 {v:#04x}");
-            assert_eq!(b.receive(&p, &c, 192, 0x1000_0000).unwrap()[0] & TX_ENABLE_BIT, 0, "a retune, byte 0 {v:#04x}");
-            assert!(!b.tx_on());
+            assert!(frame_writable(&b.receive(&p, &c, 192, 0x0ECB_1C2A).unwrap()), "receive, byte 0 {v:#04x}");
+            assert!(frame_writable(&b.tx_disable(&p).unwrap()), "RF off, byte 0 {v:#04x}");
+            assert!(frame_writable(&b.receive(&p, &c, 192, 0x1000_0000).unwrap()), "a retune, byte 0 {v:#04x}");
         }
+        // One bad entry among good ones refuses the whole P-RX-2 (the set gets 48).
+        assert_eq!(RxCal::decode(&value(0, 1, &[entry(1, 0x01, 0), entry(2, 0x04, 0)])), Err(Bad));
         assert_eq!(TX_ENABLE_BIT, 0x04);
     }
 
@@ -408,13 +430,13 @@ mod tests {
         // No permit can exist in this build (gate closed); the layout is checked with a
         // test-only permit.
         let p = BusPermit::for_test();
-        let mut e = entry(2, 0xA5, 0);
+        // 0xA1: bit 0 set, bit 2 clear (an entry with bit 2 does not decode, 0146).
+        let mut e = entry(2, 0xA1, 0);
         e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         for off in [1u8, 5] {
             let c = RxCal::decode(&value(0, off, &[e])).unwrap();
             let f = config_frame(&p, &c, 96, 0x1234_5678).unwrap();
-            // P-RX-2's 0xA5 without bit 2, the TX enable (HIS 80, 72c99f8b; TX_ENABLE_BIT).
-            assert_eq!(f[0], 0xA1);
+            assert_eq!(f[0], 0xA1, "byte 0 as stored");
             assert_eq!(&f[off as usize..off as usize + 4], &[0x12, 0x34, 0x56, 0x78]);
             let other = if off == 1 { 5 } else { 1 };
             assert_eq!(&f[other..other + 4], &[0xA1, 0xA2, 0xA3, 0xA4], "the other receive word unchanged");
@@ -429,7 +451,8 @@ mod tests {
     }
 
     fn cal_96() -> RxCal {
-        let mut e = entry(2, 0xA4, 0);
+        // 0xA0: bit 2 clear (0146).
+        let mut e = entry(2, 0xA0, 0);
         e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         RxCal::decode(&value(0, 1, &[e])).unwrap()
     }
@@ -467,9 +490,9 @@ mod tests {
         // Today: keyseq::FACTS gives byte 0 with no bits.
         assert_eq!(b.tx_enable(&p, crate::keyseq::FACTS.fpga_tx_enable.unwrap()), Err(TxRefused::BitsUnknown));
         assert_eq!(b.tx_enable(&p, crate::keyseq::FpgaTxEnable { frame_byte: 23, bits: Some(1) }), Err(TxRefused::NotByte0));
-        // P-RX-2's byte 0 is 0xA4. Bit 7 is set in the receive frame, so a bit-7 overlay could
-        // never come off. Bit 2 (TX_ENABLE_BIT, HIS 80) is never in a receive frame (0xA0 here).
-        assert_eq!(rx[0], 0xA0, "P-RX-2's 0xA4 without bit 2");
+        // P-RX-2's byte 0 is 0xA0: bit 7 is set in the receive frame, so a bit-7 overlay could
+        // never come off.
+        assert_eq!(rx[0], 0xA0);
         assert_eq!(b.tx_enable(&p, crate::keyseq::FpgaTxEnable { frame_byte: 0, bits: Some(0x80) }), Err(TxRefused::AlreadySetInReceive));
         assert_eq!((b.frame(), b.tx_on()), (Some(rx), false), "a refusal changes nothing");
         // A rate without a frame changes nothing either.
@@ -550,7 +573,7 @@ mod tests {
         b.receive(&p, &c, 96, 7).unwrap();
         // The same calibration with byte 0 carrying bit 0 (TX's bit).
         let bad = {
-            let mut e = entry(2, 0xA5, 0);
+            let mut e = entry(2, 0xA1, 0);
             e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
             RxCal::decode(&value(0, 1, &[e])).unwrap()
         };

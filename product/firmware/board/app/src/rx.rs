@@ -188,6 +188,12 @@ pub static CONFIG: embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mu
 
 /// The one 0x01 write on the bus: command 0x01, then the frame (the builder's: [`CONFIG`]).
 fn write_config(permit: &g7250_safety::fpga_gate::BusPermit, f: &[u8; 24]) -> bool {
+    // 0146 (B6.1, A3.5): byte 0 bit 2, the FPGA's TX enable ([HIS] HIS 80), checked again before
+    // each write: a frame with it set is not written, and the firmware enters the fault state.
+    if !g7250_safety::rx_frame::frame_writable(f) {
+        crate::fault::raise_internal(g7250_safety::fault::internal::FRAME_TX_BIT);
+        return false;
+    }
     let bus = crate::fpga::Bus::open(permit);
     if bus.command(g7250_safety::fpga_gate::Command::Config).is_err() {
         return false;

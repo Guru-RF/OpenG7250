@@ -41,6 +41,9 @@ pub mod internal {
     /// RF off (the FPGA's transmit bits off) that did not reach the FPGA while RF was on: A3.9a
     /// item 1c's log entry, `rf-off` (0131; T-A3-80).
     pub const RF_OFF: &str = "rf-off";
+    /// A 0x01 frame found with byte 0 bit 2, the FPGA's TX enable, set before its write: not
+    /// written (B6.1, A3.5; 0146; [HIS] HIS 80; rx_frame::frame_writable).
+    pub const FRAME_TX_BIT: &str = "frame-tx-bit";
 }
 
 /// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,
