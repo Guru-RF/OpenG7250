@@ -375,8 +375,9 @@ pub const HP_DUC_PER_PASS: usize = 2;
 /// tick ran once a pass. With a check at most about 2.4 ms after another, the longest gap is about
 /// 5 ms (radio tests/read_bounds.rs Keyed). 2 ms since fw-m4's 1a: the limits take a new reading
 /// at every safety tick (telemetry::fresh), and from a threshold crossing to its action is then one
-/// tick period and the next tick_limits, at most 7458 us with every step at its maximum in emu's
-/// rerun on 2a89969e (radio tests/stop_bound.rs), with margin under A3.10's 10 ms for the radio,
+/// tick period and the next tick_limits, at most 6990 us with every step at its maximum in emu's
+/// proving job on 3683aa56 (7458 us on 2a89969e; radio tests/stop_bound.rs, refreshed at every rerun
+/// on a new head, gate's O1), with margin under A3.10's 10 ms for the radio,
 /// whose steps are slower than the emulator's (wait states); T-A3-81 on the radio checks it.
 pub const SAFETY_TICK_DUE_US: u64 = 2_000;
 
