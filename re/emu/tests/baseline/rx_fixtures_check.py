@@ -13,7 +13,7 @@ RF off word). Holds when:
   and fired 2, and a second arm while armed is refused;
 - in Renode, the FPGA model's service trace (2026-12-11): the late limit 31 us; a 0x04 command 10 ms after the oldest
   unserved DRDY edge counts one late service, a second with no new edge none; a 24-byte 0x01 frame is counted with its
-  bytes and the rate index from byte 23 (the hardware trace's drdy_late and fpga_frame entries need the agent: the
+  bytes and the rate index from byte 18 bits 7:6, whatever byte 23 holds (the hardware trace's drdy_late and fpga_frame entries need the agent: the
   runner self-check).
 The agent's rf_off.fail (the word read at PWR offset 0x3F8) runs in the runner self-check (T-EMU-85).
 
@@ -189,7 +189,7 @@ check("FPGA: then read: armed false, fired 2", r2 == {"armed": False, "fired": 2
 # 0x58021000: MODER PE0-PE9 outputs, ODR with CMD = PE8 and STB = PE9); no agent here, so the counters stand in for the
 # hardware trace's drdy_late and fpga_frame entries
 O = "sysbus WriteDoubleWord 0x58021014 0x%x"
-frame = list(range(23)) + [2]
+frame = list(range(18)) + [0x80 | 18] + list(range(19, 23)) + [3]   # rate index 2 in byte 18; byte 23's 3 must not count
 fl = [O % (0x301), O % 0]
 for b in frame:
     fl += [O % b, O % (b | 0x200), O % b]
@@ -214,7 +214,7 @@ check("FPGA service trace: no 0x04 command yet: no late service counted", l0 == 
 check("FPGA service trace: a 0x04 command 10 ms after the oldest unserved edge: one late service", l1 == 1, g)
 check("FPGA service trace: a second 0x04 command with no new edge: still one", l2 == 1, g)
 want = "".join("%02X" % b for b in frame)
-check("FPGA service trace: one 0x01 frame of 24 bytes seen, as written, rate index 2 (byte 23 & 3)",
+check("FPGA service trace: one 0x01 frame of 24 bytes seen, as written, rate index 2 (byte 18 bits 7:6, byte 23 ignored)",
       fs == 1 and (g.get("fh") or "") == want and ri == 2, {"want": want, "got": g})
 # the late threshold from the environment (2026-12-12, fw-m4's question (c)): G7250_DRDY_LATE_US=20.8 sets it
 os.environ["G7250_DRDY_LATE_US"] = "20.8"

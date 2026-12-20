@@ -10,7 +10,7 @@ does follows `his/80-rf-fpga.md`, not a particular firmware:
 - bus: D0–D7 = PE0–PE7 (direction from MODER), CMD = PE8, STB = PE9; a rising
   STB with CMD high latches a command, with CMD low it moves one data byte;
 - 0x00 loopback; 0x01 24-byte frame recorded (`FrameHex`, `NcoWord(offset)`,
-  `RateIndex` from byte 23) and logged; 0x02 seven status bytes (settable);
+  `RateIndex` from byte 18 bits 7:6) and logged; 0x02 seven status bytes (settable);
   0x03 TX I/Q bytes counted (`TxBytes`), and with the duc.fifo fixture running whole 6-byte samples
   fill a DUC FIFO model (depth, drain from the key latch at 192 kS/s and the empty rule are model assumptions,
   FIXTURES.md); 0x04 RX I/Q, two signed 24-bit values
@@ -48,8 +48,9 @@ them to the radio. The same facts, in bench-interface terms, went to fw-m4 in th
   width and turnaround, and checks none.
 - **H2, DDC0's frequency word:** the model acts on neither offset 1 nor offset 5; its samples come from the bench
   (fpga.rx's tone, or rx.signal's counter), whatever the words hold.
-- **H3, the 0x01 bytes per rate index:** the model ignores byte 0 and bytes 9-18 at every rate index; it takes bits
-  0-1 of byte 23 as the rate index and answers all four (0 to 3: 8, 4, 2 or 1 samples per DRDY).
+- **H3, the 0x01 bytes per rate index:** the model ignores byte 0, bytes 9-17, byte 18's other bits and byte 23 at
+  every rate index; it takes bits 7:6 of byte 18 as the rate index (HIS 80 since his/next 4333c01a, PROBABLE;
+  until then bits 0-1 of byte 23) and answers all four (0 to 3: 8, 4, 2 or 1 samples per DRDY).
 - **H4, the other words:** the second receive word and the word at offset 19 are ignored.
 - **H5, I/Q swap or spectral inversion:** none; no frame bit changes the sample order or the spectrum.
 - **H6, transmit:** the model takes no bit of byte 0, or of any other frame byte, as transmit; it has no transmit

@@ -185,7 +185,7 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *             then high); m bit 1 set: WORD8B instead (T-EMU-78: cpu.fault on_write; T-EMU-79: ram.cut)
  *             -> the word's low, high before the write
  *   Fr        WORD8 -> low, high, its address, the number of starts, WORD8B low, high, its address
- *   Fd r e    the FPGA bus (his/80): a 0x01 frame with rate index r (byte 23; the other bytes 0), then DRDY on EXTI10 and
+ *   Fd r e    the FPGA bus (his/80): a 0x01 frame with rate index r (byte 18 bits 7:6; the other bytes 0), then DRDY on EXTI10 and
  *             the RX I/Q blocks of every e-th DRDY read (8 >> r samples each), three blocks (T-EMU-82: rx.signal; in its
  *             own list, as the main list checks that net_test never drives the FPGA bus)
  *             -> blocks read, samples a block, then each block's I values, then the first block's first Q
@@ -375,7 +375,7 @@ static uint16_t command(uint8_t *d, uint16_t len)
         FE_MODER = (FE_MODER & ~(0x3Fu << 16)) | (0x5u << 16);    /* PE8, PE9 outputs; PE10 input */
         FE_BSRR = (F_CMD | F_STB) << 16;
         fb_command(0x01);
-        for(int i = 0; i < 24; i++) fb_write(i == 23 ? (uint8_t)r : 0);
+        for(int i = 0; i < 24; i++) fb_write(i == 18 ? (uint8_t)(r << 6) : 0);
         fb_command(0x00);                                          /* the next command ends the frame */
         REG(0x580244F4u) |= 1u << 1;                               /* RCC APB4ENR: SYSCFG clock */
         REG(0x58000410u) = (REG(0x58000410u) & ~(0xFu << 8)) | (4u << 8);   /* EXTICR3: line 10 port E */

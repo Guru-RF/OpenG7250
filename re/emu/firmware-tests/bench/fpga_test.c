@@ -88,9 +88,9 @@ int main(void)
     for(int i = 0; i < 7; i++) st |= read_byte();
     test_result("fpga_status", st == 0, "or", st);
 
-    /* 0x01 frame: 24 bytes, rate index 3 (one sample per DRDY) */
+    /* 0x01 frame: 24 bytes, rate index 3 in byte 18 bits 7:6 (one sample per DRDY); byte 23 0 */
     command(0x01);
-    for(int i = 0; i < 24; i++) write_byte(i == 23 ? 3 : (uint8_t)i);
+    for(int i = 0; i < 24; i++) write_byte(i == 18 ? (uint8_t)(0xC0 | 18) : i == 23 ? 0 : (uint8_t)i);
     command(0x00);   /* the next command ends the frame */
     test_result("fpga_frame_sent", 1, 0, 0);
 

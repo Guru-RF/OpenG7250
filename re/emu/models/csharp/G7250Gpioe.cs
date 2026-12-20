@@ -13,7 +13,7 @@
 // low it is a data write (D0-D7 outputs) or a data read (D0-D7 inputs).
 //   0x00 loopback register: a written byte reads back
 //   0x01 24-byte configuration frame: recorded (FrameHex, NcoWord(offset),
-//        RateIndex = byte 23 & 3), logged at Info
+//        RateIndex = byte 18 bits 7:6, his/80 since his/next 4333c01a), logged at Info
 //   0x02 status read: 7 bytes (flags + three 16-bit values), settable
 //   0x03 TX I/Q write: bytes counted (TxBytes); with duc.fifo running, whole 6-byte samples fill the DUC FIFO
 //        model (2026-12-19, model assumptions below); TX is not modelled further
@@ -63,6 +63,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         private ulong sample;
         private int sampleByte;
         private ulong txBytes, forbidden, drdyCount;
+        private ulong rxBlocks; private int rxBlockMin = int.MaxValue, rxBlockMax, rxBlockBytes;
         private readonly ulong[] cmdCount = new ulong[256];
         private double toneHz, amplitude;
         // rx.signal counter: n advances by 8 at every DRDY edge whatever the rate; the block of that edge starts at
@@ -317,7 +318,10 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
             if(offset < 0 || offset + 4 > lastFrame.Length) return 0;
             return ((uint)lastFrame[offset] << 24) | ((uint)lastFrame[offset + 1] << 16) | ((uint)lastFrame[offset + 2] << 8) | lastFrame[offset + 3];
         }
-        public int RateIndex { get { return lastFrame.Length >= 24 ? lastFrame[23] & 3 : 0; } }
+        public int RateIndex { get { return lastFrame.Length >= 24 ? (lastFrame[18] >> 6) & 3 : 0; } }
+        // the samples the image read per 0x04 command (a block closes at the next command): "blocks min max"
+        public string RxBlockStats { get { lock(sync) { return rxBlocks + " " + (rxBlocks > 0 ? rxBlockMin : 0) + " " + rxBlockMax; } } }
+        public void RxBlockStatsClear() { lock(sync) { rxBlocks = 0; rxBlockMin = int.MaxValue; rxBlockMax = 0; rxBlockBytes = 0; } }
         public ulong TxBytes { get { return txBytes; } }
         public ulong ForbiddenCommands { get { return forbidden; } }
         public ulong CommandCount(int code) { return code >= 0 && code < 256 ? cmdCount[code] : 0; }
@@ -356,6 +360,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 sample = 0; sampleByte = 0; txBytes = forbidden = drdyCount = 0;
                 edgeOpen = false; openMissed = 0; drdyLate = lateTraced = framesSeen = framesTraced = 0;
                 Array.Clear(cmdCount, 0, cmdCount.Length);
+                rxBlocks = 0; rxBlockMin = int.MaxValue; rxBlockMax = 0; rxBlockBytes = 0;
             }
         }
 
@@ -404,7 +409,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
             {
                 case 0x00: return testReg;
                 case 0x02: return status[(readIdx++) % status.Length];
-                case 0x04: return RxByte();
+                case 0x04: rxBlockBytes++; return RxByte();
                 case 0x08: return version[(readIdx++) % 3];
                 default: return 0;
             }
@@ -419,6 +424,12 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 if(cmdPin)
                 {
                     FlushFrame();
+                    if(cmd == 0x04)
+                    {
+                        int k = rxBlockBytes / 6;
+                        rxBlocks++; if(k < rxBlockMin) rxBlockMin = k; if(k > rxBlockMax) rxBlockMax = k;
+                    }
+                    rxBlockBytes = 0;
                     cmd = (int)(odr & 0xFF); readIdx = 0;
                     cmdCount[cmd]++;
                     ducByte = 0;                  // DUC FIFO: a sample is 6 bytes of one TX I/Q write (no carry across commands)
@@ -475,7 +486,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 {
                     framesTraced++;
                     pendingEv.Add("\"kind\": \"fpga_frame\", \"len\": " + lastFrame.Length + ", \"hex\": \"" + FrameHex
-                                  + "\", \"rate_index\": " + (lastFrame.Length >= 24 ? (lastFrame[23] & 3).ToString() : "null"));
+                                  + "\", \"rate_index\": " + (lastFrame.Length >= 24 ? RateIndex.ToString() : "null"));
                 }
             }
             frame.Clear();
