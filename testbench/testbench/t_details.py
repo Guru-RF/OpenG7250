@@ -1289,6 +1289,15 @@ def status_after(c, h, s: float, port: int, data: bytes, seqs) -> int:
     return n
 
 
+def fifo_counts(ctx) -> bool:
+    """T-B11-04 reads the DUC FIFO's accepted packets from the model's duc.fifo {} only. The emulator's duc.fifo is a
+    FIFO model by action (start, read, log, stop) that refuses a call without one ('action must be start, read, log or
+    stop': emu's count 3683aa56 turned the row into a skip) and is no evidence (openg7250, 20 Dec; T-B10-58 leaves it
+    out the same way); there a packet the image takes into its FIFO leaves that case a part."""
+    from .core import is_model
+    return "duc.fifo" in ctx.endpoint.get("fixtures", []) and is_model(ctx.endpoint)
+
+
 @test("T-B11-04")
 def t_b11_04(ctx: Ctx):
     """B2.7, B11.6 (0078)."""
@@ -1308,8 +1317,8 @@ def t_b11_04(ctx: Ctx):
                 h.stop()
         # the arrival of the packets sent: hp_rx on 1027. On 1029 no counter names them: with TX locked the radio
         # drops them (drop_1029); with TX unlocked the owner's unkeyed DUC I&Q goes into the FIFO, which the model's
-        # duc.fifo counts (accepted packets)
-        fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
+        # duc.fifo counts (accepted packets): the model's only (fifo_counts)
+        fifo = fifo_counts(ctx)
         with Host(ctx.net) as h:
             for port, seqs, want in GAP_CASES:
                 name, arrived = (("gap_1027", "hp_rx") if port == PORT_HP else ("gap_1029", "drop_1029"))

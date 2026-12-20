@@ -395,3 +395,15 @@ class CutCases(unittest.TestCase):
     def test_no_place_no_cut(self):
         ctx, calls, _, _, _ = self.run_cases({"reset": "software"}, place=None)
         self.assertEqual(calls, [])
+
+
+class B1104Fifo(unittest.TestCase):
+    """emu's count 3683aa56: T-B11-04 called duc.fifo with no action on the emulator, which refuses it."""
+
+    def test_the_model_s_duc_fifo_only(self):
+        from testbench import core, t_details as D
+        for kind, want in (("refmodel", True), ("emulator", False)):
+            c = core.Ctx({"kind": kind, "radio": {"ip": "x"}, "fixtures": ["duc.fifo"]})
+            self.assertEqual(D.fifo_counts(c), want, kind)
+        c = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": []})
+        self.assertFalse(D.fifo_counts(c))
