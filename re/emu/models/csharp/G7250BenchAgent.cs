@@ -1726,13 +1726,16 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         // G7250_CH394_SOCK_DIAG's EXTI10 part (2026-12-15, the coordinator for fw-m4's DDC0 stall; off by default): every
         // image write to the EXTI CPU interrupt mask register 1 inside the window goes to the same file as
-        // {t_us, ev: "exti10_mask", v: bit 10 as written, changed}. Re-installed at every boot, as the AIRCR watch.
+        // {t_us, ev: "exti10_mask", v: bit 10 as written, changed, imr: the whole word written (hex), chg: the bits it
+        // changed against the word written before (hex; all bits at the first write)}. Re-installed at every boot, as
+        // the AIRCR watch.
         private const ulong ExtiImr1 = 0x58000080UL;
         private readonly List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>> exHooks =
             new List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>>();
         private string exFile;
         private ulong exFrom, exTo;
         private int exLast = -1;
+        private long exLastWord = -1;     // the whole IMR1 word last written (-1: none yet)
 
         private void ExtiDiagInstall()
         {
@@ -1801,8 +1804,14 @@ namespace Antmicro.Renode.Peripherals.SPI
             int b = (int)((v >> 10) & 1);
             bool changed = b != exLast;
             exLast = b;
+            // the whole word and the bits this write changed (2026-12-20, the coordinator for fw-m4: bit 13, the CH394
+            // INT, beside bit 10); chg is the XOR with the word written before, all bits at the first write
+            uint word = (uint)(v & 0xFFFFFFFFUL);
+            uint chg = exLastWord < 0 ? 0xFFFFFFFFu : (word ^ (uint)exLastWord);
+            exLastWord = word;
             if(exFile == null || now < exFrom || now > exTo) return;
-            try { System.IO.File.AppendAllText(exFile, "{\"t_us\": " + now + ", \"ev\": \"exti10_mask\", \"v\": " + b + ", \"changed\": " + (changed ? "true" : "false") + "}\n"); }
+            try { System.IO.File.AppendAllText(exFile, "{\"t_us\": " + now + ", \"ev\": \"exti10_mask\", \"v\": " + b + ", \"changed\": " + (changed ? "true" : "false")
+                + ", \"imr\": \"0x" + word.ToString("X8") + "\", \"chg\": \"0x" + chg.ToString("X8") + "\"}\n"); }
             catch(Exception) { }
         }
 

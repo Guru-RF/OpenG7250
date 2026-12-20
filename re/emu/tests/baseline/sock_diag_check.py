@@ -4,7 +4,8 @@ run: the file has the image's writes of TX_WR and of SEND (0x20) to Sn_CR, a sen
 before it, and Sn_IR's SEND_OK (0x10) cleared (net_test reads neither Sn_CR nor Sn_IR); no line of
 another socket. (2) The same with a window that ends at 1 ms: no send line. (3) net_test's
 Fd (T-EMU-82, its own list: DRDY on EXTI10) with the variable, a PC sample every 1000 us and a write watch on the EXTI
-mask register: an exti10_mask line with v 1, PC samples in flash, the watch's write with bit 10.
+mask register: an exti10_mask line with v 1, each with the whole word (imr) and the bits changed (chg, 2026-12-20),
+PC samples in flash, the watch's write with bit 10.
 (4) Without the variable: no file. m1_smoke step [2zy] (Renode)."""
 import json
 import os
@@ -82,6 +83,17 @@ with tempfile.TemporaryDirectory() as td:
     A = lines(f4) or []
     W = [x for x in A if x.get("ev") == "exti10_mask"]
     check("the image's write unmasking EXTI10 logged, v 1", any(x["v"] == 1 for x in W), W[:3])
+    # the whole word (2026-12-20): imr the word written, its bit 10 equal to v; chg the XOR with the word before,
+    # all bits (0xFFFFFFFF) at the first write (the window starts at 0)
+    ok_w = bool(W) and all(isinstance(x.get("imr"), str) and isinstance(x.get("chg"), str) for x in W)
+    if ok_w:
+        words = [int(x["imr"], 16) for x in W]
+        chgs = [int(x["chg"], 16) for x in W]
+        ok_w = (all(((w >> 10) & 1) == x["v"] for w, x in zip(words, W)) and chgs[0] == 0xFFFFFFFF
+                and all(chgs[i] == words[i] ^ words[i - 1] for i in range(1, len(W)))
+                and all(x["changed"] == bool(c & 0x400) for x, c in zip(W[1:], chgs[1:])))
+    check("each mask line carries the whole word (imr, bit 10 = v) and the bits changed (chg: the XOR with the word "
+          "before, all at the first write; bit 10 of chg = changed)", ok_w, W[:3])
     P = [x for x in A if x.get("ev") == "pc"]
     check("PC samples every 1000 us of emulated time, in the image's flash", len(P) > 10 and all(0x08000000 <= int(x["pc"], 16) < 0x08100000 for x in P),
           (len(P), P[:2]))

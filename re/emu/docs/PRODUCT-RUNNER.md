@@ -392,7 +392,9 @@ or `power.cut` starts a new emulator):
   event inside the window of emulated time, to the file: the image's writes to that socket's Sn_CR (`cmd`), Sn_IR
   (`ir_clear`) and TX_WR (`tx_wr`, at its low byte), runs of Sn_CR reads (`cr_reads`: count, last value), Sn_IR reads
   that change (`ir_read`), each SEND the chip takes (`send`: TX_RD, TX_WR, length); from the bench agent, every image
-  write to the EXTI CPU mask register 1 (`exti10_mask`: bit 10, changed), a PC sample every `pc_us` (`pc`), and every
+  write to the EXTI CPU mask register 1 (`exti10_mask`: bit 10 as `v`, `changed` for bit 10, and since 2026-12-20
+  the whole word as `imr` and the bits the write changed against the word written before as `chg`, both hex, all
+  bits at the first write; for fw-m4, bit 13 beside bit 10), a PC sample every `pc_us` (`pc`), and every
   image write into the watched range (`watch_write`: address, width, value, PC). tests/baseline/sock_diag_check.py
   (m1_smoke [2zy]).
 - A row whose setup fails (2026-12-14, after the 5a33f2a7 count: a refused BUILD.txt line) frees what the setup
