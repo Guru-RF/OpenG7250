@@ -10,8 +10,9 @@
   release build of fw/v2-m1 37c15733, and for the host-visible editorial changes of 2026-12-11 and
   2026-12-12; updated 2026-12-16 for 0139–0144 and the host-visible editorial changes after 0142;
   updated 2026-12-19 for 0145; updated 2026-12-20 for the firmware at fw/v2-m1 3683aa56, cleared by
-  the gate up to review 182: section 4.4).
-- Sources: the spec at spec/draft 96e2fd4a (header, parts A and B, Annex P, Annex X1); design note
+  the gate up to review 182: section 4.4; updated the same day for 0146 and the correction of 0060
+  and 0134 after HIS 80 at his/next 4333c01a).
+- Sources: the spec at spec/draft 9b27f505 (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
@@ -89,8 +90,8 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
 - After 1.1, accepted by ON8ST on 2026-12-06: 0122 (b), 0123–0128 (each (a)), listed under "After
   1.1" (not a version). Accepted after them: 0129–0133 (2026-12-09) and 0134 (2026-12-10), each
   (a). Then 0135 (2026-12-11), 0136 and 0137 (2026-12-12) and 0138 (2026-12-13), each (a); 0139
-  (2026-12-13), 0140 (2026-12-14), 0141–0143 (2026-12-15) and 0144 (2026-12-16), each (a), and 0145 (2026-12-19, (c)). r1.0
-  implements 1.1 with 0122–0145; whether a 1.2 tag holds them before the release is
+  (2026-12-13), 0140 (2026-12-14), 0141–0143 (2026-12-15) and 0144 (2026-12-16), each (a), 0145 (2026-12-19, (c)) and 0146 (2026-12-20, (a)). r1.0
+  implements 1.1 with 0122–0146; whether a 1.2 tag holds them before the release is
   ON8ST's.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
@@ -114,7 +115,8 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
     loss (0141); DDC0 and DUC I&Q on one network bus: DDC0's pause while keyed above the new record
     field `ddc0_keyed_max`, capability record version 1.2, and High Priority at 10 ms beside a DUC
     stream (0142); when a DUC stream has ended (0143); a DDC0 set-up that waits for the safe state
-    while armed or keyed (0144); DDC0 keyed beside a DUC stream only in the DUC's slack (0145);
+    while armed or keyed (0144); DDC0 keyed beside a DUC stream only in the DUC's slack (0145); the FPGA's TX enable bit
+    kept clear in every P-RX-2 entry (0146);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
   - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
     at most once per 60 s);
@@ -230,6 +232,13 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   keeps its own limit in force, and the answer shows the band of DUC0's frequency (A3.4; 0118).
 - A persistent C-3 limit of 0 W written for 50 MHz before P-PWR-2 stays in force after a build that
   holds the real 50 MHz value (0079, "Cost"). Set it again after the update.
+- A calibration set whose P-RX-2 has bit 2 set in any rate's byte 0 (most likely the FPGA's TX
+  enable, [HIS] HIS 80) is refused with 48 and changes nothing; a set stored with it by an earlier
+  build leaves P-RX-2 not held, so DDC0 is not offered (`STREAM_STATUS` reason 2), and the start log
+  names the entry. Capture P-RX-2 only from frames the factory firmware writes in receive (Annex P
+  "P-RX-2 route"; 0146). The P-RX-2 encoding's bytes are unchanged by the correction of 0060: the
+  field once named the rate index is frame byte 23 as captured, and an entry's rate is read from
+  byte 18 bits 7:6 (Table P-1).
 - A `SET_CONFIG` while TX is armed or keyed is refused with 50 and changes nothing, unless it holds
   an item that drops the arm itself (a C-3 limit, a C-1 address or netmask change, a C-7 list that
   closes the arm holder's or a keying client's connection); then the arm drops first and the whole
@@ -375,7 +384,7 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0145 after it, or a later tag
+- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0146 after it, or a later tag
   (ON8ST).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.
