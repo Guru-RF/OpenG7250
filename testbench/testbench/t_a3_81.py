@@ -310,9 +310,22 @@ def key_info(ctx, s: Session, case: str, trials: list[dict]) -> None:
     s.ka_sent = -getattr(s.ka, "sent", 0)  # the case's own count from here
 
 
+def clear_swr(ctx) -> None:
+    """The trial's injections cleared: each reading set to 0 that holds keyed or not (no while_keyed), the form the
+    run's own end uses. emu run a381e (e69e873d, tb 4e13d259): the reverse reading still read above S2 at each new
+    key, so the radio tripped the SWR limit at once (TX_STATE 0x02040000) before the injection moment and the key
+    was not confirmed; the image does not latch the limit."""
+    for k in ("rev_power_mw", "fwd_power_mw"):
+        ctx.fixture("sensor.set", name=k, value=0)
+
+
 def run_swr(ctx, s: Session, rng, rev_mw: int) -> list[dict]:
+    """(b)'s or (c)'s trials: no reverse power at the key; after the key is confirmed the forward power, then at a
+    random phase the reverse power (the emulator applies a sensor.set at once: the injection time is the call's radio
+    time), the states read, and both cleared right after, before the next key."""
     out = []
     s.keepalives(True)
+    clear_swr(ctx)  # nothing left from (a) or the case before
     for _ in range(TRIALS):
         if not s.key():
             out.append(dict(inj_us=radio_us(ctx), ts=None, ls=None))
@@ -322,8 +335,9 @@ def run_swr(ctx, s: Session, rng, rev_mw: int) -> list[dict]:
         sensors(ctx, rev_power_mw=rev_mw)
         inj = radio_us(ctx)  # after the call: at or after the sample (never stricter than the row)
         wait_ms(ctx, AFTER_MS)
-        out.append(dict(inj_us=inj, ts=read(s.h, TX_STATE), ls=read(s.h, LIMIT_STATUS)))
-        sensors(ctx, rev_power_mw=0, fwd_power_mw=0)
+        tr = dict(inj_us=inj, ts=read(s.h, TX_STATE), ls=read(s.h, LIMIT_STATUS))
+        clear_swr(ctx)  # right after the trip (or the REDUCE), before the next key
+        out.append(tr)
     return out
 
 
@@ -377,8 +391,7 @@ def t_a3_81(ctx: Ctx):
                 s.ptt(False)
             h.stop()
     finally:
-        for k in ("rev_power_mw", "fwd_power_mw"):
-            ctx.fixture("sensor.set", name=k, value=0)
+        clear_swr(ctx)
     events = load(ctx.trace_file)
     guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
     for kt, trials in timeouts.items():

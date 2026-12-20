@@ -275,3 +275,53 @@ class KeyLogTiming(unittest.TestCase):
         d = c.checks[0]["detail"]
         self.assertIn("1 trials with no last High Priority packet, 1 with no key-off", d)
         self.assertIn("1 chain A frames, SPI1 transfer lengths [1, 2], 1 chain A latch edges", d)
+
+
+class SwrPerTrial(unittest.TestCase):
+    """emu run a381e (e69e873d, tb 4e13d259): the reverse reading still above S2 at each new key, so the radio tripped
+    at once and the key was not confirmed. Each trial now sets its own readings after the key and clears them (no
+    while_keyed) right after the states are read, before the next key."""
+
+    def run_swr(self, keys):
+        from unittest import mock
+        s = A.Session.__new__(A.Session)
+        s.ctx, s.h, s.ka, s.key_fails, s.ka_sent = ctx(), mock.MagicMock(), None, [], 0
+        s.o = mock.MagicMock()
+        s.keepalives = lambda on: None
+        log = []
+        it = iter(keys)
+
+        def key():
+            log.append("key")
+            return next(it)
+        s.key = key
+        s.ctx.fixture = lambda op, **a: log.append((op, a.get("name"), a.get("value"), a.get("while_keyed"))) \
+            or {"t_us": 1000}
+        with mock.patch.object(A, "TRIALS", len(keys)), mock.patch.object(A, "wait_ms", lambda c_, ms: None), \
+                mock.patch.object(A, "read", lambda h, a: 0x02040000):
+            out = A.run_swr(s.ctx, s, __import__("random").Random(1), A.REV_OVER_S2_MW)
+        return out, log
+
+    def test_set_after_the_key_and_cleared_before_the_next(self):
+        out, log = self.run_swr([True, False, True])
+        sets = [e for e in log if e != "key" and e[0] == "sensor.set"]
+        clear = [("sensor.set", "rev_power_mw", 0, None), ("sensor.set", "fwd_power_mw", 0, None)]
+        self.assertEqual(log[:2], clear, "cleared before the first key")
+        keys = [i for i, e in enumerate(log) if e == "key"]
+        for i in keys:  # before every key: no reverse power left set
+            rev = [e for e in log[:i] if e != "key" and e[1] == "rev_power_mw"]
+            self.assertEqual(rev[-1][2], 0, f"reverse power left at key {i}")
+        held = [e for e in sets if e[3]]
+        self.assertEqual(held, [("sensor.set", "fwd_power_mw", A.FWD_MW, True),
+                                ("sensor.set", "rev_power_mw", A.REV_OVER_S2_MW, True)] * 2,
+                         "only the confirmed keys inject, forward first")
+        self.assertEqual(log[-2:], clear, "the last trial cleared")
+        self.assertEqual([t["ts"] for t in out], [0x02040000, None, 0x02040000])
+
+    def test_states_read_before_the_clear(self):
+        out, log = self.run_swr([True])
+        i = [k for k, e in enumerate(log) if e != "key" and e[1] == "rev_power_mw" and e[2]][0]
+        self.assertEqual(log[i + 1:], [("hw.observe", None, None, None),
+                                       ("sensor.set", "rev_power_mw", 0, None),
+                                       ("sensor.set", "fwd_power_mw", 0, None)])
+        self.assertEqual(out[0]["inj_us"], 1000)
