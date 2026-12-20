@@ -1,8 +1,8 @@
 # 0146 — The TX enable bit in P-RX-2's byte 0
 
-- Status: proposed (2026-12-20), for ON8ST; not accepted, nothing applied. From fw-m4's finding
-  on the receive frame after the HIS update of his/next 72c99f8b (gate review 186, HIS 80),
-  relayed by the openg7250 session; draft by this session the same day.
+- Status: accepted (ON8ST, 2026-12-20, (a), relayed by the openg7250 session); proposed
+  2026-12-20. From fw-m4's finding on the receive frame after the HIS update of his/next 72c99f8b
+  (gate review 186, HIS 80), relayed by the openg7250 session; draft by this session the same day.
 - Date: 2026-12-20
 - Builds on: 0042 (no configuration frame written outside the A3.6 safe state, since its status
   byte may hold a transmit enable; B6.1), 0060 (P-RX-2 from the unit's factory calibration, the
@@ -11,6 +11,12 @@
   Annex P Table P-1 P-RX-2 and "P-RX-2 route", T-B6-28.
 - Question for ON8ST: may `SET_CALIBRATION` refuse with status 48 a P-RX-2 in which any rate's
   byte 0 has bit 2 set, now that HIS 80 names bit 2 the FPGA's TX enable (yes = (a))?
+
+Applied (2026-12-20, at acceptance of (a)): Annex P Table P-1 P-RX-2 (bit 2 = 0 in every entry, a
+set with it does not decode, 48; a stored one not held at start, DDC0 reason 2), "P-RX-2 route"
+(a capture with bit 2 set not used), B6.1 (every frame from P-RX-2 with bit 2 clear, the firmware's
+check before each write, `INTERNAL_ERROR` if it finds it set), A3.5 "Entry" (that internal error
+named); A1.12 unchanged; new T-A1-112.
 
 ## Context
 
@@ -110,10 +116,12 @@ may be from the wrong state.
 
 ## Consequences
 
-None until ON8ST accepts an option; then its spec text and row are applied in one commit. Under
-every option no frame with bit 2 set reaches the bus outside a passed key sequence, as HIS 80
-requires; the options differ in where the rule is written and what a host sees. HIS 80's bit 0
-(RX enable) and the other bits of byte 0 stay data, and F4-Q2 stays open for them.
+- Applied as above ((a)). fw: the decode check of P-RX-2's byte 0 bit 2 (48 at the write, not held
+  at start) and the check before each frame write, `INTERNAL_ERROR` if it finds bit 2 set. ctl: its
+  P-RX-2 encoder refuses bit 2 before sending. tb: the reference model's decode check and
+  T-A1-112. No frame with bit 2 set reaches the bus outside a passed key sequence, as HIS 80
+  requires. Bit 0 (RX enable) and the other bits of byte 0 stay data, and F4-Q2 stays open for
+  them.
 
 ## Sources
 
