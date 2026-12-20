@@ -7,9 +7,12 @@
 //! (T-B6-28): they are never in this image. The firmware writes byte 0 and bytes 9-18 as given
 //! and does not interpret them (0060 point 2).
 //!
-//! Frame layout ([HIS] HIS 80, `5292ba8`): byte 0 status flags; three big-endian 32-bit NCO
-//! words at offsets 1, 5 and 19 (HIGH); bytes 9-18 other fields incl. per-rate calibration;
-//! byte 23 most likely the rate index (MEDIUM). Rate index 0-3 is 384/192/96/48 kS/s (MEDIUM).
+//! Frame layout ([HIS] HIS 80 at his/next 4333c01a, gate review 187): byte 0 status flags; three
+//! big-endian 32-bit NCO words at offsets 1, 5 and 19 (HIGH); bytes 9-18 other fields incl.
+//! per-rate calibration; byte 18 bits 7:6 most likely the rate index, 0-3 as 384/192/96/48 kS/s
+//! (PROBABLE); byte 23 not the rate index, its meaning not known (the earlier line that it was is
+//! withdrawn). P-RX-2 (Table P-1; 0060's correction, spec/draft 9b27f505) gives each rate's frame
+//! as captured: byte 23, byte 0 and bytes 9-18, the entry's rate told by its byte 18 bits 7:6.
 //!
 //! A frame is built only with a [`BusPermit`](crate::fpga_gate::BusPermit): P-RX-2 alone does
 //! not open the FPGA bus gate, whose timing parameters still come from a cleared HIS.
@@ -20,13 +23,23 @@ use crate::fpga_gate::BusPermit;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bad;
 
-/// The values for one offered DDC0 rate.
+/// The values for one offered DDC0 rate, as captured (Table P-1 P-RX-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RateFrame {
-    /// Byte 0 of the frame in receive.
+    /// Byte 0 of the frame in receive (bit 2 clear, 0146).
     pub byte0: u8,
-    /// Bytes 9-18 of the frame for this rate.
+    /// Bytes 9-18 of the frame for this rate; byte 18 bits 7:6 the rate index ([HIS] HIS 80).
     pub bytes_9_18: [u8; 10],
+    /// Byte 23 of the frame, its meaning not known ([HIS] HIS 80): written as captured. The field
+    /// P-RX-2's entries once named the rate index (0060's correction).
+    pub byte23: u8,
+}
+
+impl RateFrame {
+    /// The frame's rate index: byte 18 bits 7:6 ([HIS] HIS 80, PROBABLE).
+    pub const fn rate_index(&self) -> u8 {
+        self.bytes_9_18[9] >> 6
+    }
 }
 
 /// Flags byte of the P-RX-2 encoding (Table P-1).
@@ -52,10 +65,12 @@ pub struct RxCal {
 /// a value of the build, never of a calibration set, in no other build. Its source is the cleared
 /// HIS 80 and the emulator model's behaviour as cleared by gate review 36 (0134 H2 to H6), never
 /// the radio's:
-/// - H3: the model takes byte 23 bits 0-1 as the rate index, which `config_frame` writes;
-/// - H4: byte 0, bytes 9-18 and the tuning words are ignored by the model, so byte 0, bytes 9-18,
-///   the other receive word and the word at offset 19 are 0 (the build's frame: byte 23 per H3,
-///   all other bytes 0: P-RX-2's own bytes, spec 2660af7). The host's DDC0 tuning word (B3.8)
+/// - the rate index in byte 18 bits 7:6, as [HIS] HIS 80 at his/next 4333c01a gives it, and, for
+///   H3 (the model takes byte 23 bits 0-1 as the rate index), in byte 23 too, until the model
+///   follows HIS 80 (Annex P "Emulator DDC0 build"; 0134's correction, spec/draft 9b27f505);
+/// - H4: byte 0, bytes 9-18 and the tuning words are ignored by the model, so byte 0, bytes 9-17,
+///   byte 18's other bits, the other receive word and the word at offset 19 are 0 (P-RX-2's own
+///   bytes, spec 2660af7). The host's DDC0 tuning word (B3.8)
 ///   goes to the offset this simulated P-RX-2 names, offset 1: the build's choice; on the radio
 ///   P-RX-2 says which of offsets 1 and 5 is DDC0 ([HIS] HIS 80 F4-Q3; gate review 43 W1). It is
 ///   written again at each retune (T-B11-17 judges that path); the model records it and ignores
@@ -70,8 +85,16 @@ pub const EMULATOR_PRX2: RxCal = RxCal {
     ddc0_offset: 1,
     other_word: [0; 4],
     word_19: [0; 4],
-    rates: [None, Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] }), Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] }), Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] })],
+    rates: [None, Some(emulator_rate(1)), Some(emulator_rate(2)), Some(emulator_rate(3))],
 };
+
+/// One rate of [`EMULATOR_PRX2`]: the index in byte 18 bits 7:6 and in byte 23, all else 0.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+const fn emulator_rate(idx: u8) -> RateFrame {
+    let mut b = [0u8; 10];
+    b[9] = idx << 6;
+    RateFrame { byte0: 0, bytes_9_18: b, byte23: idx }
+}
 
 /// The rate of each rate index ([HIS] HIS 80), kS/s.
 pub const RATE_KSPS: [u16; 4] = [384, 192, 96, 48];
@@ -100,15 +123,17 @@ impl RxCal {
             return Err(Bad);
         }
         let mut rates = [None; 4];
+        // Each entry: byte 23, byte 0, bytes 9-18, as captured; its rate is byte 18 bits 7:6.
         for e in rest.as_chunks::<ENTRY>().0 {
-            let i = e[0] as usize;
-            // 0146 (a): byte 0 bit 2, the FPGA's TX enable ([HIS] HIS 80), MUST be 0.
-            if i >= 4 || rates[i].is_some() || e[1] & TX_ENABLE_BIT != 0 {
-                return Err(Bad);
-            }
             let mut b = [0u8; 10];
             b.copy_from_slice(&e[2..12]);
-            rates[i] = Some(RateFrame { byte0: e[1], bytes_9_18: b });
+            let r = RateFrame { byte23: e[0], byte0: e[1], bytes_9_18: b };
+            let i = r.rate_index() as usize;
+            // 0146 (a): byte 0 bit 2, the FPGA's TX enable ([HIS] HIS 80), MUST be 0.
+            if rates[i].is_some() || r.byte0 & TX_ENABLE_BIT != 0 {
+                return Err(Bad);
+            }
+            rates[i] = Some(r);
         }
         Ok(RxCal { flags: *flags, ddc0_offset: *off, other_word, word_19, rates })
     }
@@ -174,8 +199,10 @@ pub(crate) fn config_frame(_permit: &BusPermit, cal: &RxCal, ksps: u16, word: u3
     let other = if o == 1 { 5 } else { 1 };
     f[other..other + 4].copy_from_slice(&cal.other_word);
     f[19..23].copy_from_slice(&cal.word_19);
+    // Bytes 9-18 as captured, byte 18's bits 7:6 the rate index already; byte 23 as captured.
     f[9..19].copy_from_slice(&r.bytes_9_18);
-    f[23] = idx;
+    debug_assert!(r.rate_index() == idx, "an entry's byte 18 names its rate");
+    f[23] = r.byte23;
     Some(f)
 }
 
@@ -338,9 +365,11 @@ mod tests {
     }
 
     #[test]
-    fn the_emulator_prx2_frame_is_byte_23_and_the_hosts_word_and_never_transmits_0134() {
-        // 0134 H2 to H6: per offered rate, byte 23 the rate index (H3), the DDC0 word the host's,
-        // every other byte 0 (H4), samples I then Q (H5), byte 0 clear of any transmit bit (H6).
+    fn the_emulator_prx2_frame_carries_the_rate_in_byte_18_and_byte_23_the_hosts_word_and_never_transmits_0134() {
+        // 0134 H2 to H6 with 0134's correction (spec/draft 9b27f505): per offered rate, the rate
+        // index in byte 18 bits 7:6 ([HIS] HIS 80 at his/next 4333c01a) and in byte 23 for the
+        // model's H3, the DDC0 word the host's, every other byte 0 (H4), samples I then Q (H5),
+        // byte 0 clear of any transmit bit (H6).
         let p = BusPermit::for_test();
         let c = EMULATOR_PRX2;
         assert_eq!(c.rate_mask(), 0b0111, "192, 96, 48 kS/s; not 384 (P-NET-1)");
@@ -350,8 +379,10 @@ mod tests {
             let f = config_frame(&p, &c, ksps, word).unwrap();
             let mut want = [0u8; 24];
             want[1..5].copy_from_slice(&word.to_be_bytes());
+            want[18] = idx << 6;
             want[23] = idx;
             assert_eq!(f, want, "{ksps} kS/s");
+            assert_eq!(c.rates[idx as usize].unwrap().rate_index(), idx);
             // Through the one builder, with every byte-0 bit as a possible transmit enable: the
             // receive frame is taken and byte 0 holds none of them.
             let mut b = ConfigFrame::new();
@@ -361,11 +392,21 @@ mod tests {
         assert_eq!(config_frame(&p, &c, 384, word), None);
     }
 
+    /// An entry for rate `idx`: byte 23 = idx (any value is data), byte 0 `b0`, bytes 9-17 `fill`,
+    /// byte 18 `fill`'s low six bits with the index in bits 7:6.
     fn entry(idx: u8, b0: u8, fill: u8) -> [u8; 12] {
         let mut e = [fill; 12];
         e[0] = idx;
         e[1] = b0;
+        e[11] = (fill & 0x3F) | idx << 6;
         e
+    }
+
+    /// Bytes 9-18 as [`entry`] gives them.
+    fn bytes(idx: u8, fill: u8) -> [u8; 10] {
+        let mut b = [fill; 10];
+        b[9] = (fill & 0x3F) | idx << 6;
+        b
     }
 
     fn value(flags: u8, off: u8, entries: &[[u8; 12]]) -> std::vec::Vec<u8> {
@@ -382,8 +423,8 @@ mod tests {
         let c = RxCal::decode(&v).unwrap();
         assert_eq!((c.flags, c.ddc0_offset), (3, 5));
         assert_eq!((c.other_word, c.word_19), ([0xA1, 0xA2, 0xA3, 0xA4], [0xB1, 0xB2, 0xB3, 0xB4]));
-        assert_eq!(c.rates[3], Some(RateFrame { byte0: 0x40, bytes_9_18: [0x11; 10] }));
-        assert_eq!(c.rates[1], Some(RateFrame { byte0: 0x41, bytes_9_18: [0x22; 10] }));
+        assert_eq!(c.rates[3], Some(RateFrame { byte0: 0x40, bytes_9_18: bytes(3, 0x11), byte23: 3 }));
+        assert_eq!(c.rates[1], Some(RateFrame { byte0: 0x41, bytes_9_18: bytes(1, 0x22), byte23: 1 }));
         assert_eq!((c.rates[0], c.rates[2]), (None, None));
         // 48 (index 3) and 192 (index 1): ddc_rates bits 0 and 2.
         assert_eq!(c.rate_mask(), 0b0101);
@@ -403,7 +444,10 @@ mod tests {
         for off in [0u8, 2, 4, 6, 19] {
             assert_eq!(RxCal::decode(&value(0, off, &[e])), Err(Bad), "offset {off}");
         }
-        assert_eq!(RxCal::decode(&value(0, 1, &[entry(4, 0, 0)])), Err(Bad), "rate index 4");
+        // The rate is byte 18 bits 7:6: two entries naming one rate are refused, whatever byte 23.
+        let mut other = entry(3, 0, 0);
+        other[0] = 0x7E;
+        assert_eq!(RxCal::decode(&value(0, 1, &[e, other])), Err(Bad), "byte 18 names rate 3 twice");
         assert_eq!(RxCal::decode(&value(0, 1, &[e, e])), Err(Bad), "a rate twice");
         let mut v = value(0, 1, &[e]);
         v.pop();
@@ -411,6 +455,12 @@ mod tests {
         v.extend_from_slice(&[0, 0]);
         assert_eq!(RxCal::decode(&v), Err(Bad), "trailing bytes");
         assert!(RxCal::decode(&value(0, 1, &[entry(0, 0, 0), entry(1, 0, 0), entry(2, 0, 0), entry(3, 0, 0)])).is_ok());
+        // Byte 23 is data (0060's correction): any value decodes and goes into the frame.
+        let mut any = entry(1, 0, 0);
+        any[0] = 0xFF;
+        let c = RxCal::decode(&value(0, 1, &[any])).unwrap();
+        assert_eq!((c.rates[1].unwrap().byte23, c.rate_index(192)), (0xFF, Some(1)));
+        assert_eq!(config_frame(&BusPermit::for_test(), &c, 192, 0).unwrap()[23], 0xFF);
     }
 
     #[test]
@@ -432,7 +482,7 @@ mod tests {
         let p = BusPermit::for_test();
         // 0xA1: bit 0 set, bit 2 clear (an entry with bit 2 does not decode, 0146).
         let mut e = entry(2, 0xA1, 0);
-        e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 0x8A]); // byte 18: rate 2 in bits 7:6
         for off in [1u8, 5] {
             let c = RxCal::decode(&value(0, off, &[e])).unwrap();
             let f = config_frame(&p, &c, 96, 0x1234_5678).unwrap();
@@ -440,12 +490,12 @@ mod tests {
             assert_eq!(&f[off as usize..off as usize + 4], &[0x12, 0x34, 0x56, 0x78]);
             let other = if off == 1 { 5 } else { 1 };
             assert_eq!(&f[other..other + 4], &[0xA1, 0xA2, 0xA3, 0xA4], "the other receive word unchanged");
-            assert_eq!(&f[9..19], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+            assert_eq!(&f[9..19], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 0x8A], "bytes 9-18 as captured, byte 18 with the rate");
             assert_eq!(&f[19..23], &[0xB1, 0xB2, 0xB3, 0xB4], "the offset-19 word unchanged");
             // Unchanged whatever DDC0 is tuned to; the flags never touch a word.
             let g = config_frame(&p, &RxCal { flags: 3, ..c }, 96, 0).unwrap();
             assert_eq!((&g[other..other + 4], &g[19..23]), (&f[other..other + 4], &f[19..23]));
-            assert_eq!(f[23], 2);
+            assert_eq!(f[23], 2, "byte 23 as captured");
             assert_eq!(config_frame(&p, &c, 48, 0), None);
         }
     }
@@ -453,7 +503,7 @@ mod tests {
     fn cal_96() -> RxCal {
         // 0xA0: bit 2 clear (0146).
         let mut e = entry(2, 0xA0, 0);
-        e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 0x8A]); // byte 18: rate 2 in bits 7:6
         RxCal::decode(&value(0, 1, &[e])).unwrap()
     }
 
@@ -574,7 +624,7 @@ mod tests {
         // The same calibration with byte 0 carrying bit 0 (TX's bit).
         let bad = {
             let mut e = entry(2, 0xA1, 0);
-            e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+            e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 0x8A]); // byte 18: rate 2 in bits 7:6
             RxCal::decode(&value(0, 1, &[e])).unwrap()
         };
         assert_eq!(config_frame(&p, &bad, 96, 7).unwrap()[0] & 0x01, 0x01, "the bad frame sets TX's bit");

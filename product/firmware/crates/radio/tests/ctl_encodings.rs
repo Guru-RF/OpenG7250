@@ -40,7 +40,10 @@ const P_SEN_1_ONE: &str = "0101030fff000000000101312d0002faf08001312d0002faf0800
 const P_SEN_1_PER_BAND: &str = "00020f0fff01312d000a0112a88002faf0800103664002faf080000f424002faf08001142f2002faf0800104ece002faf080000f424002faf0800115b5c002faf0800106738002faf080000f424002faf08001173c6002faf0800107fa2002faf080000f424002faf0800118c30002faf080010980c002faf080000f424002faf080011a49a002faf080010b076002faf080000f424002faf080011bd04002faf080010c8e0002faf080000f424002faf080011d56e002faf080010e14a002faf080000f424002faf080011edd8002faf080010f9b4002faf080000f424002faf0800120642002faf080011121e002faf080000f424002faf080";
 /// P-RX-2 (1): flags 0, tuning word at offset 1, other word 0x03000000, word 19 = 7; frames for
 /// 48 kS/s (index 3) and 96 kS/s (index 2).
-const P_RX_2: &str = "000103000000000000070311a0a0a0a0a0a0a0a0a0a00211b0b0b0b0b0b0b0b0b0b0";
+/// 0060's correction (spec/draft 9b27f505): an entry's rate is its byte 18 bits 7:6, so the 48
+/// kS/s entry's byte 18 is 0xe0 (3); the 96 kS/s entry's 0xb0 already names 2. Byte 23 stays the
+/// entry's first byte, as captured (3 and 2 here).
+const P_RX_2: &str = "000103000000000000070311a0a0a0a0a0a0a0a0a0e00211b0b0b0b0b0b0b0b0b0b0";
 /// P-SEN-3 (4, kind unit): threshold 1 mW, t_blank 5 000 µs, CW gap 6 000 µs.
 const P_SEN_3: &str = "000000010000138800001770";
 /// P-PWR-5 (6.1): bias codes 40, 20, 10 of channels 2, 7, 8.
@@ -81,7 +84,7 @@ fn p_rx_2_as_ctl_encodes_it_decodes_to_its_words_and_frames() {
     assert_eq!(r.rate_mask(), 0b0011, "48 and 96 kS/s offered, 192 and 384 not");
     assert_eq!((r.rate_index(48), r.rate_index(96), r.rate_index(192)), (Some(3), Some(2), None));
     let f = r.rates[3].unwrap();
-    assert_eq!((f.byte0, f.bytes_9_18), (0x11, [0xa0; 10]));
+    assert_eq!((f.byte23, f.byte0, f.bytes_9_18), (3, 0x11, [0xa0, 0xa0, 0xa0, 0xa0, 0xa0, 0xa0, 0xa0, 0xa0, 0xa0, 0xe0]));
     assert_eq!(r.rates[2].unwrap().bytes_9_18, [0xb0; 10]);
 }
 

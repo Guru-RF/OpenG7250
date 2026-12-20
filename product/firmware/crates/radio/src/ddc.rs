@@ -2099,7 +2099,7 @@ mod tests {
     use g7250_safety::rx_frame::{RateFrame, RxCal, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED};
 
     fn cal(flags: u8) -> RxCal {
-        let r = Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] });
+        let r = Some(RateFrame { byte0: 0, bytes_9_18: [0; 10], byte23: 0 });
         RxCal { flags, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [r; 4] }
     }
 
@@ -2758,7 +2758,7 @@ mod tests {
         // Packer::fill applies RxCal's flags only; RxCal::sample must not depend on any other
         // field, or fill would differ from it.
         use g7250_safety::rx_frame::{RateFrame, RxCal, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED};
-        let r = Some(RateFrame { byte0: 0xA5, bytes_9_18: [7; 10] });
+        let r = Some(RateFrame { byte0: 0xA1, bytes_9_18: [7; 10], byte23: 0 });
         for flags in [0, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED, FLAG_IQ_SWAPPED | FLAG_SPECTRUM_INVERTED] {
             let plain = RxCal { flags, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [None; 4] };
             let other = RxCal { flags, ddc0_offset: 9, other_word: [1, 2, 3, 4], word_19: [5, 6, 7, 8], rates: [r, r, None, r] };

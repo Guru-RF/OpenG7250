@@ -29,8 +29,13 @@ impl RxBoard for Fake {
 }
 
 fn cal() -> RxCal {
-    let r = Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] });
-    RxCal { flags: 0, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [r; 4] }
+    // Each rate's byte 18 bits 7:6 name it, byte 23 as for the emulator's model (0060's correction).
+    let r = |idx: u8| {
+        let mut b = [0u8; 10];
+        b[9] = idx << 6;
+        Some(RateFrame { byte0: 0, bytes_9_18: b, byte23: idx })
+    };
+    RxCal { flags: 0, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [r(0), r(1), r(2), r(3)] }
 }
 
 /// `n` samples, sample k = (k, -k - 1) as two big-endian 24-bit values (a 0x04 read).

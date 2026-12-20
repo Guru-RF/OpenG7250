@@ -1184,7 +1184,8 @@ mod tests {
     #[test]
     fn p_rx_2_from_the_set() {
         let mut good = std::vec![0u8, 5, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
-        good.extend_from_slice(&[0; 10]);
+        // Bytes 9-18; byte 18 bits 7:6 = 3, 48 kS/s (0060's correction: the entry's first byte is byte 23).
+        good.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC0]);
         let s = set(&[("P-RF-2", &[1, 2]), ("P-RX-2", &good)]);
         let c = rx_cal_of_set(&s).unwrap();
         assert_eq!((c.ddc0_offset, c.rate_mask()), (5, 0b0001));
@@ -1204,7 +1205,8 @@ mod tests {
     #[test]
     fn candidate_sets() {
         let mut good = std::vec![0u8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
-        good.extend_from_slice(&[0; 10]);
+        // Bytes 9-18; byte 18 bits 7:6 = 3, 48 kS/s (0060's correction: the entry's first byte is byte 23).
+        good.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC0]);
         let c = with_source(CANDIDATE_SOURCE, &[("P-RX-2", &good)]);
         assert!(is_candidate(&c));
         assert_eq!(candidate(&c).map(|r| (r.ddc0_offset, r.rate_mask())), Some((1, 0b0001)));

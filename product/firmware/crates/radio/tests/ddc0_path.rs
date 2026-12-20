@@ -77,14 +77,19 @@ fn s24(b: &[u8]) -> i32 {
 
 impl Radio {
     fn new() -> Self {
-        let r = Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] });
+        // Each rate's byte 18 bits 7:6 name it, byte 23 as for the emulator's model (0060's correction).
+        let r = |idx: u8| {
+            let mut b = [0u8; 10];
+            b[9] = idx << 6;
+            Some(RateFrame { byte0: 0, bytes_9_18: b, byte23: idx })
+        };
         Radio {
             s: Session::new(),
             d: Ddc0::new(),
             fake: Fake { frames: vec![], per_drdy: 0, refuse: false, next: 0 },
             ring: Ring::new(),
             // 48, 96 and 192 kS/s have a frame (index 1-3); 384 does not (P-NET-1).
-            cal: RxCal { flags: 0, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [None, r, r, r] },
+            cal: RxCal { flags: 0, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [None, r(1), r(2), r(3)] },
             out: vec![],
             now: 0,
             armed: false,
