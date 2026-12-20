@@ -144,3 +144,70 @@ class Waiting(unittest.TestCase):
             with self.assertRaises(core.Skip) as e:
                 A.t_a3_81(c)
         self.assertIn("emu-keys", str(e.exception))
+
+
+class Run381(unittest.TestCase):
+    """Emu run a381 (2a89969e, 20 Dec): the keepalive paced by hw.observe stood still through time.wait, and the
+    whole-run net.log passed its 100000-entry cap under the DUC feed."""
+
+    def test_the_keepalive_calls_no_fixture(self):
+        import time
+        from unittest import mock
+        h = mock.MagicMock()
+        h.hp_kw = {"ptt": True}
+        with A.WallKeepalive(h, every=0.005) as ka:
+            time.sleep(0.06)
+        self.assertGreaterEqual(ka.sent, 5)
+        self.assertEqual(h.send.call_args.args[0], 1027)
+        self.assertFalse([c for c in h.mock_calls if "fixture" in str(c)])
+
+    def session(self, reads):
+        from unittest import mock
+        s = A.Session.__new__(A.Session)
+        s.ctx, s.h, s.ka, s.key_fails = ctx(), mock.MagicMock(), None, []
+        s.o = mock.MagicMock()
+        s.o.hp = {}
+        it = iter(reads)
+        return s, mock.patch.object(A, "read", lambda h, a: next(it)), mock.patch.object(A, "wait_ms", lambda c, ms: None)
+
+    def test_key_reads_again_once_and_keeps_the_fails(self):
+        s, r, w = self.session([None, 0x1, None, None, 0x20000])
+        with r, w:
+            self.assertTrue(s.key())
+            self.assertFalse(s.key())
+            self.assertFalse(s.key())
+        self.assertEqual(s.key_fails, [None, 0x20000])
+
+    def test_net_log_per_trial_and_its_last_packet(self):
+        from unittest import mock
+        s, r, w = self.session([])
+        calls = []
+        c = s.ctx
+        c.fixture = lambda op, **a: calls.append((op, a.get("action"))) or {"t_us": 7}
+        s.key = lambda: True
+        s.keepalives = lambda on: None
+        s.h.port = 50000
+        with mock.patch.object(A, "TRIALS", 3), w, mock.patch.object(A, "read", lambda h, a: 0x20000), \
+                mock.patch.object(A, "trial_last_hp", lambda c_, port, stop: (5, 1200)):
+            out = A.run_timeout(c, s, __import__("random").Random(1), 100)
+        self.assertEqual(sum(1 for op, act in calls if op == "net.log" and act == "start"), 3)
+        self.assertEqual([t["last_hp_us"] for t in out], [5, 5, 5])
+
+    def test_judge_takes_the_trials_own_last_packet(self):
+        events = send_frame(500_000, 0x80) + send_frame(1_000_000 + 505_000, 0x00)
+        c = ctx()
+        A.judge_timeout(c, events, [], 50000, [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=1_000_000)],
+                        500, 0)
+        self.assertTrue(c.checks[0]["ok"], c.checks[0])
+        c = ctx()
+        A.judge_timeout(c, events, [], 50000, [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=None)], 500, 0)
+        self.assertFalse(c.checks[0]["ok"], "a trial whose log has no packet is not measured")
+
+    def test_key_info(self):
+        s, r, w = self.session([])
+        s.key_fails = [None, 0x20000]
+        c = s.ctx
+        A.key_info(c, s, "[t]", [{}] * 100)
+        self.assertIn("98 of 100", c.checks[0]["detail"])
+        self.assertIn("0x20000", c.checks[0]["detail"])
+        self.assertEqual(s.key_fails, [])

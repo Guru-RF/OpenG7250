@@ -13,6 +13,7 @@ synthetic traces (unit/test_a3_81.py). GPL-3.0-or-later, (c) 2026 ON8ST.
 from __future__ import annotations
 
 import random
+import threading
 
 from .core import Ctx, Skip, test
 from .p2 import KEYED_TIMEOUT, TX_ARM_STATE, TX_STATE, Host
@@ -77,7 +78,8 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
     tag = f"[KEYED_TIMEOUT {kt_ms} ms]"
     ds = []
     for tr in trials:
-        last = last_hp_before(netlog, port, tr["stop_us"])
+        # the trial's own net.log (started before it, read after it: run_timeout), else the whole run's
+        last = tr["last_hp_us"] if "last_hp_us" in tr else last_hp_before(netlog, port, tr["stop_us"])
         rel = None if last is None else send_released_at(events, last)
         ds.append(None if rel is None else rel - guard_us - last)
     v = [d for d in ds if d is not None]
@@ -128,6 +130,40 @@ def judge_reduce(ctx, events, trials: list[dict], cap: int) -> None:
               bool(trials) and not bad, f"{len(bad)} of {len(trials)} not: {bad[:3]}")
 
 
+class WallKeepalive:
+    """The owner's High Priority keepalive (run = 1 with h.hp_kw) every KEEPALIVE_S of host time (a faster emulator:
+    of radio time, by Host.time_scale), from a thread that calls no fixture. t_0142.RadioKeepalive paces by hw.observe,
+    and on the emulator that call waits while a time.wait runs: the keepalive stood still through the key sequence's
+    waits and the image ended keys by the keyed timeout (emu run a381 on 2a89969e: 72 unkeys with reason 2, the keys
+    unconfirmed in 97 to 100 of 100 trials of (b) and (c)). The emulation runs at or below real time, so 20 ms of host
+    time is at most 20 ms of radio time."""
+
+    def __init__(self, h: Host, every: float = KEEPALIVE_S):
+        from .p2 import scale
+        self.h, self.every = h, every / max(1.0, scale())
+        self.stop_ev, self.sent = threading.Event(), 0
+        self.t = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        from .p2 import PORT_HP, high_priority
+        while not self.stop_ev.is_set():
+            try:
+                self.h.send(PORT_HP, high_priority(run=True, **getattr(self.h, "hp_kw", {})))
+                self.sent += 1
+            except OSError:
+                return
+            self.stop_ev.wait(self.every)
+
+    def __enter__(self):
+        self.t.start()
+        return self
+
+    def __exit__(self, *a):
+        self.stop_ev.set()
+        self.t.join(2)
+        return False
+
+
 class Session:
     """The owner keyed by PTT, SSB, drive 255, L 100 W, the DUC stream running (duc.feed, else iq_feed) and its High
     Priority packets every KEEPALIVE_S of radio time (t_0142.RadioKeepalive), which a trial of (a) stops."""
@@ -140,13 +176,12 @@ class Session:
         self.o.hp = dict(duc0_hz=F_TX, drive=255)
         self.o.setup(CLASS_SSB)
         self.o.write([(LIMIT_FWD_POWER, LIMITS_MW[0])])
-        self.ka = None
+        self.ka, self.key_fails = None, []
 
     def keepalives(self, on: bool):
-        from .t_0142 import RadioKeepalive
         if on and self.ka is None:
             self.h.hp_kw = dict(self.o.hp)
-            self.ka = RadioKeepalive(self.ctx, self.h, every=KEEPALIVE_S).__enter__()
+            self.ka = WallKeepalive(self.h).__enter__()
         elif not on and self.ka is not None:
             self.ka.__exit__(None, None, None)
             self.ka = None
@@ -157,12 +192,19 @@ class Session:
         self.h.keepalive(**self.o.hp)
 
     def key(self) -> bool:
-        """A new PTT edge, then TX_STATE bit 0 after the key sequence."""
+        """A new PTT edge, then TX_STATE bit 0 after the key sequence (read once more if the first read has no
+        answer). Each key that is not confirmed is kept with what was read (key_fails)."""
         self.ptt(False)
         wait_ms(self.ctx, REKEY_MS)
         self.ptt(True)
         wait_ms(self.ctx, SETTLE_MS)
-        return bool((read(self.h, TX_STATE) or 0) & 1)
+        ts = read(self.h, TX_STATE)
+        if ts is None:
+            ts = read(self.h, TX_STATE)
+        if ts is None or not ts & 1:
+            self.key_fails.append(ts)
+            return False
+        return True
 
 
 def sensors(ctx, **kv):
@@ -170,21 +212,42 @@ def sensors(ctx, **kv):
         ctx.fixture("sensor.set", name=k, value=v, while_keyed=True, follow_drive=False)
 
 
+def trial_last_hp(ctx, port: int, stop_us: int) -> tuple[int | None, int]:
+    """The trial's last High Priority packet from its own net.log (started just before the trial) and the entries
+    read. net.log keeps at most 100000 entries from its start, about a minute with the DUC feed's 1029 datagrams
+    (emu, 20 Dec: run a381 lost most trials so); one trial makes a few thousand."""
+    from .t_p2 import netlog_entries
+    nl = netlog_entries(ctx)
+    return last_hp_before(nl, port, stop_us), len(nl)
+
+
 def run_timeout(ctx, s: Session, rng, kt_ms: int) -> list[dict]:
     out = []
     s.o.write([(KEYED_TIMEOUT, kt_ms)])
     for _ in range(TRIALS):
         s.keepalives(True)
+        ctx.fixture("net.log", action="start")  # this trial's log only, far below the cap
         if not s.key():
-            out.append(dict(stop_us=radio_us(ctx), ts=None, arm=None))
+            out.append(dict(stop_us=radio_us(ctx), ts=None, arm=None, last_hp_us=None))
             continue
         wait_ms(ctx, rng.uniform(0, PHASE_MAX_MS))
         s.keepalives(False)  # the High Priority packets stop; the DUC I&Q goes on
         stop = radio_us(ctx)
         wait_ms(ctx, kt_ms + AFTER_MS)
-        out.append(dict(stop_us=stop, ts=read(s.h, TX_STATE), arm=read(s.h, TX_ARM_STATE)))
+        tr = dict(stop_us=stop, ts=read(s.h, TX_STATE), arm=read(s.h, TX_ARM_STATE))
+        tr["last_hp_us"], tr["netlog_n"] = trial_last_hp(ctx, s.h.port, stop)
+        out.append(tr)
     s.keepalives(True)
     return out
+
+
+def key_info(ctx, s: Session, case: str, trials: list[dict]) -> None:
+    """Information (not judged): keys confirmed, the reads of the ones that were not, the keepalives sent."""
+    fails = s.key_fails
+    ctx.check(f"information (not judged): keys confirmed {case}", True,
+              f"{len(trials) - len(fails)} of {len(trials)}; not confirmed, TX_STATE read: "
+              f"{[None if v is None else hex(v) for v in fails[:8]]}; keepalives sent {getattr(s.ka, 'sent', None)}")
+    s.key_fails = []
 
 
 def run_swr(ctx, s: Session, rng, rev_mw: int) -> list[dict]:
@@ -194,7 +257,7 @@ def run_swr(ctx, s: Session, rng, rev_mw: int) -> list[dict]:
         if not s.key():
             out.append(dict(inj_us=radio_us(ctx), ts=None, ls=None))
             continue
-        sensors(ctx, fwd_power_mw=FWD_MW)
+        sensors(ctx, fwd_power_mw=FWD_MW)  # each trial's own injections, at its own phase
         wait_ms(ctx, rng.uniform(0, PHASE_MAX_MS))
         sensors(ctx, rev_power_mw=rev_mw)
         inj = radio_us(ctx)  # after the call: at or after the sample (never stricter than the row)
@@ -226,9 +289,7 @@ def t_a3_81(ctx: Ctx):
     seed = random.randrange(1 << 30)
     rng = random.Random(seed)
     ctx.notes.append(f"T-A3-81: random phases from seed {seed}; {TRIALS} trials per case")
-    netlog = "net.log" in ctx.endpoint.get("fixtures", [])
-    if netlog:
-        ctx.fixture("net.log", action="start")
+    netlog = "net.log" in ctx.endpoint.get("fixtures", [])  # started before each trial of (a) (run_timeout)
     timeouts, unkeys, reduces, port = {}, [], [], None
     try:
         with Host(ctx.net) as h:
@@ -238,12 +299,15 @@ def t_a3_81(ctx: Ctx):
                 for kt in TIMEOUTS_MS:
                     if netlog:
                         timeouts[kt] = run_timeout(ctx, s, rng, kt)
+                        key_info(ctx, s, f"[KEYED_TIMEOUT {kt} ms]", timeouts[kt])
                 if not netlog:
                     ctx.part("(a) the keyed timeout's time from the last packet: needs net.log (the packet's arrival)")
                 s.o.write([(KEYED_TIMEOUT, 500)])
                 if holds_while_keyed(ctx):
                     unkeys = run_swr(ctx, s, rng, REV_OVER_S2_MW)
+                    key_info(ctx, s, "[(b) above S2]", unkeys)
                     reduces = run_swr(ctx, s, rng, REV_S1_S2_MW)
+                    key_info(ctx, s, "[(c) above S1, below S2]", reduces)
                 else:
                     ctx.part("(b) and (c): need a reading that holds while keyed whatever the drive (sensor.set "
                              "follow_drive false, emu/bench eaf2e287)")
@@ -255,11 +319,8 @@ def t_a3_81(ctx: Ctx):
             ctx.fixture("sensor.set", name=k, value=0)
     events = load(ctx.trace_file)
     guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
-    if timeouts:
-        from .t_p2 import netlog_entries
-        nl = netlog_entries(ctx)
-        for kt, trials in timeouts.items():
-            judge_timeout(ctx, events, nl, port, trials, kt, guard)
+    for kt, trials in timeouts.items():
+        judge_timeout(ctx, events, [], port, trials, kt, guard)
     if unkeys:
         judge_unkey(ctx, events, unkeys, guard)
     if reduces:
