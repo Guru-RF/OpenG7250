@@ -66,3 +66,11 @@ Nothing reaches the product side. The model only changes virtual time: the image
 - This is the emulator only.
 - The model now gives the conversion time the image's own settings imply, so emu's tick_limits timing is closer to the radio's.
 - The emulator stays a lower bound for the radio, as review 171's O1 said.
+
+## Addendum: N1 fix, emu/bench 535c02bd..ce32e88e
+
+- Range: one commit, no merges, docs only. It changes only re/emu/docs/ADC-model.md. 535c02bd is an ancestor of ce32e88e.
+- The added text: "With hse_ck, or a PLL fed by HSE, the conversion time rests on the clock model's parameter hseHz (25 MHz by default), not a board fact (the HSE of the board is not recorded, his/10; docs/CLOCKS-model.md)".
+- This is the clause N1 asked for, and it matches CLOCKS-model.md and D1.
+- The token scan hits only the added lines' ADC, HSE and MHz wording, which states the caveat itself.
+- Verdict: **N1 CLOSED.** Cleared emu/bench head ce32e88e.
