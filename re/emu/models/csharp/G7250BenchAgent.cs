@@ -1718,6 +1718,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             RcOnBoot();
             try { SrInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: AIRCR watch: {0}", e.Message); }
             try { ExtiDiagInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: EXTI10 mask watch: {0}", e.Message); }
+            try { WdtSnapInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: watchdog snapshot: {0}", e.Message); }
             // the RF-off word's read hook at every boot (2026-12-15, while_keyed: an RF-off word read ends RF on); before,
             // only with rf_off.fail armed
             try { RofHook(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: RF-off word hook: {0}", e.Message); }
@@ -1775,6 +1776,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         }
 
         private LimitTimer exPcTimer;
+        private int lrIndex = -2;          // the core's LR register index, looked up once (-2: not yet, -1: none)
 
         private void ExtiDiagLine(string body)
         {
@@ -1784,11 +1786,64 @@ namespace Antmicro.Renode.Peripherals.SPI
             catch(Exception) { }
         }
 
+        // a PC sample: since 2026-12-21 (the coordinator for fw-m4's keyed profile) also LR (hex, null if unreadable) and
+        // the running exception number (IPSR, xPSR bits 8:0; 0 = thread mode)
         private void ExtiDiagPc()
         {
             var cpu = Core();
             if(cpu == null) return;
-            ExtiDiagLine("\"ev\": \"pc\", \"pc\": \"0x" + ((ulong)cpu.PC).ToString("X8") + "\"");
+            string lr = "null", ipsr = "null";
+            if(lrIndex == -2) { try { lrIndex = RegIndex(cpu, "LR"); } catch(Exception) { lrIndex = -1; } }
+            try { if(lrIndex >= 0) lr = "\"0x" + CpuRegister(cpu, lrIndex).ToString("X8") + "\""; } catch(Exception) { }
+            try { ipsr = (Xpsr(cpu) & 0x1FF).ToString(CultureInfo.InvariantCulture); } catch(Exception) { }
+            ExtiDiagLine("\"ev\": \"pc\", \"pc\": \"0x" + ((ulong)cpu.PC).ToString("X8") + "\", \"lr\": " + lr + ", \"ipsr\": " + ipsr);
+        }
+
+        // G7250_WDT_SNAPSHOT=1 (2026-12-21, the coordinator for fw-m4's DDC0 hang: where the image sits when the watchdog
+        // fires, without a PC sample that changes the timing; diagnostics only, off by default, never in a counted run):
+        // at a watchdog expiry (the IWDG counter at 0, or the fixture reset.wdt), before the reset, the hardware trace gets
+        // {kind: "wdt_snapshot", pc, lr, sp, xpsr, ipsr, stack: the 64 words above SP (hex), stack_code: the code-like words
+        // among them (Thumb addresses in the main flash, bit 0 cleared, at most 16)}. Installed through the watchdog
+        // model's BeforeWatchdogReset hook at every boot; with the variable unset the hook stays unset.
+        private void WdtSnapInstall()
+        {
+            IPeripheral wd;
+            if(!machine.TryGetByName("sysbus.watchdog", out wd)) return;
+            var p = wd.GetType().GetProperty("BeforeWatchdogReset");
+            if(p == null) return;
+            bool on = Environment.GetEnvironmentVariable("G7250_WDT_SNAPSHOT") == "1";
+            p.SetValue(wd, on ? (Action)WdtSnapshot : null);
+        }
+
+        private void WdtSnapshot()
+        {
+            var cpu = Core();
+            if(cpu == null) return;
+            string Hex(string s) { ulong x; return ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out x) ? "\"0x" + x.ToString("X8") + "\"" : "null"; }
+            ulong pc = (ulong)cpu.PC;
+            string lr = RegJson(cpu, "LR"), sp = RegJson(cpu, "SP");
+            ulong xpsr = 0;
+            try { xpsr = Xpsr(cpu); } catch(Exception) { }
+            var stack = new List<string>();
+            var code = new List<string>();
+            ulong spv;
+            if(ulong.TryParse(sp, NumberStyles.Integer, CultureInfo.InvariantCulture, out spv))
+                for(ulong a = spv; a < spv + 256; a += 4)
+                {
+                    uint w = machine.SystemBus.ReadDoubleWord(a);
+                    stack.Add("\"0x" + w.ToString("X8") + "\"");
+                    if((w & 1) == 1 && w >= 0x08000000u && w < 0x08100000u && code.Count < 16) code.Add("\"0x" + (w & ~1u).ToString("X8") + "\"");
+                }
+            string ev = null;
+            lock(sync)
+            {
+                if(tracing)
+                    ev = Event(string.Format(CultureInfo.InvariantCulture,
+                        "\"kind\": \"wdt_snapshot\", \"pc\": \"0x{0:X8}\", \"lr\": {1}, \"sp\": {2}, \"xpsr\": \"0x{3:X8}\", \"ipsr\": {4}, " +
+                        "\"stack\": [{5}], \"stack_code\": [{6}]",
+                        pc, Hex(lr), Hex(sp), xpsr, xpsr & 0x1FF, string.Join(", ", stack), string.Join(", ", code)));
+                if(ev != null) Send("ev " + ev);
+            }
         }
 
         private void ExtiDiagWatch(ulong ad, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth wd, ulong v)

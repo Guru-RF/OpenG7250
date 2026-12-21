@@ -6,7 +6,9 @@ another socket. (2) The same with a window that ends at 1 ms: no send line. (3) 
 Fd (T-EMU-82, its own list: DRDY on EXTI10) with the variable, a PC sample every 1000 us and a write watch on the EXTI
 mask register: an exti10_mask line with v 1, each with the whole word (imr) and the bits changed (chg, 2026-12-20),
 PC samples in flash, the watch's write with bit 10.
-(4) Without the variable: no file. m1_smoke step [2zy] (Renode)."""
+(4) Without the variable: no file. (5) G7250_WDT_SNAPSHOT=1 (2026-12-21): T-EMU-10's reset.wdt leaves a wdt_snapshot
+record in the hardware trace; without it none. Since 2026-12-21 each PC sample has lr and ipsr. m1_smoke step [2zy]
+(Renode)."""
 import json
 import os
 import subprocess
@@ -29,11 +31,13 @@ def lines(p):
     return [json.loads(l) for l in open(p) if l.strip()]
 
 
-def run_net(td, name, diag, lst="runner-selfcheck.json", tid="T-EMU-01"):
+def run_net(td, name, diag, lst="runner-selfcheck.json", tid="T-EMU-01", extra=None):
     env = dict(os.environ)
     env.pop("G7250_CH394_SOCK_DIAG", None)
+    env.pop("G7250_WDT_SNAPSHOT", None)
     if diag:
         env["G7250_CH394_SOCK_DIAG"] = diag
+    env.update(extra or {})
     env.update({"G7250_LANE_PORT_BASE": "20250", "G7250_LOG_RING": "0x2401E700", "G7250_NO_FIXED_PORTS": "1",
                 "G7250_TESTBENCH": os.path.join(E, "tests", "fakebench")})
     d = json.load(open(os.path.join(E, "tests", "fakebench", lst)))
@@ -45,6 +49,7 @@ def run_net(td, name, diag, lst="runner-selfcheck.json", tid="T-EMU-01"):
                        cwd=E, env=env, capture_output=True, text=True, timeout=900)
     res = os.path.join(E, ".private", "product-runs", rid, "result.json")
     st = json.load(open(res))["results"][0]["status"] if os.path.exists(res) else "no result (%s)" % r.stdout[-200:]
+    run_net.folder = os.path.join(E, ".private", "product-runs", rid)
     return st
 
 
@@ -97,7 +102,31 @@ with tempfile.TemporaryDirectory() as td:
     P = [x for x in A if x.get("ev") == "pc"]
     check("PC samples every 1000 us of emulated time, in the image's flash", len(P) > 10 and all(0x08000000 <= int(x["pc"], 16) < 0x08100000 for x in P),
           (len(P), P[:2]))
+    # since 2026-12-21: each sample also has LR (hex) and IPSR (the exception number, 0 = thread mode)
+    check("each PC sample carries lr (hex) and ipsr (an integer, 0 to 511)",
+          bool(P) and all(isinstance(x.get("lr"), str) and int(x["lr"], 16) >= 0 and isinstance(x.get("ipsr"), int)
+                          and 0 <= x["ipsr"] < 512 for x in P), P[:2])
     WW = [x for x in A if x.get("ev") == "watch_write"]
     check("the write watch on the EXTI mask register: the image's write with bit 10 set, with its PC", any(int(x["v"]) & 0x400 for x in WW), WW[:2])
+    # (5) G7250_WDT_SNAPSHOT=1 (2026-12-21): T-EMU-10 (the fixture reset.wdt with the hardware trace) gets a wdt_snapshot
+    # record before its watchdog reset: pc in the image's flash, sp in RAM, xpsr and ipsr, 64 stack words, the code-like
+    # ones in stack_code; without the variable, none
+    import glob
+
+    def snaps(folder):
+        out = []
+        for f in glob.glob(os.path.join(folder, "*", "trace-*.jsonl")):
+            out += [x for x in (json.loads(l) for l in open(f) if l.strip()) if x.get("kind") == "wdt_snapshot"]
+        return out
+    st = run_net(td, "wdton", "", "runner-selfcheck.json", "T-EMU-10", {"G7250_WDT_SNAPSHOT": "1"})
+    S = snaps(run_net.folder)
+    check("T-EMU-10 with G7250_WDT_SNAPSHOT=1: pass", st == "pass", st)
+    ok_s = bool(S) and all(0x08000000 <= int(x["pc"], 16) < 0x08100000 and x["sp"] and 0x20000000 <= int(x["sp"], 16) < 0x38100000
+                           and int(x["xpsr"], 16) & 0x1FF == x["ipsr"] and len(x["stack"]) == 64
+                           and all(0x08000000 <= int(c, 16) < 0x08100000 and int(c, 16) % 2 == 0 for c in x["stack_code"]) for x in S)
+    check("a wdt_snapshot at the watchdog reset: pc in flash, sp in RAM, ipsr = xpsr bits 8:0, 64 stack words, stack_code in flash",
+          ok_s, S[:1])
+    st = run_net(td, "wdtoff", "", "runner-selfcheck.json", "T-EMU-10")
+    check("T-EMU-10 without the variable: pass, no wdt_snapshot", st == "pass" and not snaps(run_net.folder), st)
 print("sock_diag_check: %s" % ("ALL PASS" if not bad else "FAIL: " + "; ".join(bad)))
 sys.exit(1 if bad else 0)

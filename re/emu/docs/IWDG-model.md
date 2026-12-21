@@ -46,3 +46,8 @@ timeout after the refreshes stop, after the reset exactly IWDG1RSTF | PINRSTF,
 RAM kept, flags cleared again. 7 of 7 pass. Runner self-check T-EMU-10:
 `reset.wdt`, the image boots again, the trace carries `reset` with cause
 `wdt`. The stock Main refreshes this watchdog in its superloop (test A).
+
+Diagnostic `G7250_WDT_SNAPSHOT=1` (2026-12-21, off by default, never in a counted run): `BeforeWatchdogReset`,
+an Action the bench agent sets, runs at a watchdog expiry (counter at 0 or `reset.wdt`) before the reset is
+requested; the agent writes a `wdt_snapshot` trace record (PC, LR, SP, xPSR, IPSR, 64 stack words). Unset, nothing
+changes (docs/PRODUCT-RUNNER.md).

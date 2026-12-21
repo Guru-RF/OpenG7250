@@ -114,9 +114,18 @@ namespace Antmicro.Renode.Peripherals.Timers
             return (bool)ft.GetType().GetProperty("StoppedByCut").GetValue(ft);
         }
 
+        // G7250_WDT_SNAPSHOT's hook (2026-12-21, the coordinator for fw-m4's DDC0 hang; diagnostics only, off by default):
+        // the bench agent sets it when the variable is 1 and takes the core's state here, at a watchdog expiry (the IWDG
+        // counter at 0, or the fixture reset.wdt), before the reset is requested. Unset: nothing changes.
+        public Action BeforeWatchdogReset { get; set; }
+
         private void Expire(string cause)
         {
             if(SupplyOff()) return;                // a cut: the watchdog has no supply either
+            if(cause == "wdt" && BeforeWatchdogReset != null)
+            {
+                try { BeforeWatchdogReset(); } catch(Exception e) { this.Log(LogLevel.Warning, "IWDG: snapshot hook: {0}", e.Message); }
+            }
             lock(sync) pendingCause = cause;
             this.Log(LogLevel.Warning, "IWDG: MCU reset ({0})", cause);
             machine.RequestReset();

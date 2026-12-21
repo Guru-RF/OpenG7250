@@ -394,9 +394,17 @@ or `power.cut` starts a new emulator):
   that change (`ir_read`), each SEND the chip takes (`send`: TX_RD, TX_WR, length); from the bench agent, every image
   write to the EXTI CPU mask register 1 (`exti10_mask`: bit 10 as `v`, `changed` for bit 10, and since 2026-12-20
   the whole word as `imr` and the bits the write changed against the word written before as `chg`, both hex, all
-  bits at the first write; for fw-m4, bit 13 beside bit 10), a PC sample every `pc_us` (`pc`), and every
+  bits at the first write; for fw-m4, bit 13 beside bit 10), a PC sample every `pc_us` (`pc`; since 2026-12-21
+  also `lr`, hex, and `ipsr`, the running exception number, 0 in thread mode), and every
   image write into the watched range (`watch_write`: address, width, value, PC). tests/baseline/sock_diag_check.py
-  (m1_smoke [2zy]).
+  (m1_smoke [2zy]). A PC sample is a synchronisation point of the emulation: a dense one (every 5 us) changes the
+  image's timing enough to keep a timing-dependent fault away (T-B6-09's hang, 2026-12-21).
+- `G7250_WDT_SNAPSHOT=1` (2026-12-21, the coordinator for fw-m4's DDC0 hang; diagnostics only, off by default, never
+  in a counted run): at a watchdog expiry (the IWDG counter at 0, or the fixture `reset.wdt`), before the reset, the
+  hardware trace gets `{kind: "wdt_snapshot", pc, lr, sp, xpsr, ipsr, stack: the 64 words above SP, stack_code: the
+  code-like words among them (Thumb addresses in the main flash, bit 0 cleared, at most 16)}`. It adds nothing to the
+  run before the expiry, so it does not change the image's timing. The bench agent installs it through the watchdog
+  model's `BeforeWatchdogReset` hook at every boot. tests/baseline/sock_diag_check.py case (5) (m1_smoke [2zy]).
 - A row whose setup fails (2026-12-14, after the 5a33f2a7 count: a refused BUILD.txt line) frees what the setup
   opened at once (the bridge's ports, the fixture server, the agent, an emulator if one started) and is an error
   naming the cause (`runner: ...`); before, the row's bridge stayed bound and every later row of the lane waited
