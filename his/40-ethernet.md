@@ -43,6 +43,20 @@ not hardware evidence.
   (W5500 VERSIONR reads 0x04; do not rely on it). The documented software reset
   is MODE bit 7 (0x0000, §7.1.1); writing 0x0039 has no documented effect.
   The CH394 adds CHIP_CONFIG at 0x003E (IPv4/IPv6 select).
+- **Multi-register frames:** one frame reads or writes N consecutive bytes,
+  the offset advancing by 1 after each byte (CH394DS1 V1.2, §5.2.1, p5); the
+  control byte holds only the block select, R/W and reserved bits, no length
+  or mode field (table 5-1, pp5-6) (VERIFIED, datasheet). For a register read,
+  table 10-4 (p35) asks at least 100 ns from the offset to the first data byte
+  (tSC) and at least 100 ns between data bytes (tSR); after a register access
+  the host waits tRI = 0.3·N − 0.3 us in IPv4 mode, N the number of data
+  bytes, and accesses no other register within it (table 10-4 and its note 2)
+  (VERIFIED, datasheet). CH394DS1 calls no register clear-on-read, but does not
+  state that reads have no side effect, nor what a read of a reserved socket
+  offset (0x14, 0x17–0x1D; table 6-2, p8) returns or does. So a single read
+  from Sn_INT (0x02) through Sn_TX_WR1 (0x25) fits the frame format, but that
+  it has no side effect, the reserved offsets included, is **not known**
+  (`90-needs-hardware.md`).
 - **PHY status:** the PHY configuration register PHY_CFG is at 0x002E, and its
   bit layout is the W5500's: bit 7 reset, bit 6 mode source, bits 5–3 mode,
   bit 2 duplex, bit 1 speed, bit 0 link (CH394DS1 V1.2, §7.1.15, table 7-6,
