@@ -75,6 +75,11 @@ pub struct Stats {
     /// `hp_gap_beside_us`; B2.3 "Beside a DUC stream": under 10 ms; 4358a9a0, 0143;
     /// session::GapMeter::duc_max_us).
     pub hp_gap_duc_max_us: u64,
+    /// The CH394's polls that took g7250_ch394::LONG_POLL_READS (50) reads or more since start,
+    /// `Stuck` included (the driver's `long_polls`): a chip-side stall, told apart from CPU load
+    /// (keyed 48's P3, openg7250's go). On the load line's end only, not in `GET_STATS` (no room,
+    /// [`STATS_ROOM_FREE`]).
+    pub chip_long_polls: u64,
     /// Datagrams not sent because the previous send on their socket was still in its ARP
     /// (dropped, not queued; 0054).
     pub net_send_dropped: u64,
@@ -278,7 +283,9 @@ impl core::fmt::Display for LoadReport<'_> {
             write!(f, " {}={}", core::str::from_utf8(n).unwrap_or("?"), v)?;
         }
         // The two 1027 gaps, each against its bound (2 ms; 10 ms beside a DUC stream).
-        write!(f, " hp_gap_max_us={} hp_gap_beside_us={}", s.hp_gap_max_us, s.hp_gap_duc_max_us)
+        write!(f, " hp_gap_max_us={} hp_gap_beside_us={}", s.hp_gap_max_us, s.hp_gap_duc_max_us)?;
+        // The CH394's long polls since start (P3; a count, not a rate).
+        write!(f, " chip_long_polls={}", s.chip_long_polls)
     }
 }
 
@@ -951,6 +958,7 @@ impl<W: logring::Words> Server<W> {
                     idle_pass_max_us: 0,
                     hp_gap_max_us: 0,
                     hp_gap_duc_max_us: 0,
+                    chip_long_polls: 0,
                     net_send_dropped: 0,
                     ll_unprobed: 0,
                     tx_check_first_us: 0,

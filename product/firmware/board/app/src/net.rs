@@ -2267,6 +2267,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // IDENTIFY tag 24: only while the address in use is that unprobed link-local one.
                 mgmt.identify.ll_unprobed = cfg.ip[..2] == [169, 254] && LL_UNPROBED_NOW.load(core::sync::atomic::Ordering::Relaxed);
                 server.stats.net_send_dropped = chip.dropped_busy.iter().map(|&n| n as u64).sum();
+                server.stats.chip_long_polls = chip.long_polls as u64;
                 // A clamped hang delay or keyer speed is logged (A1.7) with the text of Table B10-1
                 // and B10.5a item 1, once per rise of its counter (not once per packet).
                 if p2.key.cw_hang_clamped > server.stats.cw_hang_clamped {

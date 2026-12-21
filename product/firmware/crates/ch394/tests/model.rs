@@ -38,6 +38,9 @@ struct Chip {
     send_while_sending: [u32; 8],
     /// The chip never takes a command: Sn_CR keeps it.
     cr_stuck: bool,
+    /// The chip holds each command for this many reads of Sn_CR, then takes it.
+    cr_hold: u32,
+    cr_hold_left: [u32; 8],
     /// Sn_RX_RSR rises by one after every read of it: two reads never agree.
     rsr_moving: bool,
     /// SPI transactions so far.
@@ -57,7 +60,7 @@ type Frame = ([u8; 3], Vec<(bool, Vec<u8>, usize)>);
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, rsr_moving: false, transactions: 0, fail_txwr_once: false, end_after_ir_reads: 0, fail_cr_read_once: false, frames: vec![] };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false, dipr_writes: [0; 8], dport_writes: [0; 8], fsr_reads: [0; 8], fail_dport_once: false, under_way: [false; 8], send_while_sending: [0; 8], cr_stuck: false, cr_hold: 0, cr_hold_left: [0; 8], rsr_moving: false, transactions: 0, fail_txwr_once: false, end_after_ir_reads: 0, fail_cr_read_once: false, frames: vec![] };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -119,7 +122,8 @@ impl Chip {
             }
             _ => {}
         }
-        self.sreg[n][0x01] = if self.cr_stuck { cmd } else { 0 };
+        self.cr_hold_left[n] = self.cr_hold;
+        self.sreg[n][0x01] = if self.cr_stuck || self.cr_hold > 0 { cmd } else { 0 };
     }
 }
 
@@ -224,6 +228,15 @@ impl SpiDevice for Dev {
                     }
                 }
                 _ => panic!("unexpected operation"),
+            }
+        }
+        if !write && block % 4 == 1 && addr == 0x01 {
+            let n = (block / 4) as usize;
+            if c.cr_hold_left[n] > 0 {
+                c.cr_hold_left[n] -= 1;
+                if c.cr_hold_left[n] == 0 && !c.cr_stuck {
+                    c.sreg[n][0x01] = 0;
+                }
             }
         }
         if c.rsr_moving && !write && block % 4 == 1 && addr == 0x26 {
@@ -752,6 +765,56 @@ fn polling_loops_end_in_stuck_after_exactly_poll_limit_reads_the_net_task_bound(
     c.poll_limit = 200;
     assert!(matches!(c.udp_recv(2, &mut [0u8; 64]), Err(Error::Stuck)));
     assert_eq!(c.release().0.transactions - t0, 1 + 200, "a first read, then 200 more that never agree");
+}
+
+/// keyed 48's P3 (openg7250's go): a poll of LONG_POLL_READS reads or more counts in long_polls,
+/// a shorter one does not, and a Stuck poll counts; a counter read stable at once does not.
+#[test]
+fn a_poll_of_50_reads_or_more_counts_in_long_polls_a_shorter_one_does_not() {
+    assert_eq!(LONG_POLL_READS, 50);
+    let mut c = chip();
+    c.udp_open(2, 1026).unwrap();
+    assert_eq!(c.long_polls, 0, "commands taken at once");
+    let mut d = c.release().0;
+    // Held for 48 reads: taken at the 49th, not long.
+    d.cr_hold = LONG_POLL_READS - 2;
+    let mut c = Ch394::new(Dev(d));
+    c.poll_limit = 200;
+    c.udp_close(2).unwrap();
+    assert_eq!(c.long_polls, 0, "49 reads");
+    // Held for 49: taken at the 50th, long.
+    let mut d = c.release().0;
+    d.cr_hold = LONG_POLL_READS - 1;
+    let t0 = d.transactions;
+    let mut c = Ch394::new(Dev(d));
+    c.poll_limit = 200;
+    c.udp_close(2).unwrap();
+    assert_eq!(c.long_polls, 1, "50 reads");
+    let mut d = c.release().0;
+    assert_eq!(d.transactions - t0, 1 + LONG_POLL_READS + 1, "the CLOSE write, 50 reads of Sn_CR, the IR clear");
+    // Never taken: Stuck after poll_limit reads, counted.
+    d.cr_hold = 0;
+    d.cr_stuck = true;
+    let mut c = Ch394::new(Dev(d));
+    c.poll_limit = 200;
+    assert_eq!(c.udp_close(2), Err(Error::Stuck));
+    assert_eq!(c.long_polls, 1, "a new driver starts at 0; this Stuck counts once");
+    // A 16-bit counter that never holds still: Stuck, counted.
+    let mut d = c.release().0;
+    d.cr_stuck = false;
+    d.rsr_moving = true;
+    let mut c = Ch394::new(Dev(d));
+    c.poll_limit = 200;
+    assert!(matches!(c.udp_recv(2, &mut [0u8; 64]), Err(Error::Stuck)));
+    assert_eq!(c.long_polls, 1);
+    // Read stable at once (the counter the moving model left behind): two reads, and the RECV
+    // taken at once, not long.
+    let mut d = c.release().0;
+    d.rsr_moving = false;
+    let mut c = Ch394::new(Dev(d));
+    c.poll_limit = 200;
+    assert!(c.udp_recv(2, &mut [0u8; 64]).is_ok());
+    assert_eq!(c.long_polls, 0);
 }
 
 #[test]

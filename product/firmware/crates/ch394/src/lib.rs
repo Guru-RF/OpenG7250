@@ -280,6 +280,10 @@ impl<S: DeferredRead> Drop for RecvPending<'_, S> {
     }
 }
 
+/// A poll this long counts in [`Ch394::long_polls`]: 50 reads, about 0.5 ms at about 10 us a read
+/// (16 MHz SPI), a quarter of the net task's bound (g7250_radio::ddc::CHIP_POLL_LIMIT, 200).
+pub const LONG_POLL_READS: u32 = 50;
+
 pub struct Ch394<S> {
     spi: S,
     /// A datagram whose data is still going into socket `.0`'s transmit buffer
@@ -298,6 +302,10 @@ pub struct Ch394<S> {
     pub send_wait_polls: u32,
     /// Datagrams not sent because the previous send on their socket had not ended.
     pub dropped_busy: [u32; SOCKETS as usize],
+    /// Polls bounded by `poll_limit` (a command taken, a 16-bit counter read stable) that took
+    /// [`LONG_POLL_READS`] reads or more, `Stuck` included: a chip-side stall, told apart from
+    /// CPU load in a run's load line (keyed 48's P3, openg7250's go). A diagnostic only.
+    pub long_polls: u32,
     /// Datagrams handed to the chip and lost ([HIS] HIS 40, `8de5214c`): a SEND ended by
     /// TIMEOUT, or one still under way at a software reset.
     pub lost: [u32; SOCKETS as usize],
@@ -329,7 +337,7 @@ pub struct Ch394<S> {
 
 impl<S: DeferredWrite> Ch394<S> {
     pub fn new(spi: S) -> Self {
-        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize], failed_deferred: [0; SOCKETS as usize], timeouts: [0; SOCKETS as usize], dest: [None; SOCKETS as usize] }
+        Self { spi, deferred: None, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], long_polls: 0, lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize], failed_deferred: [0; SOCKETS as usize], timeouts: [0; SOCKETS as usize], dest: [None; SOCKETS as usize] }
     }
 
     /// The software reset, MODE bit 7 ([HIS] HIS 40: CH394DS1 V1.2 §7.1.1), for a chip that does
@@ -471,13 +479,15 @@ impl<S: DeferredWrite> Ch394<S> {
     /// Sn_TX_FSR and Sn_RX_RSR notes).
     pub fn read_u16_stable(&mut self, block: u8, addr: u16) -> Result<u16, Error<S::Error>> {
         let mut prev = self.read_u16(block, addr)?;
-        for _ in 0..self.poll_limit {
+        for i in 0..self.poll_limit {
             let v = self.read_u16(block, addr)?;
             if v == prev {
+                self.note_poll(i + 2);
                 return Ok(v);
             }
             prev = v;
         }
+        self.note_poll(self.poll_limit.saturating_add(1));
         Err(Error::Stuck)
     }
 
@@ -565,12 +575,22 @@ impl<S: DeferredWrite> Ch394<S> {
     /// `poll_limit` reads.
     fn command_taken(&mut self, n: u8) -> Result<(), Error<S::Error>> {
         // The command register reads 0 when the command has been taken (W5500 section 4.2).
-        for _ in 0..self.poll_limit {
+        for i in 0..self.poll_limit {
             if self.read_u8(bsb::sock_reg(n), sock::CR)? == 0 {
+                self.note_poll(i + 1);
                 return Ok(());
             }
         }
+        self.note_poll(self.poll_limit);
         Err(Error::Stuck)
+    }
+
+    /// A poll bounded by `poll_limit` ended after `reads` reads: counted in `long_polls` from
+    /// [`LONG_POLL_READS`] on.
+    fn note_poll(&mut self, reads: u32) {
+        if reads >= LONG_POLL_READS {
+            self.long_polls = self.long_polls.wrapping_add(1);
+        }
     }
 
     /// Open socket `n` as UDP on local `port`. Broadcast reception stays enabled (needed for

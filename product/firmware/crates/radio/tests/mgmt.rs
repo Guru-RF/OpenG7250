@@ -1756,16 +1756,20 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.pass_per_s = [u64::MAX; g7250_radio::mgmt::PASSES];
     s.stats.hp_gap_max_us = u64::MAX;
     s.stats.hp_gap_duc_max_us = u64::MAX;
+    s.stats.chip_long_polls = u64::MAX;
     // Under 1300 bytes of the console's 2048-byte ring (step_ticksnd_us and step_mghandle_us,
     // emu's T-B10-55 run on 1c2f46b2, took it past 1024; step_slot_us and step_catchup_us, emu's
     // prove55 53 ms busy pass, to 1116; the two 1027 gaps, openg7250's (A), to about 1190;
     // step_tickkey_us and step_ticklim_us, the tick's parts, to about 1263; step_ducproc_us and
     // step_stkeyed_us to about 1337, under 1400 of the 2048-byte ring, with every figure at
     // u64::MAX; wake_exti_ps and busy_exti_us_ps, openg7250's P0, to about 1412; duc_lock_us_ps and
-    // duc_lock_max_us, the DUC push's time with interrupts off, to about 1485, under 1500).
+    // duc_lock_max_us, the DUC push's time with interrupts off, to about 1485, under 1500;
+    // chip_long_polls, keyed 48's P3, to about 1522: the bound raised to 1600 (gate's O1 on
+    // f7a89436's set: the next load-line field raises it and says so), still well inside the ring).
     let line = format!("net: {}", LoadReport(&s.stats));
-    assert!(line.len() < 1500, "{}", line.len());
-    assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615"));
+    assert!(line.len() < 1600, "{}", line.len());
+    assert!(line.len() > 1500, "the bound follows the line: {}", line.len());
+    assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615 chip_long_polls=18446744073709551615"));
     assert!(line.contains(" step_slot_us=18446744073709551615 step_catchup_us=18446744073709551615 "));
 }
 
