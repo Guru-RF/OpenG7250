@@ -1217,9 +1217,10 @@ def hold_b5(cw, b5: int, secs: float):
     import time as _t
     from .p2 import PORT_HP, high_priority
     from .t_atu import F_TX
+    from .t_cw import CW_DRIVE
     end = _t.monotonic() + secs
     while _t.monotonic() < end:
-        cw.h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=b5))
+        cw.h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=b5))
         _t.sleep(0.02)
 
 

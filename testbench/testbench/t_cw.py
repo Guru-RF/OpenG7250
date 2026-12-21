@@ -31,6 +31,8 @@ from .p2 import (ARM_MAGIC, PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX
 CWX, DOT, DASH = 0x01, 0x02, 0x04  # High Priority byte 5
 REVERSE, IAMBIC, MODE_B, STRICT, BREAK_IN = 0x04, 0x08, 0x20, 0x40, 0x80  # DUC-specific byte 5
 F_TX = 14.05e6  # inside Table A3-0
+CW_DRIVE = 255  # High Priority byte 345: the drive in force is min(this, the P-PWR-1 cap, L, REDUCE caps); 0 keys
+# with no RF, so key.log's rf list stays empty (fw-m4 from the code, 21 Dec)
 KEEPALIVE_MS = 20
 # A hang delay that holds a test's elements in one continuous transmission (A3.4d): with 0 every element is a
 # transmission of its own, each with the key sequence of A3.9a item 4, and the keyer's spacing is not what is judged.
@@ -87,7 +89,7 @@ def hp_train(sched: list[tuple[int, int]], end_ms: int, every_ms: int = KEEPALIV
         while i < len(sched) and sched[i][0] <= t:
             bits = sched[i][1]
             i += 1
-        out.append((t * 1000, high_priority(run=True, duc0_hz=F_TX, cwx=(CWX | bits) if bits else 0)))
+        out.append((t * 1000, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=(CWX | bits) if bits else 0)))
     return out
 
 
@@ -146,8 +148,13 @@ def cw_read(ctx, stop: bool = True) -> list[dict]:
 
 
 class Log:
-    def __init__(self, rep: dict):
+    def __init__(self, rep: dict, guard_us: int = 0):
+        """guard_us: what key.log's key 0 lies after the element's end on this build (t_reset_rf.rf_off_guard_us: on a
+        guard-time build key 0 is RF gone, t_rf_off after RF off). An element's end is its key-off (B10.5a item 6;
+        spec, 20 Dec): cw.log's end mark where cw.log is offered (emu, 21 Dec: stored at the RF off), else key.log's
+        key 0 less guard_us."""
         self.key = [(e["t_us"], e["on"]) for e in rep["key"]]
+        self.guard_us = guard_us
         # v1.5 entries may carry the other RF signals at the key change: "tr" (the four T/R
         # levels) and "bias_nonzero". At a key-on both must already be in the transmit state
         # (A3.9a: relays switch before RF); at a key-off they are not judged, since the relays
@@ -166,7 +173,7 @@ class Log:
                 if v and on is None:
                     on = t
                 elif not v and on is not None:
-                    self.marks.append((on, t))
+                    self.marks.append((on, t - guard_us))  # key 0 less the guard: the element's key-off
                     on = None
             self.open = on  # keyed at the end of the log
         # paddle edges as the radio received them: (t_us, dot, dash), the CWX bit included
@@ -188,6 +195,23 @@ class Log:
             return None
         t = [e["t_us"] for e in self.rf if e["t_us"] >= after and (e["kind"] in ("relay", "relay_word", "tr") or e["value"] == 1)]
         return min(t) if t else None
+
+    def key_off(self, after: float) -> float | None:
+        """key.log's first key 0 at or after `after`, as logged (RF gone on a guard-time build)."""
+        t = [k for k, v in self.key if not v and k >= after]
+        return min(t) if t else None
+
+    def end_note(self, t0: float) -> str:
+        """The first element's end from t0 by each source: the judged one and the other beside it."""
+        out = []
+        if self.from_cw and self.marks:
+            out.append(f"cw.log end mark {(self.marks[0][1] - t0) / 1000:.2f} ms")
+        k = self.key_off(t0)
+        if k is not None:
+            out.append(f"key.log key off {(k - t0) / 1000:.2f} ms" + (
+                f" (less t_rf_off {self.guard_us / 1000:g} ms: {(k - self.guard_us - t0) / 1000:.2f} ms)"
+                if self.guard_us else ""))
+        return ", ".join(out) or "no end in cw.log or key.log"
 
     def mark_lens(self):
         return [b - a for a, b in self.marks]
@@ -250,7 +274,7 @@ class Cw:
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))
         h.send(PORT_DUC, duc_specific(cw=opts | BREAK_IN, speed=speed, weight=weight, hang=HANG_MS))
-        h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
+        h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE))
         h.running = True
         pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
         tok = need_token(ctx, h, pairs)
@@ -263,7 +287,7 @@ class Cw:
     def idle(self, s: float):
         e = Elapsed(s)  # host and radio time (the host-clock audit, 2 Dec)
         while e.more():
-            self.h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
+            self.h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE))
             time.sleep(min(KEEPALIVE_MS / 1000, e.left()))
 
     prime = False  # play() first sends one priming dot (see prime_transmission)
@@ -281,7 +305,7 @@ class Cw:
         t0 = time.monotonic()
         k = scale()  # the stimulus in radio time on a faster emulator (time_scale; 1 elsewhere)
         while (time.monotonic() - t0) * k * 1000 < 10:
-            h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
+            h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=CWX | DOT))
             time.sleep(0.005 / k)
         self.idle((4 * unit + 60) / 1000)  # the key sequence, the dot's mark and space, a margin
 
@@ -310,7 +334,7 @@ class Cw:
                 i += 1
                 changed = True
             if changed or now - last_send >= KEEPALIVE_MS:
-                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=(CWX | bits) if bits else 0))
+                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=(CWX | bits) if bits else 0))
                 last_send = now
             if now >= end_ms:
                 break
@@ -319,7 +343,8 @@ class Cw:
         rep["cw"] = cw_read(ctx) if cw_log_on(ctx) else None
         rep["rf"] = (ctx.fixture("rf.log", action="stop") or {}).get("events") if rf else None
         rep["start_t_us"] = start.get("t_us")
-        log = Log(rep)
+        from .t_reset_rf import rf_off_guard_us
+        log = Log(rep, rf_off_guard_us(ctx))  # key.log's key 0 less the guard where cw.log is not offered
         if log.carries_rf:
             ctx.check("key.log: at every key-on the T/R lines have left their RX levels and the bias is non-zero "
                       "(chain A bit 7 taken as the key signal; T/R and bias must agree)", not log.disagree,
@@ -546,7 +571,7 @@ def hang_in_force(ctx):
             # the last packet keeps the key bits, then none for more than KEYED_TIMEOUT (openg7250, 15 Dec, ek35: a
             # released last packet unkeyed the radio 0.43 ms after it, so no 500 ms gap followed a keyed packet)
             if injects(ctx):  # the press (one dot, DOT_MS) in emulated time (ek32: 32.3 ms, reason 1)
-                press = [(us, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
+                press = [(us, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=CWX | DOT))
                          for us in range(0, DOT_MS * 1000 + 1, 5_000)]
                 r = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP,
                                 at_us=[INJECT_LEAD_US + us for us, _ in press], payloads=[p.hex() for _, p in press])
@@ -556,9 +581,9 @@ def hang_in_force(ctx):
                 t0 = time.monotonic()
                 k = scale()  # DOT_MS of radio time on a faster emulator
                 while (time.monotonic() - t0) * k < DOT_MS / 1000:
-                    h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
+                    h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=CWX | DOT))
                     time.sleep(0.005 / k)
-                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))  # the last packet, still keyed
+                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=CWX | DOT))  # the last packet, still keyed
             h.recv(0.9)  # host and radio time: more than KEYED_TIMEOUT (500 ms) with no packet after the keyed one; # read meanwhile (radio-held): unread, the DDC0 stream fills the receive buffer and the answer below is lost
             rep = read_all(ctx)
             ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
@@ -691,21 +716,31 @@ def t_b10_33(ctx):
         log = cw.play([(0, DOT), (290, 0)], 800)
         ctx.check("reverse keys set: the dot bit still gives dots", bool(log.marks) and set(kinds(cw, log)) == {"."}, kinds(cw, log))
         cw.idle(0.2)
-        # iambic clear: a straight key, one key-down for as long as held
+        # iambic clear: a straight key, one key-down for as long as held; inside a transmission (primed), so the
+        # first element's A3.9a key sequence does not shorten it (B10.5a item 4; emu, 21 Dec: the mark 22.9 ms after
+        # the key on in a new transmission). The element ends at its key-off (item 6): cw.log's end mark, else
+        # key.log's key 0 less the guard.
         cw.duc(0, 20)
+        cw.prime = True
         log = cw.play([(0, DOT), (300, 0)], 800)
+        cw.prime = False
         if ctx.eq("iambic clear, dot held 300 ms: one key-down", len(log.marks), 1):
             want = log.edge(1) - log.edge(0)
             got = log.mark_lens()[0]
             ctx.check("iambic clear: key-down as long as the bit is held (no element timing)",
                       abs(got - want) <= LATENCY_US, f"key-down {got / 1000:.1f} ms, held {want / 1000:.1f} ms")
+            ctx.notes.append(f"T-B10-33 iambic clear: from the press, {log.end_note(log.edge(0))}")
         cw.idle(0.2)
         # held over 1 s: unkeyed between 1000 and 1010 ms, reason 9
         log = cw.play([(0, DOT), (1300, 0)], 1600)
         if ctx.eq("dot held 1.3 s: one key-down", len(log.marks), 1):
+            # the cap's end is the unkey's RF off (B10.5a item 6; spec, 20 Dec): cw.log's end mark (emu, 21 Dec:
+            # stored at the RF off, press + 1001.46 ms), else key.log's key 0 less the guard (key 0 is RF gone)
             d = log.marks[0][1] - log.edge(0)
-            ctx.check("cut by the 1 s cap: not before 1000 ms, by 1010 ms (B10.5a)", 1_000_000 <= d <= 1_010_000,
+            src = "cw.log end mark" if log.from_cw else f"key.log key off less t_rf_off {log.guard_us / 1000:g} ms"
+            ctx.check(f"cut by the 1 s cap: not before 1000 ms, by 1010 ms (B10.5a; {src})", 1_000_000 <= d <= 1_010_000,
                       f"{d / 1000:.1f} ms after the press")
+            ctx.notes.append(f"T-B10-33 1 s cap: from the press, {log.end_note(log.edge(0))}")
         ts = value(cw.h.write([(TX_STATE, 0)]), TX_STATE)
         ctx.eq("TX_STATE unkey reason 9 (CW key-down over 1 s)", None if ts is None else (ts >> 16) & 0xFF, 9)
         cw.idle(0.2)
