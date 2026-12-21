@@ -1738,8 +1738,6 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut hp_rx: u64 = 0;
     // Unprobed link-local claims already written to the log.
     let mut unprobed_logged: u32 = 0;
-    // When the loop last woke from a sleep (idle wakes, GET_STATS).
-    let mut woke = crate::now();
     // A commanded reset whose reply waits for RF gone (A1.9 step 2; fw-m2's G1, G2): its reason,
     // the start of the wait (the unkey, in the pass of the command's receipt), and whether its
     // reply went out already (a key that came after it is unkeyed and waited for again; B1).
@@ -1751,8 +1749,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // so the watchdog task (main.rs, the IWDG's only feeder) never ran and the MCU reset 2 s
         // into the stream (emu's 0142 runs, ek42 on 438ef563 and 5a33f2a7). The round costs the
         // other tasks' own short steps (the watchdog's is the safe-state check).
+        // The net task's busy stretch ends before the round and starts again after it (P4-c).
+        crate::wakes::net_busy_stop();
         embassy_futures::yield_now().await;
         let pass_start = crate::now();
+        crate::wakes::net_busy_start();
         // A CH394 reset in the last pass, from any path: the session ends first (fw-m4 on 0132).
         chip_reset_link_down(p2, &mut last_link);
         pass_begin();
@@ -2355,7 +2356,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // already waiting means another pass now.
                     embassy_futures::yield_now().await;
                     if chip.rx_pending(0xFF).map_or(true, |m| m == 0) {
-                        crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
+                        crate::wakes::net_sleep();
                         let due = crate::now() + embassy_time::Duration::from_millis(2);
                         // Keyed: the 1 ms status packet's due time if sooner, as in the sleep below
                         // (B9.4).
@@ -2368,7 +2369,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // Nor a DUC I&Q datagram unhandled (item 3).
                         duc_flush(&mut chip, p2, &mut held, &mut steps);
                         let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(due), crate::fault::WAKE.wait()).await;
-                        woke = crate::now();
+                        let woke = crate::now();
                         p2.hp_gap.restart(woke.as_micros(), p2.session.running());
                     }
                     continue;
@@ -2772,12 +2773,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // A DDC0 packet's worth waits (the slot's cap held it back): no sleep, the
                     // next pass at once, after socket 7 above (ddc::Ddc0::backlog).
                     let wake = if p2.ddc0_backlog() { crate::now() } else { wake };
-                    crate::wakes::note(crate::wakes::Task::Net, crate::since(woke).as_micros());
+                    crate::wakes::net_sleep();
                     // As before the sleep above (fw-m2's D1), and the held datagram (item 3).
                     let _ = chip.complete();
                     duc_flush(&mut chip, p2, &mut held, &mut steps);
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(wake), crate::fault::WAKE.wait()).await;
-                    woke = crate::now();
+                    let woke = crate::now();
                     // An arrival on 1027 would have ended this sleep (INT#): it is no stretch
                     // without a read (0054).
                     p2.hp_gap.restart(woke.as_micros(), p2.session.running());

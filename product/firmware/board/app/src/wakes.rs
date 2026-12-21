@@ -5,7 +5,7 @@
 //! the last whole second, read with GET_STATS (wakes_*_per_s, busy_*_us_per_s). Interrupts that
 //! wake the core without waking a task (DMA, EXTI with no waiter) are not counted.
 
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 /// The tasks counted.
 #[derive(Clone, Copy)]
@@ -32,6 +32,47 @@ static LAST_BUSY_US: [AtomicU32; TASKS] = [const { AtomicU32::new(0) }; TASKS];
 pub fn note(t: Task, busy_us: u64) {
     WAKES[t as usize].fetch_add(1, Relaxed);
     BUSY_US[t as usize].fetch_add(busy_us.min(u32::MAX as u64) as u32, Relaxed);
+}
+
+/// The net task's busy stretch (keyed 48's P4-c): its start, µs (embassy time, low 32 bits),
+/// while one is open. A stretch opens at each pass's start and closes at the next pass's executor
+/// round or at a sleep, so the other tasks' turns at the round are not the net task's; the
+/// roll splits a stretch still open at it. So each second gets only its own part, and
+/// busy_net_us_ps stays at or under 1 000 000 (emu's 4a77bf73 run: 2 252 767, a whole stretch
+/// without a sleep noted in the second it ended in). Awaits inside a pass (a reconfiguration,
+/// relink, the yield before the sleep) stay in the stretch, as interrupts do.
+static NET_FROM: AtomicU32 = AtomicU32::new(0);
+static NET_OPEN: AtomicBool = AtomicBool::new(false);
+/// The last roll, µs (low 32 bits), once one has run: the window of the rates.
+static ROLL_AT: AtomicU32 = AtomicU32::new(0);
+static ROLLED: AtomicBool = AtomicBool::new(false);
+
+/// The clock in µs, low 32 bits: differences up to about 71 minutes.
+fn now_us() -> u32 {
+    crate::now().as_micros() as u32
+}
+
+/// The net task's busy stretch starts now (a pass's start, after its executor round). Out of
+/// line, the clock read inside: one copy, not one per call site (the flash budget).
+#[inline(never)]
+pub fn net_busy_start() {
+    NET_FROM.store(now_us(), Relaxed);
+    NET_OPEN.store(true, Relaxed);
+}
+
+/// The net task's busy stretch, if open, ends now (before an executor round).
+#[inline(never)]
+pub fn net_busy_stop() {
+    if NET_OPEN.swap(false, Relaxed) {
+        BUSY_US[Task::Net as usize].fetch_add(now_us().wrapping_sub(NET_FROM.load(Relaxed)), Relaxed);
+    }
+}
+
+/// The net task goes to sleep now: its stretch ends, and one wake is counted.
+#[inline(never)]
+pub fn net_sleep() {
+    net_busy_stop();
+    WAKES[Task::Net as usize].fetch_add(1, Relaxed);
 }
 
 /// The net loop's own counts (mgmt::PASS_NAMES, in its order): passes, checks of 1027 and 1029
@@ -108,9 +149,20 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
     }
 }
 
-/// Once a second (the main task): the counts of the second that ended become the rates.
+/// Once a second (the main task): the counts of the second that ended become the
+/// rates; the net task's busy time as its share of the window since the last roll (P4-c).
 pub fn roll() {
     const PER_US: u32 = g7250_board::console::CORE_HZ / 1_000_000;
+    let now_us = now_us();
+    // The net task's stretch still open: its part up to now in this second, the rest in the next.
+    if NET_OPEN.load(Relaxed) {
+        BUSY_US[Task::Net as usize].fetch_add(now_us.wrapping_sub(NET_FROM.load(Relaxed)), Relaxed);
+        NET_FROM.store(now_us, Relaxed);
+    }
+    let window = if ROLLED.swap(true, Relaxed) { now_us.wrapping_sub(ROLL_AT.load(Relaxed)) } else { 0 };
+    ROLL_AT.store(now_us, Relaxed);
+    let net = BUSY_US[Task::Net as usize].load(Relaxed);
+    BUSY_US[Task::Net as usize].store(g7250_radio::mgmt::busy_per_s(net, window), Relaxed);
     let cycles = EXTI_CYCLES.swap(0, Relaxed);
     BUSY_US[Task::Exti as usize].store(cycles / PER_US, Relaxed);
     // The DUC push's sum rounded down, its longest up (never shown shorter than it was).

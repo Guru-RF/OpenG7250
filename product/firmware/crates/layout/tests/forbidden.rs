@@ -1038,7 +1038,7 @@ fn the_trial_limit_and_the_abandonment_come_before_the_management_read_b2_3_ad()
     let all = board_code("app/src/net.rs");
     let run = fn_body(&all, "pubasyncfnrun(");
     // The pass: the loop block that starts with pass_start, to its closing brace.
-    let pass = block_at(run, run.find("loop{embassy_futures::yield_now().await;letpass_start=crate::now();").expect("the pass loop"));
+    let pass = block_at(run, run.find("loop{crate::wakes::net_busy_stop();embassy_futures::yield_now().await;letpass_start=crate::now();crate::wakes::net_busy_start();").expect("the pass loop"));
     let limit = pass.find("crate::trial_limit();").expect("the trial limit in the pass");
     let abandon = pass.find("mgmt.update.stager.abandoned(").expect("the abandonment in the pass");
     let read = pass.find("ifletOk(Some(d))=chip.udp_recv(SOCK_MGMT,&mutmrx){").expect("the management read in the pass");
@@ -1079,7 +1079,7 @@ fn socket_0_is_closed_only_by_the_probe_and_close_all_b3_1_a() {
     let run = fn_body(&net, "pubasyncfnrun(");
     let opens: Vec<usize> = run.match_indices(OPEN).map(|(i, _)| i).collect();
     assert_eq!(opens.len(), 4, "four in run");
-    let pass = run.find("loop{embassy_futures::yield_now().await;letpass_start=crate::now();").expect("the pass loop");
+    let pass = run.find("loop{crate::wakes::net_busy_stop();embassy_futures::yield_now().await;letpass_start=crate::now();crate::wakes::net_busy_start();").expect("the pass loop");
     assert!(opens[0] < pass, "the first at bring-up, before the pass loop");
     for w in opens.windows(2) {
         assert!(run[w[0]..w[1]].contains("close_all(&mutchip).await;"), "every later P2::open after a close_all since the previous one");
@@ -1194,8 +1194,10 @@ fn after_a_ch394_reset_the_session_ends_before_any_send_0132() {
             assert!(after.contains(&CHECK), "net.rs line {}: recover_chip without the reset check after it: {after:?}", i + 1);
         }
         if *l == "let pass_start = crate::now();" {
-            let after = lines[i + 1..].iter().copied().find(|l| !l.is_empty() && !l.starts_with("//"));
-            assert_eq!(after, Some(CHECK), "net.rs line {}: the pass does not start with the reset check", i + 1);
+            // Only the net task's busy stretch opens in between (keyed 48's P4-c).
+            let mut after = lines[i + 1..].iter().copied().filter(|l| !l.is_empty() && !l.starts_with("//"));
+            assert_eq!(after.next(), Some("crate::wakes::net_busy_start();"));
+            assert_eq!(after.next(), Some(CHECK), "net.rs line {}: the pass does not start with the reset check", i + 1);
         }
     }
     assert_eq!(ticks, 2, "net.rs ticks P2 in two places, both checked");
@@ -2966,7 +2968,8 @@ fn every_net_pass_starts_with_an_executor_round_so_the_watchdog_task_runs_emu_01
     let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
     let at = lines.iter().position(|l| *l == "let pass_start = crate::now();").expect("the pass start");
     assert_eq!(lines[at - 1], "embassy_futures::yield_now().await;", "the pass starts with an executor round");
-    assert_eq!(lines[at - 2], "loop {", "right at the top of the loop, before anything of the pass");
+    assert_eq!(lines[at - 2], "crate::wakes::net_busy_stop();", "only the net task's busy stretch closed before it (keyed 48's P4-c)");
+    assert_eq!(lines[at - 3], "loop {", "right at the top of the loop, before anything of the pass");
     assert!(net.contains("server.stats.wdg_gap_max_ms = crate::update::watchdog_gap_max_ms() as u64;"));
     let main = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     let pet = main.find("        wd.pet();\n        g7250_board::flash::iwdg_refreshed_now();\n        update::watchdog_petted(crate::now_ms());").expect("the refresh, then its notes");
@@ -3281,4 +3284,20 @@ fn every_spi6_transfer_counts_in_spi_bytes_ps_once_p4_b() {
     assert!(r.find("returnOk(false);").unwrap() < r.find("spi_bytes(").unwrap(), "its short path read by finish_read's transaction, counted there");
     assert!(!fn_body(&net, "fnfinish_read(&mutself,head:&[u8],out:&mut[u8])->Result<(),spi::Error>{").contains("spi_bytes("));
     assert!(net.contains("fnpass_end(kind:g7250_radio::mgmt::PassKind,total_us:u64){crate::wakes::count(crate::wakes::Net::PassUs,total_us);"), "pass_us_ps: every pass that ends");
+}
+
+/// Keyed 48's P4-c: the net task's busy time is its passes, not the time from a wake to the next
+/// sleep: the stretch stops before each pass's executor round and starts after it, a sleep ends it
+/// (net_sleep, the only wake count), and the roll splits a stretch open at it.
+#[test]
+fn busy_net_counts_the_passes_and_stays_under_a_second_p4_c() {
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("crate::wakes::net_sleep();").count(), 2, "both sleeps");
+    assert!(!net.contains("crate::wakes::note(crate::wakes::Task::Net,"), "no busy time from a wake to a sleep");
+    assert_eq!(net.matches("crate::wakes::net_busy_start(").count(), 1);
+    assert_eq!(net.matches("crate::wakes::net_busy_stop(").count(), 1);
+    let wakes = board_code("app/src/wakes.rs");
+    let roll = fn_body(&wakes, "pubfnroll(){");
+    assert!(roll.contains("ifNET_OPEN.load(Relaxed){BUSY_US[Task::Netasusize].fetch_add(now_us.wrapping_sub(NET_FROM.load(Relaxed)),Relaxed);NET_FROM.store(now_us,Relaxed);}"), "the open stretch split at the roll");
+    assert!(roll.contains("BUSY_US[Task::Netasusize].store(g7250_radio::mgmt::busy_per_s(net,window),Relaxed);"), "the window's share, at most 1e6");
 }

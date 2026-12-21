@@ -267,6 +267,20 @@ pub const LOAD_REPORT_STREAMING_MS: u64 = 10_000;
 /// T-B10-55 run on 1c2f46b2: requests from 31.59 to 45.00 s never read).
 pub const BUSY_TAIL_MS: u64 = 10;
 
+/// The net task's busy microseconds of a window `window_us` long as a rate per second
+/// (busy_net_us_ps; keyed 48's P4-c): `busy_us` scaled to 1 s, never above 1 000 000. The
+/// window is the time between two rolls, a little over or under 1 s when a pass delays the roll;
+/// with none known yet (the first roll, `window_us` under 1 ms) the sum itself, capped. 32-bit
+/// arithmetic only (no __aeabi_uldivmod): the window in whole ms, which at about 1 s is within
+/// 0.1 %; a window over about 4.29 s (a stalled roll) reads low, never high.
+pub fn busy_per_s(busy_us: u32, window_us: u32) -> u32 {
+    let window_ms = window_us / 1000;
+    if window_ms == 0 {
+        return busy_us.min(1_000_000);
+    }
+    (busy_us.min(window_us).min(u32::MAX / 1000) * 1000 / window_ms).min(1_000_000)
+}
+
 /// Whether a busy pass goes on to the loop's tail at `now_ms` ([`BUSY_TAIL_MS`] after the last
 /// busy pass that did, or at once when none has).
 pub fn busy_tail_due(last_ms: Option<u64>, now_ms: u64) -> bool {

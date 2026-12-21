@@ -3701,3 +3701,27 @@ fn the_steps_risen_since_the_last_load_line_are_printed_before_a_restart_bounded
     // A wrap-safe printed value never panics.
     assert!(RisenSteps { now: &printed, printed: &[u64::MAX; STEPS], wdg_gap_max_ms: 0 }.line().is_none());
 }
+
+/// Keyed 48's P4-c: busy_net_us_ps is the net task's busy share of the window between two rolls,
+/// scaled to a second, never above 1 000 000 (emu's 4a77bf73 run read 2 252 767: a whole stretch
+/// without a sleep went into the second it ended in).
+#[test]
+fn busy_per_s_is_the_windows_share_of_a_second_and_never_above_one_p4_c() {
+    use g7250_radio::mgmt::busy_per_s;
+    assert_eq!(busy_per_s(500_000, 1_000_000), 500_000);
+    assert_eq!(busy_per_s(1_050_000, 1_050_000), 1_000_000, "a window a pass long over 1 s, all busy");
+    assert_eq!(busy_per_s(475_000, 950_000), 500_000, "a short window: its share");
+    assert_eq!(busy_per_s(2_252_767, 1_000_000), 1_000_000, "never above the window");
+    assert_eq!(busy_per_s(0, 1_000_000), 0);
+    assert_eq!(busy_per_s(1_200_000, 0), 1_000_000, "the first roll: no window known, the sum capped");
+    assert_eq!(busy_per_s(300, 0), 300);
+    assert!(busy_per_s(u32::MAX, u32::MAX) <= 1_000_000, "no overflow, a stalled roll's window reads low");
+    assert_eq!(busy_per_s(999_000, 999_000), 1_000_000, "a window under 1 s all busy: the whole second");
+    assert_eq!(busy_per_s(300, 999), 300, "a window under 1 ms: the sum");
+    for w in [500_000u32, 999_000, 1_000_000, 1_001_000, 1_060_000, 4_000_000] {
+        for b in [0u32, 1, 1_000, 333_333, w / 2, w] {
+            let exact = (b as u64 * 1_000_000 / w as u64).min(1_000_000) as i64;
+            assert!((busy_per_s(b, w) as i64 - exact).abs() <= 1 + exact / 1000, "{b} of {w}: {} against {exact}", busy_per_s(b, w));
+        }
+    }
+}
