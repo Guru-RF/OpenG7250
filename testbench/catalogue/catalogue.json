@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "4fabc8b6",
-  "sha256_of_inputs": "a0a5d7c3f5653aa8d54db79a8c2607228774b6389e78c83ccc293d8e6581813e"
+  "commit": "ceb8cb54",
+  "sha256_of_inputs": "bc9de3b157d08ea8f1b6cf8ac28c0a70135d66f96017a4f99fecf326f90be03d"
  },
  "his": {
   "commit": "069ea0b"
@@ -4149,7 +4149,7 @@
    "id": "T-A3-51",
    "origin": "spec",
    "part": "A-B",
-   "title": "With break-in and a hang delay of 5000 ms written, the hang delay in force is 2000 ms, the clamp is logged and counted; with High Priority packets stopping during the hang delay, the hang delay ends between `KEYED_TIMEOUT` and `KEYED_TIMEOUT` + 10 ms after the last packet, with `TX_STATE` unkey reason 2, SEND released after RF gone and the T/R relay returned (A3.4d, B10.5).",
+   "title": "With break-in and a hang delay of 5000 ms written, the hang delay in force is 2000 ms, the clamp is logged and counted; with High Priority packets continuing, the hang delay ends between 2000 and 2010 ms after the end of the last element's mark (its key-off), not counted from the end of the space after it; with High Priority packets stopping during the hang delay, the hang delay ends between `KEYED_TIMEOUT` and `KEYED_TIMEOUT` + 10 ms after the last packet, with `TX_STATE` unkey reason 2, SEND released after RF gone and the T/R relay returned (A3.4d, B10.5).",
    "reqs": [
     "A3",
     "A3.4d",
