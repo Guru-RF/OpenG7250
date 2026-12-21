@@ -64,6 +64,24 @@ pub const DDC0_KEYED_MAX_KSPS: u32 = if cfg!(feature = "emu-keys-ddc0") { 48 } e
 /// The SPI6 clock this budget assumes, Hz (board net.rs SPI_HZ, which checks that it is not
 /// slower).
 pub const SPI_HZ: u64 = 16_000_000;
+
+/// The longest a kept SPI6 DMA transfer of `len` bytes may run before the net task stops it, us:
+/// four times its wire time at [`SPI_HZ`] plus 500 us (about 3.4 ms for a 1444-byte datagram,
+/// whose wire time is 722 us). Past it the transfer is taken as stuck (a DMA request or its end
+/// never came): the board stops it and reports an SPI error, so a hung transfer costs one
+/// datagram, not the net task and the watchdog (emu's T-B6-09 rerun b609d on 943d0290: the image
+/// stopped at radio 17.27 s while streaming DDC0, then the IWDG reset it; openg7250's go).
+pub const fn dma_bound_us(len: usize) -> u32 {
+    let wire = (len as u64 * 8 * 1_000_000).div_ceil(SPI_HZ);
+    let b = wire * 4 + 500;
+    if b > u32::MAX as u64 { u32::MAX } else { b as u32 }
+}
+
+/// Whether a kept transfer of `len` bytes started at `started_us` has overrun
+/// [`dma_bound_us`] at `now_us` (the board's 32-bit microsecond clock, wrapping).
+pub const fn dma_overdue(started_us: u32, now_us: u32, len: usize) -> bool {
+    now_us.wrapping_sub(started_us) > dma_bound_us(len)
+}
 /// One DDC0 packet's SPI time, µs: its bytes with the 3-byte frame header, and the register
 /// accesses of one send (TX_FSR, TX_WR read and write, Sn_CR write and read, Sn_IR read and
 /// clear), CHIP_ACCESS_US each.
@@ -1656,6 +1674,27 @@ fn s24(b: &[u8]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// emu's b609d (openg7250's go): a kept SPI6 transfer is stopped past four wire times plus
+    /// 500 us, never before it can have ended, across the clock's wrap, and well inside the
+    /// watchdog's 2 s.
+    #[test]
+    fn a_kept_spi6_transfer_is_overdue_past_four_wire_times_and_500_us_b609d() {
+        // 1444 bytes: 722 us of wire at 16 MHz, the bound 3388 us; 8 bytes: 4 us, 516 us.
+        assert_eq!((dma_bound_us(1444), dma_bound_us(8), dma_bound_us(0)), (3388, 516, 500));
+        assert!(!dma_overdue(1000, 1000 + 722, 1444), "not at its wire time");
+        assert!(!dma_overdue(1000, 1000 + 3388, 1444), "not at the bound");
+        assert!(dma_overdue(1000, 1000 + 3389, 1444), "past it");
+        // Across the 32-bit clock's wrap (every 71.6 minutes).
+        assert!(!dma_overdue(u32::MAX - 100, 2000, 1444));
+        assert!(dma_overdue(u32::MAX - 100, 3300, 1444));
+        // Every length a kept transfer can have (net.rs DMA_MIN 32 to DMA_BUF 1536 bytes): far
+        // inside the watchdog's 2 s, and more than twice the wire time.
+        for len in [32usize, 64, 512, 1444, 1536] {
+            let wire = (len as u64 * 8 * 1_000_000).div_ceil(SPI_HZ) as u32;
+            assert!(dma_bound_us(len) > 2 * wire && dma_bound_us(len) < 20_000, "{len}");
+        }
+    }
 
     #[test]
     fn the_net_task_s_chip_poll_bound_is_one_tick_gap_and_no_shorter_than_the_send_wait() {

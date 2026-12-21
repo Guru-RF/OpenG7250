@@ -80,6 +80,10 @@ pub struct Stats {
     /// (keyed 48's P3, openg7250's go). On the load line's end only, not in `GET_STATS` (no room,
     /// [`STATS_ROOM_FREE`]).
     pub chip_long_polls: u64,
+    /// Kept SPI6 DMA transfers stopped at their bound since start (`ddc::dma_overdue`; net.rs
+    /// CsDevice): a transfer that never ended, taken as an SPI error instead of a hang (emu's
+    /// b609d; openg7250's go). On the load line's end only, as `chip_long_polls`.
+    pub spi_dma_stuck: u64,
     /// Datagrams not sent because the previous send on their socket was still in its ARP
     /// (dropped, not queued; 0054).
     pub net_send_dropped: u64,
@@ -348,7 +352,9 @@ impl core::fmt::Display for LoadReport<'_> {
         // The two 1027 gaps, each against its bound (2 ms; 10 ms beside a DUC stream).
         write!(f, " hp_gap_max_us={} hp_gap_beside_us={}", s.hp_gap_max_us, s.hp_gap_duc_max_us)?;
         // The CH394's long polls since start (P3; a count, not a rate).
-        write!(f, " chip_long_polls={}", s.chip_long_polls)
+        write!(f, " chip_long_polls={}", s.chip_long_polls)?;
+        // Kept SPI6 transfers stopped at their bound since start (a count, not a rate).
+        write!(f, " spi_dma_stuck={}", s.spi_dma_stuck)
     }
 }
 
@@ -1022,6 +1028,7 @@ impl<W: logring::Words> Server<W> {
                     hp_gap_max_us: 0,
                     hp_gap_duc_max_us: 0,
                     chip_long_polls: 0,
+                    spi_dma_stuck: 0,
                     net_send_dropped: 0,
                     ll_unprobed: 0,
                     tx_check_first_us: 0,

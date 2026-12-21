@@ -592,6 +592,10 @@ pub struct CsDevice<'d> {
     /// A read's BDMA transfer left coming in ([`g7250_ch394::DeferredRead`]; item 3), kept in
     /// `deferred` as a write is: what became of it.
     reading: Option<Reading>,
+    /// When the kept transfer started (the 32-bit microsecond clock) and its length: its bound
+    /// (g7250_radio::ddc::dma_overdue; emu's b609d, openg7250's go).
+    kept_at: u32,
+    kept_len: usize,
 }
 
 /// A read [`g7250_ch394::DeferredRead::start_read`] left coming in (fw-m4's item 3; gate review
@@ -743,6 +747,15 @@ impl CsDevice<'_> {
 }
 
 /// Clear OVR (and the other error flags) of SPI6: SPI_IFCR, RM0468.
+/// Kept SPI6 transfers stopped at their bound since start ([`CsDevice::stop_kept`]; the load
+/// line's spi_dma_stuck).
+static SPI_DMA_STUCK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The 32-bit microsecond clock a kept transfer's bound is measured on.
+fn now_us32() -> u32 {
+    crate::now().as_micros() as u32
+}
+
 fn spi6_clear_errors() {
     embassy_stm32::pac::SPI6.ifcr().write(|w| {
         w.set_ovrc(true);
@@ -782,6 +795,8 @@ impl g7250_ch394::DeferredWrite for CsDevice<'_> {
         // has ended (finish_write above).
         let buf = unsafe { &mut (*core::ptr::addr_of_mut!(SPI6_DMA)).assume_init_mut()[..data.len()] };
         buf.copy_from_slice(data);
+        self.kept_at = now_us32();
+        self.kept_len = data.len();
         let kept = keep(self.bus.transfer_in_place(buf));
         self.deferred = Some(kept);
         // The first poll starts the transfer; it may also end it.
@@ -799,11 +814,7 @@ impl g7250_ch394::DeferredWrite for CsDevice<'_> {
         if let Some(Reading::Coming(_)) = self.reading {
             self.reading = Some(Reading::Lost);
         }
-        loop {
-            if let Some(r) = self.poll_deferred_once() {
-                return self.close(r);
-            }
-        }
+        self.wait_kept()
     }
 }
 
@@ -834,6 +845,8 @@ impl g7250_ch394::DeferredRead for CsDevice<'_> {
         // driver's RecvPending holds the Ch394, so no access to the chip comes between).
         let buf = unsafe { &mut (*core::ptr::addr_of_mut!(SPI6_DMA)).assume_init_mut()[..len] };
         buf.fill(0);
+        self.kept_at = now_us32();
+        self.kept_len = len;
         let kept = keep(self.bus.transfer_in_place(buf));
         self.deferred = Some(kept);
         self.reading = Some(Reading::Coming(len));
@@ -854,12 +867,7 @@ impl g7250_ch394::DeferredRead for CsDevice<'_> {
                 len
             }
             Some(Reading::Coming(len)) => {
-                let r = loop {
-                    if let Some(r) = self.poll_deferred_once() {
-                        break r;
-                    }
-                };
-                self.close(r)?;
+                self.wait_kept()?;
                 len
             }
         };
@@ -872,11 +880,7 @@ impl g7250_ch394::DeferredRead for CsDevice<'_> {
 
     fn abort_read(&mut self) -> Result<(), spi::Error> {
         if let Some(Reading::Coming(_)) = self.reading.take() {
-            loop {
-                if let Some(r) = self.poll_deferred_once() {
-                    return self.close(r);
-                }
-            }
+            return self.wait_kept();
         }
         Ok(())
     }
@@ -895,6 +899,47 @@ fn keep<F: core::future::Future<Output = Result<(), spi::Error>>>(fut: F) -> Def
 }
 
 impl CsDevice<'_> {
+    /// The kept transfer to its end, closed as `close` closes it; or, past its bound
+    /// (g7250_radio::ddc::dma_overdue: four wire times plus 500 us), stopped
+    /// ([`CsDevice::stop_kept`]) and reported as an SPI error. The only wait on a kept transfer
+    /// (crates/layout/tests/forbidden.rs): a DMA request or end that never comes costs that
+    /// transfer, not the net task, the tasks beside it on the thread-mode executor and the
+    /// watchdog (emu's b609d on 943d0290: the image stopped at radio 17.27 s streaming DDC0, the
+    /// IWDG reset it at 19.153 s; openg7250's go).
+    fn wait_kept(&mut self) -> Result<(), spi::Error> {
+        loop {
+            if let Some(r) = self.poll_deferred_once() {
+                return self.close(r);
+            }
+            if g7250_radio::ddc::dma_overdue(self.kept_at, now_us32(), self.kept_len) {
+                return self.stop_kept();
+            }
+        }
+    }
+
+    /// A kept transfer past its bound: its future dropped, which stops its BDMA channels
+    /// (embassy's Transfer::drop clears EN); SPI6 off with its DMA requests off, so the next
+    /// transaction starts it afresh; the chip select high, the error flags cleared; counted
+    /// (spi_dma_stuck on the load line). The caller gets an SPI error, which every caller already
+    /// takes as a failed transfer.
+    fn stop_kept(&mut self) -> Result<(), spi::Error> {
+        if let Some(d) = self.deferred.take() {
+            let p = core::ptr::addr_of_mut!(DEFERRED) as *mut u8;
+            // SAFETY: `d` is for the live future in the slot; it is dropped once, here, and the
+            // slot is not used again until the next `keep`.
+            unsafe { (d.drop)(p) };
+        }
+        embassy_stm32::pac::SPI6.cr1().modify(|w| w.set_spe(false));
+        embassy_stm32::pac::SPI6.cfg1().modify(|w| {
+            w.set_txdmaen(false);
+            w.set_rxdmaen(false);
+        });
+        self.cs.set_high();
+        spi6_clear_errors();
+        SPI_DMA_STUCK.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Err(spi::Error::Overrun)
+    }
+
     /// One poll of the kept transfer: its result once it has ended (dropped then), else None.
     fn poll_deferred_once(&mut self) -> Option<Result<(), spi::Error>> {
         let d = self.deferred.as_ref()?;
@@ -1053,7 +1098,7 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, Ch394Int), ChError<sp
     cfg.mode = spi::MODE_0;
     let bus = Spi::new(pins.spi, pins.sck, pins.mosi, pins.miso, pins.tx_dma, pins.rx_dma, Spi6DmaIrqs, cfg);
     let cs = Output::new(pins.cs, Level::High, Speed::VeryHigh);
-    let mut chip = Ch394::new(CsDevice { bus, cs, deferred: None, reading: None });
+    let mut chip = Ch394::new(CsDevice { bus, cs, deferred: None, reading: None, kept_at: 0, kept_len: 0 });
     // A stuck access stalls the loop about one tick gap, not the driver's default of about 1 s
     // (g7250_radio::ddc::CHIP_POLL_LIMIT; emu's R1 on ba4165fa, openg7250 13 Dec).
     chip.poll_limit = g7250_radio::ddc::CHIP_POLL_LIMIT;
@@ -2336,6 +2381,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 mgmt.identify.ll_unprobed = cfg.ip[..2] == [169, 254] && LL_UNPROBED_NOW.load(core::sync::atomic::Ordering::Relaxed);
                 server.stats.net_send_dropped = chip.dropped_busy.iter().map(|&n| n as u64).sum();
                 server.stats.chip_long_polls = chip.long_polls as u64;
+                server.stats.spi_dma_stuck = SPI_DMA_STUCK.load(core::sync::atomic::Ordering::Relaxed) as u64;
                 // A clamped hang delay or keyer speed is logged (A1.7) with the text of Table B10-1
                 // and B10.5a item 1, once per rise of its counter (not once per packet).
                 if p2.key.cw_hang_clamped > server.stats.cw_hang_clamped {

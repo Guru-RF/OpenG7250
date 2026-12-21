@@ -3322,6 +3322,46 @@ fn the_load_line_follows_the_rolls_while_keyed_b() {
     assert_eq!(wakes.matches("ROLLS.fetch_add(").count(), 1, "raised by the roll alone");
 }
 
+/// emu's b609d on 943d0290 (openg7250's go): no wait on a kept SPI6 transfer without its bound.
+/// The kept transfer is polled in three places only: the first poll in start_write and in
+/// start_read (once, no loop) and wait_kept, whose loop stops it past ddc::dma_overdue; every
+/// later wait (finish_write, finish_read, abort_read, and Drop through finish_write) goes through
+/// wait_kept. stop_kept drops the future, turns SPI6 and its DMA requests off, raises CS, clears
+/// the flags and counts it (spi_dma_stuck).
+#[test]
+fn every_wait_on_a_kept_spi6_transfer_is_bounded_b609d() {
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("self.poll_deferred_once()").count(), 3, "two first polls and wait_kept's");
+    let wait = fn_body(&net, "fnwait_kept(&mutself)->Result<(),spi::Error>{");
+    assert_eq!(
+        wait,
+        "{loop{ifletSome(r)=self.poll_deferred_once(){returnself.close(r);}ifg7250_radio::ddc::dma_overdue(self.kept_at,now_us32(),self.kept_len){returnself.stop_kept();}}}"
+    );
+    for (f, body) in [
+        ("finish_write", "fnfinish_write(&mutself)->Result<(),spi::Error>{"),
+        ("finish_read", "fnfinish_read(&mutself,head:&[u8],out:&mut[u8])->Result<(),spi::Error>{"),
+        ("abort_read", "fnabort_read(&mutself)->Result<(),spi::Error>{"),
+    ] {
+        let b = fn_body(&net, body);
+        assert!(!b.contains("loop{"), "{f}: no loop of its own");
+        assert_eq!(b.matches("self.wait_kept()").count(), 1, "{f} waits through wait_kept");
+    }
+    // Each keep records its start and length first.
+    assert_eq!(net.matches("self.kept_at=now_us32();").count(), 2);
+    assert_eq!(net.matches("letkept=keep(").count(), 2);
+    let stop = fn_body(&net, "fnstop_kept(&mutself)->Result<(),spi::Error>{");
+    for part in [
+        "ifletSome(d)=self.deferred.take(){",
+        "unsafe{(d.drop)(p)};",
+        "embassy_stm32::pac::SPI6.cr1().modify(|w|w.set_spe(false));",
+        "w.set_txdmaen(false);w.set_rxdmaen(false);",
+        "self.cs.set_high();spi6_clear_errors();SPI_DMA_STUCK.fetch_add(1,core::sync::atomic::Ordering::Relaxed);Err(spi::Error::Overrun)}",
+    ] {
+        assert!(stop.contains(part), "stop_kept: {part}");
+    }
+    assert!(net.contains("server.stats.spi_dma_stuck=SPI_DMA_STUCK.load(core::sync::atomic::Ordering::Relaxed)asu64;"));
+}
+
 /// Keyed 48's M2' (openg7250's go): DUC's lock is a thread-mode lock, not a critical section, so
 /// the push's 1440-byte copy no longer holds DRDY off. That holds only while nothing in an
 /// interrupt or another executor reaches DUC: the FIFO is named in p2.rs alone, taken only in

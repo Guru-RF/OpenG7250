@@ -1762,6 +1762,7 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.hp_gap_max_us = u64::MAX;
     s.stats.hp_gap_duc_max_us = u64::MAX;
     s.stats.chip_long_polls = u64::MAX;
+    s.stats.spi_dma_stuck = u64::MAX;
     // Under 1300 bytes of the console's 2048-byte ring (step_ticksnd_us and step_mghandle_us,
     // emu's T-B10-55 run on 1c2f46b2, took it past 1024; step_slot_us and step_catchup_us, emu's
     // prove55 53 ms busy pass, to 1116; the two 1027 gaps, openg7250's (A), to about 1190;
@@ -1774,11 +1775,12 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     // spi_bytes_ps, status_keyed_us_ps and pass_us_ps, keyed 48's P4-b, to about 1628: the bound
     // raised to 1700, as gate's O1 asks, under 2048 still; drdy_serves_ps, keyed 48's M3, to
     // about 1664: the bound raised to 1750; window_us, gate on emu's T-B10-58 run on 943d0290, to
-    // about 1695: the bound raised to 1770).
+    // about 1695: the bound raised to 1770; spi_dma_stuck, emu's b609d hang (openg7250's go), to
+    // about 1730: the bound raised to 1800).
     let line = format!("net: {}", LoadReport(&s.stats));
-    assert!(line.len() < 1770, "{}", line.len());
-    assert!(line.len() > 1680, "the bound follows the line: {}", line.len());
-    assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615 chip_long_polls=18446744073709551615"));
+    assert!(line.len() < 1800, "{}", line.len());
+    assert!(line.len() > 1720, "the bound follows the line: {}", line.len());
+    assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615 chip_long_polls=18446744073709551615 spi_dma_stuck=18446744073709551615"));
     assert!(line.contains(" step_slot_us=18446744073709551615 step_catchup_us=18446744073709551615 "));
 }
 
