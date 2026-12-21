@@ -1,0 +1,165 @@
+"""T-B5-23's DHCP case (fw-m4; openg7250, 21 Dec): a lease of 20 s, then in each case 20 High Priority packets placed
+100 ms after the image's next renewal (its last DHCPREQUEST plus T1), judged where sock.log shows the renewal's borrow
+of the management socket covering them, else a part naming both times; the fixtures missing, a part. Fake fixtures on
+a fake radio clock. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+import unittest
+from unittest import mock
+
+from testbench import core, t_dhcp_keyed, t_p2 as P
+
+S = 1_000_000
+
+
+def req(t_us, approx=False):
+    return {"type": "DHCPREQUEST", "t_us": t_us, **({"t_us_approx": True} if approx else {})}
+
+
+class Helpers(unittest.TestCase):
+    def test_radio_requests_exact_only(self):
+        msgs = [req(5 * S), {"type": "ACK", "t_us": 5 * S + 10}, req(15 * S, approx=True), {"type": "DISCOVER", "t_us": 1}]
+        self.assertEqual(P.radio_requests(msgs), [5 * S])
+
+    def test_next_renewal_from_the_last_request(self):
+        self.assertEqual(P.next_renewal_us([2 * S, 5 * S], 6 * S), 15 * S)
+
+    def test_a_renewal_too_near_is_passed_over(self):
+        self.assertEqual(P.next_renewal_us([5 * S], 14_500_000), 25 * S)
+        self.assertEqual(P.next_renewal_us([5 * S], 40 * S), 45 * S)
+
+    def test_no_request_no_renewal(self):
+        self.assertIsNone(P.next_renewal_us([], 1))
+
+    def test_cover_inside_a_borrow_with_its_request(self):
+        ok, d = P.renewal_cover([(15 * S, 15 * S + 800_000)], [15_100_000, 15_119_000], [5 * S, 15 * S + 50])
+        self.assertTrue(ok)
+        self.assertIn("with the renewal DHCPREQUEST at 15.000050 s", d)
+
+    def test_cover_not_inside(self):
+        ok, d = P.renewal_cover([(15 * S, 15_100_500)], [15_100_000, 15_119_000], [15 * S + 50])
+        self.assertFalse(ok)
+        self.assertIn("burst placed 15.100000 to 15.119000 s", d)
+        self.assertIn("borrows 15.000000 to 15.100500 s", d)
+
+    def test_cover_a_borrow_without_a_request(self):
+        ok, d = P.renewal_cover([(15 * S, 16 * S)], [15_100_000], [5 * S])
+        self.assertFalse(ok)
+        self.assertIn("no DHCPREQUEST in it", d)
+
+
+ALL = list(P.RENEW_FIXTURES)
+
+
+class Radio:
+    """The fixtures renewal_burst calls: a radio clock that time.wait moves, a borrow from each renewal (R to
+    R + borrow_us), hp_rx counting the injected packets the radio took."""
+
+    def __init__(self, now=6 * S, reqs=(5 * S,), borrow_us=900_000, lose=0, renews=True):
+        self.now, self.reqs, self.borrow_us, self.lose, self.renews = now, list(reqs), borrow_us, lose, renews
+        self.hp, self.calls, self.sock = 0, [], []
+
+    def fixture(self, name, **kw):
+        self.calls.append((name, kw.get("action")))
+        if name == "hw.observe":
+            return {"t_us": self.now}
+        if name == "dhcp.log":
+            return {"messages": [req(t) for t in self.reqs]}
+        if name == "sock.log":
+            if kw.get("action") == "read":
+                return {"entries": self.sock, "count": len(self.sock)}
+            return {"t_us": self.now}
+        if name == "net.inject":
+            placed = [self.now + o for o in kw["at_us"]]
+            self.hp += len(placed) - self.lose
+            return {"t_us": placed}
+        if name == "time.wait":
+            end = self.now + kw["us"]
+            r = self.reqs[-1] + 10 * S
+            while r <= end:  # each renewal on the way: its REQUEST and its borrow
+                if self.renews:
+                    self.reqs.append(r + 50)
+                self.sock += [{"t_us": r, "action": "CLOSE", "socket": 7, "port": 7251},
+                              {"t_us": r + 40, "action": "OPEN", "socket": 7, "port": 68},
+                              {"t_us": r + self.borrow_us, "action": "OPEN", "socket": 7, "port": 7251}]
+                r += 10 * S
+            self.now = end
+            return {"t_us": end}
+        return {}
+
+
+def ctx_for(radio, fixtures=ALL):
+    ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": fixtures})
+    ctx.fixture = radio.fixture
+    return ctx
+
+
+class Burst(unittest.TestCase):
+    def run_burst(self, radio, spacing_us=1000):
+        ctx = ctx_for(radio)
+        P.renewal_burst(ctx, 4321, lambda: radio.hp, "(a)", spacing_us)
+        return ctx
+
+    def test_covered_and_all_taken_passes(self):
+        radio = Radio()
+        ctx = self.run_burst(radio)
+        self.assertEqual([(c["name"].split(": ")[-1], c["ok"]) for c in ctx.checks], [("hp_rx +20", True)])
+        self.assertIn("during a DHCP renewal's borrow", ctx.checks[0]["name"])
+        self.assertTrue(any("with the renewal DHCPREQUEST at 15.000050 s" in n for n in ctx.notes), ctx.notes)
+        self.assertEqual(radio.calls[-1], ("sock.log", "stop"))
+        self.assertEqual(ctx.parts, [])
+
+    def test_placed_100_ms_after_the_renewal(self):
+        # the burst at R + 100 ms: 15.1 s to 15.29 s inside the borrow 15.0 to 15.9 s
+        ctx = self.run_burst(Radio(), 10_000)
+        self.assertTrue(any("burst placed 15.100000 to 15.290000 s" in n for n in ctx.notes), ctx.notes)
+
+    def test_a_lost_packet_fails(self):
+        ctx = self.run_burst(Radio(lose=1))
+        self.assertEqual([c["ok"] for c in ctx.checks], [False])
+
+    def test_a_borrow_too_short_is_a_part_naming_both_times(self):
+        ctx = self.run_burst(Radio(borrow_us=110_000))
+        self.assertEqual(ctx.checks, [])
+        self.assertEqual(len(ctx.parts), 1)
+        self.assertIn("did not cover the burst", ctx.parts[0])
+        self.assertIn("burst placed 15.100000", ctx.parts[0])
+        self.assertIn("borrows 15.000000 to 15.110000 s", ctx.parts[0])
+
+    def test_no_request_in_the_borrow_is_a_part(self):
+        ctx = self.run_burst(Radio(renews=False))
+        self.assertEqual(ctx.checks, [])
+        self.assertIn("no DHCPREQUEST in it", ctx.parts[0])
+
+    def test_no_request_at_all_is_a_part(self):
+        ctx = self.run_burst(Radio(reqs=()))
+        self.assertIn("no DHCPREQUEST from the radio", ctx.parts[0])
+        self.assertEqual(ctx.checks, [])
+
+
+class Lease(unittest.TestCase):
+    def test_missing_fixtures_a_part(self):
+        ctx = ctx_for(Radio(), fixtures=["net.inject"])
+        self.assertFalse(P.renewal_lease(ctx))
+        self.assertIn("needs dhcp.server", ctx.parts[0])
+
+    def test_lease_with_20_s(self):
+        seen = []
+
+        def leased(ctx):
+            seen.append(t_dhcp_keyed.LEASE_S)
+            return "192.168.73.10"
+        ctx = ctx_for(Radio())
+        before = t_dhcp_keyed.LEASE_S
+        with mock.patch.object(t_dhcp_keyed, "leased", leased):
+            self.assertTrue(P.renewal_lease(ctx))
+        self.assertEqual((seen, t_dhcp_keyed.LEASE_S), ([20], before))
+        self.assertTrue(any("leased 192.168.73.10 for 20 s" in n for n in ctx.notes))
+
+    def test_no_lease_a_part(self):
+        ctx = ctx_for(Radio())
+        with mock.patch.object(t_dhcp_keyed, "leased", lambda ctx: None):
+            self.assertFalse(P.renewal_lease(ctx))
+        self.assertIn("no lease", ctx.parts[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

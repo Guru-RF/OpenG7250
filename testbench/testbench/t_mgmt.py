@@ -597,19 +597,16 @@ GAP_TOL_S = 1.0  # A1.11's free gaps are taken +-1 s (T-A1-66)
 BORROW_WAIT_S = 70.0  # radio s to wait for such a borrow: the longest retry interval (64 s), a borrow (2 s) and margin
 
 
-def gap_borrow_end(entries: list[dict], t0_us) -> tuple[int, float] | None:
-    """(end t_us, free gap before it in s) of the first management socket borrow that ends at or after t0_us (sock.log's
-    start) and whose free gap since the previous borrow's end (the last OPEN on port 7251 before it; sock.log's start
-    where none is logged) is BORROW_GAP_S less GAP_TOL_S or more. None if there is none yet."""
+def borrows_of(entries: list[dict]) -> list[tuple[int, int]]:
+    """The management socket borrows in sock.log's last boot, as (start, end) t_us: each from its OPEN on port 68
+    (0041), from that socket's CLOSE before it to its next OPEN on 7251. Unlike mgmt_borrows this needs no OPEN on 7251
+    logged first (sock.log started while the sockets were open)."""
     if any("boot" in e for e in entries):
         last = max(e.get("boot", 0) for e in entries)
         entries = [e for e in entries if e.get("boot", 0) == last]
     entries = sorted(entries, key=lambda e: e.get("t_us", 0))
     act = lambda e: str(e.get("action", "")).upper()  # noqa: E731
-    opens = [e["t_us"] for e in entries if act(e) == "OPEN" and e.get("port") == 7251]
-    # a borrow from its OPEN on port 68 (0041): it runs from that socket's CLOSE before it to its next OPEN on 7251;
-    # unlike mgmt_borrows this needs no OPEN on 7251 logged first (sock.log started while the sockets were open)
-    borrows = []
+    out = []
     for i, e in enumerate(entries):
         if act(e) != "OPEN" or e.get("port") != 68:
             continue
@@ -618,8 +615,19 @@ def gap_borrow_end(entries: list[dict], t0_us) -> tuple[int, float] | None:
         nxt = [x["t_us"] for x in entries[i + 1:] if act(x) == "OPEN" and x.get("socket") == sk
                and x.get("port") == 7251]
         if close and nxt:
-            borrows.append((close[-1], nxt[0]))
-    for start, end in borrows:
+            out.append((close[-1], nxt[0]))
+    return out
+
+
+def gap_borrow_end(entries: list[dict], t0_us) -> tuple[int, float] | None:
+    """(end t_us, free gap before it in s) of the first management socket borrow that ends at or after t0_us (sock.log's
+    start) and whose free gap since the previous borrow's end (the last OPEN on port 7251 before it; sock.log's start
+    where none is logged) is BORROW_GAP_S less GAP_TOL_S or more. None if there is none yet."""
+    if any("boot" in e for e in entries):
+        last = max(e.get("boot", 0) for e in entries)
+        entries = [e for e in entries if e.get("boot", 0) == last]
+    opens = sorted(e["t_us"] for e in entries if str(e.get("action", "")).upper() == "OPEN" and e.get("port") == 7251)
+    for start, end in borrows_of(entries):
         if t0_us is not None and end < t0_us:
             continue
         before = [o for o in opens if o < start]
