@@ -224,9 +224,9 @@ pub const LOADS: usize = 6;
 
 /// The net loop's own per-second figures on the console's load line ([`Stats::pass_per_s`]), after
 /// [`LOAD_NAMES`]: passes, checks (read_hp), DDC0 slots, DDC0 packets sent, the busy
-/// microseconds of the tick, the management requests and the DUC I&Q datagrams, then the time
-/// with interrupts off of the DUC FIFO's push (its lock, the payload's copy): the sum in the
-/// second and the longest one (openg7250 on emu's tr15: it delays the DRDY service), then the
+/// microseconds of the tick, the management requests and the DUC I&Q datagrams, then the push's
+/// time under the DUC lock (the payload's copy; interrupts on since M2', a thread-mode lock): the
+/// sum in the second and the longest one (openg7250 on emu's tr15), then the
 /// bytes over SPI6 to and from the CH394 (its wire time at SPI_HZ), the keyed 1 ms status
 /// packets' time and the passes' own time (keyed 48's P4-b, openg7250's go: whether 16 MHz
 /// carries a full DUC stream beside DDC0 and the 1 ms status). Not in `GET_STATS`: the reply has

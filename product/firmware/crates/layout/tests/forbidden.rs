@@ -3246,7 +3246,7 @@ fn the_one_0x01_write_checks_the_tx_enable_bit_first_and_faults_0146() {
 #[test]
 fn the_duc_fifo_is_in_dtcm_zeroed_by_main_before_any_task() {
     let p2 = board_code("app/src/p2.rs");
-    assert!(p2.contains("#[unsafe(link_section=\".dtcm\")]staticDUC:Mutex<CriticalSectionRawMutex,RefCell<DucFifo<20>>>"), "p2::DUC in .dtcm");
+    assert!(p2.contains("#[unsafe(link_section=\".dtcm\")]staticDUC:Mutex<ThreadModeRawMutex,RefCell<DucFifo<20>>>"), "p2::DUC in .dtcm");
     let main = board_code("app/src/main.rs");
     let clear = main.find("rx::clear_dtcm();").expect("main zeroes DTCM");
     let spawn = main.find("spawner.spawn(").expect("the first spawn");
@@ -3300,4 +3300,28 @@ fn busy_net_counts_the_passes_and_stays_under_a_second_p4_c() {
     let roll = fn_body(&wakes, "pubfnroll(){");
     assert!(roll.contains("ifNET_OPEN.load(Relaxed){BUSY_US[Task::Netasusize].fetch_add(now_us.wrapping_sub(NET_FROM.load(Relaxed)),Relaxed);NET_FROM.store(now_us,Relaxed);}"), "the open stretch split at the roll");
     assert!(roll.contains("BUSY_US[Task::Netasusize].store(g7250_radio::mgmt::busy_per_s(net,window),Relaxed);"), "the window's share, at most 1e6");
+}
+
+/// Keyed 48's M2' (openg7250's go): DUC's lock is a thread-mode lock, not a critical section, so
+/// the push's 1440-byte copy no longer holds DRDY off. That holds only while nothing in an
+/// interrupt or another executor reaches DUC: the FIFO is named in p2.rs alone, taken only in
+/// duc(), and duc() is p2.rs's own (not pub), so only P2's methods, in the net task, call it.
+#[test]
+fn the_duc_fifo_is_the_net_tasks_alone_under_a_thread_mode_lock_m2() {
+    let p2 = board_code("app/src/p2.rs");
+    assert!(p2.contains("staticDUC:Mutex<ThreadModeRawMutex,RefCell<DucFifo<20>>>=Mutex::new(RefCell::new(DucFifo::new()));"));
+    assert!(!p2.contains("CriticalSectionRawMutex"), "no critical-section lock left in p2.rs");
+    assert_eq!(p2.matches("DUC.lock(").count(), 1, "taken in duc() only");
+    assert!(p2.contains("fnduc<R>(f:implFnOnce(&mutDucFifo<20>)->R)->R{DUC.lock(|d|f(&mutd.borrow_mut()))}"), "duc() private to p2.rs");
+    assert!(!p2.contains("pubfnduc<") && !p2.contains("pub(crate)fnduc<"));
+    assert_eq!(p2.matches("duc(|").count(), 12, "the 12 duc() sites, all in P2's methods");
+    for f in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
+        let f = f.unwrap().path();
+        let name = f.file_name().unwrap().to_string_lossy().to_string();
+        if name == "p2.rs" || !name.ends_with(".rs") {
+            continue;
+        }
+        let code = board_code(&format!("app/src/{name}"));
+        assert!(!code.contains("p2::DUC") && !code.contains("p2::duc("), "{name} reaches DUC");
+    }
 }

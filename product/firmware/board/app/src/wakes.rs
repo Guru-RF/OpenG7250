@@ -87,7 +87,8 @@ pub enum Net {
     TickUs = 4,
     MgmtUs = 5,
     DucIqUs = 6,
-    /// The DUC FIFO push's time with interrupts off: the sum in the second, and the longest
+    /// The DUC FIFO push's time under the DUC lock, interrupts on since M2' (a thread-mode
+    /// lock): the sum in the second, and the longest
     /// ([`duc_lock`]; set at [`roll`] from cycles).
     DucLockUs = 7,
     DucLockMaxUs = 8,
@@ -111,12 +112,13 @@ pub fn count(c: Net, n: u64) {
     NET[c as usize].fetch_add(n.min(u32::MAX as u64) as u32, Relaxed);
 }
 
-/// The DUC FIFO push under its lock (interrupts off) in this second: its cycles, and the longest.
+/// The DUC FIFO push under its lock (interrupts on, M2') in this second: its cycles, and the longest.
 static DUC_LOCK_CYCLES: AtomicU32 = AtomicU32::new(0);
 static DUC_LOCK_MAX: AtomicU32 = AtomicU32::new(0);
 
-/// One DUC FIFO push with interrupts off took `cycles` (p2.rs, inside DUC's lock; openg7250 on
-/// emu's tr15: the payload's copy delays the DRDY service).
+/// One DUC FIFO push took `cycles` under DUC's lock (p2.rs; openg7250 on emu's tr15, when the
+/// lock was a critical section and the payload's copy delayed the DRDY service; since M2' the
+/// lock keeps interrupts on, and the figure stays for one run).
 pub fn duc_lock(cycles: u32) {
     DUC_LOCK_CYCLES.fetch_add(cycles, Relaxed);
     DUC_LOCK_MAX.fetch_max(cycles, Relaxed);

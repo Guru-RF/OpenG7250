@@ -11,7 +11,7 @@ use g7250_radio::regmap::{self, EndDrop, Pair, RegMap};
 use g7250_radio::session::{Addr, CnC, EndReason, Event, Session};
 use core::cell::RefCell;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use g7250_radio::duc_fifo::DucFifo;
 use g7250_safety::keypath::{KeyPath, Requests};
 use g7250_safety::tx::{ArmContext, DropReason, KeyContext, TxCore};
@@ -21,8 +21,15 @@ use g7250_safety::tx::{ArmContext, DropReason, KeyContext, TxCore};
 /// touches it (filled by copy from the CH394 read, whose BDMA reaches only SRAM4; drained to the
 /// FPGA bus on GPIOE, no DMA). The section is NOLOAD and main zeroes it at start
 /// (rx::clear_dtcm), and all-zero bytes are DucFifo::new() (duc_fifo tests).
+///
+/// A thread-mode lock, not a critical section (keyed 48's M2', openg7250's go): its only users
+/// are [`duc`]'s callers, P2's methods, which run in the net task in thread mode; no interrupt
+/// handler (the DRDY service in rx.rs among them) and no other executor (the safety executor's
+/// tx_path) reaches DUC. So interrupts stay on for every access, the 1440-byte copy of a push
+/// included (it held DRDY off up to 46 us, duc_lock_max_us on emu's 4a77bf73 run), and a use
+/// from an interrupt would panic, not race.
 #[unsafe(link_section = ".dtcm")]
-static DUC: Mutex<CriticalSectionRawMutex, RefCell<DucFifo<20>>> = Mutex::new(RefCell::new(DucFifo::new()));
+static DUC: Mutex<ThreadModeRawMutex, RefCell<DucFifo<20>>> = Mutex::new(RefCell::new(DucFifo::new()));
 
 fn duc<R>(f: impl FnOnce(&mut DucFifo<20>) -> R) -> R {
     DUC.lock(|d| f(&mut d.borrow_mut()))
@@ -1559,7 +1566,8 @@ impl P2 {
         // The packet's power for the crest factor (A3.4c) before the FIFO's lock, so its
         // per-sample work runs with interrupts enabled (DRDY, B11.7).
         let power = g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));
-        // Its time with interrupts off, on the load line (duc_lock_us_ps, duc_lock_max_us).
+        // The push's time under the DUC lock, interrupts on (M2'), on the load line
+        // (duc_lock_us_ps, duc_lock_max_us; kept for one run, openg7250).
         let _ = duc(|f| {
             let t0 = g7250_board::flash::cycles_now();
             let r = f.push_with(p, now, power);
