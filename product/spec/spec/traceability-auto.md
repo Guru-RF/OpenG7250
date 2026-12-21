@@ -149,4 +149,5 @@
 | 0145 | 0145 — A DDC0 slot while keyed beside a DUC stream | 1 | 4 | network-interface: Annex P — Pending hardware parameters; network-interface: Annex X1 — Differences from standard P2; network-interface: B10 Transmit (milestone M4); network-interface: Transmit (B10) |  |
 | 0146 | 0146 — The TX enable bit in P-RX-2's byte 0 | 1 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: B6 Streams from the radio: RX IQ, wideband, microphone; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0147 | 0147 — A backstop when the radio stalls while keyed | 1 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: B10 Transmit (milestone M4); network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0148 | 0148 — DDC0 waiting keyed below the DUC margin: loss or pause | 3 | 0 |  | proposed, not applied |
 
