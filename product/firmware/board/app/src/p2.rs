@@ -1375,6 +1375,7 @@ impl P2 {
             let us = crate::since(t).as_micros();
             self.max_status_keyed_us = self.max_status_keyed_us.max(us);
             crate::net::pass_part(g7250_radio::mgmt::STEP_STATUS_KEYED, us);
+            crate::wakes::count(crate::wakes::Net::StatusKeyedUs, us);
         }
     }
 

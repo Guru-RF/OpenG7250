@@ -226,9 +226,12 @@ pub const LOADS: usize = 6;
 /// [`LOAD_NAMES`]: passes, checks (read_hp), DDC0 slots, DDC0 packets sent, the busy
 /// microseconds of the tick, the management requests and the DUC I&Q datagrams, then the time
 /// with interrupts off of the DUC FIFO's push (its lock, the payload's copy): the sum in the
-/// second and the longest one (openg7250 on emu's tr15: it delays the DRDY service). Not in
-/// `GET_STATS`: the reply has no room ([`STATS_ROOM_FREE`]).
-pub const PASSES: usize = 9;
+/// second and the longest one (openg7250 on emu's tr15: it delays the DRDY service), then the
+/// bytes over SPI6 to and from the CH394 (its wire time at SPI_HZ), the keyed 1 ms status
+/// packets' time and the passes' own time (keyed 48's P4-b, openg7250's go: whether 16 MHz
+/// carries a full DUC stream beside DDC0 and the 1 ms status). Not in `GET_STATS`: the reply has
+/// no room ([`STATS_ROOM_FREE`]).
+pub const PASSES: usize = 12;
 pub const PASS_NAMES: [&[u8]; PASSES] = [
     b"passes_ps",
     b"checks_ps",
@@ -239,6 +242,9 @@ pub const PASS_NAMES: [&[u8]; PASSES] = [
     b"duc_iq_us_ps",
     b"duc_lock_us_ps",
     b"duc_lock_max_us",
+    b"spi_bytes_ps",
+    b"status_keyed_us_ps",
+    b"pass_us_ps",
 ];
 
 /// The console's load line: every step maximum ([`STEP_NAMES`]), every per-second load

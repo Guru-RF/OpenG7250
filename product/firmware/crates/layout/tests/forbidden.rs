@@ -1291,7 +1291,7 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     let tick_sends = fn_body(&p2, "pubfntick_sends(&mutself,chip:&mutChip,now:u64){");
     assert_eq!(tick_sends.matches("self.status_pass(chip);").count(), 1, "the tick's sends send the status packet through status_pass");
     let keyed = fn_body(&p2, "pubfnstatus_keyed(&mutself,chip:&mutChip){");
-    assert_eq!(keyed, "{ifself.transmitting()&&self.status_due_us().is_some(){lett=crate::now();self.status_pass(chip);letus=crate::since(t).as_micros();self.max_status_keyed_us=self.max_status_keyed_us.max(us);crate::net::pass_part(g7250_radio::mgmt::STEP_STATUS_KEYED,us);}}", "status_keyed: transmitting (from the key) with an owner only, timed (step_stkeyed_us)");
+    assert_eq!(keyed, "{ifself.transmitting()&&self.status_due_us().is_some(){lett=crate::now();self.status_pass(chip);letus=crate::since(t).as_micros();self.max_status_keyed_us=self.max_status_keyed_us.max(us);crate::net::pass_part(g7250_radio::mgmt::STEP_STATUS_KEYED,us);crate::wakes::count(crate::wakes::Net::StatusKeyedUs,us);}}", "status_keyed: transmitting (from the key) with an owner only, timed (step_stkeyed_us, and status_keyed_us_ps by the second: keyed 48's P4-b)");
     // And unkeyed from every check of 1027 once due (status_check; T-B9-01's 55 ms; emu on
     // e69e873d: 71 to 77 ms gaps in an 82 ms catch-up pass).
     assert_eq!(fn_body(&p2, "pubfnstatus_check(&mutself,chip:&mutChip){"), "{if!self.transmitting()&&self.status_due_us().is_some(){self.status_pass(chip);}}");
@@ -3262,4 +3262,23 @@ fn println_is_one_out_of_line_call_with_writeln_s_bytes() {
     let c = board_code("common/src/console.rs");
     assert!(c.contains("macro_rules!println{($($arg:tt)*)=>{{$crate::console::print_line(format_args!($($arg)*));}};}"), "the macro");
     assert!(c.contains("#[inline(never)]pubfnprint_line(args:core::fmt::Arguments){usecore::fmt::Writeas_;let_=Console.write_fmt(args);let_=Console.write_str(\"\\n\");}"), "the line: text, then the line end");
+}
+
+/// Keyed 48's P4-b (openg7250's go): every byte over SPI6 counts in spi_bytes_ps, from the one
+/// place each transfer starts: `transaction` (every op), and the BDMA paths of `start_write` and
+/// `start_read` that do not go through it (their short paths do). finish_read and finish_write
+/// only end a transfer counted at its start.
+#[test]
+fn every_spi6_transfer_counts_in_spi_bytes_ps_once_p4_b() {
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("spi_bytes(").count(), 4, "the counter and its three calls");
+    assert!(fn_body(&net, "fntransaction(&mutself,ops:&mut[Operation<'_,u8>])->Result<(),spi::Error>{").starts_with("{g7250_ch394::DeferredWrite::finish_write(self)?;spi_bytes(ops.iter().map("), "transaction: every op, at its start");
+    let w = fn_body(&net, "fnstart_write(&mutself,head:&[u8],data:&[u8])->Result<bool,spi::Error>{");
+    assert_eq!(w.matches("spi_bytes(h.len()+data.len());").count(), 1, "start_write's BDMA path");
+    assert!(w.find("returnself.transaction(").unwrap() < w.find("spi_bytes(").unwrap(), "its short path counted by transaction, not twice");
+    let r = fn_body(&net, "fnstart_read(&mutself,head:&[u8],len:usize)->Result<bool,spi::Error>{");
+    assert_eq!(r.matches("spi_bytes(h.len()+len);").count(), 1, "start_read's BDMA path");
+    assert!(r.find("returnOk(false);").unwrap() < r.find("spi_bytes(").unwrap(), "its short path read by finish_read's transaction, counted there");
+    assert!(!fn_body(&net, "fnfinish_read(&mutself,head:&[u8],out:&mut[u8])->Result<(),spi::Error>{").contains("spi_bytes("));
+    assert!(net.contains("fnpass_end(kind:g7250_radio::mgmt::PassKind,total_us:u64){crate::wakes::count(crate::wakes::Net::PassUs,total_us);"), "pass_us_ps: every pass that ends");
 }

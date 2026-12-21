@@ -50,9 +50,17 @@ pub enum Net {
     /// ([`duc_lock`]; set at [`roll`] from cycles).
     DucLockUs = 7,
     DucLockMaxUs = 8,
+    /// Bytes over SPI6 to and from the CH394, every transfer of net.rs CsDevice (keyed 48's
+    /// P4-b: at 16 MHz each byte is 0.5 us of wire).
+    SpiBytes = 9,
+    /// The keyed 1 ms status packets' time (p2.rs status_keyed; P4-b).
+    StatusKeyedUs = 10,
+    /// The passes' own time, as each pass ends (net.rs pass_end; P4-b): passes that leave by
+    /// continue before their end are not in it, as in the long-pass line (fw-m2's I2).
+    PassUs = 11,
 }
 pub const NETS: usize = g7250_radio::mgmt::PASSES;
-const _: () = assert!(Net::DucLockMaxUs as usize + 1 == NETS);
+const _: () = assert!(Net::PassUs as usize + 1 == NETS);
 
 static NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
 static LAST_NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];

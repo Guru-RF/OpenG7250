@@ -212,6 +212,7 @@ fn pass_begin() {
 
 /// A pass ends, `total_us` long: the console line if it is the longest over 10 ms so far.
 fn pass_end(kind: g7250_radio::mgmt::PassKind, total_us: u64) {
+    crate::wakes::count(crate::wakes::Net::PassUs, total_us);
     if let Some(line) = LONG.lock(|l| l.borrow_mut().end(kind, total_us)) {
         println!("net: {}", line);
     }
@@ -730,6 +731,7 @@ impl g7250_ch394::DeferredWrite for CsDevice<'_> {
             spi6_clear_errors();
             return Err(e);
         }
+        spi_bytes(h.len() + data.len());
         // SAFETY: SPI6_DMA is used only by this CsDevice, one transfer at a time: the one before
         // has ended (finish_write above).
         let buf = unsafe { &mut (*core::ptr::addr_of_mut!(SPI6_DMA)).assume_init_mut()[..data.len()] };
@@ -780,6 +782,7 @@ impl g7250_ch394::DeferredRead for CsDevice<'_> {
             spi6_clear_errors();
             return Err(e);
         }
+        spi_bytes(h.len() + len);
         // SAFETY: SPI6_DMA is used only by this CsDevice, one transfer at a time: the one before
         // has ended (finish_write above), and none starts before finish_read or abort_read (the
         // driver's RecvPending holds the Ch394, so no access to the chip comes between).
@@ -874,10 +877,22 @@ impl CsDevice<'_> {
     }
 }
 
+/// `n` bytes over SPI6 in this second (the load line's spi_bytes_ps; keyed 48's P4-b).
+fn spi_bytes(n: usize) {
+    crate::wakes::count(crate::wakes::Net::SpiBytes, n as u64);
+}
+
 impl SpiDevice for CsDevice<'_> {
     fn transaction(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), spi::Error> {
         // A write left going out ends first (the CH394 driver already does this).
         g7250_ch394::DeferredWrite::finish_write(self)?;
+        spi_bytes(ops.iter().map(|op| match op {
+            Operation::Read(b) => b.len(),
+            Operation::Write(b) => b.len(),
+            Operation::Transfer(rd, wr) => rd.len().max(wr.len()),
+            Operation::TransferInPlace(b) => b.len(),
+            Operation::DelayNs(_) => 0,
+        }).sum());
         spi6_clear_errors();
         self.cs.set_low();
         let mut r = Ok(());
