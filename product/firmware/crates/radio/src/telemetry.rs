@@ -256,6 +256,13 @@ pub struct PowerLaw {
 
 impl PowerLaw {
     /// Power in mW for raw word `x`: x² c1² / (N² × 1000 × c2), with c in 10⁻⁶.
+    ///
+    /// Out of line (flash headroom for the keyer, openg7250's go): its u128 product and division
+    /// came inlined at five sites, about 890 bytes each. It is on the safety tick's path
+    /// (limits_input: the Sample's forward and reverse power), allowed there because one call
+    /// costs a few cycles against the division's hundreds; the result is the same (host test
+    /// `powerlaw_mw_out_of_line_gives_the_inlined_formula_s_result`).
+    #[inline(never)]
     pub fn mw(&self, x: u16) -> Option<u32> {
         if self.c2_micro == 0 || self.n == 0 {
             return None;
@@ -1154,6 +1161,26 @@ mod tests {
         assert_eq!(r, Registers::default());
         assert_eq!(SensorCal::PENDING.values(&R), Values::default());
         assert_eq!(Registers::from_reading(None, Some(&test_cal())), Registers::default(), "no reading");
+    }
+
+    /// The formula as it was inlined, restated, against the out-of-line PowerLaw::mw over every
+    /// 12-bit word and the extremes of the constants (openg7250's condition on the out-of-line mw).
+    #[test]
+    fn powerlaw_mw_out_of_line_gives_the_inlined_formula_s_result() {
+        fn inlined(c1: u32, c2: u32, n: u16, x: u16) -> Option<u32> {
+            if c2 == 0 || n == 0 {
+                return None;
+            }
+            let n = n as u128;
+            Some(((x as u128 * x as u128 * c1 as u128 * c1 as u128) / (n * n * 1000 * c2 as u128)).min(u32::MAX as u128) as u32)
+        }
+        let laws = [(10_000_000u32, 1_000_000u32, 4095u16), (1, 1, 1), (u32::MAX, 1, 1), (u32::MAX, u32::MAX, u16::MAX), (20_000_000, 7, 4095), (3, 0, 4095), (3, 5, 0)];
+        for (c1, c2, n) in laws {
+            let p = PowerLaw { c1_micro: c1, c2_micro: c2, n };
+            for x in (0..=4095u16).chain([4096, 32_768, u16::MAX]) {
+                assert_eq!(p.mw(x), inlined(c1, c2, n, x), "c1 {c1} c2 {c2} n {n} x {x}");
+            }
+        }
     }
 
     #[test]
