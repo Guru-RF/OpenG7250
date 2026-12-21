@@ -1744,13 +1744,14 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.pass_per_s[10] = 140_000;
     s.stats.pass_per_s[11] = 950_000;
     s.stats.pass_per_s[12] = 48_000;
+    s.stats.pass_per_s[13] = 1_020_700;
     let line = format!("{}", LoadReport(&s.stats));
     assert!(line.starts_with("load "), "{line}");
     for n in STEP_NAMES.iter().chain(LOAD_NAMES.iter()).chain(PASS_NAMES.iter()) {
         let n = String::from_utf8_lossy(n);
         assert_eq!(line.matches(&format!(" {n}=")).count(), 1, "{n} once in: {line}");
     }
-    for (n, v) in [("step_tick_us", 123u64), ("wake_txpath_ps", 7), ("busy_main_us_ps", 456), ("ddc0_slots_ps", 789), ("wake_exti_ps", 3200), ("busy_exti_us_ps", 260_000), ("duc_lock_us_ps", 24_000), ("duc_lock_max_us", 31), ("spi_bytes_ps", 1_155_200), ("status_keyed_us_ps", 140_000), ("pass_us_ps", 950_000), ("drdy_serves_ps", 48_000)] {
+    for (n, v) in [("step_tick_us", 123u64), ("wake_txpath_ps", 7), ("busy_main_us_ps", 456), ("ddc0_slots_ps", 789), ("wake_exti_ps", 3200), ("busy_exti_us_ps", 260_000), ("duc_lock_us_ps", 24_000), ("duc_lock_max_us", 31), ("spi_bytes_ps", 1_155_200), ("status_keyed_us_ps", 140_000), ("pass_us_ps", 950_000), ("drdy_serves_ps", 48_000), ("window_us", 1_020_700)] {
         assert!(line.contains(&format!(" {n}={v}")), "{n}={v} in: {line}");
     }
     // At its longest (every value u64::MAX) it fits the console's 2048-byte ring with room.
@@ -1772,10 +1773,11 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     // f7a89436's set: the next load-line field raises it and says so), still well inside the ring;
     // spi_bytes_ps, status_keyed_us_ps and pass_us_ps, keyed 48's P4-b, to about 1628: the bound
     // raised to 1700, as gate's O1 asks, under 2048 still; drdy_serves_ps, keyed 48's M3, to
-    // about 1664: the bound raised to 1750).
+    // about 1664: the bound raised to 1750; window_us, gate on emu's T-B10-58 run on 943d0290, to
+    // about 1695: the bound raised to 1770).
     let line = format!("net: {}", LoadReport(&s.stats));
-    assert!(line.len() < 1750, "{}", line.len());
-    assert!(line.len() > 1650, "the bound follows the line: {}", line.len());
+    assert!(line.len() < 1770, "{}", line.len());
+    assert!(line.len() > 1680, "the bound follows the line: {}", line.len());
     assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615 chip_long_polls=18446744073709551615"));
     assert!(line.contains(" step_slot_us=18446744073709551615 step_catchup_us=18446744073709551615 "));
 }
@@ -1805,6 +1807,48 @@ fn the_load_line_is_printed_at_start_then_every_60_s_and_every_10_s_while_ddc0_s
     }
     assert_eq!(lines, vec![23_500], "every 10 s while streaming");
     assert!(!load_report_due(Some(u64::MAX - 5), u64::MAX - 1, true), "no wrap at the end of time: due saturates");
+}
+
+/// Keyed 48's (b') (openg7250's go): a load line at every roll whose window saw the radio
+/// transmitting, the first roll after the unkey included, never two for one roll; unkeyed, the
+/// 10 s and 60 s periods alone, as before.
+#[test]
+fn a_load_line_comes_at_every_roll_while_keyed_and_the_first_after_the_unkey_b() {
+    use g7250_radio::mgmt::{load_report_due, KeyedLines};
+    // The net task's tails every 10 ms, the main task's roll every 1000 ms (the count t / 1000),
+    // DDC0 streaming; keyed from 12.5 s to 14.3 s (1.8 s, as emu's T-B10-58 stretch).
+    let run = |key_from: u64, key_to: u64| {
+        let (mut last, mut k, mut lines) = (None, KeyedLines::new(), vec![]);
+        for t in (0..=40_000u64).step_by(10) {
+            let roll = (t / 1000) as u32;
+            let tx = (key_from..key_to).contains(&t);
+            let keyed_due = k.due(tx, roll);
+            if keyed_due || load_report_due(last, t, true) {
+                last = Some(t);
+                k.printed(tx, roll);
+                lines.push(t);
+            }
+        }
+        lines
+    };
+    // Start, 10 s, then the rolls closing the windows 12-13, 13-14 and 14-15 s (the last one the
+    // first after the unkey); the 10 s period goes on from the last line.
+    assert_eq!(run(12_500, 14_300), vec![0, 10_000, 13_000, 14_000, 15_000, 25_000, 35_000]);
+    // Never keyed: the periods alone.
+    assert_eq!(run(u64::MAX, u64::MAX), vec![0, 10_000, 20_000, 30_000, 40_000]);
+    // A key inside one window (12.2 to 12.6 s): the roll closing it only, once.
+    assert_eq!(run(12_200, 12_600), vec![0, 10_000, 13_000, 23_000, 33_000]);
+    // A key that starts on a roll: no line for the window before it.
+    let mut k = KeyedLines::new();
+    assert!(!k.due(false, 7));
+    assert!(!k.due(true, 8), "the window 7-8 s ended before the key");
+    assert!(k.due(true, 9));
+    k.printed(true, 9);
+    assert!(!k.due(true, 9), "never two lines for one roll");
+    assert!(!k.due(false, 9));
+    assert!(k.due(false, 10), "the first roll after the unkey");
+    k.printed(false, 10);
+    assert!(!k.due(false, 11), "then none while unkeyed");
 }
 
 /// Decision 0130: rx_lost and rx_late are names of Table M-6, right after duc_fifo_drop, and

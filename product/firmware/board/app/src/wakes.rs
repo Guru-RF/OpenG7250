@@ -46,6 +46,13 @@ static NET_OPEN: AtomicBool = AtomicBool::new(false);
 /// The last roll, µs (low 32 bits), once one has run: the window of the rates.
 static ROLL_AT: AtomicU32 = AtomicU32::new(0);
 static ROLLED: AtomicBool = AtomicBool::new(false);
+/// The rolls so far (wrapping): a new value is a new window of rates (mgmt::KeyedLines).
+static ROLLS: AtomicU32 = AtomicU32::new(0);
+
+/// The roll count: it changes at each [`roll`].
+pub fn rolls() -> u32 {
+    ROLLS.load(Relaxed)
+}
 
 /// The clock in µs, low 32 bits: differences up to about 71 minutes.
 fn now_us() -> u32 {
@@ -103,9 +110,15 @@ pub enum Net {
     /// DRDY services by rx.rs DrdyHandler, up to two an EXTI15_10 entry (keyed 48's M3;
     /// [`drdy_served`]).
     DrdyServes = 12,
+    /// The window these counts cover, us: the time from the roll before to this one (the main
+    /// task's 1 s Ticker, late by up to a long net pass, so a window can be longer or shorter than
+    /// 1 s; 0 at the first roll). Every per-second count of the row but busy_net_us_ps is a raw
+    /// count over it (gate on emu's T-B10-58 run on 943d0290: drdy_serves_ps 48992 at 48 000
+    /// edges a second; openg7250's (b)).
+    WindowUs = 13,
 }
 pub const NETS: usize = g7250_radio::mgmt::PASSES;
-const _: () = assert!(Net::DrdyServes as usize + 1 == NETS);
+const _: () = assert!(Net::WindowUs as usize + 1 == NETS);
 
 static NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
 static LAST_NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
@@ -181,6 +194,7 @@ pub fn roll() {
     // The DUC push's sum rounded down, its longest up (never shown shorter than it was).
     NET[Net::DucLockUs as usize].store(DUC_LOCK_CYCLES.swap(0, Relaxed) / PER_US, Relaxed);
     NET[Net::DucLockMaxUs as usize].store(DUC_LOCK_MAX.swap(0, Relaxed).div_ceil(PER_US), Relaxed);
+    NET[Net::WindowUs as usize].store(window, Relaxed);
     for i in 0..TASKS {
         LAST_WAKES[i].store(WAKES[i].swap(0, Relaxed), Relaxed);
         LAST_BUSY_US[i].store(BUSY_US[i].swap(0, Relaxed), Relaxed);
@@ -188,6 +202,8 @@ pub fn roll() {
     for i in 0..NETS {
         LAST_NET[i].store(NET[i].swap(0, Relaxed), Relaxed);
     }
+    // Last: a reader that sees the new count sees the new rates.
+    ROLLS.fetch_add(1, Relaxed);
 }
 
 /// The net loop's counts of the last whole second ([`Net`]).

@@ -788,7 +788,7 @@ impl P2 {
 
     /// "While transmitting" for the status rate (B9.4): from the key, its relay settle and key
     /// sequence included, to the unkey (0139 point 3; KeyPath::keyed_or_keying).
-    fn transmitting(&self) -> bool {
+    pub(crate) fn transmitting(&self) -> bool {
         self.was_keyed || self.key.keyed_or_keying()
     }
 

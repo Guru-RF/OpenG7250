@@ -1783,6 +1783,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut printed_steps = [0u64; g7250_radio::mgmt::STEPS];
     // When the console's load line is next due (0: at the first idle pass, so once at start).
     let mut last_load_ms: Option<u64> = None;
+    let mut keyed_lines = g7250_radio::mgmt::KeyedLines::new();
     let mut hp_rx: u64 = 0;
     // Unprobed link-local claims already written to the log.
     let mut unprobed_logged: u32 = 0;
@@ -2317,10 +2318,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 }
                 // The step maxima and the per-second loads, on the console once at start, then
                 // every 60 s, every 10 s while DDC0 streams (no longer in GET_STATS, which had no
-                // room for them; openg7250, 10 and 12 Dec; mgmt::load_report_due).
+                // room for them; openg7250, 10 and 12 Dec; mgmt::load_report_due), and at every
+                // roll while keyed and the first after (mgmt::KeyedLines; keyed 48's (b')).
                 let now_load = crate::now_ms();
-                if g7250_radio::mgmt::load_report_due(last_load_ms, now_load, crate::rx::on()) {
+                let keyed_due = keyed_lines.due(p2.transmitting(), crate::wakes::rolls());
+                if keyed_due || g7250_radio::mgmt::load_report_due(last_load_ms, now_load, crate::rx::on()) {
                     last_load_ms = Some(now_load);
+                    keyed_lines.printed(p2.transmitting(), crate::wakes::rolls());
                     println!("net: {}", g7250_radio::mgmt::LoadReport(&server.stats));
                     printed_steps = server.stats.steps;
                 }

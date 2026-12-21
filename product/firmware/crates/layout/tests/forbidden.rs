@@ -3302,6 +3302,24 @@ fn busy_net_counts_the_passes_and_stays_under_a_second_p4_c() {
     let roll = fn_body(&wakes, "pubfnroll(){");
     assert!(roll.contains("ifNET_OPEN.load(Relaxed){BUSY_US[Task::Netasusize].fetch_add(now_us.wrapping_sub(NET_FROM.load(Relaxed)),Relaxed);NET_FROM.store(now_us,Relaxed);}"), "the open stretch split at the roll");
     assert!(roll.contains("BUSY_US[Task::Netasusize].store(g7250_radio::mgmt::busy_per_s(net,window),Relaxed);"), "the window's share, at most 1e6");
+    // window_us (gate on emu's T-B10-58 run on 943d0290): the same window, stored before the
+    // counts roll over, so the line's window is the one its counts cover.
+    let w = roll.find("NET[Net::WindowUsasusize].store(window,Relaxed);").expect("window_us from the roll's window");
+    assert!(w < roll.find("LAST_NET[i].store(NET[i].swap(0,Relaxed),Relaxed);").expect("the counts roll"), "stored before the roll-over");
+}
+
+/// Keyed 48's (b') (openg7250's go): the load line at every roll while keyed and the first after
+/// (mgmt::KeyedLines, host-tested), asked with P2's B9.4 "transmitting" and the roll count, which
+/// the roll raises only after the new rates are in place; either rule's line tells KeyedLines.
+#[test]
+fn the_load_line_follows_the_rolls_while_keyed_b() {
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("letkeyed_due=keyed_lines.due(p2.transmitting(),crate::wakes::rolls());").count(), 1);
+    assert_eq!(net.matches("ifkeyed_due||g7250_radio::mgmt::load_report_due(last_load_ms,now_load,crate::rx::on()){last_load_ms=Some(now_load);keyed_lines.printed(p2.transmitting(),crate::wakes::rolls());println!(\"net:{}\",g7250_radio::mgmt::LoadReport(&server.stats));").count(), 1);
+    let wakes = board_code("app/src/wakes.rs");
+    let roll = fn_body(&wakes, "pubfnroll(){");
+    assert!(roll.ends_with("ROLLS.fetch_add(1,Relaxed);}"), "the count last, after the rates");
+    assert_eq!(wakes.matches("ROLLS.fetch_add(").count(), 1, "raised by the roll alone");
 }
 
 /// Keyed 48's M2' (openg7250's go): DUC's lock is a thread-mode lock, not a critical section, so

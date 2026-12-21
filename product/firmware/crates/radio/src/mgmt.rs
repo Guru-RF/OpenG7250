@@ -230,9 +230,10 @@ pub const LOADS: usize = 6;
 /// bytes over SPI6 to and from the CH394 (its wire time at SPI_HZ), the keyed 1 ms status
 /// packets' time and the passes' own time (keyed 48's P4-b, openg7250's go: whether 16 MHz
 /// carries a full DUC stream beside DDC0 and the 1 ms status), then the DRDY services (keyed 48's
-/// M3: against wake_exti_ps, the entries, and the DRDY rate, the edges). Not in `GET_STATS`: the
-/// reply has no room ([`STATS_ROOM_FREE`]).
-pub const PASSES: usize = 13;
+/// M3: against wake_exti_ps, the entries, and the DRDY rate, the edges), then the window, us, the
+/// counts cover (the main task's roll is late by up to a long net pass; gate on emu's T-B10-58
+/// run on 943d0290). Not in `GET_STATS`: the reply has no room ([`STATS_ROOM_FREE`]).
+pub const PASSES: usize = 14;
 pub const PASS_NAMES: [&[u8]; PASSES] = [
     b"passes_ps",
     b"checks_ps",
@@ -247,12 +248,13 @@ pub const PASS_NAMES: [&[u8]; PASSES] = [
     b"status_keyed_us_ps",
     b"pass_us_ps",
     b"drdy_serves_ps",
+    b"window_us",
 ];
 
 /// The console's load line: every step maximum ([`STEP_NAMES`]), every per-second load
 /// ([`LOAD_NAMES`]) and the net loop's own per-second figures ([`PASS_NAMES`]) as `name=value`, after "load". The net task prints it once at start, then
 /// every [`LOAD_REPORT_MS`], every [`LOAD_REPORT_STREAMING_MS`] while DDC0 streams
-/// ([`load_report_due`]); these values were in `GET_STATS` up to fw/v2-m1 d1b59d7d.
+/// ([`load_report_due`]), and at every roll while keyed and the first after ([`KeyedLines`]); these values were in `GET_STATS` up to fw/v2-m1 d1b59d7d.
 pub struct LoadReport<'a>(pub &'a Stats);
 
 /// The load line's period, ms, while DDC0 does not stream.
@@ -295,6 +297,45 @@ pub fn busy_tail_due(last_ms: Option<u64>, now_ms: u64) -> bool {
 pub fn load_report_due(last_ms: Option<u64>, now_ms: u64, streaming: bool) -> bool {
     let period = if streaming { LOAD_REPORT_STREAMING_MS } else { LOAD_REPORT_MS };
     last_ms.is_none_or(|t| now_ms >= t.saturating_add(period))
+}
+
+/// The load line while keyed (openg7250's (b'), for keyed 48: the 10 s and 60 s periods caught a
+/// keyed second only by chance): one line at each roll of the per-second counts whose window
+/// saw the radio transmitting, so every keyed second and the first roll after the unkey get a
+/// line, each with its own `window_us`. Never two for one roll. The net task asks at every tail
+/// of its loop ([`BUSY_TAIL_MS`] apart at most while passes are busy) and prints when
+/// [`KeyedLines::due`] or [`load_report_due`] says so, then calls [`KeyedLines::printed`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyedLines {
+    /// The roll count at the last line.
+    roll: u32,
+    /// Transmitting seen at a tail since the last line.
+    keyed: bool,
+}
+
+impl KeyedLines {
+    pub const fn new() -> Self {
+        Self { roll: 0, keyed: false }
+    }
+
+    /// At a tail: whether the radio transmits now, and the roll count (wakes::rolls). True: a
+    /// roll came since the radio was first seen transmitting (since the last line, or the last
+    /// unkeyed tail before the key), so the window that roll closed saw the key.
+    pub fn due(&mut self, transmitting: bool, roll: u32) -> bool {
+        // Unkeyed since the last line: follow the rolls, so a key gets no line for a window
+        // that ended before it.
+        if !self.keyed {
+            self.roll = roll;
+        }
+        self.keyed |= transmitting;
+        self.keyed && roll != self.roll
+    }
+
+    /// A load line was printed (by either rule) at `roll`, with the radio transmitting or not.
+    pub fn printed(&mut self, transmitting: bool, roll: u32) {
+        self.roll = roll;
+        self.keyed = transmitting;
+    }
 }
 
 impl core::fmt::Display for LoadReport<'_> {
