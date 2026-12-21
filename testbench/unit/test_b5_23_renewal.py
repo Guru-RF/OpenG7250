@@ -23,6 +23,14 @@ class Helpers(unittest.TestCase):
     def test_next_renewal_from_the_last_request(self):
         self.assertEqual(P.next_renewal_us([2 * S, 5 * S], 6 * S), 15 * S)
 
+    def test_r_from_the_earliest_phase(self):
+        """emu's b523: REQUESTs 0.611186, 10.617423, 20.635056 s: R stays on 0.611186 s plus T1 steps."""
+        reqs = [611_186, 10_617_423, 20_635_056]
+        self.assertEqual(P.next_renewal_us(reqs, 21 * S), 30_611_186)
+
+    def test_a_request_off_the_series_is_not_a_phase(self):
+        self.assertEqual(P.next_renewal_us([2 * S, 5 * S], 6 * S), 15 * S)
+
     def test_a_renewal_too_near_is_passed_over(self):
         self.assertEqual(P.next_renewal_us([5 * S], 14_500_000), 25 * S)
         self.assertEqual(P.next_renewal_us([5 * S], 40 * S), 45 * S)
@@ -68,6 +76,12 @@ class Helpers(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("no borrow meets the rule", d)
 
+    def test_a_borrow_without_a_request_before_the_renewal_s_own(self):
+        """gate 217: a covering borrow with no REQUEST is passed over for the renewal's own."""
+        ok, d = P.renewal_cover([(100, 200), (300, 400)], [150, 350], [320])
+        self.assertTrue(ok, d)
+        self.assertIn("DHCPREQUEST at 0.000320 s", d)
+
     def test_cover_a_borrow_without_a_request(self):
         ok, d = P.renewal_cover([(15 * S, 16 * S)], [15_100_000], [5 * S])
         self.assertFalse(ok)
@@ -81,9 +95,12 @@ class Radio:
     """The fixtures renewal_burst calls: a radio clock that time.wait moves, a borrow from each renewal (R to
     R + borrow_us), hp_rx counting the injected packets the radio took."""
 
-    def __init__(self, now=6 * S, reqs=(5 * S,), borrow_us=900_000, lose=0, renews=True):
+    def __init__(self, now=6 * S, reqs=(5 * S,), borrow_us=900_000, lose=0, renews=True, delay_us=0):
         self.now, self.reqs, self.borrow_us, self.lose, self.renews = now, list(reqs), borrow_us, lose, renews
+        self.delay_us = delay_us  # the borrow's start after R (emu's b523 (b): 17.6 ms to the REQUEST)
+        self.injects = []
         self.hp, self.calls, self.sock = 0, [], []
+        self.r_next = self.reqs[-1] + 10 * S if self.reqs else 1 << 62
 
     def fixture(self, name, **kw):
         self.calls.append((name, kw.get("action")))
@@ -97,18 +114,21 @@ class Radio:
             return {"t_us": self.now}
         if name == "net.inject":
             placed = [self.now + o for o in kw["at_us"]]
+            self.injects.append(placed)
             self.hp += len(placed) - self.lose
             return {"t_us": placed}
         if name == "time.wait":
             end = self.now + kw["us"]
-            r = self.reqs[-1] + 10 * S
-            while r <= end:  # each renewal on the way: its REQUEST and its borrow
+            r = self.r_next
+            while r <= end:  # each renewal on the way: its REQUEST and its borrow (R from the last R, not the REQUEST)
+                b = r + self.delay_us
                 if self.renews:
-                    self.reqs.append(r + 50)
-                self.sock += [{"t_us": r, "action": "CLOSE", "socket": 7, "port": 7251},
-                              {"t_us": r + 40, "action": "OPEN", "socket": 7, "port": 68},
-                              {"t_us": r + self.borrow_us, "action": "OPEN", "socket": 7, "port": 7251}]
+                    self.reqs.append(b + 50)
+                self.sock += [{"t_us": b, "action": "CLOSE", "socket": 7, "port": 7251},
+                              {"t_us": b + 40, "action": "OPEN", "socket": 7, "port": 68},
+                              {"t_us": b + self.borrow_us, "action": "OPEN", "socket": 7, "port": 7251}]
                 r += 10 * S
+            self.r_next = r
             self.now = end
             return {"t_us": end}
         return {}
@@ -146,22 +166,44 @@ class Burst(unittest.TestCase):
             P.renewal_burst(ctx, 4321, lambda: 0, "(b)", 10_000, P.RENEW_B)
         self.assertEqual(rc.call_args.args[3], P.RENEW_PACKET_HELD)
 
+    def test_emu_b_timing_hits_on_the_sixth_burst(self):
+        """emu's b523 (b): the REQUEST 17.65 ms after R, the socket back 1.9 ms later; 10 ms apart, the first packet at
+        R + 1, 2.5, 4, 5.5, 7 ms misses, at R + 8.5 ms the second packet (R + 18.5 ms) is inside."""
+        radio = Radio(borrow_us=1_950, delay_us=17_600)
+        ctx = self.run_burst(radio, 10_000)
+        self.assertEqual(len(radio.injects), 6)
+        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 6)
+        self.assertEqual(ctx.parts, [])
+        n = [n for n in ctx.notes if "burst 6 (R + 8.5 ms)" in n]
+        self.assertTrue(n, ctx.notes)
+        self.assertIn("1 of 20 packets", n[0])
+        self.assertIn("earlier bursts missed: burst 1 (R + 1 ms)", n[0])
+
+    def test_first_burst_covered_no_retry(self):
+        radio = Radio()
+        self.run_burst(radio)
+        self.assertEqual(len(radio.injects), 1)
+
     def test_a_lost_packet_fails(self):
         ctx = self.run_burst(Radio(lose=1))
         self.assertEqual([c["ok"] for c in ctx.checks], [False])
 
     def test_a_borrow_too_short_is_a_part_naming_both_times(self):
-        ctx = self.run_burst(Radio(borrow_us=900))  # the socket back at R + 0.9 ms, before the first packet
-        self.assertEqual(ctx.checks, [])
+        radio = Radio(borrow_us=900)  # the socket back at R + 0.9 ms, before the first packet of every burst
+        ctx = self.run_burst(radio)
+        self.assertEqual([c["ok"] for c in ctx.checks], [True] * P.RENEW_TRIES)  # hp_rx +20 for each burst
         self.assertEqual(len(ctx.parts), 1)
-        self.assertIn("did not cover the burst", ctx.parts[0])
-        self.assertIn("burst placed 15.001000", ctx.parts[0])
+        self.assertIn(f"did not cover any of {P.RENEW_TRIES} bursts", ctx.parts[0])
+        self.assertIn("burst 1 (R + 1 ms): burst placed 15.001000", ctx.parts[0])
         self.assertIn("borrows 15.000000 to 15.000900 s", ctx.parts[0])
+        self.assertIn("burst 7 (R + 10 ms): burst placed 75.010000", ctx.parts[0])
+        self.assertEqual(ctx.parts[0].count("15.000900"), 1)  # each burst names only its own renewal
+        self.assertEqual(radio.calls[-1], ("sock.log", "stop"))
 
     def test_no_request_in_the_borrow_is_a_part(self):
         ctx = self.run_burst(Radio(renews=False))
-        self.assertEqual(ctx.checks, [])
-        self.assertIn("no DHCPREQUEST in it", ctx.parts[0])
+        self.assertEqual(len(ctx.checks), P.RENEW_TRIES)
+        self.assertIn("no DHCPREQUEST in it", ctx.parts[-1])
 
     def test_no_request_at_all_is_a_part(self):
         ctx = self.run_burst(Radio(reqs=()))

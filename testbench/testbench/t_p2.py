@@ -1628,6 +1628,8 @@ RENEW_PACKET_IN_BORROW = "at least one packet inside the borrow"
 RENEW_BURST_IN_BORROW = "the whole burst inside the borrow"
 RENEW_A = (RENEW_PACKET_HELD, 1_000)  # (a) 20 packets 1 ms apart: R + 1 to R + 20 ms
 RENEW_B = (RENEW_PACKET_HELD, 1_000)  # (b) 20 packets 10 ms apart: R + 1 to R + 191 ms, the DUC stream through
+RENEW_TRIES = 7  # bursts at most, one per renewal (every T1), until one meets the rule
+RENEW_STEP_US = 1_500  # each further burst's first packet this much later from R: 7 steps sweep a 10 ms train's phase
 RENEW_MARGIN_US = 1_000_000  # a renewal nearer than this to now is passed over for the next (the hp_rx read before it)
 RENEW_FIXTURES = ("dhcp.server", "power.cycle", "net.inject", "time.wait", "sock.log", "hw.observe", "net.endpoint")
 
@@ -1642,10 +1644,19 @@ def radio_requests(msgs: list[dict]) -> list[int]:
 def next_renewal_us(reqs: list[int], now_us: int, lease_s: float = RENEW_LEASE_S,
                     margin_us: int = RENEW_MARGIN_US) -> int | None:
     """The radio's next renewal, R: its last DHCPREQUEST plus T1 (lease_s / 2), one T1 on while R is less than
-    margin_us after now. None without a REQUEST."""
+    margin_us after now. None without a REQUEST. The image renews every T1 from the lease, but each REQUEST comes 1 to
+    18 ms after it (emu's b523, 21 Dec), so R takes the earliest phase of the REQUESTs one T1 step apart (within
+    100 ms) rather than the last one alone: a stable R for the phase steps of renewal_burst."""
     if not reqs:
         return None
-    r = reqs[-1] + int(lease_s * 1e6 / 2)
+    t1 = int(lease_s * 1e6 / 2)
+    base = reqs[-1]
+    for q in reqs:
+        d = reqs[-1] - q
+        k = round(d / t1)
+        if k >= 0 and abs(d - k * t1) <= 100_000:
+            base = min(base, q + k * t1)
+    r = base + t1
     while r - now_us < margin_us:
         r += int(lease_s * 1e6 / 2)
     return r
@@ -1657,6 +1668,7 @@ def renewal_cover(borrows: list[tuple[int, int]], placed: list[int], reqs: list[
     emulated placing times (net.inject) against sock.log's borrows and dhcp.log's REQUESTs."""
     first, last = min(placed), max(placed)
     times = f"burst placed {first / 1e6:.6f} to {last / 1e6:.6f} s"
+    no_req = ""
     for b0, b1 in borrows:
         inside = [r for r in reqs if b0 <= r <= b1]
         w0 = inside[0] if inside and rule == RENEW_PACKET_HELD else b0  # spec: from the request
@@ -1668,7 +1680,9 @@ def renewal_cover(borrows: list[tuple[int, int]], placed: list[int], reqs: list[
                      f"packets from {w0 / 1e6:.6f} s to its end ({rule})")
             if inside:
                 return True, f"{times}, {where}, with the renewal DHCPREQUEST at {inside[0] / 1e6:.6f} s"
-            return False, f"{times}, {where}, but no DHCPREQUEST in it"
+            no_req = no_req or f"{times}, {where}, but no DHCPREQUEST in it"  # gate 217: try the other borrows
+    if no_req:
+        return False, no_req
     near = [f"{b0 / 1e6:.6f} to {b1 / 1e6:.6f}" for b0, b1 in borrows]
     return False, (f"{times}; no borrow meets the rule ({rule}); borrows {', '.join(near) or 'none'} s; DHCPREQUESTs "
                    f"{', '.join(f'{r / 1e6:.6f}' for r in reqs) or 'none'} s")
@@ -1700,41 +1714,50 @@ def renewal_lease(ctx) -> bool:
 
 def renewal_burst(ctx, port: int, hp_rx, tag: str, spacing_us: int, rule: tuple[str, int] = RENEW_A) -> None:
     """20 High Priority packets spacing_us apart placed (net.inject) from the radio's next renewal R (next_renewal_us
-    from dhcp.log) plus rule[1] (negative: before R), hp_rx read before and after the burst (management retransmitted
-    through the borrow, A1.4). Judged where sock.log shows the renewal's borrow covering the burst by rule[0]
-    (renewal_cover); else a part naming both times."""
+    from dhcp.log) plus rule[1], hp_rx read before and after the burst (management retransmitted through the borrow,
+    A1.4), hp_rx +20 judged for each burst. Where sock.log shows no borrow covering it by rule[0] (renewal_cover),
+    another burst at each following renewal, its first packet RENEW_STEP_US later each time, at most RENEW_TRIES
+    (openg7250, 21 Dec: the image's REQUEST comes 1 to 18 ms after R, and a 10 ms train meets a 2 ms window by
+    chance); a part naming the times only if every burst missed."""
     cover, lead = rule
     from .t_mgmt import borrows_of, dhcp_messages, sock_log_read
     label = f"{tag} 20 packets {spacing_us // 1000} ms apart during a DHCP renewal's borrow of the management socket"
     obs = lambda: int((ctx.fixture("hw.observe") or {}).get("t_us", 0))  # noqa: E731
+    misses = []
     ctx.fixture("sock.log", action="start")
     try:
-        r = next_renewal_us(radio_requests(dhcp_messages(ctx)), obs())
-        if r is None:
-            ctx.part(f"{label}: dhcp.log shows no DHCPREQUEST from the radio, so the renewal could not be placed")
-            return
-        a = hp_rx()
-        now = obs()
-        while r + lead - now < 50_000:  # the read took us past it: the next renewal
-            r += int(RENEW_LEASE_S * 1e6 / 2)
-        offs = [r + lead - now + k * spacing_us for k in range(20)]
-        rep = ctx.fixture("net.inject", host=0, from_port=port, to_port=PORT_HP, at_us=offs,
-                          payloads=[high_priority(run=True).hex() for _ in offs]) or {}
-        placed = rep.get("t_us") or []
-        if len(placed) != len(offs):
-            from .core import RunnerFault
-            raise RunnerFault(f"net.inject placed {len(placed)} of the {len(offs)} renewal burst packets: {rep}")
-        ctx.fixture("time.wait", _timeout=60 + offs[-1] * 1e-5, us=offs[-1] + 5_000)
-        z = hp_rx()
-        ok, detail = renewal_cover(borrows_of(sock_log_read(ctx, judge=False)), placed,
-                                   radio_requests(dhcp_messages(ctx)), cover)
+        for k in range(RENEW_TRIES):
+            step = lead + k * RENEW_STEP_US
+            r = next_renewal_us(radio_requests(dhcp_messages(ctx)), obs())
+            if r is None:
+                ctx.part(f"{label}: dhcp.log shows no DHCPREQUEST from the radio, so the renewal could not be placed")
+                return
+            a = hp_rx()
+            now = obs()
+            while r + step - now < 50_000:  # the read took us past it: the next renewal
+                r += int(RENEW_LEASE_S * 1e6 / 2)
+            offs = [r + step - now + n * spacing_us for n in range(20)]
+            rep = ctx.fixture("net.inject", host=0, from_port=port, to_port=PORT_HP, at_us=offs,
+                              payloads=[high_priority(run=True).hex() for _ in offs]) or {}
+            placed = rep.get("t_us") or []
+            if len(placed) != len(offs):
+                from .core import RunnerFault
+                raise RunnerFault(f"net.inject placed {len(placed)} of the {len(offs)} renewal burst packets: {rep}")
+            ctx.fixture("time.wait", _timeout=60 + offs[-1] * 1e-5, us=offs[-1] + 5_000)
+            z = hp_rx()
+            ok, detail = renewal_cover([b for b in borrows_of(sock_log_read(ctx, judge=False)) if b[1] >= now],
+                                       placed, [q for q in radio_requests(dhcp_messages(ctx)) if q >= now], cover)
+            tr = f"burst {k + 1} (R + {step / 1000:g} ms)"
+            ctx.eq(f"{label}, {tr}: hp_rx +20", None if a is None or z is None else z - a, 20)
+            if ok:
+                ctx.notes.append(f"{label}: {tr}: {detail}" + (f"; earlier bursts missed: {'; '.join(misses)}"
+                                                                 if misses else ""))
+                return
+            misses.append(f"{tr}: {detail}")
     finally:
         ctx.fixture("sock.log", action="stop")
-    if not ok:
-        ctx.part(f"{label}: the renewal's borrow did not cover the burst ({detail}): not judged")
-        return
-    ctx.notes.append(f"{label}: {detail}")
-    ctx.eq(f"{label}: hp_rx +20", None if a is None or z is None else z - a, 20)
+    ctx.part(f"{label}: the renewal's borrow did not cover any of {len(misses)} bursts ({'; '.join(misses)}): "
+             "not judged")
 
 
 @test("T-B5-23")
