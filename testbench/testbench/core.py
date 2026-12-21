@@ -117,6 +117,7 @@ class Ctx:
     trace_start_t_us: int | None = None  # emulated time of the trace start, if the runner gives it
 
     fixture_retries: int = 0  # "not ready" answers retried in this test (result.json fixture_retries)
+    data: dict = field(default_factory=dict)  # result.json "data": a test's raw inputs to its judging (T-A3-81 key.log)
 
     @property
     def trace_file(self) -> str | None:
@@ -601,6 +602,8 @@ def run_one(tid: str, ctx: Ctx) -> dict:
     res["duration_s"] = round(time.monotonic() - t0, 3)
     res["wall_s"] = res["duration_s"]  # the bench measures wall time; a runner may replace duration_s
     res["checks"] = ctx.checks
+    if ctx.data:
+        res["data"] = ctx.data
     if ctx.parts:
         res["parts"] = list(ctx.parts)  # the parts of the claim not run (the radio day's gates read them)
     if ctx.__dict__.get("_readings"):

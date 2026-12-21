@@ -1,11 +1,14 @@
-"""T-A3-81 (spec ab24d9bf): A3.10 under a DUC stream on the emulator keying build. Keyed by PTT (CW select clear),
+"""T-A3-81 (spec f4b990b6): A3.10 under a DUC stream on the emulator keying build. Keyed by PTT (CW select clear),
 the owner's DUC I&Q at 192 ksps on port 1029 the whole time (duc.feed on the radio clock where offered), at least 10 ms
-ahead: (a) the High Priority packets stop while the I&Q goes on: SEND released KEYED_TIMEOUT to KEYED_TIMEOUT + 10 ms
-after the last packet, unkey reason 2, the arm kept, at 500 ms and at a written 100 ms; (b) with forward power above
-P_min a reverse-power reading above S2: UNKEY, SEND released within 10 ms of the injected sample, reason 4 with limit id
-LIMIT_SWR; (c) above S1 and below S2: REDUCE, the drive DAC code at the one for P_swr within 10 ms, TX_STATE bit 2 and
-LIMIT_STATUS bit 2. Each at least 100 times at a random phase; the latest time judged, not the mean; times from
-hw.trace (SEND: chain A bit 7; the drive: pa_dac channel 1) and net.log (the last packet's arrival).
+ahead: (a) the High Priority packets stop while the I&Q goes on: RF off (the bench reads RF off from key.log's rf list;
+TX_STATE bit 0 clear) KEYED_TIMEOUT to KEYED_TIMEOUT + 10 ms after the last packet, unkey reason 2, the arm kept, at 500 ms and at a
+written 100 ms, and SEND released t_rf_off to t_rf_off + 10 ms after RF off (guard time); (b) with forward power above
+P_min a reverse-power reading above S2: UNKEY, RF off within 10 ms of the injected sample, reason 4 with limit id
+LIMIT_SWR, SEND as in (a); (c) above S1 and below S2: REDUCE, the drive DAC code at the one for P_swr within 10 ms,
+TX_STATE bit 2 and LIMIT_STATUS bit 2. Each at least 100 times at a random phase; the latest time judged, not the mean.
+The bench reads RF off from each trial's key.log rf list ({t_us, on}, paged by from_rf and count_rf) and SEND from its
+key off (f4b990b6: "unkeyed" is RF off, SEND follows once RF is gone), the drive from hw.trace; each trial's key.log goes into result.json
+"data". Without key.log's rf list the RF-off timings are a part.
 
 The trials record what the bench did; the judging (judge_*) runs over the trace afterwards, so it is tested on
 synthetic traces (unit/test_a3_81.py). GPL-3.0-or-later, (c) 2026 ON8ST.
@@ -78,16 +81,43 @@ def latest(ds: list) -> str:
 
 
 def keylog_read(ctx) -> dict:
-    """key.log (v1.5) read page by page: {key, hp, dropped}."""
-    key, hp, dropped = [], [], 0
+    """key.log (v1.5) read page by page: {key, hp, rf, dropped, has_rf}. rf (f4b990b6, emu 20 Dec): {t_us, on} at the
+    image's RF-off and RF-on moments, paged by from_rf and count_rf; asked for only once a page has carried it, so an
+    endpoint without it gets the v1.5 call. has_rf: the endpoint gave the list (empty or not)."""
+    key, hp, rf, dropped, has_rf = [], [], [], 0, False
     for _ in range(1000):
-        r = ctx.fixture("key.log", action="read", from_key=len(key), from_hp=len(hp)) or {}
+        args = dict(action="read", from_key=len(key), from_hp=len(hp))
+        if has_rf:
+            args["from_rf"] = len(rf)
+        r = ctx.fixture("key.log", **args) or {}
         key += r.get("key", [])
         hp += r.get("hp", [])
+        if "rf" in r:
+            rf += r.get("rf") or []
+            has_rf = True
         dropped = r.get("dropped", 0) or dropped
-        if len(key) >= r.get("count_key", 0) and len(hp) >= r.get("count_hp", 0):
+        if len(key) >= r.get("count_key", 0) and len(hp) >= r.get("count_hp", 0) and len(rf) >= r.get("count_rf", 0):
             break
-    return dict(key=key, hp=hp, dropped=dropped)
+    return dict(key=key, hp=hp, rf=rf, dropped=dropped, has_rf=has_rf)
+
+
+def first_off(entries: list[dict], since_us: int) -> int | None:
+    """The first entry with on 0 at or after since_us (key.log key or rf)."""
+    return next((e["t_us"] for e in sorted(entries, key=lambda e: e.get("t_us", 0))
+                 if e.get("on") == 0 and e.get("t_us", -1) >= since_us), None)
+
+
+def rf_off_after_key(log: dict, at_us: int) -> int | None:
+    """(b): the trial's RF off, from key.log's rf list: the first RF off after the RF on in force at at_us (the
+    injection's time, taken after the call, so RF off may come a little before it)."""
+    ons = [e["t_us"] for e in log.get("rf", []) if e.get("on") == 1 and e.get("t_us", 1 << 62) <= at_us]
+    return first_off(log.get("rf", []), max(ons) if ons else at_us)
+
+
+def keep_log(log: dict) -> dict:
+    """The trial's key.log as it goes into result.json "data" (openg7250, 20 Dec: a rerun of the judging needs no
+    net.log): its key, rf and hp entries and dropped."""
+    return {k: log.get(k) for k in ("key", "rf", "hp", "dropped")}
 
 
 def keylog_timing(log: dict, stop_us: int) -> tuple[int | None, int | None]:
@@ -103,27 +133,46 @@ def keylog_timing(log: dict, stop_us: int) -> tuple[int | None, int | None]:
     return last, off
 
 
-def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int, guard_us: int) -> None:
-    """(a): for each trial the time from the last High Priority packet to SEND released (less t_rf_off on a
-    guard-time build), between KEYED_TIMEOUT and + 10 ms, the latest judged; reason 2 and the arm kept in every one.
-    Both times from the trial's key.log where it was read (off_us), else SEND from hw.trace (chain A bit 7) against
-    the trial's net.log (last_hp_us), else the whole run's net.log."""
-    tag = f"[KEYED_TIMEOUT {kt_ms} ms]"
-    ds = []
-    for tr in trials:
-        last = tr["last_hp_us"] if "last_hp_us" in tr else last_hp_before(netlog, port, tr["stop_us"])
-        if "off_us" in tr:
-            rel = tr["off_us"]
-        else:
-            rel = None if last is None else send_released_at(events, last)
-        ds.append(None if rel is None or last is None else rel - guard_us - last)
+def judge_send_after_rf_off(ctx, trials: list[dict], rf_off_us: int, label: str) -> None:
+    """SEND (key.log's key off) between t_rf_off and t_rf_off + 10 ms after RF off in every trial, guard mode (the
+    build's simulated P-RF-3; f4b990b6, B10.5): the earliest and the latest judged. rf_off_us 0: a threshold-mode
+    build, whose SEND waits for a reading below P_rf_off: a part here."""
+    if not rf_off_us:
+        ctx.part(f"{label} SEND after RF off: a threshold-mode build (SEND within 10 ms of the first reading below "
+                 "P_rf_off) is not judged here")
+        return
+    ds = [None if tr.get("rf_off_us") is None or tr.get("off_us") is None else tr["off_us"] - tr["rf_off_us"]
+          for tr in trials]
     v = [d for d in ds if d is not None]
-    lo, hi = kt_ms * 1000, kt_ms * 1000 + REACT_US
-    g = f", less t_rf_off {guard_us // 1000} ms" if guard_us else ""
-    basis = "key.log" if any("off_us" in tr for tr in trials) else "hw.trace chain A bit 7, net.log"
-    ctx.check(f"(a) SEND released {kt_ms} to {kt_ms + 10} ms after the last High Priority packet in every trial "
-              f"({basis}{g}; the latest judged) {tag}",
-              len(v) == len(ds) and bool(v) and min(v) >= lo and max(v) <= hi, latest(ds))
+    ctx.check(f"{label} SEND released {rf_off_us // 1000} to {rf_off_us // 1000 + 10} ms (t_rf_off to + 10 ms) after "
+              f"RF off in every trial (key.log key off after rf off; the earliest and the latest judged)",
+              len(v) == len(ds) and bool(v) and min(v) >= rf_off_us and max(v) <= rf_off_us + REACT_US, latest(ds))
+
+
+def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int, rf_off_us: int) -> None:
+    """(a) (f4b990b6): for each trial RF off (key.log's rf list) between KEYED_TIMEOUT and + 10 ms after the last High
+    Priority packet, and SEND (key.log's key off) t_rf_off to t_rf_off + 10 ms after RF off; the latest judged;
+    reason 2 and the arm kept in every one. Without key.log's rf list both timings are a part, and SEND from the last
+    packet (key.log, else hw.trace's SEND against net.log) is information."""
+    tag = f"[KEYED_TIMEOUT {kt_ms} ms]"
+    if trials and any(tr.get("has_rf") for tr in trials):
+        ds = [None if tr.get("rf_off_us") is None or tr.get("last_hp_us") is None else tr["rf_off_us"] - tr["last_hp_us"]
+              for tr in trials]
+        v = [d for d in ds if d is not None]
+        lo, hi = kt_ms * 1000, kt_ms * 1000 + REACT_US
+        ctx.check(f"(a) RF off {kt_ms} to {kt_ms + 10} ms after the last High Priority packet in every trial (key.log "
+                  f"rf; the latest judged) {tag}",
+                  len(v) == len(ds) and bool(v) and min(v) >= lo and max(v) <= hi, latest(ds))
+        judge_send_after_rf_off(ctx, trials, rf_off_us, f"(a) {tag}")
+    else:
+        ctx.part(f"(a) RF off and SEND after it {tag}: need key.log's rf list (RF off on the radio's clock; f4b990b6)")
+        ds = []
+        for tr in trials:
+            last = tr["last_hp_us"] if "last_hp_us" in tr else last_hp_before(netlog, port, tr["stop_us"])
+            rel = tr["off_us"] if "off_us" in tr else (None if last is None else send_released_at(events, last))
+            ds.append(None if rel is None or last is None else rel - last)
+        ctx.check(f"information (not judged): (a) SEND released after the last High Priority packet {tag}", True,
+                  latest(ds))
     bad = [(i, tr.get("ts"), tr.get("arm")) for i, tr in enumerate(trials)
            if tr.get("ts") is None or tr["ts"] & 1 or tr["ts"] >> 16 & 0xFF != REASON_TIMEOUT
            or tr.get("arm") is None or tr["arm"] & 0xF != 1]
@@ -149,17 +198,24 @@ def timing_info(ctx, events, trials: list[dict], tag: str) -> None:
               f"chain A latch events ({len(latch_edges(events, CHAIN_A_LATCH))} rising edges)")
 
 
-def judge_unkey(ctx, events, trials: list[dict], guard_us: int) -> None:
-    """(b): SEND released within 10 ms of the injected sample (less t_rf_off on a guard-time build), the latest
-    judged; reason 4 with limit id LIMIT_SWR in every trial."""
-    ds = []
-    for tr in trials:
-        rel = send_released_at(events, tr["inj_us"])
-        ds.append(None if rel is None else rel - guard_us - tr["inj_us"])
-    v = [d for d in ds if d is not None]
-    g = f", less t_rf_off {guard_us // 1000} ms" if guard_us else ""
-    ctx.check(f"(b) reverse power above S2: SEND released within 10 ms of the injected sample in every trial (chain A "
-              f"bit 7{g}; the latest judged)", len(v) == len(ds) and bool(v) and max(v) <= REACT_US, latest(ds))
+def judge_unkey(ctx, events, trials: list[dict], rf_off_us: int) -> None:
+    """(b) (f4b990b6): RF off (key.log's rf list) within 10 ms of the injected sample, SEND t_rf_off to t_rf_off + 10
+    ms after it, the latest judged; reason 4 with limit id LIMIT_SWR in every trial. Without the rf list the timings
+    are a part and SEND from the sample (hw.trace's SEND) is information."""
+    if trials and any(tr.get("has_rf") for tr in trials):
+        ds = [None if tr.get("rf_off_us") is None else tr["rf_off_us"] - tr["inj_us"] for tr in trials]
+        v = [d for d in ds if d is not None]
+        ctx.check("(b) reverse power above S2: RF off within 10 ms of the injected sample in every trial (key.log rf; "
+                  "the latest judged)", len(v) == len(ds) and bool(v) and max(v) <= REACT_US, latest(ds))
+        judge_send_after_rf_off(ctx, trials, rf_off_us, "(b)")
+    else:
+        ctx.part("(b) RF off and SEND after it: need key.log's rf list (RF off on the radio's clock; f4b990b6)")
+        ds = []
+        for tr in trials:
+            rel = send_released_at(events, tr["inj_us"])
+            ds.append(None if rel is None else rel - tr["inj_us"])
+        ctx.check("information (not judged): (b) SEND released after the injected sample (hw.trace's SEND)",
+                  True, latest(ds))
     bad = [(i, tr.get("ts")) for i, tr in enumerate(trials) if tr.get("ts") is None or tr["ts"] & 1
            or tr["ts"] >> 16 & 0xFF != REASON_LIMIT or tr["ts"] >> 24 != LIMIT_SWR_ID]
     ctx.check("(b) every trial: unkeyed with reason 4 and limit id LIMIT_SWR (TX_STATE [23:16], [31:24])",
@@ -330,6 +386,11 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[
             log = keylog_read(ctx)
             tr["last_hp_us"], tr["off_us"] = keylog_timing(log, stop)
             tr["keylog_dropped"] = log["dropped"]
+            tr["has_rf"] = log["has_rf"]
+            tr["rf_off_us"] = None if tr["last_hp_us"] is None else first_off(log["rf"], tr["last_hp_us"])
+            if tr["rf_off_us"] is not None:  # SEND: key.log's key off after RF off (f4b990b6)
+                tr["off_us"] = first_off(log["key"], tr["rf_off_us"])
+            tr["keylog"] = keep_log(log)
         else:
             tr["last_hp_us"], tr["netlog_n"] = trial_last_hp(ctx, s.h.port, stop)
         out.append(tr)
@@ -379,13 +440,14 @@ def rf_gone_mode(ctx) -> str:
     return f"the log: {lines[-1]!r}" if lines else "not reported (no P-RF-3 line in the radio's log; not a measurement build)"
 
 
-def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False) -> list[dict]:
+def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False, keylog: bool = False) -> list[dict]:
     """(b)'s or (c)'s trials: no reverse power at the key; after the key is confirmed the forward power, then at a
     random phase the reverse power (the emulator applies a sensor.set at once: the injection time is the call's radio
     time), the states read, and both cleared right after, before the next key. `paced` ((b), a trip each trial): each
     key at least TRIP_GAP_US of radio time after the previous trial's read, which is after its trip, so no 3 trips
     fall within 10 s (emu run a38194-T-A3-81-t1, 94faaf5f: the third trip entered SWR_REPEATED and no later key in
-    (b) or (c) was confirmed, 3 of 100 and 0 of 100)."""
+    (b) or (c) was confirmed, 3 of 100 and 0 of 100). `keylog` ((b), f4b990b6): each trial's own key.log, started
+    before its key and read after the states, for RF off (its rf list) and SEND after it (its key off)."""
     out = []
     s.keepalives(True)
     clear_swr(ctx)  # nothing left from (a) or the case before
@@ -400,6 +462,8 @@ def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False) -> list[dict
             left = last + TRIP_GAP_US - radio_us(ctx)
             if left > 0:
                 wait_ms(ctx, left / 1000)
+        if keylog:
+            ctx.fixture("key.log", action="start")  # this trial's log only
         if not s.key():
             if s.latched_fault() is not None:
                 break
@@ -413,6 +477,12 @@ def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False) -> list[dict
         tr = dict(inj_us=inj, ts=read(s.h, TX_STATE), ls=read(s.h, LIMIT_STATUS))
         if paced:
             last = radio_us(ctx)  # at or after the trip
+        if keylog:
+            log = keylog_read(ctx)
+            tr["has_rf"] = log["has_rf"]
+            tr["rf_off_us"] = rf_off_after_key(log, inj)
+            tr["off_us"] = None if tr["rf_off_us"] is None else first_off(log["key"], tr["rf_off_us"])
+            tr["keylog"] = keep_log(log)
         clear_swr(ctx)  # right after the trip (or the REDUCE), before the next key
         out.append(tr)
     return out
@@ -459,7 +529,7 @@ def t_a3_81(ctx: Ctx):
                              "packet's arrival)")
                 s.o.write([(KEYED_TIMEOUT, 500)])
                 if holds_while_keyed(ctx):
-                    unkeys = run_swr(ctx, s, rng, REV_OVER_S2_MW, paced=True)
+                    unkeys = run_swr(ctx, s, rng, REV_OVER_S2_MW, paced=True, keylog=keylog)
                     key_info(ctx, s, "[(b) above S2]", unkeys)
                     s.recover("before (c)")
                     if getattr(s, "latched", None) is None:
@@ -477,8 +547,15 @@ def t_a3_81(ctx: Ctx):
             h.stop()
     finally:
         clear_swr(ctx)
+    if keylog and unkeys:
+        ctx.fixture("key.log", action="stop")  # (b)'s last trial's log
     events = load(ctx.trace_file)
-    guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
+    guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0  # t_rf_off on a guard-time build, else 0 (a part)
+    data = {f"a_{kt}ms": [tr.get("keylog") for tr in trials] for kt, trials in timeouts.items()}
+    if unkeys:
+        data["b"] = [tr.get("keylog") for tr in unkeys]
+    if any(any(v) for v in data.values()):
+        ctx.data["key.log"] = data  # result.json "data": each trial's key.log, the judging's inputs
     if timeouts:
         ctx.check("information (not judged): (a) the RF-gone mode (P-RF-3) the radio reports", True, rf_gone_mode(ctx))
     for kt, trials in timeouts.items():

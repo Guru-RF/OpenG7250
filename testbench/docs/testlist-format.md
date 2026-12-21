@@ -1,6 +1,6 @@
-# Test list and result format (v1.12)
+# Test list and result format (v1.13)
 
-- Status: **v1.12**, 2026-11-30. v1 was the proposal of openg7250-tb (2026-11-20). v1.1 folded in
+- Status: **v1.13**, 2026-12-20 (v1.13: `key.log`'s `rf` list, section 4). v1.12 was 2026-11-30. v1 was the proposal of openg7250-tb (2026-11-20). v1.1 folded in
   the first answers of the emulator side (openg7250-emu, relayed by openg7250): the address
   mapping of section 3, the fixture plan of section 4, and its four proposals (emulated-time
   timeouts, boot per test, artifacts, "not modelled" errors), all accepted. v1.2 folded in its
@@ -256,7 +256,7 @@ delivery is given in the last column; the reference model offers the ones marked
 | `ch394.mac` | **(6 Dec 2026, 0117)** reference model only: `ch394.mac {mac}` → `{}`: `mac` 12 hex digits, the CH394's own MAC address from the next start on; at each start the model uses it as it is unless it is all zeros, all ones or a group address, else its locally administered unicast fallback, logged once per start with the rejected value (B3.6) | T-B3-35 | model |
 | `icmp.unreach` | **(6 Dec 2026, B11.10)** `icmp.unreach {port, ip?}` → `{}`: the CH394 reports an ICMP port unreachable for that destination (GINT UNREACH, UNIP, UNPORT; [CH394] 7.1.7), as if the host at `ip`:`port` (default the owner's address) had answered a datagram of the radio with one; the firmware then logs it, counts `icmp_unreach` for the owner's port and keeps the session (spec 7c8cb34: T-B11-09 judged without the radio) | T-B11-09 | model; emulator (its CH394 model) |
 | `model.arm_confirm_delay_ms` | **(6 Dec 2026)** reference model only, an endpoint value, not a fixture: started with `--arm-confirm-delay-ms N`, the model confirms an arm N ms after the arm write passed B10.2 item 3 (the confirmation pushed), so that a High Priority packet can cross it as [P2] allows; 0 (default): at once | T-B10-04 | model |
-| `key.log` | **(v1.5)** `key.log {action: "start"\|"read"\|"stop", from_key?, from_hp?}`; below | B10.5a keyer timing (0046): T-B10-33, T-B10-43 to T-B10-46 | emulator after its CH394 socket log and DHCP checks; model |
+| `key.log` | **(v1.5)** `key.log {action: "start"\|"read"\|"stop", from_key?, from_hp?}` (`read`: `from_rf?`, v1.13); below | B10.5a keyer timing (0046): T-B10-33, T-B10-43 to T-B10-46 | emulator after its CH394 socket log and DHCP checks; model |
 | `atu.sim` | **(v1.5, reference model only)** `atu.sim {result: "tuned"\|"failed"\|"none", after_ms?, tune_time_ms?}`: how the next ATU tune cycle ends by itself and the ATU tune time, which is pending hardware (P-ATU-1); without it the bench runs only the abort part | T-B10-47 (0047) | model |
 | `net.log` | **(v1.6)** `net.log {action: "start"\|"read"\|"stop", from?}`; below | A2.4 timing (T-A2-10 to T-A2-17: the 10 ms copies, the 5 s notice window) | emulator; the reference model's host clock is its own clock |
 | `net.inject` | **(v1.7)** `net.inject {host, from_port, to_port, at_us: [...], payloads: [hex]}` → `{"t_us": [...]}`; section 7 point 5 | T-B5-20 (bursts in emulated time); later the CW paddle schedules | emulator (emu/bench 4d22eaf); model |
@@ -463,6 +463,18 @@ measurement on the radio's own clock.
 - Every `t_us` is on the clock of the trace and `boot` events (section 4, `hw.trace`).
 - A cap (about 100 000 entries each) with `"dropped": n`. Dropped entries fail the test, as
   for `hw.trace`.
+- **(v1.13, 2026-12-20, agreed with the emulator side, emu 97d83f09; spec f4b990b6)** `rf`: the
+  radio's RF on and off as the emulator sees them, `{"t_us", "on": 0|1}`. `on` 1 when `key` is
+  1 and the transmit drive is above 0; `on` 0 at the first of the drive back to 0 (the image's
+  RF off), `key` back to 0, or the drive's reset. `read` takes `from_rf` (integer,
+  default 0) beside `from_key` and `from_hp`; the answer gains `rf`, `count_rf` and `next_rf`.
+  Pages of at most 5000 entries; `rf` shares `key`'s cap (100 000 entries) and `dropped`.
+  `start` takes the present state as its base and writes no entry for it; an image that never
+  keys leaves `rf` empty. Limit: the emulator's model of RF from the drive setting, not a
+  measured RF output. The bench times RF off (B10.5's "unkeyed", f4b990b6) from `rf` and SEND
+  from `key`'s off after it (T-A3-81, T-A3-73); an endpoint without `rf` leaves those timings
+  a part. A drive stepped to 0 by a `REDUCE` while `key` is 1 is also an `rf` off: T-A3-73
+  notes it with its time and the drive-0 moment and leaves that run's UNKEY timing a part.
 
 The bench measures marks and spaces between `key` events and latencies from the `hp` arrival
 of the packet with the edge, so its own pacing does not enter the verdict. It plans each paddle
@@ -533,7 +545,9 @@ a real input.
 
 **(v1.1)** `duration_s` is emulated time and `wall_s` wall-clock time. `artifacts` (optional)
 names files relative to the run directory. **(v1.11)** `fixture_retries`: the number
-of "not ready" answers the bench retried in this test (0 for none).
+of "not ready" answers the bench retried in this test (0 for none). **(v1.13)** `data` (optional): a test's raw
+inputs to its judging, keyed by source, so that the judging can be redone from the result alone
+(T-A3-81 and T-A3-73: each trial's `key.log`, its `key`, `rf` and `hp` entries and `dropped`).
 
 Runner exit code: 0 if there is no `fail` and no `error`, 1 if there is a `fail`, 2 if there is an `error`.
 

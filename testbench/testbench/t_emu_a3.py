@@ -698,6 +698,50 @@ def reduce_and_unkey_us(events: list[dict], since_us: int, guard_us: int = 0) ->
     return t_r, None if off is None else off - guard_us
 
 
+def judge_unkey_73(ctx, t_r: int, t_u: int | None, guard: int, log: dict | None, events: list | None = None) -> None:
+    """T-A3-73 above L (f4b990b6): UNKEY is RF off (key.log's rf list) 200 to 210 ms after the REDUCE started, and SEND
+    (key.log's key off) t_rf_off to t_rf_off + 10 ms after it, on a guard-time build (B10.5). Without the rf list
+    both are a part, and the bias at 0 (less t_rf_off) after the REDUCE is information."""
+    from .t_a3_81 import first_off
+    lo, hi = UNKEY_AFTER_REDUCE_US
+    if not (log and log.get("has_rf")):
+        ctx.part("above L: UNKEY (RF off) after the REDUCE and SEND after RF gone: need key.log's rf list (RF off on "
+                 "the radio's clock; f4b990b6)")
+        d = None if t_u is None else t_u - t_r
+        ctx.check(f"information (not judged): above L, the bias 2, 7, 8 at 0{f' less t_rf_off {guard // 1000} ms' if guard else ''} "
+                  "after the REDUCE started", True, "none" if d is None else f"{d / 1000:.1f} ms")
+        return
+    rf = first_off(log["rf"], t_r)
+    d = None if rf is None else rf - t_r
+    key_off = first_off(log["key"], t_r)
+    if d is not None and d < lo - TRACE_TOL_US and (key_off is None or key_off > rf):
+        # key.log's rf off also comes when the drive goes back to 0 (emu 97d83f09): a REDUCE that takes the drive to 0
+        # while keyed gives it before the UNKEY, which then shows no RF off of its own
+        d0 = next((e["t_us"] for e in sorted(events or [], key=lambda e: e.get("t_us", 0))
+                   if e.get("kind") == "pa_dac" and e.get("channel") == DRIVE_CH and e.get("t_us", 0) >= t_r
+                   and not e.get("value")), None)
+        ctx.notes.append(f"T-A3-73: key.log rf off at {rf} us, {d / 1000:.1f} ms after the REDUCE started ({t_r} us), "
+                         f"with the key still on (key off at {key_off} us); hw.trace drive 0 at "
+                         f"{d0} us{'' if d0 is None else f', {(d0 - t_r) / 1000:.1f} ms after the REDUCE'}: the REDUCE's "
+                         "drive 0, before the UNKEY")
+        ctx.part("above L: UNKEY's RF off and SEND after it: RF was off by the REDUCE's drive 0 before the UNKEY "
+                 "(key.log rf), so the UNKEY has no RF-off moment of its own")
+        return
+    ctx.check(f"above L: UNKEY, RF off {lo // 1000} to {hi // 1000} ms after the REDUCE started (key.log rf; Table "
+              f"A3-2; trace tolerance {TRACE_TOL_US // 1000} ms)",
+              d is not None and lo - TRACE_TOL_US <= d <= hi + TRACE_TOL_US,
+              "no RF off after the REDUCE" if d is None else f"{d / 1000:.1f} ms")
+    if not guard:
+        ctx.part("above L: SEND after RF gone on a threshold-mode build (within 10 ms of the first reading below "
+                 "P_rf_off) is not judged here")
+        return
+    send = None if rf is None else first_off(log["key"], rf)
+    e = None if send is None else send - rf
+    ctx.check(f"above L: SEND released {guard // 1000} to {guard // 1000 + 10} ms (t_rf_off to + 10 ms) after RF off "
+              "(key.log key off; B10.5)", e is not None and guard <= e <= guard + 10_000,
+              "no SEND after RF off" if e is None else f"{e / 1000:.1f} ms")
+
+
 def status_fwd_raw(got) -> list[int]:
     """The forward power raw words (High Priority status bytes 14-15, Table B9-1) of the status packets in got."""
     from .p2 import PORT_DDC as PORT_STATUS  # High Priority status, radio port 1025 (B9.2)
@@ -820,7 +864,8 @@ def t_a3_e05(ctx: Ctx):
     forward-power reading while keyed (sensor.set fwd_power_mw, while_keyed, raw where the endpoint takes raw). Inside
     L (50 W at L 100 W): still keyed, no REDUCE (TX_STATE bit 2). Above L (150 W): REDUCE, the drive DAC code lowered
     (hw.trace), and as the reading stays over, UNKEY 200 to 210 ms after the REDUCE started (Table A3-2, spec 6c5f83f1):
-    the bias at 0 (hw.trace) in that window, and TX_STATE unkeyed with REDUCE reported (held to the next request).
+    RF off (key.log's rf list) in that window and SEND released t_rf_off to t_rf_off + 10 ms after it (f4b990b6, B10.5;
+    without the rf list a part), and TX_STATE unkeyed with REDUCE reported (held to the next request).
     The 150 W reading holds while keyed whatever the drive (sensor.set follow_drive false): a reading that follows the
     drive falls inside L once the REDUCE steps the drive to 0 and the UNKEY is rightly cancelled (openg7250, 15 Dec:
     the image at 0 drive in 39 ms). An emulator without the option: the 150 W half a part that names it."""
@@ -846,6 +891,9 @@ def t_a3_e05(ctx: Ctx):
                      f"a reading that holds while keyed whatever the drive, sensor.set {HOLD_OPTION} false (emu/bench "
                      f"eaf2e287), not in this endpoint's fixture_options")
             return
+        keylog = "key.log" in ctx.endpoint.get("fixtures", [])
+        if keylog:
+            ctx.fixture("key.log", action="start")  # RF off and SEND on the radio's clock (f4b990b6)
         with Host(ctx.net) as h:
             t0, ts = keyed_with_fwd(ctx, h, FWD_OVER_MW, 0.5, diag=True, hold=True)
             ctx.eq(f"forward power {FWD_OVER_MW // 1000} W above L: unkeyed, REDUCE reported (TX_STATE bits 0, 2)",
@@ -854,17 +902,18 @@ def t_a3_e05(ctx: Ctx):
         from .t_m3_rfpath import t_rf_off_us
         from .t_reset_rf import guard_time_build
         guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
-        t_r, t_u = reduce_and_unkey_us(load(ctx.trace_file), t0, guard)
+        events = load(ctx.trace_file)
+        t_r, t_u = reduce_and_unkey_us(events, t0, guard)
         ctx.check("above L: REDUCE, the drive DAC code lowered while keyed (hw.trace channel 1)", t_r is not None,
                   "no lower drive code after the key's first")
+        log = None
+        if keylog:
+            from .t_a3_81 import keylog_read, keep_log
+            log = keylog_read(ctx)
+            ctx.fixture("key.log", action="stop")
+            ctx.data["key.log"] = keep_log(log)
         if t_r is not None:
-            lo, hi = UNKEY_AFTER_REDUCE_US
-            d = None if t_u is None else t_u - t_r
-            ctx.check(f"above L: UNKEY (bias 2, 7, 8 at 0{f', less t_rf_off {guard // 1000} ms' if guard else ''}) "
-                      f"{lo // 1000} to {hi // 1000} ms after the REDUCE started "
-                      f"(Table A3-2; trace tolerance {TRACE_TOL_US // 1000} ms)",
-                      d is not None and lo - TRACE_TOL_US <= d <= hi + TRACE_TOL_US,
-                      "no UNKEY after the REDUCE" if d is None else f"{d / 1000:.1f} ms")
+            judge_unkey_73(ctx, t_r, t_u, guard, log, events)
     finally:
         ctx.fixture("sensor.set", name="fwd_power_mw", value=0)
 

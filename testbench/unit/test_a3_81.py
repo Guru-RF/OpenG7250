@@ -28,23 +28,27 @@ def checks(c):
 
 
 class Timeout(unittest.TestCase):
-    def go(self, after_ms, ts=0x00020000, arm=1, guard=0):
-        events, nl, trials = [], [], []
-        for i, ms in enumerate(after_ms):
+    """(a) under f4b990b6: RF off (key.log rf) KEYED_TIMEOUT to + 10 ms after the last packet, SEND (key off)
+    t_rf_off to + 10 ms after RF off."""
+
+    def go(self, rf_ms, send_ms=None, ts=0x00020000, arm=1, guard=30_000):
+        trials = []
+        for i, ms in enumerate(rf_ms):
             last = 1_000_000 * (i + 1)
-            nl.append(hp(last - 20_000))
-            nl.append(hp(last))
-            events += send_frame(last - 500_000, 0x80)  # keyed before
-            events += send_frame(last + int(ms * 1000) + guard, 0x00)
-            trials.append(dict(stop_us=last + 3_000, ts=ts, arm=arm))
+            rf = last + int(ms * 1000)
+            sd = (send_ms[i] if send_ms else 31.0)
+            trials.append(dict(stop_us=last + 3_000, ts=ts, arm=arm, last_hp_us=last, has_rf=True, rf_off_us=rf,
+                               off_us=None if sd is None else rf + int(sd * 1000)))
         c = ctx()
-        A.judge_timeout(c, events, nl, 50000, trials, 500, guard)
+        A.judge_timeout(c, [], [], 50000, trials, 500, guard)
         return c
 
     def test_inside_the_window_passes(self):
         c = self.go([500.5, 503.0, 509.9])
         self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
+        self.assertIn("RF off 500 to 510 ms", c.checks[0]["name"])
         self.assertIn("latest 509.90 ms", c.checks[0]["detail"])
+        self.assertIn("SEND released 30 to 40 ms", c.checks[1]["name"])
 
     def test_the_latest_late_fails(self):
         c = self.go([501] * 99 + [512])
@@ -54,43 +58,68 @@ class Timeout(unittest.TestCase):
     def test_early_fails(self):
         self.assertFalse(self.go([499.0, 501]).checks[0]["ok"])
 
-    def test_guard_time_build_takes_t_rf_off_off(self):
-        c = self.go([505], guard=30_000)
-        self.assertTrue(c.checks[0]["ok"], c.checks[0])
+    def test_send_judged_from_rf_off(self):
+        """emu's split of a38194: RF off 500.36 to 502.92 ms, SEND 30.2 to 32.2 ms after it: a pass."""
+        self.assertTrue(all(k["ok"] for k in self.go([500.36, 502.92], [30.2, 32.2]).checks))
+        self.assertFalse(self.go([501], [29.0]).checks[1]["ok"], "SEND before t_rf_off")
+        self.assertFalse(self.go([501], [40.5]).checks[1]["ok"], "SEND after t_rf_off + 10 ms")
+        self.assertFalse(self.go([501], [None]).checks[1]["ok"], "no SEND after RF off")
+
+    def test_threshold_build_send_a_part(self):
+        c = self.go([505], guard=0)
+        self.assertTrue(any("threshold-mode" in p for p in c.parts), c.parts)
+
+    def test_no_rf_list_is_a_part_and_send_information(self):
+        c = ctx()
+        trials = [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=1_000_000, off_us=1_531_000, has_rf=False)]
+        A.judge_timeout(c, [], [], 50000, trials, 500, 30_000)
+        self.assertTrue(any("rf list" in p for p in c.parts), c.parts)
+        self.assertTrue(c.checks[0]["name"].startswith("information (not judged)"))
+        self.assertIn("latest 531.00 ms", c.checks[0]["detail"])
 
     def test_reason_and_arm(self):
-        self.assertFalse(self.go([505], ts=0x00040000).checks[1]["ok"])  # reason 4, not 2
-        self.assertFalse(self.go([505], arm=0).checks[1]["ok"])  # disarmed
-        self.assertFalse(self.go([505], ts=0x00020001).checks[1]["ok"])  # still keyed
+        self.assertFalse(self.go([505], ts=0x00040000).checks[-1]["ok"])  # reason 4, not 2
+        self.assertFalse(self.go([505], arm=0).checks[-1]["ok"])  # disarmed
+        self.assertFalse(self.go([505], ts=0x00020001).checks[-1]["ok"])  # still keyed
 
 
 class Unkey(unittest.TestCase):
-    def go(self, after_ms, ts=(A.LIMIT_SWR_ID << 24) | (A.REASON_LIMIT << 16)):
-        events, trials = [], []
-        for i, ms in enumerate(after_ms):
+    """(b) under f4b990b6: RF off within 10 ms of the injected sample, SEND t_rf_off to + 10 ms after it."""
+
+    def go(self, rf_ms, ts=(A.LIMIT_SWR_ID << 24) | (A.REASON_LIMIT << 16), send_ms=31.0):
+        trials = []
+        for i, ms in enumerate(rf_ms):
             inj = 1_000_000 * (i + 1)
-            events += send_frame(inj - 100_000, 0x80)
-            events += send_frame(inj + int(ms * 1000), 0x00)
-            trials.append(dict(inj_us=inj, ts=ts))
+            rf = None if ms is None else inj + int(ms * 1000)
+            trials.append(dict(inj_us=inj, ts=ts, has_rf=True, rf_off_us=rf,
+                               off_us=None if rf is None else rf + int(send_ms * 1000)))
         c = ctx()
-        A.judge_unkey(c, events, trials, 0)
+        A.judge_unkey(c, [], trials, 30_000)
         return c
 
     def test_within_10_ms_passes(self):
-        c = self.go([2, 9.9, 4])
+        c = self.go([2, 9.9, 4, -0.3])  # RF off may come a little before the injection's time (taken after the call)
         self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
 
     def test_one_late_fails(self):
         self.assertFalse(self.go([2] * 99 + [48]).checks[0]["ok"])  # a pass of 48 ms with no safety check
 
-    def test_a_trial_never_released_fails(self):
-        c = ctx()
-        A.judge_unkey(c, send_frame(500, 0x80), [dict(inj_us=1000, ts=0)], 0)
+    def test_a_trial_never_off_fails(self):
+        c = self.go([None])
         self.assertFalse(c.checks[0]["ok"])
         self.assertIn("none of 1", c.checks[0]["detail"])
 
+    def test_send_as_in_a(self):
+        self.assertFalse(self.go([2], send_ms=12).checks[1]["ok"])
+
+    def test_no_rf_list_is_a_part(self):
+        c = ctx()
+        A.judge_unkey(c, send_frame(500, 0x80) + send_frame(3000, 0), [dict(inj_us=1000, ts=0, has_rf=False)], 30_000)
+        self.assertTrue(any("rf list" in p for p in c.parts))
+        self.assertIn("latest 2.00 ms", c.checks[0]["detail"])
+
     def test_wrong_reason_or_limit(self):
-        self.assertFalse(self.go([2], ts=A.REASON_LIMIT << 16 | 4 << 24).checks[1]["ok"])
+        self.assertFalse(self.go([2], ts=A.REASON_LIMIT << 16 | 4 << 24).checks[-1]["ok"])
 
 
 class Reduce(unittest.TestCase):
@@ -197,10 +226,10 @@ class Run381(unittest.TestCase):
         c = ctx()
         A.judge_timeout(c, events, [], 50000, [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=1_000_000)],
                         500, 0)
-        self.assertTrue(c.checks[0]["ok"], c.checks[0])
+        self.assertIn("1 of 1 measured; latest 505.00 ms", c.checks[0]["detail"])  # without the rf list: information
         c = ctx()
         A.judge_timeout(c, events, [], 50000, [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=None)], 500, 0)
-        self.assertFalse(c.checks[0]["ok"], "a trial whose log has no packet is not measured")
+        self.assertIn("none of 1", c.checks[0]["detail"], "a trial whose log has no packet is not measured")
 
     def test_key_info(self):
         s, r, w = self.session([])
@@ -234,14 +263,15 @@ class KeyLogTiming(unittest.TestCase):
 
     def test_judge_takes_the_key_log_times(self):
         c = ctx()
-        trials = [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=1_000_000, off_us=1_000_000 + 504_000)]
-        A.judge_timeout(c, [], [], 50000, trials, 500, 0)  # no trace events at all: key.log alone
-        self.assertTrue(c.checks[0]["ok"], c.checks[0])
+        trials = [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=1_000_000, has_rf=True,
+                       rf_off_us=1_000_000 + 504_000, off_us=1_000_000 + 535_000)]
+        A.judge_timeout(c, [], [], 50000, trials, 500, 30_000)  # no trace events at all: key.log alone
+        self.assertTrue(c.checks[0]["ok"] and c.checks[1]["ok"], c.checks)
         self.assertIn("key.log", c.checks[0]["name"])
         self.assertIn("latest 504.00 ms", c.checks[0]["detail"])
         c = ctx()
-        trials[0]["off_us"] = None
-        A.judge_timeout(c, [], [], 50000, trials, 500, 0)
+        trials[0]["rf_off_us"] = None
+        A.judge_timeout(c, [], [], 50000, trials, 500, 30_000)
         self.assertFalse(c.checks[0]["ok"])
 
     def test_run_timeout_starts_and_reads_key_log_per_trial(self):
@@ -488,6 +518,84 @@ class Before_a(unittest.TestCase):
         c = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "model": {"t_rf_off_ms": 10}})
         self.assertTrue(core.is_model(c.endpoint))
         self.assertIn("guard time, t_rf_off 10 ms", A.rf_gone_mode(c))
+
+
+
+class RfList(unittest.TestCase):
+    """f4b990b6 (emu, 20 Dec): key.log's rf list ({t_us, on} at the image's RF-off and RF-on moments), paged by
+    from_rf and count_rf; each trial's key.log kept for result.json "data"."""
+
+    def test_pages_rf_once_offered(self):
+        c = ctx()
+        calls = []
+        pages = iter([dict(key=[{}], hp=[{}], rf=[dict(t_us=1, on=1)], count_key=1, count_hp=1, count_rf=2),
+                      dict(key=[], hp=[], rf=[dict(t_us=5, on=0)], count_key=1, count_hp=1, count_rf=2)])
+        c.fixture = lambda op, **a: calls.append(a) or next(pages)
+        r = A.keylog_read(c)
+        self.assertEqual((len(r["rf"]), r["has_rf"]), (2, True))
+        self.assertNotIn("from_rf", calls[0])
+        self.assertEqual(calls[1]["from_rf"], 1)
+
+    def test_without_rf(self):
+        c = ctx()
+        c.fixture = lambda op, **a: dict(key=[], hp=[], count_key=0, count_hp=0)
+        r = A.keylog_read(c)
+        self.assertEqual((r["rf"], r["has_rf"]), ([], False))
+
+    def test_rf_off_after_the_key_in_force(self):
+        log = dict(rf=[dict(t_us=100, on=1), dict(t_us=200, on=0), dict(t_us=1000, on=1), dict(t_us=1995, on=0)])
+        self.assertEqual(A.rf_off_after_key(log, 2000), 1995)  # just before the injection's time
+        self.assertEqual(A.rf_off_after_key(log, 1500), 1995)
+        self.assertEqual(A.first_off(log["rf"], 201), 1995)
+
+    def test_run_timeout_splits_rf_off_and_send(self):
+        from unittest import mock
+        s = A.Session.__new__(A.Session)
+        s.ctx, s.h, s.ka, s.key_fails, s.ka_sent = ctx(), mock.MagicMock(), None, [], 0
+        s.o = mock.MagicMock()
+        s.key = lambda: True
+        s.keepalives = lambda on: None
+
+        def fixture(op, **a):
+            if op == "key.log" and a.get("action") == "read":
+                return dict(key=[dict(t_us=530, on=0)], hp=[dict(t_us=20)], rf=[dict(t_us=10, on=1), dict(t_us=521, on=0)],
+                            count_key=1, count_hp=1, count_rf=2, dropped=0)
+            return {"t_us": 100}
+        s.ctx.fixture = fixture
+        with mock.patch.object(A, "TRIALS", 1), mock.patch.object(A, "wait_ms", lambda c_, ms: None), \
+                mock.patch.object(A, "read", lambda h, a: 0x20000):
+            out = A.run_timeout(s.ctx, s, __import__("random").Random(1), 500, keylog=True)
+        t = out[0]
+        self.assertEqual((t["last_hp_us"], t["rf_off_us"], t["off_us"], t["has_rf"]), (20, 521, 530, True))
+        self.assertEqual(set(t["keylog"]), {"key", "rf", "hp", "dropped"})
+
+    def test_run_swr_reads_each_trials_key_log(self):
+        from unittest import mock
+        s = A.Session.__new__(A.Session)
+        s.ctx, s.h, s.ka, s.key_fails, s.ka_sent = ctx(), mock.MagicMock(), None, [], 0
+        s.o = mock.MagicMock()
+        s.keepalives = lambda on: None
+        s.key = lambda: True
+        acts = []
+
+        def fixture(op, **a):
+            if op == "key.log":
+                acts.append(a.get("action"))
+                if a.get("action") == "read":
+                    return dict(key=[dict(t_us=40_000, on=0)], hp=[], rf=[dict(t_us=100, on=1), dict(t_us=9_000, on=0)],
+                                count_key=1, count_hp=0, count_rf=2, dropped=0)
+            return {"t_us": 8_000}
+        s.ctx.fixture = fixture
+        with mock.patch.object(A, "TRIALS", 2), mock.patch.object(A, "wait_ms", lambda c_, ms: None), \
+                mock.patch.object(A, "read", lambda h, a: 0x02040000):
+            out = A.run_swr(s.ctx, s, __import__("random").Random(1), A.REV_OVER_S2_MW, keylog=True)
+        self.assertEqual(acts, ["start", "read"] * 2)
+        self.assertEqual([(t["rf_off_us"], t["off_us"]) for t in out], [(9_000, 40_000)] * 2)
+
+    def test_result_carries_data(self):
+        c = ctx()
+        c.data["key.log"] = {"b": [{"key": []}]}
+        self.assertEqual(c.data, {"key.log": {"b": [{"key": []}]}})
 
 
 if __name__ == "__main__":

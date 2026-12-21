@@ -123,15 +123,20 @@ class T_A3_73_Coupler(unittest.TestCase):
         self.assertEqual(t_emu_a3.reduce_and_unkey_us(self.trace(reduce_at=None), 1_000_000), (None, None))
         self.assertEqual(t_emu_a3.reduce_and_unkey_us([], 0), (None, None))
 
-    def go(self, keys=True, states=((1, 0), (0, 1)), trace=None, options=("clear", "raw", "follow_drive")):
+    def go(self, keys=True, states=((1, 0), (0, 1)), trace=None, options=("clear", "raw", "follow_drive"), keylog=None):
+        """keylog: key.log's read answer (the endpoint then offers key.log)."""
         self.diags = []
-        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "sensor.set", "hw.trace"],
+        fx = ["hw.observe", "sensor.set", "hw.trace"] + (["key.log"] if keylog is not None else [])
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": fx,
                         "fixture_options": {"sensor.set": list(options)}})
         ctx.trace_file = "t.jsonl"
         h = mock.MagicMock()
         h.__enter__.return_value = h
         calls, it = [], iter(states)
-        fix = lambda op, **a: calls.append((op, a)) or {}
+
+        def fix(op, **a):
+            calls.append((op, a))
+            return keylog if op == "key.log" and a.get("action") == "read" else {}
 
         def keyed(ctx, h, fwd, secs, diag=False, hold=False):
             self.diags.append((fwd, diag, hold))
@@ -187,17 +192,56 @@ class T_A3_73_Coupler(unittest.TestCase):
         self.assertEqual(t_emu_a3.reduce_and_unkey_us(ev, 1_000_000, 30_000), (1_100_000, 1_302_100))
         self.assertEqual(t_emu_a3.reduce_and_unkey_us(ev, 1_000_000), (1_100_000, 1_332_100))
 
-    def test_ek23_passes_on_a_guard_time_build(self):
+    @staticmethod
+    def log(rf_after_ms=202.0, send_after_rf_ms=30.1):
+        rf = 1_100_000 + int(rf_after_ms * 1000)
+        return dict(key=[dict(t_us=1_000_200, on=1), dict(t_us=rf + int(send_after_rf_ms * 1000), on=0)], hp=[],
+                    rf=[dict(t_us=1_000_150, on=1), dict(t_us=rf, on=0)], count_key=2, count_hp=0, count_rf=2,
+                    dropped=0)
+
+    def guard(self, **kw):
         with mock.patch("testbench.t_reset_rf.guard_time_build", lambda c: True), \
                 mock.patch("testbench.t_m3_rfpath.t_rf_off_us", lambda c: 30_000):
-            ctx, _ = self.go(trace=self.trace(unkey_at=1_100_000 + 232_100))
-        u = next(c for c in ctx.checks if "UNKEY" in c["name"])
-        self.assertTrue(u["ok"], u)
-        self.assertIn("less t_rf_off 30 ms", u["name"])
+            return self.go(trace=self.trace(unkey_at=1_100_000 + 232_100), **kw)
 
-    def test_an_unkey_too_late_fails(self):
-        ctx, _ = self.go(trace=self.trace(unkey_at=1_330_000))
+    def test_rf_off_and_send_split_pass(self):
+        """f4b990b6: UNKEY is RF off (key.log rf) 200 to 210 ms after the REDUCE; SEND t_rf_off to + 10 ms after it."""
+        ctx, calls = self.guard(keylog=self.log())
+        u = next(c for c in ctx.checks if "UNKEY" in c["name"])
+        sd = next(c for c in ctx.checks if "SEND" in c["name"])
+        self.assertTrue(u["ok"] and sd["ok"], ctx.checks)
+        self.assertIn("RF off 200 to 210 ms", u["name"])
+        self.assertEqual(sd["detail"], "30.1 ms")
+        self.assertIn("key.log", ctx.data)
+        self.assertEqual([a.get("action") for op, a in calls if op == "key.log"], ["start", "read", "stop"])
+
+    def test_an_rf_off_too_late_fails(self):
+        ctx, _ = self.guard(keylog=self.log(rf_after_ms=215))
         self.assertFalse(next(c for c in ctx.checks if "UNKEY" in c["name"])["ok"])
+
+    def test_send_too_early_after_rf_off_fails(self):
+        ctx, _ = self.guard(keylog=self.log(send_after_rf_ms=5))
+        self.assertFalse(next(c for c in ctx.checks if "SEND" in c["name"])["ok"])
+
+    def test_rf_off_by_the_reduce_drive_0_is_a_part(self):
+        """emu 97d83f09: rf off is also the drive back to 0; one 40 ms after the REDUCE with the key still on is the
+        REDUCE's, not the UNKEY's."""
+        ctx, _ = self.guard(keylog=self.log(rf_after_ms=40, send_after_rf_ms=190))
+        self.assertFalse([c for c in ctx.checks if "UNKEY" in c["name"]], ctx.checks)
+        self.assertTrue(any("REDUCE's drive 0" in p for p in ctx.parts), ctx.parts)
+        n = next(n for n in ctx.notes if "before the UNKEY" in n)
+        self.assertIn("rf off at 1140000 us, 40.0 ms after the REDUCE started (1100000 us)", n)
+        self.assertIn("key off at 1330000 us", n)
+        self.assertIn("drive 0 at 1332100 us", n)
+
+    def test_without_the_rf_list_a_part_and_the_bias_information(self):
+        lg = self.log()
+        del lg["rf"], lg["count_rf"]
+        ctx, _ = self.guard(keylog=lg)
+        self.assertTrue(any("rf list" in p for p in ctx.parts), ctx.parts)
+        info = next(c for c in ctx.checks if "bias" in c["name"])
+        self.assertTrue(info["name"].startswith("information (not judged)"))
+        self.assertEqual(info["detail"], "202.1 ms")
 
     def test_a_reduce_inside_l_fails(self):
         ctx, _ = self.go(states=((1, 1), (0, 1)))
