@@ -181,6 +181,22 @@ const EMULATOR_PERMIT: Option<(BusParams, BusWaits)> = match EMULATOR {
     None => None,
 };
 
+/// This build's one permit source: [`EMULATOR`] in the emulator DDC0 build, else [`CLEARED`],
+/// as [`permit`] takes them.
+#[cfg(feature = "emulator-fpga-bus")]
+const BUILD_PERMIT: Option<(BusParams, BusWaits)> = EMULATOR_PERMIT;
+#[cfg(not(feature = "emulator-fpga-bus"))]
+const BUILD_PERMIT: Option<(BusParams, BusWaits)> = CLEARED_PERMIT;
+
+/// The waits of this build's permit as constants, for the board's waits counted at build time
+/// (P2-1; gate's view: the constants are the cleared permit's values only). Every permit
+/// [`permit`] makes in this build carries exactly these waits (tests below). Without a permit
+/// source no bus code runs; the constant is then the longest wait, never a short one.
+pub const BUILD_WAITS: BusWaits = match BUILD_PERMIT {
+    Some((_, w)) => w,
+    None => BusWaits { setup: u32::MAX, strobe: u32::MAX, turnaround: u32::MAX },
+};
+
 impl BusPermit {
     /// A permit for host tests of code that needs one (the frame layout); never in a build.
     #[cfg(test)]
@@ -540,6 +556,28 @@ mod tests {
         assert_eq!(emulator_permit(Some((params, BusWaits::of(&params))), || crate::emu_keys::IDENTITY, &report).map(|p| p.params), Some(params));
         // The emulator's parameters (0134 H1): active-high strobes, DRDY rising, no timing.
         assert_eq!(EMULATOR, Some(BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true }));
+    }
+
+    /// P2-1: the board counts its waits from BUILD_WAITS at build time, so every permit of the
+    /// build must carry the same waits. In the emulator DDC0 build they are EMULATOR's; in every
+    /// other build CLEARED's, and while that is None the longest.
+    #[test]
+    fn the_build_waits_are_the_waits_of_every_permit_of_this_build_p2_1() {
+        #[cfg(feature = "emulator-fpga-bus")]
+        {
+            assert_eq!(BUILD_WAITS, BusWaits::of(&EMULATOR.unwrap()));
+            assert_eq!(BUILD_WAITS, BusWaits { setup: 1, strobe: 1, turnaround: 1 });
+            HOST_IDENTITY.with(|c| c.set(crate::emu_keys::IDENTITY));
+            assert_eq!(permit().map(|p| p.waits), Some(BUILD_WAITS));
+            HOST_IDENTITY.with(|c| c.set(0));
+        }
+        #[cfg(not(feature = "emulator-fpga-bus"))]
+        {
+            assert_eq!(BUILD_WAITS, CLEARED.map_or(BusWaits { setup: u32::MAX, strobe: u32::MAX, turnaround: u32::MAX }, |c| BusWaits::of(&c)));
+            if let Some(p) = permit() {
+                assert_eq!(p.waits, BUILD_WAITS);
+            }
+        }
     }
 
     #[test]

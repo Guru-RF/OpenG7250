@@ -13,11 +13,47 @@
 
 use embassy_stm32::pac;
 use embassy_stm32::pac::gpio::vals::{Moder, Ot, Ospeedr, Pupdr};
-use g7250_safety::fpga_gate::{BusPermit, Command, FORBIDDEN_COMMANDS, bsrr_d0_d7, moder_d0_d7_in, moder_d0_d7_out};
+use g7250_safety::fpga_gate::{BUILD_WAITS, BusPermit, BusWaits, Command, FORBIDDEN_COMMANDS, bsrr_d0_d7, moder_d0_d7_in, moder_d0_d7_out};
 
 const CMD: usize = 8;
 const STB: usize = 9;
 const DRDY: usize = 10;
+
+/// The waits of this build's permit, in core cycles, as constants (fpga_gate::BUILD_WAITS; every
+/// permit of the build carries exactly these, tested there). P2-1: each wait is counted at build
+/// time ([`wait!`]).
+const W: BusWaits = BUILD_WAITS;
+
+/// The longest wait run as a chain; a longer one runs [`wait_loop`].
+const CHAIN_MAX: u32 = 64;
+
+/// The chain's length for a wait of `k` cycles: `k` + 1, the loop's +1 turn kept as a margin
+/// (1 for a wait the chain does not take, whose code is then not used).
+const fn chain_len(k: u32) -> u32 {
+    if k < CHAIN_MAX { k + 1 } else { 1 }
+}
+
+/// A busy wait of `k` core cycles, `k` a constant of [`W`] (P2-1; gate's view on P2: not "k
+/// instructions for k cycles", but a chain of dependent ALU operations, no NOP, the +1 kept, the
+/// constants the permit's only). Up to [`CHAIN_MAX`]: `k` + 1 `adds` on one register, each using
+/// the result of the one before. The M7 issues no two dependent operations together and an ALU
+/// result is ready one cycle after its issue, so the chain takes at least `k` + 1 cycles; the
+/// emulator runs one instruction a cycle. Nothing is loaded or saturated at run time. Longer:
+/// [`wait_loop`], as before. The DSB before each wait (settle_bsrr, settle_moder) holds the chain
+/// until the store is done at GPIOE.
+macro_rules! wait {
+    ($k:expr) => {{
+        const K: u32 = $k;
+        if K < CHAIN_MAX {
+            // SAFETY: one register and the flags only; no memory, no stack.
+            unsafe {
+                core::arch::asm!(".rept {n}", "adds {r}, {r}, #1", ".endr", n = const chain_len(K), r = inout(reg) 0u32 => _, options(nomem, nostack));
+            }
+        } else {
+            wait_loop(K);
+        }
+    }};
+}
 
 /// A busy wait of `cycles` core cycles: one of the permit's waits (`BusPermit::waits`), worked out
 /// from its parameters when the permit's constant was built, so no u64 divide runs on the bus
@@ -34,7 +70,7 @@ const DRDY: usize = 10;
 /// emulator, which runs one instruction per cycle: 18 per sample, 72 a DRDY at 192 kS/s
 /// (3e7b0c0d; be54bf20 had none by chance). An unaligned turn takes no fewer cycles on the
 /// radio, so the wait is never shorter.
-fn wait(cycles: u32) {
+fn wait_loop(cycles: u32) {
     let turns = cycles.saturating_add(1);
     // SAFETY: registers only; no memory and no stack are touched.
     unsafe {
@@ -147,14 +183,14 @@ impl<'p> Bus<'p> {
         // One word for the eight pins (fpga_gate::bsrr_d0_d7, host-tested on every byte).
         g.bsrr().write(|w| w.0 = bsrr_d0_d7(byte));
         self.settle_bsrr();
-        wait(self.p.waits.turnaround);
+        wait!(W.turnaround);
         // D0-D7 to outputs: one write for the eight pins (the product's choice); [HIS] HIS 80
         // (his/next d3da8b9e, "Bus cycle", F4-Q1): inputs before the FPGA drives them, back to
         // outputs only after STB is low. Every other pin of GPIOE keeps its mode
         // (fpga_gate::moder_d0_d7_out, host-tested on all 32 bits).
         g.moder().modify(|w| w.0 = moder_d0_d7_out(w.0));
         self.settle_moder();
-        wait(self.p.waits.setup);
+        wait!(W.setup);
     }
 
     /// Stop driving D0-D7 and wait the turnaround before the FPGA may drive them.
@@ -164,7 +200,7 @@ impl<'p> Bus<'p> {
         // (d3da8b9e): inputs before the FPGA drives them, back to outputs only after STB is low.
         g.moder().modify(|w| w.0 = moder_d0_d7_in(w.0));
         self.settle_moder();
-        wait(self.p.waits.turnaround);
+        wait!(W.turnaround);
     }
 
     fn pulse(&self, with_cmd: bool) {
@@ -174,7 +210,7 @@ impl<'p> Bus<'p> {
         }
         self.set(STB, p.strobe_active_high);
         self.settle_bsrr();
-        wait(self.p.waits.strobe);
+        wait!(W.strobe);
         self.set(STB, !p.strobe_active_high);
         if with_cmd {
             self.set(CMD, !p.cmd_active_high);
@@ -206,15 +242,14 @@ impl<'p> Bus<'p> {
     pub fn read(&self, out: &mut [u8]) {
         let g = pac::GPIOE;
         let p = self.p.params;
-        let w = self.p.waits;
         for b in out.iter_mut() {
             self.set(STB, p.strobe_active_high);
             self.settle_bsrr();
-            wait(w.strobe);
+            wait!(W.strobe);
             *b = g.idr().read().0 as u8;
             self.set(STB, !p.strobe_active_high);
             self.settle_bsrr();
-            wait(w.setup);
+            wait!(W.setup);
         }
     }
 

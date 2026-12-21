@@ -1381,6 +1381,26 @@ fn the_fpga_bus_waits_the_permits_cycles_and_switches_d0_d7_together() {
     assert!(gate.contains("pub const CORE_HZ: u32 = 64_000_000;") && console.contains("pub const HSI_HZ: u32 = 64_000_000;"), "the waits count the board's core clock");
 }
 
+/// P2-1 (gate's view on P2): each bus wait is counted at build time as a chain of dependent ALU
+/// operations, not "k instructions for k cycles": `k` + 1 `adds` on one register (the +1 kept),
+/// no NOP, `k` from the build's permit constant only (fpga_gate::BUILD_WAITS, which every permit of
+/// the build carries, tested there). A wait above CHAIN_MAX runs the loop as before.
+#[test]
+fn the_fpga_bus_waits_are_chains_of_dependent_adds_from_the_builds_permit_p2_1() {
+    let code = board_code("app/src/fpga.rs");
+    assert!(code.contains("constW:BusWaits=BUILD_WAITS;"), "the build's permit's waits");
+    assert_eq!(code.matches("BUILD_WAITS").count(), 2, "the use and W only");
+    assert!(code.contains("constfnchain_len(k:u32)->u32{ifk<CHAIN_MAX{k+1}else{1}}"), "k + 1");
+    assert!(code.contains("constK:u32=$k;ifK<CHAIN_MAX{unsafe{core::arch::asm!(\".rept{n}\",\"adds{r},{r},#1\",\".endr\",n=constchain_len(K),r=inout(reg)0u32=>_,options(nomem,nostack));}}else{wait_loop(K);}"), "the chain: one register, each adds on the one before");
+    assert!(!code.contains("\"nop") && !code.contains("asm::nop"), "no NOP");
+    assert!(code.contains("constCHAIN_MAX:u32=64;"));
+    assert!(code.contains("fnwait_loop(cycles:u32){letturns=cycles.saturating_add(1);"), "the loop keeps its +1");
+    assert_eq!(code.matches("wait_loop(").count(), 2, "the loop: its definition and the long-wait branch");
+    let gate = std::fs::read_to_string(firmware_root().join("crates/safety/src/fpga_gate.rs")).unwrap();
+    assert!(gate.contains("pub const BUILD_WAITS: BusWaits = match BUILD_PERMIT {\n    Some((_, w)) => w,\n    None => BusWaits { setup: u32::MAX, strobe: u32::MAX, turnaround: u32::MAX },\n};"), "no permit: the longest");
+    assert!(gate.contains("#[cfg(feature = \"emulator-fpga-bus\")]\nconst BUILD_PERMIT: Option<(BusParams, BusWaits)> = EMULATOR_PERMIT;\n#[cfg(not(feature = \"emulator-fpga-bus\"))]\nconst BUILD_PERMIT: Option<(BusParams, BusWaits)> = CLEARED_PERMIT;"), "the permit's own sources");
+}
+
 /// Gate's view on the DSB commit: each bus wait starts after the GPIOE store before it has
 /// reached GPIOE, not at the AXI-to-AHB4 bridge's early acknowledgement. So every wait in
 /// board/app/src/fpga.rs follows, in program order, the store that starts its phase, then a
@@ -1389,22 +1409,24 @@ fn the_fpga_bus_waits_the_permits_cycles_and_switches_d0_d7_together() {
 /// STB-high store, its ODR read-back, the IDR read, the STB-low store, its ODR read-back.
 #[test]
 fn every_fpga_bus_wait_follows_its_store_a_gpioe_read_back_and_a_dsb() {
+    // P2-1: the waits are wait!(W.<phase>), counted at build time; no other wait call.
+    assert!(!board_code("app/src/fpga.rs").contains("self.p.waits"), "the waits are the build's constants");
     let code = board_code("app/src/fpga.rs");
     assert!(code.contains("fnsettle_bsrr(&self){let_=pac::GPIOE.odr().read();cortex_m::asm::dsb();}"), "settle_bsrr: ODR read-back, then DSB");
     assert!(code.contains("fnsettle_moder(&self){let_=pac::GPIOE.moder().read();cortex_m::asm::dsb();}"), "settle_moder: MODER read-back, then DSB");
     // Each phase: its store, the matching read-back and DSB, its wait, nothing between.
     let phases = [
-        ("g.bsrr().write(|w|w.0=bsrr_d0_d7(byte));self.settle_bsrr();wait(self.p.waits.turnaround);", 1),
-        ("g.moder().modify(|w|w.0=moder_d0_d7_out(w.0));self.settle_moder();wait(self.p.waits.setup);", 1),
-        ("g.moder().modify(|w|w.0=moder_d0_d7_in(w.0));self.settle_moder();wait(self.p.waits.turnaround);", 1),
-        ("self.set(STB,p.strobe_active_high);self.settle_bsrr();wait(self.p.waits.strobe);", 1),
-        ("self.set(STB,p.strobe_active_high);self.settle_bsrr();wait(w.strobe);*b=g.idr().read().0asu8;self.set(STB,!p.strobe_active_high);self.settle_bsrr();wait(w.setup);", 1),
+        ("g.bsrr().write(|w|w.0=bsrr_d0_d7(byte));self.settle_bsrr();wait!(W.turnaround);", 1),
+        ("g.moder().modify(|w|w.0=moder_d0_d7_out(w.0));self.settle_moder();wait!(W.setup);", 1),
+        ("g.moder().modify(|w|w.0=moder_d0_d7_in(w.0));self.settle_moder();wait!(W.turnaround);", 1),
+        ("self.set(STB,p.strobe_active_high);self.settle_bsrr();wait!(W.strobe);", 2), // pulse, read
+        ("self.set(STB,p.strobe_active_high);self.settle_bsrr();wait!(W.strobe);*b=g.idr().read().0asu8;self.set(STB,!p.strobe_active_high);self.settle_bsrr();wait!(W.setup);", 1),
     ];
     for (p, n) in phases {
         assert_eq!(code.matches(p).count(), n, "fpga.rs phase in order: {p}");
     }
     // Every wait call is one of those: six calls, each right after a settle.
-    let calls: Vec<usize> = code.match_indices("wait(").map(|(i, _)| i).filter(|&i| !code[..i].ends_with("fn")).collect();
+    let calls: Vec<usize> = code.match_indices("wait!(").map(|(i, _)| i).collect();
     assert_eq!(calls.len(), 6, "fpga.rs's bus waits");
     for i in calls {
         let before = &code[..i];
