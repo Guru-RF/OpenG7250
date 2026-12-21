@@ -318,6 +318,9 @@ impl Reason {
 pub struct Log<W>(pub Ring<W>);
 
 impl<W: Words> Log<W> {
+    /// One log entry (A1.7). Out of line (flash headroom, openg7250's saving 5): about 90
+    /// callers, each inlined copy the ring's write path; one copy now, the same entry and text.
+    #[inline(never)]
     pub fn push(&mut self, uptime_ms: u64, args: core::fmt::Arguments<'_>) {
         self.0.log(uptime_ms as u32, args);
     }
