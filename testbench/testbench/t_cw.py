@@ -176,9 +176,13 @@ class Log:
                     self.marks.append((on, t - guard_us))  # key 0 less the guard: the element's key-off
                     on = None
             self.open = on  # keyed at the end of the log
-        # paddle edges as the radio received them: (t_us, dot, dash), the CWX bit included
+        # paddle edges as the radio received them: (t_us, dot, dash), the CWX bit included; a change from both bits
+        # clear, so a keepalive logged after key.log's start and before the press (an idle() packet the emulator took
+        # in late) is no edge: edge(0) is the press (emu-keys, 21 Dec: the cap read 68.6 ms early from such an entry)
         self.edges: list[tuple[float, bool, bool]] = []
-        prev = None
+        prev = (False, False)
+        hp0 = [e for e in rep["hp"] if e["b5"] & CWX and e["b5"] & (DOT | DASH)]
+        self.before_press = [e for e in rep["hp"] if hp0 and e["t_us"] < hp0[0]["t_us"]]
         for e in rep["hp"]:
             b5 = e["b5"]
             st = (bool(b5 & CWX and b5 & DOT), bool(b5 & CWX and b5 & DASH))
@@ -212,6 +216,13 @@ class Log:
                 f" (less t_rf_off {self.guard_us / 1000:g} ms: {(k - self.guard_us - t0) / 1000:.2f} ms)"
                 if self.guard_us else ""))
         return ", ".join(out) or "no end in cw.log or key.log"
+
+    def press_note(self) -> str:
+        """What key.log's hp held before the press, if anything (such an entry was edge 0 before 21 Dec)."""
+        if not self.before_press or not self.edges:
+            return ""
+        return (f"; key.log hp: {len(self.before_press)} entries before the press, the first "
+                f"{(self.edges[0][0] - self.before_press[0]['t_us']) / 1000:.2f} ms before it, not taken as the press")
 
     def mark_lens(self):
         return [b - a for a, b in self.marks]
@@ -729,7 +740,7 @@ def t_b10_33(ctx):
             got = log.mark_lens()[0]
             ctx.check("iambic clear: key-down as long as the bit is held (no element timing)",
                       abs(got - want) <= LATENCY_US, f"key-down {got / 1000:.1f} ms, held {want / 1000:.1f} ms")
-            ctx.notes.append(f"T-B10-33 iambic clear: from the press, {log.end_note(log.edge(0))}")
+            ctx.notes.append(f"T-B10-33 iambic clear: from the press, {log.end_note(log.edge(0))}{log.press_note()}")
         cw.idle(0.2)
         # held over 1 s: unkeyed between 1000 and 1010 ms, reason 9
         log = cw.play([(0, DOT), (1300, 0)], 1600)
@@ -740,7 +751,7 @@ def t_b10_33(ctx):
             src = "cw.log end mark" if log.from_cw else f"key.log key off less t_rf_off {log.guard_us / 1000:g} ms"
             ctx.check(f"cut by the 1 s cap: not before 1000 ms, by 1010 ms (B10.5a; {src})", 1_000_000 <= d <= 1_010_000,
                       f"{d / 1000:.1f} ms after the press")
-            ctx.notes.append(f"T-B10-33 1 s cap: from the press, {log.end_note(log.edge(0))}")
+            ctx.notes.append(f"T-B10-33 1 s cap: from the press, {log.end_note(log.edge(0))}{log.press_note()}")
         ts = value(cw.h.write([(TX_STATE, 0)]), TX_STATE)
         ctx.eq("TX_STATE unkey reason 9 (CW key-down over 1 s)", None if ts is None else (ts >> 16) & 0xFF, 9)
         cw.idle(0.2)

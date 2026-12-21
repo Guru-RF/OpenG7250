@@ -173,5 +173,37 @@ class Drive(unittest.TestCase):
                     self.assertIn("drive=CW_DRIVE", line, line)
 
 
+class StaleKeepalive(unittest.TestCase):
+    """emu-keys, 21 Dec: the cap read 1070.5 ms against the image's 1001.9 ms. A keepalive with no paddle bits that
+    key.log logged after its start and before the press was taken as edge 0."""
+
+    def log(self, stale=True):
+        rep = {"key": [], "cw": [{"t_us": PRESS + 22_970, "mark": 1, "n": 1},
+                                 {"t_us": PRESS + 1_001_460, "mark": 0, "n": 1}],
+               "hp": ([{"t_us": PRESS - 68_600, "b5": 0}] if stale else [])
+               + hp((PRESS, C.CWX | C.DOT), (PRESS + 20_000, C.CWX | C.DOT), (PRESS + 1_300_000, 0))}
+        return C.Log(rep, 30_000)
+
+    def test_a_keepalive_before_the_press_is_no_edge(self):
+        log = self.log()
+        self.assertEqual(log.edge(0), PRESS)
+        self.assertEqual(log.marks[0][1] - log.edge(0), 1_001_460)
+        self.assertEqual([e[0] for e in log.edges], [PRESS, PRESS + 1_300_000])
+
+    def test_noted(self):
+        self.assertEqual(self.log().press_note(),
+                         "; key.log hp: 1 entries before the press, the first 68.60 ms before it, not taken as the press")
+        self.assertEqual(self.log(stale=False).press_note(), "")
+
+    def test_the_cap_judged_from_the_press(self):
+        ctx, _ = run_33(logs_33(cap=self.log()))
+        cap = [c for c in ctx.checks if c["name"].startswith("cut by the 1 s cap")]
+        self.assertEqual(len(cap), 1)
+        self.assertTrue(cap[0]["ok"], cap[0])
+        self.assertEqual(cap[0]["detail"], "1001.5 ms after the press")
+        n = [n for n in ctx.notes if n.startswith("T-B10-33 1 s cap")]
+        self.assertIn("1 entries before the press, the first 68.60 ms before it", n[0])
+
+
 if __name__ == "__main__":
     unittest.main()
