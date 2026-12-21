@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "652a46af",
-  "sha256_of_inputs": "37b20e7acadc4dc07e1f5a442c42883703972213600b87b4bd9a58d2ba8c200e"
+  "commit": "4fabc8b6",
+  "sha256_of_inputs": "a0a5d7c3f5653aa8d54db79a8c2607228774b6389e78c83ccc293d8e6581813e"
  },
  "his": {
   "commit": "069ea0b"
@@ -6304,7 +6304,7 @@
    "id": "T-B5-23",
    "origin": "spec",
    "part": "A-B",
-   "title": "The cases of T-B5-20 under load: while a management read (`GET_STATS`, `IDENTIFY`) is answered on port 7251 and, where DHCP is offered, a renewal borrows the management socket (A1.11), (a) with no DUC I&Q stream: both back-to-back pairs are processed and none of 20 packets 1 ms apart is lost; (b) while the owner also streams DUC I&Q to port 1029 at 192 ksps: both back-to-back pairs are processed and none of 20 packets 10 ms apart is lost (B2.3 \"Beside a DUC stream\"; 0142); in each case `GET_STATS` `hp_rx` rises by exactly the number of packets sent. A third packet within 2 ms of a back-to-back pair is outside the figures; its loss is not judged (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 \"High Priority bursts\" and \"Flash work\"; A3.10; 0054, 0055, 0058).",
+   "title": "The cases of T-B5-20 under load: while a management read (`GET_STATS`, `IDENTIFY`) is answered on port 7251 and, where DHCP is offered, a renewal borrows the management socket (A1.11); in (a) and (b) alike, at least one of the case's packets arrives while a borrow holds the radio's DHCPREQUEST (from that request until the socket is back on port 7251), and a run where none does is a part, not a pass: (a) with no DUC I&Q stream: both back-to-back pairs are processed and none of 20 packets 1 ms apart is lost; (b) while the owner also streams DUC I&Q to port 1029 at 192 ksps: both back-to-back pairs are processed and none of 20 packets 10 ms apart is lost (B2.3 \"Beside a DUC stream\"; 0142); in each case `GET_STATS` `hp_rx` rises by exactly the number of packets sent. A third packet within 2 ms of a back-to-back pair is outside the figures; its loss is not judged (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 \"High Priority bursts\" and \"Flash work\"; A3.10; 0054, 0055, 0058).",
    "reqs": [
     "B5",
     "A1.11",
