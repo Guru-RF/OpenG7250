@@ -4633,7 +4633,12 @@ emulator-only observation word, as for its other emulator observations. The writ
 same identity check as the key path and is never made with the identity absent, since on a radio
 the address may not exist; it carries no element to the DUC. Runs judged on these words are
 emulator evidence for the keyer rows (T-B10-33, T-B10-39, T-B10-43 to T-B10-46) for the element
-timing the firmware forms, not for the RF envelope or the ramps, which stay with the radio.
+timing the firmware forms, not for the RF envelope or the ramps, which stay with the radio. An
+element's start is its key-on and its end its key-off as B10.5a item 6 measures them on the
+emulator (the first element of a transmission from RF enabled): the end is written when the
+firmware stops the element's RF, at the start of its trailing ramp, and at the 1 s cap with the
+unkey's RF off (B10.5a, B10.5); RF gone, SEND and the relays of A3.9a follow later and are not
+part of the element.
 
 **Emulator DDC0 build** (0134). The `emu-ddc0` feature MAY run DDC0 on the emulator, before
 P-RX-2 is set. It holds two simulated values, the FPGA bus permit and a simulated P-RX-2 frame,

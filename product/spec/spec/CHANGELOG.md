@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P "Emulator keying build", the CW element word (c8e72a5e): an element's start and end are
+  its key-on and key-off as B10.5a item 6 measures them on the emulator; the end is written when
+  the firmware stops the element's RF, and at the 1 s cap with the unkey's RF off, not after RF
+  gone, SEND or the relays of A3.9a (what the text meant; an end mark 66 ms after the drive stop
+  was seen on an emulator keying image) (openg7250, tb) (2026-12-21).
 - B10.5, the Table A3-2 note, T-A3-81 and T-A3-73 (what the spec meant, 0022 §80): "unkeyed" in
   B10.5's tolerance, and in every timed unkey (underrun time, Table A3-2's reaction times, maximum
   TX time, ATU tune time), is the unkey's first step of A3.9a item 4: RF off, `TX_STATE` bit 0
