@@ -175,7 +175,7 @@ def t_b10_e03(ctx: Ctx):
     """B10.5b: with CW and break-in, the T/R relay and SEND follow key.log (asserted before the first element, held
     through the hang delay, released after it); with break-in clear, a PTT edge keys. Every half needs a key. Judged
     by key.log, the register answers and hw.observe's T/R lines."""
-    from .t_cw import DOT, HANG_MS, IAMBIC, Cw
+    from .t_cw import DOT, HANG_MS, IAMBIC, Cw, lengths, tol
     ctx.need("hw.observe")
     ctx.need("key.log")
     with Host(ctx.net) as h:
@@ -190,10 +190,22 @@ def t_b10_e03(ctx: Ctx):
         try:
             if cw is None:
                 raise _NoElements
-            log = cw.play([(0, DOT), (30, 0)], 200)  # one dot; the log ends inside the 500 ms hang delay
+            # one dot; the train ends inside the 500 ms hang delay, and TX_STATE and the T/R lines are read right
+            # after it, before the logs (openg7250, 21 Dec: the reads take radio time on the emulator)
+            log = cw.play([(0, DOT), (30, 0)], 200, after_train=lambda: (read(h, TX_STATE), tr_now(ctx)))
+            ts, tr_hang = log.after
             ctx.check("break-in: the dot keyed (key.log: a key-on, the T/R lines out of RX and the bias up before it)",
                       bool(log.marks) or log.open is not None, f"{log.key}")
-            ctx.eq("in the hang delay: still transmitting (TX_STATE bit 0)", keyed(h), 1)
+            # the first element of a transmission is delayed whole, its mark from RF enabled (B10.5a items 4, 6;
+            # spec, 21 Dec): one full dot
+            dot = lengths(20, 50)[0]
+            got = [b - a for a, b in log.marks[:1]]
+            ctx.check(f"break-in: the dot a full mark from RF enabled, {dot / 1000:.0f} ms +-{tol(dot) / 1000:.1f} ms "
+                      "(B10.5a items 4, 6)", bool(got) and abs(got[0] - dot) <= tol(dot),
+                      f"{got[0] / 1000:.2f} ms" if got else f"no mark ({'cw.log' if log.from_cw else 'key.log'})")
+            ctx.check("in the hang delay: still transmitting (TX_STATE bit 0, read right after the dot)",
+                      ts is not None and ts & 1 == 1,
+                      "no TX_STATE answer" if ts is None else f"TX_STATE {ts:#010x}: bit 0 {ts & 1}, unkey reason {ts >> 16 & 0xFF}")
             if log.rf is not None:
                 # the reference model: its hw.observe T/R lines follow RF on (a notional picture), so the relay is
                 # judged from its rf.log "tr" events, which follow the relay itself (A3.9a, A3.4d)
@@ -201,7 +213,8 @@ def t_b10_e03(ctx: Ctx):
                 ctx.check("in the hang delay: the T/R relay held at TX since the dot (rf.log tr: 1, no 0 after it)",
                           bool(tr) and tr[-1] == 1 and 0 not in tr[tr.index(1):], f"tr events {tr}")
             else:
-                ctx.eq("in the hang delay: the T/R lines held at their TX levels (hw.observe)", tr_now(ctx), TX_TR)
+                ctx.eq("in the hang delay: the T/R lines held at their TX levels (hw.observe, read right after the "
+                       "dot)", tr_hang, TX_TR)
             cw.idle(HANG_MS / 1000 + 0.1)
             ctx.eq("after the hang delay: not transmitting (TX_STATE bit 0)", keyed(h), 0)
             ctx.eq("after the hang delay: the T/R lines back at their RX levels (hw.observe)", tr_now(ctx), RX_TR)

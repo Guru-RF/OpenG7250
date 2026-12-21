@@ -1,0 +1,107 @@
+"""T-B10-51's break-in half (openg7250, 21 Dec, emu-keys): TX_STATE and the T/R lines read right after the play's
+train, before the logs, with the unkey reason in the detail; the first element a full dot from RF enabled (spec,
+21 Dec: B10.5a item 4 delays it whole). No network.
+GPL-3.0-or-later, (c) 2026 ON8ST."""
+import contextlib
+import unittest
+from unittest import mock
+
+from testbench import core, t_cw as C, t_emu_b10 as E
+
+DOT = 60_000
+
+
+class FakeCw:
+    order: list
+
+    def __init__(self, ctx, h):
+        self.ctx, self.h = ctx, h
+
+    def setup(self, opts, speed, weight=50):
+        pass
+
+    def idle(self, s):
+        FakeCw.order.append("idle")
+
+    def play(self, sched, end_ms, after_train=None):
+        FakeCw.order.append("train")
+        after = after_train() if after_train else None
+        FakeCw.order.append("logs read")
+        log = C.Log({"key": [], "hp": [], "cw": FakeCw.cw})
+        log.after = after
+        return log
+
+
+def run(ts, mark_us=DOT):
+    FakeCw.order = []
+    FakeCw.cw = ([{"t_us": 1_000, "mark": 1, "n": 1}, {"t_us": 1_000 + mark_us, "mark": 0, "n": 1}]
+                 if mark_us else [])
+    ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe", "key.log", "cw.log"]})
+
+    @contextlib.contextmanager
+    def host(net):
+        yield mock.Mock()
+
+    def read(h, reg):
+        FakeCw.order.append("TX_STATE")
+        return ts
+
+    def tr(ctx_):
+        FakeCw.order.append("T/R")
+        return E.TX_TR if FakeCw.order.count("T/R") == 1 else E.RX_TR
+    with mock.patch.object(C, "Cw", FakeCw), mock.patch.object(E, "Host", host), \
+            mock.patch.object(E, "read", read), mock.patch.object(E, "tr_now", tr), \
+            mock.patch.object(E, "keyed", lambda h: 0), \
+            mock.patch.object(E, "keyed_owner", lambda *a, **k: mock.Mock()):
+        try:
+            E.t_b10_e03.__wrapped__(ctx)
+        except Exception:
+            pass  # the PTT half's checks on mocks are not judged here
+    return ctx
+
+
+def check(ctx, start):
+    return next(c for c in ctx.checks if c["name"].startswith(start))
+
+
+class Hang(unittest.TestCase):
+    def test_read_right_after_the_train_before_the_logs(self):
+        run(1)
+        o = FakeCw.order
+        self.assertEqual(o[:4], ["train", "TX_STATE", "T/R", "logs read"])
+
+    def test_keyed_in_the_hang(self):
+        ctx = run(0x00000001)
+        c = check(ctx, "in the hang delay: still transmitting")
+        self.assertTrue(c["ok"], c)
+        self.assertTrue(check(ctx, "in the hang delay: the T/R lines held")["ok"])
+
+    def test_unkeyed_shows_the_reason(self):
+        c = check(run(0x00010000), "in the hang delay: still transmitting")
+        self.assertFalse(c["ok"])
+        self.assertEqual(c["detail"], "TX_STATE 0x00010000: bit 0 0, unkey reason 1")
+
+    def test_no_answer(self):
+        c = check(run(None), "in the hang delay: still transmitting")
+        self.assertFalse(c["ok"])
+        self.assertEqual(c["detail"], "no TX_STATE answer")
+
+
+class FullMark(unittest.TestCase):
+    def test_a_full_dot_passes(self):
+        self.assertTrue(check(run(1), "break-in: the dot a full mark")["ok"])
+
+    def test_the_emu_10_7_ms_fails(self):
+        c = check(run(1, mark_us=10_700), "break-in: the dot a full mark")
+        self.assertFalse(c["ok"])
+        self.assertEqual(c["detail"], "10.70 ms")
+        self.assertIn("60 ms +-1.2 ms", c["name"])
+
+    def test_no_mark(self):
+        c = check(run(1, mark_us=0), "break-in: the dot a full mark")
+        self.assertFalse(c["ok"])
+        self.assertEqual(c["detail"], "no mark (cw.log)")
+
+
+if __name__ == "__main__":
+    unittest.main()

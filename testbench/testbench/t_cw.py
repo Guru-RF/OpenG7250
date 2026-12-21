@@ -341,11 +341,13 @@ class Cw:
             time.sleep(0.005 / k)
         self.idle((length - hold) / 1000)  # the key sequence, the dot's mark and space, a margin
 
-    def play(self, sched: list[tuple[int, int]], end_ms: int) -> Log:
+    def play(self, sched: list[tuple[int, int]], end_ms: int, after_train=None) -> Log:
         """Send the paddle bits of `sched` [(t_ms, DOT|DASH)] at their times, with keepalives
         every 20 ms, until end_ms; return the key.log of that time. Primed where net.inject is offered: the priming
         dot and the schedule in one injected train, the logs started before it and judged only from the schedule's
-        first placed packet on (the prime's mark checked, else a runner fault)."""
+        first placed packet on (the prime's mark checked, else a runner fault). after_train: called right after the
+        train, before any log is read (the reads take radio time: T-B10-51 reads TX_STATE inside the hang delay); its
+        result in log.after."""
         ctx, h = self.ctx, self.h
         inj = injects(ctx)
         if self.prime and not inj:
@@ -384,6 +386,7 @@ class Cw:
             if now >= end_ms:
                 break
             time.sleep(0.0005)
+        after = after_train() if after_train else None
         rep = read_all(ctx)
         rep["cw"] = cw_read(ctx) if cw_log_on(ctx) else None
         rep["rf"] = (ctx.fixture("rf.log", action="stop") or {}).get("events") if rf else None
@@ -395,6 +398,7 @@ class Cw:
                                   "so the schedule did not run inside a transmission")
         from .t_reset_rf import rf_off_guard_us
         log = Log(rep, rf_off_guard_us(ctx))  # key.log's key 0 less the guard where cw.log is not offered
+        log.after = after
         if log.carries_rf:
             ctx.check("key.log: at every key-on the T/R lines have left their RX levels and the bias is non-zero "
                       "(chain A bit 7 taken as the key signal; T/R and bias must agree)", not log.disagree,
