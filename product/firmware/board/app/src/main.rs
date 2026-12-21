@@ -597,7 +597,9 @@ impl Keyer for BoardRf {
         cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).set(timing));
     }
     /// The drive in force (M4 S2-3): written to DAC channel 1 only past a key sequence's RF step,
-    /// at each change (keyseq::DriveWriter); before that, and in this build always, nothing. A
+    /// at each change (keyseq::DriveWriter); before that, nothing (in a release and a measurement
+    /// build always nothing: their keys take no step, IN_FORCE incomplete; the emulator keying
+    /// build writes the drive in force, byte 345 capped by P-PWR-1 at L, at its RF step). A
     /// write that fails raises INTERNAL_ERROR, whose fault entry unkeys through the unkey
     /// sequence and drops the arm (drive_failed; spec 5fdd109, T-A3-79; F2).
     fn drive_level(&mut self, level: u8) {
