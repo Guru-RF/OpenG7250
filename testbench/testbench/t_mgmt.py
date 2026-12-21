@@ -564,6 +564,107 @@ def wait_until(ctx, ref: float | None, at_s: float, fallback_s: float) -> None:
         radio_pause(at_s - (now - ref))
 
 
+CONVERGE_DONE_S = 0.02  # the repeat is sent once the radio's clock reads within 20 ms of its target
+CONVERGE_READS = 400  # hw.observe reads at most in one converging wait
+
+
+def converge_until(ctx, ref: float | None, at_s: float, fallback_s: float) -> float | None:
+    """Wait until at_s s of radio time after ref and return the last reading (s from ref), taken right before the
+    caller sends. Unlike wait_until (radio_pause, which stops on one hw.observe read and overshot by about 1 s of
+    radio time on a loaded emulator: count of f7a89436, T-A1-50's repeat aimed at 4 s reached the radio after 5 s),
+    the steps shrink as the target nears: a host sleep of half the time left (at the host's pace, time_scale), then a
+    read, until the reading is within CONVERGE_DONE_S. A read that itself costs radio time is seen in the result.
+    Without hw.observe (or ref) a pause of fallback_s as before, and None."""
+    now = radio_t(ctx)
+    if ref is None or now is None:
+        radio_pause(fallback_s)
+        return None
+    from .p2 import Host
+    k = max(Host.time_scale or 1.0, 1.0)
+    for _ in range(CONVERGE_READS):
+        left = at_s - (now - ref)
+        if left <= CONVERGE_DONE_S:
+            break
+        time.sleep(max(left / 2, CONVERGE_DONE_S / 2) / k)
+        t = radio_t(ctx)
+        if t is not None:
+            now = t
+    return now - ref
+
+
+BORROW_GAP_S = 16.0  # t = 0 after a borrow whose free gap before it was 16 s or more: the next gap is then 32 s or more
+GAP_TOL_S = 1.0  # A1.11's free gaps are taken +-1 s (T-A1-66)
+BORROW_WAIT_S = 70.0  # radio s to wait for such a borrow: the longest retry interval (64 s), a borrow (2 s) and margin
+
+
+def gap_borrow_end(entries: list[dict], t0_us) -> tuple[int, float] | None:
+    """(end t_us, free gap before it in s) of the first management socket borrow that ends at or after t0_us (sock.log's
+    start) and whose free gap since the previous borrow's end (the last OPEN on port 7251 before it; sock.log's start
+    where none is logged) is BORROW_GAP_S less GAP_TOL_S or more. None if there is none yet."""
+    if any("boot" in e for e in entries):
+        last = max(e.get("boot", 0) for e in entries)
+        entries = [e for e in entries if e.get("boot", 0) == last]
+    entries = sorted(entries, key=lambda e: e.get("t_us", 0))
+    act = lambda e: str(e.get("action", "")).upper()  # noqa: E731
+    opens = [e["t_us"] for e in entries if act(e) == "OPEN" and e.get("port") == 7251]
+    # a borrow from its OPEN on port 68 (0041): it runs from that socket's CLOSE before it to its next OPEN on 7251;
+    # unlike mgmt_borrows this needs no OPEN on 7251 logged first (sock.log started while the sockets were open)
+    borrows = []
+    for i, e in enumerate(entries):
+        if act(e) != "OPEN" or e.get("port") != 68:
+            continue
+        sk = e.get("socket")
+        close = [x["t_us"] for x in entries[:i] if act(x) == "CLOSE" and x.get("socket") == sk]
+        nxt = [x["t_us"] for x in entries[i + 1:] if act(x) == "OPEN" and x.get("socket") == sk
+               and x.get("port") == 7251]
+        if close and nxt:
+            borrows.append((close[-1], nxt[0]))
+    for start, end in borrows:
+        if t0_us is not None and end < t0_us:
+            continue
+        before = [o for o in opens if o < start]
+        prev = before[-1] if before else t0_us
+        if prev is None:
+            continue
+        gap = (start - prev) / 1e6
+        if gap >= BORROW_GAP_S - GAP_TOL_S:
+            return end, gap
+    return None
+
+
+def after_borrow_gap(ctx) -> None:
+    """T-A1-50's t = 0 placed right after a DHCP borrow (A1.11) whose free gap before it was 16 s or more, so that the
+    next one is 32 s or more away and the first send and the repeat at 4 s meet none (count of f7a89436 on a fresh
+    boot with no lease: borrows 8, 16, 32 s apart; the first try's repeat fell into one). From sock.log; where the
+    endpoint has none, or no such borrow comes within BORROW_WAIT_S of radio time (a lease held, no retries), the
+    test starts at once and says so."""
+    if "sock.log" not in ctx.endpoint.get("fixtures", []):
+        ctx.notes.append("t = 0 not placed after a DHCP borrow gap: this endpoint offers no sock.log")
+        return
+    t0 = (ctx.fixture("sock.log", action="start") or {}).get("t_us")
+    clock = RadioClock(ctx)
+    c0 = clock.now()
+    try:
+        while True:
+            entries = sock_log_read(ctx, judge=False)
+            got = gap_borrow_end(entries, t0)
+            if got is not None:
+                end, gap = got
+                ctx.notes.append(f"t = 0 placed after the DHCP borrow that ended at {end / 1e6:.3f} s (radio time), "
+                                 f"{gap:.3f} s of free gap before it (sock.log)")
+                return
+            waited = clock.now() - c0
+            if waited > BORROW_WAIT_S:
+                n = len(mgmt_borrows(entries)[1])
+                ctx.notes.append(f"t = 0 not placed after a DHCP borrow gap: none with a free gap of "
+                                 f"{BORROW_GAP_S - GAP_TOL_S:g} s or more before it in {waited:.1f} s of radio time "
+                                 f"({n} borrows logged)")
+                return
+            radio_pause(0.5)
+    finally:
+        ctx.fixture("sock.log", action="stop")
+
+
 def b_write(ctx, b: Mgmt, s: bytes, t_a):
     """B's SET_CONFIG with the radio's clock read before it is sent and after its reply. t_a: (before A's first send,
     after A's reply), the bounds of the radio's reply to A (a reply lost in a borrow is answered again from the stored
@@ -611,6 +712,7 @@ def t_a1_50(ctx):
     bound (the repeat past t = 5 s, B's write at 58 s past 60 s), the answer that side allows is a part, not a fail."""
     s = secret_of(ctx)
     with m(ctx) as a, m(ctx) as b:
+        after_borrow_gap(ctx)  # t = 0 in a free gap of 30 s or more (sock.log): the repeat meets no borrow
         label = "the same request at t = 4 s: the stored reply (0, the same id)"
         for attempt in (1, 2):  # a DHCP borrow on the repeat: one new t = 0 (a new request), then a part
             ch = challenge_of(ctx, a)
@@ -620,19 +722,31 @@ def t_a1_50(ctx):
             t_a = (t_first, radio_t(ctx))  # the radio's reply to A lies between (fw 9 Dec: one lost in a borrow)
             if not ctx.eq("A's SET_CONFIG at t = 0: 0", r1["status"] if r1 else None, 0):
                 return
-            wait_until(ctx, t_a[0], 4.0, 4.0)  # from A's first send: the repeat never later than 4 s after the execution
+            # from A's first send: the repeat never later than 4 s after the execution; the last read right before it
+            sent = converge_until(ctx, t_a[0], 4.0, 4.0)
             r2, late = sent_as_host(a, data, "A's repeat", FLASH_WINDOW_S)
             t2 = radio_t(ctx)
             hi = None if t2 is None or t_first is None else t2 - t_first  # the latest arrival from the earliest execution
+            if sent is not None:
+                ctx.notes.append(f"{label}: radio time from A's first send: the reply by {t_a[1] - t_a[0]:.3f} s, the "
+                                 f"repeat sent at {sent:.3f} s (target 4 s)")
             if hi is not None:
                 ctx.notes.append(f"{label}: answered at most {hi:.3f} s of radio time after A's first send")
             if not repeat_borrowed(r2, late, hi):
                 ctx.eq(label, ((r2 or {}).get("status"), (r2 or {}).get("id")), (0, r1.get("id")))
                 break
+            overshot = sent is not None and sent >= 5.0  # the bench's own wait, not a borrow
             if attempt == 1:
-                ctx.notes.append(f"{label}: retransmitted past t = 5 s (a DHCP borrow, A1.11): a new t = 0, once")
+                ctx.notes.append(f"{label}: " + (f"sent at {sent:.3f} s by the radio's clock, past t = 5 s"
+                                                 if overshot else "retransmitted past t = 5 s (a DHCP borrow, A1.11)")
+                                 + ": a new t = 0, once")
                 continue
-            borrow_part(ctx, label, "after t = 5 s, when its stored reply had expired (33 is then right)")
+            if overshot:
+                ctx.part(f"{label}: sent at {sent:.3f} s after A's first send by the radio's clock (the bench's wait did "
+                         "not reach t = 4 s), after its stored reply had expired (33 is then right): not judged")
+                ctx.no_pass = True
+            else:
+                borrow_part(ctx, label, "after t = 5 s, when its stored reply had expired (33 is then right)")
         wait_until(ctx, t_a[0], 30.0, 26.0)  # B's busy writes timed from the earliest reply: never late
         judge_b(ctx, "B's write at t = 30 s: 35", True, *b_write(ctx, b, s, t_a))
         wait_until(ctx, t_a[0], 58.0, 28.0)

@@ -68,16 +68,24 @@ class Fake:
 
 class Clock:
     t = 0.0
+    radio = None  # the fake radio whose clock a host sleep also moves
 
     def monotonic(self):
         return self.t
+
+    def sleep(self, s):
+        self.t += s
+        if self.radio is not None:
+            self.radio.t += s
 
 
 clock = Clock()
 
 
-def run(test, radio, observe=False):
+def run(test, radio, observe=False, read_cost=0.0):
+    """read_cost: radio s each hw.observe read takes (a loaded emulator)."""
     ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}})
+    clock.radio = radio
     fakes = iter([Fake(radio, "A"), Fake(radio, "B")])
     chs = iter(range(1, 100))
 
@@ -96,7 +104,11 @@ def run(test, radio, observe=False):
         radio.t += s
         clock.t += s
     clock.t = 0.0
-    stack = [mock.patch.object(M, "radio_t", lambda ctx: radio.t)] if observe else []
+    def observe_t(ctx):
+        radio.t += read_cost
+        clock.t += read_cost
+        return radio.t
+    stack = [mock.patch.object(M, "radio_t", observe_t)] if observe else []
     for p in stack:
         p.start()
     try:
@@ -214,6 +226,143 @@ class A1_50OnTheRadioClock(unittest.TestCase):
         self.assertEqual(len(ctx.parts), 1)
         self.assertIn("after t = 60 s of the radio's clock", ctx.parts[0])
         self.assertNotIn(False, oks(ctx))
+
+    def test_the_repeat_sent_at_4_s_and_noted(self):
+        ctx = run(M.t_a1_50, Radio(), observe=True)
+        note = [n for n in ctx.notes if "the repeat sent at" in n]
+        self.assertEqual(len(note), 1, ctx.notes)
+        self.assertIn("(target 4 s)", note[0])
+        sent = float(note[0].split("the repeat sent at ")[1].split(" s")[0])
+        self.assertTrue(4.0 - M.CONVERGE_DONE_S <= sent <= 4.0 + M.CONVERGE_DONE_S, sent)
+
+
+class Converge(unittest.TestCase):
+    """count of f7a89436 (emulator e4c933ee): try 2's repeat, aimed at 4 s, reached the radio 5.0 to 5.22 s after A's
+    first send with no borrow near it: the pause stopped on one hw.observe read that cost about 1 s of radio time."""
+
+    def wait(self, read_cost, at=4.0):
+        radio = Radio()
+        clock.radio, clock.t = radio, 0.0
+
+        def observe_t(ctx):
+            radio.t += read_cost
+            return radio.t
+        with mock.patch.object(M, "radio_t", observe_t), mock.patch.object(M, "time", clock):
+            return M.converge_until(core.Ctx({"kind": "emulator", "radio": {"ip": "x"}}), 0.0, at, at)
+
+    def test_converges_on_the_target(self):
+        sent = self.wait(0.0)
+        self.assertTrue(4.0 - M.CONVERGE_DONE_S <= sent <= 4.0, sent)
+
+    def test_reads_that_cost_radio_time_overshoot_at_most_one_read(self):
+        sent = self.wait(0.3)
+        self.assertTrue(4.0 <= sent <= 4.0 + 0.3 + M.CONVERGE_DONE_S, sent)
+
+    def test_without_hw_observe_a_pause_and_none(self):
+        paused = []
+        with mock.patch.object(M, "radio_t", lambda ctx: None), mock.patch.object(M, "radio_pause", paused.append):
+            self.assertIsNone(M.converge_until(core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}}), 0.0, 4.0, 4.0))
+        self.assertEqual(paused, [4.0])
+
+    def test_a_send_still_past_5_s_twice_is_a_part_naming_the_wait(self):
+        r = Radio()
+        orig = r.exec_
+        # the radio answers 33 to the repeats, sent past 5 s by reads that each cost 2.6 s
+        r.exec_ = lambda who, data: {"status": 33, "id": 0, "payload": b""} if r.n in (2, 4) else orig(who, data)
+        ctx = run(M.t_a1_50, r, observe=True, read_cost=2.6)
+        # (the reads' 2.6 s also spread B's 58 s write past 60 s: a part of its own after this one)
+        self.assertIn("the bench's wait did not reach t = 4 s", ctx.parts[0])
+        self.assertFalse(any("DHCP borrow" in p for p in ctx.parts if p.startswith("the same request")), ctx.parts)
+        self.assertTrue(ctx.no_pass)
+        self.assertTrue(any("past t = 5 s: a new t = 0, once" in n for n in ctx.notes), ctx.notes)
+
+
+# emu's socket record of T-A1-50 (count of f7a89436, emulator e4c933ee): socket 7 is the management socket
+EMU = [(13284279, "OPEN", 7, 7251), (17283240, "CLOSE", 7, 7251), (17283282, "OPEN", 7, 68),
+       (19064000, "CLOSE", 7, 68), (19064047, "OPEN", 7, 7251), (27064241, "CLOSE", 7, 7251),
+       (27064282, "OPEN", 7, 68), (28845423, "CLOSE", 7, 68), (28845485, "OPEN", 7, 7251),
+       (44845247, "CLOSE", 7, 7251), (44845289, "OPEN", 7, 68), (46626221, "CLOSE", 7, 68),
+       (46626262, "OPEN", 7, 7251), (78626266, "CLOSE", 7, 7251), (78626310, "OPEN", 7, 68),
+       (80407052, "CLOSE", 7, 68), (80407093, "OPEN", 7, 7251)]
+
+
+def entries(upto_us=None, boot=1):
+    return [{"t_us": t, "action": a, "socket": k, "port": p, "mode": 2, "boot": boot}
+            for t, a, k, p in EMU if upto_us is None or t <= upto_us]
+
+
+class BorrowGap(unittest.TestCase):
+    def test_emu_record_gives_the_borrow_after_the_16_s_gap(self):
+        # sock.log started at 13.5 s: the 8 s gap is too short; the borrow at 44.8 s after a 16 s gap is the one
+        end, gap = M.gap_borrow_end(entries(), 13_500_000)
+        self.assertEqual(end, 46626262)
+        self.assertAlmostEqual(gap, 15.99976, places=3)
+
+    def test_none_until_that_borrow_has_ended(self):
+        self.assertIsNone(M.gap_borrow_end(entries(upto_us=46_000_000), 13_500_000))
+
+    def test_a_first_borrow_long_after_the_start_counts_its_gap_from_the_start(self):
+        # sock.log started at 29 s, after the 27 s borrow: no OPEN 7251 before 44.8 s is logged, the gap 15.8 s from it
+        es = [e for e in entries() if e["t_us"] >= 29_000_000]
+        self.assertEqual(M.gap_borrow_end(es, 29_000_000)[0], 46626262)
+
+    def test_a_borrow_ended_before_the_start_is_not_taken(self):
+        self.assertEqual(M.gap_borrow_end(entries(), 47_000_000)[0], 80407093)
+
+    def test_only_the_last_boot(self):
+        es = entries(boot=1) + [dict(e, boot=2) for e in entries(upto_us=20_000_000)]
+        self.assertIsNone(M.gap_borrow_end(es, 13_500_000))
+
+
+class AfterBorrowGap(unittest.TestCase):
+    def ctx(self, fixtures):
+        return core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": fixtures})
+
+    def test_no_sock_log_is_noted(self):
+        ctx = self.ctx(["hw.observe"])
+        M.after_borrow_gap(ctx)
+        self.assertTrue(any("offers no sock.log" in n for n in ctx.notes), ctx.notes)
+
+    def test_waits_for_the_borrow_and_stops_the_log(self):
+        ctx = self.ctx(["hw.observe", "sock.log"])
+        now = [13_500_000]
+        calls = []
+
+        def fixture(name, **kw):
+            calls.append((name, kw.get("action")))
+            if name == "sock.log" and kw.get("action") == "start":
+                return {"t_us": now[0]}
+            if name == "sock.log" and kw.get("action") == "read":
+                es = entries(upto_us=now[0])
+                return {"entries": es, "count": len(es)}
+            if name == "hw.observe":
+                return {"t_us": now[0]}
+            return {}
+
+        def pause(s):
+            now[0] += int(s * 1e6)
+        ctx.fixture = fixture
+        with mock.patch.object(M, "radio_pause", pause):
+            M.after_borrow_gap(ctx)
+        self.assertTrue(any("ended at 46.626 s" in n for n in ctx.notes), ctx.notes)
+        self.assertEqual(calls[-1], ("sock.log", "stop"))
+        self.assertTrue(46_626_262 <= now[0] < 47_200_000, now[0])
+
+    def test_no_such_borrow_in_the_wait_is_noted(self):
+        ctx = self.ctx(["hw.observe", "sock.log"])
+        now = [0]
+
+        def fixture(name, **kw):
+            if name == "sock.log" and kw.get("action") == "read":
+                return {"entries": [], "count": 0}
+            return {"t_us": now[0]}
+
+        def pause(s):
+            now[0] += int(s * 1e6)
+        ctx.fixture = fixture
+        with mock.patch.object(M, "radio_pause", pause):
+            M.after_borrow_gap(ctx)
+        self.assertTrue(any("none with a free gap of 15 s or more" in n for n in ctx.notes), ctx.notes)
 
 
 if __name__ == "__main__":
