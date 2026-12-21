@@ -24,6 +24,22 @@ pub const BOUND_TICKS: u32 = 20;
 /// whatever its phase (gate's F1 on 231).
 pub const TRIP_TICKS: u32 = BOUND_TICKS - 1;
 
+/// The NVIC priority byte each enabled line must hold (spec ba97dbad; gate's 232 and its (4) on
+/// the keyer's TIM7): the backstop's TIM6 at 0, the keyer's TIM7 at 2, the safety executor's CEC
+/// at 6, every other line at 1. The H725 implements 4 priority bits, the high nibble of the byte.
+pub const fn irq_priority_byte(tim6: bool, tim7: bool, cec: bool) -> u8 {
+    let p = if tim6 {
+        0
+    } else if tim7 {
+        2
+    } else if cec {
+        6
+    } else {
+        1
+    };
+    p << 4
+}
+
 /// Which trigger fired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
@@ -83,6 +99,15 @@ mod tests {
                 assert!(d <= bound && d > bound - 1_000, "hp: timeout {timeout}, event at {e} us acted after {d} us");
             }
         }
+    }
+
+    /// Gate's (4) on the keyer's TIM7: the layout the read-back asserts, in NVIC priority bytes.
+    #[test]
+    fn the_interrupt_layout_tim6_0_tim7_2_cec_6_the_rest_1() {
+        assert_eq!(irq_priority_byte(true, false, false), 0x00);
+        assert_eq!(irq_priority_byte(false, true, false), 0x20);
+        assert_eq!(irq_priority_byte(false, false, true), 0x60);
+        assert_eq!(irq_priority_byte(false, false, false), 0x10);
     }
 
     #[test]

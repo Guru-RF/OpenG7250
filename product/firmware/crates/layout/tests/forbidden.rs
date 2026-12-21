@@ -177,7 +177,8 @@ fn only_the_key_path_calls_the_rf_hooks() {
     // key path commands the relays; key_timing (S2-4) just before a key, after the permit; unkey_poll (F3) at every pass; key_pending (fw's F2) after a key that answered false. Any other caller would bypass
     // the key path. Every method of the Keyer trait is in the list, so a new hook cannot go
     // unscanned (fw-m2's audit of bc2f62f, A5).
-    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll", "key_pending"];
+    // cw_sync (spec's item (2)): the keyer's inputs at every tick and paddle edge.
+    const HOOKS: &[&str] = &["key", "cw_element", "cw_sync", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll", "key_pending"];
     let keypath = std::fs::read_to_string(firmware_root().join("crates/safety/src/keypath.rs")).unwrap();
     let start = keypath.find("pub trait Keyer").expect("the Keyer trait");
     let body = &keypath[start..start + keypath[start..].find("\n}\n").expect("the end of the Keyer trait")];
@@ -2102,7 +2103,8 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
             }
         }
         if code.contains("emu_keys::") && path.contains("board/") {
-            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/emu_keys.rs") || path.ends_with("board/common/src/emulator.rs"), "{} uses the emulator keying build's guard: {code}", f.display());
+            // cw_timer.rs: the keyer timer's element output (spec's item (2)).
+            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/net.rs") || path.ends_with("board/app/src/emu_keys.rs") || path.ends_with("board/app/src/cw_timer.rs") || path.ends_with("board/common/src/emulator.rs"), "{} uses the emulator keying build's guard: {code}", f.display());
         }
     }
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
@@ -2921,9 +2923,10 @@ fn the_takeover_entry_goes_to_the_read_log_log_as_well_as_the_console_a2_4_t_a2_
 }
 
 /// The emulator keying build's CW element word (spec c8e72a5e, Annex P "Emulator keying build"):
-/// stored only in emu_keys::element, behind the identity read, from the keyer's own call
-/// (Keyer::cw_element) and at the unkey before RF off, and only in the emu-keys build. The board
-/// is not host-tested, so the text is checked here.
+/// stored only in emu_keys::element, behind the identity read, from the keyer timer's output
+/// (cw_timer.rs, at the actual edge; spec's item (2)) and at the unkey before RF off (the timer's
+/// force_off), and only in the emu-keys build. The board is not host-tested, so the text is
+/// checked here.
 #[test]
 fn the_cw_element_word_is_stored_only_behind_the_identity_and_only_in_the_emu_keys_build_c8e72a5e() {
     let ek = board_code("app/src/emu_keys.rs");
@@ -2932,9 +2935,12 @@ fn the_cw_element_word_is_stored_only_behind_the_identity_and_only_in_the_emu_ke
     assert!(el.contains("core::ptr::write_volatile(g7250_safety::emu_keys::ELEMENT_ADDR"));
     assert_eq!(ek.matches("write_volatile(").count(), 1, "the one store of the build");
     let main = board_code("app/src/main.rs");
-    assert!(main.contains("fncw_element(&mutself,_on:bool){#[cfg(feature=\"emu-keys\")]emu_keys::element(_on);}"));
-    assert!(main.contains("fnunkey(&mutself){#[cfg(feature=\"emu-keys\")]emu_keys::element(false);"), "before RF off");
-    assert_eq!(main.matches("emu_keys::element(").count(), 2);
+    assert!(main.contains("fncw_element(&mutself,_on:bool){}"), "the key path's mirror writes nothing");
+    assert!(main.contains("fnunkey(&mutself){cw_timer::force_off();"), "before RF off");
+    assert_eq!(main.matches("emu_keys::element(").count(), 0);
+    let cwt = board_code("app/src/cw_timer.rs");
+    assert_eq!(cwt.matches("emu_keys::element(").count(), 1, "the timer's output only");
+    assert!(cwt.contains("fnoutput(on:bool){#[cfg(feature=\"emu-keys\")]crate::emu_keys::element(on);#[cfg(not(feature=\"emu-keys\"))]let_=on;}"));
     for f in ["app/src/net.rs", "app/src/p2.rs", "app/src/pa_dac.rs", "app/src/rx.rs"] {
         assert!(!board_code(f).contains("ELEMENT_ADDR"), "{f}");
     }
@@ -3020,7 +3026,7 @@ fn the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147()
     assert_eq!(p0, 1);
     // At every roll from the second on (gate's 232 N1), reported once.
     assert!(main.contains("ifn>=2{irq_priorities_check();}"));
-    assert!(main.contains("ifon&(1<<b)!=0&&n!=tim6&&nvic.ipr[n].read()==0&&!SEEN.swap(true,core::sync::atomic::Ordering::Relaxed){"));
+    assert!(main.contains("ifon&(1<<b)!=0&&nvic.ipr[n].read()!=g7250_safety::backstop::irq_priority_byte(n==tim6,n==tim7,n==cec)&&!SEEN.swap(true,core::sync::atomic::Ordering::Relaxed){"));
     assert_eq!(main.matches("irq_priorities_check();").count(), 1);
     assert!(main.contains("ifhandover.is_some_and(|h|h.unexpected_stop)&&stopped_keyed_stall(){fault::raise_internal(g7250_safety::fault::internal::KEYED_STALL);}elseifflags.wdt_reset_at_start("));
     // N2: the PA DAC's LD section under interrupt::free (PRIMASK, which masks priority 0 too).
@@ -3052,6 +3058,51 @@ fn the_drdy_service_keeps_to_its_budget_per_millisecond_dl1() {
     assert!(h.contains("lett0=crate::backstop::tim6_us();"));
     assert!(!h.contains("Instant") && !h.contains("crate::now"), "the budget on TIM6 and the backstop's counter only");
     assert_eq!(rx.matches("DL1_BUSY_US.store(").count(), 2);
+}
+
+/// Spec's item (2), gate's terms on the keyer timer (cw_timer.rs on the safety executor):
+/// (1) what it may call: the keyer cell (copy in, copy out, the output under the lock), the pure
+/// step, the clock, its timer and its wake; no key, unkey, arm, pin, DAC, FPGA bus, SPI6, flash
+/// or net. (3) its executor's priority (CEC, P6) below DRDY's EXTI15_10, whose priority nothing
+/// lowers from 0. The lock is held without a loop inside it.
+#[test]
+fn the_keyer_timer_calls_only_its_keyer_cell_and_runs_below_drdy_item_2() {
+    let cwt = board_code("app/src/cw_timer.rs");
+    // Gate's (1) on TIM7: the ISR copies in, steps once, copies out with the output, programs
+    // the next wait; no loop.
+    let tick = fn_body(&cwt, "pubfnon_tick(){");
+    assert_eq!(
+        tick,
+        "{lett=embassy_stm32::pac::TIM7;t.sr().write(|w|w.set_uif(false));letsnap=cortex_m::interrupt::free(|cs|CW.borrow(cs).borrow().snapshot());letnow=crate::now().as_micros();let(k,on,next)=g7250_safety::cw_timer::step(&snap,now);cortex_m::interrupt::free(|cs|{ifletSome(o)=CW.borrow(cs).borrow_mut().commit(&snap,k,on){output(o);}});ifletSome(n)=next{letwait=n.saturating_sub(now).clamp(1,MAX_WAIT_US);t.cnt().write(|w|w.set_cnt(0));t.arr().write(|w|w.set_arr(waitasu16));t.cr1().modify(|w|w.set_cen(true));}}"
+    );
+    assert!(!cwt.contains("loop{") && !cwt.contains("while"), "no loop in the keyer timer");
+    // What it may call: the keyer cell, the pure step, the clock, TIM7, the output; (6) no FPGA
+    // bus, no DUC lock, nothing that keys.
+    for bad in ["safe::", "pa_dac", "spi1", "fpga", "rx::", "net::", "flash", "keyseq", "fault::", "unkey_run", "KEY_RUN", "drive_writer", "duc(", "DUC", "Chip", "embassy_executor", "Signal"] {
+        assert!(!cwt.contains(bad), "cw_timer.rs names {bad}");
+    }
+    // Gate's (3): every critical section a copy (and the output write), no loop.
+    assert_eq!(cwt.matches("cortex_m::interrupt::free(").count(), 4, "sync, force_off, the copy in, the copy out");
+    for body in cwt.split("cortex_m::interrupt::free(").skip(1) {
+        let inside = &body[..body.find(");").unwrap_or(body.len())];
+        assert!(!inside.contains("loop{") && !inside.contains("while") && !inside.contains(".iter()") && !inside.contains("in0.."), "no loop under the lock: {inside}");
+    }
+    let main = board_code("app/src/main.rs");
+    assert!(main.contains("#[interrupt]#[allow(non_snake_case)]fnTIM7(){cw_timer::on_tick();}"));
+    assert!(cwt.contains("embassy_stm32::interrupt::TIM7.set_priority(embassy_stm32::interrupt::Priority::P2);"));
+    // TIM7 has no other user (gate's (4)).
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.contains("vendor") {
+            continue;
+        }
+        if code.contains("TIM7") && !path.ends_with("board/app/src/cw_timer.rs") {
+            assert!(path.ends_with("board/app/src/main.rs") && (code.contains("fn TIM7()") || code.contains("interrupt::TIM7.number()")), "{}: TIM7 is the keyer's alone: {code}", f.display());
+        }
+    }
+    // The read-back asserts the whole layout (gate's (4)): TIM6 0, TIM7 2, CEC 6, the rest 1.
+    assert!(main.contains("ifon&(1<<b)!=0&&nvic.ipr[n].read()!=g7250_safety::backstop::irq_priority_byte(n==tim6,n==tim7,n==cec)&&!SEEN.swap(true,core::sync::atomic::Ordering::Relaxed){"));
+    assert!(main.contains("backstop::start();cw_timer::start();"));
 }
 
 /// B10.7 "DUC I&Q bursts" (0141): every check of 1027 (read_hp) also empties 1029, one datagram at
@@ -3307,15 +3358,21 @@ fn no_interrupt_or_other_executor_reaches_the_chip_bus_gate_172_c2() {
         assert!(hits.iter().all(|&i| i > pins && i < end), "main.rs names {n} outside the hand-over to net::run");
     }
     assert!(main.contains("spawner.spawn(net::run(pins,"), "the net task on the thread-mode executor");
+    // The interrupt executor runs tx_path and the keyer timer (spec's item (2), gate's terms),
+    // which names none of the chip's bus either.
     assert_eq!(main.matches("safety.spawn(").count(), 1);
-    assert!(main.contains("safety.spawn(tx_path().unwrap());"), "the interrupt executor runs tx_path only");
+    assert!(main.contains("safety.spawn(tx_path().unwrap());"), "the interrupt executor runs tx_path only (the keyer is on TIM7)");
+    let cwt = board_code("app/src/cw_timer.rs");
+    for n in ["chip", "net::", "p2", "SPI6", "BDMA", "Ch394", "CsDevice"] {
+        assert!(!cwt.contains(n), "cw_timer.rs names {n}");
+    }
     let tx = fn_body(&main, "asyncfntx_path(){");
     for n in ["chip", "net::", "p2", "SPI6", "BDMA"] {
         assert!(!tx.contains(n), "tx_path names {n}");
     }
     // CEC (the safety executor) and TIM6_DAC (A3.6's backstop, spec ba97dbad), neither naming
     // the chip's bus.
-    assert_eq!(main.matches("#[interrupt]").count(), 2, "CEC and the backstop's TIM6 only");
+    assert_eq!(main.matches("#[interrupt]").count(), 3, "CEC, the backstop's TIM6 and the keyer's TIM7 only");
     assert!(main.contains("#[interrupt]#[allow(non_snake_case)]fnTIM6_DAC(){backstop::on_tick();}"));
     let net = board_code("app/src/net.rs");
     assert!(net.contains("BDMA_CHANNEL0=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH0>;BDMA_CHANNEL1=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;"), "the channels' own handlers");

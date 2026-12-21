@@ -69,6 +69,10 @@ impl Clamped {
 }
 
 impl DucSettings {
+    /// Every field zero (the keyer timer's initial cell, before its first sync; speed 0 forms no
+    /// element).
+    pub const ZERO: DucSettings = DucSettings { eer: false, cw_select: false, iambic: false, mode_b: false, strict: false, break_in: false, speed_wpm: 0, weight: 0, hang_ms: 0, rf_delay_ms: 0, rate_ok: false, bits_ok: false, ramp_ms: 0 };
+
     /// The values at power-on and after every session end and takeover (A3.6a, Table A3-4).
     pub const SESSION_START: DucSettings = DucSettings {
         eer: false,
@@ -206,7 +210,14 @@ pub struct CwKeyer {
 
 impl Default for CwKeyer {
     fn default() -> Self {
-        CwKeyer { phase: Phase::Idle, mem: false, prev: Paddles::default(), last_mark_end: None, last_end: None }
+        Self::new()
+    }
+}
+
+impl CwKeyer {
+    /// An idle keyer (a const, for the keyer timer's static cell).
+    pub const fn new() -> Self {
+        CwKeyer { phase: Phase::Idle, mem: false, prev: Paddles { dot: false, dash: false }, last_mark_end: None, last_end: None }
     }
 }
 
@@ -244,11 +255,41 @@ impl CwKeyer {
 
     /// Advance to `now_ms` with the paddles as they are; returns whether a mark is on.
     pub fn step(&mut self, now_ms: u64, dot: bool, dash: bool, s: &DucSettings) -> bool {
-        let now = now_ms * 1000;
+        self.step_us(now_ms * 1000, dot, dash, s)
+    }
+
+    /// [`CwKeyer::step`] at `now_us`: the keyer timer (crate::cw_timer) steps it at the actual
+    /// microsecond of each edge, so marks and spaces hold B10.5a item 6's tolerance (spec's
+    /// reading of 21 Dec, item (2)).
+    pub fn step_us(&mut self, now_us: u64, dot: bool, dash: bool, s: &DucSettings) -> bool {
         let p = Paddles { dot, dash };
-        let on = self.advance(now, p, s);
+        let on = self.advance(now_us, p, s);
         self.prev = p;
         on
+    }
+
+    /// A mark is on.
+    pub fn mark_on(&self) -> bool {
+        matches!(self.phase, Phase::On(..))
+    }
+
+    /// The time of the keyer's next edge, us, with the paddles unchanged: a mark's end, a space's
+    /// end (its decision point), or under strict spacing the end of the 3 T wait for a new
+    /// character. `None`: nothing is due until a paddle changes (idle; or a straight-key mark,
+    /// which ends on release).
+    pub fn next_edge_us(&self, s: &DucSettings) -> Option<u64> {
+        match self.phase {
+            Phase::On(_, u64::MAX) => None,
+            Phase::On(_, until) | Phase::Space(_, until) => Some(until),
+            Phase::Idle => {
+                let t = Timing::of(s)?;
+                if s.strict && s.iambic {
+                    self.last_mark_end.map(|e| e + 3 * t.t)
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     fn advance(&mut self, now: u64, p: Paddles, s: &DucSettings) -> bool {

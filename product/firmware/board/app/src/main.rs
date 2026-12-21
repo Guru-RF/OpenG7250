@@ -8,6 +8,7 @@
 #![no_main]
 
 mod backstop;
+mod cw_timer;
 mod fault;
 mod wakes;
 mod fpga;
@@ -449,10 +450,11 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
 
 impl RfActuator for BoardRf {
     fn unkey(&mut self) {
-        // The emulator keying build: an element cut short by this unkey ends here, before RF off
-        // (spec c8e72a5e; emu's point 2). No element on: nothing.
-        #[cfg(feature = "emu-keys")]
-        emu_keys::element(false);
+        // The keyer timer stops and its element output goes off here, before RF off, under its
+        // lock and after any write it made (gate's terms: unkey and faults win). In the emulator
+        // keying build an element cut short by this unkey ends here (spec c8e72a5e; emu's point
+        // 2). No element on: nothing.
+        cw_timer::force_off();
         // The A3.9a unkey sequence (M4 S2-2): the drive to 0 first if it was written (S2-3) and RF
         // off now; the rest (SEND, the T/R lines, the bias, chain A, pins_back re-applying the
         // safe state and clearing PINS_OUT) once RF is gone, judged at each pass by unkey_poll
@@ -541,11 +543,14 @@ impl Keyer for BoardRf {
         cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get().pending())
     }
     /// The CW waveform goes through the DUC on the FPGA bus, which stays closed (fpga_gate):
-    /// nothing to write. The emulator keying build stores each element's start and end to its
-    /// observation word here, where the keyer decides it (spec c8e72a5e; emu_keys::element).
-    fn cw_element(&mut self, _on: bool) {
-        #[cfg(feature = "emu-keys")]
-        emu_keys::element(_on);
+    /// nothing to write. The element output is the keyer timer's, at the actual edge
+    /// (cw_timer.rs; the emulator keying build's element word, spec c8e72a5e): the key path's
+    /// call here, from its mirror at a tick, writes nothing.
+    fn cw_element(&mut self, _on: bool) {}
+    /// The keyer is the keyer timer's (cw_timer.rs): the key path's inputs to it, and its keyer
+    /// back as the key path's mirror. The key path's time is not used: the timer steps at its own.
+    fn cw_sync(&mut self, cw: &mut g7250_safety::cw::CwKeyer, i: &g7250_safety::keypath::CwInputs<'_>) {
+        cw_timer::sync(cw, i.active, i.dot, i.dash, i.duc, i.duc_generation);
     }
     /// The ATU latches stay unwritten until P-ATU-1 (HIS 85, HIS-08): a cycle could not tune,
     /// so it fails at once. Never called: no cycle can start in this build.
@@ -761,6 +766,8 @@ async fn main(spawner: Spawner) {
     }
     // A3.6 "Stall while keyed" (0147 (b)): the backstop's own 1 ms timer interrupt, from here on.
     backstop::start();
+    // The CW keyer's one-shot timer (cw_timer.rs, TIM7 at 2; spec's item (2), gate's (B)).
+    cw_timer::start();
     let safety = SAFETY_EXECUTOR.start(embassy_stm32::interrupt::CEC);
     safety.spawn(tx_path().unwrap());
     // The log line of an unexpected stop carries this run's uptime (stop.rs).
@@ -1040,18 +1047,27 @@ fn irq_priorities_check() {
     static SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     use cortex_m::interrupt::InterruptNumber;
     let tim6 = embassy_stm32::interrupt::TIM6_DAC.number() as usize;
+    let tim7 = embassy_stm32::interrupt::TIM7.number() as usize;
+    let cec = embassy_stm32::interrupt::CEC.number() as usize;
     // SAFETY: reads of the NVIC's enable and priority registers.
     let nvic = unsafe { &*cortex_m::peripheral::NVIC::PTR };
     for w in 0..8 {
         let on = nvic.iser[w].read();
         for b in 0..32 {
             let n = w * 32 + b;
-            if on & (1 << b) != 0 && n != tim6 && nvic.ipr[n].read() == 0 && !SEEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
-                println!("app: FAULT interrupt {} at priority 0 beside the backstop", n);
+            if on & (1 << b) != 0 && nvic.ipr[n].read() != g7250_safety::backstop::irq_priority_byte(n == tim6, n == tim7, n == cec) && !SEEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                println!("app: FAULT interrupt {} at priority byte {} (the layout: TIM6 0, TIM7 2, CEC 6, the rest 1)", n, nvic.ipr[n].read());
                 fault::raise_internal(g7250_safety::fault::internal::IRQ_PRIORITY);
             }
         }
     }
+}
+
+/// The CW keyer's edge (cw_timer.rs), priority 2.
+#[interrupt]
+#[allow(non_snake_case)]
+fn TIM7() {
+    cw_timer::on_tick();
 }
 
 #[interrupt]

@@ -129,6 +129,19 @@ pub fn tx_state_of(hz: u64) -> Option<usize> {
 /// CWX paddle bit held longer than this unkeys (B10.5a): not before 1000 ms.
 pub const CWX_CAP_MS: u64 = 1000;
 
+/// The keyer's inputs at a tick or paddle edge ([`Keyer::cw_sync`]).
+#[derive(Clone, Copy, Debug)]
+pub struct CwInputs<'a> {
+    /// The key in force: the key path's source, set only past the key sequence's RF step.
+    pub active: bool,
+    pub dot: bool,
+    pub dash: bool,
+    pub duc: &'a DucSettings,
+    /// Counts the changes of `duc` (the keyer timer compares it instead of the settings).
+    pub duc_generation: u32,
+    pub now_us: u64,
+}
+
 /// The radio side of a key. Only a [`KeyPermit`] can call [`Keyer::key`]. `key` returns true
 /// if the PA is now actually keyed (`TX_STATE` bit 0 means "PA actually keyed", Table B8-2).
 /// `cw_element` switches the keyer's CW waveform on or off inside a keyed transmission; it is
@@ -136,6 +149,19 @@ pub const CWX_CAP_MS: u64 = 1000;
 pub trait Keyer: RfActuator {
     fn key(&mut self, permit: &KeyPermit<'_>) -> bool;
     fn cw_element(&mut self, on: bool);
+    /// The keyer at the key path's tick and paddle edges (KeyPath::run_keyer): whether the key is
+    /// in force (`active`: the key path's source, set only past the key sequence's RF step), the
+    /// paddles as the keyer takes them, the DUC settings in force, and the time. `cw` is the key
+    /// path's keyer: on return, as the keyer stands now. The default steps it here, at the tick
+    /// (host tests, and every board without a keyer timer). The board gives the inputs to its
+    /// keyer timer (crate::cw_timer, on the safety executor, which steps the one keyer at the
+    /// actual microsecond of each edge) and copies that keyer back into `cw` as the key path's
+    /// mirror (spec's reading of 21 Dec, item (2); gate's terms).
+    fn cw_sync(&mut self, cw: &mut CwKeyer, i: &CwInputs<'_>) {
+        if i.active {
+            cw.step_us(i.now_us, i.dot, i.dash, i.duc);
+        }
+    }
     /// One step of a running ATU tune cycle (A3.9b; HIS-08): `None` still tuning, `Some(true)`
     /// tuned, `Some(false)` failed. Called only while a cycle holds the key.
     fn atu_step(&mut self, now_ms: u64) -> Option<bool>;
@@ -266,6 +292,8 @@ pub struct KeyPath {
     outside: bool,
     /// DUC-specific settings in force, and the latest one received while keyed (B10.5b item 3).
     duc: DucSettings,
+    /// Counts the changes of `duc` (the keyer timer compares it instead of the settings).
+    duc_generation: u32,
     pending: Option<DucSettings>,
     cw: CwKeyer,
     element_on: bool,
@@ -382,6 +410,7 @@ impl KeyPath {
             pa_disabled: true,
             outside: false,
             duc: DucSettings::SESSION_START,
+            duc_generation: 1,
             pending: None,
             cw: CwKeyer::default(),
             element_on: false,
@@ -940,6 +969,7 @@ impl KeyPath {
         // Settings received while keyed apply right after the unkey (B10.5b item 3; B10.6).
         if let Some(p) = self.pending.take() {
             self.duc = p;
+            self.duc_generation = self.duc_generation.wrapping_add(1);
         }
     }
 
@@ -1100,18 +1130,21 @@ impl KeyPath {
     }
 
     fn run_keyer(&mut self, now: u64, rf: &mut impl Keyer) {
-        let on = if self.source.is_none() {
-            false
-        } else {
-            let (d, a) = if self.keyer_feeds() && !self.cwx_blocked { (self.req.dot, self.req.dash) } else { (false, false) };
-            // The latched first element, at the key's first step (T-B10-51): its paddle as if
-            // still held, so the mark starts now with its full length.
-            let (d, a) = match self.first_press.take() {
-                Some((pd, pa)) if self.keyer_feeds() && !self.cwx_blocked => (d || pd, a || pa),
-                _ => (d, a),
-            };
-            self.cw.step(now, d, a, &self.duc)
+        let active = self.source.is_some();
+        let (d, a) = if active && self.keyer_feeds() && !self.cwx_blocked { (self.req.dot, self.req.dash) } else { (false, false) };
+        // The latched first element, at the key's first step (T-B10-51; B10.5a item 4): its
+        // paddle as if still held, so the mark starts now with its full length.
+        let (d, a) = match (active, self.first_press) {
+            (true, Some((pd, pa))) if self.keyer_feeds() && !self.cwx_blocked => {
+                self.first_press = None;
+                (d || pd, a || pa)
+            }
+            _ => (d, a),
         };
+        // The keyer stepped at this tick (the default), or by the board's keyer timer at its
+        // edges, read back as the mirror (Keyer::cw_sync).
+        rf.cw_sync(&mut self.cw, &CwInputs { active, dot: d, dash: a, duc: &self.duc, duc_generation: self.duc_generation, now_us: now.saturating_mul(1000) });
+        let on = active && self.cw.mark_on();
         if on != self.element_on {
             self.element_on = on;
             rf.cw_element(on);
@@ -1152,6 +1185,7 @@ impl KeyPath {
             self.pending = Some(s);
         } else {
             self.duc = s;
+            self.duc_generation = self.duc_generation.wrapping_add(1);
         }
     }
 

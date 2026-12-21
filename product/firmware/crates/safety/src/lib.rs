@@ -24,6 +24,7 @@ pub mod rx_frame;
 pub mod backstop;
 pub mod counters;
 pub mod cw;
+pub mod cw_timer;
 pub mod drive;
 pub mod facts_in_force;
 /// The emulator keying build's guard (0129 (a)), and the emulator's identity, which the boot stage
