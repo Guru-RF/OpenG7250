@@ -147,6 +147,20 @@ def cw_read(ctx, stop: bool = True) -> list[dict]:
     return out
 
 
+def after_prime(rep: dict, t_sched: float) -> tuple[dict, bool]:
+    """rep with only the entries at or after the schedule's first placed packet (key, hp, cw, rf), and whether the
+    priming dot before it formed a mark (cw.log's start and end where offered, else a key.log key-on)."""
+    out = dict(rep)
+    for k in ("key", "hp", "cw", "rf"):
+        if rep.get(k) is not None:
+            out[k] = [e for e in rep[k] if e["t_us"] >= t_sched]
+    if rep.get("cw") is not None:
+        formed = bool(cw_marks([e for e in rep["cw"] if e["t_us"] < t_sched])[0])
+    else:
+        formed = any(e.get("on") for e in rep["key"] if e["t_us"] < t_sched)
+    return out, formed
+
+
 class Log:
     def __init__(self, rep: dict, guard_us: int = 0):
         """guard_us: what key.log's key 0 lies after the element's end on this build (t_reset_rf.rf_off_guard_us: on a
@@ -301,30 +315,40 @@ class Cw:
             self.h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE))
             time.sleep(min(KEEPALIVE_MS / 1000, e.left()))
 
-    prime = False  # play() first sends one priming dot (see prime_transmission)
+    prime = False  # play() first sends one priming dot (see prime_train)
+
+    def prime_sched(self) -> tuple[list[tuple[int, int]], int]:
+        """The priming dot: the paddle held one unit (60 ms at 20 wpm: longer than the key sequence, so a straight
+        key keys too, and released before the keyer's first decision point, so the iambic keyer forms one dot), then
+        its mark and space and a margin; (schedule, its length in ms). The schedule that follows starts inside the
+        same continuous transmission (hang delay HANG_MS), with no key sequence before its first element. Since
+        B10.5a item 4 the first element of a transmission waits for the A3.9a item 4 sequence, which a schedule
+        planned from the press does not know. openg7250, 21 Dec (emu-keys): a 10 ms press sent apart from the
+        schedule held no transmission (the key sequence again in T-B10-33, -44, -45, -46)."""
+        unit = unit_us(self.speed) / 1000
+        hold = int(round(unit))
+        return [(0, DOT), (hold, 0)], int(hold + 4 * unit + 60)
 
     def prime_transmission(self):
-        """One dot, then its mark and space and a margin: the schedule that follows starts inside the same
-        continuous transmission (hang delay HANG_MS), with no key sequence before its first element. Since B10.5a
-        item 4 the first element of a transmission waits for the A3.9a item 4 sequence, which a schedule planned
-        from the press does not know."""
-        unit = unit_us(self.speed) / 1000
+        """The prime sent by the host (no net.inject): the paddle bits held, then keepalives for the rest."""
+        psched, length = self.prime_sched()
+        hold = psched[1][0]
         h = self.h
-        if injects(self.ctx):  # the dot's 10 ms press and the wait in emulated time
-            inject_train(self.ctx, h, hp_train([(0, DOT), (10, 0)], int(10 + 4 * unit + 60)))
-            return
         t0 = time.monotonic()
         k = scale()  # the stimulus in radio time on a faster emulator (time_scale; 1 elsewhere)
-        while (time.monotonic() - t0) * k * 1000 < 10:
+        while (time.monotonic() - t0) * k * 1000 < hold:
             h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=CWX | DOT))
             time.sleep(0.005 / k)
-        self.idle((4 * unit + 60) / 1000)  # the key sequence, the dot's mark and space, a margin
+        self.idle((length - hold) / 1000)  # the key sequence, the dot's mark and space, a margin
 
     def play(self, sched: list[tuple[int, int]], end_ms: int) -> Log:
         """Send the paddle bits of `sched` [(t_ms, DOT|DASH)] at their times, with keepalives
-        every 20 ms, until end_ms; return the key.log of that time."""
+        every 20 ms, until end_ms; return the key.log of that time. Primed where net.inject is offered: the priming
+        dot and the schedule in one injected train, the logs started before it and judged only from the schedule's
+        first placed packet on (the prime's mark checked, else a runner fault)."""
         ctx, h = self.ctx, self.h
-        if self.prime:
+        inj = injects(ctx)
+        if self.prime and not inj:
             self.prime_transmission()
         start = ctx.fixture("key.log", action="start") or {}
         if cw_log_on(ctx):  # the element stores (emu-keys: the FPGA bus is closed, key.log shows no element)
@@ -332,12 +356,22 @@ class Cw:
         rf = "rf.log" in ctx.endpoint.get("fixtures", [])
         if rf:  # model only: the A3.9a events, for the start of the key sequence (key-on, B10.5a item 4)
             ctx.fixture("rf.log", action="start")
-        if injects(ctx):
-            inject_train(ctx, h, hp_train(sched, end_ms))
+        t_sched = None
+        if inj:
+            pre: list[tuple[int, bytes]] = []
+            if self.prime:
+                psched, plen = self.prime_sched()
+                pre = [p for p in hp_train(psched, plen) if p[0] < plen * 1000]
+                train = pre + [(us + plen * 1000, pkt) for us, pkt in hp_train(sched, end_ms)]
+            else:
+                train = hp_train(sched, end_ms)
+            placed = inject_train(ctx, h, train)
+            if pre:
+                t_sched = placed[len(pre)]
         t0 = time.monotonic()
         bits, last_send, i = 0, -1e9, 0
         k = scale()  # the schedule in radio ms on a faster emulator (time_scale; 1 elsewhere)
-        while not injects(ctx):
+        while not inj:
             now = (time.monotonic() - t0) * k * 1000
             changed = False
             while i < len(sched) and sched[i][0] <= now:
@@ -354,6 +388,11 @@ class Cw:
         rep["cw"] = cw_read(ctx) if cw_log_on(ctx) else None
         rep["rf"] = (ctx.fixture("rf.log", action="stop") or {}).get("events") if rf else None
         rep["start_t_us"] = start.get("t_us")
+        if t_sched is not None:
+            rep, formed = after_prime(rep, t_sched)
+            if not formed:
+                raise RunnerFault("pacing: the priming dot formed no mark before the schedule (cw.log, else key.log), "
+                                  "so the schedule did not run inside a transmission")
         from .t_reset_rf import rf_off_guard_us
         log = Log(rep, rf_off_guard_us(ctx))  # key.log's key 0 less the guard where cw.log is not offered
         if log.carries_rf:
