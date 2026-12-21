@@ -13,7 +13,10 @@
 
 use embassy_stm32::pac;
 use embassy_stm32::pac::gpio::vals::{Moder, Ot, Ospeedr, Pupdr};
-use g7250_safety::fpga_gate::{BUILD_WAITS, BusPermit, BusWaits, Command, FORBIDDEN_COMMANDS, bsrr_d0_d7, moder_d0_d7_in, moder_d0_d7_out};
+use g7250_safety::fpga_gate::{BUILD_WAITS, BusPermit, BusWaits, Command, FORBIDDEN_COMMANDS, ReadCycle, bsrr_d0_d7, bsrr_pin, moder_d0_d7_in, moder_d0_d7_out};
+
+// The read's unrolled sample is the DDC0 sample's six bytes.
+const _: () = assert!(g7250_safety::fpga_gate::SAMPLE_STROBES == g7250_radio::ddc::SAMPLE_BYTES);
 
 const CMD: usize = 8;
 const STB: usize = 9;
@@ -88,6 +91,55 @@ pub enum BusError {
     Forbidden(u8),
 }
 
+/// A read's STB words, worked out once a read from the permit (a local, so kept in registers:
+/// the DSB is a compiler barrier, and a field of the permit would be loaded again every byte).
+struct ReadStrobe {
+    on: u32,
+    off: u32,
+}
+
+/// A read's bus cycle: STB to its active level (its read-back and DSB, the strobe wait), D0-D7
+/// latched while STB is active (HIS 80, F4-Q1), STB back (its read-back and DSB, the set-up wait).
+impl ReadCycle for ReadStrobe {
+    #[inline(always)]
+    fn strobe_on(&self) {
+        pac::GPIOE.bsrr().write(|w| w.0 = self.on);
+        settle_bsrr();
+        wait!(W.strobe);
+    }
+
+    #[inline(always)]
+    fn latch(&self) -> u8 {
+        pac::GPIOE.idr().read().0 as u8
+    }
+
+    #[inline(always)]
+    fn strobe_off(&self) {
+        pac::GPIOE.bsrr().write(|w| w.0 = self.off);
+        settle_bsrr();
+        wait!(W.setup);
+    }
+}
+
+/// After a BSRR store that starts a timed phase, before its wait: read ODR back, then a DSB.
+/// On the M7 a DSB waits for a store to complete as the core sees it, and through the
+/// bufferable AXI-to-AHB4 bridge that can be the bridge's early acknowledgement, not the write
+/// at GPIOE (gate's view on the DSB commit). A load from GPIOE returns only after the earlier
+/// store to it is done there (one AHB4 slave, in order), so with the read-back the wait starts
+/// after the pin has changed. ODR reads have no side effect. Only longer, never shorter.
+#[inline(always)]
+fn settle_bsrr() {
+    let _ = pac::GPIOE.odr().read();
+    cortex_m::asm::dsb();
+}
+
+/// After a MODER change, before its wait: read MODER back, then a DSB (as `settle_bsrr`).
+#[inline(always)]
+fn settle_moder() {
+    let _ = pac::GPIOE.moder().read();
+    cortex_m::asm::dsb();
+}
+
 impl<'p> Bus<'p> {
     /// Take the bus: CMD and STB to their inactive levels as outputs (level written first), D0-D7
     /// as inputs (the FPGA side's direction is unknown until measured: the MCU does not drive).
@@ -154,25 +206,6 @@ impl<'p> Bus<'p> {
         pac::EXTI.imr(0).modify(|w| w.set_line(DRDY, true));
     }
 
-    /// After a BSRR store that starts a timed phase, before its wait: read ODR back, then a DSB.
-    /// On the M7 a DSB waits for a store to complete as the core sees it, and through the
-    /// bufferable AXI-to-AHB4 bridge that can be the bridge's early acknowledgement, not the write
-    /// at GPIOE (gate's view on the DSB commit). A load from GPIOE returns only after the earlier
-    /// store to it is done there (one AHB4 slave, in order), so with the read-back the wait starts
-    /// after the pin has changed. ODR reads have no side effect. Only longer, never shorter.
-    #[inline(always)]
-    fn settle_bsrr(&self) {
-        let _ = pac::GPIOE.odr().read();
-        cortex_m::asm::dsb();
-    }
-
-    /// After a MODER change, before its wait: read MODER back, then a DSB (as `settle_bsrr`).
-    #[inline(always)]
-    fn settle_moder(&self) {
-        let _ = pac::GPIOE.moder().read();
-        cortex_m::asm::dsb();
-    }
-
     fn set(&self, n: usize, high: bool) {
         pac::GPIOE.bsrr().write(|w| if high { w.set_bs(n, true) } else { w.set_br(n, true) });
     }
@@ -182,14 +215,14 @@ impl<'p> Bus<'p> {
         let g = pac::GPIOE;
         // One word for the eight pins (fpga_gate::bsrr_d0_d7, host-tested on every byte).
         g.bsrr().write(|w| w.0 = bsrr_d0_d7(byte));
-        self.settle_bsrr();
+        settle_bsrr();
         wait!(W.turnaround);
         // D0-D7 to outputs: one write for the eight pins (the product's choice); [HIS] HIS 80
         // (his/next d3da8b9e, "Bus cycle", F4-Q1): inputs before the FPGA drives them, back to
         // outputs only after STB is low. Every other pin of GPIOE keeps its mode
         // (fpga_gate::moder_d0_d7_out, host-tested on all 32 bits).
         g.moder().modify(|w| w.0 = moder_d0_d7_out(w.0));
-        self.settle_moder();
+        settle_moder();
         wait!(W.setup);
     }
 
@@ -199,7 +232,7 @@ impl<'p> Bus<'p> {
         // D0-D7 to inputs: one write for the eight pins (the product's choice); [HIS] HIS 80
         // (d3da8b9e): inputs before the FPGA drives them, back to outputs only after STB is low.
         g.moder().modify(|w| w.0 = moder_d0_d7_in(w.0));
-        self.settle_moder();
+        settle_moder();
         wait!(W.turnaround);
     }
 
@@ -209,7 +242,7 @@ impl<'p> Bus<'p> {
             self.set(CMD, p.cmd_active_high);
         }
         self.set(STB, p.strobe_active_high);
-        self.settle_bsrr();
+        settle_bsrr();
         wait!(W.strobe);
         self.set(STB, !p.strobe_active_high);
         if with_cmd {
@@ -238,19 +271,13 @@ impl<'p> Bus<'p> {
         self.release();
     }
 
-    /// Read data bytes after a command; the FPGA drives D0-D7 (the MCU has released them).
+    /// Read data bytes after a command; the FPGA drives D0-D7 (the MCU has released them). One
+    /// bus cycle a byte ([`ReadCycle`] below), whole samples unrolled (P2-2;
+    /// fpga_gate::read_bytes, host-tested against the byte loop for 0 to 48 bytes).
     pub fn read(&self, out: &mut [u8]) {
-        let g = pac::GPIOE;
         let p = self.p.params;
-        for b in out.iter_mut() {
-            self.set(STB, p.strobe_active_high);
-            self.settle_bsrr();
-            wait!(W.strobe);
-            *b = g.idr().read().0 as u8;
-            self.set(STB, !p.strobe_active_high);
-            self.settle_bsrr();
-            wait!(W.setup);
-        }
+        let s = ReadStrobe { on: bsrr_pin(STB, p.strobe_active_high), off: bsrr_pin(STB, !p.strobe_active_high) };
+        g7250_safety::fpga_gate::read_bytes(&s, out);
     }
 
     /// DRDY level.

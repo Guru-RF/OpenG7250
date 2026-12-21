@@ -1412,15 +1412,18 @@ fn every_fpga_bus_wait_follows_its_store_a_gpioe_read_back_and_a_dsb() {
     // P2-1: the waits are wait!(W.<phase>), counted at build time; no other wait call.
     assert!(!board_code("app/src/fpga.rs").contains("self.p.waits"), "the waits are the build's constants");
     let code = board_code("app/src/fpga.rs");
-    assert!(code.contains("fnsettle_bsrr(&self){let_=pac::GPIOE.odr().read();cortex_m::asm::dsb();}"), "settle_bsrr: ODR read-back, then DSB");
-    assert!(code.contains("fnsettle_moder(&self){let_=pac::GPIOE.moder().read();cortex_m::asm::dsb();}"), "settle_moder: MODER read-back, then DSB");
+    assert!(code.contains("fnsettle_bsrr(){let_=pac::GPIOE.odr().read();cortex_m::asm::dsb();}"), "settle_bsrr: ODR read-back, then DSB");
+    assert!(code.contains("fnsettle_moder(){let_=pac::GPIOE.moder().read();cortex_m::asm::dsb();}"), "settle_moder: MODER read-back, then DSB");
     // Each phase: its store, the matching read-back and DSB, its wait, nothing between.
     let phases = [
-        ("g.bsrr().write(|w|w.0=bsrr_d0_d7(byte));self.settle_bsrr();wait!(W.turnaround);", 1),
-        ("g.moder().modify(|w|w.0=moder_d0_d7_out(w.0));self.settle_moder();wait!(W.setup);", 1),
-        ("g.moder().modify(|w|w.0=moder_d0_d7_in(w.0));self.settle_moder();wait!(W.turnaround);", 1),
-        ("self.set(STB,p.strobe_active_high);self.settle_bsrr();wait!(W.strobe);", 2), // pulse, read
-        ("self.set(STB,p.strobe_active_high);self.settle_bsrr();wait!(W.strobe);*b=g.idr().read().0asu8;self.set(STB,!p.strobe_active_high);self.settle_bsrr();wait!(W.setup);", 1),
+        ("g.bsrr().write(|w|w.0=bsrr_d0_d7(byte));settle_bsrr();wait!(W.turnaround);", 1),
+        ("g.moder().modify(|w|w.0=moder_d0_d7_out(w.0));settle_moder();wait!(W.setup);", 1),
+        ("g.moder().modify(|w|w.0=moder_d0_d7_in(w.0));settle_moder();wait!(W.turnaround);", 1),
+        ("self.set(STB,p.strobe_active_high);settle_bsrr();wait!(W.strobe);", 1), // pulse
+        // The read's cycle (P2-2: ReadCycle, run by fpga_gate::read_bytes in this order).
+        ("fnstrobe_on(&self){pac::GPIOE.bsrr().write(|w|w.0=self.on);settle_bsrr();wait!(W.strobe);}", 1),
+        ("fnlatch(&self)->u8{pac::GPIOE.idr().read().0asu8}", 1),
+        ("fnstrobe_off(&self){pac::GPIOE.bsrr().write(|w|w.0=self.off);settle_bsrr();wait!(W.setup);}", 1),
     ];
     for (p, n) in phases {
         assert_eq!(code.matches(p).count(), n, "fpga.rs phase in order: {p}");
@@ -1430,12 +1433,19 @@ fn every_fpga_bus_wait_follows_its_store_a_gpioe_read_back_and_a_dsb() {
     assert_eq!(calls.len(), 6, "fpga.rs's bus waits");
     for i in calls {
         let before = &code[..i];
-        assert!(before.ends_with("self.settle_bsrr();") || before.ends_with("self.settle_moder();"), "a wait without a read-back and DSB before it: {}", &code[i.saturating_sub(80)..i + 30]);
+        assert!(before.ends_with("settle_bsrr();") || before.ends_with("settle_moder();"), "a wait without a read-back and DSB before it: {}", &code[i.saturating_sub(80)..i + 30]);
     }
-    assert_eq!(code.matches("self.settle_bsrr();").count(), 4);
-    assert_eq!(code.matches("self.settle_moder();").count(), 2);
-    let read = fn_body(&code, "pubfnread(");
-    assert_eq!(read.matches("g.idr()").count() + read.matches("self.set(").count() + read.matches("self.settle_bsrr()").count(), 5, "Bus::read: five GPIOE accesses a byte");
+    assert_eq!(code.matches("settle_bsrr();").count(), 4);
+    assert_eq!(code.matches("settle_moder();").count(), 2);
+    let gate = std::fs::read_to_string(firmware_root().join("crates/safety/src/fpga_gate.rs")).unwrap();
+    // Bus::read: five GPIOE accesses a byte (the STB-high store and its read-back, the IDR read,
+    // the STB-low store and its read-back), one ReadCycle a byte through fpga_gate::read_bytes.
+    let cycle = fn_body(&code, "implReadCycleforReadStrobe{");
+    assert_eq!(cycle.matches(".idr()").count() + cycle.matches(".bsrr().write(").count() + cycle.matches("settle_bsrr()").count(), 5, "Bus::read: five GPIOE accesses a byte");
+    // The STB words once a read, from the permit, in locals (P2-2).
+    assert_eq!(fn_body(&code, "pubfnread(&self,out:&mut[u8]){"), "{letp=self.p.params;lets=ReadStrobe{on:bsrr_pin(STB,p.strobe_active_high),off:bsrr_pin(STB,!p.strobe_active_high)};g7250_safety::fpga_gate::read_bytes(&s,out);}");
+    assert!(gate.contains("*s = [read_cycle(bus), read_cycle(bus), read_cycle(bus), read_cycle(bus), read_cycle(bus), read_cycle(bus)];"), "a sample's six cycles written out");
+    assert!(gate.contains("fn read_cycle<B: ReadCycle>(bus: &B) -> u8 {\n    bus.strobe_on();\n    let b = bus.latch();\n    bus.strobe_off();\n    b\n}"), "a cycle: on, latch, off");
 }
 
 /// Spec b7d6d47: a ring overflow is never the key or unkey sequence's planned discard, so the

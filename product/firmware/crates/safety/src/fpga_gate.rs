@@ -297,6 +297,49 @@ pub fn closed_for_identity_first() -> bool {
 #[cfg(any(test, feature = "emulator-fpga-bus"))]
 pub const NO_IDENTITY: &str = "emu-ddc0: no emulator identity: FPGA bus gate closed";
 
+/// The BSRR word that sets pin `n` (0-15) of a port high, or low (RM0468 GPIO BSRR: BSn at bit n,
+/// BRn at bit n + 16).
+pub const fn bsrr_pin(n: usize, high: bool) -> u32 {
+    if high { 1 << n } else { 1 << (n + 16) }
+}
+
+/// The strobes of one I/Q sample in an RX I&Q read: six, one a byte ([HIS] HIS 80, F4-Q4).
+pub const SAMPLE_STROBES: usize = 6;
+
+/// One byte's bus cycle of a read, as the board does it (board/app fpga.rs): STB to its active
+/// level and the strobe wait (with its read-back and DSB), the data latched from D0-D7, STB back
+/// and the set-up wait. [`read_bytes`] runs it; the host tests record it.
+pub trait ReadCycle {
+    fn strobe_on(&self);
+    fn latch(&self) -> u8;
+    fn strobe_off(&self);
+}
+
+/// Read `out.len()` bytes, one bus cycle each, in order (P2-2): whole samples as six cycles
+/// unrolled (no loop test between a sample's bytes), then any bytes left one at a time (a ring
+/// wrap can split a sample: rx.rs Ring::push_with). The same cycles in the same order as a loop
+/// over the bytes, for every length (tested 0 to 48).
+#[inline(always)]
+pub fn read_bytes<B: ReadCycle>(bus: &B, out: &mut [u8]) {
+    let (samples, rest) = out.as_chunks_mut::<SAMPLE_STROBES>();
+    for s in samples {
+        // Written out: the six cycles of a sample with no loop test between them (an array
+        // expression's elements are evaluated left to right).
+        *s = [read_cycle(bus), read_cycle(bus), read_cycle(bus), read_cycle(bus), read_cycle(bus), read_cycle(bus)];
+    }
+    for b in rest {
+        *b = read_cycle(bus);
+    }
+}
+
+#[inline(always)]
+fn read_cycle<B: ReadCycle>(bus: &B) -> u8 {
+    bus.strobe_on();
+    let b = bus.latch();
+    bus.strobe_off();
+    b
+}
+
 /// Commands that MUST NOT be sent ([HIS] HIS 80; 0x0B since his/next 7ca84726, gate review 51:
 /// an 8-byte read of factory firmware V2.0.1, meaning unknown).
 pub const FORBIDDEN_COMMANDS: [u8; 5] = [0x05, 0x06, 0x09, 0x0A, 0x0B];
@@ -578,6 +621,70 @@ mod tests {
                 assert_eq!(p.waits, BUILD_WAITS);
             }
         }
+    }
+
+    /// P2-2: the unrolled read makes the same bus cycles in the same order as a loop over the
+    /// bytes, and puts each latched byte where that loop would, for every length 0 to 48 (up to
+    /// eight samples, the most a DRDY brings), split anywhere as a ring wrap splits it.
+    #[test]
+    fn the_unrolled_read_is_the_byte_loops_bus_sequence_for_0_to_48_bytes_p2_2() {
+        use std::cell::{Cell, RefCell};
+        #[derive(Debug, PartialEq, Clone, Copy)]
+        enum Op {
+            On,
+            Latch(u8),
+            Off,
+        }
+        struct Rec {
+            ops: RefCell<Vec<Op>>,
+            next: Cell<u8>,
+        }
+        impl ReadCycle for Rec {
+            fn strobe_on(&self) {
+                self.ops.borrow_mut().push(Op::On);
+            }
+            fn latch(&self) -> u8 {
+                let v = self.next.get();
+                self.next.set(v.wrapping_mul(29).wrapping_add(7));
+                self.ops.borrow_mut().push(Op::Latch(v));
+                v
+            }
+            fn strobe_off(&self) {
+                self.ops.borrow_mut().push(Op::Off);
+            }
+        }
+        let rec = || Rec { ops: RefCell::new(Vec::new()), next: Cell::new(3) };
+        for n in 0..=48usize {
+            for split in 0..=n {
+                let r = rec();
+                let mut out = vec![0xEEu8; n];
+                let (x, y) = out.split_at_mut(split);
+                read_bytes(&r, x);
+                read_bytes(&r, y);
+                // The reference: a plain loop over the bytes, as Bus::read was.
+                let reference = rec();
+                let mut want = vec![0xEEu8; n];
+                for b in want.iter_mut() {
+                    reference.strobe_on();
+                    *b = reference.latch();
+                    reference.strobe_off();
+                }
+                assert_eq!(*r.ops.borrow(), *reference.ops.borrow(), "n {n} split {split}");
+                assert_eq!(out, want, "n {n} split {split}");
+                assert_eq!(r.ops.borrow().len(), 3 * n);
+            }
+        }
+        assert_eq!(SAMPLE_STROBES, 6);
+    }
+
+    #[test]
+    fn bsrr_pin_sets_or_resets_one_pin() {
+        for n in 0..16 {
+            assert_eq!(bsrr_pin(n, true), 1 << n);
+            assert_eq!(bsrr_pin(n, false), 1 << (n + 16));
+        }
+        assert_eq!(bsrr_pin(9, true), 0x0000_0200);
+        assert_eq!(bsrr_pin(9, false), 0x0200_0000);
     }
 
     #[test]
