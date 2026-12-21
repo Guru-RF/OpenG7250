@@ -85,63 +85,37 @@ pub fn gap_max_us() -> u32 {
 /// The DRDY handler's read buffer: one DRDY's samples at the largest rate.
 static mut READ: [u8; MAX_PER_DRDY * SAMPLE_BYTES] = [0; MAX_PER_DRDY * SAMPLE_BYTES];
 
-/// Bound to EXTI15_10 before embassy's EXTI handler (net.rs): line 10 is taken by its pending
-/// bit, cleared here, and served; embassy, which masks every line it finds pending, then does
-/// not see it, so line 10 is never masked while the reader is on. An edge on a masked line is
-/// lost (emu's EXTI model; the wfe residual, fw-m4's report), and with embassy first line 10 was
-/// masked from embassy's mask to this handler's rearm (fpga_gate::drdy_first, host-tested).
+/// Bound first to EXTI15_10 (net.rs, after the load line's ExtiEnter): line 10 is taken by its
+/// pending bit, cleared here, and served, up to DRDY_SERVES_PER_ENTRY times an entry, so an edge
+/// during a service is served in the same entry; one after that stays pending and the vector is
+/// entered again. No handler on this vector masks line 10 (keyed 48's M1: embassy's EXTI handler,
+/// which masked every line it found pending, is no longer bound; the CH394 INT# has its own,
+/// net.rs Ch394IntHandler, on line 13 only). An edge on a masked line sets no pending bit and is
+/// lost ([HIS] HIS 80 at f36227a6: RM0468 §20.5, Table 144), so the line is never masked while
+/// the reader is on (fpga_gate::drdy_first, host-tested).
 pub struct DrdyHandler;
 
 impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for DrdyHandler {
     unsafe fn on_interrupt() {
-        let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
+        let Some(permit) = g7250_safety::fpga_gate::permit() else {
+            // No permit with the reader on cannot happen (fpga_gate::drdy_first's doc); were it
+            // so, line 10's pending bit is cleared without the bus (an EXTI register, write 1 to
+            // clear, line 10 alone) and nothing is served.
+            embassy_stm32::pac::EXTI.pr(0).write(|w| w.set_line(crate::fpga::DRDY, true));
+            return;
+        };
         let bus = crate::fpga::Bus::attach(&permit);
         let n = PER_DRDY.load(Ordering::Relaxed) as usize;
-        let (serve, clear) = g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(), n != 0);
-        if clear {
-            bus.drdy_clear_pending();
-        }
-        if serve {
+        for _ in 0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY {
+            let (serve, clear) = g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(), n != 0);
+            if clear {
+                bus.drdy_clear_pending();
+            }
+            if !serve {
+                break;
+            }
             // SAFETY: the DRDY service's only caller is EXTI15_10, which does not nest with itself.
             unsafe { serve_drdy(&bus, n) };
-        }
-    }
-}
-
-/// Bound to EXTI15_10 after embassy's EXTI handler (net.rs): a DRDY edge that came during
-/// DrdyHandler's service was pending when embassy looked, so embassy masked line 10 and cleared
-/// it. Unmask the line and serve that DRDY now (fpga_gate::drdy_after_embassy, host-tested).
-pub struct DrdyAfterEmbassy;
-
-impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for DrdyAfterEmbassy {
-    unsafe fn on_interrupt() {
-        let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
-        let bus = crate::fpga::Bus::attach(&permit);
-        let n = PER_DRDY.load(Ordering::Relaxed) as usize;
-        let (serve, unmask) = g7250_safety::fpga_gate::drdy_after_embassy(bus.drdy_masked(), n != 0);
-        if unmask {
-            bus.drdy_unmask();
-        }
-        if serve {
-            // SAFETY: as in DrdyHandler.
-            unsafe { serve_drdy(&bus, n) };
-        }
-    }
-}
-
-/// Bound to EXTI15_10 in place of embassy's EXTI handler, between DrdyHandler and
-/// DrdyAfterEmbassy (net.rs; Q3 on emu's IMR1 record of tr15): reads EXTI PR1 once and runs
-/// embassy's handler only when a line it acts on is pending (fpga_gate::embassy_needed,
-/// host-tested). DrdyHandler has cleared line 10's pending bit before, so at most DRDY entries
-/// PR1 is 0 and embassy's run, its IMR1 read and write and its PR1 write, would change nothing.
-/// Needs no permit: embassy's handler never did.
-pub struct EmbassyIfPending;
-
-impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for EmbassyIfPending {
-    unsafe fn on_interrupt() {
-        if g7250_safety::fpga_gate::embassy_needed(embassy_stm32::pac::EXTI.pr(0).read().0) {
-            // SAFETY: embassy's own EXTI handler, from the vector it was bound to before.
-            unsafe { <embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10> as embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>>::on_interrupt() };
         }
     }
 }
@@ -149,7 +123,7 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
 /// One DRDY service: `n` samples read and pushed, or the loss counted.
 ///
 /// # Safety
-/// Called only from EXTI15_10 (DrdyHandler, DrdyAfterEmbassy), which does not nest with itself:
+/// Called only from EXTI15_10 (DrdyHandler), which does not nest with itself:
 /// the ring's only producer and READ's only user.
 unsafe fn serve_drdy(bus: &crate::fpga::Bus, n: usize) {
     {

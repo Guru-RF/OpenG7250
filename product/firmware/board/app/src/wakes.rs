@@ -139,7 +139,7 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
     }
 }
 
-/// Bound last to EXTI15_10 (net.rs), after DrdyAfterEmbassy: one entry and its cycles. A second
+/// Bound last to EXTI15_10 (net.rs), after Ch394IntHandler: one entry and its cycles. A second
 /// at 64 MHz is 64e6 cycles, inside a u32.
 pub struct ExtiLeave;
 

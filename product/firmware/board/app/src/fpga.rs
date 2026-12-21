@@ -20,7 +20,7 @@ const _: () = assert!(g7250_safety::fpga_gate::SAMPLE_STROBES == g7250_radio::dd
 
 const CMD: usize = 8;
 const STB: usize = 9;
-const DRDY: usize = 10;
+pub(crate) const DRDY: usize = 10;
 
 /// The waits of this build's permit, in core cycles, as constants (fpga_gate::BUILD_WAITS; every
 /// permit of the build carries exactly these, tested there). P2-1: each wait is counted at build
@@ -168,11 +168,11 @@ impl<'p> Bus<'p> {
     }
 
     /// EXTI line 10 on PE10 (DRDY), on the edge of the bus parameters, or off. The line shares
-    /// EXTI15_10 with the CH394 interrupt on PC13. Its handler (rx.rs DrdyHandler) runs before
-    /// embassy's and takes line 10 by its pending bit, so embassy, which masks every line it finds
-    /// pending, does not see it; an edge that comes during that service is caught after
-    /// embassy's (rx.rs DrdyAfterEmbassy). Line 10 stays unmasked while the reader is on: an edge
-    /// on a masked line is lost (fw-m4's report on the wfe residual; emu's EXTI model).
+    /// EXTI15_10 with the CH394 interrupt on PC13 (net.rs Ch394IntHandler, line 13 only). Its
+    /// handler (rx.rs DrdyHandler) takes line 10 by its pending bit. The only writes of line 10's
+    /// IMR1 bit are here, from rx::start and rx::stop (keyed 48's M1): line 10 stays unmasked
+    /// while the reader is on, as an edge on a masked line sets no pending bit and is lost
+    /// ([HIS] HIS 80 at f36227a6: RM0468 §20.5, Table 144).
     pub fn drdy_irq(&self, on: bool) {
         cortex_m::interrupt::free(|_| {
             // SYSCFG EXTICR3 field 2: line 10 from port E (4).
@@ -185,7 +185,7 @@ impl<'p> Bus<'p> {
         });
     }
 
-    /// In the DRDY interrupt, before embassy's handler: line 10's CPU pending bit.
+    /// In the DRDY interrupt: line 10's CPU pending bit.
     pub fn drdy_pending(&self) -> bool {
         pac::EXTI.pr(0).read().line(DRDY)
     }
@@ -193,17 +193,6 @@ impl<'p> Bus<'p> {
     /// Clear line 10's pending bit (write 1 to it only; the other lines are untouched).
     pub fn drdy_clear_pending(&self) {
         pac::EXTI.pr(0).write(|w| w.set_line(DRDY, true));
-    }
-
-    /// In the handler after embassy's: line 10 masked in IMR (embassy masks a line it found
-    /// pending), and unmasked again by `drdy_unmask`.
-    pub fn drdy_masked(&self) -> bool {
-        !pac::EXTI.imr(0).read().line(DRDY)
-    }
-
-    /// Unmask line 10 (the reader is on).
-    pub fn drdy_unmask(&self) {
-        pac::EXTI.imr(0).modify(|w| w.set_line(DRDY, true));
     }
 
     fn set(&self, n: usize, high: bool) {

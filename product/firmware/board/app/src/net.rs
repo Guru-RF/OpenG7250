@@ -7,7 +7,7 @@
 //! Socket 7 (the management socket, port 7251) is used for DHCP at power-on, before the P2
 //! sockets are opened, and borrowed for each later exchange, at most 2 s (A1.11; 0041).
 
-use embassy_stm32::gpio::{Level, Output, Speed};
+use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::mode::Async;
 use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::time::Hertz;
@@ -665,20 +665,66 @@ embassy_stm32::bind_interrupts!(struct Spi6DmaIrqs {
     BDMA_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;
 });
 embassy_stm32::bind_interrupts!(struct Ch394IntIrqs {
-    // DRDY's handler first, by line 10's pending bit, so embassy's never masks line 10; the one
-    // after embassy's serves an edge that came during the first (rx.rs; fw-m4's report on the
-    // wfe residual). Line 13 (the CH394 INT) is embassy's, its handler run by EmbassyIfPending only
-    // when a line is pending (Q3).
+    // DRDY's handler first, by line 10's pending bit; then the CH394 INT#'s own handler, line 13
+    // only. Embassy's EXTI handler, which masked every line it found pending (line 10 among
+    // them), is not bound (keyed 48's M1): nothing on this vector masks line 10.
     // ExtiEnter and ExtiLeave around them: the vector's entries and time for the load line
     // (wakes.rs; openg7250's P0), the cycle counter read only.
-    EXTI15_10 => crate::wakes::ExtiEnter, crate::rx::DrdyHandler, crate::rx::EmbassyIfPending, crate::rx::DrdyAfterEmbassy, crate::wakes::ExtiLeave;
+    EXTI15_10 => crate::wakes::ExtiEnter, crate::rx::DrdyHandler, Ch394IntHandler, crate::wakes::ExtiLeave;
 });
 
-// SAFETY: embassy's EXTI handler is bound to EXTI15_10 through crate::rx::EmbassyIfPending, which
-// runs it at every entry with a line it acts on pending (fpga_gate::embassy_needed); at an entry
-// with none it would change nothing (Q3 on emu's IMR1 record of tr15). ExtiInput::new (the CH394's
-// INT#) asks for this binding.
-unsafe impl embassy_stm32::interrupt::typelevel::Binding<embassy_stm32::interrupt::typelevel::EXTI15_10, embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>> for Ch394IntIrqs {}
+/// The net task's wait on the CH394 INT# (PC13, active low): woken by [`Ch394IntHandler`].
+static INT_WAKER: embassy_sync::waitqueue::AtomicWaker = embassy_sync::waitqueue::AtomicWaker::new();
+
+/// Bound to EXTI15_10 after rx.rs DrdyHandler, in place of embassy's EXTI handler (keyed 48's
+/// M1): reads EXTI PR1 once and, with line 13 pending, clears line 13's bit alone and wakes the
+/// net task (fpga_gate::ch394_int_pending, host-tested). It masks no line: line 13 stays
+/// unmasked from [`Ch394Int::new`] on, an INT# edge with no waiter only wakes nobody, and line
+/// 10's IMR1 bit is written only by rx::start and rx::stop.
+pub struct Ch394IntHandler;
+
+impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for Ch394IntHandler {
+    unsafe fn on_interrupt() {
+        if g7250_safety::fpga_gate::ch394_int_pending(embassy_stm32::pac::EXTI.pr(0).read().0) {
+            embassy_stm32::pac::EXTI.pr(0).write(|w| w.0 = g7250_safety::fpga_gate::ch394_int_clear_word());
+            INT_WAKER.wake();
+        }
+    }
+}
+
+/// The CH394 INT# on PC13 (pull-up, active low), its EXTI line 13 on the falling edge: in place
+/// of embassy's ExtiInput (keyed 48's M1).
+pub struct Ch394Int {
+    pin: Input<'static>,
+}
+
+impl Ch394Int {
+    /// PC13 as an input with its pull-up, and EXTI line 13 from port C on the falling edge,
+    /// unmasked once here. EXTI15_10 is enabled in the NVIC by embassy's init (exti feature).
+    fn new(pin: embassy_stm32::Peri<'static, embassy_stm32::peripherals::PC13>) -> Self {
+        let pin = Input::new(pin, Pull::Up);
+        const LINE: usize = g7250_safety::fpga_gate::CH394_INT_LINE as usize;
+        cortex_m::interrupt::free(|_| {
+            // SYSCFG EXTICR4 field 1: line 13 from port C (2).
+            embassy_stm32::pac::SYSCFG.exticr(3).modify(|w| w.set_exti(1, 2));
+            embassy_stm32::pac::EXTI.rtsr(0).modify(|w| w.set_line(LINE, false));
+            embassy_stm32::pac::EXTI.ftsr(0).modify(|w| w.set_line(LINE, true));
+            embassy_stm32::pac::EXTI.pr(0).write(|w| w.0 = g7250_safety::fpga_gate::ch394_int_clear_word());
+            embassy_stm32::pac::EXTI.imr(0).modify(|w| w.set_line(LINE, true));
+        });
+        Ch394Int { pin }
+    }
+
+    /// Until INT# is low: at once if it is, else until the handler's wake finds it low. The waker
+    /// is registered before the level is read, so an edge between the two still wakes the task.
+    async fn wait_for_low(&mut self) {
+        core::future::poll_fn(|cx| {
+            INT_WAKER.register(cx.waker());
+            if self.pin.is_low() { core::task::Poll::Ready(()) } else { core::task::Poll::Pending }
+        })
+        .await
+    }
+}
 
 impl CsDevice<'_> {
     /// One full-duplex transfer of `data` in place by BDMA, through the SRAM4 buffer, waited for
@@ -990,7 +1036,7 @@ fn mac_or_derived(chip: &mut Chip) -> Result<MacInUse, ChError<spi::Error>> {
     Ok((d, Some(m)))
 }
 
-async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::ExtiInput<'static, Async>), ChError<spi::Error>> {
+async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, Ch394Int), ChError<spi::Error>> {
     // RST# has been low since the safe state at start (HIS 85: held until the product brings it
     // up). Keep it low a while longer, then release. [HIS] HIS 40 (`d199d33`): the chip must not
     // be accessed 12-19 ms after RST# goes high (VERIFIED, CH394DS1 10.4.3); the minimum low
@@ -1027,7 +1073,9 @@ async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::
     // INT# on received datagrams of every socket (each socket's Sn_INTE is set to RECV only when
     // it opens): the net loop sleeps until a datagram arrives, at most 2 ms (0054; T-B5-20).
     chip.enable_recv_interrupts(0xFF)?;
-    let int = embassy_stm32::exti::ExtiInput::new(pins.int, pins.int_exti, embassy_stm32::gpio::Pull::Up, Ch394IntIrqs);
+    // EXTI13, taken so nothing else claims line 13 (Ch394Int sets the line up itself; M1).
+    let _ = pins.int_exti;
+    let int = Ch394Int::new(pins.int);
     Ok((chip, int))
 }
 

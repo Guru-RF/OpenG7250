@@ -2464,12 +2464,13 @@ fn the_local_ptt_and_key_inputs_ph6_ph3_ph4_are_never_read_nor_configured_t_a3_5
             let t = tok.to_ascii_uppercase();
             assert!(!["PH3", "PH4", "PH6", "EXTI3", "EXTI4", "EXTI6", "EXTI9_5"].contains(&t.as_str()), "{} names {tok}: {code}", f.display());
         }
+        // The one pin read through embassy: the CH394 INT# on PC13, its own wait in net.rs
+        // (Ch394Int, keyed 48's M1, in place of embassy's ExtiInput).
+        let int_pin = path.ends_with("board/app/src/net.rs") && (code.trim() == "let pin = Input::new(pin, Pull::Up);" || code.trim() == "if self.pin.is_low() { core::task::Poll::Ready(()) } else { core::task::Poll::Pending }");
         for w in ["is_high(", "is_low(", "Input::new(", "Flex::new("] {
-            assert!(!code.contains(w) || code.contains("ExtiInput::new("), "{} reads a pin through embassy: {code}", f.display());
+            assert!(!code.contains(w) || int_pin, "{} reads a pin through embassy: {code}", f.display());
         }
-        if code.contains("ExtiInput::new(") {
-            assert!(path.ends_with("board/app/src/net.rs") && code.contains("ExtiInput::new(pins.int, pins.int_exti,"), "{}: {code}", f.display());
-        }
+        assert!(!code.contains("ExtiInput"), "{}: embassy's EXTI input is not used (M1): {code}", f.display());
         if code.contains(".idr()") {
             assert!(path.ends_with("board/app/src/fpga.rs") || path.ends_with("board/common/src/safe.rs"), "{} reads a GPIO input register: {code}", f.display());
         }
@@ -2497,16 +2498,21 @@ fn the_local_ptt_and_key_inputs_ph6_ph3_ph4_are_never_read_nor_configured_t_a3_5
         }
         if squeezed.contains("set_exti(") {
             exti_sel += 1;
-            assert!(path.ends_with("board/app/src/fpga.rs"), "{} selects an EXTI source: {code}", f.display());
+            // fpga.rs: line 10 from port E (DRDY); net.rs: line 13 from port C (the CH394 INT# on
+            // PC13, Ch394Int; keyed 48's M1). Port H (7) never.
+            assert!(path.ends_with("board/app/src/fpga.rs") || (path.ends_with("board/app/src/net.rs") && squeezed.contains(".exticr(3).modify(|w|w.set_exti(1,2));")), "{} selects an EXTI source: {code}", f.display());
         }
         for (i, _) in squeezed.match_indices("set_line(") {
             lines += 1;
-            assert!(squeezed[i..].starts_with("set_line(DRDY,"), "{} sets an EXTI line other than DRDY: {code}", f.display());
+            assert!(squeezed[i..].starts_with("set_line(DRDY,") || (path.ends_with("board/app/src/rx.rs") && squeezed[i..].starts_with("set_line(crate::fpga::DRDY,true)")) || (path.ends_with("board/app/src/net.rs") && squeezed[i..].starts_with("set_line(LINE,")), "{} sets an EXTI line other than DRDY and the INT#'s: {code}", f.display());
         }
     }
     assert!(gpioh >= 1 && exti_sel >= 1 && lines >= 1, "controls: the safe state's port H, fpga.rs's EXTI ({gpioh}, {exti_sel}, {lines})");
     let main_rs = board_code("app/src/main.rs");
     assert!(main_rs.contains("int:p.PC13,int_exti:p.EXTI13"), "the CH394's INT# on PC13");
+    // net.rs's LINE is the INT#'s line 13 (fpga_gate::CH394_INT_LINE), not 3, 4 or 6.
+    assert!(board_code("app/src/net.rs").contains("constLINE:usize=g7250_safety::fpga_gate::CH394_INT_LINEasusize;"));
+    assert!(std::fs::read_to_string(firmware_root().join("crates/safety/src/fpga_gate.rs")).unwrap().contains("pub const CH394_INT_LINE: u32 = 13;"));
     // The table: the three only as LeaveUntouched (the tests below its cfg(test) may name them).
     let safe_state = std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap();
     let table = &safe_state[..safe_state.find("#[cfg(test)]").expect("the tests")];
@@ -3181,14 +3187,10 @@ fn no_interrupt_or_other_executor_reaches_the_chip_bus_gate_172_c2() {
     assert!(net.contains("BDMA_CHANNEL0=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH0>;BDMA_CHANNEL1=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;"), "the channels' own handlers");
     // ExtiEnter and ExtiLeave (wakes.rs, openg7250's P0) only read the cycle counter and count;
     // wakes.rs names none of the chip bus's names (the loop above).
-    // Q3 on emu's IMR1 record of tr15: embassy's handler behind EmbassyIfPending, run only when a
-    // line it acts on is pending (fpga_gate::embassy_needed).
-    assert!(net.contains("EXTI15_10=>crate::wakes::ExtiEnter,crate::rx::DrdyHandler,crate::rx::EmbassyIfPending,crate::rx::DrdyAfterEmbassy,crate::wakes::ExtiLeave;"), "EXTI15_10: the DRDY service and embassy's waker, between the load line's two counters");
-    let rx = board_code("app/src/rx.rs");
-    assert!(rx.contains("ifg7250_safety::fpga_gate::embassy_needed(embassy_stm32::pac::EXTI.pr(0).read().0){unsafe{<embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>asembassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>>::on_interrupt()};}"), "embassy's own handler, only when a line is pending");
-    assert_eq!(rx.matches("exti::InterruptHandler").count(), 1, "called from EmbassyIfPending only");
-    assert!(net.contains("unsafeimplembassy_stm32::interrupt::typelevel::Binding<embassy_stm32::interrupt::typelevel::EXTI15_10,embassy_stm32::exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15_10>>forCh394IntIrqs{}"), "the CH394 INT# binding, by hand");
-    assert_eq!(net.matches("unsafeimpl").count(), 1, "no other binding by hand");
+    // Keyed 48's M1: the DRDY service, then the CH394 INT#'s own handler (line 13 only); embassy's
+    // EXTI handler is not bound, so nothing on the vector masks line 10.
+    assert!(net.contains("EXTI15_10=>crate::wakes::ExtiEnter,crate::rx::DrdyHandler,Ch394IntHandler,crate::wakes::ExtiLeave;"), "EXTI15_10: the DRDY service and the INT# handler, between the load line's two counters");
+    assert_eq!(net.matches("unsafeimpl").count(), 0, "no binding by hand");
     assert_eq!(net.matches("bind_interrupts!(").count(), 2);
 }
 
@@ -3324,4 +3326,38 @@ fn the_duc_fifo_is_the_net_tasks_alone_under_a_thread_mode_lock_m2() {
         let code = board_code(&format!("app/src/{name}"));
         assert!(!code.contains("p2::DUC") && !code.contains("p2::duc("), "{name} reaches DUC");
     }
+}
+
+/// Keyed 48's M1 (openg7250's go; [HIS] HIS 80 at f36227a6: an edge while EXTI10 is masked in
+/// EXTI_CPUIMR1 sets no pending bit, RM0468 §20.5, Table 144): line 10's IMR1 bit is written only
+/// by fpga.rs drdy_irq (rx::start, rx::stop); the one other IMR1 write is Ch394Int::new's, line
+/// 13 once at bring-up; no handler on EXTI15_10 writes IMR1. Embassy's EXTI handler is bound
+/// nowhere, DrdyHandler serves at most DRDY_SERVES_PER_ENTRY times an entry, and the INT#
+/// handler clears line 13's bit alone.
+#[test]
+fn line_10_is_masked_only_by_rx_start_and_stop_and_no_exti_handler_masks_a_line_m1() {
+    let mut imr_files = Vec::new();
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy().to_string();
+        assert!(!code.contains("exti::InterruptHandler"), "{path}: embassy's EXTI handler is not bound (M1): {code}");
+        if code.contains("EXTI.imr(") {
+            imr_files.push((path, code.trim().to_string()));
+        }
+    }
+    assert_eq!(imr_files.len(), 2, "{imr_files:?}");
+    assert!(imr_files.iter().any(|(p, c)| p.ends_with("board/app/src/fpga.rs") && c == "pac::EXTI.imr(0).modify(|w| w.set_line(DRDY, on));"), "{imr_files:?}");
+    assert!(imr_files.iter().any(|(p, c)| p.ends_with("board/app/src/net.rs") && c == "embassy_stm32::pac::EXTI.imr(0).modify(|w| w.set_line(LINE, true));"), "{imr_files:?}");
+    let fpga = board_code("app/src/fpga.rs");
+    let irq = fn_body(&fpga, "pubfndrdy_irq(&self,on:bool){");
+    assert!(irq.contains("pac::EXTI.imr(0).modify(|w|w.set_line(DRDY,on));"));
+    let rx = board_code("app/src/rx.rs");
+    assert!(!rx.contains("imr("), "rx.rs writes no IMR1 itself");
+    assert!(rx.contains(".drdy_irq(true)") && rx.contains(".drdy_irq(false)"), "rx::start and rx::stop");
+    let drdy = fn_body(&rx, "unsafefnon_interrupt(){");
+    assert!(drdy.contains("for_in0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{let(serve,clear)=g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(),n!=0);ifclear{bus.drdy_clear_pending();}if!serve{break;}unsafe{serve_drdy(&bus,n)};}"), "at most DRDY_SERVES_PER_ENTRY services an entry");
+    let net = board_code("app/src/net.rs");
+    let int = &net[net.find("implembassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>forCh394IntHandler{").expect("the INT# handler")..];
+    let int = fn_body(int, "unsafefnon_interrupt(){");
+    assert_eq!(int, "{ifg7250_safety::fpga_gate::ch394_int_pending(embassy_stm32::pac::EXTI.pr(0).read().0){embassy_stm32::pac::EXTI.pr(0).write(|w|w.0=g7250_safety::fpga_gate::ch394_int_clear_word());INT_WAKER.wake();}}", "line 13's bit alone, no mask");
+    assert!(fn_body(&net, "asyncfnwait_for_low(&mutself){").starts_with("{core::future::poll_fn(|cx|{INT_WAKER.register(cx.waker());ifself.pin.is_low()"), "the waker before the level");
 }
