@@ -77,6 +77,16 @@ pub const fn dma_bound_us(len: usize) -> u32 {
     if b > u32::MAX as u64 { u32::MAX } else { b as u32 }
 }
 
+/// The most SPI6 status reads a lean transaction of `len` bytes (board net.rs lean_in_place;
+/// keyed 48's (A)) may take before it is stopped as stuck: 64 a byte and 256 more. A byte is
+/// 0.5 us of wire at [`SPI_HZ`], 32 core cycles at 64 MHz, a status read a few; so the bound is
+/// far past any transfer that moves, and still under 1 ms for the 64 bytes a lean transaction
+/// carries at most (each read about 10 cycles).
+pub const fn lean_poll_bound(len: usize) -> u32 {
+    let b = len as u64 * 64 + 256;
+    if b > u32::MAX as u64 { u32::MAX } else { b as u32 }
+}
+
 /// Whether a kept transfer of `len` bytes started at `started_us` has overrun
 /// [`dma_bound_us`] at `now_us` (the board's 32-bit microsecond clock, wrapping).
 pub const fn dma_overdue(started_us: u32, now_us: u32, len: usize) -> bool {
@@ -1693,6 +1703,19 @@ mod tests {
         for len in [32usize, 64, 512, 1444, 1536] {
             let wire = (len as u64 * 8 * 1_000_000).div_ceil(SPI_HZ) as u32;
             assert!(dma_bound_us(len) > 2 * wire && dma_bound_us(len) < 20_000, "{len}");
+        }
+    }
+
+    /// Keyed 48's (A): a lean transaction's poll bound is far past its wire time (32 core cycles
+    /// a byte at 16 MHz, a status read at least a few cycles) and, at about 10 cycles a read,
+    /// under 1 ms for the 64 bytes it carries at most.
+    #[test]
+    fn a_lean_transaction_s_poll_bound_covers_its_wire_and_stays_under_a_millisecond_a() {
+        assert_eq!((lean_poll_bound(0), lean_poll_bound(5), lean_poll_bound(64)), (256, 576, 4352));
+        for n in [1usize, 3, 5, 8, 36, 64] {
+            let wire_cycles = n as u64 * 8 * 64_000_000 / SPI_HZ;
+            assert!(lean_poll_bound(n) as u64 * 4 > 2 * wire_cycles, "{n}: at 4 cycles a read, past twice the wire");
+            assert!(lean_poll_bound(n) as u64 * 10 < 64_000, "{n}: under 1 ms at 10 cycles a read");
         }
     }
 

@@ -2924,6 +2924,34 @@ fn the_cw_element_word_is_stored_only_behind_the_identity_and_only_in_the_emu_ke
     }
 }
 
+/// Keyed 48's (A) (openg7250's go): the CH394's short transfers go as one lean SPI6 transfer
+/// (lean_in_place): bounded (gate's O1 on 220: its status reads count down from
+/// ddc::lean_poll_bound and an overrun or mode fault ends it), and SPI6 left off with TSIZE back
+/// to 0 on every way out, as embassy's own transfers expect; embassy's per-byte blocking transfer
+/// is no longer used on SPI6.
+#[test]
+fn every_short_spi6_transfer_is_one_bounded_lean_transfer_a() {
+    let net = board_code("app/src/net.rs");
+    let lean = fn_body(&net, "fnlean_in_place(buf:&mut[u8])->Result<(),spi::Error>{");
+    for part in [
+        "SPI6.cr2().modify(|w|w.set_tsize(nasu16));",
+        "SPI6.cr1().modify(|w|w.set_cstart(true));",
+        "letmutpolls=g7250_radio::ddc::lean_poll_bound(n);",
+        "ifsr.ovr()||sr.modf(){breakfalse;}",
+        "ifgot==n&&sr.eot(){breaktrue;}",
+        "ifsent<n&&sent-got<LEAN_AHEAD&&sr.txp(){",
+        "polls-=1;ifpolls==0{breakfalse;}",
+        "SPI6.cr1().modify(|w|w.set_spe(false));SPI6.cr2().modify(|w|w.set_tsize(0));ifok{",
+    ] {
+        assert!(lean.contains(part), "lean_in_place: {part}");
+    }
+    assert_eq!(lean.matches("loop{").count(), 1, "the one bounded loop");
+    assert!(!net.contains("SpiBus::transfer_in_place("), "no per-byte embassy transfer in place on SPI6 (the CH394 driver uses no Operation::Transfer)");
+    assert!(net.contains("iflean_len<=LEAN_MAX{"));
+    assert_eq!(net.matches("lean_in_place(h)").count(), 2, "the kept transfers' headers");
+    assert!(net.contains("+LEAN_STUCK.load(core::sync::atomic::Ordering::Relaxed)asu64;"), "counted in spi_dma_stuck");
+}
+
 /// B10.7 "DUC I&Q bursts" (0141): every check of 1027 (read_hp) also empties 1029, one datagram at
 /// a time with 1027 checked again after each (0054), the keyed status packet first (B9.4); so every
 /// stretch of the loop that checks 1027 reads 1029 as often (at least every 2 ms, keyed or not).
@@ -3331,12 +3359,20 @@ fn the_load_line_follows_the_rolls_while_keyed_b() {
 #[test]
 fn every_wait_on_a_kept_spi6_transfer_is_bounded_b609d() {
     let net = board_code("app/src/net.rs");
-    assert_eq!(net.matches("self.poll_deferred_once()").count(), 3, "two first polls and wait_kept's");
+    assert_eq!(net.matches("self.poll_deferred_once()").count(), 3, "two first polls and poll_bounded's");
     let wait = fn_body(&net, "fnwait_kept(&mutself)->Result<(),spi::Error>{");
+    assert_eq!(wait, "{matchself.poll_bounded(){Some(r)=>self.close(r),None=>self.stop_kept(),}}");
+    let bounded = fn_body(&net, "fnpoll_bounded(&mutself)->Option<Result<(),spi::Error>>{");
     assert_eq!(
-        wait,
-        "{loop{ifletSome(r)=self.poll_deferred_once(){returnself.close(r);}ifg7250_radio::ddc::dma_overdue(self.kept_at,now_us32(),self.kept_len){returnself.stop_kept();}}}"
+        bounded,
+        "{loop{ifletSome(r)=self.poll_deferred_once(){returnSome(r);}ifg7250_radio::ddc::dma_overdue(self.kept_at,now_us32(),self.kept_len){returnNone;}}}"
     );
+    // Keyed 48's (A): the BDMA transfers inside a transaction (dma_in_place, the long write) wait
+    // with the same bound; no embassy_futures::block_on is left on SPI6 (emu's b609r).
+    let dma = fn_body(&net, "fndma_bounded(&mutself,buf:&'staticmut[u8])->Result<(),spi::Error>{");
+    assert_eq!(dma, "{self.kept_at=now_us32();self.kept_len=buf.len();letkept=keep(self.bus.transfer_in_place(buf));self.deferred=Some(kept);matchself.poll_bounded(){Some(r)=>r,None=>self.stop_kept(),}}");
+    assert!(!net.contains("block_on("), "no unbounded wait on a BDMA transfer");
+    assert_eq!(net.matches("self.dma_bounded(buf)").count(), 2, "dma_in_place and the long write");
     for (f, body) in [
         ("finish_write", "fnfinish_write(&mutself)->Result<(),spi::Error>{"),
         ("finish_read", "fnfinish_read(&mutself,head:&[u8],out:&mut[u8])->Result<(),spi::Error>{"),
@@ -3347,8 +3383,8 @@ fn every_wait_on_a_kept_spi6_transfer_is_bounded_b609d() {
         assert_eq!(b.matches("self.wait_kept()").count(), 1, "{f} waits through wait_kept");
     }
     // Each keep records its start and length first.
-    assert_eq!(net.matches("self.kept_at=now_us32();").count(), 2);
-    assert_eq!(net.matches("letkept=keep(").count(), 2);
+    assert_eq!(net.matches("self.kept_at=now_us32();").count(), 3);
+    assert_eq!(net.matches("letkept=keep(").count(), 3);
     let stop = fn_body(&net, "fnstop_kept(&mutself)->Result<(),spi::Error>{");
     for part in [
         "ifletSome(d)=self.deferred.take(){",
@@ -3359,7 +3395,7 @@ fn every_wait_on_a_kept_spi6_transfer_is_bounded_b609d() {
     ] {
         assert!(stop.contains(part), "stop_kept: {part}");
     }
-    assert!(net.contains("server.stats.spi_dma_stuck=SPI_DMA_STUCK.load(core::sync::atomic::Ordering::Relaxed)asu64;"));
+    assert!(net.contains("server.stats.spi_dma_stuck=SPI_DMA_STUCK.load(core::sync::atomic::Ordering::Relaxed)asu64+LEAN_STUCK.load(core::sync::atomic::Ordering::Relaxed)asu64;"));
 }
 
 /// Keyed 48's M2' (openg7250's go): DUC's lock is a thread-mode lock, not a critical section, so

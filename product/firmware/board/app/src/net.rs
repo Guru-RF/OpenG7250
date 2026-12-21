@@ -739,7 +739,9 @@ impl CsDevice<'_> {
             // SAFETY: SPI6_DMA is used only here, by the one CsDevice, one transfer at a time.
             let buf = unsafe { &mut (*core::ptr::addr_of_mut!(SPI6_DMA)).assume_init_mut()[..chunk.len()] };
             buf.copy_from_slice(chunk);
-            embassy_futures::block_on(self.bus.transfer_in_place(buf))?;
+            self.dma_bounded(buf)?;
+            // SAFETY: as above; the transfer has ended (or was stopped and its error returned).
+            let buf = unsafe { &(*core::ptr::addr_of!(SPI6_DMA)).assume_init_ref()[..chunk.len()] };
             chunk.copy_from_slice(buf);
         }
         Ok(())
@@ -747,6 +749,77 @@ impl CsDevice<'_> {
 }
 
 /// Clear OVR (and the other error flags) of SPI6: SPI_IFCR, RM0468.
+/// The most bytes a lean transaction carries ([`lean_in_place`]): the CH394's command header and
+/// register data; DMA_MIN and over go by BDMA.
+const LEAN_MAX: usize = 64;
+/// Bytes written ahead of those read in a lean transaction: well inside SPI6's FIFO, so its
+/// receive side never overruns.
+const LEAN_AHEAD: usize = 4;
+
+/// One SPI6 transfer of `buf` in place, the chip select already low (keyed 48's (A), openg7250's
+/// go): the whole transaction as one transfer of known length (CR2.TSIZE), one CSTART, the FIFO
+/// fed and drained by the byte with at most [`LEAN_AHEAD`] in flight, its end on SR.EOT; then
+/// SPI6 off and TSIZE back to 0, as embassy's transfers expect it. embassy's blocking transfer
+/// instead turned SPI6 off and on for each operation and waited out every byte's round trip
+/// alone (CSTART, TXP, RXP per byte). Bounded: past g7250_radio::ddc::lean_poll_bound(len)
+/// status reads, or on an overrun or mode fault, SPI6 is stopped the same way and an SPI error
+/// returned (gate's O1 on 220: no unbounded wait on SPI6).
+fn lean_in_place(buf: &mut [u8]) -> Result<(), spi::Error> {
+    use embassy_stm32::pac::SPI6;
+    let n = buf.len();
+    if n == 0 {
+        return Ok(());
+    }
+    SPI6.cr1().modify(|w| w.set_spe(false));
+    SPI6.cr2().modify(|w| w.set_tsize(n as u16));
+    SPI6.cr1().modify(|w| w.set_spe(true));
+    SPI6.cr1().modify(|w| w.set_cstart(true));
+    let tx = SPI6.txdr32().as_ptr() as *mut u8;
+    let rx = SPI6.rxdr32().as_ptr() as *const u8;
+    let (mut sent, mut got) = (0usize, 0usize);
+    let mut polls = g7250_radio::ddc::lean_poll_bound(n);
+    let ok = loop {
+        let sr = SPI6.sr().read();
+        if sr.ovr() || sr.modf() {
+            break false;
+        }
+        if got == n && sr.eot() {
+            break true;
+        }
+        if sent < n && sent - got < LEAN_AHEAD && sr.txp() {
+            // SAFETY: an 8-bit write to SPI6's TXDR (DSIZE 8), one frame.
+            unsafe { core::ptr::write_volatile(tx, buf[sent]) };
+            sent += 1;
+        }
+        if got < n && sr.rxp() {
+            // SAFETY: an 8-bit read of SPI6's RXDR, one frame.
+            buf[got] = unsafe { core::ptr::read_volatile(rx) };
+            got += 1;
+        }
+        polls -= 1;
+        if polls == 0 {
+            break false;
+        }
+    };
+    SPI6.ifcr().write(|w| {
+        w.set_eotc(true);
+        w.set_txtfc(true);
+    });
+    SPI6.cr1().modify(|w| w.set_spe(false));
+    SPI6.cr2().modify(|w| w.set_tsize(0));
+    if ok {
+        Ok(())
+    } else {
+        spi6_clear_errors();
+        LEAN_STUCK.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Err(spi::Error::Overrun)
+    }
+}
+
+/// Lean transactions ended at their bound or by an SPI6 error ([`lean_in_place`]), counted with
+/// the kept transfers' stops in the load line's spi_dma_stuck.
+static LEAN_STUCK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// Kept SPI6 transfers stopped at their bound since start ([`CsDevice::stop_kept`]; the load
 /// line's spi_dma_stuck).
 static SPI_DMA_STUCK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -785,7 +858,7 @@ impl g7250_ch394::DeferredWrite for CsDevice<'_> {
         let mut h = [0u8; 8];
         let h = &mut h[..head.len().min(8)];
         h.copy_from_slice(&head[..h.len()]);
-        if let Err(e) = SpiBus::transfer_in_place(&mut self.bus, h) {
+        if let Err(e) = lean_in_place(h) {
             self.cs.set_high();
             spi6_clear_errors();
             return Err(e);
@@ -834,7 +907,7 @@ impl g7250_ch394::DeferredRead for CsDevice<'_> {
         let mut h = [0u8; 8];
         let h = &mut h[..head.len().min(8)];
         h.copy_from_slice(&head[..h.len()]);
-        if let Err(e) = SpiBus::transfer_in_place(&mut self.bus, h) {
+        if let Err(e) = lean_in_place(h) {
             self.cs.set_high();
             spi6_clear_errors();
             return Err(e);
@@ -907,13 +980,37 @@ impl CsDevice<'_> {
     /// watchdog (emu's b609d on 943d0290: the image stopped at radio 17.27 s streaming DDC0, the
     /// IWDG reset it at 19.153 s; openg7250's go).
     fn wait_kept(&mut self) -> Result<(), spi::Error> {
+        match self.poll_bounded() {
+            Some(r) => self.close(r),
+            None => self.stop_kept(),
+        }
+    }
+
+    /// The kept transfer polled until it ends (its result) or overruns its bound (None, the
+    /// caller stops it with [`CsDevice::stop_kept`]). The only loop on a kept transfer.
+    fn poll_bounded(&mut self) -> Option<Result<(), spi::Error>> {
         loop {
             if let Some(r) = self.poll_deferred_once() {
-                return self.close(r);
+                return Some(r);
             }
             if g7250_radio::ddc::dma_overdue(self.kept_at, now_us32(), self.kept_len) {
-                return self.stop_kept();
+                return None;
             }
+        }
+    }
+
+    /// One BDMA transfer of `buf` (in SPI6_DMA) in place, inside a transaction (the chip select
+    /// stays low), waited with the kept transfers' bound (keyed 48's (A), openg7250's go: these
+    /// were embassy_futures::block_on, unbounded, which f0d1c1f5 left; emu's b609r hangs). Past the
+    /// bound the transfer is stopped and counted as a kept one is, and an SPI error returned.
+    fn dma_bounded(&mut self, buf: &'static mut [u8]) -> Result<(), spi::Error> {
+        self.kept_at = now_us32();
+        self.kept_len = buf.len();
+        let kept = keep(self.bus.transfer_in_place(buf));
+        self.deferred = Some(kept);
+        match self.poll_bounded() {
+            Some(r) => r,
+            None => self.stop_kept(),
         }
     }
 
@@ -986,12 +1083,59 @@ impl SpiDevice for CsDevice<'_> {
         }).sum());
         spi6_clear_errors();
         self.cs.set_low();
+        // Keyed 48's (A): a transaction of short operations (the command header and register data,
+        // LEAN_MAX bytes at most, none for BDMA) goes as one lean transfer.
+        let lean_len: usize = ops.iter().map(|op| match op {
+            Operation::Read(b) if b.len() < DMA_MIN => b.len(),
+            Operation::TransferInPlace(b) if b.len() < DMA_MIN => b.len(),
+            Operation::Write(b) if b.len() < DMA_MIN => b.len(),
+            _ => LEAN_MAX + 1,
+        }).fold(0, |a, l| a.saturating_add(l));
+        if lean_len <= LEAN_MAX {
+            let mut buf = [0u8; LEAN_MAX];
+            let mut at = 0;
+            for op in ops.iter() {
+                let l = match op {
+                    Operation::Write(b) => {
+                        buf[at..at + b.len()].copy_from_slice(b);
+                        b.len()
+                    }
+                    Operation::TransferInPlace(b) => {
+                        buf[at..at + b.len()].copy_from_slice(b);
+                        b.len()
+                    }
+                    Operation::Read(b) => b.len(),
+                    _ => 0,
+                };
+                at += l;
+            }
+            let r = lean_in_place(&mut buf[..lean_len]);
+            self.cs.set_high();
+            let mut at = 0;
+            for op in ops.iter_mut() {
+                match op {
+                    Operation::Read(b) => {
+                        let l = b.len();
+                        b.copy_from_slice(&buf[at..at + l]);
+                        at += l;
+                    }
+                    Operation::TransferInPlace(b) => {
+                        let l = b.len();
+                        b.copy_from_slice(&buf[at..at + l]);
+                        at += l;
+                    }
+                    Operation::Write(b) => at += b.len(),
+                    _ => {}
+                }
+            }
+            return r;
+        }
         let mut r = Ok(());
         for op in ops.iter_mut() {
             r = match op {
                 Operation::Read(b) => {
                     b.fill(0);
-                    if b.len() >= DMA_MIN { self.dma_in_place(b) } else { SpiBus::transfer_in_place(&mut self.bus, b) }
+                    if b.len() >= DMA_MIN { self.dma_in_place(b) } else { lean_in_place(b) }
                 }
                 Operation::Write(b) if b.len() >= DMA_MIN => {
                     let mut res = Ok(());
@@ -999,7 +1143,7 @@ impl SpiDevice for CsDevice<'_> {
                         // SAFETY: as in dma_in_place.
                         let buf = unsafe { &mut (*core::ptr::addr_of_mut!(SPI6_DMA)).assume_init_mut()[..chunk.len()] };
                         buf.copy_from_slice(chunk);
-                        res = embassy_futures::block_on(self.bus.transfer_in_place(buf));
+                        res = self.dma_bounded(buf);
                         if res.is_err() {
                             break;
                         }
@@ -1012,7 +1156,7 @@ impl SpiDevice for CsDevice<'_> {
                     for chunk in b.chunks(tmp.len()) {
                         let t = &mut tmp[..chunk.len()];
                         t.copy_from_slice(chunk);
-                        res = SpiBus::transfer_in_place(&mut self.bus, t);
+                        res = lean_in_place(t);
                         if res.is_err() {
                             break;
                         }
@@ -1020,7 +1164,7 @@ impl SpiDevice for CsDevice<'_> {
                     res
                 }
                 Operation::Transfer(rd, wr) => SpiBus::transfer(&mut self.bus, rd, wr),
-                Operation::TransferInPlace(b) => SpiBus::transfer_in_place(&mut self.bus, b),
+                Operation::TransferInPlace(b) => lean_in_place(b),
                 Operation::DelayNs(_) => Ok(()),
             };
             if r.is_err() {
@@ -2381,7 +2525,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 mgmt.identify.ll_unprobed = cfg.ip[..2] == [169, 254] && LL_UNPROBED_NOW.load(core::sync::atomic::Ordering::Relaxed);
                 server.stats.net_send_dropped = chip.dropped_busy.iter().map(|&n| n as u64).sum();
                 server.stats.chip_long_polls = chip.long_polls as u64;
-                server.stats.spi_dma_stuck = SPI_DMA_STUCK.load(core::sync::atomic::Ordering::Relaxed) as u64;
+                server.stats.spi_dma_stuck = SPI_DMA_STUCK.load(core::sync::atomic::Ordering::Relaxed) as u64 + LEAN_STUCK.load(core::sync::atomic::Ordering::Relaxed) as u64;
                 // A clamped hang delay or keyer speed is logged (A1.7) with the text of Table B10-1
                 // and B10.5a item 1, once per rise of its counter (not once per packet).
                 if p2.key.cw_hang_clamped > server.stats.cw_hang_clamped {
