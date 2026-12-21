@@ -1,6 +1,7 @@
 """T-B5-23's DHCP case (fw-m4; openg7250, 21 Dec): a lease of 20 s, then in each case 20 High Priority packets placed
-100 ms after the image's next renewal (its last DHCPREQUEST plus T1), judged where sock.log shows the renewal's borrow
-of the management socket covering them, else a part naming both times; the fixtures missing, a part. Fake fixtures on
+1 ms after the image's next renewal R (its last DHCPREQUEST plus T1), judged where at least one arrives from the
+radio's DHCPREQUEST until sock.log shows the socket back on 7251 (spec, 21 Dec), else a part naming both times; the
+fixtures missing, a part. Fake fixtures on
 a fake radio clock. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
 import unittest
 from unittest import mock
@@ -35,10 +36,37 @@ class Helpers(unittest.TestCase):
         self.assertIn("with the renewal DHCPREQUEST at 15.000050 s", d)
 
     def test_cover_not_inside(self):
-        ok, d = P.renewal_cover([(15 * S, 15_100_500)], [15_100_000, 15_119_000], [15 * S + 50])
+        ok, d = P.renewal_cover([(15 * S, 15_100_500)], [15_100_000, 15_119_000], [15 * S + 50], P.RENEW_BURST_IN_BORROW)
         self.assertFalse(ok)
         self.assertIn("burst placed 15.100000 to 15.119000 s", d)
         self.assertIn("borrows 15.000000 to 15.100500 s", d)
+
+    def test_both_cases_take_spec_s_rule_from_r_plus_1_ms(self):
+        self.assertEqual(P.RENEW_A, (P.RENEW_PACKET_HELD, 1_000))
+        self.assertEqual(P.RENEW_B, (P.RENEW_PACKET_HELD, 1_000))
+
+    def test_window_starts_at_the_request(self):
+        """A packet in the borrow before the DHCPREQUEST does not count under spec's rule."""
+        self.assertFalse(P.renewal_cover([(100, 200)], [120], [150])[0])
+        self.assertTrue(P.renewal_cover([(100, 200)], [160], [150])[0])
+        self.assertTrue(P.renewal_cover([(100, 200)], [120], [150], P.RENEW_PACKET_IN_BORROW)[0])
+
+    def test_emu_b523_a_from_r_plus_1_ms(self):
+        """emu's b523 (a): REQUESTs 0.611186 and 10.617423 s, borrow 10.617256 to 10.635736 s; R = 10.611186 s."""
+        reqs = [611_186, 10_617_423]
+        placed = [10_611_186 + 1_000 + k * 1_000 for k in range(20)]
+        ok, d = P.renewal_cover([(10_617_256, 10_635_736)], placed, reqs)
+        self.assertTrue(ok, d)
+        self.assertIn("14 of 20 packets from 10.617423 s to its end", d)
+
+    def test_emu_b523_b_from_r_plus_1_ms_misses_its_2_ms_window(self):
+        """(b): REQUEST 20.635056 s, socket back at 20.636972 s, R = 20.617423 s: 10 ms apart from R + 1 ms the packets
+        fall at 20.628423 and 20.638423 s, either side of the 1.9 ms window: a part."""
+        reqs = [611_186, 10_617_423, 20_635_056]
+        placed = [20_617_423 + 1_000 + k * 10_000 for k in range(20)]
+        ok, d = P.renewal_cover([(20_634_889, 20_636_972)], placed, reqs)
+        self.assertFalse(ok)
+        self.assertIn("no borrow meets the rule", d)
 
     def test_cover_a_borrow_without_a_request(self):
         ok, d = P.renewal_cover([(15 * S, 16 * S)], [15_100_000], [5 * S])
@@ -107,22 +135,28 @@ class Burst(unittest.TestCase):
         self.assertEqual(radio.calls[-1], ("sock.log", "stop"))
         self.assertEqual(ctx.parts, [])
 
-    def test_placed_100_ms_after_the_renewal(self):
-        # the burst at R + 100 ms: 15.1 s to 15.29 s inside the borrow 15.0 to 15.9 s
+    def test_placed_1_ms_after_the_renewal(self):
+        # the burst at R + 1 ms: 15.001 s to 15.191 s, from the DHCPREQUEST (15.00005 s) to the borrow's end 15.9 s
         ctx = self.run_burst(Radio(), 10_000)
-        self.assertTrue(any("burst placed 15.100000 to 15.290000 s" in n for n in ctx.notes), ctx.notes)
+        self.assertTrue(any("burst placed 15.001000 to 15.191000 s" in n for n in ctx.notes), ctx.notes)
+
+    def test_rule_b_is_passed_through(self):
+        ctx = ctx_for(Radio(borrow_us=900))
+        with mock.patch.object(P, "renewal_cover", wraps=P.renewal_cover) as rc:
+            P.renewal_burst(ctx, 4321, lambda: 0, "(b)", 10_000, P.RENEW_B)
+        self.assertEqual(rc.call_args.args[3], P.RENEW_PACKET_HELD)
 
     def test_a_lost_packet_fails(self):
         ctx = self.run_burst(Radio(lose=1))
         self.assertEqual([c["ok"] for c in ctx.checks], [False])
 
     def test_a_borrow_too_short_is_a_part_naming_both_times(self):
-        ctx = self.run_burst(Radio(borrow_us=110_000))
+        ctx = self.run_burst(Radio(borrow_us=900))  # the socket back at R + 0.9 ms, before the first packet
         self.assertEqual(ctx.checks, [])
         self.assertEqual(len(ctx.parts), 1)
         self.assertIn("did not cover the burst", ctx.parts[0])
-        self.assertIn("burst placed 15.100000", ctx.parts[0])
-        self.assertIn("borrows 15.000000 to 15.110000 s", ctx.parts[0])
+        self.assertIn("burst placed 15.001000", ctx.parts[0])
+        self.assertIn("borrows 15.000000 to 15.000900 s", ctx.parts[0])
 
     def test_no_request_in_the_borrow_is_a_part(self):
         ctx = self.run_burst(Radio(renews=False))

@@ -1618,7 +1618,16 @@ def t_b4_19(ctx):
 
 
 RENEW_LEASE_S = 20  # T-B5-23's lease: the image renews at T1 = 10 s (RFC 2131 4.4.5), a borrow of the management socket
-RENEW_LEAD_US = 100_000  # the renewal burst's first packet this far after the renewal's expected time
+# T-B5-23's renewal rule per case: (what makes the borrow cover the burst, the burst's first packet from the renewal's
+# expected time R). Spec's reading of "while a renewal borrows the management socket" (21 Dec), for both cases: at
+# least one of the case's packets arrives while a borrow holds the radio's DHCPREQUEST, from that request until the
+# socket is back on 7251; otherwise a part. emu's b523 (21 Dec): borrows of 18.4 and 2.0 ms. The other rules are kept
+# so that a case's rule is one line to change.
+RENEW_PACKET_HELD = "at least one packet from the DHCPREQUEST until the socket is back on 7251"
+RENEW_PACKET_IN_BORROW = "at least one packet inside the borrow"
+RENEW_BURST_IN_BORROW = "the whole burst inside the borrow"
+RENEW_A = (RENEW_PACKET_HELD, 1_000)  # (a) 20 packets 1 ms apart: R + 1 to R + 20 ms
+RENEW_B = (RENEW_PACKET_HELD, 1_000)  # (b) 20 packets 10 ms apart: R + 1 to R + 191 ms, the DUC stream through
 RENEW_MARGIN_US = 1_000_000  # a renewal nearer than this to now is passed over for the next (the hp_rx read before it)
 RENEW_FIXTURES = ("dhcp.server", "power.cycle", "net.inject", "time.wait", "sock.log", "hw.observe", "net.endpoint")
 
@@ -1642,20 +1651,26 @@ def next_renewal_us(reqs: list[int], now_us: int, lease_s: float = RENEW_LEASE_S
     return r
 
 
-def renewal_cover(borrows: list[tuple[int, int]], placed: list[int], reqs: list[int]) -> tuple[bool, str]:
-    """(the burst lies inside one management socket borrow that holds a radio DHCPREQUEST, detail): the packets'
+def renewal_cover(borrows: list[tuple[int, int]], placed: list[int], reqs: list[int],
+                  rule: str = RENEW_PACKET_HELD) -> tuple[bool, str]:
+    """(a management socket borrow that holds a radio DHCPREQUEST covers the burst by `rule`, detail): the packets'
     emulated placing times (net.inject) against sock.log's borrows and dhcp.log's REQUESTs."""
     first, last = min(placed), max(placed)
     times = f"burst placed {first / 1e6:.6f} to {last / 1e6:.6f} s"
     for b0, b1 in borrows:
-        if b0 <= first and last <= b1:
-            inside = [r for r in reqs if b0 <= r <= b1]
+        inside = [r for r in reqs if b0 <= r <= b1]
+        w0 = inside[0] if inside and rule == RENEW_PACKET_HELD else b0  # spec: from the request
+        n = sum(1 for t in placed if w0 <= t <= b1)
+        covers = {RENEW_PACKET_HELD: n >= 1, RENEW_PACKET_IN_BORROW: n >= 1,
+                  RENEW_BURST_IN_BORROW: b0 <= first and last <= b1}[rule]
+        if covers:
+            where = (f"the borrow {b0 / 1e6:.6f} to {b1 / 1e6:.6f} s ({(b1 - b0) / 1000:.1f} ms), {n} of {len(placed)} "
+                     f"packets from {w0 / 1e6:.6f} s to its end ({rule})")
             if inside:
-                return True, (f"{times}, inside the borrow {b0 / 1e6:.6f} to {b1 / 1e6:.6f} s with the renewal "
-                              f"DHCPREQUEST at {inside[0] / 1e6:.6f} s")
-            return False, f"{times}, inside the borrow {b0 / 1e6:.6f} to {b1 / 1e6:.6f} s, but no DHCPREQUEST in it"
+                return True, f"{times}, {where}, with the renewal DHCPREQUEST at {inside[0] / 1e6:.6f} s"
+            return False, f"{times}, {where}, but no DHCPREQUEST in it"
     near = [f"{b0 / 1e6:.6f} to {b1 / 1e6:.6f}" for b0, b1 in borrows]
-    return False, (f"{times}; borrows {', '.join(near) or 'none'} s; DHCPREQUESTs "
+    return False, (f"{times}; no borrow meets the rule ({rule}); borrows {', '.join(near) or 'none'} s; DHCPREQUESTs "
                    f"{', '.join(f'{r / 1e6:.6f}' for r in reqs) or 'none'} s")
 
 
@@ -1683,11 +1698,12 @@ def renewal_lease(ctx) -> bool:
     return True
 
 
-def renewal_burst(ctx, port: int, hp_rx, tag: str, spacing_us: int) -> None:
-    """20 High Priority packets spacing_us apart placed (net.inject) RENEW_LEAD_US after the radio's next renewal R
-    (next_renewal_us from dhcp.log), hp_rx read before R and after the burst (management retransmitted through the
-    borrow, A1.4). Judged where sock.log shows the burst inside the renewal's borrow (renewal_cover); else a part
-    naming both times."""
+def renewal_burst(ctx, port: int, hp_rx, tag: str, spacing_us: int, rule: tuple[str, int] = RENEW_A) -> None:
+    """20 High Priority packets spacing_us apart placed (net.inject) from the radio's next renewal R (next_renewal_us
+    from dhcp.log) plus rule[1] (negative: before R), hp_rx read before and after the burst (management retransmitted
+    through the borrow, A1.4). Judged where sock.log shows the renewal's borrow covering the burst by rule[0]
+    (renewal_cover); else a part naming both times."""
+    cover, lead = rule
     from .t_mgmt import borrows_of, dhcp_messages, sock_log_read
     label = f"{tag} 20 packets {spacing_us // 1000} ms apart during a DHCP renewal's borrow of the management socket"
     obs = lambda: int((ctx.fixture("hw.observe") or {}).get("t_us", 0))  # noqa: E731
@@ -1699,9 +1715,9 @@ def renewal_burst(ctx, port: int, hp_rx, tag: str, spacing_us: int) -> None:
             return
         a = hp_rx()
         now = obs()
-        while r + RENEW_LEAD_US - now < 50_000:  # the read took us past it: the next renewal
+        while r + lead - now < 50_000:  # the read took us past it: the next renewal
             r += int(RENEW_LEASE_S * 1e6 / 2)
-        offs = [r + RENEW_LEAD_US - now + k * spacing_us for k in range(20)]
+        offs = [r + lead - now + k * spacing_us for k in range(20)]
         rep = ctx.fixture("net.inject", host=0, from_port=port, to_port=PORT_HP, at_us=offs,
                           payloads=[high_priority(run=True).hex() for _ in offs]) or {}
         placed = rep.get("t_us") or []
@@ -1711,7 +1727,7 @@ def renewal_burst(ctx, port: int, hp_rx, tag: str, spacing_us: int) -> None:
         ctx.fixture("time.wait", _timeout=60 + offs[-1] * 1e-5, us=offs[-1] + 5_000)
         z = hp_rx()
         ok, detail = renewal_cover(borrows_of(sock_log_read(ctx, judge=False)), placed,
-                                   radio_requests(dhcp_messages(ctx)))
+                                   radio_requests(dhcp_messages(ctx)), cover)
     finally:
         ctx.fixture("sock.log", action="stop")
     if not ok:
@@ -1732,8 +1748,9 @@ def t_b5_23(ctx):
     the bursts are placed in emulated time; else the host paces them. The DUC stream: duc.feed where offered, else
     net.inject, else the host (t_m3_caps.iq_feed). The DHCP case (fw-m4; openg7250, 21 Dec): where dhcp.server,
     power.cycle, net.inject, time.wait, sock.log, hw.observe and net.endpoint are offered, a lease of RENEW_LEASE_S
-    first (a power cycle in DHCP mode), and in each case 20 more packets placed inside the image's renewal (its
-    DHCPREQUEST while bound borrows the management socket), judged where sock.log shows the borrow covering them;
+    first (a power cycle in DHCP mode), and in each case 20 more packets placed from the image's renewal (its
+    DHCPREQUEST while bound borrows the management socket) at R + 1 ms, judged where at least one arrives from that
+    DHCPREQUEST until sock.log shows the socket back on 7251 (spec, 21 Dec; RENEW_A, RENEW_B);
     elsewhere a part."""
     import threading
     from contextlib import nullcontext
@@ -1749,7 +1766,7 @@ def t_b5_23(ctx):
         ctx.got(st, "GET_STATS")
         return st.get("hp_rx")
 
-    def case(tag: str, duc: bool, spacing_us: int):
+    def case(tag: str, duc: bool, spacing_us: int, rule: tuple[str, int]):
         stop = threading.Event()
         with Host(ctx.net) as h:
             h.feed_iq = h.ask_iq = False  # no automatic feed: the DUC stream is case (b)'s own
@@ -1805,15 +1822,15 @@ def t_b5_23(ctx):
                     ctx.notes.append(f"{tag} a third packet 1 ms after a pair (outside B2.3's figures): hp_rx +{got} "
                                      "of 3, not judged")
                     if renew:  # inside the DUC stream of (b), as the other bursts
-                        renewal_burst(ctx, h.port, hp_rx, tag, spacing_us)
+                        renewal_burst(ctx, h.port, hp_rx, tag, spacing_us, rule)
             finally:
                 stop.set()
                 load.join(2)
                 h.stop()
 
     try:
-        case("(a) under management load, no DUC stream:", False, 1000)
-        case("(b) under management load beside the owner's DUC stream at 192 ksps:", True, 10_000)
+        case("(a) under management load, no DUC stream:", False, 1000, RENEW_A)
+        case("(b) under management load beside the owner's DUC stream at 192 ksps:", True, 10_000, RENEW_B)
     finally:
         if renew:
             ctx.fixture("dhcp.stop")
