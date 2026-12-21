@@ -100,7 +100,9 @@ pub struct Stats {
     pub drdy_gap_max_us: u64,
     /// The longest time between two refreshes of the MCU watchdog (IWDG) since start, ms: the
     /// watchdog task's period (250 ms) when nothing starves it; near the IWDG's 2000 ms means a
-    /// task held the executor (emu's 0142 runs; openg7250's go, 15 Dec).
+    /// task held the executor (emu's 0142 runs; openg7250's go, 15 Dec). Every refresh counts:
+    /// the watchdog task's and the flash wait loop's (g7250_safety::wdg_gap), so flash work shows
+    /// only its unfed stretch (past the give-up), not the whole step.
     pub wdg_gap_max_ms: u64,
     /// High Priority packets read from port 1027, from any source, before the owner check
     /// (B2.3; 0058).
@@ -284,12 +286,17 @@ impl core::fmt::Display for LoadReport<'_> {
 /// restart (emu on T-A1-94, 3683aa56: an UPDATE_BLOCK whose erase ended after the give-up took
 /// 8.1 s, and the restart came before the next load line, so no line showed it). Only a rise of
 /// at least [`RISEN_MIN_US`], at most [`RISEN_MAX`] names, then "+N more": the line is at most
-/// 240 bytes (values up to 10 digits), about 21 ms of the console at 115200 baud, which the commanded reset's flush
+/// 270 bytes (values up to 10 digits), about 24 ms of the console at 115200 baud, which the commanded reset's flush
 /// adds before the reset (T-A1-94: the restart within 100 ms after the reply). `None` when no
-/// step rose so far.
+/// step rose so far. The line ends with `wdg_gap_max_ms`, so that the IWDG's longest unfed
+/// stretch over a step that ends in a restart is seen too (emu via openg7250: no row read it
+/// around T-A1-15, T-A1-85 and T-A1-94's long steps); it is not a load-line field (gate's O1
+/// bound is the load line's).
 pub struct RisenSteps<'a> {
     pub now: &'a [u64; STEPS],
     pub printed: &'a [u64; STEPS],
+    /// The longest time between two refreshes of the IWDG so far, ms (Stats::wdg_gap_max_ms).
+    pub wdg_gap_max_ms: u64,
 }
 
 /// A rise below this, us, is left to the next start's load lines.
@@ -323,7 +330,7 @@ impl core::fmt::Display for RisenSteps<'_> {
         if k > RISEN_MAX {
             write!(f, " +{} more", k - RISEN_MAX)?;
         }
-        Ok(())
+        write!(f, " wdg_gap_max_ms={}", self.wdg_gap_max_ms)
     }
 }
 

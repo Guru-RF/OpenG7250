@@ -1097,13 +1097,13 @@ fn an_accepted_set_ip_is_logged_with_the_sender_b3_9_d() {
 
 /// B2.3-y: during flash work the RAM wait loop feeds the IWDG at every poll up to the limit, and
 /// past it no more (fw-m2's F-T1; 0081): the feed and the limit test sit together under !gave_up
-/// inside the BSY loop.
+/// inside the BSY loop. Each feed is followed by its record for wdg_gap_max_ms.
 #[test]
 fn the_flash_wait_feeds_the_watchdog_up_to_the_limit_only_b2_3_y() {
     let flash = board_code("common/src/flash.rs");
     // The BSY loop's own block, to its closing brace.
     let in_loop = block_at(&flash, flash.find("whilesr&SR_BUSY!=0{").expect("the BSY loop"));
-    assert!(in_loop.contains("if!gave_up{wr(IWDG1_KRas*mutu32,0xAAAA);gave_up=rd(DWT_CYCCNTas*constu32).wrapping_sub(t0)>LIMIT_CYCLES;}"), "the feed and the limit under !gave_up");
+    assert!(in_loop.contains("if!gave_up{wr(IWDG1_KRas*mutu32,0xAAAA);iwdg_refreshed(rd(DWT_CYCCNTas*constu32));gave_up=rd(DWT_CYCCNTas*constu32).wrapping_sub(t0)>LIMIT_CYCLES;}"), "the feed and the limit under !gave_up");
     assert_eq!(in_loop.matches("wr(IWDG1_KR").count(), 1, "one feed in the loop");
 }
 
@@ -2937,9 +2937,46 @@ fn every_net_pass_starts_with_an_executor_round_so_the_watchdog_task_runs_emu_01
     assert_eq!(lines[at - 2], "loop {", "right at the top of the loop, before anything of the pass");
     assert!(net.contains("server.stats.wdg_gap_max_ms = crate::update::watchdog_gap_max_ms() as u64;"));
     let main = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
-    let pet = main.find("        wd.pet();\n        update::watchdog_petted(crate::now_ms());").expect("the refresh, then its note");
+    let pet = main.find("        wd.pet();\n        g7250_board::flash::iwdg_refreshed_now();\n        update::watchdog_petted(crate::now_ms());").expect("the refresh, then its notes");
     assert!(main[..pet].contains("async fn watchdog("), "in the watchdog task");
     assert_eq!(main.matches("update::watchdog_petted(").count(), 1, "noted by the watchdog task only");
+}
+
+/// wdg_gap_max_ms is the longest time between two refreshes of the IWDG, every refresh counted
+/// (openg7250 on emu's f7a89436 count: the flash wait loop refreshes it too, so a step with an
+/// erase past the give-up showed 8.1 s where the IWDG went unfed for about 100 ms). Every IWDG
+/// refresh in the firmware is followed at once by its record: the two IWDG1_KR writes of
+/// flash.rs's wait loop, and every `wd.pet()` of main.rs. Only flash.rs touches the tracker.
+/// The boot stage refreshes through flash.rs's wait loop only.
+#[test]
+fn every_iwdg_refresh_is_recorded_for_wdg_gap_max_ms() {
+    let flash = board_code("common/src/flash.rs");
+    let kr = "wr(IWDG1_KRas*mutu32,0xAAAA);";
+    assert_eq!(flash.matches(kr).count(), 2, "flash.rs's two IWDG refreshes");
+    for (i, _) in flash.match_indices(kr) {
+        assert!(flash[i + kr.len()..].starts_with("iwdg_refreshed(rd(DWT_CYCCNTas*constu32));"), "an IWDG refresh without its record");
+    }
+    assert_eq!(flash.matches("iwdg_refreshed(").count(), 4, "the definition, the two in the wait loop, iwdg_refreshed_now's");
+    assert!(fn_body(&flash, "unsafefnwait_and_lock(").matches("iwdg_refreshed(").count() == 2);
+    assert!(flash.contains("#[inline(always)]unsafefniwdg_refreshed(now:u32){"), "inline: the RAM routines call it");
+    assert!(flash.contains("staticmutWDG_GAP:g7250_safety::wdg_gap::WdgGap="));
+    assert!(fn_body(&flash, "pubfniwdg_refreshed_now(").contains("cortex_m::interrupt::free(|_|unsafe{iwdg_refreshed(cycles_now())})"), "the task's record masked");
+    let main = board_code("app/src/main.rs");
+    let pets = main.matches("wd.pet();").count();
+    assert_eq!(pets, 3, "main.rs's refreshes: start, the fill test build, the watchdog task");
+    assert_eq!(main.matches("wd.pet();g7250_board::flash::iwdg_refreshed_now();").count(), pets, "a wd.pet() without its record");
+    assert!(main.contains("g7250_board::flash::cycle_counter_on();letmutwd=IndependentWatchdog::new("), "the cycle counter runs before the first refresh");
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("WDG_GAP") || code.contains("IWDG1_KR") {
+            assert!(path.ends_with("board/common/src/flash.rs"), "{} touches the IWDG or the gap tracker: {code}", f.display());
+        }
+        if code.contains(".pet()") {
+            assert!(path.ends_with("board/app/src/main.rs"), "{} refreshes the IWDG: {code}", f.display());
+        }
+    }
+    let update = board_code("app/src/update.rs");
+    assert_eq!(fn_body(&update, "pubfnwatchdog_gap_max_ms()->u32{"), "{g7250_board::flash::wdg_gap_max_ms()}");
 }
 
 /// B10.7 "DDC0 beside a DUC stream" item 3 (0142; emu's 0142 runs, ek45 on 8f62d9e2: unkeyed, a

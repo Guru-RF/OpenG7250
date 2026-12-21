@@ -655,6 +655,7 @@ async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripheral
             println!("app: FAULT safe state found not held; re-applied");
         }
         wd.pet();
+        g7250_board::flash::iwdg_refreshed_now();
         update::watchdog_petted(crate::now_ms());
         wakes::note(wakes::Task::Watchdog, crate::since(t0).as_micros());
         t.next().await;
@@ -755,9 +756,15 @@ async fn main(spawner: Spawner) {
         fault::raise(g7250_safety::fault::code::WDT_RESET_AT_START);
     }
 
+    // The cycle counter from here on, not only from the first flash operation, and before the
+    // first refresh: wdg_gap_max_ms counts every refresh in cycles (flash::iwdg_refreshed_now;
+    // the flash wait loop's too), and the load line's EXTI15_10 time (wakes::ExtiEnter,
+    // ExtiLeave) reads it.
+    g7250_board::flash::cycle_counter_on();
     let mut wd = IndependentWatchdog::new(p.IWDG1, wdg::TIMEOUT_MS * 1000);
     wd.unleash();
     wd.pet();
+    g7250_board::flash::iwdg_refreshed_now();
 
     println!("");
     println!(
@@ -812,7 +819,10 @@ async fn main(spawner: Spawner) {
     // (a first SET_FIRST_SECRET) compacts in its own request (T-A1-04, T-A1-16; emulator only).
     #[cfg(feature = "test-fill-store")]
     if let Some(s) = store.as_mut() {
-        let r = s.fill_until_free(g7250_layout::FLASH_WORD, g7250_store::Kind::BootCounter, &boot_counter.to_le_bytes(), || wd.pet());
+        let r = s.fill_until_free(g7250_layout::FLASH_WORD, g7250_store::Kind::BootCounter, &boot_counter.to_le_bytes(), || {
+            wd.pet();
+            g7250_board::flash::iwdg_refreshed_now();
+        });
         let unwritten = (g7250_layout::STORE_SECTORS[s.live_sector()].end - s.next_free_address()) / g7250_layout::FLASH_WORD;
         match r {
             Ok(n) => println!("app: TEST store filled: live sector {} generation {}, {} records added, {} words unwritten", 6 + s.live_sector(), s.generation(), n, unwritten),
@@ -836,9 +846,6 @@ async fn main(spawner: Spawner) {
 
     // The ADC1 metering inputs (PLAN 22; [HIS] HIS 85): set up once, read on demand (telemetry.rs).
     telemetry::init();
-    // The cycle counter from here on, not only from the first flash operation: the load line's
-    // EXTI15_10 time (wakes::ExtiEnter, ExtiLeave) reads it.
-    g7250_board::flash::cycle_counter_on();
 
     spawner.spawn(watchdog(wd).unwrap());
 

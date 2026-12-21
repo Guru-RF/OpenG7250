@@ -17,11 +17,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 static CLASS2: AtomicBool = AtomicBool::new(false);
 static TRIAL_PENDING: AtomicBool = AtomicBool::new(false);
+/// The watchdog task's last refresh, ms: the trial's "watchdog serviced" (0044). The gap between
+/// any two refreshes of the IWDG is g7250_board::flash's (wdg_gap_max_ms).
 static WDG_PET_MS: AtomicU32 = AtomicU32::new(0);
-/// The longest time between two refreshes of the IWDG since start, ms (GET_STATS
-/// wdg_gap_max_ms): the bench sees a starved watchdog task before it resets the MCU.
-static WDG_GAP_MAX_MS: AtomicU32 = AtomicU32::new(0);
-static WDG_PETTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// A class 2 fault was seen in this run (0007 sub-decision 5): the safe state found not held, a
 /// watchdog reset seen at start-up. A trial image with one never confirms itself.
@@ -33,17 +31,12 @@ pub fn class2_fault() -> bool {
 }
 /// The watchdog task refreshed the IWDG at `now_ms`.
 pub fn watchdog_petted(now_ms: u64) {
-    let now = now_ms as u32;
-    // Only the watchdog task writes these, so a load and a store do not race.
-    if WDG_PETTED.swap(true, Ordering::Relaxed) {
-        let gap = now.wrapping_sub(WDG_PET_MS.load(Ordering::Relaxed));
-        WDG_GAP_MAX_MS.fetch_max(gap, Ordering::Relaxed);
-    }
-    WDG_PET_MS.store(now, Ordering::Relaxed);
+    WDG_PET_MS.store(now_ms as u32, Ordering::Relaxed);
 }
-/// The longest time between two refreshes of the IWDG since start, ms (GET_STATS wdg_gap_max_ms).
+/// The longest time between two refreshes of the IWDG since start, ms (wdg_gap_max_ms): every
+/// refresh counts, the watchdog task's and the flash wait loop's (g7250_safety::wdg_gap).
 pub fn watchdog_gap_max_ms() -> u32 {
-    WDG_GAP_MAX_MS.load(Ordering::Relaxed)
+    g7250_board::flash::wdg_gap_max_ms()
 }
 fn watchdog_serviced(now_ms: u64) -> bool {
     (now_ms as u32).wrapping_sub(WDG_PET_MS.load(Ordering::Relaxed)) < 1000

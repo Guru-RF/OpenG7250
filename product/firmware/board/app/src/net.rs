@@ -232,7 +232,7 @@ fn p2_steps(steps: &mut [u64; g7250_radio::mgmt::STEPS], p2: &crate::p2::P2) {
 #[inline(never)]
 fn steps_before_reset(steps: &mut [u64; g7250_radio::mgmt::STEPS], printed: &[u64; g7250_radio::mgmt::STEPS], p2: &crate::p2::P2) {
     p2_steps(steps, p2);
-    if let Some(l) = (g7250_radio::mgmt::RisenSteps { now: steps, printed }).line() {
+    if let Some(l) = (g7250_radio::mgmt::RisenSteps { now: steps, printed, wdg_gap_max_ms: crate::update::watchdog_gap_max_ms() as u64 }).line() {
         println!("net: {}", l);
     }
 }

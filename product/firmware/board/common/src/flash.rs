@@ -185,6 +185,33 @@ fn operation_ended(s: &g7250_safety::txpath::Sampler) {
     }
 }
 
+/// Every refresh of the IWDG, for `wdg_gap_max_ms` (g7250_safety::wdg_gap): the flash wait
+/// loop's (`wait_and_lock`) and the watchdog task's ([`iwdg_refreshed_now`]). In RAM (.bss), so
+/// the RAM routines reach it with the bank busy. Written only with interrupts masked: in
+/// `wait_and_lock` (masked, from RAM) and in [`iwdg_refreshed_now`] (a critical section).
+static mut WDG_GAP: g7250_safety::wdg_gap::WdgGap = g7250_safety::wdg_gap::WdgGap::new();
+
+/// The IWDG was just refreshed at cycle `now`. Inline: the RAM routines call it.
+#[inline(always)]
+unsafe fn iwdg_refreshed(now: u32) {
+    // SAFETY: interrupts are masked at every caller, and nothing else touches WDG_GAP.
+    unsafe { (*core::ptr::addr_of_mut!(WDG_GAP)).refreshed(now) }
+}
+
+/// The application refreshed the IWDG (right after each `IndependentWatchdog::pet`).
+pub fn iwdg_refreshed_now() {
+    // SAFETY: masked, so no flash routine and no interrupt runs between the read and the stores.
+    cortex_m::interrupt::free(|_| unsafe { iwdg_refreshed(cycles_now()) });
+}
+
+/// The longest time between two refreshes of the IWDG so far, ms (`wdg_gap_max_ms`), counting
+/// from the first refresh after start.
+pub fn wdg_gap_max_ms() -> u32 {
+    // SAFETY: masked, as above; a copy of the tracker.
+    let g = cortex_m::interrupt::free(|_| unsafe { *core::ptr::addr_of!(WDG_GAP) });
+    g.max_ms(crate::console::CORE_HZ)
+}
+
 /// The DWT cycle counter (running from the first flash operation on, [`cycle_counter_on`]).
 pub fn cycles_now() -> u32 {
     // SAFETY: a read of DWT CYCCNT.
@@ -324,6 +351,7 @@ unsafe fn wait_and_lock(clear_bits: u32, pins: &RamPins, s: &mut g7250_safety::t
             // hardware's stall on a flash fetch gave implicitly, now explicit.
             if !gave_up {
                 wr(IWDG1_KR as *mut u32, 0xAAAA);
+                iwdg_refreshed(rd(DWT_CYCCNT as *const u32));
                 gave_up = rd(DWT_CYCCNT as *const u32).wrapping_sub(t0) > LIMIT_CYCLES;
             }
             // A3.6b during flash work (0066 addendum (a)): a sample at every poll, also after the
@@ -337,6 +365,7 @@ unsafe fn wait_and_lock(clear_bits: u32, pins: &RamPins, s: &mut g7250_safety::t
             sr = TIMEOUT;
         }
         wr(IWDG1_KR as *mut u32, 0xAAAA);
+        iwdg_refreshed(rd(DWT_CYCCNT as *const u32));
         let cr = rd(FLASH_CR1 as *const u32) & !clear_bits;
         wr(FLASH_CR1 as *mut u32, cr | CR_LOCK);
         wr(FLASH_CCR1 as *mut u32, SR_ERRORS | (1 << 16));

@@ -47,3 +47,4 @@ mod timekeep_late;
 pub mod tolerant;
 pub mod tx;
 pub mod txpath;
+pub mod wdg_gap;

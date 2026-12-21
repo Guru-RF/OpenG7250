@@ -3675,19 +3675,20 @@ fn the_steps_risen_since_the_last_load_line_are_printed_before_a_restart_bounded
     // Nothing rose by 10 ms: no line.
     let mut now = printed;
     now[3] += RISEN_MIN_US - 1;
-    assert!(RisenSteps { now: &now, printed: &printed }.line().is_none());
-    // One step rose: only it.
+    assert!(RisenSteps { now: &now, printed: &printed, wdg_gap_max_ms: 1_900 }.line().is_none());
+    // One step rose: only it, then the IWDG's longest gap (openg7250, emu: the gap over a step
+    // that ends in a restart).
     now[12] = 8_118_000;
-    let l = format!("{}", RisenSteps { now: &now, printed: &printed }.line().unwrap());
-    assert_eq!(l, "steps risen since the last load line: step_mghandle_us=8118000");
+    let l = format!("{}", RisenSteps { now: &now, printed: &printed, wdg_gap_max_ms: 281 }.line().unwrap());
+    assert_eq!(l, "steps risen since the last load line: step_mghandle_us=8118000 wdg_gap_max_ms=281");
     // Every step rose: RISEN_MAX names, then the rest counted; the line stays short.
     let all = [9_999_999_999u64; STEPS]; // 10 digits: up to 2.7 h a step
-    let l = format!("{}", RisenSteps { now: &all, printed: &printed }.line().unwrap());
-    assert_eq!(l.matches('=').count(), RISEN_MAX);
-    assert!(l.ends_with(&format!(" +{} more", STEPS - RISEN_MAX)), "{l}");
-    // At most 240 bytes with the net prefix and the line end: about 21 ms at 115200 baud (10 bits
-    // a byte).
-    assert!(l.len() + "net: ".len() + 2 <= 240, "{} bytes", l.len());
+    let l = format!("{}", RisenSteps { now: &all, printed: &printed, wdg_gap_max_ms: 9_999_999_999 }.line().unwrap());
+    assert_eq!(l.matches('=').count(), RISEN_MAX + 1);
+    assert!(l.ends_with(&format!(" +{} more wdg_gap_max_ms=9999999999", STEPS - RISEN_MAX)), "{l}");
+    // At most 270 bytes with the net prefix and the line end: about 24 ms at 115200 baud (10 bits
+    // a byte); the console ring holds 2048.
+    assert!(l.len() + "net: ".len() + 2 <= 270, "{} bytes", l.len());
     // A wrap-safe printed value never panics.
-    assert!(RisenSteps { now: &printed, printed: &[u64::MAX; STEPS] }.line().is_none());
+    assert!(RisenSteps { now: &printed, printed: &[u64::MAX; STEPS], wdg_gap_max_ms: 0 }.line().is_none());
 }
