@@ -1064,15 +1064,20 @@ def judge_standby(ctx, ages: list) -> None:
     """T-A3-13's standby check from rf.log standby values (the age of the owner's last C&C packet, in us). On the
     emulator the age is measured up to its console stamp, which may be 1 ms late, so the limit there is 1101 ms: never
     stricter than the spec. A value of null (no C&C datagram from the owner since the log's start) shows no age: a part,
-    not a pass. No event at all fails, as before."""
+    not a pass. No event at all fails, as before. The result and the age are also noted, so a whole-row skip (the key
+    parts open) names the standby in its reason."""
     limit = STANDBY_US + (EMU_STAMP_US if ctx.kind == "emulator" else 0)
     if ages and ages[0] is None:
         ctx.part("the standby's age of the last C&C packet: the standby event has no age (null: no C&C packet from the "
                  "owner since rf.log's start)")
         return
+    ok = bool(ages) and ages[0] <= limit
     ctx.check(f"the watchdog goes to standby by {limit / 1000:g} ms after the last C&C packet"
               + (" (1100 ms, plus the emulator's 1 ms stamp)" if limit != STANDBY_US else ""),
-              bool(ages) and ages[0] <= limit, f"age {ages[0] / 1000 if ages else None} ms")
+              ok, f"age {ages[0] / 1000 if ages else None} ms")
+    # a whole row with parts skips and its reason names no passed check: the standby's result named here (openg7250)
+    ctx.notes.append(f"the watchdog standby judged: {'pass' if ok else 'fail'}, age "
+                     f"{ages[0] / 1000 if ages else None} ms (limit {limit / 1000:g} ms)")
 
 
 @test("T-A3-13", whole=True)

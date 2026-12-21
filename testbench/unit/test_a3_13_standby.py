@@ -26,6 +26,14 @@ class Standby(unittest.TestCase):
         self.assertEqual([k["ok"] for k in run("refmodel", [1_100_000]).checks], [True])
         self.assertEqual([k["ok"] for k in run("refmodel", [1_100_001]).checks], [False])
 
+    def test_result_and_age_noted_for_a_skip_reason(self):
+        ctx = run("emulator", [1_003_200])
+        self.assertIn("the watchdog standby judged: pass, age 1003.2 ms (limit 1101 ms)", ctx.notes)
+        ctx = run("refmodel", [1_200_000])
+        self.assertIn("the watchdog standby judged: fail, age 1200.0 ms (limit 1100 ms)", ctx.notes)
+        ctx = run("refmodel", [])
+        self.assertIn("the watchdog standby judged: fail, age None ms (limit 1100 ms)", ctx.notes)
+
     def test_null_age_is_a_part_not_a_pass(self):
         ctx = run("emulator", [None])
         self.assertEqual((ctx.checks, len(ctx.parts)), ([], 1))
