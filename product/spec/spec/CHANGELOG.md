@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B5-23 (what the text meant): "while a renewal borrows the management socket" means that in
+  (a) and (b) alike at least one of the case's packets arrives while a borrow holds the radio's
+  DHCPREQUEST, until the socket is back on port 7251; a run where none does is a part. A borrow
+  that only falls inside (b)'s span, between two packets 10 ms apart, does not count (the borrow
+  lasts 2 to 18 ms on the emulator) (tb, openg7250) (2026-12-21).
 - Annex P "Emulator keying build", the CW element word (c8e72a5e): an element's start and end are
   its key-on and key-off as B10.5a item 6 measures them on the emulator; the end is written when
   the firmware stops the element's RF, and at the 1 s cap with the unkey's RF off, not after RF
