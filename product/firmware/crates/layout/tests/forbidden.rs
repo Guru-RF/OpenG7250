@@ -1381,6 +1381,41 @@ fn the_fpga_bus_waits_the_permits_cycles_and_switches_d0_d7_together() {
     assert!(gate.contains("pub const CORE_HZ: u32 = 64_000_000;") && console.contains("pub const HSI_HZ: u32 = 64_000_000;"), "the waits count the board's core clock");
 }
 
+/// Gate's view on the DSB commit: each bus wait starts after the GPIOE store before it has
+/// reached GPIOE, not at the AXI-to-AHB4 bridge's early acknowledgement. So every wait in
+/// board/app/src/fpga.rs follows, in program order, the store that starts its phase, then a
+/// read-back from GPIOE (ODR after a BSRR store, MODER after a MODER change; neither read has a
+/// side effect), then a DSB. The GPIOE accesses in Bus::read are now five a byte, not three: the
+/// STB-high store, its ODR read-back, the IDR read, the STB-low store, its ODR read-back.
+#[test]
+fn every_fpga_bus_wait_follows_its_store_a_gpioe_read_back_and_a_dsb() {
+    let code = board_code("app/src/fpga.rs");
+    assert!(code.contains("fnsettle_bsrr(&self){let_=pac::GPIOE.odr().read();cortex_m::asm::dsb();}"), "settle_bsrr: ODR read-back, then DSB");
+    assert!(code.contains("fnsettle_moder(&self){let_=pac::GPIOE.moder().read();cortex_m::asm::dsb();}"), "settle_moder: MODER read-back, then DSB");
+    // Each phase: its store, the matching read-back and DSB, its wait, nothing between.
+    let phases = [
+        ("g.bsrr().write(|w|w.0=bsrr_d0_d7(byte));self.settle_bsrr();wait(self.p.waits.turnaround);", 1),
+        ("g.moder().modify(|w|w.0=moder_d0_d7_out(w.0));self.settle_moder();wait(self.p.waits.setup);", 1),
+        ("g.moder().modify(|w|w.0=moder_d0_d7_in(w.0));self.settle_moder();wait(self.p.waits.turnaround);", 1),
+        ("self.set(STB,p.strobe_active_high);self.settle_bsrr();wait(self.p.waits.strobe);", 1),
+        ("self.set(STB,p.strobe_active_high);self.settle_bsrr();wait(w.strobe);*b=g.idr().read().0asu8;self.set(STB,!p.strobe_active_high);self.settle_bsrr();wait(w.setup);", 1),
+    ];
+    for (p, n) in phases {
+        assert_eq!(code.matches(p).count(), n, "fpga.rs phase in order: {p}");
+    }
+    // Every wait call is one of those: six calls, each right after a settle.
+    let calls: Vec<usize> = code.match_indices("wait(").map(|(i, _)| i).filter(|&i| !code[..i].ends_with("fn")).collect();
+    assert_eq!(calls.len(), 6, "fpga.rs's bus waits");
+    for i in calls {
+        let before = &code[..i];
+        assert!(before.ends_with("self.settle_bsrr();") || before.ends_with("self.settle_moder();"), "a wait without a read-back and DSB before it: {}", &code[i.saturating_sub(80)..i + 30]);
+    }
+    assert_eq!(code.matches("self.settle_bsrr();").count(), 4);
+    assert_eq!(code.matches("self.settle_moder();").count(), 2);
+    let read = fn_body(&code, "pubfnread(");
+    assert_eq!(read.matches("g.idr()").count() + read.matches("self.set(").count() + read.matches("self.settle_bsrr()").count(), 5, "Bus::read: five GPIOE accesses a byte");
+}
+
 /// Spec b7d6d47: a ring overflow is never the key or unkey sequence's planned discard, so the
 /// sequences leave no mark for the DDC0 ring: 87b176a3's mark (its function, its two main.rs
 /// calls, the board trait's method and the ring's count of waiting losses) is gone and stays gone,

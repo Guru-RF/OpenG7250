@@ -118,6 +118,25 @@ impl<'p> Bus<'p> {
         pac::EXTI.imr(0).modify(|w| w.set_line(DRDY, true));
     }
 
+    /// After a BSRR store that starts a timed phase, before its wait: read ODR back, then a DSB.
+    /// On the M7 a DSB waits for a store to complete as the core sees it, and through the
+    /// bufferable AXI-to-AHB4 bridge that can be the bridge's early acknowledgement, not the write
+    /// at GPIOE (gate's view on the DSB commit). A load from GPIOE returns only after the earlier
+    /// store to it is done there (one AHB4 slave, in order), so with the read-back the wait starts
+    /// after the pin has changed. ODR reads have no side effect. Only longer, never shorter.
+    #[inline(always)]
+    fn settle_bsrr(&self) {
+        let _ = pac::GPIOE.odr().read();
+        cortex_m::asm::dsb();
+    }
+
+    /// After a MODER change, before its wait: read MODER back, then a DSB (as `settle_bsrr`).
+    #[inline(always)]
+    fn settle_moder(&self) {
+        let _ = pac::GPIOE.moder().read();
+        cortex_m::asm::dsb();
+    }
+
     fn set(&self, n: usize, high: bool) {
         pac::GPIOE.bsrr().write(|w| if high { w.set_bs(n, true) } else { w.set_br(n, true) });
     }
@@ -127,12 +146,14 @@ impl<'p> Bus<'p> {
         let g = pac::GPIOE;
         // One word for the eight pins (fpga_gate::bsrr_d0_d7, host-tested on every byte).
         g.bsrr().write(|w| w.0 = bsrr_d0_d7(byte));
+        self.settle_bsrr();
         wait(self.p.waits.turnaround);
         // D0-D7 to outputs: one write for the eight pins (the product's choice); [HIS] HIS 80
         // (his/next d3da8b9e, "Bus cycle", F4-Q1): inputs before the FPGA drives them, back to
         // outputs only after STB is low. Every other pin of GPIOE keeps its mode
         // (fpga_gate::moder_d0_d7_out, host-tested on all 32 bits).
         g.moder().modify(|w| w.0 = moder_d0_d7_out(w.0));
+        self.settle_moder();
         wait(self.p.waits.setup);
     }
 
@@ -142,6 +163,7 @@ impl<'p> Bus<'p> {
         // D0-D7 to inputs: one write for the eight pins (the product's choice); [HIS] HIS 80
         // (d3da8b9e): inputs before the FPGA drives them, back to outputs only after STB is low.
         g.moder().modify(|w| w.0 = moder_d0_d7_in(w.0));
+        self.settle_moder();
         wait(self.p.waits.turnaround);
     }
 
@@ -151,6 +173,7 @@ impl<'p> Bus<'p> {
             self.set(CMD, p.cmd_active_high);
         }
         self.set(STB, p.strobe_active_high);
+        self.settle_bsrr();
         wait(self.p.waits.strobe);
         self.set(STB, !p.strobe_active_high);
         if with_cmd {
@@ -186,9 +209,11 @@ impl<'p> Bus<'p> {
         let w = self.p.waits;
         for b in out.iter_mut() {
             self.set(STB, p.strobe_active_high);
+            self.settle_bsrr();
             wait(w.strobe);
             *b = g.idr().read().0 as u8;
             self.set(STB, !p.strobe_active_high);
+            self.settle_bsrr();
             wait(w.setup);
         }
     }
