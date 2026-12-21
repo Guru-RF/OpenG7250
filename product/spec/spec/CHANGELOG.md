@@ -283,7 +283,8 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0147 (proposed 2026-12-21, not applied): a backstop when the radio stalls while keyed (the
+- 0147 accepted by ON8ST on 2026-12-21 (proposal (b)).
+- 0147 (accepted 2026-12-21): a backstop when the radio stalls while keyed (the
   gate's KH1, to its cleared design): today a stall of the network handling while keyed ends only
   at the processor watchdog, about 2 s; (a) the safety executor, off the network handling, at
   `KEYED_TIMEOUT` + 20 ms after the last High Priority packet acted on takes PB14 low (drive and
@@ -293,8 +294,10 @@ Decisions:
   safety tick; (c) a shorter watchdog while keyed; (d) a known limit; recommended (b), with
   `INTERNAL_ERROR` (class 2) `keyed-stall` raised at the start after the reset, not reason 2;
   rests on an open radio check (RF out at PB14 low; whether an MCU reset alone clears the FPGA's
-  transmit enable); A3.6 "Stall while keyed", pointers in A3.10, B10.5 and the Table A3-2 note;
-  new T-A3 row.
+  transmit enable). Applied: A3.6 "Stall while keyed" (both triggers), one sentence each in A3.10,
+  B10.5 and the Table A3-2 note, A3.5 "Entry", Table B8-3 code 19 (`keyed-stall`); A3.9a item 1c
+  notes that its means (bias at 0, PB14 low as the end of RF) rests on the same radio check, its
+  text otherwise unchanged; new T-A3-82.
 - 0060 and 0134 corrected (2026-12-20) after HIS 80 at his/next 4333c01a (gate review 187): the
   rate index is most likely byte 18 bits 7:6, not byte 23. Table P-1 P-RX-2: the per-rate field
   once named the rate index is frame byte 23 as captured (the same bytes; no set or tool output

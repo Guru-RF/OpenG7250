@@ -1,6 +1,7 @@
 # 0147 — A backstop when the radio stalls while keyed
 
-- Status: proposed 2026-12-21, for ON8ST. From the gate's open item KH1 and its cleared design
+- Status: accepted (ON8ST, 2026-12-21, (b), relayed by the openg7250 session); proposed
+  2026-12-21. From the gate's open item KH1 and its cleared design
   ("option (4)"; cited by its id), relayed by the openg7250 session with fw-m4's question on the
   fault code and unkey reason; draft by this session the same day, rewritten the same day to the
   gate's design (no claim of RF off, no SEND release and no relay move by the backstop).
@@ -18,6 +19,11 @@
   instead of at the processor watchdog's 2 s (yes = (a) or (b))?
 - Rests on an open radio check (see "What this rests on"): the RF out with PB14 low, and whether
   an MCU reset alone clears the FPGA's transmit enable.
+
+Applied (2026-12-21, at acceptance of (b)): A3.6 "Stall while keyed" (both triggers, the three
+steps, what the backstop does not do, the fault at the start), one sentence each in A3.10, B10.5
+and the Table A3-2 note, A3.5 "Entry" and Table B8-3 code 19 (`keyed-stall`), a note in A3.9a item
+1c that its means rests on the same open radio check (its text otherwise unchanged); new T-A3-82.
 
 ## Context
 
@@ -198,7 +204,7 @@ about 30 ms for the limits) does not depend on it.
 
 ## Consequences
 
-- Proposed, not applied; nothing in the spec changes until ON8ST decides. With (a) or (b): fw
+- Accepted (b), applied as above. fw
   builds the backstop and the start's `keyed-stall` judgement, emu the stall fixture, tb the new
   T-A3 row and the model's start judgement; the TX lock audit gains the backstop as an audited path
   (it only takes PB14 low, stops PA DAC writes and resets). The radio check decides how far the
