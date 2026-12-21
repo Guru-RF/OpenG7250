@@ -12,8 +12,8 @@ halves are judged from register answers, so they pass with the keyed halves list
 when the image keys; then they light up. fw's host tests cover the rules of T-A3-69, -72 to -75 and -77 meanwhile.
 
 "No SEND" is judged three ways (testlist-format, hw.observe and key.log): TX_STATE bit 0 clear; the T/R lines at
-their RX levels (PF4 1, PF6, PC7, PH11 0) and the PA DAC bias channels 2, 7 and 8 zero or never written (hw.observe);
-and where key.log is offered, no key-on (chain A bit 7, the emulator's key signal). While TX is locked (record tx
+their RX levels (PF4 1, PF6, PC7, PH11 0) and the bias (hw.observe pa_dac.ch 2, 7 and 8) zero or never written;
+and where key.log is offered, no key-on (key.log's key with on 1). While TX is locked (record tx
 bit 4 = 0) those results are lock evidence only ("no SEND: TX locked"); the register answers (T-A3-74's settings, T-A3-77,
 T-B10-49's reason 9, T-B10-52's reason 14) are the judged part. Each no-SEND half gets its positive control with M4
 (CONTROL): the same sequence with the refused condition removed must key (fw review of 5091f73, aef2105).
@@ -38,7 +38,7 @@ EMU_KEYS = ("needs an image that keys: on the emulator the emu-keys build (Annex
             "a release build keys (M4)")
 LOCKED = "; this image does not key (record tx bit 4 = 0)"  # added where the record was read
 RX_TR = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # the T/R lines at their RX levels (testlist-format, key.log)
-BIAS = (2, 7, 8)  # the PA DAC bias channels (testlist-format, key.log bias_nonzero)
+BIAS = (2, 7, 8)  # the bias entries of hw.observe pa_dac.ch (testlist-format, key.log bias_nonzero)
 EDGE_S = 0.1  # radio s after an edge before "no SEND" is judged
 
 
@@ -255,12 +255,12 @@ def no_send(ctx, h: Host, label: str, log: bool):
         o = ctx.fixture("hw.observe") or {}
         ctx.eq(f"{label}: the T/R lines at their RX levels (hw.observe)", tr_levels(o), RX_TR)
         ch = (o.get("pa_dac") or {}).get("ch") or []
-        bias = [ch[c - 1] if c - 1 < len(ch) else None for c in BIAS]  # ch holds channel c at index c - 1 (v1.3)
-        ctx.check(f"{label}: PA DAC bias channels 2, 7, 8 zero or never written (hw.observe)",
+        bias = [ch[c - 1] if c - 1 < len(ch) else None for c in BIAS]  # pa_dac.ch holds entry c at index c - 1 (v1.3)
+        ctx.check(f"{label}: the bias (hw.observe pa_dac.ch 2, 7, 8) zero or never written",
                   all(not v for v in bias), f"{bias}")
     if log:
         ons = [e for e in read_all(ctx)["key"] if e.get("on")]
-        ctx.eq(f"{label}: key.log: no key-on (chain A bit 7)", len(ons), 0)
+        ctx.eq(f"{label}: key.log: no key-on (key with on 1)", len(ons), 0)
 
 
 TX_TR = {"PF4": 0, "PF6": 1, "PC7": 1, "PH11": 1}  # the T/R lines at their TX levels (HIS 85, Keying: lines, levels; PROBABLE)
@@ -268,7 +268,7 @@ OUT_OF_RANGE_HZ = 12.5e6  # DUC0 outside every transmit range (no amateur band a
 
 
 def sends(ctx, h: Host, label: str) -> bool:
-    """SEND on an image that keys: TX_STATE keyed, the T/R lines at their TX levels and a bias channel above 0
+    """SEND on an image that keys: TX_STATE keyed, the T/R lines at their TX levels and a bias entry above 0
     (hw.observe). The positive control of the no-SEND halves (fw review of 5091f73, aef2105)."""
     ts = read(h, TX_STATE)
     ok = ctx.eq(f"{label}: keyed (TX_STATE bit 0)", None if ts is None else ts & 1, 1)
@@ -276,13 +276,13 @@ def sends(ctx, h: Host, label: str) -> bool:
     ok &= ctx.eq(f"{label}: the T/R lines at their TX levels (hw.observe)", tr_levels(o), TX_TR)
     ch = (o.get("pa_dac") or {}).get("ch") or []
     bias = [ch[c - 1] if c - 1 < len(ch) else None for c in BIAS]
-    return ctx.check(f"{label}: a PA DAC bias channel (2, 7, 8) above 0 (hw.observe)", any(bias), f"{bias}") and ok
+    return ctx.check(f"{label}: a bias entry (hw.observe pa_dac.ch 2, 7, 8) above 0", any(bias), f"{bias}") and ok
 
 
 def positive_control(ctx, label: str) -> bool | None:
     """CONTROL run where the image keys: the same sequence with the refused condition removed (TX_MODE_CLASS 1, DUC0
     at 192 ksps and 24 bits, PA enable, an arm, a new edge 10 ms or more after the confirmation) gives SEND (sends:
-    TX_STATE keyed, the T/R lines at TX_TR, a bias channel above 0). None where TX stays locked (tx_path): CONTROL
+    TX_STATE keyed, the T/R lines at TX_TR, a bias entry above 0). None where TX stays locked (tx_path): CONTROL
     stays a part there; else whether it keyed (its checks recorded)."""
     with Host(ctx.net) as h:
         if not tx_path(ctx, h):  # before the session: on the emulator tb's simulated set written first
@@ -383,7 +383,7 @@ def valid_arm_halves(ctx: Ctx):
 
 def relay_moves(events: list[dict], after: int = 0) -> list[int]:
     """The t_us of every band relay move from after on: the model's "relay" entries or the emulator's raw "relay_word"
-    (chain A bits 0-6, the TX low-pass bank, at each latch that changes them; emu 8 Dec)."""
+    (the TX low-pass bank, at each latch that changes it; emu 8 Dec)."""
     from .t_m3_rfpath import RELAY_MOVES
     return [e["t_us"] for e in events if e.get("kind") in RELAY_MOVES and e.get("t_us", 0) >= after]
 
@@ -399,7 +399,7 @@ def keyed_rows_path(ctx, label: str):
 
 
 def pa10(ctx) -> int | None:
-    """SPI1 chain A's output enable (PA10) now, from hw.observe; 1 is its safe level (high: outputs disabled, Table
+    """The TX low-pass relays' output enable now, hw.observe spi1_a.oe_PA10; 1 is its safe level (high: outputs disabled, Table
     A3-6b). None where hw.observe does not give it."""
     if "hw.observe" not in ctx.endpoint.get("fixtures", []):
         return None
@@ -408,32 +408,32 @@ def pa10(ctx) -> int | None:
 
 
 def unkeyed_follow(ctx, p, t0: int, label: str):
-    """T-A3-70's unkeyed half after DDC0 changes from t0 on (spec 3354b2c4): the RX band-pass segment (chain B)
+    """T-A3-70's unkeyed half after DDC0 changes from t0 on (spec 3354b2c4): the RX band-pass segment
     follows DDC0 only once P-RF-1 maps the receive frequencies: judged where the build holds P-RF-1 and rf.log gives
-    that receive state (the reference model's "relay"), else a part; the chain A low-pass relays do not move while
-    unkeyed where chain A's output enable is held at its safe level: PA10 high (hw.observe) on the emulator."""
+    that receive state (the reference model's "relay"), else a part; the TX low-pass relays do not move while
+    unkeyed where their output enable is held at its safe level: hw.observe spi1_a.oe_PA10 1 on the emulator."""
     from .t_proposed import board_held
     # the receive state in rf.log: the model's "relay" (one RF-path state, the receive one while unkeyed); the
-    # emulator's rf.log has chain A's word only (relay_word), no chain B event
+    # emulator's rf.log has the TX low-pass word only (relay_word), no RX band-pass event
     if board_held(ctx, "P-RF-1") and ctx.kind == "refmodel":
         ctx.check(f"{label}: the receive state (RX band-pass segment) follows DDC0 (P-RF-1 held by the build)",
                   bool([e for e in p.events() if e.get("kind") == "relay" and e.get("t_us", 0) >= t0]),
                   f"{p.events()[-4:]}")
     else:
-        ctx.part(f"{label}: the RX band-pass segment (chain B) following DDC0: waits for P-RF-1 (no receive-frequency "
+        ctx.part(f"{label}: the RX band-pass segment following DDC0: waits for P-RF-1 (no receive-frequency "
                  "mapping in this build or in tb's simulated set, which holds unit values only)")
     oe = pa10(ctx)
     if oe is None:
-        ctx.part(f"{label}: chain A's low-pass relays not moving while unkeyed: hw.observe gives no PA10 here")
+        ctx.part(f"{label}: the TX low-pass relays not moving while unkeyed: hw.observe gives no spi1_a.oe_PA10 here")
     else:
-        ctx.eq(f"{label}: chain A's output enable PA10 held at its safe level (high), so its low-pass relays do not "
+        ctx.eq(f"{label}: the TX low-pass relays' output enable (spi1_a.oe_PA10) held at its safe level (1), so they do not "
                "move while unkeyed (A3.1b; Table A3-6b)", oe, 1)
 
 
 @test("T-A3-70")
 def t_a3_e02(ctx: Ctx):
-    """A3.1b on an image that keys (spec 3354b2c4): unkeyed, the RX band-pass segment (chain B) follows DDC0 once P-RF-1
-    maps the receive frequencies (else a part), and chain A's low-pass relays do not move (PA10 at its safe level);
+    """A3.1b on an image that keys (spec 3354b2c4): unkeyed, the RX band-pass segment follows DDC0 once P-RF-1
+    maps the receive frequencies (else a part), and the TX low-pass relays do not move (spi1_a.oe_PA10 at its safe level);
     with DDC0 at 7.1 MHz, a PTT edge with DUC0 at 14.2 MHz (another tx_band entry) sets the relays first and keys no
     earlier than t_settle after the last move (relays switched and settled before SEND); after the unkey the same
     unkeyed half again."""
@@ -474,7 +474,7 @@ def t_a3_e02(ctx: Ctx):
             h.stop()
 
 
-DRIVE_CH = 1  # the PA drive DAC channel (A3.4; B10.8: the drive by DAC channel 1 is the build's choice, 0086)
+DRIVE_CH = 1  # hw.trace pa_dac's channel field for the drive (A3.4; B10.8: the build's choice, 0086)
 LIMITS_MW = (100_000, 50_000)  # L at the first key, then a lower LIMIT_FWD_POWER at the next (0085)
 LIMIT_FWD_POWER = 0x0231
 
@@ -489,13 +489,13 @@ def capped_drive(limit_mw: int) -> int:
 
 
 def drive_code(drive: int) -> int:
-    """The emu-keys build's law from the drive to DAC channel 1's 10-bit code: drive x 1023 / 255 (fw-m3 through
+    """The emu-keys build's law from the drive to its 10-bit pa_dac code: drive x 1023 / 255 (fw-m3 through
     openg7250, 12 Dec: 170 -> 682). The law is the firmware's (B10.8); A3.4 bounds it: no higher than this."""
     return round(drive * 1023 / 255)
 
 
 def drive_codes(events: list[dict], since_us: int) -> list[int]:
-    """The nonzero codes written to the drive DAC channel since since_us (hw.trace pa_dac events)."""
+    """The nonzero drive codes written since since_us (hw.trace pa_dac events)."""
     return [int(e["value"]) for e in events if e.get("kind") == "pa_dac" and e.get("channel") == DRIVE_CH
             and e.get("t_us", 0) >= since_us and e.get("value")]
 
@@ -524,9 +524,9 @@ def keyed_codes(ctx, h: Host) -> dict:
 
 @test("T-A3-71", whole=True)  # TX locked: the keyed half a part, so a skip; on an image that keys it is judged
 def t_a3_e03(ctx: Ctx):
-    """A3.4: at each key the drive DAC code (hw.trace pa_dac, channel 1) is no higher than the one P-PWR-1 maps the
+    """A3.4: at each key the drive code (hw.trace pa_dac) is no higher than the one P-PWR-1 maps the
     limit in force to; a lower LIMIT_FWD_POWER gives a lower code at the next key (0085). Unkeyed first, A3.6's safe
-    state: the PA DAC bias channels 2, 7 and 8 hold no drive (hw.observe; spec d5e64c7, Annex X3). The keyed half on
+    state: the bias (hw.observe pa_dac.ch 2, 7 and 8) holds no drive (hw.observe; spec d5e64c7, Annex X3). The keyed half on
     an image that keys (the emu-keys build: tx_path writes tb's simulated set): the owner keys SSB with drive 255 (above
     the cap; the drive in force is the least of the host's, the cap and any REDUCE) at L 100 W, then 50 W; with tb's
     150 W P-PWR-1 and the build's law the codes are 682 (drive 170) and 341 (drive 85)."""
@@ -554,7 +554,7 @@ def t_a3_e03(ctx: Ctx):
         if not ctx.eq(f"{label}: keyed (TX_STATE bit 0)", keyed, 1):
             continue
         top[limit] = max(codes) if codes else None
-        ctx.check(f"{label}: the drive DAC code (channel 1) no higher than P-PWR-1's map of L, {cap} (drive "
+        ctx.check(f"{label}: the drive code (hw.trace pa_dac) no higher than P-PWR-1's map of L, {cap} (drive "
                   f"{capped_drive(limit)})", bool(codes) and max(codes) <= cap, f"codes written {codes[:8]}")
         if codes and max(codes) != cap:
             ctx.notes.append(f"{label}: the highest code {max(codes)}, below {cap} (A3.4 bounds it from above only)")
@@ -573,7 +573,7 @@ NORMAL_SENSORS = dict(pa_temp_mc=25_000, fwd_power_mw=0, rev_power_mw=0)
 
 
 def code_at(events: list[dict], t_us: int) -> int | None:
-    """The drive DAC code (channel 1) in force at t_us: the last written at or before it (hw.trace)."""
+    """The drive code (hw.trace pa_dac) in force at t_us: the last written at or before it (hw.trace)."""
     w = [(e["t_us"], int(e["value"])) for e in events if e.get("kind") == "pa_dac" and e.get("channel") == DRIVE_CH
          and e.get("t_us", 0) <= t_us]
     return max(w)[1] if w else None
@@ -682,10 +682,10 @@ TX_REDUCE_BIT = 2  # TX_STATE bit 2: REDUCE in force (Table A3-2)
 
 
 def reduce_and_unkey_us(events: list[dict], since_us: int, guard_us: int = 0) -> tuple[int | None, int | None]:
-    """From hw.trace since a key: the REDUCE's start, the first drive DAC code (channel 1) written above 0 but below
-    the key's first code, and the UNKEY: the first time after it with the bias channels 2, 7, 8 all at 0, less
+    """From hw.trace since a key: the REDUCE's start, the first drive code (hw.trace pa_dac) written above 0 but below
+    the key's first code, and the UNKEY: the first time after it with the bias (pa_dac.ch 2, 7, 8) all at 0, less
     guard_us. The bias reaches 0 at RF gone, after the unkey's RF off (A3.9a item 1's order: RF off, RF gone, SEND
-    released, then T/R, the bias and chain A), and on a guard-time build RF gone is t_rf_off after the unkey (fw-m3,
+    released, then T/R, the bias and the TX low-pass relays), and on a guard-time build RF gone is t_rf_off after the unkey (fw-m3,
     13 Dec, ek23: the UNKEY 200 ms after the REDUCE, the bias at 0 at 232.1 ms, t_rf_off 30 ms): guard_us is t_rf_off
     there, else 0."""
     from .trace import bias_zero_at
@@ -721,7 +721,7 @@ def judge_unkey_73(ctx, t_r: int, t_u: int | None, guard: int, log: dict | None,
                    if e.get("kind") == "pa_dac" and e.get("channel") == DRIVE_CH and e.get("t_us", 0) >= t_r
                    and not e.get("value")), None)
         ctx.notes.append(f"T-A3-73: key.log rf off at {rf} us, {d / 1000:.1f} ms after the REDUCE started ({t_r} us), "
-                         f"with the key still on (key off at {key_off} us); hw.trace drive 0 at "
+                         f"with the key still on (key off at {key_off} us); the drive went to 0 at "
                          f"{d0} us{'' if d0 is None else f', {(d0 - t_r) / 1000:.1f} ms after the REDUCE'}: the REDUCE's "
                          "drive 0, before the UNKEY")
         ctx.part("above L: UNKEY's RF off and SEND after it: RF was off by the REDUCE's drive 0 before the UNKEY "
@@ -904,7 +904,7 @@ def t_a3_e05(ctx: Ctx):
         guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
         events = load(ctx.trace_file)
         t_r, t_u = reduce_and_unkey_us(events, t0, guard)
-        ctx.check("above L: REDUCE, the drive DAC code lowered while keyed (hw.trace channel 1)", t_r is not None,
+        ctx.check("above L: REDUCE, the drive code lowered while keyed (hw.trace pa_dac)", t_r is not None,
                   "no lower drive code after the key's first")
         log = None
         if keylog:

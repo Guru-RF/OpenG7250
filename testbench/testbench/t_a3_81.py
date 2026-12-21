@@ -38,7 +38,7 @@ REASON_TIMEOUT, REASON_LIMIT = 2, 4  # TX_STATE [23:16]
 FWD_MW = 10_000  # above P_min (1 W, tb's simulated P-PWR-2), inside L
 REV_OVER_S2_MW = 3_600  # SWR 4.0 at 10 W forward: above S2 (3.0)
 REV_S1_S2_MW = 1_837  # SWR 2.5: above S1 (2.0), below S2 (3.0) (t_emu_a3.SWR_25)
-CHAIN_A_SEND = 0x80  # chain A bit 7: SEND (trace.SEND_BIT)
+CHAIN_A_SEND = 0x80  # hw.trace's SEND (trace.SEND_BIT)
 TRIP_GAP_US = 5_200_000  # (b): a key at least this long after the previous trip, so no 3 SWR UNKEY trips fall within
 # 10 s (Table A3-2: 3 within 10 s enter FAULT SWR_REPEATED, A3.5)
 CLEAR_AFTER_MS = 10_500  # FAULT_CLEAR: 10 s since the latest fault entry (B8 FAULT_CLEAR, A3.5)
@@ -54,7 +54,7 @@ def wait_ms(ctx, ms: float):
 
 
 def send_released_at(events: list[dict], since_us: int) -> int | None:
-    """The first chain A frame with SEND (bit 7) clear from since_us on (hw.trace)."""
+    """The first hw.trace frame with SEND clear from since_us on."""
     from .trace import chain_a_frames
     return next((t for t, b in chain_a_frames(events, since_us) if not b & CHAIN_A_SEND), None)
 
@@ -67,7 +67,7 @@ def last_hp_before(netlog: list[dict], port: int, t_us: int) -> int | None:
 
 
 def code_at_or_below_after(events: list[dict], cap: int, since_us: int) -> int | None:
-    """The first time from since_us on at which the drive DAC code (channel 1) written is above 0 and at most cap."""
+    """The first time from since_us on at which the drive code written (hw.trace pa_dac) is above 0 and at most cap."""
     from .t_emu_a3 import DRIVE_CH
     return next((e["t_us"] for e in sorted(events, key=lambda e: e.get("t_us", 0))
                  if e.get("kind") == "pa_dac" and e.get("channel") == DRIVE_CH and e.get("t_us", 0) >= since_us
@@ -122,8 +122,7 @@ def keep_log(log: dict) -> dict:
 
 def keylog_timing(log: dict, stop_us: int) -> tuple[int | None, int | None]:
     """From one trial's key.log: the last High Priority packet received on 1027 at or before stop_us (hp, its time
-    entering the CH394 socket buffer) and the first key-off after it (key on 0: chain A bit 7 cleared or its enable
-    off, the PA unkeyed), both on the radio's clock."""
+    entering the CH394 socket buffer) and the first key-off after it (key.log's key with on 0), both on the radio's clock."""
     hps = [e["t_us"] for e in log.get("hp", []) if e.get("t_us") is not None and e["t_us"] <= stop_us]
     last = max(hps) if hps else None
     if last is None:
@@ -183,8 +182,8 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
 def timing_info(ctx, events, trials: list[dict], tag: str) -> None:
     """Information (not judged): where the (a) timing came from and what was missing (emu run on e69e873d, 20 Dec:
     none of 100 measured): trials without a last High Priority packet, without a release after it, entries dropped;
-    and what the trace holds (chain A frames decoded, the SPI1 bytes by event kind, the chain A latch line's events
-    and rising edges). emu run a381f: 0 frames, no "spi" event, the bytes all "spi_byte" (now read too)."""
+    and what the trace holds (SEND frames decoded, the bytes by event kind, the latch line's events and rising
+    edges). emu run a381f: 0 frames, no "spi" event, the bytes all "spi_byte" (now read too)."""
     from .trace import CHAIN_A_LATCH, chain_a_frames, latch_edges, spi1_bytes_of
     no_last = sum(1 for tr in trials if tr.get("ts") is not None and tr.get("last_hp_us") is None)
     no_off = sum(1 for tr in trials if tr.get("last_hp_us") is not None and tr.get("off_us", 0) is None)
@@ -193,9 +192,9 @@ def timing_info(ctx, events, trials: list[dict], tag: str) -> None:
     latch = sum(1 for e in events if e.get("kind") == "gpio" and e.get("pin") == CHAIN_A_LATCH)
     ctx.check(f"information (not judged): the (a) timing's sources {tag}", True,
               f"{no_last} trials with no last High Priority packet, {no_off} with no key-off after it in key.log, "
-              f"{dropped} key.log entries dropped; trace: {len(events)} events, {len(chain_a_frames(events))} chain A "
-              f"frames, SPI1 bytes {by_kind['spi']} in spi and {by_kind['spi_byte']} in spi_byte events, {latch} "
-              f"chain A latch events ({len(latch_edges(events, CHAIN_A_LATCH))} rising edges)")
+              f"{dropped} key.log entries dropped; trace: {len(events)} events, {len(chain_a_frames(events))} SEND "
+              f"frames, bytes {by_kind['spi']} in spi and {by_kind['spi_byte']} in spi_byte events, {latch} "
+              f"latch events ({len(latch_edges(events, CHAIN_A_LATCH))} rising edges)")
 
 
 def judge_unkey(ctx, events, trials: list[dict], rf_off_us: int) -> None:

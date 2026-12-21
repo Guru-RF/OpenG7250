@@ -232,7 +232,7 @@ class T_A3_73_Coupler(unittest.TestCase):
         n = next(n for n in ctx.notes if "before the UNKEY" in n)
         self.assertIn("rf off at 1140000 us, 40.0 ms after the REDUCE started (1100000 us)", n)
         self.assertIn("key off at 1330000 us", n)
-        self.assertIn("drive 0 at 1332100 us", n)
+        self.assertIn("the drive went to 0 at 1332100 us", n)
 
     def test_without_the_rf_list_a_part_and_the_bias_information(self):
         lg = self.log()
