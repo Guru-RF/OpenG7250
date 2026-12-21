@@ -116,6 +116,8 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
             }
             // SAFETY: the DRDY service's only caller is EXTI15_10, which does not nest with itself.
             unsafe { serve_drdy(&bus, n) };
+            // drdy_serves_ps on the load line (keyed 48's M3).
+            crate::wakes::drdy_served();
         }
     }
 }

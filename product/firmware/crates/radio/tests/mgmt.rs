@@ -1743,13 +1743,14 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.pass_per_s[9] = 1_155_200;
     s.stats.pass_per_s[10] = 140_000;
     s.stats.pass_per_s[11] = 950_000;
+    s.stats.pass_per_s[12] = 48_000;
     let line = format!("{}", LoadReport(&s.stats));
     assert!(line.starts_with("load "), "{line}");
     for n in STEP_NAMES.iter().chain(LOAD_NAMES.iter()).chain(PASS_NAMES.iter()) {
         let n = String::from_utf8_lossy(n);
         assert_eq!(line.matches(&format!(" {n}=")).count(), 1, "{n} once in: {line}");
     }
-    for (n, v) in [("step_tick_us", 123u64), ("wake_txpath_ps", 7), ("busy_main_us_ps", 456), ("ddc0_slots_ps", 789), ("wake_exti_ps", 3200), ("busy_exti_us_ps", 260_000), ("duc_lock_us_ps", 24_000), ("duc_lock_max_us", 31), ("spi_bytes_ps", 1_155_200), ("status_keyed_us_ps", 140_000), ("pass_us_ps", 950_000)] {
+    for (n, v) in [("step_tick_us", 123u64), ("wake_txpath_ps", 7), ("busy_main_us_ps", 456), ("ddc0_slots_ps", 789), ("wake_exti_ps", 3200), ("busy_exti_us_ps", 260_000), ("duc_lock_us_ps", 24_000), ("duc_lock_max_us", 31), ("spi_bytes_ps", 1_155_200), ("status_keyed_us_ps", 140_000), ("pass_us_ps", 950_000), ("drdy_serves_ps", 48_000)] {
         assert!(line.contains(&format!(" {n}={v}")), "{n}={v} in: {line}");
     }
     // At its longest (every value u64::MAX) it fits the console's 2048-byte ring with room.
@@ -1770,10 +1771,11 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     // chip_long_polls, keyed 48's P3, to about 1522: the bound raised to 1600 (gate's O1 on
     // f7a89436's set: the next load-line field raises it and says so), still well inside the ring;
     // spi_bytes_ps, status_keyed_us_ps and pass_us_ps, keyed 48's P4-b, to about 1628: the bound
-    // raised to 1700, as gate's O1 asks, under 2048 still).
+    // raised to 1700, as gate's O1 asks, under 2048 still; drdy_serves_ps, keyed 48's M3, to
+    // about 1664: the bound raised to 1750).
     let line = format!("net: {}", LoadReport(&s.stats));
-    assert!(line.len() < 1700, "{}", line.len());
-    assert!(line.len() > 1600, "the bound follows the line: {}", line.len());
+    assert!(line.len() < 1750, "{}", line.len());
+    assert!(line.len() > 1650, "the bound follows the line: {}", line.len());
     assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615 chip_long_polls=18446744073709551615"));
     assert!(line.contains(" step_slot_us=18446744073709551615 step_catchup_us=18446744073709551615 "));
 }

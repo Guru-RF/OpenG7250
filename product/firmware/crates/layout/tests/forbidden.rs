@@ -3354,10 +3354,22 @@ fn line_10_is_masked_only_by_rx_start_and_stop_and_no_exti_handler_masks_a_line_
     assert!(!rx.contains("imr("), "rx.rs writes no IMR1 itself");
     assert!(rx.contains(".drdy_irq(true)") && rx.contains(".drdy_irq(false)"), "rx::start and rx::stop");
     let drdy = fn_body(&rx, "unsafefnon_interrupt(){");
-    assert!(drdy.contains("for_in0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{let(serve,clear)=g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(),n!=0);ifclear{bus.drdy_clear_pending();}if!serve{break;}unsafe{serve_drdy(&bus,n)};}"), "at most DRDY_SERVES_PER_ENTRY services an entry");
+    assert!(drdy.contains("for_in0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{let(serve,clear)=g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(),n!=0);ifclear{bus.drdy_clear_pending();}if!serve{break;}unsafe{serve_drdy(&bus,n)};crate::wakes::drdy_served();}"), "at most DRDY_SERVES_PER_ENTRY services an entry, each counted (M3)");
     let net = board_code("app/src/net.rs");
     let int = &net[net.find("implembassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>forCh394IntHandler{").expect("the INT# handler")..];
     let int = fn_body(int, "unsafefnon_interrupt(){");
     assert_eq!(int, "{ifg7250_safety::fpga_gate::ch394_int_pending(embassy_stm32::pac::EXTI.pr(0).read().0){embassy_stm32::pac::EXTI.pr(0).write(|w|w.0=g7250_safety::fpga_gate::ch394_int_clear_word());INT_WAKER.wake();}}", "line 13's bit alone, no mask");
     assert!(fn_body(&net, "asyncfnwait_for_low(&mutself){").starts_with("{core::future::poll_fn(|cx|{INT_WAKER.register(cx.waker());ifself.pin.is_low()"), "the waker before the level");
+}
+
+/// Keyed 48's M3: every DRDY service counts in drdy_serves_ps, once, right after it, inlined (the
+/// DRDY service makes no calls out of it).
+#[test]
+fn every_drdy_service_counts_in_drdy_serves_ps_m3() {
+    let rx = board_code("app/src/rx.rs");
+    assert_eq!(rx.matches("serve_drdy(&bus,n)").count(), 1, "one service site");
+    assert_eq!(rx.matches("crate::wakes::drdy_served();").count(), 1);
+    assert!(rx.contains("unsafe{serve_drdy(&bus,n)};crate::wakes::drdy_served();"));
+    let wakes = board_code("app/src/wakes.rs");
+    assert!(wakes.contains("#[inline(always)]pubfndrdy_served(){NET[Net::DrdyServesasusize].fetch_add(1,Relaxed);}"));
 }

@@ -100,12 +100,23 @@ pub enum Net {
     /// The passes' own time, as each pass ends (net.rs pass_end; P4-b): passes that leave by
     /// continue before their end are not in it, as in the long-pass line (fw-m2's I2).
     PassUs = 11,
+    /// DRDY services by rx.rs DrdyHandler, up to two an EXTI15_10 entry (keyed 48's M3;
+    /// [`drdy_served`]).
+    DrdyServes = 12,
 }
 pub const NETS: usize = g7250_radio::mgmt::PASSES;
-const _: () = assert!(Net::PassUs as usize + 1 == NETS);
+const _: () = assert!(Net::DrdyServes as usize + 1 == NETS);
 
 static NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
 static LAST_NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
+
+/// One DRDY service (rx.rs DrdyHandler, in EXTI15_10; keyed 48's M3). Inlined: the DRDY
+/// service makes no calls out of it. Its only writer is that handler, which does not nest with
+/// itself; roll's swap in the main task is atomic.
+#[inline(always)]
+pub fn drdy_served() {
+    NET[Net::DrdyServes as usize].fetch_add(1, Relaxed);
+}
 
 /// `n` more of the net loop's count `c` in this second.
 pub fn count(c: Net, n: u64) {
