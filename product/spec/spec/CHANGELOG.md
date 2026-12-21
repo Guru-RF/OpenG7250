@@ -283,14 +283,18 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0147 (proposed 2026-12-21, not applied): RF off when the radio stalls while keyed (the gate's
-  KH1): today a stall of the network handling while keyed ends only at the processor watchdog,
-  about 2 s; (a) an independent backstop takes RF off (bias and PB14, as 0131) by `KEYED_TIMEOUT`
-  + 20 ms after the last High Priority packet acted on; (b) as (a) and also 20 ms after the last
-  safety tick; (c) a watchdog shorter than `KEYED_TIMEOUT` while keyed; (d) a known limit;
-  recommended (b), with `INTERNAL_ERROR` logged `keyed-stall` (unkey reason 5, drop reason 6), not
-  reason 2; A3.6 "Stall while keyed", pointers in A3.10, B10.5 and the Table A3-2 note; new T-A3
-  row.
+- 0147 (proposed 2026-12-21, not applied): a backstop when the radio stalls while keyed (the
+  gate's KH1, to its cleared design): today a stall of the network handling while keyed ends only
+  at the processor watchdog, about 2 s; (a) the safety executor, off the network handling, at
+  `KEYED_TIMEOUT` + 20 ms after the last High Priority packet acted on takes PB14 low (drive and
+  bias at VrefL, never called RF off), latches a stop of every PA DAC write until the ordered safe
+  state, logs `restart: stop keyed-stall` and resets on A3.6's unexpected-stop path within 10 ms;
+  no FPGA write, no SEND release, no relay move; (b) as (a) and also 20 ms after the last limits'
+  safety tick; (c) a shorter watchdog while keyed; (d) a known limit; recommended (b), with
+  `INTERNAL_ERROR` (class 2) `keyed-stall` raised at the start after the reset, not reason 2;
+  rests on an open radio check (RF out at PB14 low; whether an MCU reset alone clears the FPGA's
+  transmit enable); A3.6 "Stall while keyed", pointers in A3.10, B10.5 and the Table A3-2 note;
+  new T-A3 row.
 - 0060 and 0134 corrected (2026-12-20) after HIS 80 at his/next 4333c01a (gate review 187): the
   rate index is most likely byte 18 bits 7:6, not byte 23. Table P-1 P-RX-2: the per-rate field
   once named the rate index is frame byte 23 as captured (the same bytes; no set or tool output
