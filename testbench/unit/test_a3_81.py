@@ -542,6 +542,28 @@ class RfList(unittest.TestCase):
         r = A.keylog_read(c)
         self.assertEqual((r["rf"], r["has_rf"]), ([], False))
 
+    def test_empty_rf_while_keyed_falls_back_and_notes_once(self):
+        """emu's b33k94 (21 Dec): count_rf 0 with key.log's key on, the drive in force 0 (fw-m4)."""
+        c = ctx()
+        c.fixture = lambda op, **a: dict(key=[dict(t_us=1, on=1), dict(t_us=9, on=0)], hp=[], rf=[], count_key=2,
+                                         count_hp=0, count_rf=0)
+        for _ in range(3):
+            self.assertFalse(A.keylog_read(c)["has_rf"])
+        self.assertEqual(c.notes.count(A.RF_EMPTY_NOTE), 1)
+
+    def test_empty_rf_never_keyed_is_still_the_list(self):
+        c = ctx()
+        c.fixture = lambda op, **a: dict(key=[], hp=[], rf=[], count_key=0, count_hp=0, count_rf=0)
+        self.assertTrue(A.keylog_read(c)["has_rf"])
+        self.assertEqual(c.notes, [])
+
+    def test_empty_rf_judged_as_a_part_not_a_fail(self):
+        c = ctx()
+        c.fixture = lambda op, **a: dict(key=[dict(t_us=1, on=1)], hp=[], rf=[], count_key=1, count_hp=0, count_rf=0)
+        log = A.keylog_read(c)
+        A.judge_unkey(c, [], [dict(inj_us=1000, ts=0, has_rf=log["has_rf"])], 30_000)
+        self.assertTrue(any("need key.log's rf list" in p for p in c.parts), c.parts)
+
     def test_rf_off_after_the_key_in_force(self):
         log = dict(rf=[dict(t_us=100, on=1), dict(t_us=200, on=0), dict(t_us=1000, on=1), dict(t_us=1995, on=0)])
         self.assertEqual(A.rf_off_after_key(log, 2000), 1995)  # just before the injection's time

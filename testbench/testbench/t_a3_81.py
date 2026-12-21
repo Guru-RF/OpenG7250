@@ -80,10 +80,16 @@ def latest(ds: list) -> str:
             if v else f"none of {len(ds)} measured")
 
 
+RF_EMPTY_NOTE = ("key.log's rf list is empty though key.log's key went on (count_rf 0: no RF on, the drive in force "
+                 "0): the bench reads no RF off from it, so the RF-off timings fall back as without the list")
+
+
 def keylog_read(ctx) -> dict:
     """key.log (v1.5) read page by page: {key, hp, rf, dropped, has_rf}. rf (f4b990b6, emu 20 Dec): {t_us, on} at the
     image's RF-off and RF-on moments, paged by from_rf and count_rf; asked for only once a page has carried it, so an
-    endpoint without it gets the v1.5 call. has_rf: the endpoint gave the list (empty or not)."""
+    endpoint without it gets the v1.5 call. has_rf: the endpoint gave the list and it can be read: a list left empty
+    while key.log's key went on (count_rf 0: the drive in force was 0, emu-keys with byte 345 at 0; fw-m4, 21 Dec)
+    holds no RF off to read, so the rows fall back as without the list, and the test notes it once."""
     key, hp, rf, dropped, has_rf = [], [], [], 0, False
     for _ in range(1000):
         args = dict(action="read", from_key=len(key), from_hp=len(hp))
@@ -98,6 +104,10 @@ def keylog_read(ctx) -> dict:
         dropped = r.get("dropped", 0) or dropped
         if len(key) >= r.get("count_key", 0) and len(hp) >= r.get("count_hp", 0) and len(rf) >= r.get("count_rf", 0):
             break
+    if has_rf and not rf and any(e.get("on") == 1 for e in key):
+        has_rf = False
+        if RF_EMPTY_NOTE not in ctx.notes:
+            ctx.notes.append(RF_EMPTY_NOTE)
     return dict(key=key, hp=hp, rf=rf, dropped=dropped, has_rf=has_rf)
 
 
