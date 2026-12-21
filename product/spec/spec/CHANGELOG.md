@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.4d and T-A3-51 (what the text meant): the CW hang delay runs from the end of the last
+  element's mark (its key-off, B10.5a item 6), the space after it included, not from the keyer
+  going idle; the transmission ends no earlier than the hang delay in force after that and no later
+  than 10 ms after it (0020 §16's tolerance); T-A3-51 judges 2000 to 2010 ms after the last mark
+  with packets continuing (an end 2061 ms after the mark was seen on an emulator image) (openg7250,
+  tb) (2026-12-21).
 - T-B5-23 (what the text meant): "while a renewal borrows the management socket" means that in
   (a) and (b) alike at least one of the case's packets arrives while a borrow holds the radio's
   DHCPREQUEST, until the socket is back on port 7251; a run where none does is a part. A borrow
