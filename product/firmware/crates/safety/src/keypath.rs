@@ -1334,12 +1334,15 @@ impl KeyPath {
         } else if now.saturating_sub(self.keyed_at) > max_tx_ms as u64 {
             self.unkey_limit(LIMIT_TX_TIME_ID, tx, rf);
         } else if s == Source::Cwx
-            && self.cw.idle()
+            && !self.cw.element_due(self.duc.mode_b)
             && !self.req.dot
             && !self.req.dash
-            && self.cw.last_end().is_none_or(|e| now >= e + self.duc.hang_ms as u64)
+            && self.cw.last_mark_end_us().is_none_or(|e| now.saturating_mul(1000) >= e.saturating_add(self.duc.hang_ms as u64 * 1000))
         {
-            // End of the hang delay after the last element: the CW transmission ends (A3.4d).
+            // End of the hang delay, counted from the last mark's end (its key-off), the space
+            // after it included (B10.5b; spec's reading of 21 Dec, emu's T-A3-51: counted from
+            // the space's end it ended one space late): the CW transmission ends (A3.4d). A paddle
+            // held, a mark on, or a mode B memory keeps it.
             self.unkey(UnkeyReason::Released, tx, rf);
         } else {
             return false;
@@ -2117,25 +2120,71 @@ mod tests {
         assert!(k.cwx_blocked, "given up: blocked until release");
     }
 
+    /// The tick at which the dot's mark ended (its key-off), ms, stepping 1 ms from `t`.
+    fn to_mark_end(k: &mut KeyPath, tx: &mut TxCore, rf: &mut Rf, mut t: u64) -> (u64, u64) {
+        while k.cw.last_mark_end_us().is_none() {
+            t += 1;
+            k.tick(t, 500, 300_000, tx, rf);
+            assert!(t < 1000, "the mark ends");
+        }
+        (t, k.cw.last_mark_end_us().unwrap())
+    }
+
     #[test]
     fn the_hang_delay_ends_the_cw_transmission_exactly_at_its_end_b10_5b() {
-        // B10.5b: keyed until the last element's end plus the hang delay, unkeyed at that ms.
+        // B10.5b: keyed until the last mark's end plus the hang delay, unkeyed at that ms; the
+        // space after the mark is inside the hang delay (spec, 21 Dec).
         let (mut tx, mut k, mut rf) = path();
         k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
         k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
         k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
-        let mut t = 10;
-        while !(k.cw.idle() && k.cw.last_end().is_some()) {
-            t += 1;
-            k.tick(t, 500, 300_000, &mut tx, &mut rf);
-            assert!(t < 1000, "the element ends");
-        }
-        let e = k.cw.last_end().unwrap();
+        let (_, e_us) = to_mark_end(&mut k, &mut tx, &mut rf, 10);
+        let e = e_us.div_ceil(1000);
         k.tick(e + 199, 500, 300_000, &mut tx, &mut rf);
         assert_eq!(k.keyed(), Some(Source::Cwx), "one ms before the hang delay's end: keyed");
         k.on_high_priority(cwx(false, false), e + 199, &mut tx, &ctx(), &mut rf);
         assert!(k.tick(e + 200, 500, 300_000, &mut tx, &mut rf), "at its end: unkeyed");
         assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
+    }
+
+    /// Spec's reading of 21 Dec (emu's T-A3-51: 2061 ms, the hang counted from the space's end):
+    /// the hang delay runs from the mark's key-off, so at 20 wpm (T 60 ms: dot 60, space 60) it
+    /// ends a whole space before the old count; a hang shorter than the space ends the
+    /// transmission in the space; a paddle pressed in the space keeps it.
+    #[test]
+    fn the_hang_delay_counts_from_the_mark_s_end_with_its_space_inside_it_t_a3_51() {
+        for hang in [0u16, 30, 200, 2000] {
+            let (mut tx, mut k, mut rf) = path();
+            k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, hang));
+            k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+            k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+            // The dot's mark from the key at 0: 60 ms at 20 wpm, weight 50 (B10.5a items 1-3).
+            // The unkey resets the keyer, so with hang 0 its mark end is not seen after the tick.
+            let mut t = 10;
+            while k.keyed().is_some() {
+                t += 1;
+                k.on_high_priority(cwx(false, false), t, &mut tx, &ctx(), &mut rf);
+                k.tick(t, 500, 300_000, &mut tx, &mut rf);
+                if let Some(e) = k.cw.last_mark_end_us() {
+                    assert_eq!(e, 60_000, "the dot's key-off");
+                }
+                assert!(t < 5000);
+            }
+            assert_eq!(t, 60 + hang as u64, "hang {hang}: unkeyed at the mark's end plus the hang, the 60 ms space inside it");
+            assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
+        }
+        // A dot pressed again in the space (hang 30 ms, shorter than the 60 ms space) keeps the
+        // transmission: the next element follows.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 30));
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+        let (t, _) = to_mark_end(&mut k, &mut tx, &mut rf, 10);
+        k.on_high_priority(cwx(true, false), t + 5, &mut tx, &ctx(), &mut rf);
+        for u in t + 5..t + 80 {
+            k.tick(u, 500, 300_000, &mut tx, &mut rf);
+            assert_eq!(k.keyed(), Some(Source::Cwx), "held in the space: keyed at {u}");
+        }
     }
 
     #[test]

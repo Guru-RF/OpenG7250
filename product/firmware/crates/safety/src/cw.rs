@@ -221,6 +221,22 @@ impl CwKeyer {
         self.last_end.map(|us| us.div_ceil(1000))
     }
 
+    /// End of the last mark, its key-off, us: the hang delay runs from here, the space after it
+    /// included (B10.5b; spec's reading of 21 Dec).
+    pub fn last_mark_end_us(&self) -> Option<u64> {
+        self.last_mark_end
+    }
+
+    /// A mark is on, or (mode B) the space after one holds a memory that starts the next element
+    /// at its end: the transmission's hang delay cannot end now.
+    pub fn element_due(&self, mode_b: bool) -> bool {
+        match self.phase {
+            Phase::On(..) => true,
+            Phase::Space(..) => mode_b && self.mem,
+            Phase::Idle => false,
+        }
+    }
+
     /// The keyer stops (end of the transmission, a refused element, B10.5a, B10.5b).
     pub fn stop(&mut self) {
         *self = CwKeyer::default();
