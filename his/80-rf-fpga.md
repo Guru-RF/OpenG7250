@@ -115,7 +115,13 @@ given here (stock timing).
   counts DRDY edges in software (EXTI10), and edges while interrupts are masked
   (as over a flash erase) are not all counted: the EXTI pending register has one
   bit per line, set at the edge and cleared by writing 1, not a count (RM0468
-  §20.6.20, EXTI_CPUPR1, p765; VERIFIED). Radio check: `90-needs-hardware.md` (F4-Q7).
+  §20.6.20, EXTI_CPUPR1, p765; VERIFIED). An edge while EXTI10 is masked in
+  EXTI_CPUIMR1 (MR10 = 0: masked, 1: unmasked; RM0468 §20.6.18, p764) sets no
+  pending bit, so unmasking the line later gives no interrupt for that edge: the
+  pending bit latches only while the line is unmasked (RM0468 §20.5, Table 144
+  and the text after it, p751; VERIFIED). This differs from masking in the core
+  (PRIMASK), under which the pending bit still latches, once. Radio check:
+  `90-needs-hardware.md` (F4-Q7).
 
 ## Timing / data
 - **NCO:** 32-bit phase words, f × 2³² / f_clk (formula VERIFIED), with
