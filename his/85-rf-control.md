@@ -219,6 +219,14 @@ above).
   bias current is PROBABLE (the factory firmware writes them 0 outside
   transmit), not measured (`90-needs-hardware.md`, the SPI2 DAC row). The MUST
   above (bias 0 whenever not transmitting) stands.
+- **RESET and RF out (KH1):** PB14 low puts the drive (channel 1) at VrefL
+  together with the bias channels (above; VERIFIED). Whether that alone leaves
+  no RF at the PA output while the FPGA's transmit enable stays set and the
+  transmit stream is fed is **not known**. No source covers what AO1 controls
+  in the drive stage or its polarity, the board's VrefL, or what the stages
+  pass of a full-level exciter signal with the bias channels at VrefL. PB14 low
+  is a step that puts the bias and the drive at VrefL, not shown to be an
+  RF-off step (`90-needs-hardware.md`).
 - **For the product** (safety): drive PB14 low as the first RF-section step and
   hold it as "Safe state at reset" says. The window from power-on until then
   is a known exposure: the bias outputs (channels 2, 7, 8) are unknown. A board
