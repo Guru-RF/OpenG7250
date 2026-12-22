@@ -106,6 +106,23 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         };
         let bus = crate::fpga::Bus::attach(&permit);
         let n = PER_DRDY.load(Ordering::Relaxed) as usize;
+        // DL1 (spec ba97dbad, A3.10): at most DRDY_BUDGET_US of service in each 1 ms slice of the
+        // backstop's counter, timed on TIM6's counter (not embassy's clock, which a DRDY storm
+        // holds off). Past it the edge is shed: line 10's pending bit cleared without a serve,
+        // counted (drdy_shed_ps); the stream's grid (WATCH) counts the missed block as a loss of
+        // B11.7 at the next edge served (byte 30 bit [0]). Thread mode and the safety executor
+        // then always keep the rest of every millisecond.
+        let t0 = crate::backstop::tim6_us();
+        let (serve_ok, slice, busy) = g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed));
+        DL1_SLICE.store(slice, Ordering::Relaxed);
+        if !serve_ok {
+            DL1_BUSY_US.store(busy, Ordering::Relaxed);
+            if bus.drdy_pending() {
+                bus.drdy_clear_pending();
+                crate::wakes::drdy_shed();
+            }
+            return;
+        }
         for _ in 0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY {
             let (serve, clear) = g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(), n != 0);
             if clear {
@@ -119,8 +136,14 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
             // drdy_serves_ps on the load line (keyed 48's M3).
             crate::wakes::drdy_served();
         }
+        DL1_BUSY_US.store(busy.wrapping_add(g7250_safety::fpga_gate::drdy_spent_us(t0, crate::backstop::tim6_us())), Ordering::Relaxed);
     }
 }
+
+/// DL1: the slice the DRDY service's time is kept for (the backstop's counter), and that time, us.
+/// Written only by DrdyHandler, which does not nest with itself.
+static DL1_SLICE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static DL1_BUSY_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// One DRDY service: `n` samples read and pushed, or the loss counted.
 ///

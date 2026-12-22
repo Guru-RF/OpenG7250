@@ -237,7 +237,7 @@ pub const LOADS: usize = 6;
 /// M3: against wake_exti_ps, the entries, and the DRDY rate, the edges), then the window, us, the
 /// counts cover (the main task's roll is late by up to a long net pass; gate on emu's T-B10-58
 /// run on 943d0290). Not in `GET_STATS`: the reply has no room ([`STATS_ROOM_FREE`]).
-pub const PASSES: usize = 14;
+pub const PASSES: usize = 15;
 pub const PASS_NAMES: [&[u8]; PASSES] = [
     b"passes_ps",
     b"checks_ps",
@@ -253,6 +253,7 @@ pub const PASS_NAMES: [&[u8]; PASSES] = [
     b"pass_us_ps",
     b"drdy_serves_ps",
     b"window_us",
+    b"drdy_shed_ps",
 ];
 
 /// The console's load line: every step maximum ([`STEP_NAMES`]), every per-second load

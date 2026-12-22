@@ -106,6 +106,31 @@ pub const fn drdy_first(pending: bool, reader_on: bool) -> (bool, bool) {
 /// that came during its service. A further one stays pending, and the vector is entered again.
 pub const DRDY_SERVES_PER_ENTRY: u32 = 2;
 
+/// DL1 (spec ba97dbad, A3.10: a fixed budget of DRDY work per millisecond; shed edges are
+/// unintended losses of B11.7): the DRDY service's time in one 1 ms slice, us, at most. Past it
+/// the slice's further edges are shed (their pending bit cleared without a serve), so thread mode
+/// and the safety executor always have the rest of every millisecond, whatever the edges do. In
+/// normal streaming the service takes about 10 % at 48 kS/s and 35 % at 192 kS/s of a slice
+/// (emu's load lines), so nothing is shed.
+pub const DRDY_BUDGET_US: u32 = 500;
+/// The slice: one step of A3.6's backstop counter (1 ms; board backstop.rs), its µs from TIM6's
+/// counter (0 to 999): neither on embassy's clock, which a DRDY storm holds off.
+pub const DRDY_SLICE_US: u32 = 1_000;
+
+/// At an EXTI15_10 entry with line 10 pending: the slice now (the backstop's counter), the slice
+/// and the service time the handler last kept. Returns (serve, the slice and time to keep): a new
+/// slice starts its time at 0; within the budget the edge is served, past it shed.
+pub const fn drdy_admit(slice_now: u32, slice_kept: u32, busy_us: u32) -> (bool, u32, u32) {
+    let busy = if slice_now != slice_kept { 0 } else { busy_us };
+    (busy < DRDY_BUDGET_US, slice_now, busy)
+}
+
+/// The service's time from TIM6's counter at entry `t0` to exit `t1` (each 0 to 999, counting up
+/// and wrapping each ms), us: a service is far shorter than a slice.
+pub const fn drdy_spent_us(t0: u32, t1: u32) -> u32 {
+    (t1 + DRDY_SLICE_US - t0) % DRDY_SLICE_US
+}
+
 /// The CH394 INT#'s EXTI line: PC13, line 13 (net.rs Ch394Int).
 pub const CH394_INT_LINE: u32 = 13;
 
@@ -349,6 +374,44 @@ pub enum Command {
 impl Command {
     pub const fn code(self) -> u8 {
         self as u8
+    }
+}
+
+#[cfg(test)]
+mod dl1_tests {
+    use super::*;
+
+    /// DL1: the budget per 1 ms slice; a new slice starts at 0; services in budget are served,
+    /// edges past it shed; TIM6's counter wraps each ms.
+    #[test]
+    fn the_drdy_service_keeps_to_its_budget_per_slice_and_sheds_past_it_dl1() {
+        // Normal 192 kS/s: 48 services of about 7 us in a slice, 336 us: never shed.
+        let (mut slice, mut busy) = (5u32, 0u32);
+        for _ in 0..48 {
+            let (serve, s, b) = drdy_admit(5, slice, busy);
+            assert!(serve);
+            slice = s;
+            busy = b + 7;
+        }
+        assert_eq!(busy, 336);
+        // A storm: services of 20 us back to back. Served until 500 us, then shed for the rest of
+        // the slice; the next slice serves again.
+        let (mut slice, mut busy, mut served, mut shed) = (9u32, 0u32, 0, 0);
+        for _ in 0..200 {
+            let (serve, s, b) = drdy_admit(9, slice, busy);
+            slice = s;
+            busy = b;
+            if serve {
+                served += 1;
+                busy += 20;
+            } else {
+                shed += 1;
+            }
+        }
+        assert_eq!((served, shed), (25, 175), "500 us of service, the rest shed");
+        assert_eq!(drdy_admit(10, slice, busy), (true, 10, 0), "the next slice serves again");
+        // TIM6's counter: 0 to 999, wrapping each ms.
+        assert_eq!((drdy_spent_us(100, 107), drdy_spent_us(995, 3), drdy_spent_us(0, 0)), (7, 8, 0));
     }
 }
 

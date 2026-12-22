@@ -3035,6 +3035,23 @@ fn the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147()
     }
 }
 
+/// DL1 (spec ba97dbad, A3.10): DrdyHandler keeps to DRDY_BUDGET_US of service per 1 ms slice of
+/// the backstop's counter, timed on TIM6's counter (never embassy's clock); past it an edge is
+/// shed (its pending bit cleared, no serve) and counted; the time is added after the services.
+#[test]
+fn the_drdy_service_keeps_to_its_budget_per_millisecond_dl1() {
+    let rx = board_code("app/src/rx.rs");
+    let h = fn_body(&rx, "unsafefnon_interrupt(){");
+    let admit = h.find("let(serve_ok,slice,busy)=g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(),DL1_SLICE.load(Ordering::Relaxed),DL1_BUSY_US.load(Ordering::Relaxed));").expect("the budget's admit");
+    let shed = h.find("if!serve_ok{DL1_BUSY_US.store(busy,Ordering::Relaxed);ifbus.drdy_pending(){bus.drdy_clear_pending();crate::wakes::drdy_shed();}return;}").expect("the shed path");
+    let lp = h.find("for_in0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{").expect("the services");
+    let spent = h.find("DL1_BUSY_US.store(busy.wrapping_add(g7250_safety::fpga_gate::drdy_spent_us(t0,crate::backstop::tim6_us())),Ordering::Relaxed);").expect("the time added");
+    assert!(admit < shed && shed < lp && lp < spent, "admit, shed, serve, then the time");
+    assert!(h.contains("lett0=crate::backstop::tim6_us();"));
+    assert!(!h.contains("Instant") && !h.contains("crate::now"), "the budget on TIM6 and the backstop's counter only");
+    assert_eq!(rx.matches("DL1_BUSY_US.store(").count(), 2);
+}
+
 /// B10.7 "DUC I&Q bursts" (0141): every check of 1027 (read_hp) also empties 1029, one datagram at
 /// a time with 1027 checked again after each (0054), the keyed status packet first (B9.4); so every
 /// stretch of the loop that checks 1027 reads 1029 as often (at least every 2 ms, keyed or not).

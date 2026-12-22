@@ -116,12 +116,22 @@ pub enum Net {
     /// count over it (gate on emu's T-B10-58 run on 943d0290: drdy_serves_ps 48992 at 48 000
     /// edges a second; openg7250's (b)).
     WindowUs = 13,
+    /// DRDY edges shed past the service's budget in a 1 ms slice (DL1; rx.rs DrdyHandler;
+    /// fpga_gate::drdy_admit): each a loss of B11.7, counted where the stream resumes.
+    DrdyShed = 14,
 }
 pub const NETS: usize = g7250_radio::mgmt::PASSES;
-const _: () = assert!(Net::WindowUs as usize + 1 == NETS);
+const _: () = assert!(Net::DrdyShed as usize + 1 == NETS);
 
 static NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
 static LAST_NET: [AtomicU32; NETS] = [const { AtomicU32::new(0) }; NETS];
+
+/// One DRDY edge shed past the budget (DL1; rx.rs DrdyHandler, in EXTI15_10). Inlined, as
+/// drdy_served.
+#[inline(always)]
+pub fn drdy_shed() {
+    NET[Net::DrdyShed as usize].fetch_add(1, Relaxed);
+}
 
 /// One DRDY service (rx.rs DrdyHandler, in EXTI15_10; keyed 48's M3). Inlined: the DRDY
 /// service makes no calls out of it. Its only writer is that handler, which does not nest with

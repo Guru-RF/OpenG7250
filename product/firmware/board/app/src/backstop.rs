@@ -50,6 +50,18 @@ pub fn stamp_tick() {
     TICK.store(COUNTER.load(Relaxed), Relaxed);
 }
 
+/// The backstop's counter, its 1 ms slices (DL1: the DRDY service's budget per slice; rx.rs).
+#[inline(always)]
+pub fn counter() -> u32 {
+    COUNTER.load(Relaxed)
+}
+
+/// TIM6's counter, us inside the current millisecond (0 to 999; DL1).
+#[inline(always)]
+pub fn tim6_us() -> u32 {
+    u32::from(embassy_stm32::pac::TIM6.cnt().read().cnt())
+}
+
 /// Whether the backstop acted (the PA DAC's write path checks it right before LD).
 pub fn stalled() -> bool {
     STALLED.load(Relaxed)
