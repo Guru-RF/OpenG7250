@@ -25,6 +25,14 @@ steps, what the backstop does not do, the fault at the start), one sentence each
 and the Table A3-2 note, A3.5 "Entry" and Table B8-3 code 19 (`keyed-stall`), a note in A3.9a item
 1c that its means rests on the same open radio check (its text otherwise unchanged); new T-A3-82.
 
+Worded 2026-12-22 (editorial, what the decision meant; the gate, from emu's snapshot of the hang
+as a sample-ready interrupt livelock (EXTI15_10), relayed by the openg7250 session): the
+backstop's independence holds against interrupts too. Its check runs on its own timer interrupt
+above every task and every interrupt of the network, DUC and FPGA bus handling, the DRDY
+service included; "above every network, DUC and FPGA bus task" was the means, written with tasks
+in mind, and a check an FPGA bus interrupt can starve would not give the bound chosen. A3.6,
+option (a) below, T-A3-82 case (e); A3.10 gains the DRDY work guard sentence (DL1).
+
 ## Context
 
 The keyed timeout (B10.5) unkeys between `KEYED_TIMEOUT` and `KEYED_TIMEOUT` + 10 ms after the
@@ -64,8 +72,7 @@ watchdog; the backstop uses that path.
 ### (a) A backstop on the High Priority stamp: drive and bias at VrefL, then a reset
 
 - A3.6, a new paragraph "Stall while keyed": while keyed (A3.4d, the hang delay included), the
-  safety executor, on its own timer tick and independent of the network handling (at a priority
-  above every network, DUC and FPGA bus task, using no lock those tasks hold), MUST act when no
+  a check that does not depend on the network, DUC or FPGA bus handling, on its own timer interrupt at a priority above every task and every interrupt of that handling, the sample-ready (DRDY) service included, using no lock any of them holds (so a livelock of that handling, in a task or in an interrupt, cannot starve it), MUST act when no
   High Priority packet from the owner has been acted on by the key path for `KEYED_TIMEOUT` +
   20 ms, in this order:
   1. PB14 low: the drive and the bias at VrefL (Table A3-6b). The spec describes this as the PA
@@ -194,8 +201,8 @@ about 30 ms for the limits) does not depend on it.
 ## Cost
 
 - (a) and (b): spec A3.6 (one paragraph), A3.10, B10.5 and the Table A3-2 note (one sentence each),
-  A3.5 "Entry" and Table B8-3 (the code named); one new T-A3 row. fw: the backstop on the safety
-  executor's tick, reading the key path's stamp ((b): and the limits' tick stamp); PB14 low, the
+  A3.5 "Entry" and Table B8-3 (the code named); one new T-A3 row. fw: the backstop on its own
+  timer interrupt (above the DRDY service; see the note of 2026-12-22), reading the key path's stamp ((b): and the limits' tick stamp); PB14 low, the
   latched PA DAC write stop, the log line and the reset on the unexpected-stop path; the start's
   `keyed-stall` judgement; a host test of the triggers. emu: the stall fixture. tb: the row on the
   emulator and the reference model's start judgement. HIS: the radio-check row (RF out at PB14 low;

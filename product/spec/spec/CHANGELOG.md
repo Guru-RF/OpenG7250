@@ -7,6 +7,16 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.6 "Stall while keyed" (gate review 233's N1, through openg7250): the check measures time on
+  a base the network, DUC and FPGA bus handling cannot hold off, since a time driver extended by
+  its own interrupts can be starved by a sample-ready livelock (2026-12-22).
+- A3.6 "Stall while keyed", 0147 (a) and T-A3-82 (what 0147 meant; the gate through openg7250,
+  from emu's snapshot of a sample-ready interrupt livelock): the backstop's check runs on its own
+  timer interrupt above every task and every interrupt of the network, DUC and FPGA bus
+  handling, the DRDY service included, not only above their tasks; T-A3-82 gains case (e), a
+  sample-ready interrupt that never ends (if the fixture can). A3.10: the radio's own
+  sample-ready service MUST NOT delay safety timing either; past a fixed budget per millisecond
+  it sheds edges, counted as unintended losses of B11.7 (DL1) (2026-12-22).
 - B10.5a "Keyer timing" item 4 and T-B10-51 (what the text meant; fw-m4 through openg7250): once
   key-on has started the key sequence of A3.9a item 4, the first element is sent whole whatever
   the paddles do; a paddle released during the bounded wait of A3.9a item 3, before key-on,
