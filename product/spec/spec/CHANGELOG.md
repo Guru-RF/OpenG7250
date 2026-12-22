@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B2.3 "during flash work" and T-B5-22 (what the text meant; openg7250, from emu's run): the bus
+  hold covers each erase and each word program from its start to the end of its programming, not
+  the gaps between the word programs of one write, where the flash is idle and bus cycles may
+  run; T-B5-22 judges per erase and per word program (2026-12-22).
 - 0149's correction (fw-m4's recount of the DRDY service, 2026-12-22; gate review 257): A3.10's
   figure, B6.7 (96 ksps without loss from fw/v2-m1 eec20e76 on) and T-B6-09 (at most 18 % lost
   on emulator builds from eec20e76 on: 120 % of the budget at the tolerance, 16.7 %); the
