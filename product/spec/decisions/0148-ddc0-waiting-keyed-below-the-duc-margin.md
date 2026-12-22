@@ -20,7 +20,11 @@ after one DDC0 packet period without a slot, reason 17, the exit at the next slo
 (with the host's I&Q at least 5 ms ahead), D35; T-B10-58 and T-B6-09. The rate limit on
 `STREAM_STATUS` changes sketched under "Entry and exit" is not applied: the register's event
 path stays as it is. The `rx_lost` or `rx_late` question of the Context no longer arises for this
-case (the pause is no loss).
+case (the pause is no loss). Worded the same day after fw-m4's reading (relayed by the openg7250
+session): the exit is not "the next slot", which a stopped reader never reaches (a slot needs a
+DDC0 packet's samples read), but the DUC FIFO back at the 5 ms margin, the unkey or the DUC
+stream's end; the skip at the end is that of the reason 15 pause (the packets the time without
+reading would have filled, at least one, no byte 30 bit [0], neither `rx_lost` nor `rx_late`).
 
 ## Context
 
