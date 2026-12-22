@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B6-09, T-B10-55, T-B10-56 and T-B10-57 after 0149 (a1) (tb's questions through openg7250):
+  DDC0 at 192 ksps judged by the marks of T-B6-09 in all four, not "without a skip and with
+  `rx_lost` unchanged"; T-B10-55's planned-pause skip stays uncounted and without byte 30 bit
+  [0]; T-B6-09's loss share is at most 18 % of the sample blocks on the emulator builds (fw-m4's
+  count, 1 − 500/605 ≈ 17.4 %, rounded up), on the radio a bound set after F4-Q1 is measured
+  (2026-12-22).
 - B2.3 "during flash work" and T-B5-22 (what the text meant; openg7250, after fw 8b798c0d and
   gate review 248): with the bus gate open, STB and CMD are low from the start of every erase or
   program to its end; low is their inactive level as active-high strobes ([HIS] HIS 80 F4-Q1,
