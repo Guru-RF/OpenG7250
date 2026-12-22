@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- 0149's correction (fw-m4's recount of the DRDY service, 2026-12-22; gate review 257): A3.10's
+  figure, B6.7 (96 ksps without loss from fw/v2-m1 eec20e76 on) and T-B6-09 (at most 18 % lost
+  on emulator builds from eec20e76 on: 120 % of the budget at the tolerance, 16.7 %); the
+  decision's table corrected for 8b798c0d and eec20e76; (a1) unchanged.
 - T-B6-09, T-B10-55, T-B10-56 and T-B10-57 after 0149 (a1) (tb's questions through openg7250):
   DDC0 at 192 ksps judged by the marks of T-B6-09 in all four, not "without a skip and with
   `rx_lost` unchanged"; T-B10-55's planned-pause skip stays uncounted and without byte 30 bit
