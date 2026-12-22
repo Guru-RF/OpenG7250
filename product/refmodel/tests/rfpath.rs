@@ -1158,8 +1158,8 @@ fn ddc0_back_to_the_set_up_in_force_or_a_rate_not_offered_holds_nothing_0144() {
 }
 
 /// 0145 (B10.7 "DDC0 beside a DUC stream" item 1): with `ddc0_keyed_max` 48 and DDC0 at 48 ksps, keyed beside the
-/// owner's DUC stream, DDC0 takes a slot only while the DUC FIFO holds at least 5 ms; else it waits and the packets that
-/// fall due are lost without intent (skips, rx_lost, byte 30 bit [0]), never reason 15.
+/// owner's DUC stream, DDC0 takes a slot only while the DUC FIFO holds at least 5 ms; else it waits, and after one
+/// packet period the reason 17 pause (0148).
 fn keyed_max_48() -> B {
     let mut b = B::new(0);
     b.r.cfg.ddc0_keyed_max = 48;
@@ -1210,36 +1210,90 @@ fn ddc0_runs_keyed_in_the_duc_slack_at_or_below_the_field_0145() {
     assert_eq!(b.r.stats.get("rx_lost").copied().unwrap_or(0), 0);
 }
 
-#[test]
-fn ddc0_waits_and_loses_keyed_with_the_duc_fifo_below_5_ms_0145() {
-    let mut b = keyed_max_48();
-    let mut seq = 1;
-    run_0145(&mut b, 200, &mut seq, &|_| false);
-    run_0145(&mut b, 3, &mut seq, &|_| true); // the I&Q starts 3 ms before the key
+/// Keyed at 48 ksps with the DUC FIFO held under 5 ms (the host's I&Q starts 3 ms before the key, held back until
+/// about 3 ms remain, then at the nominal rate): the DDC0 (t, seq) and status byte 30s of `n` x 5 ms, whether the FIFO
+/// stayed between 0 and 5 ms, and the time the low interval began.
+fn low_0148(b: &mut B, seq: &mut u32, n: usize) -> (Vec<(u64, u32)>, Vec<u8>, bool, u64) {
+    run_0145(b, 200, seq, &|_| false);
+    run_0145(b, 3, seq, &|_| true);
     b.ptt = true;
     b.hp();
-    run_0145(&mut b, 40, &mut seq, &|_| true); // the key sequence: the samples gather until RF on
+    run_0145(b, 40, seq, &|_| true); // the key sequence: the samples gather until RF on
     assert!(b.r.tx.keyed);
-    // the host holds its I&Q until about 3 ms remain, then sends at the nominal rate: the FIFO stays under 5 ms
     let fill_ms = b.r.duc_fifo.fill() as u64 / 192;
-    run_0145(&mut b, fill_ms.saturating_sub(3), &mut seq, &|_| false);
+    run_0145(b, fill_ms.saturating_sub(3), seq, &|_| false);
     let t0 = b.t;
     let mut low = true;
     let (mut keyed, mut st) = (Vec::new(), Vec::new());
-    for _ in 0..100 {
-        let (k, s) = run_0145(&mut b, 5, &mut seq, &|_| true);
+    for _ in 0..n {
+        let (k, s) = run_0145(b, 5, seq, &|_| true);
         keyed.extend(k);
         st.extend(s);
         low &= b.r.duc_fifo.fill() < 5 * 192 && b.r.duc_fifo.fill() > 0;
     }
+    (keyed, st, low, t0)
+}
+
+/// 0148 (B10.7 "DDC0 beside a DUC stream" item 1): with the DUC FIFO below 5 ms, after one DDC0 packet period without a
+/// slot DDC0 pauses as a planned pause: reason 17 (not 15), no packet, no byte 30 bit [0], rx_lost and rx_late
+/// unchanged; at the unkey it resumes with its numbers skipped by at least one.
+#[test]
+fn ddc0_pauses_with_reason_17_keyed_with_the_duc_fifo_below_5_ms_0148() {
+    let mut b = keyed_max_48();
+    let mut seq = 1;
+    let before: Vec<u32> = run_0145(&mut b, 0, &mut seq, &|_| true).0.iter().map(|x| x.1).collect();
+    assert!(before.is_empty());
+    let (keyed, st, low, t0) = low_0148(&mut b, &mut seq, 100);
     assert!(b.r.tx.keyed, "still keyed: no underflow unkey");
     assert!(low, "the FIFO stayed between 0 and 5 ms");
-    let reason = b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F;
-    assert_ne!(reason, 15, "never the planned pause");
-    let lost = b.r.stats.get("rx_lost").copied().unwrap_or(0);
-    assert!(lost >= 90, "packets lost without intent: rx_lost {lost}");
-    assert!(st.iter().any(|x| x & 1 == 1), "byte 30 bit 0 set");
-    assert!(keyed.iter().all(|(t, _)| *t <= t0), "no slot with the FIFO below 5 ms: {} packets", keyed.len());
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 17, "reason 17, not 15");
+    assert!(keyed.iter().all(|(t, _)| *t <= t0 + 21 * MS), "no slot with the FIFO below 5 ms: {:?}",
+            keyed.iter().filter(|(t, _)| *t > t0 + 21 * MS).take(3).collect::<Vec<_>>());
+    assert!(st.iter().all(|x| x & 1 == 0), "byte 30 bit 0 clear");
+    assert_eq!(b.r.stats.get("rx_lost").copied().unwrap_or(0), 0);
+    assert_eq!(b.r.stats.get("rx_late").copied().unwrap_or(0), 0);
+    let last = keyed.last().map(|x| x.1);
+    b.ptt = false;
+    b.hp();
+    let (after, st2) = run_0145(&mut b, 100, &mut seq, &|_| true);
+    assert!(!b.r.tx.keyed);
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 0, "running after the unkey");
+    let first = after.first().expect("DDC0 resumes after the unkey").1;
+    if let Some(l) = last {
+        assert!(first.wrapping_sub(l) > 2, "skipped by at least one packet: {l} then {first}");
+    }
+    assert!(after.windows(2).all(|w| w[1].1 == w[0].1 + 1), "contiguous after the resume");
+    assert!(st2.iter().all(|x| x & 1 == 0), "byte 30 bit 0 clear at the end");
+}
+
+/// 0148: the I&Q moves to at least 10 ms ahead during the transmission: the pause ends once the DUC FIFO holds 5 ms
+/// again; the skip at least one packet with byte 30 bit [0] clear; reason 17 clears to running; contiguous after it.
+#[test]
+fn ddc0_resumes_when_the_duc_fifo_holds_5_ms_again_0148() {
+    let mut b = keyed_max_48();
+    let mut seq = 1;
+    let (keyed, _, _, _) = low_0148(&mut b, &mut seq, 40);
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 17);
+    let last = keyed.last().map(|x| x.1);
+    // 12 packets at once (15 ms of samples): the FIFO above 10 ms, then the nominal rate
+    for _ in 0..12 {
+        let mut p = vec![0u8; 1444];
+        p[0..4].copy_from_slice(&seq.to_be_bytes());
+        seq += 1;
+        b.r.on_datagram(b.t, &rx(b.a, port::DUC_IQ, &p));
+    }
+    let (resumed, st) = run_0145(&mut b, 100, &mut seq, &|_| true);
+    assert!(b.r.duc_fifo.fill() >= 5 * 192, "the FIFO still above 5 ms at the end of the run");
+    assert!(b.r.tx.keyed);
+    assert_eq!(b.r.read(reg::STREAM_STATUS).unwrap() & 0x7F, 0, "reason 17 cleared to running");
+    assert!(resumed.len() >= 15, "DDC0 runs again: {} packets in 100 ms", resumed.len());
+    let first = resumed[0].1;
+    if let Some(l) = last {
+        assert!(first.wrapping_sub(l) > 2, "skipped by at least one packet: {l} then {first}");
+    }
+    assert!(resumed.windows(2).all(|w| w[1].1 == w[0].1 + 1), "contiguous after the resume");
+    assert!(st.iter().all(|x| x & 1 == 0), "byte 30 bit 0 clear");
+    assert_eq!(b.r.stats.get("rx_lost").copied().unwrap_or(0), 0);
 }
 
 /// B9.2 (0004): status bytes 35-36 carry the DUC FIFO's depth in samples (big-endian) when the packet is built; 31-32

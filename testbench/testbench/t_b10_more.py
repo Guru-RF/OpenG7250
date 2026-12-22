@@ -496,12 +496,13 @@ def unkey_word(ts):
     return None if ts is None else (ts & 1, ts >> 16 & 0xFF, ts >> 24)
 
 
-def armed_owner(ctx, h, mode_class: int = 1, **hp):
+def armed_owner(ctx, h, mode_class: int = 1, rate: int = 192, **hp):
+    """An armed owner; `rate`: DDC0's rate, set before the arm (0144: a rate set while armed is held, reason 16)."""
     from .t_m3_atu import Owner
     from .t_atu import F_TX
     o = Owner(ctx, h)
     o.hp = dict(duc0_hz=F_TX, **hp)
-    o.setup(mode_class)
+    o.setup(mode_class, rate=rate)
     return o
 
 

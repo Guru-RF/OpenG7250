@@ -66,5 +66,48 @@ class SpecAb602bcc(unittest.TestCase):
         self.assertIn("after the restart that an activation causes", inspect.getsource(t_update.t_a1_80))
 
 
+class KeyedLead0148(unittest.TestCase):
+    """T-B6-09's keyed case (0148, spec 06f58d88): the host's I&Q at least 5 ms ahead, judged from the DUC depth."""
+
+    def go(self, depth):
+        from testbench import core
+        from testbench.t_radio_bodies import keyed_lead
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        keyed_lead(c, depth, 48)
+        return c.checks[0]
+
+    def test_at_least_5_ms(self):
+        c = self.go([4800, 1000, 960])
+        self.assertTrue(c["ok"], c)
+        self.assertIn("at or above 960 samples", c["name"])
+
+    def test_below_fails(self):
+        c = self.go([4800, 959])
+        self.assertFalse(c["ok"])
+        self.assertEqual(c["detail"], "2 packets, 959 to 4800 samples")
+
+    def test_no_depth_is_information(self):
+        c = self.go([])
+        self.assertTrue(c["ok"])
+        self.assertTrue(c["name"].startswith("information (not judged)"))
+
+    def test_the_feed_runs_before_the_key(self):
+        import inspect
+        from testbench import t_radio_bodies as R
+        src = inspect.getsource(R.t_b6_09)
+        self.assertLess(src.index("o.idle(LEAD_FEED_S)"), src.index("o.set(ptt=True)"))
+        self.assertIn("with iq_feed(ctx, h, 0.5):", src)
+        self.assertNotIn("Load(", src)
+
+    def test_the_rate_set_before_the_arm(self):
+        """0144: a DDC0 rate sent while armed is held (reason 16): the model's run of 22 Dec sent no DDC0 packet."""
+        import inspect
+        from testbench import t_radio_bodies as R
+        src = inspect.getsource(R.t_b6_09)
+        self.assertIn("armed_owner(ctx, h, rate=rate)", src)
+        k = src.index("armed_owner(ctx, h, rate=rate)")
+        self.assertNotIn("ddc_specific(rate, True)", src[k:])
+
+
 if __name__ == "__main__":
     unittest.main()

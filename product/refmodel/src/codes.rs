@@ -15,8 +15,8 @@ pub mod port {
 }
 
 /// The counters of `GET_STATS`, Table M-6 (0074, 0080, 0130), in the order of the table. rx_lost and rx_late (0130):
-/// the model has no sample-ready signal, so rx_late stays 0; rx_lost counts only the DDC0 packets lost while DDC0 waits
-/// for the DUC's slack keyed beside a DUC stream (0145).
+/// the model has no sample-ready signal, so rx_late stays 0; it loses no DDC0 packet without intent, so rx_lost stays 0
+/// (0148: a wait for the DUC's slack keyed beside a DUC stream becomes the reason 17 pause, a planned pause).
 pub const COUNTERS: [&str; 48] = [
     "mg_not_request", "mg_rate_drop", "mg_cap_drop", "mg_auth_required", "disc_rate_drop", "disc_src1024", "setip_ignored",
     "gen1024_ignored", "cap_rate_drop", "notowner_drop", "reg7250_drop", "takeovers", "icmp_unreach", "hp_rx",
@@ -171,6 +171,9 @@ pub mod sr {
     pub const KEYED_PAUSE: u8 = 15;
     /// DDC0 set-up waits for the safe state: a new rate or frequency held while armed or keyed (B6.1; 0144)
     pub const SETUP_WAIT: u8 = 16;
+    /// I&Q not far enough ahead: keyed beside a DUC stream at a rate up to `ddc0_keyed_max`, DDC0 paused while the DUC
+    /// FIFO holds less than the slot's 5 ms margin (B10.7 "DDC0 beside a DUC stream" item 1; 0148)
+    pub const AHEAD_SHORT: u8 = 17;
 }
 
 pub mod mgmt {

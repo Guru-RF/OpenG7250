@@ -1132,42 +1132,80 @@ class GapFeed:
 
             def gap(self, us: int):
                 self.shift_s += us / 1e6
+
+            def ahead(self, us: int):
+                """us of samples sent at once ahead of the nominal rate (0148's further run)."""
+                self.shift_s -= us / 1e6
         return _Feed(h, amp)
 
 
-def judge_b10_58(ctx, w: Watch, t_low: float, t_unkey: float, held: list, reasons: list, s0, s1, tag: str) -> None:
-    """T-B10-58's first run, from t_low (the FIFO under 5 ms) to the unkey: the FIFO held between 0 and 5 ms (the
-    precondition); no DDC0 packet (no slot ahead of port 1029); DDC0's losses as an unintended loss: rx_lost rising,
-    byte 30 bit 0 set, the numbers skipped at the resume; never reason 15; no DUC0 underflow (byte 30 bit 2) and
-    gap_1029 flat. `held`: the image's DUC depths (samples, status bytes 35-36) in the low interval; never 0 is the
-    underflow check's (byte 30 bit 2)."""
+REASON_SHORT = 17  # STREAM_STATUS DDC0: I&Q not far enough ahead, the planned pause below the DUC margin (0148)
+RESUME_LOW_S = 0.5  # T-B10-58's resume run: keyed with the FIFO low, then the I&Q moved ahead
+RESUMED_S = 0.5  # and watched this long after the move
+UP_MS = 12.0  # the I&Q moved this far ahead (0148's further run: at least 10 ms)
+ABOVE_RATE = 192  # T-B10-58's run above ddc0_keyed_max (48): reason 15, not 17
+
+
+def judge_b10_58(ctx, w: Watch, t_low: float, t_end: float, held: list, reasons: list, s0, s1, tag: str,
+                 t_up: float | None = None, after: list | None = None) -> None:
+    """T-B10-58 under 0148 (spec 06f58d88), from t_low (the FIFO under 5 ms) to t_end (the unkey; in the resume run
+    the move ahead at t_up): the FIFO held between 0 and 5 ms (the precondition); no DDC0 packet (no slot ahead of
+    port 1029); the reason 17 pause as a planned pause: STREAM_STATUS DDC0 reason 17 (not 15), byte 30 bit 0 clear,
+    rx_lost and rx_late unchanged, the pause's end a skip of at least one packet; no DUC0 underflow (byte 30 bit 2)
+    and gap_1029 flat. `held`: the image's DUC depths (samples, status bytes 35-36) in the low interval. The resume
+    run (t_up given): the depth at or above 1920 samples after the move (the precondition), reason 17 cleared to
+    running (`after`: the reasons read after the move), the packets after the resume contiguous."""
     ctx.check(f"the DUC FIFO held under 5 ms while keyed: depth below {SLOT_DEPTH} samples in every status packet "
               f"(bytes 35-36) {tag}", bool(held) and max(held) < SLOT_DEPTH,
               f"{len(held)} packets, {min(held, default=None)} to {max(held, default=None)} samples")
-    inside = [s for t, s in w.ddc0 if t_low + SETTLE_S <= t <= t_unkey]
+    inside = [s for t, s in w.ddc0 if t_low + SETTLE_S <= t <= t_end]
     ctx.check(f"no DDC0 slot ahead of port 1029: no DDC0 packet while the FIFO is under 5 ms {tag}", not inside,
               f"{len(inside)} DDC0 packets")
-    d = delta(s0, s1, "rx_lost")
-    ctx.check(f"DDC0's packets lost meanwhile counted in rx_lost (GET_STATS) {tag}", d is not None and d > 0,
-              f"rx_lost {'not read' if d is None else '+' + str(d)}")
-    low = [b for t, b in w.status if t_low + SETTLE_S <= t <= t_unkey]
-    ctx.check(f"and shown by byte 30 bit 0 {tag}", any(b & 1 for b in low),
-              f"{sum(b & 1 for b in low)} of {len(low)} status packets")
-    before = [s for t, s in w.ddc0 if t < t_low]
-    after = [s for t, s in w.ddc0 if t > t_unkey]
-    ctx.check(f"and as a skip in the sequence numbers {tag}",
-              bool(before) and bool(after) and ((after[0] - before[-1]) & 0xFFFFFFFF) > 1,
-              f"last before {before[-1:]}, first after {after[:1]}")
     seen = [r for r in reasons if r is not None]
-    ctx.check(f"never a planned pause: STREAM_STATUS DDC0 not reason 15 {tag}", bool(seen) and REASON_PAUSE not in seen,
-              f"reasons read {seen}")
+    ctx.check(f"a planned pause: STREAM_STATUS DDC0 reads reason 17 (I&Q not far enough ahead), not 15, while the "
+              f"FIFO is under 5 ms {tag}", bool(seen) and all(r == REASON_SHORT for r in seen), f"reasons read {seen}")
+    flat(ctx, f"rx_lost and rx_late unchanged (GET_STATS) {tag}", s0, s1, "rx_lost", "rx_late")
+    run_st = [b for t, b in w.status if t >= t_low]
+    ctx.check(f"status byte 30 bit 0 clear (no loss without intent) {tag}", bool(run_st) and not any(b & 1 for b in run_st),
+              f"{sum(b & 1 for b in run_st)} of {len(run_st)} status packets")
+    before = [s for t, s in w.ddc0 if t < t_low]
+    post = [s for t, s in w.ddc0 if t > t_end]
+    end = "at the move ahead" if t_up is not None else "at the unkey"
+    ctx.check(f"{end} the pause ends with a skip of at least one packet {tag}",
+              bool(before) and bool(post) and ((post[0] - before[-1]) & 0xFFFFFFFF) > 1,
+              f"last before {before[-1:]}, first after {post[:1]}")
+    low = [b for t, b in w.status if t_low + SETTLE_S <= t <= t_end]
     ctx.check(f"no DUC0 underflow while keyed (byte 30 bit 2 clear) {tag}", bool(low) and not any(b & 4 for b in low),
               f"{sum(1 for b in low if b & 4)} of {len(low)} status packets")
     flat(ctx, f"gap_1029 does not rise while keyed (GET_STATS) {tag}", s0, s1, "gap_1029")
+    if t_up is None:
+        return
+    ups = depths(w, t_up, t_up + 0.2)
+    ctx.check(f"the host's I&Q moved to at least 10 ms ahead: a DUC depth at or above {LEAD_DEPTH} samples after the "
+              f"move (bytes 35-36) {tag}", bool(ups) and max(ups) >= LEAD_DEPTH,
+              f"{len(ups)} packets, up to {max(ups, default=None)} samples")
+    last = [r for r in (after or []) if r is not None]
+    ctx.check(f"reason 17 clears to running once the DUC FIFO holds 5 ms again {tag}", bool(last) and last[-1] == 0,
+              f"reasons read after the move {last}")
+    sk = skips(post)
+    ctx.check(f"the packets after the resume contiguous (no skip within the resumed run) {tag}",
+              len(post) > 1 and not sk, f"{len(post)} packets, steps other than 1: {sk[:5]}")
 
 
-def low_lead_run(ctx, tag: str) -> None:
-    """T-B10-58's first run: DDC0 at 48 ksps, the owner's DUC I&Q at 192 ksps. The level is the image's own DUC depth
+def judge_above(ctx, w: Watch, t_low: float, t_end: float, reasons: list, tag: str) -> None:
+    """T-B10-58's run above ddc0_keyed_max with the FIFO low: reason 15, not 17 (Table B8-3's order); no DDC0
+    packet while keyed."""
+    seen = [r for r in reasons if r is not None]
+    ctx.check(f"above ddc0_keyed_max: STREAM_STATUS DDC0 reads reason 15, not 17 (Table B8-3's order) {tag}",
+              bool(seen) and all(r == REASON_PAUSE for r in seen), f"reasons read {seen}")
+    inside = [s for t, s in w.ddc0 if t_low + SETTLE_S <= t <= t_end]
+    ctx.check(f"above ddc0_keyed_max: no DDC0 packet while keyed {tag}", not inside, f"{len(inside)} DDC0 packets")
+
+
+def low_lead_run(ctx, tag: str, rate: int = 48, mode: str = "low") -> None:
+    """T-B10-58's runs with the FIFO low. mode "low": held low to the unkey (judge_b10_58); "resume": held low
+    RESUME_LOW_S, then the I&Q moved UP_MS ahead (the emulator: DucGapFeed.top_up; the model: GapFeed.ahead) and
+    watched RESUMED_S (judge_b10_58 with t_up); "above": at `rate` above ddc0_keyed_max (judge_above). The first run: DDC0 at 48 ksps, the owner's DUC I&Q at 192 ksps. The level is the image's own DUC depth
     from the status packets (bytes 35-36, every 1 ms keyed; openg7250 and fw-m4, 20 Dec). The drain starts at RF on,
     after t_settle (fw-m4): the gap is placed from the depth read once RF is on, not from the key. It drains the FIFO
     to about 3 ms; then the feed goes on at the nominal rate. The model: host-paced (GapFeed). The emulator: duc.feed
@@ -1181,9 +1219,9 @@ def low_lead_run(ctx, tag: str) -> None:
                  "leave the gap on the radio clock")
         return
     with Host(ctx.net) as h:
-        o = owner(ctx, h, 48, arm=True)
+        o = owner(ctx, h, rate, arm=True)
         w = Watch(ctx, h)
-        reasons = []
+        reasons, after, t_up = [], [], None
 
         def level():
             w.run(0.01)  # a fresh status packet (one each 1 ms keyed)
@@ -1216,17 +1254,34 @@ def low_lead_run(ctx, tag: str) -> None:
             t_low = w.now()
             s0 = stats_now(ctx)
             n = 0
-            while w.now() - t_low < LOW_S:
+            while w.now() - t_low < (LOW_S if mode == "low" else RESUME_LOW_S):
                 w.run(0.05)
                 n += 1
                 if n % 5 == 0:
                     reasons.append(w.reason())
+            if mode == "resume":  # 0148: the I&Q moved to at least 10 ms ahead during the transmission
+                f = last_depth_ms(w) or LOW_LEAD_MS
+                t_up = w.now()
+                if emu:
+                    feed.top_up(max(1, math.ceil((UP_MS - f) / PACKET_MS)))
+                else:
+                    feed.ahead(int((UP_MS - f) * 1000))
+                n = 0
+                while w.now() - t_up < RESUMED_S:
+                    w.run(0.05)
+                    n += 1
+                    if n % 2 == 0:
+                        after.append(w.reason())
             s1 = stats_now(ctx)
             t_unkey = w.now()
             key(o, h, False)
             w.run(0.3)
         h.stop()
-    judge_b10_58(ctx, w, t_low, t_unkey, depths(w, t_low + SETTLE_S, t_unkey), reasons, s0, s1, tag)
+    if mode == "above":
+        judge_above(ctx, w, t_low, t_unkey, reasons, tag)
+        return
+    t_end = t_up if t_up is not None else t_unkey
+    judge_b10_58(ctx, w, t_low, t_end, depths(w, t_low + SETTLE_S, t_end), reasons, s0, s1, tag, t_up, after)
 
 
 @test("T-B10-58")
@@ -1234,8 +1289,10 @@ def t_b10_58(ctx: Ctx):
     """0145 (B10.7 "DDC0 beside a DUC stream" item 1; B11.7): keyed beside the owner's DUC stream at 192 ksps, DDC0 at
     48 ksps and ddc0_keyed_max 48. First run, the host's I&Q under 5 ms ahead (the FIFO drained to about 3 ms once
     keyed, then fed at the nominal rate by the host; held so by reading duc.fifo): no DDC0 slot ahead of port 1029, no DUC0
-    underflow, gap_1029 flat; DDC0's packets lost meanwhile as an unintended loss (skips, byte 30 bit 0, rx_lost),
-    never reason 15 (judge_b10_58). Second run, the host's I&Q at least 10 ms ahead: DDC0 keyed without loss
+    underflow, gap_1029 flat; 0148 (spec 06f58d88): after one packet period the reason 17 pause, a planned pause (reason 17
+    not 15, byte 30 bit 0 clear, rx_lost and rx_late flat, a skip of at least one at its end; judge_b10_58). A further
+    run moves the I&Q 12 ms ahead mid-transmission: DDC0 resumes, reason 17 clears, contiguous after it. A run at
+    192 ksps, above ddc0_keyed_max: reason 15, not 17 (judge_above). Second run, the host's I&Q at least 10 ms ahead: DDC0 keyed without loss
     (keyed_case). Needs ddc0_keyed_max 48: the combined emulator build (Annex P), the model with --ddc0-keyed-max 48.
     The FIFO's level in both runs is the image's own DUC depth in the status packets (bytes 35-36; record
     status_fill bit 8): under 5 ms is a depth below 960 samples, at least 10 ms one at or above 1920 (lead_ok). The
@@ -1248,6 +1305,8 @@ def t_b10_58(ctx: Ctx):
                    "--ddc0-keyed-max 48")
     if status_depth(ctx):
         low_lead_run(ctx, "[I&Q under 5 ms ahead]")
+        low_lead_run(ctx, "[I&Q moved ahead mid-transmission]", mode="resume")
+        low_lead_run(ctx, f"[DDC0 {ABOVE_RATE} ksps, above ddc0_keyed_max]", rate=ABOVE_RATE, mode="above")
     else:
         ctx.part("the run with the host's I&Q under 5 ms ahead: holding the DUC FIFO under 5 ms needs the image's "
                  "DUC depth (status bytes 35-36; record status_fill bit 8 clear here)")

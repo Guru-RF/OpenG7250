@@ -530,8 +530,10 @@ pub struct Radio {
     /// model fixture frame.fault (0146; T-A1-112): the next configuration frame gets byte 0 bit 2 set after the check
     /// at the write, so the firmware's check before the write finds it
     pub frame_fault: bool,
-    /// B11.7: a DDC0 packet lost without intent since the last status packet (byte 30 bit [0] in the next one; 0145)
-    ddc0_lost_flag: bool,
+    /// 0148: DDC0's reason 17 pause (keyed beside a DUC stream at a rate up to ddc0_keyed_max, after one DDC0 packet
+    /// period without a slot), and the due time of the first packet that waits for a slot (the wait's start)
+    ddc0_short: bool,
+    ddc0_wait_since: Option<u64>,
     /// the address and netmask in force, as the management channel sees them (A1.10, 0074); the
     /// sockets stay where the shell bound them
     pub addr: (Ipv4Addr, Ipv4Addr),
@@ -906,7 +908,8 @@ impl Radio {
             ddc0_applied: None,
             ddc0_held: false,
             frame_fault: false,
-            ddc0_lost_flag: false,
+            ddc0_short: false,
+            ddc0_wait_since: None,
             addr: (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED), // set below
             log: Vec::new(),
             log_seq: 0,
@@ -1551,6 +1554,21 @@ impl Radio {
         }
     }
 
+    /// 0148: DDC0's reason 17 pause on or off; STREAM_STATUS pushed where DDC0's reason changes.
+    fn set_ddc0_short(&mut self, on: bool, out: &mut Vec<Tx>) {
+        self.ddc0_wait_since = None;
+        if on == self.ddc0_short {
+            return;
+        }
+        let before = self.ddc0_reason();
+        self.ddc0_short = on;
+        self.logf(if on { "DDC0 paused: I&Q not far enough ahead (DUC FIFO below 5 ms)" } else { "DDC0 resumes after the reason 17 pause" });
+        if self.ddc0_reason() != before {
+            let w = self.stream_status();
+            self.push(&[(reg::STREAM_STATUS, w)], out);
+        }
+    }
+
     /// 0144: the DDC0 set-up the owner asks for now (rate, DDC0 phase word), None without a session or DDC packet.
     fn ddc0_asked(&self) -> Option<(u16, u32)> {
         let s = self.session.as_ref()?;
@@ -1688,6 +1706,10 @@ impl Radio {
         if self.ddc0_paused {
             return sr::KEYED_PAUSE;
         }
+        // 0148: 17 after 15, before 16
+        if self.ddc0_short {
+            return sr::AHEAD_SHORT;
+        }
         // 0144: after 15, before 3, 4, 7 (a rate not offered is refused, not held: ddc0_setup_step)
         if self.ddc0_held {
             return sr::SETUP_WAIT;
@@ -1817,6 +1839,7 @@ impl Radio {
             }
             self.tx.keyed = false;
             self.set_ddc0_pause(false, out); // 0142 item 1: DDC0 resumes, its numbers skipped by the packets not sent
+            self.set_ddc0_short(false, out); // 0148: the reason 17 pause ends at the unkey, skipped as reason 15's
             self.tx.source = 0;
             self.tx.unkey = reason;
             self.last_unkey_at = Some(self.now);
@@ -4018,15 +4041,21 @@ impl Radio {
             // packet is sent when due), so 31-32 stay 0; 35-36 the DUC FIFO's fill when the packet is built
             let duc_depth = self.duc_fifo.fill().min(u16::MAX as usize) as u16;
             p[35..37].copy_from_slice(&duc_depth.to_be_bytes());
-            // B11.7: byte 30 bit [0] after a DDC0 packet lost without intent (0145: DDC0 waiting for the DUC's slack)
-            if std::mem::take(&mut self.ddc0_lost_flag) {
-                p[30] |= 1;
-            }
+            // B11.7: byte 30 bit [0] after a DDC0 packet lost without intent: the model loses none (0148: a wait for
+            // the DUC's slack longer than one packet period is the reason 17 pause, a planned pause)
             out.push(Tx { src_port: port::DDC_SPECIFIC, dst: owner, data: p });
         }
         // DDC0 I&Q
         if self.session.is_some() {
             self.ddc0_setup_step(&mut out);
+        }
+        // 0148: the reason 17 pause ends when the DUC FIFO holds the 5 ms margin again, or when DDC0 is no longer
+        // keyed beside a DUC stream (the unkey, the DUC stream's end)
+        if self.ddc0_short {
+            let fifo_us = self.duc_fifo.fill() as u64 * 1000 / crate::duc::SAMPLES_PER_MS;
+            if !self.ddc0_keyed_beside(now) || fifo_us >= DDC0_SLOT_FIFO_US {
+                self.set_ddc0_short(false, &mut out);
+            }
         }
         if self.ddc0_reason() == 0 {
             let rate = self.ddc0_rate_in_force();
@@ -4034,29 +4063,25 @@ impl Radio {
             let period = 238 * 1_000_000 / (rate * 1000);
             let mut next = s.next_ddc.max(now.saturating_sub(100 * MS));
             // 0145: keyed beside a DUC stream (running here, so at a rate up to ddc0_keyed_max), a slot only while
-            // the DUC FIFO holds at least 5 ms, one packet per slot; else DDC0 waits and the packets that fall due
-            // are lost without intent: numbers advanced, rx_lost, byte 30 bit [0]; never reason 15
+            // the DUC FIFO holds at least 5 ms, one packet per slot; else the due packet waits. 0148: after one DDC0
+            // packet period without a slot, the reason 17 pause (a planned pause: the numbers go on for the packets
+            // not sent, no byte 30 bit [0], nothing in rx_lost or rx_late); a shorter wait loses nothing
             if self.ddc0_keyed_beside(now) {
                 let fifo_us = self.duc_fifo.fill() as u64 * 1000 / crate::duc::SAMPLES_PER_MS;
                 if fifo_us < DDC0_SLOT_FIFO_US {
-                    let mut lost = 0;
-                    while next <= now {
-                        self.next_seq(port::DDC0_IQ);
-                        if let Some(c) = self.rx_counter {
-                            let step = (384 / rate.max(1)) as u32;
-                            self.rx_counter = Some(c.wrapping_add(238 * step) & COUNTER_MASK);
+                    if next <= now {
+                        let since = *self.ddc0_wait_since.get_or_insert(next);
+                        if now >= since + period {
+                            self.session.as_mut().unwrap().next_ddc = next;
+                            self.set_ddc0_short(true, &mut out);
+                            self.logf(&format!("DDC0 waited {} us for the DUC's slack: FIFO {fifo_us} us", now - since));
+                            return out;
                         }
-                        next += period;
-                        lost += 1;
-                    }
-                    if lost > 0 {
-                        self.count_n("rx_lost", lost);
-                        self.ddc0_lost_flag = true;
-                        self.logf(&format!("DDC0 waits for the DUC's slack: FIFO {fifo_us} us, {lost} packets lost"));
                     }
                     self.session.as_mut().unwrap().next_ddc = next;
                     return out;
                 }
+                self.ddc0_wait_since = None;
             }
             let one_slot = self.ddc0_keyed_beside(now);
             let mut n = 0;
@@ -4075,10 +4100,11 @@ impl Radio {
                 n += 1;
             }
             self.session.as_mut().unwrap().next_ddc = next;
-        } else if matches!(self.ddc0_reason(), sr::KEYED_PAUSE | sr::SETUP_WAIT) {
+        } else if matches!(self.ddc0_reason(), sr::KEYED_PAUSE | sr::SETUP_WAIT | sr::AHEAD_SHORT) {
             // 0142 item 1: a planned pause: the numbers (and the counter's samples) go on for the packets not sent, so
             // DDC0 resumes at the unkey with a skip by them, no byte 30 bit 0, nothing in rx_lost or rx_late
-            // 0144: so too while a set-up waits for the safe state (reason 16), at the rate in force
+            // 0144: so too while a set-up waits for the safe state (reason 16), at the rate in force; 0148: and in
+            // the reason 17 pause
             let rate = self.ddc0_rate_in_force();
             let s = self.session.as_ref().unwrap();
             let period = 238 * 1_000_000 / (rate.max(1) * 1000);

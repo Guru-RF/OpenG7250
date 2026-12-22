@@ -1072,13 +1072,32 @@ def seq_gaps(packets: list[bytes]) -> list[tuple[int, int]]:
     return [(a, b) for a, b in zip(seqs, seqs[1:]) if (b - a) & 0xFFFFFFFF != 1]
 
 
+LEAD_FEED_S = 0.5  # T-B6-09's keyed case: the DUC feed runs this long before the key (the FIFO about 25 ms ahead)
+LEAD_MIN_DEPTH = 960  # 5 ms at 192 ksps: the host's I&Q at least this far ahead while keyed (0148)
+
+
+def keyed_lead(ctx, depth: list[int], rate: int) -> None:
+    """T-B6-09's keyed case under 0148: the host's I&Q at least 5 ms ahead while keyed, judged as the image's DUC
+    depth (status bytes 35-36) at or above 960 samples in every status packet read; where the image reports no
+    depth, information."""
+    if not depth:
+        ctx.check(f"information (not judged): {rate} ksps keyed, the DUC depth (status bytes 35-36)", True,
+                  "not reported (status packets of 36 bytes or fewer)")
+        return
+    ctx.check(f"{rate} ksps keyed: the host's I&Q at least 5 ms ahead, the DUC depth at or above {LEAD_MIN_DEPTH} "
+              "samples in every status packet (bytes 35-36; 0148)", min(depth) >= LEAD_MIN_DEPTH,
+              f"{len(depth)} packets, {min(depth)} to {max(depth)} samples")
+
+
 @test("T-B6-09")
 def t_b6_09(ctx: Ctx):
     """Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX
     IQ. Loss: a gap in the DDC0 sequence numbers; duration params b6_09_s (default 2 s). Spec 173e47f4 (0142): with no
     DUC I&Q stream, and unkeyed beside the owner's DUC stream (192 ksps; duc.feed, net.inject or the host), each rate
     without loss; keyed beside it only the rates up to record ddc0_keyed_max, a higher rate taking the planned pause of
-    B10.7 item 1 (judged in T-B10-55), reported as a part."""
+    B10.7 item 1 (judged in T-B10-55), reported as a part. 0148 (spec 06f58d88): the keyed case with the host's I&Q
+    at least 5 ms ahead: the feed runs LEAD_FEED_S before the key, and the lead is judged from the DUC depth
+    (keyed_lead)."""
     from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
     secs = float(ctx.params.get("b6_09_s", 2))
     with Host(ctx.net) as h:
@@ -1106,27 +1125,33 @@ def t_b6_09(ctx: Ctx):
                       not seq_gaps(got) and len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
             h.stop()
     from .t_b10_more import armed_owner
-    from .t_m3_caps import Load
     paused = [r for r in rates if r > kmax]
     if paused:
         ctx.part(f"with TX IQ (keyed) at {paused} ksps: above ddc0_keyed_max {kmax}, DDC0 pauses while keyed beside the "
                  "DUC stream (0142 item 1; judged by T-B10-55)")
     for rate in [r for r in rates if r <= kmax]:
         with Host(ctx.net) as h:
-            o = armed_owner(ctx, h)
-            h.send(PORT_DDC, ddc_specific(rate, True))
+            o = armed_owner(ctx, h, rate=rate)  # the rate set before the arm: one sent while armed is held (0144)
             h.mute()
             try:
-                with Load(h, 0.5):  # TX IQ at 192 ksps, keyed
+                # TX IQ at 192 ksps (iq_feed: duc.feed, net.inject or the host), running LEAD_FEED_S before the key so
+                # the host's I&Q is ahead at the key (0148, spec 06f58d88: keyed with the I&Q at least 5 ms ahead)
+                with iq_feed(ctx, h, 0.5):
+                    o.idle(LEAD_FEED_S)
                     o.set(ptt=True)
                     o.idle(0.2)
                     h.recv(0.05, PORT_DDC0)
-                    got = []
+                    got, depth = [], []
                     e = Elapsed(secs)  # host and radio time (the host-clock audit, 2 Dec)
                     while e.more():
                         h.keepalive(**dict(o.hp, ptt=True))
-                        got += [d for _, d, _ in h.recv(min(0.02, e.left()), PORT_DDC0)]
+                        for p_, d, _ in h.recv(min(0.02, e.left())):
+                            if p_ == PORT_DDC0:
+                                got.append(d)
+                            elif p_ == PORT_DDC and len(d) > 36:
+                                depth.append(int.from_bytes(d[35:37], "big"))
                     o.set(ptt=False)
+                keyed_lead(ctx, depth, rate)
                 want = rate * 1000 / 238 * secs
                 ctx.check(f"{rate} ksps with TX IQ (keyed): {secs:g} s without loss", not seq_gaps(got) and
                           len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")

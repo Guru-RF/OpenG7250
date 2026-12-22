@@ -499,46 +499,81 @@ class T_B6_29(unittest.TestCase):
 
 
 class T_B10_58(unittest.TestCase):
-    """0145: keyed with the DUC FIFO under 5 ms, no DDC0 slot; DDC0's losses as an unintended loss, never reason 15."""
+    """0148 (spec 06f58d88): keyed with the DUC FIFO under 5 ms, no DDC0 slot; after one packet period the reason 17
+    pause, a planned pause (reason 17 not 15, byte 30 bit 0 clear, rx_lost and rx_late flat, a skip at its end); the
+    resume run: the I&Q moved ahead, reason 17 clears, contiguous after it; above the field reason 15."""
 
-    def watch(self, during=(), status_low=1, resume=200):
+    def watch(self, during=(), status_low=0, resume=200, post=(), depth_up=2400):
         w = mock.MagicMock()
-        w.ddc0 = [(0.1, 10), (0.2, 11)] + [(t, 12 + i) for i, t in enumerate(during)] + [(3.0, resume)]
+        w.ddc0 = ([(0.1, 10), (0.2, 11)] + [(t, 12 + i) for i, t in enumerate(during)]
+                  + [(3.0 + 0.01 * i, resume + i + (5 if i in post else 0)) for i in range(5)])
         w.status = [(0.1, 0)] + [(1.0 + k * 0.05, status_low) for k in range(10)]
+        w.depth = [(2.05, depth_up)]
         return w
 
-    def go(self, **kw):
+    def go(self, t_up=None, after=None, **kw):
         c = ctx()
         fills = kw.pop("fills", [576, 614, 557])
-        reasons = kw.pop("reasons", [0, 0])
-        s1 = kw.pop("s1", {"rx_lost": 40, "gap_1029": 0})
-        Z.judge_b10_58(c, self.watch(**kw), 0.5, 2.0, fills, reasons, {"rx_lost": 0, "gap_1029": 0}, s1, "[t]")
+        reasons = kw.pop("reasons", [17, 17])
+        s1 = kw.pop("s1", {"rx_lost": 0, "rx_late": 0, "gap_1029": 0})
+        Z.judge_b10_58(c, self.watch(**kw), 0.5, 2.0, fills, reasons, {"rx_lost": 0, "rx_late": 0, "gap_1029": 0}, s1,
+                       "[t]", t_up, after)
         return {k["name"].rsplit(" [", 1)[0]: k["ok"] for k in c.checks}
 
-    def test_the_loss_as_intended_by_the_rule_passes(self):
+    PAUSE = "a planned pause: STREAM_STATUS DDC0 reads reason 17 (I&Q not far enough ahead), not 15, while the FIFO is under 5 ms"
+
+    def test_the_reason_17_pause_passes(self):
         r = self.go()
         self.assertTrue(all(r.values()), r)
+        self.assertIn("at the unkey the pause ends with a skip of at least one packet", r)
 
     def test_a_slot_with_the_fifo_low_fails(self):
         r = self.go(during=[1.2])
         self.assertFalse(r["no DDC0 slot ahead of port 1029: no DDC0 packet while the FIFO is under 5 ms"], r)
 
-    def test_reason_15_fails(self):
-        r = self.go(reasons=[0, 15])
-        self.assertFalse(r["never a planned pause: STREAM_STATUS DDC0 not reason 15"], r)
+    def test_reason_15_or_running_fails(self):
+        self.assertFalse(self.go(reasons=[17, 15])[self.PAUSE])
+        self.assertFalse(self.go(reasons=[0, 0])[self.PAUSE])
+        self.assertFalse(self.go(reasons=[None])[self.PAUSE], "none read")
 
-    def test_no_rx_lost_or_bit_0_fails(self):
-        r = self.go(s1={"rx_lost": 0, "gap_1029": 0}, status_low=0)
-        self.assertFalse(r["DDC0's packets lost meanwhile counted in rx_lost (GET_STATS)"], r)
-        self.assertFalse(r["and shown by byte 30 bit 0"], r)
+    def test_a_loss_without_intent_fails(self):
+        r = self.go(s1={"rx_lost": 40, "rx_late": 0, "gap_1029": 0}, status_low=1)
+        self.assertFalse(r["rx_lost and rx_late unchanged (GET_STATS)"], r)
+        self.assertFalse(r["status byte 30 bit 0 clear (no loss without intent)"], r)
+
+    def test_no_skip_at_the_end_fails(self):
+        r = self.go(resume=12)
+        self.assertFalse(r["at the unkey the pause ends with a skip of at least one packet"], r)
 
     def test_an_underflow_or_a_fifo_not_held_fails(self):
-        r = self.go(status_low=1 | 4, fills=[576, 1152])
+        r = self.go(status_low=4, fills=[576, 1152])
         self.assertFalse(r["no DUC0 underflow while keyed (byte 30 bit 2 clear)"], r)
         self.assertFalse(r["the DUC FIFO held under 5 ms while keyed: depth below 960 samples in every status packet"
                            " (bytes 35-36)"], r)
-        self.assertFalse(self.go(fills=[])["the DUC FIFO held under 5 ms while keyed: depth below 960 samples in "
-                                            "every status packet (bytes 35-36)"], "no depth read")
+
+    def test_the_resume_run_passes(self):
+        r = self.go(t_up=2.0, after=[17, 0, 0])
+        self.assertTrue(all(r.values()), r)
+        self.assertIn("at the move ahead the pause ends with a skip of at least one packet", r)
+        self.assertIn("reason 17 clears to running once the DUC FIFO holds 5 ms again", r)
+
+    def test_the_resume_run_fails_without_clearing_or_with_a_skip_after(self):
+        r = self.go(t_up=2.0, after=[17, 17])
+        self.assertFalse(r["reason 17 clears to running once the DUC FIFO holds 5 ms again"], r)
+        r = self.go(t_up=2.0, after=[0], post=(3,))
+        self.assertFalse(r["the packets after the resume contiguous (no skip within the resumed run)"], r)
+        r = self.go(t_up=2.0, after=[0], depth_up=1500)
+        self.assertFalse(r["the host's I&Q moved to at least 10 ms ahead: a DUC depth at or above 1920 samples after "
+                           "the move (bytes 35-36)"], r)
+
+    def test_above_the_field_reason_15(self):
+        for reasons, ok in (([15, 15], True), ([15, 17], False), ([], False)):
+            c = ctx()
+            Z.judge_above(c, self.watch(), 0.5, 2.0, reasons, "[a]")
+            self.assertEqual(c.checks[0]["ok"], ok, reasons)
+        c = ctx()
+        Z.judge_above(c, self.watch(during=[1.2]), 0.5, 2.0, [15], "[a]")
+        self.assertFalse(c.checks[1]["ok"])
 
     def test_needs_the_field_at_48(self):
         with mock.patch.object(Z, "keyed_record", lambda c: (1, 0)):
@@ -550,7 +585,7 @@ class T_B10_58(unittest.TestCase):
         c = ctx(("duc.fifo",))
         cases = []
         with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), mock.patch.object(Z, "status_depth", lambda c_: 0), \
-                mock.patch.object(Z, "low_lead_run", lambda *a: cases.append("low")), \
+                mock.patch.object(Z, "low_lead_run", lambda *a, **k: cases.append(k.get("mode", "low"))), \
                 mock.patch.object(Z, "keyed_case", lambda c_, r, paused, tag=None: cases.append((r, paused, tag))):
             Z.t_b10_58(c)
         self.assertEqual(cases, [(48, False, "[I&Q at least 10 ms ahead]")])
@@ -558,10 +593,10 @@ class T_B10_58(unittest.TestCase):
         c = ctx()
         cases.clear()
         with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), mock.patch.object(Z, "status_depth", lambda c_: 1), \
-                mock.patch.object(Z, "low_lead_run", lambda *a: cases.append("low")), \
+                mock.patch.object(Z, "low_lead_run", lambda *a, **k: cases.append(k.get("mode", "low"))), \
                 mock.patch.object(Z, "keyed_case", lambda c_, r, paused, tag=None: cases.append((r, paused, tag))):
             Z.t_b10_58(c)
-        self.assertEqual(cases[0], "low")
+        self.assertEqual(cases[:3], ["low", "resume", "above"])
 
     def test_fifo_ms(self):
         c = ctx(("duc.fifo",), kind="refmodel")
