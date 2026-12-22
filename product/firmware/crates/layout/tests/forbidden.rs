@@ -3088,6 +3088,25 @@ fn the_drdy_service_keeps_to_its_budget_per_millisecond_dl1() {
     assert_eq!(rx.matches("DL1_BUSY_US.store(").count(), 2);
 }
 
+/// The board half of Table M-6 `rx_lost` (decision 0130; B11.7; gate 252 N1 on 0149): the blocks a
+/// DRDY service did not keep reach the ring as lost samples, which Ddc0::pass turns into the
+/// sequence skip, byte 30 bit 0 and rx_lost (ddc.rs samples_lost, host-tested). Blocks DL1 shed
+/// are found at the next edge served (DrdyWatch: Service::Lost) and pushed as lost, after the
+/// block is read and not kept; a block whose 0x04 command failed is pushed as lost too. Neither
+/// push may drop out unnoticed.
+#[test]
+fn every_block_the_drdy_service_does_not_keep_is_pushed_as_lost_for_rx_lost_0130() {
+    let rx = board_code("app/src/rx.rs");
+    let serve = fn_body(&rx, "unsafefnserve_drdy(bus:&crate::fpga::Bus,n:usize){");
+    let m = serve.find("matchlate{").expect("the one match on the watch's answer");
+    let take = serve.find("Service::Takeifread=>{").expect("a block taken");
+    let unread = serve.find("Service::Take=>RING.push_lost(nasu32),").expect("a block not read: lost, n samples");
+    let lost = serve.find("Service::Lost(blocks)=>{ifread{bus.read(b);}RING.push_lost(blocks.saturating_mul(nasu32));}").expect("late or shed blocks: read, not kept, lost");
+    assert!(m < take && take < unread && unread < lost, "the arms in order under the one match");
+    assert_eq!(serve.matches("RING.push_lost(").count(), 2, "the two losses, and no other");
+    assert!(serve.contains("letlate=WATCH.on_drdy("), "the watch decides at every edge served");
+}
+
 /// Spec's item (2), gate's terms on the keyer timer (cw_timer.rs on the safety executor):
 /// (1) what it may call: the keyer cell (copy in, copy out, the output under the lock), the pure
 /// step, the clock, its timer and its wake; no key, unkey, arm, pin, DAC, FPGA bus, SPI6, flash
