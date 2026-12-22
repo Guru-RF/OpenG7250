@@ -94,9 +94,17 @@ impl CwShared {
     /// the inputs changed (the board then wakes the timer). A change from inactive to active
     /// starts a fresh keyer; to inactive, stops it (the output is the unkey's:
     /// [`CwShared::force_off`]).
-    pub fn sync(&mut self, active: bool, dot: bool, dash: bool, duc: &DucSettings, duc_generation: u32) -> (CwKeyer, bool) {
+    ///
+    /// Gate's 242 N1: a change to inactive also takes the output off here, under the same lock
+    /// (the third value: true when the caller must write it off now), not only at the board's
+    /// unkey (force_off).
+    pub fn sync(&mut self, active: bool, dot: bool, dash: bool, duc: &DucSettings, duc_generation: u32) -> (CwKeyer, bool, bool) {
         let changed = active != self.active || dot != self.dot || dash != self.dash || duc_generation != self.duc_generation;
+        let mut off = false;
         if changed {
+            if !active && self.active {
+                off = core::mem::replace(&mut self.out, false);
+            }
             self.duc_generation = duc_generation;
             self.generation = self.generation.wrapping_add(1);
             if active != self.active {
@@ -107,7 +115,7 @@ impl CwShared {
             self.dash = dash;
             self.duc = *duc;
         }
-        (self.keyer, changed)
+        (self.keyer, changed, off)
     }
 
     /// The timer's copy in.
@@ -184,7 +192,7 @@ mod tests {
         // A dot held from 1000 us: marks of 60 000 us and spaces of 60 000 us, exactly, at
         // non-millisecond times too (B10.5a item 6: ±1 ms or 2 %).
         let mut c = CwShared::new();
-        let (_, changed) = c.sync(true, true, false, &duc(), 1);
+        let (_, changed, _) = c.sync(true, true, false, &duc(), 1);
         assert!(changed);
         let edges = run(&mut c, 1_337, 400_000);
         assert_eq!(&edges[..4], &[(1_337, true), (61_337, false), (121_337, true), (181_337, false)]);
@@ -258,6 +266,21 @@ mod tests {
         assert_eq!(c.commit(&s, k, on), None);
     }
 
+    /// Gate's 242 N1: the key path's change to inactive takes the output off in sync itself.
+    #[test]
+    fn a_sync_to_inactive_takes_the_output_off_under_the_same_lock_242_n1() {
+        let mut c = CwShared::new();
+        c.sync(true, true, false, &duc(), 1);
+        let s = c.snapshot();
+        let (k, on, _) = step(&s, 0);
+        assert_eq!(c.commit(&s, k, on), Some(true));
+        let (_, changed, off) = c.sync(false, false, false, &duc(), 1);
+        assert!(changed && off, "the output to write off now");
+        assert!(!c.out());
+        let (_, _, off) = c.sync(false, false, false, &duc(), 1);
+        assert!(!off, "once");
+    }
+
     #[test]
     fn the_timer_steps_nothing_and_writes_nothing_while_the_key_is_not_in_force() {
         let mut c = CwShared::new();
@@ -267,11 +290,11 @@ mod tests {
         assert!(!on && next.is_none());
         assert_eq!(c.commit(&snap, k, on), None);
         // Inactive to active starts a fresh keyer; the mirror is the timer's keyer.
-        let (m, changed) = c.sync(true, true, false, &duc(), 1);
+        let (m, changed, _) = c.sync(true, true, false, &duc(), 1);
         assert!(changed && !m.mark_on());
         let edges = run(&mut c, 20_000, 30_000);
         assert_eq!(edges, vec![(20_000, true)]);
-        let (m, changed) = c.sync(true, true, false, &duc(), 1);
+        let (m, changed, _) = c.sync(true, true, false, &duc(), 1);
         assert!(!changed && m.mark_on(), "the mirror shows the timer's mark");
     }
 }

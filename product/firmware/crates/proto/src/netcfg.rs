@@ -72,6 +72,7 @@ pub fn is_link_local(ip: Ip) -> bool {
 }
 
 /// A usable host netmask: contiguous ones from the top, not /0, /31 or /32.
+#[inline(never)]
 pub fn valid_mask(mask: Ip) -> bool {
     let m = u32_of(mask);
     let ones = m.leading_ones();

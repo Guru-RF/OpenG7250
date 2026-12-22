@@ -64,7 +64,14 @@ pub fn start() {
 /// The key path's inputs and its mirror (Keyer::cw_sync). One lock: the mirror is the keyer as
 /// the timer last left it; on a change TIM7's interrupt is pended and steps at once.
 pub fn sync(cw: &mut CwKeyer, active: bool, dot: bool, dash: bool, duc: &DucSettings, duc_generation: u32) {
-    let (k, changed) = cortex_m::interrupt::free(|cs| CW.borrow(cs).borrow_mut().sync(active, dot, dash, duc, duc_generation));
+    // Gate's 242 N1: a change to inactive writes the output off here, under the same lock.
+    let (k, changed) = cortex_m::interrupt::free(|cs| {
+        let (k, changed, off) = CW.borrow(cs).borrow_mut().sync(active, dot, dash, duc, duc_generation);
+        if off {
+            output(false);
+        }
+        (k, changed)
+    });
     *cw = k;
     if changed {
         cortex_m::peripheral::NVIC::pend(embassy_stm32::interrupt::TIM7);
