@@ -151,4 +151,5 @@
 | 0147 | 0147 — A backstop when the radio stalls while keyed | 1 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: B10 Transmit (milestone M4); network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0148 | 0148 — DDC0 waiting keyed below the DUC margin: loss or pause | 3 | 6 | network-interface: Annex X1 — Differences from standard P2; network-interface: B10 Transmit (milestone M4); network-interface: B4 Capability block; network-interface: B8 G7250 register map; network-interface: Streams (B6); network-interface: Transmit (B10) |  |
 | 0149 | 0149 — The core clock for r1.0 | 4 | 5 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex X1 — Differences from standard P2; network-interface: B6 Streams from the radio: RX IQ, wideband, microphone; network-interface: Streams (B6); network-interface: Transmit (B10) |  |
+| 0150 | 0150 — A simulated P-RF-3 in mode 0 for an emulator build | 4 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 

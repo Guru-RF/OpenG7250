@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "109bb3b0",
-  "sha256_of_inputs": "41bdd1c8d4ca29b43436cae4cf08fcae3daf44a125ce4326f0c30ae33231cd81"
+  "commit": "d1e70da9",
+  "sha256_of_inputs": "b9709fbc77f5093d6042ef1882eaec520f721a9adc64c91efff68e40b9f69277"
  },
  "his": {
   "commit": "069ea0b"
@@ -748,7 +748,7 @@
    "id": "T-A1-36",
    "origin": "spec",
    "part": "A-B",
-   "title": "With the reference model holding forward power above `P_rf_off` after the unkey, `RESTART` while keyed unkeys and disarms, does not reset, logs the event, enters the fault state with `RF_NOT_KEYED` and replies with status 59 after `t_reset_wait` (2 s); `UPDATE_ACTIVATE` and `ROLLBACK` in the same state get 59 as well (A1.9).",
+   "title": "With the reference model holding forward power above `P_rf_off` after the unkey, `RESTART` while keyed unkeys and disarms, does not reset, logs the event, enters the fault state with `RF_NOT_KEYED` and replies with status 59 after `t_reset_wait` (2 s); `UPDATE_ACTIVATE` and `ROLLBACK` in the same state get 59 as well (A1.9). On the emulator: the threshold-mode keying build (Annex P; 0150).",
    "reqs": [
     "A1",
     "A1.9"
@@ -775,7 +775,7 @@
    "id": "T-A1-37",
    "origin": "spec",
    "part": "A-B",
-   "title": "After `UPDATE_BEGIN` and 10 min without an update command, with forward power held above `P_rf_off`, the radio does not restart, logs it and stays in the update state and in fault (reference model; A1.8, A1.9).",
+   "title": "After `UPDATE_BEGIN` and 10 min without an update command, with forward power held above `P_rf_off`, the radio does not restart, logs it and stays in the update state and in fault (reference model; A1.8, A1.9). On the emulator: the threshold-mode keying build (Annex P; 0150).",
    "reqs": [
     "A1",
     "A1.8",
@@ -879,7 +879,7 @@
    "id": "T-A1-41",
    "origin": "spec",
    "part": "A-B",
-   "title": "With forward power held above `P_rf_off` (reference model), `FACTORY_RESET` while keyed gets status 59 and changes nothing of Table A1-4: the secret still works, no first-secret window opens, and C-1, C-2, C-6, C-7 and the TCI port are unchanged; the attempt is logged; without RF the items of Table A1-4 change only with the reset: until the reset starts they keep their old values, and a power loss before it leaves them (A1.6a \"Atomicity\"). What the reset then restores and keeps is judged in T-A1-39, not here (A1.6a).",
+   "title": "With forward power held above `P_rf_off` (reference model), `FACTORY_RESET` while keyed gets status 59 and changes nothing of Table A1-4: the secret still works, no first-secret window opens, and C-1, C-2, C-6, C-7 and the TCI port are unchanged; the attempt is logged; without RF the items of Table A1-4 change only with the reset: until the reset starts they keep their old values, and a power loss before it leaves them (A1.6a \"Atomicity\"). What the reset then restores and keeps is judged in T-A1-39, not here (A1.6a). On the emulator: the threshold-mode keying build (Annex P; 0150).",
    "reqs": [
     "A1",
     "A1.6a",
@@ -1044,7 +1044,7 @@
    "id": "T-A1-49",
    "origin": "spec",
    "part": "A-B",
-   "title": "With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35, and an arm request of the owner during the wait gets `MAINTENANCE` before `t_blank` after the unkey and `IN_FAULT` once \"RF while not keyed\" has entered the fault state with `RF_NOT_KEYED`; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time).",
+   "title": "With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35, and an arm request of the owner during the wait gets `MAINTENANCE` before `t_blank` after the unkey and `IN_FAULT` once \"RF while not keyed\" has entered the fault state with `RF_NOT_KEYED`; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time). On the emulator: the threshold-mode keying build (Annex P; 0150).",
    "reqs": [
     "A1",
     "A1.9",

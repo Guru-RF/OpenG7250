@@ -175,6 +175,21 @@ simulated values, and that a release build differs only by the feature):
 A release build differs from the run's image only by the `emu-keys` feature: each row states it,
 or names what else differs.
 
+Simulated P-RF-3 of the threshold-mode keying build (0150 (a), ON8ST 2026-12-22; Annex P
+"Emulator threshold-mode keying build"): mode 0, `P_rf_off` 1000 mW, `t_rf_off` 30 000 µs, encoded
+`00 000003E8 00007530`. These are tb's reference-model values (tb, 2026-12-22, relayed directly
+and to the openg7250 session): the model's RF-gone constants `P_RF_OFF_MW` 1000 and `T_RF_OFF_US`
+30 000 (`product/refmodel/src/rfpath.rs` lines 20–21, since c2f1385f) and the mode-0 setting
+`mode0:1000` that tb's threshold-mode rows run the model with (`testbench/testbench/t_reset_rf.py`;
+the model's `--build-prf3`, since a9d3a82d), on tb/v1.1. They are not a row of tb's simulated set,
+which holds P-RF-3 in mode 1 only (`01 00000000 00007530`, `testbench/testbench/encodings.py` line
+89, since 7f9ee5f9). Checks: `P_rf_off` above 0 (the mode-0 rule); the set's P-SEN-3 threshold,
+500 mW, not above it (0119); `t_rf_off` + `t_settle` = 50 ms, under 98.75 ms. `t_rf_off` is the
+simulated decay bound, the same 30 ms as mode 1's guard time, not a measured one. Every other
+value is the `emu-keys` build's below. The rows it serves (T-A1-36, -37, -41, -49) need from the
+emulator its stated P-RF-3 (`mode0:1000`) and forward power held at 5000 mW from before the unkey
+through the wait, released when the row ends the decay (tb).
+
 Simulated values of the `emu-keys` build. The Annex P values are tb's table of simulated values
 of the reference model, shared with this build (tb/v1.1 c11b2b6; fw-m3's build values checked
 against it on 2026-12-10). It holds the calibration-set values (P-SEN-1 to -6, P-PWR-1 to -5,
