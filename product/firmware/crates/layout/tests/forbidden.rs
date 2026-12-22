@@ -3134,6 +3134,145 @@ fn every_exti_vector_the_hal_enables_is_masked_or_has_its_layout_priority() {
     }
 }
 
+/// A3.6's layout against the vendored HAL's DMA init (spec ba97dbad; emu's 6d5b7890 runs:
+/// interrupt 11, DMA1_STREAM0, at byte 0): dma_bdma.rs init sets every DMA vector it enables to one
+/// of Config's DMA priorities. Each such priority it uses must be a Config field the board sets to
+/// the layout's P1, and each Config `*_interrupt_priority` field the chip has, too. A HAL update
+/// with a new field or priority fails here until it is classified. The board's own priorities are
+/// set before interrupts are enabled.
+#[test]
+fn every_dma_vector_the_hal_enables_gets_the_layout_priority_from_config() {
+    let root = firmware_root().join("board/vendor/embassy-stm32-0.6.0/src");
+    let dma = code_of(&std::fs::read_to_string(root.join("dma/dma_bdma.rs")).unwrap());
+    let init = fn_body(&dma, "pub(crate)unsafefninit(");
+    // The priorities the init's arms use, each `set_priority_with_cs(cs, NAME)` before `enable()`.
+    let used: Vec<&str> = init.split("set_priority_with_cs(cs,").skip(1).filter_map(|s| s.split(')').next()).collect();
+    assert!(!used.is_empty() && init.matches("::enable();").count() == used.len(), "each enable after its priority: {used:?}");
+    let lib = code_of(&std::fs::read_to_string(root.join("lib.rs")).unwrap());
+    // Config's fields: `pub NAME_interrupt_priority: Priority`. The H725 has BDMA, DMA and MDMA
+    // (stm32-metapac 21.0.0, stm32h725ig); GPDMA is not on this chip (its field is cfg'd out).
+    let fields: Vec<&str> = lib.split("pub").filter_map(|s| s.split(":Priority,").next().filter(|f| f.ends_with("_interrupt_priority") && !f.contains(' ') && !f.contains('{'))).collect();
+    const ON_CHIP: [&str; 3] = ["bdma", "dma", "mdma"];
+    const NOT_ON_CHIP: [&str; 1] = ["gpdma"];
+    for f in &fields {
+        let fam = f.trim_end_matches("_interrupt_priority");
+        assert!(ON_CHIP.contains(&fam) || NOT_ON_CHIP.contains(&fam), "the HAL's Config has {f}: classify it");
+    }
+    for u in &used {
+        let fam = u.trim_end_matches("_priority");
+        assert!(ON_CHIP.contains(&fam) || NOT_ON_CHIP.contains(&fam), "the HAL's DMA init uses {u}: classify it");
+    }
+    let main = board_code("app/src/main.rs");
+    let cfg = fn_body(&main, "fnclock_config()->embassy_stm32::Config{");
+    for fam in ON_CHIP {
+        assert!(fields.iter().any(|f| *f == format!("{fam}_interrupt_priority")), "{fam}: no Config field any more");
+        assert!(cfg.contains(&format!("c.{fam}_interrupt_priority=embassy_stm32::interrupt::Priority::P1;")), "{fam}_interrupt_priority at the layout's P1");
+    }
+    // The board's own priorities before interrupts are enabled.
+    let p1 = main.find("embassy_stm32::interrupt::EXTI15_10.set_priority(Priority::P1);embassy_stm32::interrupt::TIM8_BRK_TIM12.set_priority(Priority::P1);embassy_stm32::interrupt::CEC.set_priority(Priority::P6);").expect("the board's priorities");
+    let enable = main.find("unsafe{cortex_m::interrupt::enable()};").expect("interrupts enabled");
+    assert!(p1 < enable, "the priorities are set before interrupts are enabled");
+    assert_eq!(main.matches("cortex_m::interrupt::enable()").count(), 1);
+}
+
+/// A3.6's layout against every interrupt the vendored HAL can enable (gate on f16a77fc): each
+/// vendored file with an NVIC call (an interrupt's enable(), unpend(), set_priority or
+/// NVIC::unmask) is either reached by the firmware and covered against the layout, or belongs to
+/// a driver the board never names. The board names only the embassy_stm32 modules listed here.
+/// A new file, module or call fails the build until it is classified.
+#[test]
+fn every_interrupt_the_vendored_hal_can_enable_is_covered_or_never_reached() {
+    let src = firmware_root().join("board/vendor/embassy-stm32-0.6.0/src");
+    let mut files_v = Vec::new();
+    files(&src, &mut files_v);
+    let mut sites: Vec<String> = Vec::new();
+    for f in files_v.iter().filter(|f| f.extension().is_some_and(|e| e == "rs")) {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let text = std::fs::read_to_string(f).unwrap();
+        let nvic = text.lines().any(|l| {
+            let c = l.split("//").next().unwrap();
+            let lc = c.to_ascii_lowercase();
+            c.contains("unpend()") || c.contains("NVIC::unmask") || c.contains("set_priority") || (c.contains("enable()") && (lc.contains("interrupt") || lc.contains("irq")))
+        });
+        if nvic {
+            sites.push(rel);
+        }
+    }
+    // Reached by the firmware, each covered against the layout:
+    // - exti/mod.rs: embassy_stm32::init's exti::init (every_exti_vector_the_hal_enables_...);
+    // - dma/dma_bdma.rs: its dma::init (every_dma_vector_the_hal_enables_..., Config's P1);
+    // - time_driver/gp16.rs: the time driver's TIM12 enable, no priority; TIM8_BRK_TIM12 at P1
+    //   before interrupts are enabled (below).
+    const REACHED: [&str; 3] = ["exti/mod.rs", "dma/dma_bdma.rs", "time_driver/gp16.rs"];
+    // Never reached: the driver's module is not one the board names (BOARD_MODULES), or (marked)
+    // not compiled for this board.
+    const NOT_REACHED: [(&str, &str); 36] = [
+        ("adc/f1.rs", "adc"), ("adc/f3.rs", "adc"), ("adc/f3_v1_1.rs", "adc"), ("adc/v1.rs", "adc"),
+        ("aes/mod.rs", "aes"), ("can/bxcan/mod.rs", "can"), ("can/fdcan.rs", "can"), ("comp.rs", "comp"),
+        ("cryp/mod.rs", "cryp"), ("dcmi.rs", "dcmi"), ("dts/mod.rs", "dts"), ("eth/v1/mod.rs", "eth"),
+        ("eth/v2/mod.rs", "eth"), ("flash/asynch.rs", "flash"), ("hash/mod.rs", "hash"), ("i2c/mod.rs", "i2c"),
+        ("ipcc.rs", "ipcc"), ("ltdc.rs", "ltdc"), ("pka/mod.rs", "pka"), ("qspi/mod.rs", "qspi"),
+        ("rng.rs", "rng"), ("rtc/low_power.rs", "rtc"), ("saes/mod.rs", "saes"), ("sdmmc/mod.rs", "sdmmc"),
+        ("spdifrx/mod.rs", "spdifrx"), ("timer/input_capture.rs", "timer"), ("timer/one_pulse.rs", "timer"),
+        ("timer/pwm_input.rs", "timer"), ("tsc/tsc.rs", "tsc"), ("ucpd.rs", "ucpd"), ("usart/buffered.rs", "usart"),
+        ("usart/mod.rs", "usart"), ("usb/mod.rs", "usb"), ("executor.rs", "executor"),
+        // Compiled out for this board: GPDMA is not on the H725 (cfg gpdma), and the LPTIM time
+        // driver is not the one time-driver-any takes here (the board's TIM12, below).
+        ("dma/gpdma/mod.rs", "-gpdma"), ("time_driver/lptim.rs", "-lptim"),
+    ];
+    // The modules, and two crate-root types (Peri, Config) that enable nothing.
+    const BOARD_MODULES: [&str; 15] = ["interrupt", "pac", "peripherals", "spi", "g7250", "time", "mode", "init", "gpio", "dma", "bind_interrupts", "wdg", "rcc", "Peri", "Config"];
+    for s in &sites {
+        let known = REACHED.contains(&s.as_str()) || NOT_REACHED.iter().any(|(f, _)| f == s);
+        assert!(known, "vendored {s} can enable an interrupt: classify it (reached and covered, or never reached)");
+    }
+    for (f, m) in NOT_REACHED {
+        assert!(!BOARD_MODULES.contains(&m), "{f}: its module {m} is one the board names");
+    }
+    for f in REACHED {
+        assert!(sites.iter().any(|s| s == f), "{f} no longer enables an interrupt: check this test");
+    }
+    // The board names only BOARD_MODULES of embassy_stm32, by path (no `use embassy_stm32::{..}`
+    // group hides one).
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.contains("/vendor/") || !path.contains("/board/") {
+            continue;
+        }
+        assert!(!code.contains("embassy_stm32::{"), "{}: a grouped import from embassy_stm32 hides its modules: {code}", f.display());
+        for part in code.split("embassy_stm32::").skip(1) {
+            let m: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '!').collect();
+            let m = m.trim_end_matches('!');
+            assert!(BOARD_MODULES.contains(&m), "{}: names embassy_stm32::{m}: classify its interrupts first: {code}", f.display());
+        }
+    }
+    // The time driver: embassy's TIM12 (time-driver-any on the H725) at P1 before interrupts are
+    // enabled; the safety executor (embassy_executor's InterruptExecutor, which unmasks its vector
+    // at start) on CEC at P6 before its start; the board's own enables, TIM6 and TIM7, each after
+    // its priority.
+    let cargo = std::fs::read_to_string(firmware_root().join("board/Cargo.toml")).unwrap();
+    assert!(cargo.contains("embassy-stm32 = { version = \"0.6.0\", features = [\"stm32h725ig\", \"time-driver-any\""), "the time driver as classified");
+    let main = board_code("app/src/main.rs");
+    let tim12 = main.find("embassy_stm32::interrupt::TIM8_BRK_TIM12.set_priority(Priority::P1);").expect("TIM12's vector at P1");
+    let cec = main.find("embassy_stm32::interrupt::CEC.set_priority(Priority::P6);").expect("CEC at P6");
+    let enable = main.find("unsafe{cortex_m::interrupt::enable()};").expect("interrupts enabled");
+    let start = main.find("SAFETY_EXECUTOR.start(embassy_stm32::interrupt::CEC)").expect("the safety executor's start");
+    assert!(tim12 < enable && cec < start, "TIM12 before interrupts are enabled; CEC's priority before the executor unmasks it");
+    let mut own = 0;
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.contains("/vendor/") || !path.contains("/board/") {
+            continue;
+        }
+        let squeezed: String = code.split_whitespace().collect();
+        if squeezed.contains(".enable()") && squeezed.contains("interrupt::") {
+            own += 1;
+            assert!(path.ends_with("board/app/src/backstop.rs") || path.ends_with("board/app/src/cw_timer.rs"), "{}: an interrupt enabled outside the backstop's TIM6 and the keyer's TIM7: {code}", f.display());
+        }
+    }
+    assert_eq!(own, 2, "TIM6 and TIM7, each after its set_priority (pinned with the backstop and the keyer)");
+}
+
 /// The board half of Table M-6 `rx_lost` (decision 0130; B11.7; gate 252 N1 on 0149): the blocks a
 /// DRDY service did not keep reach the ring as lost samples, which Ddc0::pass turns into the
 /// sequence skip, byte 30 bit 0 and rx_lost (ddc.rs samples_lost, host-tested). Blocks DL1 shed

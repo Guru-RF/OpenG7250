@@ -673,8 +673,14 @@ async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripheral
 fn clock_config() -> embassy_stm32::Config {
     use embassy_stm32::rcc::*;
     let mut c = embassy_stm32::Config::default();
-    // SPI6's BDMA interrupts below the backstop's timer (spec ba97dbad; main's priorities).
+    // Every DMA vector the HAL's init enables (vendored dma_bdma.rs init: each BDMA channel, DMA1
+    // and DMA2 stream and the MDMA, set to these and enabled) at the layout's 1, below the
+    // backstop's timer (spec ba97dbad): SPI6's BDMA, and the unused DMA1, DMA2 and MDMA, whose
+    // default P0 was irq_priorities_check's fault on emu's 6d5b7890 runs (interrupt 11,
+    // DMA1_STREAM0).
     c.bdma_interrupt_priority = embassy_stm32::interrupt::Priority::P1;
+    c.dma_interrupt_priority = embassy_stm32::interrupt::Priority::P1;
+    c.mdma_interrupt_priority = embassy_stm32::interrupt::Priority::P1;
     // HSI 64 MHz, no HSE, no PLL: the HSE frequency is not in the HIS (question F1-Q2).
     c.rcc.hsi = Some(HSIPrescaler::DIV1);
     c.rcc.csi = false;
@@ -779,20 +785,22 @@ async fn main(spawner: Spawner) {
     console::init();
     // Time over flash operations, before the first one (timekeep.rs).
     g7250_board::flash::around_operation(keep_time);
-    // SAFETY: early_init cleared every enable and pending bit left by the previous stage.
-    unsafe { cortex_m::interrupt::enable() };
-    // The TX path check (A3.6b) on its own interrupt executor, above the thread-mode tasks: its
-    // 5 ms period holds while main still blocks (store scan, init) and while a task runs long.
     // The interrupt priorities (spec ba97dbad, A3.6; gate's review 232): the backstop's timer
     // (TIM6) alone at 0; DRDY's and the CH394 INT#'s EXTI15_10, embassy's time driver (TIM12,
-    // TIM8_BRK_TIM12) and SPI6's BDMA (Config's bdma_interrupt_priority) at 1; the safety
-    // executor at 6. Checked once after start (irq_priorities_check).
+    // TIM8_BRK_TIM12) and every DMA vector the HAL enables (Config's bdma_, dma_ and
+    // mdma_interrupt_priority) at 1; the safety executor at 6. Set before interrupts are enabled,
+    // so no line runs at its init priority (the time driver's TIM12 did, for a few instructions);
+    // read back at every roll (irq_priorities_check).
     {
         use embassy_stm32::interrupt::{InterruptExt, Priority};
         embassy_stm32::interrupt::EXTI15_10.set_priority(Priority::P1);
         embassy_stm32::interrupt::TIM8_BRK_TIM12.set_priority(Priority::P1);
         embassy_stm32::interrupt::CEC.set_priority(Priority::P6);
     }
+    // SAFETY: early_init cleared every enable and pending bit left by the previous stage.
+    unsafe { cortex_m::interrupt::enable() };
+    // The TX path check (A3.6b) on its own interrupt executor, above the thread-mode tasks: its
+    // 5 ms period holds while main still blocks (store scan, init) and while a task runs long.
     // A3.6 "Stall while keyed" (0147 (b)): the backstop's own 1 ms timer interrupt, from here on.
     backstop::start();
     // The CW keyer's one-shot timer (cw_timer.rs, TIM7 at 2; spec's item (2), gate's (B)).
