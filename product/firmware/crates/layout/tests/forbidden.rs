@@ -2506,9 +2506,13 @@ fn the_local_ptt_and_key_inputs_ph6_ph3_ph4_are_never_read_nor_configured_t_a3_5
     for (f, code) in code_lines() {
         seen += 1;
         let path = f.to_string_lossy();
+        // The one exception: main.rs masks the vectors of lines 3, 4 and 9-5 at start, so they
+        // cannot run (A3.6's layout; every_exti_vector_the_hal_enables_is_masked_or_has_its_layout_priority
+        // pins the list); masking them names no pin and configures no line.
+        let masked = path.ends_with("board/app/src/main.rs") && ["embassy_stm32::interrupt::EXTI3 as u32,", "embassy_stm32::interrupt::EXTI4 as u32,", "embassy_stm32::interrupt::EXTI9_5 as u32,"].contains(&code.trim());
         for tok in code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
             let t = tok.to_ascii_uppercase();
-            assert!(!["PH3", "PH4", "PH6", "EXTI3", "EXTI4", "EXTI6", "EXTI9_5"].contains(&t.as_str()), "{} names {tok}: {code}", f.display());
+            assert!(masked || !["PH3", "PH4", "PH6", "EXTI3", "EXTI4", "EXTI6", "EXTI9_5"].contains(&t.as_str()), "{} names {tok}: {code}", f.display());
         }
         // The one pin read through embassy: the CH394 INT# on PC13, its own wait in net.rs
         // (Ch394Int, keyed 48's M1, in place of embassy's ExtiInput).
@@ -3086,6 +3090,48 @@ fn the_drdy_service_keeps_to_its_budget_per_millisecond_dl1() {
     assert!(h.contains("lett0=crate::backstop::tim6_us();"));
     assert!(!h.contains("Instant") && !h.contains("crate::now"), "the budget on TIM6 and the backstop's counter only");
     assert_eq!(rx.matches("DL1_BUSY_US.store(").count(), 2);
+}
+
+/// A3.6's interrupt layout against the vendored HAL (spec ba97dbad; emu 1b206b80: EXTI0, enabled by
+/// embassy's exti::init and never given a priority, read back at byte 0 and raised INTERNAL_ERROR
+/// irq-priority): every EXTI vector the HAL's init enables on this chip is masked at start, before
+/// interrupts are enabled, or given its layout priority. A HAL update that adds an EXTI vector name
+/// fails here until it is classified.
+#[test]
+fn every_exti_vector_the_hal_enables_is_masked_or_has_its_layout_priority() {
+    let exti = std::fs::read_to_string(firmware_root().join("board/vendor/embassy-stm32-0.6.0/src/exti/mod.rs")).unwrap();
+    let exti_code = code_of(&exti);
+    assert!(fn_body(&exti_code, "pub(crate)unsafefninit(_cs:critical_section::CriticalSection){").contains("foreach_exti_irq!(enable_irq);"), "init enables every EXTI vector");
+    let lib = code_of(&std::fs::read_to_string(firmware_root().join("board/vendor/embassy-stm32-0.6.0/src/lib.rs")).unwrap());
+    assert!(lib.contains("exti::init(cs);"), "embassy_stm32::init runs it");
+    // The macro's arms: each `(NAME) => { $action!(NAME); };`.
+    let m = exti_code.find("macro_rules!foreach_exti_irq{").expect("the macro");
+    let body = block_at(&exti_code, m);
+    let names: Vec<&str> = body.split("=>{$action!(").skip(1).filter_map(|s| s.split(')').next()).collect();
+    // The STM32H725 (stm32-metapac 21.0.0, stm32h725ig: EXTI0-EXTI4 = 6-10, EXTI9_5 = 23,
+    // EXTI15_10 = 40) has these; foreach_interrupt! expands no arm for a vector the chip lacks.
+    const ON_CHIP: [&str; 7] = ["EXTI0", "EXTI1", "EXTI2", "EXTI3", "EXTI4", "EXTI9_5", "EXTI15_10"];
+    const NOT_ON_CHIP: [&str; 18] = ["EXTI5", "EXTI6", "EXTI7", "EXTI8", "EXTI9", "EXTI10", "EXTI11", "EXTI12", "EXTI13", "EXTI14", "EXTI15", "EXTI0_1", "EXTI15_4", "EXTI1_0", "EXTI2_3", "EXTI2_TSC", "EXTI3_2", "EXTI4_15"];
+    for n in &names {
+        assert!(ON_CHIP.contains(n) || NOT_ON_CHIP.contains(n), "the HAL enables EXTI vector {n}: classify it (masked or its layout priority)");
+    }
+    for n in ON_CHIP {
+        assert!(names.contains(&n), "{n} no longer in the HAL's list: check this test");
+    }
+    let main = board_code("app/src/main.rs");
+    let init = main.find("letp=embassy_stm32::init(clock_config());").expect("the HAL's init");
+    let mask = main.find("unsafe{(*cortex_m::peripheral::NVIC::PTR).icer[0].write(UNUSED_EXTI)};").expect("the unused EXTI vectors masked");
+    let list = fn_body(&main, "constUNUSED_EXTI:u32=");
+    let enable = main.find("unsafe{cortex_m::interrupt::enable()};").expect("interrupts enabled");
+    let p1 = main.find("embassy_stm32::interrupt::EXTI15_10.set_priority(Priority::P1);").expect("EXTI15_10 at its layout priority");
+    assert!(init < mask && mask < enable && mask < p1, "masked right after the HAL's init, before interrupts are enabled");
+    // Every on-chip vector but the board's EXTI15_10 is in the masked list, and only those.
+    assert!(list.contains("assert!(v[i]<32);m|=1<<v[i];"), "each below 32, one ICER0 bit each");
+    assert_eq!(main.matches("icer[0].write(UNUSED_EXTI)").count(), 1);
+    for n in ON_CHIP {
+        let named = list.contains(&format!("embassy_stm32::interrupt::{n}asu32,"));
+        assert_eq!(named, n != "EXTI15_10", "{n}");
+    }
 }
 
 /// The board half of Table M-6 `rx_lost` (decision 0130; B11.7; gate 252 N1 on 0149): the blocks a

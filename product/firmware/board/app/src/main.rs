@@ -707,6 +707,27 @@ fn clock_config() -> embassy_stm32::Config {
     c
 }
 
+/// The EXTI vectors embassy's exti::init enables that the board does not use, as ICER0 bits:
+/// masked at start (main). All six are below 32 on the H725 (EXTI0-EXTI4 6-10, EXTI9_5 23).
+const UNUSED_EXTI: u32 = {
+    let v = [
+        embassy_stm32::interrupt::EXTI0 as u32,
+        embassy_stm32::interrupt::EXTI1 as u32,
+        embassy_stm32::interrupt::EXTI2 as u32,
+        embassy_stm32::interrupt::EXTI3 as u32,
+        embassy_stm32::interrupt::EXTI4 as u32,
+        embassy_stm32::interrupt::EXTI9_5 as u32,
+    ];
+    let mut m = 0u32;
+    let mut i = 0;
+    while i < v.len() {
+        assert!(v[i] < 32);
+        m |= 1 << v[i];
+        i += 1;
+    }
+    m
+};
+
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     early_init();
@@ -744,6 +765,14 @@ async fn main(spawner: Spawner) {
         hold_without_hal(o);
     }
     let p = embassy_stm32::init(clock_config());
+    // The EXTI vectors the vendored HAL's init enables (embassy-stm32 src/exti/mod.rs: exti::init,
+    // foreach_exti_irq) that the board does not use: masked before interrupts are enabled, so none
+    // sits at priority byte 0 beside the backstop (A3.6's layout, spec ba97dbad; EXTI0 so was
+    // irq_priorities_check's fault on emu 1b206b80). Only EXTI15_10 is the board's (DRDY line 10,
+    // the CH394 INT# line 13), at P1 below.
+    // SAFETY: a write of 1 bits to ICER0 clears those vectors' enables only (one store, as
+    // NVIC::mask does per vector); every one of them is below 32 (UNUSED_EXTI, asserted).
+    unsafe { (*cortex_m::peripheral::NVIC::PTR).icer[0].write(UNUSED_EXTI) };
     // The HAL init does not touch GPIO levels (feature gpio-init-analog is off); re-assert anyway,
     // all but the TX path pins (A3.6b: not written before the first check).
     safe::reassert_except_tx_path();
