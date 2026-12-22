@@ -525,8 +525,9 @@ namespace Antmicro.Renode.Peripherals.SPI
                 }
             bootHookPc = 0;
             if(stState != "none") StallLog("power-on: state {0} dropped", stState);
-            foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer, stTimer, stRelTimer, stPostTimer })
+            foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer, stTimer, stRelTimer, stPostTimer, ipTimer })
                 if(t != null) t.Enabled = false;
+            try { IpRemoveHooks(); } catch(Exception) { }
         }
 
         private static ICollection<string> KeepOf(object p)
@@ -1721,6 +1722,8 @@ namespace Antmicro.Renode.Peripherals.SPI
             try { SrInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: AIRCR watch: {0}", e.Message); }
             try { ExtiDiagInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: EXTI10 mask watch: {0}", e.Message); }
             try { WdtSnapInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: watchdog snapshot: {0}", e.Message); }
+            // after WdtSnapInstall: the probe chains onto the BeforeWatchdogReset it set
+            try { IrqProbeInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: irq probe: {0}", e.Message); }
             // the RF-off word's read hook at every boot (2026-12-15, while_keyed: an RF-off word read ends RF on); before,
             // only with rf_off.fail armed
             try { RofHook(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: RF-off word hook: {0}", e.Message); }
@@ -1819,6 +1822,304 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(q != null) q.SetValue(wd, on ? (Action)WdtPre : null);
             lock(sync) { wdtRing.Clear(); wdtPreDrdy = -1; wdtPreUs = 0; }
             if(wdtRingTimer != null) wdtRingTimer.Enabled = false;
+        }
+
+        // ---- G7250_IRQ_PROBE=<file>[,<from_us>,<to_us>] (2026-12-22, the coordinator for fw-m4's T-B6-09 hang: H1
+        // EXTI15_10 pending again after each exit, H2 slower entries, H3 TIM6 frozen or not nesting). Diagnostics only,
+        // off by default, never in a counted run: unset, nothing is installed (no hook, no timer). A malformed value
+        // (not one or three comma-separated parts, a bound that is not an integer, from_us not below to_us) turns the
+        // probe off with a warning, so a typo never gives a heavy run. Set, at each boot: inside the window (emulated us
+        // since the time base, as the agent's other times; without the bounds the whole run) hooks at the handler
+        // entries of exception 56 (EXTI15_10) and 70 (TIM6) read from the vector table at VTOR (installed at the first
+        // sample where VTOR is not 0 and both entries are in the main flash; re-read at every sample, moved when they
+        // change; removed when the window ends) and a sample every 1 ms. Before the window one timer event at from_us
+        // (nothing else); after it no timer. JSON lines appended to the file: "window" begin and end, one "bucket" line
+        // per 100 ms, and at a watchdog expiry (chained before the snapshot's hook; also after the window: what the
+        // rings hold) or on "irqprobe dump" the last 2 s of entries ("ring_entry") and samples ("ring_sample"). The
+        // rings keep raw values (formatted only at a dump); the file is written per bucket, window edge or dump, never
+        // per entry. Reads only (EXTI CPUPR1, NVIC IABR1, TIM6 CNT, DWT CYCCNT, VTOR and the vector table).
+        // 0eb6e41a's first version (whole run, 100 us samples, a string per entry) took ~13 min host for 16 s emulated.
+        private const ulong IpSampleUs = 1000, IpBucketUs = 100000, IpRingUs = 2000000;
+        private const int IpRingMax = 200000;
+        private readonly object ipSync = new object();
+        private string ipFile;
+        private ulong ipFrom, ipTo;              // ipTo 0: no window (the whole run)
+        private int ipWin;                       // 0 before the window, 1 inside, 2 after
+        private LimitTimer ipTimer;
+        private ulong ipH56, ipH70, ipVtor;
+        private readonly List<ulong> ipHooked = new List<ulong>();
+        private PropertyInfo ipInstrProp;
+        private object ipInstrCpu;
+        private struct IpEntry { public ulong T, Instr; public int Exc; public bool B10, B13, Act56; }
+        private struct IpSampleRec { public ulong T, Pc, Tim, Cyc, Instr, Ipsr; public bool B10, B13, A56, A70; }
+        private readonly Queue<IpEntry> ipRingE = new Queue<IpEntry>();
+        private readonly Queue<IpSampleRec> ipRingS = new Queue<IpSampleRec>();
+        private readonly StringBuilder ipOut = new StringBuilder();
+        // the bucket's counts
+        private ulong ipBucketT0, ipE56, ipE70, ipE70in56, ipS56, ipS70, ipS0, ipSo, ipInstr0, ipCyc0, ipTimFirst, ipTimLast,
+                      ipTimChanges, ipSb10, ipSb13, ipE56b10, ipE56b13, ipNs, ipBuckets;
+        private bool ipBucketOpen;
+
+        private void IrqProbeInstall()
+        {
+            IpRemoveHooks();
+            if(ipTimer != null) ipTimer.Enabled = false;
+            ipFile = null; ipFrom = ipTo = 0; ipWin = 0;
+            var v = Environment.GetEnvironmentVariable("G7250_IRQ_PROBE");
+            if(string.IsNullOrEmpty(v)) return;
+            var parts = v.Split(',');
+            ulong from = 0, to = 0;
+            if(parts.Length == 3)
+            {
+                if(!ulong.TryParse(parts[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out from)
+                   || !ulong.TryParse(parts[2].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out to) || from >= to)
+                {
+                    this.Log(LogLevel.Warning, "agent: irq probe OFF: G7250_IRQ_PROBE '{0}' has a malformed window (want <file>,<from_us>,<to_us>, from below to)", v);
+                    return;
+                }
+            }
+            else if(parts.Length != 1)
+            {
+                this.Log(LogLevel.Warning, "agent: irq probe OFF: G7250_IRQ_PROBE '{0}' is malformed (want <file> or <file>,<from_us>,<to_us>)", v);
+                return;
+            }
+            if(parts[0].Trim().Length == 0) { this.Log(LogLevel.Warning, "agent: irq probe OFF: G7250_IRQ_PROBE '{0}' names no file", v); return; }
+            ulong now = NowUs();
+            lock(ipSync)
+            {
+                ipFile = parts[0].Trim(); ipFrom = from; ipTo = to;
+                ipH56 = ipH70 = ipVtor = 0;
+                ipRingE.Clear(); ipRingS.Clear(); ipOut.Clear();
+                ipBucketOpen = false;
+                ipInstrProp = null; ipInstrCpu = null;
+                var cpu = Core();
+                if(cpu != null) { ipInstrProp = cpu.GetType().GetProperty("ExecutedInstructions"); ipInstrCpu = cpu; }
+                ipOut.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"boot\", \"t_us\": {0}, \"instructions_counter\": {1}, \"from_us\": {2}, \"to_us\": {3}, \"sample_us\": {4}}}\n",
+                                   now, ipInstrProp != null ? "true" : "false", ipTo == 0 ? "null" : ipFrom.ToString(CultureInfo.InvariantCulture),
+                                   ipTo == 0 ? "null" : ipTo.ToString(CultureInfo.InvariantCulture), IpSampleUs);
+            }
+            // chained onto the watchdog model's BeforeWatchdogReset as WdtSnapInstall left it (the snapshot or none)
+            IPeripheral wd;
+            if(machine.TryGetByName("sysbus.watchdog", out wd))
+            {
+                var p = wd.GetType().GetProperty("BeforeWatchdogReset");
+                if(p != null)
+                {
+                    var prev = p.GetValue(wd) as Action;
+                    p.SetValue(wd, (Action)(() =>
+                    {
+                        try { IrqProbeDump("watchdog"); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: irq probe dump: {0}", e.Message); }
+                        if(prev != null) prev();
+                    }));
+                }
+            }
+            if(ipTo != 0 && now >= ipTo)
+            {
+                ipWin = 2;            // a boot after the window (a reset): no timer, only the dump at an expiry
+                lock(ipSync) ipOut.Append("{\"kind\": \"window\", \"edge\": \"over\", \"t_us\": " + now + "}\n");
+                IpFlush();
+            }
+            else if(ipTo != 0 && now < ipFrom) IpNewTimer(ipFrom - now);            // one event at from_us
+            else IpNewTimer(1);                                                     // the window begins now
+            this.Log(LogLevel.Warning, "agent: irq probe on, to {0}, window {1} (diagnostics only)", ipFile,
+                     ipTo == 0 ? "the whole run" : ipFrom + " to " + ipTo + " us");
+        }
+
+        // a new timer each time (a descending LimitTimer's Limit is not raised in place)
+        private void IpNewTimer(ulong delta)
+        {
+            if(ipTimer != null) { ipTimer.Enabled = false; ipTimer.LimitReached -= IpSample; }
+            ipTimer = new LimitTimer(machine.ClockSource, 1000000, this, "irqprobe", Math.Max(delta, 1),
+                                     direction: Direction.Descending, enabled: false, workMode: WorkMode.Periodic, eventEnabled: true);
+            ipTimer.LimitReached += IpSample;
+            ipTimer.Enabled = true;
+        }
+
+        private ulong IpInstr()
+        {
+            try { return ipInstrProp == null ? 0 : Convert.ToUInt64(ipInstrProp.GetValue(ipInstrCpu), CultureInfo.InvariantCulture); }
+            catch(Exception) { return 0; }
+        }
+
+        private static bool InMainFlash(ulong a) { return a >= 0x08000000 && a < 0x08200000; }
+
+        private void IpRemoveHooks()
+        {
+            if(ipHooked.Count == 0) return;
+            var cpu = Core();
+            var remove = cpu == null ? null : cpu.GetType().GetMethod("RemoveHooksAt");
+            if(remove != null) foreach(var h in ipHooked) remove.Invoke(cpu, new object[] { h });
+            ipHooked.Clear();
+            ipVtor = ipH56 = ipH70 = 0;
+        }
+
+        // under ipSync, on the core's thread (the sampler, inside the window): (re)install the two hooks when VTOR or
+        // the entries changed
+        private void IpCheckHooks()
+        {
+            ulong vtor = machine.SystemBus.ReadDoubleWord(0xE000ED08);
+            if(vtor == 0) return;
+            ulong h56 = machine.SystemBus.ReadDoubleWord(vtor + 4 * 56) & ~1UL;
+            ulong h70 = machine.SystemBus.ReadDoubleWord(vtor + 4 * 70) & ~1UL;
+            if(!InMainFlash(h56) || !InMainFlash(h70)) return;
+            if(vtor == ipVtor && h56 == ipH56 && h70 == ipH70 && ipHooked.Count > 0) return;
+            IpRemoveHooks();
+            var cpu = Core();
+            var add = cpu == null ? null : cpu.GetType().GetMethod("AddHook");
+            if(add == null) return;
+            var dt = add.GetParameters()[1].ParameterType;
+            var mi = GetType().GetMethod("IpOnEntry", BindingFlags.Instance | BindingFlags.NonPublic);
+            foreach(var h in h56 == h70 ? new[] { h56 } : new[] { h56, h70 })
+            {
+                if(h == bootHookPc) continue;
+                add.Invoke(cpu, new object[] { h, Delegate.CreateDelegate(dt, this, mi) });
+                ipHooked.Add(h);
+            }
+            ipVtor = vtor; ipH56 = h56; ipH70 = h70;
+            ipOut.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"hooks\", \"t_us\": {0}, \"vtor\": \"0x{1:X8}\", \"h56\": \"0x{2:X8}\", \"h70\": \"0x{3:X8}\"}}\n",
+                               NowUs(), vtor, h56, h70);
+        }
+
+        // a hook at a handler's first instruction: an entry (also a tail-chained one: the PC goes there either way; also
+        // any other jump to that address, which a handler entry point does not normally get). Raw values only.
+        private void IpOnEntry(Antmicro.Renode.Peripherals.CPU.ICpuSupportingGdb c, ulong pc)
+        {
+            if(ipWin != 1) return;
+            try
+            {
+                var e = new IpEntry { T = NowUs(), Instr = IpInstr() };
+                uint pr = machine.SystemBus.ReadDoubleWord(0x58000088);
+                uint iabr1 = machine.SystemBus.ReadDoubleWord(0xE000E304);       // IRQ 32..63: 40 bit 8, 54 bit 22
+                e.B10 = (pr & (1u << 10)) != 0; e.B13 = (pr & (1u << 13)) != 0; e.Act56 = (iabr1 & (1u << 8)) != 0;
+                e.Exc = pc == ipH56 ? 56 : pc == ipH70 ? 70 : 0;
+                lock(ipSync)
+                {
+                    if(e.Exc == 56) { ipE56++; if(e.B10) ipE56b10++; if(e.B13) ipE56b13++; }
+                    else if(e.Exc == 70) { ipE70++; if(e.Act56) ipE70in56++; }
+                    ipRingE.Enqueue(e);
+                    while(ipRingE.Count > 0 && (ipRingE.Peek().T + IpRingUs < e.T || ipRingE.Count > IpRingMax)) ipRingE.Dequeue();
+                }
+            }
+            catch(Exception) { }
+        }
+
+        private void IpSample()
+        {
+            if(ipFile == null || ipWin == 2) { if(ipTimer != null) ipTimer.Enabled = false; return; }
+            try
+            {
+                ulong t = NowUs();
+                if(ipWin == 0)
+                {
+                    // the event at from_us (or at once without a window): the window begins, sampling every 1 ms
+                    ipWin = 1;
+                    lock(ipSync) ipOut.Append("{\"kind\": \"window\", \"edge\": \"begin\", \"t_us\": " + t + "}\n");
+                    IpNewTimer(IpSampleUs);
+                    this.Log(LogLevel.Warning, "agent: irq probe window begins at {0} us", t);
+                }
+                var cpu = Core();
+                ulong ins = IpInstr();
+                uint pr = machine.SystemBus.ReadDoubleWord(0x58000088);
+                uint iabr1 = machine.SystemBus.ReadDoubleWord(0xE000E304);
+                var r = new IpSampleRec
+                {
+                    T = t, Instr = ins, Ipsr = Xpsr(cpu) & 0x1FF, Pc = (ulong)cpu.PC,
+                    Tim = machine.SystemBus.ReadDoubleWord(0x40001024) & 0xFFFF, Cyc = machine.SystemBus.ReadDoubleWord(0xE0001004),
+                    B10 = (pr & (1u << 10)) != 0, B13 = (pr & (1u << 13)) != 0, A56 = (iabr1 & (1u << 8)) != 0, A70 = (iabr1 & (1u << 22)) != 0
+                };
+                lock(ipSync)
+                {
+                    if(ipTo != 0 && t >= ipTo)
+                    {
+                        // the window ends: the open bucket, the end line, no hooks and no timer from here
+                        if(ipBucketOpen) { IpBucketLine(t, ins, r.Cyc); ipBucketOpen = false; }
+                        ipOut.Append("{\"kind\": \"window\", \"edge\": \"end\", \"t_us\": " + t + "}\n");
+                        IpRemoveHooks();
+                        ipWin = 2;
+                        ipTimer.Enabled = false;
+                    }
+                    else
+                    {
+                        IpCheckHooks();
+                        if(ipBucketOpen && t >= ipBucketT0 + IpBucketUs) { IpBucketLine(t, ins, r.Cyc); ipBucketOpen = false; }
+                        if(!ipBucketOpen)
+                        {
+                            ipBucketOpen = true; ipBucketT0 = t; ipInstr0 = ins; ipCyc0 = r.Cyc;
+                            ipE56 = ipE70 = ipE70in56 = ipS56 = ipS70 = ipS0 = ipSo = ipTimChanges = ipSb10 = ipSb13 = ipE56b10 = ipE56b13 = ipNs = 0;
+                            ipTimFirst = ipTimLast = r.Tim;
+                        }
+                        ipNs++;
+                        if(r.Ipsr == 56) ipS56++; else if(r.Ipsr == 70) ipS70++; else if(r.Ipsr == 0) ipS0++; else ipSo++;
+                        if(r.Tim != ipTimLast) ipTimChanges++;
+                        ipTimLast = r.Tim;
+                        if(r.B10) ipSb10++;
+                        if(r.B13) ipSb13++;
+                        ipRingS.Enqueue(r);
+                        while(ipRingS.Count > 0 && (ipRingS.Peek().T + IpRingUs < t || ipRingS.Count > IpRingMax)) ipRingS.Dequeue();
+                    }
+                }
+            }
+            catch(Exception e) { lock(ipSync) ipOut.Append("{\"kind\": \"error\", \"t_us\": " + NowUs() + ", \"error\": \"" + e.Message.Replace("\"", "'") + "\"}\n"); }
+            IpFlush();
+        }
+
+        private void IpFlush()
+        {
+            string flush = null;
+            lock(ipSync) if(ipOut.Length > 0) { flush = ipOut.ToString(); ipOut.Clear(); }
+            if(flush != null) IpWrite(flush);
+        }
+
+        // under ipSync: the bucket's line into the buffer (written by the sampler right after)
+        private void IpBucketLine(ulong t, ulong ins, ulong cyc)
+        {
+            ipBuckets++;
+            ipOut.AppendFormat(CultureInfo.InvariantCulture,
+                "{{\"kind\": \"bucket\", \"t0_us\": {0}, \"t1_us\": {1}, \"samples\": {2}, \"entries56\": {3}, \"entries70\": {4}, \"entries70_inside56\": {5}, " +
+                "\"samples_ipsr56\": {6}, \"samples_ipsr70\": {7}, \"samples_ipsr0\": {8}, \"samples_other\": {9}, \"instr_delta\": {10}, \"cyccnt_delta\": {11}, " +
+                "\"tim6_cnt_first\": {12}, \"tim6_cnt_last\": {13}, \"tim6_cnt_changes\": {14}, \"samples_b10\": {15}, \"samples_b13\": {16}, " +
+                "\"entries56_b10\": {17}, \"entries56_b13\": {18}}}\n",
+                ipBucketT0, t, ipNs, ipE56, ipE70, ipE70in56, ipS56, ipS70, ipS0, ipSo, ins - ipInstr0, (uint)((uint)cyc - (uint)ipCyc0),
+                ipTimFirst, ipTimLast, ipTimChanges, ipSb10, ipSb13, ipE56b10, ipE56b13);
+        }
+
+        private void IpWrite(string text)
+        {
+            try { System.IO.File.AppendAllText(ipFile, text); }
+            catch(Exception e) { this.Log(LogLevel.Warning, "agent: irq probe write: {0}", e.Message); }
+        }
+
+        private void IrqProbeDump(string why)
+        {
+            if(ipFile == null) return;
+            var sb = new StringBuilder();
+            lock(ipSync)
+            {
+                sb.Append(ipOut.ToString()); ipOut.Clear();
+                sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"dump\", \"why\": \"{0}\", \"t_us\": {1}, \"window\": \"{2}\", \"entries\": {3}, \"samples\": {4}}}\n",
+                                why, NowUs(), ipWin == 0 ? "before" : ipWin == 1 ? "inside" : "after", ipRingE.Count, ipRingS.Count);
+                foreach(var e in ipRingE)
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"ring_entry\", \"t_us\": {0}, \"exc\": {1}, \"instr\": {2}, \"b10\": {3}, \"b13\": {4}, \"act56\": {5}}}\n",
+                                    e.T, e.Exc, e.Instr, e.B10 ? 1 : 0, e.B13 ? 1 : 0, e.Act56 ? 1 : 0);
+                foreach(var r in ipRingS)
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"ring_sample\", \"t_us\": {0}, \"ipsr\": {1}, \"pc\": \"0x{2:X8}\", \"tim6_cnt\": {3}, \"cyccnt\": {4}, \"instr\": {5}, \"b10\": {6}, \"b13\": {7}, \"act56\": {8}, \"act70\": {9}}}\n",
+                                    r.T, r.Ipsr, r.Pc, r.Tim, r.Cyc, r.Instr, r.B10 ? 1 : 0, r.B13 ? 1 : 0, r.A56 ? 1 : 0, r.A70 ? 1 : 0);
+            }
+            IpWrite(sb.ToString());
+        }
+
+        // irqprobe dump: the rings now (and the pending lines); irqprobe alone: on or off, the window and the counts so far
+        private string IrqProbeCommand(string[] w)
+        {
+            if(w.Length >= 2 && w[1] == "dump")
+            {
+                if(ipFile == null) return "err G7250_IRQ_PROBE not set (or refused as malformed)";
+                IrqProbeDump("request");
+                return "ok dumped";
+            }
+            lock(ipSync)
+                return string.Format(CultureInfo.InvariantCulture, "ok {{\"on\": {0}, \"window\": \"{1}\", \"hooks\": {2}, \"buckets\": {3}, \"ring_entries\": {4}, \"ring_samples\": {5}}}",
+                                     ipFile != null ? "true" : "false", ipWin == 0 ? "before" : ipWin == 1 ? "inside" : "after", ipHooked.Count, ipBuckets, ipRingE.Count, ipRingS.Count);
         }
 
         // the extra expiry state (2026-12-22, the coordinator's go): from 2 ms before the expiry (the watchdog model's
@@ -3931,6 +4232,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "time": return "time " + NowUs();
                     case "insn": return "ok " + NowUs() + " " + Instructions();   // insn.count (diagnostics only)
                     case "fault": return FaultCommand(w);
+                    case "irqprobe": return IrqProbeCommand(w);
                     case "stall": return StallCommand(w);
                     case "ramcut": return RamCutCommand(w);
                     case "padacfail": return PaDacFailCommand(w);

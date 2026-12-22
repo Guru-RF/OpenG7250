@@ -419,6 +419,37 @@ or `power.cut` starts a new emulator):
   fixture `reset.wdt` (no late refresh window) the ring is empty and the DRDY window fields null. The sampling runs only
   in those last 2 ms, when the image is already stuck. Runner self-check T-EMU-89 (a real expiry under hw.trace);
   sock_diag_check.py case (6).
+- `G7250_IRQ_PROBE=<file>[,<from_us>,<to_us>]` (2026-12-22, the coordinator for fw-m4's T-B6-09 hang question;
+  diagnostics only, off by default, never in a counted run; unset, nothing is installed: no hook, no timer). The
+  window is in emulated us since the time base, as the agent's other times (e.g. `...jsonl,17000000,40000000`);
+  without the two numbers the whole run. A malformed value (not one or three comma-separated parts, a bound that is
+  not a plain integer, from_us not below to_us, no file name) turns the probe off with a warning in the emulator log
+  (`agent: irq probe OFF: ...`), so a typo never gives a heavy run. Before the window there is one timer event (at
+  from_us) and nothing else; inside it the bench agent samples every 1 ms of emulated time and, at the first sample
+  where VTOR is not 0 and the vector entries of exception 56 (EXTI15_10) and 70 (TIM6) are in the main flash, hooks
+  those two handler entries (Thumb bit cleared; re-read at every sample and moved if VTOR or an entry changes); at
+  to_us the hooks are removed and the timer stops. A hook counts each entry, a tail-chained one too (the PC goes
+  there either way). JSON lines appended to the file, written per bucket, window edge or dump, never per entry (the
+  rings keep raw values, formatted only at a dump):
+  - `{kind: "boot", t_us, instructions_counter, from_us, to_us, sample_us}`; `{kind: "window", edge: "begin" | "end" |
+    "over" (a boot after the window), t_us}`; `{kind: "hooks", t_us, vtor, h56, h70}` at each (re)install;
+  - per 100 ms of emulated time inside the window (about 100 samples) `{kind: "bucket", t0_us, t1_us, samples,
+    entries56, entries70, entries70_inside56 (exception 56 active in the NVIC when 70 entered), samples_ipsr56,
+    samples_ipsr70, samples_ipsr0, samples_other, instr_delta (executed instructions), cyccnt_delta (DWT CYCCNT, 32-bit
+    wrap), tim6_cnt_first, tim6_cnt_last, tim6_cnt_changes (samples whose TIM6 CNT differs from the previous),
+    samples_b10, samples_b13 (EXTI CPU pending register 1 lines 10 and 13 set), entries56_b10, entries56_b13 (set at
+    the entry)}`;
+  - at a watchdog expiry (chained before the snapshot's `BeforeWatchdogReset` hook, which still runs; also before or
+    after the window: what the rings hold) or on the agent command `irqprobe dump`: `{kind: "dump", why, t_us, window:
+    before | inside | after, entries, samples}` then the last 2 s as `{kind: "ring_entry", t_us, exc, instr, b10, b13,
+    act56}` and `{kind: "ring_sample", t_us, ipsr, pc, tim6_cnt, cyccnt, instr, b10, b13, act56, act70}` (the 1 ms
+    samples; at most 200000 entries kept). `irqprobe` alone answers `{on, window, hooks, buckets, ring_entries,
+    ring_samples}`.
+  Reads only (EXTI CPU pending register 1, NVIC IABR1, TIM6 CNT, DWT CYCCNT, VTOR and the vector table). The 1 ms
+  sample and the hooks are extra emulation work inside the window (a sample is a synchronisation point, 200 times
+  sparser than the 5 us that kept T-B6-09's hang away), so a hang that needs exact timing may still shift. The first
+  version (0eb6e41a: the whole run, 100 us samples, a text line built per entry) took about 13 min host for 16 s
+  emulated.
 - A row whose setup fails (2026-12-14, after the 5a33f2a7 count: a refused BUILD.txt line) frees what the setup
   opened at once (the bridge's ports, the fixture server, the agent, an emulator if one started) and is an error
   naming the cause (`runner: ...`); before, the row's bridge stayed bound and every later row of the lane waited
