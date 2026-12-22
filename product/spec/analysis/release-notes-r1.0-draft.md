@@ -11,13 +11,15 @@
   2026-12-12; updated 2026-12-16 for 0139–0144 and the host-visible editorial changes after 0142;
   updated 2026-12-19 for 0145; updated 2026-12-20 for the firmware at fw/v2-m1 3683aa56, cleared by
   the gate up to review 182: section 4.4; updated the same day for 0146 and the correction of 0060
-  and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148).
+  and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
+  day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
   the spec cites it; for section 4.4 the firmware's `CHANGELOG.md`, history and
-  `docs/ddc0-bring-up.md` on fw/v2-m1 3683aa56. Facts come from the spec and the project's status only.
+  `docs/ddc0-bring-up.md` on fw/v2-m1 3683aa56; for section 4.5 the commits on fw/v2-m1 up to
+  d0421b5a (2026-12-22) and the flash rule as openg7250 relays it. Facts come from the spec and the project's status only.
 
 ## 1. What r1.0 is
 
@@ -355,6 +357,43 @@ spec, so there is no host note; where a build behaved outside the spec before, i
   DUC stream at 192 ksps the DUC is nearly clean: underflow in 6 of 1761 status packets on the
   proving run. The image since has 0146 and the byte 18 rate index (fw/v2-m1 12d05d7a), not yet
   in a counted run (`analysis/r1.0-pr-checklist.md` section 4).
+
+### 4.5 The firmware at fw/v2-m1 d0421b5a
+
+What changed in the image after 3683aa56 up to d0421b5a (2026-12-22), as fw/v2-m1's commits record
+it, for the decisions and readings since 0146. What a host sees of it is in section 4.3 (the
+`keyed-stall` fault, DDC0's reason 17); the rest changes timing and cost only.
+
+- **The backstop when the radio stalls while keyed (0147 (b), the gate's KH1).** Built in
+  40c3ac76; its check runs on its own 1 ms timer interrupt (TIM6) at the highest priority, above
+  every network, DUC and FPGA bus interrupt, the sample-ready (DRDY) service included, on a time
+  base that handling cannot hold off (275a61e5; A3.6 "Stall while keyed" as worded in ba97dbad
+  and 8eb6a537). The interrupt priority layout is read back at every load roll, not once
+  (423ab3e1). Not yet shown: the emulator's stall fixture for T-A3-82, and the radio check of
+  whether the step to VrefL ends RF ([HIS] HIS 90 row KH1; section 4.1).
+- **The sample-ready work guard (DL1; A3.10).** The DRDY service is kept to a fixed budget per
+  millisecond; edges past it are shed and the samples lost are unintended losses of B11.7
+  (`rx_lost`, byte 30 bit [0]) (69daadda). It answers the interrupt livelock emu's snapshot showed
+  keyed beside a DUC stream, which starved the safety work below it.
+- **DDC0's reason 17 (0148 (c)).** Keyed beside a DUC stream with the DUC FIFO below the slot's
+  5 ms margin, DDC0 pauses as planned with reason 17 instead of reading samples it cannot send
+  (bd24f0e1); emu's keyed profile had put the DRDY service and the FPGA bus at about 35 % of the
+  processor for those samples.
+- **The CW keyer on TIM7.** Each element edge is now stepped at its own microsecond by a TIM7
+  one-shot interrupt at priority 2, below the backstop's timer and the DRDY service, and the
+  element output is written there (78191b7b, d0421b5a); before, the keyer stepped in whole
+  milliseconds at the 2 ms safety tick, and marks landed up to about 3 ms late (21.0 ms against
+  20.0 ± 1.0 in emu's T-B10-43), outside B10.5a item 6's tolerance. With it: the first iambic
+  element sent whole once the key sequence has started (dd920ac1; B10.5a item 4 as 6775dca2 words
+  it) and the hang delay counted from the last mark's key-off (320e73f8; A3.4d as 44b4ae5d words
+  it). The run that shows the tolerance is emu's T-B10-43 to T-B10-46 on the image.
+- **Flash.** The release image's slot A is 228972 of 262144 bytes (87.3 %) at d0421b5a (fw's
+  reproducible build; the image's own line may differ by a few tens of bytes for the commit id in
+  its header). The rule openg7250 keeps for fw/v2-m1: below 88 % of the slot (230686 bytes) a
+  commit may add up to 1 KB with its note, and at the line every commit is flash-neutral or saves.
+  One exception was taken, by openg7250 with fw's breakdown: 78191b7b, the TIM7 keyer, +1312
+  bytes (the mechanism itself; the alternatives measured were larger). About 1.7 KB is left below
+  88 %.
 
 ## 5. Install and restore
 
