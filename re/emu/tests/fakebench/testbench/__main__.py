@@ -4196,8 +4196,9 @@ def run_test(tid, ep):
         # the 100 us ring of the last 2 ms; this row checks only what holds with the variable unset as well.
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sk.bind((h["bind"], h["ports"][0] + 33))
+        sk.bind((h["bind"], h["ports"][0] + 51))   # its own offset (+33 is another row's; 2026-12-22 smoke: no FW answer)
         sk.settimeout(1.0)
+        d0, _ = echo(ep, 0, c, b"before-fw", wait=60.0)   # the image up before the command
         r1 = ctl.op("hw.trace", action="start")
         f = (r1.get("value") or {}).get("file")
         w = None
@@ -4218,7 +4219,8 @@ def run_test(tid, ep):
             resets = [e for e in evs if e.get("kind") == "reset"]
         d, _ = echo(ep, 0, c, b"after-expiry", wait=60.0)
         ctl.op("hw.trace", action="stop")
-        return [check("net_test started the watchdog (FW)", w is not None, repr(w)),
+        return [check("net_test answered before the command", d0 == b"before-fw", repr(d0)),
+                check("net_test started the watchdog (FW)", w is not None, repr(w)),
                 check("it ran out: a reset event with cause wdt", len(resets) >= 1 and resets[0].get("cause") == "wdt", json.dumps(resets)[:300]),
                 check("echo after the reset", d == b"after-expiry", repr(d))]
     if tid == "T-EMU-54":
