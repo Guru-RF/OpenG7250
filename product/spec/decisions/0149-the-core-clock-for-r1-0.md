@@ -18,6 +18,10 @@
 - The figures below are a count of instructions on the emulator build's listing, not a
   measurement on the radio; on the radio they are a floor (see Context).
 
+Worded 2026-12-22, before ON8ST decides (the gate's review 252, d3b2fab9, N1, through the
+openg7250 session): the counter for DL1's shed blocks named as fw raises it, `rx_late` with byte
+30 bit [0] (fw 69daadda), and T-B6-09 under (a1) said accordingly.
+
 ## Context
 
 **What the DRDY service costs at 64 MHz** (fw-m4, from the listing of the `emu-keys-ddc0` image
@@ -39,8 +43,15 @@ Cross-check: emu's keyed runs at 48 ksps put the core in the DRDY handler about 
 against 35.7 % from the count. No SPI6 transfer runs in the service.
 
 Consequence: at 192 ksps DL1 (A3.10) must shed about 9 to 18 % of the DRDYs even with nothing
-else running, each a counted loss (byte 30 bit [0], `rx_lost`, B11.7), so T-B6-09 ("each
-offered rate streams without loss") cannot pass at 192. 96 and 48 ksps fit. 384 ksps is not
+else running, each an unintended loss (B11.7), so T-B6-09 ("each offered rate streams without
+loss") cannot pass at 192. **How such a loss is counted.** fw counts a block DL1 sheds as a late
+service of the sample-ready signal: `rx_late` (Table M-6; decision 0130), estimated through the
+stream's grid, with byte 30 bit [0] and the sequence skip of B11.7 (fw/v2-m1 69daadda, `rx.rs`
+`late_services`; the gate, review 252's N1). Table M-6 also counts in `rx_lost` the packets
+skipped in the sequence numbers for samples lost before packing, counted or estimated; whether fw
+raises `rx_lost` for those skips as well is fw-m4's to confirm, and if it does not, that is a
+finding against Table M-6, not a change of it. The host-visible marks a judge can rely on today
+are byte 30 bit [0], the sequence skip and `rx_late`. 96 and 48 ksps fit. 384 ksps is not
 offered on this board anyway until P-NET-1 shows an SPI clock of about 50 MHz or more (B6.7).
 
 **On the radio these figures are a floor.** GPIOE through AHB4, the DSBs, flash fetches and the
@@ -61,10 +72,13 @@ leaves at entry is not known (F1-Q4; radio day B6a).
 
 - No clock change. The release notes and Annex X1 state that DDC0 at 192 ksps loses samples
   (about 9 to 18 % at 64 MHz, more on the radio once the bus waits are known), shown as sequence
-  skips with byte 30 bit [0] and in `rx_lost`; 96 and 48 ksps run without loss; 384 ksps stays
+  skips with byte 30 bit [0] and counted as late services in `rx_late` (and, per Table M-6, the
+  skipped packets in `rx_lost`; see Context); 96 and 48 ksps run without loss; 384 ksps stays
   not offered (B6.7).
 - A sub-choice for ON8ST: (a1) 192 stays offered in `ddc_rates` (0x07), with the loss stated, and
-  T-B6-09 judges 48 and 96 only; or (a2) the offered set is 48 and 96 (`ddc_rates` 0x03), a
+  T-B6-09 judges 48 and 96 without loss and 192 with every loss marked and counted (each skip
+  with byte 30 bit [0], `rx_late` risen by the late services, and `rx_lost` as Table M-6 says once
+  fw-m4 has confirmed it); or (a2) the offered set is 48 and 96 (`ddc_rates` 0x03), a
   request for 192 refused with reason 3 (B6.7), so no host meets the loss without being told.
   (a1) keeps hosts that only know 192 working, with gaps; (a2) keeps "offered means without
   loss". This draft leans to (a1) with the known limit, as many P2 hosts default to 192.
