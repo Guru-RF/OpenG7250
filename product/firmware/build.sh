@@ -44,6 +44,11 @@ cd "$here"
 # build (0142 Annex P addendum; never a release, never in out/ or its SHA256SUMS, never for a
 # radio) for both slots in out-emu-keys-ddc0/, with a merged boot-plus-slot-A ELF, its own BUILD.txt
 # (markers emu_keys_build: true and emu_ddc0_build: true) and its own sums file.
+# --emu-keys-prf3-image (also G7250_EMU_KEYS_PRF3_IMAGE=1): likewise the emulator threshold-mode
+# keying build (0150 (a), spec a2001de1; never a release, never in out/ or its SHA256SUMS, never for
+# a radio, never with emu-ddc0): the keying build with its simulated P-RF-3 in mode 0, for both
+# slots in out-emu-keys-prf3/, with a merged boot-plus-slot-A ELF, its own BUILD.txt (markers
+# emu_keys_build: true, emu_keys_prf3_build: true, build_prf3: mode0:1000) and its own sums file.
 # Each emulator folder names its sums file EMU-SHA256SUMS, never SHA256SUMS (Annex P "Emulator test
 # builds", spec b4b9290), so it is never taken for the release's.
 repro=0
@@ -54,7 +59,8 @@ for a in "$@"; do
     --emu-keys-image) G7250_EMU_KEYS_IMAGE=1 ;;
     --emu-ddc0-image) G7250_EMU_DDC0_IMAGE=1 ;;
     --emu-keys-ddc0-image) G7250_EMU_KEYS_DDC0_IMAGE=1 ;;
-    *) echo "build.sh: unknown argument $a (--repro, --measurement-image, --emu-keys-image, --emu-ddc0-image, --emu-keys-ddc0-image)" >&2; exit 2 ;;
+    --emu-keys-prf3-image) G7250_EMU_KEYS_PRF3_IMAGE=1 ;;
+    *) echo "build.sh: unknown argument $a (--repro, --measurement-image, --emu-keys-image, --emu-ddc0-image, --emu-keys-ddc0-image, --emu-keys-prf3-image)" >&2; exit 2 ;;
   esac
 done
 G7250_MEASUREMENT_IMAGE=${G7250_MEASUREMENT_IMAGE:-0}
@@ -65,6 +71,8 @@ G7250_EMU_DDC0_IMAGE=${G7250_EMU_DDC0_IMAGE:-0}
 export G7250_EMU_DDC0_IMAGE
 G7250_EMU_KEYS_DDC0_IMAGE=${G7250_EMU_KEYS_DDC0_IMAGE:-0}
 export G7250_EMU_KEYS_DDC0_IMAGE
+G7250_EMU_KEYS_PRF3_IMAGE=${G7250_EMU_KEYS_PRF3_IMAGE:-0}
+export G7250_EMU_KEYS_PRF3_IMAGE
 if [ "$repro" = 1 ]; then
   if [ -n "$(git status --porcelain --untracked-files=no -- . 2>/dev/null)" ]; then
     echo "build.sh --repro builds the committed tree: commit or stash the changes to tracked files in $here first" >&2
@@ -85,7 +93,7 @@ if [ "$repro" = 1 ]; then
   echo "== --repro: building $rev in $dir"
   # The copy has no .git: the revision comes from here.
   G7250_REV="$rev" G7250_REPRO=1 sh "$dir/${prefix}build.sh"
-  rm -rf "$here/out" "$here/out-measurement" "$here/out-emu-keys" "$here/out-emu-ddc0" "$here/out-emu-keys-ddc0"
+  rm -rf "$here/out" "$here/out-measurement" "$here/out-emu-keys" "$here/out-emu-ddc0" "$here/out-emu-keys-ddc0" "$here/out-emu-keys-prf3"
   cp -R "$dir/${prefix}out" "$here/out"
   echo "== --repro: out/ copied back to $here/out"
   if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
@@ -103,6 +111,10 @@ if [ "$repro" = 1 ]; then
   if [ "$G7250_EMU_KEYS_DDC0_IMAGE" = 1 ]; then
     cp -R "$dir/${prefix}out-emu-keys-ddc0" "$here/out-emu-keys-ddc0"
     echo "== --repro: out-emu-keys-ddc0/ copied back to $here/out-emu-keys-ddc0"
+  fi
+  if [ "$G7250_EMU_KEYS_PRF3_IMAGE" = 1 ]; then
+    cp -R "$dir/${prefix}out-emu-keys-prf3" "$here/out-emu-keys-prf3"
+    echo "== --repro: out-emu-keys-prf3/ copied back to $here/out-emu-keys-prf3"
   fi
   exit 0
 fi
@@ -131,6 +143,8 @@ echo "== host tests of the emulator DDC0 build (0134 (a))"
 cargo test --quiet -p g7250-safety --features emulator-fpga-bus
 # The emulator keying and DDC0 build (0142 Annex P; never a release, nothing of it in out/): both
 # features together, and record ddc0_keyed_max 48 behind the radio crate's emu-keys-ddc0.
+echo "== host tests of the emulator threshold-mode keying build (0150 (a))"
+cargo test --quiet -p g7250-radio --features prf3-mode0
 echo "== host tests of the emulator keying and DDC0 build (0142 Annex P)"
 cargo test --quiet -p g7250-safety --features emu-keys,emulator-fpga-bus
 cargo test --quiet -p g7250-radio --features emu-keys-ddc0
@@ -327,6 +341,89 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
     exit 1
   fi
   (cd "$eout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf "$nm.elf" "$na.elf" "$na.bin" "$nb.elf" "$nb.bin" > EMU-SHA256SUMS)
+fi
+
+echo "== check build: the emulator threshold-mode keying build (0150 (a); never a release, nothing of it in out/)"
+# The keying build with its simulated P-RF-3 in mode 0 (calset.rs values::simulated::P_RF_3 under
+# prf3-mode0); every other value and guard the keying build's; never with emu-ddc0 (main.rs).
+(cd board && cargo build --release -p g7250-app --features emu-keys-prf3-mode0 --target-dir target/emu-keys-prf3)
+tmk=board/target/emu-keys-prf3/thumbv7em-none-eabihf/release/g7250-app
+python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$tmk"
+$tool seal app-a "$tmk" --bin "$tmk.bin"
+if $tool first-install "$tmk.fi" "$out/g7250-boot.bin" "$tmk.bin" > "$tmk.fi.txt" 2>&1; then
+  echo "the first-install tool takes the threshold-mode keying image" >&2
+  exit 1
+fi
+if ! grep -q "marks it a test image" "$tmk.fi.txt"; then
+  cat "$tmk.fi.txt" >&2
+  echo "the first-install tool refused the threshold-mode keying image for another reason than its header mark" >&2
+  exit 1
+fi
+rm -f "$tmk.fi" "$tmk.fi.txt"
+tmout="$here/out-emu-keys-prf3"
+rm -rf "$tmout"
+if [ "$G7250_EMU_KEYS_PRF3_IMAGE" = 1 ]; then
+  echo "== emulator threshold-mode keying images (0150 (a); never a release): out-emu-keys-prf3/, both slots"
+  mkdir -p "$tmout"
+  (cd board && cargo build --release -p g7250-app --features emu-keys-prf3-mode0,slot-b --target-dir target/emu-keys-prf3-slot-b)
+  tmna=g7250-app-a-emu-keys-prf3
+  tmnb=g7250-app-b-emu-keys-prf3
+  tma="$tmout/$tmna.elf"
+  tmb="$tmout/$tmnb.elf"
+  cp "$tmk" "$tma"
+  cp board/target/emu-keys-prf3-slot-b/thumbv7em-none-eabihf/release/g7250-app "$tmb"
+  cp "$out/g7250-boot.elf" "$tmout/g7250-boot.elf"
+  sh board/check-ramfunc.sh "$tma"
+  sh board/check-ramfunc.sh "$tmb"
+  python3 board/check-faultmask.py "$tmout/g7250-boot.elf" "$tma" "$tmb"
+  python3 board/check-kept-ram.py "$tmout/g7250-boot.elf" "$tma" "$tmb"
+  python3 board/check-stack.py "$tmout/g7250-boot.elf" "$tma" "$tmb"
+  python3 board/check-dtcm.py 12288 "$tma" "$tmb"
+  python3 board/check-fault-vectors.py "$tmout/g7250-boot.elf" "$tma" "$tmb"
+  python3 board/check-safe-margin.py --reset "$tmout/g7250-boot.elf" --fault "$tmout/g7250-boot.elf" "$tma" "$tmb"
+  # The product check refuses each (the TEST mark and "emu-keys build:").
+  for m in "$tma" "$tmb"; do
+    if python3 board/check-no-test-text.py "$m" > "$tmout/no-test-text.txt" 2>&1; then
+      echo "$m: the product image check takes the threshold-mode keying image" >&2
+      exit 1
+    fi
+    echo "check-no-test-text: $(basename "$m") is refused as a product image, as expected"
+  done
+  rm -f "$tmout/no-test-text.txt"
+  $tool seal app-a "$tma" --bin "$tmout/$tmna.bin"
+  $tool seal app-b "$tmb" --bin "$tmout/$tmnb.bin"
+  $tool check app-a "$tma"
+  $tool check app-b "$tmb"
+  tmnm=merged-emu-keys-prf3
+  $tool merge "$tmout/$tmnm.elf" "$tmout/g7250-boot.elf" "$tma"
+  (cd "$tmout" && python3 "$here/board/check-size.py" boot g7250-boot.elf app "$tmna.elf" app "$tmnb.elf" > size.txt) || { cat "$tmout/size.txt"; exit 1; }
+  cat "$tmout/size.txt"
+  {
+    echo "G7250 EMULATOR THRESHOLD-MODE KEYING images (0150 (a)): never a release, never on a radio. The"
+    echo "keying build's simulated board values and pin facts, but P-RF-3 in mode 0 (P_rf_off 1000 mW,"
+    echo "t_rf_off 30 ms; the reference model's, tb ab3a304b); key only with the emulator's identity"
+    echo "present; the header marks them test images, which the boot stage, the update path and the"
+    echo "first-install tool refuse off the emulator."
+    echo "emu_keys_build: true"
+    echo "emu_keys_prf3_build: true"
+    # The build's board P-RF-3 (A1.9): mode 0 with its P_rf_off in mW (calset.rs; host-tested).
+    echo "build_prf3: mode0:1000"
+    echo "revision:  $G7250_REV"
+    echo "built in:  $here"
+    echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
+    echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
+  } > "$tmout/BUILD.txt"
+  for mk in "emu_keys_build: true" "emu_keys_prf3_build: true"; do
+    if ! grep -qx "$mk" "$tmout/BUILD.txt"; then
+      echo "$tmout/BUILD.txt: no $mk marker" >&2
+      exit 1
+    fi
+  done
+  if ! grep -qx "build_prf3: mode0:1000" "$tmout/BUILD.txt"; then
+    echo "$tmout/BUILD.txt: not build_prf3: mode0:1000" >&2
+    exit 1
+  fi
+  (cd "$tmout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf "$tmnm.elf" "$tmna.elf" "$tmna.bin" "$tmnb.elf" "$tmnb.bin" > EMU-SHA256SUMS)
 fi
 
 echo "== check build: the emulator DDC0 build (0134 (a); never a release, nothing of it in out/)"
@@ -666,6 +763,11 @@ fi
 mk=emu_keys_build
 if grep -q "$mk" "$out/BUILD.txt"; then
   echo "$out/BUILD.txt: carries the emulator keying marker" >&2
+  exit 1
+fi
+# Nor the emulator threshold-mode keying build's (0150 (a); out-emu-keys-prf3/ does).
+if grep -q "emu_keys_prf3_build" "$out/BUILD.txt"; then
+  echo "$out/BUILD.txt: carries the emulator threshold-mode keying marker" >&2
   exit 1
 fi
 # Nor the emulator DDC0 build's (0134 (a); out-emu-ddc0/ does).

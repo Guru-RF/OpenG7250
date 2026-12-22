@@ -1973,17 +1973,58 @@ fn the_emulator_keying_and_ddc0_build_is_its_own_build_and_never_reaches_a_relea
     }
     assert!(!all.iter().any(|l| l.contains("$out") && l.contains("target/emu-keys-ddc0")), "nothing of its target dirs reaches out/");
     for line in ["echo \"emu_keys_build: true\"", "echo \"emu_ddc0_build: true\"", "echo \"ddc0_keyed_max: 48\""] {
-        assert_eq!(all.iter().filter(|l| l.trim() == line).count(), if line.contains("ddc0_keyed_max") { 1 } else { 2 }, "{line}");
+        // emu_keys_build: the keying, keying-and-DDC0 and threshold-mode keying folders (0150 (a)).
+        let want = if line.contains("ddc0_keyed_max") { 1 } else if line.contains("emu_keys_build") { 3 } else { 2 };
+        assert_eq!(all.iter().filter(|l| l.trim() == line).count(), want, "{line}");
     }
     assert!(build.contains("for mk in \"emu_keys_build: true\" \"emu_ddc0_build: true\" \"build_prf3: mode1\"; do\n    if ! grep -qx \"$mk\" \"$xout/BUILD.txt\"; then"), "build.sh checks both markers");
     assert!(build.contains("if python3 board/check-no-test-text.py \"$m\" > \"$xout/no-test-text.txt\" 2>&1; then"), "the product check refuses it");
     assert!(build.contains("if $tool first-install \"$xk.fi\" \"$out/g7250-boot.bin\" \"$xk.bin\" > \"$xk.fi.txt\" 2>&1; then"), "the first-install tool refuses it");
     let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
-    assert!(check.contains("\"emu-keys-ddc0\")"), "a test feature for the product check");
+    assert!(check.contains("\"emu-keys-ddc0\","), "a test feature for the product check");
     let net: String = std::fs::read_to_string(root.join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
     assert!(net.contains("#[cfg(feature=\"emu-keys-ddc0\")]{println!(\"app:TESTemu-keys-ddc0build:emulatoronly,neverforaradio;"), "its start log names it");
     let ddc = std::fs::read_to_string(root.join("crates/radio/src/ddc.rs")).unwrap();
     assert!(ddc.contains("pub const DDC0_KEYED_MAX_KSPS: u32 = if cfg!(feature = \"emu-keys-ddc0\") { 48 } else { 0 };"), "48 only in this build");
+}
+
+/// 0150 (a) (spec a2001de1, Annex P "Emulator threshold-mode keying build"; gate 264 N1): the
+/// threshold-mode keying build is its own build, under Annex P's rules: never with emu-ddc0, built in
+/// its own target dirs, its own folder and EMU-SHA256SUMS outside out/, the product check and the
+/// first-install tool refusing it, its BUILD.txt markers (emu_keys_build, emu_keys_prf3_build,
+/// build_prf3: mode0:1000) checked as written, the release's BUILD.txt never carrying its marker, and
+/// its start log naming it; its P-RF-3 the only value it changes (calset.rs, host-tested).
+#[test]
+fn the_threshold_mode_keying_build_is_its_own_build_and_never_reaches_a_release_0150() {
+    let root = firmware_root();
+    let build = std::fs::read_to_string(root.join("build.sh")).unwrap();
+    let all: Vec<&str> = build.lines().map(shell_code).collect();
+    assert!(all.iter().any(|l| l.contains("--features emu-keys-prf3-mode0 --target-dir target/emu-keys-prf3)")), "its own check build");
+    assert!(all.iter().any(|l| l.contains("--features emu-keys-prf3-mode0,slot-b --target-dir target/emu-keys-prf3-slot-b)")));
+    const NAMES: [&str; 6] = ["emu-keys-prf3", "$tmout", "\"$tmk", "\"$tma", "\"$tmb", "$tmnm"];
+    const READS: [&str; 3] = ["\"$out/g7250-app-a.elf\"", "\"$out/g7250-boot.bin\"", "\"$out/g7250-boot.elf\""];
+    for l in all.iter().filter(|l| NAMES.iter().any(|n| l.contains(n))) {
+        let rest = READS.iter().fold(l.to_string(), |r, x| r.replace(x, ""));
+        assert!(!rest.contains("$out") && !rest.replace("EMU-SHA256SUMS", "").contains("SHA256SUMS"), "build.sh puts the threshold-mode keying build into out/: {l}");
+    }
+    assert!(!all.iter().any(|l| l.contains("$out") && l.contains("target/emu-keys-prf3")), "nothing of its target dirs reaches out/");
+    for line in ["echo \"emu_keys_prf3_build: true\"", "echo \"build_prf3: mode0:1000\""] {
+        assert_eq!(all.iter().filter(|l| l.trim() == line).count(), 1, "{line}");
+    }
+    assert!(build.contains("  for mk in \"emu_keys_build: true\" \"emu_keys_prf3_build: true\"; do\n    if ! grep -qx \"$mk\" \"$tmout/BUILD.txt\"; then"), "build.sh checks both markers");
+    assert!(build.contains("if ! grep -qx \"build_prf3: mode0:1000\" \"$tmout/BUILD.txt\"; then"), "and its P-RF-3 line");
+    assert!(build.contains("if grep -q \"emu_keys_prf3_build\" \"$out/BUILD.txt\"; then"), "the release never carries its marker");
+    assert!(build.contains("(cd \"$tmout\" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf \"$tmnm.elf\" \"$tmna.elf\" \"$tmna.bin\" \"$tmnb.elf\" \"$tmnb.bin\" > EMU-SHA256SUMS)"), "its own sums file");
+    assert!(build.contains("if python3 board/check-no-test-text.py \"$m\" > \"$tmout/no-test-text.txt\" 2>&1; then"), "the product check refuses it");
+    assert!(build.contains("if $tool first-install \"$tmk.fi\" \"$out/g7250-boot.bin\" \"$tmk.bin\" > \"$tmk.fi.txt\" 2>&1; then"), "the first-install tool refuses it");
+    assert!(build.contains("cargo test --quiet -p g7250-radio --features prf3-mode0"), "its host tests");
+    let main = std::fs::read_to_string(root.join("board/app/src/main.rs")).unwrap();
+    assert!(main.contains("#[cfg(all(feature = \"emu-keys-prf3-mode0\", feature = \"emu-ddc0\"))]\ncompile_error!("), "never with emu-ddc0");
+    let net: String = std::fs::read_to_string(root.join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
+    assert!(net.contains("#[cfg(feature=\"emu-keys-prf3-mode0\")]{println!(\"app:TESTemu-keysbuild:thresholdmode(0150):P-RF-3mode0,"), "its start log names it, in the form the product check refuses");
+    let cal = std::fs::read_to_string(root.join("crates/radio/src/calset.rs")).unwrap();
+    assert!(cal.contains("#[cfg(feature = \"prf3-mode0\")]\n        pub const P_RF_3: [u8; 9] = [0, 0, 0, 0x03, 0xE8, 0, 0, 0x75, 0x30];"), "Table P-4 00 000003E8 00007530");
+    assert_eq!(cal.matches("feature = \"prf3-mode0\"").count(), 4, "only P-RF-3 changes: its two value arms (mode 1 not, mode 0) and its two test arms");
 }
 
 #[test]
@@ -2002,6 +2043,9 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
         // The emulator keying and DDC0 build (0142 Annex P addendum).
         ("board/app/Cargo.toml", EMU_KEYS_DDC0_APP),
         ("crates/radio/Cargo.toml", "emu-keys-ddc0 = [\"emu-keys\"]"),
+        // The emulator threshold-mode keying build (0150 (a)).
+        ("board/app/Cargo.toml", "emu-keys-prf3-mode0 = [\"emu-keys\", \"g7250-radio/prf3-mode0\"]"),
+        ("crates/radio/Cargo.toml", "prf3-mode0 = [\"emu-keys\"]"),
     ];
     let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
     for d in ["crates", "board", "tools"] {
@@ -2021,7 +2065,7 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
             seen += 1;
         }
     }
-    assert_eq!(seen, 5, "the three definitions and the two of the emulator keying and DDC0 build");
+    assert_eq!(seen, 7, "the three definitions, the two of the emulator keying and DDC0 build and the two of the threshold-mode keying build");
     let lib = std::fs::read_to_string(root.join("crates/safety/src/lib.rs")).unwrap();
     assert!(lib.contains("#[cfg(all(feature = \"emu-keys\", feature = \"measurement\"))]\ncompile_error!("), "emu-keys refused with measurement");
     // With emu-ddc0 only as the emulator keying and DDC0 build (0142 Annex P addendum).
@@ -2034,7 +2078,7 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
     }
     assert!(!build.lines().map(shell_code).any(|l| l.contains("$out") && l.contains("target/emu-keys")), "nothing of target/emu-keys reaches out/");
     let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
-    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\", \"emu-ddc0\", \"emulator-fpga-bus\", \"emu-keys-ddc0\")"), "its log lines must carry the TEST mark");
+    assert!(check.contains("TEST_FEATURES = (\"test-compact-at-start\", \"test-fill-store\", \"prx2-candidate\", \"emu-keys\", \"emu-ddc0\", \"emulator-fpga-bus\", \"emu-keys-ddc0\", \"emu-keys-prf3-mode0\", \"prf3-mode0\")"), "its log lines must carry the TEST mark");
 }
 
 #[test]

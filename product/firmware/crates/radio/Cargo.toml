@@ -19,6 +19,9 @@ emu-keys = ["g7250-safety/emu-keys"]
 # Emulator keying and DDC0 build only (app feature emu-keys-ddc0; 0142 Annex P): record
 # ddc0_keyed_max 48, its value under test (spec ad70470b). A release never sets it.
 emu-keys-ddc0 = ["emu-keys"]
+# Emulator threshold-mode keying build only (app feature emu-keys-prf3-mode0; 0150 (a), spec
+# a2001de1): the keying build's simulated P-RF-3 in mode 0. A release never sets it.
+prf3-mode0 = ["emu-keys"]
 
 [dependencies]
 g7250-proto = { path = "../proto" }

@@ -22,6 +22,8 @@ mod pa_dac;
 // build, whose feature also sets record ddc0_keyed_max to its value under test.
 #[cfg(all(feature = "emu-keys", feature = "emu-ddc0", not(feature = "emu-keys-ddc0")))]
 compile_error!("emu-keys with emu-ddc0 only as the emulator keying and DDC0 build (feature emu-keys-ddc0; 0142 Annex P)");
+#[cfg(all(feature = "emu-keys-prf3-mode0", feature = "emu-ddc0"))]
+compile_error!("the threshold-mode keying build is never built with emu-ddc0 (0150 (a); Annex P)");
 #[cfg(feature = "emu-keys")]
 mod emu_keys;
 mod spi1;

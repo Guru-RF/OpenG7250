@@ -1873,6 +1873,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         crate::emu_keys::identity_line(|a| println!("app: TEST {}", a));
         crate::emu_keys::identity_line(|a| server.log.push(crate::now_ms(), format_args!("TEST {}", a)));
     }
+    // The threshold-mode keying build names itself too (0150 (a): its start-log marker), in the
+    // keying build's "emu-keys build:" form, so the product image check refuses it by that text.
+    #[cfg(feature = "emu-keys-prf3-mode0")]
+    {
+        println!("app: TEST emu-keys build: threshold mode (0150): P-RF-3 mode 0, P_rf_off 1000 mW, t_rf_off 30 ms; emulator only, never for a radio");
+        server.log.push(crate::now_ms(), format_args!("TEST emu-keys build: threshold mode (0150): P-RF-3 mode 0, P_rf_off 1000 mW, t_rf_off 30 ms; emulator only, never for a radio"));
+    }
     // The emulator keying and DDC0 build names itself too, before the two lines of its parts
     // (0142 Annex P: emulator-only, never for a radio; ddc0_keyed_max its value under test).
     #[cfg(feature = "emu-keys-ddc0")]

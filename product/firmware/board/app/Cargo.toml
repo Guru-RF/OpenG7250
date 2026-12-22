@@ -44,6 +44,12 @@ emu-ddc0 = ["g7250-safety/emulator-fpga-bus"]
 # image, each guard in its own path (the key path, the bus path), and record ddc0_keyed_max 48 as
 # its value under test (spec ad70470b). The only way the two are built together (main.rs).
 emu-keys-ddc0 = ["emu-keys", "emu-ddc0", "g7250-radio/emu-keys-ddc0"]
+# Emulator threshold-mode keying build (0150 (a); spec a2001de1, Annex P "Emulator threshold-mode
+# keying build"; never a release or a measurement build, never in out/ or SHA256SUMS, never for a
+# radio, never with emu-ddc0 (main.rs)): the keying build with its simulated P-RF-3 in mode 0,
+# P_rf_off 1000 mW, t_rf_off 30 ms (tb's reference-model values); every other value and guard the
+# keying build's.
+emu-keys-prf3-mode0 = ["emu-keys", "g7250-radio/prf3-mode0"]
 
 [dependencies]
 g7250-board = { workspace = true }

@@ -920,7 +920,13 @@ pub mod values {
         }
         pub const P_PWR_2: [u8; 60] = p_pwr_2();
         /// Guard time (mode 1), t_rf_off 30 ms.
+        #[cfg(not(feature = "prf3-mode0"))]
         pub const P_RF_3: [u8; 9] = [1, 0, 0, 0, 0, 0, 0, 0x75, 0x30];
+        /// The threshold-mode keying build (0150 (a); spec a2001de1, Annex P "Emulator threshold-mode
+        /// keying build"; tb ab3a304b's P_RF_3_MODE0, byte for byte): mode 0, P_rf_off 1000 mW,
+        /// t_rf_off 30 ms as the simulated decay bound (Table P-4 encoding 00 000003E8 00007530).
+        #[cfg(feature = "prf3-mode0")]
+        pub const P_RF_3: [u8; 9] = [0, 0, 0, 0x03, 0xE8, 0, 0, 0x75, 0x30];
         /// 5.0 % margin.
         pub const P_PWR_3: [u8; 2] = [0, 50];
         /// Flag 0, time 0.
@@ -2445,17 +2451,29 @@ mod build_prf3_line {
         // emu-keys and emu-keys-ddc0 folders: mode 1 (the keying build's simulated P-RF-3; 0142
         // Annex P); release, emu-ddc0 and measurement folders: none.
         assert_eq!(count("echo \"build_prf3: mode1\""), 2);
+        // The threshold-mode keying folder: mode 0 with its P_rf_off, mW (0150 (a)).
+        assert_eq!(count("echo \"build_prf3: mode0:1000\""), 1);
         // The emulator keying and DDC0 folder checks its line with its two markers.
         assert_eq!(count("for mk in \"emu_keys_build: true\" \"emu_ddc0_build: true\" \"build_prf3: mode1\"; do"), 1);
         assert_eq!(count("echo \"build_prf3: none\""), 3);
         // Each folder checks its own line as it is built, so the two cannot swap folders (fw-m2's
         // T2 on f5c1b683): emu-keys mode1; emu-ddc0, measurement and the release none.
-        for (folder, mode) in [("eout", "mode1"), ("dout", "none"), ("mout", "none"), ("out", "none")] {
+        for (folder, mode) in [("eout", "mode1"), ("tmout", "mode0:1000"), ("dout", "none"), ("mout", "none"), ("out", "none")] {
             let check = format!("if ! grep -qx \"build_prf3: {mode}\" \"${folder}/BUILD.txt\"; then");
             assert_eq!(count(&check), 1, "{folder}: {check}");
         }
-        // Only the emulator keying build holds a P-RF-3, mode 1 as its line says.
-        #[cfg(feature = "emu-keys")]
+        // Only the emulator keying builds hold a P-RF-3: mode 1 as the keying build's line says,
+        // mode 0 with P_rf_off 1000 mW as the threshold-mode build's says.
+        #[cfg(feature = "prf3-mode0")]
+        {
+            let v = values::BUILD_P_RF_3.expect("the threshold-mode keying build holds one");
+            assert!(p4::p_rf_3(v).is_ok());
+            assert_eq!(v, &[0, 0, 0, 0x03, 0xE8, 0, 0, 0x75, 0x30], "Table P-4 00 000003E8 00007530 (spec a2001de1)");
+            assert_eq!(v[0], 0, "mode 0, threshold: the line says mode0");
+            assert_eq!(u32::from_be_bytes([v[1], v[2], v[3], v[4]]), 1000, "P_rf_off 1000 mW: the line says mode0:1000");
+            assert_eq!(u32::from_be_bytes([v[5], v[6], v[7], v[8]]), 30_000, "t_rf_off 30 ms");
+        }
+        #[cfg(all(feature = "emu-keys", not(feature = "prf3-mode0")))]
         {
             let v = values::BUILD_P_RF_3.expect("the emulator keying build holds one");
             assert!(p4::p_rf_3(v).is_ok());
