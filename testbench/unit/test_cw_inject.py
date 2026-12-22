@@ -117,12 +117,14 @@ class A3_51HangEnd(unittest.TestCase):
     def test_the_window_covers_an_unclamped_hang(self):
         self.assertGreaterEqual(C.HANG_WINDOW_MS, 5000 + 500)
 
-    def test_the_dot_fits_the_speed_and_outlasts_t_settle(self):
-        # openg7250, 19 Dec (ek3e): a 20 ms dot equals the set's t_settle (P-RF-2, 20 ms) and is never keyed
-        from testbench.encodings import P4
-        t_settle_ms = int.from_bytes(P4["P-RF-2"][:4], "big") / 1000
+    def test_the_dot_is_one_element_at_the_speed(self):
+        # spec 6775dca2 (B10.5a item 4): an iambic first element is sent whole once key-on has started A3.9a item 4's
+        # sequence, so the press need not outlast t_settle; it is held one unit (20 wpm: 60 ms), as the prime's
         self.assertEqual(C.DOT_MS, 1200 // 20)
-        self.assertGreater(C.DOT_MS, t_settle_ms)
+        import inspect
+        src = inspect.getsource(C.hang_in_force)
+        self.assertIn("sent whole", src)
+        self.assertNotIn("never keyed", src)
 
 
 class NoElementOutput(unittest.TestCase):

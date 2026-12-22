@@ -166,6 +166,41 @@ class _NoElements(Exception):
     """T-B10-51's break-in half skipped where the build has no element output."""
 
 
+SHORT_PRESS_MS = 10  # T-B10-51 (spec 6775dca2): a press released inside the key sequence of A3.9a item 4 (t_settle
+# 20 ms in the simulated set; emu-keys' key sequence about 21 ms)
+
+
+def first_element(ctx: Ctx, cw) -> None:
+    """T-B10-51's first-element cases (B10.5a item 4, "First element of a transmission"; spec 6775dca2), each in a new
+    transmission (the hang delay run out before): (1) iambic set, no RF-path change pending, a dot released inside
+    the key sequence is sent whole, one mark of full length from RF enabled; (3) iambic clear, a press released before
+    RF is enabled gives no RF. Case (2), a dot released in item 3's wait, is proposed (openg7250, 22 Dec)."""
+    from .t_cw import DOT, HANG_MS, IAMBIC, lengths, tol
+    dot = lengths(20, 50)[0]
+    cw.duc(IAMBIC, 20)
+    log = cw.play([(0, DOT), (SHORT_PRESS_MS, 0)], 300)
+    starts = [a for a, _ in log.marks]
+    rel = log.edges[1][0] if len(log.edges) > 1 else None
+    ctx.check(f"(1) iambic, a {SHORT_PRESS_MS} ms dot: released before RF enabled, inside the key sequence (as planned)",
+              bool(starts) and rel is not None and rel < starts[0],
+              f"release {rel}, mark start {starts[:1]}" if starts else "no mark")
+    got = log.mark_lens()
+    ctx.check(f"(1) iambic, a dot released inside the key sequence is sent whole: one mark of {dot / 1000:.0f} ms "
+              f"+-{tol(dot) / 1000:.1f} ms from RF enabled (B10.5a item 4)",
+              len(got) == 1 and log.open is None and abs(got[0] - dot) <= tol(dot),
+              f"{[round(g / 1000, 2) for g in got]} ms" + ("" if log.open is None else ", one still open"))
+    cw.idle(HANG_MS / 1000 + 0.1)
+    cw.duc(0, 20)  # iambic clear: a straight key
+    log = cw.play([(0, DOT), (SHORT_PRESS_MS, 0)], 300)
+    rf_on = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 1]
+    ctx.check(f"(3) iambic clear, a {SHORT_PRESS_MS} ms press released before RF is enabled: no RF (no mark in "
+              f"{'cw.log' if log.from_cw else 'key.log'}; rf.log no rf 1 where offered; B10.5a item 4)",
+              not log.marks and log.open is None and not rf_on,
+              f"marks {log.marks}, open {log.open}, rf on {rf_on[:3]}")
+    cw.idle(HANG_MS / 1000 + 0.1)
+    cw.duc(IAMBIC, 20)
+
+
 WHAT_51 = "the T/R relay and SEND following key.log with break-in, and a PTT edge keying with break-in clear"
 
 
@@ -218,6 +253,7 @@ def t_b10_e03(ctx: Ctx):
             cw.idle(HANG_MS / 1000 + 0.1)
             ctx.eq("after the hang delay: not transmitting (TX_STATE bit 0)", keyed(h), 0)
             ctx.eq("after the hang delay: the T/R lines back at their RX levels (hw.observe)", tr_now(ctx), RX_TR)
+            first_element(ctx, cw)
         except _NoElements:
             pass
         finally:

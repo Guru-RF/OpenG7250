@@ -103,5 +103,70 @@ class FullMark(unittest.TestCase):
         self.assertEqual(c["detail"], "no mark (cw.log)")
 
 
+class QueuedCw:
+    """Cw for first_element: play returns the queued logs; duc and idle recorded."""
+
+    def __init__(self, logs):
+        self.logs, self.calls = list(logs), []
+
+    def duc(self, opts, speed, weight=50):
+        self.calls.append(("duc", opts))
+
+    def idle(self, s):
+        self.calls.append(("idle", s))
+
+    def play(self, sched, end_ms, after_train=None):
+        self.calls.append(("play", tuple(sched)))
+        return self.logs.pop(0)
+
+
+def cw_log(press_us=0, release_us=10_000, marks=()):
+    """A Log with the press, the release and the cw.log marks (start, end) given."""
+    hp = [{"t_us": press_us, "b5": C.CWX | C.DOT}, {"t_us": release_us, "b5": 0}]
+    cw = []
+    for n, (a, b) in enumerate(marks):
+        cw += [{"t_us": a, "mark": 1, "n": n}, {"t_us": b, "mark": 0, "n": n}]
+    return C.Log({"key": [], "hp": hp, "cw": cw})
+
+
+class FirstElement(unittest.TestCase):
+    """spec 6775dca2 (B10.5a item 4): (1) an iambic dot released inside the key sequence sent whole; (3) iambic clear,
+    a press released before RF enabled, no RF."""
+
+    def go(self, one, three):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        cw = QueuedCw([one, three])
+        E.first_element(ctx, cw)
+        return {c["name"].split(":")[0]: c for c in ctx.checks}, cw
+
+    def test_whole_dot_and_no_rf_pass(self):
+        r, cw = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log())
+        self.assertTrue(all(c["ok"] for c in r.values()), r)
+        self.assertEqual([c for c in cw.calls if c[0] == "duc"], [("duc", C.IAMBIC), ("duc", 0), ("duc", C.IAMBIC)])
+        self.assertEqual([c[1] for c in cw.calls if c[0] == "play"], [((0, C.DOT), (10, 0))] * 2)
+        self.assertEqual(cw.calls[0][0], "duc")
+
+    def test_a_short_mark_fails(self):
+        r, _ = self.go(cw_log(marks=[(21_000, 31_000)]), cw_log())
+        bad = [c for c in r.values() if not c["ok"]]
+        self.assertEqual(len(bad), 1)
+        self.assertIn("sent whole", bad[0]["name"])
+        self.assertEqual(bad[0]["detail"], "[10.0] ms")
+
+    def test_no_mark_fails_both_checks_of_1(self):
+        r, _ = self.go(cw_log(), cw_log())
+        self.assertEqual(sum(not c["ok"] for c in r.values()), 2)
+
+    def test_a_mark_released_after_rf_is_not_as_planned(self):
+        r, _ = self.go(cw_log(release_us=30_000, marks=[(21_000, 81_000)]), cw_log())
+        k = next(c for n, c in r.items() if "as planned" in c["name"])
+        self.assertFalse(k["ok"])
+
+    def test_straight_key_rf_fails(self):
+        r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log(marks=[(21_000, 22_000)]))
+        k = next(c for c in r.values() if c["name"].startswith("(3)"))
+        self.assertFalse(k["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

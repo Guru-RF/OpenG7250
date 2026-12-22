@@ -599,8 +599,8 @@ def hang_in_force(ctx):
             # keepalives go on: the transmission ends with the hang delay in force, 2000 ms after the last mark
             # the window covers a hang delay of 5000 ms too (HANG_WINDOW_MS), so an end that comes later than 2000 ms
             # is measured and judged, not missed (openg7250, 15 Dec, ek43: no key 0 in a 2500 ms window)
-            # one dot at the speed (20 wpm: 60 ms), longer than t_settle (P-RF-2, 20 ms in the simulated set): a 20 ms
-            # dot ends as the relay wait ends and is never keyed (A3.9a items 3 and 4; openg7250, 19 Dec, ek3e)
+            # one dot at the speed (20 wpm: the paddle held 60 ms, one unit); an iambic first element is sent whole
+            # once key-on has started A3.9a item 4's sequence, whatever the paddle does (B10.5a item 4; spec 6775dca2)
             log = cw.play([(0, DOT), (DOT_MS, 0)], HANG_WINDOW_MS)
             from .t_reset_rf import rf_off_guard_us
             g = rf_off_guard_us(ctx)  # rf.log's key 0 is RF gone on a guard-time build (emu-keys): RF off is g before
