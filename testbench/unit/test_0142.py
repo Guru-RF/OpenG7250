@@ -545,11 +545,41 @@ class T_B10_58(unittest.TestCase):
         r = self.go(resume=12)
         self.assertFalse(r["at the unkey the pause ends with a skip of at least one packet"], r)
 
-    def test_an_underflow_or_a_fifo_not_held_fails(self):
-        r = self.go(status_low=4, fills=[576, 1152])
+    def test_an_underflow_fails(self):
+        r = self.go(status_low=4)
         self.assertFalse(r["no DUC0 underflow while keyed (byte 30 bit 2 clear)"], r)
-        self.assertFalse(r["the DUC FIFO held under 5 ms while keyed: depth below 960 samples in every status packet"
-                           " (bytes 35-36)"], r)
+
+    def test_a_fifo_not_held_is_the_bench_s_precondition(self):
+        """openg7250, 22 Dec: not a fail; low_run retries once, then a runner fault."""
+        for fills in ([576, 1152], []):
+            with self.assertRaises(Z.NotHeld) as e:
+                self.go(fills=fills)
+            self.assertIn("the DUC FIFO not held under 5 ms while keyed [t]", str(e.exception))
+
+    def test_low_run_retries_once_then_a_runner_fault(self):
+        calls = []
+
+        def run(c, tag, **k):
+            calls.append((tag, k))
+            if len(calls) <= n[0]:
+                raise Z.NotHeld(f"the DUC FIFO not held under 5 ms while keyed {tag}: 1 packets, 1152 to 1152 samples")
+        for misses, fault in ((0, False), (1, False), (2, True)):
+            calls.clear()
+            n = [misses]
+            c = ctx()
+            with mock.patch.object(Z, "low_lead_run", run):
+                if fault:
+                    with self.assertRaises(core.RunnerFault) as e:
+                        Z.low_run(c, "[x]", mode="resume")
+                    self.assertIn("pacing: the DUC FIFO not held", str(e.exception))
+                    self.assertIn("twice", str(e.exception))
+                else:
+                    Z.low_run(c, "[x]", mode="resume")
+            self.assertEqual(len(calls), min(misses + 1, 2))
+            self.assertTrue(all(k == {"mode": "resume"} for _, k in calls))
+            if misses:
+                self.assertEqual(calls[1][0], "[x] (again)")
+                self.assertTrue(any(x.startswith("T-B10-58: run again") for x in c.notes), c.notes)
 
     def test_the_resume_run_passes(self):
         r = self.go(t_up=2.0, after=[17, 0, 0])
@@ -585,7 +615,7 @@ class T_B10_58(unittest.TestCase):
         c = ctx(("duc.fifo",))
         cases = []
         with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), mock.patch.object(Z, "status_depth", lambda c_: 0), \
-                mock.patch.object(Z, "low_lead_run", lambda *a, **k: cases.append(k.get("mode", "low"))), \
+                mock.patch.object(Z, "low_run", lambda *a, **k: cases.append(k.get("mode", "low"))), \
                 mock.patch.object(Z, "keyed_case", lambda c_, r, paused, tag=None: cases.append((r, paused, tag))):
             Z.t_b10_58(c)
         self.assertEqual(cases, [(48, False, "[I&Q at least 10 ms ahead]")])
@@ -593,7 +623,7 @@ class T_B10_58(unittest.TestCase):
         c = ctx()
         cases.clear()
         with mock.patch.object(Z, "keyed_record", lambda c_: (1, 48)), mock.patch.object(Z, "status_depth", lambda c_: 1), \
-                mock.patch.object(Z, "low_lead_run", lambda *a, **k: cases.append(k.get("mode", "low"))), \
+                mock.patch.object(Z, "low_run", lambda *a, **k: cases.append(k.get("mode", "low"))), \
                 mock.patch.object(Z, "keyed_case", lambda c_, r, paused, tag=None: cases.append((r, paused, tag))):
             Z.t_b10_58(c)
         self.assertEqual(cases[:3], ["low", "resume", "above"])

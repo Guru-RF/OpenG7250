@@ -16,7 +16,7 @@ import math
 import threading
 import time
 
-from .core import Blocked, Ctx, RadioClock, Skip, is_model, test
+from .core import Blocked, Ctx, RadioClock, RunnerFault, Skip, is_model, test
 from .p2 import (PORT_DDC, PORT_DDC0, PORT_HP, PORT_REG, STREAM_STATUS, Host, ddc_specific, high_priority, need_record,
                  parse_regs)
 
@@ -1139,6 +1139,23 @@ class GapFeed:
         return _Feed(h, amp)
 
 
+class NotHeld(Exception):
+    """T-B10-58: the bench did not hold the DUC FIFO under 5 ms (its precondition); low_run retries once."""
+
+
+def low_run(ctx, tag: str, **kw) -> None:
+    """low_lead_run with its precondition (the FIFO held under 5 ms) retried once, then a runner fault: a miss is the
+    bench's pacing, not the image's (openg7250, 22 Dec: the model's run under load on m5cmini, 852 to 2163 samples)."""
+    try:
+        return low_lead_run(ctx, tag, **kw)
+    except NotHeld as e:
+        ctx.notes.append(f"T-B10-58: run again, {e}")
+    try:
+        return low_lead_run(ctx, f"{tag} (again)", **kw)
+    except NotHeld as e:
+        raise RunnerFault(f"pacing: {e}, twice") from None
+
+
 REASON_SHORT = 17  # STREAM_STATUS DDC0: I&Q not far enough ahead, the planned pause below the DUC margin (0148)
 RESUME_LOW_S = 0.5  # T-B10-58's resume run: keyed with the FIFO low, then the I&Q moved ahead
 RESUMED_S = 0.5  # and watched this long after the move
@@ -1155,9 +1172,11 @@ def judge_b10_58(ctx, w: Watch, t_low: float, t_end: float, held: list, reasons:
     and gap_1029 flat. `held`: the image's DUC depths (samples, status bytes 35-36) in the low interval. The resume
     run (t_up given): the depth at or above 1920 samples after the move (the precondition), reason 17 cleared to
     running (`after`: the reasons read after the move), the packets after the resume contiguous."""
+    detail = f"{len(held)} packets, {min(held, default=None)} to {max(held, default=None)} samples"
+    if not (held and max(held) < SLOT_DEPTH):  # the bench's precondition, not the image's: retried, then a fault
+        raise NotHeld(f"the DUC FIFO not held under 5 ms while keyed {tag}: {detail}")
     ctx.check(f"the DUC FIFO held under 5 ms while keyed: depth below {SLOT_DEPTH} samples in every status packet "
-              f"(bytes 35-36) {tag}", bool(held) and max(held) < SLOT_DEPTH,
-              f"{len(held)} packets, {min(held, default=None)} to {max(held, default=None)} samples")
+              f"(bytes 35-36) {tag}", True, detail)
     inside = [s for t, s in w.ddc0 if t_low + SETTLE_S <= t <= t_end]
     ctx.check(f"no DDC0 slot ahead of port 1029: no DDC0 packet while the FIFO is under 5 ms {tag}", not inside,
               f"{len(inside)} DDC0 packets")
@@ -1304,9 +1323,9 @@ def t_b10_58(ctx: Ctx):
         raise Skip(f"needs ddc0_keyed_max 48 (here {kmax}): the combined emulator build (Annex P), the model with "
                    "--ddc0-keyed-max 48")
     if status_depth(ctx):
-        low_lead_run(ctx, "[I&Q under 5 ms ahead]")
-        low_lead_run(ctx, "[I&Q moved ahead mid-transmission]", mode="resume")
-        low_lead_run(ctx, f"[DDC0 {ABOVE_RATE} ksps, above ddc0_keyed_max]", rate=ABOVE_RATE, mode="above")
+        low_run(ctx, "[I&Q under 5 ms ahead]")
+        low_run(ctx, "[I&Q moved ahead mid-transmission]", mode="resume")
+        low_run(ctx, f"[DDC0 {ABOVE_RATE} ksps, above ddc0_keyed_max]", rate=ABOVE_RATE, mode="above")
     else:
         ctx.part("the run with the host's I&Q under 5 ms ahead: holding the DUC FIFO under 5 ms needs the image's "
                  "DUC depth (status bytes 35-36; record status_fill bit 8 clear here)")
