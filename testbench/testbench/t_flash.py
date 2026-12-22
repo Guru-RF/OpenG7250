@@ -273,6 +273,69 @@ def t_b5_22(ctx: Ctx):
         back()
 
 
+BUS_DURING = "fpga_bus_during"  # emu 6f5a2be7: per erase and program entry of flash.log, the bus over the operation
+
+
+def bus_during(entries: list[dict]) -> tuple[list[dict], int]:
+    """flash.log's erase and program entries that carry fpga_bus_during (emu 6f5a2be7: an erase from its start to its
+    end, a program run from its first to its last word), and how many of them lack it."""
+    ops = [e for e in entries if e.get("op") in ("erase", "program")]
+    with_ = [e for e in ops if isinstance(e.get(BUS_DURING), dict)]
+    return with_, len(ops) - len(with_)
+
+
+def _n(v) -> int:
+    return int(v or 0)
+
+
+def bus_held(ops: list[dict]) -> tuple[list[str], list[str]]:
+    """Gate open (fw 8b798c0d; gate 248, 249): (1) STB and CMD low from the operation's start to its end
+    (low_held_start, low_held_end, no low_breaks); (2) no FPGA bus frame latched across it (no bus_cycles). The
+    failures of each, as text."""
+    low_bad, frame_bad = [], []
+    for e in ops:
+        d, at = e[BUS_DURING], f"{e.get('op')} at {e.get('t_us')}"
+        if not (d.get("low_held_start") and d.get("low_held_end") and _n(d.get("low_breaks")) == 0):
+            low_bad.append(f"{at}: low_held_start {d.get('low_held_start')}, low_held_end {d.get('low_held_end')}, "
+                           f"low_breaks {d.get('low_breaks')}")
+        if _n(d.get("bus_cycles")) != 0:
+            frame_bad.append(f"{at}: bus_cycles {d.get('bus_cycles')}")
+    return low_bad, frame_bad
+
+
+def bus_driven(ops: list[dict]) -> list[str]:
+    """Gate closed: the operations over which PE0-PE10 were driven (driven_start, driven_end, drive_starts)."""
+    return [f"{e.get('op')} at {e.get('t_us')}: driven_start {d.get('driven_start')}, driven_end "
+            f"{d.get('driven_end')}, drive_starts {d.get('drive_starts')}"
+            for e in ops for d in [e[BUS_DURING]]
+            if d.get("driven_start") or d.get("driven_end") or _n(d.get("drive_starts")) != 0]
+
+
+def bus_hold_check(ctx, entries: list[dict], gate_open: bool) -> None:
+    """T-B5-22's bus check across flash work (gate 248, 249; fw 8b798c0d), from flash.log's fpga_bus_during (emu
+    6f5a2be7; the gpio trace only samples). Gate open (emu-ddc0): STB and CMD low from every erase or program start to
+    its end, and no FPGA bus frame latched across it. Gate closed (emu-keys, repro): no drive on PE0-PE10 over each
+    of them. A part where no entry carries the field (an older emulator) or some lack it; never a pass by default."""
+    ops, missing = bus_during(entries)
+    what = ("STB and CMD low at every erase and program, no frame latched across it" if gate_open else
+            "no drive on PE0-PE10 over every erase and program")
+    if not ops:
+        ctx.part(f"the bus across flash work ({what}): flash.log carries no {BUS_DURING} (emu 6f5a2be7 or later)")
+        return
+    if missing:
+        ctx.part(f"the bus across flash work: {missing} erase or program entries without {BUS_DURING}, not judged")
+    if gate_open:
+        low, frame = bus_held(ops)
+        ctx.check(f"bus gate open: STB and CMD low from every erase or program start to its end (flash.log "
+                  f"{BUS_DURING}; {len(ops)} operations)", not low, "; ".join(low[:3]) or "all held low")
+        ctx.check(f"bus gate open: no FPGA bus frame latched across an erase or program (flash.log {BUS_DURING} "
+                  "bus_cycles)", not frame, "; ".join(frame[:3]) or "none")
+    else:
+        bad = bus_driven(ops)
+        ctx.check(f"bus gate closed: no drive on PE0-PE10 over any erase or program (flash.log {BUS_DURING}; "
+                  f"{len(ops)} operations)", not bad, "; ".join(bad[:3]) or "none driven")
+
+
 def stretch(ctx, erase_us: int, program_us: int | None = None):
     """flash.timing at these values; the function that puts it back (null: the datasheet model, or
     the values the endpoint gave)."""
@@ -391,10 +454,10 @@ def flash_work(ctx, s: bytes, t_max: int):
                       "program (B2.3; c602628)", not open_,
                       f"{len(open_)} operations with the bus driven, first {open_[0]}" if open_ else "all idle")
         else:
-            ctx.check("bus gate open: no FPGA bus cycle open across an erase or program (STB, CMD low)", not open_,
+            ctx.check("bus gate open: no FPGA bus cycle open across an erase or program (STB, CMD low; flash.log "
+                      "fpga_bus)", not open_,
                       f"{len(open_)} operations with a cycle open, first {open_[0]}" if open_ else "all idle")
-            ctx.notes.append("gate open: 'STB and CMD driven low at every erase start until it ends' needs the trace of "
-                             "PE8/PE9 across the erase; judged from fpga_bus only")
+        bus_hold_check(ctx, entries, gate_open)
         ff = fault_flags(ctx)
         ctx.check("no watchdog reset (FAULT_FLAGS bit 17 clear, WDT_RESET_AT_START)", ff is not None and not ff >> WDT_RESET_AT_START & 1,
                   f"FAULT_FLAGS {ff}")
