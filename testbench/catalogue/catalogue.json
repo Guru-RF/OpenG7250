@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "fc54ea46",
-  "sha256_of_inputs": "03f098316721e61fbce7a42c501a915eb639dff13c1fcf011b8d327690e1eeaa"
+  "commit": "9b6c5af8",
+  "sha256_of_inputs": "e2c039867aede1bc4c80e18557365af4ed99a42550b70c7cc06d41216be12857"
  },
  "his": {
   "commit": "069ea0b"
@@ -6424,7 +6424,7 @@
    "id": "T-B5-22",
    "origin": "spec",
    "part": "A-B",
-   "title": "With every erase stretched to `t_erase_max` (emulator): during a `SET_CONFIG` with compaction and during an update, no watchdog reset, the RF control pins keep their A3.6 levels, no FPGA bus cycle is open across an erase: with the bus gate closed the emulator's FPGA bus model shows no MCU drive on PE0–PE10 for the whole run (\"idle\"); with it open (reference model) STB and CMD are driven low at every erase start and stay low until it ends, and after it RX, discovery and the management channel go on; a pin of Table A3-6b forced to the other level during a stretched erase gives `TX_PATH_NOT_BLOCKED` no later than 20 ms after the erase ends, and one forced and released within the erase gives no fault unless the firmware's samples in its wait loop saw it for 10 ms Reply time (0069): with every word program also at its maximum, a host that retransmits every 500 ms for 16 s completes an update, a `SET_CONFIG` with a compaction and an installer sector; each reply comes within 15 s of the request, each request is executed once although its retransmissions arrive during the erase, and flash.log shows at most one sector erase per request (B2.3 \"Flash work\"; A1.4; A3.6b; 0065, 0066, 0069). Time over flash work (0073): after N requests with flash work, uptime is behind the emulator's time by no more than N ms.",
+   "title": "With every erase stretched to `t_erase_max` (emulator): during a `SET_CONFIG` with compaction and during an update, no watchdog reset, the RF control pins keep their A3.6 levels, no FPGA bus cycle is open across an erase: with the bus gate closed the emulator's FPGA bus model shows no MCU drive on PE0–PE10 over each erase and program (\"idle\"); with it open (the emulator DDC0 build, Annex P, until a release build opens the gate) STB and CMD are low from the start of every erase or program to its end and no FPGA bus frame is latched across it; both judged per operation from the emulator's flash log (its field for the bus during the operation), an operation without that field a part, never a pass; and after it RX, discovery and the management channel go on; a pin of Table A3-6b forced to the other level during a stretched erase gives `TX_PATH_NOT_BLOCKED` no later than 20 ms after the erase ends, and one forced and released within the erase gives no fault unless the firmware's samples in its wait loop saw it for 10 ms Reply time (0069): with every word program also at its maximum, a host that retransmits every 500 ms for 16 s completes an update, a `SET_CONFIG` with a compaction and an installer sector; each reply comes within 15 s of the request, each request is executed once although its retransmissions arrive during the erase, and flash.log shows at most one sector erase per request (B2.3 \"Flash work\"; A1.4; A3.6b; 0065, 0066, 0069). Time over flash work (0073): after N requests with flash work, uptime is behind the emulator's time by no more than N ms.",
    "reqs": [
     "B5",
     "A3.6",
@@ -6447,7 +6447,6 @@
    "pending": [],
    "tx_part": true,
    "notes": [
-    "spec marks it reference model; emulator only with the fixtures",
     "on the reference model the host rule of 0069 (flash.delay); the rest needs flash.log and flash.timing"
    ],
    "timeout_s": 1800
@@ -6662,9 +6661,10 @@
    "id": "T-B6-09",
    "origin": "spec",
    "part": "A-B",
-   "title": "Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream; keyed beside that stream with the host's I&Q at least 5 ms ahead (0148), each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 \"DDC0 beside a DUC stream\" item 1, judged in T-B10-55, not here (B6.7; B10.7; 0142).",
+   "title": "48 and 96 ksps stream without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream; 192 ksps (and 384 if offered) the same, judged by the marks, not \"without loss\": every loss shows as a sequence skip with byte 30 bit [0] and in `rx_lost` and `rx_late` (Table M-6), with no skip without the bit and no counter rise without a skip, and the loss stays within the share A3.10's budget leaves at the 64 MHz core clock (0149 (a1)); a run in which a skip has no byte 30 bit [0], or a counter does not rise, fails; keyed beside that stream with the host's I&Q at least 5 ms ahead (0148), each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 \"DDC0 beside a DUC stream\" item 1, judged in T-B10-55, not here (B6.7; B10.7; A3.10; 0142, 0149).",
    "reqs": [
     "B6",
+    "A3.10",
     "B10.7",
     "B10",
     "B6.7"

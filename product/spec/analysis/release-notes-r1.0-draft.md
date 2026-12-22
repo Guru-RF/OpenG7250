@@ -11,13 +11,15 @@
   2026-12-12; updated 2026-12-16 for 0139–0144 and the host-visible editorial changes after 0142;
   updated 2026-12-19 for 0145; updated 2026-12-20 for the firmware at fw/v2-m1 3683aa56, cleared by
   the gate up to review 182: section 4.4; updated the same day for 0146 and the correction of 0060
-  and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148).
+  and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
+  day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
   the spec cites it; for section 4.4 the firmware's `CHANGELOG.md`, history and
-  `docs/ddc0-bring-up.md` on fw/v2-m1 3683aa56. Facts come from the spec and the project's status only.
+  `docs/ddc0-bring-up.md` on fw/v2-m1 3683aa56; for section 4.5 the commits on fw/v2-m1 up to
+  d0421b5a (2026-12-22) and the flash rule as openg7250 relays it. Facts come from the spec and the project's status only.
 
 ## 1. What r1.0 is
 
@@ -91,8 +93,8 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   1.1" (not a version). Accepted after them: 0129–0133 (2026-12-09) and 0134 (2026-12-10), each
   (a). Then 0135 (2026-12-11), 0136 and 0137 (2026-12-12) and 0138 (2026-12-13), each (a); 0139
   (2026-12-13), 0140 (2026-12-14), 0141–0143 (2026-12-15) and 0144 (2026-12-16), each (a), 0145 (2026-12-19, (c)), 0146 (2026-12-20, (a)), 0147
-  (2026-12-21, (b)) and 0148 (2026-12-22, (c)). r1.0
-  implements 1.1 with 0122–0148; whether a 1.2 tag holds them before the release is
+  (2026-12-21, (b)), 0148 (2026-12-22, (c)) and 0149 (2026-12-22, (a1)). r1.0
+  implements 1.1 with 0122–0149; whether a 1.2 tag holds them before the release is
   ON8ST's.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
@@ -120,7 +122,8 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
     kept clear in every P-RX-2 entry (0146); a backstop when the radio stalls while keyed: the
     drive and bias at VrefL and a reset about 525 ms after the last High Priority packet (at the default `KEYED_TIMEOUT`) instead of
     the watchdog's 2 s, and 20 ms after the limits' tick stops (0147); DDC0 keyed beside a DUC
-    stream pauses with reason 17 while the host's I&Q is not far enough ahead (0148);
+    stream pauses with reason 17 while the host's I&Q is not far enough ahead (0148); the core
+    clock stays at 64 MHz for r1.0, so DDC0 at 192 ksps has counted losses (0149);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
   - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
     at most once per 60 s);
@@ -174,6 +177,14 @@ decided, before the first key (0093).
   off that keeps failing (0131), end RF, and whether a processor reset alone clears the FPGA's
   transmit enable, are a radio check ([HIS] HIS 90 row KH1); the backstop's bound on the time to
   the reset holds either way (A3.6 "Stall while keyed", A3.9a item 1c).
+
+- **DDC0 at 192 ksps loses samples** on every unit at the 64 MHz core clock of r1.0: the
+  sample-ready service alone needs about 550 µs of each ms there (emulator count; more on the
+  radio, where the FPGA bus timings are not yet measured), above A3.10's 500 µs, so the radio
+  sheds about 9 to 18 % of the sample blocks even with nothing else running. Each loss is marked
+  and counted: a sequence skip with byte 30 bit [0], and `rx_lost` and `rx_late` in `GET_STATS`.
+  48 and 96 ksps run without loss. Use 96 ksps for gap-free reception; a faster core clock is a
+  later decision (0149 (a1); Annex X1, D36).
 
 ### 4.2 What the tests have not shown
 
@@ -356,6 +367,43 @@ spec, so there is no host note; where a build behaved outside the spec before, i
   proving run. The image since has 0146 and the byte 18 rate index (fw/v2-m1 12d05d7a), not yet
   in a counted run (`analysis/r1.0-pr-checklist.md` section 4).
 
+### 4.5 The firmware at fw/v2-m1 d0421b5a
+
+What changed in the image after 3683aa56 up to d0421b5a (2026-12-22), as fw/v2-m1's commits record
+it, for the decisions and readings since 0146. What a host sees of it is in section 4.3 (the
+`keyed-stall` fault, DDC0's reason 17); the rest changes timing and cost only.
+
+- **The backstop when the radio stalls while keyed (0147 (b), the gate's KH1).** Built in
+  40c3ac76; its check runs on its own 1 ms timer interrupt (TIM6) at the highest priority, above
+  every network, DUC and FPGA bus interrupt, the sample-ready (DRDY) service included, on a time
+  base that handling cannot hold off (275a61e5; A3.6 "Stall while keyed" as worded in ba97dbad
+  and 8eb6a537). The interrupt priority layout is read back at every load roll, not once
+  (423ab3e1). Not yet shown: the emulator's stall fixture for T-A3-82, and the radio check of
+  whether the step to VrefL ends RF ([HIS] HIS 90 row KH1; section 4.1).
+- **The sample-ready work guard (DL1; A3.10).** The DRDY service is kept to a fixed budget per
+  millisecond; edges past it are shed and the samples lost are unintended losses of B11.7
+  (`rx_lost`, byte 30 bit [0]) (69daadda). It answers the interrupt livelock emu's snapshot showed
+  keyed beside a DUC stream, which starved the safety work below it.
+- **DDC0's reason 17 (0148 (c)).** Keyed beside a DUC stream with the DUC FIFO below the slot's
+  5 ms margin, DDC0 pauses as planned with reason 17 instead of reading samples it cannot send
+  (bd24f0e1); emu's keyed profile had put the DRDY service and the FPGA bus at about 35 % of the
+  processor for those samples.
+- **The CW keyer on TIM7.** Each element edge is now stepped at its own microsecond by a TIM7
+  one-shot interrupt at priority 2, below the backstop's timer and the DRDY service, and the
+  element output is written there (78191b7b, d0421b5a); before, the keyer stepped in whole
+  milliseconds at the 2 ms safety tick, and marks landed up to about 3 ms late (21.0 ms against
+  20.0 ± 1.0 in emu's T-B10-43), outside B10.5a item 6's tolerance. With it: the first iambic
+  element sent whole once the key sequence has started (dd920ac1; B10.5a item 4 as 6775dca2 words
+  it) and the hang delay counted from the last mark's key-off (320e73f8; A3.4d as 44b4ae5d words
+  it). The run that shows the tolerance is emu's T-B10-43 to T-B10-46 on the image.
+- **Flash.** The release image's slot A is 228972 of 262144 bytes (87.3 %) at d0421b5a (fw's
+  reproducible build; the image's own line may differ by a few tens of bytes for the commit id in
+  its header). The rule openg7250 keeps for fw/v2-m1: every commit adds at most 1 KB, with its
+  figure in the commit text; more only as a coordinator's exception, of which one was taken:
+  78191b7b, the TIM7 keyer, +1312 bytes (the mechanism itself; the alternatives measured were
+  larger). The release image's slot A stays below 88 % (230686 bytes). Since that exception, with
+  about 1.7 KB left below 88 %, every commit is flash-neutral or saves.
+
 ## 5. Install and restore
 
 ### 5.1 First install (stock to r1.0)
@@ -409,7 +457,7 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0148 after it, or a later tag
+- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0149 after it, or a later tag
   (ON8ST).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.

@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B2.3 "during flash work" and T-B5-22 (what the text meant; openg7250, after fw 8b798c0d and
+  gate review 248): with the bus gate open, STB and CMD are low from the start of every erase or
+  program to its end; low is their inactive level as active-high strobes ([HIS] HIS 80 F4-Q1,
+  MEDIUM), a precondition of opening the gate. T-B5-22 judges both cases per operation from the
+  emulator's flash log, the open case on the emulator DDC0 build (not the reference model), every
+  erase and program, an operation without the bus field a part (2026-12-22).
 - A3.6 "Stall while keyed" (gate review 233's N1, through openg7250): the check measures time on
   a base the network, DUC and FPGA bus handling cannot hold off, since a time driver extended by
   its own interrupts can be starved by a sample-ready livelock (2026-12-22).
@@ -301,6 +307,18 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0149 accepted by ON8ST on 2026-12-22 (proposal (a1)).
+- 0149 (accepted 2026-12-22, (a1); applied in A3.10, B6.7, T-B6-09 and Annex X1 D36): the core clock for r1.0 (fw-m4's count of the DRDY
+  service on fw/v2-m4 8b798c0d: at 64 MHz 550 µs a ms at 192 ksps, 110 % of A3.10's 500; 96 and
+  48 fit; a floor on the radio): (a) 64 MHz, 96 ksps the highest rate without loss, with (a1) 192
+  offered with counted losses or (a2) not offered; (b) PLL1 from the HSI to 128 MHz, after
+  RM0468 and DS13311 are read and cited, with the supply current, the entry clock (F1-Q4) and
+  emu's clock model to check; (c) code levers at 64 MHz; this session's reading (a1); fw's
+  standing order (no clock code without ON8ST's word) named. Worded after gate review 252's N1:
+  DL1's shed blocks are counted in `rx_late` with byte 30 bit [0] (fw 69daadda) and, per Table
+  M-6, the skipped packets in `rx_lost` (confirmed by fw-m4 on 8b798c0d, with its two limits:
+  counted only once a later edge is served, and up to 63 warm-up blocks uncounted at a reader
+  stop); T-B6-09 under (a1) judges 192 by those marks.
 - 0148 accepted by ON8ST on 2026-12-22 (proposal (c)).
 - 0148 (accepted 2026-12-22): DDC0 waiting keyed below the DUC margin (fw-m4's
   "keyed 48", through openg7250): today a wait below 0145's 5 ms margin is an unintended loss
