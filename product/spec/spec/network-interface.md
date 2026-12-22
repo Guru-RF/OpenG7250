@@ -1896,14 +1896,15 @@ judgement of Table A3-2) has not run for 20 ms (`keyed-stall tick`). It acts in 
 and 8) at VrefL (Table A3-6b; 0125); (b) a latched stop of every write to the PA DAC until the
 ordered safe state of the next start, in which channels 1, 2, 7 and 8 are written 0 in [HIS]
 HIS 85's order before PB14 is released; (c) the log entry `restart: stop keyed-stall` where it
-can (A1.7), then the reset on the path of "Unexpected stop of the firmware" above, within 10 ms
+can (A1.7), then the reset on the path of "Unexpected stop of the firmware" above, without its
+pin step (the backstop moves no relay), within 10 ms
 of step (a). The backstop makes no FPGA write, releases no SEND and moves no T/R relay or chain
 A output: RF gone cannot be shown from PB14 low while the FPGA's transmit enable may be set
 ([HIS] HIS 80, PROBABLE), and HIS 85 allows no switch back to receive while RF may be present;
 the start after the reset does each in this section's order, the FPGA's frame included. The
 step to VrefL is described as the PA DAC at VrefL, never as RF off: whether it ends RF, and
-whether a processor reset alone clears the FPGA's transmit enable, are an open radio check (a
-[HIS] HIS 90 row to come; 0147 "What this rests on"). A firmware that meets B10.5 and A3.10
+whether a processor reset alone clears the FPGA's transmit enable, are an open radio check
+([HIS] HIS 90 row KH1, his/next since 458f9882; 0147 "What this rests on"). A firmware that meets B10.5 and A3.10
 never trips the backstop (the keyed timeout acts by `KEYED_TIMEOUT` + 10 ms, the tick runs far
 more often than every 20 ms); if the firmware resumes before the reset, it checks the
 backstop's mark first and does nothing else, no write to the PA DAC, and the reset goes on.
@@ -2099,7 +2100,7 @@ relay of A3.9.
    again; the fault state refuses every arm and key (A3.5) (T-A3-80).
    That the bias at 0 and PB14 low end RF, and so that RF gone may count from them, rests on the
    open radio check of 0147 (RF out with PB14 low while the FPGA's transmit enable may be set; a
-   [HIS] HIS 90 row to come); until it is answered this item stands as written, and a change of
+   [HIS] HIS 90 row KH1, his/next since 458f9882); until it is answered this item stands as written, and a change of
    its means or of its release of SEND would be a decision for ON8ST (0147).
 2. **Settle.** The radio MUST key only after the settle time `t_settle` has elapsed since the
    last relay change; pending hardware (P-RF-2; HIS-07).
@@ -3896,7 +3897,12 @@ PARIS).
      keyer holds the element until RF is enabled at its end. The mark then has its full length,
      and the transmission starts later by that sequence; the latency above runs to key-on.
      Later elements in the hang delay need no sequence and keep the timing of this list. This is
-     the same as "the PTT key" with break-in clear (B10.5b item 2.1).
+     the same as "the PTT key" with break-in clear (B10.5b item 2.1). Once key-on has started that
+     sequence the element is sent whole whatever the paddles do; a paddle released before
+     key-on, during the bounded wait of A3.9a item 3, forms no element (its request is no longer
+     asserted when the wait ends). With iambic clear there is no element: RF is enabled only if a
+     paddle bit is still held when the sequence ends, and a press released before that sends
+     nothing (openg7250, fw-m4, 2026-12-22).
 5. **Strict character spacing** (byte 5 bit [6]). Set: when no paddle is held at the end of the
    1 *T* space after an element, the character has ended, and the next element MUST NOT start
    before 3 *T* of space have passed since the end of the last mark; at that point it starts
@@ -5487,7 +5493,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-48 | With CWX at drive 128 and at drive 255 (reference model with a simulated P-PWR-1), the forward power is the power P-PWR-1 maps each drive to, bounded by *L* (A3.4); with a simulated forward power over the bound during CWX, `REDUCE` lowers the keyer's power and byte 345 reads unchanged (B10.8; 0086). |
 | T-B10-49 | B10.3 on the emulator: an arm without `TX_MODE_CLASS` is rejected with `NO_MODE_CLASS` (`TX_ARM_STATE` reason 9), and a PTT edge after it gives no SEND (B10.3, B10.2 item 3) (was T-B10-E01, proposed; coverage audit) |
 | T-B10-50 | B10.5 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: keyed with no High Priority packet, SEND is released at `KEYED_TIMEOUT` (500 ms, then a written 100 ms) within the tolerance of B10.5, the arm kept; with DUC I&Q stopped, SEND is released after the underrun time (B10.5) (was T-B10-E02, proposed; coverage audit) |
-| T-B10-51 | B10.5b on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4) (was T-B10-E03, proposed; coverage audit) |
+| T-B10-51 | B10.5b on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4); with break-in set, iambic set and no RF-path change pending, a dot shorter than the key sequence of A3.9a item 4 (released during the T/R settle) is sent whole: one mark of full length from the moment RF is enabled; the same dot with a DUC0 change that needs another RF-path state, released before the bounded wait of A3.9a item 3 ends, forms no element and no RF, and nothing is latched; with iambic clear, a press released before RF is enabled gives no RF (B10.5a "Keyer timing" item 4, "First element of a transmission") (was T-B10-E03, proposed; coverage audit) |
 | T-B10-52 | B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6) (was T-B10-E04, proposed; coverage audit) |
 | T-B10-53 | B10.10 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit) |
 | T-B10-54 | On port 1029, keyed (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), at the SPI clock known to work: two DUC I&Q packets back to back at wire speed with no third within 2.5 ms, and a sequence of 40 packets 1 ms apart: none is lost, `gap_1029` does not rise and High Priority status byte 30 bit [2] stays 0 (B10.7 "DUC I&Q bursts"; 0141). |

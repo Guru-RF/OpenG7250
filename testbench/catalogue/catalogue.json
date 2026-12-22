@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "da5aa0f6",
-  "sha256_of_inputs": "c4d045253511d97347cefd71ae840177aed9ebc0c62dd6a64e0174d36b55d505"
+  "commit": "8e6929fb",
+  "sha256_of_inputs": "0a62ca6de33437e949ab155e79318b49874a0b4fdaddb5f26a49679b710ef7ca"
  },
  "his": {
   "commit": "069ea0b"
@@ -9036,11 +9036,12 @@
    "id": "T-B10-51",
    "origin": "spec",
    "part": "A-B",
-   "title": "B10.5b on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4) (was T-B10-E03, proposed; coverage audit)",
+   "title": "B10.5b on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4); with break-in set, iambic set and no RF-path change pending, a dot shorter than the key sequence of A3.9a item 4 (released during the T/R settle) is sent whole: one mark of full length from the moment RF is enabled; the same dot with a DUC0 change that needs another RF-path state, released before the bounded wait of A3.9a item 3 ends, forms no element and no RF, and nothing is latched; with iambic clear, a press released before RF is enabled gives no RF (B10.5a \"Keyer timing\" item 4, \"First element of a transmission\") (was T-B10-E03, proposed; coverage audit)",
    "reqs": [
     "B10",
     "B10.5b",
-    "A3.9a"
+    "A3.9a",
+    "B10.5a"
    ],
    "scope": "v1.0",
    "target": "emulator",

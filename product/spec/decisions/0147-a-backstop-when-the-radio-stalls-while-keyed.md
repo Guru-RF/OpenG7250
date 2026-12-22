@@ -133,8 +133,9 @@ watchdog; the backstop uses that path.
 ## What this rests on (open radio check)
 
 - RF out at the antenna with PB14 low while keyed, the FPGA's transmit enable set: whether VrefL on
-  the drive and the bias ends RF, or only lowers it. A new HIS 90 radio-check row is coming
-  (relayed by the openg7250 session); until it is answered the spec calls the step "the drive and
+  the drive and the bias ends RF, or only lowers it: [HIS] HIS 90 row KH1, his/next since 458f9882 (forward power with PB14
+  low, with the FPGA's transmit enable set and clear, VrefL's voltage, and whether an MCU reset
+  alone clears the enable); until it is answered the spec calls the step "the drive and
   the bias at VrefL", never "RF off".
 - Whether an MCU reset alone clears the FPGA's transmit enable, or only the start's FPGA frame
   does. Either way the start writes that frame in its safe state; the check tells how long the
@@ -215,7 +216,8 @@ about 30 ms for the limits) does not depend on it.
 
 - The gate's open item KH1 and its cleared design "option (4)" (cited by their id only), relayed
   by the openg7250 session (2026-12-21): PB14 low puts every PA DAC output at VrefL (VERIFIED);
-  that this means no RF is a radio fact; a HIS 90 radio-check row to come. fw-m4's question on the
+  that this means no RF is a radio fact. [HIS] HIS 90 row KH1, his/next since 458f9882 (gate review 226, 45870d59, cleared the
+  applied text, cited by its id only). fw-m4's question on the
   fault code and unkey reason, relayed the same day.
 - [HIS] HIS 85 (the RF control pins, the order of the safe state, no switch back to receive while
   RF may be present); [HIS] HIS 80 (byte 0 bit 2 of the 0x01 frame, most likely the FPGA's transmit
