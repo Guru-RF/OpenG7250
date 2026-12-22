@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B2.3 "during flash work" and T-B5-22 (what the text meant; openg7250, after fw 8b798c0d and
+  gate review 248): with the bus gate open, STB and CMD are low from the start of every erase or
+  program to its end; low is their inactive level as active-high strobes ([HIS] HIS 80 F4-Q1,
+  MEDIUM), a precondition of opening the gate. T-B5-22 judges both cases per operation from the
+  emulator's flash log, the open case on the emulator DDC0 build (not the reference model), every
+  erase and program, an operation without the bus field a part (2026-12-22).
 - A3.6 "Stall while keyed" (gate review 233's N1, through openg7250): the check measures time on
   a base the network, DUC and FPGA bus handling cannot hold off, since a time driver extended by
   its own interrupts can be starved by a sample-ready livelock (2026-12-22).
