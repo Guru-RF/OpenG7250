@@ -315,8 +315,9 @@ Decisions:
   emu's clock model to check; (c) code levers at 64 MHz; this session's reading (a1); fw's
   standing order (no clock code without ON8ST's word) named. Worded after gate review 252's N1:
   DL1's shed blocks are counted in `rx_late` with byte 30 bit [0] (fw 69daadda) and, per Table
-  M-6, the skipped packets in `rx_lost` (confirmed by fw-m4); T-B6-09 under (a1) judges 192 by
-  those marks.
+  M-6, the skipped packets in `rx_lost` (confirmed by fw-m4 on 8b798c0d, with its two limits:
+  counted only once a later edge is served, and up to 63 warm-up blocks uncounted at a reader
+  stop); T-B6-09 under (a1) judges 192 by those marks.
 - 0148 accepted by ON8ST on 2026-12-22 (proposal (c)).
 - 0148 (accepted 2026-12-22): DDC0 waiting keyed below the DUC margin (fw-m4's
   "keyed 48", through openg7250): today a wait below 0145's 5 ms margin is an unintended loss

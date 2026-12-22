@@ -50,12 +50,19 @@ service of the sample-ready signal: `rx_late` (Table M-6; decision 0130), estima
 stream's grid, with byte 30 bit [0] and the sequence skip of B11.7 (fw/v2-m1 69daadda, `rx.rs`
 `late_services`; the gate, review 252's N1). Table M-6 also counts in `rx_lost` the packets
 skipped in the sequence numbers for samples lost before packing, counted or estimated, and fw
-raises it so (fw-m4, 2026-12-22, on 8b798c0d: the next edge served finds the shed blocks, the
-ring records the gap, and the packer counts the dropped partial packet and the packets the lost
-samples would have filled, rounded up, in `rx_lost`; host-tested in `ddc.rs`, the board half
-pinned by fw's build check). So a shed block shows as byte 30 bit [0], the sequence skip,
-`rx_lost` and `rx_late`; no finding against Table M-6. A shed block is counted only once a later
-edge is served: if DDC0 stops first, the stop's rule applies (B11.7: discarded, no loss). 96 and 48 ksps fit. 384 ksps is not
+raises it so (fw-m4, 2026-12-22, on 8b798c0d): the next edge served finds the shed blocks and
+hands them to the ring as lost (`board/app/src/rx.rs` lines 181–187, `push_lost`); the packer
+counts the dropped partial packet and the packets the lost samples would have filled, rounded up
+(`crates/radio/src/ddc.rs` lines 514–517, `samples_lost`); `board/app/src/net.rs` line 2566 sets
+`rx_lost` in the statistics; `rx_late` is counted beside it from the late services. The packer's
+count is host-tested in `ddc.rs`; the board line that hands the shed blocks to the ring (rx.rs
+183–187) is neither host-tested nor pinned by fw's build check, which pins the shed path and its
+order only (fw-m4's correction, the same day). So a shed block shows as byte 30 bit [0], the
+sequence skip, `rx_lost` and `rx_late`; no finding against Table M-6. Two limits fw-m4 names: a
+shed block is counted only once a later edge is served, so if DDC0 stops first the stop's rule
+applies and the ring's content is discarded with no loss counted (B11.7; spec d8a4468e); and a
+reader stop inside the warm-up after a long loss leaves up to 63 blocks of that warm-up
+uncounted in `rx_lost` (fw-m2's N1), the long loss itself counted. 96 and 48 ksps fit. 384 ksps is not
 offered on this board anyway until P-NET-1 shows an SPI clock of about 50 MHz or more (B6.7).
 
 **On the radio these figures are a floor.** GPIOE through AHB4, the DSBs, flash fetches and the
