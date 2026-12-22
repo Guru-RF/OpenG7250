@@ -163,5 +163,33 @@ class MarkedLoss0149(unittest.TestCase):
         self.assertIn("marked_loss(ddc, st, s0, s1, want, share)", src)
 
 
+class ImageNote3586205e(unittest.TestCase):
+    """spec 3586205e: the 18 % share and 96 ksps without loss from fw/v2-m1 eec20e76 on: the scope and the image noted."""
+
+    def ctx(self, kind="emulator", emulator=None):
+        from testbench import core
+        return core.Ctx({"kind": kind, "radio": {"ip": "x"}, "fixtures": [], **({"emulator": emulator} if emulator else {})})
+
+    def test_noted_once_with_the_image(self):
+        from testbench.t_radio_bodies import loss_share
+        c = self.ctx(emulator={"image": "fw/v2-m1 eec20e76"})
+        self.assertEqual((loss_share(c), loss_share(c)), (0.18, 0.18))
+        self.assertEqual(len(c.notes), 1)
+        self.assertIn("this run's image: fw/v2-m1 eec20e76", c.notes[0])
+        self.assertIn("8b798c0d the share reaches 24 %", c.notes[0])
+
+    def test_no_image_named(self):
+        from testbench.t_radio_bodies import loss_share
+        c = self.ctx()
+        loss_share(c)
+        self.assertIn("not named by the endpoint (emulator.image)", c.notes[0])
+
+    def test_model_and_radio_no_note(self):
+        from testbench.t_radio_bodies import loss_share
+        m, r = self.ctx("refmodel"), self.ctx("radio")
+        self.assertEqual((loss_share(m), loss_share(r)), (0.18, None))
+        self.assertEqual((m.notes, r.notes), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

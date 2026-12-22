@@ -1091,8 +1091,9 @@ def keyed_lead(ctx, depth: list[int], rate: int) -> None:
 
 
 LOSS_FREE_MAX = 96  # 0149 (a1): at the 64 MHz core clock 48 and 96 ksps run without loss; 192 loses, marked and counted
-LOSS_SHARE = 0.18  # spec 3a50cb83: lost sample blocks over those due, at most 18 % on the emulator builds (121 % of
-# DL1's budget at the 10 % DRDY tolerance: 1 - 500/605 = 17.4 %, rounded up); on the radio none until HIS 90 F4-Q1
+LOSS_SHARE = 0.18  # spec 3a50cb83, 3586205e: lost sample blocks over those due, at most 18 % on the emulator builds from
+# fw/v2-m1 eec20e76 on (120 % of DL1's budget at the 10 % DRDY tolerance: 1 - 500/600.6 = 16.7 %, with margin); on the
+# radio none until HIS 90 F4-Q1
 MARK_BEFORE_S, MARK_AFTER_S = 0.06, 0.11  # a skip's byte 30 bit 0 in a status packet this near it (one each 50 ms)
 
 
@@ -1150,7 +1151,26 @@ def loss_share(ctx) -> float | None:
     the FPGA bus timing is measured (HIS 90 F4-Q1): the marks alone there."""
     if ctx.kind == "radio" and "b6_09_loss_share" not in ctx.params:
         return None
+    if ctx.kind == "emulator":
+        image_note(ctx)
     return float(ctx.params.get("b6_09_loss_share", LOSS_SHARE))
+
+
+SHARE_FROM = "fw/v2-m1 eec20e76"  # spec 3586205e: the 18 % share and 96 ksps without loss hold from this image on
+
+
+def image_note(ctx) -> None:
+    """spec 3586205e: the 18 % share, and 96 ksps without loss, hold on the emulator builds from fw/v2-m1 eec20e76 on
+    (on 8b798c0d the share at the sample-ready tolerance reaches 24 %). The bench cannot order fw images itself, so it
+    notes the rule's scope and the image the endpoint names (emulator.image), once per test."""
+    if ctx.__dict__.get("_image_noted"):
+        return
+    ctx.__dict__["_image_noted"] = True
+    img = (ctx.endpoint.get("emulator") or {}).get("image")
+    ctx.notes.append(f"0149 (spec 3586205e): the 18 % share and 96 ksps without loss hold on emulator builds from "
+                     f"{SHARE_FROM} on (on 8b798c0d the share reaches 24 %); this run's image: "
+                     + (str(img) if img else "not named by the endpoint (emulator.image)")
+                     + ". On an older image a share or 96 ksps fail is that image's, not the rule's")
 
 
 @test("T-B6-09")
@@ -1171,6 +1191,8 @@ def t_b6_09(ctx: Ctx):
     ctx.check("rates offered (record 0x10)", bool(rates), f"{rates}")
     share = loss_share(ctx)
     from .t_m3_caps import iq_feed
+    if ctx.kind == "emulator":
+        image_note(ctx)  # 96 ksps without loss also only from eec20e76 on (spec 3586205e)
     for beside in (False, True):  # with no DUC I&Q stream; unkeyed beside the owner's (spec 173e47f4; 0142 item 2)
         where = "unkeyed beside the owner's DUC stream" if beside else "no TX IQ"
         for rate in rates:
