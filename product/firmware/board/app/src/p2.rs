@@ -138,6 +138,8 @@ pub struct P2 {
     pub gaps_1029: g7250_radio::gaps::Gaps,
     /// Whether a DUC stream runs (B2.3 "Beside a DUC stream" items 1 and 2; 0143).
     duc_stream: g7250_radio::ddc::DucStream,
+    /// DDC0 reason 17's entry and exit (0148 (c); ddc::MarginWait), judged at each tick.
+    margin_wait: g7250_radio::ddc::MarginWait,
     /// Register packets shorter than a register packet (Table B11-1), dropped (drop_7250).
     pub dropped_reg_short: u64,
     /// The key path was keyed after the last call (to empty and arm the FIFO on a change).
@@ -244,6 +246,7 @@ impl P2 {
             addr_of_mut!((*p).gaps_1027).write(g7250_radio::gaps::Gaps::new(true));
             addr_of_mut!((*p).gaps_1029).write(g7250_radio::gaps::Gaps::new(false));
             addr_of_mut!((*p).duc_stream).write(g7250_radio::ddc::DucStream::default());
+            addr_of_mut!((*p).margin_wait).write(g7250_radio::ddc::MarginWait::new());
             addr_of_mut!((*p).dropped_reg_short).write(0);
             addr_of_mut!((*p).was_keyed).write(false);
             addr_of_mut!((*p).notices).write(g7250_radio::notice::Notices::new());
@@ -275,7 +278,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, max_slot_us: _, max_catchup_us: _, max_status_keyed_us: _, safety_tick_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, margin_wait: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, max_slot_us: _, max_catchup_us: _, max_status_keyed_us: _, safety_tick_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -849,6 +852,8 @@ impl P2 {
             // Reason 16 (0144): the set-up the session asks for waits for the safe state, from
             // the packet that brings it (cnc's update_stream_status) to the pass that writes it.
             setup_waits: self.ddc0.waits_for_safe_state(g7250_radio::ddc::asked(self.session.ddc, self.session.ddc0_word, self.regs.record[0x10] as u8), self.rf_safe()),
+            // Reason 17 (0148 (c)): judged at the tick (margin_wait_tick), read here.
+            duc_margin_wait: self.margin_wait.on(),
         };
         let duc = stream::duc0(&stream::DucInputs {
             update: self.update_in_progress,
@@ -1212,8 +1217,12 @@ impl P2 {
             // DUC settings deferred while keyed apply at the unkey (EER: DUC0 reason 12).
             self.update_stream_status(chip);
         }
+        // Reason 17 (0148 (c)): the DUC FIFO against the slot's margin while DDC0 waits keyed
+        // beside a DUC stream, before the status is computed.
+        self.margin_wait_tick(now);
         // DDC0 reason 15 comes and goes with the key and the mode (0142), reason 16 with the arm
-        // and the key while a new set-up waits (0144): pushed on change.
+        // and the key while a new set-up waits (0144), reason 17 with the DUC FIFO (0148 (c)):
+        // pushed on change.
         self.update_stream_status(chip);
         // The keyed pause (0142): started, and the reader stopped, from the tick as soon as the
         // status says reason 15, ended at the first DDC0 pass without it; no packet, so nothing
@@ -1330,6 +1339,18 @@ impl P2 {
     /// the first step of the key sequence to the unkey (transmitting), while the owner's DUC I&Q
     /// feeds the DUC (keypath duc_iq_in_use: SSB, AM, FM from port 1029; not keyed CW or the tune
     /// carrier, which discard the host's I&Q).
+    /// Reason 17's state at this tick (0148 (c); ddc::MarginWait): waiting while keyed beside a
+    /// running DUC stream with DDC0 running or already in this pause; the margin as 0145 (c)'s
+    /// slot judges it. Its exit is the FIFO at the margin, the unkey, or the DUC stream's end.
+    fn margin_wait_tick(&mut self, now: u64) {
+        let status = self.regs.stream_status as u8;
+        let ddc0 = status == g7250_radio::stream::RUNNING || status == g7250_radio::stream::DUC_MARGIN_WAIT;
+        let waiting = ddc0 && self.keyed_beside_duc() && self.duc_stream_running(now);
+        let margin_ok = g7250_radio::ddc::keyed_slot_allowed(duc(|f| f.len_samples()));
+        let ksps = self.session.ddc.map_or(0, |d| d.rate_ksps);
+        self.margin_wait.update(crate::now().as_micros(), waiting, margin_ok, ksps);
+    }
+
     pub fn keyed_beside_duc(&self) -> bool {
         self.transmitting() && self.key.duc_iq_in_use()
     }

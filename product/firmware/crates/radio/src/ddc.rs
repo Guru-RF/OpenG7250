@@ -631,10 +631,55 @@ pub trait RxBoard {
     fn reader_on(&self) -> bool;
 }
 
-/// Whether the DDC0 byte of `STREAM_STATUS` is reason 15, the keyed pause beside a DUC stream
-/// (B10.7 "DDC0 beside a DUC stream" item 1; 0142): [`Ddc0::set_keyed_pause`].
+/// Whether the DDC0 byte of `STREAM_STATUS` is a planned pause keyed beside a DUC stream:
+/// reason 15, above `ddc0_keyed_max` (0142), or reason 17, the DUC FIFO below the slot's margin
+/// (0148 (c)). Both stop the reader and skip at their end the same way
+/// ([`Ddc0::set_keyed_pause`]).
 pub fn keyed_pause(ddc0_status: u8) -> bool {
-    ddc0_status == crate::stream::KEYED_PAUSE
+    ddc0_status == crate::stream::KEYED_PAUSE || ddc0_status == crate::stream::DUC_MARGIN_WAIT
+}
+
+/// Reason 17's entry and exit (B10.7 "DDC0 beside a DUC stream" item 1; decision 0148 (c), spec
+/// 06f58d88): DDC0 runs keyed beside a DUC stream at or below `ddc0_keyed_max`, and the DUC FIFO
+/// holds less than [`KEYED_SLOT_DUC_MARGIN_MS`] of samples, so 0145 (c)'s slot is withheld. After
+/// one DDC0 packet period of that (a shorter dip stays a wait), the pause starts. It ends when the
+/// FIFO holds the margin again, or when the wait no longer applies (the unkey, the DUC stream's
+/// end, DDC0 no longer running): not "at the next slot", which a stopped reader never reaches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MarginWait {
+    below_since_us: Option<u64>,
+    on: bool,
+}
+
+impl MarginWait {
+    pub const fn new() -> Self {
+        MarginWait { below_since_us: None, on: false }
+    }
+
+    /// At each tick: `waiting`, keyed beside a running DUC stream with DDC0 running or in this
+    /// pause; `margin_ok`, the FIFO at or above the margin ([`keyed_slot_allowed`]); the DDC0
+    /// rate. Returns whether the pause (reason 17) stands.
+    pub fn update(&mut self, now_us: u64, waiting: bool, margin_ok: bool, ksps: u16) -> bool {
+        if !waiting || margin_ok {
+            *self = Self::new();
+            return false;
+        }
+        if !self.on {
+            let since = *self.below_since_us.get_or_insert(now_us);
+            self.on = ksps != 0 && now_us.saturating_sub(since) >= packet_period_us(ksps);
+        }
+        self.on
+    }
+
+    /// Whether the pause stands.
+    pub fn on(&self) -> bool {
+        self.on
+    }
+}
+
+/// One DDC0 packet's time at `ksps`, us ([`SAMPLES`] samples; 4958 us at 48 kS/s).
+pub const fn packet_period_us(ksps: u16) -> u64 {
+    if ksps == 0 { u64::MAX } else { (SAMPLES as u64 * 1000).div_ceil(ksps as u64) }
 }
 
 /// The set-up DDC0 should run with: `Some` while the DDC0 byte of `STREAM_STATUS` is running,
@@ -1684,6 +1729,29 @@ fn s24(b: &[u8]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0148 (c): reason 17 starts after one DDC0 packet period below the margin, not on a shorter
+    /// dip; ends when the FIFO holds the margin again or the wait no longer applies.
+    #[test]
+    fn the_margin_wait_pauses_after_one_packet_period_and_ends_at_the_margin_0148() {
+        assert_eq!((packet_period_us(48), packet_period_us(96), packet_period_us(192)), (4959, 2480, 1240));
+        let mut w = MarginWait::new();
+        // A dip shorter than a packet period: no pause.
+        assert!(!w.update(0, true, false, 48));
+        assert!(!w.update(4_000, true, false, 48));
+        assert!(!w.update(4_500, true, true, 48), "the margin back: the wait clears");
+        assert!(!w.update(5_000, true, false, 48));
+        assert!(!w.update(9_958, true, false, 48), "one period from the new dip: not yet");
+        assert!(w.update(9_959, true, false, 48), "a whole packet period below the margin: the pause");
+        assert!(w.update(500_000, true, false, 48), "it stands while the FIFO stays below");
+        assert!(!w.update(500_001, true, true, 48), "the margin again: the pause ends");
+        // The unkey or the stream's end ends it too.
+        let mut w = MarginWait::new();
+        w.update(0, true, false, 192);
+        assert!(w.update(1_240, true, false, 192));
+        assert!(!w.update(2_000, false, false, 192), "not waiting any more");
+        assert!(!w.on());
+    }
 
     /// emu's b609d (openg7250's go): a kept SPI6 transfer is stopped past four wire times plus
     /// 500 us, never before it can have ended, across the clock's wrap, and well inside the

@@ -34,6 +34,9 @@ pub struct DdcInputs {
     /// A new DDC0 set-up waits for the safe state of A3.6 to have its frame written (reason 16;
     /// B6.1; 0144): ddc::Ddc0::waits_for_safe_state.
     pub setup_waits: bool,
+    /// DDC0 waits keyed beside a DUC stream with the DUC FIFO below the slot's 5 ms margin, for a
+    /// DDC0 packet period or more (reason 17; B10.7 item 1; 0148 (c)): ddc::MarginWait.
+    pub duc_margin_wait: bool,
 }
 
 /// DDC0 reason 15: paused while keyed beside a DUC stream at a rate above record
@@ -47,6 +50,14 @@ pub const KEYED_PAUSE: u8 = 15;
 /// at the frame write the stream goes on at the new set-up, skipping at least one number
 /// without byte 30 bit [0] (B11.7; ddc::Ddc0::frame_written).
 pub const SETUP_WAITS: u8 = 16;
+
+/// DDC0 reason 17: "I&Q not far enough ahead" (Table B8-3; B10.7 "DDC0 beside a DUC stream" item
+/// 1; decision 0148 (c), spec 2f746330 and 06f58d88): keyed beside a DUC stream at or below
+/// `ddc0_keyed_max`, the DUC FIFO below the 5 ms margin 0145 (c)'s slot needs, for one DDC0 packet
+/// period. A planned pause as reason 15's (ddc::Ddc0): the reader stops, the numbers skip at its
+/// end, no byte 30 bit [0], neither rx_lost nor rx_late. Ends when the FIFO holds the margin
+/// again, at the unkey, or at the DUC stream's end (ddc::MarginWait).
+pub const DUC_MARGIN_WAIT: u8 = 17;
 
 /// Byte 39 values read as the offered format (Big-Endian, 3-byte): 0x00, and only bit [0]
 /// and/or bit [2] set (B6.3; Annex X2, C9).
@@ -82,7 +93,7 @@ fn radio_wide(update: bool, running: bool, link_ok: bool) -> Option<u8> {
 }
 
 /// DDC0 byte of `STREAM_STATUS`, in the order of Table B8-3 (spec/draft 2469917; 0110; 0142;
-/// 0144): 10, 8, 9; 1; 13, 6, 11, 12, 5; 2, 14; 15, 16; 3, 4, 7.
+/// 0144; 0148): 10, 8, 9; 1; 13, 6, 11, 12, 5; 2, 14; 15, 17, 16; 3, 4, 7.
 pub fn ddc0(i: &DdcInputs) -> u8 {
     if let Some(r) = radio_wide(i.update, i.running, i.link_ok) {
         return r;
@@ -113,6 +124,10 @@ pub fn ddc0(i: &DdcInputs) -> u8 {
     // 15 after 2 and 14 (14 applies to DUC0 only), before the stream parameters (0142).
     if i.keyed_beside_duc && u32::from(d.rate_ksps) > i.keyed_max_ksps {
         return KEYED_PAUSE;
+    }
+    // 17 after 15 and before 16 (0148 (c)).
+    if i.keyed_beside_duc && i.duc_margin_wait {
+        return DUC_MARGIN_WAIT;
     }
     // 16 right after 15 (0144). It applies only to a set-up DDC0 can run with (an offered rate
     // and sample size; ddc::asked), so it never stands in for 3 or 4.
@@ -244,7 +259,26 @@ mod tests {
             keyed_beside_duc: false,
             keyed_max_ksps: 0,
             setup_waits: false,
+            duc_margin_wait: false,
         }
+    }
+
+    #[test]
+    fn reason_17_waiting_for_the_duc_margin_after_15_and_before_16_in_table_b8_3_order_0148() {
+        let mut i = ok();
+        i.keyed_max_ksps = 192;
+        i.duc_margin_wait = true;
+        assert_eq!(ddc0(&i), RUNNING, "only keyed beside a DUC stream");
+        i.keyed_beside_duc = true;
+        assert_eq!(DUC_MARGIN_WAIT, 17);
+        assert_eq!(ddc0(&i), DUC_MARGIN_WAIT);
+        i.setup_waits = true;
+        assert_eq!(ddc0(&i), DUC_MARGIN_WAIT, "17 before 16");
+        i.keyed_max_ksps = 96;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "15 before 17");
+        i.keyed_max_ksps = 192;
+        i.ddc0_built = false;
+        assert_eq!(ddc0(&i), 2, "2 before 17");
     }
 
     #[test]

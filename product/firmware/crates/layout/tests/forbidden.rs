@@ -3471,7 +3471,8 @@ fn the_duc_fifo_is_the_net_tasks_alone_under_a_thread_mode_lock_m2() {
     assert_eq!(p2.matches("DUC.lock(").count(), 1, "taken in duc() only");
     assert!(p2.contains("fnduc<R>(f:implFnOnce(&mutDucFifo<20>)->R)->R{DUC.lock(|d|f(&mutd.borrow_mut()))}"), "duc() private to p2.rs");
     assert!(!p2.contains("pubfnduc<") && !p2.contains("pub(crate)fnduc<"));
-    assert_eq!(p2.matches("duc(|").count(), 12, "the 12 duc() sites, all in P2's methods");
+    // 13 since 0148 (c): margin_wait_tick reads the FIFO's depth for reason 17.
+    assert_eq!(p2.matches("duc(|").count(), 13, "the 13 duc() sites, all in P2's methods");
     for f in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
         let f = f.unwrap().path();
         let name = f.file_name().unwrap().to_string_lossy().to_string();

@@ -132,6 +132,7 @@ impl Radio {
             keyed_max_ksps: self.keyed_max_ksps,
             // Reason 16 as p2.rs stream_status computes it (0144).
             setup_waits: self.d.waits_for_safe_state(ddc::asked(self.s.ddc, self.s.ddc0_word, self.cal.rate_mask() & 0x07), !self.armed),
+            duc_margin_wait: false,
         })
     }
 
