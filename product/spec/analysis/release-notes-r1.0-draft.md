@@ -389,11 +389,11 @@ it, for the decisions and readings since 0146. What a host sees of it is in sect
   it). The run that shows the tolerance is emu's T-B10-43 to T-B10-46 on the image.
 - **Flash.** The release image's slot A is 228972 of 262144 bytes (87.3 %) at d0421b5a (fw's
   reproducible build; the image's own line may differ by a few tens of bytes for the commit id in
-  its header). The rule openg7250 keeps for fw/v2-m1: below 88 % of the slot (230686 bytes) a
-  commit may add up to 1 KB with its note, and at the line every commit is flash-neutral or saves.
-  One exception was taken, by openg7250 with fw's breakdown: 78191b7b, the TIM7 keyer, +1312
-  bytes (the mechanism itself; the alternatives measured were larger). About 1.7 KB is left below
-  88 %.
+  its header). The rule openg7250 keeps for fw/v2-m1: every commit adds at most 1 KB, with its
+  figure in the commit text; more only as a coordinator's exception, of which one was taken:
+  78191b7b, the TIM7 keyer, +1312 bytes (the mechanism itself; the alternatives measured were
+  larger). The release image's slot A stays below 88 % (230686 bytes). Since that exception, with
+  about 1.7 KB left below 88 %, every commit is flash-neutral or saves.
 
 ## 5. Install and restore
 
