@@ -249,7 +249,7 @@ fn pc2_pa8_pc8_and_ph13_stay_at_their_reset_state_and_fpga_command_0x0b_is_never
     assert!(gate.contains("pub const FORBIDDEN_COMMANDS: [u8; 5] = [0x05, 0x06, 0x09, 0x0A, 0x0B];"), "0x0B forbidden");
     let fpga = board_code("app/src/fpga.rs");
     let cmd = fn_body(&fpga, "pubfncommand(");
-    assert!(cmd.find("ifFORBIDDEN_COMMANDS.contains(&c.code()){").unwrap() < cmd.find("self.drive(c.code());").unwrap(), "the check before the latch");
+    assert!(cmd.find("ifg7250_safety::fpga_gate::forbidden_command(c.code()){").unwrap() < cmd.find("self.drive(c.code());").unwrap(), "the check before the latch");
     assert_eq!(fpga.matches("self.drive(").count(), 2, "the command latch and the data write");
     assert!(fn_body(&fpga, "pubfnwrite(").contains("self.drive(b);"), "the other drive is the data phase");
 }

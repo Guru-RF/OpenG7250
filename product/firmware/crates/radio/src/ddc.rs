@@ -1435,6 +1435,13 @@ impl<const N: usize> Default for Ring<N> {
     }
 }
 
+/// `x` modulo `m` for `x` below `2 m`: the ring's counters (below its SPAN) and their sums
+/// with at most one SPAN or one N, as `%` gives them (host-tested against `%`).
+#[inline(always)]
+const fn below(x: usize, m: usize) -> usize {
+    if x >= m { x - m } else { x }
+}
+
 impl<const N: usize> Ring<N> {
     const WHOLE: () = assert!(N > 0 && N.is_multiple_of(SAMPLE_BYTES) && N <= usize::MAX / 4);
     /// The counters run modulo 2N (see `head`).
@@ -1521,19 +1528,21 @@ impl<const N: usize> Ring<N> {
     pub unsafe fn push_with(&self, len: usize, fill: impl FnOnce(&mut [u8], &mut [u8])) -> bool {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let head = self.head.load(Relaxed);
-        let used = (head + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN;
+        // The counters stay below SPAN, so each wrap is one conditional subtraction, not a
+        // division by 12288 (0149 (a1), lever (iii): the DRDY service's ring write).
+        let used = below(head + Self::SPAN - self.tail.load(Acquire), Self::SPAN);
         if !len.is_multiple_of(SAMPLE_BYTES) || len > N - used {
             self.dropped.fetch_add(1, Relaxed);
             self.note_loss(head, len.div_ceil(SAMPLE_BYTES) as u32);
             return false;
         }
-        let at = head % N;
+        let at = below(head, N);
         let first = len.min(N - at);
         // SAFETY: [head, head + len) is free: the consumer reads only [tail, head).
         let buf = unsafe { &mut *self.buf.get() };
         let (low, high) = buf.split_at_mut(at);
         fill(&mut high[..first], &mut low[..len - first]);
-        self.head.store((head + len) % Self::SPAN, Release);
+        self.head.store(below(head + len, Self::SPAN), Release);
         true
     }
 
@@ -1729,6 +1738,20 @@ fn s24(b: &[u8]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0149 (a1), lever (iii): the ring's conditional subtraction is `%` for every value push_with
+    /// gives it (a counter below SPAN, with at most one SPAN or one N added).
+    #[test]
+    fn below_is_the_modulo_for_every_counter_and_sum_the_ring_gives_it() {
+        const R: usize = 12288;
+        let span = 2 * R;
+        for x in 0..2 * span {
+            assert_eq!(below(x, span), x % span, "{x}");
+            if x < 2 * R {
+                assert_eq!(below(x, R), x % R, "{x}");
+            }
+        }
+    }
 
     /// 0148 (c): reason 17 starts after one DDC0 packet period below the margin, not on a shorter
     /// dip; ends when the FIFO holds the margin again or the wait no longer applies.

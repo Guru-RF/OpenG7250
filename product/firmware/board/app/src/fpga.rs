@@ -13,7 +13,7 @@
 
 use embassy_stm32::pac;
 use embassy_stm32::pac::gpio::vals::{Moder, Ot, Ospeedr, Pupdr};
-use g7250_safety::fpga_gate::{BUILD_WAITS, BusPermit, BusWaits, Command, FORBIDDEN_COMMANDS, ReadCycle, bsrr_d0_d7, bsrr_pin, moder_d0_d7_in, moder_d0_d7_out};
+use g7250_safety::fpga_gate::{BUILD_WAITS, BusPermit, BusWaits, Command, ReadCycle, bsrr_d0_d7, bsrr_pin, moder_d0_d7_in, moder_d0_d7_out};
 
 // The read's unrolled sample is the DDC0 sample's six bytes.
 const _: () = assert!(g7250_safety::fpga_gate::SAMPLE_STROBES == g7250_radio::ddc::SAMPLE_BYTES);
@@ -240,9 +240,9 @@ impl<'p> Bus<'p> {
     }
 
     /// Latch a command byte. The HIS 80 "MUST NOT be sent" codes are refused by the type
-    /// (`Command` has none of them) and again here.
+    /// (`Command` has none of them) and again here, by the list's mask (fpga_gate::forbidden_command).
     pub fn command(&self, c: Command) -> Result<(), BusError> {
-        if FORBIDDEN_COMMANDS.contains(&c.code()) {
+        if g7250_safety::fpga_gate::forbidden_command(c.code()) {
             return Err(BusError::Forbidden(c.code()));
         }
         self.drive(c.code());

@@ -170,9 +170,13 @@ unsafe fn serve_drdy(bus: &crate::fpga::Bus, n: usize) {
                 // emu's DRDY diagnostic on 3e99a61f). On a full ring it is still read, into the
                 // scratch buffer, so the bus cycle is the same; the drop is counted by push_with.
                 Service::Take if read => {
+                    // The second piece only when the block wraps the ring's end (0149 (a1),
+                    // lever (iii): an empty read's set-up, about 25 instructions a DRDY).
                     if !RING.push_with(b.len(), |x, y| {
                         bus.read(x);
-                        bus.read(y);
+                        if !y.is_empty() {
+                            bus.read(y);
+                        }
                     }) {
                         bus.read(b);
                     }

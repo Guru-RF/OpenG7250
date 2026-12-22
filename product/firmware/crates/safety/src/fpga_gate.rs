@@ -379,6 +379,27 @@ fn read_cycle<B: ReadCycle>(bus: &B) -> u8 {
 /// an 8-byte read of factory firmware V2.0.1, meaning unknown).
 pub const FORBIDDEN_COMMANDS: [u8; 5] = [0x05, 0x06, 0x09, 0x0A, 0x0B];
 
+/// [`FORBIDDEN_COMMANDS`] as a bit mask over the codes 0 to 31, built at compile time (every
+/// listed code is below 32, asserted here), so the check before every command is a shift and a
+/// test, not a search of the list (0149 (a1), lever (iv): about 30 instructions a DRDY service).
+pub const FORBIDDEN_MASK: u32 = {
+    let mut m = 0u32;
+    let mut i = 0;
+    while i < FORBIDDEN_COMMANDS.len() {
+        assert!(FORBIDDEN_COMMANDS[i] < 32);
+        m |= 1 << FORBIDDEN_COMMANDS[i];
+        i += 1;
+    }
+    m
+};
+
+/// Whether `code` is on HIS 80's "MUST NOT be sent" list: exactly [`FORBIDDEN_COMMANDS`]'s codes
+/// (host-tested on all 256), by [`FORBIDDEN_MASK`].
+#[inline(always)]
+pub const fn forbidden_command(code: u8) -> bool {
+    code < 32 && (FORBIDDEN_MASK >> code) & 1 != 0
+}
+
 /// The commands this firmware may send, with a permit ([HIS] HIS 80 command table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -725,6 +746,10 @@ mod tests {
     fn forbidden_commands_are_not_sendable() {
         for c in [Command::Loopback, Command::Config, Command::Status, Command::RxIq, Command::Version] {
             assert!(!FORBIDDEN_COMMANDS.contains(&c.code()), "{c:?}");
+        }
+        // The mask the board checks is exactly the list (0149 (a1), lever (iv)).
+        for code in 0u8..=0xFF {
+            assert_eq!(forbidden_command(code), FORBIDDEN_COMMANDS.contains(&code), "{code:#x}");
         }
         // TX I&Q (0x03) is not in the list either: no TX path in this build.
         for code in 0u8..=0xFF {
