@@ -77,6 +77,15 @@ pub fn is_reason_line(text: &[u8]) -> bool {
     WHOLE.contains(&text) || PREFIX.iter().any(|p| text.len() > p.len() && text.starts_with(p))
 }
 
+/// The stop code of A3.6 "Stall while keyed" (0147 (b)).
+pub const KEYED_STALL_STOP: &str = "keyed-stall";
+
+/// Whether `text` is the backstop's stop line, `restart: stop keyed-stall` (0147 (b)): the start
+/// after it raises INTERNAL_ERROR `keyed-stall` (class 2) instead of WDT_RESET_AT_START.
+pub fn is_keyed_stall(text: &[u8]) -> bool {
+    text == b"restart: stop keyed-stall"
+}
+
 /// The kind in the line `restart: processor fault <kind>` (0075 point 2): the vector (3 HardFault,
 /// 4 MemManage, 5 BusFault, 6 UsageFault), or for a HardFault escalated from another fault (HFSR
 /// FORCED, bit 30) the fault status that is set (CFSR: MMFSR [7:0], BFSR [15:8], UFSR [31:16];

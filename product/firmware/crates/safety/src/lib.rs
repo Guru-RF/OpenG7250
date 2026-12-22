@@ -21,6 +21,7 @@ pub mod freeze;
 pub mod hp_order;
 pub mod reset;
 pub mod rx_frame;
+pub mod backstop;
 pub mod counters;
 pub mod cw;
 pub mod drive;

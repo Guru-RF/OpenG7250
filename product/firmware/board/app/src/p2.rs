@@ -1001,6 +1001,8 @@ impl P2 {
                     // during a relay wait it refuses the waiting edge and applies (Table B7-2; A3.9,
                     // A3.4d); ignored until P-RF-4 is set. The chain B write is the board's.
                     let (_, fe_changed) = g7250_radio::frontend::high_priority(&mut self.regs.frontend, &mut self.key, p, now, &mut self.tx, &ctx, &mut rf);
+                    // A3.6 "Stall while keyed" (0147 (b)): the key path's stamps, atomics only.
+                    crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed().is_some(), self.regs.keyed_timeout_ms);
                     if fe_changed {
                         self.push_frontend();
                     }
@@ -1122,6 +1124,9 @@ impl P2 {
         // edge keyed once settled or refused at the bound); a no-op without relays (this build).
         let kctx = self.key_ctx(&[]);
         changed |= self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
+        // A3.6 "Stall while keyed" (0147 (b)): the key path's stamps after its tick (a key that
+        // landed or an unkey), atomics only.
+        crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed().is_some(), self.regs.keyed_timeout_ms);
         if changed {
             self.sync_tx_state(chip, now);
             self.update_stream_status(chip);
@@ -1226,8 +1231,10 @@ impl P2 {
             // SAFETY: the tick is the ring's only consumer (as ddc0_pass).
             let _ = unsafe { self.ddc0.wait_drop(&crate::rx::RING) };
         }
-        // The safety tick has run (P2::safety_tick_due).
+        // The safety tick has run (P2::safety_tick_due), and its stamp for A3.6 "Stall while
+        // keyed" (0147 (b): the limits' tick, atomics only).
         self.safety_tick_us = crate::now().as_micros();
+        crate::backstop::stamp_tick(now);
     }
 
     /// The tick's sends: the High Priority status packet when due (B9.4) and the pushes of the

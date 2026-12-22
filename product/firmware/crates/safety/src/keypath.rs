@@ -473,6 +473,12 @@ impl KeyPath {
         self.source.is_some()
     }
 
+    /// When the key path last acted on a High Priority packet, ms (B10.5's keyed timeout runs from
+    /// it): the board's stamp for A3.6 "Stall while keyed" (0147 (b)).
+    pub fn last_hp_ms(&self) -> u64 {
+        self.last_hp_ms
+    }
+
     pub fn keyed(&self) -> Option<Source> {
         self.source
     }

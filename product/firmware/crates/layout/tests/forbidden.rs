@@ -1803,7 +1803,10 @@ fn a_failed_drive_write_enters_the_fault_never_a_bare_reassert_t_a3_79() {
     let write = pa.find("ifd.spi.blocking_write(&word).is_err(){returnfalse;}").expect("the driver's error is a failure");
     let txc = pa.find("if!g7250_safety::keyseq::bounded_wait(||crate::now()>end,||embassy_stm32::pac::SPI2.sr().read().txc()){returnfalse;}").expect("TXC past the bound is a failure");
     assert!(write < txc);
-    assert_eq!(pa[write..].matches("returnfalse").count(), 2, "no other failure after the write: no read-back");
+    // The third: the backstop's mark at LD (0147 (b)), a refusal after A3.6 "Stall while keyed"
+    // acted, which resets at once; not a write failure the image detects.
+    assert_eq!(pa[write..].matches("returnfalse").count(), 3, "no other failure after the write: no read-back");
+    assert_eq!(pa[txc..].matches("ifcrate::backstop::stalled(){returnfalse;}").count(), 1);
     let driver = std::fs::read_to_string(firmware_root().join("board/vendor/embassy-stm32-0.6.0/src/spi/mod.rs")).unwrap();
     for flag in ["sr.modf()", "sr.tifre()", "sr.crce()"] {
         assert!(driver.contains(flag), "the vendored driver still checks {flag}");
@@ -1851,7 +1854,15 @@ fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
         let path = f.to_string_lossy();
         if path.ends_with("board/app/src/spi1.rs") || path.ends_with("board/app/src/pa_dac.rs") {
             drivers += 1;
-            let all: String = lines.concat().split_whitespace().collect();
+            let mut all: String = lines.concat().split_whitespace().collect();
+            // The one exception (0147 (b), gate's N2 on 226): pa_dac.rs reads the backstop's mark
+            // and pulses LD in one short critical section, after the transfer has ended (TXC), so
+            // no SPI transfer is inside it; taken out before the scan.
+            if path.ends_with("board/app/src/pa_dac.rs") {
+                let ld = "letlatched=cortex_m::interrupt::free(|_|{ifcrate::backstop::stalled(){returnfalse;}d.ld.set_high();cortex_m::asm::delay(LD_CYCLES);d.ld.set_low();true});";
+                assert_eq!(all.matches(ld).count(), 1, "the LD section, as it is");
+                all = all.replace(ld, "");
+            }
             for m in MASKS {
                 assert!(!all.contains(m), "{} masks interrupts ({m})", f.display());
             }
@@ -2433,7 +2444,12 @@ fn the_radio_resets_itself_only_on_a_commanded_reset_or_the_stop_path_never_to_c
     }
     assert_eq!((stop.matches("reset_now();").count(), stop.matches("finish(format_args!(").count()), (2, 2));
     let entry = fn_body(&stop, "fnfault_entry(");
-    let own = fn_body(&stop, "pubfnstop(");
+    // stop() and A3.6 "Stall while keyed"'s stop_keyed_stall() share stop_with (gate's condition
+    // (1) on KH1): only apply_at_reset behind its flag.
+    let own = fn_body(&stop, "fnstop_with(code:&'staticstr,pins:bool)->!{");
+    assert!(own.starts_with("{ifpins{crate::safe::apply_at_reset();}cortex_m::interrupt::disable();"), "only the pins behind the flag");
+    assert_eq!(fn_body(&stop, "pubfnstop(code:&'staticstr)->!{"), "{stop_with(code,true)}");
+    assert_eq!(fn_body(&stop, "pubfnstop_keyed_stall()->!{"), "{stop_with(g7250_safety::kept::KEYED_STALL_STOP,false)}");
     for body in [entry, own] {
         assert!(body.contains("reset_now();") && body.contains("finish(format_args!(\"restart:"), "{body}");
     }
@@ -2946,10 +2962,54 @@ fn every_short_spi6_transfer_is_one_bounded_lean_transfer_a() {
         assert!(lean.contains(part), "lean_in_place: {part}");
     }
     assert_eq!(lean.matches("loop{").count(), 1, "the one bounded loop");
-    assert!(!net.contains("SpiBus::transfer_in_place("), "no per-byte embassy transfer in place on SPI6 (the CH394 driver uses no Operation::Transfer)");
+    assert!(!net.contains("SpiBus::transfer_in_place(") && !net.contains("SpiBus::transfer("), "no per-byte embassy transfer on SPI6 (gate's N1 on 227: Operation::Transfer goes lean too)");
+    let ch394 = code_of(&std::fs::read_to_string(firmware_root().join("crates/ch394/src/lib.rs")).unwrap());
+    assert!(!ch394.contains("Operation::Transfer("), "the CH394 driver builds no Operation::Transfer");
     assert!(net.contains("iflean_len<=LEAN_MAX{"));
     assert_eq!(net.matches("lean_in_place(h)").count(), 2, "the kept transfers' headers");
     assert!(net.contains("+LEAN_STUCK.load(core::sync::atomic::Ordering::Relaxed)asu64;"), "counted in spi_dma_stuck");
+}
+
+/// A3.6 "Stall while keyed" (0147 (b); gate's KH1, option (4) and its conditions on 227):
+/// - the stamps are atomics only, written by the net task after each High Priority packet the
+///   key path acted on, after each tick_key, and at the end of each limits' safety tick;
+/// - the TX path task's tick checks them first; when stalled it sets the mark, puts PB14 low and
+///   stops without the pins (stop_keyed_stall), and nothing else: no FPGA, SPI or relay;
+/// - the PA DAC latches no word after the mark: the check and the LD pulse in one critical
+///   section (gate's N2 on 226);
+/// - the start raises INTERNAL_ERROR keyed-stall for the backstop's stop.
+#[test]
+fn the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147() {
+    let bs = board_code("app/src/backstop.rs");
+    assert!(!bs.contains("Mutex") && !bs.contains("RefCell") && !bs.contains(".lock("), "atomics only");
+    let check = fn_body(&bs, "pubfncheck(now_ms:u64){");
+    assert_eq!(
+        check,
+        "{ifg7250_safety::backstop::stalled(now_msasu32,KEYED.load(Relaxed),HP_MS.load(Relaxed),TICK_MS.load(Relaxed),TIMEOUT_MS.load(Relaxed)).is_some(){cortex_m::interrupt::free(|_|STALLED.store(true,Relaxed));g7250_board::safe::bias_safe_now();g7250_board::stop::stop_keyed_stall();}}"
+    );
+    for bad in ["fpga", "spi", "pa_dac", "keyseq::key", "unkey", "reassert", "apply_at_reset", "chain_a", "rx::", "net::"] {
+        assert!(!bs.contains(bad), "backstop.rs names {bad}");
+    }
+    let p2 = board_code("app/src/p2.rs");
+    assert_eq!(p2.matches("crate::backstop::stamp_key(self.key.last_hp_ms(),self.key.keyed().is_some(),self.regs.keyed_timeout_ms);").count(), 2, "after each acted packet and each tick_key");
+    assert_eq!(p2.matches("crate::backstop::stamp_tick(now);").count(), 1, "the limits' tick");
+    let tl = fn_body(&p2, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
+    assert!(tl.ends_with("self.safety_tick_us=crate::now().as_micros();crate::backstop::stamp_tick(now);}"), "at the tick's end");
+    let main = board_code("app/src/main.rs");
+    let tx = fn_body(&main, "asyncfntx_path(){");
+    assert!(tx.contains("backstop::check(now);letseen="), "the backstop first in each check");
+    assert_eq!(main.matches("backstop::check(").count(), 1);
+    assert!(main.contains("ifhandover.is_some_and(|h|h.unexpected_stop)&&stopped_keyed_stall(){fault::raise_internal(g7250_safety::fault::internal::KEYED_STALL);}elseifflags.wdt_reset_at_start("));
+    let dac = board_code("app/src/pa_dac.rs");
+    assert!(dac.contains("letlatched=cortex_m::interrupt::free(|_|{ifcrate::backstop::stalled(){returnfalse;}d.ld.set_high();cortex_m::asm::delay(LD_CYCLES);d.ld.set_low();true});"), "no LD after the mark (N2)");
+    assert_eq!(dac.matches("d.ld.set_high()").count(), 1, "the one LD pulse");
+    let safe = board_code("common/src/safe.rs");
+    assert_eq!(fn_body(&safe, "pubfnbias_safe_now(){"), "{for(port,pin,high)ing7250_safety::keyseq::bias_safe_writes(){drive(port,pin,high);}}", "PB14 only");
+    for (f, code) in code_lines() {
+        if code.contains("stop_keyed_stall()") && !f.ends_with("board/common/src/stop.rs") {
+            assert!(f.ends_with("board/app/src/backstop.rs"), "{}: only the backstop stops keyed-stall", f.display());
+        }
+    }
 }
 
 /// B10.7 "DUC I&Q bursts" (0141): every check of 1027 (read_hp) also empties 1029, one datagram at
@@ -2973,7 +3033,8 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     let p2c = board_code("app/src/p2.rs");
     assert_eq!(fn_body(&p2c, "pubfnsafety_tick_due(&self,now_us:u64)->bool{"), "{now_us.saturating_sub(self.safety_tick_us)>=g7250_radio::session::SAFETY_TICK_DUE_US}");
     let lim = fn_body(&p2c, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
-    assert!(lim.ends_with("self.safety_tick_us=crate::now().as_micros();}"), "the safety tick's time set at its end, at every tick_limits");
+    // ...and its stamp for A3.6 "Stall while keyed" right after (0147 (b)).
+    assert!(lim.ends_with("self.safety_tick_us=crate::now().as_micros();crate::backstop::stamp_tick(now);}"), "the safety tick's time set at its end, at every tick_limits");
     assert_eq!(p2c.matches("self.safety_tick_us=").count(), 1);
     let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,!first||!last),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty, and with DDC0 first the last 1027 check empty too");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");

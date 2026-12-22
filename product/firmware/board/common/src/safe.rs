@@ -77,6 +77,17 @@ impl g7250_safety::keyseq::SeqActuator for KeySequence {
     }
 }
 
+/// A3.6 "Stall while keyed" (0147 (b); KH1): PB14 low now, the drive and the bias at VrefL
+/// ([HIS] HIS 85 "RESET and RF out (KH1)", his/next 458f9882: a step that puts the bias and the
+/// drive at VrefL, not shown to be an RF-off step). The same writes as the key sequence's bias
+/// safe step (keyseq::bias_safe_writes); no other pin. For the backstop on the safety executor,
+/// under openg7250's coordination (this file is fw-m3's).
+pub fn bias_safe_now() {
+    for (port, pin, high) in g7250_safety::keyseq::bias_safe_writes() {
+        drive(port, pin, high);
+    }
+}
+
 /// One rising edge of SPI1 chain A's latch PA11 (idle high; [HIS] HIS 85), for the relays' frame
 /// (M4 S2-5): called by the SPI1 owner once the frame has left SPI1, under its lock (interrupts enabled).
 /// PA10 is not touched: chain A's outputs stay as the safe state or the key sequence holds them.

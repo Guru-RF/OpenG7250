@@ -44,6 +44,10 @@ pub mod internal {
     /// A 0x01 frame found with byte 0 bit 2, the FPGA's TX enable, set before its write: not
     /// written (B6.1, A3.5; 0146; [HIS] HIS 80; rx_frame::frame_writable).
     pub const FRAME_TX_BIT: &str = "frame-tx-bit";
+    /// A3.6 "Stall while keyed" (0147 (b)): raised at the start after the backstop's reset, which
+    /// finds `restart: stop keyed-stall` as the previous run's last entry (in place of the
+    /// unexpected stop's WDT_RESET_AT_START). Class 2: latched until the next reset.
+    pub const KEYED_STALL: &str = "keyed-stall";
 }
 
 /// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,

@@ -108,7 +108,24 @@ extern "C" fn fault_entry(vector: u32) -> ! {
 /// The firmware's own stop (a panic, a failed assertion): `code` lower-case letters, digits and
 /// hyphens, at most 16 characters (0075 point 2).
 pub fn stop(code: &'static str) -> ! {
-    crate::safe::apply_at_reset();
+    stop_with(code, true)
+}
+
+/// A3.6 "Stall while keyed" (0147 (b)): the same stop, `restart: stop keyed-stall`, without the
+/// pins. The backstop has put PB14 low (the drive and the bias at VrefL) just before; the
+/// relays, SEND and chain A stay as they are until the start's safe state, as 0147 asks (no relay
+/// moved while the FPGA's transmit enable may be set). Gate's condition (1): one shared function,
+/// only apply_at_reset behind the flag.
+pub fn stop_keyed_stall() -> ! {
+    stop_with(g7250_safety::kept::KEYED_STALL_STOP, false)
+}
+
+/// [`stop`], the RF control pins set by apply_at_reset only with `pins`; the commanded word, the
+/// log line and the reset are the same code either way.
+fn stop_with(code: &'static str, pins: bool) -> ! {
+    if pins {
+        crate::safe::apply_at_reset();
+    }
     cortex_m::interrupt::disable();
     crate::persist::clear_commanded();
     if !ENTERED.first() {

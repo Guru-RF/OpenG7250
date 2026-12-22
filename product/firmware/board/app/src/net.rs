@@ -1163,7 +1163,21 @@ impl SpiDevice for CsDevice<'_> {
                     }
                     res
                 }
-                Operation::Transfer(rd, wr) => SpiBus::transfer(&mut self.bus, rd, wr),
+                // Gate's N1 on 227: no embassy per-byte transfer on SPI6. The CH394 driver builds no
+                // Operation::Transfer; a short one goes lean, a longer one is refused as an error.
+                Operation::Transfer(rd, wr) => {
+                    let n = rd.len().max(wr.len());
+                    if n > LEAN_MAX {
+                        Err(spi::Error::Overrun)
+                    } else {
+                        let mut t = [0u8; LEAN_MAX];
+                        t[..wr.len()].copy_from_slice(wr);
+                        let r = lean_in_place(&mut t[..n]);
+                        let l = rd.len();
+                        rd.copy_from_slice(&t[..l]);
+                        r
+                    }
+                }
                 Operation::TransferInPlace(b) => lean_in_place(b),
                 Operation::DelayNs(_) => Ok(()),
             };

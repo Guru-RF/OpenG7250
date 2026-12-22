@@ -7,6 +7,7 @@
 #![no_std]
 #![no_main]
 
+mod backstop;
 mod fault;
 mod wakes;
 mod fpga;
@@ -754,7 +755,12 @@ async fn main(spawner: Spawner) {
     // A processor watchdog reset seen at start-up, or a start the boot stage judged an unexpected
     // stop (0075 point 4; 0078): WDT_RESET_AT_START, class 1 (A3.5 "Entry"; HIS-13); its third
     // since power-on is escalated (counted over resets in persist.rs).
-    if flags.wdt_reset_at_start(handover.is_some_and(|h| h.unexpected_stop)) {
+    // A3.6 "Stall while keyed" (0147 (b)): a stop of the backstop, `restart: stop keyed-stall` as
+    // the previous run's last entry, raises INTERNAL_ERROR keyed-stall (class 2) in place of the
+    // unexpected stop's WDT_RESET_AT_START (A3.5 "Entry", Table B8-3 code 19).
+    if handover.is_some_and(|h| h.unexpected_stop) && stopped_keyed_stall() {
+        fault::raise_internal(g7250_safety::fault::internal::KEYED_STALL);
+    } else if flags.wdt_reset_at_start(handover.is_some_and(|h| h.unexpected_stop)) {
         fault::raise(g7250_safety::fault::code::WDT_RESET_AT_START);
     }
 
@@ -901,6 +907,26 @@ async fn main(spawner: Spawner) {
     }
 }
 
+/// Whether the previous run ended on the backstop's stop (A3.6 "Stall while keyed", 0147 (b)):
+/// the entry just before this run's first, the boot stage's `start after ...`, is
+/// `restart: stop keyed-stall`. A lost or empty log reads as not (the unexpected stop's
+/// WDT_RESET_AT_START then, the safe side, as 0147 says).
+fn stopped_keyed_stall() -> bool {
+    let mut found = false;
+    g7250_board::logmem::last(|r| {
+        let (a, b) = r.range();
+        let mut q = b;
+        while q != a {
+            q = q.wrapping_sub(1);
+            if r.entry(q).is_some_and(|e| e.text().starts_with(b"start after ")) {
+                found = q != a && r.entry(q.wrapping_sub(1)).is_some_and(|e| g7250_safety::kept::is_keyed_stall(e.text()));
+                return;
+            }
+        }
+    });
+    found
+}
+
 /// Supply not as HIS 10 says (the boot stage should have stopped already): no HAL init, no
 /// network, no transmit; the same fault line as the boot stage, once per second (spec A3.5a;
 /// 0040). Safe state held, CH394 RST# still low, watchdog refreshed (the boot stage started it).
@@ -1041,6 +1067,8 @@ async fn tx_path() {
                 held = h;
             }
         }
+        // A3.6 "Stall while keyed" (0147 (b)): the backstop first; it does not return when it acts.
+        backstop::check(now);
         let seen = if open { None } else { safe::tx_path_mismatch() };
         let from_flash = held.map(|i| {
             let (port, pin, _) = g7250_safety::txpath::PINS[(i & 0x7F) as usize];

@@ -151,10 +151,21 @@ fn write_word(word: [u8; 2]) -> bool {
         if !g7250_safety::keyseq::bounded_wait(|| crate::now() > end, || embassy_stm32::pac::SPI2.sr().read().txc()) {
             return false;
         }
-        d.ld.set_high();
+        // A3.6 "Stall while keyed" (0147 (b); gate's N2 on 226): no word is latched once the
+        // backstop acted. Its mark is read and the LD pulse made in one critical section, so the
+        // backstop (on the safety executor, which preempts this) cannot set the mark and drop
+        // PB14 between the check and LD: PB14 stays low until the reset. 50 ns high is 4 cycles;
+        // the section is about LD_CYCLES long.
+        let latched = cortex_m::interrupt::free(|_| {
+            if crate::backstop::stalled() {
+                return false;
+            }
+            d.ld.set_high();
+            cortex_m::asm::delay(LD_CYCLES);
+            d.ld.set_low();
+            true
+        });
         cortex_m::asm::delay(LD_CYCLES);
-        d.ld.set_low();
-        cortex_m::asm::delay(LD_CYCLES);
-        true
+        latched
     })
 }
