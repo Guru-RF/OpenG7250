@@ -11,8 +11,8 @@
   2026-12-12; updated 2026-12-16 for 0139–0144 and the host-visible editorial changes after 0142;
   updated 2026-12-19 for 0145; updated 2026-12-20 for the firmware at fw/v2-m1 3683aa56, cleared by
   the gate up to review 182: section 4.4; updated the same day for 0146 and the correction of 0060
-  and 0134 after HIS 80 at his/next 4333c01a).
-- Sources: the spec at spec/draft 9b27f505 (header, parts A and B, Annex P, Annex X1); design note
+  and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148).
+- Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
@@ -90,8 +90,9 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
 - After 1.1, accepted by ON8ST on 2026-12-06: 0122 (b), 0123–0128 (each (a)), listed under "After
   1.1" (not a version). Accepted after them: 0129–0133 (2026-12-09) and 0134 (2026-12-10), each
   (a). Then 0135 (2026-12-11), 0136 and 0137 (2026-12-12) and 0138 (2026-12-13), each (a); 0139
-  (2026-12-13), 0140 (2026-12-14), 0141–0143 (2026-12-15) and 0144 (2026-12-16), each (a), 0145 (2026-12-19, (c)) and 0146 (2026-12-20, (a)). r1.0
-  implements 1.1 with 0122–0146; whether a 1.2 tag holds them before the release is
+  (2026-12-13), 0140 (2026-12-14), 0141–0143 (2026-12-15) and 0144 (2026-12-16), each (a), 0145 (2026-12-19, (c)), 0146 (2026-12-20, (a)), 0147
+  (2026-12-21, (b)) and 0148 (2026-12-22, (c)). r1.0
+  implements 1.1 with 0122–0148; whether a 1.2 tag holds them before the release is
   ON8ST's.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
@@ -116,7 +117,10 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
     field `ddc0_keyed_max`, capability record version 1.2, and High Priority at 10 ms beside a DUC
     stream (0142); when a DUC stream has ended (0143); a DDC0 set-up that waits for the safe state
     while armed or keyed (0144); DDC0 keyed beside a DUC stream only in the DUC's slack (0145); the FPGA's TX enable bit
-    kept clear in every P-RX-2 entry (0146);
+    kept clear in every P-RX-2 entry (0146); a backstop when the radio stalls while keyed: the
+    drive and bias at VrefL and a reset about 525 ms after the last High Priority packet (at the default `KEYED_TIMEOUT`) instead of
+    the watchdog's 2 s, and 20 ms after the limits' tick stops (0147); DDC0 keyed beside a DUC
+    stream pauses with reason 17 while the host's I&Q is not far enough ahead (0148);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
   - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
     at most once per 60 s);
@@ -166,6 +170,10 @@ decided, before the first key (0093).
   that sets 48 has not passed; it waits on lower per-packet costs or a faster core clock. In the
   counted emulator run of 2026-12-20 (section 4.4) the keyed DUC stream at 192 ksps was nearly
   clean, with underflow in 6 of 1761 status packets on the proving run.
+- Whether the drive and bias at VrefL (PB14 low), the first step of 0147's backstop and of an RF
+  off that keeps failing (0131), end RF, and whether a processor reset alone clears the FPGA's
+  transmit enable, are a radio check ([HIS] HIS 90 row KH1); the backstop's bound on the time to
+  the reset holds either way (A3.6 "Stall while keyed", A3.9a item 1c).
 
 ### 4.2 What the tests have not shown
 
@@ -272,11 +280,19 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   skip without byte 30 bit [0], no counter rises, and `STREAM_STATUS` shows DDC0 reason 15.
   At or below it, DDC0 uses only the DUC's slack: the radio gives it a slot ahead of the DUC
   stream only while its DUC FIFO holds at least 5 ms, so reception never causes a DUC underflow.
-  Send your I&Q well ahead (10 ms or more) to keep DDC0 running keyed; with less, DDC0 may lose
-  packets, shown as sequence skips with byte 30 bit [0] and in `rx_lost` (B10.7 item 1; 0145).
+  Send your I&Q well ahead (10 ms or more) to keep DDC0 running keyed; with less than 5 ms
+  ahead, DDC0 pauses after one packet period without a slot: its sequence numbers skip without
+  byte 30 bit [0], no counter rises, and `STREAM_STATUS` shows DDC0 reason 17 (I&Q not far enough
+  ahead) until the FIFO holds 5 ms again, the unkey or the stream's end (B10.7 item 1; 0145,
+  0148).
   Unkeyed, DDC0 has the bus first and DUC packets may be lost, shown only in `gap_1029`; I&Q sent
   with or shortly before the PTT edge may lose its first samples. While DUC I&Q is discarded anyway
   (`tx` bit 4 = 0) the radio may leave port 1029 unread.
+- If the radio stops acting on your High Priority packets while keyed (a firmware stall), it
+  puts the drive and bias at VrefL and resets; after the restart it is in the fault state with
+  `INTERNAL_ERROR` (class 2, cleared only by a reset) logged `keyed-stall`, and `TX_ARM_STATE`
+  drop reason 5 `RESET`. It is a firmware defect to report, not your keyed timeout (reason 2)
+  (A3.6 "Stall while keyed"; 0147).
 - The capability record is version 1.2, `cap_length` 208, with `ddc0_keyed_max` at 0xCF (B4.8;
   0142). A host reads `cap_length` and ignores registers beyond the fields it knows (B4.10).
 - While streaming DUC I&Q, send High Priority packets at least 10 ms apart, merging the changes of
@@ -393,7 +409,7 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0146 after it, or a later tag
+- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0148 after it, or a later tag
   (ON8ST).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.

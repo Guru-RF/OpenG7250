@@ -1889,8 +1889,9 @@ points to the handler of this rule is a firmware build check, not a conformance 
 **Stall while keyed** (0147). While keyed (A3.4d, the hang delay included), a
 check that does not depend on the network, DUC or FPGA bus handling, on its own timer
 interrupt at a priority above every task and every interrupt of that handling, the
-sample-ready (DRDY) service included, using no lock any of them holds (so a livelock of that
-handling, in a task or in an interrupt, cannot starve it), MUST act when either (1) no High Priority packet from the owner has been acted on by the key
+sample-ready (DRDY) service included, using no lock any of them holds, and measuring time on a base
+that handling cannot hold off (so a livelock of that handling, in a task or in an interrupt,
+cannot starve it or stop its clock), MUST act when either (1) no High Priority packet from the owner has been acted on by the key
 path for `KEYED_TIMEOUT` + 20 ms (`keyed-stall hp`), or (2) the limits' safety tick (the
 judgement of Table A3-2) has not run for 20 ms (`keyed-stall tick`). It acts in this order:
 (a) PB14 (the PA DAC reset) low, which puts the drive (channel 1) and the bias (channels 2, 7

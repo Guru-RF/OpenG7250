@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.6 "Stall while keyed" (gate review 233's N1, through openg7250): the check measures time on
+  a base the network, DUC and FPGA bus handling cannot hold off, since a time driver extended by
+  its own interrupts can be starved by a sample-ready livelock (2026-12-22).
 - A3.6 "Stall while keyed", 0147 (a) and T-A3-82 (what 0147 meant; the gate through openg7250,
   from emu's snapshot of a sample-ready interrupt livelock): the backstop's check runs on its own
   timer interrupt above every task and every interrupt of the network, DUC and FPGA bus
