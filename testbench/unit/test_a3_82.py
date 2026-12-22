@@ -224,16 +224,55 @@ class IdleAndClear(unittest.TestCase):
         self.assertFalse(c.checks[0]["ok"])
 
     def test_clear_case(self):
+        from testbench import t_m3_caps
         ev = [gpio(1_000, "PF6", 1), gpio(1_000, "PB14", 1)]
+        rates = []
         c = ctx()
-        with mock.patch.object(S, "no_stall", lambda c_, kt: (ev, ["start after x"], 2)):
+        with mock.patch.object(S, "no_stall", lambda c_, kt: (ev, ["start after x"], 2, [990.0])), \
+                mock.patch.object(t_m3_caps, "flood_rates", lambda c_, r: rates.append(r)):
             S.clear_case(c, 500, "(c)")
         self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
-        self.assertEqual(c.parts, [S.CLEAR_LOAD])
+        self.assertEqual(c.parts, [], "the loads are run: (c) whole")
+        self.assertEqual(rates, [[990.0]], "the flood's rate judged as T-A3-13's")
         c = ctx()
-        with mock.patch.object(S, "no_stall", lambda c_, kt: (ev + [gpio(2_000, "PB14", 0)], ["keyed-stall hp"], 4)):
+        with mock.patch.object(S, "no_stall", lambda c_, kt: (ev + [gpio(2_000, "PB14", 0)], ["keyed-stall hp"], 4, [])), \
+                mock.patch.object(t_m3_caps, "flood_rates", lambda c_, r: None):
             S.clear_case(c, 500, "(c)")
         self.assertEqual(sum(not k["ok"] for k in c.checks), 3)
+
+    def test_no_stall_runs_the_loads_in_order(self):
+        """T-A3-81's load (the DUC feed, ahead before the key) and T-A3-13's flood (from keyed on, through the keyed
+        timeout); the HP keepalives stop while both go on; TX_STATE read after the flood."""
+        from contextlib import contextmanager
+        from testbench import t_0142, t_atu, t_b10_more, t_m3_caps
+        order = []
+
+        def cm(name, ret=None):
+            @contextmanager
+            def f(*a, **k):
+                order.append(f"{name} on")
+                yield ret
+                order.append(f"{name} off")
+            return f
+        h = mock.MagicMock()
+        h.recv.side_effect = lambda s, *a: order.append(f"recv {s:g}")
+        h.write.side_effect = lambda pairs, *a: order.append(f"write {pairs}")
+        o = mock.MagicMock()
+        o.set.side_effect = lambda **k: order.append(f"set {k}")
+        fl = mock.MagicMock(mbps=950.0)
+        with mock.patch.object(S, "Host", cm("host", h)), mock.patch.object(S, "trace_restart", lambda c_: None), \
+                mock.patch.object(S, "trace_events", lambda c_: []), mock.patch.object(S, "log_texts", lambda c_: []), \
+                mock.patch.object(t_b10_more, "armed_owner", lambda c_, h_: o), \
+                mock.patch.object(t_m3_caps, "iq_feed", cm("feed")), mock.patch.object(t_m3_caps, "Flood", cm("flood", fl)), \
+                mock.patch.object(t_0142, "RadioKeepalive", cm("hp")), \
+                mock.patch.object(t_m3_caps, "wait_keyed", lambda *a: order.append("keyed") or True), \
+                mock.patch.object(t_atu, "read", lambda h_, reg: order.append("TX_STATE") or (2 << 16)):
+            ev, log, reason, rates = S.no_stall(ctx(), 100)
+        self.assertEqual((reason, rates), (2, [950.0]))
+        self.assertEqual(order[:2], ["host on", "write [(517, 100)]"])
+        self.assertEqual(order[2:], ["feed on", "hp on", "recv 0.5", "set {'ptt': True}", "keyed", "hp off",
+                                     "flood on", "hp on", "recv 2", "hp off", "recv 0.3", "flood off", "feed off",
+                                     "TX_STATE", "host off"])
 
 
 if __name__ == "__main__":

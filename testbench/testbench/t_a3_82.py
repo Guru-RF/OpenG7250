@@ -36,9 +36,6 @@ INTERNAL_ERROR = 19
 STALL_LINE = "restart: stop keyed-stall"
 STALL_CODES = ("keyed-stall hp", "keyed-stall tick")
 START_CHANNELS = (1, 2, 7, 8)  # written 0 before PB14 is released at the start (A3.6)
-CLEAR_LOAD = ("(c) under T-A3-81's load and T-A3-13's flood: the DUC I&Q at 192 ksps and the High Priority packets "
-              "every 10 ms only; the two loads are not added yet")
-
 
 def runs(ctx) -> int:
     return int(ctx.params.get("a3_82_runs", 100))
@@ -330,13 +327,19 @@ def idle_stall(ctx, kt_ms: int, rng: random.Random) -> tuple[dict, list[str]]:
     return ctx.fixture(STALL, read=True) or {}, log_texts(ctx)
 
 
-def no_stall(ctx, kt_ms: int) -> tuple[list[dict], list[str], int | None]:
-    """(c): keyed 2 s with no stall, then the High Priority packets stop: the trace, the log's texts and the unkey
-    reason (TX_STATE [23:16], read on the same host after the keyed timeout)."""
+LEAD_S = 0.5  # (c): the DUC feed before the key, so the I&Q is ahead (T-A3-81: at least 10 ms; about 25 ms after 0.5 s)
+KEYED_S = 2.0  # (c): keyed this long under the loads before the High Priority packets stop
+
+
+def no_stall(ctx, kt_ms: int) -> tuple[list[dict], list[str], int | None, list[float]]:
+    """(c): no stall, under T-A3-81's load (the owner's DUC I&Q at 192 ksps, ahead from LEAD_S before the key, the
+    whole time) and T-A3-13's flood (t_m3_caps.Flood, from the key on: TX_STATE reads are lost to it, fw-m3 14-15
+    Dec): keyed KEYED_S, then the High Priority packets stop, the DUC I&Q and the flood going on. The trace, the log's
+    texts, the unkey reason (TX_STATE [23:16], read on the same host after the flood) and the flood's rate."""
     from .t_0142 import RadioKeepalive
     from .t_atu import read
     from .t_b10_more import armed_owner
-    from .t_m3_caps import iq_feed, wait_keyed
+    from .t_m3_caps import Flood, iq_feed, wait_keyed
     trace_restart(ctx)
     n0 = len(log_texts(ctx))
     with Host(ctx.net) as h:
@@ -344,14 +347,20 @@ def no_stall(ctx, kt_ms: int) -> tuple[list[dict], list[str], int | None]:
         if kt_ms != 500:
             h.write([(KEYED_TIMEOUT, kt_ms)])
         with iq_feed(ctx, h, 0.05):
-            with RadioKeepalive(ctx, h, every=0.01):
+            ka = RadioKeepalive(ctx, h, every=0.01)
+            with ka:
+                h.recv(LEAD_S)
                 o.set(ptt=True)
-                wait_keyed(ctx, o, h)
-                h.recv(2.0)
-            h.recv(kt_ms / 1000 + 0.2)  # no High Priority packet: the keyed timeout
+                keyed = wait_keyed(ctx, o, h)
+            if not keyed:
+                raise RunnerFault("T-A3-82 (c): not keyed before the loads")
+            with Flood(ctx) as fl:
+                with RadioKeepalive(ctx, h, every=0.01):
+                    h.recv(KEYED_S)
+                h.recv(kt_ms / 1000 + 0.2)  # no High Priority packet: the keyed timeout, the DUC I&Q and the flood on
         ts = read(h, TX_STATE)
         h.stop()
-    return trace_events(ctx), log_texts(ctx)[n0:], None if ts is None else ts >> 16 & 0xFF
+    return trace_events(ctx), log_texts(ctx)[n0:], None if ts is None else ts >> 16 & 0xFF, [fl.mbps]
 
 
 def stall_cycles(ctx, case: str, kt_ms: int, rng: random.Random, n: int, label: str) -> None:
@@ -433,10 +442,12 @@ def idle_cases(ctx, kt_ms: int, rng: random.Random, n: int, label: str) -> None:
 
 
 def clear_case(ctx, kt_ms: int, label: str) -> None:
-    """(c) no stall: PB14 never low while keyed, no keyed-stall entry, and the keyed timeout's unkey (reason 2) when
-    the packets stop."""
+    """(c) no stall, under T-A3-81's load and T-A3-13's flood (no_stall): PB14 never low while keyed, no keyed-stall
+    entry, and the keyed timeout's unkey (reason 2) when the packets stop; the flood's rate noted, a part below line
+    rate (flood_rates)."""
     from .trace import pin_level_at
-    events, log, reason = no_stall(ctx, kt_ms)
+    from .t_m3_caps import flood_rates
+    events, log, reason, rates = no_stall(ctx, kt_ms)
     key = next((_t(e) for e in sorted(events, key=_t) if e.get("kind") == "gpio" and e.get("pin") == "PF6"
                 and e.get("level") == 1), None)
     low = None if key is None else pin_level_at(events, "PB14", 0, key)
@@ -445,4 +456,4 @@ def clear_case(ctx, kt_ms: int, label: str) -> None:
     named = [t for t in log if "keyed-stall" in t]
     ctx.check(f"{label}: no keyed-stall entry", not named, f"{named[:2]}")
     ctx.eq(f"{label}: the keyed timeout unkeys when the packets stop (TX_STATE unkey reason 2)", reason, 2)
-    ctx.part(CLEAR_LOAD)
+    flood_rates(ctx, rates)  # a part where the bench's flood did not reach line rate (as T-A3-13)
