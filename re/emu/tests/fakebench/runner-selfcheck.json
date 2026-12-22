@@ -864,6 +864,19 @@
     "duc.fifo",
     "time.wait"
    ]
+  },
+  {
+   "id": "T-EMU-89",
+   "title": "a real watchdog expiry under hw.trace (net_test's FW): the reset event with cause wdt, an echo after it",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "hw.trace"
+   ],
+   "timeout_s": 120
   }
  ]
 }

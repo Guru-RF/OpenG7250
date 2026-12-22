@@ -1813,6 +1813,55 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(p == null) return;
             bool on = Environment.GetEnvironmentVariable("G7250_WDT_SNAPSHOT") == "1";
             p.SetValue(wd, on ? (Action)WdtSnapshot : null);
+            var q = wd.GetType().GetProperty("PreWatchdogExpiry");
+            if(q != null) q.SetValue(wd, on ? (Action)WdtPre : null);
+            lock(sync) { wdtRing.Clear(); wdtPreDrdy = -1; wdtPreUs = 0; }
+            if(wdtRingTimer != null) wdtRingTimer.Enabled = false;
+        }
+
+        // the extra expiry state (2026-12-22, the coordinator's go): from 2 ms before the expiry (the watchdog model's
+        // PreWatchdogExpiry, which fires only when the image has stopped refreshing) a sample of PC, LR and IPSR every
+        // 100 us into a short ring, and the FPGA model's DRDY count at that moment; the snapshot then adds the ring, the
+        // DRDY count and rate over those 2 ms, the EXTI CPU pending register 1 and the NVIC active bits.
+        private const ulong WdtRingUs = 100;
+        private readonly List<string> wdtRing = new List<string>();
+        private LimitTimer wdtRingTimer;
+        private long wdtPreDrdy = -1;
+        private ulong wdtPreUs;
+
+        private long FpgaDrdyCount()
+        {
+            IPeripheral g;
+            if(!machine.TryGetByName("sysbus.gpioPortE", out g)) return -1;
+            var p = g.GetType().GetProperty("DrdyCount");
+            if(p == null) return -1;
+            try { return Convert.ToInt64(p.GetValue(g), CultureInfo.InvariantCulture); } catch(Exception) { return -1; }
+        }
+
+        private void WdtPre()
+        {
+            lock(sync) { wdtRing.Clear(); wdtPreDrdy = FpgaDrdyCount(); wdtPreUs = NowUs(); }
+            if(wdtRingTimer == null)
+            {
+                wdtRingTimer = new LimitTimer(machine.ClockSource, 1000000, this, "wdtring", WdtRingUs,
+                    direction: Direction.Ascending, enabled: false, workMode: WorkMode.Periodic, eventEnabled: true);
+                wdtRingTimer.LimitReached += WdtRingSample;
+            }
+            wdtRingTimer.Value = 0;
+            wdtRingTimer.Enabled = true;
+            WdtRingSample();
+        }
+
+        private void WdtRingSample()
+        {
+            var cpu = Core();
+            if(cpu == null) return;
+            string lr = "null", ipsr = "null";
+            if(lrIndex == -2) { try { lrIndex = RegIndex(cpu, "LR"); } catch(Exception) { lrIndex = -1; } }
+            try { if(lrIndex >= 0) lr = "\"0x" + CpuRegister(cpu, lrIndex).ToString("X8") + "\""; } catch(Exception) { }
+            try { ipsr = (Xpsr(cpu) & 0x1FF).ToString(CultureInfo.InvariantCulture); } catch(Exception) { }
+            string e = "{\"t_us\": " + NowUs() + ", \"pc\": \"0x" + ((ulong)cpu.PC).ToString("X8") + "\", \"lr\": " + lr + ", \"ipsr\": " + ipsr + "}";
+            lock(sync) { wdtRing.Add(e); if(wdtRing.Count > 40) wdtRing.RemoveAt(0); }
         }
 
         private void WdtSnapshot()
@@ -1834,6 +1883,33 @@ namespace Antmicro.Renode.Peripherals.SPI
                     stack.Add("\"0x" + w.ToString("X8") + "\"");
                     if((w & 1) == 1 && w >= 0x08000000u && w < 0x08100000u && code.Count < 16) code.Add("\"0x" + (w & ~1u).ToString("X8") + "\"");
                 }
+            if(wdtRingTimer != null) wdtRingTimer.Enabled = false;
+            // the extra expiry state: EXTI CPU pending register 1 (0x58000088), the NVIC active bits (IABR0..7), the DRDY
+            // count and rate since the pre-expiry moment, and the 100 us ring (null fields when the pre-expiry did not fire,
+            // e.g. the fixture reset.wdt)
+            uint pr1 = 0;
+            var iabr = new List<string>();
+            try
+            {
+                pr1 = machine.SystemBus.ReadDoubleWord(0x58000088UL);
+                for(ulong k = 0; k < 8; k++) iabr.Add("\"0x" + machine.SystemBus.ReadDoubleWord(0xE000E300UL + 4 * k).ToString("X8") + "\"");
+            }
+            catch(Exception) { }
+            long drdyNow = FpgaDrdyCount();
+            ulong now = NowUs();
+            string extra;
+            lock(sync)
+            {
+                string drdy = wdtPreDrdy >= 0 && drdyNow >= 0 && now > wdtPreUs
+                    ? string.Format(CultureInfo.InvariantCulture, "\"drdy_window_us\": {0}, \"drdy_in_window\": {1}, \"drdy_per_s\": {2}",
+                                    now - wdtPreUs, drdyNow - wdtPreDrdy, (drdyNow - wdtPreDrdy) * 1000000L / (long)(now - wdtPreUs))
+                    : "\"drdy_window_us\": null, \"drdy_in_window\": null, \"drdy_per_s\": null";
+                extra = string.Format(CultureInfo.InvariantCulture,
+                    ", \"exti_cpupr1\": \"0x{0:X8}\", \"nvic_active\": [{1}], \"drdy_count\": {2}, {3}, \"ring\": [{4}]",
+                    pr1, string.Join(", ", iabr), drdyNow, drdy, string.Join(", ", wdtRing));
+                wdtRing.Clear();
+                wdtPreDrdy = -1;
+            }
             string ev = null;
             lock(sync)
             {
@@ -1841,7 +1917,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     ev = Event(string.Format(CultureInfo.InvariantCulture,
                         "\"kind\": \"wdt_snapshot\", \"pc\": \"0x{0:X8}\", \"lr\": {1}, \"sp\": {2}, \"xpsr\": \"0x{3:X8}\", \"ipsr\": {4}, " +
                         "\"stack\": [{5}], \"stack_code\": [{6}]",
-                        pc, Hex(lr), Hex(sp), xpsr, xpsr & 0x1FF, string.Join(", ", stack), string.Join(", ", code)));
+                        pc, Hex(lr), Hex(sp), xpsr, xpsr & 0x1FF, string.Join(", ", stack), string.Join(", ", code)) + extra);
                 if(ev != null) Send("ev " + ev);
             }
         }

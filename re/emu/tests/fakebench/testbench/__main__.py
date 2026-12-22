@@ -4069,6 +4069,38 @@ def run_test(tid, ep):
             v = po.get("value") or {}
             out.append(check("model.poweron %s: the same as built" % n, known and po.get("ok") and v.get("same"), str(po)[:400]))
         return out
+    if tid == "T-EMU-89":
+        # a real watchdog expiry under the hardware trace (2026-12-22, G7250_WDT_SNAPSHOT's extra expiry state):
+        # net_test starts the watchdog (FW, 0.5 s, not fed) and it runs out; the trace has the reset with cause wdt.
+        # With G7250_WDT_SNAPSHOT=1 (tests/baseline/sock_diag_check.py case 6) the trace also has the wdt_snapshot with
+        # the 100 us ring of the last 2 ms; this row checks only what holds with the variable unset as well.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 33))
+        sk.settimeout(1.0)
+        r1 = ctl.op("hw.trace", action="start")
+        f = (r1.get("value") or {}).get("file")
+        w = None
+        t0 = time.time()
+        while w is None and time.time() - t0 < 60.0:
+            sk.sendto(b"FW", addr(c))
+            try:
+                d = sk.recv(2048)
+                if d[:2] == b"FW":
+                    w = d
+            except socket.timeout:
+                pass
+        resets = []
+        t0 = time.time()
+        while not resets and time.time() - t0 < 60.0:
+            time.sleep(1.0)
+            evs = [json.loads(l) for l in open(f)] if f and os.path.isfile(f) else []
+            resets = [e for e in evs if e.get("kind") == "reset"]
+        d, _ = echo(ep, 0, c, b"after-expiry", wait=60.0)
+        ctl.op("hw.trace", action="stop")
+        return [check("net_test started the watchdog (FW)", w is not None, repr(w)),
+                check("it ran out: a reset event with cause wdt", len(resets) >= 1 and resets[0].get("cause") == "wdt", json.dumps(resets)[:300]),
+                check("echo after the reset", d == b"after-expiry", repr(d))]
     if tid == "T-EMU-54":
         # the IWDG's power-on reset (model.poweron, 2026-12-02; the in-process reset study): net_test starts the
         # watchdog (FW, 0.5 s, not fed); it runs out and resets the MCU (the model then stops it, as a software-started

@@ -65,7 +65,7 @@ namespace Antmicro.Renode.Peripherals.Timers
             counter = new LimitTimer(machine.ClockSource, (ulong)(Lsi / 4), this, "iwdg", 0xFFF,
                                      direction: Direction.Descending, enabled: false,
                                      workMode: WorkMode.Periodic, eventEnabled: true);
-            counter.LimitReached += () => { counter.Enabled = false; Expire("wdt"); };
+            counter.LimitReached += () => { counter.Enabled = false; if(pre != null) pre.Enabled = false; Expire("wdt"); };
             Reset();
         }
 
@@ -119,6 +119,37 @@ namespace Antmicro.Renode.Peripherals.Timers
         // counter at 0, or the fixture reset.wdt), before the reset is requested. Unset: nothing changes.
         public Action BeforeWatchdogReset { get; set; }
 
+        // G7250_WDT_SNAPSHOT's early hook (2026-12-22, the coordinator's go, the extra expiry state): with it set, every
+        // start and reload arms a one-shot timer that fires 2 ms (PreMarginUs) of LSI ticks before the counter would
+        // reach 0; a reload in time re-arms it, so it fires only when the image has stopped refreshing. The agent then
+        // samples the core every 100 us until the expiry. Unset (the default) no timer is armed and nothing changes.
+        public Action PreWatchdogExpiry { get; set; }
+        public const ulong PreMarginUs = 2000;
+        private LimitTimer pre;
+
+        private void ArmPre()
+        {
+            if(PreWatchdogExpiry == null || !running) { if(pre != null) pre.Enabled = false; return; }
+            ulong f = (ulong)(Lsi / (4 << (int)pr));
+            ulong margin = (PreMarginUs * f + 999999) / 1000000;
+            ulong ticks = counter.Value > margin ? counter.Value - margin : 1;
+            if(pre == null)
+            {
+                pre = new LimitTimer(machine.ClockSource, f, this, "iwdgpre", ticks, direction: Direction.Ascending, enabled: false,
+                                     workMode: WorkMode.OneShot, eventEnabled: true);
+                pre.LimitReached += () =>
+                {
+                    pre.Enabled = false;
+                    try { PreWatchdogExpiry?.Invoke(); } catch(Exception e) { this.Log(LogLevel.Warning, "IWDG: pre-expiry hook: {0}", e.Message); }
+                };
+            }
+            pre.Enabled = false;
+            pre.Frequency = f;
+            pre.Limit = ticks;
+            pre.Value = 0;
+            pre.Enabled = true;
+        }
+
         private void Expire(string cause)
         {
             if(SupplyOff()) return;                // a cut: the watchdog has no supply either
@@ -156,6 +187,7 @@ namespace Antmicro.Renode.Peripherals.Timers
                 Array.Clear(ccip, 0, ccip.Length);
                 pr = 0; rlr = 0xFFF; winr = 0xFFF; unlocked = false; running = false;
                 counter.Enabled = false;
+                if(pre != null) pre.Enabled = false;
             }
             Hook();
         }
@@ -192,7 +224,7 @@ namespace Antmicro.Renode.Peripherals.Timers
         // watchdog; an MCU reset does not); G7250BenchAgent.PowerOn then puts every field back as built: the reset flags
         // (power-on, brown-out, pin), the counters, the running state, the armed reset.flags and log corruptions. The RCC
         // hooks stay on the bus, as built (hooked as captured). The boot after it comes from PowerOnBoot, as at a start.
-        public void PowerOnCleanup() { lock(sync) counter.Enabled = false; }
+        public void PowerOnCleanup() { lock(sync) { counter.Enabled = false; if(pre != null) pre.Enabled = false; } }
 
         public void PowerOnBoot() { Boot(); }
 
@@ -249,6 +281,7 @@ namespace Antmicro.Renode.Peripherals.Timers
         {
             counter.Limit = rlr;
             counter.Value = rlr;
+            ArmPre();
         }
 
         public uint ReadDoubleWord(long offset)

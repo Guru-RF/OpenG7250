@@ -7,7 +7,8 @@ Fd (T-EMU-82, its own list: DRDY on EXTI10) with the variable, a PC sample every
 mask register: an exti10_mask line with v 1, each with the whole word (imr) and the bits changed (chg, 2026-12-20),
 PC samples in flash, the watch's write with bit 10.
 (4) Without the variable: no file. (5) G7250_WDT_SNAPSHOT=1 (2026-12-21): T-EMU-10's reset.wdt leaves a wdt_snapshot
-record in the hardware trace; without it none. Since 2026-12-21 each PC sample has lr and ipsr. m1_smoke step [2zy]
+record in the hardware trace; without it none. (6) (2026-12-22) a real expiry (T-EMU-89) with the variable: the
+snapshot's 100 us ring of the last 2 ms, EXTI pending, NVIC active, the DRDY window; reset.wdt's has none. Since 2026-12-21 each PC sample has lr and ipsr. m1_smoke step [2zy]
 (Renode)."""
 import json
 import os
@@ -128,5 +129,23 @@ with tempfile.TemporaryDirectory() as td:
           ok_s, S[:1])
     st = run_net(td, "wdtoff", "", "runner-selfcheck.json", "T-EMU-10")
     check("T-EMU-10 without the variable: pass, no wdt_snapshot", st == "pass" and not snaps(run_net.folder), st)
+    # (6) the extra expiry state (2026-12-22): a real expiry (T-EMU-89, net_test's unfed FW watchdog) with the variable:
+    # the snapshot has the 100 us ring of the last 2 ms (pc, lr, ipsr each), the EXTI CPU pending register 1, the eight
+    # NVIC active words and the FPGA model's DRDY count over the window; reset.wdt (case 5) has no ring
+    st = run_net(td, "wdtreal", "", "runner-selfcheck.json", "T-EMU-89", {"G7250_WDT_SNAPSHOT": "1"})
+    S6 = snaps(run_net.folder)
+    check("T-EMU-89 with G7250_WDT_SNAPSHOT=1: pass", st == "pass", st)
+    ok6 = False
+    if S6:
+        x = S6[0]
+        R = x.get("ring") or []
+        ok6 = (14 <= len(R) <= 40 and all(0 <= x["t_us"] - r["t_us"] <= 2200 and isinstance(r.get("ipsr"), int) for r in R)
+               and isinstance(x.get("exti_cpupr1"), str) and len(x.get("nvic_active") or []) == 8
+               and isinstance(x.get("drdy_window_us"), int) and 1800 <= x["drdy_window_us"] <= 2200
+               and isinstance(x.get("drdy_in_window"), int) and x["drdy_in_window"] >= 0)
+    check("the real expiry's snapshot: a ring of 14 to 40 samples in the last 2.2 ms, EXTI pending, 8 NVIC active words, "
+          "the DRDY window of about 2 ms", ok6, json.dumps(S6[:1])[:600])
+    check("reset.wdt's snapshot (case 5) has no ring and null DRDY fields", bool(S) and all(not x.get("ring") and x.get("drdy_window_us") is None for x in S),
+          S[:1])
 print("sock_diag_check: %s" % ("ALL PASS" if not bad else "FAIL: " + "; ".join(bad)))
 sys.exit(1 if bad else 0)

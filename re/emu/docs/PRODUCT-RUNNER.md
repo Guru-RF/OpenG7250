@@ -405,6 +405,14 @@ or `power.cut` starts a new emulator):
   code-like words among them (Thumb addresses in the main flash, bit 0 cleared, at most 16)}`. It adds nothing to the
   run before the expiry, so it does not change the image's timing. The bench agent installs it through the watchdog
   model's `BeforeWatchdogReset` hook at every boot. tests/baseline/sock_diag_check.py case (5) (m1_smoke [2zy]).
+  Since 2026-12-22 (the extra expiry state): with the variable, every watchdog start and reload also arms a one-shot
+  timer 2 ms of LSI ticks before the counter would reach 0 (`PreWatchdogExpiry`); it fires only when the image has
+  stopped refreshing, and from then the agent samples PC, LR and IPSR every 100 us into a short ring and notes the FPGA
+  model's DRDY count. The snapshot then also has `exti_cpupr1` (EXTI CPU pending register 1), `nvic_active` (IABR0..7),
+  `drdy_count`, `drdy_window_us`, `drdy_in_window`, `drdy_per_s` and `ring` (each `{t_us, pc, lr, ipsr}`); after the
+  fixture `reset.wdt` (no late refresh window) the ring is empty and the DRDY window fields null. The sampling runs only
+  in those last 2 ms, when the image is already stuck. Runner self-check T-EMU-89 (a real expiry under hw.trace);
+  sock_diag_check.py case (6).
 - A row whose setup fails (2026-12-14, after the 5a33f2a7 count: a refused BUILD.txt line) frees what the setup
   opened at once (the bridge's ports, the fixture server, the agent, an emulator if one started) and is an error
   naming the cause (`runner: ...`); before, the row's bridge stayed bound and every later row of the lane waited
