@@ -372,17 +372,26 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         // them at an operation's start and end (by reflection, as the agent reads DrdyCount).
         private bool busLowPrev, busDrivenPrev, busStbHighPrev;
         private ulong busLowBreaks, busDriveStarts, busCycles;
-        private void BusState()
+        // returns the events of this write (1 a fall of "low held", 2 a bus cycle, 4 a rise of "driven"; 0 none) and the
+        // state before it in busEvBefore (bit 0 low held, bit 1 driven), for BusProbe
+        private int busEvBefore;
+        private int BusState()
         {
             bool low = IsOutput(8) && IsOutput(9) && ((odr >> 8) & 3u) == 0;
             bool driven = false;
             for(int i = 0; i <= 10; i++) if(IsOutput(i)) { driven = true; break; }
             bool stbHigh = IsOutput(9) && ((odr >> 9) & 1u) != 0;
-            if(busLowPrev && !low) busLowBreaks++;
-            if(!busDrivenPrev && driven) busDriveStarts++;
-            if(!busStbHighPrev && stbHigh) busCycles++;
+            int ev = 0;
+            if(busLowPrev && !low) { busLowBreaks++; ev |= 1; }
+            if(!busStbHighPrev && stbHigh) { busCycles++; ev |= 2; }
+            if(!busDrivenPrev && driven) { busDriveStarts++; ev |= 4; }
+            busEvBefore = (busLowPrev ? 1 : 0) | (busDrivenPrev ? 2 : 0);
             busLowPrev = low; busDrivenPrev = driven; busStbHighPrev = stbHigh;
+            return ev;
         }
+        // The per-word field (2026-12-22, the coordinator: one flash.log entry per word program): G7250FlashTiming sets
+        // this by reflection and gets every bus event with the state before it, called outside this model's lock
+        public Action<int, int> BusProbe { get; set; }
         public bool BusLowHeld { get { lock(sync) return busLowPrev; } }
         public bool BusDriven { get { lock(sync) return busDrivenPrev; } }
         public ulong BusLowBreaks { get { lock(sync) return busLowBreaks; } }
@@ -539,6 +548,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
 
         public void WriteDoubleWord(long offset, uint value)
         {
+            int evNow = 0, evBefore = 0;
             lock(sync)
             {
                 switch(offset)
@@ -556,8 +566,9 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                     case 0x20: afrl = value; break;
                     case 0x24: afrh = value; break;
                 }
-                if(offset == 0x00 || offset == 0x14 || offset == 0x18) BusState();
+                if(offset == 0x00 || offset == 0x14 || offset == 0x18) { evNow = BusState(); evBefore = busEvBefore; }
             }
+            if(evNow != 0) { var pr = BusProbe; if(pr != null) pr(evNow, evBefore); }
             FlushEvents();
         }
     }

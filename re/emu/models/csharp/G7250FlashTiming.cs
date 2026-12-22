@@ -854,6 +854,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             {
                 CloseProgram();
                 lastProg = 0;
+                lock(wl) { wAny = false; wBreaks = wCycles = wDrives = 0; wordAddrDone = EopAddress(); }
                 if(erasing) { SetEraseResult("reset", NowUs()); }
                 SlowCore(false);
                 erasing = false; neverEnding = false; eraseLateUs = 0; lastCr1 = LOCK; keyStep = 0; errFlags = 0; pendingEop = false; eopSeen = false;
@@ -901,6 +902,67 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             bus.SetHookAfterPeripheralRead<uint>(p, (value, offset) => AfterRead(value, offset));
             hooked = true;
             FindBufferAddress(fc);
+            InstallBusProbe();
+        }
+
+        // One flash.log entry per word program (2026-12-22, the coordinator; spec's B2.3: each erase and each word
+        // program, not the gap between words): "program_word" with fpga_bus_during from the word's first write to its end
+        // of programming. The first write is seen through Renode's controller: its write-buffer address (bufAddr) changes
+        // at a buffer's first write and is kept after programming, so a word is in progress while PG is set and that
+        // address differs from the last ended word's. The FPGA model reports each bus event (G7250GpioeFpga.BusProbe);
+        // those in a word's progress count against it. The run entries ("program") stay as they were.
+        private readonly object wl = new object();
+        private ulong wordAddrDone, wT0; private bool wAny, wLow0, wDrv0; private ulong wBreaks, wCycles, wDrives;
+        public ulong WordEntries { get; private set; }
+        private void InstallBusProbe()
+        {
+            try
+            {
+                IPeripheral g;
+                if(!machine.TryGetByName("sysbus.gpioPortE", out g)) return;
+                var pr = g.GetType().GetProperty("BusProbe");
+                if(pr == null) return;
+                pr.SetValue(g, new Action<int, int>(OnBusEvent));
+                lock(wl) { wordAddrDone = EopAddress(); }
+            }
+            catch(Exception) { }
+        }
+        private void OnBusEvent(int ev, int before)
+        {
+            if((lastCr1 & PG) == 0) return;
+            ulong a = EopAddress();
+            lock(wl)
+            {
+                if(a == 0 || a == wordAddrDone) return;
+                if(!wAny) { wAny = true; wLow0 = (before & 1) != 0; wDrv0 = (before & 2) != 0; wT0 = NowUs(); }
+                if((ev & 1) != 0) wBreaks++;
+                if((ev & 2) != 0) wCycles++;
+                if((ev & 4) != 0) wDrives++;
+            }
+        }
+        private void WordEntry()
+        {
+            ulong a = EopAddress(); if(a == 0) a = lastProg;
+            var b = BusSnap();
+            string d;
+            lock(wl)
+            {
+                if(b == null) d = ", \"fpga_bus_during\": null";
+                else
+                {
+                    bool low = b[0] == 1, drv = b[1] == 1;
+                    d = ", \"first_bus_event_us\": " + (wAny ? wT0.ToString() : "null")
+                        + ", \"fpga_bus_during\": {\"low_held_start\": " + ((wAny ? wLow0 : low) ? "true" : "false")
+                        + ", \"low_held_end\": " + (low ? "true" : "false") + ", \"low_breaks\": " + wBreaks + ", \"bus_cycles\": " + wCycles
+                        + ", \"driven_start\": " + ((wAny ? wDrv0 : drv) ? "true" : "false") + ", \"driven_end\": " + (drv ? "true" : "false")
+                        + ", \"drive_starts\": " + wDrives + "}";
+                }
+                wAny = false; wBreaks = wCycles = wDrives = 0;
+                wordAddrDone = EopAddress();
+            }
+            WordEntries++;
+            Add("{\"t_us\": " + NowUs() + ", \"op\": \"program_word\", \"bank\": 1, \"sector\": " + (a != 0 ? Sector(a).ToString() : "null")
+                + ", \"address\": " + (a != 0 ? "\"0x" + a.ToString("X8") + "\"" : "null") + ", \"len\": 32" + d + "}");
         }
 
         // The address of the flash word each end of programming belongs to, from Renode's controller (2026-12-13, the
@@ -942,6 +1004,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             {
                 words++;
                 FindProgrammed();
+                WordEntry();
                 stop = cutAfter > 0 && (long)words >= cutAfter;
                 if(stop) cutAfter = -1;
                 if(!stop && cutAtAddress != 0 && lastProg == cutAtAddress) { stop = true; cutAtAddress = 0; }

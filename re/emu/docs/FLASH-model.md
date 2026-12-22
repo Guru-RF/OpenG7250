@@ -100,6 +100,17 @@ characteristics" (format v1.8 build).
   first word's end of programming to its last word's (word programming time is not modelled, so a single word's span is
   0). `null` when the FPGA model is missing. The bus held through an operation: `low_held_start` and `low_held_end`
   true, `low_breaks` 0, `bus_cycles` 0; no drive at all: `driven_start` false, `drive_starts` 0.
+  **Per word (2026-12-22, the coordinator; spec's B2.3: each erase and each word program, not the gap between words)**:
+  every end of programming adds an entry `program_word` (t_us at the end of programming, bank, sector, address, len 32,
+  `first_bus_event_us`, `fpga_bus_during`) whose bus fields run from the word's first write to its end of programming.
+  The first write is seen through Renode's controller: its write-buffer address changes at a buffer's first write and is
+  kept after programming, so a word is in progress while CR1.PG is set and that address differs from the last ended
+  word's. The FPGA model reports every bus event (G7250GpioeFpga.BusProbe, outside its lock); the events while a word is in
+  progress count against it, those between words against none. With no bus event during the word, the state at its end
+  stands for its start too (nothing changed the bus in between). `first_bus_event_us` is the first counted event, null
+  with none. Limit: a word written at the same address as the last ended word (an overwrite of that word) is not seen
+  as in progress until its end. The run entries (`program`) stay as they were; `program_word` entries are added beside
+  them (at each end of programming, so before their run's entry, which is written when the run closes).
 - **flash.fault {op, after, flag, never_end, end_after_us}**: the next matching operation (after `after`
   more) sets the RM0468 SR1 flag (WRPERR PGSERR STRBERR INCERR RDPERR RDSERR SNECCERR
   DBECCERR CRCRDERR; CCR1 clears it). An erase with a flag leaves the sector as it was; a
