@@ -181,9 +181,12 @@ Simulated P-RF-3 of the threshold-mode keying build (0150 (a), ON8ST 2026-12-22;
 and to the openg7250 session): the model's RF-gone constants `P_RF_OFF_MW` 1000 and `T_RF_OFF_US`
 30 000 (`product/refmodel/src/rfpath.rs` lines 20–21, since c2f1385f) and the mode-0 setting
 `mode0:1000` that tb's threshold-mode rows run the model with (`testbench/testbench/t_reset_rf.py`;
-the model's `--build-prf3`, since a9d3a82d), on tb/v1.1. They are not a row of tb's simulated set,
-which holds P-RF-3 in mode 1 only (`01 00000000 00007530`, `testbench/testbench/encodings.py` line
-89, since 7f9ee5f9). Checks: `P_rf_off` above 0 (the mode-0 rule); the set's P-SEN-3 threshold,
+the model's `--build-prf3`, since a9d3a82d), on tb/v1.1. Since tb/v1.1 ab3a304b (gate review 266)
+both builds' values sit in one file, `testbench/testbench/encodings.py`: `P_RF_3_MODE0` (mode 0,
+this build; `t_reset_rf.threshold_mode` sets the model from it, and tb's unit tests check it
+against the model's constants) beside `P4["P-RF-3"]` (mode 1, `01 00000000 00007530`, the
+`emu-keys` builds, unchanged since 7f9ee5f9); tb/v1.1 c0c723ac imports spec a2001de1 (gate review
+267). Checks: `P_rf_off` above 0 (the mode-0 rule); the set's P-SEN-3 threshold,
 500 mW, not above it (0119); `t_rf_off` + `t_settle` = 50 ms, under 98.75 ms. `t_rf_off` is the
 simulated decay bound, the same 30 ms as mode 1's guard time, not a measured one. Every other
 value is the `emu-keys` build's below. The rows it serves (T-A1-36, -37, -41, -49) need from the

@@ -419,13 +419,13 @@ it, for the decisions and readings since 0146. What a host sees of it is in sect
   that the A1.9 rows with forward power held or decaying (T-A1-36, -37, -41, -49) run against
   the firmware; never a product image (Annex P "Emulator test builds"). Not built yet at
   dedd9601.
-- **Flash.** The release image's slot A is 229004 of 262144 bytes (87.4 %) at dedd9601 (fw's
+- **Flash.** The release image's slot A is 228972 of 262144 bytes (87.3 %) at dedd9601 (fw's
   reproducible build; the image's own line may differ by a few tens of bytes for the commit id in
   its header). The rule openg7250 keeps for fw/v2-m1: every commit adds at most 1 KB, with its
   figure in the commit text; more only as a coordinator's exception, of which one was taken:
   78191b7b, the TIM7 keyer, +1312 bytes (the mechanism itself; the alternatives measured were
   larger). The release image's slot A stays below 88 % (230686 bytes). Since that exception, with
-  about 1.7 KB left below 88 % (1682 bytes at dedd9601), every commit is flash-neutral or saves.
+  about 1.7 KB left below 88 % (1714 bytes at dedd9601), every commit is flash-neutral or saves.
 
 ## 5. Install and restore
 
