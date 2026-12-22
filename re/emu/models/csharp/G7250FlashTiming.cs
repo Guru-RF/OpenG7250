@@ -183,6 +183,34 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             return stbOut && ((odr >> 9) & 1u) == 0 ? "open" : "idle";
         }
 
+        // The FPGA bus over an operation (2026-12-22, the coordinator for T-B5-22 with the flash-work hold): the port E
+        // model's bus state and counters (G7250GpioeFpga BusState, by reflection) at the start and at the end.
+        // fpga_bus_during: low_held_start/_end (CMD and STB both outputs driven low), low_breaks (falls of that state
+        // between), bus_cycles (STB rises), driven_start/_end (any of the bus pins an output), drive_starts (rises).
+        private object gpe;
+        private ulong[] BusSnap()
+        {
+            try
+            {
+                if(gpe == null) { IPeripheral g; if(!machine.TryGetByName("sysbus.gpioPortE", out g)) return null; gpe = g; }
+                var t = gpe.GetType();
+                Func<string, object> v = n => { var pr = t.GetProperty(n); return pr == null ? null : pr.GetValue(gpe); };
+                object a = v("BusLowHeld"), b = v("BusDriven"), c = v("BusLowBreaks"), d = v("BusDriveStarts"), e = v("BusCycles");
+                if(a == null || b == null || c == null || d == null || e == null) return null;
+                return new ulong[] { (bool)a ? 1UL : 0UL, (bool)b ? 1UL : 0UL, (ulong)c, (ulong)d, (ulong)e };
+            }
+            catch(Exception) { return null; }
+        }
+        private static string BusDuring(ulong[] a, ulong[] b)
+        {
+            if(a == null || b == null) return ", \"fpga_bus_during\": null";
+            return ", \"fpga_bus_during\": {\"low_held_start\": " + (a[0] == 1 ? "true" : "false") + ", \"low_held_end\": " + (b[0] == 1 ? "true" : "false")
+                + ", \"low_breaks\": " + (b[2] - a[2]) + ", \"bus_cycles\": " + (b[4] - a[4])
+                + ", \"driven_start\": " + (a[1] == 1 ? "true" : "false") + ", \"driven_end\": " + (b[1] == 1 ? "true" : "false")
+                + ", \"drive_starts\": " + (b[3] - a[3]) + "}";
+        }
+        private ulong[] eraseBus0, progBus0, progBus1;
+
         private void EnsureShadow()
         {
             if(shadow == null) shadow = machine.SystemBus.ReadBytes(FlashBase, (int)(FlashEnd - FlashBase));
@@ -225,7 +253,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 if(eopA == 0) return;
                 SameData++;
                 CloseProgram();
-                progEntry = 1; progStart = eopA; progEnd = eopA + 32; progWords = 1; progT = NowUs(); progLastT = progT; progFpga = FpgaBus();
+                progEntry = 1; progStart = eopA; progEnd = eopA + 32; progWords = 1; progT = NowUs(); progLastT = progT; progFpga = FpgaBus(); progBus0 = progBus1 = BusSnap();
                 progSame = true;
                 lastProg = eopA;
                 return;
@@ -268,10 +296,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             else
             {
                 CloseProgram();
-                progEntry = 1; progStart = found; progEnd = found + 32; progWords = 1; progT = NowUs(); progFpga = FpgaBus();
+                progEntry = 1; progStart = found; progEnd = found + 32; progWords = 1; progT = NowUs(); progFpga = FpgaBus(); progBus0 = BusSnap();
                 progOver = !virgin;
             }
-            progLastT = NowUs();
+            progLastT = NowUs(); progBus1 = BusSnap();
             lastProg = found;
         }
 
@@ -301,7 +329,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 + ", \"t_last_us\": " + progLastT + ", \"result\": \"" + result + "\"" + (result == "cut" ? ", \"words_written\": " + (progWords - 1) + ", \"torn\": \"0x" + lastProg.ToString("X8") + "\"" : "")
                 + (progOver ? ", \"overwrite\": true, \"ecc\": \"double\"" : "")
                 + (progSame ? ", \"same_data\": true" : "")
-                + ", \"fpga_bus\": \"" + progFpga + "\"}");
+                + ", \"fpga_bus\": \"" + progFpga + "\"" + BusDuring(progBus0, progBus1) + "}");
             progEntry = -1;
             progOver = false; progSame = false;
         }
@@ -767,7 +795,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             bool bank = eraseSize > SectorSize;
             flashLog[eraseEntry] = "{\"t_us\": " + eraseT0 + ", \"op\": \"" + (bank ? "bank_erase" : "erase") + "\", \"bank\": 1"
                 + (bank ? "" : ", \"sector\": " + Sector(eraseAddr) + ", \"address\": \"0x" + eraseAddr.ToString("X8") + "\", \"len\": " + eraseSize)
-                + ", \"t_end_us\": " + tEnd + ", \"result\": \"" + result + "\"" + eraseResultExtra + ", \"fpga_bus\": \"" + eraseFpga + "\""
+                + ", \"t_end_us\": " + tEnd + ", \"result\": \"" + result + "\"" + eraseResultExtra + ", \"fpga_bus\": \"" + eraseFpga + "\"" + BusDuring(eraseBus0, BusSnap())
                 + ", \"wall_s\": " + (DateTime.UtcNow - eraseWall0).TotalSeconds.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)
                 + ", \"fetch_stalls\": " + FetchesDuringErase + ", \"sr1_reads\": " + sr1InErase + ", \"instructions\": " + (result == "reset" ? "null" : (Instr() - instr0).ToString())
                 + (EraseMipsDivisor > 1 ? ", \"core_mips_divisor\": " + EraseMipsDivisor : "") + "}";
@@ -1089,6 +1117,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             eraseEntry = flashLog.Count;
             eraseT0 = NowUs();
             eraseFpga = FpgaBus();
+            eraseBus0 = BusSnap();
             eraseWall0 = DateTime.UtcNow;
             sr1InErase = 0; instr0 = Instr();
             eraseResultExtra = "";

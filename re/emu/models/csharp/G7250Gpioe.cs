@@ -361,8 +361,33 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 edgeOpen = false; openMissed = 0; drdyLate = lateTraced = framesSeen = framesTraced = 0;
                 Array.Clear(cmdCount, 0, cmdCount.Length);
                 rxBlocks = 0; rxBlockMin = int.MaxValue; rxBlockMax = 0; rxBlockBytes = 0;
+                busLowPrev = busDrivenPrev = busStbHighPrev = false;   // the counters below run on over resets (deltas only)
             }
         }
+
+        // The FPGA bus's state for the flash layer (2026-12-22, the coordinator for T-B5-22, review 249's flash-work hold):
+        // after every MODER, ODR or BSRR write. "low held": CMD (PE8) and STB (PE9) both outputs driven low; "driven": any
+        // of PE0 to PE10 an output; a bus cycle: STB an output going high (the edge that latches a command or moves a
+        // byte). Counters of the falls of "low held", the rises of "driven" and the bus cycles; G7250FlashTiming takes
+        // them at an operation's start and end (by reflection, as the agent reads DrdyCount).
+        private bool busLowPrev, busDrivenPrev, busStbHighPrev;
+        private ulong busLowBreaks, busDriveStarts, busCycles;
+        private void BusState()
+        {
+            bool low = IsOutput(8) && IsOutput(9) && ((odr >> 8) & 3u) == 0;
+            bool driven = false;
+            for(int i = 0; i <= 10; i++) if(IsOutput(i)) { driven = true; break; }
+            bool stbHigh = IsOutput(9) && ((odr >> 9) & 1u) != 0;
+            if(busLowPrev && !low) busLowBreaks++;
+            if(!busDrivenPrev && driven) busDriveStarts++;
+            if(!busStbHighPrev && stbHigh) busCycles++;
+            busLowPrev = low; busDrivenPrev = driven; busStbHighPrev = stbHigh;
+        }
+        public bool BusLowHeld { get { lock(sync) return busLowPrev; } }
+        public bool BusDriven { get { lock(sync) return busDrivenPrev; } }
+        public ulong BusLowBreaks { get { lock(sync) return busLowBreaks; } }
+        public ulong BusDriveStarts { get { lock(sync) return busDriveStarts; } }
+        public ulong BusCycles { get { lock(sync) return busCycles; } }
 
         private bool IsOutput(int pin) { return ((moder >> (2 * pin)) & 3u) == 1u; }
 
@@ -531,6 +556,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                     case 0x20: afrl = value; break;
                     case 0x24: afrh = value; break;
                 }
+                if(offset == 0x00 || offset == 0x14 || offset == 0x18) BusState();
             }
             FlushEvents();
         }

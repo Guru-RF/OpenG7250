@@ -91,6 +91,15 @@ characteristics" (format v1.8 build).
   of fw-01a108d and earlier show such merged entries), `option_write` (always refused: an
   OPTSTART is not carried out), `ecc`, `corrupt`. Every erase and program carries `fpga_bus`:
   `open` when STB (PE9, his/80) is an output driven low at its start, else `idle`.
+  **Since 2026-12-22** (the coordinator, for T-B5-22 with the flash-work hold) every erase and program entry also carries
+  `fpga_bus_during`, from the FPGA model's bus state (G7250GpioeFpga, updated at every MODER, ODR and BSRR write):
+  `low_held_start` and `low_held_end` (CMD, PE8, and STB, PE9, both outputs driven low), `low_breaks` (how often that
+  state ended in between), `bus_cycles` (rises of STB as an output: each latches a command or moves a byte),
+  `driven_start`, `driven_end` and `drive_starts` (any of PE0 to PE10 an output, and how often that began). An erase
+  runs from its START to its end (or to the moment its result is set: a reset, a cut); a program entry from its
+  first word's end of programming to its last word's (word programming time is not modelled, so a single word's span is
+  0). `null` when the FPGA model is missing. The bus held through an operation: `low_held_start` and `low_held_end`
+  true, `low_breaks` 0, `bus_cycles` 0; no drive at all: `driven_start` false, `drive_starts` 0.
 - **flash.fault {op, after, flag, never_end, end_after_us}**: the next matching operation (after `after`
   more) sets the RM0468 SR1 flag (WRPERR PGSERR STRBERR INCERR RDPERR RDSERR SNECCERR
   DBECCERR CRCRDERR; CCR1 clears it). An erase with a flag leaves the sector as it was; a
