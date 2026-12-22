@@ -307,7 +307,8 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0149 (proposed 2026-12-22, not applied): the core clock for r1.0 (fw-m4's count of the DRDY
+- 0149 accepted by ON8ST on 2026-12-22 (proposal (a1)).
+- 0149 (accepted 2026-12-22, (a1); applied in A3.10, B6.7, T-B6-09 and Annex X1 D36): the core clock for r1.0 (fw-m4's count of the DRDY
   service on fw/v2-m4 8b798c0d: at 64 MHz 550 µs a ms at 192 ksps, 110 % of A3.10's 500; 96 and
   48 fit; a floor on the radio): (a) 64 MHz, 96 ksps the highest rate without loss, with (a1) 192
   offered with counted losses or (a2) not offered; (b) PLL1 from the HSI to 128 MHz, after

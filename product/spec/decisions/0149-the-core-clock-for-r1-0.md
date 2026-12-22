@@ -1,8 +1,11 @@
 # 0149 — The core clock for r1.0
 
-- Status: proposed 2026-12-22, for ON8ST. From fw-m4's worst-path count of the sample-ready
-  (DRDY) service on fw/v2-m4 8b798c0d, sent to this session by fw-m4 in three parts at the
-  openg7250 session's request; draft by this session the same day.
+- Status: accepted (ON8ST, 2026-12-22, (a1), relayed by the openg7250 session): 64 MHz for r1.0;
+  48 and 96 ksps without loss; 192 ksps offered with every loss marked and counted; fw-m4's
+  levers (iii) and (iv) as cost work; (b) a later decision once RM0468 and DS13311 are cited;
+  fw's no-clock-code rule stands. Proposed 2026-12-22, from fw-m4's worst-path count of the
+  sample-ready (DRDY) service on fw/v2-m4 8b798c0d, sent to this session by fw-m4 in three parts
+  at the openg7250 session's request; draft by this session the same day.
 - Date: 2026-12-22
 - Builds on: 0004 (the offered rates; 384 ksps only with an SPI clock of about 50 MHz or more),
   0045 (the safe state from the boot stage at the reset clock), 0075 (the fault path), 0142 (DDC0
@@ -22,6 +25,10 @@ Worded 2026-12-22, before ON8ST decides (the gate's review 252, d3b2fab9, N1, th
 openg7250 session): the counter for DL1's shed blocks named as fw raises it, `rx_late` with byte
 30 bit [0] (fw 69daadda), and T-B6-09 under (a1) said accordingly; `rx_lost` for the skipped
 packets confirmed by fw-m4 the same day.
+
+Applied (2026-12-22, at acceptance of (a1)): A3.10 (the 64 MHz figure and its consequence at
+192 ksps), B6.7 (48 and 96 without loss, 192 offered with counted losses), T-B6-09 (48 and 96
+without loss; 192 judged by the marks), Annex X1 D36; `ddc_rates` unchanged (0x07).
 
 ## Context
 
@@ -166,8 +173,9 @@ that "offered" keep meaning "without loss", (a2).
 
 ## Consequences
 
-- Proposed, not applied; nothing in the spec changes until ON8ST decides. fw's standing order
-  (no clock code without ON8ST's word) stands until then and, with (a) or (c), after.
+- Accepted (a1), applied as above. fw's standing order (no clock code without ON8ST's word)
+  stands; (iii) and (iv) of (c) are fw's cost work; (b) comes back as a new decision once its
+  sources are cited.
 - With (a): B6.7 and Annex X1 name the limit, T-B6-09 changes, the release notes state it.
 - With (b): RM0468 and DS13311 read and cited first; fw's clock set-up and the constants above;
   the radio checks above; a gate review.

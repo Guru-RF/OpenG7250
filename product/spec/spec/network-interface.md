@@ -2291,7 +2291,10 @@ can carry. Load MAY cause the owner's packets to be lost and so an unkey or a wa
 handling or of its safety tick is not load: while keyed it is bounded by A3.6 "Stall while
 keyed" (0147). The radio's own sample-ready service MUST NOT delay them either; past a fixed
 budget per millisecond it sheds sample-ready edges, and the samples lost are unintended losses
-of B11.7 (DL1).
+of B11.7 (DL1). At the 64 MHz core clock of this version the service alone exceeds that budget
+at 192 ksps (about 550 µs a ms on the emulator build, more on the radio), so DDC0 at 192 ksps
+loses samples even with nothing else running, each loss marked and counted as B11.7 says (byte
+30 bit [0], the sequence skip, `rx_lost`, `rx_late`); 96 and 48 ksps fit (0149 (a1); B6.7).
 
 ---
 
@@ -3263,7 +3266,9 @@ B6.7 **Sample rates.**
   point 1, option 1B). 384 ksps is offered only if the SPI clock is about 50 MHz or more;
   below that the maximum is 192 ksps (0004 point 6; Resolved). SPI clock: about 17 MHz is seen in use on the board, which is not a datasheet limit ([HIS] HIS 40, `d199d33`, MEDIUM); the highest working clock is pending
   hardware (P-NET-1; HIS-14), and until it is shown to be 50 MHz or more the offered maximum is
-  192 ksps. The
+  192 ksps. At the 64 MHz core clock of this version 48 and 96 ksps run without loss and 192
+  ksps is offered with counted losses: the sample-ready service exceeds A3.10's budget there, and
+  every sample lost is marked and counted as B11.7 says (0149 (a1); Annex X1, D36). The
   set also depends on what the ADC chain can produce (HIS-01). The offered set MUST be stated
   in `ddc_rates` (B4.8).
 - 768 and 1536 ksps MUST NOT be offered, not even receive-only (0004 point 7; Resolved).
@@ -5010,6 +5015,7 @@ open in the sections concerned.
 | D33 | CWX with iambic clear is a straight key | High Priority byte 5 bit [0] CWX: "A set bit will send a dot or dash at the speed selected by the DUC Specific packet" ([P2] High Priority packet byte 5, p. 34) | With iambic clear (DUC-specific byte 5 bit [3]) a dot or dash bit is key-down for as long as it is held, with no element timing and no weight, under the 1 s cap; with iambic set, elements at the keyer speed. Known limit: bit [3] is shared by the hardware keyer from KEY and by CWX, so iambic KEY and straight-key CWX (or the reverse) cannot be used at the same time | 0022 §82, §86 item 9 | B10.5a |
 | D34 | DUC I&Q pacing | Nothing on how a host spaces DUC I&Q packets ([P2] DUC I&Q Data packet) | The radio takes two packets back to back when no third follows within 2.5 ms, and any sequence at least 1 ms apart; a host SHOULD send them at least 1 ms apart, at most two back to back, pacing the packets of a block; more may be lost, shown in `gap_1029` and as a DUC0 underflow | 0141 | B10.7, B2.3 |
 | D35 | DDC0 beside a DUC stream | DDC and DUC streams run together (full duplex); nothing on a shared bus ([P2] "Detailed operation") | While keyed, DDC0 runs only up to record `ddc0_keyed_max` and pauses above it as a planned pause (numbers skip without byte 30 bit [0], `STREAM_STATUS` reason 15); up to it, only in the DUC's slack, a slot ahead of port 1029 while the DUC FIFO holds at least 5 ms, so DDC0 never causes a DUC underflow; after one DDC0 packet period without a slot, a planned pause shown as reason 17 (I&Q not far enough ahead) until the DUC FIFO holds 5 ms again, the unkey or the DUC stream's end, its end skipped as reason 15's; unkeyed, DDC0 has the bus first and DUC packets may be lost; beside a DUC stream the High Priority figure is 10 ms, not 1 ms, until 25 ms after the owner's last DUC packet (host SHOULD keep 10 ms until then) | 0142, 0143, 0145, 0148 | B10.7, B2.3, B4.8 |
+| D36 | DDC0 at 192 ksps with counted losses | [P2] lists the rates a host may set (DDC specific packet bytes 18–19) and has no rate that streams with loss | At the 64 MHz core clock of this version DDC0 at 192 ksps loses samples to the sample-ready service's budget, each loss marked and counted (byte 30 bit [0], the sequence skip, `rx_lost`, `rx_late`); 48 and 96 ksps run without loss; a faster clock is a later decision | 0149 | B6.7, A3.10, B11.7 |
 
 Not deviations, but G7250 choices within [P2]: board type 200 (0002); short discovery reply
 only, bytes 14–19 and 24–59 zero (0003); one DDC (0004; HIS-02); a contiguous subset of the
@@ -5377,7 +5383,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B6-06 | Sequence counter restarts at 0 after stop and run (B6). |
 | T-B6-07 | Sequence number rolls over from 0xFFFFFFFF to 0 (reference model; forced counter; B6). |
 | T-B6-08 | Packet rate matches the selected sample rate (rate / 238 per second) within tolerance, per offered rate (B6.7). |
-| T-B6-09 | Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream; keyed beside that stream with the host's I&Q at least 5 ms ahead (0148), each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 "DDC0 beside a DUC stream" item 1, judged in T-B10-55, not here (B6.7; B10.7; 0142). |
+| T-B6-09 | 48 and 96 ksps stream without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream; 192 ksps (and 384 if offered) the same, judged by the marks, not "without loss": every loss shows as a sequence skip with byte 30 bit [0] and in `rx_lost` and `rx_late` (Table M-6), with no skip without the bit and no counter rise without a skip, and the loss stays within the share A3.10's budget leaves at the 64 MHz core clock (0149 (a1)); a run in which a skip has no byte 30 bit [0], or a counter does not rise, fails; keyed beside that stream with the host's I&Q at least 5 ms ahead (0148), each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 "DDC0 beside a DUC stream" item 1, judged in T-B10-55, not here (B6.7; B10.7; A3.10; 0142, 0149). |
 | T-B6-10 | A DDC0 rate outside `ddc_rates` (including 768 and 1536) stops DDC0, is not clamped, and is reported in `STREAM_STATUS`; a valid rate resumes it. With P-RX-2 set (reference model); before it, reason 2 (Table B8-3 order; 0042; B6.7, B11.2). |
 | T-B6-11 | A known test tone at a set offset from the DDC0 frequency appears at the right frequency and sign (I before Q) (B6.8). |
 | T-B6-12 | Samples are signed two's complement, MSB first (full-scale positive and negative test signals) (B6.3). |
