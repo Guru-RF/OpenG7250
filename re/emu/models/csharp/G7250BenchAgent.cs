@@ -526,6 +526,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             bootHookPc = 0;
             foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer, stTimer, stRelTimer })
                 if(t != null) t.Enabled = false;
+            try { StallRemoveHook(); } catch(Exception) { }
         }
 
         private static ICollection<string> KeepOf(object p)
@@ -1899,13 +1900,22 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
             if(w.Length >= 2 && w[1] == "release")
             {
-                lock(stallSync)
+                // in a synced state, as the arm (2026-12-22: the release timer started from this command thread let the
+                // PC write race the running core; on m5 the thread never ran again after {release: true})
+                string rr = null;
+                var rdone = new ManualResetEventSlim(false);
+                machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
                 {
-                    if(stState != "stalled") return "ok " + stState;
-                    stReleaseDueUs = NowUs();
-                    NewStallRelTimer(1);
-                }
-                return "ok release";
+                    try { lock(stallSync)
+                    {
+                        if(stState != "stalled") rr = "ok " + stState;
+                        else { stReleaseDueUs = NowUs(); StallReleaseHook(); rr = "ok release"; }
+                    } }
+                    catch(Exception e) { rr = "err " + e.Message; }
+                    rdone.Set();
+                });
+                rdone.Wait(30000);
+                return rr ?? "err not released (no synced state within 30 s)";
             }
             // stall arm <thread|handler> <exception|-1> <within_us> <at:<us>|hp:<n>:<delay_us>> <none|pb14:<after_us>|rat:<us>|for:<us>>
             if(w.Length != 7 || w[1] != "arm") return "err usage: stall arm <thread|handler> <exception|-1> <within_us> <at:<us>|hp:<n>:<delay_us>> <none|pb14:<us>|rat:<us>|for:<us>> | read | clear | release";
@@ -1937,6 +1947,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     // the stub's first words: UDF #0 and the branch-to-self (the same as cpu.fault writes)
                     machine.SystemBus.WriteBytes(new byte[] { 0x00, 0xDE, 0xFE, 0xE7 }, FaultStub);
                     StallTimersOff();
+                    StallRemoveHook();
                     ulong now = NowUs();
                     stMode = mode; stExc = exc; stWithinUs = within; stTrig = trig; stRel = rel; stRelArg = relArg;
                     stHpN = hpN; stHpSeen = 0; stDelayUs = delay; stAtUs = trig == "at" ? Math.Max(at, now) : 0;
@@ -2030,17 +2041,57 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
         }
 
-        // the release: once the core is at the loop (not in an interrupt that preempted it), the saved PC goes back
+        // the release is due (release_at_us, for_us, PB14 low + release_after_us): from here the core leaves the loop
+        // the next time it executes it
         private void OnStallRelease()
+        {
+            try
+            {
+                lock(stallSync)
+                {
+                    stRelTimer.Enabled = false;
+                    if(stState == "stalled") StallReleaseHook();
+                }
+            }
+            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } }
+        }
+
+        // the release goes through a CPU hook at the loop (2026-12-22): the saved PC is put back when the core is about to
+        // execute the loop's instruction, so only in the held context (an interrupt that preempted it has returned) and
+        // in the core's own thread, as a Renode hook that sets PC; never a PC write from a timer while the loop runs.
+        // Under stallSync; on the core's thread or in a synced state.
+        private bool stHook;
+        private void StallReleaseHook()
+        {
+            if(stHook) return;
+            var cpu = Core();
+            var add = cpu == null ? null : cpu.GetType().GetMethod("AddHook");
+            if(add == null) throw new InvalidOperationException("no AddHook on the core");
+            var dt = add.GetParameters()[1].ParameterType;
+            var mi = GetType().GetMethod("OnStallLoopHook", BindingFlags.Instance | BindingFlags.NonPublic);
+            add.Invoke(cpu, new object[] { (ulong)StallLoop, Delegate.CreateDelegate(dt, this, mi) });
+            stHook = true;
+        }
+
+        // removes any hook at the loop (also one a power-on's field restore lost track of)
+        private void StallRemoveHook()
+        {
+            var cpu = Core();
+            var remove = cpu == null ? null : cpu.GetType().GetMethod("RemoveHooksAt");
+            if(remove != null) remove.Invoke(cpu, new object[] { (ulong)StallLoop });
+            stHook = false;
+        }
+
+        private void OnStallLoopHook(Antmicro.Renode.Peripherals.CPU.ICpuSupportingGdb c, ulong pc)
         {
             string ev = null;
             try
             {
                 lock(stallSync)
                 {
-                    if(stState != "stalled") { stRelTimer.Enabled = false; return; }
+                    StallRemoveHook();
+                    if(stState != "stalled") return;
                     var cpu = Core();
-                    if((ulong)cpu.PC != StallLoop) { stRelTimer.Limit = 10; return; }
                     cpu.PC = (uint)stThreadPc;
                     stReleaseUs = NowUs();
                     stState = "released";
@@ -2088,6 +2139,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             {
                 if(stState == "none" || stState == "missed" || stState == "fired") return;
                 StallTimersOff();
+                try { StallRemoveHook(); } catch(Exception) { }
                 if(stState == "armed") { stState = "missed"; ev = "\"kind\": \"stall\", \"result\": \"missed\", \"by\": \"reset\""; }
                 else
                 {

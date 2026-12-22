@@ -18,7 +18,8 @@ endpoint), and `fixture_options` names each fixture's options (below under Optio
 in some tests: `cpu.fault` only for a test whose list entry has the need `cpu.fault` (testlist_run.py maps the
 emulator's fault stub memory only then; a per-list boot maps it when any test of the list needs it; without it
 cpu.fault is left out of `fixtures`), `cpu.stall` (2026-12-22) likewise only for a test that needs `cpu.stall` (the
-same stub memory), and `log.corrupt` only when the runner was started with the env
+same stub memory); since 2026-12-22 both are offered per test also in a per-list boot (a test without the need gets
+neither in `fixtures`, and its arming call is refused, not carried out), and `log.corrupt` only when the runner was started with the env
 `G7250_LOG_RING`. A test that needs a fixture not offered is skipped with `fixture:<name>`. A name not handled
 answers "fixture not offered: <name>".
 
@@ -612,14 +613,14 @@ answers "fixture not offered: <name>".
 
 - What it does: from a moment S the image's thread mode (or, with mode handler, one interrupt handler) makes no
   progress while interrupts, exceptions and every timer keep running. At a time event the core's PC is saved and set
-  to a branch-to-self in the emulator's own stub memory (the one cpu.fault uses, at 0x0FFF0002); nothing else changes
+  to a branch-to-self in the emulator's own stub memory (the one cpu.fault uses; the record's stub field gives its address); nothing else changes
   (registers, stack, PRIMASK, BASEPRI and the NVIC are the image's). Interrupts preempt the loop and return into it.
 - Arguments: one of `at_us` (emulated us since boot), `in_us` (from now), or `on_hp: n` (S right after the image's
   n-th read of a port 1027 datagram since the arm: the CH394's RECV command on a 1027 socket) with `delay_us` (0 to
   9999, only with on_hp); `mode` thread (default; IPSR 0) or handler with `exception` N (2 to 178; IPSR N);
   `within_us` (0 to 60000000, default 1000000: how long after S to wait for the mode, sampled every 10 us as
   cpu.fault does; missed after that); the release, at most one of: `release_on: "pb14_low"` with `release_after_us`
-  (0 to 9000; the stall ends that long after the image drives PB14 low, the PA DAC reset), `release_at_us` (emulated us
+  (0 to 9000; the stall ends that long after the image drives the PA DAC reset line low, HIS 85), `release_at_us` (emulated us
   since boot) or `for_us` (from S); absent: never (until the reset). Or `{release: true}` alone: ends a stall at once;
   `{read: true}`: the record; `{clear: true}` alone: drops an arm not yet taken.
 - Answer: an arm `{state: armed, mode, exception, within_us, at_us | on_hp, delay_us, armed_at_us, the release given,
@@ -627,15 +628,16 @@ answers "fixture not offered: <name>".
   `mode`, `exception`, `at_us` or `on_hp`/`delay_us`/`hp_seen`, `within_us`, `release` and `release_arg_us`,
   `sampling_from_us` (S), `stall_t_us` (the moment the loop was entered), `thread_pc` (the PC saved), `stall_ipsr`,
   `last_hp_read_t_us` (the image's last 1027 read before S), `release_due_us`, `release_t_us`, `pb14_low_t_us` (the
-  first PB14 low after S, null if none), `reset_t_us`, `sample_us` (1000), `samples_during` and
+  first drive of the PA DAC reset line low after S, null if none), `reset_t_us`, `sample_us` (1000), `samples_during` and
   `handler_samples_during` (1 ms samples while stalled, and those with IPSR not 0: a measure of the interrupts that
-  ran, not a count of entries), `fpga_cmds_after_pb14` (the FPGA model's bus commands by code from PB14 low to the
-  reset, or to the read) and `fpga_reads_after_pb14` (code 0x04), both null without a PB14 low, `stub`.
+  ran, not a count of entries), `fpga_cmds_after_pb14` (the FPGA model's bus commands by code from that reset-line low to the
+  reset, or to the read) and `fpga_reads_after_pb14` (code 0x04), both null without it, `stub`.
 - One arm, one stall: an MCU reset ends it, state fired if it stalled (reset_t_us set) or missed if it never did; a new
   arm works in the same boot without an emulator restart; a power cycle drops an arm. hw.trace: `{kind: "stall",
   result: stalled | released | missed | fired}` (stalled with pc and ipsr).
-- A release puts the saved PC back once the core is at the loop again (an interrupt that preempted it has
-  returned), polled every 10 us.
+- A release puts the saved PC back the next time the core is about to execute the loop (so in the held context,
+  after an interrupt that preempted it has returned), through a hook on the core at the loop; the release command
+  and every due release set that hook in the core's own thread or a synced state.
 - Refusals: "cpu.stall not offered in this test: ..." (carried_out false); "give one of at_us, in_us or on_hp";
   "delay_us: only with on_hp"; "delay_us must be an integer 0 to 9999"; "mode must be thread or handler";
   "exception: an exception number 2 to 178, needed with mode handler"; "exception: only with mode handler"; "within_us
@@ -647,7 +649,7 @@ answers "fixture not offered: <name>".
   the loop names the stub as its return address; the registers other than PC keep what the image had at S; WFI and
   WFE in the held code are never reached while stalled, so the core never sleeps then; the 1 ms sample while stalled
   is the only extra event. Runner self-check T-EMU-90 and T-EMU-91 (tests/baseline/cpu_stall_check.py, m1_smoke
-  [2zz2]); on_hp and release_on pb14_low are not covered there (net_test has no 1027 socket and cannot drive PB14
+  [2zz2]); on_hp and release_on pb14_low are not covered there (net_test has no 1027 socket and cannot drive the PA DAC reset line
   while its thread is held).
 
 ## `sensor.raw`

@@ -874,9 +874,10 @@
    "target": "emulator",
    "scope": "v1.0",
    "needs": [
-    "hw.trace"
+    "hw.trace",
+    "power.cycle"
    ],
-   "timeout_s": 120
+   "timeout_s": 180
   },
   {
    "id": "T-EMU-90",
@@ -889,9 +890,10 @@
    "needs": [
     "cpu.stall",
     "hw.trace",
+    "power.cycle",
     "reset.wdt"
    ],
-   "timeout_s": 600
+   "timeout_s": 900
   },
   {
    "id": "T-EMU-91",

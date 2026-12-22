@@ -570,11 +570,13 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         test_t0 = time.time()
         tdir = os.path.join(root, t["id"]) if not per_list else os.path.join(root, "list")
         try:
-            # the stub memory for cpu.fault and (2026-12-22) cpu.stall; each fixture offered only where it is needed
-            stub_needs = ({n for x in spec.get("tests", []) for n in (dict(defaults, **x).get("needs") or [])
-                           if n in ("cpu.fault", "cpu.stall")} if per_list
-                          else {n for n in (t.get("needs") or []) if n in ("cpu.fault", "cpu.stall")})
-            stub = bool(stub_needs)
+            # the stub memory for cpu.fault and (2026-12-22) cpu.stall: mapped in a boot when any of its tests needs either
+            # (a per-list boot: any test of the list); each fixture is offered, and an arm carried out, only in a test
+            # whose own entry needs it, also in a shared boot (2026-12-22: T-EMU-91 after T-EMU-90 in one boot had armed)
+            stub_ops = ("cpu.fault", "cpu.stall")
+            stub_needs = {n for n in (dict(defaults, **t).get("needs") or []) if n in stub_ops}
+            stub = (any(n in stub_ops for x in spec.get("tests", []) for n in (dict(defaults, **x).get("needs") or []))
+                    if per_list else bool(stub_needs))
             bt = shared if per_list and shared else Boot(pr, elf, tdir, boot, pwr_cr3, no_address, flash_erase_us, flash_preload,
                                                          dhcp_on, fault_stub=stub)
             bt.stub_needs = bt.fixtures.stub_needs = stub_needs

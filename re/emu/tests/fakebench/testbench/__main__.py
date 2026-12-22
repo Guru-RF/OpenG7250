@@ -4077,7 +4077,8 @@ def run_test(tid, ep):
         # with delay_us and release_on pb14_low (fpga counts) - the product runs check those.
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sk.bind((h["bind"], h["ports"][0] + 35))
+        sk.bind((h["bind"], h["ports"][0] + 52))   # its own offset (+35 is T-EMU-69's; 2026-12-22)
+        pc0 = ctl.op("power.cycle")              # 2026-12-22: no state of an earlier row in a shared boot
 
         def cmd(payload, wait=20.0, reply=True):
             sk.setblocking(False)
@@ -4134,7 +4135,8 @@ def run_test(tid, ep):
         d2, _ = echo(ep, 0, c, b"stall-after", wait=30.0)
         y1 = words(cmd(b"Fy"))
         n3 = ((y1[0] & 0xFFFF) - (y0[0] & 0xFFFF)) if y0 and y1 else None
-        out += [check("echo before the stall", d0 == b"stall-before", repr(d0)),
+        out += [check("power.cycle first", pc0.get("ok"), str(pc0)[:200]),
+                check("echo before the stall", d0 == b"stall-before", repr(d0)),
                 check("cpu.stall {in_us: 20000} armed", a1.get("ok") and (a1.get("value") or {}).get("state") == "armed", str(a1)),
                 check("stalled in thread mode: stall_t_us, thread_pc in flash, stall_ipsr 0", v1.get("state") == "stalled"
                       and v1.get("stall_t_us") and v1.get("thread_pc", "").startswith("0x08") and v1.get("stall_ipsr") == 0, json.dumps(v1)[:400]),
@@ -4166,11 +4168,13 @@ def run_test(tid, ep):
         a7 = ctl.op("cpu.stall", in_us=10000, for_us=50000)
         v7 = until("released")
         dt = (v7.get("release_t_us") or 0) - (v7.get("stall_t_us") or 0)
+        d7, _ = echo(ep, 0, c, b"stall-for-after", wait=30.0)
         out += [check("stalled, then reset.wdt: state fired, reset_t_us set", v5.get("state") == "stalled" and w.get("ok")
                       and v6.get("state") == "fired" and v6.get("reset_t_us"), json.dumps(v6)[:300]),
                 check("echo after the reset", d5 == b"stall-reset", repr(d5)),
                 check("a new arm in the same boot, for_us 50000: released 50 to 52 ms after the stall", a7.get("ok")
-                      and v7.get("state") == "released" and 50000 <= dt <= 52000, "dt %s %s" % (dt, json.dumps(v7)[:300]))]
+                      and v7.get("state") == "released" and 50000 <= dt <= 52000, "dt %s %s" % (dt, json.dumps(v7)[:300])),
+                check("echo after the for_us release", d7 == b"stall-for-after", repr(d7))]
         bad = [ctl.op("cpu.stall", in_us=1000, at_us=1000), ctl.op("cpu.stall", in_us=1000, mode="handler"),
                ctl.op("cpu.stall", in_us=1000, exception=44), ctl.op("cpu.stall", in_us=1000, delay_us=5),
                ctl.op("cpu.stall", on_hp=1, delay_us=10000), ctl.op("cpu.stall", in_us=1000, release_on="pb14_low", for_us=5),
@@ -4198,6 +4202,9 @@ def run_test(tid, ep):
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sk.bind((h["bind"], h["ports"][0] + 51))   # its own offset (+33 is another row's; 2026-12-22 smoke: no FW answer)
         sk.settimeout(1.0)
+        # a power cycle first (2026-12-22, the coordinator: in the whole self-check's shared boot the row failed with no FW
+        # answer, alone and in a short list it passed): no watchdog, stall or other state of an earlier row is left
+        pc = ctl.op("power.cycle")
         d0, _ = echo(ep, 0, c, b"before-fw", wait=60.0)   # the image up before the command
         r1 = ctl.op("hw.trace", action="start")
         f = (r1.get("value") or {}).get("file")
@@ -4219,7 +4226,8 @@ def run_test(tid, ep):
             resets = [e for e in evs if e.get("kind") == "reset"]
         d, _ = echo(ep, 0, c, b"after-expiry", wait=60.0)
         ctl.op("hw.trace", action="stop")
-        return [check("net_test answered before the command", d0 == b"before-fw", repr(d0)),
+        return [check("power.cycle first", pc.get("ok"), str(pc)[:200]),
+                check("net_test answered before the command", d0 == b"before-fw", repr(d0)),
                 check("net_test started the watchdog (FW)", w is not None, repr(w)),
                 check("it ran out: a reset event with cause wdt", len(resets) >= 1 and resets[0].get("cause") == "wdt", json.dumps(resets)[:300]),
                 check("echo after the reset", d == b"after-expiry", repr(d))]

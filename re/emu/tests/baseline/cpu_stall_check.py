@@ -29,7 +29,9 @@ def run(td, tid):
     if not os.path.exists(res):
         return "no result (%s)" % r.stdout[-200:], []
     e = json.load(open(res))["results"][0]
-    return e["status"], e.get("checks", [])
+    # an error has no checks: its reason (2026-12-22: T-EMU-90 error on m5 with nothing printed)
+    st = e["status"] + (" (%s)" % e["reason"] if e.get("reason") else "")
+    return st, e.get("checks", [])
 
 
 if not os.path.exists(os.path.join(E, ".private", "bench", "net_test.elf")):
@@ -40,7 +42,7 @@ with tempfile.TemporaryDirectory() as td:
         print("%s %s" % (tid, st))
         for c in checks:
             print("  %s %s | %s" % ("ok  " if c.get("ok") else "NOT ", c.get("name", "")[:150], str(c.get("detail", ""))[:300]))
-        if st != "pass":
+        if not st.startswith("pass"):
             bad.append(tid)
 print("cpu_stall_check: %s" % ("ALL PASS" if not bad else "FAIL: " + ", ".join(bad)))
 sys.exit(1 if bad else 0)
