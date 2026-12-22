@@ -381,6 +381,24 @@ namespace Antmicro.Renode.Peripherals.SPI
         public void HpLogStop() { lock(sync) hpLogOn = false; }
         public string HpLogRead(int from) { lock(sync) return Page(hpLog, from, hpLogDropped, NowUs(), "hp"); }
 
+        // cpu.stall's on_hp (2026-12-22): each RECV on a port 1027 socket (the image's read of a High Priority datagram)
+        // goes to the bench agent with its emulated time; the method is looked up once
+        private object hpAgent;
+        private System.Reflection.MethodInfo hpAgentRead;
+        private bool hpAgentLooked;
+        private void HpReadToAgent(ulong t)
+        {
+            if(!hpAgentLooked)
+            {
+                hpAgentLooked = true;
+                IPeripheral ag;
+                if(machine != null && machine.TryGetByName("sysbus.spi1.agent", out ag)) { hpAgent = ag; hpAgentRead = ag.GetType().GetMethod("HpRead"); }
+            }
+            if(hpAgentRead == null) return;
+            try { hpAgentRead.Invoke(hpAgent, new object[] { t }); }
+            catch(Exception) { }
+        }
+
         // a trace event through the bench agent (hw.trace), as the link events
         private void TraceEvt(string body)
         {
@@ -815,6 +833,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     ulong tr = NowUs();
                     RunAdd("{\"t_us\": " + tr + ", \"dir\": \"recv\", \"socket\": " + n + ", \"radio_port\": " + U16(r, 0x04)
                         + ", \"left\": " + ((U16(r, 0x2A) - U16(r, 0x28)) & 0xFFFF) + "}", tr);
+                    if(U16(r, 0x04) == 1027) HpReadToAgent(tr);
                 }
                     break;
                 default:

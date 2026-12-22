@@ -570,10 +570,14 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         test_t0 = time.time()
         tdir = os.path.join(root, t["id"]) if not per_list else os.path.join(root, "list")
         try:
-            stub = (any("cpu.fault" in (dict(defaults, **x).get("needs") or []) for x in spec.get("tests", [])) if per_list
-                    else "cpu.fault" in (t.get("needs") or []))
+            # the stub memory for cpu.fault and (2026-12-22) cpu.stall; each fixture offered only where it is needed
+            stub_needs = ({n for x in spec.get("tests", []) for n in (dict(defaults, **x).get("needs") or [])
+                           if n in ("cpu.fault", "cpu.stall")} if per_list
+                          else {n for n in (t.get("needs") or []) if n in ("cpu.fault", "cpu.stall")})
+            stub = bool(stub_needs)
             bt = shared if per_list and shared else Boot(pr, elf, tdir, boot, pwr_cr3, no_address, flash_erase_us, flash_preload,
                                                          dhcp_on, fault_stub=stub)
+            bt.stub_needs = bt.fixtures.stub_needs = stub_needs
         except Exception as ex:  # noqa: BLE001
             results.append({"id": t["id"], "status": "error", "reason": "runner: %s" % ex})
             continue
@@ -587,7 +591,8 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
                 bt.close()
             continue
         try:
-            ep = bt.bridge.endpoint(bt.fixtures.port, [f for f in offered if f != "cpu.fault" or bt.fault_stub])
+            ep = bt.bridge.endpoint(bt.fixtures.port, [f for f in offered if f not in ("cpu.fault", "cpu.stall")
+                                                       or f in getattr(bt, "stub_needs", ())])
         except Exception as ex:  # noqa: BLE001
             results.append({"id": t["id"], "status": "error", "reason": "runner: %s" % ex})
             if not per_list:

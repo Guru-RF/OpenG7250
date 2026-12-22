@@ -4069,6 +4069,126 @@ def run_test(tid, ep):
             v = po.get("value") or {}
             out.append(check("model.poweron %s: the same as built" % n, known and po.get("ok") and v.get("same"), str(po)[:400]))
         return out
+    if tid == "T-EMU-90":
+        # cpu.stall (2026-12-22, agreed with tb for T-A3-82): net_test's thread held from S while its interrupts run (the
+        # PH3 to PH6 edge counts, Fx and Fy), the echo gone and back at {release: true}; a handler held (TIM2's, exception
+        # 44, pended by FH); one arm, one stall over reset.wdt and a new arm with for_us in the same boot; argument
+        # refusals. Not covered here (net_test has no 1027 socket and cannot drive PB14 while its thread is held): on_hp
+        # with delay_us and release_on pb14_low (fpga counts) - the product runs check those.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 35))
+
+        def cmd(payload, wait=20.0, reply=True):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(1.0)
+            sk.sendto(payload, addr(c))
+            if not reply:
+                return None
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    sk.sendto(payload, addr(c))
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        def rec():
+            return ctl.op("cpu.stall", read=True).get("value") or {}
+
+        def until(state, wait=60.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                v = rec()
+                if v.get("state") == state:
+                    return v
+                time.sleep(0.2)
+            return rec()
+
+        out = []
+        r1 = ctl.op("hw.trace", action="start")
+        f = (r1.get("value") or {}).get("file")
+        d0, _ = echo(ep, 0, c, b"stall-before", wait=30.0)
+        arm = words(cmd(b"Fx"))
+        y0 = words(cmd(b"Fy"))
+        a1 = ctl.op("cpu.stall", in_us=20000)
+        v1 = until("stalled")
+        d1, _ = echo(ep, 0, c, b"stall-during", wait=3.0)
+        for lv in (0, 1, 0, 1, 0, 1):
+            ctl.op("hw.input", pin="PH3", level=lv)
+            time.sleep(0.2)
+        v1b = rec()
+        rel = ctl.op("cpu.stall", release=True)
+        v2 = until("released")
+        d2, _ = echo(ep, 0, c, b"stall-after", wait=30.0)
+        y1 = words(cmd(b"Fy"))
+        n3 = ((y1[0] & 0xFFFF) - (y0[0] & 0xFFFF)) if y0 and y1 else None
+        out += [check("echo before the stall", d0 == b"stall-before", repr(d0)),
+                check("cpu.stall {in_us: 20000} armed", a1.get("ok") and (a1.get("value") or {}).get("state") == "armed", str(a1)),
+                check("stalled in thread mode: stall_t_us, thread_pc in flash, stall_ipsr 0", v1.get("state") == "stalled"
+                      and v1.get("stall_t_us") and v1.get("thread_pc", "").startswith("0x08") and v1.get("stall_ipsr") == 0, json.dumps(v1)[:400]),
+                check("no echo while the thread is held", d1 is None, repr(d1)),
+                check("the PH3 edges were counted while the thread was held (the EXTI handler ran)", n3 is not None and n3 >= 5,
+                      "PH3 edges %s (Fx %s)" % (n3, ["0x%08X" % x for x in arm])),
+                check("1 ms samples while stalled", (v1b.get("samples_during") or 0) >= 1, json.dumps(v1b)[:300]),
+                check("{release: true}: released, release_t_us after stall_t_us", rel.get("ok") and v2.get("state") == "released"
+                      and (v2.get("release_t_us") or 0) > (v2.get("stall_t_us") or 0), "%s %s" % (rel, json.dumps(v2)[:300])),
+                check("echo after the release", d2 == b"stall-after", repr(d2))]
+        # a handler held: TIM2's interrupt (exception 44), pended by FH, whose handler would spin 200 ms
+        a2 = ctl.op("cpu.stall", in_us=1000, mode="handler", exception=44, within_us=5000000)
+        cmd(b"FH\xc8", reply=False)              # n = 200 ms (one byte)
+        v3 = until("stalled")
+        d3, _ = echo(ep, 0, c, b"stall-handler", wait=3.0)
+        ctl.op("cpu.stall", release=True)
+        v4 = until("released")
+        d4, _ = echo(ep, 0, c, b"stall-handler-after", wait=30.0)
+        out += [check("mode handler, exception 44: stalled with stall_ipsr 44", a2.get("ok") and v3.get("state") == "stalled"
+                      and v3.get("stall_ipsr") == 44, "%s %s" % (a2, json.dumps(v3)[:300])),
+                check("no echo while TIM2's handler is held", d3 is None, repr(d3)),
+                check("released, then the echo again", v4.get("state") == "released" and d4 == b"stall-handler-after", "%s %r" % (v4.get("state"), d4))]
+        # one arm, one stall: a reset ends it (fired); a new arm in the same boot, released by for_us
+        ctl.op("cpu.stall", in_us=10000)
+        v5 = until("stalled")
+        w = ctl.op("reset.wdt")
+        d5, _ = echo(ep, 0, c, b"stall-reset", wait=60.0)
+        v6 = rec()
+        a7 = ctl.op("cpu.stall", in_us=10000, for_us=50000)
+        v7 = until("released")
+        dt = (v7.get("release_t_us") or 0) - (v7.get("stall_t_us") or 0)
+        out += [check("stalled, then reset.wdt: state fired, reset_t_us set", v5.get("state") == "stalled" and w.get("ok")
+                      and v6.get("state") == "fired" and v6.get("reset_t_us"), json.dumps(v6)[:300]),
+                check("echo after the reset", d5 == b"stall-reset", repr(d5)),
+                check("a new arm in the same boot, for_us 50000: released 50 to 52 ms after the stall", a7.get("ok")
+                      and v7.get("state") == "released" and 50000 <= dt <= 52000, "dt %s %s" % (dt, json.dumps(v7)[:300]))]
+        bad = [ctl.op("cpu.stall", in_us=1000, at_us=1000), ctl.op("cpu.stall", in_us=1000, mode="handler"),
+               ctl.op("cpu.stall", in_us=1000, exception=44), ctl.op("cpu.stall", in_us=1000, delay_us=5),
+               ctl.op("cpu.stall", on_hp=1, delay_us=10000), ctl.op("cpu.stall", in_us=1000, release_on="pb14_low", for_us=5),
+               ctl.op("cpu.stall", in_us=1000, release_after_us=5), ctl.op("cpu.stall", in_us=1000, release_on="pb15_low"),
+               ctl.op("cpu.stall", release=True, in_us=5), ctl.op("cpu.stall", clear=True, in_us=5)]
+        out.append(check("refused: two triggers, handler without exception, exception in thread mode, delay_us without on_hp, "
+                         "delay_us over 9999, two releases, release_after_us alone, an unknown release_on, release and clear not "
+                         "alone", all(b.get("ok") is False for b in bad), str(bad)[:600]))
+        ctl.op("hw.trace", action="stop")
+        evs = [json.loads(l) for l in open(f)] if f and os.path.isfile(f) else []
+        st = [e.get("result") for e in evs if e.get("kind") == "stall"]
+        out.append(check("hw.trace: the stall events (stalled, released, fired)", "stalled" in st and "released" in st and "fired" in st, str(st)))
+        return out
+    if tid == "T-EMU-91":
+        # cpu.stall in a test that does not need it (2026-12-22): not offered, an arm not carried out
+        r = ctl.op("cpu.stall", in_us=1000)
+        return [check("cpu.stall refused without the need: ok false, carried_out false", r.get("ok") is False
+                      and r.get("carried_out") is False, str(r))]
     if tid == "T-EMU-89":
         # a real watchdog expiry under the hardware trace (2026-12-22, G7250_WDT_SNAPSHOT's extra expiry state):
         # net_test starts the watchdog (FW, 0.5 s, not fed) and it runs out; the trace has the reset with cause wdt.

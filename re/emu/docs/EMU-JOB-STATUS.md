@@ -51,7 +51,7 @@ The gaps every run's `notes` carry:
   {bus_fault: true}` (since 2026-12-01; source ST RM0468, a public reference, not checked on this unit). Then
   there is no BFAR, and the data still reads as stored. ECC errors of the retained RAM are not modelled.
 - The CH394's own ARP in UDP mode: SEND delivers at once, with no ARP on the link (`docs/CH394-model.md`).
-- The cpu.fault stub memory at 0x0FFF0000: since 2026-12-01 mapped only for a test that needs cpu.fault.
+- The cpu.fault stub memory at 0x0FFF0000: since 2026-12-01 mapped only for a test that needs cpu.fault or (since 2026-12-22) cpu.stall.
 
 What the emulator cannot give the bench, so the tests that need it skip or are blocked:
 

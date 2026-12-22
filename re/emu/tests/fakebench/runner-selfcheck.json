@@ -877,6 +877,31 @@
     "hw.trace"
    ],
    "timeout_s": 120
+  },
+  {
+   "id": "T-EMU-90",
+   "title": "cpu.stall: net_test's thread held (its EXTI edges still counted), the echo back at release; TIM2's handler held; one arm, one stall over reset.wdt; for_us; refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "cpu.stall",
+    "hw.trace",
+    "reset.wdt"
+   ],
+   "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-91",
+   "title": "cpu.stall in a test that does not need it: not offered, not carried out",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 60
   }
  ]
 }

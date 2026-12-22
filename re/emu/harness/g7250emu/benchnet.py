@@ -170,7 +170,7 @@ HOST0_FIXED = (1024, 7250)
 NO_FIXED = os.environ.get("G7250_NO_FIXED_PORTS") == "1"
 # power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
 # v1.11 to come), and named in the endpoint's fixture_options
-CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut", "pa_dac.fail", "rx.late", "rf_off.fail")
+CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut", "pa_dac.fail", "rx.late", "rf_off.fail", "cpu.stall")
 FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx", "sensor.set")}
 # sensor.set takes raw (tb ee60839: the bench sends {name, raw} where fixture_options lists "raw", converting with the
 # endpoint's sensor_conv {name: [scale, offset]}). No sensor_conv is given: no run's calibration set has one yet (P-SEN-1
@@ -1205,6 +1205,8 @@ class FixtureServer:
                "flash.dump", "flash.fill", "reset.flags",
                # 0075, way (a): an undefined instruction at a chosen emulated time (name and shape proposed, not yet agreed)
                "cpu.fault",
+               # 2026-12-22 (agreed with tb): thread mode or one handler held from S while interrupts run (T-A3-82)
+               "cpu.stall",
                # tb's ADC1 fixture (2026-11-30, name and shape agreed with tb, format version to come): a conversion
                # result per signal, as given (SENSOR_RAW_INPUTS)
                "sensor.raw",
@@ -1453,7 +1455,7 @@ class FixtureServer:
             self.fx_records.append({"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep})
             return
         if op in ("flash.ecc", "flash.fill", "log.corrupt", "cpu.fault", "ram.cut", "pa_dac.fail", "ip.conflict", "macraw.fail",
-                  "rx.overrun", "rx.late", "rf_off.fail"):
+                  "rx.overrun", "rx.late", "rf_off.fail", "cpu.stall"):
             v = {"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep}
             if op == "flash.fill":
                 v["after"] = self.fill_after         # number of flash.log entries before it
@@ -1840,7 +1842,9 @@ class FixtureServer:
                                           "lease_s": d.lease_s, "nak_next": d.nak_next, "binding": d.binding}}
         if op == "net.endpoint":
             br = self.bridge_getter() if self.bridge_getter else None
-            offered = [f for f in self.OFFERED if f != "cpu.fault" or getattr(self, "fault_stub", True)]
+            sn = getattr(self, "stub_needs", None)
+            offered = [f for f in self.OFFERED if f not in ("cpu.fault", "cpu.stall")
+                       or (f in sn if sn is not None else (f == "cpu.fault" and getattr(self, "fault_stub", True)))]
             return {"ok": True, "value": dict(br.endpoint(self.port, offered), **self.endpoint_extra)} if br else {"ok": False, "error": "no bridge"}
         if op == "link.set":
             sp = args.get("speed")
@@ -2390,7 +2394,7 @@ class FixtureServer:
                     return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
                 return {"ok": True, "value": {"cleared": r[3:].strip() == "1"}}
             r = agent.ask({"ram.cut": "ramcut clear", "pa_dac.fail": "padacfail clear", "rx.late": "rxlate clear",
-                           "rf_off.fail": "roffail clear"}.get(op, "fault clear"))
+                           "rf_off.fail": "roffail clear", "cpu.stall": "stall clear"}.get(op, "fault clear"))
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             was = r[3:].strip() or None
@@ -2620,7 +2624,7 @@ class FixtureServer:
                     return {"ok": False, "error": "no thread-mode moment with FAULTMASK 0 within within_us (%d samples held by "
                                                   "FAULTMASK 1)" % rec["held_by_faultmask_set"], "carried_out": False, "value": rec}
                 return {"ok": True, "value": rec}
-            if not getattr(self, "fault_stub", True):
+            if not getattr(self, "fault_stub", True) or "cpu.fault" not in (getattr(self, "stub_needs", None) or {"cpu.fault"}):
                 # the stub memory is mapped only for a test that needs cpu.fault (2026-12-01): a read or a clear is
                 # answered as before, an arming call is not carried out
                 return {"ok": False, "error": "cpu.fault not offered in this test: its stub memory is mapped only for a test "
@@ -2655,6 +2659,96 @@ class FixtureServer:
             v = {"at_us": int(r.split()[1]), "mode": mode, "exception": exc, "within_us": within, "stub": "0x0FFF0000"}
             if fm == 1:
                 v["faultmask"] = 1
+            return {"ok": True, "value": v}
+        if op == "cpu.stall":
+            # 2026-12-22, agreed with tb (T-A3-82): {at_us | in_us | on_hp: n (+ delay_us), mode?: thread|handler,
+            # exception? (handler), within_us?, release_on?: "pb14_low" (+ release_after_us) | release_at_us? | for_us?}
+            # arms one; {read: true} the record; {release: true} ends a stall at once; {clear: true} (CLEAR_OPS)
+            if args.get("read"):
+                if len(args) != 1 or args["read"] is not True:
+                    return {"ok": False, "error": "read must be true and alone"}
+                r = agent.ask("stall read") if agent else None
+                if not r or not r.startswith("ok "):
+                    return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+                return {"ok": True, "value": json.loads(r[3:])}
+            sn = getattr(self, "stub_needs", None)
+            if not getattr(self, "fault_stub", True) or (sn is not None and "cpu.stall" not in sn):
+                return {"ok": False, "error": "cpu.stall not offered in this test: the stub memory it uses is mapped only for a "
+                                              "test that needs cpu.stall (the list's needs)", "carried_out": False}
+            if "release" in args:
+                if len(args) != 1 or args["release"] is not True:
+                    return {"ok": False, "error": "release must be true and alone"}
+                r = agent.ask("stall release") if agent else None
+                if not r or not r.startswith("ok "):
+                    return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+                st = r[3:].strip()
+                return {"ok": True, "value": {"release": st == "release", "state_before": "stalled" if st == "release" else st}}
+            known = {"at_us", "in_us", "on_hp", "delay_us", "mode", "exception", "within_us", "release_on", "release_after_us",
+                     "release_at_us", "for_us"}
+            extra = sorted(set(args) - known)
+            if extra:
+                return {"ok": False, "error": "unknown argument: %s" % extra[0]}
+
+            def nn_int(k, hi):
+                v = args.get(k)
+                return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= hi
+
+            trig = [k for k in ("at_us", "in_us", "on_hp") if k in args]
+            if len(trig) != 1:
+                return {"ok": False, "error": "give one of at_us (emulated us since boot), in_us (from now) or on_hp (the n-th "
+                                              "1027 datagram the image reads)"}
+            if "delay_us" in args and trig[0] != "on_hp":
+                return {"ok": False, "error": "delay_us: only with on_hp"}
+            if "delay_us" in args and not nn_int("delay_us", 9999):
+                return {"ok": False, "error": "delay_us must be an integer 0 to 9999"}
+            mode, exc, within = args.get("mode", "thread"), args.get("exception"), args.get("within_us", 1000000)
+            if mode not in ("thread", "handler"):
+                return {"ok": False, "error": "mode must be thread or handler"}
+            if mode == "handler" and (not isinstance(exc, int) or isinstance(exc, bool) or not 2 <= exc <= 178):
+                return {"ok": False, "error": "exception: an exception number 2 to 178, needed with mode handler"}
+            if mode == "thread" and exc is not None:
+                return {"ok": False, "error": "exception: only with mode handler"}
+            if not isinstance(within, int) or isinstance(within, bool) or not 0 <= within <= 60000000:
+                return {"ok": False, "error": "within_us must be an integer 0 to 60000000"}
+            rel = [k for k in ("release_on", "release_at_us", "for_us") if k in args]
+            if len(rel) > 1:
+                return {"ok": False, "error": "give at most one of release_on, release_at_us or for_us"}
+            if "release_after_us" in args and rel != ["release_on"]:
+                return {"ok": False, "error": "release_after_us: only with release_on"}
+            if "release_on" in args and args["release_on"] != "pb14_low":
+                return {"ok": False, "error": "release_on: only \"pb14_low\""}
+            if "release_after_us" in args and not nn_int("release_after_us", 9000):
+                return {"ok": False, "error": "release_after_us must be an integer 0 to 9000"}
+            for k in ("release_at_us", "for_us", "at_us", "in_us"):
+                if k in args and not nn_int(k, 1 << 62):
+                    return {"ok": False, "error": "%s must be a non-negative integer" % k}
+            if "on_hp" in args and (not isinstance(args["on_hp"], int) or isinstance(args["on_hp"], bool) or args["on_hp"] < 1):
+                return {"ok": False, "error": "on_hp must be an integer 1 or more"}
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            if trig[0] == "on_hp":
+                tw = "hp:%d:%d" % (args["on_hp"], args.get("delay_us", 0))
+            else:
+                t = args[trig[0]]
+                if trig[0] == "in_us":
+                    r = agent.ask("time")
+                    if not r or not r.startswith("time "):
+                        return {"ok": False, "error": "emulator not ready"}
+                    t += int(r.split()[1])
+                tw = "at:%d" % t
+            rw = ("pb14:%d" % args.get("release_after_us", 0) if "release_on" in args else
+                  "rat:%d" % args["release_at_us"] if "release_at_us" in args else
+                  "for:%d" % args["for_us"] if "for_us" in args else "none")
+            r = agent.ask("stall arm %s %d %d %s %s" % (mode, -1 if exc is None else exc, within, tw, rw))
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            v = {"state": "armed", "mode": mode, "exception": exc, "within_us": within, "stub": "0x0FFF0002"}
+            if trig[0] == "on_hp":
+                v.update({"on_hp": args["on_hp"], "delay_us": args.get("delay_us", 0), "armed_at_us": int(r.split()[1])})
+            else:
+                v["at_us"] = int(r.split()[1])
+            for k in rel + (["release_after_us"] if "release_on" in args else []):
+                v[k] = args.get(k, 0)
             return {"ok": True, "value": v}
         if op == "eth.frame":
             # a runner self-check fixture (2026-11-29, gate review 11 F1 and F2; not in the format until tb asks):

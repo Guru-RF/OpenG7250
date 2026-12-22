@@ -622,6 +622,21 @@ and does not call it yet.
   without FAULTMASK (net_test FH: missed, samples held back, refusals), then a fault in the handler of
   exception 44 with FAULTMASK set (net_test FN, with the condition): lockup, the masks and the priority recorded, the image back after a watchdog reset. Every call is in fixture-log.jsonl.
 
+## cpu.stall: thread mode (or one handler) held while interrupts run (2026-12-22)
+
+Agreed with tb for spec's T-A3-82 (and fw-m4's KH1 backstop); the full argument list, record and refusals are in
+docs/FIXTURES.md `cpu.stall`. It uses cpu.fault's stub memory: the PC is saved and set to the branch-to-self at
+0x0FFF0002 in a time event (sampled every 10 us from S until the mode asked for, thread or one exception number),
+and put back at the release. The stub is mapped, and cpu.stall offered, only in a boot whose test needs `cpu.stall`
+(testlist_run.py: a test's needs cpu.fault and cpu.stall each offer only their own fixture; a per-list boot maps the
+stub when any test needs either). Without the need an arming call answers ok false "cpu.stall not offered in this
+test", carried_out false (T-EMU-91). The trigger on_hp counts the CH394 model's RECV commands on a socket bound to
+port 1027 (the image's read of a datagram, as net.log's recv entries); PB14 low is the PA plant's DAC reset edge
+(the hw.trace pa_dac_reset event); the FPGA counts are the FPGA model's command counters by code. Limits: an
+exception frame stacked while held names the stub as its return address; the other registers keep the image's
+values; WFI/WFE in the held code are never reached while stalled. Runner self-check T-EMU-90 and T-EMU-91
+(tests/baseline/cpu_stall_check.py, m1_smoke [2zz2]); on_hp and release_on pb14_low are not covered by them.
+
 ## The emulator process
 
 The runner records an emulator process that ends unasked (any exit code) and the macOS crash

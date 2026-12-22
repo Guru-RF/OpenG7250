@@ -133,6 +133,8 @@ echo "[2zx] a row whose setup fails frees its ports at once (the lane's pinned b
 python3 tests/baseline/setup_fail_check.py > "$CL" 2>&1 && ok setup_fail || { bad setup_fail; keep; }
 echo "[2zy] G7250_CH394_SOCK_DIAG: a socket's Sn_CR, Sn_IR and TX_WR accesses and its SENDs in a window, and the EXTI10 mask writes; off by default (Renode)"
 python3 tests/baseline/sock_diag_check.py > "$CL" 2>&1 && ok sock_diag || { bad sock_diag; keep; }
+echo "[2zz2] cpu.stall: the thread or one handler held from S while interrupts run, release, one arm one stall over a reset, refusals; not offered without the need (Renode)"
+python3 tests/baseline/cpu_stall_check.py > "$CL" 2>&1 && ok cpu_stall || { bad cpu_stall; keep; }
 echo "[2zz] sensor.set while_keyed's RF on: the key, a bias and the drive above 0, ended by an RF-off word read until the next key latch (Renode)"
 python3 tests/baseline/rf_on_check.py > "$CL" 2>&1 && ok rf_on || { bad rf_on; keep; }
 echo "[2zza] cw.log: the CW element word's stores logged with their radio time, decoded, only while the log runs; the fixture's commands (Renode)"

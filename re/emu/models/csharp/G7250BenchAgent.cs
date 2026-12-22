@@ -524,7 +524,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     if(remove != null) remove.Invoke(cpu, new object[] { bootHookPc });
                 }
             bootHookPc = 0;
-            foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer })
+            foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer, stTimer, stRelTimer })
                 if(t != null) t.Enabled = false;
         }
 
@@ -1251,6 +1251,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
             if(rfLogOn && body.Contains("\"pa_dac")) RfCheck();     // a PA DAC latch or reset (rf.log)
             if(keyLogOn && body.Contains("\"pa_dac")) KeyRfCheck(); // the same for key.log's rf list
+            if(body.Contains("\"pa_dac_reset\"")) StallPb14Low();   // cpu.stall: the first PB14 low after S
         }
 
         // ---- pins ----
@@ -1864,6 +1865,275 @@ namespace Antmicro.Renode.Peripherals.SPI
             lock(sync) { wdtRing.Add(e); if(wdtRing.Count > 40) wdtRing.RemoveAt(0); }
         }
 
+        // ---- cpu.stall (2026-12-22, agreed with tb and the coordinator, for spec's T-A3-82 and fw-m4's KH1) ----
+        // From S the image's thread mode (or one handler, mode handler with its exception number) makes no progress
+        // while interrupts and timers run on: at a time event the core's PC is saved and set to the branch-to-self in
+        // cpu.fault's stub memory (FaultStub + 2, B .); nothing else changes. Interrupts preempt the loop and return
+        // into it. The mode is sampled every 10 us from S up to within_us (missed after that). S is at_us (emulated us
+        // since boot) or the moment after the image's n-th read of a port 1027 datagram since the arm (on_hp, from the
+        // CH394 model's RECV command) plus delay_us. A release puts the saved PC back once the core is at the loop
+        // again (polled every 10 us): on PB14 low plus release_after_us, at release_at_us, for_us after S, or at once.
+        // The record keeps the first PB14 low after S (the PA plant's DAC reset edge) and the FPGA model's command
+        // counts from then (per code) up to the reset or the read. One arm, one stall: an MCU reset ends it (fired if
+        // it stalled, missed if it never did); a new arm needs no emulator restart; a power cycle drops it (the agent's
+        // power-on puts these fields back as built). While stalled a 1 ms sample counts the samples with IPSR not 0.
+        private readonly object stallSync = new object();
+        private string stState = "none";         // none, armed, stalled, released, missed, fired
+        private string stMode = "thread", stTrig = "at", stRel = "none";
+        private int stExc = -1, stHpN, stHpSeen;
+        private ulong stAtUs, stDelayUs, stWithinUs, stRelArg, stSampleFromUs, stUntilUs, stStallUs, stThreadPc, stStallIpsr,
+                      stReleaseDueUs, stReleaseUs, stPb14Us, stResetUs, stLastHpUs, stHpBeforeS, stSamples, stHandlerSamples, stArmedUs;
+        private ulong[] stFpgaBase, stFpgaEnd;
+        private LimitTimer stTimer, stRelTimer;
+        public const uint StallLoop = FaultStub + 2;   // uint, as FaultStub: the type the fault code assigns to cpu.PC
+        public const ulong StallSampleUs = 1000;
+
+        private string StallCommand(string[] w)
+        {
+            if(w.Length >= 2 && w[1] == "read") return "ok " + StallRecord();
+            if(w.Length >= 2 && w[1] == "clear")
+            {
+                string was;
+                lock(stallSync) { was = stState; if(stState == "armed") { StallTimersOff(); stState = "none"; } }
+                return "ok " + was;
+            }
+            if(w.Length >= 2 && w[1] == "release")
+            {
+                lock(stallSync)
+                {
+                    if(stState != "stalled") return "ok " + stState;
+                    stReleaseDueUs = NowUs();
+                    NewStallRelTimer(1);
+                }
+                return "ok release";
+            }
+            // stall arm <thread|handler> <exception|-1> <within_us> <at:<us>|hp:<n>:<delay_us>> <none|pb14:<after_us>|rat:<us>|for:<us>>
+            if(w.Length != 7 || w[1] != "arm") return "err usage: stall arm <thread|handler> <exception|-1> <within_us> <at:<us>|hp:<n>:<delay_us>> <none|pb14:<us>|rat:<us>|for:<us>> | read | clear | release";
+            string mode = w[2];
+            int exc = int.Parse(w[3], CultureInfo.InvariantCulture);
+            ulong within = ulong.Parse(w[4], CultureInfo.InvariantCulture);
+            if(mode != "thread" && mode != "handler") return "err mode must be thread or handler";
+            if(mode == "handler" && (exc < 2 || exc > 16 + 162)) return "err exception: an exception number 2 to 178 with mode handler";
+            if(mode == "thread" && exc != -1) return "err exception: only with mode handler";
+            var tr = w[5].Split(':');
+            var rl = w[6].Split(':');
+            string trig = tr[0], rel = rl[0];
+            ulong at = 0, delay = 0, relArg = 0;
+            int hpN = 0;
+            if(trig == "at" && tr.Length == 2) at = ulong.Parse(tr[1], CultureInfo.InvariantCulture);
+            else if(trig == "hp" && tr.Length == 3) { hpN = int.Parse(tr[1], CultureInfo.InvariantCulture); delay = ulong.Parse(tr[2], CultureInfo.InvariantCulture); }
+            else return "err trigger: at:<us> or hp:<n>:<delay_us>";
+            if(trig == "hp" && hpN < 1) return "err on_hp: n is 1 or more";
+            if(rel == "none" && rl.Length == 1) { }
+            else if((rel == "pb14" || rel == "rat" || rel == "for") && rl.Length == 2) relArg = ulong.Parse(rl[1], CultureInfo.InvariantCulture);
+            else return "err release: none, pb14:<us>, rat:<us> or for:<us>";
+            if(PowerOff) return "err the supply is cut";
+            string res = null;
+            var done = new ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                try { lock(stallSync)
+                {
+                    // the stub's first words: UDF #0 and the branch-to-self (the same as cpu.fault writes)
+                    machine.SystemBus.WriteBytes(new byte[] { 0x00, 0xDE, 0xFE, 0xE7 }, FaultStub);
+                    StallTimersOff();
+                    ulong now = NowUs();
+                    stMode = mode; stExc = exc; stWithinUs = within; stTrig = trig; stRel = rel; stRelArg = relArg;
+                    stHpN = hpN; stHpSeen = 0; stDelayUs = delay; stAtUs = trig == "at" ? Math.Max(at, now) : 0;
+                    stSampleFromUs = stUntilUs = stStallUs = stThreadPc = stStallIpsr = stReleaseDueUs = stReleaseUs = 0;
+                    stPb14Us = stResetUs = stHpBeforeS = stSamples = stHandlerSamples = 0;
+                    stFpgaBase = stFpgaEnd = null;
+                    stArmedUs = now;
+                    stState = "armed";
+                    if(trig == "at") NewStallTimer(stAtUs > now ? stAtUs - now : 1);
+                    res = "ok " + (trig == "at" ? stAtUs : now);
+                } }
+                catch(Exception e) { res = "err " + e.Message; }
+                done.Set();
+            });
+            done.Wait(30000);
+            return res ?? "err not armed (no synced state within 30 s)";
+        }
+
+        // a new timer per phase (a raised Limit of a descending LimitTimer is refused against its old value); under stallSync
+        private void NewStallTimer(ulong delta)
+        {
+            if(stTimer != null) { stTimer.Enabled = false; stTimer.LimitReached -= OnStallTime; }
+            stTimer = new LimitTimer(machine.ClockSource, 1000000, this, "cpustall", delta,
+                                     direction: Direction.Descending, enabled: false, workMode: WorkMode.Periodic, eventEnabled: true);
+            stTimer.LimitReached += OnStallTime;
+            stTimer.Enabled = true;
+        }
+
+        private void NewStallRelTimer(ulong delta)
+        {
+            if(stRelTimer != null) { stRelTimer.Enabled = false; stRelTimer.LimitReached -= OnStallRelease; }
+            stRelTimer = new LimitTimer(machine.ClockSource, 1000000, this, "cpustall-release", delta,
+                                        direction: Direction.Descending, enabled: false, workMode: WorkMode.Periodic, eventEnabled: true);
+            stRelTimer.LimitReached += OnStallRelease;
+            stRelTimer.Enabled = true;
+        }
+
+        private void StallTimersOff()
+        {
+            if(stTimer != null) stTimer.Enabled = false;
+            if(stRelTimer != null) stRelTimer.Enabled = false;
+        }
+
+        // the CH394 model at every RECV command on a port 1027 socket (the image's read of a datagram); t is the CH394's
+        // own time (its time base may differ), so the record keeps the agent's time of the call
+        public void HpRead(ulong t)
+        {
+            lock(stallSync)
+            {
+                stLastHpUs = NowUs();
+                if(stState != "armed" || stTrig != "hp" || stSampleFromUs != 0) return;
+                if(++stHpSeen == stHpN) NewStallTimer(stDelayUs > 0 ? stDelayUs : 1);
+            }
+        }
+
+        private void OnStallTime()
+        {
+            string ev = null;
+            try
+            {
+                lock(stallSync)
+                {
+                    var cpu = Core();
+                    ulong now = NowUs();
+                    ulong ipsr = Xpsr(cpu) & 0x1FF;
+                    if(stState == "stalled") { stSamples++; if(ipsr != 0) stHandlerSamples++; return; }
+                    if(stState != "armed") { stTimer.Enabled = false; return; }
+                    if(stSampleFromUs == 0) { stSampleFromUs = now; stUntilUs = now + stWithinUs; stHpBeforeS = stLastHpUs; }
+                    bool hit = stMode == "thread" ? ipsr == 0 : (int)ipsr == stExc;
+                    if(!hit)
+                    {
+                        if(now >= stUntilUs) { stTimer.Enabled = false; stState = "missed"; ev = "\"kind\": \"stall\", \"result\": \"missed\""; }
+                        else stTimer.Limit = 10;
+                    }
+                    else
+                    {
+                        stThreadPc = (ulong)cpu.PC;
+                        stStallIpsr = ipsr;
+                        cpu.PC = StallLoop;
+                        stStallUs = now;
+                        stState = "stalled";
+                        NewStallTimer(StallSampleUs);
+                        if(stRel == "rat") stReleaseDueUs = Math.Max(stRelArg, now + 1);
+                        else if(stRel == "for") stReleaseDueUs = now + Math.Max(stRelArg, 1);
+                        if(stReleaseDueUs != 0) NewStallRelTimer(stReleaseDueUs - now);
+                        ev = string.Format(CultureInfo.InvariantCulture, "\"kind\": \"stall\", \"result\": \"stalled\", \"pc\": \"0x{0:X8}\", \"ipsr\": {1}", stThreadPc, ipsr);
+                    }
+                }
+            }
+            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        // the release: once the core is at the loop (not in an interrupt that preempted it), the saved PC goes back
+        private void OnStallRelease()
+        {
+            string ev = null;
+            try
+            {
+                lock(stallSync)
+                {
+                    if(stState != "stalled") { stRelTimer.Enabled = false; return; }
+                    var cpu = Core();
+                    if((ulong)cpu.PC != StallLoop) { stRelTimer.Limit = 10; return; }
+                    cpu.PC = (uint)stThreadPc;
+                    stReleaseUs = NowUs();
+                    stState = "released";
+                    StallTimersOff();
+                    ev = string.Format(CultureInfo.InvariantCulture, "\"kind\": \"stall\", \"result\": \"released\", \"pc\": \"0x{0:X8}\"", stThreadPc);
+                }
+            }
+            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        // the first PB14 low (the PA DAC reset edge) after S
+        private void StallPb14Low()
+        {
+            lock(stallSync)
+            {
+                if((stState != "stalled" && stState != "released") || stPb14Us != 0) return;
+                stPb14Us = NowUs();
+                stFpgaBase = FpgaCommandCounts();
+                if(stState == "stalled" && stRel == "pb14")
+                {
+                    stReleaseDueUs = stPb14Us + stRelArg;
+                    NewStallRelTimer(stRelArg > 0 ? stRelArg : 1);
+                }
+            }
+        }
+
+        private ulong[] FpgaCommandCounts()
+        {
+            IPeripheral g;
+            if(!machine.TryGetByName("sysbus.gpioPortE", out g)) return null;
+            var m = g.GetType().GetMethod("CommandCount");
+            if(m == null) return null;
+            var c = new ulong[256];
+            try { for(int i = 0; i < 256; i++) c[i] = Convert.ToUInt64(m.Invoke(g, new object[] { i }), CultureInfo.InvariantCulture); }
+            catch(Exception) { return null; }
+            return c;
+        }
+
+        // an MCU reset: one arm, one stall
+        private void StallAtReset()
+        {
+            string ev = null;
+            lock(stallSync)
+            {
+                if(stState == "none" || stState == "missed" || stState == "fired") return;
+                StallTimersOff();
+                if(stState == "armed") { stState = "missed"; ev = "\"kind\": \"stall\", \"result\": \"missed\", \"by\": \"reset\""; }
+                else
+                {
+                    stResetUs = NowUs();
+                    if(stPb14Us != 0 && stFpgaEnd == null) stFpgaEnd = FpgaCommandCounts();
+                    stState = "fired";
+                    ev = "\"kind\": \"stall\", \"result\": \"fired\"";
+                }
+            }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        private static string Num(ulong v) { return v == 0 ? "null" : v.ToString(CultureInfo.InvariantCulture); }
+
+        private string StallRecord()
+        {
+            lock(stallSync)
+            {
+                var sb = new StringBuilder();
+                sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"state\": \"{0}\", \"mode\": \"{1}\", \"exception\": {2}, \"armed_at_us\": {3}",
+                                stState, stMode, stExc < 0 ? "null" : stExc.ToString(CultureInfo.InvariantCulture), Num(stArmedUs));
+                if(stTrig == "at") sb.AppendFormat(CultureInfo.InvariantCulture, ", \"at_us\": {0}", stAtUs);
+                else sb.AppendFormat(CultureInfo.InvariantCulture, ", \"on_hp\": {0}, \"delay_us\": {1}, \"hp_seen\": {2}", stHpN, stDelayUs, stHpSeen);
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"within_us\": {0}, \"release\": \"{1}\", \"release_arg_us\": {2}", stWithinUs, stRel,
+                                stRel == "none" ? "null" : stRelArg.ToString(CultureInfo.InvariantCulture));
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"sampling_from_us\": {0}, \"stall_t_us\": {1}, \"thread_pc\": {2}, \"stall_ipsr\": {3}",
+                                Num(stSampleFromUs), Num(stStallUs), stThreadPc == 0 ? "null" : "\"0x" + stThreadPc.ToString("X8", CultureInfo.InvariantCulture) + "\"",
+                                stStallUs == 0 ? "null" : stStallIpsr.ToString(CultureInfo.InvariantCulture));
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"last_hp_read_t_us\": {0}, \"release_due_us\": {1}, \"release_t_us\": {2}, \"pb14_low_t_us\": {3}, \"reset_t_us\": {4}",
+                                Num(stStallUs != 0 || stSampleFromUs != 0 ? stHpBeforeS : stLastHpUs), Num(stReleaseDueUs), Num(stReleaseUs), Num(stPb14Us), Num(stResetUs));
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"sample_us\": {0}, \"samples_during\": {1}, \"handler_samples_during\": {2}", StallSampleUs, stSamples, stHandlerSamples);
+                var end = stFpgaEnd ?? (stFpgaBase != null ? FpgaCommandCounts() : null);
+                if(stFpgaBase != null && end != null)
+                {
+                    var parts = new List<string>();
+                    for(int i = 0; i < 256; i++)
+                        if(end[i] > stFpgaBase[i]) parts.Add(string.Format(CultureInfo.InvariantCulture, "\"0x{0:X2}\": {1}", i, end[i] - stFpgaBase[i]));
+                    sb.AppendFormat(CultureInfo.InvariantCulture, ", \"fpga_cmds_after_pb14\": {{{0}}}, \"fpga_reads_after_pb14\": {1}",
+                                    string.Join(", ", parts), end[4] - stFpgaBase[4]);
+                }
+                else sb.Append(", \"fpga_cmds_after_pb14\": null, \"fpga_reads_after_pb14\": null");
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"stub\": \"0x{0:X8}\"}}", StallLoop);
+                return sb.ToString();
+            }
+        }
+
         private void WdtSnapshot()
         {
             var cpu = Core();
@@ -2003,6 +2273,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             System.Threading.Interlocked.Increment(ref resetCount);
             FaultAtReset();
+            StallAtReset();
             RcAtReset();
             PdfAtReset();
             string cause = "software";
@@ -3448,6 +3719,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "time": return "time " + NowUs();
                     case "insn": return "ok " + NowUs() + " " + Instructions();   // insn.count (diagnostics only)
                     case "fault": return FaultCommand(w);
+                    case "stall": return StallCommand(w);
                     case "ramcut": return RamCutCommand(w);
                     case "padacfail": return PaDacFailCommand(w);
                     case "roffail": return RfOffFailCommand(w);
