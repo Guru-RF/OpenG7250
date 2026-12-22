@@ -307,6 +307,13 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0149 (proposed 2026-12-22, not applied): the core clock for r1.0 (fw-m4's count of the DRDY
+  service on fw/v2-m4 8b798c0d: at 64 MHz 550 µs a ms at 192 ksps, 110 % of A3.10's 500; 96 and
+  48 fit; a floor on the radio): (a) 64 MHz, 96 ksps the highest rate without loss, with (a1) 192
+  offered with counted losses or (a2) not offered; (b) PLL1 from the HSI to 128 MHz, after
+  RM0468 and DS13311 are read and cited, with the supply current, the entry clock (F1-Q4) and
+  emu's clock model to check; (c) code levers at 64 MHz; this session's reading (a1); fw's
+  standing order (no clock code without ON8ST's word) named.
 - 0148 accepted by ON8ST on 2026-12-22 (proposal (c)).
 - 0148 (accepted 2026-12-22): DDC0 waiting keyed below the DUC margin (fw-m4's
   "keyed 48", through openg7250): today a wait below 0145's 5 ms margin is an unintended loss
