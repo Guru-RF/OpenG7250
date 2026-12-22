@@ -25,3 +25,14 @@ timer13: Timers.G7250Tim @ sysbus <0x40001C00, +0x400>
 timer14: Timers.G7250Tim @ sysbus <0x40002000, +0x400>
     timName: "TIM14"
     IRQ -> nvic@45
+// Basic timers TIM6 and TIM7 (2026-12-22, the coordinator's go for fw-m4's KH1 backstop on a 1 ms basic-timer
+// interrupt): the same model used as a basic timer (CR1 CEN, UDIS, URS, OPM, ARPE; DIER UIE; SR UIF; EGR UG; CNT; PSC;
+// ARR; 16 bit), the kernel clock from the RCC as for TIM2-5 (the clock model's APB1 timer list holds timer6 and
+// timer7), interrupt lines from RM0468's vector table: TIM6_DAC 54, TIM7 55 (TIM6 shares its line with the DAC; the
+// DAC raises none here).
+timer6: Timers.G7250Tim @ sysbus <0x40001000, +0x400>
+    timName: "TIM6"
+    IRQ -> nvic@54
+timer7: Timers.G7250Tim @ sysbus <0x40001400, +0x400>
+    timName: "TIM7"
+    IRQ -> nvic@55

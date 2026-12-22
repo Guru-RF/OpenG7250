@@ -24,6 +24,8 @@ void EXTI9_5_IRQHandler(void) WEAK;
 void TIM2_IRQHandler(void) WEAK;
 void TIM5_IRQHandler(void) WEAK;
 void TIM12_IRQHandler(void) WEAK;
+void TIM6_DAC_IRQHandler(void) WEAK;
+void TIM7_IRQHandler(void) WEAK;
 void SysTick_Handler(void) WEAK;
 
 /* runs as the first code of the image, before .data and .bss are set (registers and fixed RAM only) */
@@ -61,6 +63,8 @@ void (*const vectors[16 + 163])(void) = {
     [16 + 28] = TIM2_IRQHandler,
     [16 + 50] = TIM5_IRQHandler,
     [16 + 43] = TIM12_IRQHandler,
+    [16 + 54] = TIM6_DAC_IRQHandler,
+    [16 + 55] = TIM7_IRQHandler,
     [16 + 40] = EXTI15_10_IRQHandler,
     [16 + 9] = EXTI3_IRQHandler,
     [16 + 10] = EXTI4_IRQHandler,

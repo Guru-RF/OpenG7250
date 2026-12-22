@@ -36,7 +36,7 @@ parts with PLL2FRACEN, PLL3FRACEN; 0 while PLL2ON or PLL3ON is clear) give the A
 chooses it (00 pll2_p_ck, 01 pll3_r_ck, 10 per_ck from RCC_D1CCIPR CKPERSEL: hsi_ker_ck, csi_ker_ck, hse_ck), and
 adc_sclk (sys_ck, or sys_ck / 2 when HPRE is set); both go to the ADC model at every RCC write (docs/ADC-model.md).
 
-## Own general-purpose timers (TIM2–5, TIM12–14)
+## Own timers (TIM2–5, TIM12–14; basic TIM6, TIM7)
 
 `models/csharp/G7250Tim.cs` with `platforms/g7250_main_tim.repl` replaces
 Renode's `STM32_Timer` for these instances in product and stock runs. Renode's
@@ -68,8 +68,17 @@ period), parity against the counter with no flag pending, backward steps, merged
 flags, flags cleared unread, early entries, and every 128 overflows the writes
 and reads with a flag pending; lines TIMDIAG and TIMRING in renode.log.
 
-Other timers (TIM1, 6–8, 15–17)
-stay Renode's, with their frequency set by the clock model.
+The basic timers TIM6 and TIM7 (2026-12-22, the coordinator's go for fw-m4's
+KH1 backstop on a 1 ms basic-timer interrupt) use the same model as basic
+timers: CR1 (CEN, UDIS, URS, OPM, ARPE), DIER (UIE), SR (UIF), EGR (UG), CNT,
+PSC, ARR, 16 bit, the kernel clock from the clock model (APB1 timers);
+interrupt lines TIM6_DAC 54 and TIM7 55 (RM0468's vector table; Renode's
+stm32h7.repl wires its own timer6 and timer7 to the same lines, at a fixed
+250 MHz). `firmware-tests/bench/tim6_test.c` (`m1_smoke.sh` [6]) checks UG and
+UIF (rc_w0), one-pulse mode, 1 ms and 2 ms update interrupts against TIM2 over
+100 ms (100 and 50, within one), and TIM6 at priority 0x00 preempting a 5 ms
+EXTI15_10 handler at 0x80. Other timers (TIM1, 8, 15–17) stay Renode's, with
+their frequency set by the clock model.
 
 ## DWT cycle counter
 

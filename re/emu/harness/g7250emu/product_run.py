@@ -86,11 +86,11 @@ GENERIC = [
     # flash timing, lock and power-loss layer on Renode's flash controller (docs/FLASH-model.md)
     ("cs", P("models", "csharp", "G7250FlashTiming.cs")),
     ("str", 'flashtiming: Miscellaneous.G7250FlashTiming @ sysbus <0x5FFF0000, +0x10>'),
-    # own general-purpose timers TIM2-5, TIM12-14 (docs/CLOCKS-model.md)
+    # own timers TIM2-5, TIM12-14 and (2026-12-22) the basic TIM6 and TIM7 (docs/CLOCKS-model.md)
     ("cs", P("models", "csharp", "G7250Tim.cs")),
     ("cmd", "sysbus Unregister sysbus.timer2; sysbus Unregister sysbus.timer3; sysbus Unregister sysbus.timer4; "
             "sysbus Unregister sysbus.timer5; sysbus Unregister sysbus.timer12; sysbus Unregister sysbus.timer13; "
-            "sysbus Unregister sysbus.timer14"),
+            "sysbus Unregister sysbus.timer14; sysbus Unregister sysbus.timer6; sysbus Unregister sysbus.timer7"),
     ("repl", P("platforms", "g7250_main_tim.repl")),
     # own DWT: CYCCNT at the core clock (Renode's runs at a fixed 250 MHz)
     ("cs", P("models", "csharp", "G7250Dwt.cs")),

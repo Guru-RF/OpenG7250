@@ -102,11 +102,11 @@ def build_resc(image_path, log_path, fpga=False):
         'i @%s' % CS_PWR,
         'sysbus Unregister sysbus.pwr',
         'machine LoadPlatformDescriptionFromString "pwr: Miscellaneous.G7250Pwr @ sysbus <0x58024800, +0x400>"',
-        # own general-purpose timers TIM2-5, TIM12-14 (docs/CLOCKS-model.md)
+        # own timers TIM2-5, TIM12-14 and (2026-12-22) the basic TIM6 and TIM7 (docs/CLOCKS-model.md)
         'i @%s' % CS_TIM,
         'sysbus Unregister sysbus.timer2', 'sysbus Unregister sysbus.timer3', 'sysbus Unregister sysbus.timer4',
         'sysbus Unregister sysbus.timer5', 'sysbus Unregister sysbus.timer12', 'sysbus Unregister sysbus.timer13',
-        'sysbus Unregister sysbus.timer14',
+        'sysbus Unregister sysbus.timer14', 'sysbus Unregister sysbus.timer6', 'sysbus Unregister sysbus.timer7',
         'machine LoadPlatformDescription @%s' % REPL_TIM,
         # clock tree from the RCC (docs/CLOCKS-model.md): timer kernel clocks, SysTick, CPU rate
         'i @%s' % CS_CLOCKS,
