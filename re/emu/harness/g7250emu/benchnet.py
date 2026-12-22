@@ -206,6 +206,37 @@ def measurement_build(image_dir):
         return False
 
 
+# emulator.image (2026-12-22, tb's notes for the eec20e76 count, the coordinator's go): the fw image as text.
+# G7250_EMULATOR_IMAGE as the run gives it (the count sets "fw/v2-m1 <8-char id>"); unset: BUILD.txt's revision (8
+# characters) and its build lines ("emu_keys_build", "emu_ddc0_build", joined by "+"; none of them: "repro");
+# neither: not stated. Text only: printable ASCII, at most 80 characters, else the run stops.
+IMAGE_TEXT_RE = re.compile(r"^[\x20-\x7e]{1,80}$")
+
+
+def image_text(image_dir):
+    v = os.environ.get("G7250_EMULATOR_IMAGE")
+    if v is not None:
+        if not IMAGE_TEXT_RE.match(v):
+            raise ValueError("G7250_EMULATOR_IMAGE must be printable text of 1 to 80 characters, not %r" % v)
+        return v
+    p = os.path.join(image_dir or "", "BUILD.txt")
+    rev, builds = None, []
+    try:
+        with open(p) as f:
+            for l in f:
+                l = l.rstrip("\r\n")
+                if l.startswith("revision:"):
+                    rev = l[len("revision:"):].strip()[:8]
+                m = re.match(r"^([a-z0-9_]+)_build: true$", l)
+                if m:
+                    builds.append(m.group(1) + "_build")
+    except OSError:
+        return None
+    if not rev:
+        return None
+    return "%s %s" % (rev, "+".join(builds) or "repro")
+
+
 # "none" (2026-12-14, the coordinator after the 5a33f2a7 count stalled): a build with no P-RF-3 mode, given as
 # emulator.build_prf3 "none" (explicit, unlike a folder with no line)
 BUILD_PRF3_RE = re.compile(r"^(mode[0-9]+|none)$")
@@ -570,6 +601,9 @@ class Bridge:
         # 1: not stated, the top-level 1.0 stands
         if getattr(self, "measurement_build", False):
             ep.setdefault("emulator", {})["measurement_build"] = True
+        it = getattr(self, "image_text", None)
+        if it:
+            ep.setdefault("emulator", {})["image"] = it
         ts = env_time_scale()
         if ts > 1.0:
             ep.setdefault("emulator", {})["time_scale"] = ts

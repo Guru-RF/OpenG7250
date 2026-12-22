@@ -225,6 +225,7 @@ class Boot:
         self.bridge.measurement_build = benchnet.measurement_build(self.fixtures.image_dir)
         # emulator.build_prf3 (2026-12-13): the BUILD.txt line "build_prf3: <mode>" when the folder has one
         self.bridge.build_prf3 = benchnet.build_prf3(self.fixtures.image_dir)
+        self.bridge.image_text = benchnet.image_text(self.fixtures.image_dir)
         self.fixtures.flash_preloaded = bool(self.flash_preload)      # flash.dump is refused then
         # the cpu.fault stub memory (0x0FFF0000) only for a test that needs cpu.fault (2026-12-01); without it cpu.fault
         # is not in the endpoint's fixtures and an arming call answers ok false

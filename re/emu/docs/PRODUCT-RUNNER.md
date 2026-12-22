@@ -380,6 +380,11 @@ or `power.cut` starts a new emulator):
   (P-PWR-2), a fact of the build the emulator cannot see, so stated only as the run is told: `G7250_BUILD_PWR2=1`
   or `0`; unset, not stated, and the bench skips 0094's parts by name. Another value refuses the endpoint.
   run-info.json records it as `build_pwr2`.
+- The endpoint's `emulator.image` (2026-12-22, tb's notes for the eec20e76 count, the coordinator's go): the fw image
+  as text. `G7250_EMULATOR_IMAGE` as the run gives it (a count sets "fw/v2-m1 <8-char id>", e.g. "fw/v2-m1 eec20e76");
+  unset, BUILD.txt's revision (8 characters) and its build lines, e.g. "eec20e76 emu_keys_build+emu_ddc0_build", or
+  "eec20e76 repro" with none; no BUILD.txt with a revision: not stated. Printable ASCII of 1 to 80 characters, else the
+  run stops. tb notes it beside T-B6-09's and T-B10-55 to -57's loss share.
 - The endpoint's `emulator.build_prf3` (2026-12-13, tb d18fde5b for T-A1-36, -41, -49 and -51): the build's P-RF-3
   mode, e.g. "mode1". Read from the image folder's BUILD.txt line `build_prf3: <mode>` when it has one, else as the
   run is told: `G7250_BUILD_PRF3=mode<n>` (the emu-keys and count runs set mode1: fw-m3 says every current build is
