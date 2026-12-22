@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
+from contextlib import nullcontext
 
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
@@ -1089,13 +1090,53 @@ def keyed_lead(ctx, depth: list[int], rate: int) -> None:
               f"{len(depth)} packets, {min(depth)} to {max(depth)} samples")
 
 
+LOSS_FREE_MAX = 96  # 0149 (a1): at the 64 MHz core clock 48 and 96 ksps run without loss; 192 loses, marked and counted
+LOSS_SHARE = 0.18  # 0149: DL1 sheds about 9 to 18 % of the DRDYs at 192 ksps on the emulator build (params
+# b6_09_loss_share; "more on the radio once the bus waits are known": the radio's share is spec's to give)
+MARK_BEFORE_S, MARK_AFTER_S = 0.06, 0.11  # a skip's byte 30 bit 0 in a status packet this near it (one each 50 ms)
+
+
+def stats_of(ctx) -> dict | None:
+    from .t_0142 import stats_now
+    return stats_now(ctx)
+
+
+def marked_loss(ddc: list[tuple[float, int]], status: list[tuple[float, int]], s0, s1, want: float,
+                share: float) -> list[tuple[str, bool, str]]:
+    """T-B6-09 at 192 ksps (0149 (a1); B11.7; Table M-6): judged by the marks, not "without loss". ddc: (t, sequence
+    number) of each DDC0 packet received; status: (t, byte 30) of each status packet; s0, s1: GET_STATS before and
+    after. Every skip with byte 30 bit 0 in a status packet near it; skips counted in rx_lost (by at least the packets
+    skipped) and in rx_late (risen); no counter rise without a skip; the loss within `share` of the packets."""
+    from .t_0142 import delta
+    skips = [(t, ((b - a) & 0xFFFFFFFF) - 1) for (_, a), (t, b) in zip(ddc, ddc[1:]) if (b - a) & 0xFFFFFFFF != 1]
+    lost = sum(n for _, n in skips)
+    marked = [t for t, b in status if b & 1]
+    bare = [round(t, 3) for t, _ in skips if not any(t - MARK_BEFORE_S <= m <= t + MARK_AFTER_S for m in marked)]
+    dl, dt = delta(s0, s1, "rx_lost"), delta(s0, s1, "rx_late")
+    out = [("every sequence skip with byte 30 bit 0 in a status packet near it (B11.7)", not bare,
+            f"{len(skips)} skips ({lost} packets), {len(bare)} without the bit, first at {bare[:3]} s")]
+    if skips:
+        out.append(("the skips counted: rx_lost by at least the packets skipped, rx_late risen (Table M-6)",
+                    dl is not None and dt is not None and dl >= lost and dt > 0,
+                    f"rx_lost +{dl}, rx_late +{dt}, {lost} packets skipped"))
+    else:
+        out.append(("no counter rise without a skip (rx_lost and rx_late unchanged)", dl == 0 and dt == 0,
+                    f"rx_lost +{dl}, rx_late +{dt}, no skip"))
+    n = len(ddc) + lost
+    out.append((f"the loss within {share:.0%} of the packets (0149: the share A3.10's budget leaves at 64 MHz)",
+                n > 0 and lost / n <= share and len(ddc) >= 0.9 * want * (1 - share),
+                f"{lost} of {n} lost ({lost / n if n else 0:.1%}), {len(ddc)} received, about {want:.0f} due"))
+    return out
+
+
 @test("T-B6-09")
 def t_b6_09(ctx: Ctx):
     """Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX
     IQ. Loss: a gap in the DDC0 sequence numbers; duration params b6_09_s (default 2 s). Spec 173e47f4 (0142): with no
     DUC I&Q stream, and unkeyed beside the owner's DUC stream (192 ksps; duc.feed, net.inject or the host), each rate
     without loss; keyed beside it only the rates up to record ddc0_keyed_max, a higher rate taking the planned pause of
-    B10.7 item 1 (judged in T-B10-55), reported as a part. 0148 (spec 06f58d88): the keyed case with the host's I&Q
+    B10.7 item 1 (judged in T-B10-55), reported as a part. 0149 (a1; spec f9bcd19c): 48 and 96 ksps without loss; 192 (and
+    384) judged by the marks (marked_loss). 0148 (spec 06f58d88): the keyed case with the host's I&Q
     at least 5 ms ahead: the feed runs LEAD_FEED_S before the key, and the lead is judged from the DUC depth
     (keyed_lead)."""
     from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
@@ -1104,26 +1145,29 @@ def t_b6_09(ctx: Ctx):
         rates = offered_rates(ctx, h)
         kmax = need_record(ctx, h).get(0xCF, 0) or 0
     ctx.check("rates offered (record 0x10)", bool(rates), f"{rates}")
-    for rate in rates:
-        with Host(ctx.net) as h:
-            ddc_session(ctx, h, rate)
-            alive(h, 0.2, PORT_DDC0)
-            got = [d for _, d, _ in alive(h, secs, PORT_DDC0)]
-            want = rate * 1000 / 238 * secs
-            ctx.check(f"{rate} ksps, no TX IQ: {secs:g} s without loss (no sequence gap; about {want:.0f} packets)",
-                      not seq_gaps(got) and len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
-            h.stop()
+    share = float(ctx.params.get("b6_09_loss_share", LOSS_SHARE))
     from .t_m3_caps import iq_feed
-    for rate in rates:  # unkeyed beside the owner's DUC I&Q stream (spec 173e47f4; 0142 item 2: DDC0 has the bus first)
-        with Host(ctx.net) as h:
-            ddc_session(ctx, h, rate)
-            with iq_feed(ctx, h, 0.05):
-                alive(h, 0.2, PORT_DDC0)
-                got = [d for _, d, _ in alive(h, secs, PORT_DDC0)]
+    for beside in (False, True):  # with no DUC I&Q stream; unkeyed beside the owner's (spec 173e47f4; 0142 item 2)
+        where = "unkeyed beside the owner's DUC stream" if beside else "no TX IQ"
+        for rate in rates:
+            with Host(ctx.net) as h:
+                ddc_session(ctx, h, rate)
+                with (iq_feed(ctx, h, 0.05) if beside else nullcontext()):
+                    alive(h, 0.2, PORT_DDC0)
+                    s0 = stats_of(ctx) if rate > LOSS_FREE_MAX else None
+                    pk = alive(h, secs)
+                    s1 = stats_of(ctx) if rate > LOSS_FREE_MAX else None
+                h.stop()
+            got = [d for p_, d, _ in pk if p_ == PORT_DDC0]
             want = rate * 1000 / 238 * secs
-            ctx.check(f"{rate} ksps, unkeyed beside the owner's DUC stream: {secs:g} s without loss",
-                      not seq_gaps(got) and len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
-            h.stop()
+            if rate <= LOSS_FREE_MAX:  # 0149 (a1): 48 and 96 ksps without loss
+                ctx.check(f"{rate} ksps, {where}: {secs:g} s without loss (no sequence gap; about {want:.0f} packets)",
+                          not seq_gaps(got) and len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
+            else:  # 0149 (a1): 192 (and 384) offered with every loss marked and counted
+                ddc = [(t, int.from_bytes(d[:4], "big")) for p_, d, t in pk if p_ == PORT_DDC0]
+                st = [(t, d[30]) for p_, d, t in pk if p_ == PORT_DDC and len(d) > 30]
+                for name, ok, detail in marked_loss(ddc, st, s0, s1, want, share):
+                    ctx.check(f"{rate} ksps, {where}: {name}", ok, detail)
     from .t_b10_more import armed_owner
     paused = [r for r in rates if r > kmax]
     if paused:

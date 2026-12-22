@@ -109,5 +109,59 @@ class KeyedLead0148(unittest.TestCase):
         self.assertNotIn("ddc_specific(rate, True)", src[k:])
 
 
+class MarkedLoss0149(unittest.TestCase):
+    """T-B6-09 under 0149 (a1; spec f9bcd19c): 192 ksps judged by the marks; 48 and 96 without loss."""
+
+    def run_(self, skips=((1.0, 3),), marks=(1.05,), dl=3, dt=2, n=1600, want=1613, share=0.18):
+        from testbench.t_radio_bodies import marked_loss
+        ddc, seq, t = [], 1, 0.0
+        gaps = dict(skips)
+        for k in range(n):
+            t = round(t + 0.00124, 5)
+            for at in [a for a in gaps if t >= a]:
+                seq += gaps.pop(at)
+            ddc.append((t, seq))
+            seq += 1
+        status = [(round(0.05 * k, 3), 0) for k in range(40)] + [(m, 1) for m in marks]
+        s0 = {"rx_lost": 10, "rx_late": 4}
+        s1 = None if dl is None else {"rx_lost": 10 + dl, "rx_late": 4 + dt}
+        return {name.split(" (")[0]: (ok, d) for name, ok, d in marked_loss(ddc, sorted(status), s0, s1, want, share)}
+
+    def test_marked_and_counted_passes(self):
+        r = self.run_()
+        self.assertTrue(all(ok for ok, _ in r.values()), r)
+
+    def test_a_skip_without_the_bit_fails(self):
+        r = self.run_(marks=(1.5,))
+        self.assertFalse(r["every sequence skip with byte 30 bit 0 in a status packet near it"][0])
+
+    def test_a_counter_that_does_not_rise_fails(self):
+        self.assertFalse(self.run_(dl=2)["the skips counted: rx_lost by at least the packets skipped, rx_late risen"][0])
+        self.assertFalse(self.run_(dt=0)["the skips counted: rx_lost by at least the packets skipped, rx_late risen"][0])
+        self.assertFalse(self.run_(dl=None)["the skips counted: rx_lost by at least the packets skipped, rx_late risen"][0],
+                         "GET_STATS not read: not shown")
+
+    def test_no_skip_no_counter_rise(self):
+        r = self.run_(skips=(), marks=(), dl=0, dt=0)
+        self.assertTrue(all(ok for ok, _ in r.values()), r)
+        r = self.run_(skips=(), marks=(), dl=1, dt=0)
+        self.assertFalse(r["no counter rise without a skip"][0])
+
+    def test_the_share(self):
+        r = self.run_(skips=((1.0, 400),), dl=400, dt=5, n=1213, want=1613)
+        k = next(k for k in r if k.startswith("the loss within"))
+        self.assertFalse(r[k][0], r[k])
+        r2 = self.run_(skips=((1.0, 400),), dl=400, dt=5, n=1213, share=0.30)
+        self.assertTrue(r2[next(k for k in r2 if k.startswith("the loss within"))][0])
+
+    def test_rates_split_at_96(self):
+        from testbench import t_radio_bodies as R
+        self.assertEqual((R.LOSS_FREE_MAX, R.LOSS_SHARE), (96, 0.18))
+        import inspect
+        src = inspect.getsource(R.t_b6_09)
+        self.assertIn("if rate <= LOSS_FREE_MAX:", src)
+        self.assertIn("marked_loss(ddc, st, s0, s1, want, share)", src)
+
+
 if __name__ == "__main__":
     unittest.main()
