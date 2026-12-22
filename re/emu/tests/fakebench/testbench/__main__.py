@@ -87,6 +87,31 @@ def echo(ep, host, dest, payload, wait=20.0):
     return None, None
 
 
+def echo_exact(ep, host, dest, payload, wait=20.0):
+    """echo, but replies with another payload are set aside: after a held thread (cpu.stall) the image answers the
+    echoes queued while it was held first (2026-12-22, T-EMU-90). Returns (reply or None, the set-aside replies)."""
+    h = ep["hosts"][host]
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind((h["bind"], h["ports"][0] + 7))
+    s.settimeout(1.0)
+    t0, old = time.time(), []
+    try:
+        while time.time() - t0 < wait:
+            s.sendto(payload, addr(dest))
+            t1 = time.time()
+            while time.time() - t1 < 1.0:
+                try:
+                    d, _ = s.recvfrom(2048)
+                except socket.timeout:
+                    break
+                if d == payload:
+                    return d, old
+                old.append(d)
+        return None, old
+    finally:
+        s.close()
+
+
 def check(name, ok, detail=""):
     return {"name": name, "ok": bool(ok), "detail": detail}
 
@@ -4132,7 +4157,7 @@ def run_test(tid, ep):
         v1b = rec()
         rel = ctl.op("cpu.stall", release=True)
         v2 = until("released")
-        d2, _ = echo(ep, 0, c, b"stall-after", wait=30.0)
+        d2, o2 = echo_exact(ep, 0, c, b"stall-after", wait=30.0)
         y1 = words(cmd(b"Fy"))
         n3 = ((y1[0] & 0xFFFF) - (y0[0] & 0xFFFF)) if y0 and y1 else None
         out += [check("power.cycle first", pc0.get("ok"), str(pc0)[:200]),
@@ -4146,7 +4171,7 @@ def run_test(tid, ep):
                 check("1 ms samples while stalled", (v1b.get("samples_during") or 0) >= 1, json.dumps(v1b)[:300]),
                 check("{release: true}: released, release_t_us after stall_t_us", rel.get("ok") and v2.get("state") == "released"
                       and (v2.get("release_t_us") or 0) > (v2.get("stall_t_us") or 0), "%s %s" % (rel, json.dumps(v2)[:300])),
-                check("echo after the release", d2 == b"stall-after", repr(d2))]
+                check("echo after the release (earlier queued replies set aside)", d2 == b"stall-after", "%r, set aside %r" % (d2, o2[:4]))]
         # a handler held: TIM2's interrupt (exception 44), pended by FH, whose handler would spin 200 ms
         a2 = ctl.op("cpu.stall", in_us=1000, mode="handler", exception=44, within_us=5000000)
         cmd(b"FH\xc8", reply=False)              # n = 200 ms (one byte)
@@ -4154,11 +4179,11 @@ def run_test(tid, ep):
         d3, _ = echo(ep, 0, c, b"stall-handler", wait=3.0)
         ctl.op("cpu.stall", release=True)
         v4 = until("released")
-        d4, _ = echo(ep, 0, c, b"stall-handler-after", wait=30.0)
+        d4, o4 = echo_exact(ep, 0, c, b"stall-handler-after", wait=30.0)
         out += [check("mode handler, exception 44: stalled with stall_ipsr 44", a2.get("ok") and v3.get("state") == "stalled"
                       and v3.get("stall_ipsr") == 44, "%s %s" % (a2, json.dumps(v3)[:300])),
                 check("no echo while TIM2's handler is held", d3 is None, repr(d3)),
-                check("released, then the echo again", v4.get("state") == "released" and d4 == b"stall-handler-after", "%s %r" % (v4.get("state"), d4))]
+                check("released, then the echo again", v4.get("state") == "released" and d4 == b"stall-handler-after", "%s %r, set aside %r" % (v4.get("state"), d4, o4[:4]))]
         # one arm, one stall: a reset ends it (fired); a new arm in the same boot, released by for_us
         ctl.op("cpu.stall", in_us=10000)
         v5 = until("stalled")
@@ -4168,13 +4193,13 @@ def run_test(tid, ep):
         a7 = ctl.op("cpu.stall", in_us=10000, for_us=50000)
         v7 = until("released")
         dt = (v7.get("release_t_us") or 0) - (v7.get("stall_t_us") or 0)
-        d7, _ = echo(ep, 0, c, b"stall-for-after", wait=30.0)
+        d7, o7 = echo_exact(ep, 0, c, b"stall-for-after", wait=30.0)
         out += [check("stalled, then reset.wdt: state fired, reset_t_us set", v5.get("state") == "stalled" and w.get("ok")
                       and v6.get("state") == "fired" and v6.get("reset_t_us"), json.dumps(v6)[:300]),
                 check("echo after the reset", d5 == b"stall-reset", repr(d5)),
                 check("a new arm in the same boot, for_us 50000: released 50 to 52 ms after the stall", a7.get("ok")
                       and v7.get("state") == "released" and 50000 <= dt <= 52000, "dt %s %s" % (dt, json.dumps(v7)[:300])),
-                check("echo after the for_us release", d7 == b"stall-for-after", repr(d7))]
+                check("echo after the for_us release", d7 == b"stall-for-after", "%r, set aside %r" % (d7, o7[:4]))]
         bad = [ctl.op("cpu.stall", in_us=1000, at_us=1000), ctl.op("cpu.stall", in_us=1000, mode="handler"),
                ctl.op("cpu.stall", in_us=1000, exception=44), ctl.op("cpu.stall", in_us=1000, delay_us=5),
                ctl.op("cpu.stall", on_hp=1, delay_us=10000), ctl.op("cpu.stall", in_us=1000, release_on="pb14_low", for_us=5),
