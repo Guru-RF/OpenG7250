@@ -696,6 +696,11 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
     exit 1
   fi
   (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin g7250-app-b-measurement.elf g7250-app-b-measurement.bin > SHA256SUMS)
+  # The emulator's runner loads a merged boot-plus-slot-A ELF, as in the emulator folders
+  # (openg7250, 23 Dec): merged-measurement.elf, made after SHA256SUMS, which stays as it was, and
+  # listed with every file in EMU-SHA256SUMS, in the emulator folders' order.
+  $tool merge "$mout/merged-measurement.elf" "$mout/g7250-boot.elf" "$ma"
+  (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf merged-measurement.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin g7250-app-b-measurement.elf g7250-app-b-measurement.bin > EMU-SHA256SUMS)
 fi
 
 echo "== flash and RAM per image against the budget"

@@ -3317,6 +3317,21 @@ fn every_interrupt_the_vendored_hal_can_enable_is_covered_or_never_reached() {
     assert_eq!(own, 2, "TIM6 and TIM7, each after its set_priority (pinned with the backstop and the keyer)");
 }
 
+/// The measurement folder carries the emulator's merged boot-plus-slot-A ELF (openg7250, 23 Dec; the
+/// runner loads merged-<variant>.elf): made from the folder's own boot stage and app-a ELF with the
+/// image tool, after SHA256SUMS, which stays as it was (the same seven files), and listed with every
+/// file in EMU-SHA256SUMS, in the emulator folders' order.
+#[test]
+fn the_measurement_folder_has_the_emulators_merged_elf_and_its_sums_beside_sha256sums() {
+    let build = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
+    let sums = build.find("  (cd \"$mout\" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin g7250-app-b-measurement.elf g7250-app-b-measurement.bin > SHA256SUMS)\n").expect("SHA256SUMS as it was");
+    let merge = build.find("  $tool merge \"$mout/merged-measurement.elf\" \"$mout/g7250-boot.elf\" \"$ma\"\n").expect("the merged ELF from the folder's own boot stage and app-a ELF");
+    let emu = build.find("  (cd \"$mout\" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf merged-measurement.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin g7250-app-b-measurement.elf g7250-app-b-measurement.bin > EMU-SHA256SUMS)\n").expect("EMU-SHA256SUMS");
+    assert!(sums < merge && merge < emu, "SHA256SUMS first and unchanged, then the merge, then EMU-SHA256SUMS");
+    assert_eq!(build.lines().map(shell_code).filter(|l| l.contains("merged-measurement.elf")).count(), 2, "made once and listed once, never in SHA256SUMS");
+    assert!(build.contains("  ma=\"$mout/g7250-app-a-measurement.elf\"\n"), "$ma is the folder's app-a ELF");
+}
+
 /// The board half of Table M-6 `rx_lost` (decision 0130; B11.7; gate 252 N1 on 0149): the blocks a
 /// DRDY service did not keep reach the ring as lost samples, which Ddc0::pass turns into the
 /// sequence skip, byte 30 bit 0 and rx_lost (ddc.rs samples_lost, host-tested). Blocks DL1 shed
