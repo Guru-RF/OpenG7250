@@ -128,5 +128,48 @@ class AfterPrime(unittest.TestCase):
         self.assertFalse(C.after_prime({"key": key, "hp": hp, "cw": None}, T_SCHED)[1])
 
 
+class HpKw(unittest.TestCase):
+    """Host.write's keepalive repeats hp_kw: the CW host's must be the session's state (DUC0, DDC0, drive), not a
+    default packet (DUC0 14.2 MHz, drive 0), which in T-B10-51 (2) moved DUC0 while keyed (unkey reason 6; the
+    model's run of 22 Dec)."""
+
+    def test_packets_and_hp_kw(self):
+        cw = C.Cw(None, FakeH())
+        p = cw.hp(C.CWX | C.DOT)
+        self.assertEqual(p, C.high_priority(run=True, ddc0_hz=7.1e6, duc0_hz=C.F_TX, drive=C.CW_DRIVE, cwx=C.CWX | C.DOT))
+        self.assertEqual(cw.h.hp_kw, {"ddc0_hz": 7.1e6, "duc0_hz": C.F_TX, "drive": C.CW_DRIVE})
+        cw.ddc0_hz = C.F_TX
+        cw.hp(duc0_hz=7.1e6)
+        self.assertEqual(cw.h.hp_kw, {"ddc0_hz": C.F_TX, "duc0_hz": 7.1e6, "drive": C.CW_DRIVE})
+
+    def test_after_an_injected_train_hp_kw_is_its_last_state(self):
+        calls = []
+
+        def fix(op, **a):
+            calls.append(op)
+            if op == "net.inject":
+                return {"t_us": [BASE + x for x in a["at_us"]]}
+            if op == "key.log":
+                return {"key": [], "hp": [], "count_key": 0, "count_hp": 0, "t_us": 5, "dropped": 0}
+            return {}
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["key.log", "net.inject", "time.wait"]})
+        ctx.fixture = fix
+        cw = C.Cw(ctx, FakeH())
+        cw.speed, cw.weight, cw.ddc0_hz = 20, 50, C.F_TX
+        seen = []
+        cw.play([(0, C.DOT), (5, 0)], 300, after_train=lambda: seen.append(dict(cw.h.hp_kw)), duc0_hz=7.1e6)
+        self.assertEqual(seen, [{"ddc0_hz": C.F_TX, "duc0_hz": 7.1e6, "drive": C.CW_DRIVE}])
+
+    def test_idle_sends_the_session_state(self):
+        cw = C.Cw(None, FakeH())
+        cw.ddc0_hz = C.F_TX
+        from unittest import mock
+        with mock.patch.object(C.time, "sleep", lambda s: None), mock.patch.object(C, "Elapsed") as E:
+            E.return_value.more.side_effect = [True, False]
+            E.return_value.left.return_value = 0.0
+            cw.idle(0.02)
+        self.assertEqual(cw.h.sent[-1][1], C.high_priority(run=True, ddc0_hz=C.F_TX, duc0_hz=C.F_TX, drive=C.CW_DRIVE))
+
+
 if __name__ == "__main__":
     unittest.main()

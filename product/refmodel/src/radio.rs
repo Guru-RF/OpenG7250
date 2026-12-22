@@ -1872,6 +1872,11 @@ impl Radio {
     }
 
     /// The request of a pending key still asserted (A3.9a item 3: "if the request is still asserted").
+    /// The owner's CWX request as last received: bit [0] with a paddle bit, not ignored by B11.6a's 10 ms rule.
+    fn cwx_req_held(&self) -> bool {
+        self.session.as_ref().map_or(false, |s| s.s.hp.cwx_req && !s.s.hp.cwx_ignored)
+    }
+
     fn request_held(&self, source: u8) -> bool {
         match source {
             1 => self.session.as_ref().map_or(false, |s| s.s.hp.ptt),
@@ -1963,6 +1968,20 @@ impl Radio {
             }
             if !self.rf.settled(now) {
                 self.rf.pending = Some(p);
+                return;
+            }
+            // B10.5a item 4 (spec 6775dca2): a CWX request keys at the end of item 3's wait only if the paddle request
+            // is still asserted then; an iambic element whose paddle was released during the wait forms no element
+            // (its request is no longer asserted), not latched. Once key-on has started item 4's sequence, the
+            // element is sent whole (request_held: the keyer's element)
+            if p.source == SRC_CWX && !self.cwx_req_held() {
+                self.logf("key refused: the CWX request released during the wait (A3.9a item 3)");
+                self.rf.pending = None;
+                if self.cw_hold.take().is_some() {
+                    self.keyer.stop(now, &mut Vec::new());
+                }
+                let w = self.tx_state_word();
+                self.push(&[(reg::TX_STATE, w)], out);
                 return;
             }
             // the key (A3.1a): T/R relay and RX attenuator to TX; TX_STATE bit 0 and the TX time from here (A3.4d)

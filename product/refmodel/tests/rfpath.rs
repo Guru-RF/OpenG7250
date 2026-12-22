@@ -247,12 +247,55 @@ impl B {
     }
 }
 
+/// DDC0 moved to DUC0's band and the relays settled: the receive state is the TX state, so a key needs no RF-path
+/// change (no wait of A3.9a item 3; the switch to the TX state at the key is one, A3.1b).
+fn same_band(b: &mut B) {
+    b.ddc = b.duc;
+    b.hp();
+    b.at(50 * MS);
+}
+
+/// spec 6775dca2 (B10.5a item 4): with DDC0 in another band the key switches the band relays to the TX state (A3.9a
+/// item 3); an iambic dot released during that wait forms no element and no RF, and is not latched.
+#[test]
+fn an_iambic_dot_released_in_item_3_s_wait_forms_no_element() {
+    let mut b = B::cw_with(200, true);
+    b.paddle(true);
+    let edge = b.t;
+    assert!(b.r.keying() && !b.r.tx.keyed, "the key waits for the band relays");
+    b.at(5 * MS);
+    b.paddle(false);
+    b.at(300 * MS);
+    let ev = b.events();
+    assert!(!ev.iter().any(|e| e.1 == "rf" && e.2 == 1 && e.0 >= edge), "no RF: {ev:?}");
+    assert!(!ev.iter().any(|e| e.1 == "key" && e.2 == 1 && e.0 >= edge), "no key");
+    assert_eq!(b.r.read(reg::TX_STATE).unwrap() & 1, 0, "not keyed");
+    // the same with DUC0 moved to another band in the press packet itself (T-B10-51 (2))
+    same_band(&mut b);
+    b.duc = 7.1e6;
+    b.paddle(true);
+    let edge = b.t;
+    b.at(5 * MS);
+    b.paddle(false);
+    b.at(300 * MS);
+    assert!(!b.events().iter().any(|e| e.1 == "rf" && e.2 == 1 && e.0 >= edge), "no RF with the DUC0 change");
+    assert_eq!(b.r.read(reg::TX_STATE).unwrap() & 1, 0, "not keyed");
+    // a dot held past the wait keys
+    b.paddle(true);
+    let edge = b.t;
+    b.at(45 * MS);
+    b.paddle(false);
+    b.at(100 * MS);
+    assert!(b.events().iter().any(|e| e.1 == "rf" && e.2 == 1 && e.0 >= edge), "held past the wait: keyed");
+}
+
 #[test]
 fn first_cw_element_waits_for_rf_and_keeps_its_length_then_the_hang_delay() {
     let mut b = B::cw_with(200, true); // iambic: one dot of 1 unit (60 ms at 20 wpm)
+    same_band(&mut b); // no RF-path change at the key: a release in item 4's sequence (spec 6775dca2)
     b.paddle(true);
     let edge = b.t;
-    assert!(b.r.keying() && !b.r.tx.keyed);
+    assert!(b.r.tx.keyed && !b.r.hw.tx_levels, "keyed at the press (no relay to move), no RF before the T/R settle");
     b.at(10 * MS);
     b.paddle(false); // released inside the mark: one dot (mode A)
     b.at(100 * MS);
@@ -964,6 +1007,7 @@ fn hw_observe_tr_lines_follow_the_relay_not_rf_on() {
     // openg7250, 6 Dec 2026: the T/R lines of hw.observe follow the T/R relay (rf.log "tr"), so between CW elements
     // inside the hang delay they stay at TX while RF is off, and return to RX only with the relay, after RF gone
     let mut b = B::cw_with(200, true);
+    same_band(&mut b);
     assert!(!b.r.tr_lines_tx(), "unkeyed: RX");
     b.paddle(true);
     b.at(10 * MS);

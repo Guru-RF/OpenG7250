@@ -106,8 +106,10 @@ class FullMark(unittest.TestCase):
 class QueuedCw:
     """Cw for first_element: play returns the queued logs; duc and idle recorded."""
 
+    ddc0_hz = 7.1e6
+
     def __init__(self, logs):
-        self.logs, self.calls = list(logs), []
+        self.logs, self.calls, self.rx = list(logs), [], []
 
     def duc(self, opts, speed, weight=50):
         self.calls.append(("duc", opts))
@@ -115,9 +117,12 @@ class QueuedCw:
     def idle(self, s):
         self.calls.append(("idle", s))
 
-    def play(self, sched, end_ms, after_train=None):
-        self.calls.append(("play", tuple(sched)))
-        return self.logs.pop(0)
+    def play(self, sched, end_ms, after_train=None, duc0_hz=None):
+        self.calls.append(("play", tuple(sched), duc0_hz))
+        self.rx.append(self.ddc0_hz)
+        log = self.logs.pop(0)
+        log.after = after_train() if after_train else None
+        return log
 
 
 def cw_log(press_us=0, release_us=10_000, marks=()):
@@ -133,18 +138,24 @@ class FirstElement(unittest.TestCase):
     """spec 6775dca2 (B10.5a item 4): (1) an iambic dot released inside the key sequence sent whole; (3) iambic clear,
     a press released before RF enabled, no RF."""
 
-    def go(self, one, three):
+    def go(self, one, three, two=None, ts=0):
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
-        cw = QueuedCw([one, three])
-        E.first_element(ctx, cw)
+        cw = QueuedCw([one, two or cw_log(release_us=5_000), three])
+        cw.h = mock.Mock()
+        with mock.patch.object(E, "read", lambda h, reg: ts):
+            E.first_element(ctx, cw)
         return {c["name"].split(":")[0]: c for c in ctx.checks}, cw
 
     def test_whole_dot_and_no_rf_pass(self):
         r, cw = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log())
         self.assertTrue(all(c["ok"] for c in r.values()), r)
         self.assertEqual([c for c in cw.calls if c[0] == "duc"], [("duc", C.IAMBIC), ("duc", 0), ("duc", C.IAMBIC)])
-        self.assertEqual([c[1] for c in cw.calls if c[0] == "play"], [((0, C.DOT), (10, 0))] * 2)
-        self.assertEqual(cw.calls[0][0], "duc")
+        plays = [c[1:] for c in cw.calls if c[0] == "play"]
+        self.assertEqual(plays, [(((0, C.DOT), (10, 0)), None), (((0, C.DOT), (5, 0)), 7.1e6),
+                                 (((0, C.DOT), (10, 0)), None)])
+        self.assertEqual(cw.calls[0], ("idle", 0.1), "the relays settle to DDC0 at F_TX first")
+        self.assertEqual(cw.rx, [E.F_TX] * 3, "DDC0 in DUC0's band in every case")
+        self.assertEqual(cw.ddc0_hz, 7.1e6, "DDC0 back after")
 
     def test_a_short_mark_fails(self):
         r, _ = self.go(cw_log(marks=[(21_000, 31_000)]), cw_log())
@@ -161,6 +172,33 @@ class FirstElement(unittest.TestCase):
         r, _ = self.go(cw_log(release_us=30_000, marks=[(21_000, 81_000)]), cw_log())
         k = next(c for n, c in r.items() if "as planned" in c["name"])
         self.assertFalse(k["ok"])
+
+    def test_item_3_no_element_and_not_keyed_pass(self):
+        r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log())
+        two = [c for n, c in r.items() if n.startswith("(2)")]
+        self.assertEqual(len(two), 2)
+        self.assertTrue(all(c["ok"] for c in two), two)
+        info = next(c for c in r.values() if "(2) the relay switch" in c["name"])
+        self.assertIn("released at 5.0 ms", info["detail"])
+
+    def test_item_3_an_element_or_keyed_fails(self):
+        r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log(), two=cw_log(release_us=5_000, marks=[(40_000, 100_000)]))
+        self.assertFalse(next(c for n, c in r.items() if n.startswith("(2) iambic"))["ok"])
+        r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log(), ts=0x201)
+        k = next(c for n, c in r.items() if n.startswith("(2) not transmitting"))
+        self.assertFalse(k["ok"])
+        self.assertEqual(k["detail"], "TX_STATE 0x00000201: bit 0 1")
+        r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log(), ts=None)
+        self.assertFalse(next(c for n, c in r.items() if n.startswith("(2) not transmitting"))["ok"])
+
+    def test_the_change_rides_the_press_packet(self):
+        tr = C.hp_train([(0, C.DOT), (5, 0)], 300, duc0_hz=E.F_OTHER)
+        want = C.high_priority(run=True, duc0_hz=7.1e6, drive=C.CW_DRIVE, cwx=C.CWX | C.DOT)
+        self.assertEqual(tr[0], (0, want), "the first packet is the press with DUC0 at 7.1 MHz")
+        self.assertTrue(all(p == C.high_priority(run=True, duc0_hz=7.1e6, drive=C.CW_DRIVE,
+                                                 cwx=p[5] and (C.CWX | C.DOT) or 0) for _, p in tr))
+        self.assertEqual(C.hp_train([(0, C.DOT)], 0)[0][1],
+                         C.high_priority(run=True, duc0_hz=C.F_TX, drive=C.CW_DRIVE, cwx=C.CWX | C.DOT))
 
     def test_straight_key_rf_fails(self):
         r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log(marks=[(21_000, 22_000)]))

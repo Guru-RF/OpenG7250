@@ -80,16 +80,19 @@ def injects(ctx) -> bool:
     return "net.inject" in ctx.endpoint.get("fixtures", [])
 
 
-def hp_train(sched: list[tuple[int, int]], end_ms: int, every_ms: int = KEEPALIVE_MS) -> list[tuple[int, bytes]]:
+def hp_train(sched: list[tuple[int, int]], end_ms: int, every_ms: int = KEEPALIVE_MS,
+             duc0_hz: float = F_TX, ddc0_hz: float = 7.1e6) -> list[tuple[int, bytes]]:
     """The High Priority packets play() sends for sched [(t_ms, DOT|DASH|0)] until end_ms: one at each change and a
-    keepalive every every_ms between them, as (offset us, packet)."""
+    keepalive every every_ms between them, as (offset us, packet); each with DUC0 at duc0_hz (T-B10-51 (2): another
+    RF-path state from the press on)."""
     times = sorted({t for t, _ in sched} | set(range(0, end_ms + 1, every_ms)))
     out, bits, i = [], 0, 0
     for t in times:
         while i < len(sched) and sched[i][0] <= t:
             bits = sched[i][1]
             i += 1
-        out.append((t * 1000, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=(CWX | bits) if bits else 0)))
+        out.append((t * 1000, high_priority(run=True, ddc0_hz=ddc0_hz, duc0_hz=duc0_hz, drive=CW_DRIVE,
+                                            cwx=(CWX | bits) if bits else 0)))
     return out
 
 
@@ -280,8 +283,17 @@ def no_element_output(ctx, h: Host) -> bool:
 class Cw:
     """One owner session set up for CWX keying."""
 
+    ddc0_hz = 7.1e6  # DDC0 in every packet (high_priority's default); T-B10-51's first-element cases set F_TX, so the
+    # receive state is the TX state and a key needs no RF-path change (A3.9a item 3 includes the switch to the TX state)
+
     def __init__(self, ctx: Ctx, h: Host):
         self.ctx, self.h = ctx, h
+
+    def hp(self, cwx: int = 0, duc0_hz: float = F_TX) -> bytes:
+        """A High Priority packet of this session: DDC0 ddc0_hz, DUC0 duc0_hz, drive CW_DRIVE. The host's hp_kw follows
+        (Host.write's keepalive repeats it: a default packet would move DUC0 to 14.2 MHz and the drive to 0)."""
+        self.h.hp_kw = dict(ddc0_hz=self.ddc0_hz, duc0_hz=duc0_hz, drive=CW_DRIVE)
+        return high_priority(run=True, ddc0_hz=self.ddc0_hz, duc0_hz=duc0_hz, drive=CW_DRIVE, cwx=cwx)
 
     def duc(self, opts: int, speed: int, weight: int = 50):
         self.opts, self.speed, self.weight = opts, speed, weight
@@ -299,7 +311,7 @@ class Cw:
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))
         h.send(PORT_DUC, duc_specific(cw=opts | BREAK_IN, speed=speed, weight=weight, hang=HANG_MS))
-        h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE))
+        h.send(PORT_HP, self.hp())
         h.running = True
         pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
         tok = need_token(ctx, h, pairs)
@@ -312,7 +324,7 @@ class Cw:
     def idle(self, s: float):
         e = Elapsed(s)  # host and radio time (the host-clock audit, 2 Dec)
         while e.more():
-            self.h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE))
+            self.h.send(PORT_HP, self.hp())
             time.sleep(min(KEEPALIVE_MS / 1000, e.left()))
 
     prime = False  # play() first sends one priming dot (see prime_train)
@@ -337,17 +349,17 @@ class Cw:
         t0 = time.monotonic()
         k = scale()  # the stimulus in radio time on a faster emulator (time_scale; 1 elsewhere)
         while (time.monotonic() - t0) * k * 1000 < hold:
-            h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=CWX | DOT))
+            h.send(PORT_HP, self.hp(CWX | DOT))
             time.sleep(0.005 / k)
         self.idle((length - hold) / 1000)  # the key sequence, the dot's mark and space, a margin
 
-    def play(self, sched: list[tuple[int, int]], end_ms: int, after_train=None) -> Log:
+    def play(self, sched: list[tuple[int, int]], end_ms: int, after_train=None, duc0_hz: float = F_TX) -> Log:
         """Send the paddle bits of `sched` [(t_ms, DOT|DASH)] at their times, with keepalives
         every 20 ms, until end_ms; return the key.log of that time. Primed where net.inject is offered: the priming
         dot and the schedule in one injected train, the logs started before it and judged only from the schedule's
         first placed packet on (the prime's mark checked, else a runner fault). after_train: called right after the
         train, before any log is read (the reads take radio time: T-B10-51 reads TX_STATE inside the hang delay); its
-        result in log.after."""
+        result in log.after. duc0_hz: DUC0 in every packet of the schedule (the prime's stay at F_TX)."""
         ctx, h = self.ctx, self.h
         inj = injects(ctx)
         if self.prime and not inj:
@@ -363,11 +375,12 @@ class Cw:
             pre: list[tuple[int, bytes]] = []
             if self.prime:
                 psched, plen = self.prime_sched()
-                pre = [p for p in hp_train(psched, plen) if p[0] < plen * 1000]
-                train = pre + [(us + plen * 1000, pkt) for us, pkt in hp_train(sched, end_ms)]
+                pre = [p for p in hp_train(psched, plen, ddc0_hz=self.ddc0_hz) if p[0] < plen * 1000]
+                train = pre + [(us + plen * 1000, pkt) for us, pkt in hp_train(sched, end_ms, duc0_hz=duc0_hz, ddc0_hz=self.ddc0_hz)]
             else:
-                train = hp_train(sched, end_ms)
+                train = hp_train(sched, end_ms, duc0_hz=duc0_hz, ddc0_hz=self.ddc0_hz)
             placed = inject_train(ctx, h, train)
+            self.h.hp_kw = dict(ddc0_hz=self.ddc0_hz, duc0_hz=duc0_hz, drive=CW_DRIVE)  # the train's last state
             if pre:
                 t_sched = placed[len(pre)]
         t0 = time.monotonic()
@@ -381,7 +394,7 @@ class Cw:
                 i += 1
                 changed = True
             if changed or now - last_send >= KEEPALIVE_MS:
-                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, drive=CW_DRIVE, cwx=(CWX | bits) if bits else 0))
+                h.send(PORT_HP, self.hp((CWX | bits) if bits else 0, duc0_hz))
                 last_send = now
             if now >= end_ms:
                 break

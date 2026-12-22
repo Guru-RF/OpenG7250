@@ -166,6 +166,8 @@ class _NoElements(Exception):
     """T-B10-51's break-in half skipped where the build has no element output."""
 
 
+ITEM3_PRESS_MS = 5  # T-B10-51 (2): released inside A3.9a item 3's wait (a relay switch, then at least t_settle)
+F_OTHER = 7.1e6  # T-B10-51 (2): DUC0 in another LPF band than F_TX (14.05 MHz), as T-A3-56's F7 and F14
 SHORT_PRESS_MS = 10  # T-B10-51 (spec 6775dca2): a press released inside the key sequence of A3.9a item 4 (t_settle
 # 20 ms in the simulated set; emu-keys' key sequence about 21 ms)
 
@@ -173,10 +175,17 @@ SHORT_PRESS_MS = 10  # T-B10-51 (spec 6775dca2): a press released inside the key
 def first_element(ctx: Ctx, cw) -> None:
     """T-B10-51's first-element cases (B10.5a item 4, "First element of a transmission"; spec 6775dca2), each in a new
     transmission (the hang delay run out before): (1) iambic set, no RF-path change pending, a dot released inside
-    the key sequence is sent whole, one mark of full length from RF enabled; (3) iambic clear, a press released before
-    RF is enabled gives no RF. Case (2), a dot released in item 3's wait, is proposed (openg7250, 22 Dec)."""
+    the key sequence is sent whole, one mark of full length from RF enabled (DDC0 in DUC0's band, so no RF-path change
+    is pending); (3) iambic clear, a press released before
+    RF is enabled gives no RF; (2) a dot pressed with a DUC0 change to another RF-path state and released inside
+    A3.9a item 3's wait forms no element and no RF, nothing latched (openg7250, 22 Dec: the press packet carries the
+    change)."""
     from .t_cw import DOT, HANG_MS, IAMBIC, lengths, tol
     dot = lengths(20, 50)[0]
+    # DDC0 in DUC0's band, the relays settled: the receive state is the TX state, so the key of (1) and (3) needs no
+    # RF-path change (A3.9a item 3 includes the switch to the TX state at the key, A3.1b); (2) brings its own
+    rx_was, cw.ddc0_hz = cw.ddc0_hz, F_TX
+    cw.idle(0.1)
     cw.duc(IAMBIC, 20)
     log = cw.play([(0, DOT), (SHORT_PRESS_MS, 0)], 300)
     starts = [a for a, _ in log.marks]
@@ -190,6 +199,26 @@ def first_element(ctx: Ctx, cw) -> None:
               len(got) == 1 and log.open is None and abs(got[0] - dot) <= tol(dot),
               f"{[round(g / 1000, 2) for g in got]} ms" + ("" if log.open is None else ", one still open"))
     cw.idle(HANG_MS / 1000 + 0.1)
+    # (2) the press packet itself carries DUC0 moved to another LPF band, so the key waits in A3.9a item 3 (the relays
+    # switch, then t_settle); the dot released ITEM3_PRESS_MS later, inside that wait (openg7250, 22 Dec)
+    log = cw.play([(0, DOT), (ITEM3_PRESS_MS, 0)], 300, after_train=lambda: read(cw.h, TX_STATE), duc0_hz=F_OTHER)
+    ts = log.after
+    rf_on = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 1]
+    ctx.check(f"(2) iambic, a dot pressed with DUC0 moved to {F_OTHER / 1e6:g} MHz (another RF-path state) and released "
+              f"{ITEM3_PRESS_MS} ms later, in A3.9a item 3's wait: no element and no RF over 300 ms, nothing latched "
+              f"(no mark in {'cw.log' if log.from_cw else 'key.log'}; rf.log no rf 1 where offered; B10.5a item 4)",
+              not log.marks and log.open is None and not rf_on,
+              f"marks {log.marks}, open {log.open}, rf on {rf_on[:3]}")
+    ctx.check("(2) not transmitting after the train (TX_STATE bit 0, read right after it)", ts is not None and ts & 1 == 0,
+              "no TX_STATE answer" if ts is None else f"TX_STATE {ts:#010x}: bit 0 {ts & 1}")
+    press = log.edges[0][0] if log.edges else None
+    sw = [(e["kind"], round((e["t_us"] - press) / 1000, 2)) for e in (log.rf or [])
+          if press is not None and e["kind"] in ("relay", "relay_word") and e["t_us"] >= press]
+    rel = round((log.edges[1][0] - press) / 1000, 2) if len(log.edges) > 1 else None
+    ctx.check("information (not judged): (2) the relay switch after the press (rf.log, ms from the press) and the "
+              "release", True, f"relay events {sw[:4] if log.rf is not None else 'not offered (no rf.log)'}; released "
+              f"at {rel} ms")
+    cw.idle(HANG_MS / 1000 + 0.1)  # the keepalives carry F_TX: DUC0 back before the next case
     cw.duc(0, 20)  # iambic clear: a straight key
     log = cw.play([(0, DOT), (SHORT_PRESS_MS, 0)], 300)
     rf_on = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 1]
@@ -198,7 +227,9 @@ def first_element(ctx: Ctx, cw) -> None:
               not log.marks and log.open is None and not rf_on,
               f"marks {log.marks}, open {log.open}, rf on {rf_on[:3]}")
     cw.idle(HANG_MS / 1000 + 0.1)
+    cw.ddc0_hz = rx_was
     cw.duc(IAMBIC, 20)
+    cw.idle(0.1)
 
 
 WHAT_51 = "the T/R relay and SEND following key.log with break-in, and a PTT edge keying with break-in clear"
