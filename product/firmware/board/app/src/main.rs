@@ -1175,8 +1175,10 @@ impl g7250_safety::timekeep::Clock for DriverClock {
     }
 }
 
-/// Around every erase and program, with interrupts masked: the time goes on over it.
+/// Around every erase and program, with interrupts masked: the time goes on over it, and no
+/// FPGA bus cycle is open across it (B2.3 "during flash work"; fpga::hold_for_flash).
 fn keep_time(op: &mut dyn FnMut()) {
+    fpga::hold_for_flash();
     let m = g7250_safety::timekeep::begin(&mut DriverClock);
     op();
     g7250_safety::timekeep::end(&mut DriverClock, &m);

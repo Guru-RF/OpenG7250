@@ -282,3 +282,16 @@ impl<'p> Bus<'p> {
         }
     }
 }
+
+/// B2.3 "during flash work" (0065; [HIS] HIS 80 F4-Q1): called with interrupts masked just
+/// before every erase and program (main.rs `keep_time`, the flash hook). With the gate open,
+/// any cycle is ended and the bus is held as [`Bus::open`] leaves it: CMD and STB written to
+/// their inactive level, which is low (`fpga_gate::flash_hold_level_low`, asserted at build
+/// time for every permit's set), then D0-D7 released, after STB is low. It stays so until
+/// the operation ends: interrupts stay masked across it, so no DRDY service starts a cycle.
+/// With the gate closed (no permit) nothing is touched: the MCU drives none of PE0-PE10.
+pub fn hold_for_flash() {
+    if let Some(p) = g7250_safety::fpga_gate::permit() {
+        Bus::open(&p);
+    }
+}

@@ -170,6 +170,25 @@ pub const CLEARED: Option<BusParams> = None;
 #[cfg(any(test, feature = "emulator-fpga-bus"))]
 pub const EMULATOR: Option<BusParams> = Some(BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true });
 
+/// B2.3 "during flash work" (0065; [HIS] HIS 80 F4-Q1, MEDIUM: STB and CMD active-high): once the
+/// gate is open, STB and CMD are driven low across every erase and program. The board's hold
+/// (fpga.rs `hold_for_flash`) drives them to their inactive level, so that level must be low:
+/// both strobes active-high. Asserted below for every parameter set a permit can carry, so a
+/// set of the other polarity stops the build: the hold would then strobe, and F4-Q1 changed.
+pub const fn flash_hold_level_low(p: &BusParams) -> bool {
+    p.strobe_active_high && p.cmd_active_high
+}
+
+const _: () = assert!(match CLEARED {
+    Some(p) => flash_hold_level_low(&p),
+    None => true,
+});
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+const _: () = assert!(match EMULATOR {
+    Some(p) => flash_hold_level_low(&p),
+    None => true,
+});
+
 /// Permission to drive the FPGA bus. Made only by [`permit`].
 // The private field seals the struct against every other module of this crate too, which
 // `#[non_exhaustive]` would not (it only seals it against other crates).
@@ -595,6 +614,17 @@ mod tests {
         assert_eq!(emulator_permit(Some((params, BusWaits::of(&params))), || crate::emu_keys::IDENTITY, &report).map(|p| p.params), Some(params));
         // The emulator's parameters (0134 H1): active-high strobes, DRDY rising, no timing.
         assert_eq!(EMULATOR, Some(BusParams { strobe_active_high: true, cmd_active_high: true, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true }));
+    }
+
+    /// B2.3 "during flash work" (HIS 80 F4-Q1): the hold's inactive level is low only with both
+    /// strobes active-high; every parameter set of a permit is so (asserted at build time).
+    #[test]
+    fn the_flash_hold_level_low_only_with_f4_q1_s_polarity_and_every_permit_s_set_has_it_b2_3() {
+        let p = |s, c| BusParams { strobe_active_high: s, cmd_active_high: c, setup_ns: 0, strobe_ns: 0, turnaround_ns: 0, drdy_rising: true };
+        assert!(flash_hold_level_low(&p(true, true)));
+        assert!(!flash_hold_level_low(&p(false, true)) && !flash_hold_level_low(&p(true, false)) && !flash_hold_level_low(&p(false, false)));
+        assert!(EMULATOR.is_some_and(|e| flash_hold_level_low(&e)));
+        assert!(CLEARED.is_none_or(|c| flash_hold_level_low(&c)));
     }
 
     /// P2-1: the board counts its waits from BUILD_WAITS at build time, so every permit of the

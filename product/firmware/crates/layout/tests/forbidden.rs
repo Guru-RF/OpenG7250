@@ -722,6 +722,34 @@ fn vendored_embassy_keeps_time_patch() {
     }
 }
 
+/// B2.3 "during flash work" (0065; gate's terms on B2.3-ab; [HIS] HIS 80 F4-Q1): no FPGA bus
+/// cycle open across an erase or a program. The flash hook (keep_time, run masked around every
+/// operation: vendored_embassy_keeps_time_patch) first holds the bus; the hold acts only with the
+/// gate open, ending any cycle as Bus::open does (CMD and STB to their inactive level, low by
+/// fpga_gate::flash_hold_level_low, before their mode; D0-D7 to inputs after); with the gate closed
+/// it touches nothing, so the MCU drives none of PE0-PE10.
+#[test]
+fn no_fpga_bus_cycle_is_open_across_flash_work_and_a_closed_gate_drives_none_of_pe0_pe10_b2_3() {
+    let main = board_code("app/src/main.rs");
+    assert_eq!(fn_body(&main, "fnkeep_time(op:&mutdynFnMut()){"), "{fpga::hold_for_flash();letm=g7250_safety::timekeep::begin(&mutDriverClock);op();g7250_safety::timekeep::end(&mutDriverClock,&m);}", "the hold first, before the operation");
+    assert!(main.contains("flash::around_operation(keep_time)"));
+    let fpga = board_code("app/src/fpga.rs");
+    assert_eq!(fn_body(&fpga, "pubfnhold_for_flash(){"), "{ifletSome(p)=g7250_safety::fpga_gate::permit(){Bus::open(&p);}}", "only with the gate open");
+    let open = fn_body(&fpga, "pubfnopen(p:&'pBusPermit)->Self{");
+    let levels = open.find("b.set(CMD,!p.params.cmd_active_high);b.set(STB,!p.params.strobe_active_high);").expect("the strobes' inactive levels");
+    let out = open.find("set_moder(n,Moder::OUTPUT)").expect("then their mode");
+    let inputs = open.find("set_moder(n,Moder::INPUT)").expect("then D0-D7 released");
+    assert!(levels < out && out < inputs, "levels, outputs, then D0-D7 to inputs");
+    let mut calls = 0;
+    for (f, code) in code_lines() {
+        if code.contains("hold_for_flash()") && !code.contains("fn hold_for_flash") {
+            calls += 1;
+            assert!(f.ends_with("board/app/src/main.rs"), "{}: the hold is the flash hook's", f.display());
+        }
+    }
+    assert_eq!(calls, 1);
+}
+
 /// B5.8 in the board (9ce407a0): P2::cnc ends a running session on a down link right after the
 /// short-packet discard, before the High Priority order filter (hp_before_session) or the session
 /// layer acts on the packet. The board is not host-tested; the sweep of 10 Dec (B1: the call

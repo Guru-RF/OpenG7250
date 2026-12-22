@@ -62,7 +62,7 @@ pub const BUILTIN_FWD_POWER_MW: u32 = 100_000;
 /// `ATU_STATE` 5: unknown, until P-ATU-1 is set (B8.3 group 4; 0032).
 pub const ATU_STATE_UNKNOWN: u32 = 5;
 
-/// The antenna parameters (P-ANT-1; HIS-08): what `ANT_SELECT` needs from them (0099).
+/// The antenna parameters (P-ANT-1; HIS-06): what `ANT_SELECT` needs from them (0099).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AntParams {
     /// The antenna at power-on and when another host starts the next session (B5.2).
@@ -73,7 +73,7 @@ pub struct AntParams {
 #[cfg(not(feature = "emu-keys"))]
 pub const P_ANT_1: Option<AntParams> = None;
 /// The emulator keying build (0129 (a)): SIMULATED, the reference model's default antenna 1
-/// (tb/v1.1 7e7ea26; HIS-08 gives the real one). Never a release.
+/// (tb/v1.1 7e7ea26; HIS-06 gives the real one). Never a release.
 #[cfg(feature = "emu-keys")]
 pub const P_ANT_1: Option<AntParams> = Some(AntParams { default: 1 });
 
