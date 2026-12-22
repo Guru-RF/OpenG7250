@@ -343,18 +343,22 @@ def compaction(ctx, st: State):
     st.lines("a non-live sector holding only the live secret", ())
 
 
+FULL_LEFT = 1  # T-A1-92 full_at_start: the fill stops this many SET_CONFIG writes short of a full live sector
 FULL_START_TRIES = 12  # starts after the near-full writes: each appends its boot counter (T-A1-92: the start writes it)
 
 
 def full_at_start(ctx, st: State):
     """A1.6 "Store writes" (0104): other store writes at a start compact when the live sector is full. The live
-    sector is written until it has no room for one more SET_CONFIG; then RESTARTs, each writing its boot counter,
+    sector is written until it has room for FULL_LEFT more SET_CONFIG; then RESTARTs, each writing its boot counter,
     until a start erases a store sector. That start logs 'store: compaction (sector full)' (the cause, 0104 item 2),
     erases one sector, and the configuration and the secret are as before."""
     label = "a start's own writes in a full live sector"
     with mg(ctx, st.cur) as u:
         lo, hi = store_range(u)
-        v = near_compaction(ctx, u, lo, hi, 240_000, left=0)
+        # left=1: one SET_CONFIG short of full. The f7a89436 count (21 Dec): with left=0 the fill's last write
+        # compacted itself (2041 writes of 64 bytes, room for 0 more), so the image keeps a margin the geometry does
+        # not show; the starts' own writes (the boot counter) fill the rest
+        v = near_compaction(ctx, u, lo, hi, 240_000, left=FULL_LEFT)
         if v is None:
             ctx.part(f"{label}: not run, the live sector not filled ({ctx.__dict__.get('_near', '')})")
             return None

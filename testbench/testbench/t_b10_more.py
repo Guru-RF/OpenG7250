@@ -1672,6 +1672,30 @@ def t_b10_40(ctx: Ctx):
             h.stop()
 
 
+def send_changes(ctx, t0: float) -> list[tuple[int, int]]:
+    """SEND's changes from t0 on, (t_us, 0 or 1): rf.log's send events where it offers them; else (the emulator) from
+    hw.trace, the SEND bit (trace.SEND_BIT) of each latched frame (trace.chain_a_frames), a change where it differs
+    from the frame before (the first frame from t0 counts as a change)."""
+    from .t_m3_rfpath import rf_offers
+    if rf_offers(ctx, "send"):
+        return rf_events(ctx, "send", t0)
+    from .trace import SEND_BIT, chain_a_frames, load
+    out, prev = [], None
+    for t, b in chain_a_frames(load(ctx.trace_file), int(t0)):
+        v = 1 if b & SEND_BIT else 0
+        if v != prev:
+            out.append((t, v))
+            prev = v
+    return out
+
+
+def rf_on_times(ctx, t0: float) -> list[int]:
+    """RF on from t0: rf.log's rf 1 where it offers rf, else its key 1 (the emulator: the key-on at RF enabled)."""
+    from .t_m3_rfpath import rf_offers
+    kind = "rf" if rf_offers(ctx, "rf") else "key"
+    return [t for t, v in rf_events(ctx, kind, t0) if v == 1]
+
+
 @test("T-B10-13", whole=True)
 @on_route
 def t_b10_13(ctx: Ctx):
@@ -1681,13 +1705,17 @@ def t_b10_13(ctx: Ctx):
     from .t_m3_rfpath import mark, rf_offers
     from .t_tx_locked import watchdog_out
     ctx.need("rf.log")
-    if not rf_offers(ctx, "send"):  # an empty list of SEND events would pass 'no SEND', so nothing here is judged
+    if not rf_offers(ctx, "send") and not ctx.trace_file:  # an empty list of SEND events would pass 'no SEND'
         ctx.part("SEND asserted only while armed and keyed, before RF, and released at a disarm, a session end and a "
-                 "standby: this rf.log has no send event (the emulator's has tr_lines, SEND is read from it once the "
-                 "radio check names the line)")
+                 "standby: this rf.log has no send event and there is no hw.trace to read SEND from")
         ctx.part("SEND released at a fault entry: judged with the faults of A3.5 (T-A3-21 and the M3 fault tests)")
         ctx.part("the bias and chain A outputs only while keyed (0088): hw.trace pa_dac on the emulator (T-A3-61)")
         return
+    send_events = lambda t0: send_changes(ctx, t0)  # noqa: E731 - rf.log's send, else hw.trace's (emulator)
+    if not rf_offers(ctx, "send"):
+        ctx.notes.append("T-B10-13: SEND read from hw.trace (the latched frames' SEND bit, trace.SEND_BIT; as key.log "
+                         "and T-A3-81 read it on the emulator), RF on from rf.log's " +
+                         ("rf" if rf_offers(ctx, "rf") else "key") + " events")
     with Host(ctx.net) as h:
         o = unarmed_owner(ctx, h)
         ctx.fixture("rf.log", action="start")
@@ -1695,7 +1723,8 @@ def t_b10_13(ctx: Ctx):
             t0 = mark(ctx)
             o.set(ptt=True)
             o.idle(0.15)
-            ctx.eq("not armed, PTT: no SEND", [v for _, v in rf_events(ctx, "send", t0)], [])
+            sv = send_events(t0)
+            ctx.check("not armed, PTT: no SEND", 1 not in [v for _, v in sv], f"{sv[:4]}")
             o.set(ptt=False)
             o.idle(0.05)
         finally:
@@ -1709,8 +1738,8 @@ def t_b10_13(ctx: Ctx):
                 t0 = mark(ctx)
                 o.set(ptt=True)
                 o.idle(0.15)
-                s1 = [t for t, v in rf_events(ctx, "send", t0) if v == 1]
-                r1 = [t for t, v in rf_events(ctx, "rf", t0) if v == 1]
+                s1 = [t for t, v in send_events(t0) if v == 1]
+                r1 = rf_on_times(ctx, t0)
                 ctx.check(f"{how}: SEND asserted at the key, before RF", bool(s1 and r1) and s1[0] <= r1[0],
                           f"send 1 {s1}, rf 1 {r1}")
                 t1 = mark(ctx)
@@ -1723,8 +1752,8 @@ def t_b10_13(ctx: Ctx):
                 else:
                     h.mute()
                     watchdog_out(ctx)  # no packet for the P2 watchdog's 1 s: standby
-                ctx.check(f"{how}: SEND released", 0 in [v for _, v in rf_events(ctx, "send", t1)],
-                          f"{rf_events(ctx, 'send', t1)}")
+                sv = send_events(t1)
+                ctx.check(f"{how}: SEND released", 0 in [v for _, v in sv], f"{sv[:4]}")
             finally:
                 ctx.fixture("rf.log", action="stop")
                 h.stop()

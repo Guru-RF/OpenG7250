@@ -528,11 +528,47 @@ def static_conflict_case(ctx: Ctx):
             ctx.eq("a conflict on the static address: back to the previous configuration (C-4: address mode as before)",
                    conf.get(1), conf0.get(1))
         conflict_logged(ctx, "the conflict on the static address", s, n0)
+        conflicts_too_case(ctx, s)
     finally:
         static_back(ctx, s, mode0)  # also after an error: a static mode left stored is in force at the next start
-    ctx.part("a conflict on a static address with no previous configuration (link-local): not run, the bench cannot "
-             "remove the previous configuration")
-    ctx.notes.append(f"the radio started on {ip}; the static address used was 169.254.77.77")
+    ctx.notes.append(f"the radio started on {ip}; the static addresses used were 169.254.77.77 and {STATIC_TOO_B}")
+
+
+STATIC_TOO_A, STATIC_TOO_B = "169.254.77.77", "169.254.77.78"  # the previous static address and the new one
+
+
+def conflicts_too_case(ctx: Ctx, s: bytes):
+    """A1.6 C-4 / A1.11 (T-A1-10): a conflict on a static address whose previous configuration conflicts too gives a
+    link-local address, logged ("if there is none, or it conflicts too, use a link-local address"). The bench cannot
+    remove the previous configuration, so it reaches the link-local fall-back the other way: static A, then static B;
+    another host (arp.peer) holds and defends A; a conflict raised on B; where the radio is back on A, the other host
+    announces A, so A conflicts too (as t_dhcpmode.from_link_local). Then: a link-local address, logged."""
+    from .t_dhcpmode import go_static, needs
+    label = "a conflict on a static address whose previous configuration conflicts too"
+    if not needs(ctx, label, "arp.peer", "ip.conflict"):
+        return
+    if not (go_static(ctx, s, STATIC_TOO_A, f"{label} (the previous configuration)")
+            and go_static(ctx, s, STATIC_TOO_B, label)):
+        return
+    n0 = last_seq(ctx, s)
+    ctx.fixture("arp.peer", action="set", ip=STATIC_TOO_A, answer_probe=True, defend=True)
+    ctx.fixture("ip.conflict", action="auto", on=True)
+    try:
+        ctx.fixture("ip.conflict", action="raise")  # on B: back to the previous configuration, A, which conflicts
+        time.sleep(0.5)
+        wait_reachable(ctx, f"{label}: the conflict on {STATIC_TOO_B}", 60)
+        ip = current_ip(ctx)
+        if ip == STATIC_TOO_A:  # back on A: the other host announces it, so it conflicts too
+            ctx.fixture("arp.peer", action="announce", ip=STATIC_TOO_A, count=2)
+            time.sleep(0.5)
+            wait_reachable(ctx, f"{label}: the conflict on {STATIC_TOO_A}", 60)
+            ip = current_ip(ctx)
+    finally:
+        ctx.fixture("ip.conflict", action="auto", on=False)
+        ctx.fixture("arp.peer", action="clear")
+    ctx.check(f"{label}: a link-local address (A1.6 C-4, A1.11)",
+              is_link_local(ip) and ip not in (STATIC_TOO_A, STATIC_TOO_B), f"running on {ip}")
+    conflict_logged(ctx, label, s, n0)
 
 
 @test("T-A1-10", own_boot=True, whole=True)
