@@ -524,7 +524,8 @@ namespace Antmicro.Renode.Peripherals.SPI
                     if(remove != null) remove.Invoke(cpu, new object[] { bootHookPc });
                 }
             bootHookPc = 0;
-            foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer, stTimer, stRelTimer })
+            if(stState != "none") StallLog("power-on: state {0} dropped", stState);
+            foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer, stTimer, stRelTimer, stPostTimer })
                 if(t != null) t.Enabled = false;
         }
 
@@ -1885,7 +1886,15 @@ namespace Antmicro.Renode.Peripherals.SPI
                       stReleaseDueUs, stReleaseUs, stPb14Us, stResetUs, stLastHpUs, stHpBeforeS, stSamples, stHandlerSamples, stArmedUs;
         private ulong[] stFpgaBase, stFpgaEnd;
         private LimitTimer stTimer, stRelTimer;
-        public const uint StallLoop = FaultStub + 2;   // uint, as FaultStub: the type the fault code assigns to cpu.PC
+        // The loop (2026-12-22, after 3bb1a4f5 on m5: the PC went back at the release, the thread never answered again):
+        // not a branch-to-self but two branches that jump to each other, in the stub's second half (cpu.fault's own
+        // bytes at the start stay as they are). A one-instruction B . may be taken by the emulator's core as an idle
+        // loop and put it to sleep, a state a PC write does not end; a two-block cycle is never such a loop. At
+        // StallLoop B.N StallLoop2 (0xE002), UDF between, at StallLoop2 B.N StallLoop (0xE7FA). uint, as FaultStub.
+        public const uint StallLoop = FaultStub + 0x800;
+        public const uint StallLoop2 = FaultStub + 0x808;
+        private static readonly byte[] StallLoopBytes = { 0x02, 0xE0, 0x00, 0xDE, 0x00, 0xDE, 0x00, 0xDE, 0xFA, 0xE7 };
+        private static bool AtStallLoop(ulong pc) { return pc == StallLoop || pc == StallLoop2; }
         public const ulong StallSampleUs = 1000;
 
         private string StallCommand(string[] w)
@@ -1944,8 +1953,8 @@ namespace Antmicro.Renode.Peripherals.SPI
             {
                 try { lock(stallSync)
                 {
-                    // the stub's first words: UDF #0 and the branch-to-self (the same as cpu.fault writes)
-                    machine.SystemBus.WriteBytes(new byte[] { 0x00, 0xDE, 0xFE, 0xE7 }, FaultStub);
+                    // the loop's bytes (written again at the stall itself, in case cpu.fault refilled the stub since)
+                    machine.SystemBus.WriteBytes(StallLoopBytes, StallLoop);
                     StallTimersOff();
                     ulong now = NowUs();
                     stMode = mode; stExc = exc; stWithinUs = within; stTrig = trig; stRel = rel; stRelArg = relArg;
@@ -1955,6 +1964,8 @@ namespace Antmicro.Renode.Peripherals.SPI
                     stFpgaBase = stFpgaEnd = null;
                     stArmedUs = now;
                     stEntryQueued = stRelQueued = false;
+                    stPost.Clear(); stPostN = 0; stRewrites = 0;
+                    if(stPostTimer != null) stPostTimer.Enabled = false;
                     stRelTries = 0; stRelPath = null;
                     stState = "armed";
                     StallLog("armed at {0} us: {1} {2} within {3}, trigger {4}, release {5}", now, mode, exc, within, w[5], w[6]);
@@ -2019,6 +2030,101 @@ namespace Antmicro.Renode.Peripherals.SPI
             this.Log(LogLevel.Warning, "agent: cpu.stall: " + string.Format(CultureInfo.InvariantCulture, f, a));
         }
 
+        // the core's state for the log (2026-12-22, the coordinator after 3bb1a4f5: the PC is back after a release, yet
+        // the thread answers nothing): xPSR (T bit 24, ITSTATE bits 26-25 and 15-10, IPSR), SP, LR, the masks, CONTROL,
+        // the executed-instruction counter, IsHalted and any member of the core named like wfi, wfe, sleep or halt
+        private string StallCoreState(Antmicro.Renode.Peripherals.CPU.ICPU cpu)
+        {
+            var sb = new StringBuilder();
+            ulong x = 0;
+            try { x = Xpsr(cpu); } catch(Exception) { }
+            sb.AppendFormat(CultureInfo.InvariantCulture, "pc 0x{0:X8} xpsr 0x{1:X8} (T {2}, it 0x{3:X2}, ipsr {4})", (ulong)cpu.PC, x, (x >> 24) & 1,
+                            ((x >> 25) & 3) | (((x >> 10) & 0x3F) << 2), x & 0x1FF);
+            foreach(var n in new[] { "SP", "LR", "PRIMASK", "BASEPRI", "FAULTMASK", "CONTROL" })
+            {
+                int i = RegIndex(cpu, n);
+                string v = "?";
+                if(i >= 0) try { v = "0x" + CpuRegister(cpu, i).ToString("X8", CultureInfo.InvariantCulture); } catch(Exception) { }
+                sb.Append(" " + n.ToLowerInvariant() + " " + v);
+            }
+            sb.AppendFormat(CultureInfo.InvariantCulture, " instr {0} halted {1}", Instructions(), cpu.IsHalted);
+            try
+            {
+                const BindingFlags bf = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                for(var t = cpu.GetType(); t != null && t != typeof(object); t = t.BaseType)
+                {
+                    foreach(var pr in t.GetProperties(bf | BindingFlags.DeclaredOnly))
+                    {
+                        var ln = pr.Name.ToLowerInvariant();
+                        if((ln.Contains("wfi") || ln.Contains("wfe") || ln.Contains("sleep") || (ln.Contains("halt") && ln != "ishalted"))
+                           && pr.GetIndexParameters().Length == 0 && (pr.PropertyType == typeof(bool) || pr.PropertyType.IsEnum))
+                            sb.Append(" " + pr.Name + " " + pr.GetValue(cpu));
+                    }
+                    foreach(var fi in t.GetFields(bf | BindingFlags.DeclaredOnly))
+                    {
+                        var ln = fi.Name.ToLowerInvariant();
+                        if((ln.Contains("wfi") || ln.Contains("wfe") || ln.Contains("sleep") || ln.Contains("halt"))
+                           && (fi.FieldType == typeof(bool) || fi.FieldType.IsEnum))
+                            sb.Append(" " + fi.Name + " " + fi.GetValue(cpu));
+                    }
+                }
+            }
+            catch(Exception e) { sb.Append(" (members: " + e.Message + ")"); }
+            return sb.ToString();
+        }
+
+        // 5 samples 200 us apart after a release: PC, IPSR, the instruction counter, IsHalted; a sample that finds the core
+        // at the loop in thread mode (or the held handler's exception) means the PC write did not take: the release is
+        // written again in a synced state (logged)
+        private LimitTimer stPostTimer;
+        private int stPostN, stRewrites;
+        private readonly List<string> stPost = new List<string>();
+        private ulong stPostInstr;
+
+        private void StallPostStart()
+        {
+            stPostN = 0; stPost.Clear(); stPostInstr = Instructions();
+            if(stPostTimer != null) { stPostTimer.Enabled = false; stPostTimer.LimitReached -= OnStallPost; }
+            stPostTimer = new LimitTimer(machine.ClockSource, 1000000, this, "cpustall-post", 200,
+                                         direction: Direction.Descending, enabled: false, workMode: WorkMode.Periodic, eventEnabled: true);
+            stPostTimer.LimitReached += OnStallPost;
+            stPostTimer.Enabled = true;
+        }
+
+        private void OnStallPost()
+        {
+            try
+            {
+                lock(stallSync)
+                {
+                    var cpu = Core();
+                    ulong pc = (ulong)cpu.PC, ipsr = Xpsr(cpu) & 0x1FF, ins = Instructions();
+                    stPostN++;
+                    string e = string.Format(CultureInfo.InvariantCulture, "{{\"t_us\": {0}, \"pc\": \"0x{1:X8}\", \"ipsr\": {2}, \"instr_since_release\": {3}, \"halted\": {4}}}",
+                                             NowUs(), pc, ipsr, ins - stPostInstr, cpu.IsHalted ? "true" : "false");
+                    stPost.Add(e);
+                    StallLog("after release, sample {0}: {1}", stPostN, StallCoreState(cpu));
+                    bool stuck = AtStallLoop(pc) && (stMode == "thread" ? ipsr == 0 : (int)ipsr == stExc);
+                    if(stuck && stState == "released" && stRewrites < 3)
+                    {
+                        stRewrites++;
+                        StallLog("after release, sample {0}: the core is at the loop again: the PC write did not take; written again in a synced state ({1})", stPostN, stRewrites);
+                        machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+                        {
+                            lock(stallSync)
+                            {
+                                var c2 = Core();
+                                if(AtStallLoop((ulong)c2.PC)) { c2.PC = (uint)stThreadPc; StallLog("rewritten: {0}", StallCoreState(c2)); }
+                                else StallLog("rewrite not needed: {0}", StallCoreState(c2));
+                            }
+                        });
+                    }
+                    if(stPostN >= 5) stPostTimer.Enabled = false;
+                }
+            }
+            catch(Exception e) { StallLog("after release sample error: {0}", e.Message); if(stPostTimer != null) stPostTimer.Enabled = false; }
+        }
+
         private void OnStallTime()
         {
             string ev = null;
@@ -2075,6 +2181,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     {
                         stThreadPc = (ulong)cpu.PC;
                         stStallIpsr = ipsr;
+                        machine.SystemBus.WriteBytes(StallLoopBytes, StallLoop);
                         cpu.PC = StallLoop;
                         stStallUs = now;
                         stState = "stalled";
@@ -2085,6 +2192,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                         if(stReleaseDueUs != 0) NewStallRelTimer(stReleaseDueUs - now);
                         StallLog("stalled at {0} us: pc 0x{1:X8} saved, ipsr {2}, PC now 0x{3:X8} (read back 0x{4:X8}); release {5} due {6}",
                                  now, stThreadPc, ipsr, StallLoop, (ulong)cpu.PC, stRel, stReleaseDueUs);
+                        StallLog("stalled: core {0}", StallCoreState(cpu));
                         ev = string.Format(CultureInfo.InvariantCulture, "\"kind\": \"stall\", \"result\": \"stalled\", \"pc\": \"0x{0:X8}\", \"ipsr\": {1}", stThreadPc, ipsr);
                     }
                 }
@@ -2130,18 +2238,21 @@ namespace Antmicro.Renode.Peripherals.SPI
                     var cpu = Core();
                     ulong pc = (ulong)cpu.PC;
                     stRelTries++;
-                    if(pc != StallLoop)
+                    if(!AtStallLoop(pc))
                     {
                         if(stRelTries <= 3 || stRelTries % 1000 == 0)
                             StallLog("synced release ({0}) try {1}: pc 0x{2:X8}, not the loop (an interrupt runs); again in 10 us", by, stRelTries, pc);
                         NewStallRelTimer(10);
                         return;
                     }
+                    StallLog("release: core before {0}", StallCoreState(cpu));
                     cpu.PC = (uint)stThreadPc;
                     stReleaseUs = NowUs();
                     stState = "released";
                     stRelPath = "synced";
                     StallTimersOff();
+                    stRewrites = 0;
+                    StallPostStart();
                     StallLog("released at {0} us ({1}, try {2}): PC 0x{3:X8} (read back 0x{4:X8})", stReleaseUs, by, stRelTries, stThreadPc, (ulong)cpu.PC);
                     ev = string.Format(CultureInfo.InvariantCulture, "\"kind\": \"stall\", \"result\": \"released\", \"pc\": \"0x{0:X8}\"", stThreadPc);
                 }
@@ -2185,6 +2296,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             lock(stallSync)
             {
                 if(stState == "none" || stState == "missed" || stState == "fired") return;
+                StallLog("MCU reset at {0} us in state {1}: {2}", NowUs(), stState, stState == "armed" ? "missed" : "fired");
                 StallTimersOff();
                 if(stState == "armed") { stState = "missed"; ev = "\"kind\": \"stall\", \"result\": \"missed\", \"by\": \"reset\""; }
                 else
@@ -2218,6 +2330,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                                 Num(stStallUs != 0 || stSampleFromUs != 0 ? stHpBeforeS : stLastHpUs), Num(stReleaseDueUs), Num(stReleaseUs), Num(stPb14Us), Num(stResetUs));
                 sb.AppendFormat(CultureInfo.InvariantCulture, ", \"sample_us\": {0}, \"samples_during\": {1}, \"handler_samples_during\": {2}", StallSampleUs, stSamples, stHandlerSamples);
                 sb.AppendFormat(CultureInfo.InvariantCulture, ", \"release_tries\": {0}, \"release_path\": {1}", stRelTries, stRelPath == null ? "null" : "\"" + stRelPath + "\"");
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"after_release\": [{0}], \"release_rewrites\": {1}", string.Join(", ", stPost), stRewrites);
                 var end = stFpgaEnd ?? (stFpgaBase != null ? FpgaCommandCounts() : null);
                 if(stFpgaBase != null && end != null)
                 {

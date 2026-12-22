@@ -2742,7 +2742,7 @@ class FixtureServer:
             r = agent.ask("stall arm %s %d %d %s %s" % (mode, -1 if exc is None else exc, within, tw, rw))
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
-            v = {"state": "armed", "mode": mode, "exception": exc, "within_us": within, "stub": "0x0FFF0002"}
+            v = {"state": "armed", "mode": mode, "exception": exc, "within_us": within, "stub": "0x0FFF0800"}
             if trig[0] == "on_hp":
                 v.update({"on_hp": args["on_hp"], "delay_us": args.get("delay_us", 0), "armed_at_us": int(r.split()[1])})
             else:

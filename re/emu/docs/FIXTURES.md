@@ -614,7 +614,7 @@ answers "fixture not offered: <name>".
 - What it does: from a moment S the image's thread mode (or, with mode handler, one interrupt handler) makes no
   progress while interrupts, exceptions and every timer keep running. When a 10 us sample sees the mode asked for,
   the core's PC is saved and set, in the emulator's nearest synced state (the machine paused between its time
-  steps; the mode is checked again there, and sampling goes on if it has passed), to a branch-to-self in the emulator's own stub memory (the one cpu.fault uses; the record's stub field gives its address); nothing else changes
+  steps; the mode is checked again there, and sampling goes on if it has passed), to a loop of two branches jumping to each other in the emulator's own stub memory (the one cpu.fault uses; the record's stub field gives its address); nothing else changes
   (registers, stack, PRIMASK, BASEPRI and the NVIC are the image's). Interrupts preempt the loop and return into it.
 - Arguments: one of `at_us` (emulated us since boot), `in_us` (from now), or `on_hp: n` (S right after the image's
   n-th read of a port 1027 datagram since the arm: the CH394's RECV command on a 1027 socket) with `delay_us` (0 to
@@ -634,7 +634,9 @@ answers "fixture not offered: <name>".
   ran, not a count of entries), `fpga_cmds_after_pb14` (the FPGA model's bus commands by code from that reset-line low to the
   reset, or to the read) and `fpga_reads_after_pb14` (code 0x04), both null without it, `release_tries` (synced
   release attempts, one more for each 10 us the core was in an interrupt and not at the loop), `release_path`
-  ("synced" once released, else null), `stub`.
+  ("synced" once released, else null), `after_release` (5 samples 200 us apart after the release: t_us, pc, ipsr,
+  instr_since_release, halted), `release_rewrites` (times a sample found the core back at the loop and the release was
+  written again, at most 3), `stub` (the loop's address).
 - One arm, one stall: an MCU reset ends it, state fired if it stalled (reset_t_us set) or missed if it never did; a new
   arm works in the same boot without an emulator restart; a power cycle drops an arm. hw.trace: `{kind: "stall",
   result: stalled | released | missed | fired}` (stalled with pc and ipsr).

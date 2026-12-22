@@ -625,8 +625,9 @@ and does not call it yet.
 ## cpu.stall: thread mode (or one handler) held while interrupts run (2026-12-22)
 
 Agreed with tb for spec's T-A3-82 (and fw-m4's KH1 backstop); the full argument list, record and refusals are in
-docs/FIXTURES.md `cpu.stall`. It uses cpu.fault's stub memory: the PC is saved and set to the branch-to-self at
-0x0FFF0002 in the nearest synced state after a 10 us sample (from S) sees the mode asked for, thread or one exception
+docs/FIXTURES.md `cpu.stall`. It uses cpu.fault's stub memory: the PC is saved and set to a loop at
+0x0FFF0800 (since 2026-12-22 two branches jumping to each other, not a branch-to-self; cpu.fault's bytes at the
+stub's start unchanged) in the nearest synced state after a 10 us sample (from S) sees the mode asked for, thread or one exception
 number, and put back at the release in a synced state when the core is at the loop (the PC is never written from a
 timer while the core runs; 2026-12-22, after 03ec8bdf's hook at the loop never ran on m5). The stub is mapped, and cpu.stall offered, only in a boot whose test needs `cpu.stall`
 (testlist_run.py: a test's needs cpu.fault and cpu.stall each offer only their own fixture, per test also in a
