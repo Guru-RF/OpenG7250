@@ -2292,9 +2292,11 @@ handling or of its safety tick is not load: while keyed it is bounded by A3.6 "S
 keyed" (0147). The radio's own sample-ready service MUST NOT delay them either; past a fixed
 budget per millisecond it sheds sample-ready edges, and the samples lost are unintended losses
 of B11.7 (DL1). At the 64 MHz core clock of this version the service alone exceeds that budget
-at 192 ksps (about 550 µs a ms on the emulator build, more on the radio), so DDC0 at 192 ksps
-loses samples even with nothing else running, each loss marked and counted as B11.7 says (byte
-30 bit [0], the sequence skip, `rx_lost`, `rx_late`); 96 and 48 ksps fit (0149 (a1); B6.7).
+at 192 ksps (about 550 µs a ms on the emulator build from fw/v2-m1 eec20e76 on, 600 at the
+sample-ready tolerance; more on the radio), so DDC0 at 192 ksps loses samples even with nothing
+else running, each loss marked and counted as B11.7 says (byte 30 bit [0], the sequence skip,
+`rx_lost`, `rx_late`); 48 ksps fits, and 96 ksps fits from eec20e76 on (0149 (a1) and its
+correction; B6.7).
 
 ---
 
@@ -3266,7 +3268,8 @@ B6.7 **Sample rates.**
   point 1, option 1B). 384 ksps is offered only if the SPI clock is about 50 MHz or more;
   below that the maximum is 192 ksps (0004 point 6; Resolved). SPI clock: about 17 MHz is seen in use on the board, which is not a datasheet limit ([HIS] HIS 40, `d199d33`, MEDIUM); the highest working clock is pending
   hardware (P-NET-1; HIS-14), and until it is shown to be 50 MHz or more the offered maximum is
-  192 ksps. At the 64 MHz core clock of this version 48 and 96 ksps run without loss and 192
+  192 ksps. At the 64 MHz core clock of this version 48 and 96 ksps run without loss (96 from
+  fw/v2-m1 eec20e76 on, 0149's correction) and 192
   ksps is offered with counted losses: the sample-ready service exceeds A3.10's budget there, and
   every sample lost is marked and counted as B11.7 says (0149 (a1); Annex X1, D36). The
   set also depends on what the ADC chain can produce (HIS-01). The offered set MUST be stated
@@ -5383,7 +5386,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B6-06 | Sequence counter restarts at 0 after stop and run (B6). |
 | T-B6-07 | Sequence number rolls over from 0xFFFFFFFF to 0 (reference model; forced counter; B6). |
 | T-B6-08 | Packet rate matches the selected sample rate (rate / 238 per second) within tolerance, per offered rate (B6.7). |
-| T-B6-09 | 48 and 96 ksps stream without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream; 192 ksps (and 384 if offered) the same, judged by the marks, not "without loss": every loss shows as a sequence skip with byte 30 bit [0] and in `rx_lost` and `rx_late` (Table M-6), with no skip without the bit and no counter rise without a skip, and the loss stays within the share A3.10's budget leaves at the 64 MHz core clock (0149 (a1)): the sample blocks lost, as a share of those due over the run, at most 18 % on the emulator builds (fw-m4's count for 0149: the service at 121 % of the budget at the 10 % DRDY tolerance, 1 − 500/605 ≈ 17.4 %, rounded up), and on the radio a bound set after the FPGA bus timing is measured ([HIS] HIS 90 F4-Q1), until then judged by the marks alone; a run in which a skip has no byte 30 bit [0], or a counter does not rise, fails ("the marks of T-B6-09" below); keyed beside that stream with the host's I&Q at least 5 ms ahead (0148), each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 "DDC0 beside a DUC stream" item 1, judged in T-B10-55, not here (B6.7; B10.7; A3.10; 0142, 0149). |
+| T-B6-09 | 48 and 96 ksps stream without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream; 192 ksps (and 384 if offered) the same, judged by the marks, not "without loss": every loss shows as a sequence skip with byte 30 bit [0] and in `rx_lost` and `rx_late` (Table M-6), with no skip without the bit and no counter rise without a skip, and the loss stays within the share A3.10's budget leaves at the 64 MHz core clock (0149 (a1)): the sample blocks lost, as a share of those due over the run, at most 18 % on the emulator builds from fw/v2-m1 eec20e76 on (fw-m4's corrected count for 0149: the service at 120 % of the budget at the 10 % DRDY tolerance, 1 − 500/600.6 ≈ 16.7 %, with margin; 96 ksps without loss also only from eec20e76 on), and on the radio a bound set after the FPGA bus timing is measured ([HIS] HIS 90 F4-Q1), until then judged by the marks alone; a run in which a skip has no byte 30 bit [0], or a counter does not rise, fails ("the marks of T-B6-09" below); keyed beside that stream with the host's I&Q at least 5 ms ahead (0148), each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 "DDC0 beside a DUC stream" item 1, judged in T-B10-55, not here (B6.7; B10.7; A3.10; 0142, 0149). |
 | T-B6-10 | A DDC0 rate outside `ddc_rates` (including 768 and 1536) stops DDC0, is not clamped, and is reported in `STREAM_STATUS`; a valid rate resumes it. With P-RX-2 set (reference model); before it, reason 2 (Table B8-3 order; 0042; B6.7, B11.2). |
 | T-B6-11 | A known test tone at a set offset from the DDC0 frequency appears at the right frequency and sign (I before Q) (B6.8). |
 | T-B6-12 | Samples are signed two's complement, MSB first (full-scale positive and negative test signals) (B6.3). |

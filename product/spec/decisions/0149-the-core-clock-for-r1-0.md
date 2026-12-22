@@ -30,6 +30,10 @@ Applied (2026-12-22, at acceptance of (a1)): A3.10 (the 64 MHz figure and its co
 192 ksps), B6.7 (48 and 96 without loss, 192 offered with counted losses), T-B6-09 (48 and 96
 without loss; 192 judged by the marks), Annex X1 D36; `ddc_rates` unchanged (0x07).
 
+Corrected 2026-12-22 (fw-m4's recount; see "Correction" in Context): the figures, and 96 ksps
+without loss from fw/v2-m1 eec20e76 on; carried into A3.10, B6.7, T-B6-09, the release notes and
+the checklist.
+
 ## Context
 
 **What the DRDY service costs at 64 MHz** (fw-m4, from the listing of the `emu-keys-ddc0` image
@@ -37,20 +41,32 @@ of fw/v2-m4 8b798c0d; the handler's longest path, each callee charged its own lo
 one instruction a cycle at 64 MHz, the emulator's model as fw's code records it; exception
 stacking, about 22 cycles an entry, not counted). DRDY comes at 48 kHz, 52.8 kHz with the 10 %
 tolerance fw's code allows ([HIS] HIS 80, MEDIUM, unmeasured); a DRDY carries 8, 4, 2 or 1
-samples at 384, 192, 96 or 48 ksps. A normal serve is 254 instructions plus 86 a sample, with an
-entry of 80 and a tail and exit of 56; a late serve is 367 plus 86 a sample.
+samples at 384, 192, 96 or 48 ksps. Corrected count (fw-m4, 2026-12-22; see the note below): a
+normal on-time take is 449 instructions plus 86 a sample a DRDY on 8b798c0d, 384 plus 86 with
+levers (iii) and (iv) in fw/v2-m1 eec20e76; a late serve 503 plus 86 on 8b798c0d, 468 plus 86
+with eec20e76.
 
-| Rate (ksps) | Instructions a DRDY | µs a DRDY | µs a ms at 48 kHz | of DL1's 500 µs (at 52.8 kHz) |
-|---|---|---|---|---|
-| 384 | 1078 (late 1191) | 16.8 | 808 | 162 % (178 %) |
-| 192 | 734 (late 847) | 11.5 | 550 | 110 % (121 %) |
-| 96 | 562 (late 675) | 8.8 | 422 | 84 % (93 %) |
-| 48 | 476 (late 589) | 7.4 | 357 | 71 % (79 %) |
+| Rate (ksps) | 8b798c0d: instructions a DRDY (late) | µs a ms at 48 kHz | of DL1's 500 µs (at 52.8 kHz) | eec20e76: instructions (late) | µs a ms | of 500 µs (at 52.8 kHz) |
+|---|---|---|---|---|---|---|
+| 384 | 1137 (1191) | 853 | 171 % (188 %) | 1072 (1156) | 804 | 161 % (177 %) |
+| 192 | 793 (847) | 595 | 119 % (131 %) | 728 (812) | 546 | 109 % (120 %) |
+| 96 | 621 (675) | 466 | 93 % (102 %) | 556 (640) | 417 | 83 % (92 %) |
+| 48 | 535 (589) | 401 | 80 % (88 %) | 470 (554) | 352 | 70 % (78 %) |
 
 Cross-check: emu's keyed runs at 48 ksps put the core in the DRDY handler about 35 % of the time,
-against 35.7 % from the count. No SPI6 transfer runs in the service.
+against 40 % from the corrected count on 8b798c0d. No SPI6 transfer runs in the service.
 
-Consequence: at 192 ksps DL1 (A3.10) must shed about 9 to 18 % of the DRDYs even with nothing
+**Correction (2026-12-22, after acceptance; fw-m4, relayed and confirmed by the openg7250
+session; gate review 257 cleared eec20e76).** The first count took the watch's first-edge path
+for the normal serve (254 plus 86 a sample a serve, 390 plus 86 a DRDY); the normal on-time take
+also writes the ring and calls the bus read a second time, 313 plus 86 a serve. The table above
+is the corrected one; the first table read 734 instructions and 550 µs a ms at 192 ksps, 562 and
+422 at 96. (a1)'s conclusion holds (192 and 384 over the budget at 64 MHz, 48 within it), with
+one dependency: 96 ksps is within the budget at the DRDY tolerance only from eec20e76 on (92 %);
+on 8b798c0d it was 102 % there. The release image carries eec20e76 or later.
+
+Consequence: at 192 ksps DL1 (A3.10) must shed about 8 to 17 % of the DRDYs from eec20e76 on (1 −
+500/546 at 48 kHz, 1 − 500/600.6 at 52.8 kHz; on 8b798c0d 16 to 24 %) even with nothing
 else running, each an unintended loss (B11.7), so T-B6-09 ("each offered rate streams without
 loss") cannot pass at 192. **How such a loss is counted.** fw counts a block DL1 sheds as a late
 service of the sample-ready signal: `rx_late` (Table M-6; decision 0130), estimated through the
@@ -69,7 +85,8 @@ sequence skip, `rx_lost` and `rx_late`; no finding against Table M-6. Two limits
 shed block is counted only once a later edge is served, so if DDC0 stops first the stop's rule
 applies and the ring's content is discarded with no loss counted (B11.7; spec d8a4468e); and a
 reader stop inside the warm-up after a long loss leaves up to 63 blocks of that warm-up
-uncounted in `rx_lost` (fw-m2's N1), the long loss itself counted. 96 and 48 ksps fit. 384 ksps is not
+uncounted in `rx_lost` (fw-m2's N1), the long loss itself counted. 48 ksps fits; 96 ksps fits
+from eec20e76 on (see the correction above). 384 ksps is not
 offered on this board anyway until P-NET-1 shows an SPI clock of about 50 MHz or more (B6.7).
 
 **On the radio these figures are a floor.** GPIOE through AHB4, the DSBs, flash fetches and the
@@ -89,7 +106,7 @@ leaves at entry is not known (F1-Q4; radio day B6a).
 ### (a) 64 MHz for r1.0; 96 ksps the highest rate without loss
 
 - No clock change. The release notes and Annex X1 state that DDC0 at 192 ksps loses samples
-  (about 9 to 18 % at 64 MHz, more on the radio once the bus waits are known), shown as sequence
+  (about 8 to 17 % at 64 MHz from eec20e76 on, more on the radio once the bus waits are known), shown as sequence
   skips with byte 30 bit [0], the skipped packets in `rx_lost` and the late services in
   `rx_late` (see Context); 96 and 48 ksps run without loss; 384 ksps stays
   not offered (B6.7).

@@ -179,11 +179,12 @@ decided, before the first key (0093).
   the reset holds either way (A3.6 "Stall while keyed", A3.9a item 1c).
 
 - **DDC0 at 192 ksps loses samples** on every unit at the 64 MHz core clock of r1.0: the
-  sample-ready service alone needs about 550 µs of each ms there (emulator count; more on the
-  radio, where the FPGA bus timings are not yet measured), above A3.10's 500 µs, so the radio
-  sheds about 9 to 18 % of the sample blocks even with nothing else running. Each loss is marked
-  and counted: a sequence skip with byte 30 bit [0], and `rx_lost` and `rx_late` in `GET_STATS`.
-  48 and 96 ksps run without loss. Use 96 ksps for gap-free reception; a faster core clock is a
+  sample-ready service alone needs about 550 µs of each ms there (emulator count on fw/v2-m1
+  eec20e76; more on the radio, where the FPGA bus timings are not yet measured), above A3.10's
+  500 µs, so the radio sheds about 8 to 17 % of the sample blocks even with nothing else running.
+  Each loss is marked and counted: a sequence skip with byte 30 bit [0], and `rx_lost` and
+  `rx_late` in `GET_STATS`. 48 and 96 ksps run without loss (96 from eec20e76 on, which the
+  release image carries). Use 96 ksps for gap-free reception; a faster core clock is a
   later decision (0149 (a1); Annex X1, D36).
 
 ### 4.2 What the tests have not shown
