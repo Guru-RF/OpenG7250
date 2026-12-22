@@ -47,3 +47,26 @@ served, otherwise the stop's rule of B11.7 applies. That matches the code.
 ## Verdict
 CLEARED, no findings. Review 252's N1 is closed, my half-right counter corrected. The cleared
 spec head is now 8a37fc0b.
+
+## Extension: 8a37fc0b..a2aa18f6
+
+openg7250 extended the review to a2aa18f6 after b3888891 was committed. It is one commit,
+pushed, with no merges. Two files changed: decisions/0149 and CHANGELOG.md. Saved as
+.work/clean-room/r253/spec-ext.diff and msgs-ext.txt.
+
+- **The line ids are given and match what I checked:** rx.rs 181 to 187 push_lost, ddc.rs 514
+  to 517 samples_lost, net.rs 2566 rx_lost.
+- **N1 above is closed:** the text now says the board line (rx.rs 183 to 187) is "neither
+  host-tested nor pinned by fw's build check, which pins the shed path and its order only".
+  That is true at 8b798c0d. fw-m4's pin still comes as its own review.
+- **Two limits, from fw-m4:**
+  - a shed block is counted only once a later edge is served; otherwise the stop discards it
+    with no loss counted (B11.7, spec d8a4468e);
+  - a reader stop inside the warm-up after a long loss leaves up to 63 warm-up blocks
+    uncounted in rx_lost (fw-m2's N1), while the long loss itself is counted.
+  
+  Both are stated as limits of the count, not as passes.
+- **Scans:** no hits in the added lines or the message.
+
+**Verdict for 7d95a4a9..a2aa18f6:** CLEARED, no findings. The cleared spec head is now
+a2aa18f6.
