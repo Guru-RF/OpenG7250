@@ -385,10 +385,10 @@ it, for the decisions and readings since 0146. What a host sees of it is in sect
   the EXTI vectors the board does not use masked at start (6d5b7890), every DMA vector at the
   layout's priority and the board's priorities set before interrupts are enabled (dedd9601); gate
   reviews 261 and 268, held by build checks that fail on any interrupt the HAL can enable and the
-  board has not covered. Before 6d5b7890, the HAL had left those vectors enabled at the highest
-  priority, beside the backstop's timer, so the read-back raised `INTERNAL_ERROR` about 2.4 s
-  after start and every arm was refused from then on (seen in every keyed emulator run on
-  78191b7b to eec20e76). Not yet shown: the emulator's stall fixture for T-A3-82, and the radio check of
+  board has not covered. Before dedd9601, the HAL had left vectors enabled at the highest
+  priority, beside the backstop's timer (the unused EXTI vectors until 6d5b7890, the DMA vectors
+  until dedd9601), so the read-back raised `INTERNAL_ERROR` about 2.4 s after start and every arm
+  was refused from then on (seen in every keyed emulator run on 78191b7b to 6d5b7890). Not yet shown: the emulator's stall fixture for T-A3-82, and the radio check of
   whether the step to VrefL ends RF ([HIS] HIS 90 row KH1; section 4.1).
 - **The sample-ready work guard (DL1; A3.10).** The DRDY service is kept to a fixed budget per
   millisecond; edges past it are shed and the samples lost are unintended losses of B11.7
