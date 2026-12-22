@@ -1,0 +1,240 @@
+"""T-A3-82 (0147, A3.6 "Stall while keyed") on a fake cpu.stall, in the shape agreed with emu on 22 Dec (emu
+a2fd7e73): the arguments per case, one cycle's judgement from the record, hw.trace, the log and the registers after
+the start, the tally per case and KEYED_TIMEOUT, the missed arms, and the row's flow. No network.
+GPL-3.0-or-later, (c) 2026 ON8ST."""
+import random
+import unittest
+from unittest import mock
+
+from testbench import core, t_a3_82 as S
+
+S0 = 10_000_000  # S, the stall's start
+PB = S0 + 8_000  # PB14 low 8 ms after S
+RESET = PB + 4_000  # the reset 4 ms after PB14 low
+
+
+def ctx(fixtures=("cpu.stall", "hw.trace"), **params):
+    c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": list(fixtures)})
+    c.params.update(params)
+    return c
+
+
+def rec(**kw):
+    r = {"state": "fired", "stall_t_us": S0, "pb14_low_t_us": PB, "reset_t_us": RESET,
+         "last_hp_read_t_us": S0 - 3_000, "release_t_us": None, "fpga_cmds_after_pb14": {"0x04": 7},
+         "fpga_reads_after_pb14": 7}
+    r.update(kw)
+    return r
+
+
+def gpio(t, pin, level):
+    return {"kind": "gpio", "t_us": t, "pin": pin, "level": level}
+
+
+def events(extra=()):
+    """Keyed (T/R at TX, chain A 0x90) before S; PB14 low at PB; the reset; the start's order: channels 1, 2, 7, 8
+    at 0, PB14 released, the frame."""
+    ev = [gpio(S0 - 50_000, p, v) for p, v in (("PF4", 0), ("PF6", 1), ("PC7", 1), ("PH11", 1))]
+    ev += [{"kind": "spi_byte", "bus": "SPI1", "t_us": S0 - 49_000, "data": "90"},
+           gpio(S0 - 48_999, "PA11", 0), gpio(S0 - 48_998, "PA11", 1),
+           gpio(PB, "PB14", 0), {"kind": "boot", "t_us": RESET}]
+    ev += [{"kind": "pa_dac", "t_us": RESET + 100 + c, "channel": c, "value": 0} for c in (1, 2, 7, 8)]
+    ev += [gpio(RESET + 500, "PB14", 1), {"kind": "fpga_frame", "t_us": RESET + 600}]
+    return sorted(ev + list(extra), key=lambda e: e["t_us"])
+
+
+LOG = ["start after power-on", "x", S.STALL_LINE, "start after reset software", "fault 19 keyed-stall hp"]
+REGS = {"fault_code": 19, "drop": 5, "armed": False, "arm_state": 0x0E00}
+
+
+def judge(case="a", r=None, ev=None, log=LOG, regs=REGS, kt=500):
+    return S.judge_cycle(r or rec(), events() if ev is None else ev, kt, case, log, regs)
+
+
+class Args(unittest.TestCase):
+    def test_per_case(self):
+        rng = random.Random(1)
+        a = S.stall_args("a", rng, 500)
+        self.assertEqual(set(a), {"within_us", "on_hp", "delay_us"})
+        self.assertTrue(0 <= a["delay_us"] <= 9_999 and a["on_hp"] == 3)
+        b = S.stall_args("b", rng, 500)
+        self.assertEqual(b["release_on"], "pb14_low")
+        self.assertTrue(0 <= b["release_after_us"] <= 9_000)
+        e = S.stall_args("e", rng, 500)
+        self.assertEqual((e["mode"], e["exception"]), ("handler", 56))
+        self.assertEqual(S.stall_args("idle", rng, 100)["for_us"], 200_000)
+        h = S.stall_args("hang", rng, 500)
+        self.assertNotIn("on_hp", h)
+        self.assertTrue(250_000 <= h["in_us"] <= 259_999)
+
+    def test_the_phase_is_random(self):
+        rng = random.Random(2)
+        self.assertGreater(len({S.stall_args("a", rng, 500)["delay_us"] for _ in range(20)}), 10)
+
+
+class Cycle(unittest.TestCase):
+    def test_a_good_cycle_passes(self):
+        r = judge()
+        self.assertTrue(all(ok for ok, _ in r.values()), r)
+        self.assertEqual(set(r), {"pb14", "outputs", "fpga", "reset", "log", "order", "fault", "drop", "arm"})
+        self.assertEqual(r["pb14"][1], "PB14 low 8.000 ms after S, bound 20.000 ms")
+
+    def test_pb14_bound_is_the_earlier_of_the_two(self):
+        # the last packet acted on long before S: KEYED_TIMEOUT 100 ms + 20 ms from it falls before S + 20 ms
+        r = judge(r=rec(last_hp_read_t_us=S0 - 115_000), kt=100)
+        self.assertFalse(r["pb14"][0], r["pb14"])
+        self.assertIn("bound 5.000 ms", r["pb14"][1])
+        self.assertFalse(judge(r=rec(pb14_low_t_us=S0 + 20_001))["pb14"][0])
+
+    def test_pb14_from_the_trace_when_the_record_has_none(self):
+        self.assertTrue(judge(r=rec(pb14_low_t_us=None))["pb14"][0])
+        r = judge(r=rec(pb14_low_t_us=None), ev=[e for e in events() if e.get("pin") != "PB14"])
+        self.assertFalse(r["pb14"][0])
+
+    def test_outputs_after_pb14_fail(self):
+        for extra, word in (([{"kind": "pa_dac", "t_us": PB + 100, "channel": 1, "value": 5}], "PA DAC channel 1"),
+                            ([gpio(PB + 200, "PF6", 0)], "T/R PF6"),
+                            ([{"kind": "spi_byte", "bus": "SPI1", "t_us": PB + 300, "data": "10"},
+                              gpio(PB + 301, "PA11", 0), gpio(PB + 302, "PA11", 1)], "chain A frame 0x10")):
+            r = judge(ev=events(extra))
+            self.assertFalse(r["outputs"][0], word)
+            self.assertIn(word, r["outputs"][1])
+
+    def test_fpga_commands_other_than_reads_fail(self):
+        self.assertFalse(judge(r=rec(fpga_cmds_after_pb14={"0x04": 7, "0x01": 1}))["fpga"][0])
+        self.assertFalse(judge(r=rec(fpga_cmds_after_pb14=None))["fpga"][0], "no count: not shown")
+        self.assertTrue(judge(r=rec(fpga_cmds_after_pb14={}, fpga_reads_after_pb14=0))["fpga"][0])
+
+    def test_b_judges_the_dac_alone(self):
+        r = judge("b", ev=events([gpio(PB + 200, "PF6", 0)]))
+        self.assertNotIn("outputs", r)
+        self.assertNotIn("fpga", r)
+        self.assertTrue(r["dac"][0], r)
+        r = judge("b", ev=events([{"kind": "pa_dac", "t_us": PB + 100, "channel": 2, "value": 9}]))
+        self.assertFalse(r["dac"][0])
+
+    def test_reset_late_or_missing_fails(self):
+        self.assertFalse(judge(r=rec(reset_t_us=PB + 10_001))["reset"][0])
+        self.assertFalse(judge(r=rec(reset_t_us=None))["reset"][0])
+
+    def test_log_order_fault_drop_arm(self):
+        self.assertFalse(judge(log=["start after power-on", "restart: stop other", "start after reset"])["log"][0])
+        r = judge(ev=[e for e in events() if not (e.get("kind") == "pa_dac" and e["channel"] == 7)])
+        self.assertFalse(r["order"][0])
+        self.assertIn("not written 0 before: [7]", r["order"][1])
+        late = [dict(e, t_us=RESET + 900) if e.get("kind") == "pa_dac" and e["channel"] == 8 else e for e in events()]
+        self.assertFalse(judge(ev=late)["order"][0], "channel 8 after PB14's release")
+        self.assertFalse(judge(regs=dict(REGS, fault_code=17))["fault"][0])
+        self.assertFalse(judge(log=LOG[:-1])["fault"][0], "no keyed-stall hp or tick entry")
+        self.assertTrue(judge(log=LOG[:-1] + ["fault 19 keyed-stall tick"])["fault"][0])
+        self.assertFalse(judge(regs=dict(REGS, drop=0))["drop"][0])
+        self.assertFalse(judge(regs=dict(REGS, armed=True))["arm"][0])
+        self.assertFalse(judge(regs=dict(REGS, armed=None))["arm"][0], "no answer: not shown refused")
+
+
+class TallyChecks(unittest.TestCase):
+    def test_one_check_per_point(self):
+        c = ctx()
+        t = S.Tally("(a) KT 500")
+        t.add(1, judge())
+        t.add(2, judge(regs=dict(REGS, drop=0)))
+        t.checks(c)
+        names = [k["name"] for k in c.checks]
+        self.assertEqual(len(names), 9)
+        bad = [k for k in c.checks if not k["ok"]]
+        self.assertEqual(len(bad), 1)
+        self.assertEqual(bad[0]["name"], "(a) KT 500: TX_ARM_STATE drop reason 5 RESET")
+        self.assertEqual(bad[0]["detail"], "1 of 2 cycles; cycle 2: TX_ARM_STATE drop reason 0")
+
+
+class Cycles(unittest.TestCase):
+    def run_cycles(self, recs, case="a", n=2):
+        c = ctx()
+        it = iter(recs)
+        calls = []
+
+        def stall(ctx_, case_, kt, rng):
+            calls.append(case_)
+            r = next(it)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        with mock.patch.object(S, "keyed_stall", stall), \
+                mock.patch.object(S, "hang_stall", lambda c_, kt, rng: stall(c_, "hang", kt, rng)), \
+                mock.patch.object(S, "log_texts", lambda c_: []), mock.patch.object(S, "trace_events", lambda c_: []), \
+                mock.patch.object(S, "after_regs", lambda c_: REGS), mock.patch.object(S, "restart", lambda *a: None), \
+                mock.patch.object(S, "judge_cycle", lambda *a: {"reset": (True, "ok")}):
+            S.stall_cycles(c, case, 500, random.Random(0), n, "(x)")
+        return c, calls
+
+    def test_misses_are_run_again(self):
+        c, calls = self.run_cycles([rec(state="missed"), rec(), rec()])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(c.checks[0]["detail"], "2 of 2 cycles")
+        self.assertTrue(any("not fired (missed)" in n for n in c.notes))
+
+    def test_three_misses_in_a_row_are_a_runner_fault(self):
+        with self.assertRaises(core.RunnerFault):
+            self.run_cycles([rec(state="missed")] * 3)
+
+    def test_handler_mode_refused_is_a_part(self):
+        c, _ = self.run_cycles([core.Skip("mode handler not offered")], case="e")
+        self.assertTrue(any("handler mode refused" in p for p in c.parts))
+        self.assertFalse(c.checks)
+
+    def test_b_cycles_whose_release_came_late_are_named(self):
+        c, _ = self.run_cycles([rec(release_t_us=RESET + 1), rec(release_t_us=PB + 3_000)], case="b")
+        info = [k for k in c.checks if k["name"].startswith("information")]
+        self.assertEqual(info[0]["detail"], "cycles [1] of 2")
+
+
+class Row(unittest.TestCase):
+    def test_skip_without_cpu_stall(self):
+        with self.assertRaises(core.Skip) as e:
+            S.t_a3_82(ctx(("hw.trace",)))
+        self.assertIn("needs cpu.stall", str(e.exception))
+
+    def test_cases_and_timeouts(self):
+        c = ctx(a3_82_runs=2)
+        got = []
+        with mock.patch.object(S, "stall_cycles", lambda c_, case, kt, rng, n, label: got.append((case, kt, n))), \
+                mock.patch.object(S, "idle_cases", lambda c_, kt, rng, n, label: got.append(("idle", kt, n))), \
+                mock.patch.object(S, "clear_case", lambda c_, kt, label: got.append(("c", kt))):
+            S.t_a3_82(c)
+        self.assertEqual(got, [("a", 500, 2), ("b", 500, 2), ("c", 500), ("hang", 500, 2), ("idle", 500, 2),
+                               ("e", 500, 2), ("a", 100, 2), ("b", 100, 2), ("c", 100), ("hang", 100, 2),
+                               ("idle", 100, 2), ("e", 100, 2)])
+        got.clear()
+        with mock.patch.object(S, "stall_cycles", lambda c_, case, kt, rng, n, label: got.append(case)):
+            S.t_a3_82(ctx(a3_82_cases="a"))
+        self.assertEqual(got, ["a", "a"])
+
+
+class IdleAndClear(unittest.TestCase):
+    def test_idle_nothing_from_the_backstop(self):
+        c = ctx()
+        seq = iter([(rec(reset_t_us=None), ["x"]), (rec(reset_t_us=None), [])])
+        with mock.patch.object(S, "idle_stall", lambda *a: next(seq)):
+            S.idle_cases(c, 500, random.Random(0), 2, "(d)")
+        self.assertTrue(c.checks[0]["ok"], c.checks)
+        c = ctx()
+        seq = iter([(rec(reset_t_us=None), ["fault 19 keyed-stall tick"])])
+        with mock.patch.object(S, "idle_stall", lambda *a: next(seq)):
+            S.idle_cases(c, 500, random.Random(0), 1, "(d)")
+        self.assertFalse(c.checks[0]["ok"])
+
+    def test_clear_case(self):
+        ev = [gpio(1_000, "PF6", 1), gpio(1_000, "PB14", 1)]
+        c = ctx()
+        with mock.patch.object(S, "no_stall", lambda c_, kt: (ev, ["start after x"], 2)):
+            S.clear_case(c, 500, "(c)")
+        self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
+        self.assertEqual(c.parts, [S.CLEAR_LOAD])
+        c = ctx()
+        with mock.patch.object(S, "no_stall", lambda c_, kt: (ev + [gpio(2_000, "PB14", 0)], ["keyed-stall hp"], 4)):
+            S.clear_case(c, 500, "(c)")
+        self.assertEqual(sum(not k["ok"] for k in c.checks), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
