@@ -283,11 +283,15 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0148 (proposed 2026-12-21, not applied): DDC0 waiting keyed below the DUC margin (fw-m4's
+- 0148 accepted by ON8ST on 2026-12-22 (proposal (c)).
+- 0148 (accepted 2026-12-22): DDC0 waiting keyed below the DUC margin (fw-m4's
   "keyed 48", through openg7250): today a wait below 0145's 5 ms margin is an unintended loss
   (byte 30 bit [0], `rx_lost`), not reason 15; stopping the reader while DDC0 waits, the loss
   estimated as B11.7 allows, needs no decision; (a) no change; (b) a planned pause as reason 15;
-  (c) a planned pause as a new reason 17; recommended (c); T-B10-58 and T-B6-09 touched.
+  (c) a planned pause as a new reason 17. Applied: B10.7 item 1 (after one DDC0 packet period
+  without a slot, a planned pause, reason 17 "I&Q not far enough ahead", until the next slot),
+  Table B8-3 (17 after 15, before 16 in the order), B4.8 `ddc0_keyed_max`, D35; T-B10-58,
+  T-B6-09.
 - 0147 accepted by ON8ST on 2026-12-21 (proposal (b)).
 - 0147 (accepted 2026-12-21): a backstop when the radio stalls while keyed (the
   gate's KH1, to its cleared design): today a stall of the network handling while keyed ends only

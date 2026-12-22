@@ -1,8 +1,9 @@
 # 0148 — DDC0 waiting keyed below the DUC margin: loss or pause
 
-- Status: proposed 2026-12-21, for ON8ST. From fw-m4's reading of emu's keyed PC profile
-  (indicative; emu to confirm the split), relayed by the openg7250 session ("keyed 48"); draft by
-  this session the same day.
+- Status: accepted (ON8ST, 2026-12-22, (c), relayed by the openg7250 session); proposed
+  2026-12-21. From fw-m4's reading of emu's keyed PC profile (indicative; emu to confirm the
+  split), relayed by the openg7250 session ("keyed 48": DDC0 at 48 ksps beside the owner's DUC
+  stream at 192 ksps); draft by this session the same day.
 - Date: 2026-12-21
 - Builds on: 0141 (the DUC read bound), 0142 (the keyed pause, reason 15, `ddc0_keyed_max`), 0144
   (reason 16), 0145 (c) with N = 5 ms (the bounded DDC0 slot; a loss while DDC0 waits is an
@@ -12,6 +13,14 @@
   `ddc0_keyed_max` (48 ksps) and the DUC FIFO below the slot's 5 ms margin, may DDC0 stop its
   reader as a planned pause instead of reading samples it can never send and counting them as
   lost; and if so, is the pause shown as reason 15 or as a new reason (yes = (b) or (c))?
+
+Applied (2026-12-22, at acceptance of (c)): B10.7 "DDC0 beside a DUC stream" item 1 (the pause
+after one DDC0 packet period without a slot, reason 17, the exit at the next slot), Table B8-3
+(reason 17 "I&Q not far enough ahead", after 15 and before 16 in the order), B4.8 `ddc0_keyed_max`
+(with the host's I&Q at least 5 ms ahead), D35; T-B10-58 and T-B6-09. The rate limit on
+`STREAM_STATUS` changes sketched under "Entry and exit" is not applied: the register's event
+path stays as it is. The `rx_lost` or `rx_late` question of the Context no longer arises for this
+case (the pause is no loss).
 
 ## Context
 
@@ -120,7 +129,7 @@ reader stopped (the loss estimated, `rx_lost` only) keeps 0145 as accepted and f
 
 ## Consequences
 
-- Proposed, not applied; nothing in the spec changes until ON8ST decides.
+- Accepted (c), applied as above.
 - Under any option fw-m4 may stop the DDC0 reader while it waits keyed and estimate the loss, as
   B11.7 allows; with (a) the host sees no difference.
 - With (b) or (c), `ddc0_keyed_max` = 48 means DDC0 runs keyed at 48 with the host's I&Q at least
