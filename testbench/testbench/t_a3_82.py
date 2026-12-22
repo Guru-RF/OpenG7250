@@ -133,6 +133,10 @@ def judge_cycle(rec: dict, events: list[dict], kt_ms: int, case: str, log: list[
     if pb is None and s is not None:
         from .trace import pin_level_at
         pb = pin_level_at(events, "PB14", 0, s)
+    # gate 241 N1: the row counts KEYED_TIMEOUT + 20 ms from the last packet acted on by the key path; cpu.stall
+    # gives its read (last_hp_read_t_us), a little earlier, so this bound is stricter by the processing time. With S a
+    # few ms after a read (on_hp, delay_us under 10 ms) S + 20 ms is always the smaller bound and this one does not
+    # bind; a case that stalls long after the last packet must judge from the acted-on time or allow for the gap
     last = rec.get("last_hp_read_t_us")
     bound = None if s is None else min(s + PB14_BOUND_US, (last if last is not None else s) + kt_ms * 1000
                                        + PB14_BOUND_US)
