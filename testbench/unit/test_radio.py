@@ -16,7 +16,7 @@ from testbench.p2 import ATU_TUNE, CAP_REQUEST, PORT_HP, PORT_REG, TX_ARM, TX_MO
 
 
 class Selection(unittest.TestCase):
-    def test_the_58_are_the_needs_radio_tests_of_a3_and_b11(self):
+    def test_the_59_are_the_needs_radio_tests_of_a3_and_b11(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "m3.json"
             a = argparse.Namespace(target="needs-radio", include_also=False, scope="v1.0", section=["A3", "B11"],
@@ -24,8 +24,8 @@ class Selection(unittest.TestCase):
             with mock.patch("sys.stderr"):
                 cli.cmd_list(a)
             ids = [t["id"] for t in json.loads(out.read_text())["tests"]]
-        self.assertEqual(len(ids), 58)
-        self.assertEqual(sum(i.startswith("T-A3-") for i in ids), 50)
+        self.assertEqual(len(ids), 59)  # spec 06f58d88: T-A3-82 (0147)
+        self.assertEqual(sum(i.startswith("T-A3-") for i in ids), 51)
         self.assertEqual(sum(i.startswith("T-B11-") for i in ids), 8)
 
 

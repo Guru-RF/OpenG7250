@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "ceb8cb54",
-  "sha256_of_inputs": "bc9de3b157d08ea8f1b6cf8ac28c0a70135d66f96017a4f99fecf326f90be03d"
+  "commit": "da5aa0f6",
+  "sha256_of_inputs": "c4d045253511d97347cefd71ae840177aed9ebc0c62dd6a64e0174d36b55d505"
  },
  "his": {
   "commit": "069ea0b"
@@ -4903,6 +4903,31 @@
    "timeout_s": 3600
   },
   {
+   "id": "T-A3-82",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A3.6 \"Stall while keyed\" on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path and a stall fixture, pending: the emulator stops executing the image's thread mode from a chosen emulated time S (no instruction outside exception handlers) and resumes it at a chosen time, or never; interrupts and timers run on. Keyed with TX source PTT and CW select clear, the owner sending High Priority packets every 10 ms and DUC I&Q at 192 ksps throughout, at `KEYED_TIMEOUT` 500 ms and a written 100 ms, S at a random phase, at least 100 times each: (a) a stall that does not end before the reset: PB14 low (`hw.trace`) no later than S + 20 ms and no later than `KEYED_TIMEOUT` + 20 ms after the last packet acted on before S; after it no write to the PA DAC, no FPGA bus cycle, and no change of SEND, the T/R lines or chain A by the backstop; the processor reset within 10 ms of PB14 low, the log's last entry `restart: stop keyed-stall`; at the start the safe state of A3.6 in its order (channels 1, 2, 7 and 8 at 0 before PB14 is released, the FPGA frame), the fault state with `INTERNAL_ERROR` (19, class 2) logged `keyed-stall hp` or `keyed-stall tick`, `TX_ARM_STATE` drop reason 5 `RESET`, an arm refused; (b) a stall that ends within the 10 ms before the reset: no write to the PA DAC after PB14 low, and the reset and the start as in (a); (c) no stall, under T-A3-81's load and T-A3-13's flood: the backstop never acts (PB14 never low, no `keyed-stall`), the keyed timeout acting as B10.5 says; (d) a stall while not keyed: nothing from the backstop; a stall in the hang delay of a CW transmission with break-in: as in (a). Whether PB14 low ends RF is the open radio check of 0147, not judged here (A3.6; A3.4d; A3.5; A3.10; B10.5; 0147).",
+   "reqs": [
+    "A3",
+    "A3.6",
+    "B10.5",
+    "A3.4d",
+    "A3.5",
+    "A3.10"
+   ],
+   "scope": "v1.0",
+   "target": "needs-radio",
+   "also": [
+    "host"
+   ],
+   "needs": [
+    "hw.observe"
+   ],
+   "pending": [],
+   "tx_part": true,
+   "notes": []
+  },
+  {
    "id": "T-B3-01",
    "origin": "spec",
    "part": "A-B",
@@ -6637,7 +6662,7 @@
    "id": "T-B6-09",
    "origin": "spec",
    "part": "A-B",
-   "title": "Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream; keyed beside that stream, each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 \"DDC0 beside a DUC stream\" item 1, judged in T-B10-55, not here (B6.7; B10.7; 0142).",
+   "title": "Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream; keyed beside that stream with the host's I&Q at least 5 ms ahead (0148), each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 \"DDC0 beside a DUC stream\" item 1, judged in T-B10-55, not here (B6.7; B10.7; 0142).",
    "reqs": [
     "B6",
     "B10.7",
@@ -9171,11 +9196,13 @@
    "id": "T-B10-58",
    "origin": "spec",
    "part": "A-B",
-   "title": "Keyed beside the owner's DUC stream at 192 ksps, DDC0 at 48 ksps and `ddc0_keyed_max` 48 (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0), the host sending its I&Q at the nominal rate with less than 5 ms of samples ahead at the key, so that the DUC FIFO stays below 5 ms: no DDC0 slot is taken ahead of port 1029, DUC0 shows no underflow (byte 30 bit [2] clear) and `gap_1029` does not rise while keyed; DDC0 packets lost meanwhile show as sequence skips with byte 30 bit [0] set and in `rx_lost`, never as a planned pause (no reason 15); then, in a second run with the host's I&Q at least 10 ms ahead, DDC0 runs keyed without loss (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; 0145).",
+   "title": "Keyed beside the owner's DUC stream at 192 ksps, DDC0 at 48 ksps and `ddc0_keyed_max` 48 (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0), the host sending its I&Q at the nominal rate with less than 5 ms of samples ahead at the key, so that the DUC FIFO stays below 5 ms: no DDC0 slot is taken ahead of port 1029, DUC0 shows no underflow (byte 30 bit [2] clear) and `gap_1029` does not rise while keyed; after one DDC0 packet period without a slot DDC0 pauses as a planned pause: its sequence numbers skip by the packets not sent with byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged, and `STREAM_STATUS` DDC0 reads reason 17 (not 15) while the DUC FIFO stays below 5 ms; at the unkey the pause ends with a skip of at least one packet, byte 30 bit [0] clear; in a further run whose I&Q starts below 5 ms ahead and moves to at least 10 ms ahead during the transmission, DDC0 resumes once the DUC FIFO holds 5 ms again, the skip at least one packet with byte 30 bit [0] clear, reason 17 clears to running, and the packets after it are contiguous (no skip within the resumed run); with DDC0 also at a rate above `ddc0_keyed_max` in a separate run, reason 15, not 17 (the Table B8-3 order); then, in a second run with the host's I&Q at least 10 ms ahead, DDC0 runs keyed without loss (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; Table B8-3; 0145, 0148).",
    "reqs": [
     "B10",
+    "B8",
     "B10.7",
-    "B11.7"
+    "B11.7",
+    "Table B8-3"
    ],
    "scope": "v1.0",
    "target": "emulator",

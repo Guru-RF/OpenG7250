@@ -283,6 +283,32 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0148 accepted by ON8ST on 2026-12-22 (proposal (c)).
+- 0148 (accepted 2026-12-22): DDC0 waiting keyed below the DUC margin (fw-m4's
+  "keyed 48", through openg7250): today a wait below 0145's 5 ms margin is an unintended loss
+  (byte 30 bit [0], `rx_lost`), not reason 15; stopping the reader while DDC0 waits, the loss
+  estimated as B11.7 allows, needs no decision; (a) no change; (b) a planned pause as reason 15;
+  (c) a planned pause as a new reason 17. Applied: B10.7 item 1 (after one DDC0 packet period
+  without a slot, a planned pause, reason 17 "I&Q not far enough ahead", until the DUC FIFO holds
+  the 5 ms margin again, the unkey or the DUC stream's end; at its end the skip of the reason 15
+  pause, at least one packet; fw-m4's wording),
+  Table B8-3 (17 after 15, before 16 in the order), B4.8 `ddc0_keyed_max`, D35; T-B10-58,
+  T-B6-09.
+- 0147 accepted by ON8ST on 2026-12-21 (proposal (b)).
+- 0147 (accepted 2026-12-21): a backstop when the radio stalls while keyed (the
+  gate's KH1, to its cleared design): today a stall of the network handling while keyed ends only
+  at the processor watchdog, about 2 s; (a) the safety executor, off the network handling, at
+  `KEYED_TIMEOUT` + 20 ms after the last High Priority packet acted on takes PB14 low (drive and
+  bias at VrefL, never called RF off), latches a stop of every PA DAC write until the ordered safe
+  state, logs `restart: stop keyed-stall` and resets on A3.6's unexpected-stop path within 10 ms;
+  no FPGA write, no SEND release, no relay move; (b) as (a) and also 20 ms after the last limits'
+  safety tick; (c) a shorter watchdog while keyed; (d) a known limit; recommended (b), with
+  `INTERNAL_ERROR` (class 2) `keyed-stall` raised at the start after the reset, not reason 2;
+  rests on an open radio check (RF out at PB14 low; whether an MCU reset alone clears the FPGA's
+  transmit enable). Applied: A3.6 "Stall while keyed" (both triggers), one sentence each in A3.10,
+  B10.5 and the Table A3-2 note, A3.5 "Entry", Table B8-3 code 19 (`keyed-stall`); A3.9a item 1c
+  notes that its means (bias at 0, PB14 low as the end of RF) rests on the same radio check, its
+  text otherwise unchanged; new T-A3-82.
 - 0060 and 0134 corrected (2026-12-20) after HIS 80 at his/next 4333c01a (gate review 187): the
   rate index is most likely byte 18 bits 7:6, not byte 23. Table P-1 P-RX-2: the per-rate field
   once named the rate index is frame byte 23 as captured (the same bytes; no set or tool output
