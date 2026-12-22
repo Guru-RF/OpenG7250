@@ -288,10 +288,21 @@ def _n(v) -> int:
     return int(v or 0)
 
 
+FLASH_WORD = 32  # bytes in one flash word program (a program entry longer than this is a run of words)
+
+
+def multi_word(e: dict) -> bool:
+    """A program entry that covers a run of words (emu: from the first word's end to the last's, so the gap between
+    two words of one write lies inside it); an erase or a single word is not."""
+    return e.get("op") == "program" and int(e.get("len", FLASH_WORD)) > FLASH_WORD
+
+
 def bus_held(ops: list[dict]) -> tuple[list[str], list[str]]:
     """Gate open (fw 8b798c0d; gate 248, 249): (1) STB and CMD low from the operation's start to its end
     (low_held_start, low_held_end, no low_breaks); (2) no FPGA bus frame latched across it (no bus_cycles). The
-    failures of each, as text."""
+    failures of each, as text. Only erases and single word programs: spec 29b8cae3 (B2.3) judges each erase and each
+    word program; bus cycles between the word programs of one write are allowed (multi_word entries go to bus_runs;
+    emu's per-word entries, where offered, are single words and judged here)."""
     low_bad, frame_bad = [], []
     for e in ops:
         d, at = e[BUS_DURING], f"{e.get('op')} at {e.get('t_us')}"
@@ -301,6 +312,24 @@ def bus_held(ops: list[dict]) -> tuple[list[str], list[str]]:
         if _n(d.get("bus_cycles")) != 0:
             frame_bad.append(f"{at}: bus_cycles {d.get('bus_cycles')}")
     return low_bad, frame_bad
+
+
+def bus_runs(ctx, runs: list[dict]) -> None:
+    """Gate open: a program entry covering a run of words (until emu gives an entry per word) is judged where the
+    hold is kept throughout; where it shows breaks or bus cycles they may lie between two words, which spec does not
+    judge (B2.3: each word program), so such an entry is a part, not a fail."""
+    if not runs:
+        return
+    open_ = [e for e in runs if _n(e[BUS_DURING].get("low_breaks")) or _n(e[BUS_DURING].get("bus_cycles"))]
+    ctx.check(f"information (not judged): {len(runs)} program entries cover a run of words; {len(runs) - len(open_)} "
+              "kept the hold throughout", True,
+              f"{len(open_)} with breaks or bus cycles, judged as parts" if open_ else "none with breaks")
+    if open_:
+        e = open_[0]
+        ctx.part(f"the bus between the words of one write: {len(open_)} program entries covering a run of words show "
+                 f"breaks or bus cycles (first at {e.get('t_us')}: low_breaks {e[BUS_DURING].get('low_breaks')}, "
+                 f"bus_cycles {e[BUS_DURING].get('bus_cycles')}), which may lie between two words; judged per word once "
+                 "flash.log gives an entry per word")
 
 
 def bus_driven(ops: list[dict]) -> list[str]:
@@ -325,6 +354,12 @@ def bus_hold_check(ctx, entries: list[dict], gate_open: bool) -> None:
     if missing:
         ctx.part(f"the bus across flash work: {missing} erase or program entries without {BUS_DURING}, not judged")
     if gate_open:
+        runs = [e for e in ops if multi_word(e)]
+        ops = [e for e in ops if not multi_word(e)]
+        bus_runs(ctx, runs)
+        if not ops:
+            ctx.part("the bus across flash work: no erase or single word program to judge (only runs of words)")
+            return
         low, frame = bus_held(ops)
         ctx.check(f"bus gate open: STB and CMD low from every erase or program start to its end (flash.log "
                   f"{BUS_DURING}; {len(ops)} operations)", not low, "; ".join(low[:3]) or "all held low")
@@ -453,10 +488,8 @@ def flash_work(ctx, s: bytes, t_max: int):
             ctx.check("bus gate closed: no MCU drive on PE0-PE10 for the whole run, fpga_bus idle at every erase and "
                       "program (B2.3; c602628)", not open_,
                       f"{len(open_)} operations with the bus driven, first {open_[0]}" if open_ else "all idle")
-        else:
-            ctx.check("bus gate open: no FPGA bus cycle open across an erase or program (STB, CMD low; flash.log "
-                      "fpga_bus)", not open_,
-                      f"{len(open_)} operations with a cycle open, first {open_[0]}" if open_ else "all idle")
+        # gate open: flash.log's older fpga_bus field is not judged (there "not idle" means STB driven low at the
+        # start, the hold itself; emu, 22 Dec, on 8b798c0d); fpga_bus_during judges the hold (bus_hold_check)
         bus_hold_check(ctx, entries, gate_open)
         ff = fault_flags(ctx)
         ctx.check("no watchdog reset (FAULT_FLAGS bit 17 clear, WDT_RESET_AT_START)", ff is not None and not ff >> WDT_RESET_AT_START & 1,

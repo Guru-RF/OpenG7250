@@ -77,5 +77,45 @@ class Wired(unittest.TestCase):
         self.assertNotIn("judged from fpga_bus only", src)
 
 
+class Runs(unittest.TestCase):
+    """emu on 8b798c0d (22 Dec): 8 two-word program entries with bus cycles between their words; spec (B2.3) judges
+    each word program, not the gap between the words of one write: such an entry is a part until per-word entries."""
+
+    def test_a_run_with_cycles_is_a_part_not_a_fail(self):
+        run_ = dict(op("program", 13_635_000, low_breaks=100, bus_cycles=100), len=64)
+        c = run([op(), op("program", 7_000), run_], True)
+        self.assertEqual([k["ok"] for k in c.checks if not k["name"].startswith("information")], [True, True])
+        self.assertIn("2 operations", c.checks[-2]["name"], "the run left out of the judged ones")
+        self.assertTrue(any("between the words of one write" in p for p in c.parts), c.parts)
+        self.assertIn("low_breaks 100, bus_cycles 100", c.parts[0])
+
+    def test_a_run_held_throughout_is_no_part(self):
+        c = run([op(), dict(op("program", 9_000), len=64)], True)
+        self.assertEqual(c.parts, [])
+        info = [k for k in c.checks if k["name"].startswith("information")]
+        self.assertIn("1 program entries cover a run of words; 1 kept the hold", info[0]["name"])
+
+    def test_a_single_word_with_cycles_still_fails(self):
+        c = run([dict(op("program", 9_000, bus_cycles=2), len=32)], True)
+        self.assertFalse(c.checks[-1]["ok"])
+
+    def test_only_runs_is_a_part(self):
+        c = run([dict(op("program", 9_000), len=64)], True)
+        self.assertTrue(any("no erase or single word program" in p for p in c.parts))
+
+    def test_closed_judges_runs_too(self):
+        c = run([dict(op("program", 9_000, drive_starts=1), len=64)], False)
+        self.assertFalse(c.checks[0]["ok"], "gate closed: no drive at all, runs included")
+
+
+class OldFieldGateOpen(unittest.TestCase):
+    def test_the_old_field_is_judged_gate_closed_only(self):
+        import inspect
+        src = inspect.getsource(F.flash_work)
+        k = src.index('e.get("fpga_bus") != "idle"')
+        self.assertIn("if not gate_open:", src[k:k + 200])
+        self.assertNotIn("no FPGA bus cycle open across an erase or program (STB, CMD low; flash.log", src)
+
+
 if __name__ == "__main__":
     unittest.main()
