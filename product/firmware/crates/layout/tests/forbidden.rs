@@ -2982,26 +2982,49 @@ fn every_short_spi6_transfer_is_one_bounded_lean_transfer_a() {
 fn the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147() {
     let bs = board_code("app/src/backstop.rs");
     assert!(!bs.contains("Mutex") && !bs.contains("RefCell") && !bs.contains(".lock("), "atomics only");
-    let check = fn_body(&bs, "pubfncheck(now_ms:u64){");
+    // Gate's condition on 232: the backstop's own clock, stepped only in its interrupt; never
+    // embassy's (now(), Instant) anywhere in the backstop.
+    assert!(!bs.contains("crate::now") && !bs.contains("Instant") && !bs.contains("embassy_time"), "no embassy clock in the backstop");
+    assert_eq!(bs.matches("COUNTER.store(").count(), 1, "the counter stepped in one place");
+    let tick = fn_body(&bs, "pubfnon_tick(){");
     assert_eq!(
-        check,
-        "{ifg7250_safety::backstop::stalled(now_msasu32,KEYED.load(Relaxed),HP_MS.load(Relaxed),TICK_MS.load(Relaxed),TIMEOUT_MS.load(Relaxed)).is_some(){cortex_m::interrupt::free(|_|STALLED.store(true,Relaxed));g7250_board::safe::bias_safe_now();g7250_board::stop::stop_keyed_stall();}}"
+        tick,
+        "{embassy_stm32::pac::TIM6.sr().write(|w|w.set_uif(false));letnow=COUNTER.load(Relaxed).wrapping_add(1);COUNTER.store(now,Relaxed);ifg7250_safety::backstop::stalled(now,KEYED.load(Relaxed),HP.load(Relaxed),TICK.load(Relaxed),TIMEOUT_MS.load(Relaxed)).is_some(){STALLED.store(true,Relaxed);g7250_board::safe::bias_safe_now();g7250_board::stop::stop_keyed_stall();}}",
+        "bounded: the flag, the step, atomic reads, the compare; on a trip only the mark, PB14 and the stop"
     );
-    for bad in ["fpga", "spi", "pa_dac", "keyseq::key", "unkey", "reassert", "apply_at_reset", "chain_a", "rx::", "net::"] {
+    for bad in ["fpga", "spi", "pa_dac", "keyseq::key", "unkey", "reassert", "apply_at_reset", "chain_a", "rx::", "net::", "loop{", "while"] {
         assert!(!bs.contains(bad), "backstop.rs names {bad}");
     }
     let p2 = board_code("app/src/p2.rs");
-    assert_eq!(p2.matches("crate::backstop::stamp_key(self.key.last_hp_ms(),self.key.keyed().is_some(),self.regs.keyed_timeout_ms);").count(), 2, "after each acted packet and each tick_key");
-    assert_eq!(p2.matches("crate::backstop::stamp_tick(now);").count(), 1, "the limits' tick");
-    let tl = fn_body(&p2, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
-    assert!(tl.ends_with("self.safety_tick_us=crate::now().as_micros();crate::backstop::stamp_tick(now);}"), "at the tick's end");
+    assert_eq!(p2.matches("crate::backstop::stamp_key(self.key.last_hp_ms(),self.key.keyed_or_keying(),self.regs.keyed_timeout_ms);").count(), 2, "after each acted packet and each tick_key, keyed from the key sequence's first step (N1)");
+    assert_eq!(p2.matches("crate::backstop::stamp_tick();").count(), 1, "the limits' tick");
     let main = board_code("app/src/main.rs");
-    let tx = fn_body(&main, "asyncfntx_path(){");
-    assert!(tx.contains("backstop::check(now);letseen="), "the backstop first in each check");
-    assert_eq!(main.matches("backstop::check(").count(), 1);
+    // The interrupt: TIM6, its handler the backstop's tick alone; tx_path no longer checks.
+    assert!(main.contains("fnTIM6_DAC(){backstop::on_tick();}"));
+    assert!(!fn_body(&main, "asyncfntx_path(){").contains("backstop::"), "tx_path no longer runs the backstop");
+    // The priorities (gate's review 232): the backstop alone at 0; EXTI15_10, the time driver
+    // and the BDMA at 1; the safety executor at 6; checked once after start.
+    assert!(main.contains("embassy_stm32::interrupt::EXTI15_10.set_priority(Priority::P1);embassy_stm32::interrupt::TIM8_BRK_TIM12.set_priority(Priority::P1);embassy_stm32::interrupt::CEC.set_priority(Priority::P6);"));
+    assert!(main.contains("c.bdma_interrupt_priority=embassy_stm32::interrupt::Priority::P1;"));
+    assert!(bs.contains("embassy_stm32::interrupt::TIM6_DAC.set_priority(embassy_stm32::interrupt::Priority::P0);"));
+    let mut p0 = 0;
+    for (f, code) in code_lines() {
+        if f.to_string_lossy().contains("vendor") {
+            continue;
+        }
+        if code.contains("Priority::P0") {
+            p0 += 1;
+            assert!(f.ends_with("board/app/src/backstop.rs"), "{}: only the backstop's timer at priority 0", f.display());
+        }
+    }
+    assert_eq!(p0, 1);
+    assert!(main.contains("ifn==2{irq_priorities_check();}"));
+    assert!(main.contains("ifon&(1<<b)!=0&&n!=tim6&&nvic.ipr[n].read()==0{"));
     assert!(main.contains("ifhandover.is_some_and(|h|h.unexpected_stop)&&stopped_keyed_stall(){fault::raise_internal(g7250_safety::fault::internal::KEYED_STALL);}elseifflags.wdt_reset_at_start("));
+    // N2: the PA DAC's LD section under interrupt::free (PRIMASK, which masks priority 0 too).
     let dac = board_code("app/src/pa_dac.rs");
     assert!(dac.contains("letlatched=cortex_m::interrupt::free(|_|{ifcrate::backstop::stalled(){returnfalse;}d.ld.set_high();cortex_m::asm::delay(LD_CYCLES);d.ld.set_low();true});"), "no LD after the mark (N2)");
+    assert!(!dac.contains("basepri"), "PRIMASK, not BASEPRI");
     assert_eq!(dac.matches("d.ld.set_high()").count(), 1, "the one LD pulse");
     let safe = board_code("common/src/safe.rs");
     assert_eq!(fn_body(&safe, "pubfnbias_safe_now(){"), "{for(port,pin,high)ing7250_safety::keyseq::bias_safe_writes(){drive(port,pin,high);}}", "PB14 only");
@@ -3034,7 +3057,7 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     assert_eq!(fn_body(&p2c, "pubfnsafety_tick_due(&self,now_us:u64)->bool{"), "{now_us.saturating_sub(self.safety_tick_us)>=g7250_radio::session::SAFETY_TICK_DUE_US}");
     let lim = fn_body(&p2c, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
     // ...and its stamp for A3.6 "Stall while keyed" right after (0147 (b)).
-    assert!(lim.ends_with("self.safety_tick_us=crate::now().as_micros();crate::backstop::stamp_tick(now);}"), "the safety tick's time set at its end, at every tick_limits");
+    assert!(lim.ends_with("self.safety_tick_us=crate::now().as_micros();crate::backstop::stamp_tick();}"), "the safety tick's time set at its end, at every tick_limits");
     assert_eq!(p2c.matches("self.safety_tick_us=").count(), 1);
     let recv = body.find("letd=matchchip.udp_recv(crate::p2::S1029,&mutrx[..want]){Ok(Some(d))=>d,Ok(None)=>return(any,!first||!last),Err(_)=>break,};").expect("the 1029 read; drained only when it found 1029 empty, and with DDC0 first the last 1027 check empty too");
     let act = body.find("p2.duc_iq(chip,(d.src_ip,d.src_port),&rx[..d.len],").expect("into the FIFO");
@@ -3271,7 +3294,10 @@ fn no_interrupt_or_other_executor_reaches_the_chip_bus_gate_172_c2() {
     for n in ["chip", "net::", "p2", "SPI6", "BDMA"] {
         assert!(!tx.contains(n), "tx_path names {n}");
     }
-    assert_eq!(main.matches("#[interrupt]").count(), 1, "CEC only");
+    // CEC (the safety executor) and TIM6_DAC (A3.6's backstop, spec ba97dbad), neither naming
+    // the chip's bus.
+    assert_eq!(main.matches("#[interrupt]").count(), 2, "CEC and the backstop's TIM6 only");
+    assert!(main.contains("#[interrupt]#[allow(non_snake_case)]fnTIM6_DAC(){backstop::on_tick();}"));
     let net = board_code("app/src/net.rs");
     assert!(net.contains("BDMA_CHANNEL0=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH0>;BDMA_CHANNEL1=>embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::BDMA_CH1>;"), "the channels' own handlers");
     // ExtiEnter and ExtiLeave (wakes.rs, openg7250's P0) only read the cycle counter and count;

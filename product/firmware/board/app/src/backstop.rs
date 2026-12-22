@@ -3,10 +3,12 @@
 //! A3.6 "Stall while keyed" (decision 0147 (b); gate's KH1 and option (4)): the safety
 //! executor's backstop for a net task that stops while keyed.
 //!
-//! The net task stamps, as atomics only (no lock either side holds): each High Priority packet
-//! the key path acted on, each limits' safety tick (P2::tick_limits), whether the key path holds
-//! a transmission (the hang delay included), and KEYED_TIMEOUT in force. The TX path task, on the
-//! safety executor's 5 ms tick, judges them (g7250_safety::backstop::stalled, host-tested); when
+//! The net task stamps, as atomics only (no lock either side holds), on the backstop's own 1 ms
+//! counter: each High Priority packet the key path acted on, each limits' safety tick
+//! (P2::tick_limits), whether the key path holds or starts a transmission (the hang delay
+//! included), and KEYED_TIMEOUT in force. TIM6's interrupt, at priority 0 above every network, DUC
+//! and FPGA bus interrupt, DRDY's included (spec ba97dbad; gate's review 232), steps the counter
+//! and judges them (g7250_safety::backstop::stalled, host-tested); when
 //! stalled it sets the mark, puts PB14 low (the drive and the bias at VrefL; [HIS] HIS 85 "RESET
 //! and RF out (KH1)", his/next 458f9882: not shown to be RF off), and stops on A3.6's
 //! unexpected-stop path without the pins (stop::stop_keyed_stall: `restart: stop keyed-stall`,
@@ -17,23 +19,35 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
-static HP_MS: AtomicU32 = AtomicU32::new(0);
-static TICK_MS: AtomicU32 = AtomicU32::new(0);
+/// The backstop's own clock: 1 ms ticks, incremented only in its timer interrupt (gate's condition
+/// on 232: embassy's time driver runs on its own interrupts, which a DRDY livelock holds off, so
+/// stamps on it would never age in the stall this is for).
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+/// The last High Priority packet acted on and the last limits' tick, as [`COUNTER`] values.
+static HP: AtomicU32 = AtomicU32::new(0);
+static TICK: AtomicU32 = AtomicU32::new(0);
+/// The key path's last_hp_ms as last seen, to stamp a packet only when one was acted on.
+static LAST_HP_MS: AtomicU32 = AtomicU32::new(0);
 static KEYED: AtomicBool = AtomicBool::new(false);
 static TIMEOUT_MS: AtomicU32 = AtomicU32::new(500);
 /// Set once the backstop acted: no PA DAC write after it.
 static STALLED: AtomicBool = AtomicBool::new(false);
 
-/// The net task, after each High Priority packet and each safety tick: the key path's state.
+/// The net task, after each High Priority packet and each tick_key: the key path's state.
+/// `keyed`: from the key sequence's first step to the unkey (KeyPath::keyed_or_keying; gate's N1
+/// on 231). A packet is stamped (the counter's value now) only when the key path's last_hp_ms
+/// changed, i.e. one was acted on since the last call.
 pub fn stamp_key(last_hp_ms: u64, keyed: bool, keyed_timeout_ms: u32) {
-    HP_MS.store(last_hp_ms as u32, Relaxed);
+    if LAST_HP_MS.swap(last_hp_ms as u32, Relaxed) != last_hp_ms as u32 {
+        HP.store(COUNTER.load(Relaxed), Relaxed);
+    }
     TIMEOUT_MS.store(keyed_timeout_ms, Relaxed);
     KEYED.store(keyed, Relaxed);
 }
 
 /// The net task, at the end of each limits' safety tick (P2::tick_limits).
-pub fn stamp_tick(now_ms: u64) {
-    TICK_MS.store(now_ms as u32, Relaxed);
+pub fn stamp_tick() {
+    TICK.store(COUNTER.load(Relaxed), Relaxed);
 }
 
 /// Whether the backstop acted (the PA DAC's write path checks it right before LD).
@@ -41,12 +55,40 @@ pub fn stalled() -> bool {
     STALLED.load(Relaxed)
 }
 
-/// The TX path task's check, at each of its ticks: when the stamps say the key path and the
-/// limits stopped while keyed, the mark, PB14 low, and the stop without the pins. Never returns
-/// then.
-pub fn check(now_ms: u64) {
-    if g7250_safety::backstop::stalled(now_ms as u32, KEYED.load(Relaxed), HP_MS.load(Relaxed), TICK_MS.load(Relaxed), TIMEOUT_MS.load(Relaxed)).is_some() {
-        cortex_m::interrupt::free(|_| STALLED.store(true, Relaxed));
+/// TIM6 as the backstop's 1 ms timer (spec ba97dbad, A3.6: its own timer interrupt above every
+/// network, DUC and FPGA bus interrupt, DRDY's included): peripheral set-up only (its RCC enable,
+/// prescaler and reload; no clock tree change, openg7250's (b)). The kernel clock is APB1's timer
+/// clock, HSI 64 MHz with no prescaler (clock_config): 64 MHz / 64 = 1 MHz, / 1000 = 1 kHz. Its
+/// interrupt at priority 0, the only one there (main.rs sets every other one to 1 or lower).
+pub fn start() {
+    use embassy_stm32::pac;
+    pac::RCC.apb1lenr().modify(|w| w.set_tim6en(true));
+    let t = pac::TIM6;
+    t.cr1().modify(|w| w.set_cen(false));
+    t.psc().write_value(63);
+    t.arr().write(|w| w.set_arr(999));
+    // The new prescaler and reload loaded now; the update this makes is cleared before the
+    // interrupt is enabled.
+    t.egr().write(|w| w.set_ug(true));
+    t.sr().write(|w| w.set_uif(false));
+    t.dier().modify(|w| w.set_uie(true));
+    t.cr1().modify(|w| w.set_cen(true));
+    use embassy_stm32::interrupt::InterruptExt;
+    embassy_stm32::interrupt::TIM6_DAC.set_priority(embassy_stm32::interrupt::Priority::P0);
+    // SAFETY: the handler below is this interrupt's; it touches only this module's atomics, PB14
+    // and the stop path.
+    unsafe { embassy_stm32::interrupt::TIM6_DAC.enable() };
+}
+
+/// The backstop's interrupt, every 1 ms: the counter's step, then the judgement on it; on a trip
+/// the mark, PB14 low (the drive and the bias at VrefL), and the stop without the pins. Bounded:
+/// the flag's clear, the step, four atomic reads, the compare; no loop.
+pub fn on_tick() {
+    embassy_stm32::pac::TIM6.sr().write(|w| w.set_uif(false));
+    let now = COUNTER.load(Relaxed).wrapping_add(1);
+    COUNTER.store(now, Relaxed);
+    if g7250_safety::backstop::stalled(now, KEYED.load(Relaxed), HP.load(Relaxed), TICK.load(Relaxed), TIMEOUT_MS.load(Relaxed)).is_some() {
+        STALLED.store(true, Relaxed);
         g7250_board::safe::bias_safe_now();
         g7250_board::stop::stop_keyed_stall();
     }

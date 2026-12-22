@@ -48,6 +48,10 @@ pub mod internal {
     /// finds `restart: stop keyed-stall` as the previous run's last entry (in place of the
     /// unexpected stop's WDT_RESET_AT_START). Class 2: latched until the next reset.
     pub const KEYED_STALL: &str = "keyed-stall";
+    /// An enabled interrupt other than the backstop's found at priority 0 at the start's check
+    /// (spec ba97dbad, A3.6: the backstop's timer interrupt above every network, DUC and FPGA bus
+    /// interrupt; gate's review 232).
+    pub const IRQ_PRIORITY: &str = "irq-priority";
 }
 
 /// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,

@@ -668,6 +668,8 @@ async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripheral
 fn clock_config() -> embassy_stm32::Config {
     use embassy_stm32::rcc::*;
     let mut c = embassy_stm32::Config::default();
+    // SPI6's BDMA interrupts below the backstop's timer (spec ba97dbad; main's priorities).
+    c.bdma_interrupt_priority = embassy_stm32::interrupt::Priority::P1;
     // HSI 64 MHz, no HSE, no PLL: the HSE frequency is not in the HIS (question F1-Q2).
     c.rcc.hsi = Some(HSIPrescaler::DIV1);
     c.rcc.csi = false;
@@ -747,7 +749,18 @@ async fn main(spawner: Spawner) {
     unsafe { cortex_m::interrupt::enable() };
     // The TX path check (A3.6b) on its own interrupt executor, above the thread-mode tasks: its
     // 5 ms period holds while main still blocks (store scan, init) and while a task runs long.
-    embassy_stm32::interrupt::InterruptExt::set_priority(embassy_stm32::interrupt::CEC, embassy_stm32::interrupt::Priority::P6);
+    // The interrupt priorities (spec ba97dbad, A3.6; gate's review 232): the backstop's timer
+    // (TIM6) alone at 0; DRDY's and the CH394 INT#'s EXTI15_10, embassy's time driver (TIM12,
+    // TIM8_BRK_TIM12) and SPI6's BDMA (Config's bdma_interrupt_priority) at 1; the safety
+    // executor at 6. Checked once after start (irq_priorities_check).
+    {
+        use embassy_stm32::interrupt::{InterruptExt, Priority};
+        embassy_stm32::interrupt::EXTI15_10.set_priority(Priority::P1);
+        embassy_stm32::interrupt::TIM8_BRK_TIM12.set_priority(Priority::P1);
+        embassy_stm32::interrupt::CEC.set_priority(Priority::P6);
+    }
+    // A3.6 "Stall while keyed" (0147 (b)): the backstop's own 1 ms timer interrupt, from here on.
+    backstop::start();
     let safety = SAFETY_EXECUTOR.start(embassy_stm32::interrupt::CEC);
     safety.spawn(tx_path().unwrap());
     // The log line of an unexpected stop carries this run's uptime (stop.rs).
@@ -900,6 +913,10 @@ async fn main(spawner: Spawner) {
         // Here too, not only in the network task, so that it also holds when the network never
         // comes up.
         trial_limit();
+        // Once, after the start's enables (the net task's EXTI15_10 and BDMA among them).
+        if n == 2 {
+            irq_priorities_check();
+        }
         if n.is_multiple_of(10) {
             println!("app: alive {} s", crate::now().as_secs());
         }
@@ -1008,6 +1025,32 @@ static CONSOLE_OUT: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::r
 /// The executor of the TX path check: interrupt CEC (no CEC in this product), priority 6.
 static SAFETY_EXECUTOR: embassy_executor::InterruptExecutor = embassy_executor::InterruptExecutor::new();
 
+/// A3.6 "Stall while keyed": the backstop's 1 ms tick (backstop.rs), priority 0.
+#[interrupt]
+#[allow(non_snake_case)]
+fn TIM6_DAC() {
+    backstop::on_tick();
+}
+
+/// Every enabled interrupt read back once (spec ba97dbad; gate's review 232): none but the
+/// backstop's TIM6 at priority 0. Another one is logged and raises INTERNAL_ERROR irq-priority.
+fn irq_priorities_check() {
+    use cortex_m::interrupt::InterruptNumber;
+    let tim6 = embassy_stm32::interrupt::TIM6_DAC.number() as usize;
+    // SAFETY: reads of the NVIC's enable and priority registers.
+    let nvic = unsafe { &*cortex_m::peripheral::NVIC::PTR };
+    for w in 0..8 {
+        let on = nvic.iser[w].read();
+        for b in 0..32 {
+            let n = w * 32 + b;
+            if on & (1 << b) != 0 && n != tim6 && nvic.ipr[n].read() == 0 {
+                println!("app: FAULT interrupt {} at priority 0 beside the backstop", n);
+                fault::raise_internal(g7250_safety::fault::internal::IRQ_PRIORITY);
+            }
+        }
+    }
+}
+
 #[interrupt]
 #[allow(non_snake_case)]
 unsafe fn CEC() {
@@ -1067,8 +1110,6 @@ async fn tx_path() {
                 held = h;
             }
         }
-        // A3.6 "Stall while keyed" (0147 (b)): the backstop first; it does not return when it acts.
-        backstop::check(now);
         let seen = if open { None } else { safe::tx_path_mismatch() };
         let from_flash = held.map(|i| {
             let (port, pin, _) = g7250_safety::txpath::PINS[(i & 0x7F) as usize];

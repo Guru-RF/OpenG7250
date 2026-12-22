@@ -1007,7 +1007,7 @@ impl P2 {
                     // A3.4d); ignored until P-RF-4 is set. The chain B write is the board's.
                     let (_, fe_changed) = g7250_radio::frontend::high_priority(&mut self.regs.frontend, &mut self.key, p, now, &mut self.tx, &ctx, &mut rf);
                     // A3.6 "Stall while keyed" (0147 (b)): the key path's stamps, atomics only.
-                    crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed().is_some(), self.regs.keyed_timeout_ms);
+                    crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed_or_keying(), self.regs.keyed_timeout_ms);
                     if fe_changed {
                         self.push_frontend();
                     }
@@ -1131,7 +1131,7 @@ impl P2 {
         changed |= self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
         // A3.6 "Stall while keyed" (0147 (b)): the key path's stamps after its tick (a key that
         // landed or an unkey), atomics only.
-        crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed().is_some(), self.regs.keyed_timeout_ms);
+        crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed_or_keying(), self.regs.keyed_timeout_ms);
         if changed {
             self.sync_tx_state(chip, now);
             self.update_stream_status(chip);
@@ -1243,7 +1243,7 @@ impl P2 {
         // The safety tick has run (P2::safety_tick_due), and its stamp for A3.6 "Stall while
         // keyed" (0147 (b): the limits' tick, atomics only).
         self.safety_tick_us = crate::now().as_micros();
-        crate::backstop::stamp_tick(now);
+        crate::backstop::stamp_tick();
     }
 
     /// The tick's sends: the High Priority status packet when due (B9.4) and the pushes of the

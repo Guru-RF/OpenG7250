@@ -430,6 +430,34 @@ mod tests {
         }
     }
 
+    /// Gate's point (3) on 232 (A3.6 "Stall while keyed"): the backstop's interrupt, above every
+    /// task, may preempt a thread-mode push at any word; it opens the ring from memory and pushes
+    /// its stop line, then the reset follows and the thread never resumes. At every word of the
+    /// thread's push, the next start finds the ring kept, in sequence, with the backstop's line as
+    /// the last entry (what the start's keyed-stall judgement reads).
+    #[test]
+    fn a_push_preempted_at_any_word_by_the_backstop_s_line_leaves_that_line_last_0147() {
+        for n in [0u32, 3, 63, 64, 130] {
+            for left in 0..40 {
+                let (r, _) = Ring::open(filled(n), false);
+                // The thread's push, cut after `left` words: the memory as the interrupt finds it.
+                let mut c = Ring { w: Cut { m: r.w, left }, first: r.first, next: r.next, copy: r.copy };
+                c.log(9, format_args!("a thread line"));
+                // The backstop: a fresh open, its line, then the reset.
+                let (mut b, kept) = Ring::open(c.w.m, false);
+                assert!(kept, "n {n} left {left}: kept at the interrupt");
+                b.log(10, format_args!("restart: stop keyed-stall"));
+                // The next start.
+                let (r, kept) = Ring::open(b.w, false);
+                assert!(kept, "n {n} left {left}: kept at the start");
+                let t = texts(&r);
+                assert!(t.iter().enumerate().all(|(i, e)| e.0 == r.range().0 + i as u32), "n {n} left {left}: in sequence");
+                let last = r.entry(r.range().1 - 1).unwrap();
+                assert!(crate::kept::is_keyed_stall(last.text()), "n {n} left {left}: the backstop's line last");
+            }
+        }
+    }
+
     #[test]
     fn clear_and_long_texts() {
         let (mut r, _) = Ring::open(filled(100), false);
