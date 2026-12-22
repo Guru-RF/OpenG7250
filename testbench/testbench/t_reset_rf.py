@@ -106,8 +106,10 @@ def threshold_mode(ctx):
     if "build.prf3" not in ctx.endpoint.get("fixtures", []):
         ctx.notes.append("no build.prf3: the endpoint's own P-RF-3 mode (status 59 needs the threshold mode, A1.9)")
         return None
+    from .encodings import P_RF_3_MODE0
     prev = (ctx.endpoint.get("model") or {}).get("build_prf3", "mode1")
-    ctx.fixture("build.prf3", value=f"mode0:{P_RF_OFF_MW}")
+    p_rf_off = int.from_bytes(P_RF_3_MODE0[1:5], "big")  # tb's simulated mode-0 value (0150), 1000 mW
+    ctx.fixture("build.prf3", value=f"mode0:{p_rf_off}")
     return prev
 
 

@@ -84,6 +84,12 @@ def pwr2() -> bytes:
                                      50_000, 50_000, 25_000, 90_000))
 
 
+# P-RF-3's second simulated value: threshold mode (mode 0), P_rf_off 1000 mW, t_rf_off 30 ms (the model's RF-gone
+# constants, product/refmodel/src/rfpath.rs; tb's threshold-mode rows set the model's build to it, mode0:1000). The
+# fourth emulator test build holds it (0150 (a); spec a2001de1, Annex P). P4's P-RF-3 below is mode 1, the guard time
+# the emu-keys builds hold.
+P_RF_3_MODE0 = b"\x00" + u32(1_000) + u32(30_000)  # 00 000003E8 00007530
+
 P4 = {
     "P-RF-2": u32(20_000) + b"\x01",                                  # t_settle 20 ms; re-command allowed
     "P-RF-3": b"\x01" + u32(0) + u32(30_000),                         # guard time t_rf_off 30 ms

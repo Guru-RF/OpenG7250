@@ -418,5 +418,35 @@ class A1_41ThirdClaim(unittest.TestCase):
         self.assertNotIn("ctx.part(", src[src.index("prev = threshold_mode(ctx)"):])  # only the guard-time build's
 
 
+class Mode0Value0150(unittest.TestCase):
+    """0150 (a): tb's second simulated P-RF-3 value, mode 0 (spec a2001de1, Annex P): the bytes, and the same values
+    as the model's RF-gone constants and t_reset_rf's threshold mode."""
+
+    def test_the_bytes(self):
+        from testbench.encodings import P4, P_RF_3_MODE0
+        self.assertEqual(P_RF_3_MODE0, bytes.fromhex("00000003E800007530"))
+        self.assertEqual(P4["P-RF-3"], bytes.fromhex("010000000000007530"), "mode 1 unchanged")
+
+    def test_the_model_constants_agree(self):
+        import re
+        from pathlib import Path
+        from testbench import t_reset_rf
+        from testbench.encodings import P_RF_3_MODE0
+        src = (Path(__file__).resolve().parents[2] / "product" / "refmodel" / "src" / "rfpath.rs").read_text()
+        p = int(re.search(r"P_RF_OFF_MW: u32 = ([0-9_]+);", src).group(1).replace("_", ""))
+        t = int(re.search(r"T_RF_OFF_US: u64 = ([0-9_]+);", src).group(1).replace("_", ""))
+        self.assertEqual((int.from_bytes(P_RF_3_MODE0[1:5], "big"), int.from_bytes(P_RF_3_MODE0[5:9], "big")), (p, t))
+        self.assertEqual(t_reset_rf.P_RF_OFF_MW, p)
+
+    def test_threshold_mode_sets_it(self):
+        from unittest import mock
+        from testbench import core, t_reset_rf
+        c = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": ["build.prf3"]})
+        calls = []
+        with mock.patch.object(c, "fixture", lambda op, **a: calls.append((op, a))):
+            t_reset_rf.threshold_mode(c)
+        self.assertEqual(calls, [("build.prf3", {"value": "mode0:1000"})])
+
+
 if __name__ == "__main__":
     unittest.main()
