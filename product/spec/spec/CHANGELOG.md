@@ -321,11 +321,15 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0150 (proposed 2026-12-22, not applied): a simulated P-RF-3 in mode 0 for an emulator build (no
+- 0150 accepted by ON8ST on 2026-12-22 (proposal (a)).
+- 0150 (accepted 2026-12-22, (a)): a simulated P-RF-3 in mode 0 for an emulator build (no
   build holds the threshold mode; `emu-keys` holds mode 1, 30 ms; T-A1-36, -37, -41, -49 need
   mode 0 to run against the firmware): (a) a fourth emulator test build with tb's mode-0 values,
   recommended; (b) mode 0 in place of mode 1 in `emu-keys` (T-A3-76, -80, -81 lose their
-  guard-mode cases); (c) the rows stay with the reference model and the radio.
+  guard-mode cases); (c) the rows stay with the reference model and the radio. Applied: Annex P
+  "Emulator test builds" (four) and "Emulator threshold-mode keying build" (mode 0, `P_rf_off`
+  1000 mW, `t_rf_off` 30 ms, tb's reference-model values), `analysis/m4-evidence.md` section 7,
+  T-A1-36, -37, -41, -49.
 - 0149 accepted by ON8ST on 2026-12-22 (proposal (a1)).
 - 0149 (accepted 2026-12-22, (a1); applied in A3.10, B6.7, T-B6-09 and Annex X1 D36): the core clock for r1.0 (fw-m4's count of the DRDY
   service on fw/v2-m4 8b798c0d: at 64 MHz 550 µs a ms at 192 ksps, 110 % of A3.10's 500; 96 and

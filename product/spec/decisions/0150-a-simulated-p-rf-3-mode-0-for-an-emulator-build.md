@@ -1,7 +1,8 @@
 # 0150 — A simulated P-RF-3 in mode 0 for an emulator build
 
-- Status: proposed 2026-12-22, for ON8ST. From fw-m4's and tb's finding, relayed by the openg7250
-  session; draft by this session the same day.
+- Status: accepted (ON8ST, 2026-12-22, (a), relayed by the openg7250 session); proposed
+  2026-12-22. From fw-m4's and tb's finding, relayed by the openg7250 session; draft by this
+  session the same day.
 - Date: 2026-12-22
 - Builds on: 0116 (P-RF-3's two modes; in mode 0 `t_rf_off` is the measured decay bound), 0129
   (a) (the emulator keying build and its simulated values from tb's table), 0134 and 0142 (the
@@ -11,6 +12,11 @@
 - Question for ON8ST: should the firmware's behaviour in P-RF-3's threshold mode (mode 0, RF gone
   only below `P_rf_off`) be shown on the emulator before the radio, and if so by a build of its
   own ((a)) or in place of today's guard-time value ((b))?
+
+Applied (2026-12-22, at acceptance of (a)): Annex P "Emulator test builds" (four builds) and the
+new paragraph "Emulator threshold-mode keying build" with tb's reference-model values (mode 0,
+`P_rf_off` 1000 mW, `t_rf_off` 30 ms, `00 000003E8 00007530`); `analysis/m4-evidence.md` section
+7 names them and their source in tb/v1.1; T-A1-36, -37, -41, -49 name the build.
 
 ## Context
 
@@ -95,7 +101,7 @@ As under each option. Spec, for (a): Annex P "Emulator test builds" (the fourth 
 
 ## Consequences
 
-- Proposed, not applied; nothing in the spec changes until ON8ST decides.
+- Accepted (a), applied as above.
 - With (a): fw builds the image kind, emu the forward-power fixture after RF off, tb the rows on
   it; the gate reviews the build as it did the other emulator builds.
 - With (b): the keyed rows' judging changes, as above.

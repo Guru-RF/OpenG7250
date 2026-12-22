@@ -4673,8 +4673,8 @@ is a fact, a drill result or a build value, no data in a set. A set holds unit i
 or an id marked "—" in a `SET_CALIBRATION` gets 48 (A1.12 item 1). P-SEN-3 and P-RF-2 ("unit or
 board") are unit values until a spec change marks them board.
 
-**Emulator test builds** (0129, 0134, 0142). Three test builds may run on the emulator only. The
-rules below hold for each; each paragraph after them adds its own. They cover only these three
+**Emulator test builds** (0129, 0134, 0142, 0150). Four test builds may run on the emulator only.
+The rules below hold for each; each paragraph after them adds its own. They cover only these four
 builds:
 a measurement build (below) is not an emulator test build, and its images go to a folder of
 their own outside `out/` with that folder's own `SHA256SUMS`, which is not the release's. The name
@@ -4683,8 +4683,9 @@ of an emulator build's sums file is fw's choice; the spec names none.
   the store map. Its image goes to a folder of its own outside `out/`, with its own sums file,
   and is never in `out/` or in the release's `SHA256SUMS`. It is never a release or a
   measurement build, which have no path to it, and the product image check refuses an image
-  that holds either feature. The two features are built into one image only as the emulator keying
-and DDC0 build below.
+  that holds any of them. The `emu-keys` and `emu-ddc0` features are built into one image only as
+the emulator keying and DDC0 build below, and the threshold-mode feature only with `emu-keys`, as
+the emulator threshold-mode keying build below.
 - **The guard.** It acts only while the emulator's identity is present, checked in its own path
   (the key path, the bus path), not only at boot; with the identity absent it does nothing there
   and logs why. Its image header marks it a test image, and its start log names it, like the
@@ -4741,6 +4742,19 @@ B10.7 "DDC0 beside a DUC stream"), each named with the image in `analysis/m4-evi
 for 0109 item 2, P-RX-2 or a test that needs the radio. It MAY carry `ddc0_keyed_max` = 48 as its
 value under test, so that DDC0 at 48 ksps runs keyed for that run; every other build keeps 0 until
 the run has passed, and no build has a run-time override of the field.
+
+**Emulator threshold-mode keying build** (0150; ON8ST, 2026-12-22). One emulator-only image MAY hold
+the `emu-keys` feature with a feature of its own, named by fw, that replaces the keying build's
+simulated P-RF-3 (mode 1, guard time 30 ms) by the threshold mode: mode 0, `P_rf_off` 1000 mW,
+`t_rf_off` 30 ms as the simulated decay bound, not a measured one (Table P-4 encoding `00
+000003E8 00007530`). These are tb's reference-model values: the model's own RF-gone constants and
+the mode-0 setting tb's threshold-mode rows run it with (named in `analysis/m4-evidence.md`
+section 7). Every other value and guard is the keying build's, and it is never built with
+`emu-ddc0`. Its runs count only once the gate has reviewed the image, with the emulator holding
+forward power above `P_rf_off` after the unkey or letting it decay as the row asks. They are
+emulator evidence for the threshold-mode cases of A1.9 (T-A1-36, T-A1-37, T-A1-41, T-A1-49), each
+named with the image in `analysis/m4-evidence.md`; never for 0109 item 2 or a test that needs the
+radio, and never for a guard-time case, which stays with the keying build.
 
 **Measurement build** (0105). The keyed steps of a unit's calibration (the values of Table P-1
 measured with RF on) run only with a measurement build: built from the same sources with one
@@ -5105,12 +5119,12 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-33 | `UPDATE_STATUS` while armed and keyed is answered with status 0 and changes nothing; every other update command gets status 50 (A1). |
 | T-A1-34 | After `UPDATE_BEGIN` and 10 min without an update command, the update is aborted and the radio restarts into the running image. After the restart `READ_LOG` returns, in sequence with no gap, `restart: update-abandoned` with an uptime of the previous run within 5 s of `UPDATE_BEGIN` plus 10 min, then `start after software: log kept`, then the new run's entries; `UPDATE_STATUS` reports idle, `IDENTIFY` tag 10 reports 0, and RX works (reference model or emulator; on the radio once P-SYS-9 is set, before that only the start entry, `log kept` or `log lost`; A1.7, A1.8; 0068). |
 | T-A1-35 | While armed and keyed, a DHCP renewal with another address, a lease expiry, a DHCPNAK and an address conflict each unkey, drop the arm with `SESSION_CHANGED` and end the session, and the radio uses the new address (or stops using the old one) only after forward power is below `P_rf_off` or `t_rf_off` has passed; a renewal with the same address and netmask changes nothing (reference model; A1.11a). |
-| T-A1-36 | With the reference model holding forward power above `P_rf_off` after the unkey, `RESTART` while keyed unkeys and disarms, does not reset, logs the event, enters the fault state with `RF_NOT_KEYED` and replies with status 59 after `t_reset_wait` (2 s); `UPDATE_ACTIVATE` and `ROLLBACK` in the same state get 59 as well (A1.9). |
-| T-A1-37 | After `UPDATE_BEGIN` and 10 min without an update command, with forward power held above `P_rf_off`, the radio does not restart, logs it and stays in the update state and in fault (reference model; A1.8, A1.9). |
+| T-A1-36 | With the reference model holding forward power above `P_rf_off` after the unkey, `RESTART` while keyed unkeys and disarms, does not reset, logs the event, enters the fault state with `RF_NOT_KEYED` and replies with status 59 after `t_reset_wait` (2 s); `UPDATE_ACTIVATE` and `ROLLBACK` in the same state get 59 as well (A1.9). On the emulator: the threshold-mode keying build (Annex P; 0150). |
+| T-A1-37 | After `UPDATE_BEGIN` and 10 min without an update command, with forward power held above `P_rf_off`, the radio does not restart, logs it and stays in the update state and in fault (reference model; A1.8, A1.9). On the emulator: the threshold-mode keying build (Annex P; 0150). |
 | T-A1-38 | `RESTART`, `FACTORY_RESET` and `SWITCH_LEVEL` while keyed: the `TX_STATE` push showing unkeyed and the `TX_ARM_STATE` push showing the drop leave the radio before the management reply; a retransmission of `RESTART` with the same request id during the wait for RF gone is answered with status 1 and does not start a second reset (A1.9, A2.5a). |
 | T-A1-39 | After `FACTORY_RESET` with every item of Table A1-4 changed beforehand: C-1, C-2, C-5, C-6, C-7 and the TCI port are at their factory defaults, the first-secret window is open, and the C-3 limits, the log, the fault and reset counters, `TRIP_COUNT` and the firmware images are unchanged; on the emulator neither store sector holds the old secret after the reset, the reset comes within 17 s of the reply with every erase stretched to `t_erase_max`, and an erase failed after the reply is logged and finished at the next start before the management socket opens (A1.6a; B2.3 "Flash work"; 0069). With the C-3 record unreadable at the `FACTORY_RESET`, the next start has TX closed and the other items of Table A1-4 restored (A1.6 "Lost"; 0072). |
 | T-A1-40 | An arm write and `UPDATE_BEGIN` sent so that they reach the radio within 1 ms of each other, repeated 1000 times: each time either the arm is confirmed and `UPDATE_BEGIN` gets status 50, or `UPDATE_BEGIN` succeeds and the arm is rejected with `MAINTENANCE`; never both (reference model; A1.8). |
-| T-A1-41 | With forward power held above `P_rf_off` (reference model), `FACTORY_RESET` while keyed gets status 59 and changes nothing of Table A1-4: the secret still works, no first-secret window opens, and C-1, C-2, C-6, C-7 and the TCI port are unchanged; the attempt is logged; without RF the items of Table A1-4 change only with the reset: until the reset starts they keep their old values, and a power loss before it leaves them (A1.6a "Atomicity"). What the reset then restores and keeps is judged in T-A1-39, not here (A1.6a). |
+| T-A1-41 | With forward power held above `P_rf_off` (reference model), `FACTORY_RESET` while keyed gets status 59 and changes nothing of Table A1-4: the secret still works, no first-secret window opens, and C-1, C-2, C-6, C-7 and the TCI port are unchanged; the attempt is logged; without RF the items of Table A1-4 change only with the reset: until the reset starts they keep their old values, and a power loss before it leaves them (A1.6a "Atomicity"). What the reset then restores and keeps is judged in T-A1-39, not here (A1.6a). On the emulator: the threshold-mode keying build (Annex P; 0150). |
 | T-A1-42 | Identification requests from 200 sources inside the subnet at 10 per second each get at most 50 replies per second in total; from sources outside the subnet at most 10 per second; all management replies together at most 100 per second; the excess is counted (A1.10, B11.14). |
 | T-A1-43 | A management datagram with the right magic and type 2 (a reply), also one of 12–17 bytes, gets no reply and is counted; two radios whose management ports are pointed at each other exchange no datagrams (A1.4). |
 | T-A1-44 | After 5 failed authentications from one address within 10 s, its authenticated requests and `GET_CHALLENGE` get status 34 until 10 s without a failure; requests above the 20 per second reply limit get no reply at all (A1.10). |
@@ -5118,7 +5132,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-46 | After `UPDATE_ABORT`, and after `UPDATE_VERIFY` without `UPDATE_ACTIVATE`, with only `UPDATE_STATUS` for 10 min, the radio restarts into the running image, logs it, and RX works afterwards (reference model; A1.8). |
 | T-A1-47 | A request whose header declares 18 + *N* (+ 32) above 1000 bytes gets status 19 and is not executed, also when the datagram arrives truncated; a datagram longer than 1000 bytes whose *N* declares less gets status 17 (A1.4). |
 | T-A1-48 | While host A holds the write session, an authenticated `RESTART` from host B whose HMAC verifies is accepted and resets the radio, and the write session is gone afterwards; a `FACTORY_RESET` or `SET_CONFIG` from B in the same state gets status 35 (A1.10). |
-| T-A1-49 | With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35, and an arm request of the owner during the wait gets `MAINTENANCE` before `t_blank` after the unkey and `IN_FAULT` once "RF while not keyed" has entered the fault state with `RF_NOT_KEYED`; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time). |
+| T-A1-49 | With forward power decaying slowly after the unkey (reference model), a `RESTART` while keyed is accepted; during its wait for RF gone a second `RESTART` from another host gets status 1 and a `FACTORY_RESET` gets status 35, and an arm request of the owner during the wait gets `MAINTENANCE` before `t_blank` after the unkey and `IN_FAULT` once "RF while not keyed" has entered the fault state with `RF_NOT_KEYED`; exactly one reset follows (reset counter + 1, `GET_STATS`), and the secret and the configuration of Table A1-4 are unchanged (A1.9, one commanded reset at a time). On the emulator: the threshold-mode keying build (Annex P; 0150). |
 | T-A1-50 | Host A opens the write session with an authenticated `SET_CONFIG` at *t* = 0 and repeats the same request (same id, command and payload) at *t* = 4 s, answered from the stored reply; a write from host B gets status 35 before *t* = 60 s and is accepted after the 60 s idle time counted from *t* = 0, not from the repeat (A1.4, A1.10). |
 | T-A1-51 | With forward power decaying slowly after the unkey (reference model), host A's `RESTART` while keyed is accepted: a repeat from A during the wait for RF gone gets status 1, a repeat after the reply gets the stored status 0 reply; a `RESTART` from host B during the wait gets status 1, and B's stored reply of an earlier request is unchanged. With forward power held above `P_rf_off` for `t_reset_wait`, A gets status 59, and both A's repeat and B's retried `RESTART` are answered with status 59; no reset follows (A1.4, A1.9; 0022 §87 item 3). |
 | T-A1-52 | A foreign-image `UPDATE_BEGIN`, `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY` while armed, and while keyed, get status 50 and leave `TX_STATE` and `TX_ARM_STATE` unchanged; during another firmware update they get status 58 (A1.8a item 6). |
