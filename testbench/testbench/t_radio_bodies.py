@@ -1091,8 +1091,8 @@ def keyed_lead(ctx, depth: list[int], rate: int) -> None:
 
 
 LOSS_FREE_MAX = 96  # 0149 (a1): at the 64 MHz core clock 48 and 96 ksps run without loss; 192 loses, marked and counted
-LOSS_SHARE = 0.18  # 0149: DL1 sheds about 9 to 18 % of the DRDYs at 192 ksps on the emulator build (params
-# b6_09_loss_share; "more on the radio once the bus waits are known": the radio's share is spec's to give)
+LOSS_SHARE = 0.18  # spec 3a50cb83: lost sample blocks over those due, at most 18 % on the emulator builds (121 % of
+# DL1's budget at the 10 % DRDY tolerance: 1 - 500/605 = 17.4 %, rounded up); on the radio none until HIS 90 F4-Q1
 MARK_BEFORE_S, MARK_AFTER_S = 0.06, 0.11  # a skip's byte 30 bit 0 in a status packet this near it (one each 50 ms)
 
 
@@ -1101,32 +1101,56 @@ def stats_of(ctx) -> dict | None:
     return stats_now(ctx)
 
 
-def marked_loss(ddc: list[tuple[float, int]], status: list[tuple[float, int]], s0, s1, want: float,
-                share: float) -> list[tuple[str, bool, str]]:
-    """T-B6-09 at 192 ksps (0149 (a1); B11.7; Table M-6): judged by the marks, not "without loss". ddc: (t, sequence
-    number) of each DDC0 packet received; status: (t, byte 30) of each status packet; s0, s1: GET_STATS before and
-    after. Every skip with byte 30 bit 0 in a status packet near it; skips counted in rx_lost (by at least the packets
-    skipped) and in rx_late (risen); no counter rise without a skip; the loss within `share` of the packets."""
+def seq_skips(ddc: list[tuple[float, int]]) -> list[tuple[float, int]]:
+    """(t of the packet after the gap, packets skipped) of each step other than 1 in (t, sequence number) pairs."""
+    return [(t, ((b - a) & 0xFFFFFFFF) - 1) for (_, a), (t, b) in zip(ddc, ddc[1:]) if (b - a) & 0xFFFFFFFF != 1]
+
+
+def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tuple[float, int]], s0, s1,
+                want: float | None = None, share: float | None = None,
+                counted: list[tuple[float, int]] | None = None) -> list[tuple[str, bool, str]]:
+    """The marks of 0149 (a1) (T-B6-09; T-B10-55 to -57 by spec 3a50cb83): every skip with byte 30 bit 0 in a status
+    packet near it; with skips rx_lost risen by at least the packets skipped and rx_late risen; with none neither
+    counter risen; where `share` is given, the loss within it of the packets due (the emulator builds: 18 %; on the
+    radio a bound after HIS 90 F4-Q1, until then the marks alone). `counted`: the skips GET_STATS s0 to s1 can see
+    (default all); the bit and the share are judged over every skip."""
     from .t_0142 import delta
-    skips = [(t, ((b - a) & 0xFFFFFFFF) - 1) for (_, a), (t, b) in zip(ddc, ddc[1:]) if (b - a) & 0xFFFFFFFF != 1]
     lost = sum(n for _, n in skips)
+    counted = skips if counted is None else counted
+    c_lost = sum(n for _, n in counted)
     marked = [t for t, b in status if b & 1]
     bare = [round(t, 3) for t, _ in skips if not any(t - MARK_BEFORE_S <= m <= t + MARK_AFTER_S for m in marked)]
     dl, dt = delta(s0, s1, "rx_lost"), delta(s0, s1, "rx_late")
     out = [("every sequence skip with byte 30 bit 0 in a status packet near it (B11.7)", not bare,
             f"{len(skips)} skips ({lost} packets), {len(bare)} without the bit, first at {bare[:3]} s")]
-    if skips:
+    if counted:
         out.append(("the skips counted: rx_lost by at least the packets skipped, rx_late risen (Table M-6)",
-                    dl is not None and dt is not None and dl >= lost and dt > 0,
-                    f"rx_lost +{dl}, rx_late +{dt}, {lost} packets skipped"))
+                    dl is not None and dt is not None and dl >= c_lost and dt > 0,
+                    f"rx_lost +{dl}, rx_late +{dt}, {c_lost} packets skipped between the two GET_STATS"))
     else:
         out.append(("no counter rise without a skip (rx_lost and rx_late unchanged)", dl == 0 and dt == 0,
                     f"rx_lost +{dl}, rx_late +{dt}, no skip"))
-    n = len(ddc) + lost
-    out.append((f"the loss within {share:.0%} of the packets (0149: the share A3.10's budget leaves at 64 MHz)",
-                n > 0 and lost / n <= share and len(ddc) >= 0.9 * want * (1 - share),
-                f"{lost} of {n} lost ({lost / n if n else 0:.1%}), {len(ddc)} received, about {want:.0f} due"))
+    if share is not None:
+        n = received + lost
+        out.append((f"the loss within {share:.0%} of the packets (0149: the share A3.10's budget leaves at 64 MHz)",
+                    n > 0 and lost / n <= share and received >= 0.9 * (want or 0) * (1 - share),
+                    f"{lost} of {n} lost ({lost / n if n else 0:.1%}), {received} received, about {want or 0:.0f} due"))
     return out
+
+
+def marked_loss(ddc: list[tuple[float, int]], status: list[tuple[float, int]], s0, s1, want: float,
+                share: float | None) -> list[tuple[str, bool, str]]:
+    """T-B6-09 at 192 ksps (0149 (a1); B11.7; Table M-6): judged by the marks, not "without loss", over one stream of
+    DDC0 packets (judge_marks)."""
+    return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share)
+
+
+def loss_share(ctx) -> float | None:
+    """The share of T-B6-09 (spec 3a50cb83): 18 % on the emulator builds (b6_09_loss_share); none on the radio until
+    the FPGA bus timing is measured (HIS 90 F4-Q1): the marks alone there."""
+    if ctx.kind == "radio" and "b6_09_loss_share" not in ctx.params:
+        return None
+    return float(ctx.params.get("b6_09_loss_share", LOSS_SHARE))
 
 
 @test("T-B6-09")
@@ -1145,7 +1169,7 @@ def t_b6_09(ctx: Ctx):
         rates = offered_rates(ctx, h)
         kmax = need_record(ctx, h).get(0xCF, 0) or 0
     ctx.check("rates offered (record 0x10)", bool(rates), f"{rates}")
-    share = float(ctx.params.get("b6_09_loss_share", LOSS_SHARE))
+    share = loss_share(ctx)
     from .t_m3_caps import iq_feed
     for beside in (False, True):  # with no DUC I&Q stream; unkeyed beside the owner's (spec 173e47f4; 0142 item 2)
         where = "unkeyed beside the owner's DUC stream" if beside else "no TX IQ"

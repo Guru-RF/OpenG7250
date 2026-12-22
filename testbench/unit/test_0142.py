@@ -152,18 +152,21 @@ class KeyedCase(unittest.TestCase):
     def test_the_pause_passes(self):
         r = self.go()
         self.assertTrue(all(r.values()), r)
-        self.assertIn("before the key, DDC0 without loss (no skip, at the rate)", r)
-        self.assertIn("after the resume, DDC0 without loss (no skip, at the rate)", r)
+        # 0149 (a1; spec 3a50cb83): at 192 judged by the marks, the pause's skip left out
+        self.assertIn("before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: every sequence skip with byte 30 bit 0 in a status packet near it (B11.7)", r)
+        self.assertIn("the pause's skip not counted: rx_lost risen by no more than the marked skips' packets plus one each", r)
+        self.assertIn("byte 30 bit 0 clear during the pause", r)
+        self.assertNotIn("status byte 30 bit 0 clear throughout", r)
         self.assertEqual(self.thirds, ["[DDC0 192 ksps]"])
 
     def test_numbers_lost_before_the_key_fail(self):
-        r = self.go(lost=(0.2, 0.25))
-        self.assertFalse(r["before the key, DDC0 without loss (no skip, at the rate)"], r)
+        r = self.go(lost=(0.2, 0.25))  # a skip with no byte 30 bit 0 (the fake marks none)
+        self.assertFalse(r["before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: every sequence skip with byte 30 bit 0 in a status packet near it (B11.7)"], r)
 
     def test_too_few_packets_before_the_key_fail_without_a_skip(self):
         # the numbers step by 1 but only one packet in three comes (an image that sends too few)
         r = self.go(every=3)
-        self.assertFalse(r["before the key, DDC0 without loss (no skip, at the rate)"], r)
+        self.assertFalse(r[next(k for k in r if k.startswith("before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: the loss within"))], r)
 
     def test_no_resume_fails(self):
         r = self.go(stop_at=0.55)
@@ -926,6 +929,76 @@ class StatusDepth(unittest.TestCase):
         self.assertEqual(got, 3.1)
         self.assertEqual([a["us"] for op, a in calls if op == "time.wait"], [22_000])
         self.assertFalse([1 for op, a in calls if op == "duc.fifo"], "no duc.fifo call")
+
+
+class Marks0149(unittest.TestCase):
+    """spec 3a50cb83 (0149 (a1)): T-B10-56's unkeyed half and T-B10-57 judge DDC0 at 192 by T-B6-09's marks with its
+    share; T-B10-55's parts before the key and after the resume too, the pause's skip never matched by a rise."""
+
+    def watch(self, skips=(), marks=(), t_end=3.0, period=238 / 192_000, start=0.0):
+        w = mock.MagicMock()
+        w.start, w.t_s0, w.end = start, 0.3, t_end
+        w.ddc0, seq, t = [], 1, start
+        gaps = dict(skips)
+        while t < t_end:
+            t = round(t + period, 6)
+            for a in [a for a in gaps if t >= a]:
+                seq += gaps.pop(a)
+            w.ddc0.append((t, seq))
+            seq += 1
+        w.status = [(round(0.05 * k, 3), 0) for k in range(int(t_end / 0.05))] + [(m, 1) for m in marks]
+        w.status.sort()
+        return w
+
+    def unkeyed(self, w, dl, dt, rate=192):
+        c = ctx()
+        Z.unkeyed_judged(c, w, {"rx_lost": 0, "rx_late": 0}, {"rx_lost": dl, "rx_late": dt}, "[t]", w.end, rate)
+        return {k["name"].split(" [")[0]: k["ok"] for k in c.checks}
+
+    def test_192_unkeyed_by_the_marks(self):
+        r = self.unkeyed(self.watch(skips=((1.0, 5),), marks=(1.02,)), 5, 1)
+        self.assertTrue(all(r.values()), r)
+        self.assertTrue(all("judged by the marks of T-B6-09" in k for k in r), r)
+        self.assertTrue(any("the loss within 18%" in k for k in r), "T-B6-09's share")
+        r = self.unkeyed(self.watch(skips=((1.0, 5),)), 5, 1)
+        self.assertFalse(r[next(k for k in r if "byte 30 bit 0" in k)], "a skip without the bit")
+        r = self.unkeyed(self.watch(skips=((1.0, 5),), marks=(1.02,)), 4, 1)
+        self.assertFalse(r[next(k for k in r if "skips counted" in k)], "rx_lost short of the skip")
+
+    def test_96_unkeyed_stays_loss_free(self):
+        r = self.unkeyed(self.watch(period=238 / 96_000), 0, 0, rate=96)
+        self.assertEqual(set(r), {"DDC0 runs without loss (no skip, at the rate)", "rx_lost unchanged (GET_STATS)"})
+
+    def pause(self, dl, dt, bit_in_pause=False, mark=True):
+        # pre: 0 to 1.0 s with a 3-packet skip at 0.6 s; pause from the key at 1.0 to the resume at 3.0 (1612 packets);
+        # post: 3.0 to 3.5 s; GET_STATS at 0.5 and 3.6 s
+        w = self.watch(skips=((0.6, 3),), marks=(0.62,) if mark else (), t_end=1.0)
+        last = w.ddc0[-1][1]
+        w.ddc0 += [(round(3.0 + k * 238 / 192_000, 6), last + 1613 + k) for k in range(400)]
+        w.status += [(round(1.0 + 0.001 * k, 3), 1 if bit_in_pause and k == 900 else 0) for k in range(2000)]
+        w.status.sort()
+        r = next(i for i, (t, _) in enumerate(w.ddc0) if t >= 3.0)
+        c = ctx()
+        Z.pause_marks(c, w, r, 0.5, 3.6, 1.0, w.ddc0[r][0], {"rx_lost": 0, "rx_late": 0},
+                      {"rx_lost": dl, "rx_late": dt}, "[p]")
+        return {k["name"].split(" [")[0]: (k["ok"], k["detail"]) for k in c.checks}
+
+    def test_pause_marks_pass(self):
+        r = self.pause(3, 1)
+        self.assertTrue(all(ok for ok, _ in r.values()), r)
+
+    def test_the_pause_counted_fails(self):
+        r = self.pause(3 + 1612, 1)
+        k = "the pause's skip not counted: rx_lost risen by no more than the marked skips' packets plus one each"
+        self.assertFalse(r[k][0], r[k])
+        self.assertIn("the pause skipped 1612", r[k][1])
+
+    def test_bit_0_in_the_pause_fails(self):
+        self.assertFalse(self.pause(3, 1, bit_in_pause=True)["byte 30 bit 0 clear during the pause"][0])
+
+    def test_an_unmarked_skip_before_the_key_fails(self):
+        r = self.pause(3, 1, mark=False)
+        self.assertFalse(r[next(k for k in r if "byte 30 bit 0 in a status packet near it" in k)][0])
 
 
 if __name__ == "__main__":
