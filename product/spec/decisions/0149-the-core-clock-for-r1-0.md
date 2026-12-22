@@ -20,7 +20,8 @@
 
 Worded 2026-12-22, before ON8ST decides (the gate's review 252, d3b2fab9, N1, through the
 openg7250 session): the counter for DL1's shed blocks named as fw raises it, `rx_late` with byte
-30 bit [0] (fw 69daadda), and T-B6-09 under (a1) said accordingly.
+30 bit [0] (fw 69daadda), and T-B6-09 under (a1) said accordingly; `rx_lost` for the skipped
+packets confirmed by fw-m4 the same day.
 
 ## Context
 
@@ -48,10 +49,13 @@ loss") cannot pass at 192. **How such a loss is counted.** fw counts a block DL1
 service of the sample-ready signal: `rx_late` (Table M-6; decision 0130), estimated through the
 stream's grid, with byte 30 bit [0] and the sequence skip of B11.7 (fw/v2-m1 69daadda, `rx.rs`
 `late_services`; the gate, review 252's N1). Table M-6 also counts in `rx_lost` the packets
-skipped in the sequence numbers for samples lost before packing, counted or estimated; whether fw
-raises `rx_lost` for those skips as well is fw-m4's to confirm, and if it does not, that is a
-finding against Table M-6, not a change of it. The host-visible marks a judge can rely on today
-are byte 30 bit [0], the sequence skip and `rx_late`. 96 and 48 ksps fit. 384 ksps is not
+skipped in the sequence numbers for samples lost before packing, counted or estimated, and fw
+raises it so (fw-m4, 2026-12-22, on 8b798c0d: the next edge served finds the shed blocks, the
+ring records the gap, and the packer counts the dropped partial packet and the packets the lost
+samples would have filled, rounded up, in `rx_lost`; host-tested in `ddc.rs`, the board half
+pinned by fw's build check). So a shed block shows as byte 30 bit [0], the sequence skip,
+`rx_lost` and `rx_late`; no finding against Table M-6. A shed block is counted only once a later
+edge is served: if DDC0 stops first, the stop's rule applies (B11.7: discarded, no loss). 96 and 48 ksps fit. 384 ksps is not
 offered on this board anyway until P-NET-1 shows an SPI clock of about 50 MHz or more (B6.7).
 
 **On the radio these figures are a floor.** GPIOE through AHB4, the DSBs, flash fetches and the
@@ -72,13 +76,12 @@ leaves at entry is not known (F1-Q4; radio day B6a).
 
 - No clock change. The release notes and Annex X1 state that DDC0 at 192 ksps loses samples
   (about 9 to 18 % at 64 MHz, more on the radio once the bus waits are known), shown as sequence
-  skips with byte 30 bit [0] and counted as late services in `rx_late` (and, per Table M-6, the
-  skipped packets in `rx_lost`; see Context); 96 and 48 ksps run without loss; 384 ksps stays
+  skips with byte 30 bit [0], the skipped packets in `rx_lost` and the late services in
+  `rx_late` (see Context); 96 and 48 ksps run without loss; 384 ksps stays
   not offered (B6.7).
 - A sub-choice for ON8ST: (a1) 192 stays offered in `ddc_rates` (0x07), with the loss stated, and
   T-B6-09 judges 48 and 96 without loss and 192 with every loss marked and counted (each skip
-  with byte 30 bit [0], `rx_late` risen by the late services, and `rx_lost` as Table M-6 says once
-  fw-m4 has confirmed it); or (a2) the offered set is 48 and 96 (`ddc_rates` 0x03), a
+  with byte 30 bit [0], `rx_lost` by the packets skipped, `rx_late` by the late services); or (a2) the offered set is 48 and 96 (`ddc_rates` 0x03), a
   request for 192 refused with reason 3 (B6.7), so no host meets the loss without being told.
   (a1) keeps hosts that only know 192 working, with gaps; (a2) keeps "offered means without
   loss". This draft leans to (a1) with the known limit, as many P2 hosts default to 192.
