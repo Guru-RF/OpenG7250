@@ -913,8 +913,9 @@ async fn main(spawner: Spawner) {
         // Here too, not only in the network task, so that it also holds when the network never
         // comes up.
         trial_limit();
-        // Once, after the start's enables (the net task's EXTI15_10 and BDMA among them).
-        if n == 2 {
+        // At every roll from the second on (gate's 232 N1: a line embassy enables later, at its
+        // first use, is caught within a second, not only those enabled by start).
+        if n >= 2 {
             irq_priorities_check();
         }
         if n.is_multiple_of(10) {
@@ -1032,9 +1033,11 @@ fn TIM6_DAC() {
     backstop::on_tick();
 }
 
-/// Every enabled interrupt read back once (spec ba97dbad; gate's review 232): none but the
-/// backstop's TIM6 at priority 0. Another one is logged and raises INTERNAL_ERROR irq-priority.
+/// Every enabled interrupt read back, at each roll (spec ba97dbad; gate's review 232 and its N1):
+/// none but the backstop's TIM6 at priority 0. Another one is logged once and raises
+/// INTERNAL_ERROR irq-priority (latched).
 fn irq_priorities_check() {
+    static SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     use cortex_m::interrupt::InterruptNumber;
     let tim6 = embassy_stm32::interrupt::TIM6_DAC.number() as usize;
     // SAFETY: reads of the NVIC's enable and priority registers.
@@ -1043,7 +1046,7 @@ fn irq_priorities_check() {
         let on = nvic.iser[w].read();
         for b in 0..32 {
             let n = w * 32 + b;
-            if on & (1 << b) != 0 && n != tim6 && nvic.ipr[n].read() == 0 {
+            if on & (1 << b) != 0 && n != tim6 && nvic.ipr[n].read() == 0 && !SEEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
                 println!("app: FAULT interrupt {} at priority 0 beside the backstop", n);
                 fault::raise_internal(g7250_safety::fault::internal::IRQ_PRIORITY);
             }

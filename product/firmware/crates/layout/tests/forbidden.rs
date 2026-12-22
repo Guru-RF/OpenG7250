@@ -3018,8 +3018,10 @@ fn the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147()
         }
     }
     assert_eq!(p0, 1);
-    assert!(main.contains("ifn==2{irq_priorities_check();}"));
-    assert!(main.contains("ifon&(1<<b)!=0&&n!=tim6&&nvic.ipr[n].read()==0{"));
+    // At every roll from the second on (gate's 232 N1), reported once.
+    assert!(main.contains("ifn>=2{irq_priorities_check();}"));
+    assert!(main.contains("ifon&(1<<b)!=0&&n!=tim6&&nvic.ipr[n].read()==0&&!SEEN.swap(true,core::sync::atomic::Ordering::Relaxed){"));
+    assert_eq!(main.matches("irq_priorities_check();").count(), 1);
     assert!(main.contains("ifhandover.is_some_and(|h|h.unexpected_stop)&&stopped_keyed_stall(){fault::raise_internal(g7250_safety::fault::internal::KEYED_STALL);}elseifflags.wdt_reset_at_start("));
     // N2: the PA DAC's LD section under interrupt::free (PRIMASK, which masks priority 0 too).
     let dac = board_code("app/src/pa_dac.rs");
