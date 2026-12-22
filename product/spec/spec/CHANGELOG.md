@@ -7,6 +7,14 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B10.5a "Keyer timing" item 4 and T-B10-51 (what the text meant; fw-m4 through openg7250): once
+  key-on has started the key sequence of A3.9a item 4, the first element is sent whole whatever
+  the paddles do; a paddle released during the bounded wait of A3.9a item 3, before key-on,
+  forms no element; with iambic clear, a press released before RF is enabled sends nothing.
+  T-B10-51 gains the three cases (2026-12-22).
+- A3.6 "Stall while keyed" and A3.9a item 1c (gate review 226's N1 on 0147): the open radio check
+  is cited as [HIS] HIS 90 row KH1, his/next since 458f9882; the backstop's reset uses the unexpected-stop path without its pin
+  step (the backstop moves no relay) (2026-12-22).
 - A3.4d and T-A3-51 (what the text meant): the CW hang delay runs from the end of the last
   element's mark (its key-off, B10.5a item 6), the space after it included, not from the keyer
   going idle; the transmission ends no earlier than the hang delay in force after that and no later
