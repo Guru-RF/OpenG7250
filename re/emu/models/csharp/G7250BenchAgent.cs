@@ -526,7 +526,6 @@ namespace Antmicro.Renode.Peripherals.SPI
             bootHookPc = 0;
             foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer, stTimer, stRelTimer })
                 if(t != null) t.Enabled = false;
-            try { StallRemoveHook(); } catch(Exception) { }
         }
 
         private static ICollection<string> KeepOf(object p)
@@ -1909,10 +1908,11 @@ namespace Antmicro.Renode.Peripherals.SPI
                     try { lock(stallSync)
                     {
                         if(stState != "stalled") rr = "ok " + stState;
-                        else { stReleaseDueUs = NowUs(); StallReleaseHook(); rr = "ok release"; }
+                        else { stReleaseDueUs = NowUs(); StallLog("release command at {0} us", stReleaseDueUs); rr = "ok release"; }
                     } }
                     catch(Exception e) { rr = "err " + e.Message; }
                     rdone.Set();
+                    if(rr == "ok release") StallSyncedRelease("command");
                 });
                 rdone.Wait(30000);
                 return rr ?? "err not released (no synced state within 30 s)";
@@ -1947,7 +1947,6 @@ namespace Antmicro.Renode.Peripherals.SPI
                     // the stub's first words: UDF #0 and the branch-to-self (the same as cpu.fault writes)
                     machine.SystemBus.WriteBytes(new byte[] { 0x00, 0xDE, 0xFE, 0xE7 }, FaultStub);
                     StallTimersOff();
-                    StallRemoveHook();
                     ulong now = NowUs();
                     stMode = mode; stExc = exc; stWithinUs = within; stTrig = trig; stRel = rel; stRelArg = relArg;
                     stHpN = hpN; stHpSeen = 0; stDelayUs = delay; stAtUs = trig == "at" ? Math.Max(at, now) : 0;
@@ -1955,7 +1954,10 @@ namespace Antmicro.Renode.Peripherals.SPI
                     stPb14Us = stResetUs = stHpBeforeS = stSamples = stHandlerSamples = 0;
                     stFpgaBase = stFpgaEnd = null;
                     stArmedUs = now;
+                    stEntryQueued = stRelQueued = false;
+                    stRelTries = 0; stRelPath = null;
                     stState = "armed";
+                    StallLog("armed at {0} us: {1} {2} within {3}, trigger {4}, release {5}", now, mode, exc, within, w[5], w[6]);
                     if(trig == "at") NewStallTimer(stAtUs > now ? stAtUs - now : 1);
                     res = "ok " + (trig == "at" ? stAtUs : now);
                 } }
@@ -2003,6 +2005,20 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
 
+        // The PC is read and written only in a synced state (2026-12-22, after 03ec8bdf on m5: the hook at the loop never
+        // ran, and before it a release PC write from a timer left the thread dead): there the core is outside its
+        // execution loop, so the PC read is exact and the write is where it resumes, as a PC set with the machine
+        // paused. The timers only sample the mode (an IPSR read) and queue that synced action. Each step writes one
+        // log line "agent: cpu.stall: ..." (renode.log), so a run shows which step did or did not happen.
+        private bool stEntryQueued, stRelQueued;
+        private int stRelTries;
+        private string stRelPath;
+
+        private void StallLog(string f, params object[] a)
+        {
+            this.Log(LogLevel.Warning, "agent: cpu.stall: " + string.Format(CultureInfo.InvariantCulture, f, a));
+        }
+
         private void OnStallTime()
         {
             string ev = null;
@@ -2019,8 +2035,41 @@ namespace Antmicro.Renode.Peripherals.SPI
                     bool hit = stMode == "thread" ? ipsr == 0 : (int)ipsr == stExc;
                     if(!hit)
                     {
-                        if(now >= stUntilUs) { stTimer.Enabled = false; stState = "missed"; ev = "\"kind\": \"stall\", \"result\": \"missed\""; }
+                        if(now >= stUntilUs) { stTimer.Enabled = false; stState = "missed"; ev = "\"kind\": \"stall\", \"result\": \"missed\""; StallLog("missed at {0} us", now); }
                         else stTimer.Limit = 10;
+                    }
+                    else if(!stEntryQueued)
+                    {
+                        // the mode asked for: the stall itself in the nearest synced state (sampling paused till then)
+                        stTimer.Enabled = false;
+                        stEntryQueued = true;
+                        StallLog("mode seen at {0} us (ipsr {1}), entry queued for the synced state", now, ipsr);
+                        machine.LocalTimeSource.ExecuteInNearestSyncedState(ts => StallSyncedEntry());
+                    }
+                }
+            }
+            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } StallLog("sample error: {0}", e.Message); }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        private void StallSyncedEntry()
+        {
+            string ev = null;
+            try
+            {
+                lock(stallSync)
+                {
+                    stEntryQueued = false;
+                    if(stState != "armed") { StallLog("synced entry: state {0}, nothing done", stState); return; }
+                    var cpu = Core();
+                    ulong now = NowUs();
+                    ulong ipsr = Xpsr(cpu) & 0x1FF;
+                    bool hit = stMode == "thread" ? ipsr == 0 : (int)ipsr == stExc;
+                    if(!hit)
+                    {
+                        // the mode has passed by the synced state: sample on (or missed)
+                        if(now >= stUntilUs) { stState = "missed"; ev = "\"kind\": \"stall\", \"result\": \"missed\""; StallLog("synced entry: mode gone (ipsr {0}), missed", ipsr); }
+                        else { NewStallTimer(10); StallLog("synced entry: mode gone (ipsr {0}), sampling on", ipsr); }
                     }
                     else
                     {
@@ -2029,20 +2078,22 @@ namespace Antmicro.Renode.Peripherals.SPI
                         cpu.PC = StallLoop;
                         stStallUs = now;
                         stState = "stalled";
+                        stRelTries = 0; stRelPath = null;
                         NewStallTimer(StallSampleUs);
                         if(stRel == "rat") stReleaseDueUs = Math.Max(stRelArg, now + 1);
                         else if(stRel == "for") stReleaseDueUs = now + Math.Max(stRelArg, 1);
                         if(stReleaseDueUs != 0) NewStallRelTimer(stReleaseDueUs - now);
+                        StallLog("stalled at {0} us: pc 0x{1:X8} saved, ipsr {2}, PC now 0x{3:X8} (read back 0x{4:X8}); release {5} due {6}",
+                                 now, stThreadPc, ipsr, StallLoop, (ulong)cpu.PC, stRel, stReleaseDueUs);
                         ev = string.Format(CultureInfo.InvariantCulture, "\"kind\": \"stall\", \"result\": \"stalled\", \"pc\": \"0x{0:X8}\", \"ipsr\": {1}", stThreadPc, ipsr);
                     }
                 }
             }
-            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } }
+            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } StallLog("synced entry error: {0}", e.Message); }
             if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
         }
 
-        // the release is due (release_at_us, for_us, PB14 low + release_after_us): from here the core leaves the loop
-        // the next time it executes it
+        // a release is due (release_at_us, for_us, PB14 low + release_after_us; the release command queues it directly)
         private void OnStallRelease()
         {
             try
@@ -2050,56 +2101,52 @@ namespace Antmicro.Renode.Peripherals.SPI
                 lock(stallSync)
                 {
                     stRelTimer.Enabled = false;
-                    if(stState == "stalled") StallReleaseHook();
+                    StallLog("release timer at {0} us, state {1}", NowUs(), stState);
+                    if(stState == "stalled") StallQueueRelease("timer");
                 }
             }
-            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } }
+            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } StallLog("release timer error: {0}", e.Message); }
         }
 
-        // the release goes through a CPU hook at the loop (2026-12-22): the saved PC is put back when the core is about to
-        // execute the loop's instruction, so only in the held context (an interrupt that preempted it has returned) and
-        // in the core's own thread, as a Renode hook that sets PC; never a PC write from a timer while the loop runs.
-        // Under stallSync; on the core's thread or in a synced state.
-        private bool stHook;
-        private void StallReleaseHook()
+        // under stallSync
+        private void StallQueueRelease(string by)
         {
-            if(stHook) return;
-            var cpu = Core();
-            var add = cpu == null ? null : cpu.GetType().GetMethod("AddHook");
-            if(add == null) throw new InvalidOperationException("no AddHook on the core");
-            var dt = add.GetParameters()[1].ParameterType;
-            var mi = GetType().GetMethod("OnStallLoopHook", BindingFlags.Instance | BindingFlags.NonPublic);
-            add.Invoke(cpu, new object[] { (ulong)StallLoop, Delegate.CreateDelegate(dt, this, mi) });
-            stHook = true;
+            if(stRelQueued) return;
+            stRelQueued = true;
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts => StallSyncedRelease(by));
         }
 
-        // removes any hook at the loop (also one a power-on's field restore lost track of)
-        private void StallRemoveHook()
-        {
-            var cpu = Core();
-            var remove = cpu == null ? null : cpu.GetType().GetMethod("RemoveHooksAt");
-            if(remove != null) remove.Invoke(cpu, new object[] { (ulong)StallLoop });
-            stHook = false;
-        }
-
-        private void OnStallLoopHook(Antmicro.Renode.Peripherals.CPU.ICpuSupportingGdb c, ulong pc)
+        // in a synced state: the core at the loop (not in an interrupt that preempted it) gets the saved PC back;
+        // else again 10 us later
+        private void StallSyncedRelease(string by)
         {
             string ev = null;
             try
             {
                 lock(stallSync)
                 {
-                    StallRemoveHook();
-                    if(stState != "stalled") return;
+                    stRelQueued = false;
+                    if(stState != "stalled") { StallLog("synced release ({0}): state {1}, nothing done", by, stState); return; }
                     var cpu = Core();
+                    ulong pc = (ulong)cpu.PC;
+                    stRelTries++;
+                    if(pc != StallLoop)
+                    {
+                        if(stRelTries <= 3 || stRelTries % 1000 == 0)
+                            StallLog("synced release ({0}) try {1}: pc 0x{2:X8}, not the loop (an interrupt runs); again in 10 us", by, stRelTries, pc);
+                        NewStallRelTimer(10);
+                        return;
+                    }
                     cpu.PC = (uint)stThreadPc;
                     stReleaseUs = NowUs();
                     stState = "released";
+                    stRelPath = "synced";
                     StallTimersOff();
+                    StallLog("released at {0} us ({1}, try {2}): PC 0x{3:X8} (read back 0x{4:X8})", stReleaseUs, by, stRelTries, stThreadPc, (ulong)cpu.PC);
                     ev = string.Format(CultureInfo.InvariantCulture, "\"kind\": \"stall\", \"result\": \"released\", \"pc\": \"0x{0:X8}\"", stThreadPc);
                 }
             }
-            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } }
+            catch(Exception e) { lock(stallSync) { stState = "error: " + e.Message.Replace("\"", "'"); StallTimersOff(); } StallLog("synced release error: {0}", e.Message); }
             if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
         }
 
@@ -2139,7 +2186,6 @@ namespace Antmicro.Renode.Peripherals.SPI
             {
                 if(stState == "none" || stState == "missed" || stState == "fired") return;
                 StallTimersOff();
-                try { StallRemoveHook(); } catch(Exception) { }
                 if(stState == "armed") { stState = "missed"; ev = "\"kind\": \"stall\", \"result\": \"missed\", \"by\": \"reset\""; }
                 else
                 {
@@ -2171,6 +2217,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 sb.AppendFormat(CultureInfo.InvariantCulture, ", \"last_hp_read_t_us\": {0}, \"release_due_us\": {1}, \"release_t_us\": {2}, \"pb14_low_t_us\": {3}, \"reset_t_us\": {4}",
                                 Num(stStallUs != 0 || stSampleFromUs != 0 ? stHpBeforeS : stLastHpUs), Num(stReleaseDueUs), Num(stReleaseUs), Num(stPb14Us), Num(stResetUs));
                 sb.AppendFormat(CultureInfo.InvariantCulture, ", \"sample_us\": {0}, \"samples_during\": {1}, \"handler_samples_during\": {2}", StallSampleUs, stSamples, stHandlerSamples);
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"release_tries\": {0}, \"release_path\": {1}", stRelTries, stRelPath == null ? "null" : "\"" + stRelPath + "\"");
                 var end = stFpgaEnd ?? (stFpgaBase != null ? FpgaCommandCounts() : null);
                 if(stFpgaBase != null && end != null)
                 {

@@ -612,8 +612,9 @@ answers "fixture not offered: <name>".
 (2026-12-22, name and shape agreed with tb for spec's T-A3-82 and fw-m4's KH1 backstop.)
 
 - What it does: from a moment S the image's thread mode (or, with mode handler, one interrupt handler) makes no
-  progress while interrupts, exceptions and every timer keep running. At a time event the core's PC is saved and set
-  to a branch-to-self in the emulator's own stub memory (the one cpu.fault uses; the record's stub field gives its address); nothing else changes
+  progress while interrupts, exceptions and every timer keep running. When a 10 us sample sees the mode asked for,
+  the core's PC is saved and set, in the emulator's nearest synced state (the machine paused between its time
+  steps; the mode is checked again there, and sampling goes on if it has passed), to a branch-to-self in the emulator's own stub memory (the one cpu.fault uses; the record's stub field gives its address); nothing else changes
   (registers, stack, PRIMASK, BASEPRI and the NVIC are the image's). Interrupts preempt the loop and return into it.
 - Arguments: one of `at_us` (emulated us since boot), `in_us` (from now), or `on_hp: n` (S right after the image's
   n-th read of a port 1027 datagram since the arm: the CH394's RECV command on a 1027 socket) with `delay_us` (0 to
@@ -631,13 +632,15 @@ answers "fixture not offered: <name>".
   first drive of the PA DAC reset line low after S, null if none), `reset_t_us`, `sample_us` (1000), `samples_during` and
   `handler_samples_during` (1 ms samples while stalled, and those with IPSR not 0: a measure of the interrupts that
   ran, not a count of entries), `fpga_cmds_after_pb14` (the FPGA model's bus commands by code from that reset-line low to the
-  reset, or to the read) and `fpga_reads_after_pb14` (code 0x04), both null without it, `stub`.
+  reset, or to the read) and `fpga_reads_after_pb14` (code 0x04), both null without it, `release_tries` (synced
+  release attempts, one more for each 10 us the core was in an interrupt and not at the loop), `release_path`
+  ("synced" once released, else null), `stub`.
 - One arm, one stall: an MCU reset ends it, state fired if it stalled (reset_t_us set) or missed if it never did; a new
   arm works in the same boot without an emulator restart; a power cycle drops an arm. hw.trace: `{kind: "stall",
   result: stalled | released | missed | fired}` (stalled with pc and ipsr).
-- A release puts the saved PC back the next time the core is about to execute the loop (so in the held context,
-  after an interrupt that preempted it has returned), through a hook on the core at the loop; the release command
-  and every due release set that hook in the core's own thread or a synced state.
+- A release puts the saved PC back in a synced state when the core is at the loop (an interrupt that preempted it
+  has returned); while it is not, again every 10 us. Each step (armed, mode seen, stalled, release due, each
+  attempt, released) writes a line "agent: cpu.stall: ..." to the emulator's log.
 - Refusals: "cpu.stall not offered in this test: ..." (carried_out false); "give one of at_us, in_us or on_hp";
   "delay_us: only with on_hp"; "delay_us must be an integer 0 to 9999"; "mode must be thread or handler";
   "exception: an exception number 2 to 178, needed with mode handler"; "exception: only with mode handler"; "within_us

@@ -626,8 +626,9 @@ and does not call it yet.
 
 Agreed with tb for spec's T-A3-82 (and fw-m4's KH1 backstop); the full argument list, record and refusals are in
 docs/FIXTURES.md `cpu.stall`. It uses cpu.fault's stub memory: the PC is saved and set to the branch-to-self at
-0x0FFF0002 in a time event (sampled every 10 us from S until the mode asked for, thread or one exception number),
-and put back at the release. The stub is mapped, and cpu.stall offered, only in a boot whose test needs `cpu.stall`
+0x0FFF0002 in the nearest synced state after a 10 us sample (from S) sees the mode asked for, thread or one exception
+number, and put back at the release in a synced state when the core is at the loop (the PC is never written from a
+timer while the core runs; 2026-12-22, after 03ec8bdf's hook at the loop never ran on m5). The stub is mapped, and cpu.stall offered, only in a boot whose test needs `cpu.stall`
 (testlist_run.py: a test's needs cpu.fault and cpu.stall each offer only their own fixture, per test also in a
 per-list boot; a per-list boot maps the stub when any test needs either). Without the need an arming call answers ok false "cpu.stall not offered in this
 test", carried_out false (T-EMU-91). The trigger on_hp counts the CH394 model's RECV commands on a socket bound to
