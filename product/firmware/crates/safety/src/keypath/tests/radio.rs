@@ -2015,6 +2015,11 @@ fn a_key_whose_only_relay_movement_is_the_t_r_side_is_not_held_by_the_relay_wait
 
 #[test]
 fn a_cwx_dot_released_before_its_key_lands_is_not_keyed_and_one_held_until_then_is_t_a3_51_emu() {
+    // Split by wait (B10.5a item 4, spec 6775dca2): A3.9a item 3 (the relays' t_settle) keys
+    // only a request still held at its end; A3.9a item 4 (the key sequence), once started, sends
+    // an iambic first element whole (a_press_released_inside_the_key_sequence_gives_its_whole_
+    // first_element_t_b10_51 in keypath.rs); a straight key's press released before RF sends
+    // nothing in either wait.
     // emu's T-A3-51 on 3e99a61f-emu-keys: break-in, iambic, 20 wpm; one CWX dot held 20 ms was
     // never keyed. B10.5a: the TX request is asserted while bit [0] and a paddle bit are 1, and
     // its 0→1 edge is the key edge of A3.1a; a key that must wait (A3.9a item 3, the relays'
@@ -2046,8 +2051,8 @@ fn a_cwx_dot_released_before_its_key_lands_is_not_keyed_and_one_held_until_then_
     }
     assert!(rf.log.contains(&"key"), "a dot held past the key's latency is keyed");
     assert!(rf.log.contains(&"on"), "and the keyer forms its element");
-    // Item 4 alone: the path already in the TX state, the board's key sequence under way for two
-    // passes; a dot released meanwhile is given up, not keyed.
+    // Item 4 alone, the path already in the TX state and the board's key sequence under way for
+    // two passes. Iambic: the dot released meanwhile is kept and keyed whole (spec 6775dca2).
     let (mut tx, mut k, mut rf) = path();
     k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
     rf.pending = 2;
@@ -2056,6 +2061,15 @@ fn a_cwx_dot_released_before_its_key_lands_is_not_keyed_and_one_held_until_then_
     k.on_high_priority(cwx(false, false), 1, &mut tx, &ctx(), &mut rf);
     k.poll_relays(2, &mut tx, &ctx(), &mut rf);
     k.poll_relays(3, &mut tx, &ctx(), &mut rf);
-    assert_eq!(k.keyed(), None, "released while under way: given up");
+    assert_eq!(k.keyed(), Some(Source::Cwx), "iambic: kept through item 4 and keyed");
+    // A straight key: the press released while under way sends nothing, given up.
+    let (mut tx, mut k, mut rf) = path();
+    k.on_duc_specific(&duc(BREAK_IN, 20, 200));
+    rf.pending = 2;
+    k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(cwx(false, false), 1, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(2, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(3, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "straight key released while under way: given up");
     assert_eq!(rf.log.iter().filter(|e| **e == "key").count(), 1, "the sequence started once and was given up");
 }

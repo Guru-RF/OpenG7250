@@ -252,6 +252,12 @@ pub struct KeyPath {
     dash_since: Option<u64>,
     /// After a refused, stopped or capped CWX request: keying needs both paddles at 0 first.
     cwx_blocked: bool,
+    /// The paddles of the CWX press that started A3.9a item 4's key sequence (iambic only; emu's
+    /// T-B10-51 on f0d1c1f5; B10.5a item 4, spec 6775dca2): the first element is sent whole once
+    /// key-on has started that sequence, so a release before the key is answered does not give it
+    /// up, and the keyer takes this press as its first element once the key is in force. Item
+    /// 3's wait (the relays' t_settle) latches nothing.
+    first_press: Option<(bool, bool)>,
     /// Break-in clear: the CWX request has been 0 since the PTT key (B10.5b item 2.2).
     cwx_ready: bool,
     last_unkey: u8,
@@ -369,6 +375,7 @@ impl KeyPath {
             dot_since: None,
             dash_since: None,
             cwx_blocked: false,
+            first_press: None,
             cwx_ready: false,
             last_unkey: 0,
             limit_id: 0,
@@ -733,6 +740,8 @@ impl KeyPath {
                 self.relay_wait = None;
                 let still = match s {
                     Source::Ptt => self.req.ptt,
+                    // A3.9a item 3's wait (the relays' t_settle): a paddle released meanwhile forms
+                    // no element (B10.5a item 4, spec 6775dca2); nothing is latched here.
                     Source::Cwx => self.req.cwx_request(),
                     // The tune cycle runs until aborted, which ends the wait (A3.9b item 2).
                     Source::Atu => true,
@@ -754,6 +763,7 @@ impl KeyPath {
                 self.relay_wait = None;
                 if s == Source::Cwx {
                     self.cwx_blocked = true;
+                    self.first_press = None;
                 }
                 if s == Source::Atu {
                     self.atu_wait_ended(now);
@@ -782,7 +792,8 @@ impl KeyPath {
         let before = self.tx_state();
         let still = match s {
             Source::Ptt => self.req.ptt,
-            Source::Cwx => self.req.cwx_request(),
+            // A latched first element keeps the key (T-B10-51).
+            Source::Cwx => self.req.cwx_request() || self.first_press.is_some(),
             Source::Atu => true,
             Source::Key => false,
         };
@@ -796,6 +807,7 @@ impl KeyPath {
             // up blocks the keyer until both paddles are released, as a refused edge (A3.9a item 3).
             if s == Source::Cwx {
                 self.cwx_blocked = true;
+                self.first_press = None;
             }
             self.give_up_key(s, tx, rf);
         } else if keyed && s == Source::Ptt {
@@ -820,6 +832,7 @@ impl KeyPath {
 
     fn cancel_relay_wait(&mut self) {
         if let Some(s) = self.relay_wait.take() {
+            self.first_press = None;
             if let Some(r) = self.relays.as_mut() {
                 r.cancel();
             }
@@ -919,6 +932,7 @@ impl KeyPath {
     }
 
     fn end(&mut self) {
+        self.first_press = None;
         self.cw.stop();
         self.element_on = false;
         // The continuous transmission ended: the SWR cap is released (A3.4a, A3.4d).
@@ -951,6 +965,7 @@ impl KeyPath {
     }
 
     fn unkey(&mut self, why: UnkeyReason, tx: &mut TxCore, rf: &mut impl RfActuator) {
+        self.first_press = None;
         if let Some(s) = self.key_wait.take() {
             self.give_up_key(s, tx, rf);
         }
@@ -1089,6 +1104,12 @@ impl KeyPath {
             false
         } else {
             let (d, a) = if self.keyer_feeds() && !self.cwx_blocked { (self.req.dot, self.req.dash) } else { (false, false) };
+            // The latched first element, at the key's first step (T-B10-51): its paddle as if
+            // still held, so the mark starts now with its full length.
+            let (d, a) = match self.first_press.take() {
+                Some((pd, pa)) if self.keyer_feeds() && !self.cwx_blocked => (d || pd, a || pa),
+                _ => (d, a),
+            };
             self.cw.step(now, d, a, &self.duc)
         };
         if on != self.element_on {
@@ -1285,6 +1306,14 @@ impl KeyPath {
                 // no hang delay).
                 if !ok && self.relay_wait != Some(Source::Cwx) && self.key_wait != Some(Source::Cwx) {
                     self.cwx_blocked = true;
+                }
+                // The key sequence of A3.9a item 4 has started (the board's sequence runs over
+                // passes): in iambic mode the press is latched as the first element, sent whole
+                // once RF is enabled whatever the paddles do (B10.5a item 4, spec 6775dca2;
+                // emu's T-B10-51 on f0d1c1f5). Not in item 3's wait (the relays' t_settle), where
+                // a released paddle forms no element; not for a straight key.
+                if !ok && self.duc.iambic && self.key_wait == Some(Source::Cwx) {
+                    self.first_press = Some((r.dot, r.dash));
                 }
             }
             // Break-in set: a CWX paddle edge during a PTT transmission is refused for that
@@ -1834,6 +1863,66 @@ mod tests {
         // The release unkeys as for any key.
         k.on_high_priority(ptt(false), 8, &mut tx, &ctx(), &mut rf);
         assert_eq!(rf.log, ["key", "key", "key", "unkey"]);
+    }
+
+    /// emu's T-B10-51 on f0d1c1f5 (spec: the first element is delayed whole, B10.5a items 4 and
+    /// 6): break-in, iambic, 20 wpm, a press released while the board's key sequence still runs.
+    /// The key is kept, and once in force the keyer gives the press's element in full: one 60 ms
+    /// dot, or one 180 ms dash, from the key; then the hang delay from its end and Released.
+    #[test]
+    fn a_press_released_inside_the_key_sequence_gives_its_whole_first_element_t_b10_51() {
+        for (dot, mark) in [(true, 60u64), (false, 180)] {
+            let (mut tx, mut k, mut rf) = path();
+            k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+            // Answered keyed at the fourth key call (0, 5, 15, 21 ms).
+            rf.pending = 3;
+            k.on_high_priority(cwx(dot, !dot), 0, &mut tx, &ctx(), &mut rf);
+            assert!(k.keyed().is_none(), "the key sequence runs");
+            k.poll_relays(5, &mut tx, &ctx(), &mut rf);
+            // Released at 10 ms, before the key is answered: the key is kept.
+            k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+            k.poll_relays(15, &mut tx, &ctx(), &mut rf);
+            assert!(k.keyed().is_none());
+            assert!(k.poll_relays(21, &mut tx, &ctx(), &mut rf), "keyed at 21 ms");
+            assert_eq!(k.keyed(), Some(Source::Cwx));
+            // From the key: the element on for its whole mark, then off.
+            let mut on_ms = Vec::new();
+            let mut t = 21;
+            while k.keyed().is_some() && t < 600 {
+                k.tick(t, 500, 300_000, &mut tx, &mut rf);
+                if k.element_on {
+                    on_ms.push(t);
+                }
+                t += 1;
+            }
+            assert_eq!((on_ms.first().copied(), on_ms.len() as u64), (Some(21), mark), "one whole first element from the key");
+            assert_eq!(t - 1, 21 + mark + 200, "unkeyed at the mark's end plus the hang delay");
+            assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
+        }
+    }
+
+    /// The latch is iambic only: a straight key released inside the key sequence sends nothing and
+    /// the key is given up as before; a key the board drops clears the latch.
+    #[test]
+    fn a_straight_key_released_inside_the_key_sequence_is_given_up_and_a_dropped_key_clears_the_latch() {
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN, 20, 200));
+        rf.pending = 2;
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.first_press.is_none(), "straight key: no latch");
+        k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(15, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none() && !k.keyed_or_keying(), "given up");
+        assert!(rf.log.contains(&"unkey"));
+        // Iambic, the board drops the run: given up, the latch cleared.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        rf.pending = 2;
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.first_press, Some((true, false)));
+        rf.drop_run = true;
+        k.poll_relays(5, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none() && k.first_press.is_none(), "dropped: the latch is gone");
     }
 
     #[test]
