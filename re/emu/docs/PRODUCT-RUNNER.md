@@ -405,9 +405,10 @@ or `power.cut` starts a new emulator):
   code-like words among them (Thumb addresses in the main flash, bit 0 cleared, at most 16)}`. It adds nothing to the
   run before the expiry, so it does not change the image's timing. The bench agent installs it through the watchdog
   model's `BeforeWatchdogReset` hook at every boot. tests/baseline/sock_diag_check.py case (5) (m1_smoke [2zy]).
-  Since 2026-12-22 (the extra expiry state): with the variable, every watchdog start and reload also arms a one-shot
-  timer 2 ms of LSI ticks before the counter would reach 0 (`PreWatchdogExpiry`); it fires only when the image has
-  stopped refreshing, and from then the agent samples PC, LR and IPSR every 100 us into a short ring and notes the FPGA
+  Since 2026-12-22 (the extra expiry state): with the variable, the watchdog's own counter runs each period in two
+  phases, to 2 ms of LSI ticks before the expiry and then the rest (`PreWatchdogExpiry` between them; no extra timer,
+  no extra event while the image refreshes: a first version with a second timer re-armed at every reload changed the
+  emulated timing); the hook fires only when the image has stopped refreshing, and from then the agent samples PC, LR and IPSR every 100 us into a short ring and notes the FPGA
   model's DRDY count. The snapshot then also has `exti_cpupr1` (EXTI CPU pending register 1), `nvic_active` (IABR0..7),
   `drdy_count`, `drdy_window_us`, `drdy_in_window`, `drdy_per_s` and `ring` (each `{t_us, pc, lr, ipsr}`); after the
   fixture `reset.wdt` (no late refresh window) the ring is empty and the DRDY window fields null. The sampling runs only
