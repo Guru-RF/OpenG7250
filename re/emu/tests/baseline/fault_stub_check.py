@@ -49,10 +49,12 @@ with tempfile.TemporaryDirectory() as w:
           [x for x in b if x not in a][:3] + [x for x in a if x not in b][:3])
 
 src = open(os.path.join(E, "harness", "g7250emu", "testlist_run.py")).read()
-check("testlist_run: a test's boot gets the stub from its need cpu.fault (per list: any test)",
-      '"cpu.fault" in (t.get("needs") or [])' in src and 'fault_stub=stub' in src and "if per_list" in src)
-check("testlist_run: its endpoint lists cpu.fault only with the stub",
-      '[f for f in offered if f != "cpu.fault" or bt.fault_stub]' in src)
+# since 2026-12-22 (03ec8bdf): cpu.stall shares the stub; the offer of either follows the test's own need, also in a
+# per-list boot (the stub then mapped when any test of the list needs either)
+check("testlist_run: a test's boot gets the stub from its need cpu.fault or cpu.stall (per list: any test)",
+      'stub_ops = ("cpu.fault", "cpu.stall")' in src and 'fault_stub=stub' in src and "if per_list" in src)
+check("testlist_run: its endpoint lists cpu.fault and cpu.stall only for a test that needs it",
+      'f not in ("cpu.fault", "cpu.stall")' in src and 'or f in getattr(bt, "stub_needs", ())' in src)
 
 
 class Agent:
