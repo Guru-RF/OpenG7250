@@ -198,6 +198,14 @@ class RunsHaveWords(unittest.TestCase):
         c = run([self.run_entry(1_000, 64), self.word(1_000), self.word(1_500)], True)
         self.assertEqual(len(c.parts), 1, "the second word outside the run's time")
 
+    def test_the_same_address_later_does_not_count(self):
+        """gate 274 N1: a page programmed again after a compaction (same address, later time) lends no words."""
+        c = run([self.run_entry(1_000, 64, 0x080E0000), self.word(1_000, 0x080E0000),
+                 self.run_entry(90_000, 64, 0x080E0000), self.word(90_000, 0x080E0000), self.word(90_100, 0x080E0020),
+                 self.word(1_100_000, 0x080E0020)], True)
+        self.assertEqual(len(c.parts), 1)
+        self.assertIn("1 program entries without their program_word entries (first at 1000, len 64)", c.parts[0])
+
     def test_no_words_at_all_as_before(self):
         c = run([self.run_entry(1_000, 64)], True)
         self.assertFalse(any("program_word entries" in p for p in c.parts))

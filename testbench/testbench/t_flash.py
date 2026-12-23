@@ -290,18 +290,19 @@ def _addr(e: dict) -> int | None:
 
 def runs_without_words(entries: list[dict]) -> list[dict]:
     """gate 273 N2: with per-word entries on, each "program" entry (a run, or one word) must have its words: len / 32
-    program_word entries inside it, by address where both give one, else by time (from the run's t_us to its
-    t_end_us). The runs that do not."""
+    program_word entries inside it, always by time (from the run's t_us to its t_end_us) and, where both give one, by
+    address too (gate 274 N1: a store page programmed again after a compaction must not lend its words to another
+    run). The runs that do not."""
     words = [e for e in entries if is_word(e)]
     out = []
     for r in (e for e in entries if e.get("op") == "program" and not is_word(e)):
         want = max(1, int(r.get("len", FLASH_WORD)) // FLASH_WORD)
+        t0, t1 = r.get("t_us"), r.get("t_end_us", r.get("t_us"))
+        inside = [w for w in words if t0 is not None and t0 <= w.get("t_us", -1) <= (t1 or t0)]
         a = _addr(r)
-        if a is not None and all(_addr(w) is not None for w in words):
-            inside = [w for w in words if a <= _addr(w) < a + int(r.get("len", FLASH_WORD))]
-        else:
-            t0, t1 = r.get("t_us"), r.get("t_end_us", r.get("t_us"))
-            inside = [w for w in words if t0 is not None and t0 <= w.get("t_us", -1) <= (t1 or t0)]
+        if a is not None:
+            n = int(r.get("len", FLASH_WORD))
+            inside = [w for w in inside if _addr(w) is None or a <= _addr(w) < a + n]
         if len(inside) < want:
             out.append(r)
     return out
