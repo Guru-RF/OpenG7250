@@ -164,5 +164,44 @@ class PerWord(unittest.TestCase):
         self.assertTrue(any("between the words of one write" in p for p in c.parts))
 
 
+class RunsHaveWords(unittest.TestCase):
+    """gate 273 N2: with per-word entries on, a run without its words (len / 32 program_word entries inside it) is a
+    part, not left unjudged."""
+
+    def word(self, t, addr=None):
+        w = {"op": "program_word", "t_us": t, "len": 32, "fpga_bus_during": dict(HELD)}
+        if addr is not None:
+            w["address"] = hex(addr)
+        return w
+
+    def run_entry(self, t, length, addr=None):
+        e = dict(op("program", t), len=length)
+        e["t_end_us"] = t + 200
+        if addr is not None:
+            e["address"] = hex(addr)
+        return e
+
+    def test_every_run_with_its_words_no_part(self):
+        c = run([self.run_entry(1_000, 64, 0x080E0000), self.word(1_000, 0x080E0000), self.word(1_100, 0x080E0020)],
+                True)
+        self.assertEqual(c.parts, [])
+
+    def test_a_run_short_of_its_words_is_a_part(self):
+        c = run([self.run_entry(1_000, 64, 0x080E0000), self.word(1_000, 0x080E0000),
+                 self.run_entry(5_000, 32, 0x080E1000)], True)
+        self.assertEqual(len(c.parts), 1)
+        self.assertIn("2 program entries without their program_word entries (first at 1000, len 64)", c.parts[0])
+        self.assertTrue(all(k["ok"] for k in c.checks), "the words that are there still judged")
+
+    def test_by_time_where_no_address(self):
+        self.assertEqual(run([self.run_entry(1_000, 64), self.word(1_000), self.word(1_150)], True).parts, [])
+        c = run([self.run_entry(1_000, 64), self.word(1_000), self.word(1_500)], True)
+        self.assertEqual(len(c.parts), 1, "the second word outside the run's time")
+
+    def test_no_words_at_all_as_before(self):
+        c = run([self.run_entry(1_000, 64)], True)
+        self.assertFalse(any("program_word entries" in p for p in c.parts))
+
+
 if __name__ == "__main__":
     unittest.main()

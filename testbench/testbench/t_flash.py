@@ -283,6 +283,30 @@ def is_word(e: dict) -> bool:
     return WORD in (e.get("op"), e.get("kind"))
 
 
+def _addr(e: dict) -> int | None:
+    a = e.get("address")
+    return None if a is None else (int(a, 0) if isinstance(a, str) else int(a))
+
+
+def runs_without_words(entries: list[dict]) -> list[dict]:
+    """gate 273 N2: with per-word entries on, each "program" entry (a run, or one word) must have its words: len / 32
+    program_word entries inside it, by address where both give one, else by time (from the run's t_us to its
+    t_end_us). The runs that do not."""
+    words = [e for e in entries if is_word(e)]
+    out = []
+    for r in (e for e in entries if e.get("op") == "program" and not is_word(e)):
+        want = max(1, int(r.get("len", FLASH_WORD)) // FLASH_WORD)
+        a = _addr(r)
+        if a is not None and all(_addr(w) is not None for w in words):
+            inside = [w for w in words if a <= _addr(w) < a + int(r.get("len", FLASH_WORD))]
+        else:
+            t0, t1 = r.get("t_us"), r.get("t_end_us", r.get("t_us"))
+            inside = [w for w in words if t0 is not None and t0 <= w.get("t_us", -1) <= (t1 or t0)]
+        if len(inside) < want:
+            out.append(r)
+    return out
+
+
 def bus_during(entries: list[dict], words: bool = False) -> tuple[list[dict], int]:
     """flash.log's entries that carry fpga_bus_during, and how many of those wanted lack it. words False: the erases
     and the program entries (emu 6f5a2be7: an erase from its start to its end, a program run from its first to its
@@ -362,6 +386,12 @@ def bus_hold_check(ctx, entries: list[dict], gate_open: bool) -> None:
     are judged, words and gaps alike (no drive over any of it), and the per-word entries not, so no word twice."""
     per_word = gate_open and any(is_word(e) for e in entries)
     ops, missing = bus_during(entries, words=per_word)
+    if per_word:  # gate 273 N2: a run without its words would go unjudged: a part
+        bare = runs_without_words(entries)
+        if bare:
+            r = bare[0]
+            ctx.part(f"the bus across flash work: {len(bare)} program entries without their program_word entries "
+                     f"(first at {r.get('t_us')}, len {r.get('len')}), so their words are not judged")
     what = ("STB and CMD low at every erase and program, no frame latched across it" if gate_open else
             "no drive on PE0-PE10 over every erase and program")
     if not ops:
