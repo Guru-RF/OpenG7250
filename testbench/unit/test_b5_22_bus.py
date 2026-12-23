@@ -206,6 +206,18 @@ class RunsHaveWords(unittest.TestCase):
         self.assertEqual(len(c.parts), 1)
         self.assertIn("1 program entries without their program_word entries (first at 1000, len 64)", c.parts[0])
 
+    def test_emu_s_fields_t_last_us_and_words(self):
+        """emu ed82657c: a run has t_us (its first word's end of programming), t_last_us (its last word's) and words,
+        no t_end_us; the words' t_us in [t_us, t_last_us]."""
+        r = {"op": "program", "t_us": 300_259, "t_last_us": 300_420, "address": "0x080E0000", "len": 96, "words": 3,
+             "fpga_bus_during": dict(HELD)}
+        w = [self.word(t, 0x080E0000 + 32 * k) for k, t in enumerate((300_259, 300_340, 300_420))]
+        self.assertEqual(run([r] + w, True).parts, [])
+        self.assertEqual(len(run([r] + w[:2], True).parts), 1, "a word missing")
+        single = {"t_us": 300_259, "op": "program", "address": "0x080E0000", "len": 32, "words": 1,
+                  "t_last_us": 300_259, "fpga_bus_during": dict(HELD)}
+        self.assertEqual(run([single, self.word(300_259, 0x080E0000)], True).parts, [], "emu's e9p2 pair")
+
     def test_no_words_at_all_as_before(self):
         c = run([self.run_entry(1_000, 64)], True)
         self.assertFalse(any("program_word entries" in p for p in c.parts))
