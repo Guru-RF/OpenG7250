@@ -276,10 +276,22 @@ def t_b5_22(ctx: Ctx):
 BUS_DURING = "fpga_bus_during"  # emu 6f5a2be7: per erase and program entry of flash.log, the bus over the operation
 
 
-def bus_during(entries: list[dict]) -> tuple[list[dict], int]:
-    """flash.log's erase and program entries that carry fpga_bus_during (emu 6f5a2be7: an erase from its start to its
-    end, a program run from its first to its last word), and how many of them lack it."""
-    ops = [e for e in entries if e.get("op") in ("erase", "program")]
+WORD = "program_word"  # emu ed82657c: one entry per word program (len 32, the bus from its first write to its end)
+
+
+def is_word(e: dict) -> bool:
+    return WORD in (e.get("op"), e.get("kind"))
+
+
+def bus_during(entries: list[dict], words: bool = False) -> tuple[list[dict], int]:
+    """flash.log's entries that carry fpga_bus_during, and how many of those wanted lack it. words False: the erases
+    and the program entries (emu 6f5a2be7: an erase from its start to its end, a program run from its first to its
+    last word); words True: the erases and the per-word entries (emu ed82657c), not the runs, so no word is judged
+    twice."""
+    if words:
+        ops = [e for e in entries if e.get("op") == "erase" or is_word(e)]
+    else:
+        ops = [e for e in entries if e.get("op") in ("erase", "program") and not is_word(e)]
     with_ = [e for e in ops if isinstance(e.get(BUS_DURING), dict)]
     return with_, len(ops) - len(with_)
 
@@ -305,7 +317,7 @@ def bus_held(ops: list[dict]) -> tuple[list[str], list[str]]:
     emu's per-word entries, where offered, are single words and judged here)."""
     low_bad, frame_bad = [], []
     for e in ops:
-        d, at = e[BUS_DURING], f"{e.get('op')} at {e.get('t_us')}"
+        d, at = e[BUS_DURING], f"{WORD if is_word(e) else e.get('op')} at {e.get('t_us')}"
         if not (d.get("low_held_start") and d.get("low_held_end") and _n(d.get("low_breaks")) == 0):
             low_bad.append(f"{at}: low_held_start {d.get('low_held_start')}, low_held_end {d.get('low_held_end')}, "
                            f"low_breaks {d.get('low_breaks')}")
@@ -344,8 +356,12 @@ def bus_hold_check(ctx, entries: list[dict], gate_open: bool) -> None:
     """T-B5-22's bus check across flash work (gate 248, 249; fw 8b798c0d), from flash.log's fpga_bus_during (emu
     6f5a2be7; the gpio trace only samples). Gate open (emu-ddc0): STB and CMD low from every erase or program start to
     its end, and no FPGA bus frame latched across it. Gate closed (emu-keys, repro): no drive on PE0-PE10 over each
-    of them. A part where no entry carries the field (an older emulator) or some lack it; never a pass by default."""
-    ops, missing = bus_during(entries)
+    of them. A part where no entry carries the field (an older emulator) or some lack it; never a pass by default.
+    With the gate open and per-word entries offered (emu ed82657c), each erase and each word is judged and the run
+    entries not at all (spec 29b8cae3: each word program, not the gaps between them); with the gate closed the runs
+    are judged, words and gaps alike (no drive over any of it), and the per-word entries not, so no word twice."""
+    per_word = gate_open and any(is_word(e) for e in entries)
+    ops, missing = bus_during(entries, words=per_word)
     what = ("STB and CMD low at every erase and program, no frame latched across it" if gate_open else
             "no drive on PE0-PE10 over every erase and program")
     if not ops:
@@ -354,15 +370,16 @@ def bus_hold_check(ctx, entries: list[dict], gate_open: bool) -> None:
     if missing:
         ctx.part(f"the bus across flash work: {missing} erase or program entries without {BUS_DURING}, not judged")
     if gate_open:
-        runs = [e for e in ops if multi_word(e)]
-        ops = [e for e in ops if not multi_word(e)]
+        runs = [] if per_word else [e for e in ops if multi_word(e)]
+        ops = [e for e in ops if per_word or not multi_word(e)]
         bus_runs(ctx, runs)
         if not ops:
             ctx.part("the bus across flash work: no erase or single word program to judge (only runs of words)")
             return
         low, frame = bus_held(ops)
+        kinds = "erases and word programs, program_word" if per_word else "operations"
         ctx.check(f"bus gate open: STB and CMD low from every erase or program start to its end (flash.log "
-                  f"{BUS_DURING}; {len(ops)} operations)", not low, "; ".join(low[:3]) or "all held low")
+                  f"{BUS_DURING}; {len(ops)} {kinds})", not low, "; ".join(low[:3]) or "all held low")
         ctx.check(f"bus gate open: no FPGA bus frame latched across an erase or program (flash.log {BUS_DURING} "
                   "bus_cycles)", not frame, "; ".join(frame[:3]) or "none")
     else:

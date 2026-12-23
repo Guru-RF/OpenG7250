@@ -117,5 +117,52 @@ class OldFieldGateOpen(unittest.TestCase):
         self.assertNotIn("no FPGA bus cycle open across an erase or program (STB, CMD low; flash.log", src)
 
 
+class PerWord(unittest.TestCase):
+    """emu ed82657c: per-word entries (kind program_word, len 32) beside the unchanged program run entries; gate open
+    judged per erase and per word, the runs not at all; gate closed the runs (words and gaps), not the words."""
+
+    def entries(self, run_cycles=100, word_cycles=0, field="op"):
+        run_ = dict(op("program", 13_635_000, low_breaks=run_cycles, bus_cycles=run_cycles), len=64)
+        w1 = {field: "program_word", "t_us": 13_635_000, "len": 32, "fpga_bus_during": dict(HELD)}
+        w2 = {field: "program_word", "t_us": 13_635_090, "len": 32,
+              "fpga_bus_during": dict(HELD, bus_cycles=word_cycles)}
+        if field == "kind":
+            w1["op"] = w2["op"] = "program"  # a kind beside op: still a word, not a run
+            w1["len"] = w2["len"] = 32
+        return [op(), run_, w1, w2]
+
+    def test_words_judged_runs_not(self):
+        c = run(self.entries(), True)
+        judged = [k for k in c.checks if not k["name"].startswith("information")]
+        self.assertEqual([k["ok"] for k in judged], [True, True], judged)
+        self.assertIn("3 erases and word programs, program_word", judged[0]["name"])
+        self.assertEqual(c.parts, [], "the run's cycles between its words judged nowhere")
+        self.assertFalse(any(k["name"].startswith("information") for k in c.checks), "no run information either")
+
+    def test_a_word_with_cycles_fails(self):
+        c = run(self.entries(word_cycles=3), True)
+        self.assertFalse(c.checks[1]["ok"])
+        self.assertIn("program_word at 13635090: bus_cycles 3", c.checks[1]["detail"])
+
+    def test_kind_field_too(self):
+        c = run(self.entries(field="kind"), True)
+        self.assertIn("3 erases and word programs", c.checks[0]["name"])
+        self.assertEqual(c.parts, [])
+
+    def test_closed_judges_the_runs_not_the_words(self):
+        e = self.entries(run_cycles=0)
+        e[1]["fpga_bus_during"]["drive_starts"] = 1
+        c = run(e, False)
+        self.assertFalse(c.checks[0]["ok"])
+        self.assertIn("2 operations", c.checks[0]["name"], "the erase and the run, not the two words")
+        e[1]["fpga_bus_during"]["drive_starts"] = 0
+        e[3]["fpga_bus_during"]["drive_starts"] = 1
+        self.assertTrue(run(e, False).checks[0]["ok"], "a word entry not judged closed (its run covers it)")
+
+    def test_without_words_as_before(self):
+        c = run(self.entries()[:2], True)
+        self.assertTrue(any("between the words of one write" in p for p in c.parts))
+
+
 if __name__ == "__main__":
     unittest.main()
