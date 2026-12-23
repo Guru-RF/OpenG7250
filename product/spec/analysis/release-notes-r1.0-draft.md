@@ -367,8 +367,8 @@ spec, so there is no host note; where a build behaved outside the spec before, i
   firmware: T-A1-26 failed on the bench's read window (fixed in tb 0a1b587b), and T-A3-13 did not
   reach the radio time under the flood of the full run and is to be rerun alone. Keyed beside a
   DUC stream at 192 ksps the DUC is nearly clean: underflow in 6 of 1761 status packets on the
-  proving run. The image since has 0146 and the byte 18 rate index (fw/v2-m1 12d05d7a), not yet
-  in a counted run (`analysis/r1.0-pr-checklist.md` section 4).
+  proving run. The image since has 0146 and the byte 18 rate index (fw/v2-m1 12d05d7a), counted
+  in the run of 2026-12-21 on f7a89436 (`analysis/r1.0-pr-checklist.md` section 4).
 
 ### 4.5 The firmware at fw/v2-m1 dedd9601
 
