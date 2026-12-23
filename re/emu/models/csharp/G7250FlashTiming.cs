@@ -940,7 +940,9 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 if((ev & 4) != 0) wDrives++;
             }
         }
-        private void WordEntry()
+        // result as every flash.log entry has one (2026-12-23: the fakebench and tb's readers index x["result"] on all
+        // entries; d12affe7's smoke: T-EMU-23 KeyError 'result'): "ok", or "cut" for the word a power cut stops at
+        private void WordEntry(string result)
         {
             ulong a = EopAddress(); if(a == 0) a = lastProg;
             var b = BusSnap();
@@ -962,7 +964,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             }
             WordEntries++;
             Add("{\"t_us\": " + NowUs() + ", \"op\": \"program_word\", \"bank\": 1, \"sector\": " + (a != 0 ? Sector(a).ToString() : "null")
-                + ", \"address\": " + (a != 0 ? "\"0x" + a.ToString("X8") + "\"" : "null") + ", \"len\": 32" + d + "}");
+                + ", \"address\": " + (a != 0 ? "\"0x" + a.ToString("X8") + "\"" : "null") + ", \"len\": 32, \"result\": \"" + result + "\"" + d + "}");
         }
 
         // The address of the flash word each end of programming belongs to, from Renode's controller (2026-12-13, the
@@ -1004,10 +1006,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             {
                 words++;
                 FindProgrammed();
-                WordEntry();
                 stop = cutAfter > 0 && (long)words >= cutAfter;
                 if(stop) cutAfter = -1;
                 if(!stop && cutAtAddress != 0 && lastProg == cutAtAddress) { stop = true; cutAtAddress = 0; }
+                WordEntry(stop ? "cut" : "ok");
                 if(stop && findWay == 3 && progSame)
                 {
                     // (2026-12-13) the same, with the word named by the controller: its entry has the address, same_data

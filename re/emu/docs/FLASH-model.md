@@ -102,6 +102,7 @@ characteristics" (format v1.8 build).
   true, `low_breaks` 0, `bus_cycles` 0; no drive at all: `driven_start` false, `drive_starts` 0.
   **Per word (2026-12-22, the coordinator; spec's B2.3: each erase and each word program, not the gap between words)**:
   every end of programming adds an entry `program_word` (t_us at the end of programming, bank, sector, address, len 32,
+  `result` ("ok", or "cut" for the word a power cut stops at; every flash.log entry has a result),
   `first_bus_event_us`, `fpga_bus_during`) whose bus fields run from the word's first write to its end of programming.
   The first write is seen through Renode's controller: its write-buffer address changes at a buffer's first write and is
   kept after programming, so a word is in progress while CR1.PG is set and that address differs from the last ended
