@@ -802,6 +802,8 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         **({"notes": sorted(run_notes)} if run_notes else {}),
         # an emulator test build's evidence run (lane/mklist.py --emu-build, Annex P): never a count; packages absent
         **({"emu_build": spec["emu_build"]} if spec.get("emu_build") else {}),
+        # (2026-12-23) a part listed with lane/mklist.py --uncounted (e.g. a measurement build): never joined into a count line
+        **({"uncounted": True} if spec.get("uncounted") else {}),
     }
     out_path = out_path or os.path.join(root, "result.json")
     json.dump(result, open(out_path, "w"), indent=2)

@@ -21,6 +21,10 @@ error (the bench may not list it for the emulator).With --emu-build (2026-12-10,
 folder's BUILD.txt must mark the build (emu_keys_build: true or emu_ddc0_build: true); its absent package files leave
 their parameters out, the list carries emu_build {note, packages_absent}, and the runner puts "no packages: emulator test
 build (Annex P)" in front of each row's reason that names a missing package parameter.
+With --emu-build --uncounted (2026-12-23, the coordinator, B5 beside the dedd9601 count; spec 0109: nothing a
+measurement build shows is M4 evidence): a measurement build (BUILD.txt measurement_build: true) is listed too, as a
+trial part; the list and its result.json carry "uncounted": true (and emu_build.kind, emu_build.uncounted), and such a
+part is never joined into a count line. Without --uncounted a measurement build is refused as before.
 """
 import json
 import os
@@ -214,7 +218,7 @@ def split(d, n, times_path, fixed_lane, out, tbdir):
     print("manifest -> %s-manifest.json" % base)
 
 
-def emu_build_params(F, P):
+def emu_build_params(F, P, uncounted=False):
     """--emu-build (2026-12-10, the coordinator; spec Annex P "Emulator test builds"): evidence runs of an emulator test
     build only, never a count. The folder's BUILD.txt must mark one (an exact line emu_keys_build: true or
     emu_ddc0_build: true; a release folder never has it), else SystemExit. The product's packaging refuses a marked
@@ -223,6 +227,13 @@ def emu_build_params(F, P):
     bt = os.path.join(F, "BUILD.txt")
     marks = [l.strip() for l in open(bt)] if os.path.isfile(bt) else []
     kind = [m.split(":")[0] for m in marks if m in ("emu_keys_build: true", "emu_ddc0_build: true")]
+    # a measurement build (2026-12-23, the coordinator, B5 beside the dedd9601 count): listed only for a part marked
+    # uncounted (--uncounted: a trial, never joined into a count line; spec 0109: nothing a measurement build shows
+    # is M4 evidence); without it refused as before
+    if not kind and "measurement_build: true" in marks:
+        if not uncounted:
+            raise SystemExit("--emu-build: %s is a measurement build: only with --uncounted (a trial part, never for a count)" % F)
+        kind = ["measurement_build"]
     if not kind:
         raise SystemExit("--emu-build: %s has no BUILD.txt line emu_keys_build: true or emu_ddc0_build: true; not an "
                          "emulator test build (never for a count)" % F)
@@ -238,6 +249,9 @@ def main():
     emu_build = "--emu-build" in a
     if emu_build:
         a.remove("--emu-build")
+    uncounted = "--uncounted" in a
+    if uncounted:
+        a.remove("--uncounted")
     for k in ("--lanes", "--times", "--fixed-lane", "--part", "--timing"):
         if k in a:
             i = a.index(k)
@@ -261,7 +275,7 @@ def main():
             P["package_bad_%s_%s" % (k, s)] = "g7250-test-bad-%s-%s.pkg" % (k, s)
     absent = []
     if emu_build:
-        absent, kind = emu_build_params(F, P)
+        absent, kind = emu_build_params(F, P, uncounted)
         print("--emu-build: %s; %s: left out %s" % (kind, EMU_BUILD_NOTE, ", ".join(absent) or "none"))
     for v in P.values():
         assert os.path.isfile(os.path.join(F, v)), v
@@ -276,7 +290,12 @@ def main():
         d["tests"] = [t for t in d["tests"] if t["id"] in ids]
     mark_cpu_fault(d)
     if emu_build:
-        d["emu_build"] = {"note": EMU_BUILD_NOTE, "packages_absent": absent}
+        d["emu_build"] = {"note": EMU_BUILD_NOTE, "packages_absent": absent, "kind": kind}
+    if uncounted:
+        # carried into result.json (testlist_run): a part with it is never joined into a count line
+        d["uncounted"] = True
+        if emu_build:
+            d["emu_build"]["uncounted"] = True
     for t in d["tests"]:
         p = t.setdefault("params", {})
         for k, v in P.items():
