@@ -172,7 +172,8 @@ decided, before the first key (0093).
   without loss, and the DUC without underflow, then 48 (B4.8, B10.7; 0142, 0145). 0145's slot is
   built (section 4.4), but the firmware's own model shows DDC0 at 48 ksps keyed beside a DUC
   stream at 192 ksps not yet keeping up at its target costs (T-B10-58's second half), so the run
-  that sets 48 has not passed; it waits on lower per-packet costs or a faster core clock. In the
+  that sets 48 has not passed; it waits on lower per-packet costs, since the core clock stays at
+  64 MHz for r1.0 (0149 (a1)). In the
   counted emulator run of 2026-12-20 (section 4.4) the keyed DUC stream at 192 ksps was nearly
   clean, with underflow in 6 of 1761 status packets on the proving run.
 - Whether the drive and bias at VrefL (PB14 low), the first step of 0147's backstop and of an RF
