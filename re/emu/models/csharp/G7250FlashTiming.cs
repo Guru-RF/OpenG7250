@@ -944,16 +944,21 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         // entries; d12affe7's smoke: T-EMU-23 KeyError 'result'): "ok", or "cut" for the word a power cut stops at
         private void WordEntry(string result)
         {
-            ulong a = EopAddress(); if(a == 0) a = lastProg;
+            ulong ac = EopAddress(), a = ac; if(a == 0) a = lastProg;
             var b = BusSnap();
             string d;
             lock(wl)
             {
-                if(b == null) d = ", \"fpga_bus_during\": null";
+                // start_seen (2026-12-23, gate 281 N1): false when this word's progress could not be seen, i.e. the
+                // controller gives no address or the word is at the last ended word's address (written again there):
+                // its counts and first_bus_event_us then cover nothing and its *_start fields are the state at its end
+                bool seen = ac != 0 && ac != wordAddrDone;
+                d = ", \"start_seen\": " + (seen ? "true" : "false");
+                if(b == null) d += ", \"fpga_bus_during\": null";
                 else
                 {
                     bool low = b[0] == 1, drv = b[1] == 1;
-                    d = ", \"first_bus_event_us\": " + (wAny ? wT0.ToString() : "null")
+                    d += ", \"first_bus_event_us\": " + (wAny ? wT0.ToString() : "null")
                         + ", \"fpga_bus_during\": {\"low_held_start\": " + ((wAny ? wLow0 : low) ? "true" : "false")
                         + ", \"low_held_end\": " + (low ? "true" : "false") + ", \"low_breaks\": " + wBreaks + ", \"bus_cycles\": " + wCycles
                         + ", \"driven_start\": " + ((wAny ? wDrv0 : drv) ? "true" : "false") + ", \"driven_end\": " + (drv ? "true" : "false")

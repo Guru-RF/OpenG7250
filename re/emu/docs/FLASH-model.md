@@ -110,7 +110,9 @@ characteristics" (format v1.8 build).
   progress count against it, those between words against none. With no bus event during the word, the state at its end
   stands for its start too (nothing changed the bus in between). `first_bus_event_us` is the first counted event, null
   with none. Limit: a word written at the same address as the last ended word (an overwrite of that word) is not seen
-  as in progress until its end. The run entries (`program`) stay as they were; `program_word` entries are added beside
+  as in progress until its end; its entry then carries `start_seen` false (2026-12-23, gate 281 N1), as does every word
+  when the controller gives no address: its counts and `first_bus_event_us` cover nothing (0, null) and its
+  `*_start` fields are the state at its end. `start_seen` true: the word was seen from its first write. The run entries (`program`) stay as they were; `program_word` entries are added beside
   them (at each end of programming, so before their run's entry, which is written when the run closes).
 - **flash.fault {op, after, flag, never_end, end_after_us}**: the next matching operation (after `after`
   more) sets the RM0468 SR1 flag (WRPERR PGSERR STRBERR INCERR RDPERR RDSERR SNECCERR

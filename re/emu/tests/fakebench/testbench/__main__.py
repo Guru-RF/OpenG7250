@@ -981,8 +981,15 @@ def run_test(tid, ep):
         W = [x for x in L if x["op"] == "program_word"]
         out.append(check("flash.fill leaves no flash.log entry; the next program is one word at its own address",
                          [(x["op"], x.get("address"), x.get("words")) for x in R] == [("program", "0x080E0120", 1)], str(L)[:300]))
-        out.append(check("that word's program_word entry: one, same address, result ok",
-                         [(x.get("address"), x.get("result")) for x in W] == [("0x080E0120", "ok")], str(W)[:300]))
+        out.append(check("that word's program_word entry: one, same address, result ok, start_seen true",
+                         [(x.get("address"), x.get("result"), x.get("start_seen")) for x in W] == [("0x080E0120", "ok", True)], str(W)[:300]))
+        # the same word programmed again (after a fill) at the last ended word's address: not seen in progress (gate 281 N1)
+        ctl.op("flash.fill", address=S7, len=4096)
+        ctl.op("flash.log", action="start")
+        cmd(b"FP\x09")
+        W2 = [x for x in log() if x["op"] == "program_word"]
+        out.append(check("the word programmed again at that address: its program_word entry has start_seen false",
+                         [(x.get("address"), x.get("start_seen")) for x in W2][-1:] == [("0x080E0120", False)], str(W2)[:300]))
         # refused while an erase of the image runs
         ctl.op("flash.timing", erase_us=2000000)
         sk.sendto(b"FE", addr(c))
