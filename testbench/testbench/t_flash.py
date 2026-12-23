@@ -283,6 +283,13 @@ def is_word(e: dict) -> bool:
     return WORD in (e.get("op"), e.get("kind"))
 
 
+def start_unseen(e: dict) -> bool:
+    """gate 281 N1 (emu 65190cd1): a word programmed again at the address of the last word that ended is flagged
+    start_seen false (on the entry or in its fpga_bus_during): its start is not known, so its bus is not judged."""
+    d = e.get(BUS_DURING)
+    return e.get("start_seen") is False or (isinstance(d, dict) and d.get("start_seen") is False)
+
+
 def _addr(e: dict) -> int | None:
     a = e.get("address")
     return None if a is None else (int(a, 0) if isinstance(a, str) else int(a))
@@ -406,6 +413,11 @@ def bus_hold_check(ctx, entries: list[dict], gate_open: bool) -> None:
     if gate_open:
         runs = [] if per_word else [e for e in ops if multi_word(e)]
         ops = [e for e in ops if per_word or not multi_word(e)]
+        unseen = [e for e in ops if is_word(e) and start_unseen(e)]
+        if unseen:  # gate 281 N1: a part, those words left out of the checks
+            ctx.part(f"the bus across flash work: {len(unseen)} program_word entries with start_seen false (a word "
+                     f"programmed again at the last ended word's address, first at {unseen[0].get('t_us')}), not judged")
+            ops = [e for e in ops if not (is_word(e) and start_unseen(e))]
         bus_runs(ctx, runs)
         if not ops:
             ctx.part("the bus across flash work: no erase or single word program to judge (only runs of words)")
@@ -921,9 +933,16 @@ def words(e: dict) -> int:
     return int(e.get("len", 32) or 32) // 32
 
 
+def cuts_of(entries: list[dict]) -> list[dict]:
+    """The entries a planned power cut ended, without emu's per-word entries (gate 281 F1, emu 65190cd1: a program cut
+    gives the cut word's program_word entry and then the run's program entry, both result 'cut'; the run entry is the
+    one judged)."""
+    return [e for e in entries if e.get("result") == "cut" and not is_word(e)]
+
+
 def cut_entry(entries: list[dict], op: str) -> dict | None:
     """The entry of a planned power cut: the one operation of this reading that it ended."""
-    cuts = [e for e in entries if e.get("result") == "cut"]
+    cuts = cuts_of(entries)
     return cuts[0] if len(cuts) == 1 and cuts[0].get("op") == op else None
 
 
@@ -962,7 +981,7 @@ def cut_placed(entries: list[dict], k: int, ref: list[int]) -> tuple[bool, str]:
     k-th word of an uncut reference write of the same kind (ref). (placed, what the entry shows)."""
     e = cut_entry(entries, "program")
     if e is None:
-        return False, f"cut entries {[x for x in entries if x.get('result') == 'cut'][:2]}"
+        return False, f"cut entries {cuts_of(entries)[:2]}"
     torn = torn_address(e)
     if cut_at_word(entries, k) or (torn is not None and len(ref) >= k and torn == ref[k - 1]):
         return True, ""
@@ -1022,7 +1041,7 @@ def t_a1_86(ctx: Ctx):
             armed = True
             break
         if not cut_at_word(entries, k):
-            missing.append(f"word {k} (cut entry {[e for e in entries if e.get('result') == 'cut']})")
+            missing.append(f"word {k} (cut entry {cuts_of(entries)})")
     ctx.check("every word of a store write cut once, each by its own flash.log entry", whole and not missing,
               f"{len(rows) - 1} words; missing {missing}")
     ctx.check("each item old or new, never a mix or older, a write answered 0 kept, the value never goes back",
@@ -1442,7 +1461,7 @@ def left_sector_cuts(ctx, s: bytes, n_words: int, ref: list[int], gws: tuple, mi
             wait_reachable(ctx, label)
             with mg(ctx, s) as u:
                 entries = flog(ctx)
-                cuts = [e for e in entries if e.get("result") == "cut"]
+                cuts = cuts_of(entries)
                 if len(cuts) == 1 and cuts[0].get("op") == "program" and torn_unchanged(ctx, cuts[0]) \
                         and k > max(1, n_words - SETUP_TRIES):
                     ctx.notes.append(f"{label}: the setup cut tore a word that reads all ones (its programming "

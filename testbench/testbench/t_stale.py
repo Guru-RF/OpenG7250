@@ -21,7 +21,7 @@ import os
 from .core import Ctx, PartSkip, RadioClock, test
 from .mgmt import Mgmt, identify
 from .p2 import wait_reachable
-from .t_flash import (LOST_LINE, REPLY_S, SECTOR, compaction_writes, cut_at_word, cut_entry, double_ecc, flog, flog_start, in_range, is_erase,
+from .t_flash import (LOST_LINE, REPLY_S, SECTOR, compaction_writes, cut_at_word, cut_entry, cuts_of, double_ecc, flog, flog_start, in_range, is_erase,
                       no_fault_or_reset,
                       mg, near_compaction, need, plain, planned_cuts_seen, set_plain, set_tx_time, store_range, tx_time, words)
 from .t_store import BUILT_IN_TX_MS, address, change_secret, first_secret, has, keep_secret, sectors, where
@@ -462,7 +462,7 @@ def cut_erase(ctx, st: State):
         entries = st.restart("RESTART")
         e = cut_entry(entries, "erase")
         if e is None or not in_range(e, stale, stale + SECTOR):
-            st.missing.append(f"{label} (cut entries {[x for x in entries if x.get('result') == 'cut'][:2]})")
+            st.missing.append(f"{label} (cut entries {cuts_of(entries)[:2]})")
             continue
         done = e.get("fraction_done", frac)
         if abs(done - frac) * SECTOR >= WORD:
@@ -506,7 +506,7 @@ def cut_compaction(ctx, st: State):
         wait_reachable(ctx, label)
         entries = flog(ctx)
         if not cut_at_word(entries, k):
-            st.missing.append(f"{label} (cut entries {[x for x in entries if x.get('result') == 'cut'][:2]})")
+            st.missing.append(f"{label} (cut entries {cuts_of(entries)[:2]})")
             return False  # whatever secret is in force now, the planned state is not there
         st.use(old)
         torn = which(st.secs, [cut_entry(entries, "program")])[0]
@@ -782,7 +782,7 @@ def stricter_record(ctx, st: State):
             ctx.fixture("power.cut", **how, at_power_on=True)
         entries = st.restart("a power cycle")
         if isinstance(how, dict) and cut_entry(entries, "program" if "after_flash_words" in how else "erase") is None:
-            st.missing.append(f"{lab} (cut entries {[x for x in entries if x.get('result') == 'cut'][:2]})")
+            st.missing.append(f"{lab} (cut entries {cuts_of(entries)[:2]})")
             continue
         if isinstance(how, str):
             with mg(ctx, st.cur) as u:
@@ -837,7 +837,7 @@ def unreadable_record(ctx, st: State, label: str, points: list):
             ctx.fixture("power.cut", **how, at_power_on=True)
         entries = st.restart("a power cycle")
         if isinstance(how, dict) and cut_entry(entries, "program" if "after_flash_words" in how else "erase") is None:
-            st.missing.append(f"{lab} (cut entries {[x for x in entries if x.get('result') == 'cut'][:2]})")
+            st.missing.append(f"{lab} (cut entries {cuts_of(entries)[:2]})")
         else:
             if isinstance(how, str):
                 with mg(ctx, st.cur) as u:
@@ -891,7 +891,7 @@ def newer_than_record(ctx, st: State):
             ctx.fixture("power.cut", **how, at_power_on=True)
         entries = st.restart("a power cycle")
         if how and cut_entry(entries, "program" if "after_flash_words" in how else "erase") is None:
-            st.missing.append(f"{lab} (cut entries {[x for x in entries if x.get('result') == 'cut'][:2]})")
+            st.missing.append(f"{lab} (cut entries {cuts_of(entries)[:2]})")
             continue
         if not how:
             pre, n_er = before_erase(entries, st.secs, n_sec)

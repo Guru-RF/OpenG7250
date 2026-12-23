@@ -16,8 +16,9 @@ STORE, N, BUILT_IN = 0x080C0000, 6, 300_000  # N words per generation, the last 
 
 
 class C3Radio:
-    def __init__(self, broken=None):
+    def __init__(self, broken=None, words=False):
         self.tx, self.gw, self.broken = 250_000, bytes(4), broken
+        self.words = words  # emu 65190cd1: a program_word entry before each word's program entry, both 'cut' at a cut
         self.log, self.cut, self.addr, self.appended, self.stale = [], None, STORE, 0, False
         self.pon, self.left = None, None  # a cut armed for the next power-on; what a cut write left
         self.mute, self.muted, self.cycles = 0, False, 0  # C-1 writes left unanswered (broken "c1-mute")
@@ -55,12 +56,16 @@ class C3Radio:
             if self.cut and "after_flash_words" in self.cut:
                 self.n_left -= 1
                 if self.n_left == 0:
+                    if self.words:
+                        self.log.append(dict(op="program_word", address=self.addr, len=32, result="cut"))
                     e = dict(op="program", address=self.addr, len=32, result="cut", words_written=i - 1)
                     self.log.append(e)
                     self.cut = None
                     if i in self.ones:
                         self.ones_addr.add(t_flash.torn_address(e))
                     return i
+            if self.words:
+                self.log.append(dict(op="program_word", address=self.addr, len=32, result="ok"))
             self.log.append(dict(op="program", address=self.addr, len=32, result="ok"))
             self.addr += 32
         return None
@@ -150,8 +155,8 @@ class FakeU:
         return {25: bytes([2, 2, 4, 2, 6, 2])}
 
 
-def run(broken=None, cycle=False, dump=False):
-    r = C3Radio(broken)
+def run(broken=None, cycle=False, dump=False, words=False):
+    r = C3Radio(broken, words)
     ctx = Ctx(dict(radio=dict(ip="10.0.0.5"), fixtures=["flash.log", "power.cut"] + (["power.cycle"] if cycle else [])
                    + (["flash.dump"] if dump else [])))
     ctx.fixture = r.fixture
@@ -198,6 +203,15 @@ class C3Writes(unittest.TestCase):
         self.assertEqual(sum("start check's erase cut" in c["name"] and "as before" in c["name"] for c in ctx.checks), 3)
         self.assertEqual(sum("left, cut at" in c["name"] and "as before" in c["name"] for c in ctx.checks), 6)
         self.assertFalse(any("waits for" in x for x in ctx.parts))
+
+    def test_per_word_entries_as_without(self):
+        """gate 281 F1 (emu 65190cd1): a program cut gives the cut word's program_word entry and the run's program
+        entry, both 'cut'; the cut readers leave the word entries out, so every cut is placed as without them."""
+        bad, missing, ctx = run(words=True)
+        self.assertTrue(any(e["op"] == "program_word" and e["result"] == "cut" for e in ctx.radio.log))
+        self.assertEqual((bad, missing), ([], []))
+        self.assertEqual(sum("cut at word" in c["name"] and "left" not in c["name"] for c in ctx.checks), N + 1)
+        self.assertEqual(sum("start check's erase cut" in c["name"] and "as before" in c["name"] for c in ctx.checks), 3)
 
     def test_unfired_cut_dropped(self):
         """A C-1 compaction cut that never fired is dropped by a power cycle, so it cannot cut the next
@@ -280,6 +294,17 @@ class CutPlaced(unittest.TestCase):
         log = [dict(op="program", address=STORE, len=192, result="ok"),
                dict(op="program", address=STORE + 0x200, len=32, result="cut", words_written=0, torn=hex(STORE + 0x200))]
         self.assertEqual(t_flash.cut_placed(log, 8, self.REF)[0], True)
+
+    def test_a_cut_word_entry_left_out(self):
+        # gate 281 F1: the cut word's program_word entry first, then the run's program entry, both 'cut'
+        log = [dict(op="program", address=STORE, len=224, result="ok"),
+               dict(op="program_word", address=STORE + 0x200, len=32, result="cut"),
+               dict(op="program", address=STORE + 0x200, len=32, result="cut", words_written=0)]
+        self.assertEqual(t_flash.cuts_of(log), [log[2]])
+        self.assertIs(t_flash.cut_entry(log, "program"), log[2])
+        self.assertEqual(t_flash.cut_placed(log, 8, self.REF), (True, ""))
+        log[1] = dict(kind="program_word", op="program", address=STORE + 0x200, len=32, result="cut")
+        self.assertIs(t_flash.cut_entry(log, "program"), log[2], "a kind field marks a word too")
 
     def test_not_placed_says_why(self):
         log = [dict(op="program", address=STORE, len=192, result="ok"),

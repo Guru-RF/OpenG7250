@@ -164,6 +164,33 @@ class PerWord(unittest.TestCase):
         self.assertTrue(any("between the words of one write" in p for p in c.parts))
 
 
+class StartUnseen(unittest.TestCase):
+    """gate 281 N1 (emu 65190cd1): a word programmed again at the last ended word's address, flagged start_seen false,
+    is a part and left out of the checks."""
+
+    def entries(self, where="entry"):
+        e = PerWord.entries(PerWord(), word_cycles=3)
+        if where == "entry":
+            e[3]["start_seen"] = False
+        else:
+            e[3]["fpga_bus_during"]["start_seen"] = False
+        return e
+
+    def test_a_part_not_judged(self):
+        for where in ("entry", "during"):
+            c = run(self.entries(where), True)
+            self.assertEqual([k["ok"] for k in c.checks], [True, True], c.checks)
+            self.assertIn("2 erases and word programs", c.checks[0]["name"], "the flagged word left out")
+            self.assertTrue(any("start_seen false" in p and "13635090" in p for p in c.parts), c.parts)
+
+    def test_seen_true_judged(self):
+        e = self.entries()
+        e[3]["start_seen"] = True
+        c = run(e, True)
+        self.assertFalse(c.checks[1]["ok"])
+        self.assertEqual(c.parts, [])
+
+
 class RunsHaveWords(unittest.TestCase):
     """gate 273 N2: with per-word entries on, a run without its words (len / 32 program_word entries inside it) is a
     part, not left unjudged."""
