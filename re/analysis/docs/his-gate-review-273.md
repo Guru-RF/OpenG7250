@@ -55,3 +55,25 @@ f3abf58a), pushed.
 ## Verdict
 CLEARED, no findings. Review 270's N1 is closed. The cleared tb head is now e8326ab9 and the
 cleared spec head is f3abf58a.
+
+## Extension: spec/draft f3abf58a..a55c20ec
+
+openg7250 extended the review to a55c20ec after 73e3598c was committed. It is one commit,
+pushed, with no merges. Three files changed under analysis/: r1.0-status.md, the checklist and
+the release notes, 12 lines in and 6 out. Saved as .work/clean-room/r273/spec-ext.diff and
+msgs-ext.txt.
+
+- **r1.0-status.md** is marked superseded (2026-12-23). It states the position of 2026-12-10
+  and points to the PR checklist and the operator dashboard.
+- **Checklist sections 3 and 4:**
+  - no counted run since f7a89436 (2026-12-21), and the next, on fw dedd9601, is pending with
+    no result claimed;
+  - T-A3-81 on the keying build is not yet in a counted run;
+  - the 48 keyed run waits on costs only, as 0149 (a1) keeps 64 MHz.
+- **Scans:** MHz only, the core clock.
+- **N3 (not a finding):** the checklist names the next counted run's emulator as "1b206b80 and
+  emu's pending commits". A counted result may rest only on a reviewed emulator head. Until emu's
+  pending commits (ed82657c and any after it) are cleared as an emu/bench review, the run
+  counts on 1b206b80 alone, and T-B5-22's per-word judging (N1) waits for them.
+
+**Verdict for 06317e0b..a55c20ec:** CLEARED, no findings. The cleared spec head is now a55c20ec.
