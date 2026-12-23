@@ -976,8 +976,13 @@ def run_test(tid, ep):
         ctl.op("flash.log", action="start")
         cmd(b"FP\x09")
         L = log()
+        # the run entries only: each word also has its program_word entry since 2026-12-22 (ed82657c), checked apart
+        R = [x for x in L if x["op"] != "program_word"]
+        W = [x for x in L if x["op"] == "program_word"]
         out.append(check("flash.fill leaves no flash.log entry; the next program is one word at its own address",
-                         [(x["op"], x.get("address"), x.get("words")) for x in L] == [("program", "0x080E0120", 1)], str(L)[:300]))
+                         [(x["op"], x.get("address"), x.get("words")) for x in R] == [("program", "0x080E0120", 1)], str(L)[:300]))
+        out.append(check("that word's program_word entry: one, same address, result ok",
+                         [(x.get("address"), x.get("result")) for x in W] == [("0x080E0120", "ok")], str(W)[:300]))
         # refused while an erase of the image runs
         ctl.op("flash.timing", erase_us=2000000)
         sk.sendto(b"FE", addr(c))
