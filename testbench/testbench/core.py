@@ -67,7 +67,8 @@ FIXTURE_GROUP["time.advance"] = "time.scale"
 
 NOT_READY_RETRY_S = 60
 NOT_READY_POLL_S = 0.2
-CLEARABLE = ("power.cut", "flash.fault", "cpu.fault")  # (v1.11) fixtures that arm something a clear can drop
+CLEARABLE = ("power.cut", "flash.fault", "cpu.fault", "cpu.stall")  # (v1.11) fixtures that arm something a clear can
+# drop; cpu.stall (emu a2fd7e73; T-A3-82): a stall armed in a cycle that ends in an error must not reach the next test
 
 
 class RunnerFault(Exception):
@@ -341,7 +342,7 @@ class Ctx:
         return out
 
     def clear_armed(self, where: str):
-        """(v1.11) Drop what this test armed with power.cut, flash.fault or cpu.fault and has not fired, with the
+        """(v1.11) Drop what this test armed with power.cut, flash.fault, cpu.fault or cpu.stall and has not fired, with the
         fixture's clear where the endpoint's fixture_options lists it, so that it cannot fire in a put-back or in
         the next test. What a clear still found armed is noted; a fault not clearable here is noted too."""
         armed = self.__dict__.get("_armed_fixtures") or []

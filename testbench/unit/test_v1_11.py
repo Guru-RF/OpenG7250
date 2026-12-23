@@ -332,5 +332,41 @@ class LateEraseOnTheRadioClock(unittest.TestCase):
         self.assertIn("no erase running in flash.log", ctx.parts[-1])
 
 
+class CpuStall(unittest.TestCase):
+    """emu a2fd7e73 (T-A3-82): a cpu.stall armed in a cycle that ends in an error is cleared at the test end, as
+    cpu.fault is (core.CLEARABLE)."""
+
+    def test_in_clearable(self):
+        self.assertIn("cpu.stall", core.CLEARABLE)
+
+    def test_an_unfired_stall_cleared_after_an_error(self):
+        global FX
+        saved = FX
+        FX = FX + ["cpu.stall"]
+        try:
+            def t(ctx):
+                ctx.fixture("cpu.stall", on_hp=3, delay_us=10, within_us=1_000_000)
+                raise RuntimeError("a cycle ends in an error")
+            res, ctx, r = run(t, dict(OPTS, **{"cpu.stall": ["clear"]}))
+        finally:
+            FX = saved
+        self.assertEqual(res["status"], "error")
+        self.assertIn("cpu.stall", clears(r))
+        self.assertEqual([a for op, a in r.calls if op == "cpu.stall" and a.get("clear")], [{"clear": True}])
+
+    def test_a_read_does_not_arm(self):
+        global FX
+        saved = FX
+        FX = FX + ["cpu.stall"]
+        try:
+            def t(ctx):
+                ctx.fixture("cpu.stall", read=True)
+                ctx.check("a check", True)
+            res, ctx, r = run(t, dict(OPTS, **{"cpu.stall": ["clear"]}))
+        finally:
+            FX = saved
+        self.assertNotIn("cpu.stall", clears(r))
+
+
 if __name__ == "__main__":
     unittest.main()
