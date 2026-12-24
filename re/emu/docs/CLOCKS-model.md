@@ -76,8 +76,11 @@ interrupt lines TIM6_DAC 54 and TIM7 55 (RM0468's vector table; Renode's
 stm32h7.repl wires its own timer6 and timer7 to the same lines, at a fixed
 250 MHz). `firmware-tests/bench/tim6_test.c` (`m1_smoke.sh` [6]) checks UG and
 UIF (rc_w0), one-pulse mode, 1 ms and 2 ms update interrupts against TIM2 over
-100 ms (100 and 50, within one), and TIM6 at priority 0x00 preempting a 5 ms
-EXTI15_10 handler at 0x80. Other timers (TIM1, 8, 15–17) stay Renode's, with
+100 ms (100 and 50, within one), TIM6 CNT counting between update events
+(read live: around a 20 us busy span it moves as TIM2 does, within 2, at 8
+phases of the period; 2026-12-24, for fw-m4's DL1 which times services by
+TIM6 CNT), and TIM6 at priority 0x00 preempting a 5 ms EXTI15_10 handler at
+0x80. Other timers (TIM1, 8, 15–17) stay Renode's, with
 their frequency set by the clock model.
 
 ## DWT cycle counter

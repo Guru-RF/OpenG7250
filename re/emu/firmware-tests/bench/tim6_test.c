@@ -80,6 +80,27 @@ int main(void)
     test_result("tim6_update_irq_1ms", n6 >= 99u && n6 <= 101u, "per_100ms", n6);
     test_result("tim7_update_irq_2ms", n7 >= 49u && n7 <= 51u, "per_100ms", n7);
 
+    /* CNT counts between update events, read live (2026-12-24, the coordinator for fw-m4's DL1, which times its
+     * services by TIM6 CNT): around a short busy span with no timer read (about 20 us), TIM6 CNT (1 MHz, mod 1000)
+     * moves as much as TIM2's 1 MHz count, within 2; at 8 phases of the period (137 us apart), 7 or more distinct
+     * starting values. Interrupts off around each pair so both reads sit together. */
+    uint32_t cok = 0, cdist = 0, cprev = 0xFFFFFFFFu, cd6 = 0, cd2 = 0;
+    for(uint32_t i = 0; i < 8u; i++)
+    {
+        __asm volatile ("cpsid i" ::: "memory");
+        uint32_t c0 = T6(0x24), r0 = T2(0x24);
+        for(volatile uint32_t k = 0; k < 200u; k++) { }
+        uint32_t c1 = T6(0x24), r1 = T2(0x24);
+        irq_on();
+        cd6 = (c1 + 1000u - c0) % 1000u; cd2 = r1 - r0;
+        if(cd2 > 0u && cd2 < 900u && cd6 + 2u >= cd2 && cd6 <= cd2 + 2u) cok++;
+        if(c0 != cprev) cdist++;
+        cprev = c0;
+        wait_us(137);
+    }
+    test_result("tim6_cnt_counts_between_updates", cok == 8u && cdist >= 7u, "ok8_distinct8_lastd6_lastd2",
+                (cok << 28) | (cdist << 24) | ((cd6 & 0xFFFu) << 12) | (cd2 & 0xFFFu));
+
     /* preemption of a long EXTI15_10 handler (pended through the NVIC) by TIM6's higher-priority interrupt */
     NVIC_ISPR(40u >> 5) = 1u << (40u & 31u);
     while(exti_runs == 0) { }
