@@ -50,7 +50,8 @@ against a network endpoint.
   work tree that contains them (none of the current checkouts do). Amended by 0027: the test
   bench is the `testbench/` folder of the umbrella repository, not a submodule.
 - The model and the tests are licensed under 0018 (code: GPL-3.0-or-later unless a vendor SDK
-  forbids it; the model needs no vendor SDK).
+  forbids it; the model needs no vendor SDK). Note 2026-12-24: MIT since 0151, which supersedes
+  this sentence.
 
 ## Sources
 

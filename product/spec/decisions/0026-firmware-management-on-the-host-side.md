@@ -81,7 +81,8 @@ Option A.
    protocol: install new firmware, return to stock, show version and state. It follows the CLI,
    not the other way round. Upstream work needs a go from ON8ST (AGENTS.md rule 6).
 5. **Licence.** The CLI is host software written by this project: GPL-3.0-or-later, © ON8ST,
-   consistent with 0018 and compatible with AetherSDR (GPL-3.0).
+   consistent with 0018 and compatible with AetherSDR (GPL-3.0). Note 2026-12-24: MIT, © ON8ST,
+   since 0151, which supersedes this point.
 
 ## Consequences
 

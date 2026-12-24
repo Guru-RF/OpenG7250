@@ -1,5 +1,10 @@
 # Licence: seven points for the owner to decide (PLAN 41)
 
+- Answered 2026-12-24: ON8ST decided MIT for everything in OpenG7250, documents included
+  (decision 0151), beyond point 7 (c). So point 1 is (b) with MIT, point 2 is one MIT text at the
+  root (`LICENSE`), point 3's GPL condition falls away, point 4 stands (the firmware has
+  `DEPENDENCIES.md` since), points 5 and 6 follow from the owner sessions' changes. Kept as
+  history.
 - Status: analysis, 2026-12-06. A sheet for the repository owner (Guru-RF), through ON8ST, to
   answer point by point. It changes no licence, header or file. Each answer becomes its own
   change afterwards, made by the session that owns the files concerned.

@@ -1,6 +1,6 @@
 # Changelog — G7250-P2 network-interface spec
 
-- © 2026 ON8ST, CC BY 4.0 (see `LICENSE.md`)
+- © 2026 ON8ST, MIT (see `LICENSE.md`; 0151)
 
 All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
@@ -321,6 +321,14 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0151 accepted by ON8ST on 2026-12-24 (PLAN 41 settled).
+- 0151 (accepted 2026-12-24): MIT for everything in OpenG7250, documents, firmware, g7250ctl,
+  reference model, test bench and HIS included; supersedes 0018 for this repository and the
+  licence lines of 0019, 0026, 0027 and 0033 (dated notes there and in 0008 and 0024).
+  Third-party code and quoted material keep their own licence; the backend contributed to
+  AetherSDR stays GPL-3.0, as AetherSDR. Applied: the licence line of every spec header and of
+  `register-map.yaml` (CC BY 4.0 to MIT), `LICENSE.md`, the root `LICENSES.md` and the MIT text
+  in `LICENSE`. No requirement and no test changes.
 - 0150 accepted by ON8ST on 2026-12-22 (proposal (a)).
 - 0150 (accepted 2026-12-22, (a)): a simulated P-RF-3 in mode 0 for an emulator build (no
   build holds the threshold mode; `emu-keys` holds mode 1, 30 ms; T-A1-36, -37, -41, -49 need

@@ -1,7 +1,7 @@
 # Glossary — G7250-P2 network interface
 
 - Version: v1.0 candidate, 2026-11-21
-- © 2026 ON8ST, CC BY 4.0 (see `LICENSE.md`)
+- © 2026 ON8ST, MIT (see `LICENSE.md`; 0151)
 
 Terms as used in `network-interface.md`, part C and the annexes. Where a term comes from
 openHPSDR Protocol 2 it keeps the P2 meaning [P2]; G7250 terms are defined by the decision

@@ -13,7 +13,8 @@
   the gate up to review 182: section 4.4; updated the same day for 0146 and the correction of 0060
   and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
-  updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5).
+  updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
+  MIT: section 6).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
@@ -489,7 +490,9 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   the key sequence waits for the HIS key-sequence facts), then M3 and M4 closed as 0092 and 0109 say (ON8ST).
 - Drill F1 before the first flash; P-SYS-1 before the first key (0093); the measurement days
   (section 3).
-- The licence statements (PLAN 41), for the owner's decision (Guru-RF).
+- The licence: decided 2026-12-24, MIT for everything in OpenG7250 (0151); the firmware,
+  g7250ctl, model and bench statements are changed on their branches before the release, and
+  packages carry the MIT text and the linked crates' licence files.
 - The radio checks of section 4.4: T-A3-81 on the radio day, and the overlapped DUC I&Q read
   (`docs/ddc0-bring-up.md` section 8 on the firmware branch), which decides whether release images
   keep it or take `duc-read-blocking`.

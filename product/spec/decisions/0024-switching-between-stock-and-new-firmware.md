@@ -29,7 +29,7 @@ What is known:
   project does not look for it (AGENTS.md rules 1 and 7). Flash size and layout, and whether
   the FPGA image is separate and loaded by the main-unit firmware, are HIS-18.
 - 0018: the firmware is GPL-3.0-or-later and the owner keeps control (downgrades are
-  allowed, 0008 U-8). The stock firmware is the vendor's; this project has no right to
+  allowed, 0008 U-8). Note 2026-12-24: MIT since 0151; the owner's control stays. The stock firmware is the vendor's; this project has no right to
   redistribute it.
 - A stock image cannot confirm itself to our boot logic: the trial boot of A1.8 (U-6) would
   roll it back. A switch to stock therefore cannot be a trial boot.

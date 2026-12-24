@@ -4,6 +4,10 @@
 - Date: 2026-11-19
 - Copyright holder: ON8ST.
 
+> **Note 2026-12-24 (0151):** superseded for this repository by 0151: ON8ST set the MIT
+> licence for everything in OpenG7250, documents and firmware included. The AetherSDR backend (A1) lives in AetherSDR and
+> stays GPL-3.0. The rest of this record is kept as written.
+
 This decision records a licence choice. The firmware licence is checked for compatibility
 with the vendor SDK once that SDK is known (see Consequences).
 

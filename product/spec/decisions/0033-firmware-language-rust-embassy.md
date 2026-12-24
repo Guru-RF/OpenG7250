@@ -36,7 +36,7 @@ Option A. Rust, `no_std`, on Embassy with `embassy-stm32`; hardware drivers agai
 
 - AetherSDR's G7250 backend stays C++/Qt (AetherSDR's own language; annex AetherSDR §4).
 - The language of `g7250ctl` is still open.
-- Licence as 0018 (GPL-3.0-or-later).
+- Licence as 0018 (GPL-3.0-or-later). Note 2026-12-24: MIT since 0151.
 
 ## Consequences
 
