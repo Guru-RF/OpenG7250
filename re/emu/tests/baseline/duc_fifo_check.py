@@ -96,12 +96,20 @@ def renode(lines):
             out = subprocess.run([RN, "--disable-xwt", "--console", "-e", "path add @%s" % E, "-e", "include @%s" % p],
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=240).stdout
         except subprocess.TimeoutExpired:
+            print("  note Renode ran past 240 s: no output (a loaded host)")
             out = ""
     ls = [x.strip() for x in out.split("\n")]
     got = {}
     for i, x in enumerate(ls):
         if x.startswith("MARK "):
-            nxt = [y for y in ls[i + 1:i + 4] if y and not y.startswith("(") and not y.startswith("MARK")]
+            # the answer is the next line that is neither a prompt "(...)" nor a Renode log line "[hh:mm:ss] [LEVEL]"
+            # (a "Machine paused." line came first on m5, 2026-12-24) nor the next mark
+            nxt = []
+            for y in ls[i + 1:i + 10]:
+                if y.startswith("MARK"):
+                    break
+                if y and not y.startswith("(") and not y.startswith("["):
+                    nxt.append(y)
             got[x[5:]] = nxt[0] if nxt else ""
     return got, out
 
