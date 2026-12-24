@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- 0151 and `LICENSES.md` (gate review 284 F1 and F2, ON8ST's word through openg7250): MIT covers
+  everything except the third-party material listed; Xiegu's own files in `re/analysis/firmware/`
+  added to that list, under Xiegu's terms (0024 R7), excluded only and kept where they are (the
+  owner's choice); `re/analysis/`'s holder per part: Joeri Van Dooren (Guru-RF) for the RE
+  material moved in on 2026-11-19, ON8ST for the documents written since (2026-12-24).
 - B2.3 "during flash work" and T-B5-22 (what the text meant; openg7250, from emu's run): the bus
   hold covers each erase and each word program from its start to the end of its programming, not
   the gaps between the word programs of one write, where the flash is idle and bus cycles may

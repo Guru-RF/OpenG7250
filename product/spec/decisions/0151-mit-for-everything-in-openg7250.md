@@ -44,13 +44,19 @@ None from this session: a choice for the repository owner, made by ON8ST on 2026
 
 ## Decision
 
-- Everything in OpenG7250 is licensed under the **MIT licence**, one text, `LICENSE` at the root.
+- Everything in OpenG7250, except the third-party material below, is licensed under the **MIT
+  licence**, one text, `LICENSE` at the root.
 - Copyright: the repository's notice in `LICENSE` is "Copyright (c) 2026 Joeri Van Dooren
   (Guru-RF) and ON8ST" (ON8ST, 2026-12-24). The holder of each part is in `LICENSES.md`, and a
   part's own notice names it: ON8ST for what ON8ST holds, as before (0018: ON8ST asked that all
-  copyright is held by ON8ST); `re/analysis/` Joeri Van Dooren (Guru-RF), who agrees to MIT
-  (ON8ST, 2026-12-24).
-- Third-party code and quoted material keep their own licence and stay listed: the vendored
+  copyright is held by ON8ST); `re/analysis/` per part (ON8ST, 2026-12-24, gate review 284 F2): Joeri
+  Van Dooren (Guru-RF) for the RE material moved in on 2026-11-19, who agrees to MIT, and ON8ST
+  for the documents written there since (the gate reviews and the other analysis documents).
+- Third-party code and material keep their own licence, are not covered by MIT, and stay listed
+  in `LICENSES.md`: Xiegu's own files in `re/analysis/firmware/` (the stock firmware release
+  and images, Xiegu's documents, driver and rig file; gate review 284 F1), under Xiegu's terms,
+  for which this project grants no right (0024 R7); they are only excluded and stay where they
+  are, the owner's choice (ON8ST, 2026-12-24); the vendored
   `embassy-stm32` 0.6.0 (`MIT OR Apache-2.0`, with its `LICENSE-MIT` and `LICENSE-APACHE`), the
   crates of the firmware's and g7250ctl's `DEPENDENCIES.md`, and the quoted protocol, TCI,
   datasheet and manual material named in `sources.md`.

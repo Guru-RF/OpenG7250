@@ -1,6 +1,7 @@
 # Licences
 
-Everything in this repository is licensed under the **MIT licence**; the text is in
+Everything in this repository, except the third-party material listed below, is licensed under
+the **MIT licence**; the text is in
 [LICENSE](LICENSE). Decided by ON8ST on 2026-12-24 (PLAN 41; decision 0151 in
 `product/spec/decisions/`, which supersedes 0018 for this repository).
 
@@ -9,7 +10,8 @@ ON8ST". The holder of each part is in the table below; a part's own notice names
 
 | Component | Licence | Holder | Notice |
 |---|---|---|---|
-| `re/analysis/` | MIT | Joeri Van Dooren (Guru-RF) | `LICENSE` |
+| `re/analysis/`: the RE material moved in on 2026-11-19, except `re/analysis/firmware/` | MIT | Joeri Van Dooren (Guru-RF) | `LICENSE` |
+| `re/analysis/`: the documents written since (the gate reviews and the other analysis documents) | MIT | ON8ST | `LICENSE` |
 | `re/emu/` | MIT | ON8ST | `re/emu/LICENSE` |
 | `his/` | MIT | ON8ST | `LICENSE` |
 | `product/spec/` | MIT | ON8ST | `product/spec/LICENSE.md` |
@@ -18,8 +20,12 @@ ON8ST". The holder of each part is in the table below; a part's own notice names
 | `product/refmodel/`, `testbench/` | MIT | ON8ST | `LICENSE` |
 | Root documents, `tools/`, `.github/`, `website/` | MIT | ON8ST | `LICENSE` |
 
-Third-party code and material keep their own licence:
+Third-party code and material keep their own licence; MIT does not cover them:
 
+- `re/analysis/firmware/`: Xiegu's own files (the stock firmware release and its Main and
+  Control unit images, Xiegu's update guide and CI-V reference, its ExtIO driver and rig file, its
+  release note and readme): Xiegu's material, under Xiegu's terms. This project grants no right
+  to them (decision 0024 R7). They stay where they are, the owner's choice (ON8ST, 2026-12-24).
 - `product/firmware/board/vendor/embassy-stm32-0.6.0/`: `MIT OR Apache-2.0`, with its own
   `LICENSE-MIT` and `LICENSE-APACHE`.
 - The crates the firmware and g7250ctl link, each under the licence its `Cargo.toml` declares,
