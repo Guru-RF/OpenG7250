@@ -479,6 +479,14 @@ def crash_reports(t0, t1, pids=None, others=None, folder=None):
     return sorted(out)
 
 
+def wall_factor():
+    """G7250_WALL_FACTOR: host seconds allowed per emulated second of a test's timeout_s (default 30; at least 30)."""
+    try:
+        return max(30.0, float(os.environ.get("G7250_WALL_FACTOR", "") or 30.0))
+    except ValueError:
+        return 30.0
+
+
 def run_bench(tbdir, endpoint_path, test, agent, wall_cap):
     """Run one test in the bench; returns (entries, error, emulated_s, wall_s)."""
     t_emu0 = agent.now_us()
@@ -608,7 +616,9 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         ep.update(extra)
         ep_path = os.path.join(tdir, "endpoint.json")
         json.dump(ep, open(ep_path, "w"), indent=2)
-        wall_cap = 30.0 * float(t.get("timeout_s", 30)) + 120.0
+        # host seconds per emulated second of the test's limit: 30 (G7250_WALL_FACTOR, 2026-12-24, the coordinator: a
+        # higher value only for uncounted diagnostics at a loaded host, so a run reaches its emulated limit)
+        wall_cap = wall_factor() * float(t.get("timeout_s", 30)) + 120.0
         bt.fixtures.ecc_spans = {"spans": 0, "instructions": 0, "max_instructions": 0}
         bt.deaths, n_quit = [], len(bt.quit_signals)
         entries, err, emu, wall = run_bench(tbdir, ep_path, t, bt.agent, wall_cap)

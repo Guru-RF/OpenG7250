@@ -1,0 +1,86 @@
+"""irq_probe_check.py (2026-12-24, the coordinator for fw-m4's hang-window probe): G7250_IRQ_PROBE through the runner on
+net_test's Fd (T-EMU-82, DRDY on EXTI10 = exception 56), windowed from 0.2 s, with G7250_IRQ_PROBE_WORDS naming two of
+net_test's own counters (from its symbols) and one address that must be left out. Checked: the boot line (sample_us
+1370, the two words, return_hook given); buckets inside the window, exception 56 entered; each bucket's words carry the
+two addresses, min and max around first and last, and the EXTI10 edge counter (ext_cnt[10]) grows in some bucket; with
+the core's interrupt-end hook, exception-56 returns counted and never more than one above its entries in a bucket (an
+entry just before the bucket may return inside it); T-EMU-82 still passes with the probe on. Without the
+interrupt-end hook the return counts are null: printed, not a failure (the boot line says so). m1_smoke step [2zz3]
+(Renode)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+E = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ELF = os.path.join(E, ".private", "bench", "net_test.elf")
+bad = []
+
+
+def check(name, ok, detail=""):
+    print("  %s %s (%s)" % ("ok  " if ok else "FAIL", name, str(detail)[:300]))
+    if not ok:
+        bad.append(name)
+
+
+def sym(name):
+    out = subprocess.run(["arm-none-eabi-nm", ELF], capture_output=True, text=True).stdout
+    for l in out.splitlines():
+        p = l.split()
+        if len(p) == 3 and p[2] == name:
+            return int(p[0], 16)
+    return None
+
+
+if not os.path.exists(ELF):
+    subprocess.run(["make", "-s", "-C", "firmware-tests/bench", "../../.private/bench/net_test.elf"], cwd=E, capture_output=True)
+a_ext, a_fd = sym("ext_cnt"), sym("fd_cnt")
+if a_ext is not None:
+    a_ext += 4 * 10          # ext_cnt[10]: the EXTI10 (DRDY) edges net_test's EXTI15_10 handler counted
+check("net_test's counters found in its symbols", a_ext is not None and a_fd is not None, (a_ext, a_fd))
+if bad:
+    print("irq_probe_check: FAIL: " + ", ".join(bad)); sys.exit(1)
+with tempfile.TemporaryDirectory() as td:
+    pf = os.path.join(td, "probe.jsonl")
+    env = dict(os.environ)
+    for k in ("G7250_CH394_SOCK_DIAG", "G7250_WDT_SNAPSHOT"):
+        env.pop(k, None)
+    env.update({"G7250_IRQ_PROBE": pf + ",200000,1000000000",
+                "G7250_IRQ_PROBE_WORDS": "0x%08X,0x%08X,0x00000010" % (a_ext, a_fd),
+                "G7250_LANE_PORT_BASE": "20250", "G7250_LOG_RING": "0x2401E700", "G7250_NO_FIXED_PORTS": "1",
+                "G7250_TESTBENCH": os.path.join(E, "tests", "fakebench")})
+    d = json.load(open(os.path.join(E, "tests", "fakebench", "rx-signal.json")))
+    d["tests"] = [t for t in d["tests"] if t["id"] == "T-EMU-82"]
+    lp = os.path.join(td, "list.json")
+    json.dump(d, open(lp, "w"))
+    rid = "irqprobe-%d" % os.getpid()
+    r = subprocess.run([sys.executable, "harness/g7250emu/product_run.py", ELF, lp, "--run-id", rid],
+                       cwd=E, env=env, capture_output=True, text=True, timeout=1200)
+    res = os.path.join(E, ".private", "product-runs", rid, "result.json")
+    st = json.load(open(res))["results"][0]["status"] if os.path.exists(res) else "no result (%s)" % r.stdout[-200:]
+    check("T-EMU-82 with the probe on: pass", st == "pass", st)
+    L = [json.loads(l) for l in open(pf) if l.strip()] if os.path.exists(pf) else []
+    boot = [e for e in L if e.get("kind") == "boot"]
+    B = [e for e in L if e.get("kind") == "bucket"]
+    want = ["0x%08X" % a_ext, "0x%08X" % a_fd]
+    check("boot line: sample_us 1370, the two words (the third left out), return_hook given",
+          len(boot) >= 1 and boot[0].get("sample_us") == 1370 and boot[0].get("words") == want
+          and boot[0].get("return_hook") in (True, False), boot[:1])
+    check("buckets inside the window, exception 56 entered", len(B) >= 2 and sum(b["entries56"] for b in B) > 0,
+          (len(B), sum(b.get("entries56", 0) for b in B)))
+    wok = all([w["addr"] for w in b.get("words", [])] == want and all(w["min"] <= min(w["first"], w["last"])
+              and w["max"] >= max(w["first"], w["last"]) for w in b["words"]) for b in B)
+    grows = any(b["words"][0]["last"] > b["words"][0]["first"] for b in B)
+    check("each bucket's words: the two addresses, min and max around first and last; the EXTI10 counter grows in a bucket",
+          bool(B) and wok and grows, [b.get("words") for b in B[:2]])
+    hooked = bool(boot) and boot[0].get("return_hook") is True
+    if hooked:
+        r56 = sum(b["returns56"] for b in B)
+        check("exception returns: exception 56's counted, at most one above its entries in each bucket",
+              r56 > 0 and all(b["returns56"] <= b["entries56"] + 1 for b in B),
+              [(b["entries56"], b["returns56"], b["returns56_b10"], b["returns56_b13"], b["returns"]) for b in B[:6]])
+    else:
+        print("  note no interrupt-end hook in this Renode: returns null (%s)" % [b.get("returns56") for b in B[:3]])
+print("irq_probe_check: %s" % ("ALL PASS" if not bad else "FAIL: " + ", ".join(bad)))
+sys.exit(1 if bad else 0)
