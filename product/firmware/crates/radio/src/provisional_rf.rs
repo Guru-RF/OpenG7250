@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The RF-path values of a measurement build (Annex P "Measurement build", 0123 (a)): provisional
 //! P-RF-1, P-RF-2 and P-RF-3 from the unkeyed relay checks done before the first keyed step
 //! (analysis/measurement-protocols.md 0.7, step 0 of the order). Built into the measurement build

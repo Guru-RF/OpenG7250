@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! What runs while the radio idles (emulator time.advance; power): each task counts its wakes and
 //! the time it is busy after each; once a second the main task turns the counts into the rates of
 //! the last whole second, read with GET_STATS (wakes_*_per_s, busy_*_us_per_s). Interrupts that

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The counters of A3.5 "Counters" (0022 §27): `TRIP_COUNT`, the fault entry counter per
 //! class 1 code (escalation: the third entry since power-on is class 2) and a reset counter per
 //! reset cause. They count since power-on and survive `RESTART` and every reset without power

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! B10.5's keyed timeout under a full DUC stream, as spec f4b990b6 reads it (T-A3-81 (a)): the
 //! last acted High Priority packet arrives at a random point of the keyed loop's pass; RF off
 //! (the unkey, `TX_STATE` bit 0 clear) comes between `KEYED_TIMEOUT` and `KEYED_TIMEOUT` + 10 ms

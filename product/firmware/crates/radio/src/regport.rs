@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The 7250 register port's dispatch (B8): a register (memory-mapped) packet from the subnet
 //! check to the answer's destination, apart from the board's sends and its fault latch.
 //!

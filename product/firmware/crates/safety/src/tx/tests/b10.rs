@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Host tests for the M4 tests of Annex X3 (T-B10; spec analysis/m4-test-needs.md): the TX core's
 //! arm level, on a simulated complete calibration set. A child of tx.rs's `mod tests`, using its
 //! helpers. What a host test cannot judge (SEND, the pins, the time course) stays the emulator's

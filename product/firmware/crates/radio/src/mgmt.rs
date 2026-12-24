@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Radio end of the management channel (spec A1.4, A1.5, A1.10, Annex M), step 2: the read
 //! commands `IDENTIFY`, `GET_STATS`, `GET_CHALLENGE`, `GET_CONFIG`, `GET_CALIBRATION`.
 //!

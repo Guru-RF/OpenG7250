@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A host-level soak of the P2 and management stack, as the board wires it (board/app p2.rs,
 //! net.rs): the session (B5), the register map (B8), the key path with its order filter
 //! (B10, B11.6a) and limit evaluator (Table A3-2, thresholds pending), the TX core with the lock

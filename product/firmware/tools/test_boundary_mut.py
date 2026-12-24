@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Host tests of boundary_mut.py's watch of a mutant's process tree: a tree above the memory cap
 is killed and the mutant counts as killed ("killed: memory"), a tree past the time limit is
 killed as a hang, a normal run is left alone, and the resident size counts every process of the

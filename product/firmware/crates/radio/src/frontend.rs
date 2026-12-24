@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The RX front end on level 1 (0101 (a)): the step attenuator from High Priority byte
 //! 1443, honoured to the nearest step once P-RF-4 is set, and the register group 6 (`RX_PREAMP`,
 //! `FRONTEND_STATE`). Until P-RF-4 is set, byte 1443 stays ignored and group 6 is absent (record

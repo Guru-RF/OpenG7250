@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 # Host workspace: protocol, state and guard crates, tested with `cargo test`.
 # The board crates (target thumbv7em-none-eabihf) are a separate workspace in board/.
 [workspace]
@@ -9,7 +9,7 @@ exclude = ["board"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "MIT"
 authors = ["ON8ST"]
 publish = false
 

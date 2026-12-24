@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! IPv4 link-local address claim, RFC 3927 sections 2.1, 2.2.1, 2.4 and 9 (spec A1.11; 0048):
 //! probe a candidate three times, announce it twice, and take the next candidate on a conflict.
 //! The board sends and receives the ARP frames on CH394 socket 0 in MACRAW mode, before any P2

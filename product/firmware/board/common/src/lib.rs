@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Board support shared by the boot stage and the application.
 //!
 //! Everything here uses raw register access (`stm32-metapac`), so that it runs before any HAL

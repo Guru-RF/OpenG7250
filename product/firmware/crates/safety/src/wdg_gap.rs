@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The longest gap between two refreshes of the MCU watchdog (IWDG), in core cycles: the
 //! `wdg_gap_max_ms` statistic ("the longest time between two refreshes of the MCU watchdog (IWDG)
 //! since start", radio mgmt::Stats). Every refresh counts: the watchdog task's, and the flash

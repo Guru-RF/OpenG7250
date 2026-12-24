@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Management channel, UDP port 7251 (spec A1, Annex M; spec/draft 56197e4).
 //!
 //! The shared protocol crate of 0037: the firmware (the radio end) and `g7250ctl` (the host

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Board side of the firmware update (A1.8): the stager of `g7250-update` on the raw flash, the
 //! boot record in the store, the trial boot's self-confirmation (U-6).
 //!

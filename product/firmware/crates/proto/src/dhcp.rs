@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Minimal DHCP client messages (RFC 2131, RFC 2132): DISCOVER, REQUEST and the parsing of
 //! OFFER, ACK and NAK. The exchange runs at power-on before the P2 sockets are opened (spec
 //! A1.11, provisional). Renewal is not implemented yet: the lease time is reported, and the

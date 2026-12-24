@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The log ring of A1.7, kept over every reset without power loss (0068): [`ENTRIES`] entries in
 //! 64-bit words, each with a check word, and a header in two copies. Boot stage and application
 //! use the same ring: the boot stage opens it at every start and writes the start entry, the

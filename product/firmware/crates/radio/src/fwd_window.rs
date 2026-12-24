@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The sliding 100 ms forward-power window of A3.4c, with the PEP estimate's digital crest factor
 //! (0022 §62): `CF = max(I² + Q²) / mean(I² + Q²)` of the samples fed to the DUC in the window,
 //! whatever the TX source: the host's DUC I&Q as the DUC takes them (zeros while the FIFO runs

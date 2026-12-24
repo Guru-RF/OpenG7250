@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The image check of A1.8 (0067 point 1), streamed over the flash: one function for
 //! `UPDATE_VERIFY` and for every start, so that both reach the same result. Every item is judged
 //! over the length the image record gives, never over the length received: bytes after the image

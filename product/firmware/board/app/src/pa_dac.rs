@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The PA bias and drive DAC on SPI2 ([HIS] HIS 85 "SPI2", his/next 5c3fc6ce, gate review 17;
 //! M4 S2-3). The only module that names SPI2 and its pins: SCK PB13 and MOSI PB15 (transmit-only,
 //! mode 0) and the load strobe LD PB12 (idle low, one high pulse after each two-byte word). The

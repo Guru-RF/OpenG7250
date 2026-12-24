@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The emulator keying build's guard (0129 (a); Annex P "Emulator keying build"; S2-6). Only the
 //! `emu-keys` build uses it (and the host tests): a release and a measurement build hold none of
 //! it.

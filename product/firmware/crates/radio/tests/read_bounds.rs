@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The read bounds of ports 1027 (0054 item 2) and 1029 (0141 item 2), as spec bca3978f reads
 //! them: with packets at least 1 ms apart and two held by each socket, no packet is lost; a
 //! third fits only once the first has been read out, so each packet is out within 2 ms of its

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! G7250-P2 discovery on UDP port 1024 (spec B3; [P2] Discovery packet and Discovery reply).
 
 /// Local port for discovery, General packet and Set IP (Table B2-1 row 1).

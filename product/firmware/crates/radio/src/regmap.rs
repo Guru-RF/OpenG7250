@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! G7250 register map on UDP 7250 (spec B8; Table B8-2; B11.5): register state, the write rules
 //! of B8.4 and B8.5, `CAP_REQUEST` (B4.4) and packet encoding (B8.1).
 

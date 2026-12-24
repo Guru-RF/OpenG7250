@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The CH394's 8 sockets: their local ports (Table B2-1) and the division of the 16 + 16 KB
 //! socket buffers (Table B2-2; 0053), in socket order. The board opens the ports on these
 //! sockets and sets these sizes at bring-up (B2.3 "Socket budget").

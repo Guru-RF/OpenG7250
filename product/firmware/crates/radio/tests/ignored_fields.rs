@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The P2 fields that Tables B7-1 and B7-2 mark "ignored" have no effect at all (B7: "accepted
 //! with no effect"; "A field these tables mark as ignored has no effect at all, so a change of it
 //! is no RF-path change"). Each is set to every-bits-one on a packet that is otherwise the same,

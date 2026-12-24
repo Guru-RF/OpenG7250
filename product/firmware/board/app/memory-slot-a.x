@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: MIT */
 /* Application, slot A: sectors 2-3 (g7250-layout SLOT_A). */
 MEMORY
 {

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Host tests for the M5 checklist (T-A1-72): a conflict on a claimed link-local address. A
 //! child of ipv4ll.rs's `mod tests`, using its helpers (`run`, `MAC`, `OTHER`).
 

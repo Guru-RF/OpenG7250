@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A3.6 "Stall while keyed" (decision 0147 (b); gate's KH1 and option (4)): the safety
 //! executor's backstop for a net task that stops while keyed.
 //!

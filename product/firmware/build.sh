@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 # Build, test, seal and check the G7250 main firmware. Output in out/ (not committed):
 #   out/g7250-boot.elf      boot stage at 0x08020000 (with symbols)
 #   out/g7250-app-a.elf     application linked for slot A, 0x08040000 (with symbols)

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: MIT */
 /* F1 test image ([HIS] HIS 90 step 4): sector 1, where the vendor bootloader starts an
    application ([HIS] HIS 10), as the boot stage. No image header. RAM as the boot stage's; the
    kept regions at the boot stage's addresses, written only by the A3.6 fault path (stop.rs). */

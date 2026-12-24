@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The on-change pushes of the status registers whose changes have no event of their own
 //! (B8.2 "whenever data changes"; Table B8-2 "Sent"): `LINK_STATUS` and `WATCHDOG_STATE` on
 //! change, `TX_ARM_TOKEN` and `TX_ARM_STATE` on every change.

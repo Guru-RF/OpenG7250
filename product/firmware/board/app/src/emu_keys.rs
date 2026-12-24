@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The emulator keying build's two reads (0129 (a); `g7250_safety::emu_keys`, host-tested): the
 //! emulator's identity word, read at every key by `BoardRf::key`, and T-A3-80's RF-off word, read
 //! by the no-op RF off. Only in the emu-keys build (main.rs's `mod` line). Both addresses are

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Board glue for the store in sectors 6 and 7 (`g7250-store`) and the hardware RNG.
 //!
 //! Every program and erase is checked by `FlashGuard` inside the store and again in the driver

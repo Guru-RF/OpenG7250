@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The board's outputs of `RF_PATH_TEST` (0125 (a); Annex P "Measurement build"): SPI1 chain A
 //! and the T/R lines, unkeyed. A measurement build only (feature `measurement`); a release has
 //! not this module. SPI1 itself is crate::spi1's, its one owner in every build. The rules (statuses, the test state and its ends) are

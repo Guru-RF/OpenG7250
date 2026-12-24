@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The measurement build's 0.7 constants (`provisional_rf::P_RF_2`, `P_RF_3`, `CHAIN_A_BIT`; 0123
 //! (a)) equal step 3b's data file, as its fixture `tests/rf_path_0_7.txt` records it
 //! (`tools/rf_path_fixture.py`; docs/radio-day-build.md section 2). With no fixture, nothing is

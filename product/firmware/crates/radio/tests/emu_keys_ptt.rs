@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The emulator keying build's PTT sequence of emu's trial on 23df38ce (T-A3-80, T-A3-74; 0129
 //! (a)), on the host: tb's simulated calibration set as the bench writes it with
 //! `SET_CALIBRATION` (P-RF-2 t_settle 20 ms beside the build's P-RF-3, t_rf_off 30 ms), the arm,

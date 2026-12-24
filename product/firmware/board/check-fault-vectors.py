@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Every processor fault vector of an image points to the handler of A3.6 "Unexpected stop of the
 firmware" (0075 point 6; board/common/src/stop.rs): the vector table entries of HardFault (3),
 MemManage (4), BusFault (5) and UsageFault (6) hold the address of that vector's entry in stop.rs,

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Transmit gate of the safety core: arm handshake (spec B10.2), drop events (A3.2, Table
 //! A3-1), the key rule's arm and edge conditions (A3.1a), `ATU_TUNE` (Table B8-2; 0032), and the
 //! calibration gate (ON8ST, 2026-11-20: TX is part of r1.0, but can only be armed once the

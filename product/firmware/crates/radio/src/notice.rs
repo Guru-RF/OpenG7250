@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The notices to old owners after a takeover (A2.4 step 1, "Repeated notice", "Notice
 //! destination", "Notice to every old owner"; 0022 §29, §48, §58, §87 item 2).
 //!

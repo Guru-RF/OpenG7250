@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Image header of this firmware: 64 bytes at [`crate::HEADER_OFFSET`] from the start of an
 //! image, after the vector table. Firmware design (0028 Decision 3: the boot record format is
 //! firmware design). Little-endian, the MCU's own byte order; this header never goes on the

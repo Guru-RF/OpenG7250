@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Shared by the integration tests: the one place that builds a management context, so that a new
 //! field of `mgmt::Ctx` needs one edit here, not one per test (fw-m2's cross-review, LOW 4).
 

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! F1 test image ([HIS] HIS 90 step 4): the minimal image the vendor bootloader is to start at
 //! 0x08020000 in the drill F1, by SWD, only with ON8ST's go. Never a product image: no image
 //! header, no store, no slot, no network, no update path.

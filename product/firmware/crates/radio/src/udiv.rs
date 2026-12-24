@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A u64 by a small constant divisor with the core's 32-bit divide (item B on emu's 1 us split of
 //! tick_limits: about 22 us a call in __aeabi_uldivmod, the 64-bit division routine, which the
 //! target calls for every u64 `/` and `%`: the forward-power window's ring and block positions,

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Firmware update of the G7250 main firmware (spec A1.8, U-1 to U-10; 0028 Decision 3).
 //!
 //! - [`boot`]: the boot record as a record of the store, the boot stage's choice with the record

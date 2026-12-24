@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Boundary mutation of a crate's thresholds, by hand (no cargo-mutants needed): every <, <=, >,
 >= in the crate's non-test code is flipped at its boundary (< to <=, <= to <, > to >=, >= to >),
 and every inclusive range (a..=b) has its upper bound dropped and its lower bound raised by 1,

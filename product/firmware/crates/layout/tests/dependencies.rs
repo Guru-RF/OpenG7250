@@ -1,8 +1,8 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! DEPENDENCIES.md lists every crate of both lockfiles (`Cargo.lock`, `board/Cargo.lock`) at its
 //! version, each in its workspace's table, and every licence in it is one the firmware
-//! (GPL-3.0-or-later, decision 0018) can take (r1.0 readiness A5; as g7250ctl's
+//! (MIT, decision 0151) can take (r1.0 readiness A5; as g7250ctl's
 //! `tests/dependencies.rs`).
 
 use std::collections::BTreeMap;
@@ -63,7 +63,7 @@ fn check(lockfile: &str) {
     for ((name, version), licence) in &list {
         assert!(lock.contains_key(&(name.clone(), version.clone())), "{name} {version} is in DEPENDENCIES.md but not in {lockfile}");
         if name.starts_with("g7250-") {
-            assert_eq!(licence, "GPL-3.0-or-later", "{name}: the firmware's own crate");
+            assert_eq!(licence, "MIT", "{name}: the firmware's own crate (decision 0151)");
         } else {
             assert!(accepted(licence), "{name} {version}: {licence} is not in the accepted set");
         }

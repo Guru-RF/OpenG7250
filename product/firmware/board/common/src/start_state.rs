@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! What the previous stage left: captured at the boot stage's first instruction, before
 //! anything is changed, and printed once the console runs. [HIS] HIS 90 (`d199d33`, rows
 //! F1-Q3/F1-Q4): record PWR_CR3, RCC_CR/CFGR, VTOR, PRIMASK, CCR (caches), NVIC_ISER and the

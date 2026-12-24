@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Every address of the spec's register table (B8, Table B8-2, as `product/spec/spec/register-map.yaml`
 //! in this tree gives it) read through the register map, with the answer class it must give:
 //! - a defined register answers with a value;

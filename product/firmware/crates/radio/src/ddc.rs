@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! DDC0 I&Q packets (spec B6.2-B6.4, Table B6-1) and the mapping to the FPGA rate index
 //! ([HIS] HIS 80: rate index 0-3 → 384/192/96/48 kS/s; 8/4/2/1 samples per DRDY).
 //!

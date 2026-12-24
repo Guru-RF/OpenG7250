@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Values kept over a reset without power loss (A3.5 "Counters"): `TRIP_COUNT`, the fault entry
 //! counter per class 1 code and the reset counter per reset cause (g7250_safety::counters).
 //!

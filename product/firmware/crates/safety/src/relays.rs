@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The RF-path relays in time: settle, RF gone, and the bounded wait of a TX request (M4 step 3;
 //! A3.1b, A3.9a items 1, 1a, 2, 3, 3a; `docs/m4-plan.md`). Pure rules on simulated P-RF-2 and
 //! P-RF-3 ([`Timing`]); the board calls nothing here yet.

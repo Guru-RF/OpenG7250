@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! M3's unkeyed halves of the emulator tests of the key rule (spec A3.1a, A3.4, A3.6; Annex X3),
 //! on the safety core's public interface only: the transmit gate (`tx`) and the key path
 //! (`keypath`), as the board drives them. The keyed halves need the TX path (M4) and are the key

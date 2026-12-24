@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! FPGA bus on GPIOE ([HIS] HIS 80): D0-D7 PE0-PE7 (bidirectional), CMD PE8 (pulsed with PE9 to
 //! latch a command byte), STB PE9 (per-byte strobe), DRDY PE10 (input, edge = samples ready).
 //!

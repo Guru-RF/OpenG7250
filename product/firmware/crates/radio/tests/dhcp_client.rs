@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! DHCP client (A1.11, A1.11a; RFC 2131).
 use g7250_proto::dhcp;
 use g7250_proto::netcfg::{self, Mode, NetConfig};

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A key or unkey's own 0x01 write is a planned discard (spec 7421728; A3.9a item 4, B11.7;
 //! fw-m2's K1): the board's key_frame (board/app/src/rx.rs, keyseq::write_key_frame) stops the
 //! DDC0 reader and leaves it off, and the next DDC0 pass, finding it off while DDC0 runs, restarts

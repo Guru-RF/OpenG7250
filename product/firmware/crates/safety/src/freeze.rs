@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The freeze rule of Annex P as data, and record `tx` bit 4 from it (A1.12 item 3; 0035, 0096,
 //! 0094 (b) point 6; 0115 (a)).
 //!

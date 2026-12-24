@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Host end of the capability record (spec B4), carried in memory-mapped register packets
 //! (B8.1), for `g7250ctl` (0037). Written from B4 and B8 only. Nothing here is used by the
 //! firmware.

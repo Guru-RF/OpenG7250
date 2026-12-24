@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The CW keyer on a timer (spec's reading of 21 Dec, item (2): B10.5a item 6's tolerance, ±1 ms
 //! or 2 %, holds for every mark and space, so the keyer's edges come on a timer, not at the net
 //! task's ticks; gate's terms on the design).

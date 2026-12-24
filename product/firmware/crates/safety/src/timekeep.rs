@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Time over a flash operation. The time driver (vendored embassy-stm32, `time_driver/gp16.rs`)
 //! counts half periods of a 16-bit counter at 1 MHz (32 768 us) in its interrupt, from one flag
 //! per half. An erase runs with interrupts masked for seconds: at most two half periods can be

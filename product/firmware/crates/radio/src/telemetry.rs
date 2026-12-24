@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Sensor values (PLAN 22, M2): the ADC1 metering inputs of [HIS] HIS 85 as raw words, their
 //! place in the High Priority status packet (Table B9-1; B9.3) and the engineering-unit
 //! telemetry registers of Table B8-2 (`TLM_*`, `SENSOR_VALID`).

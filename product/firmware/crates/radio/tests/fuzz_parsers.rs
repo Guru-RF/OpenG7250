@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Fuzzing of every receive parser with a fixed seed and a bounded count (B11; A1.4): no input
 //! panics or reads past its buffer (Rust's bounds checks turn an overrun into a panic, so "no
 //! panic" covers both), in debug and in release (`cargo test --release`; overflow checks off

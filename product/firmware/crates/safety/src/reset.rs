@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The reset flags of the MCU (RCC_RSR, RM0468), read once per start by the boot stage, then
 //! cleared, and handed to the application (A1.7 "The start entry"; 0068 point 4): the start entry,
 //! `IDENTIFY` tag 17, the reset counters of A3.5 and `WDT_RESET_AT_START` use this one reading.

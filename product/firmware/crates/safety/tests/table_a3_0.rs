@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Table A3-0, the transmit ranges of region 0 (0039), written out here from the spec and not
 //! taken from the code's constants: the factory region's ranges (T-A1-17), and each edge inside,
 //! 1 Hz beyond it outside (T-A1-65). Both edges belong to the range.

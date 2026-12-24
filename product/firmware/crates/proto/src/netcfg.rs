@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Network configuration C-1 (spec A1.6): static or DHCP; address, netmask, gateway.
 //!
 //! The factory default is TBD in the spec (Table A1-4 C-1, HIS-14). Until it is fixed, this

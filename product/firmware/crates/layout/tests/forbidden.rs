@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Source scan: the firmware never touches the option bytes, the Backup SRAM or the RTC backup
 //! registers ([HIS] HIS 15 rules 2 and 4), never sends the forbidden FPGA commands
 //! ([HIS] HIS 80), and links every image at or above 0x08020000 ([HIS] HIS 10).

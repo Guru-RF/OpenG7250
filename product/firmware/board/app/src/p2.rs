@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! G7250-P2 on the board, step 3: sockets of Table B2-1, session (B5), register map (B8),
 //! capability record (B4) and the High Priority status packet (B9.2). DDC0 I&Q (B6) comes in the
 //! next step: `STREAM_STATUS` reports DDC0 as not running.

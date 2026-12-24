@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Capability record, version 1.2 (spec B4.8, Table B4-1; 0003, 0020 §26, 0142), 208 registers from
 //! `CAP_BASE` = 0x0000. Values are constant for a session (B4.7).
 

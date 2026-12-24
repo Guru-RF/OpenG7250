@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Decision 0132 (B5.4 "Bound on the stop"; T-B6-14, T-B5-08) for the High Priority status
 //! packet and the register pushes to the owner (r1.0 readiness A2). DDC0 has its own test
 //! (ddc0_path.rs, `no_ddc0_packet_after_a_stop_the_standby_or_a_link_loss_..._0132`).

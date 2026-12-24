@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Flash layout of the G7250 main unit, and the hard guards that keep the vendor path intact.
 //!
 //! Sources: [HIS] HIS 10 (image placement), HIS 15 (rules 1-5, Main flash) at `9d10e72`;

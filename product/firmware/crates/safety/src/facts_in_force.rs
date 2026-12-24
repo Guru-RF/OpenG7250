@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The pin facts the board keys with (`board/app/src/main.rs`: `run_key(&IN_FORCE, ...)`), re-exported
 //! as `keyseq::IN_FORCE`. Its own file, so keyseq.rs stays free of feature-dependent code
 //! (`keyseq::tests::the_drive_law_is_the_same_in_the_release_and_the_measurement_build`).

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A static filled once and then lent out as the only `&'static mut` to it. The network task
 //! keeps its large state here and not in its future: the executor builds a task's future on the
 //! stack before it moves it into the task's static, so the future's size is stack at the spawn

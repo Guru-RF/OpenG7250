@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! G7250-P2 session, ownership and watchdog (spec B5; A2.2-A2.4; 0007 sub-decisions 2, 3).
 //!
 //! C&C packets are General (port 1024, byte 4 = 0x00, at least 60 bytes), DDC-specific (1025,

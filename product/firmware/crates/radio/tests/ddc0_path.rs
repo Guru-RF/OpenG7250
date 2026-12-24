@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The whole DDC0 path on the host, with a fake FPGA bus: session events, STREAM_STATUS, frame
 //! writes, DRDY into the ring, packets out of port 1035, through session ends and takeovers (B5,
 //! B6, B2.7, B11.7). It runs what p2.rs runs, `Ddc0::pass` and `Ddc0::session_event`, so it is

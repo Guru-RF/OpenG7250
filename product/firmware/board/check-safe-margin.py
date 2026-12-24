@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Check that the boot stage reaches the safe state within 20 us of its first instruction
 (spec A3.6; decision 0045), and that every image reaches it within 20 us of a processor fault
 (A3.6 "Unexpected stop of the firmware"; 0075). Usage:

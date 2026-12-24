@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Reply rate limits (B3.2; B11.14; 0022 §16): at most `per_source` replies per second per
 //! source IP address and port, and `total` per second in total. Requests above the limit are
 //! dropped and counted. A real one-second window (the times of the last replies); a small table of

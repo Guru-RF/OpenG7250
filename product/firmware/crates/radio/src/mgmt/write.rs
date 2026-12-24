@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Management writes (spec A1.6, A1.6a, A1.7, A1.9, A1.10, A1.12; Annex M) and the log ring.
 //!
 //! The server decides and answers; what touches the hardware it returns as [`Effect`]s, which

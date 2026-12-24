@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! What the management server needs, prepared once at start from flash and the store
 //! (A1.5 identification, A1.6 configuration, A1.12 calibration set; Annex M).
 

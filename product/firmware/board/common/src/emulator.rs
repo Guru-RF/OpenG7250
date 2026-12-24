@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Whether the emulator's identity is present (0129 (a) item 2): for the boot stage and the update
 //! path, which refuse a test-marked image without it (`g7250_update::image::check_for`), in every
 //! build. A 32-bit read of undefined space inside the PWR block: 0 on the Main, with no bus error

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The unasked capability record (B4.4 item 2): sent once per session to the owner's register
 //! destination, at the session start if the set-up held a General packet, otherwise after the
 //! owner's first General packet of the session; at most once per 1 s per destination; in parts

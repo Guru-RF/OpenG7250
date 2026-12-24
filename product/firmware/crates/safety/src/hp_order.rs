@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Stale High Priority packets (B11.6a; 0022 §35, §55, §56, §72): the order filter in front of
 //! the key path. A reordered or duplicated High Priority packet can carry an old PTT or CWX value
 //! and so make a false 0→1 edge.

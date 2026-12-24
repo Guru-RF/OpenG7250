@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The sensor limits of Table A3-2 (A3.4, A3.4a, A3.5), as a pure evaluator: one [`Sample`] of
 //! the measured values in, the actions of the rows out ([`Outcome`]: a power cap, an unkey with
 //! its limit id, a fault). The caller (the key path) carries the actions out.

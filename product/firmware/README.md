@@ -165,4 +165,6 @@ and keep a copy: a return to stock loses it.
 
 ## Licence
 
-GPL-3.0-or-later, © 2026 ON8ST; Apache-2.0 only if a vendor SDK forbids GPL (decision 0018).
+MIT (decision 0151): Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST; further holders per
+part in the repository's `LICENSES.md`. Third-party code keeps its own licence: the vendored
+`board/vendor/embassy-stm32-0.6.0` is MIT OR Apache-2.0, and `DEPENDENCIES.md` lists every crate.

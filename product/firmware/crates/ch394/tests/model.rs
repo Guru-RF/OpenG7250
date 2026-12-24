@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Host test of the CH394 driver against a small model of the W5500 register set.
 use embedded_hal::spi::{ErrorKind, ErrorType, Operation, SpiDevice};
 use g7250_ch394::*;

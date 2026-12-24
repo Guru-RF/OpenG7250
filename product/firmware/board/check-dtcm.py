@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """The DDC0 ring and the DUC FIFO are in DTCM: in each application ELF the symbols of rx::RING
 and p2::DUC lie inside DTCM (0x20000000, 128 KiB; memory-slot-*.x), each holds at least its
 bytes (the ring: the size given; the FIFO: 20 packets of 1440 I&Q bytes, B10.7's unkeyed depth),

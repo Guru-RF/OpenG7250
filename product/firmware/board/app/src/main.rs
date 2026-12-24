@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Application of the G7250 main firmware, started by the boot stage from slot A or B.
 //!
 //! Milestone F1: safe state first, clocks on HSI, console banner, watchdog.

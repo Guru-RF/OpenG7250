@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The CW keyer on a timer: TIM7 one-shot, its interrupt at priority 2 (g7250_safety::cw_timer,
 //! host-tested; spec's reading of 21 Dec, item (2): B10.5a item 6's tolerance for every mark and
 //! space; gate's terms, and its (B) on the review of the async task's size).

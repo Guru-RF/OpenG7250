@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Turn step 3b's 0.7 data file (g7250ctl `measure rfpath --step record`, verdict pass) into the
 fixture the measurement build's constants are checked against, and print those constants.
 

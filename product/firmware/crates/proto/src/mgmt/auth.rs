@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Authentication of management requests (A1.10; Annex M "Authentication"): the trailer is
 //! HMAC-SHA256(secret, challenge ‖ bytes 0 … 17 + N) [RFC2104], [FIPS180-4]; the secret is
 //! 32 bytes, the challenge 16 bytes from the hardware RNG. Challenge lifetime, the write

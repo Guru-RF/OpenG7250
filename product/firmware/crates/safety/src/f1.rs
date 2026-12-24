@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The F1 test image's report lines ([HIS] HIS 90 step 4, rows F1-Q3/F1-Q4; board/f1). The test
 //! image holds the safe state of HIS 85 (PH9 high from reset), touches no other pin than the
 //! debug console's TX (USART1 on PB6), and reports on that console what the vendor bootloader

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Host tests for the radio-target M3 tests (analysis/m3-evidence.md section 3; PLAN 23): the
 //! fault latch's clearing rules. A child of fault.rs's `mod tests`.
 

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The fault state of A3.5 (0007 Decision 5): `SAFETY_STATE`, `FAULT_CODE` (first cause),
 //! `FAULT_FLAGS` (bit *c* for every code since the last clear), `FAULT_CLASS` (the highest class
 //! among them), and the `FAULT_CLEAR` rules (B8.4; Table B8-3 "Fault code").

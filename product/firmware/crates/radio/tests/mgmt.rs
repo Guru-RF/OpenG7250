@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Radio end of the management channel, step 2 (A1.4, A1.10, Annex M).
 mod common;
 

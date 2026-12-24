@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! SPI1, the one owner in every build ([HIS] HIS 85 "SPI1"; M4 S2-5): transmit-only, mode 0, MSB
 //! first, 8-bit frames, SCK PG11 and MOSI PD7 (AF5). SCK and MOSI are shared by SPI1 chain A
 //! (latch PA11), chain B (latch PH12) and the ATU latches (strobes PD13, PG2, PG5), so a byte

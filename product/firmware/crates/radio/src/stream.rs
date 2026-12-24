@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `STREAM_STATUS` (Table B8-2): one byte per stream, bit 7 running, [6:0] reason (Table B8-3
 //! "Stream reason"): 0 none or running; 1 not enabled by the host; 2 not offered by this
 //! firmware; 3 sample rate not offered; 4 sample size not offered; 5 data format not offered

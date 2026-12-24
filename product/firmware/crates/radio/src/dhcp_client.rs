@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! DHCP client state (spec A1.11, A1.11a; RFC 2131): power-on exchange, keep trying while on a
 //! link-local address, renewal at T1 (unicast to the server), rebinding at T2 (broadcast), end
 //! of lease, DHCPNAK. The board executes the [`Action`]s; it borrows the management socket for

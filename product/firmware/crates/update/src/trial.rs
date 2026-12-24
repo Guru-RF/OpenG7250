@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The times of a trial start (A1.8 U-6; 0044). Uptime in ms, from the start of the image.
 
 /// Run time, with the network up, after which a trial image confirms itself.

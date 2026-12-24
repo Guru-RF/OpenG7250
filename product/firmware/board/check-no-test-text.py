@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """No test text in a product image: the bytes an ELF loads (PT_LOAD segments, file part)
 hold no "TEST " string and none of FORBID. Test builds mark their output with "TEST "
 (test-compact-at-start, test-fill-store, prx2-candidate, emu-keys, emu-ddc0); a product image must hold none of it.

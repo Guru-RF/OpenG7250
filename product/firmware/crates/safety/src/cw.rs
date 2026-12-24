@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The DUC-specific settings that the key path uses (spec B10.6, Table B10-1) and the CW keyer
 //! for CWX (B10.5a "Keyer timing", decision 0046; B10.5b): unit, elements and spaces, weight,
 //! iambic mode A and B (Curtis; element memory in mode B only, SF-19), strict character

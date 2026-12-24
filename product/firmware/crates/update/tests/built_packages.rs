@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The packages that leave the build, through the update path the radio runs (A1.8; 0043, 0067,
 //! 0071). `build.sh` runs this test on its own `out/` (G7250_PKG_DIR): each
 //! `g7250-<version>-slot-<a|b>.g7pk` is checked as a host checks a file (proto

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! P-SEN-6 from the stored set (0094 point 6, 0102, Table P-4; 0120): the PA temperature and
 //! current laws come from the set's held P-SEN-6, as the board reads it at start and after each
 //! calibration write. Without a held one the registers stay invalid (Table P-1's placeholder: no

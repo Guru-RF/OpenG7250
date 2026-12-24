@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! "RF while not keyed" end to end, unkeyed, as the board runs it (A3.9a item 6; Table A3-2;
 //! P-SEN-1, P-SEN-3; 0090; T-A3-22, its unkeyed part; PLAN 34): a stored set with P-SEN-1 and
 //! P-SEN-3 gives the row (`calset::rf_not_keyed_of_set`), a raw ADC1 reading becomes a sample

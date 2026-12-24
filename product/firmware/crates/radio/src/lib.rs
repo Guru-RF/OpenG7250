@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Radio-side state of the G7250 main firmware, host-testable. The management server lives
 //! here, not in the shared protocol crate: only the radio end keeps challenges, the repeat cache
 //! and the limits (0037: the protocol crate is shared with g7250ctl).

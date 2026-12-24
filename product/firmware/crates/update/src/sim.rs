@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The application area (sectors 1-7) in RAM with the rules of H7 flash: program only erased,
 //! aligned, whole 32-byte words, each once; erase whole sectors; never sector 0 (outside the
 //! model, so any attempt fails). Power is cut after `budget` steps (one step = one flash word or

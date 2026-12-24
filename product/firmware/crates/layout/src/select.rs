@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Slot choice of the boot stage (0028 Decision 3; spec A1.8 U-5, U-6).
 //!
 //! The boot record lives in the configuration sector as an append-only sequence of 32-byte flash

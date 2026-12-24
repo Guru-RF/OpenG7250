@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Host tests for the M2 checklist (T-B5-13, -16, -17): what a session restart keeps. A child of
 //! session.rs's `mod tests`, using its helpers (`hp`, `general`, `hp_tuned`, `A`, `B`).
 

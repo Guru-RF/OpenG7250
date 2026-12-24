@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Transfer of a new image into the other slot (A1.8, U-2 to U-5, U-8; Table M-1, M-4).
 //!
 //! The package carries one image: a sealed application image linked for the slot it is staged

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The block of RAM kept over a reset that holds the counters and the boot stage's handover
 //! (the board's persist.rs, which places it and reads it with bus faults ignored): what is taken
 //! from it and what is written to it, for host tests with words that cannot be read.

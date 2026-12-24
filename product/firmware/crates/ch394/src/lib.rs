@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Driver for the WCH CH394 Ethernet controller of the G7250 Main, in UDP mode.
 //!
 //! Sources: [HIS] HIS 40 (from WCH's CH394DS1 V1.2; wording since `13c95b3c`): CH394 on SPI6,

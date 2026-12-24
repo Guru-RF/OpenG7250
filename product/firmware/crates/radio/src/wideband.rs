@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Wideband ADC0 data (spec B6.10; [P2] Wideband Data packet): fixed parameters, 512 16-bit
 //! samples per packet, 8 packets per frame, one frame every 50 ms, out from local port 1027.
 //!

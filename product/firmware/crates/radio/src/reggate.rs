@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Which memory-mapped packets get handled and which answers go (B8.5, B4.4 item 3, Table
 //! B11-1): the board's register-packet gate, host-testable (PLAN 22).
 //!

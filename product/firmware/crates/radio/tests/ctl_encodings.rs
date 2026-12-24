@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The encodings g7250ctl prints (a data file's `encoded`, or the "Table P-n bytes" line of a
 //! board value) decode with this firmware's own decoders, to the values ctl was given
 //! (docs/radio-day-build.md). One sample per value. The hex strings come from ctl's encoders

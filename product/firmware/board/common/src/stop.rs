@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Unexpected stop of the firmware (A3.6; 0075, 0078), in the boot stage and the application:
 //! every processor fault vector (HardFault, MemManage, BusFault, UsageFault) and the panic path
 //! end here. In this order: a stack pointer of known value (the old one is not trusted), the RF

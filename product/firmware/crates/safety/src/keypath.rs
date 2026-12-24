@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Network key path of level 1 (spec B10.1, B10.5, B10.5a, B10.5b, B10.6, B10.10, A3.1a,
 //! A3.9c): TX request edges from the owner's High Priority packets, CWX through the keyer with
 //! break-in set (own transmission, hang delay) or clear (elements inside the owner's PTT

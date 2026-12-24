@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! T-B11-08, the firmware's half (B11.9; Table B2-1, B2-2; 0017): a datagram to port 1028 or any
 //! other port the firmware does not open gets no reply from the firmware, because the CH394's
 //! eight sockets are all given to the ports of Table B2-1 and the management port, and a UDP

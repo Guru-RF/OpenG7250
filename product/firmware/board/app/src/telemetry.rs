@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! ADC1 reader for the metering inputs of [HIS] HIS 85 (PLAN 22, M2; B9; P-SEN-2: the sensors
 //! are read, not used for limits while TX is disabled). What the words mean is in
 //! `g7250_radio::telemetry`.

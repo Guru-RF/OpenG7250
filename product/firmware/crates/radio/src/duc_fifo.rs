@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The DUC FIFO (spec B10.5, B10.7, B11.7): the owner's DUC I&Q on port 1029, one slot per
 //! packet (240 samples of 24-bit I and Q, 1440 bytes after the 4-byte sequence number, [P2] DUC
 //! I&Q Data packet).

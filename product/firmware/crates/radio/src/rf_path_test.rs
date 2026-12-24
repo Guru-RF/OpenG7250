@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `RF_PATH_TEST` (0x0071; 0125 (a); Table A1-2, Annex M, Annex P "Measurement build"): one
 //! unkeyed test state of chain A and the T/R lines, for the RF-path checks of protocol 0.7.
 //! A measurement build only (feature `measurement`); a release answers 16 and has none of this.
