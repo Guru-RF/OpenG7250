@@ -699,6 +699,10 @@ TIMEOUTS: dict[str, int] = {
     "T-A1-109": 300,  # four forced cases, each ended by a RESTART, and the fault case's watchdog reset and power cycle
     "T-B3-35": 400,  # seven RESTARTs, each start with a new CH394 MAC waited for up to 40 s (count of fw 02e69e16)
     "T-A1-70": 300, "T-A1-71": 300, "T-A1-72": 1200, "T-A1-73": 600,  # link-local: power-on probes; 10 conflicts and the 60 s wait
+    # openg7250, 24 Dec (count of dedd9601): T-A1-10 ran past the default 30 s once cdb27b96 added the 'conflicts too'
+    # case. Its bench bounds in radio s: the power-on 40, the static address 40, the conflict 10 + 40, static A and B
+    # 40 each, the conflicts on B and on A 60 each, the stored mode put back 15 (flash work, 0069): 345, with margin
+    "T-A1-10": 400,
     "T-A1-88": 1200, "T-A1-89": 900, "T-A1-90": 900, "T-A1-67": 300, "T-A1-80": 1000,
     "T-B2-L01": 120, "T-B2-L02": 120,  # a power cycle waited for (up to 20 s of radio time at 100 Mbit/s with no DHCP answer), a session, the log read
     "T-A1-05": 120, "T-A1-33": 120, "T-A1-23": 120, "T-A1-59": 120, "T-A1-78": 120, "T-A1-79": 120, "T-A1-81": 120,

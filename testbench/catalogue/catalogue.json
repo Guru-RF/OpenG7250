@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "d1e70da9",
+  "commit": "c0c723ac",
   "sha256_of_inputs": "b9709fbc77f5093d6042ef1882eaec520f721a9adc64c91efff68e40b9f69277"
  },
  "his": {
@@ -214,7 +214,8 @@
    ],
    "pending": [],
    "tx_part": false,
-   "notes": []
+   "notes": [],
+   "timeout_s": 400
   },
   {
    "id": "T-A1-11",

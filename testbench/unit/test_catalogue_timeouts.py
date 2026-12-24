@@ -27,6 +27,18 @@ class Timeouts(unittest.TestCase):
             self.assertGreaterEqual(r[tid].get("timeout_s", 30), waits * STORE_BY_S + 120, tid)
 
 
+class LinkLocalConflicts(unittest.TestCase):
+    """openg7250, 24 Dec 2026 (count of dedd9601): T-A1-10 ran past the default 30 s with cdb27b96's 'conflicts too'
+    case; its timeout covers the bench's own waits (radio s)."""
+
+    def test_t_a1_10_covers_its_waits(self):
+        from testbench.t_linklocal import REACT_S
+        r = rows()
+        bounds = 40 + 40 + (REACT_S + 40) + 40 + 40 + 60 + 60 + 15
+        self.assertGreaterEqual(r["T-A1-10"].get("timeout_s", 30), bounds)
+        self.assertLessEqual(r["T-A1-10"]["timeout_s"], r["T-A1-73"]["timeout_s"], "T-A1-73 runs the same case and more")
+
+
 class RfLogAlso(unittest.TestCase):
     """openg7250, 6 Dec 2026: the rf.log rows keep their target and list the emulator in also."""
 
