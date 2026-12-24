@@ -441,7 +441,8 @@ or `power.cut` starts a new emulator):
     samples_b10, samples_b13 (EXTI CPU pending register 1 lines 10 and 13 set), entries56_b10, entries56_b13 (set at
     the entry), returns, returns56, returns56_b10, returns56_b13 (exception returns in the bucket, those of exception
     56, and of those the ones with line 10 or 13 pending as the handler left; null without the core's interrupt-end
-    hook), return_args (the hook's arguments seen in the bucket, up to 8: which exception numbers returned), words}`;
+    hook), return_args (the hook's arguments seen in the bucket, up to 8: which exception numbers returned), core_mips (the core's
+    instruction rate as the clock model set it, PerformanceInMips: instructions per emulated us at most), words}`;
   - at a watchdog expiry (chained before the snapshot's `BeforeWatchdogReset` hook, which still runs; also before or
     after the window: what the rings hold) or on the agent command `irqprobe dump`: `{kind: "dump", why, t_us, window:
     before | inside | after, entries, samples}` then the last 2 s as `{kind: "ring_entry", t_us, exc, instr, b10, b13,

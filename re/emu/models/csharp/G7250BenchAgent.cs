@@ -2140,12 +2140,12 @@ namespace Antmicro.Renode.Peripherals.SPI
                 "{{\"kind\": \"bucket\", \"t0_us\": {0}, \"t1_us\": {1}, \"samples\": {2}, \"entries56\": {3}, \"entries70\": {4}, \"entries70_inside56\": {5}, " +
                 "\"samples_ipsr56\": {6}, \"samples_ipsr70\": {7}, \"samples_ipsr0\": {8}, \"samples_other\": {9}, \"instr_delta\": {10}, \"cyccnt_delta\": {11}, " +
                 "\"tim6_cnt_first\": {12}, \"tim6_cnt_last\": {13}, \"tim6_cnt_changes\": {14}, \"samples_b10\": {15}, \"samples_b13\": {16}, " +
-                "\"entries56_b10\": {17}, \"entries56_b13\": {18}, \"returns\": {19}, \"returns56\": {20}, \"returns56_b10\": {21}, \"returns56_b13\": {22}, \"return_args\": [{24}], \"words\": [{23}]}}\n",
+                "\"entries56_b10\": {17}, \"entries56_b13\": {18}, \"returns\": {19}, \"returns56\": {20}, \"returns56_b10\": {21}, \"returns56_b13\": {22}, \"return_args\": [{24}], \"core_mips\": {25}, \"words\": [{23}]}}\n",
                 ipBucketT0, t, ipNs, ipE56, ipE70, ipE70in56, ipS56, ipS70, ipS0, ipSo, ins - ipInstr0, (uint)((uint)cyc - (uint)ipCyc0),
                 ipTimFirst, ipTimLast, ipTimChanges, ipSb10, ipSb13, ipE56b10, ipE56b13,
                 ipRetHooked ? ipRAll.ToString(CultureInfo.InvariantCulture) : "null", ipRetHooked ? ipR56.ToString(CultureInfo.InvariantCulture) : "null",
                 ipRetHooked ? ipR56b10.ToString(CultureInfo.InvariantCulture) : "null", ipRetHooked ? ipR56b13.ToString(CultureInfo.InvariantCulture) : "null",
-                IpWordsJson(), string.Join(", ", ipRArgs));
+                IpWordsJson(), string.Join(", ", ipRArgs), CoreMhz().ToString("0.###", CultureInfo.InvariantCulture));
         }
 
         private string IpWordsJson()

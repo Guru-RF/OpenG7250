@@ -36,11 +36,17 @@ def sym(name):
         if s[1] != 2:                     # SHT_SYMTAB
             continue
         strtab = sh[s[6]]                 # sh_link: its string table
+        near = []
         for k in range(s[5] // 16):
             st_name, st_value = struct.unpack_from("<II", b, s[4] + k * 16)
             end = b.index(b"\0", strtab[4] + st_name)
-            if b[strtab[4] + st_name:end].decode("latin-1") == name:
+            n = b[strtab[4] + st_name:end].decode("latin-1")
+            # a static may carry a compiler's suffix (ext_cnt.0)
+            if n == name or (n.startswith(name + ".") and n[len(name) + 1:].isdigit()):
                 return st_value
+            if name.split("_")[0] in n:
+                near.append(n)
+        print("  note %s not in %s's symbols; similar: %s" % (name, os.path.basename(ELF), near[:10]))
     return None
 
 
@@ -80,6 +86,8 @@ with tempfile.TemporaryDirectory() as td:
           and boot[0].get("return_hook") in (True, False), boot[:1])
     check("buckets inside the window, exception 56 entered", len(B) >= 2 and sum(b["entries56"] for b in B) > 0,
           (len(B), sum(b.get("entries56", 0) for b in B)))
+    check("each bucket gives the core's instruction rate (core_mips above 0)", bool(B) and all((b.get("core_mips") or 0) > 0 for b in B),
+          sorted(set(b.get("core_mips") for b in B)))
     wok = all([w["addr"] for w in b.get("words", [])] == want and all(w["min"] <= min(w["first"], w["last"])
               and w["max"] >= max(w["first"], w["last"]) for w in b["words"]) for b in B)
     grows = any(b["words"][0]["last"] > b["words"][0]["first"] for b in B)
