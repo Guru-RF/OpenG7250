@@ -1,5 +1,5 @@
 """T-B2-L01 and T-B2-L02 (B2.3 socket budget, from emu's sock.log with writes, 6918e639): the judging of one boot's entries and
-the two tests against a fake log. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+the two tests against a fake log. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import copy
 import unittest
 from unittest import mock

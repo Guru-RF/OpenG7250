@@ -1,6 +1,6 @@
 """282ebbfa: only a sensor P-SEN-2 lists is judged, so the bench's class 2 cause and T-A3-02's "sensor missing" row
 use the PA temperature missing past its detection time (time.advance). missing_sensor_fault and missing_row. Fakes,
-no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

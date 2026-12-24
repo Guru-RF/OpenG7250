@@ -1,6 +1,6 @@
 """T-A3-01 (Table A3-1): the judgement of one row (disarmed with the row's reason, unkeyed, a new token) against
 fake readings, and the test's parts where the endpoint lacks a way to cause a row. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

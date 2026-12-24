@@ -1,6 +1,6 @@
 """The --relays settle --t-rf-off-ms 10 variant (openg7250, 13 Dec): T-A3-52 judged by A3.9a item 3a's bound
 (item_3a_outcome); T-A3-30's edge and change at 5 ms, or a quarter of t_rf_off where shorter. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

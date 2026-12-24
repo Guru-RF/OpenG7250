@@ -1,7 +1,7 @@
 """T-A1-85's 0081 cases against a fake radio: an erase that never ends (no reply, watchdog reset, 33 to a
 retransmission after the restart) and one that ends late (55 within 0.5 s of its end). Each passes on a
 correct fake and fails on a broken one; a runner without flash.fault end_after_us gives a part and no
-pass. No network. GPL-3.0-or-later, (c) 2026 ON8ST.
+pass. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 import unittest
 from contextlib import contextmanager

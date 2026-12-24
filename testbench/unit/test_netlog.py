@@ -1,5 +1,5 @@
 """The net.log path of the takeover tests (format v1.6) on a fake fixture: the copy spacing is
-judged on the radio's send times, not on host arrival. GPL-3.0-or-later, (c) 2026 ON8ST."""
+judged on the radio's send times, not on host arrival. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 

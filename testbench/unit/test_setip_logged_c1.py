@@ -1,6 +1,6 @@
 """T-B3-34 (fw's bench proposal B3.9-m, 6 Dec 2026): READ_LOG names the netmask and gateway a Set IP applied, the
 values only (a cleared gateway as 0.0.0.0 or "none"), and the Set IP 0.0.0.0 entry names its source. On the fake radio
-of test_setip. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+of test_setip. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_setip

@@ -4,7 +4,7 @@ t_emu_a3: the halves where nothing keys are judged now; each half that asserts S
 named part (M4), and a test made only of such halves is a skip with that reason. fw's host tests cover the rules of
 T-B10-49 to -53 meanwhile.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

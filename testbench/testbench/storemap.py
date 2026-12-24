@@ -4,7 +4,7 @@ fixture store.map serves it as text ({file, sha256, text}), and the bench parses
 numbers decimal or 0x hex; addresses absolute; store fields little-endian. Unknown keys are ignored; a missing key
 that the bench needs refuses the file.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

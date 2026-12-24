@@ -1,7 +1,7 @@
 """The radio target (testbench/radio.py): the M3 selection, the TX guard of B10.1 on real loopback sockets, the
 verdict of a test with a refusal, the preflight, the plan, and a dry run through the command line that writes
 the same result file as `run`. No radio, no model: datagrams go to a local socket of this test.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import argparse
 import json
 import socket

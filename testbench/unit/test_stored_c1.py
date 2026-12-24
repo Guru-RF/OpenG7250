@@ -1,6 +1,6 @@
 """T-A1-101 (spec/draft cab14fe): a stored static C-1 configuration in force after a power cycle, a RESTART and a
 watchdog reset; stored DHCP mode starts with a DHCP exchange. The whole test against a fake radio whose start
-honours (or not) the stored configuration. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+honours (or not) the stored configuration. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import contextlib
 import unittest
 from unittest import mock

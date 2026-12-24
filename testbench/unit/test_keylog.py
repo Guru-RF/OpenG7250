@@ -1,5 +1,5 @@
 """key.log entries (v1.5): at a key-on the T/R lines and the bias must agree with chain A bit 7;
-at a key-off they are not judged. GPL-3.0-or-later, (c) 2026 ON8ST."""
+at a key-off they are not judged. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench.t_cw import Log

@@ -1,6 +1,6 @@
 """T-A1-109's fault case (6e087db): while SAFETY_STATE is 1, RF_PATH_TEST gets 48 and drives nothing. Judged on a fake
 radio in fault after a watchdog reset, on one that accepts the command in fault, and without the fixtures (a part).
-No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

@@ -8,7 +8,7 @@ packets are lost) and `rx.late {count, delay_us}` (no DRDY edge for delay_us in 
 loss of unknown length counted by estimate). Both reach the image only on the emu-ddc0 build (0134). Without one, its
 case is a part.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

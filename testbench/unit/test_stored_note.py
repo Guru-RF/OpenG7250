@@ -1,6 +1,6 @@
 """The bench-wide note in wait_reachable when the radio is reached at an address other than the one the stored C-1
 configuration gives (A1.6; fw/v2 512764a): the record of each SET_CONFIG answered 0, and the note. A note only,
-never a verdict. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+never a verdict. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

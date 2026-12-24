@@ -2,7 +2,7 @@
 T-A3-15, T-A3-38, T-A3-59, T-A3-60. None needs a calibrated radio except the parts named in each test; an arm
 that the radio refuses (TX not calibrated, Annex P) leaves those parts not run.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

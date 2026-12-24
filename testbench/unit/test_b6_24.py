@@ -1,6 +1,6 @@
 """T-B6-24 (spec 5c48f8e; B2.7, B11.7): on a resume after a refusal, after byte 7 bit 0 cleared (also at another rate)
 and on the same host's restart after a watchdog standby, the first DDC0 packet carries the number after the last one
-sent: no skip, no restart. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+sent: no skip, no restart. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import json
 import struct
 import unittest

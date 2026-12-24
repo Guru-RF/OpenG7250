@@ -1,7 +1,7 @@
 """After vendor.install the image starts as a fresh radio and is reachable only after its link-local probing (count of
 fw/v2 02e69e16: probing from 5.4 s, reachable at about 13 s; T-A1-99 sent IDENTIFY from 0.0 to 3.4 s and its six tries
 were dropped as 'not our address'). vendor_install waits until reachable, as after a power.cycle, before anything is
-sent; T-A1-99 and the C-3 put-back of t_store use it. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+sent; T-A1-99 and the C-3 put-back of t_store use it. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

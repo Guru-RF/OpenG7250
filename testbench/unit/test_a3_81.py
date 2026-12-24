@@ -1,6 +1,6 @@
 """T-A3-81 (spec ab24d9bf): the judges of A3.10 under a DUC stream on synthetic traces: the keyed timeout from the
 last High Priority packet, the SWR UNKEY and REDUCE from the injected sample, the latest time judged. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core, t_a3_81 as A

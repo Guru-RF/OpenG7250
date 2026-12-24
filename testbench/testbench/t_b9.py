@@ -2,7 +2,7 @@
 absent sensors (T-B9-01, -02, -04, -06; B9.2, B9.4, B9.5, Table B9-1). Times on the emulator from net.log (the radio's
 send and arrival times in emulated time), on the model from the host's clock; elsewhere the timing is a part.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

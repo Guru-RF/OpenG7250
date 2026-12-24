@@ -1,7 +1,7 @@
 """The streaming installer (A1.8a item 3; 0028, 0074, 0077): T-A1-60, T-A1-62. Only where the F1 gate
 (P-SYS-5) is open: the reference model started with --f1 open. The image is synthetic and opaque.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

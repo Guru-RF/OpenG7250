@@ -1,7 +1,7 @@
 """T-B3-25, T-B3-29, T-B3-32, T-B3-34: Set IP on port 1024 (B3.9; [P2] Set IP Address packet; 0008 point 6, 0039;
 B11.15). Emulator: power.cycle, net.endpoint (the endpoint follows the radio's address), dhcp.server, the hosts
 and broadcasts of the endpoint. Each test starts from a static address it sets with SET_CONFIG, and ends with DHCP
-mode stored and in force, as the address tests before it. GPL-3.0-or-later, (c) 2026 ON8ST."""
+mode stored and in force, as the address tests before it. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import ipaddress

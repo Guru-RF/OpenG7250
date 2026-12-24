@@ -2,7 +2,7 @@
 with the store semantics of A1.6 "Store writes" (0065) and the v1.8 fixture shapes: each must
 pass on a correct fake and fail on a broken one. No network.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 import struct
 import unittest

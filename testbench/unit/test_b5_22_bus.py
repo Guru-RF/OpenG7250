@@ -2,7 +2,7 @@
 per erase and program entry; the gpio trace only samples): gate open, STB and CMD low from every erase or program
 start to its end and no FPGA bus frame latched across it; gate closed, no drive on PE0-PE10 over each; a part where
 the field is missing (an older emulator), never a pass by default. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core, t_flash as F

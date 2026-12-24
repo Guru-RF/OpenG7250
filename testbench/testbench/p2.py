@@ -2,7 +2,7 @@
 set that sends from one source port per session (A2.2, B5.5) and demultiplexes what it receives
 by the radio's sender port (B2.4a).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

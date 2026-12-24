@@ -1,6 +1,6 @@
 """T-B5-12's 100 Mbit/s part (fw's bench proposal B8-SS-d, 6 Dec 2026): with no session a STREAM_STATUS write is
 answered 0x09090909 with NOT_OWNER; a session (General, run, no DDC-specific) gives DDC0 reason 1 and no byte 9; after
-the run bit is cleared 9s again. A fake radio; no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+the run bit is cleared 9s again. A fake radio; no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

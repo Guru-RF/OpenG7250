@@ -10,7 +10,7 @@ link-local probe; a General packet with non-default ports moves no socket.
 WRITE entries: {t_us, socket, action "WRITE", reg "mr"|"port"|"rxbuf"|"txbuf", value, boot}, rxbuf and txbuf in KB, mr the
 raw byte, port the 16-bit value; OPEN and CLOSE entries {t_us, socket, action, port, mode, mr, boot}, an OPEN also rxbuf and
 txbuf in KB. t_us is on hw.trace's clock and restarts at each power-on; `boot` counts power-ons, an image RESTART is no new
-boot (emu, 7 Dec 2026). GPL-3.0-or-later, (c) 2026 ON8ST."""
+boot (emu, 7 Dec 2026). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 from .core import Ctx, test

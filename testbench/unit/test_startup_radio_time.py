@@ -2,7 +2,7 @@
 verdict uses. The fw-de0c2e0-45d4-full run: the host loaded, the emulator at about 0.4 of real time, the link-local
 answer at 13.43 s emulated came after 22 s of host time and the bench had given up. A fake host clock and a fake
 emulator whose hw.observe runs at `speed` of it; the radio answers from `answer_s` of emulated time. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import contextlib
 import unittest
 from unittest import mock

@@ -1,6 +1,6 @@
 """T-B10-16 on an emulator whose rf.log has no keyed_timeout event (fw-m3, 14 Dec, ek32 on 5a33f2a7-emu-keys: that
 event is the reference model's own): the age of the last High Priority packet at the unkey from rf.log's key 0 and
-net.log's last High Priority arrival, both on the radio's clock. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+net.log's last High Priority arrival, both on the radio's clock. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench.p2 import PORT_HP

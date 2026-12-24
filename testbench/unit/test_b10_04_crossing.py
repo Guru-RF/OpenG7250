@@ -1,6 +1,6 @@
 """T-B10-04 (B10.2 item 4; spec 7c8cb34's relabel): the PTT crossing the arm confirmation, judged on a fake radio whose
 confirmation comes `delay` after the arm write (the model's --arm-confirm-delay-ms); without the option a part.
-Fakes, no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+Fakes, no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

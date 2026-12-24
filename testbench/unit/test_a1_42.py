@@ -1,5 +1,5 @@
 """T-A1-42's outside phase: the requests from the outside host counted in net.log before the reply cap is judged
-(count of 3f4508ed: 0 replies from 20 outside sources, the host saw 0). No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+(count of 3f4508ed: 0 replies from 20 outside sources, the host saw 0). No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_mgmt as M

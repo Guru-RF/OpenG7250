@@ -1,6 +1,6 @@
 """T-B3-36 (0121): Set IP's store writes at most once per 60 s, judged on a fake model's state.dump. A model that
 writes every Set IP, or that starts with the address in use after a RESTART inside the 60 s, fails. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

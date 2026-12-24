@@ -1,5 +1,5 @@
 """Verdicts of tests that end early, the host rule of 0069 in the plain request functions, and the
-endpoint read again. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+endpoint read again. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 from unittest import mock

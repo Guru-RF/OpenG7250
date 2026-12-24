@@ -1,5 +1,5 @@
 """T-B3-01, T-B3-03, T-B3-15, T-B3-19 (B3.1, B3.2, B3.4, B3.8) against fake hosts: each passes on a correct
-radio and fails on a broken one. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+radio and fails on a broken one. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 from unittest import mock

@@ -1,6 +1,6 @@
 """T-A3-70 after spec 3354b2c4: unkeyed, the RX band-pass segment follows DDC0 only once P-RF-1 maps the
 receive frequencies (else a part); the TX low-pass relays do not move while unkeyed where their output enable
-(hw.observe spi1_a.oe_PA10) is held at its safe level (1). No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+(hw.observe spi1_a.oe_PA10) is held at its safe level (1). No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core, t_emu_a3 as E

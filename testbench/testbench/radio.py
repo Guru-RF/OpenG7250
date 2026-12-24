@@ -11,7 +11,7 @@ with a refusal never passes. KEY is not a requester in v1.0 (0030), so nothing o
 Safety tests of M3 on the radio (design-note.md M3; the coordinator, 30 Nov 2026): the needs-radio tests
 of A3 and B11 (`list --target needs-radio --section A3 --section B11`).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

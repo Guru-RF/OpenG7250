@@ -2,7 +2,7 @@
 takeovers, discovery, PA enable, inhibit and limits, DDC0 and telemetry. On the model first (TX unlocked); parts are
 named where the model cannot judge, and such a test is whole (no pass without the part).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

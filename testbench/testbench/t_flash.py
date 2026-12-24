@@ -7,7 +7,7 @@ at or below its built-in value: a write that tightens or returns towards the bui
 allowed (A1.6), and the values order the writes, so "never an older value" can be judged. The
 test puts the value back at the end. The store sectors come from IDENTIFY tag 25 (0062).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

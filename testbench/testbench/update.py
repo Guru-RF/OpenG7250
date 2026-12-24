@@ -4,7 +4,7 @@ UPDATE_STATUS (A1.8; Table M-1). The image is synthetic: the bench never builds 
 firmware image; a radio that accepts it boots it as a trial only on the reference model or an
 emulator that models the slots.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

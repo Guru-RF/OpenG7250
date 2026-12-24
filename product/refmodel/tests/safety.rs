@@ -1,5 +1,5 @@
 //! Sensors, sensor limits and the fault state (A3.4, Table A3-2, A3.5) of the model, with the simulated values of
-//! safety.rs (placeholders until Annex P is measured). No network. GPL-3.0-or-later, (c) 2026 ON8ST.
+//! safety.rs (placeholders until Annex P is measured). No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 

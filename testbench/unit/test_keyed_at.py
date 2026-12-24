@@ -1,5 +1,5 @@
 """T-A1-65's key probe (keyed_at): the TX_STATE push in 40 ms, else a read with the PTT held, so a late push under
-host load is no false "not keyed" (run ca49d18). Fakes, no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+host load is no false "not keyed" (run ca49d18). Fakes, no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

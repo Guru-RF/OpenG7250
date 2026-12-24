@@ -1,5 +1,5 @@
 """T-A3-47: drop events while not armed (A3.2 "Drop events while not armed", A3.6; 0022 §73 item 3,
-§79; 0072 point D). GPL-3.0-or-later, (c) 2026 ON8ST."""
+§79; 0072 point D). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import threading

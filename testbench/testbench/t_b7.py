@@ -4,7 +4,7 @@ with reason 13 and keeps PTT from keying, logged, until a matching one (T-B7-06)
 snapshot of what the radio shows: the status registers read by a write (B8.4a), DDC0 running or not, and, where
 offered, hw.observe without its time.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

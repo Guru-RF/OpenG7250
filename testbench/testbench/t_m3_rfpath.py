@@ -6,7 +6,7 @@ Times: t_settle is P-RF-2, pending; the spec names 20 ms for the reference model
 unless the run gives params t_settle_ms. The relay states are the model's (each tx_band entry its own, P-RF-1's
 placeholder): 3 is the 7 MHz entry, 5 the 14 MHz entry, 7 the 21 MHz entry.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

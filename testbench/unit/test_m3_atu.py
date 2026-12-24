@@ -1,5 +1,5 @@
 """T-A3-17 and T-A3-50 (A3.9b item 1) against a register-level fake owner session: each passes on a radio that
-follows A3.9b and fails on one that breaks it. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+follows A3.9b and fails on one that breaks it. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

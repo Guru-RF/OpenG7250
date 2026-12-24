@@ -2,7 +2,7 @@
 and wherever DDC0 runs. T-B6-14 stop of the streams, T-B6-15 a rate change while running, T-B6-16 the ignored fields
 of Table B6-2.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

@@ -48,4 +48,4 @@ it (10 Dec 2026). Paths are under `src/`. The code is the source: when a value c
 Pin facts and the chain A bits are not modelled: the model has no pins and no chain A word, so those come only from
 the HIS. The bench takes rf.log's `relay_word` as the raw word and does not map its bits (P-RF-1 pending).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.

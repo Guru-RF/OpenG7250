@@ -1,6 +1,6 @@
 """T-A1-92 (the old secret in flash, the start check; 0069 and its addendum) against a fake two-sector
 store: it must pass on a correct one and fail on each broken one. The fake's layout is invented for
-this test. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+this test. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 from contextlib import contextmanager

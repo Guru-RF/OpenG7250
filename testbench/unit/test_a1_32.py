@@ -1,5 +1,5 @@
 """T-A1-32's first half (A1.6 C-6, A3.2): a region change while a P2 session runs and TX is armed gets 57, the arm and
-the region stay; the level-2 half a part (after G6). No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+the region stay; the level-2 half a part (after G6). No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

@@ -10,7 +10,7 @@
 //! give (Q, -I). In every rate's entry byte 0 bit 2 (the FPGA's TX enable, HIS 80, PROBABLE) must be 0: an entry
 //! with it set does not decode (0146, spec e9c8deb2), so SET_CALIBRATION gets 48 and a stored one is not held.
 //!
-//! GPL-3.0-or-later, (c) 2026 ON8ST.
+//! MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rate {

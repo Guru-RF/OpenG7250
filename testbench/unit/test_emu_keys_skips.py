@@ -1,6 +1,6 @@
 """spec b4b9290: ten rows say 'on the emu-keys build until a release build keys' (T-A3-70, -72, -73, -75, -76, -79,
 -80, T-B10-50, -51, -53); off such an image their skip reasons name the emu-keys build. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

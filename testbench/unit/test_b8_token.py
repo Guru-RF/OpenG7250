@@ -1,5 +1,5 @@
 """T-B8-17 (B10.2 item 5): the forced cases and the judgement of a token; the part without token.set. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core, t_b8_token as T

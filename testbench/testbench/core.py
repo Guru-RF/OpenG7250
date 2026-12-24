@@ -1,6 +1,6 @@
 """Test framework: registry, checks, endpoint, results (testbench/docs/testlist-format.md).
 
-Black box: a test knows the spec and the endpoint only. GPL-3.0-or-later, (c) 2026 ON8ST.
+Black box: a test knows the spec and the endpoint only. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Run-wide flash rules (flash.log, v1.8). GPL-3.0-or-later, (c) 2026 ON8ST."""
+"""Run-wide flash rules (flash.log, v1.8). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench.flash import check_flash

@@ -1,7 +1,7 @@
 """T-B10-33 (spec, 20 Dec; emu's rerun on 943d0290-emu-keys, 21 Dec): an element ends at its key-off, cw.log's end
 mark (stored at the RF off), else key.log's key 0 less the guard (key 0 is RF gone on a guard-time build); iambic
 clear runs inside a transmission (primed); the CW rows send a drive above 0 (fw-m4, 21 Dec). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import contextlib
 import unittest
 from unittest import mock

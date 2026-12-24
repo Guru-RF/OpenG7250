@@ -1,6 +1,6 @@
 """Timeouts in the catalogue (radio s; the runner's default is 30 s) for tests that need more: T-A1-24 does a full
 update since its relabel and gets the update tests' 900 s (emu run of 8301bf17: 'timeout: 30.0 s emulated'); the
-Set IP tests wait up to 70 s per deferred store write (0121). No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+Set IP tests wait up to 70 s per deferred store write (0121). No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import json
 import unittest
 from pathlib import Path

@@ -13,7 +13,7 @@
 # move onto the emulator's ports (port split agreed with emu, 20 Dec 2026). --port-base B still
 # names another base by hand; a base of 0 (the spec ports themselves) is refused unless
 # G7250_ALLOW_SPEC_PORTS=1 is set, after checking that no emulator run is going.
-# GPL-3.0-or-later, (c) 2026 ON8ST.
+# MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$here/.." && pwd)

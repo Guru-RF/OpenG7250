@@ -2,7 +2,7 @@
 class 2 case takes gpio.force where offered, trial.sim's class2_fault only without it; T-A1-84's failed trial after a
 second ROLLBACK, and every network-down trial (activate_new), take ch394.silent for the next start only wherever it is
 offered, trial.sim {network_down} only without it. A fake slot pair; no
-network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

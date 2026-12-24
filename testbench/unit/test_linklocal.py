@@ -1,5 +1,5 @@
 """The judgments of T-A1-70 to T-A1-72 (t_linklocal) on synthetic eth.log entries. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_linklocal as L

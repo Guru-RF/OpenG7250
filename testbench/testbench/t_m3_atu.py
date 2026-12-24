@@ -3,7 +3,7 @@ Checked first on the reference model with TX unlocked (catalogue `also`: host). 
 the setup is blocked by the freeze (Annex P: record tx bit 4 = 0) and the radio target's TX guard refuses
 ATU_TUNE = 1, PTT and CWX (testbench/radio.py).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

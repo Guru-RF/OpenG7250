@@ -6,7 +6,7 @@ free on 127.0.0.1, else print the ports in use and exit 1. Uses `lsof` (macOS, L
 
 The model binds base + each spec port of Table B2-1 and its control socket at base + 7290; the
 bench binds its hosts at base + 9000 .. base + 9199 (testlist-format v1.4 section 3).
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 import re
 import subprocess

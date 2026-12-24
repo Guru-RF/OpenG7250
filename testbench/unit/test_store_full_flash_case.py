@@ -1,7 +1,7 @@
 """T-A1-88's store-full case on an emulator (fw, 7 Dec 2026): UPDATE_BEGIN reserves 4096 bytes for the staging marks, so
 the bench fills the store to leave a little more, RESTARTs, and cycles a good verify and block 0 sent again until a block
 finds less than 64 bytes and gets 64. A fake store counts the bytes as fw described. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import contextlib
 import unittest
 from unittest import mock

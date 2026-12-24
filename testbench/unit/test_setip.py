@@ -1,5 +1,5 @@
 """T-B3-25, T-B3-29, T-B3-32, T-B3-34 (Set IP, B3.9; 0039) against a fake radio with the rules of B3.9: each passes
-on a correct radio and fails on a broken one. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+on a correct radio and fails on a broken one. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import ipaddress
 import unittest
 from unittest import mock

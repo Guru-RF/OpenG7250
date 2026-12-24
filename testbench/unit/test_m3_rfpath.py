@@ -1,5 +1,5 @@
 """t_m3_rfpath helpers: the rf.log reading (Path.at, Path.state), t_settle from params, and the skip without rf.log.
-No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

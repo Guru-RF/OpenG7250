@@ -1,6 +1,6 @@
 """T-B11-12's address handling (B11.15): judged on a static address, a link-local radio moved to the static start
 first and put back into DHCP mode after; the link-local case always a named part. Fakes only, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

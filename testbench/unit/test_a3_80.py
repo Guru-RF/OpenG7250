@@ -1,7 +1,7 @@
 """T-A3-80 (A3.9a item 1c, 0131; spec 44d715b's order): an RF off that keeps failing. The order on a synthetic
 trace (the bias and PB14 at the first failure, the fault entry after the bias and before SEND, SEND t_rf_off after
 the bias in guard mode, then T/R and chain A to receive), the rf-off log entry, and the skips until the endpoint
-lists rf_off.fail and the image keys. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+lists rf_off.fail and the image keys. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

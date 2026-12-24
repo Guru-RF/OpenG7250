@@ -1,7 +1,7 @@
 """T-A1-110 and T-A1-02's 0126 check: a SET_CONFIG while armed and keyed with no item that drops the arm gets 50 and
 changes nothing; with a C-3 item the arm drops with MAINTENANCE and both items are written. Judged on a fake radio
 that keeps 0126, and on broken ones: one that drops with MAINTENANCE for C-2 alone (fw's behaviour before 0126), one
-that answers 50 but writes the store. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+that answers 50 but writes the store. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

@@ -1,7 +1,7 @@
 """c3.lose built on the bench for the emulator (openg7250, 6 Dec 2026): the C-3 record of the live committed generation
 made unreadable by a double ECC error in its flash words, placed by the build's store map (0104; store.map,
 flash.dump, flash.ecc). Judged on a fake flash with two store sectors. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import hashlib
 import unittest
 

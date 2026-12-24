@@ -1,6 +1,6 @@
 """T-A1-57: the controller put back with ctrl.set present at the end (emu 14b0f772 accepts it, 9 Dec): called
 after absent and silent, also when a case fails, and an error of the put-back is no longer swallowed into a note.
-No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

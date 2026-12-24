@@ -12,7 +12,7 @@ With no answer the reading is None (a confirmation False), and the part is named
 The body then judges what it can, as for any part. Every answer goes into the result (`readings`), with its
 source, so a verdict can be checked against what was typed.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

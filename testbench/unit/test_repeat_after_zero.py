@@ -1,6 +1,6 @@
 """T-A1-51's 'A's repeat after the 0 reply gets the stored 0 until the reset', judged where the reset does not follow
 the reply at once (the emulator; the review of rows that end on a part, group 3). Fakes, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

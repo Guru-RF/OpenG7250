@@ -1,7 +1,7 @@
 """T-A1-109's forced half (0125): during the RF_PATH_TEST test state the TX path check still judges PB14 low and the
 bias DAC at 0. Judged on a fake emulator with gpio.force and dac.force: one whose check keeps judging them passes;
 one that exempts PB14 (or the bias DAC) in the test state, as it exempts the T/R lines and PA10, fails; without the
-fixtures each half is a named part. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+fixtures each half is a named part. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

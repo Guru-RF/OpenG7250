@@ -13,7 +13,7 @@ gone (on a guard-time build the unkey plus t_rf_off; fw-m3, 13 Dec): not before 
 favour. Where the endpoint offers no sock.log, hw.trace or hw.observe (the
 reference model) it stays a part.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

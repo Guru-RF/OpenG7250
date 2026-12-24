@@ -1,5 +1,5 @@
 """T-A1-99: status 32, authentication required (A1.4, A1.9, A1.10, Table M-6; 0080).
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import hashlib

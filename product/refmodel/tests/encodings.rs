@@ -1,4 +1,4 @@
-//! The proposed encodings of Annex P (0095, 0106; encodings.rs). GPL-3.0-or-later, (c) 2026 ON8ST.
+//! The proposed encodings of Annex P (0095, 0106; encodings.rs). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 use g7250_refmodel::encodings::*;
 
 pub fn sen1_valid() -> Vec<u8> {

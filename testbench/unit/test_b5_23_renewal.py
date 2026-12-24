@@ -2,7 +2,7 @@
 1 ms after the image's next renewal R (its last DHCPREQUEST plus T1), judged where at least one arrives from the
 radio's DHCPREQUEST until sock.log shows the socket back on 7251 (spec, 21 Dec), else a part naming both times; the
 fixtures missing, a part. Fake fixtures on
-a fake radio clock. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+a fake radio clock. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

@@ -1,5 +1,5 @@
 """watchdog_out (T-A3-06, T-B10-L11): the watchdog standby waited in radio time where time.wait is
-offered, else on the host clock with a note on an emulator. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+offered, else on the host clock with a note on an emulator. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

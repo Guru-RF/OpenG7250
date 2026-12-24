@@ -1,6 +1,6 @@
 """t_m3_b11.connected_wait (T-B11-08): the connected-socket wait is radio time. On an emulator at a quarter of host
 speed it lasts four times as long on the host, and a reply late in that window is still seen. A fake radio clock
-and a fake socket; no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+and a fake socket; no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import socket
 import unittest
 from unittest import mock

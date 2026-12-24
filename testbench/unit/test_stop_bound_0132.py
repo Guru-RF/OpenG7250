@@ -1,7 +1,7 @@
 """0132 (accepted 9 Dec, spec a40d53c): B5.4 "Bound on the stop": no packet of an outgoing stream (DDC0, wideband,
 microphone, High Priority status, register pushes to the owner) later than 100 ms after the stop is received, also
 from the watchdog's standby; discovery and management are no streams; the unkey and the arm drop follow A3.9a.
-T-B6-14 and T-B5-08. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+T-B6-14 and T-B5-08. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 from unittest import mock

@@ -1,7 +1,7 @@
 """T-A1-84's aborted-staging part (count of f5e9e47, emulator 4a5336e: tag 9 of the other slot read 1 and ROLLBACK
 replied 0): the staging's start and its abort are checked first, so that a refused UPDATE_BEGIN fails as itself and
 the tag 9 and ROLLBACK checks do not run on a slot that was never staged. A fake updater; no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

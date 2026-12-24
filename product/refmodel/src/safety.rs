@@ -17,7 +17,7 @@
 //! keyed (today's Table A3-2 text), and a reset clears the inhibits; proposed 0091 (a) and 0107 (a) item 2 follow
 //! with --proposed 0091a and --proposed 0107a.
 //!
-//! GPL-3.0-or-later, (c) 2026 ON8ST.
+//! MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 /// Simulated values (placeholders, see the module header).
 pub mod sim {

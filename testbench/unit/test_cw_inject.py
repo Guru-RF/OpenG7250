@@ -1,7 +1,7 @@
 """The CW keyer rows' paddle schedules placed in emulated time with net.inject (openg7250, 14 Dec, ek32 on
 5a33f2a7-emu-keys: host pacing on an emulator at 0.59-0.69 of wall time turned a 500 ms press into 200-208 ms, and
 each packet arrived 13-45 ms late, so two elements became one long mark). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

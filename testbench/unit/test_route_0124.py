@@ -1,6 +1,6 @@
 """0124's measurement-build route for T-B10-11, -24 and -32: taken only where TX is locked on a measurement build; the
 underrun time is then the KEYED_TIMEOUT the route writes; Owner.setup sets the flag instead of blocking; the route
-ends with a RESTART. Fakes, no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+ends with a RESTART. Fakes, no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

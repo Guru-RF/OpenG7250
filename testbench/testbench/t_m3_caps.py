@@ -6,7 +6,7 @@ The thresholds are the model's simulated values (placeholders, P-PWR-2 and P-SEN
 T2 60 degC with 5 degC hysteresis, P_swr = P_temp = 50 W, the profile's tune power 10 W, the "RF while not keyed"
 threshold 500 mW, t_blank 10 ms. A pass on the model is no radio result.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

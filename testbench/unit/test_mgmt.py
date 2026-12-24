@@ -1,6 +1,6 @@
 """The management client against a fake radio on a socket pair (no network, no ports): reply
 matching on a fast stream, A1.4 retransmission, the 16 s window of 0069 in radio time, and what
-the bench says when a request has no reply. GPL-3.0-or-later, (c) 2026 ON8ST."""
+the bench says when a request has no reply. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import hashlib
 import json
 import socket

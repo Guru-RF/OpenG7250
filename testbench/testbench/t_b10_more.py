@@ -1,7 +1,7 @@
 """B10 tests that spec's M3 evidence (0092 item 1) lists without a body: T-B10-01, T-B10-16, T-B10-18; and the M4
 (transmit) bodies of the T-B10 rows whose target is the radio, on the model first (TX unlocked), in batches.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

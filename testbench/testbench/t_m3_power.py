@@ -7,7 +7,7 @@ at 192 ksps (B10.7: 240 samples per packet, 800 packets per second) with an enve
 the 100 ms window. Bounds from the spec: L = 100 W PEP built in, AM carrier 25 W [G7250-MAN], P_ssb_mean 25 W (its
 starting value, A3.4c). Held values are judged within 3 % (the model has no margin; P-PWR-3 pending).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

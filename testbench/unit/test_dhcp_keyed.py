@@ -1,5 +1,5 @@
 """T-A1-35 (A1.11a): the drop order judged from the owner's pushes, the cases, and the skip without the emulator's DHCP
-server (the reference model has none). No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+server (the reference model has none). No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core, t_dhcp_keyed as D

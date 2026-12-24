@@ -1,6 +1,6 @@
 """T-A1-112 (spec e9c8deb2, 0146): P-RX-2's byte 0 bit 2. The entries the bench writes, the frames' byte 0 from the
-model's log lines and from hw.trace (trace.frames_01), on synthetic data. No network. GPL-3.0-or-later, (c) 2026
-ON8ST."""
+model's log lines and from hw.trace (trace.frames_01), on synthetic data. No network. MIT, Copyright (c) 2026
+Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

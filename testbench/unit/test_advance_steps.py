@@ -2,7 +2,7 @@
 sensors_alive call between them, outside the steps, and its radio time noted. So no PA temperature or supply word reads
 stuck past P-SEN-2's detection time (Table A3-2). emu run a381f (1594966a-emu-keys, tb 1c2995dd): T-A3-81's code 9
 came 602.8 s after the words were set once. Fakes, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

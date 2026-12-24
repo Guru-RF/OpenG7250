@@ -2,7 +2,7 @@
 each word of a mixed write, the cuts during a C-1 compaction's erase, and the cut (at_power_on) in
 the start's erase of what a write cut before its commit word left. No network.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 import struct
 import unittest

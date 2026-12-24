@@ -1,5 +1,5 @@
 """The signal helpers of t_radio_bodies (T-B6-09, -11, -12, -28): 24-bit two's complement, the DDC0 packet's
-samples, the DFT bin's sign, sequence gaps. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+samples, the DFT bin's sign, sequence gaps. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import math
 import unittest
 

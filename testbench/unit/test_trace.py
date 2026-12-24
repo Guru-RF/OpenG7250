@@ -1,5 +1,5 @@
 """Unit test of the hw.trace reader on synthetic events (v1.4 schema, v1.3 events too).
-Run: python3 -m unittest discover -s unit -t .  (from testbench/). GPL-3.0-or-later, (c) 2026 ON8ST."""
+Run: python3 -m unittest discover -s unit -t .  (from testbench/). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench.trace import check_pins, check_safe

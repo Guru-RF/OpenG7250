@@ -1,6 +1,6 @@
 """T-B10-40 paced in radio time (fw-m3, 14 Dec, ek32 on 5a33f2a7-emu-keys: the 10 s TX time limit counts radio time,
 and the row's 10.6 s of host time were 6.74 s of the emulator's). A fake radio clock that runs slower than the
-packets: the row holds PTT until 10.6 s of it have passed. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+packets: the row holds PTT until 10.6 s of it have passed. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

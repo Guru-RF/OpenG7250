@@ -37,7 +37,7 @@ status fail or error ends the day at that stage; nothing after it runs. The conf
 --readings or --operator (testbench/readings.py), under the test id "radio-day". Exit status: 0 every stage asked
 ran without a failure; 1 a stop rule ended the day; 2 the preflight refused the endpoint.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

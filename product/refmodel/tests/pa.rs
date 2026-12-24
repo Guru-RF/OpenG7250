@@ -1,5 +1,5 @@
 //! Forward-power bounds of A3.4c and Table A3-3 on the model's simulated linear PA (pa.rs; placeholders).
-//! GPL-3.0-or-later, (c) 2026 ON8ST.
+//! MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 use g7250_refmodel::pa::{Detector, Pa, AM_CARRIER_MW, P_SSB_MEAN_MW};
 

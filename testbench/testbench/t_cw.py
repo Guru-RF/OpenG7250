@@ -13,7 +13,7 @@ set of the freeze rule (Annex P). Every element keys under all conditions of A3.
 sets PA enable, mode class CW, an arm, a TX frequency inside Table A3-0 and break-in, so that
 CWX keys by itself (B10.5b).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

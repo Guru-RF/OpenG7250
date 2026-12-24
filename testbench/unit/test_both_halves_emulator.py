@@ -1,7 +1,7 @@
 """T-B9-07 and T-A3-66: both halves in one emulator run (the review of rows ending on a part, 13 Dec). The emulator's
 store is empty at a test's start, so the half without the set runs first; then tb's simulated set is written and the
 other half runs. Elsewhere one half and the other a part, as before. Fakes, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

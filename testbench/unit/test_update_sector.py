@@ -1,5 +1,5 @@
 """T-A1-56: the sector of a flash.log entry. flash.log gives the address as a hex string ("0x080E0060"), as
-t_flash reads it; a number and a sector field also. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+t_flash reads it; a number and a sector field also. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_update as U

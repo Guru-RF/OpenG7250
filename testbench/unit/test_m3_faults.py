@@ -1,6 +1,6 @@
 """T-A3-04 and T-A3-23 (A3.5 "Clearing") against a fake radio with a fake clock: each passes on a radio that follows
 A3.5 and fails on one that ignores the hold-off, clears while the condition stands, or re-arms at a clear.
-No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

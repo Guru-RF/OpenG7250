@@ -1,5 +1,5 @@
 """The 0142 measurement rows (T-EMU-BUSLOAD-192, -96, -48): the tally, the counter differences and the order of the
-fixture calls, against fakes. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+fixture calls, against fakes. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

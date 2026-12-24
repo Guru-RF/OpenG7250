@@ -4,7 +4,7 @@ proposed: such a row runs only where the endpoint lists it (emulator.proposed, m
 
 Batch 1: 0107 (T-A3-68, T-B8-13) and 0091 (T-B8-14).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

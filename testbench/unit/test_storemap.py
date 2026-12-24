@@ -1,6 +1,6 @@
 """The store map's parser (proposed 0104; testbench/storemap.py), against the map fw-m2's prep/0104 writes (c1634c5,
 copied into this test) and a begin record built here by the map's own rules. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 import zlib

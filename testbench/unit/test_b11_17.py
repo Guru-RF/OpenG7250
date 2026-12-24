@@ -1,7 +1,7 @@
 """T-B11-17 (spec 4211d99, B11.7 at a host's command): with the counter signal (I = n mod 2^24, Q = 2^24 - 1 - I)
 a stream is contiguous with consecutive numbers, or loses samples and skips by at least one (the count is not
 required at a host's command); no packet mixes samples across a gap;
-byte 30 bit [0] stays clear. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+byte 30 bit [0] stays clear. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import json
 import unittest
 from pathlib import Path

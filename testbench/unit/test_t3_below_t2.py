@@ -1,6 +1,6 @@
 """0138 (accepted 13 Dec): T-A3-03's case, a LIMIT_PA_TEMP below T2 lowers T2 and T1 in force (t3_below_t2). A fake
 radio with the PA temperature rows, with and without 0138. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import contextlib
 import unittest
 from unittest import mock

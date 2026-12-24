@@ -6,7 +6,7 @@ store sectors 6 and 7 (0061) are judged by the tests that are about them, not he
 Layout ([HIS] HIS 15, as the emulator models it): one bank, eight 128 KiB sectors from
 0x08000000; sectors 6 and 7 are 0x080C0000-0x080FFFFF.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""T-B8-02, -03, -09, -15: the token rule and the WRITE_STATUS filter. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+"""T-B8-02, -03, -09, -15: the token rule and the WRITE_STATUS filter. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

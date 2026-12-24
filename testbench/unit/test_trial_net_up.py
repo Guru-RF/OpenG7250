@@ -1,7 +1,7 @@
 """T-A1-68 / T-A1-09 (A1.8, 0044): 'still a trial' and 'confirmed after 10 s' counted from the trial's network up,
 the first OPEN of 7251 in sock.log after the UPDATE_ACTIVATE reply, against the hw.observe stamp after each
 IDENTIFY reply. A fake emulator: a trial that opens its management socket at `open_s` and confirms itself 10 s
-later. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+later. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 from unittest import mock

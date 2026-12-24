@@ -1,6 +1,6 @@
 """PLAN 25, T-A1-92 (0072, 0104): the two cases the build's store map makes possible, against fakes: G-1's number
 unreadable in both places (the begin record's second place and the commit word), and a fall-back whose failed
-generation's C-3 record is unreadable, TX closed at every point. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+generation's C-3 record is unreadable, TX closed at every point. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

@@ -1,5 +1,5 @@
 """The emulator's rf.log (emu 6c6ade2d): paged answers are joined, and a judgement on a kind it does not offer is a
-part, never a pass. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+part, never a pass. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

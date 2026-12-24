@@ -6,7 +6,7 @@ Rows run here: 1 HOST_DISARM, 2 RUN_CLEARED, 3 WATCHDOG, 4 TAKEOVER, 5 RESET (po
 model), 9 SESSION_CHANGED (an address change; judged by T-A1-30 and T-B3-25 with it). Not applicable in v1.0: 7 (no
 limit of Table A3-2 has the action DISARM) and 10 (a level change needs level 2, after G6).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

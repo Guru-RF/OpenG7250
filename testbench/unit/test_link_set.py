@@ -1,6 +1,6 @@
 """link.set and the renegotiation (emulator a33fd61): after a speed change the bench waits for LINK_STATUS to show the
 new speed before it judges anything (t_b5_more.link, link_up). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

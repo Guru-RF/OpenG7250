@@ -2,7 +2,7 @@
 so a borrow that takes the first datagram costs no check; where the retransmission may have carried a request past
 a bound (the repeat past 5 s, B's write at 58 s past 60 s), the answer the bound then allows is a part, not a fail.
 A fake radio on a fake clock: stored replies for 5 s, a spent challenge 33, the write session free 60 s after its
-last write. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+last write. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

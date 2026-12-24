@@ -2,7 +2,7 @@
 model with forced token values (token.set, model only: the stored boot counter and the per-boot counter). On the
 emulator and the radio a part: the forced counter is the reference model's only (no firmware hook).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

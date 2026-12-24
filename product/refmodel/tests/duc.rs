@@ -1,4 +1,4 @@
-//! The DUC FIFO of B10.7 and B11.7 (duc.rs). GPL-3.0-or-later, (c) 2026 ON8ST.
+//! The DUC FIFO of B10.7 and B11.7 (duc.rs). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 use g7250_refmodel::duc::*;
 
 const PKT_US: u64 = 1250; // 240 samples at 192 ksps

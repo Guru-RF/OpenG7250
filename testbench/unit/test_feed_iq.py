@@ -1,6 +1,6 @@
 """p2.Host's quiet DUC I&Q while it holds PTT (B10.5): it starts with a High Priority packet with run and PTT,
 stops with PTT 0, with run 0 and at close; a host that sends its own DUC I&Q takes over for good; feed_iq False
-keeps it off. A fake socket; no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+keeps it off. A fake socket; no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import time
 import unittest
 

@@ -1,7 +1,7 @@
 """sensor.raw (format v1.11, 2026-11-30): every signal a test set is cleared at that test's end, a clear the test made
 itself is not repeated, and a failing clear is noted. sensor.set's raw form (format v1.12; core.Ctx.sensor_raw_args):
 where the endpoint offers raw, an engineering value goes as raw by the endpoint's sensor_conv; no conversion, or a
-missing sensor, is a skip; elsewhere nothing changes. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+missing sensor, is a skip; elsewhere nothing changes. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

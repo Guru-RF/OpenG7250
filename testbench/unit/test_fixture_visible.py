@@ -2,7 +2,7 @@
 was not carried out (carried_out false, or no field before v1.11), carried_out "unknown" an error with no retry;
 RadioClock misses noted; a failed hw.trace start or stop or flash.log start a part where the verdict relies on it;
 T-A1-68/09 'still a trial' with no stamp after the advance a part; net.endpoint errors noted. Fake control socket
-and fake fixtures. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+and fake fixtures. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import json
 import unittest
 from unittest import mock

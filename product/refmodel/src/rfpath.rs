@@ -14,7 +14,7 @@
 //! unkeyed; bounded by `t_rf_off` + `t_settle` from the edge), then the key (T/R relay and RX attenuator to TX:
 //! TX_STATE bit 0 and the TX time from here, A3.4d), the T/R settle, SEND, the RF delay, RF.
 //!
-//! GPL-3.0-or-later, (c) 2026 ON8ST.
+//! MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 pub const T_SETTLE_US: u64 = 20_000;
 pub const T_RF_OFF_US: u64 = 30_000;

@@ -13,7 +13,7 @@ at 192 ksps; the stall at a random phase; the image's reset; the start judged; a
 for the next cycle. The cycles of one case and KEYED_TIMEOUT are tallied: one check per point with the count and
 the first failures. Params: a3_82_runs (default 100, per case and KEYED_TIMEOUT, as the row), a3_82_cases
 (default "a,b,c,d,e"), a3_82_seed. Whether PB14 low ends RF is 0147's open radio check, not judged here.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import random

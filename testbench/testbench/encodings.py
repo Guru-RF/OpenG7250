@@ -2,7 +2,7 @@
 reference model's encodings::simulated(): the bench's simulated_set() and the batch 8 tests (t_proposed) use them.
 Not a unit's values: they only decode, inside every rule a decoder of the tables applies. MSB first (B2.5).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 """0094 (b) on tb/proposed: whether the build holds S2 and T3 comes from the endpoint (emulator.build_pwr2 or
 model.build_pwr2); on an emulator that does not state it, T-A1-96 and T-A1-64 skip with a named reason instead of
 taking a build that holds them. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_flash as F

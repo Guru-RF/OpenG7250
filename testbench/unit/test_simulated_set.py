@@ -1,5 +1,5 @@
 """The simulated calibration set (t_mgmt.simulated_set): P-RX-2 in the encoding of Table P-1 (0060), every
-parameter of the freeze rule present. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+parameter of the freeze rule present. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 

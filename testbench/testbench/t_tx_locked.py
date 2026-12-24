@@ -1,7 +1,7 @@
 """TX frozen until the calibration set is complete (r1.0; Annex P freeze rule, A1.12, B10
 intro; decisions 0035, 0036, 0039): every arm is rejected with NOT_CALIBRATED, no TX request
 keys, the HIS 85 safe state holds. Spec tests T-B10-03, T-B10-41, T-B10-42 and the bench tests
-T-B10-L01, L07, L09, L11. GPL-3.0-or-later, (c) 2026 ON8ST."""
+T-B10-L01, L07, L09, L11. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import time

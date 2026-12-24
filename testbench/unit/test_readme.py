@@ -1,7 +1,7 @@
 """Every command line in testbench/README.md parses (the coordinator, 2 Dec: as ctl checks its pages): the bench's by
 its own parser (__main__.build_parser), the reference model's against the options its main.rs parses, the paths it
 names exist. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import re
 import shlex
 import unittest

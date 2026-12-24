@@ -3,7 +3,7 @@ session (the radio streams DDC0 and the High Priority status to it), long enough
 (786896 bytes by default here: about 0.66 s of DDC0 at 192 ksps), and then reads that host to judge a push, an
 answer or a silence. T-A3-01's WATCHDOG row lost its push that way (94d86da). A static audit of the test modules;
 the waits that read (Host.recv, Owner.idle, t_m3_faults.wait_radio) are not waits here. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import ast
 import glob
 import unittest

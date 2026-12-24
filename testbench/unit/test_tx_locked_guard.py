@@ -1,5 +1,5 @@
 """The TX-locked rows (T-B10-41, -42, -L01, -L11) skip with the reason where TX is calibrated (record tx bit 4 = 1):
-they failed on the model with --tx unlocked in every full run. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+they failed on the model with --tx unlocked in every full run. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import inspect
 import unittest
 from unittest import mock

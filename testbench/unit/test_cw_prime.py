@@ -2,7 +2,7 @@
 the schedule held no transmission, so T-B10-33's iambic clear, -44, -45 and -46 met the key sequence again): the
 prime held one unit, the logs judged from the schedule's first placed packet on, a prime with no mark a runner
 fault. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core, t_cw as C

@@ -1,5 +1,5 @@
 """T-B9-01, -02, -04, -06: the zero bytes of Table B9-1 against status_fill, net.log send times by sequence number,
-registration. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+registration. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core, t_b9

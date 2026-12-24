@@ -1,7 +1,7 @@
 """The log kept over a reset (A1.7; 0068): T-A1-34 and T-A1-91. Reference model or emulator, where
 RAM survives a reset without power loss; on the radio the kept part is judged once P-SYS-9 is set.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

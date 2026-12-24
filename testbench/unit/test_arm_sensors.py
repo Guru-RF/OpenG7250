@@ -1,7 +1,7 @@
 """The emulator's arm path sets the supply and PA temperature first (openg7250, 13 Dec): with no sensor value the
 supply reads 0 V and every arm gets INHIBITED (0091 (a)). arm_sensors, its hooks, and core's record of the sensors a
 test sets itself. Fakes, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import io
 import json
 import unittest

@@ -1,6 +1,6 @@
 """Keyed rows on the emulator write tb's simulated calibration set first (fw-m3: the emu-keys image's unit values come
 only from a stored set, A1.12 item 3) and clear it at the test end; a build that refuses it is not asked again. No
-network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

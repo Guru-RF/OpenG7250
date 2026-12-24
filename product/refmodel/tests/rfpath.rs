@@ -1,5 +1,5 @@
 //! The RF path of A3.1b, A3.9 and A3.9a on the model (rfpath.rs; simulated t_settle 20 ms, t_rf_off 30 ms,
-//! P_rf_off 1 W). No network. GPL-3.0-or-later, (c) 2026 ON8ST.
+//! P_rf_off 1 W). No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 

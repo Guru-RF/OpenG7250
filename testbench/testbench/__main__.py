@@ -11,7 +11,7 @@
 The M3 safety tests on the radio: list --target needs-radio --section A3 --section B11 -o m3.json.
 
 Run from the testbench/ folder (or with testbench/ on PYTHONPATH).
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

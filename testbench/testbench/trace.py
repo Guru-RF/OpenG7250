@@ -18,7 +18,7 @@ What each pin must do comes from the wording of the HIS, pin by pin:
 - "held" or "keep" at a level: anything else fails, "z" (not held) and None (unknown) included;
 - "never" a level: only that level fails; "z" passes, None is noted but cannot fail.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

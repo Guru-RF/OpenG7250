@@ -1,6 +1,6 @@
 """T-A3-72's DUC0 I&Q placed in emulated time with net.inject (openg7250, 15 Dec, ek35: a host-paced feed reached the
 slower emulator in bursts, half dropped for a full receive buffer, the gaps starved the FIFO). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import threading
 import time
 import unittest

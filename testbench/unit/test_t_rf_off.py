@@ -1,6 +1,6 @@
 """t_rf_off_us: the model's own guard time from its endpoint (model.t_rf_off_ms) first, then params t_rf_off_ms, then
 30 ms (openg7250, 13 Dec: the --t-rf-off-ms 10 variant was judged against 30 ms). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core, t_radio_bodies

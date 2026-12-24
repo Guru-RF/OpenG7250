@@ -5,7 +5,7 @@ failed or run into the ATU tune time. On the reference model that is the model-o
 atu.sim; the abort by ATU_TUNE = 0 runs without it. The "stop request" of item 1 is the TCI
 command of part C C5.7: not on P2.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

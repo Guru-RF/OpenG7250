@@ -1,7 +1,7 @@
 """T-A1-100: a running SET_CONFIG that sets the C-1 address mode to DHCP (A1.11 "Change into DHCP mode
 while running", "DHCP messages while link-local", "Bound on a borrow"; 0082). Emulator: dhcp.server,
 sock.log, eth.log, arp.peer, ip.conflict, power.cycle, net.endpoint. What a runner does not offer is a
-part, and the test no pass. GPL-3.0-or-later, (c) 2026 ON8ST."""
+part, and the test no pass. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import threading

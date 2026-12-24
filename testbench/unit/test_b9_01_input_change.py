@@ -1,6 +1,6 @@
 """T-B9-01's input-change case (spec 41144da8): byte 4 [4] and byte 5 [0] where record status_fill bits 2 and 3 say
 they are filled; with neither, it does not apply (a note, judged on the rates alone). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import inspect
 import unittest
 

@@ -10,7 +10,7 @@
 //! An underflow shorter than the underrun time feeds zeros: RF is commanded only up to the last non-zero sample
 //! fed (radio.rs `last_nonzero_duc`, A3.9a item 6), so "RF while not keyed" judges the rest after t_blank.
 //!
-//! GPL-3.0-or-later, (c) 2026 ON8ST.
+//! MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 use std::collections::VecDeque;
 

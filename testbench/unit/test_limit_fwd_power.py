@@ -1,6 +1,6 @@
 """0118 (accepted 5 Dec): LIMIT_FWD_POWER against the loosest band's persistent limit, the answer for DUC0's band.
 The bench's reading of GET_CONFIG tag 8 (0.1 W per band) and T-A3-03's looser value. Fakes, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

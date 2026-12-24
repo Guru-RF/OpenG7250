@@ -1,6 +1,6 @@
 """run_log (T-A1-90 case 2): after a power cycle the log is lost and numbered from 0 again, so the whole
 log is read; after another reset the entries after the number read before. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

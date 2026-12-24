@@ -3,7 +3,7 @@
 //! differs, or that breaks a rule of its table, makes SET_CALIBRATION answer 48 and change nothing (A1.12 item 1).
 //! Fields MSB first (B2.5).
 //!
-//! GPL-3.0-or-later, (c) 2026 ON8ST.
+//! MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 use crate::cap::TX_BANDS;
 

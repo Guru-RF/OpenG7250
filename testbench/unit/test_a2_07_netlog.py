@@ -1,6 +1,6 @@
 """T-A2-07: the gaps between the three TX_ARM_STATE copies from net.log's send times, not from host receive times
 (a window that reads A and B in turn showed a 30 ms gap on the model, 1 run in 5, that the sends did not have).
-Fakes, no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+Fakes, no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 from unittest import mock

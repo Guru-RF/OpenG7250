@@ -1,5 +1,5 @@
 """The 0142 rows (T-B5-25, T-B10-55, -56, -57): the skip finder, the counter deltas, the path report and the skips
-for images that cannot run them, against fakes. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+for images that cannot run them, against fakes. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

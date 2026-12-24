@@ -15,7 +15,7 @@ later:
 - A plain skip judges nothing on the model.
 - A part that is out of date is marked **stale**; the follow-ups section lists them.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 ## 1. The KEY input (hw.input on the KEY pin)
 

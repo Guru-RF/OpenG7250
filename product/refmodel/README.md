@@ -10,7 +10,7 @@ tested before and alongside the real firmware.
 - Language: Rust, no dependencies (SHA-256, HMAC-SHA256 and CRC-32 are in `src/crypto.rs`,
   checked against FIPS 180-4, RFC 4231 and the CRC-32 check value). Chosen by ON8ST on
   2026-11-21 in the openg7250-tb session, replacing the earlier plan of Python. Builds offline.
-- Licence: GPL-3.0-or-later, © 2026 ON8ST (decision 0018).
+- Licence: MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST (decision 0151; further holders per part in LICENSES.md).
 
 ## Build and run
 

@@ -1,5 +1,5 @@
 //! The CWX keyer against B10.5a (0046) and the cases of T-B10-43..46.
-//! GPL-3.0-or-later, (c) 2026 ON8ST.
+//! MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 use g7250_refmodel::keyer::{Keyer, Off, Out, Settings};
 
 const MS: u64 = 1000;

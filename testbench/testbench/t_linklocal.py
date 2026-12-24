@@ -1,6 +1,6 @@
 """T-A1-70 to T-A1-73: the IPv4 link-local address, its probe, announcements and conflicts (A1.11,
 A1.6 C-4; 0048, 0049; [RFC3927] sections 2 and 9). Emulator: eth.log, arp.peer, ip.conflict,
-sock.log, dhcp.server. GPL-3.0-or-later, (c) 2026 ON8ST."""
+sock.log, dhcp.server. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import time

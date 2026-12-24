@@ -2,7 +2,7 @@
 model on ports_free.DEFAULT_BASE 39800 with no fallback list, and every port that base binds lies above
 emu's lane ports (the highest 40799), clear of 1024-7251 and 30000-38299, below the ephemeral ports.
 No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import importlib.util
 import re
 import unittest

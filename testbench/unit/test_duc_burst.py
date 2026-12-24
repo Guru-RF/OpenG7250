@@ -1,5 +1,5 @@
 """T-B10-54 (0141, spec 55f4b1e6): the schedule's spacings and the judgement of the four claims. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core, t_duc_burst as T

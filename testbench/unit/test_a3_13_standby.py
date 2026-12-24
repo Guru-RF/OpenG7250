@@ -1,6 +1,6 @@
 """T-A3-13's standby check (rf.log standby, emu 8 Dec): the age of the owner's last C&C packet at most 1100 ms, plus
 1 ms on the emulator for its console stamp; a null age is a part, not a pass; no event fails. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import core

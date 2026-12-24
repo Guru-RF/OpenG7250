@@ -1,7 +1,7 @@
 """The installer tests T-A1-54, -55, -58, -61 (t_installer) against a fake radio with the streaming
 installer of A1.8a item 3: each passes on a correct one and fails on a broken one. No network.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 import hashlib
 import os

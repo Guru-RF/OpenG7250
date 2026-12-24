@@ -1,5 +1,5 @@
 """T-A1-12 (A1.10; 0111) against a fake radio: from the outside host (in_subnet false) only IDENTIFY is answered on a
-static address; while link-local every request is answered. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+static address; while link-local every request is answered. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

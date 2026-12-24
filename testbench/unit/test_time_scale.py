@@ -1,7 +1,7 @@
 """A radio faster than the host (emu's speed study: the emulator block's time_scale 2 or 4): the waits end on radio
 time with a host floor of timeout / time_scale; the stimuli the bench paces in host time are sped up by it; host
 intervals that are judged are turned into radio time. At time_scale 1 nothing changes. Fast fake clocks, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

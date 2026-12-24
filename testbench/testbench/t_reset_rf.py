@@ -5,7 +5,7 @@ P-RF-3's threshold mode (A1.9 step 2), so the model's build runs in it for these
 1 W) and is put back after; an endpoint without build.prf3 runs as it is, noted. Each test ends with normal sensors
 and a power cycle (the fault RF_NOT_KEYED is class 2 and not cleared otherwise).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

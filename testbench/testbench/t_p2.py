@@ -1,5 +1,5 @@
 """Tests of part B: discovery (B3), record (B4), session (B5), streams (B6), fields (B7),
-register map (B8). Each test leaves the radio without a session. GPL-3.0-or-later, (c) 2026 ON8ST."""
+register map (B8). Each test leaves the radio without a session. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import socket

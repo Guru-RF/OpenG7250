@@ -1,7 +1,7 @@
 """T-A3-47 (t_unarmed) against a fake radio with the rules of A3.2 "Drop events while not armed":
 it passes on a correct one and fails on each broken one. No network.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 import unittest
 from contextlib import contextmanager

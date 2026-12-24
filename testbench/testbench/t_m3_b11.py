@@ -6,7 +6,7 @@ Each test is a series of phases. Within a phase the owner's High Priority packet
 (ms); between phases the bench reads TX_STATE and the GET_STATS counters hp_stale, hp_resync and hp_release
 (Table M-6). Planned gaps keep 3 ms or more from the 10 ms boundary, so host jitter cannot flip an edge.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

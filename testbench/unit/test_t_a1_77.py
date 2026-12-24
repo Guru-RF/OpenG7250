@@ -1,4 +1,4 @@
-"""judge_77 (T-A1-77) on synthetic flash.log entries. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+"""judge_77 (T-A1-77) on synthetic flash.log entries. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_flash

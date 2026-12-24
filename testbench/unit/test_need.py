@@ -1,5 +1,5 @@
 """core.Ctx.need: a fixture listed by its group name or by its operation name (testlist-format
-section 4). GPL-3.0-or-later, (c) 2026 ON8ST."""
+section 4). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench.core import Ctx, Skip

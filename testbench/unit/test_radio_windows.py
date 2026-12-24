@@ -1,6 +1,6 @@
 """Negative checks held in radio time (core.judge_silent; T-A1-90, T-A1-101): on an emulator at a quarter of host
 speed the window lasts four times as long on the host, an answer inside it fails, and a window the wall cap ends
-early is a part, never a pass. A fake radio clock; no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+early is a part, never a pass. A fake radio clock; no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

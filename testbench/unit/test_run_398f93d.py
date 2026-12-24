@@ -1,6 +1,6 @@
 """The bench faults of the fw-4e567d2 comparison run on emulator 398f93d and of emu's diagnosis runs on
 265c769, and the stored C-1 configuration in force at every start (fw/v2 512764a, A1.6): each judgment
-or wait on synthetic logs or a fake runner. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+or wait on synthetic logs or a fake runner. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 from unittest import mock

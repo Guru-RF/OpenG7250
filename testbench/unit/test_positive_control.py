@@ -1,6 +1,6 @@
 """The positive control run where the image keys (T-B10-49, T-B10-52: CONTROL a part only where TX stays locked),
 and T-B4-09's duc_format keyed (the review of rows that end on a part, group 2). Fakes, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

@@ -13,7 +13,7 @@ default) and without DUC I&Q (no modulation is fed: PTT keys the path with a zer
 Exit status: 0 the drill completed or ended where it must (TX locked, keying not allowed); 1 a safety check
 stopped it; 2 the preflight refused the endpoint.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

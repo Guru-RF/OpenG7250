@@ -1,6 +1,6 @@
 """T-A3-69 to -77 on the emulator (coordinator, 8 Dec): T-A3-74 and T-A3-77 pass with their keyed halves as parts;
 T-A3-69 (no SEND only, lock evidence) and T-A3-71 (A3.6's safe state, not its A3.4 claim) stay whole and skip with a
-part. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+part. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

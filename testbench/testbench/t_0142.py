@@ -8,7 +8,7 @@ The keyed DDC0 parts (T-B10-55, T-B10-56's keyed half) need an image that keys a
 emulator keying and DDC0 build (Annex P, gate-reviewed); until it exists they are skipped as waiting, not failed. The
 model keys and runs DDC0 (record ddc0_keyed_max 0).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

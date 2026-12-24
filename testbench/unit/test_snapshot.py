@@ -2,7 +2,7 @@
 state, link, watchdog). The checks that judged "no register packet" or "no token push" in a running session tell
 a snapshot from what they judge: T-B8-07 (an answer names the written addresses), the RUN-cleared stream check
 (stream ports only), T-A3-47's TX_ARM = 0 and C-3 cases (a new token is another value). Fakes, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

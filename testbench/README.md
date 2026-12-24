@@ -142,4 +142,5 @@ Every answer goes into the result's `readings`, with its source (`operator` or `
 
 ## Licence
 
-GPL-3.0-or-later, © 2026 ON8ST (decision 0018).
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST (decision 0151; further holders per part in
+LICENSES.md).

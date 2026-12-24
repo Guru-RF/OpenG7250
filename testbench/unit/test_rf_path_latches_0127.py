@@ -1,6 +1,6 @@
 """T-A1-111 (0127): the 5-byte RF_PATH_TEST judged on a fake measurement build that keeps 0127's rules, and on broken
 ones: a 2-byte command that writes the latches, an arm accepted under the flag after the write, a log line without the
-values. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+values. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

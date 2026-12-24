@@ -5,7 +5,7 @@ near the forward power (SWR far above S2), a sensor set to null (missing). Each 
 the escalation of A3.5 counts entries since power-on. The 10 s hold-off is radio time. Checked first on the reference
 model with TX unlocked (its simulated values, placeholders).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

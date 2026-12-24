@@ -1,6 +1,6 @@
 """The v1.3 live-trace flow against a fake fixture server: the bench keeps the file from
 hw.trace start, reads it at a checkpoint, and fails a test whose stop reports dropped events.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import json
 import socket
 import tempfile

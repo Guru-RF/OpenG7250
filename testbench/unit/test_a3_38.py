@@ -1,6 +1,6 @@
 """T-A3-38 on the emulator (the A3 re-audit, 12 Dec): the RESTART while armed needs an arm, so on an image with TX
 locked tb's simulated set is written first (tx_path), before the arm, as the keyed rows do. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import contextlib
 import unittest
 from unittest import mock

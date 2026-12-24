@@ -11,7 +11,7 @@ key off (f4b990b6: "unkeyed" is RF off, SEND follows once RF is gone), the drive
 "data". Without key.log's rf list the RF-off timings are a part.
 
 The trials record what the bench did; the judging (judge_*) runs over the trace afterwards, so it is tested on
-synthetic traces (unit/test_a3_81.py). GPL-3.0-or-later, (c) 2026 ON8ST.
+synthetic traces (unit/test_a3_81.py). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

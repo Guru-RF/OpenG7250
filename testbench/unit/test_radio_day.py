@@ -1,6 +1,6 @@
 """radio_day.py (PLAN 35 item 2): the stages in order, the stop rules of measurement-protocols.md 0.2, and the
 guard-stopped tests carried into the keyed stage. Drill and runs faked, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import argparse
 import json
 import tempfile

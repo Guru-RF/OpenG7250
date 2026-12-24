@@ -1,6 +1,6 @@
 """T-A3-61's DAC part holds its forced value (openg7250, 6 Dec 2026: "a value the image could overwrite tests
 nothing"; dac.force hold, emu/bench 4a5336e) and releases it with null after each channel. Fake fixtures; no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

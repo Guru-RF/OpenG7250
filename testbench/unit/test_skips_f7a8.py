@@ -1,7 +1,7 @@
 """Three skip reasons of the f7a89436 count (21 Dec) that tb closes (openg7250, 22 Dec): T-A1-10's link-local fall-back
 by a previous configuration that conflicts too (A1.6 C-4), T-A1-92's full live sector one SET_CONFIG short (left=1), and
 T-B10-13's SEND read from hw.trace where rf.log has no send event. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import contextlib
 import json
 import tempfile

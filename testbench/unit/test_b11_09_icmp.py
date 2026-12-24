@@ -1,5 +1,5 @@
 """T-B11-09 (B11.10; spec 7c8cb34's relabel): the ICMP half judged where the target offers icmp.unreach: counted,
-logged, the session kept; without the fixture a part. Fakes, no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+logged, the session kept; without the fixture a part. Fakes, no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

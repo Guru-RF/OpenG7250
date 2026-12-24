@@ -1,7 +1,7 @@
 """T-A3-82 (0147, A3.6 "Stall while keyed") on a fake cpu.stall, in the shape agreed with emu on 22 Dec (emu
 a2fd7e73): the arguments per case, one cycle's judgement from the record, hw.trace, the log and the registers after
 the start, the tally per case and KEYED_TIMEOUT, the missed arms, and the row's flow. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import random
 import unittest
 from unittest import mock

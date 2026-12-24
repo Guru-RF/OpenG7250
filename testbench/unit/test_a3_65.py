@@ -1,7 +1,7 @@
 """T-A3-65 under 0137 (spec 7182a8db): a sensor missing at start is SENSOR_IMPLAUSIBLE once no word was read for longer
 than its P-SEN-2 detection time; the bench advances the radio's clock past the PA temperature's 600 s (time.advance), or
-names a part. The full model suite on 8a8f1cb1 failed it (got (0, 0) at once). No network. GPL-3.0-or-later, (c) 2026
-ON8ST."""
+names a part. The full model suite on 8a8f1cb1 failed it (got (0, 0) at once). No network. MIT, Copyright (c) 2026
+Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

@@ -2,7 +2,7 @@
 store sector found by the store map (0104): no begin record with a programmed commit word'). A1.10: "the store's first
 generation (which has no commit word)"; the map's begin record of version 2. The live sector is then that first
 generation's. A fake flash of the two store sectors. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 import zlib

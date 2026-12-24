@@ -1,6 +1,6 @@
 """T-B3-35 (0117): the MAC fallback, judged on a fake model: a fallback that is not locally administered unicast,
 one that changes at a RESTART, or one not logged with the rejected value fails; a usable address must be used as
-it is. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+it is. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

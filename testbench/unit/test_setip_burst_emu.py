@@ -1,7 +1,7 @@
 """T-B3-36 on an emulator without state.dump (emu, 6 Dec 2026): the address in use from net.endpoint, the stored one
 from GET_CONFIG, the store writes from flash.log's program entries into the store sectors. A fake radio with 0121's
 store rule (Radio0121 of test_setip) that logs each store write as program entries; it passes, and a radio that writes
-every Set IP at once fails. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+every Set IP at once fails. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

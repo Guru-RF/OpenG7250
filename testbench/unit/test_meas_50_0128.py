@@ -1,7 +1,7 @@
 """0128 in T-A1-104: under the measurement flag 50 MHz keys at the flag's cap, and the record's 50 MHz entry stays
 0 W. Judged on made-up readings: a build that keys there within the cap passes; one that does not key (0105 item 4
 as before 0128), one above the cap, and a record with a 50 MHz maximum fail. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_proposed as tp

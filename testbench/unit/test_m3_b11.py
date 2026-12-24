@@ -1,6 +1,6 @@
 """T-B11-10, -11, -14, -15, -16 (B11.6a) and T-B11-02 against a fake radio that follows B11.6a: each passes on it and
 fails on a radio without numbered mode or without the release in a discarded packet. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import time
 import unittest

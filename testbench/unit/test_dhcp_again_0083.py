@@ -1,6 +1,6 @@
 """0083, T-A1-73: the first DHCPDISCOVER after the DHCPDECLINE no earlier than 10 s and no later than 12 s after it,
 or within 2 s of the end of a later probe, with ciaddr 0.0.0.0, BROADCAST and the link-local source. Synthetic
-dhcp.log, eth.log and sock.log. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+dhcp.log, eth.log and sock.log. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_linklocal as L

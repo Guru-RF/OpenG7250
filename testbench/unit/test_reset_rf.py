@@ -1,6 +1,6 @@
 """T-A1-36, -41, -49, -51 (A1.9 commanded resets with RF still present): the bench's pieces without a radio: the wait
 for a reply that comes at t_reset_wait, the threshold mode set and put back, and the unkey, disarm and fault reads.
-No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

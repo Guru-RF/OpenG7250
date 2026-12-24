@@ -1,6 +1,6 @@
 """T-A1-106 (0112, Annex P "Measurement build") and T-A1-104 without RF fixtures: the bias channels 2, 7, 8 read from
 hw.observe pa_dac.ch at index channel - 1; a release build only judges the arm. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

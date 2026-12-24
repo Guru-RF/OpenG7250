@@ -3,7 +3,7 @@ flash work (T-A1-94), GET_STATS (T-A1-95), the calibration set's absence (T-A1-9
 (T-A1-97), an address change (T-A1-98), what of the unexpected stop can be shown without a fault
 fixture (T-A3-62), and the gaps of ports 1027 and 1029 (T-B11-04).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

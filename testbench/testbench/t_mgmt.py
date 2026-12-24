@@ -1,4 +1,4 @@
-"""Tests of the management channel (A1) and level selection (A2). GPL-3.0-or-later, (c) 2026 ON8ST."""
+"""Tests of the management channel (A1) and level selection (A2). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import os

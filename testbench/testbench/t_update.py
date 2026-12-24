@@ -6,7 +6,7 @@ Every test reads the running slot, the version and the flash layout from IDENTIF
 25), so that it works whatever an earlier test installed, and ends with a RESTART so that no
 update state is left behind.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

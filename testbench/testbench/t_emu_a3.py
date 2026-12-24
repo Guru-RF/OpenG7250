@@ -18,7 +18,7 @@ bit 4 = 0) those results are lock evidence only ("no SEND: TX locked"); the regi
 T-B10-49's reason 9, T-B10-52's reason 14) are the judged part. Each no-SEND half gets its positive control with M4
 (CONTROL): the same sequence with the refused condition removed must key (fw review of 5091f73, aef2105).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

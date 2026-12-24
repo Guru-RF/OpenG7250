@@ -2,7 +2,7 @@
 B's first, the bench read the log and GET_STATS baselines with nothing sent from A, so on a slow emulator A's watchdog
 could end its session and B's first turn was a start, not a takeover. Now the log baseline before A's turn and A kept
 alive (KeptAlive) across GET_STATS. Fakes, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import time
 import unittest
 from unittest import mock

@@ -6,7 +6,7 @@ the bench only looks for the 32 bytes of a secret it knows. Where the radio does
 keep the secret as those 32 bytes in a row the search proves nothing, so the bench first asks that
 it finds the secret in force, and says so when it does not.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

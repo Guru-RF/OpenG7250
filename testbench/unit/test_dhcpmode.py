@@ -1,5 +1,5 @@
 """T-A1-100's judgments (0082) on synthetic dhcp.log and sock.log entries, and its registration. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_dhcpmode as d

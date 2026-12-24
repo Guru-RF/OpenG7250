@@ -2,7 +2,7 @@
 the radio: T-A3-08, T-A3-16, T-A3-48. Checked first on the reference model with TX unlocked. The inhibit comes from
 a limit (PA temperature above T3, the supply voltage; Table A3-2), so it needs sensor.set: a part until then.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

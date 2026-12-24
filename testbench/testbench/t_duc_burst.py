@@ -7,7 +7,7 @@ port 1027 against the first call's placing times), so the spacings are exact at 
 net.log (every injected packet taken, none dropped), GET_STATS gap_1029, the status packets sent in the window
 (net.log send times) and rf.log (keyed through it).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

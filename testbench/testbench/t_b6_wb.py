@@ -1,7 +1,7 @@
 """B6.10 wideband data and B6.11 microphone data, judged from the capability record and from what the radio sends out
 of its local ports 1027 (wideband only, Table B2-2) and 1026 (nothing in this version, Table B2-2).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

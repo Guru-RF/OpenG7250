@@ -3,7 +3,7 @@ endpoint's params.g7250ctl (a command template, below) and judges its traffic fr
 management datagrams whole (net.log `data` for port 7251), and the dropped replies from the model's net.drop. What
 ctl must provide is in the docstring of t_a1_93.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

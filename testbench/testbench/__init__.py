@@ -1,1 +1,1 @@
-"""G7250 test bench (black box, spec only). GPL-3.0-or-later, (c) 2026 ON8ST."""
+"""G7250 test bench (black box, spec only). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""

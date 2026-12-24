@@ -1,6 +1,6 @@
 """T-B11-05, -17 and -18 on the emu-ddc0 build (spec ad7bb34, 0134): where DDC0 is offered (record streams bit 0)
 they run their way; on an emulator that does not offer it the skip names the emu-ddc0 build, before any fixture; on
-the radio blocked on P-RX-2 as before. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+the radio blocked on P-RX-2 as before. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

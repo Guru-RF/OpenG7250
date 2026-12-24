@@ -1,7 +1,7 @@
 """openg7250, 15 Dec (ek32 on 5a33f2a7-emu-keys): T-B10-50 timed from net.log's arrival, T-B10-52's set written
 before the case's session, T-B6-17 judging only its row's claims (spec: the relays are a bench addition), the DDC0
 halves of T-B5-13, -17 and -24 parts on a build without DDC0, T-B5-16's timeout. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import inspect
 import json
 import unittest

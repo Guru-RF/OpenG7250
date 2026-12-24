@@ -1,6 +1,6 @@
 """'At most once per 100 ms' judged on the radio's send clock (net.log) on the emulator, not on the host's receive
 times (cdded4f count: T-A1-23 failed on host gaps 86 and 89 ms for answers sent 109 and 104 ms apart). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

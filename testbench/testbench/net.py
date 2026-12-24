@@ -9,7 +9,7 @@ addresses itself. An emulator (or any runner that relays datagrams) can instead 
   binds for host i; the radio sees `hosts[i].ip` with the same port;
 - `broadcast.send_to`: {"limited"|"directed": {radio port: "addr:port"}}.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

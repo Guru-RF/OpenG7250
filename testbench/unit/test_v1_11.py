@@ -1,7 +1,7 @@
 """Format v1.11 (emu/bench 60a7aa3): the clears of power.cut, flash.fault and cpu.fault, used only where the
 endpoint's fixture_options lists them, at a test's end and before its put-back; an error answer without
 carried_out where fixture_error_fields names it is an error, not retried. Fake fixtures and a fake control socket.
-No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

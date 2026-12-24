@@ -1,5 +1,5 @@
 """Management channel client (spec A1.4, A1.10; payloads provisional as in
-product/refmodel/docs/mgmt-payloads.md). GPL-3.0-or-later, (c) 2026 ON8ST."""
+product/refmodel/docs/mgmt-payloads.md). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import hashlib

@@ -2,7 +2,7 @@
 simulated set, and the emulator's store is cleared at each test's end, so on an emu-keys image they stayed 'TX
 locked'. Their gates go through t_emu_a3.tx_path (t_atu.setup through route_or_block), before any session starts
 (SET_CALIBRATION gets 57 while one runs). Fakes and source order, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import inspect
 import unittest
 from unittest import mock

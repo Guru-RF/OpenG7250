@@ -1,6 +1,6 @@
 """T-A1-109 (0125): RF_PATH_TEST judged on a fake measurement build that keeps 0125's rules, and on a release build
 (16). A fake whose test state outlives its 2 s, or that keeps it over a session start, fails. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

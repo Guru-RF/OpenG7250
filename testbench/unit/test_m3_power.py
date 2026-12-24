@@ -1,5 +1,5 @@
 """T-A3-32, -33, -36, -39, -40, -41 (A3.4c): the DUC packet the bench streams, the envelopes, and the judging
-against pa.observe values from a fake. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+against pa.observe values from a fake. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

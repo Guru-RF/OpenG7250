@@ -6,7 +6,7 @@ product/spec/spec/part-c-tci-profile.md (C9). Output: testbench/catalogue/catalo
 and catalogue.md. Classification = rules below + the explicit OVERRIDES table; every test the
 bench adds itself is in BENCH_TESTS. Run from anywhere: python3 testbench/catalogue/build.py
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

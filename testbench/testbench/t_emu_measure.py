@@ -6,7 +6,7 @@ owner's port; bus.load from the session start, read every 100 ms of radio time u
 DDC0 sequence gaps and status byte 30 bit 0 counted from the packets; GET_STATS before and right after the end; a
 reset after it (IDENTIFY's uptime) and the log since the start. Reported as information lines (no pass or fail).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

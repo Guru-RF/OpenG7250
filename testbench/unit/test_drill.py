@@ -1,6 +1,6 @@
 """drill.Drill and drill.main without a network: the first failed check stops the drill, the ends by design, the
 key gate (no keyed step without --allow-key and --dummy-load), the clean-up after every outcome, the preflight.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import argparse
 import json
 import tempfile

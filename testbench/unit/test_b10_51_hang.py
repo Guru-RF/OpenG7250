@@ -1,7 +1,7 @@
 """T-B10-51's break-in half (openg7250, 21 Dec, emu-keys): TX_STATE and the T/R lines read right after the play's
 train, before the logs, with the unkey reason in the detail; the first element a full dot from RF enabled (spec,
 21 Dec: B10.5a item 4 delays it whole). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import contextlib
 import unittest
 from unittest import mock

@@ -1,7 +1,7 @@
 """0133 (accepted 9 Dec, spec a40d53c): A1.10 tracks the per-source limit for at least 16 sources; the sources it
 does not track share one window of 20 replies per second. T-A1-26's added case: 16 sources at 5 per second each (80
 in all, under the total cap of 100) every request answered, mg_rate_drop not rising. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

@@ -1,4 +1,4 @@
-"""The judging parts of t_details and the uptime rule of T-B5-22 (0073, 0074). No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+"""The judging parts of t_details and the uptime rule of T-B5-22 (0073, 0074). No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_details, t_flash

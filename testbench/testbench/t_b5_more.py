@@ -2,7 +2,7 @@
 Dec): the watchdog and the session start, the link speed, session restarts and set-up carry-over, and the rest of
 B11. On the reference model first; a part the model cannot judge is named, and such a test is whole.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

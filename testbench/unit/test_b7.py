@@ -1,5 +1,5 @@
 """T-B7-01, -02, -06: the ignored rows (no honoured byte among them), the field setter, the snapshot's time strip and
-diff. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+diff. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_b7

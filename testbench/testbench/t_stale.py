@@ -12,7 +12,7 @@ flash.fill {address, len, data?}: these bytes of flash become `data` (hex) repea
 flash.log entry. The cases that empty the store put both sectors back as they were at the start of
 the test (flash.dump, flash.fill), so the boot record and the configuration are kept.
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

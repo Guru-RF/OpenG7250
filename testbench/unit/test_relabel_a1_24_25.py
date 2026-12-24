@@ -1,5 +1,5 @@
 """Spec 7c8cb34's relabels (the coordinator, 6 Dec): T-A1-25's 57 and T-A1-24's trial half run on a locked radio; the
-armed halves are parts there. Fakes, no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+armed halves are parts there. Fakes, no network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from contextlib import contextmanager
 from unittest import mock

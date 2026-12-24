@@ -1,7 +1,7 @@
 """T-A1-101: a stored static C-1 configuration is in force after a power cycle, a RESTART and a processor watchdog
 reset; stored DHCP mode starts with a DHCP exchange (A1.6 C-1, "configuration ... survive a restart"; A1.11;
 0008, 0035; spec/draft cab14fe). Emulator: power.cycle, reset.wdt, net.endpoint, radio.former (v1.10), dhcp.server
-(dhcp.log). GPL-3.0-or-later, (c) 2026 ON8ST."""
+(dhcp.log). MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
 import time

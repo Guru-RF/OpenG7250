@@ -2,7 +2,7 @@
 P2 sessions, on a fake clock: the record does not restart what it observes, an address change is judged
 as an end with a new session that carries nothing over, and a session that wrongly ends and is
 restarted by the bench's RUN=1 fails a "does not end" check. No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 
 from testbench import t_dhcpmode as d

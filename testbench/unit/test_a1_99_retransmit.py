@@ -1,7 +1,7 @@
 """T-A1-99 sends each yes-command as a host does (A1.4: the same bytes, every 500 ms, up to 5 times), so that a DHCP
 borrow of the management socket (A1.2, A1.11 "Bound on a borrow", 0041) that loses one send cannot fail the check
 (fw and emu, 7 Dec: 3 of 68 requests sent once were dropped while socket 7 was on port 68). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

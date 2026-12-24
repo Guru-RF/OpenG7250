@@ -9,7 +9,7 @@
 //! released; the mark is the memory window, not the space. Strict spacing: at the 3 T point an
 //! element starts only if a paddle is held then.
 //!
-//! GPL-3.0-or-later, (c) 2026 ON8ST.
+//! MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 pub const CAP_US: u64 = 1_000_000; // a paddle bit held continuously for more than 1 s unkeys
 

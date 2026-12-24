@@ -1,5 +1,5 @@
 """T-A3-08 and T-A3-16 (A3.1a) against a fake owner session that keys only on a PTT 0->1 edge under every condition:
-each passes on it and fails on a broken one. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+each passes on it and fails on a broken one. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 from unittest import mock

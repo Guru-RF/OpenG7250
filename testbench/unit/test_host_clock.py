@@ -1,7 +1,7 @@
 """The host-clock audit (2 Dec): Host.recv, Host.recv_alive, p2.Elapsed, p2.radio_pause and Mgmt.listen hold their
 windows in host time and, where a test sets a radio clock, in radio time too; on a clock that keeps host time the
 window is unchanged. Fake clocks and sockets, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 

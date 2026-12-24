@@ -1,7 +1,7 @@
 """Integration with g7250ctl capture (ctl 8cd8438): a synthetic scope capture of T-A3-27, turned by ctl's command into
 the radio harness's readings file (unit/testdata/capture-t-a3-27), read back through readings.py and t_m3_rfpath's
 radio-target Path, judged as T-A3-27 judges it. No network, no g7250ctl run here (ctl ran it; see the README).
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from pathlib import Path as FsPath
 

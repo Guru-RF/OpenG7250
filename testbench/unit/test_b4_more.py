@@ -1,5 +1,5 @@
 """T-B4-05, -08, -14, -15: the record and CAP_REQUEST helpers (an answer, an unasked record, parts merged, the busiest
-window) and the spacing period. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+window) and the spacing period. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 

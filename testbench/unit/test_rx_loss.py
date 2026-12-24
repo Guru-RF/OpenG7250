@@ -1,5 +1,5 @@
 """T-B11-18 (0130): rx_lost and rx_late. The skips in DDC0 sequence numbers, and a forced loss judged against
-B11.7's counts from GET_STATS before and after. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+B11.7's counts from GET_STATS before and after. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import struct
 import unittest
 from unittest import mock

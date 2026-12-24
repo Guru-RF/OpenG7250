@@ -1,7 +1,7 @@
 """Every catalogue row the emulator runner now takes through also (emu c2bd6488: a host or needs-radio row whose also
 names the emulator, when the endpoint offers all its needs) declares every fixture its body requires (ctx.need,
 directly or in the bench functions it calls), so none runs half-judged there (openg7250, 8 Dec). No network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import ast
 import inspect
 import json

@@ -8,7 +8,7 @@ entry, so that a runner maps it; the spec's example ports (50000, 6000) stand fo
 port. The tests run with TX locked: the old owner is not armed, which A2.4 step 1 covers in
 full (drop reason 4 TAKEOVER, a new token, the three copies and the repeated notice).
 
-GPL-3.0-or-later, (c) 2026 ON8ST.
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 """
 from __future__ import annotations
 

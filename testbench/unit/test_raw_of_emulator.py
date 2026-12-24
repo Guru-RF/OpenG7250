@@ -3,7 +3,7 @@ t_proposed.raw_of, which read model.sensor_conv only (a KeyError on the emulator
 falls back on the emulator to tb's simulated set (sim_raw), as core.sensor_raw_args does; T-A1-103's PA current, with
 no law in that set, goes as a raw word (inject); a PA current of 0 is raw 0 (the NORMAL sensors every fault test sets
 at its end). Fakes, no network.
-GPL-3.0-or-later, (c) 2026 ON8ST."""
+MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
 from unittest import mock
 
