@@ -441,7 +441,9 @@ or `power.cut` starts a new emulator):
     samples_b10, samples_b13 (EXTI CPU pending register 1 lines 10 and 13 set), entries56_b10, entries56_b13 (set at
     the entry), returns, returns56, returns56_b10, returns56_b13 (exception returns in the bucket, those of exception
     56, and of those the ones with line 10 or 13 pending as the handler left; null without the core's interrupt-end
-    hook), return_args (the hook's arguments seen in the bucket, up to 8: which exception numbers returned), core_mips (the core's
+    hook), return_args (the hook's arguments seen in the bucket, up to 8; this Renode passes none, 18446744073709551615),
+    return_ipsr (the IPSR read at the hook, up to 8: the returning handler's exception number; it decides "exception
+    56" whenever the argument is not an exception number), core_mips (the core's
     instruction rate as the clock model set it, PerformanceInMips: instructions per emulated us at most), words}`;
   - at a watchdog expiry (chained before the snapshot's `BeforeWatchdogReset` hook, which still runs; also before or
     after the window: what the rings hold) or on the agent command `irqprobe dump`: `{kind: "dump", why, t_us, window:

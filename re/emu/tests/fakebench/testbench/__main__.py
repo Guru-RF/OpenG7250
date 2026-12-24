@@ -140,6 +140,19 @@ def fault_point(tid, where):
         raise RuntimeError("raised on purpose at %s, %s (G7250_FAKEBENCH_RAISE)" % (tid, where))
 
 
+def wait_after(tid, ctl):
+    """Radio time after a row's checks, for a self-check that watches the emulator past the row (irq_probe_check:
+    G7250_FAKEBENCH_WAIT_AFTER=T-EMU-82:500000): time.wait in 10 ms steps: with the probe's hooks the
+    emulator runs near 0.004 of wall time, and a 100 ms wait took 26-38 s against its 11.5 s limit (2026-12-24). Unset (every counted use): nothing. Not a check."""
+    for item in os.environ.get("G7250_FAKEBENCH_WAIT_AFTER", "").split(","):
+        name, _, us = item.partition(":")
+        if name == tid and us.isdigit():
+            left = int(us)
+            while left > 0:
+                ctl.op("time.wait", us=min(left, 10000))
+                left -= 10000
+
+
 # the in-process reset study's groups of models without timers or bus hooks (model.poweron, one check per group)
 POWERON_GROUPS = {"T-EMU-55": ["sysbus.clocks", "sysbus.dbgmcu", "sysbus.dwt"],
                   "T-EMU-56": ["sysbus.bdma", "sysbus.dma1", "sysbus.dma2", "sysbus.mdma"],
@@ -1800,6 +1813,7 @@ def run_test(tid, ep):
                          and (rt["q0"] != M - rt["i"][0][0] or steps(rt["i"][0]) != [1] * 7), "%s %s" % (o, rt)))
         bad = [ctl.op("rx.signal", kind="ramp"), ctl.op("rx.signal", kind="counter", phase=0), ctl.op("rx.signal")]
         out.append(check("refused: kind ramp, an extra argument, no kind", all(b.get("ok") is False for b in bad), str(bad)))
+        wait_after(tid, ctl)
         return out
     if tid == "T-EMU-85":
         # the emulator identity (decision 0129) and rf_off.fail (T-A3-80, the RF off word; 2026-12-10): net_test's Fk reads
