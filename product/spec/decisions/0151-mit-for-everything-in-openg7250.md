@@ -10,7 +10,8 @@
 - Question for ON8ST: under which licence is the content of the OpenG7250 repository published?
 
 Applied (2026-12-24, at acceptance): `LICENSES.md` at the root rewritten for one licence, with the
-MIT text in `LICENSE` at the root; `product/spec/LICENSE.md` states MIT; the licence line of each
+MIT text in `LICENSE` at the root (notice "Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and
+ON8ST", corrected the same day on ON8ST's word); `product/spec/LICENSE.md` states MIT; the licence line of each
 spec document header, `design-note.md`, `register-map.yaml` (and `tools/regmap.py`, which writes
 it) and the AetherSDR RFC draft; the spec README's "Licence" section; a dated note in 0008, 0018,
 0019, 0024, 0026, 0027 and 0033; `product-handover.md`'s 0018 row; the two licence analyses
@@ -44,8 +45,11 @@ None from this session: a choice for the repository owner, made by ON8ST on 2026
 ## Decision
 
 - Everything in OpenG7250 is licensed under the **MIT licence**, one text, `LICENSE` at the root.
-- Copyright: © 2026 ON8ST for what ON8ST holds, as before (0018: ON8ST asked that all copyright is held by ON8ST);
-  a part with another holder in `LICENSES.md` keeps that holder in its notice.
+- Copyright: the repository's notice in `LICENSE` is "Copyright (c) 2026 Joeri Van Dooren
+  (Guru-RF) and ON8ST" (ON8ST, 2026-12-24). The holder of each part is in `LICENSES.md`, and a
+  part's own notice names it: ON8ST for what ON8ST holds, as before (0018: ON8ST asked that all
+  copyright is held by ON8ST); `re/analysis/` Joeri Van Dooren (Guru-RF), who agrees to MIT
+  (ON8ST, 2026-12-24).
 - Third-party code and quoted material keep their own licence and stay listed: the vendored
   `embassy-stm32` 0.6.0 (`MIT OR Apache-2.0`, with its `LICENSE-MIT` and `LICENSE-APACHE`), the
   crates of the firmware's and g7250ctl's `DEPENDENCIES.md`, and the quoted protocol, TCI,

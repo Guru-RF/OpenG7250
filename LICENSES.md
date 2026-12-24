@@ -4,9 +4,12 @@ Everything in this repository is licensed under the **MIT licence**; the text is
 [LICENSE](LICENSE). Decided by ON8ST on 2026-12-24 (PLAN 41; decision 0151 in
 `product/spec/decisions/`, which supersedes 0018 for this repository).
 
+The repository's notice, in `LICENSE`, is "Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and
+ON8ST". The holder of each part is in the table below; a part's own notice names its holder.
+
 | Component | Licence | Holder | Notice |
 |---|---|---|---|
-| `re/analysis/` | MIT | Joeri Van Dooren | `LICENSE` |
+| `re/analysis/` | MIT | Joeri Van Dooren (Guru-RF) | `LICENSE` |
 | `re/emu/` | MIT | ON8ST | `re/emu/LICENSE` |
 | `his/` | MIT | ON8ST | `LICENSE` |
 | `product/spec/` | MIT | ON8ST | `product/spec/LICENSE.md` |
