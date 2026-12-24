@@ -80,3 +80,31 @@ statement names the right holder.
 FINDINGS F1 and F2. Neither is a clean-room leak. Both are about what the licence statements
 cover and who they name. The cleared spec head stays 31837d48 until the fix. re/analysis/LICENSE
 waits on F1 and F2.
+
+## Extension: spec/draft 0e205c3c..1fcfdb06 (2026-12-24)
+- **Range checks:** 0e205c3c is an ancestor of 1fcfdb06. One commit, no merges in
+  31837d48..1fcfdb06. origin/spec/draft is 1fcfdb06. Author and committer are on8st.
+- **The change:** 3 files changed, 24 lines in and 7 out (LICENSES.md, 0151, the CHANGELOG).
+  Saved for the record: .work/clean-room/r284/diff-ext.txt and msgs-ext.txt.
+- **F1 closed.**
+  - LICENSES.md's opening now excepts the third-party material listed.
+  - The list now starts with re/analysis/firmware/: Xiegu's own files, under Xiegu's terms,
+    with no right granted (0024 R7), excluded only and kept where they are.
+  - 0151's Decision says the same.
+- **F2 closed.**
+  - re/analysis now has two rows, both MIT: Joeri Van Dooren (Guru-RF) for the RE material
+    moved in on 2026-11-19, except re/analysis/firmware/, and ON8ST for the documents written
+    since.
+  - 0151 records both holders, as ON8ST said.
+- **Clean room:** no HIS fact, requirement or test changes. The token scan finds nothing. The
+  message names the stock firmware only as excluded material.
+- **N3 (the owner's choice, for the record).** 0024 R7 says this project never redistributes
+  a vendor image, "no release, repository, ...". Keeping Xiegu's files in re/analysis/firmware/
+  is ON8ST's choice. They stay excluded from the licence. If the repository is ever published,
+  R7 applies to that folder.
+- **N4.** The root LICENSE keeps the bare MIT text with the two-holder notice. Its scope is
+  what LICENSES.md says. re/analysis/LICENSE (added beside this review, in its own commit)
+  carries the scope line for re/analysis.
+
+## Verdict (extension)
+CLEARED, no findings. F1 and F2 are closed. The cleared spec head is now 1fcfdb06.
