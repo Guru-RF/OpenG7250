@@ -25,11 +25,22 @@ def check(name, ok, detail=""):
 
 
 def sym(name):
-    out = subprocess.run(["arm-none-eabi-nm", ELF], capture_output=True, text=True).stdout
-    for l in out.splitlines():
-        p = l.split()
-        if len(p) == 3 and p[2] == name:
-            return int(p[0], 16)
+    """The symbol's value from the ELF's own symbol table (32-bit little-endian; no binutils needed: m5's lane user
+    has the compiler but no arm-none-eabi-nm on its path)."""
+    import struct
+    b = open(ELF, "rb").read()
+    shoff, = struct.unpack_from("<I", b, 0x20)
+    shentsize, shnum = struct.unpack_from("<HH", b, 0x2E)
+    sh = [struct.unpack_from("<IIIIIIIIII", b, shoff + i * shentsize) for i in range(shnum)]
+    for s in sh:
+        if s[1] != 2:                     # SHT_SYMTAB
+            continue
+        strtab = sh[s[6]]                 # sh_link: its string table
+        for k in range(s[5] // 16):
+            st_name, st_value = struct.unpack_from("<II", b, s[4] + k * 16)
+            end = b.index(b"\0", strtab[4] + st_name)
+            if b[strtab[4] + st_name:end].decode("latin-1") == name:
+                return st_value
     return None
 
 
