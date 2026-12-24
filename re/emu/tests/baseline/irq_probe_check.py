@@ -50,8 +50,9 @@ def sym(name):
     return None
 
 
-if not os.path.exists(ELF):
-    subprocess.run(["make", "-s", "-C", "firmware-tests/bench", "../../.private/bench/net_test.elf"], cwd=E, capture_output=True)
+# always through make: a kept tree's net_test.elf can predate its source (m5's tree 2: an ELF from 29 Nov without the
+# counters), and make rebuilds it when net_test.c is newer
+subprocess.run(["make", "-s", "-C", "firmware-tests/bench", "../../.private/bench/net_test.elf"], cwd=E, capture_output=True)
 a_ext, a_fd = sym("ext_cnt"), sym("fd_cnt")
 if a_ext is not None:
     a_ext += 4 * 10          # ext_cnt[10]: the EXTI10 (DRDY) edges net_test's EXTI15_10 handler counted
