@@ -928,6 +928,35 @@ mod tests {
     }
 
     #[test]
+    fn keyed_status_holds_0139_while_no_check_is_more_than_a_period_late_t_b9_01() {
+        // T-B9-01 (0139): keyed, no gap over 2 ms and every 100 gaps within 99 to 101 ms. Both
+        // hold while no status check comes more than a period (1 ms) after a due time: here a
+        // stretch of a pass with no check, 0.8 ms, once in ten periods, and checks otherwise every
+        // 100 us. The net task checks the status at every check of 1027 (net.rs read_1027), so
+        // its stretches without a check stay that short. A packet later than a period cannot
+        // keep the 100-gap sum within 101 ms in every window, whatever the schedule does after it
+        // (the window ending at the late packet spans 99 periods and the late gap).
+        let mut c = StatusClock::default();
+        c.start(0);
+        let mut sent = std::vec::Vec::new();
+        let mut t = 0u64;
+        while t < 2_000_000 {
+            let in_hole = (t % 10_000) < 800 && t >= 10_000;
+            if !in_hole && c.due_us(t, true, [0, 0]) {
+                sent.push(t);
+            }
+            t += 100;
+        }
+        let gaps: std::vec::Vec<u64> = sent.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(gaps.iter().max().copied(), Some(1_800), "the longest gap: a period and the stretch");
+        assert!(gaps.iter().all(|&g| g >= STATUS_MIN_GAP_US), "never closer than the minimum gap");
+        for w in gaps.windows(100) {
+            let sum: u64 = w.iter().sum();
+            assert!((99_000..=101_000).contains(&sum), "a 100-gap sum of {sum} us");
+        }
+    }
+
+    #[test]
     fn unkeyed_status_packets_hold_50_ms_when_the_net_task_wakes_at_next_due_us_t_b9_01() {
         // emu ek23 on b95e09d2: unkeyed, a gap of 51.013 ms against T-B9-01's 51.002 ms. The net
         // task woke only at its 2 ms tick (the ms of the pass plus 2), so a packet waited up to

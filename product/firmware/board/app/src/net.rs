@@ -509,8 +509,12 @@ fn duc_whole(rx: &mut [u8], want: usize, mut d: g7250_ch394::Datagram) -> g7250_
 /// The High Priority socket emptied (two datagrams at most, what its 4 KiB holds).
 fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
     let mut any = false;
-    // Unkeyed, the status packet at every check once due (B9.4; P2::status_check).
+    // Unkeyed, the status packet at every check once due (B9.4; P2::status_check). Keyed too
+    // (T-B9-01, 0139: no keyed gap over 2 ms; emu's dedd9601 count: 2.276 ms): every check of
+    // 1027 is a status check, so the tick's parts and a DDC0 slot, each followed by a check, no
+    // longer run back to back without one.
     p2.status_check(chip);
+    p2.status_keyed(chip);
     // Every call is a check of 1027, whether or not a datagram waits (0054; GET_STATS hp_gap_max_us).
     // The stretch counts against the bound in force: 10 ms beside a DUC stream (0143), else 2 ms.
     let now = crate::now();

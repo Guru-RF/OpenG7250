@@ -1327,7 +1327,7 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     // e69e873d: 71 to 77 ms gaps in an 82 ms catch-up pass).
     assert_eq!(fn_body(&p2, "pubfnstatus_check(&mutself,chip:&mutChip){"), "{if!self.transmitting()&&self.status_due_us().is_some(){self.status_pass(chip);}}");
     let net = board_code("app/src/net.rs");
-    assert!(fn_body(&net, "fnread_1027(").starts_with("{letmutany=false;p2.status_check(chip);"), "at the start of every check");
+    assert!(fn_body(&net, "fnread_1027(").starts_with("{letmutany=false;p2.status_check(chip);p2.status_keyed(chip);"), "at the start of every check, unkeyed and keyed (T-B9-01: no keyed check more than a period late)");
     assert_eq!(net.matches("p2.status_check(").count(), 1);
     assert_eq!(p2.matches("self.status_pass(chip);").count(), 3, "status_pass from status_check, the tick and status_keyed only");
     let pass = fn_body(&p2, "fnstatus_pass(&mutself,chip:&mutChip){");
