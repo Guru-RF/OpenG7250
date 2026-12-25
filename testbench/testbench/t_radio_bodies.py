@@ -1047,16 +1047,28 @@ def span_reached(packets: list[bytes], n: int, by_span: bool) -> bool:
     return (seq_span(packets) if by_span else len(packets)) >= n
 
 
-def judge_span(packets: list[bytes], n: int) -> tuple[str, str]:
+def lag_sign(tail_ddc0: int, status: int | None) -> bool:
+    """A sign the radio kept streaming after a short span (gate 331 F1): a DDC0 packet received in the tail and
+    STREAM_STATUS DDC0 still 0x80 (running, reason 0) after it. Only then is a short span a bench lag."""
+    return tail_ddc0 > 0 and status == DDC0_RUNNING
+
+
+def judge_span(packets: list[bytes], n: int, sign: bool = False) -> tuple[str, str]:
     """T-B6-09 "without loss" on n consecutive sequence numbers from the first packet judged (openg7250's go, 25 Dec):
-    ("fail", ...) on a sequence gap among them, ("lag", ...) short of n with no gap (the packets not delivered by the
-    tail's end, no verdict on the image), else ("ok", ...)."""
+    ("fail", ...) on no packet at all, or a sequence gap among them; short of n with no gap ("lag", ...) only with a
+    sign the radio kept streaming (lag_sign: the packets still on the way, no verdict on the image), else a fail (a
+    stall and a bench lag told apart, gate 331 F1); else ("ok", ...)."""
     first = packets[:n]
+    if not first:
+        return "fail", f"no DDC0 packet in the window and the tail ({n} due)"
     gaps = seq_gaps(first)
     if gaps:
         return "fail", f"{len(first)} packets of {n}, gaps {gaps[:3]}"
     if len(first) < n:
-        return "lag", f"{len(first)} of {n} consecutive packets by the tail's end, no gap"
+        if sign:
+            return "lag", f"{len(first)} of {n} consecutive packets by the tail's end, no gap; still streaming"
+        return "fail", (f"{len(first)} of {n} consecutive packets by the tail's end, no gap, and no sign the radio "
+                        "kept streaming (no DDC0 packet in the tail with STREAM_STATUS DDC0 0x80 after it)")
     return "ok", f"{n} consecutive packets from {seq_of(first[0])}, no gap"
 
 
@@ -1354,11 +1366,14 @@ def t_b6_09(ctx: Ctx):
                     # GET_STATS brackets it too (openg7250's go, 25 Dec: DDC0 delivery lagging its clock under load)
                     n_want = round(rate * 1000 / 238 * secs)
                     so_far = [d for p_, d, _ in a0 + list(pk) if p_ == PORT_DDC0]
-                    pk = list(pk) + tail_until(h, so_far, n_want, rate > LOSS_FREE_MAX,
-                                               lambda: h.keepalive(**getattr(h, "hp_kw", {})))
+                    tail = tail_until(h, so_far, n_want, rate > LOSS_FREE_MAX,
+                                      lambda: h.keepalive(**getattr(h, "hp_kw", {})))
+                    pk = list(pk) + tail
                     q1 = list(h.recv_ready())
                     s1 = stats_of(ctx)
                     a1 = list(h.recv_ready())
+                    # after the judged set (a register read may take packets): a short span a lag only while streaming
+                    sign = lag_sign(sum(1 for x in tail if x[0] == PORT_DDC0), ddc0_status(h))
                     n_ddc = lambda xs: sum(1 for x in xs if x[0] == PORT_DDC0)
                     brackets = [(0, n_ddc(a0)), (n_ddc(a0) + n_ddc(pk) + n_ddc(q1),
                                                  n_ddc(a0) + n_ddc(pk) + n_ddc(q1) + n_ddc(a1))]
@@ -1371,7 +1386,7 @@ def t_b6_09(ctx: Ctx):
                       f"{win_n} DDC0 packets in it; {len(got)} with the brackets and the tail", True,
                       f"span {seq_span(got)} sequence numbers")
             if rate <= LOSS_FREE_MAX:  # 0149 (a1): 48 and 96 ksps without loss
-                verdict, detail = judge_span(got, n_want)
+                verdict, detail = judge_span(got, n_want, sign)
                 name = f"{rate} ksps, {where}: {secs:g} s without loss ({n_want} consecutive DDC0 sequence numbers)"
                 if verdict == "lag":
                     ctx.part(f"{name}: {LAGGED} ({detail})")
@@ -1383,10 +1398,14 @@ def t_b6_09(ctx: Ctx):
             else:  # 0149 (a1): 192 (and 384) offered with every loss marked and counted
                 ddc = [(t, int.from_bytes(d[:4], "big")) for p_, d, t in pk if p_ == PORT_DDC0]
                 st = [(t, d[30]) for p_, d, t in pk if p_ == PORT_DDC and len(d) > 30]
-                if seq_span(got) < n_want:  # the marks still judged; the count against the span due not
-                    ctx.part(f"{rate} ksps, {where}: the {n_want} sequence numbers due: {LAGGED} (span "
-                             f"{seq_span(got)}, {len(got)} received)")
-                    ctx.no_pass = True
+                if seq_span(got) < n_want:  # the marks still judged; the count against the span due a part only
+                    due = f"{rate} ksps, {where}: the {n_want} sequence numbers due"  # while still streaming (F1)
+                    if got and sign:
+                        ctx.part(f"{due}: {LAGGED} (span {seq_span(got)}, {len(got)} received; still streaming)")
+                        ctx.no_pass = True
+                    else:
+                        ctx.check(due, False, f"span {seq_span(got)}, {len(got)} received, and no sign the radio kept "
+                                              "streaming (no DDC0 packet in the tail with STREAM_STATUS DDC0 0x80 after it)")
                 for name, ok, detail in marked_loss(ddc, st, s0, s1, n_want if seq_span(got) >= n_want else None,
                                                     share, brackets):
                     ctx.check(f"{rate} ksps, {where}: {name}", ok, detail)
@@ -1425,15 +1444,16 @@ def t_b6_09(ctx: Ctx):
                                 depth.append(int.from_bytes(d[35:37], "big"))
                     win_s, win_n = clock.now() - w0, len(got)
                     n_want = round(rate * 1000 / 238 * secs)
-                    for p_, d, _ in tail_until(h, got, n_want, False, lambda: h.keepalive(**dict(o.hp, ptt=True))):
-                        if p_ == PORT_DDC0:  # the tail while still keyed
-                            got.append(d)
+                    tail = [d for p_, d, _ in tail_until(h, got, n_want, False,
+                                                         lambda: h.keepalive(**dict(o.hp, ptt=True))) if p_ == PORT_DDC0]
+                    got += tail  # the tail while still keyed
+                    sign = lag_sign(len(tail), ddc0_status(h))  # after the judged set, still keyed
                     o.set(ptt=False)
                 keyed_lead(ctx, depth, rate)
                 ctx.check(f"information (not judged): {rate} ksps with TX IQ (keyed): the window, {win_s:.2f} s of radio "
                           f"time, {win_n} DDC0 packets in it; {len(got)} with the tail", True,
                           f"span {seq_span(got)} sequence numbers")
-                verdict, detail = judge_span(got, n_want)
+                verdict, detail = judge_span(got, n_want, sign)
                 name = (f"{rate} ksps with TX IQ (keyed): {secs:g} s without loss ({n_want} consecutive DDC0 sequence "
                         "numbers)")
                 if verdict == "lag":

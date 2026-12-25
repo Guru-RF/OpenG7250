@@ -143,9 +143,26 @@ class Span(unittest.TestCase):
         self.assertEqual(R.judge_span(pkts(*range(5, 10)), 5)[0], "ok")
         self.assertEqual(R.judge_span(pkts(*range(5, 12)), 5)[0], "ok")  # more than N: the first N judged
         self.assertEqual(R.judge_span(pkts(5, 6, 8, 9, 10), 5)[0], "fail")
-        v, detail = R.judge_span(pkts(5, 6, 7), 5)
+        v, detail = R.judge_span(pkts(5, 6, 7), 5, sign=True)
         self.assertEqual(v, "lag")
         self.assertIn("3 of 5", detail)
+
+    def test_short_without_a_sign_of_streaming_is_a_fail(self):  # gate 331 F1: a stall is not a bench lag
+        v, detail = R.judge_span(pkts(5, 6, 7), 5)
+        self.assertEqual(v, "fail")
+        self.assertIn("no sign the radio kept streaming", detail)
+
+    def test_no_packet_is_always_a_fail(self):
+        for sign in (False, True):
+            v, detail = R.judge_span([], 5, sign=sign)
+            self.assertEqual(v, "fail")
+            self.assertIn("no DDC0 packet", detail)
+
+    def test_the_sign(self):
+        self.assertTrue(R.lag_sign(3, 0x80))
+        self.assertFalse(R.lag_sign(0, 0x80))  # nothing in the tail: stopped
+        self.assertFalse(R.lag_sign(3, 0x90))  # not running, reason 16
+        self.assertFalse(R.lag_sign(3, None))
 
     def test_span_and_wrap(self):
         self.assertEqual(R.seq_span(pkts(0xFFFFFFFE, 0xFFFFFFFF, 0, 1)), 4)
@@ -178,6 +195,43 @@ class Span(unittest.TestCase):
             def recv(self, t, port=None):
                 raise AssertionError("no receive needed")
         self.assertEqual(R.tail_until(H(), pkts(1, 2, 3), 3, False, lambda: None), [])
+
+
+class Short192(unittest.TestCase):
+    """Gate 331 F1 at 192 ksps: a span short of N a part only with the sign the radio kept streaming, else a fail."""
+
+    def run_(self, tail_n, status):
+        c = core.Ctx({"kind": "model", "radio": {"ip": "x"}, "fixtures": []})
+        alive = lambda h, secs, port=None: [(PORT_DDC0, n.to_bytes(4, "big") + b"\0" * 4, 0.0) for n in range(1, 900)]
+        tail = [(PORT_DDC0, n.to_bytes(4, "big") + b"\0" * 4, 0.0) for n in range(900, 900 + tail_n)]
+        H = mock.MagicMock()
+        H.return_value.__enter__.return_value.recv_ready.return_value = []
+        with mock.patch.object(R, "Host", H), \
+                mock.patch.object(R, "offered_rates", lambda c_, h: [192]), \
+                mock.patch("testbench.p2.need_record", lambda c_, h: {0xCF: 0}), \
+                mock.patch.object(R, "ddc_session", lambda c_, h, rate: None), \
+                mock.patch.object(R, "armed_at", lambda *a: mock.MagicMock()), \
+                mock.patch.object(R, "disarm_before_stop", lambda *a: None), \
+                mock.patch("testbench.t_m3_caps.iq_feed", lambda c_, h, amp: R.nullcontext()), \
+                mock.patch.object(R, "alive", alive), \
+                mock.patch.object(R, "tail_until", lambda *a, **k: list(tail)), \
+                mock.patch.object(R, "ddc0_status", lambda h: status), \
+                mock.patch.object(R, "stats_of", lambda c_: {"rx_lost": 0, "rx_late": 0}), \
+                mock.patch.object(R, "loss_share", lambda c_: None):
+            R.t_b6_09(c)
+        return c
+
+    def test_short_still_streaming_a_part(self):
+        c = self.run_(5, 0x80)
+        self.assertTrue(any(R.LAGGED in p for p in c.parts), c.parts)
+        self.assertFalse(any(k["name"].endswith("sequence numbers due") and not k["ok"] for k in c.checks))
+
+    def test_short_stalled_a_fail(self):
+        for tail_n, status in ((0, 0x80), (5, 0x90)):
+            c = self.run_(tail_n, status)
+            bad = [k for k in c.checks if k["name"].endswith("sequence numbers due") and not k["ok"]]
+            self.assertTrue(bad, (tail_n, status))
+            self.assertFalse(any(R.LAGGED in p for p in c.parts))
 
 
 if __name__ == "__main__":
