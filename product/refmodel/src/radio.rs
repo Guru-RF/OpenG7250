@@ -1965,6 +1965,9 @@ impl Radio {
         if self.rf.unkey_at.is_some() {
             return; // RF still going: no relay moves (item 1)
         }
+        if self.rf.release_at.is_some() {
+            return; // SEND released in this write: a waiting key's relays come in a later one (spec 8686ac46)
+        }
         if p.key_at.is_none() {
             // the wait of item 3: the band relays to the TX state, settled while unkeyed. With --relays settle a
             // relay still moving (the return to receive) is not commanded again before it settles

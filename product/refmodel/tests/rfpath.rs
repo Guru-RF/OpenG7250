@@ -207,6 +207,10 @@ fn an_edge_while_rf_goes_waits_and_goes_straight_to_tx() {
     b.at(60 * MS);
     assert!(b.r.tx.keyed, "keyed within t_rf_off + t_settle");
     assert!(b.when("relay", 3, edge).is_none(), "no return to the receive state in between (item 3a)");
+    // spec 8686ac46: the waiting key's relays in a later write than SEND's release
+    let send0 = b.when("send", 0, edge).expect("SEND released");
+    let same: Vec<_> = b.events().into_iter().filter(|e| e.0 == send0 && e.1 != "send").collect();
+    assert!(same.is_empty(), "nothing else in SEND's release write: {:?}", same);
 }
 
 #[test]
