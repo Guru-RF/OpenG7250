@@ -454,8 +454,8 @@ def pause_marks(ctx, w: Watch, r: int | None, t_s0: float, t_s1: float, t_key: f
     """T-B10-55 at 192 ksps (0149 (a1); spec 3a50cb83): before the key and after the resume judged by the marks of
     T-B6-09 (its share included), the pause's own skip left out: every skip of the two parts (from the first GET_STATS
     to the last) with byte 30 bit 0 near it; every rise of rx_lost or rx_late matched by those skips, never by the pause's: rx_lost by
-    at least their packets and by no more than those plus one each (the packer's rounding up), rx_late risen with
-    them; and byte 30 bit 0 clear during the pause (no DDC0 there, no loss to mark)."""
+    at least their packets and by no more than those plus one each (the packer's rounding up), rx_late not judged
+    (spec 617728e1: only a late service raises it); and byte 30 bit 0 clear during the pause (no DDC0 there, no loss to mark)."""
     from .t_radio_bodies import judge_marks, loss_share, seq_skips
     pre = [(t, q) for k, (t, q) in enumerate(w.ddc0) if r is None or k < r]
     post = [(t, q) for k, (t, q) in enumerate(w.ddc0) if r is not None and k >= r]

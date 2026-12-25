@@ -1118,8 +1118,9 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
                 want: float | None = None, share: float | None = None,
                 counted: list[tuple[float, int]] | None = None) -> list[tuple[str, bool, str]]:
     """The marks of 0149 (a1) (T-B6-09; T-B10-55 to -57 by spec 3a50cb83): every skip with byte 30 bit 0 in a status
-    packet near it; with skips rx_lost risen by at least the packets skipped and rx_late risen; with none neither
-    counter risen; where `share` is given, the loss within it of the packets due (the emulator builds: 18 %; on the
+    packet near it; with skips rx_lost risen by at least the packets skipped (spec 617728e1: every loss in rx_lost,
+    rx_late only for a late service, a send-side loss rx_lost alone, so rx_late is information, not judged); with none
+    neither counter risen; where `share` is given, the loss within it of the packets due (the emulator builds: 18 %; on the
     radio a bound after HIS 90 F4-Q1, until then the marks alone). `counted`: the skips GET_STATS s0 to s1 can see
     (default all); the bit and the share are judged over every skip."""
     from .t_0142 import delta
@@ -1132,9 +1133,10 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
     out = [("every sequence skip with byte 30 bit 0 in a status packet near it (B11.7)", not bare,
             f"{len(skips)} skips ({lost} packets), {len(bare)} without the bit, first at {bare[:3]} s")]
     if counted:
-        out.append(("the skips counted: rx_lost by at least the packets skipped, rx_late risen (Table M-6)",
-                    dl is not None and dt is not None and dl >= c_lost and dt > 0,
-                    f"rx_lost +{dl}, rx_late +{dt}, {c_lost} packets skipped between the two GET_STATS"))
+        out.append(("the skips counted: rx_lost by at least the packets skipped (Table M-6; B11.7)",
+                    dl is not None and dl >= c_lost,
+                    f"rx_lost +{dl}, {c_lost} packets skipped between the two GET_STATS; rx_late +{dt} (a late "
+                    "service's share, not judged: spec 617728e1)"))
     else:
         out.append(("no counter rise without a skip (rx_lost and rx_late unchanged)", dl == 0 and dt == 0,
                     f"rx_lost +{dl}, rx_late +{dt}, no skip"))

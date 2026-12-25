@@ -135,11 +135,17 @@ class MarkedLoss0149(unittest.TestCase):
         r = self.run_(marks=(1.5,))
         self.assertFalse(r["every sequence skip with byte 30 bit 0 in a status packet near it"][0])
 
+    COUNTED = "the skips counted: rx_lost by at least the packets skipped"
+
     def test_a_counter_that_does_not_rise_fails(self):
-        self.assertFalse(self.run_(dl=2)["the skips counted: rx_lost by at least the packets skipped, rx_late risen"][0])
-        self.assertFalse(self.run_(dt=0)["the skips counted: rx_lost by at least the packets skipped, rx_late risen"][0])
-        self.assertFalse(self.run_(dl=None)["the skips counted: rx_lost by at least the packets skipped, rx_late risen"][0],
-                         "GET_STATS not read: not shown")
+        self.assertFalse(self.run_(dl=2)[self.COUNTED][0])
+        self.assertFalse(self.run_(dl=None)[self.COUNTED][0], "GET_STATS not read: not shown")
+
+    def test_rx_late_not_required(self):
+        """spec 617728e1: a send-side loss raises rx_lost alone; rx_late is shown, not judged."""
+        ok, detail = self.run_(dt=0)[self.COUNTED]
+        self.assertTrue(ok, detail)
+        self.assertIn("rx_late +0 (a late service's share, not judged", detail)
 
     def test_no_skip_no_counter_rise(self):
         r = self.run_(skips=(), marks=(), dl=0, dt=0)
