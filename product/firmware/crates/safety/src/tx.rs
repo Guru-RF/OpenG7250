@@ -446,6 +446,8 @@ impl TxCore {
 
     /// `TX_ARM_STATE` (Table B8-2): [3:0] state, [15:8] last reject, [23:16] last drop,
     /// [31:24] generation.
+    // Out of line: twelve callers each held a copy (the flash budget; with the T-B10-51 break-in fix).
+    #[inline(never)]
     pub fn arm_state_reg(&self) -> u32 {
         // Table B8-2 [3:0]: 2 inhibited, "armed, but a limit inhibit is active so TX requests do
         // not key; entered from 1 when an inhibit starts, back to 1 when it lifts, no new

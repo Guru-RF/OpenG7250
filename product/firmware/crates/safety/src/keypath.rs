@@ -730,6 +730,18 @@ impl KeyPath {
     /// relays if the core refuses it.
     fn key_through_relays(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         let keyed = self.try_key(s, now, tx, &KeyContext { rf_path_ready: true, ..*ctx }, rf);
+        // An iambic CWX press held through the relays' t_settle starts the key sequence of A3.9a
+        // item 4 here: from that start the press is the first element, sent whole whatever the
+        // paddles do next (B10.5a item 4, spec 6775dca2), as a press that arrives during the
+        // sequence is (on_high_priority). Before, only that later press was latched, so a dot held
+        // through the settle and released inside the sequence formed no element (emu's T-B10-51
+        // break-in case on 6185106c: DDC0 and DUC0 in different bands, a 30 ms dot, key-on 10.6 ms
+        // and no element).
+        // Both callers come here with the request held (poll_relays_inner's `still`, key_or_wait's
+        // edge), and a key wait of Cwx is this source's.
+        if !keyed && self.duc.iambic && self.key_wait == Some(Source::Cwx) {
+            self.first_press = Some((self.req.dot, self.req.dash));
+        }
         // A key under way on the board is not refused (fw's F2): the relays hear of it when it
         // is given up (Self::give_up_key).
         if !keyed
@@ -1968,6 +1980,89 @@ mod tests {
     /// 6): break-in, iambic, 20 wpm, a press released while the board's key sequence still runs.
     /// The key is kept, and once in force the keyer gives the press's element in full: one 60 ms
     /// dot, or one 180 ms dash, from the key; then the hang delay from its end and Released.
+    #[test]
+    fn a_dot_held_through_the_relays_settle_and_released_inside_the_key_sequence_is_sent_whole_t_b10_51_break_in() {
+        // tb's break-in case: byte 5 iambic and break-in, 20 wpm, DUC0 in another band than the
+        // receive state (the relays switch, t_settle 10 ms), a dot held 30 ms; the key sequence
+        // runs over several calls on the board, so the release falls inside it. One whole 60 ms
+        // dot on the board's timer model. A dot released inside the settle forms none.
+        let dot = |on: bool| Requests { duc0: Some(word(14_050_000)), ..cwx(on, false) };
+        for (release, mark) in [(30u64, 60u64), (5, 0)] {
+            let (mut tx, mut k, mut rf) = path();
+            k.set_relays(Some(relays()));
+            rf.timer = Some(crate::cw_timer::CwShared::new());
+            k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 500));
+            rf.pending = 30;
+            k.on_high_priority(dot(true), 0, &mut tx, &ctx(), &mut rf);
+            assert_eq!(k.relay_wait(), Some(Source::Cwx), "the relays switch first");
+            let mut on_ms = 0u64;
+            let (mut mark_end, mut unkeyed_at) = (None, None);
+            let mut released = false;
+            let mut t = 1u64;
+            while t < 900 {
+                if !released && t >= release {
+                    k.on_high_priority(dot(false), t, &mut tx, &ctx(), &mut rf);
+                    released = true;
+                }
+                k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+                // The keyed timeout well past the hang (the bench's keepalives keep it in a run).
+                k.tick(t, 5_000, 300_000, &mut tx, &mut rf);
+                if rf.timer.as_ref().is_some_and(|c| c.out()) {
+                    on_ms += 1;
+                } else if on_ms > 0 && mark_end.is_none() {
+                    mark_end = Some(t);
+                }
+                if released && unkeyed_at.is_none() && k.keyed().is_none() && !k.keyed_or_keying() && t > 50 {
+                    unkeyed_at = Some(t);
+                }
+                t += 1;
+            }
+            assert_eq!(on_ms, mark, "released at {release} ms");
+            if mark > 0 {
+                // Keyed, the relays held at TX, through the 500 ms hang delay from the mark's end
+                // (B10.5b), then unkeyed with reason Released.
+                let (end, off) = (mark_end.expect("the mark ended"), unkeyed_at.expect("unkeyed after the hang"));
+                assert!(off >= end + 499 && off <= end + 501, "the hang delay from the mark's end: {end} to {off}");
+                assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn with_the_board_s_keyer_timer_a_dot_keyed_at_once_and_released_after_10_ms_is_sent_whole_t_b10_51() {
+        // T-B10-51's break-in case as emu's rerun on 6185106c may run it: the key lands at once (no
+        // relay settle, no key wait), the dot is released 10 ms later; iambic, so the started
+        // element is sent whole (60 ms at 20 wpm), on the board's timer model.
+        for pending in [0u32, 1] {
+            let (mut tx, mut k, mut rf) = path();
+            rf.timer = Some(crate::cw_timer::CwShared::new());
+            k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+            rf.pending = pending;
+            k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+            let mut t = 0u64;
+            while k.keyed().is_none() && t < 50 {
+                t += 1;
+                k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+            }
+            let key_at = t;
+            assert_eq!(k.keyed(), Some(Source::Cwx), "keyed (pending {pending})");
+            let mut on_ms = 0u64;
+            let mut released = false;
+            while k.keyed().is_some() && t < key_at + 600 {
+                if !released && t >= key_at + 10 {
+                    k.on_high_priority(cwx(false, false), t, &mut tx, &ctx(), &mut rf);
+                    released = true;
+                }
+                k.tick(t, 500, 300_000, &mut tx, &mut rf);
+                if rf.timer.as_ref().is_some_and(|c| c.out()) {
+                    on_ms += 1;
+                }
+                t += 1;
+            }
+            assert_eq!(on_ms, 60, "one whole 60 ms dot (pending {pending}, keyed at {key_at})");
+        }
+    }
+
     #[test]
     fn with_the_board_s_keyer_timer_a_dot_released_inside_the_key_sequence_is_sent_whole_t_b10_51() {
         // T-B10-51 case (1) and break-in, as the board runs the keyer: CwShared on the timer
