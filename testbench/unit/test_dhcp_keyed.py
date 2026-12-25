@@ -1,6 +1,7 @@
 """T-A1-35 (A1.11a): the drop order judged from the owner's pushes, the cases, and the skip without the emulator's DHCP
 server (the reference model has none). No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import unittest
+from unittest import mock
 
 from testbench import core, t_dhcp_keyed as D
 from testbench.p2 import TX_ARM_STATE, TX_STATE
@@ -536,6 +537,65 @@ class BootOfTheEvent(unittest.TestCase):
         entries = [wr(6_000_000, "10.0.0.7", boot=3), wr(100, "10.0.0.5", boot=4), wr(200, "10.0.0.9", boot=4)]
         self.assertEqual(D.addr_write_after(entries, 5_653_264, "10.0.0.5", first_boot=True)["value"], "10.0.0.7")
         self.assertIsNone(D.addr_write_after(entries, 5_653_264, "10.0.0.5"), "the last boot's writes lie before it")
+
+
+class NoResetAfter(unittest.TestCase):
+    """Gate 290 F1: judged in the boot current at the event, the other checks pass after an unexpected reset too
+    (a keyed-stall false trip, fixed in fw 68872e55, would pass T-A1-35); so a boot event in hw.trace after the one
+    current at start fails AddrTiming.judge and StoreTiming.judge on its own."""
+    EVENTS = BootOfTheEvent.EVENTS  # one boot at start, the image's reset at 10.68 s, a second boot
+
+    def test_a_boot_after_the_start_fails(self):
+        ok, detail = D.no_reset_after(self.EVENTS, 1)
+        self.assertFalse(ok)
+        self.assertIn("2 boot events, 1 at the start; 1 after it", detail)
+
+    def test_none_after_passes_and_unknown_is_none(self):
+        self.assertTrue(D.no_reset_after(self.EVENTS, 2)[0])
+        self.assertTrue(D.no_reset_after(self.EVENTS[:4], 1)[0])
+        self.assertTrue(D.no_reset_after([], 0)[0], "no trace boot at all and none at start")
+        self.assertIsNone(D.no_reset_after(self.EVENTS, None)[0])
+
+    def ctx(self, fixtures):
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": list(fixtures)})
+        c.trace_file = "trace.jsonl"
+        c.fixture = lambda op, **a: {"t_us": 5_653_264} if op == "hw.observe" else {}
+        return c
+
+    def checks(self, c):
+        return {k["name"]: k["ok"] for k in c.checks}
+
+    def test_addr_timing_judges_the_reset(self):
+        for boots, want in ((1, False), (2, True)):
+            c = self.ctx(D.ADDR_FIXTURES)
+            t = D.AddrTiming(c, "[a]")
+            with mock.patch.object(D, "boot_count", lambda c_: boots):
+                t.start()
+            with mock.patch("testbench.trace.load", lambda p: self.EVENTS), \
+                    mock.patch.object(D, "wait_addr_write", lambda *a, **k: []), \
+                    mock.patch("testbench.t_reset_rf.guard_time_build", lambda c_: False):
+                t.judge("10.0.0.5")
+            self.assertEqual(self.checks(c)[f"[a]: {D.RESET_CHECK}"], want, boots)
+
+    def test_store_timing_judges_the_reset(self):
+        for boots, want in ((1, False), (2, True)):
+            c = self.ctx(D.STORE_FIXTURES)
+            t = D.StoreTiming(c, "[s]")
+            with mock.patch.object(D, "boot_count", lambda c_: boots), \
+                    mock.patch("testbench.t_flash.flog_start", lambda c_: None), \
+                    mock.patch("testbench.t_a2.netlog_start", lambda c_: None):
+                t.start()
+            with mock.patch("testbench.trace.load", lambda p: self.EVENTS), \
+                    mock.patch("testbench.t_flash.flog", lambda c_: []), \
+                    mock.patch("testbench.t_a2.netlog_read", lambda c_: []):
+                t.judge()
+            self.assertEqual(self.checks(c)[f"[s]: {D.RESET_CHECK}"], want, boots)
+
+    def test_count_unknown_at_start_is_a_part(self):
+        c = self.ctx(D.STORE_FIXTURES)
+        D.judge_no_reset(c, "[s]", self.EVENTS, None)
+        self.assertFalse(c.checks)
+        self.assertTrue(any(D.RESET_CHECK in p for p in c.parts))
 
 
 if __name__ == "__main__":

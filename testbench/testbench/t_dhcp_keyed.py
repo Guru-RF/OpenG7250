@@ -144,6 +144,29 @@ def wait_addr_write(ctx, since_us: int, old: str, wait_s: float | None = None, s
     return sock_log_read(ctx)
 
 
+RESET_CHECK = "no reset after the event (hw.trace: no boot event after the one current at the start)"
+
+
+def no_reset_after(events: list[dict], boots: int | None) -> tuple[bool | None, str]:
+    """Gate 290 F1: judged in the boot current at the event (this_boot), the other checks pass after an unexpected
+    reset too, so a reset after the event's start is judged on its own: no boot event in hw.trace beyond the `boots`
+    (boot_count at start). ok None: the count at start not known."""
+    if boots is None:
+        return None, "the boot count at the start not read (no hw.trace then)"
+    at = [e.get("t_us") for e in events if e.get("kind") == "boot"]
+    extra = at[boots:]
+    return not extra, (f"{len(at)} boot events, {boots} at the start" +
+                       (f"; {len(extra)} after it (the first at t_us {extra[0]} of its own boot)" if extra else ""))
+
+
+def judge_no_reset(ctx, label: str, events: list[dict], boots: int | None) -> None:
+    ok, detail = no_reset_after(events, boots)
+    if ok is None:
+        ctx.part(f"{label}: {RESET_CHECK}: {detail}")
+    else:
+        ctx.check(f"{label}: {RESET_CHECK}", ok, detail)
+
+
 class AddrTiming:
     """"Applies the address only after RF is gone" on an endpoint with sock.log, hw.trace and hw.observe (the
     emulator): start() right before the event, while keyed (sock.log with writes, the key's time from hw.observe);
@@ -179,7 +202,8 @@ class AddrTiming:
             ctx.part(f"{self.label}: the address applied only after RF is gone: no hw.trace for this test")
             return
         guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
-        for name, ok, detail in addr_vs_rf_off(load(path), entries, self.t0, old, guard, TOL_US,
+        events = load(path)
+        for name, ok, detail in addr_vs_rf_off(events, entries, self.t0, old, guard, TOL_US,
                                                getattr(self, "boots", None)):
             if ok is None:
                 if required:
@@ -188,6 +212,7 @@ class AddrTiming:
                     ctx.part(f"{self.label}: the address given up only after RF is gone: not timed, {detail}")
             else:
                 ctx.check(f"{self.label}: {name}", ok, detail)
+        judge_no_reset(ctx, self.label, events, getattr(self, "boots", None))
 
 
 STORE_FIXTURES = ("flash.log", "net.log", "hw.trace", "hw.observe")
@@ -282,9 +307,11 @@ class StoreTiming:
         if not path:
             ctx.part(f"{self.label}: the store write and the reply after RF gone: no hw.trace for this test")
             return
-        for name, ok, detail in store_reply_vs_rf_gone(load(path), flog(ctx), netlog_read(ctx), self.t0, TOL_US,
+        events = load(path)
+        for name, ok, detail in store_reply_vs_rf_gone(events, flog(ctx), netlog_read(ctx), self.t0, TOL_US,
                                                      getattr(self, "boots", None)):
             ctx.check(f"{self.label}: {name}", bool(ok), detail)
+        judge_no_reset(ctx, self.label, events, getattr(self, "boots", None))
 
 
 def judge_drop(pushes) -> tuple[bool, int | None, str]:
