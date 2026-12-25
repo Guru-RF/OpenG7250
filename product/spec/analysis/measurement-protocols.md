@@ -234,8 +234,8 @@ Step 3b of 0.1, after P-RX-2 and before any keyed step, with no drive and the PA
    (`analysis/radio-day-checklist.md` section 4.3 point 5; 2026-12-25). Then, for what chain A
    bit 7 drives: frame `0x80` with T/R state 0 (bit 7 alone, the T/R lines at their receive
    levels, the PA DAC in reset), with check 1's receive-path signal; a drop of that signal or a
-   click on the antenna path is recorded as a T/R relay, no change as not a T/R relay (a fact for
-   the HIS either way) It goes in the operator's notes with the capture files, not in the data file below, whose
+   click on the antenna path is recorded as a T/R relay; no change, as not shown to be a T/R
+   relay (the PA enable not shown either); a fact for the HIS either way. It goes in the operator's notes with the capture files, not in the data file below, whose
    format stays as ctl writes it.
 
 The writes are made with `RF_PATH_TEST` (0125, measurement build, flag cleared, no session): one

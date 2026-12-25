@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- The SEND radio-check row after gate review 301: of step 1a only (a), which line follows the
+  SEND contact, is a hardware fact; PF4's and bit 7's functions read from the factory firmware's
+  edge order are at most PROBABLE, and that order stays on the RE side and never reaches A3.9a;
+  step 3b's frame `0x80`, the project's own state, gives (c) as a fact; no change there is "not
+  shown to be a T/R relay", the PA enable not shown either (2026-12-25).
 - Annex P's P-SYS-8 row names what the radio check settles for A3.6's SEND text: which of PC7,
   PF6, PH11 is the rear SEND, PF4's function, and what chain A bit 7 drives; the bench method is
   in the radio-day list (step 1a's capture, step 3b's frame `0x80` with T/R state 0), with
