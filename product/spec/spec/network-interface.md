@@ -10,7 +10,7 @@
   1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
-- © 2026 ON8ST, MIT (see `LICENSE.md`; 0151).
+- © 2026 Joeri Van Dooren (Guru-RF) and ON8ST, MIT (see `LICENSE.md`; 0151).
 - Structure: decision 0001, "(2) Network-interface spec", as revised by 0016, split into parts
   A, B and C by 0011.
 
