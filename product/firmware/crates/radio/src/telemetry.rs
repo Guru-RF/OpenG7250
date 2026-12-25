@@ -268,8 +268,24 @@ impl PowerLaw {
             return None;
         }
         let n = self.n as u128;
-        let v = (x as u128 * x as u128 * self.c1_micro as u128 * self.c1_micro as u128) / (n * n * 1000 * self.c2_micro as u128);
-        Some(v.min(u32::MAX as u128) as u32)
+        let num = x as u128 * x as u128 * self.c1_micro as u128 * self.c1_micro as u128;
+        let den = n * n * 1000 * self.c2_micro as u128;
+        // The result is capped at u32::MAX, so only 32 quotient bits count (0152 (a) cut T4: the
+        // u128 division was an inline loop over all 128, about 1300 instructions a call, twice a
+        // tick): at or past den × 2^32 the cap, else 32 shift-and-subtract steps give the exact
+        // quotient. num < 2^96 and den < 2^75, so den << 32 fits. The same result as the division.
+        if num >= den << 32 {
+            return Some(u32::MAX);
+        }
+        let (mut q, mut rem) = (0u32, num);
+        for i in (0..32).rev() {
+            let d = den << i;
+            if rem >= d {
+                rem -= d;
+                q |= 1 << i;
+            }
+        }
+        Some(q)
     }
 }
 
@@ -1257,7 +1273,15 @@ mod tests {
             let n = n as u128;
             Some(((x as u128 * x as u128 * c1 as u128 * c1 as u128) / (n * n * 1000 * c2 as u128)).min(u32::MAX as u128) as u32)
         }
-        let laws = [(10_000_000u32, 1_000_000u32, 4095u16), (1, 1, 1), (u32::MAX, 1, 1), (u32::MAX, u32::MAX, u16::MAX), (20_000_000, 7, 4095), (3, 0, 4095), (3, 5, 0)];
+        let mut laws = std::vec::Vec::from([(10_000_000u32, 1_000_000u32, 4095u16), (1, 1, 1), (u32::MAX, 1, 1), (u32::MAX, u32::MAX, u16::MAX), (20_000_000, 7, 4095), (3, 0, 4095), (3, 5, 0), (1, u32::MAX, u16::MAX), (u32::MAX, 1, u16::MAX), (65_536, 4_294_967, 4095)]);
+        // 0152 (a) T4: the 32-step quotient against the division over random laws too.
+        let mut r = 0x6a09_e667_f3bc_c909u64;
+        for _ in 0..60 {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            laws.push(((r as u32) >> (r % 32), ((r >> 32) as u32) >> ((r >> 8) % 32), ((r >> 16) as u16).max(1)));
+        }
         for (c1, c2, n) in laws {
             let p = PowerLaw { c1_micro: c1, c2_micro: c2, n };
             for x in (0..=4095u16).chain([4096, 32_768, u16::MAX]) {
