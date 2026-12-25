@@ -463,10 +463,46 @@ class T_A3_76_Order(unittest.TestCase):
         bad, _ = self.judge([K(0, 1), R(50_000), K(100_000, 0)])
         self.assertTrue(any("while SEND is asserted" in b for b in bad))
 
-    def test_a_move_before_t_rf_off_and_a_key_before_t_settle(self):
+    def test_a_key_before_t_settle(self):
+        """Spec 617728e1: t_rf_off lies between RF off and the release, so a move 10 ms after the release is in order;
+        the SEND 5 ms after it is not."""
         K, R = T_A3_76_Order.K, T_A3_76_Order.R
         bad, _ = self.judge([K(0, 1), K(100_000, 0), R(110_000), K(115_000, 1)])
-        self.assertEqual(len(bad), 2, bad)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("(t_settle)", bad[0])
+
+    F = lambda t, v: dict(t_us=t, kind="rf", value=v)
+    S = lambda t, v: dict(t_us=t, kind="send", value=v)
+
+    def test_rf_off_then_t_rf_off_then_the_release(self):
+        K, R, F = T_A3_76_Order.K, T_A3_76_Order.R, T_A3_76_Order.F
+        ev = [K(0, 1), F(10_000, 1), F(100_000, 0), K(131_000, 0), R(131_000), K(152_000, 1)]
+        self.assertEqual(self.judge(ev), ([], 1))
+        bad, _ = self.judge([K(0, 1), F(10_000, 1), F(100_000, 0), K(110_000, 0), R(111_000), K(140_000, 1)])
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("SEND released 10.0 ms after RF off (t_rf_off)", bad[0])
+
+    def test_one_latch_the_relay_logged_before_the_release(self):
+        """emu: a latch's events in the order rf 0, relay_word, key at one t_us: not a move while SEND is asserted."""
+        K, R, F = T_A3_76_Order.K, T_A3_76_Order.R, T_A3_76_Order.F
+        ev = [K(0, 1), F(100_000, 0), dict(t_us=131_000, kind="relay_word", value=5), K(131_000, 0), K(152_000, 1)]
+        self.assertEqual(self.judge(ev), ([], 1))
+        ev = [K(0, 1), dict(t_us=120_000, kind="relay_word", value=5), K(131_000, 0)]
+        self.assertTrue(any("while SEND is asserted" in b for b in self.judge(ev)[0]), "a move a latch before")
+
+    def test_the_send_kind_where_given(self):
+        """The model: SEND is rf.log's send; key (the host's) is then not SEND."""
+        K, R, S = T_A3_76_Order.K, T_A3_76_Order.R, T_A3_76_Order.S
+        ev = [K(0, 1), S(5_000, 1), K(100_000, 0), S(131_000, 0), R(140_000), K(150_000, 1), S(161_000, 1)]
+        self.assertEqual(self.judge(ev), ([], 1))
+        bad, _ = self.judge([S(0, 1), K(90_000, 0), R(100_000), S(131_000, 0)])
+        self.assertTrue(any("while SEND is asserted" in b for b in bad), bad)
+
+    def test_an_unchanged_relay_value_is_no_move(self):
+        K = T_A3_76_Order.K
+        w = lambda t, v: dict(t_us=t, kind="relay_word", value=v)
+        bad, n = self.judge([w(0, 5), K(10_000, 1), w(50_000, 5), K(100_000, 0), w(110_000, 6), K(140_000, 1)])
+        self.assertEqual((bad, n), ([], 2), "the move at 0 and the one at 110 ms; 50 ms repeats 5")
 
 
 class T_A3_70_Relays(unittest.TestCase):

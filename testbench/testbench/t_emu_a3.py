@@ -1031,36 +1031,49 @@ RETUNES = 1000  # the row's count; params retunes for a shorter run (noted)
 
 
 def band_change_order(events: list[dict], t_rf_off: int, t_settle: int, tol: int) -> tuple[list[str], int]:
-    """Over rf.log in its order: no band relay move while SEND is asserted (key 1); every key release followed by a
-    relay move has the move no earlier than t_rf_off after it, and the next key no earlier than t_settle after the
-    last move before it. (the problems, the number of band changes seen)."""
+    """Over rf.log in its order, the order of A3.9a after spec 617728e1 (A3.1b): RF off, t_rf_off, SEND released, the
+    relays, t_settle, SEND. SEND is the send kind where rf.log has it (the model), else key (the emulator). Judged:
+    each SEND release no earlier than t_rf_off after the RF off (rf 0) since the last SEND, where one is seen; no relay
+    move while SEND is asserted; each SEND no earlier than t_settle after the last relay move since the release. A
+    relay move sharing its t_us with the release is one latch with it (the emulator logs a latch's events in the order
+    rf 0, relay_word, key), not a move while SEND is asserted. A relay entry repeating the value before it is no move.
+    (the problems, the number of band changes seen)."""
     from .t_m3_rfpath import RELAY_MOVES
-    bad, keyed, off, last_move, changes = [], False, None, None, 0
-    for e in events:
-        k, t = e.get("kind"), e.get("t_us", 0)
-        if k == "key":
-            if e.get("value") == 1:
-                if last_move is not None and off is not None and last_move >= off and t - last_move < t_settle - tol:
+    send = "send" if any(e.get("kind") == "send" for e in events) else "key"
+    bad, asserted, rf_off, released, last_move, counted, changes, prev = [], False, None, None, None, False, 0, {}
+    for i, e in enumerate(events):
+        k, t, v = e.get("kind"), e.get("t_us", 0), e.get("value")
+        if k == "rf" and v == 0:
+            rf_off = t
+        elif k == send:
+            if v == 1:
+                if last_move is not None and released is not None and t - last_move < t_settle - tol:
                     bad.append(f"{t}: SEND {(t - last_move) / 1000:.1f} ms after the last relay move (t_settle)")
-                keyed, off, last_move = True, None, None
-            else:
-                keyed, off = False, t
+                asserted, rf_off, released, last_move, counted = True, None, None, None, False
+            elif asserted:
+                if rf_off is not None and t - rf_off < t_rf_off - tol:
+                    bad.append(f"{t}: SEND released {(t - rf_off) / 1000:.1f} ms after RF off (t_rf_off)")
+                asserted, released = False, t
         elif k in RELAY_MOVES:
-            if keyed:
+            if k in prev and prev[k] == v:
+                continue
+            prev[k] = v
+            latch = asserted and any(x.get("kind") == send and x.get("value") == 0 and x.get("t_us") == t
+                                     for x in events[i + 1:i + 8])
+            if asserted and not latch:
                 bad.append(f"{t}: a relay move while SEND is asserted")
-            elif off is not None:
-                if last_move is None or last_move < off:
-                    changes += 1
-                    if t - off < t_rf_off - tol:
-                        bad.append(f"{t}: a relay move {(t - off) / 1000:.1f} ms after SEND released (t_rf_off)")
-                last_move = t
+                continue
+            if not counted:
+                changes += 1
+                counted = True
+            last_move = t
     return bad, changes
 
 
 @test("T-A3-76")
 def t_a3_e08(ctx: Ctx):
-    """A3.9a on an image that keys (rf.log): over a band change SEND released, t_rf_off (P-RF-3, simulated), the
-    relays, t_settle (P-RF-2, simulated), then SEND; no relay move while SEND is asserted; over 1000 random retunes,
+    """A3.9a on an image that keys (rf.log), after spec 617728e1 (A3.1b): over a band change RF off, t_rf_off (P-RF-3,
+    simulated), SEND released, the relays, t_settle (P-RF-2, simulated), then SEND; no relay move while SEND is asserted; over 1000 random retunes,
     each a DUC0 change to another tx_band entry with the PTT released and a new edge (A3.9a item 3's bounded wait)."""
     import random
     from .t_m3_rfpath import F14, TOL_US, Path, t_rf_off_us, t_settle_us
@@ -1091,7 +1104,7 @@ def t_a3_e08(ctx: Ctx):
             h.stop()
     ctx.check(f"{n} random band changes: band relay moves seen after the key release", changes >= n * 0.9,
               f"{changes} band changes in rf.log")
-    ctx.check("SEND released, t_rf_off, the relays, t_settle, SEND; no relay move while SEND is asserted", not bad,
+    ctx.check("RF off, t_rf_off, SEND released, the relays, t_settle, SEND; no relay move while SEND is asserted", not bad,
               f"{len(bad)} problems: {bad[:5]}")
 
 
