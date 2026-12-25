@@ -372,15 +372,36 @@ def t_a3_31(ctx: Ctx):
 
 INTERNAL_ERROR = 19  # Table B8-3 code 19, class 2
 UNKEY_FAULT, DROP_FAULT = 5, 6  # TX_STATE unkey reason [23:16] 5 fault; TX_ARM_STATE drop reason [23:16] 6 FAULT
+DAC_KEY_DRIVE, DAC_CHANGE_DRIVE = 255, 128  # T-A3-79 (spec 258129ae): keyed at drive level 255, then 128 while keyed
 
 
-def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str):
-    """One run of T-A3-79: an armed owner keyed by PTT; the drive DAC write failing (pa_dac.fail) at the key or at a
-    drive change while keyed (a lower LIMIT_FWD_POWER); then the fault state and what follows it."""
+def lower_drive(in_force: int | None) -> int | None:
+    """T-A3-79's drive change (spec 258129ae): drive level 128 where it lies below the drive in force after the cap of
+    A3.4 rule 4 under the simulated values, else a level below that (half of it); None where no level is below."""
+    if in_force is None or in_force < 1:
+        return None
+    return DAC_CHANGE_DRIVE if DAC_CHANGE_DRIVE < in_force else in_force // 2
+
+
+def drive_in_force(limit_mw: int | None, host_drive: int = DAC_KEY_DRIVE) -> int | None:
+    """The drive in force after the key's cap (A3.4 rule 4): the lower of the host's drive level and the drive tb's
+    simulated P-PWR-1 maps the limit in force to (t_emu_a3.capped_drive); None where the limit is not known."""
+    from .t_emu_a3 import capped_drive
+    return None if limit_mw is None else min(host_drive, capped_drive(limit_mw))
+
+
+def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str, key_wrote: bool = True) -> bool:
+    """One run of T-A3-79: an armed owner keyed by PTT at drive level 255; the drive DAC write failing (pa_dac.fail)
+    at the key or at a drive change while keyed (spec 258129ae: a High Priority packet with a lower drive level, 128
+    below the capped drive in force, B10.8; a lower LIMIT_FWD_POWER caps only at the next key, 0085); then the fault
+    state and what follows it. True where the drive write failed (the case judged). key_wrote: the key's case got its
+    failed write; where it did not either, the build wrote no drive DAC at all (it acts by scaling the samples alone,
+    0086) and the drive change's case is recorded not applicable (a note), not a part."""
     from .mgmt import Mgmt, read_log
     from .p2 import ARM_MAGIC, PORT_DDC, PORT_REG, TX_ARM, TX_STATE, need_token, parse_regs, value
     from .t_atu import F_TX
     from .t_emu_a3 import RX_TR, tr_levels
+    from .t_atu import read_limit
     from .t_m3_power import LIMIT_FWD_POWER
     from .t_mgmt import last_seq
     from .t_proposed import bias_now
@@ -390,26 +411,53 @@ def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str):
     rflog = "rf.log" in ctx.endpoint.get("fixtures", [])
     if rflog:
         ctx.fixture("rf.log", action="start")
+
+    def stop_rf():
+        if rflog:
+            ctx.fixture("rf.log", action="stop")
     with Host(ctx.net) as h:
         o = Owner(ctx, h)
-        o.hp = dict(duc0_hz=F_TX)
+        o.hp = dict(duc0_hz=F_TX, drive=DAC_KEY_DRIVE)  # both cases keyed at drive level 255 (spec 258129ae)
         o.setup(CLASS_SSB)  # armed (Blocked where TX is locked and no measurement-build route)
+        lower = None
         if when == "next":
+            limit = read_limit(h, LIMIT_FWD_POWER)  # the limit in force for DUC0's band (0118)
+            in_force = drive_in_force(limit)
+            lower = lower_drive(in_force)
+            if lower is None:
+                ctx.part(f"{label}: not judged, no drive level below the drive in force ({in_force}, LIMIT_FWD_POWER "
+                         f"{limit})")
+                h.stop()
+                stop_rf()
+                return False
             o.set(ptt=True)
             o.idle(0.1)
             if not ctx.eq(f"{label}: keyed before the drive change", (read(h, TX_STATE) or 0) & 1, 1):
-                return
+                h.stop()
+                stop_rf()
+                return False
         ctx.fixture("pa_dac.fail", when=when, channel=1)
         if when == "key":
             o.set(ptt=True)
-        else:
-            o.write([(LIMIT_FWD_POWER, 5_000)])
+        else:  # the host's drive change while keyed: one High Priority packet with the lower level (B10.8)
+            o.set(drive=lower)
+            ctx.notes.append(f"{label}: drive level {DAC_KEY_DRIVE} -> {lower} while keyed (the drive in force after "
+                             f"the cap {in_force}, LIMIT_FWD_POWER {limit} mW)")
         h.hp_kw = dict(o.hp)
         pushed = sum((parse_regs(d) for _, d, _ in h.recv_alive(0.3, PORT_REG)), [])
         rec = ctx.fixture("pa_dac.fail", read=True) or {}
         if rec.get("state") != "fired":
-            ctx.part(f"{label}: not judged, the drive write did not fail (pa_dac.fail read: {rec})")
-            return
+            if when == "next" and not key_wrote:
+                ctx.notes.append(f"{label}: not applicable, no drive DAC write at the key either (a build that acts on "
+                                 f"the drive by scaling the samples alone, 0086; spec 258129ae; pa_dac.fail read: {rec})")
+            else:
+                ctx.part(f"{label}: not judged, the drive write did not fail (pa_dac.fail read: {rec})")
+            o.set(ptt=False)
+            o.idle(0.05)
+            h.stop()
+            stop_rf()
+            ctx.fixture("pa_dac.fail", clear=True)
+            return False
         if rec.get("latch_pulsed"):
             ctx.notes.append(f"{label}: the image pulsed the DAC latch for the failed word (latch_pulsed; no output "
                              "changes, not judged)")
@@ -450,13 +498,16 @@ def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str):
         pass
     with Host(ctx.net) as h:
         ctx.eq(f"{label}: after a RESTART without the fixture SAFETY_STATE 0", read(h, SAFETY_STATE), 0)
+    return True
 
 
 @test("T-A3-79", whole=True)
 def t_a3_79(ctx: Ctx):
     """A3.5 on the emulator, needs the TX path: the PA drive DAC write failing (pa_dac.fail: MODF at the drive word,
-    emu's agreed shape), once at the key and once at a drive change while keyed (a lower LIMIT_FWD_POWER), in separate
-    runs: the fault state (TX_STATE reason 5, TX_ARM_STATE drop 6, SAFETY_STATE 1, FAULT_CODE 19, FAULT_CLASS 2, each
+    emu's agreed shape), once at the key and once at a drive change while keyed, in separate runs, keyed at drive level
+    255; the drive change the host's, a High Priority packet with drive level 128 while keyed (below the capped drive
+    in force, else a lower level; spec 258129ae, B10.8), recorded not applicable where the build writes no drive DAC
+    (samples alone, 0086): the fault state (TX_STATE reason 5, TX_ARM_STATE drop 6, SAFETY_STATE 1, FAULT_CODE 19, FAULT_CLASS 2, each
     pushed), the bias 0 and SEND released, at the key no RF, the fault in READ_LOG, an arm refused and a PTT edge not
     keying, RX on, FAULT_CLEAR 19 NOT_CLEARABLE, SAFETY_STATE 0 after a RESTART without the fixture (Table B8-3 code
     19; B10.8)."""
@@ -470,8 +521,8 @@ def t_a3_79(ctx: Ctx):
             raise Skip("the PA drive DAC write failing at a key and at a drive change: " + EMU_KEYS + LOCKED)
     s = secret(ctx)
     try:
-        dac_fail_case(ctx, s, "key", "the drive write failing at the key")
-        dac_fail_case(ctx, s, "next", "the drive write failing at a drive change while keyed")
+        wrote = dac_fail_case(ctx, s, "key", "the drive write failing at the key")
+        dac_fail_case(ctx, s, "next", "the drive write failing at a drive change while keyed", key_wrote=wrote)
     finally:
         try:
             ctx.fixture("pa_dac.fail", clear=True)
