@@ -1951,8 +1951,8 @@ pins are added to Table A3-6b with their released level. SEND in A3.9a and A3.1b
 output, the rear SEND contact's transmit control (HIS-09), not chain A's T/R bit 7 (a T/R relay
 or PA-enable line, [HIS] HIS 85), which A3.9a orders with the relays. [HIS] HIS 85 has SEND as
 likely one of the T/R lines PC7, PF6, PH11 (HYPOTHESIS, nothing firmer; radio check: the SEND
-contact against each line, `analysis/his-questions-transmit-2026-11-30.md` row 1); PF4 is no
-SEND candidate, its function open ([HIS] HIS 85). "Not driven" above means not driven as SEND: the
+contact against each line, `analysis/his-questions-transmit-2026-11-30.md` row 1); PF4 is not
+named as a candidate ([HIS] HIS 85), its function open (the same document, question 1). "Not driven" above means not driven as SEND: the
 three lines are driven as T/R lines anyway, and only taken as SEND for the order. Until P-SYS-8
 names its line, each of the three is taken as SEND at the unkey: no relay
 of A3.9a (chain A's word, its T/R bit 7 included, the RX attenuator during TX, the band relays)

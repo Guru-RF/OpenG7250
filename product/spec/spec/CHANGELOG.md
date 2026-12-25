@@ -7,9 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.6 after Table A3-6b (gate review 298 N1): PF4 "not named as a candidate" ([HIS] HIS 85), not
+  "no SEND candidate"; its open function cited as `analysis/his-questions-transmit-2026-11-30.md`
+  question 1 (2026-12-25).
 - SEND after gate review 297: F1, chain A's T/R bit 7 is "a T/R relay or PA-enable line" as
   [HIS] HIS 85 says, not "one of the relays" (A3.6 and the line below); nothing firmer than
-  HYPOTHESIS on which of PC7, PF6, PH11 is SEND, PF4 no candidate, its function open ([HIS] HIS 85). N2: "not driven"
+  HYPOTHESIS on which of PC7, PF6, PH11 is SEND, PF4 not named as a candidate ([HIS] HIS 85). N2: "not driven"
   while P-SYS-8 is pending means not driven as SEND; the three lines are driven as T/R lines and
   taken as SEND only for the order (A3.6, Annex P's P-SYS-8 row, a dated note in 0066 item 8)
   (2026-12-25).
