@@ -547,6 +547,9 @@ impl Session {
 
     /// Where register packets for the owner go (B8.1): General bytes 31-32 if non-zero, else
     /// the owner's source port.
+    // Out of line: about twenty callers (the pushes and the register map) each held a copy
+    // (the flash budget).
+    #[inline(never)]
     pub fn register_destination(&self) -> Option<Addr> {
         let o = self.owner?;
         match self.general {

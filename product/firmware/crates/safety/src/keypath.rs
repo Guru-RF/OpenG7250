@@ -1759,6 +1759,11 @@ mod tests {
         drop_run: bool,
         /// The board's unkey sequence still holds SEND (T-A3-76).
         unkey_held: bool,
+        /// A model of the board's keyer timer (board cw_timer.rs on CwShared; T-B10-51): the
+        /// inputs synced, the keyer stepped there, and the mirror read after that step, or (with
+        /// `stale_mirror`) before it, as the board did before the fix.
+        timer: Option<crate::cw_timer::CwShared>,
+        stale_mirror: bool,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -1785,6 +1790,19 @@ mod tests {
         }
         fn unkey_pending(&self) -> bool {
             self.unkey_held
+        }
+        fn cw_sync(&mut self, cw: &mut crate::cw::CwKeyer, i: &CwInputs<'_>) {
+            let Some(c) = self.timer.as_mut() else {
+                if i.active {
+                    cw.step_us(i.now_us, i.dot, i.dash, i.duc);
+                }
+                return;
+            };
+            let (before, _, _) = c.sync(i.active, i.dot, i.dash, i.duc, i.duc_generation);
+            let snap = c.snapshot();
+            let (k, on, _) = crate::cw_timer::step(&snap, i.now_us);
+            let _ = c.commit(&snap, k, on);
+            *cw = if self.stale_mirror { before } else { c.keyer() };
         }
         fn cw_element(&mut self, on: bool) {
             self.log.push(if on { "on" } else { "off" });
@@ -1941,6 +1959,42 @@ mod tests {
     /// 6): break-in, iambic, 20 wpm, a press released while the board's key sequence still runs.
     /// The key is kept, and once in force the keyer gives the press's element in full: one 60 ms
     /// dot, or one 180 ms dash, from the key; then the hang delay from its end and Released.
+    #[test]
+    fn with_the_board_s_keyer_timer_a_dot_released_inside_the_key_sequence_is_sent_whole_t_b10_51() {
+        // T-B10-51 case (1) and break-in, as the board runs the keyer: CwShared on the timer
+        // (board cw_timer.rs), the key path reading its mirror. With the mirror read after the
+        // timer's step (the fix), the latched dot is sent whole; with the copy from before the step
+        // (the board before the fix), the key path saw CWX released with nothing sent and ended
+        // the key at once: the 10 us mark of emu's count.
+        for stale in [false, true] {
+            let (mut tx, mut k, mut rf) = path();
+            rf.timer = Some(crate::cw_timer::CwShared::new());
+            rf.stale_mirror = stale;
+            k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+            rf.pending = 3;
+            k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+            k.poll_relays(5, &mut tx, &ctx(), &mut rf);
+            k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+            k.poll_relays(15, &mut tx, &ctx(), &mut rf);
+            assert!(k.poll_relays(21, &mut tx, &ctx(), &mut rf), "keyed at 21 ms");
+            let mut on_ms = 0u64;
+            let mut t = 21;
+            while k.keyed().is_some() && t < 600 {
+                k.tick(t, 500, 300_000, &mut tx, &mut rf);
+                if rf.timer.as_ref().is_some_and(|c| c.out()) {
+                    on_ms += 1;
+                }
+                t += 1;
+            }
+            if stale {
+                assert!(on_ms < 60, "the old order: the mark cut short ({on_ms} ms)");
+            } else {
+                assert_eq!(on_ms, 60, "one whole 60 ms dot from the key");
+                assert_eq!(t - 1, 21 + 60 + 200, "unkeyed at the mark's end plus the hang delay");
+            }
+        }
+    }
+
     #[test]
     fn a_press_released_inside_the_key_sequence_gives_its_whole_first_element_t_b10_51() {
         for (dot, mark) in [(true, 60u64), (false, 180)] {

@@ -72,9 +72,18 @@ pub fn sync(cw: &mut CwKeyer, active: bool, dot: bool, dash: bool, duc: &DucSett
         }
         (k, changed)
     });
-    *cw = k;
     if changed {
         cortex_m::peripheral::NVIC::pend(embassy_stm32::interrupt::TIM7);
+        // TIM7 (priority 2, above thread mode) is taken right after the pend, so it steps the
+        // keyer on these inputs before the key path reads its mirror. The mirror is the keyer as
+        // that step left it, not the copy from before it (T-B10-51: with a latched first dot, the
+        // copy before the step had no mark yet; the key path saw CWX released with nothing sent
+        // and ended the key 10 us into the mark).
+        cortex_m::asm::dsb();
+        cortex_m::asm::isb();
+        *cw = cortex_m::interrupt::free(|cs| CW.borrow(cs).borrow().keyer());
+    } else {
+        *cw = k;
     }
 }
 

@@ -3383,7 +3383,14 @@ fn the_keyer_timer_calls_only_its_keyer_cell_and_runs_below_drdy_item_2() {
         assert!(!cwt.contains(bad), "cw_timer.rs names {bad}");
     }
     // Gate's (3): every critical section a copy (and the output write), no loop.
-    assert_eq!(cwt.matches("cortex_m::interrupt::free(").count(), 4, "sync, force_off, the copy in, the copy out");
+    assert_eq!(cwt.matches("cortex_m::interrupt::free(").count(), 5, "sync, sync's mirror after the step, force_off, the copy in, the copy out");
+    // T-B10-51: on a change, TIM7 is pended and taken (DSB, ISB) before the mirror is read, so
+    // the key path sees the keyer as that step left it.
+    let sync = fn_body(&cwt, "pubfnsync(");
+    let pend = sync.find("cortex_m::peripheral::NVIC::pend(embassy_stm32::interrupt::TIM7);").expect("the pend");
+    let bar = sync.find("cortex_m::asm::dsb();cortex_m::asm::isb();").expect("the barriers");
+    let mirror = sync.find("*cw=cortex_m::interrupt::free(|cs|CW.borrow(cs).borrow().keyer());").expect("the mirror after the step");
+    assert!(pend < bar && bar < mirror, "pend, barriers, then the mirror");
     for body in cwt.split("cortex_m::interrupt::free(").skip(1) {
         let inside = &body[..body.find(");").unwrap_or(body.len())];
         assert!(!inside.contains("loop{") && !inside.contains("while") && !inside.contains(".iter()") && !inside.contains("in0.."), "no loop under the lock: {inside}");
