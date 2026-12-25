@@ -179,6 +179,8 @@ impl DucStream {
 
     /// Whether the stream runs now; ends it at once on an owner change or when the owner's I&Q no
     /// longer feeds the DUC, so the next one starts at a new first packet.
+    // Out of line: five callers each held a copy (the flash budget; paired with 0152 (a) T3).
+    #[inline(never)]
     pub fn running(&mut self, owner: Option<crate::session::Addr>, feeds: bool, now_ms: u64) -> bool {
         match self.last {
             Some((o, t)) if feeds && owner == Some(o) => now_ms.saturating_sub(t) <= DUC_STREAM_END_MS,

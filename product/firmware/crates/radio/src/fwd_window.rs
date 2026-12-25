@@ -406,7 +406,7 @@ impl FwdWindows {
         let crest_x1000 = match (n, sum) {
             (0, _) => None,
             (_, 0) => Some(0),
-            _ => Some((max as u128 * 1000 * n as u128 / sum as u128).min(u32::MAX as u128) as u32),
+            _ => Some(crest_x1000(max, n, sum)),
         };
         // The mean amplitude rounded up, squared, rounded up: never below the carrier.
         let amp = amp_sum.div_ceil(fwd_n) as u128;
@@ -415,9 +415,47 @@ impl FwdWindows {
     }
 }
 
+/// The crest factor ×1000: max × 1000 × n / sum, at most `u32::MAX`. In u64 when the product
+/// fits (every window but one of full-scale peaks over thousands of samples), else in u128: the
+/// same quotient (0152 (a) cut T3: a u128 division is an inline loop of about 800 instructions on
+/// the target, and the window takes it at every tick while keyed).
+fn crest_x1000(max: u64, n: u64, sum: u64) -> u32 {
+    match max.checked_mul(1000).and_then(|p| p.checked_mul(n)) {
+        Some(p) => (p / sum).min(u32::MAX as u64) as u32,
+        None => (max as u128 * 1000 * n as u128 / sum as u128).min(u32::MAX as u128) as u32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_crest_factor_in_u64_is_the_u128_quotient_0152_a_t3() {
+        let reference = |max: u64, n: u64, sum: u64| (max as u128 * 1000 * n as u128 / sum as u128).min(u32::MAX as u128) as u32;
+        let mut cases = std::vec::Vec::new();
+        for max in [1u64, 2, 999, 1 << 20, 1 << 32, 1 << 40, 1 << 47, (1 << 47) - 1, u64::MAX / 1000, u64::MAX / 1000 + 1, u64::MAX] {
+            // n is a window's sample count (about 19 200 at most); below 2^32 the u128 form cannot
+            // overflow, the range where the two must agree.
+            for n in [1u64, 2, 48, 192, 19_200, 1 << 20, u32::MAX as u64] {
+                for sum in [1u64, 2, max, max.saturating_mul(n / 2).max(1), max.saturating_mul(n).max(1), u64::MAX] {
+                    cases.push((max, n, sum));
+                }
+            }
+        }
+        let mut x = 0x853c_49e6_748f_ea9bu64;
+        for _ in 0..100_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let max = x >> (x % 40);
+            let n = (x >> 50) + 1;
+            cases.push((max, n, (max.saturating_mul(n) >> (x % 5)).max(1)));
+        }
+        for (max, n, sum) in cases {
+            assert_eq!(crest_x1000(max, n, sum), reference(max, n, sum), "{max} {n} {sum}");
+        }
+    }
 
     /// FwdWindows::window as it was before item 2's blocks: every bin walked. The reference the
     /// block form must match exactly.
