@@ -12,8 +12,8 @@ the third-party material listed below.
 
 | Component | Licence | Holder | Notice |
 |---|---|---|---|
-| `re/analysis/`: the RE material moved in on 2026-11-19, except `re/analysis/firmware/` | MIT | Joeri Van Dooren (Guru-RF) | `LICENSE` |
-| `re/analysis/`: the documents written since (the gate reviews and the other analysis documents) | MIT | ON8ST | `LICENSE` |
+| `re/analysis/`: the RE material moved in on 2026-11-19, except `re/analysis/firmware/` | MIT | Joeri Van Dooren (Guru-RF) | `re/analysis/LICENSE` |
+| `re/analysis/`: the documents written since (the gate reviews and the other analysis documents) | MIT | ON8ST | `re/analysis/LICENSE` |
 | `re/emu/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `re/emu/LICENSE` |
 | `his/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `LICENSE` |
 | `product/spec/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `product/spec/LICENSE.md` |

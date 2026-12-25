@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B6-09 (tb and fw-m4, through openg7250): the unkeyed run beside the owner's DUC stream has
+  two sub-runs, TX not armed (port 1029 may be read to the header only, B10.7 item 3) and TX
+  armed (port 1029 read in full from the arm on, DDC0 still first, item 2), the armed sub-run's
+  rates set before the arm (0144); the same marks for both. 0142 item 2's "unkeyed" covers both
+  (2026-12-25).
 - 0151 and `LICENSES.md` (gate review 286 F1, ON8ST's word, 2026-12-25): Joeri Van Dooren
   (Guru-RF) and ON8ST hold everything together, and every part's notice reads the same, except
   the third-party material and the `re/analysis/` split; the spec's own notices changed. 0024
