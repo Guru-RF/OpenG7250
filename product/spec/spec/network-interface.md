@@ -4084,7 +4084,10 @@ Firmware note: as for port 1027 (B2.3 "High Priority bursts"), item 2 means the 
 each packet out of port 1029 within 2 ms of its arrival, the read itself (about 0.7 ms) included,
 keyed or not, into its own FIFO: from a check that finds the socket empty to the end of the next
 read at most 2 ms. Neither a read started every 2 ms nor 2 ms between the end of one read and the
-start of the next is enough when a read is due just after the check.
+start of the next is enough when a read is due just after the check. Like the figures, this holds
+while keyed, and unkeyed only while DDC0 does not run: unkeyed beside DDC0, DDC0 has the bus
+first and port 1029 is read as the bus and core time left allow, its losses shown in `gap_1029`
+(B10.7 "DDC0 beside a DUC stream" item 2; while TX is not armed, item 3).
 
 Host note: a host SHOULD send DUC I&Q packets at least 1 ms apart and never more than two back to
 back. A host that forms its TX signal in blocks SHOULD pace the packets of a block, for example by

@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B10.7 "DUC I&Q bursts", firmware note (what the text meant; fw-m4's capacity report on
+  fw/v2-m1 dedd9601, through openg7250): its 2 ms read of port 1029 "keyed or not" holds, like
+  the figures above it, while keyed and unkeyed only while DDC0 does not run; unkeyed beside DDC0,
+  DDC0 has the bus first and port 1029 is read as the bus and core time left allow, losses in
+  `gap_1029` (item 2; item 3 while not armed) (2026-12-25).
 - T-B11-17 and T-B11-18 after 0149 (a1) (tb's count triage, through openg7250): at 192 ksps the
   64 MHz core loses with each loss marked (B6.7), which 0149 did not carry into these rows.
   T-B11-17: the retunes and the keys and unkeys at 96 ksps, the rate changes between 48 and 96
