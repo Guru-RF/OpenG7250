@@ -560,7 +560,15 @@ class T_A3_76_Lines(unittest.TestCase):
         g = lambda t, pin, lv: dict(t_us=t, kind="gpio", pin=pin, level=lv)
         ev = [g(10, "PF4", 0), g(20, "PF6", 1), g(21, "PC7", 1), g(22, "PH11", 1), g(100, "PF6", 0), g(101, "PC7", 0),
               g(102, "PH11", 0), g(150, "PF4", 1)]
-        self.assertEqual(send_line_changes(ev), [(22, 1), (102, 0)], "PF4 is not named as a SEND candidate (spec 8686ac46; HIS 85)")
+        self.assertEqual(send_line_changes(ev), [(20, 1), (102, 0)], "PF4 is not named as a SEND candidate (spec 8686ac46; HIS 85)")
+
+    def test_a_partial_key_shows_its_release(self):
+        """Gate 300 N1: asserted when any of the three leaves RX, released when all three are back."""
+        from testbench.trace import send_line_changes
+        g = lambda t, pin, lv: dict(t_us=t, kind="gpio", pin=pin, level=lv)
+        ev = [g(20, "PC7", 1), g(30, "PF6", 1), g(40, "PC7", 0), g(50, "PF6", 0), g(60, "PH11", 1), g(70, "PH11", 0)]
+        self.assertEqual(send_line_changes(ev), [(20, 1), (50, 0), (60, 1), (70, 0)])
+        self.assertEqual(send_line_changes(ev, 55), [(60, 1), (70, 0)])
 
 
 class T_A3_70_Relays(unittest.TestCase):

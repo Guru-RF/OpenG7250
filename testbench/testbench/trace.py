@@ -330,8 +330,9 @@ SEND_LINES = ("PC7", "PF6", "PH11")  # spec 77b16ffd: until P-SYS-8 each counts 
 
 def send_line_changes(events: list[dict], since_t_us: int = 0) -> list[tuple[int, int]]:
     """SEND on the emulator until P-SYS-8 names its line (spec 77b16ffd; gate 297): (t_us, state) at each change of
-    the three lines' joint state from hw.trace gpio events, 1 when all three are at TX (SEND certainly asserted), 0 when
-    all three are back at RX (SEND released); a mixed state is no change. The lines start at their RX levels."""
+    the three lines' joint state from hw.trace gpio events, 1 when any of the three leaves RX (SEND may be asserted),
+    0 when all three are back at RX (SEND released), so a partial key still shows its release (gate 300 N1). The
+    lines start at their RX levels."""
     lvl = {p: TR_RX[p] for p in SEND_LINES}
     out, state = [], 0
     for e in sorted(events, key=_t):
@@ -339,7 +340,7 @@ def send_line_changes(events: list[dict], since_t_us: int = 0) -> list[tuple[int
             continue
         lvl[e["pin"]] = _lvl(e)
         at_tx = [lvl[p] != TR_RX[p] for p in SEND_LINES]
-        new = 1 if all(at_tx) else 0 if not any(at_tx) else state
+        new = 1 if any(at_tx) else 0
         if new != state:
             state = new
             if _t(e) >= since_t_us:
