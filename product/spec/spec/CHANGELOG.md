@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-79's drive-change case is triggered by a host drive-level change while keyed (keyed at
+  drive level 255, then 128; B10.8), not by a lower `LIMIT_FWD_POWER`, which caps the drive only
+  at the next key (A3.4 rule 4, 0085) and while keyed acts only through the loop; a build whose
+  drive acts by scaling the samples alone (0086) records the case as not applicable (tb's
+  question, 2026-12-25).
 - The SEND radio-check row after gate review 301: of step 1a only (a), which line follows the
   SEND contact, is a hardware fact; PF4's and bit 7's functions read from the factory firmware's
   edge order are at most PROBABLE, and that order stays on the RE side and never reaches A3.9a;
