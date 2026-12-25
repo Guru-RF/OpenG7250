@@ -604,6 +604,11 @@ impl Keyer for BoardRf {
     fn key_timing(&mut self, timing: Option<g7250_safety::relays::Timing>) {
         cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).set(timing));
     }
+    /// The unkey sequence still waits for RF gone, SEND not yet released (keyseq::UnkeyRun): the
+    /// relays command nothing until it ends (A3.9a items 1 and 4; T-A3-76).
+    fn unkey_pending(&self) -> bool {
+        unkey_run(|u| u.pending())
+    }
     /// The drive in force (M4 S2-3): written to DAC channel 1 only past a key sequence's RF step,
     /// at each change (keyseq::DriveWriter); before that, nothing (in a release and a measurement
     /// build always nothing: their keys take no step, IN_FORCE incomplete; the emulator keying

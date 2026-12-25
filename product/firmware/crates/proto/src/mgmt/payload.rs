@@ -193,6 +193,13 @@ pub struct Config {
 pub const MAX_CONFIG: usize = 256;
 
 impl Config {
+    /// [`Config::decode`], or the empty configuration when the bytes do not decode. Out of line:
+    /// four callers each held an inlined copy of the default and its match (the flash budget).
+    #[inline(never)]
+    pub fn decode_or_default(b: &[u8]) -> Self {
+        Self::decode(b).unwrap_or_default()
+    }
+
     /// Factory configuration (Table A1-4; A1.6): DHCP with link-local fall-back, no static
     /// address, default level 1, region 0 (Table A3-0), maximum continuous TX time 5 min (0007
     /// Resolved 3), empty TCI allow-list. Not reported yet: per-band power limits (tag 8) and

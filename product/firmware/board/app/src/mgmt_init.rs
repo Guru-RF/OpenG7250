@@ -275,8 +275,8 @@ pub fn network_at_start(m: &MgmtInit) -> (g7250_proto::netcfg::NetConfig, &'stat
 /// The fall-back of A1.6 C-4 after an address conflict on a static address: the C-1 items of
 /// `prev` (the configuration before the change) back in the store, every other item kept.
 pub fn restore_network(m: &mut MgmtInit, prev: &[u8]) -> Result<(), &'static str> {
-    let cur = Config::decode(&m.config).unwrap_or_default();
-    let back = cur.with_network_of(&Config::decode(prev).unwrap_or_default());
+    let cur = Config::decode_or_default(&m.config);
+    let back = cur.with_network_of(&Config::decode_or_default(prev));
     let mut b = [0u8; m::payload::MAX_CONFIG];
     let n = back.encode(&mut b).ok_or("configuration")?;
     let mut v = heapless::Vec::new();
@@ -289,7 +289,7 @@ pub fn restore_network(m: &mut MgmtInit, prev: &[u8]) -> Result<(), &'static str
 /// the items are already stored). The caller drops the arm first (B2.3; 0055).
 pub fn store_set_ip(m: &mut MgmtInit, want: &g7250_proto::netcfg::NetConfig) -> Result<bool, &'static str> {
     use g7250_proto::netcfg::{valid_host, Mode};
-    let cur = Config::decode(&m.config).unwrap_or_default();
+    let cur = Config::decode_or_default(&m.config);
     let usable = want.mode == Mode::Static && valid_host(want.ip, want.mask);
     let new = cur.with_set_ip(usable.then_some((want.ip, want.mask, want.gateway)));
     if (new.address_mode, new.address, new.netmask, new.gateway) == (cur.address_mode, cur.address, cur.netmask, cur.gateway) {

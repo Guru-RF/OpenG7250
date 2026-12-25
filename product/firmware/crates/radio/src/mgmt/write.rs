@@ -781,7 +781,7 @@ impl<W: Words> Server<W> {
     fn set_config(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>, p: &mut [u8]) -> (Status, usize) {
         let now = ctx.now_ms;
         let Ok(new) = Config::decode(payload) else { return (Status::Malformed, 0) };
-        let cur = Config::decode(ctx.config).unwrap_or_default();
+        let cur = Config::decode_or_default(ctx.config);
         // Region change while a P2 session runs: 57, before the command-specific codes (A1.6 C-6).
         if new.region.is_some_and(|r| Some(r) != cur.region) && ctx.p2_session {
             return (Status::P2SessionRuns, 0);

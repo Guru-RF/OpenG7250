@@ -198,6 +198,12 @@ pub trait Keyer: RfActuator {
     fn key_pending(&self) -> bool {
         false
     }
+    /// The board's unkey sequence waits for RF gone and has not yet released SEND
+    /// (`keyseq::UnkeyRun::pending`). While it does, the relays command nothing (A3.9a items 1 and
+    /// 4; T-A3-76). Default: never (host tests and boards without an unkey run).
+    fn unkey_pending(&self) -> bool {
+        false
+    }
 }
 
 /// Antenna connectors whose tuned ATU states are kept (record `antennas` [7:0] = 2; 0103).
@@ -674,6 +680,14 @@ impl KeyPath {
 
     /// Give the keyer the relays' state when it changed (`Keyer::relay_state`; M4 S2-5). Called at
     /// the end of every entry that can command the relays and has the keyer, in the same call.
+    /// The relays held while the board's unkey sequence still holds SEND (T-A3-76).
+    fn hold_relays(&mut self, rf: &impl Keyer) {
+        let held = rf.unkey_pending();
+        if let Some(r) = self.relays.as_mut() {
+            r.hold(held);
+        }
+    }
+
     fn sync_relays(&mut self, rf: &mut impl Keyer) {
         let Some(s) = self.relays.as_ref().map(|r| r.state()) else { return };
         if self.relay_out != Some(s) {
@@ -694,6 +708,7 @@ impl KeyPath {
     fn key_or_wait(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         let need = self.tx_hz.and_then(|h| self.state_of(h));
         let fwd = self.last_fwd_mw;
+        self.hold_relays(rf);
         let (Some(r), Some(b)) = (self.relays.as_mut(), need) else { return self.try_key(s, now, tx, ctx, rf) };
         match r.edge(s, crate::relays::PathState::Tx(b), now * 1000, fwd) {
             crate::relays::Outcome::Key => self.key_through_relays(s, now, tx, ctx, rf),
@@ -730,6 +745,7 @@ impl KeyPath {
     /// 3a, 4; T-A3-52, -54). Never an RF-path change of the TX side: it neither refuses a waiting
     /// edge nor ends a hang delay.
     pub fn rx_state_changed(&mut self, rx: crate::relays::PathState, now: u64, rf: &mut impl Keyer) {
+        self.hold_relays(rf);
         self.rx_state = Some(rx);
         let fwd = self.last_fwd_mw;
         if let Some(r) = self.relays.as_mut() {
@@ -751,6 +767,7 @@ impl KeyPath {
     }
 
     pub fn poll_relays(&mut self, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        self.hold_relays(rf);
         let pending = self.poll_key_wait(now, tx, ctx, rf);
         let out = self.poll_relays_inner(now, tx, ctx, rf) || pending;
         self.sync_relays(rf);
@@ -1724,6 +1741,8 @@ mod tests {
         under_way: bool,
         /// The board drops a run under way at the next key (the emulator's identity gone).
         drop_run: bool,
+        /// The board's unkey sequence still holds SEND (T-A3-76).
+        unkey_held: bool,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -1747,6 +1766,9 @@ mod tests {
         }
         fn key_pending(&self) -> bool {
             self.under_way
+        }
+        fn unkey_pending(&self) -> bool {
+            self.unkey_held
         }
         fn cw_element(&mut self, on: bool) {
             self.log.push(if on { "on" } else { "off" });

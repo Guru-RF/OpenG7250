@@ -178,7 +178,7 @@ fn only_the_key_path_calls_the_rf_hooks() {
     // the key path. Every method of the Keyer trait is in the list, so a new hook cannot go
     // unscanned (fw-m2's audit of bc2f62f, A5).
     // cw_sync (spec's item (2)): the keyer's inputs at every tick and paddle edge.
-    const HOOKS: &[&str] = &["key", "cw_element", "cw_sync", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll", "key_pending"];
+    const HOOKS: &[&str] = &["key", "cw_element", "cw_sync", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll", "key_pending", "unkey_pending"];
     let keypath = std::fs::read_to_string(firmware_root().join("crates/safety/src/keypath.rs")).unwrap();
     let start = keypath.find("pub trait Keyer").expect("the Keyer trait");
     let body = &keypath[start..start + keypath[start..].find("\n}\n").expect("the end of the Keyer trait")];

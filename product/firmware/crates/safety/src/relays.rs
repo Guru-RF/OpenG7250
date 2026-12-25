@@ -147,11 +147,15 @@ pub struct Relays {
     deferred_rx: Option<PathState>,
     wait: Option<Wait>,
     keyed: bool,
+    /// The board's unkey sequence has not released SEND yet (A3.9a items 1 and 4: RF off, RF
+    /// gone, SEND released, then the relays; no relay write while SEND is asserted; T-A3-76): no
+    /// relay is commanded while set, whatever the relays' own guard time says.
+    held: bool,
 }
 
 impl Relays {
     pub fn new(timing: Timing, rx: PathState) -> Self {
-        Relays { timing, state: rx, last_command_us: None, pending: None, unkey_at_us: None, deferred_rx: None, wait: None, keyed: false }
+        Relays { timing, state: rx, last_command_us: None, pending: None, unkey_at_us: None, deferred_rx: None, wait: None, keyed: false, held: false }
     }
 
     pub fn state(&self) -> PathState {
@@ -169,9 +173,20 @@ impl Relays {
         self.last_command_us.is_none_or(|t| now >= t + self.timing.t_settle_us as u64)
     }
 
+    /// The board's unkey sequence holds SEND (see `held`): set by the key path at every pass from
+    /// `Keyer::unkey_pending`, before the relays are polled.
+    pub fn hold(&mut self, held: bool) {
+        self.held = held;
+    }
+
     /// RF of the last transmission is gone (item 1): by the guard time, or by `fwd_mw` below the
-    /// threshold. True when no unkey is pending.
+    /// threshold. True when no unkey is pending. Never while the board's unkey still holds SEND
+    /// (`held`): one condition for every relay command, so the relays and the unkey sequence do
+    /// not judge t_rf_off on two clocks (T-A3-76: the relays moved a pass before SEND was released).
     fn rf_gone(&self, now: u64, fwd_mw: Option<u32>) -> bool {
+        if self.held {
+            return false;
+        }
         let Some(t) = self.unkey_at_us else { return true };
         match self.timing.rf_gone {
             RfGoneBy::Guard { t_rf_off_us } => now >= t + t_rf_off_us as u64,

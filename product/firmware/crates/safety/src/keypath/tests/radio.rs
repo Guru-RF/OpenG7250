@@ -821,6 +821,45 @@ fn the_keyer_is_given_the_relays_timing_just_before_every_key_and_none_without_r
 }
 
 #[test]
+fn no_relay_moves_while_the_boards_unkey_holds_send_and_they_move_at_the_pass_it_ends_t_a3_76() {
+    // T-A3-76 (A3.9a items 1 and 4; spec's reading: RF off, RF gone, SEND released, then the
+    // relays): the relays' own guard time (5 ms here) ends while the board's unkey sequence still
+    // holds SEND (Keyer::unkey_pending). No relay is commanded then, however long; at the first
+    // pass after SEND is released the return to receive goes out, once.
+    let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_200_000)), ..Default::default() };
+    let tx14 = crate::relays::PathState::Tx(band_of(14_200_000));
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    k.rx_state_changed(RX_7, 0, &mut rf);
+    k.on_high_priority(hp(true), 20, &mut tx, &ctx(), &mut rf);
+    for t in 21..=30 {
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+    }
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    assert_eq!(rf.relay_states, [RX_7, tx14]);
+    // The unkey: the board's unkey sequence holds SEND for 40 ms, well past the 5 ms guard.
+    rf.unkey_held = true;
+    k.on_high_priority(hp(false), 50, &mut tx, &ctx(), &mut rf);
+    for t in 50..90 {
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.relay_states, [RX_7, tx14], "{t} ms: no relay write while SEND is asserted");
+    }
+    // A receive-state change meanwhile is held too.
+    k.rx_state_changed(RX_7, 90, &mut rf);
+    assert_eq!(rf.relay_states, [RX_7, tx14], "held across a receive-state change");
+    // SEND released (the unkey run ended): the relays go back to receive at this pass, once.
+    rf.unkey_held = false;
+    k.poll_relays(91, &mut tx, &ctx(), &mut rf);
+    assert_eq!(rf.relay_states, [RX_7, tx14, RX_7], "the return to receive right after SEND is released");
+    for t in 92..120 {
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+    }
+    assert_eq!(rf.relay_states.len(), 3, "once");
+}
+
+#[test]
 fn the_keyer_is_given_each_relay_state_on_the_call_that_commands_it_s2_5() {
     // M4 S2-5: the board writes the relays when they are commanded, so the settle clock and the
     // hardware start together. After every call, the keyer's last state is the relays' state, and
