@@ -135,7 +135,7 @@ echo "[2zy] G7250_CH394_SOCK_DIAG: a socket's Sn_CR, Sn_IR and TX_WR accesses an
 python3 tests/baseline/sock_diag_check.py > "$CL" 2>&1 && ok sock_diag || { bad sock_diag; keep; }
 echo "[2zz2] cpu.stall: the thread or one handler held from S while interrupts run, release, one arm one stall over a reset, refusals; not offered without the need (Renode)"
 python3 tests/baseline/cpu_stall_check.py > "$CL" 2>&1 && ok cpu_stall || { bad cpu_stall; keep; }
-echo "[2zz3] G7250_IRQ_PROBE: the windowed sampler at 1.37 ms, G7250_IRQ_PROBE_WORDS, exception-56 entries and returns; off by default (Renode)"
+echo "[2zz3] G7250_IRQ_PROBE: the windowed sampler at 1.37 ms, G7250_IRQ_PROBE_WORDS, exception-56 entries and returns, DRDY edges, NVIC ISER1 and EXTI IMR1; the light mode (10 ms, no hooks); off by default (Renode)"
 python3 tests/baseline/irq_probe_check.py > "$CL" 2>&1 && ok irq_probe || { bad irq_probe; keep; }
 echo "[2zz] sensor.set while_keyed's RF on: the key, a bias and the drive above 0, ended by an RF-off word read until the next key latch (Renode)"
 python3 tests/baseline/rf_on_check.py > "$CL" 2>&1 && ok rf_on || { bad rf_on; keep; }

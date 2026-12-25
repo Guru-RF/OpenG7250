@@ -8,7 +8,11 @@ the core's interrupt-end hook, exception-56 returns counted and never more than 
 entry just before the bucket may return inside it); T-EMU-82 still passes with the probe on. Without the
 interrupt-end hook the return counts are null: printed, not a failure (the boot line says so). m1_smoke step [2zz3]
 (Renode). The fakebench waits 0.5 s of radio time after T-EMU-82's checks (G7250_FAKEBENCH_WAIT_AFTER), so the
-window holds buckets."""
+window holds buckets.
+2026-12-25 (fw-m4's (b)): every bucket gives pe10_edges, and some bucket counts DRDY edges; a second run with
+G7250_IRQ_PROBE_LIGHT=1: the boot line says light, bucket_us 10000 and no return hook; buckets of about 10 ms with
+entries and returns null, DRDY edges counted, NVIC ISER1 with IRQ 40 (bit 8) enabled and EXTI IMR1 with line 10
+unmasked at the end, the words as in the first run; T-EMU-82 passes."""
 import json
 import os
 import subprocess
@@ -61,35 +65,42 @@ if a_ext is not None:
 check("net_test's counters found in its symbols", a_ext is not None and a_fd is not None, (a_ext, a_fd))
 if bad:
     print("irq_probe_check: FAIL: " + ", ".join(bad)); sys.exit(1)
-with tempfile.TemporaryDirectory() as td:
-    pf = os.path.join(td, "probe.jsonl")
-    env = dict(os.environ)
-    for k in ("G7250_CH394_SOCK_DIAG", "G7250_WDT_SNAPSHOT"):
-        env.pop(k, None)
-    env.update({"G7250_IRQ_PROBE": pf + ",100000,1000000000",
-                "G7250_IRQ_PROBE_WORDS": "0x%08X,0x%08X,0x00000010" % (a_ext, a_fd),
-                # T-EMU-82 alone ends near 0.2 s of radio time: 0.5 s more after its checks, so the window holds
-                # several 100 ms buckets (the smoke at e597e486 had the boot line and no bucket)
-                "G7250_FAKEBENCH_WAIT_AFTER": "T-EMU-82:500000",
-                "G7250_LANE_PORT_BASE": "20250", "G7250_LOG_RING": "0x2401E700", "G7250_NO_FIXED_PORTS": "1",
-                "G7250_TESTBENCH": os.path.join(E, "tests", "fakebench")})
-    d = json.load(open(os.path.join(E, "tests", "fakebench", "rx-signal.json")))
-    d["tests"] = [t for t in d["tests"] if t["id"] == "T-EMU-82"]
-    lp = os.path.join(td, "list.json")
-    json.dump(d, open(lp, "w"))
-    rid = "irqprobe-%d" % os.getpid()
-    r = subprocess.run([sys.executable, "harness/g7250emu/product_run.py", ELF, lp, "--run-id", rid],
-                       cwd=E, env=env, capture_output=True, text=True, timeout=1200)
-    res = os.path.join(E, ".private", "product-runs", rid, "result.json")
-    r0 = json.load(open(res))["results"][0] if os.path.exists(res) else {}
-    st = r0.get("status", "no result (%s)" % r.stdout[-200:])
-    if st != "pass":
-        print("  note T-EMU-82: %s" % str({k: r0.get(k) for k in ("reason", "notes")} if r0 else r.stderr[-300:])[:600])
-        for c in r0.get("checks") or []:
-            if not c.get("ok"):
-                print("  note   not: %s" % str(c)[:300])
-    check("T-EMU-82 with the probe on: pass", st == "pass", st)
-    L = [json.loads(l) for l in open(pf) if l.strip()] if os.path.exists(pf) else []
+
+
+
+def run(light):
+    tag = "light: " if light else ""
+    with tempfile.TemporaryDirectory() as td:
+        pf = os.path.join(td, "probe.jsonl")
+        env = dict(os.environ)
+        for k in ("G7250_CH394_SOCK_DIAG", "G7250_WDT_SNAPSHOT", "G7250_IRQ_PROBE_LIGHT"):
+            env.pop(k, None)
+        env.update({"G7250_IRQ_PROBE": pf + ",100000,1000000000",
+                    "G7250_IRQ_PROBE_WORDS": "0x%08X,0x%08X,0x00000010" % (a_ext, a_fd),
+                    # T-EMU-82 alone ends near 0.2 s of radio time: 0.5 s more after its checks, so the window holds
+                    # several 100 ms buckets (the smoke at e597e486 had the boot line and no bucket)
+                    "G7250_FAKEBENCH_WAIT_AFTER": "T-EMU-82:500000",
+                    "G7250_LANE_PORT_BASE": "20250", "G7250_LOG_RING": "0x2401E700", "G7250_NO_FIXED_PORTS": "1",
+                    "G7250_TESTBENCH": os.path.join(E, "tests", "fakebench")})
+        if light:
+            env["G7250_IRQ_PROBE_LIGHT"] = "1"
+        d = json.load(open(os.path.join(E, "tests", "fakebench", "rx-signal.json")))
+        d["tests"] = [t for t in d["tests"] if t["id"] == "T-EMU-82"]
+        lp = os.path.join(td, "list.json")
+        json.dump(d, open(lp, "w"))
+        rid = "irqprobe-%d%s" % (os.getpid(), "-light" if light else "")
+        r = subprocess.run([sys.executable, "harness/g7250emu/product_run.py", ELF, lp, "--run-id", rid],
+                           cwd=E, env=env, capture_output=True, text=True, timeout=1200)
+        res = os.path.join(E, ".private", "product-runs", rid, "result.json")
+        r0 = json.load(open(res))["results"][0] if os.path.exists(res) else {}
+        st = r0.get("status", "no result (%s)" % r.stdout[-200:])
+        if st != "pass":
+            print("  note %sT-EMU-82: %s" % (tag, str({k: r0.get(k) for k in ("reason", "notes")} if r0 else r.stderr[-300:])[:600]))
+            for c in r0.get("checks") or []:
+                if not c.get("ok"):
+                    print("  note   not: %s" % str(c)[:300])
+        check(tag + "T-EMU-82 with the probe on: pass", st == "pass", st)
+        L = [json.loads(l) for l in open(pf) if l.strip()] if os.path.exists(pf) else []
     boot = [e for e in L if e.get("kind") == "boot"]
     B = [e for e in L if e.get("kind") == "bucket"]
     want = ["0x%08X" % a_ext, "0x%08X" % a_fd]
@@ -97,24 +108,45 @@ with tempfile.TemporaryDirectory() as td:
     kinds = {}
     for e in L:
         kinds[e.get("kind")] = kinds.get(e.get("kind"), 0) + 1
-    print("  note probe file: %d lines, kinds %s, window %s, errors %s, last t_us %s" % (
-        len(L), kinds, [(e.get("edge"), e.get("t_us")) for e in L if e.get("kind") == "window"][:4],
+    print("  note %sprobe file: %d lines, kinds %s, window %s, errors %s, last t_us %s" % (
+        tag, len(L), kinds, [(e.get("edge"), e.get("t_us")) for e in L if e.get("kind") == "window"][:4],
         [e.get("error") for e in L if e.get("kind") == "error"][:3], max([e.get("t_us") or 0 for e in L] or [None])))
-    check("boot line: sample_us 1370, the two words (the third left out), return_hook given",
-          len(boot) >= 1 and boot[0].get("sample_us") == 1370 and boot[0].get("words") == want
-          and boot[0].get("return_hook") in (True, False), boot[:1])
-    check("buckets inside the window, exception 56 entered", len(B) >= 2 and sum(b["entries56"] for b in B) > 0,
-          (len(B), sum(b.get("entries56", 0) for b in B)))
-    check("each bucket gives the core's instruction rate (core_mips above 0)", bool(B) and all((b.get("core_mips") or 0) > 0 for b in B),
+    b0 = boot[0] if boot else {}
+    if light:
+        check(tag + "boot line: sample_us 1370, the two words (the third left out), light, bucket_us 10000, no return hook",
+              b0.get("sample_us") == 1370 and b0.get("words") == want and b0.get("light") is True
+              and b0.get("bucket_us") == 10000 and b0.get("return_hook") is False and b0.get("edge_count") is True, boot[:1])
+        spans = [b["t1_us"] - b["t0_us"] for b in B]
+        check(tag + "buckets of about 10 ms (9 to 13 ms), at least 20 of them", len(B) >= 20 and all(9000 <= x <= 13000 for x in spans),
+              (len(B), sorted(set(spans))[:6]))
+        check(tag + "entries and returns null (no hooks)", bool(B) and all(b.get("entries56") is None and b.get("returns56") is None for b in B),
+              [(b.get("entries56"), b.get("returns56")) for b in B[:3]])
+    else:
+        check("boot line: sample_us 1370, the two words (the third left out), return_hook given, not light",
+              b0.get("sample_us") == 1370 and b0.get("words") == want
+              and b0.get("return_hook") in (True, False) and b0.get("light") is False and b0.get("bucket_us") == 100000, boot[:1])
+        check("buckets inside the window, exception 56 entered", len(B) >= 2 and sum(b["entries56"] for b in B) > 0,
+              (len(B), sum(b.get("entries56", 0) for b in B)))
+    check(tag + "each bucket gives the core's instruction rate (core_mips above 0)", bool(B) and all((b.get("core_mips") or 0) > 0 for b in B),
           sorted(set(b.get("core_mips") for b in B)))
+    check(tag + "DRDY edges at PE10 counted per bucket, some bucket above 0",
+          bool(B) and all(isinstance(b.get("pe10_edges"), int) for b in B) and sum(b["pe10_edges"] for b in B) > 0,
+          [(b.get("pe10_edges"), b.get("drdy_blocks")) for b in B[:6]])
+    last = B[-1] if B else {}
+    iser, imr = last.get("nvic_iser1") or ["0x0", "0x0", 0], last.get("exti_imr1") or ["0x0", "0x0", 0]
+    check(tag + "the last bucket: NVIC ISER1 with IRQ 40 enabled (bit 8), EXTI IMR1 with line 10 unmasked",
+          bool(B) and int(iser[1], 16) & (1 << 8) != 0 and int(imr[1], 16) & (1 << 10) != 0,
+          (iser, imr, last.get("exti_rtsr1"), last.get("samples_ipsr71"), last.get("samples_act71")))
     wok = all([w["addr"] for w in b.get("words", [])] == want and all(w["min"] <= min(w["first"], w["last"])
               and w["max"] >= max(w["first"], w["last"]) for w in b["words"]) for b in B)
     grows = any(b["words"][1]["last"] > b["words"][1]["first"] for b in B)
     steady = all(b["words"][0]["min"] == b["words"][0]["max"] for b in B)
-    check("each bucket's words: the two addresses, min and max around first and last; the DRDY count grows in a bucket, "
+    check(tag + "each bucket's words: the two addresses, min and max around first and last; the DRDY count grows in a bucket, "
           "the key-line counter stays",
           bool(B) and wok and grows and steady, [b.get("words") for b in B[:2]])
-    hooked = bool(boot) and boot[0].get("return_hook") is True
+    if light:
+        return
+    hooked = b0.get("return_hook") is True
     if hooked:
         r56 = sum(b["returns56"] for b in B)
         check("exception returns: exception 56's counted, at most one above its entries in each bucket",
@@ -122,5 +154,9 @@ with tempfile.TemporaryDirectory() as td:
               [(b["entries56"], b["returns56"], b["returns56_b10"], b["returns56_b13"], b["returns"], b.get("return_args"), b.get("return_ipsr")) for b in B[:6]])
     else:
         print("  note no interrupt-end hook in this Renode: returns null (%s)" % [b.get("returns56") for b in B[:3]])
+
+
+run(False)
+run(True)
 print("irq_probe_check: %s" % ("ALL PASS" if not bad else "FAIL: " + ", ".join(bad)))
 sys.exit(1 if bad else 0)

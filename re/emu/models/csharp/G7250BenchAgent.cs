@@ -1844,7 +1844,18 @@ namespace Antmicro.Renode.Peripherals.SPI
         // G7250_IRQ_PROBE_WORDS=<addr>[,<addr>...] (up to 8 RAM words, hex): read at each sample; per bucket first, last,
         // min and max of each. At each exception return (the core's interrupt-end hook, where Renode offers one) the
         // EXTI CPU pending bits 10 and 13, counted per bucket for the returns of exception 56 (fw-m4, gate 281 N3).
-        private const ulong IpSampleUs = 1370, IpBucketUs = 100000, IpRingUs = 2000000;
+        // 2026-12-25 (fw-m4's (b), through the coordinator: e9z showed the entry and return hooks slow the emulator 330 to
+        // 1700 times inside the window at ~48 k entries a second): G7250_IRQ_PROBE_LIGHT=1 installs neither the handler
+        // entry hooks nor the return hook (entries and returns are null) and closes a bucket every 10 ms. In both modes
+        // each bucket gives the GPIOE model's DRDY edges that reached PE10 and its DRDY blocks (deltas), the samples in
+        // exception 71 (IPSR, and IRQ 55 active), and the EXTI CPU IMR1 and RTSR1 and NVIC ISER1 as first and last with
+        // the samples where they changed. Up to 12 words (PER_DRDY beside fw-m4's eight).
+        private const ulong IpSampleUs = 1370, IpRingUs = 2000000;
+        private const int IpWordsMax = 12;
+        private ulong ipBucketUs = 100000;
+        private bool ipLight;
+        private PropertyInfo ipEdgeProp, ipBlockProp;
+        private object ipGpioe;
         private const int IpRingMax = 200000;
         private readonly object ipSync = new object();
         private string ipFile;
@@ -1856,7 +1867,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private PropertyInfo ipInstrProp;
         private object ipInstrCpu;
         private struct IpEntry { public ulong T, Instr; public int Exc; public bool B10, B13, Act56; }
-        private struct IpSampleRec { public ulong T, Pc, Tim, Cyc, Instr, Ipsr; public bool B10, B13, A56, A70; public uint[] W; }
+        private struct IpSampleRec { public ulong T, Pc, Tim, Cyc, Instr, Ipsr, Edges, Blocks; public uint Imr, Rtsr, Iser; public bool B10, B13, A56, A70, A71; public uint[] W; }
         private ulong[] ipWords = new ulong[0];
         private uint[] ipWFirst = new uint[0], ipWLast = new uint[0], ipWMin = new uint[0], ipWMax = new uint[0];
         private bool ipRetHooked;
@@ -1868,7 +1879,9 @@ namespace Antmicro.Renode.Peripherals.SPI
         private readonly StringBuilder ipOut = new StringBuilder();
         // the bucket's counts
         private ulong ipBucketT0, ipE56, ipE70, ipE70in56, ipS56, ipS70, ipS0, ipSo, ipInstr0, ipCyc0, ipTimFirst, ipTimLast,
-                      ipTimChanges, ipSb10, ipSb13, ipE56b10, ipE56b13, ipNs, ipBuckets;
+                      ipTimChanges, ipSb10, ipSb13, ipE56b10, ipE56b13, ipNs, ipBuckets, ipS71, ipSa71, ipEdge0, ipBlock0,
+                      ipEdgeLast, ipBlockLast, ipImrCh, ipRtsrCh, ipIserCh;
+        private uint ipImrFirst, ipImrLast, ipRtsrFirst, ipRtsrLast, ipIserFirst, ipIserLast;
         private bool ipBucketOpen;
 
         private void IrqProbeInstall()
@@ -1899,6 +1912,14 @@ namespace Antmicro.Renode.Peripherals.SPI
             lock(ipSync)
             {
                 ipFile = parts[0].Trim(); ipFrom = from; ipTo = to;
+                ipLight = Environment.GetEnvironmentVariable("G7250_IRQ_PROBE_LIGHT") == "1";
+                ipBucketUs = ipLight ? 10000UL : 100000UL;
+                ipGpioe = null; ipEdgeProp = ipBlockProp = null;
+                IPeripheral gp;
+                if(machine.TryGetByName("sysbus.gpioPortE", out gp))
+                {
+                    ipGpioe = gp; ipEdgeProp = gp.GetType().GetProperty("EdgeCount"); ipBlockProp = gp.GetType().GetProperty("DrdyCount");
+                }
                 ipWords = IpParseWords(Environment.GetEnvironmentVariable("G7250_IRQ_PROBE_WORDS"));
                 int nw = ipWords.Length;
                 ipWFirst = new uint[nw]; ipWLast = new uint[nw]; ipWMin = new uint[nw]; ipWMax = new uint[nw];
@@ -1908,7 +1929,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 ipInstrProp = null; ipInstrCpu = null;
                 var cpu = Core();
                 if(cpu != null) { ipInstrProp = cpu.GetType().GetProperty("ExecutedInstructions"); ipInstrCpu = cpu; }
-                if(cpu != null && !ipRetHooked)
+                if(cpu != null && !ipRetHooked && !ipLight)
                 {
                     var addEnd = cpu.GetType().GetMethod("AddHookAtInterruptEnd");
                     if(addEnd != null)
@@ -1917,10 +1938,11 @@ namespace Antmicro.Renode.Peripherals.SPI
                         catch(Exception e) { this.Log(LogLevel.Warning, "agent: irq probe: no exception-return hook: {0}", e.Message); }
                     }
                 }
-                ipOut.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"boot\", \"t_us\": {0}, \"instructions_counter\": {1}, \"from_us\": {2}, \"to_us\": {3}, \"sample_us\": {4}, \"words\": [{5}], \"return_hook\": {6}}}\n",
+                ipOut.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"boot\", \"t_us\": {0}, \"instructions_counter\": {1}, \"from_us\": {2}, \"to_us\": {3}, \"sample_us\": {4}, \"words\": [{5}], \"return_hook\": {6}, \"light\": {7}, \"bucket_us\": {8}, \"edge_count\": {9}}}\n",
                                    now, ipInstrProp != null ? "true" : "false", ipTo == 0 ? "null" : ipFrom.ToString(CultureInfo.InvariantCulture),
                                    ipTo == 0 ? "null" : ipTo.ToString(CultureInfo.InvariantCulture), IpSampleUs,
-                                   string.Join(", ", Array.ConvertAll(ipWords, a => "\"0x" + a.ToString("X8") + "\"")), ipRetHooked ? "true" : "false");
+                                   string.Join(", ", Array.ConvertAll(ipWords, a => "\"0x" + a.ToString("X8") + "\"")), ipRetHooked ? "true" : "false",
+                                   ipLight ? "true" : "false", ipBucketUs, ipEdgeProp != null ? "true" : "false");
             }
             // chained onto the watchdog model's BeforeWatchdogReset as WdtSnapInstall left it (the snapshot or none)
             IPeripheral wd;
@@ -1958,8 +1980,8 @@ namespace Antmicro.Renode.Peripherals.SPI
             {
                 var h = x.Trim(); if(h.StartsWith("0x") || h.StartsWith("0X")) h = h.Substring(2);
                 ulong a;
-                if(!ulong.TryParse(h, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out a) || a < 0x20000000 || a >= 0x40000000 || (a & 3) != 0 || list.Count == 8)
-                { this.Log(LogLevel.Warning, "agent: irq probe: word '{0}' left out (want up to 8 aligned RAM addresses, hex)", x); continue; }
+                if(!ulong.TryParse(h, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out a) || a < 0x20000000 || a >= 0x40000000 || (a & 3) != 0 || list.Count == IpWordsMax)
+                { this.Log(LogLevel.Warning, "agent: irq probe: word '{0}' left out (want up to 12 aligned RAM addresses, hex)", x); continue; }
                 list.Add(a);
             }
             return list.ToArray();
@@ -2091,6 +2113,11 @@ namespace Antmicro.Renode.Peripherals.SPI
                     T = t, Instr = ins, Ipsr = Xpsr(cpu) & 0x1FF, Pc = (ulong)cpu.PC,
                     Tim = machine.SystemBus.ReadDoubleWord(0x40001024) & 0xFFFF, Cyc = machine.SystemBus.ReadDoubleWord(0xE0001004),
                     B10 = (pr & (1u << 10)) != 0, B13 = (pr & (1u << 13)) != 0, A56 = (iabr1 & (1u << 8)) != 0, A70 = (iabr1 & (1u << 22)) != 0,
+                    A71 = (iabr1 & (1u << 23)) != 0,                                     // IRQ 55 = exception 71
+                    Imr = machine.SystemBus.ReadDoubleWord(0x58000080),                // EXTI CPUIMR1
+                    Rtsr = machine.SystemBus.ReadDoubleWord(0x58000000),               // EXTI RTSR1
+                    Iser = machine.SystemBus.ReadDoubleWord(0xE000E104),               // NVIC ISER1 (IRQ 32..63)
+                    Edges = IpCount(ipEdgeProp), Blocks = IpCount(ipBlockProp),
                     W = new uint[ipWords.Length]
                 };
                 for(int i = 0; i < ipWords.Length; i++) r.W[i] = machine.SystemBus.ReadDoubleWord(ipWords[i]);
@@ -2099,7 +2126,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     if(ipTo != 0 && t >= ipTo)
                     {
                         // the window ends: the open bucket, the end line, no hooks and no timer from here
-                        if(ipBucketOpen) { IpBucketLine(t, ins, r.Cyc); ipBucketOpen = false; }
+                        if(ipBucketOpen) { ipEdgeLast = r.Edges; ipBlockLast = r.Blocks; IpBucketLine(t, ins, r.Cyc); ipBucketOpen = false; }
                         ipOut.Append("{\"kind\": \"window\", \"edge\": \"end\", \"t_us\": " + t + "}\n");
                         IpRemoveHooks();
                         ipWin = 2;
@@ -2107,19 +2134,29 @@ namespace Antmicro.Renode.Peripherals.SPI
                     }
                     else
                     {
-                        IpCheckHooks();
-                        if(ipBucketOpen && t >= ipBucketT0 + IpBucketUs) { IpBucketLine(t, ins, r.Cyc); ipBucketOpen = false; }
+                        if(!ipLight) IpCheckHooks();
+                        // the closing sample's counts end this bucket and begin the next, so no edge falls between two
+                        if(ipBucketOpen && t >= ipBucketT0 + ipBucketUs) { ipEdgeLast = r.Edges; ipBlockLast = r.Blocks; IpBucketLine(t, ins, r.Cyc); ipBucketOpen = false; }
                         if(!ipBucketOpen)
                         {
                             ipBucketOpen = true; ipBucketT0 = t; ipInstr0 = ins; ipCyc0 = r.Cyc;
                             ipE56 = ipE70 = ipE70in56 = ipS56 = ipS70 = ipS0 = ipSo = ipTimChanges = ipSb10 = ipSb13 = ipE56b10 = ipE56b13 = ipNs = 0;
                             ipTimFirst = ipTimLast = r.Tim;
                             ipR56 = ipR56b10 = ipR56b13 = ipRAll = 0; ipRArgs.Clear(); ipRIpsr.Clear();
+                            ipS71 = ipSa71 = ipImrCh = ipRtsrCh = ipIserCh = 0;
+                            ipEdge0 = ipEdgeLast = r.Edges; ipBlock0 = ipBlockLast = r.Blocks;
+                            ipImrFirst = ipImrLast = r.Imr; ipRtsrFirst = ipRtsrLast = r.Rtsr; ipIserFirst = ipIserLast = r.Iser;
                             for(int i = 0; i < r.W.Length; i++) { ipWFirst[i] = ipWLast[i] = ipWMin[i] = ipWMax[i] = r.W[i]; }
                         }
                         for(int i = 0; i < r.W.Length; i++) { ipWLast[i] = r.W[i]; if(r.W[i] < ipWMin[i]) ipWMin[i] = r.W[i]; if(r.W[i] > ipWMax[i]) ipWMax[i] = r.W[i]; }
                         ipNs++;
                         if(r.Ipsr == 56) ipS56++; else if(r.Ipsr == 70) ipS70++; else if(r.Ipsr == 0) ipS0++; else ipSo++;
+                        if(r.Ipsr == 71) ipS71++;
+                        if(r.A71) ipSa71++;
+                        if(r.Imr != ipImrLast) ipImrCh++;
+                        if(r.Rtsr != ipRtsrLast) ipRtsrCh++;
+                        if(r.Iser != ipIserLast) ipIserCh++;
+                        ipImrLast = r.Imr; ipRtsrLast = r.Rtsr; ipIserLast = r.Iser; ipEdgeLast = r.Edges; ipBlockLast = r.Blocks;
                         if(r.Tim != ipTimLast) ipTimChanges++;
                         ipTimLast = r.Tim;
                         if(r.B10) ipSb10++;
@@ -2131,6 +2168,15 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
             catch(Exception e) { lock(ipSync) ipOut.Append("{\"kind\": \"error\", \"t_us\": " + NowUs() + ", \"error\": \"" + e.Message.Replace("\"", "'") + "\"}\n"); }
             IpFlush();
+        }
+
+        // an entry count: null in the light mode (no entry hooks)
+        private string IpN(ulong v) { return ipLight ? "null" : v.ToString(CultureInfo.InvariantCulture); }
+
+        private ulong IpCount(PropertyInfo p)
+        {
+            try { return p == null ? 0 : Convert.ToUInt64(p.GetValue(ipGpioe), CultureInfo.InvariantCulture); }
+            catch(Exception) { return 0; }
         }
 
         private void IpFlush()
@@ -2148,12 +2194,17 @@ namespace Antmicro.Renode.Peripherals.SPI
                 "{{\"kind\": \"bucket\", \"t0_us\": {0}, \"t1_us\": {1}, \"samples\": {2}, \"entries56\": {3}, \"entries70\": {4}, \"entries70_inside56\": {5}, " +
                 "\"samples_ipsr56\": {6}, \"samples_ipsr70\": {7}, \"samples_ipsr0\": {8}, \"samples_other\": {9}, \"instr_delta\": {10}, \"cyccnt_delta\": {11}, " +
                 "\"tim6_cnt_first\": {12}, \"tim6_cnt_last\": {13}, \"tim6_cnt_changes\": {14}, \"samples_b10\": {15}, \"samples_b13\": {16}, " +
-                "\"entries56_b10\": {17}, \"entries56_b13\": {18}, \"returns\": {19}, \"returns56\": {20}, \"returns56_b10\": {21}, \"returns56_b13\": {22}, \"return_args\": [{24}], \"return_ipsr\": [{26}], \"core_mips\": {25}, \"words\": [{23}]}}\n",
-                ipBucketT0, t, ipNs, ipE56, ipE70, ipE70in56, ipS56, ipS70, ipS0, ipSo, ins - ipInstr0, (uint)((uint)cyc - (uint)ipCyc0),
-                ipTimFirst, ipTimLast, ipTimChanges, ipSb10, ipSb13, ipE56b10, ipE56b13,
+                "\"entries56_b10\": {17}, \"entries56_b13\": {18}, \"returns\": {19}, \"returns56\": {20}, \"returns56_b10\": {21}, \"returns56_b13\": {22}, \"return_args\": [{24}], \"return_ipsr\": [{26}], \"core_mips\": {25}, " +
+                "\"pe10_edges\": {27}, \"drdy_blocks\": {28}, \"samples_ipsr71\": {29}, \"samples_act71\": {30}, " +
+                "\"exti_imr1\": [\"0x{31:X8}\", \"0x{32:X8}\", {33}], \"exti_rtsr1\": [\"0x{34:X8}\", \"0x{35:X8}\", {36}], \"nvic_iser1\": [\"0x{37:X8}\", \"0x{38:X8}\", {39}], \"words\": [{23}]}}\n",
+                ipBucketT0, t, ipNs, IpN(ipE56), IpN(ipE70), IpN(ipE70in56), ipS56, ipS70, ipS0, ipSo, ins - ipInstr0, (uint)((uint)cyc - (uint)ipCyc0),
+                ipTimFirst, ipTimLast, ipTimChanges, ipSb10, ipSb13, IpN(ipE56b10), IpN(ipE56b13),
                 ipRetHooked ? ipRAll.ToString(CultureInfo.InvariantCulture) : "null", ipRetHooked ? ipR56.ToString(CultureInfo.InvariantCulture) : "null",
                 ipRetHooked ? ipR56b10.ToString(CultureInfo.InvariantCulture) : "null", ipRetHooked ? ipR56b13.ToString(CultureInfo.InvariantCulture) : "null",
-                IpWordsJson(), string.Join(", ", ipRArgs), CoreMhz().ToString("0.###", CultureInfo.InvariantCulture), string.Join(", ", ipRIpsr));
+                IpWordsJson(), string.Join(", ", ipRArgs), CoreMhz().ToString("0.###", CultureInfo.InvariantCulture), string.Join(", ", ipRIpsr),
+                ipEdgeProp != null ? (ipEdgeLast - ipEdge0).ToString(CultureInfo.InvariantCulture) : "null",
+                ipBlockProp != null ? (ipBlockLast - ipBlock0).ToString(CultureInfo.InvariantCulture) : "null",
+                ipS71, ipSa71, ipImrFirst, ipImrLast, ipImrCh, ipRtsrFirst, ipRtsrLast, ipRtsrCh, ipIserFirst, ipIserLast, ipIserCh);
         }
 
         private string IpWordsJson()
@@ -2184,9 +2235,10 @@ namespace Antmicro.Renode.Peripherals.SPI
                     sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"ring_entry\", \"t_us\": {0}, \"exc\": {1}, \"instr\": {2}, \"b10\": {3}, \"b13\": {4}, \"act56\": {5}}}\n",
                                     e.T, e.Exc, e.Instr, e.B10 ? 1 : 0, e.B13 ? 1 : 0, e.Act56 ? 1 : 0);
                 foreach(var r in ipRingS)
-                    sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"ring_sample\", \"t_us\": {0}, \"ipsr\": {1}, \"pc\": \"0x{2:X8}\", \"tim6_cnt\": {3}, \"cyccnt\": {4}, \"instr\": {5}, \"b10\": {6}, \"b13\": {7}, \"act56\": {8}, \"act70\": {9}, \"w\": [{10}]}}\n",
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"ring_sample\", \"t_us\": {0}, \"ipsr\": {1}, \"pc\": \"0x{2:X8}\", \"tim6_cnt\": {3}, \"cyccnt\": {4}, \"instr\": {5}, \"b10\": {6}, \"b13\": {7}, \"act56\": {8}, \"act70\": {9}, \"w\": [{10}], \"act71\": {11}, \"pe10_edges\": {12}, \"drdy_blocks\": {13}, \"exti_imr1\": \"0x{14:X8}\", \"exti_rtsr1\": \"0x{15:X8}\", \"nvic_iser1\": \"0x{16:X8}\"}}\n",
                                     r.T, r.Ipsr, r.Pc, r.Tim, r.Cyc, r.Instr, r.B10 ? 1 : 0, r.B13 ? 1 : 0, r.A56 ? 1 : 0, r.A70 ? 1 : 0,
-                                    r.W == null ? "" : string.Join(", ", Array.ConvertAll(r.W, x => x.ToString(CultureInfo.InvariantCulture))));
+                                    r.W == null ? "" : string.Join(", ", Array.ConvertAll(r.W, x => x.ToString(CultureInfo.InvariantCulture))),
+                                    r.A71 ? 1 : 0, r.Edges, r.Blocks, r.Imr, r.Rtsr, r.Iser);
             }
             IpWrite(sb.ToString());
         }
@@ -2201,8 +2253,8 @@ namespace Antmicro.Renode.Peripherals.SPI
                 return "ok dumped";
             }
             lock(ipSync)
-                return string.Format(CultureInfo.InvariantCulture, "ok {{\"on\": {0}, \"window\": \"{1}\", \"hooks\": {2}, \"buckets\": {3}, \"ring_entries\": {4}, \"ring_samples\": {5}}}",
-                                     ipFile != null ? "true" : "false", ipWin == 0 ? "before" : ipWin == 1 ? "inside" : "after", ipHooked.Count, ipBuckets, ipRingE.Count, ipRingS.Count);
+                return string.Format(CultureInfo.InvariantCulture, "ok {{\"on\": {0}, \"window\": \"{1}\", \"hooks\": {2}, \"buckets\": {3}, \"ring_entries\": {4}, \"ring_samples\": {5}, \"light\": {6}}}",
+                                     ipFile != null ? "true" : "false", ipWin == 0 ? "before" : ipWin == 1 ? "inside" : "after", ipHooked.Count, ipBuckets, ipRingE.Count, ipRingS.Count, ipLight ? "true" : "false");
         }
 
         // the extra expiry state (2026-12-22, the coordinator's go): from 2 ms before the expiry (the watchdog model's

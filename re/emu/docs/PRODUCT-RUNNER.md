@@ -432,7 +432,8 @@ or `power.cut` starts a new emulator):
   to_us the hooks are removed and the timer stops. A hook counts each entry, a tail-chained one too (the PC goes
   there either way). JSON lines appended to the file, written per bucket, window edge or dump, never per entry (the
   rings keep raw values, formatted only at a dump):
-  - `{kind: "boot", t_us, instructions_counter, from_us, to_us, sample_us, words, return_hook}`; `{kind: "window", edge: "begin" | "end" |
+  - `{kind: "boot", t_us, instructions_counter, from_us, to_us, sample_us, words, return_hook, light, bucket_us,
+    edge_count}` (edge_count: the GPIOE model's counters were found); `{kind: "window", edge: "begin" | "end" |
     "over" (a boot after the window), t_us}`; `{kind: "hooks", t_us, vtor, h56, h70}` at each (re)install;
   - per 100 ms of emulated time inside the window (about 100 samples) `{kind: "bucket", t0_us, t1_us, samples,
     entries56, entries70, entries70_inside56 (exception 56 active in the NVIC when 70 entered), samples_ipsr56,
@@ -444,21 +445,29 @@ or `power.cut` starts a new emulator):
     hook), return_args (the hook's arguments seen in the bucket, up to 8; this Renode passes none, 18446744073709551615),
     return_ipsr (the IPSR read at the hook, up to 8: the returning handler's exception number; it decides "exception
     56" whenever the argument is not an exception number), core_mips (the core's
-    instruction rate as the clock model set it, PerformanceInMips: instructions per emulated us at most), words}`;
+    instruction rate as the clock model set it, PerformanceInMips: instructions per emulated us at most), pe10_edges
+    (DRDY edges that reached PE10 in the bucket, the GPIOE model's EdgeCount), drdy_blocks (its DrdyCount: the FPGA's
+    blocks), samples_ipsr71, samples_act71 (IRQ 55 = exception 71 active in NVIC IABR1), exti_imr1, exti_rtsr1,
+    nvic_iser1 (each `[first, last, samples where it changed]`: EXTI CPUIMR1, RTSR1, NVIC ISER1), words}`;
   - at a watchdog expiry (chained before the snapshot's `BeforeWatchdogReset` hook, which still runs; also before or
     after the window: what the rings hold) or on the agent command `irqprobe dump`: `{kind: "dump", why, t_us, window:
     before | inside | after, entries, samples}` then the last 2 s as `{kind: "ring_entry", t_us, exc, instr, b10, b13,
-    act56}` and `{kind: "ring_sample", t_us, ipsr, pc, tim6_cnt, cyccnt, instr, b10, b13, act56, act70, w}` (the
+    act56}` and `{kind: "ring_sample", t_us, ipsr, pc, tim6_cnt, cyccnt, instr, b10, b13, act56, act70, w, act71,
+    pe10_edges, drdy_blocks, exti_imr1, exti_rtsr1, nvic_iser1}` (the
     samples; at most 200000 entries kept). `irqprobe` alone answers `{on, window, hooks, buckets, ring_entries,
-    ring_samples}`.
+    ring_samples, light}`.
+  `G7250_IRQ_PROBE_LIGHT=1` (2026-12-25, fw-m4's (b) through the coordinator: in e9z the entry and return hooks slowed
+  the emulator 330 to 1700 wall s per emulated s inside the window, at about 48 k entries a second): no handler-entry
+  hooks and no interrupt-end hook (entries*, returns* null, no ring entries), a bucket per 10 ms of emulated time
+  (about 7 samples); the DRDY edges per bucket stand in for the entry count. Everything else as above.
   `G7250_IRQ_PROBE_WORDS=<addr>[,<addr>...]` (2026-12-24, fw-m4's request through the coordinator; gate 281 N3: the
-  image's own words): up to 8 aligned RAM words (hex, 0x20000000 to 0x3FFFFFFF; others left out with a warning), read
+  image's own words): up to 12 aligned RAM words (8 before 2026-12-25) (hex, 0x20000000 to 0x3FFFFFFF; others left out with a warning), read
   at each sample; the bucket's `words` gives per word `{addr, first, last, min, max}`, a ring sample's `w` the values.
   The addresses come with the run (from the image's symbols), never from the emulator's code.
   The exception-return counts come from the core's interrupt-end hook (`AddHookAtInterruptEnd`, taken by reflection;
   its argument is the exception number); the boot line's `return_hook` says whether it was installed.
-  Reads only (EXTI CPU pending register 1, NVIC IABR1, TIM6 CNT, DWT CYCCNT, VTOR, the vector table and the listed
-  words). The
+  Reads only (EXTI CPU pending register 1, CPUIMR1 and RTSR1, NVIC IABR1 and ISER1, TIM6 CNT, DWT CYCCNT, VTOR, the
+  vector table, the GPIOE model's two counters and the listed words). The
   sample and the hooks are extra emulation work inside the window (a sample is a synchronisation point, 200 times
   sparser than the 5 us that kept T-B6-09's hang away), so a hang that needs exact timing may still shift. The first
   version (0eb6e41a: the whole run, 100 us samples, a text line built per entry) took about 13 min host for 16 s
