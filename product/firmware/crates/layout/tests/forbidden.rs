@@ -1591,6 +1591,27 @@ fn a_measurement_build_takes_its_relays_from_0_7_s_encoded_pair_and_a_release_fr
     }
 }
 
+/// B10.7 "DDC0 beside a DUC stream" item 2 armed and unkeyed (spec 7a312051; fix (4)): DDC0 has
+/// the bus first whatever the arm, and 1029's budget (none while a DDC0 packet waits, else one
+/// datagram a check) does not test the arm state either; only the read's length does (from the
+/// arm on in full, P2::duc_header_only). radio's armed_unkeyed_pass test models the rule.
+#[test]
+fn ddc0_first_and_the_1029_budget_do_not_test_the_arm_b10_7_item_2() {
+    let p2 = board_code("app/src/p2.rs");
+    assert_eq!(fn_body(&p2, "pubfnddc0_first(&self)->bool{"), "{self.regs.stream_status asu8==g7250_radio::stream::RUNNING&&!self.keyed_beside_duc()}".replace(' ', ""));
+    assert_eq!(fn_body(&p2, "pubfnkeyed_beside_duc(&self)->bool{"), "{self.transmitting()&&self.key.duc_iq_in_use()}");
+    let net = board_code("app/src/net.rs");
+    let drained = fn_body(&net, "fnread_hp_drained(");
+    let budget = drained.find("letduc_max=if!first{").expect("the 1029 budget");
+    let end = drained[budget..].find("};").expect("its end") + budget;
+    let rule = &drained[budget..end];
+    assert!(rule.contains("}elseifp2.ddc0_backlog(){"), "none while a DDC0 packet waits");
+    for arm in ["ArmState", "tx.state()", "armed", "duc_header_only"] {
+        assert!(!rule.contains(arm), "the budget does not test {arm}");
+        assert!(!fn_body(&p2, "pubfnddc0_first(&self)->bool{").contains(arm));
+    }
+}
+
 /// Gate's N1 on 2927adea (287): the keyer timer's sync pends TIM7 and then reads the mirror,
 /// which holds only while sync runs below TIM7's priority (TIM7 then preempts at the pend). sync
 /// runs from BoardRf::cw_sync, BoardRf is made only in p2.rs, P2 lives in the net task, and the net
