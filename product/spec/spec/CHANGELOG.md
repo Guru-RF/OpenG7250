@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- SEND named (tb and fw-m4, through openg7250): SEND in A3.9a and A3.1b is the rear SEND
+  contact's transmit control (HIS-09, P-SYS-8), not chain A's T/R bit 7, one of the relays; [HIS]
+  HIS 85 has it as likely one of PC7, PF6, PH11 (HYPOTHESIS). Until P-SYS-8 names the line, all
+  three count as SEND at the unkey, and no relay of A3.9a moves until all three are back, in a
+  later write; the order among the T/R lines, and at the key, waits for P-SYS-8. T-A3-76 says so
+  (2026-12-25).
 - T-B6-09's window (gate review 295 N1): its edge is as fine as the bench can place the answer;
   a skip in a packet received between a `GET_STATS` request and its answer, or within one DDC0
   packet period after the answer, counts in either window, every other skip in its own
