@@ -2438,6 +2438,33 @@ mod p_sen_2_inventory_e2eef642 {
     }
 }
 
+/// BUILD.txt's `build_pwr2` line (tb B6): each image folder says whether its build holds a board
+/// P-PWR-2, and build.sh writes what this build holds.
+#[cfg(test)]
+mod build_pwr2_line {
+    use super::*;
+
+    #[test]
+    fn build_sh_says_whether_each_build_holds_p_pwr_2() {
+        let sh = include_str!("../../../build.sh");
+        let count = |l: &str| sh.lines().filter(|x| x.trim() == l).count();
+        // emu-keys, emu-keys-ddc0 and the threshold-mode keying folders: true; release, emu-ddc0
+        // and measurement folders: false.
+        assert_eq!(count("echo \"build_pwr2: true\""), 3);
+        assert_eq!(count("echo \"build_pwr2: false\""), 3);
+        assert_eq!(count("for mk in \"emu_keys_build: true\" \"emu_ddc0_build: true\" \"build_prf3: mode1\" \"build_pwr2: true\"; do"), 1);
+        for (folder, v) in [("eout", "true"), ("tmout", "true"), ("dout", "false"), ("mout", "false"), ("out", "false")] {
+            let check = format!("if ! grep -qx \"build_pwr2: {v}\" \"${folder}/BUILD.txt\"; then");
+            assert_eq!(count(&check), 1, "{folder}: {check}");
+        }
+        // The line follows the build: only the emulator keying builds hold one, and it decodes.
+        assert_eq!(values::BUILD_P_PWR_2.is_some(), cfg!(feature = "emu-keys"));
+        if let Some(v) = values::BUILD_P_PWR_2 {
+            assert!(PPwr2::decode(v).is_ok(), "the held P-PWR-2 decodes (0095)");
+        }
+    }
+}
+
 /// BUILD.txt's `build_prf3` line (emu, 13 Dec): each image folder names its build's board P-RF-3
 /// mode (A1.9), and build.sh writes what this build holds.
 #[cfg(test)]
@@ -2454,7 +2481,7 @@ mod build_prf3_line {
         // The threshold-mode keying folder: mode 0 with its P_rf_off, mW (0150 (a)).
         assert_eq!(count("echo \"build_prf3: mode0:1000\""), 1);
         // The emulator keying and DDC0 folder checks its line with its two markers.
-        assert_eq!(count("for mk in \"emu_keys_build: true\" \"emu_ddc0_build: true\" \"build_prf3: mode1\"; do"), 1);
+        assert_eq!(count("for mk in \"emu_keys_build: true\" \"emu_ddc0_build: true\" \"build_prf3: mode1\" \"build_pwr2: true\"; do"), 1);
         assert_eq!(count("echo \"build_prf3: none\""), 3);
         // Each folder checks its own line as it is built, so the two cannot swap folders (fw-m2's
         // T2 on f5c1b683): emu-keys mode1; emu-ddc0, measurement and the release none.

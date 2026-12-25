@@ -326,6 +326,9 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
     # The build's board P-RF-3 (A1.9), for the emulator's endpoint (emu, 13 Dec): mode 1, guard
     # time t_rf_off 30 ms (calset.rs values::simulated::P_RF_3; held to it by a host test).
     echo "build_prf3: mode1"
+    # Whether the build holds a board P-PWR-2 (calset.rs values::BUILD_P_PWR_2; tb B6): only the
+    # emulator keying builds, the reference model's (values::simulated::P_PWR_2).
+    echo "build_pwr2: true"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -338,6 +341,10 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
   # The build's board P-RF-3 line in its own folder (fw-m2's T2 on f5c1b683).
   if ! grep -qx "build_prf3: mode1" "$eout/BUILD.txt"; then
     echo "$eout/BUILD.txt: not build_prf3: mode1" >&2
+    exit 1
+  fi
+  if ! grep -qx "build_pwr2: true" "$eout/BUILD.txt"; then
+    echo "$eout/BUILD.txt: not build_pwr2: true" >&2
     exit 1
   fi
   (cd "$eout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf "$nm.elf" "$na.elf" "$na.bin" "$nb.elf" "$nb.bin" > EMU-SHA256SUMS)
@@ -408,6 +415,9 @@ if [ "$G7250_EMU_KEYS_PRF3_IMAGE" = 1 ]; then
     echo "emu_keys_prf3_build: true"
     # The build's board P-RF-3 (A1.9): mode 0 with its P_rf_off in mW (calset.rs; host-tested).
     echo "build_prf3: mode0:1000"
+    # Whether the build holds a board P-PWR-2 (calset.rs values::BUILD_P_PWR_2; tb B6): only the
+    # emulator keying builds, the reference model's (values::simulated::P_PWR_2).
+    echo "build_pwr2: true"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -421,6 +431,10 @@ if [ "$G7250_EMU_KEYS_PRF3_IMAGE" = 1 ]; then
   done
   if ! grep -qx "build_prf3: mode0:1000" "$tmout/BUILD.txt"; then
     echo "$tmout/BUILD.txt: not build_prf3: mode0:1000" >&2
+    exit 1
+  fi
+  if ! grep -qx "build_pwr2: true" "$tmout/BUILD.txt"; then
+    echo "$tmout/BUILD.txt: not build_pwr2: true" >&2
     exit 1
   fi
   (cd "$tmout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf "$tmnm.elf" "$tmna.elf" "$tmna.bin" "$tmnb.elf" "$tmnb.bin" > EMU-SHA256SUMS)
@@ -493,6 +507,8 @@ if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
     echo "emu_ddc0_build: true"
     # No board P-RF-3 in this build (calset.rs values::BUILD_P_RF_3 is None): no key.
     echo "build_prf3: none"
+    # Whether the build holds a board P-PWR-2 (calset.rs values::BUILD_P_PWR_2 is None; tb B6).
+    echo "build_pwr2: false"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -505,6 +521,10 @@ if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
   # The build's board P-RF-3 line in its own folder (fw-m2's T2 on f5c1b683).
   if ! grep -qx "build_prf3: none" "$dout/BUILD.txt"; then
     echo "$dout/BUILD.txt: not build_prf3: none" >&2
+    exit 1
+  fi
+  if ! grep -qx "build_pwr2: false" "$dout/BUILD.txt"; then
+    echo "$dout/BUILD.txt: not build_pwr2: false" >&2
     exit 1
   fi
   (cd "$dout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf merged-emu-ddc0.elf "$da.elf" "$da.bin" "$db.elf" "$db.bin" > EMU-SHA256SUMS)
@@ -581,13 +601,16 @@ if [ "$G7250_EMU_KEYS_DDC0_IMAGE" = 1 ]; then
     echo "ddc0_keyed_max: 48"
     # The keying build's board P-RF-3 (calset.rs values::simulated::P_RF_3).
     echo "build_prf3: mode1"
+    # Whether the build holds a board P-PWR-2 (calset.rs values::BUILD_P_PWR_2; tb B6): only the
+    # emulator keying builds, the reference model's (values::simulated::P_PWR_2).
+    echo "build_pwr2: true"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
     echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
   } > "$xout/BUILD.txt"
   # Gate (openg7250, 15 Dec): its BUILD.txt shows both markers true.
-  for mk in "emu_keys_build: true" "emu_ddc0_build: true" "build_prf3: mode1"; do
+  for mk in "emu_keys_build: true" "emu_ddc0_build: true" "build_prf3: mode1" "build_pwr2: true"; do
     if ! grep -qx "$mk" "$xout/BUILD.txt"; then
       echo "$xout/BUILD.txt: no line $mk" >&2
       exit 1
@@ -672,6 +695,8 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
     echo "measurement_build: true"
     # No board P-RF-3 in this build (calset.rs values::BUILD_P_RF_3 is None).
     echo "build_prf3: none"
+    # Whether the build holds a board P-PWR-2 (calset.rs values::BUILD_P_PWR_2 is None; tb B6).
+    echo "build_pwr2: false"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro --measurement-image)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -693,6 +718,10 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
   # The build's board P-RF-3 line in its own folder (fw-m2's T2 on f5c1b683).
   if ! grep -qx "build_prf3: none" "$mout/BUILD.txt"; then
     echo "$mout/BUILD.txt: not build_prf3: none" >&2
+    exit 1
+  fi
+  if ! grep -qx "build_pwr2: false" "$mout/BUILD.txt"; then
+    echo "$mout/BUILD.txt: not build_pwr2: false" >&2
     exit 1
   fi
   (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin g7250-app-b-measurement.elf g7250-app-b-measurement.bin > SHA256SUMS)
@@ -740,6 +769,8 @@ G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
   echo "G7250 main firmware image"
   # No board P-RF-3 in a release (calset.rs values::BUILD_P_RF_3 is None; Annex P pending).
   echo "build_prf3: none"
+  # Whether the build holds a board P-PWR-2 (calset.rs values::BUILD_P_PWR_2 is None; tb B6).
+  echo "build_pwr2: false"
   echo "revision:  $G7250_REV"
   echo "built in:  $here"
   echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro: the fixed path above)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -762,6 +793,10 @@ fi
 # The build's board P-RF-3 line in its own folder (fw-m2's T2 on f5c1b683).
 if ! grep -qx "build_prf3: none" "$out/BUILD.txt"; then
   echo "$out/BUILD.txt: not build_prf3: none" >&2
+  exit 1
+fi
+if ! grep -qx "build_pwr2: false" "$out/BUILD.txt"; then
+  echo "$out/BUILD.txt: not build_pwr2: false" >&2
   exit 1
 fi
 # Nor the emulator keying build's (0129 (a); out-emu-keys/ does).

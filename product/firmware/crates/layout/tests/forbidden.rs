@@ -1591,6 +1591,51 @@ fn a_measurement_build_takes_its_relays_from_0_7_s_encoded_pair_and_a_release_fr
     }
 }
 
+/// Gate's N1 on 2927adea (287): the keyer timer's sync pends TIM7 and then reads the mirror,
+/// which holds only while sync runs below TIM7's priority (TIM7 then preempts at the pend). sync
+/// runs from BoardRf::cw_sync, BoardRf is made only in p2.rs, P2 lives in the net task, and the net
+/// task runs on the thread-mode executor; no interrupt handler and no task of the safety executor
+/// reaches P2, BoardRf or the keyer's sync.
+#[test]
+fn the_keyer_timer_s_sync_runs_only_in_thread_mode_below_tim7_n1_287() {
+    let main = board_code("app/src/main.rs");
+    assert_eq!(fn_body(&main, "fncw_sync(&mutself,cw:&mutg7250_safety::cw::CwKeyer,i:&g7250_safety::keypath::CwInputs<'_>){"),
+        "{cw_timer::sync(cw,i.active,i.dot,i.dash,i.duc,i.duc_generation);}");
+    // sync's one caller, and BoardRf made only in p2.rs.
+    for e in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
+        let f = e.unwrap().path();
+        if f.extension().is_none_or(|x| x != "rs") {
+            continue;
+        }
+        let name = f.file_name().unwrap().to_str().unwrap().to_string();
+        let code = board_code(&format!("app/src/{name}"));
+        let syncs = code.matches("cw_timer::sync(").count();
+        assert_eq!(syncs, usize::from(name == "main.rs"), "{name}: cw_timer::sync only from BoardRf::cw_sync");
+        if name != "p2.rs" {
+            assert!(!code.contains("crate::BoardRf;") && !code.contains("=BoardRf;"), "{name}: no BoardRf outside p2.rs");
+        }
+    }
+    let p2 = board_code("app/src/p2.rs");
+    assert!(p2.matches("crate::BoardRf;").count() >= 1);
+    // The net task, which holds P2, on the thread-mode spawner; the safety executor runs tx_path only.
+    assert_eq!(main.matches("spawner.spawn(net::run(").count(), 1, "the net task in thread mode");
+    assert!(!main.contains("safety.spawn(net::run("));
+    assert_eq!(main.matches("safety.spawn(").count(), 1, "the safety executor runs one task");
+    assert!(main.contains("safety.spawn(tx_path().unwrap());"));
+    let tx_path = fn_body(&main, "asyncfntx_path(){");
+    for name in ["P2", "p2", "BoardRf", "cw_sync", "cw_timer::sync", "net::"] {
+        assert!(!tx_path.contains(name), "tx_path does not reach {name}");
+    }
+    // The interrupt handlers: each one call, none of them the key path.
+    assert_eq!(fn_body(&main, "fnTIM6_DAC(){"), "{backstop::on_tick();}");
+    assert_eq!(fn_body(&main, "fnTIM7(){"), "{cw_timer::on_tick();}");
+    assert_eq!(fn_body(&main, "unsafefnCEC(){"), "{unsafe{SAFETY_EXECUTOR.on_interrupt()}}");
+    // And the priorities: TIM7 (2) above the safety executor (6), thread mode below both; the
+    // board checks the layout at every roll (irq_priorities_check).
+    let bs = code_of(&std::fs::read_to_string(firmware_root().join("crates/safety/src/backstop.rs")).unwrap());
+    assert!(bs.contains("letp=iftim6{0}elseiftim7{2}elseifcec{6}"), "TIM6 0, TIM7 2, CEC 6: TIM7 preempts the safety executor");
+}
+
 #[test]
 fn a_measurement_build_reads_non_zero_in_discovery_byte_23_whatever_fw_beta() {
     // 0105 addendum (spec 9742786a): a measurement build is shown by discovery byte 23 non-zero
@@ -1977,7 +2022,7 @@ fn the_emulator_keying_and_ddc0_build_is_its_own_build_and_never_reaches_a_relea
         let want = if line.contains("ddc0_keyed_max") { 1 } else if line.contains("emu_keys_build") { 3 } else { 2 };
         assert_eq!(all.iter().filter(|l| l.trim() == line).count(), want, "{line}");
     }
-    assert!(build.contains("for mk in \"emu_keys_build: true\" \"emu_ddc0_build: true\" \"build_prf3: mode1\"; do\n    if ! grep -qx \"$mk\" \"$xout/BUILD.txt\"; then"), "build.sh checks both markers");
+    assert!(build.contains("for mk in \"emu_keys_build: true\" \"emu_ddc0_build: true\" \"build_prf3: mode1\" \"build_pwr2: true\"; do\n    if ! grep -qx \"$mk\" \"$xout/BUILD.txt\"; then"), "build.sh checks both markers");
     assert!(build.contains("if python3 board/check-no-test-text.py \"$m\" > \"$xout/no-test-text.txt\" 2>&1; then"), "the product check refuses it");
     assert!(build.contains("if $tool first-install \"$xk.fi\" \"$out/g7250-boot.bin\" \"$xk.bin\" > \"$xk.fi.txt\" 2>&1; then"), "the first-install tool refuses it");
     let check = std::fs::read_to_string(root.join("board/check-no-test-text.py")).unwrap();
