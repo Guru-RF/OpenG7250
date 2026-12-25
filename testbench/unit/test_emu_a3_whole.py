@@ -498,6 +498,19 @@ class T_A3_76_Order(unittest.TestCase):
         bad, _ = self.judge([S(0, 1), K(90_000, 0), R(100_000), S(131_000, 0)])
         self.assertTrue(any("while SEND is asserted" in b for b in bad), bad)
 
+    def test_the_t_r_lines_are_send_on_the_emulator(self):
+        """openg7250, 25 Dec (emu on dedd9601): the key's latch writes the relay word with the T/R lines still at TX,
+        back at RX about 1 ms later: with tr in rf.log, that is a move while SEND is asserted."""
+        K, R = T_A3_76_Order.K, T_A3_76_Order.R
+        T = lambda t, v: dict(t_us=t, kind="tr", value=v)
+        ev = [K(0, 1), T(1_000, 1), K(100_000, 0), dict(t_us=100_000, kind="relay_word", value=5), T(101_060, 0),
+              K(150_000, 1), T(150_000, 1)]
+        bad, _ = self.judge(ev)
+        self.assertTrue(any("100000: a relay move while SEND is asserted" in b for b in bad), bad)
+        ok = [K(0, 1), T(1_000, 1), dict(t_us=90_000, kind="rf", value=0), K(100_000, 0), T(121_000, 0),
+              dict(t_us=121_000, kind="relay_word", value=5), K(150_000, 1), T(150_000, 1)]
+        self.assertEqual(self.judge(ok), ([], 1), "RF off, t_rf_off, the T/R lines to RX, the relays, t_settle, SEND")
+
     def test_an_unchanged_relay_value_is_no_move(self):
         K = T_A3_76_Order.K
         w = lambda t, v: dict(t_us=t, kind="relay_word", value=v)

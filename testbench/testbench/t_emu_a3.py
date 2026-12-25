@@ -1030,16 +1030,22 @@ BANDS_HZ = (3.6e6, 7.1e6, 10.12e6, 14.2e6, 18.1e6, 21.2e6, 24.94e6, 28.5e6)  # o
 RETUNES = 1000  # the row's count; params retunes for a shorter run (noted)
 
 
+SEND_KINDS = ("send", "tr", "key")  # T-A3-76's SEND in rf.log, the first offered: the model's send, the T/R lines, the key
+
+
 def band_change_order(events: list[dict], t_rf_off: int, t_settle: int, tol: int) -> tuple[list[str], int]:
     """Over rf.log in its order, the order of A3.9a after spec 617728e1 (A3.1b): RF off, t_rf_off, SEND released, the
-    relays, t_settle, SEND. SEND is the send kind where rf.log has it (the model), else key (the emulator). Judged:
+    relays, t_settle, SEND. SEND is the send kind where rf.log has it (the model), else the T/R lines' tr (the
+    emulator: 1 all four at TX, 0 all at RX; openg7250 25 Dec, emu's reading of dedd9601: the key's latch writes the
+    relay word with the T/R lines still at TX, back to RX 0.5 to 3 ms later), else key. Judged:
     each SEND release no earlier than t_rf_off after the RF off (rf 0) since the last SEND, where one is seen; no relay
     move while SEND is asserted; each SEND no earlier than t_settle after the last relay move since the release. A
     relay move sharing its t_us with the release is one latch with it (the emulator logs a latch's events in the order
     rf 0, relay_word, key), not a move while SEND is asserted. A relay entry repeating the value before it is no move.
     (the problems, the number of band changes seen)."""
     from .t_m3_rfpath import RELAY_MOVES
-    send = "send" if any(e.get("kind") == "send" for e in events) else "key"
+    kinds = {e.get("kind") for e in events}
+    send = next(k for k in SEND_KINDS if k in kinds or k == "key")
     bad, asserted, rf_off, released, last_move, counted, changes, prev = [], False, None, None, None, False, 0, {}
     for i, e in enumerate(events):
         k, t, v = e.get("kind"), e.get("t_us", 0), e.get("value")
