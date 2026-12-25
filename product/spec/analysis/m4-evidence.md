@@ -7,7 +7,9 @@
 > and in force; the proposed Annex P encodings are in Table P-1.
 
 - Status: analysis, 2026-12-01, with the 70476ff results; the counted emulator run 85a2c31 added
-  2026-12-02 (section 6, per test). Changes nothing normative. No decision yet names what closes
+  2026-12-02 (section 6, per test); the runs after it, the dedd9601 count and the rerun added
+  2026-12-25 (section 8; the count's per-row results and the rerun's figures pending). Changes
+  nothing normative. No decision yet names what closes
   M4; this file lists the transmit tests the way `analysis/m3-evidence.md` lists M3's, so that
   such a list can be drawn up from it. Test outcomes only; no RE content.
 - Inputs:
@@ -47,6 +49,7 @@ The AetherSDR half of the M4 row is outside the bench and not covered here.
 | With a part on the reference model (tb's gap list) | 13 |
 | On the reference model (70476ff) | 39 pass, 10 part, 1 skip (T-B10-01, not applicable) |
 | In the counted emulator run 85a2c31 (2 Dec), B10 | 10 pass, 2 skip, 7 blocked (section 6) |
+| In the counted runs after it, the dedd9601 count and the rerun | section 8: totals only; per row and the rerun pending |
 
 Every v1.0 T-B10 test has a body. Each part is a gap of section 4; no T-B10 test fails where it
 counts.
@@ -236,3 +239,61 @@ things the table leaves out, because the model has no pins and no chain A word, 
   whose result is an emulator word the T-A3-80 fixture sets. Tests that judge SEND's pin, the RF
   delay or the bias settle on the emulator judge only the order of the logged steps, not a pin
   or a time from the HIS.
+
+## 8. Counted runs after 85a2c31, the dedd9601 count and the rerun (2026-12-25)
+
+Counted emulator runs after 85a2c31, as `analysis/r1.0-pr-checklist.md` section 4 records them
+(totals over all chapters; no per-row list on this page for them):
+
+| Run | Image (fw/v2-m1) | Emulator, bench | Result |
+|---|---|---|---|
+| 2026-12-20 | 3683aa56 | emulator 535c02bd, tb/v1.1 48b18d20 | 325: pass 200, fail 2, skip 93, blocked 29, error 1; the two fails (T-A1-26, T-A3-13) not evidence against the firmware, both passed when rerun alone |
+| 2026-12-21 | f7a89436 | emulator e4c933ee, tb/v1.1 5d8a39a0 | 326: pass 201, fail 0, skip 95, blocked 29, error 1 (T-B3-36, not evidence against the firmware) |
+| after 2026-12-23 (the dedd9601 count) | dedd9601 | emulator and bench as openg7250's report names them | **pending here**: done, but no per-row result reached this session; the rows it touched are below |
+| the rerun | 6185106c or later | pending | **pending** |
+
+**What the dedd9601 count touched**, as the fw and tb commits that came from it name it (fw/v2-m1
+and tb/v1.1, 2026-12-25). A row named here is not a recorded pass or fail of dedd9601: its result
+is the count's report, still to be filled in, and its evidence is the rerun.
+
+Image fixes on fw/v2-m1 (openg7250's fixes (1) to (5); the rerun judges them):
+- T-A3-76: the relays wait until SEND is released at an unkey (8076a607; A3.9a items 1 and 4).
+  On dedd9601 the key's latch wrote the relay word with the T/R lines still at TX, back at RX
+  about 1 ms later (emu's reading, tb 99f92c29); a likely image finding under the spec's SEND
+  text of 77b16ffd to 8686ac46 (A3.6 after Table A3-6b).
+- T-A3-79: a key that fails on the board at its key reports unkey reason 5 when the fault entry
+  drops the arm (f2d99291).
+- T-B10-51 case (1) and break-in: a latched first dot sent whole (2927adea).
+- T-B9-01: keyed, every check of port 1027 is a status check too (6185106c).
+- B10.7 "DDC0 beside a DUC stream" item 2, armed and unkeyed (T-B6-09's armed sub-run): DDC0
+  keeps the bus first (dbaae19c, tests only).
+- T-A1-30 and T-A1-35: restarted on dedd9601 with "restart: stop keyed-stall"; the keyed-stall
+  backstop no longer trips in the firmware's own wait for RF gone (68872e55; A3.6 "Stall while
+  keyed", 0147 (b)).
+
+Bench fixes on tb/v1.1 (c872817a, bce46b76, de372664, 6c36e6c2, 76841957): T-B5-23, T-A2-07,
+T-B11-17, T-B11-18, T-B10-44, T-B10-51 (3), T-A1-35, T-B10-13 and T-B6-09's `GET_STATS`
+(c872817a); T-A1-30 and T-A1-35 fail on a reset after the event (bce46b76, gate review 290 F1);
+T-B10-58's top-up paced (de372664; the count showed `gap_1029` +2); T-B10-55's detail after the
+unkey (6c36e6c2); T-B6-09 and T-B10-55 to -57 counting the skips between the image's own
+`GET_STATS` answers (76841957; spec db509927, 46a2cabe).
+
+Spec changes the rerun is judged by (spec/draft up to 3f96443e): T-B6-09's marks and window
+(617728e1, db509927, 46a2cabe), its armed sub-run (7a312051), B10.7 item 1's keyed interval from
+the key sequence's first step (db509927), SEND until P-SYS-8 (77b16ffd, 00cf93c9, 8686ac46), and
+0152 (i): `ddc0_keyed_max` 0 for r1.0, so T-B10-55's second half and T-B10-58 stay open after
+r1.0 (25745a9d).
+
+For M4 this leaves, as of 2026-12-25:
+- **Emulator:** section 6 still shows 85a2c31's B10 statuses and section 7's table holds the
+  trials of 2026-12-12 only; the keyed rows of the later counted runs are to be entered in section
+  7's table from their reports (image, feature, simulated values, rows, results), the dedd9601
+  count's and the rerun's included. On the rerun: T-B10-51, T-B10-44 and T-B10-43 to -46 (the
+  keyer on TIM7), T-B10-13, T-B10-55's first half, T-B10-56, -57; T-B10-55's second half and
+  T-B10-58 are run but not needed for r1.0 (0152 (i)). The keyed DUC stream at 192 ksps within
+  port 1029's 2 ms bound waits on fw-m4's cost work (0152 (a)). The threshold-mode build's rows
+  (T-A1-36, -37, -41, -49; 0150 (a)) wait on its image.
+- **Reference model:** section 3 counts tb/v1.1 70476ff; the recount is tb's after its
+  reference-model change.
+- **Radio:** every needs-radio T-B10 test, after the freeze rule, 0093 and M3 closed (section 1);
+  the key sequence's pin facts (SEND's line among them, P-SYS-8; the radio-day list section 3).
