@@ -49,7 +49,7 @@ The AetherSDR half of the M4 row is outside the bench and not covered here.
 | With a part on the reference model (tb's gap list) | 13 |
 | On the reference model (70476ff) | 39 pass, 10 part, 1 skip (T-B10-01, not applicable) |
 | In the counted emulator run 85a2c31 (2 Dec), B10 | 10 pass, 2 skip, 7 blocked (section 6) |
-| In the counted runs after it, the dedd9601 count and the rerun | section 8: totals only; per row and the rerun pending |
+| In the dedd9601 count (2026-12-24 to 25), B10 | section 8: per row; the rerun pending |
 
 Every v1.0 T-B10 test has a body. Each part is a gap of section 4; no T-B10 test fails where it
 counts.
@@ -160,6 +160,15 @@ Section 3's table stays on the reference model (70476ff). Per test (emu's list, 
 The catalogue's needs-radio T-B10 tests are not in an emulator run; they count on the reference
 model (section 3).
 
+The dedd9601 count's B10 rows (section 8 for the reasons and what changed since):
+
+| Status | B10 tests |
+|---|---|
+| skip (2) | T-B10-01, T-B10-48 |
+| pass (20) | T-B10-03, T-B10-08, T-B10-16, T-B10-19, T-B10-33, T-B10-41, T-B10-42, T-B10-43, T-B10-45, T-B10-46, T-B10-49, T-B10-50, T-B10-52, T-B10-53, T-B10-54, T-B10-L01, T-B10-L07, T-B10-L09, T-B10-L11, T-B10-L13 |
+| blocked (5) | T-B10-04, T-B10-18, T-B10-39, T-B10-40, T-B10-47 |
+| fail (7) | T-B10-13, T-B10-44, T-B10-51, T-B10-55, T-B10-56, T-B10-57, T-B10-58 |
+
 ## 7. Keyed emulator runs on the 0129 build (from 2026-12-09)
 
 0129 (accepted 2026-12-09) lets fw build an emulator-only test build that keys (`emu-keys`).
@@ -174,6 +183,7 @@ simulated values, and that a release build differs only by the feature):
 | Run (date, counted or not) | Image: fw commit, feature | Simulated values: tb table commit; pin facts fw commit | Bench (tb) and emulator (emu) commits | Rows judged | Result (pass, part, fail, skip per row) | Evidence for | Not evidence for |
 |---|---|---|---|---|---|---|---|
 | Keyed trials (2026-12-12, not counted: trials) | fw/v2-m3 a0558f5b, `emu-keys` | tb c11b2b6; fw-m3's pin facts (E-PINS, fw/v2-m3 89f8af03) | tb d7792204 then 2ec3ddd8, emu 91807b0e then 397b7123 | T-A3-74, T-A3-80 | T-A3-74 pass, 21 of 21 (the image keyed: PA bias, T/R lines to TX, chain A enabled); T-A3-80 fail, 11 of 12 (`rf_off.fail` fired, `FAULT` 19 class 2, bias and RX levels back; the logged steps missing from `READ_LOG`, being fixed in the image) | 0109 item 1 in part (as trials, not counted) | 0109 item 2; any value measured on the radio; the release build's own key path on the radio; T-A3-80 until its log steps pass |
+| The dedd9601 count (2026-12-24 to 25, counted) | fw/v2-m1 dedd9601: ek (`emu-keys`, image hash 33a1c6ccbcbc7074…) and kd (`emu-keys` with `emu-ddc0`, 841a2808fc3cd386…) | as for the `emu-keys` builds below (tb's table; the build's pin facts) | tb/v1.1 d4883c61, emulator 83699d52 | the 52 rows run on ek or kd | pass 31; not pass: T-A1-24 skip; T-A1-25 skip; T-A1-30 fail; T-A1-35 fail; T-A1-96 skip; T-A3-13 skip; T-A3-51 skip; T-A3-76 fail; T-A3-79 fail; T-A3-81 error; T-B10-13 fail; T-B10-44 fail; T-B10-51 fail; T-B10-55 fail; T-B10-58 fail; T-B11-13 skip; T-B5-16 skip; T-B5-17 skip; T-B6-09 fail; T-B8-01 skip; T-B9-01 fail (reasons: section 8 for B10, B9 and T-B6-09; `analysis/m3-evidence.md` section 10 for A3, B5 and B11; T-A1-30 and T-A1-35 an address renewal and a calibration change accepted while keyed, both after the restart that 68872e55 removes; the skips of A1, B8 and B11-13 bench limits of this run) | 0109 item 1 for the passing rows | 0109 item 2; any value measured on the radio; the fixed image (the rerun) |
 
 A release build differs from the run's image only by the `emu-keys` feature: each row states it,
 or names what else differs.
@@ -249,12 +259,12 @@ Counted emulator runs after 85a2c31, as `analysis/r1.0-pr-checklist.md` section 
 |---|---|---|---|
 | 2026-12-20 | 3683aa56 | emulator 535c02bd, tb/v1.1 48b18d20 | 325: pass 200, fail 2, skip 93, blocked 29, error 1; the two fails (T-A1-26, T-A3-13) not evidence against the firmware, both passed when rerun alone |
 | 2026-12-21 | f7a89436 | emulator e4c933ee, tb/v1.1 5d8a39a0 | 326: pass 201, fail 0, skip 95, blocked 29, error 1 (T-B3-36, not evidence against the firmware) |
-| after 2026-12-23 (the dedd9601 count) | dedd9601 | emulator and bench as openg7250's report names them | **pending here**: done, but no per-row result reached this session; the rows it touched are below |
+| 2026-12-24 to 25 (the dedd9601 count) | dedd9601 (repro, ek, dd, kd) | emulator 83699d52, tb/v1.1 d4883c61 | 323: pass 237, fail 18, skip 40, blocked 24, error 4 (per row below) |
 | the rerun | 6185106c or later | pending | **pending** |
 
 **What the dedd9601 count touched**, as the fw and tb commits that came from it name it (fw/v2-m1
 and tb/v1.1, 2026-12-25). A row named here is not a recorded pass or fail of dedd9601: its result
-is the count's report, still to be filled in, and its evidence is the rerun.
+is in the per-row table below, and its evidence is the rerun.
 
 Image fixes on fw/v2-m1 (openg7250's fixes (1) to (5); the rerun judges them):
 - T-A3-76: the relays wait until SEND is released at an unkey (8076a607; A3.9a items 1 and 4).
@@ -285,10 +295,8 @@ the key sequence's first step (db509927), SEND until P-SYS-8 (77b16ffd, 00cf93c9
 r1.0 (25745a9d).
 
 For M4 this leaves, as of 2026-12-25:
-- **Emulator:** section 6 still shows 85a2c31's B10 statuses and section 7's table holds the
-  trials of 2026-12-12 only; the keyed rows of the later counted runs are to be entered in section
-  7's table from their reports (image, feature, simulated values, rows, results), the dedd9601
-  count's and the rerun's included. On the rerun: T-B10-51, T-B10-44 and T-B10-43 to -46 (the
+- **Emulator:** section 6 shows 85a2c31's B10 statuses and, below, the dedd9601 count's; section
+  7's table holds the 2026-12-12 trials and the count's keyed builds; the rerun's row is to come. On the rerun: T-B10-51, T-B10-44 and T-B10-43 to -46 (the
   keyer on TIM7), T-B10-13, T-B10-55's first half, T-B10-56, -57; T-B10-55's second half and
   T-B10-58 are run but not needed for r1.0 (0152 (i)). The keyed DUC stream at 192 ksps within
   port 1029's 2 ms bound waits on fw-m4's cost work (0152 (a)). The threshold-mode build's rows
@@ -297,3 +305,35 @@ For M4 this leaves, as of 2026-12-25:
   reference-model change.
 - **Radio:** every needs-radio T-B10 test, after the freeze rule, 0093 and M3 closed (section 1);
   the key sequence's pin facts (SEND's line among them, P-SYS-8; the radio-day list section 3).
+
+**The dedd9601 count, per row** (filled 2026-12-25 from emu's per-row report in bench terms, read
+and copied by the openg7250 session; not from a branch): fw/v2-m1 dedd9601 in four image builds,
+repro (the plain image), ek (the keying build), dd (the DDC0 build) and kd (both); emulator
+83699d52, tb/v1.1 d4883c61; run 2026-12-24 to 25, 14 run ids. A build part's result replaces the
+repro result for its id; the DUC FIFO reruns on the emulator's timed bus replace the untimed
+skips of T-B10-55 to -57; an id run on two builds takes the worse status; the measurement-build
+part (T-A1-104, -109, -111) is not counted. Totals: 323 rows, 237 pass, 18 fail, 40 skip, 24
+blocked, 4 error. A fail or error here is the row as dedd9601 and tb d4883c61 judged it; the
+"Since" column names what changed after it, and the rerun on 6185106c or later is the evidence.
+
+B10, B9 and T-B6-09: 41 rows; pass 24: T-B10-03, T-B10-08, T-B10-16, T-B10-19, T-B10-33, T-B10-41, T-B10-42, T-B10-43, T-B10-45, T-B10-46, T-B10-49, T-B10-50, T-B10-52, T-B10-53, T-B10-54, T-B10-L01, T-B10-L07, T-B10-L09, T-B10-L11, T-B10-L13, T-B9-02, T-B9-05, T-B9-06, T-B9-07.
+
+| Test | dedd9601 (status, build: reason as recorded) | Since (commits that bear on it; the rerun judges) |
+|---|---|---|
+| T-B10-01 | skip (repro): applies only to a firmware without transmit; this one has transmit | — |
+| T-B10-04 | blocked (repro): waits for the radio's calibration and measurement values (transmit stays locked until the calibration set is complete) | — |
+| T-B10-13 | fail (ek): at disarm, SEND was asserted at the key before RF | bench c872817a |
+| T-B10-18 | blocked (repro): waits for the radio's calibration and measurement values (transmit stays locked until the calibration set is complete) | — |
+| T-B10-39 | blocked (repro): waits for the radio's calibration and measurement values (transmit stays locked until the calibration set is complete) | — |
+| T-B10-40 | blocked (repro): waits for the radio's calibration and measurement values (transmit stays locked until the calibration set is complete) | — |
+| T-B10-44 | fail (ek): first key-on came 1091 ms after the press (limit 5 ms) | bench c872817a |
+| T-B10-47 | blocked (repro): waits for the radio's calibration and measurement values (transmit stays locked until the calibration set is complete) | — |
+| T-B10-48 | skip (repro): needs the pa.detector fixture, not offered on the emulator | — |
+| T-B10-51 | fail (ek): in break-in the dot keyed the transmitter | image 2927adea; bench c872817a (case 3) |
+| T-B10-55 | fail (kd): DDC0 at 192 ksps around a key and resume: the skips were not all counted in rx_lost, rx_late did not rise | judged by T-B6-09's marks before spec 617728e1 (rx_late only for late services) and before the GET_STATS window (db509927, 46a2cabe); bench 22dd8856, 79ce00ac, 76841957, 6c36e6c2 |
+| T-B10-56 | fail (dd): DDC0 at 192 ksps beside the DUC stream, unkeyed: rx_lost rose by fewer than the packets skipped, rx_late did not rise | as T-B10-55 (fw-m4: rx_lost equals the skips between the image's own answers, 625 for 625); bench 76841957 |
+| T-B10-57 | fail (dd): DDC0 at 192 ksps beside the DUC stream with transmit locked: rx_lost rose by fewer than the packets skipped, rx_late did not rise | as T-B10-55; bench 76841957 |
+| T-B10-58 | fail (kd): a status packet showed a receive loss while the I&Q feed was moved ahead mid-transmission | bench de372664 (the top-up paced); not needed for r1.0 (0152 (i)) |
+| T-B6-09 | fail (dd, kd): 96 ksps beside the owner's DUC stream: no packets in the 2 s window (the image stopped streaming) | bench c872817a (GET_STATS), 76841957; image dbaae19c is tests only; that the image stopped streaming has no fix named |
+| T-B9-01 | fail (ek): keyed with the DUC I&Q feed: gaps up to 2.28 ms (limit 2 ms), 320 over the 1 ms period | image 6185106c |
+| T-B9-04 | skip (repro): a fault, limit, sensor or ATU change needs a fixture | — |

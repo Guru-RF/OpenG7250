@@ -52,7 +52,7 @@ radio run waits for `tx` bit 4, the freeze rule of Annex P, and for 0093.
 | 21 B5 and T-B10 tests on the reference model (section 6; 70476ff) | 20 | — | 1 (T-B10-01, not applicable) | — | — |
 | 12 emulator-target T-A3 tests on the emulator (85a2c31) | 7 | — | 3 | — | 2 out of v1.0 scope (T-A3-07, -42; 0030) |
 | Counted emulator run 85a2c31 (2 Dec), A2, A3, B5, B11 (section 9) | 33 | — | 13 | — | 2 blocked; 1 fail (T-B5-12, fixed in fw/v2 189be1f) |
-| Counted emulator runs after 85a2c31 (section 10) | totals only | — | — | — | the dedd9601 count's per row and the rerun pending |
+| dedd9601 count, A2, A3, B5, B11 (section 10) | see section 10 | — | — | — | the rerun on 6185106c or later pending |
 | Radio | — | — | — | — | all (not yet) |
 
 Also in the emulator's Safety group, outside these sets: T-B11-03, T-B11-04 and T-EMU-IDLE pass;
@@ -127,20 +127,20 @@ body needs one. The last column is what its later radio run needs, from the cata
 
 ## 4. The 12 emulator-target T-A3 tests
 
-| Test | Subject (catalogue title, shortened) | Emulator (85a2c31, 2 Dec) | Missing for M3 (0092 (a)) |
-|---|---|---|---|
-| T-A3-03 | A `LIMIT_<name>` write looser than the persistent value (C-3) is … | pass | nothing |
-| T-A3-06 | After power-on and after every session end the state of A3.6 holds. … | pass | nothing |
-| T-A3-07 | Not in v1.0 (0030). Controller PTT and KEY inputs are reported and … | not in the run; out of v1.0 scope | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
-| T-A3-15 | A processor watchdog reset seen at start-up gives … | pass | nothing |
-| T-A3-38 | After a power-on, a processor watchdog reset and a `RESTART` while … | skip | the emulator skips it; the reference model passes it unlocked (below) |
-| T-A3-42 | Not in v1.0 (0030). With level 1 active and armed: KEY keys only … | not in the run; out of v1.0 scope | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
-| T-A3-47 | A drop event while not armed that does not end the session (`TX_ARM` … | pass | nothing |
-| T-A3-58 | v1.0 (0030): with level 1 active, armed and unarmed, with and without … | pass | nothing |
-| T-A3-59 | With a simulated supply-configuration mismatch, and with a time-out, … | pass | nothing |
-| T-A3-60 | Needs the radio (P-SYS-9): after two `SWR_REPEATED` entries, a … | skip | the radio check of P-SYS-9 (section 5) |
-| T-A3-61 | Not armed: forcing the level at each pin of Table A3-6b (PF4, PF6, … | pass | nothing |
-| T-A3-62 | Unexpected stop (emulator, pending the fault fixture that raises an … | skip | the `cpu.fault` fixture; drill F3 item 5 on the radio (section 5) |
+| Test | Subject (catalogue title, shortened) | Emulator (85a2c31, 2 Dec) | dedd9601 count (section 10) | Missing for M3 (0092 (a)) |
+|---|---|---|---|---|
+| T-A3-03 | A `LIMIT_<name>` write looser than the persistent value (C-3) is … | pass | pass | nothing |
+| T-A3-06 | After power-on and after every session end the state of A3.6 holds. … | pass | pass | nothing |
+| T-A3-07 | Not in v1.0 (0030). Controller PTT and KEY inputs are reported and … | not in the run; out of v1.0 scope | not in the count | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
+| T-A3-15 | A processor watchdog reset seen at start-up gives … | pass | pass | nothing |
+| T-A3-38 | After a power-on, a processor watchdog reset and a `RESTART` while … | skip | pass | nothing: it passes in the dedd9601 count (ek), and the reference model passes it unlocked (below) |
+| T-A3-42 | Not in v1.0 (0030). With level 1 active and armed: KEY keys only … | not in the run; out of v1.0 scope | not in the count | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
+| T-A3-47 | A drop event while not armed that does not end the session (`TX_ARM` … | pass | pass | nothing |
+| T-A3-58 | v1.0 (0030): with level 1 active, armed and unarmed, with and without … | pass | pass | nothing |
+| T-A3-59 | With a simulated supply-configuration mismatch, and with a time-out, … | pass | pass | nothing |
+| T-A3-60 | Needs the radio (P-SYS-9): after two `SWR_REPEATED` entries, a … | skip | skip (repro) | the radio check of P-SYS-9 (section 5) |
+| T-A3-61 | Not armed: forcing the level at each pin of Table A3-6b (PF4, PF6, … | pass | pass | nothing |
+| T-A3-62 | Unexpected stop (emulator, pending the fault fixture that raises an … | skip | skip (repro) | the `cpu.fault` fixture; drill F3 item 5 on the radio (section 5) |
 
 
 On the reference model (70476ff; unlocked, locked):
@@ -174,26 +174,26 @@ Counted emulator run 85a2c31 (2 Dec 2026, relayed by emu; section 9). Its status
 are those of fw-a10d45f-56a7-s4; T-B10-01, -16 and -18 are added, which now run. "Blocked": the run
 stopped the test at a missing Annex P value before it started.
 
-| Test | Emulator | Missing for M3 (0092 (a)) |
-|---|---|---|
-| T-B5-01 | pass | nothing |
-| T-B5-02 | pass | nothing |
-| T-B5-05 | pass | nothing |
-| T-B5-10 | pass | nothing |
-| T-B5-11 | blocked: P-RX-2 (DDC0 not offered until the FPGA frame is set, B6.1; 0042) | nothing on the reference model (pass, below); on the emulator it waits for P-RX-2 (a receive test) |
-| T-B5-20 | pass | nothing |
-| T-B5-21 | blocked: `tx` bit 4 = 0 (TX locked until the calibration set is complete, Annex P) | nothing on the reference model (pass, below); on the emulator it waits for the calibration set |
-| T-B5-22 | pass | nothing |
-| T-B10-01 | skip (not applicable, as on the reference model) | nothing for M3 if ON8ST agrees (answer sheet item 31) |
-| T-B10-03 | pass | nothing |
-| T-B10-08 | pass | nothing |
-| T-B10-16 | skip | nothing: it passes on the reference model (below) |
-| T-B10-18 | blocked: `tx` bit 4 = 0 | nothing: it passes on the reference model (below) |
-| T-B10-19 | pass | nothing |
-| T-B10-41 | pass | nothing |
-| T-B10-42 | pass | nothing |
-| T-B10-L01, -L07, -L09, -L11, -L13 | pass | nothing |
-| T-B10-33, -43, -44, -45, -46, -47 | blocked: `tx` bit 4 = 0 | none for M3: they key, so they need a calibrated radio, which 0092 item 1 leaves out; their reference-model results come from tb with TX unlocked |
+| Test | Emulator (85a2c31) | dedd9601 count (section 10) | Missing for M3 (0092 (a)) |
+|---|---|---|---|
+| T-B5-01 | pass | pass | nothing |
+| T-B5-02 | pass | pass | nothing |
+| T-B5-05 | pass | pass | nothing |
+| T-B5-10 | pass | pass | nothing |
+| T-B5-11 | blocked: P-RX-2 (DDC0 not offered until the FPGA frame is set, B6.1; 0042) | blocked (repro) | nothing on the reference model (pass, below); on the emulator it waits for P-RX-2 (a receive test) |
+| T-B5-20 | pass | pass | nothing |
+| T-B5-21 | blocked: `tx` bit 4 = 0 (TX locked until the calibration set is complete, Annex P) | blocked (repro) | nothing on the reference model (pass, below); on the emulator it waits for the calibration set |
+| T-B5-22 | pass | pass | nothing |
+| T-B10-01 | skip (not applicable, as on the reference model) | skip (repro) | nothing for M3 if ON8ST agrees (answer sheet item 31) |
+| T-B10-03 | pass | pass | nothing |
+| T-B10-08 | pass | pass | nothing |
+| T-B10-16 | skip | pass | nothing: it passes on the reference model (below) |
+| T-B10-18 | blocked: `tx` bit 4 = 0 | blocked (repro) | nothing: it passes on the reference model (below) |
+| T-B10-19 | pass | pass | nothing |
+| T-B10-41 | pass | pass | nothing |
+| T-B10-42 | pass | pass | nothing |
+| T-B10-L01, -L07, -L09, -L11, -L13 | pass | pass (all five) | nothing |
+| T-B10-33, -43, -44, -45, -46, -47 | blocked: `tx` bit 4 = 0 | 33 pass; 43 pass; 44 fail (ek); 45 pass; 46 pass; 47 blocked (repro) | none for M3: they key, so they need a calibrated radio, which 0092 item 1 leaves out; their reference-model results come from tb with TX unlocked |
 
 **On the reference model** (tb/v1.1 70476ff, model 52eb4aa, 1 Dec 2026, sent by tb directly;
 it replaces the ae43b50 run). The 21 B5 and T-B10 tests of v1.0 that need no calibrated radio
@@ -314,12 +314,12 @@ Counted emulator runs after 85a2c31, as `analysis/r1.0-pr-checklist.md` section 
 |---|---|---|---|
 | 2026-12-20 | 3683aa56 | emulator 535c02bd, tb/v1.1 48b18d20 | 325: pass 200, fail 2, skip 93, blocked 29, error 1; the two fails (T-A1-26, T-A3-13) not evidence against the firmware, both passed when rerun alone |
 | 2026-12-21 | f7a89436 | emulator e4c933ee, tb/v1.1 5d8a39a0 | 326: pass 201, fail 0, skip 95, blocked 29, error 1 (T-B3-36, not evidence against the firmware) |
-| after 2026-12-23 (the dedd9601 count) | dedd9601 | emulator and bench as openg7250's report names them | **pending here**: done, but no per-row result reached this session; the rows it touched are below |
+| 2026-12-24 to 25 (the dedd9601 count) | dedd9601 (repro, ek, dd, kd) | emulator 83699d52, tb/v1.1 d4883c61 | 323: pass 237, fail 18, skip 40, blocked 24, error 4 (per row below) |
 | the rerun | 6185106c or later | pending | **pending** |
 
 **What the dedd9601 count touched**, as the fw and tb commits that came from it name it (fw/v2-m1
 and tb/v1.1, 2026-12-25). A row named here is not a recorded pass or fail of dedd9601: its result
-is the count's report, still to be filled in, and its evidence is the rerun.
+is in the per-row tables below, and its evidence is the rerun.
 
 Image fixes on fw/v2-m1 (openg7250's fixes (1) to (5); the rerun judges them):
 - T-A3-76: the relays wait until SEND is released at an unkey (8076a607; A3.9a items 1 and 4).
@@ -350,9 +350,9 @@ the key sequence's first step (db509927), SEND until P-SYS-8 (77b16ffd, 00cf93c9
 r1.0 (25745a9d).
 
 For M3 (0092 (a)) this leaves, as of 2026-12-25:
-- **Item 1, emulator half:** sections 4, 6 and 9 still show 85a2c31's statuses; the per-row
-  statuses of the later counted runs, and the dedd9601 count's in particular, are to be filled
-  in from their reports; the rerun on 6185106c or later carries T-A3-76, T-A3-79, T-A3-81 keyed
+- **Item 1, emulator half:** sections 4 and 6 carry the dedd9601 count's column beside 85a2c31's,
+  and the tables below hold its A2, A3, B5 and B11 rows; the runs of 2026-12-20 and 2026-12-21 stay
+  by their totals; the rerun on 6185106c or later carries T-A3-76, T-A3-79, T-A3-81 keyed
   and the A3 rows with keyed halves (the emulator keying build). T-A3-82 waits on emu's stall
   fixture.
 - **Item 1, reference-model half:** section 3 counts tb/v1.1 70476ff; the recount on today's
@@ -360,3 +360,45 @@ For M3 (0092 (a)) this leaves, as of 2026-12-25:
 - **Item 2:** the radio checks without RF (section 5) wait on the radio: the A3.6 pin levels,
   drill F3 item 5, P-SYS-2, P-SYS-9 and T-A3-60.
 - **Item 3:** the not-shown list (section 7) is drawn up after the rerun and the radio days.
+
+**The dedd9601 count, per row** (filled 2026-12-25 from emu's per-row report in bench terms, read
+and copied by the openg7250 session; not from a branch): fw/v2-m1 dedd9601 in four image builds,
+repro (the plain image), ek (the keying build), dd (the DDC0 build) and kd (both); emulator
+83699d52, tb/v1.1 d4883c61; run 2026-12-24 to 25, 14 run ids. A build part's result replaces the
+repro result for its id; the DUC FIFO reruns on the emulator's timed bus replace the untimed
+skips of T-B10-55 to -57; an id run on two builds takes the worse status; the measurement-build
+part (T-A1-104, -109, -111) is not counted. Totals: 323 rows, 237 pass, 18 fail, 40 skip, 24
+blocked, 4 error. A fail or error here is the row as dedd9601 and tb d4883c61 judged it; the
+"Since" column names what changed after it, and the rerun on 6185106c or later is the evidence.
+
+A2 and A3: 42 rows; pass 29: T-A2-01, T-A2-05, T-A2-08, T-A2-09, T-A2-10, T-A2-11, T-A2-13, T-A2-15, T-A2-16, T-A2-17, T-A3-03, T-A3-06, T-A3-15, T-A3-38, T-A3-47, T-A3-58, T-A3-59, T-A3-61, T-A3-66, T-A3-69, T-A3-70, T-A3-71, T-A3-72, T-A3-73, T-A3-74, T-A3-75, T-A3-77, T-A3-78, T-A3-80.
+
+| Test | dedd9601 (status, build: reason as recorded) | Since (commits that bear on it; the rerun judges) |
+|---|---|---|
+| T-A2-07 | fail (repro): the new owner's first status came after 300 ms (limit 150 ms) | bench c872817a |
+| T-A3-13 | skip (ek): the keyed-timeout case needs an event this run's logs do not carry | — |
+| T-A3-51 | skip (ek): a bench fixture call ran over its time limit (the emulator ran slower than real time): not evidence either way | — |
+| T-A3-60 | skip (repro): the power-cycle part needs the radio (P-SYS-9) | — |
+| T-A3-62 | skip (repro): the remaining fault cases (boot-stage fault, stretched erase, torn word, keyed part) are not offered on the emulator | — |
+| T-A3-63 | blocked (repro): waits for the radio's calibration and measurement values (transmit stays locked until the calibration set is complete) | — |
+| T-A3-64 | skip (repro): needs the pa.detector fixture, not offered on the emulator | — |
+| T-A3-65 | skip (repro): needs a simulated calibration set: runs on the reference model | — |
+| T-A3-67 | skip (repro): needs the atu.sim fixture, not offered on the emulator | — |
+| T-A3-68 | blocked (repro): waits for the radio's calibration and measurement values (transmit stays locked until the calibration set is complete) | — |
+| T-A3-76 | fail (ek): in 1000 random band changes the band relays moved in the same step as the key release, before the T/R lines were back at receive | image 8076a607; spec 77b16ffd to 8686ac46 (SEND); bench 99f92c29 |
+| T-A3-79 | fail (ek): a drive write failing at the key: no TX_STATE push with unkey reason 5 (fault) | image f2d99291 |
+| T-A3-81 | error (ek): a bench fixture call ran over its time limit (the emulator ran slower than real time): not evidence either way | — |
+
+B5 and B11: 36 rows; pass 27: T-B11-01, T-B11-03, T-B11-04, T-B11-05, T-B11-07, T-B11-08, T-B11-09, T-B11-12, T-B5-01, T-B5-02, T-B5-03, T-B5-05, T-B5-06, T-B5-07, T-B5-08, T-B5-09, T-B5-10, T-B5-12, T-B5-13, T-B5-14, T-B5-15, T-B5-18, T-B5-19, T-B5-20, T-B5-22, T-B5-25, T-B5-26.
+
+| Test | dedd9601 (status, build: reason as recorded) | Since (commits that bear on it; the rerun judges) |
+|---|---|---|
+| T-B11-13 | skip (ek): the per-edge verdict needs PTT edge events this runner's rf.log does not carry | — |
+| T-B11-17 | fail (dd): one status packet in 85 marked a receive loss | bench c872817a; spec 4c42f38d (the rates after 0149 (a1)) |
+| T-B11-18 | fail (dd): a forced receive overrun skipped 41 packets, rx_lost rose by 40 | bench c872817a; spec 4c42f38d |
+| T-B5-11 | blocked (repro): waits for the receive-stream setting P-RX-2 (this build does not offer the DDC0 stream) | — |
+| T-B5-16 | skip (ek): needs DDC0 offered (the emulator's DDC0 build); this image does not offer it | — |
+| T-B5-17 | skip (ek): needs DDC0 offered (the emulator's DDC0 build); this image does not offer it | — |
+| T-B5-21 | blocked (repro): waits for the radio's calibration and measurement values (transmit stays locked until the calibration set is complete) | — |
+| T-B5-23 | error (repro): a bench fixture call ran over its time limit (the emulator ran slower than real time): not evidence either way | bench c872817a |
+| T-B5-24 | blocked (repro): waits for the radio's calibration and measurement values (transmit stays locked until the calibration set is complete) | — |
