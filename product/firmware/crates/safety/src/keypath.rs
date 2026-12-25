@@ -290,6 +290,11 @@ pub struct KeyPath {
     /// up, and the keyer takes this press as its first element once the key is in force. Item
     /// 3's wait (the relays' t_settle) latches nothing.
     first_press: Option<(bool, bool)>,
+    /// A key under way failed on the board with its request still held (a drive write that failed
+    /// at the key, A3.5; T-A3-79), given up at this pass. Its fault entry drops the arm at the next
+    /// pass's start (P2::sync_faults), before the next tick clears this: that drop reports it with
+    /// unkey reason 5, as for a transmission the drop ends.
+    key_failed: bool,
     /// Break-in clear: the CWX request has been 0 since the PTT key (B10.5b item 2.2).
     cwx_ready: bool,
     last_unkey: u8,
@@ -410,6 +415,7 @@ impl KeyPath {
             dash_since: None,
             cwx_blocked: false,
             first_press: None,
+            key_failed: false,
             cwx_ready: false,
             last_unkey: 0,
             limit_id: 0,
@@ -855,6 +861,7 @@ impl KeyPath {
                 self.cwx_blocked = true;
                 self.first_press = None;
             }
+            self.key_failed = still;
             self.give_up_key(s, tx, rf);
         } else if keyed && s == Source::Ptt {
             self.cwx_ready = !self.req.cwx_request();
@@ -1392,6 +1399,8 @@ impl KeyPath {
 
     fn tick_inner(&mut self, now: u64, keyed_timeout_ms: u32, max_tx_ms: u32, tx: &mut TxCore, rf: &mut impl Keyer) -> bool {
         self.now_ms = now;
+        // A failed key's mark lives one pass: to the fault entry at the next pass's start (T-A3-79).
+        self.key_failed = false;
         // An unkey waiting for RF to be gone goes on at every pass, keyed or not (F3).
         rf.unkey_poll(now, self.last_fwd_mw);
         let Some(s) = self.source else { return false };
@@ -1670,6 +1679,13 @@ impl KeyPath {
             self.last_unkey = UnkeyReason::ArmDropped as u8;
             self.limit_id = 0;
             self.end();
+            return true;
+        }
+        // A key that failed on the board at its key, given up a pass ago with its request still
+        // held: the fault entry's drop is why it ended (T-A3-79: unkey reason 5 at the key too).
+        if core::mem::take(&mut self.key_failed) {
+            self.last_unkey = UnkeyReason::ArmDropped as u8;
+            self.limit_id = 0;
             return true;
         }
         false

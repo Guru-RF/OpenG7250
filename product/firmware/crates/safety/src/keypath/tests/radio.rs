@@ -185,6 +185,54 @@ fn a_pa_temperature_above_t4_is_a_fault_that_drops_the_arm_with_reason_6_and_tx_
 }
 
 #[test]
+fn a_drive_write_failing_at_the_key_gives_unkey_reason_5_at_the_fault_entry_s_drop_t_a3_79() {
+    // T-A3-79's run "at the key" (A3.5): the board's key sequence fails at its RF step (the drive
+    // write), so the key under way is given up with PTT still held; the board raised
+    // INTERNAL_ERROR, and at the next pass's start the fault entry drops the arm (6 FAULT). That
+    // drop reports the key's end with unkey reason 5, as for a transmission it ends.
+    let (mut tx, mut k, mut rf) = path();
+    rf.pending = 1;
+    k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "the key sequence runs over passes");
+    // The next pass: the board's run fails (the drive write); the key is given up.
+    rf.drop_run = true;
+    k.tick(11, 500, 300_000, &mut tx, &mut rf);
+    k.poll_relays(11, &mut tx, &ctx(), &mut rf);
+    assert!(k.keyed().is_none() && !k.keyed_or_keying(), "given up");
+    assert_ne!(reason(&k).0, UnkeyReason::ArmDropped as u32, "not yet: the fault acts at the next pass");
+    // The next pass's start: sync_faults drops the arm with 6, and the key path reports 5.
+    assert!(tx.drop(crate::tx::DropReason::Fault, &mut rf));
+    assert!(k.arm_dropped(), "TX_STATE changed: pushed");
+    assert_eq!(reason(&k).0, UnkeyReason::ArmDropped as u32, "unkey reason 5 at the key too");
+    assert_eq!((tx.arm_state_reg() >> 16) & 0xFF, crate::tx::DropReason::Fault as u32, "drop reason 6");
+}
+
+#[test]
+fn a_key_given_up_by_its_release_or_a_pass_before_gets_no_unkey_reason_5_from_a_later_drop_t_a3_79() {
+    // The mark is for a key that failed with its request held, and lives one pass: a released
+    // PTT's given-up key, or a failed key whose drop comes after the next tick, reports nothing.
+    let (mut tx, mut k, mut rf) = path();
+    rf.pending = 1;
+    k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(ptt(false), 11, &mut tx, &ctx(), &mut rf);
+    k.tick(11, 500, 300_000, &mut tx, &mut rf);
+    k.poll_relays(11, &mut tx, &ctx(), &mut rf);
+    assert!(tx.drop(crate::tx::DropReason::Fault, &mut rf));
+    assert!(!k.arm_dropped(), "released: nothing to report");
+    assert_ne!(reason(&k).0, UnkeyReason::ArmDropped as u32);
+    // A failed key, but the drop only after the next tick.
+    let (mut tx, mut k, mut rf) = path();
+    rf.pending = 1;
+    k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+    rf.drop_run = true;
+    k.tick(11, 500, 300_000, &mut tx, &mut rf);
+    k.poll_relays(11, &mut tx, &ctx(), &mut rf);
+    k.tick(12, 500, 300_000, &mut tx, &mut rf);
+    assert!(tx.drop(crate::tx::DropReason::Fault, &mut rf));
+    assert!(!k.arm_dropped(), "the mark lives one pass");
+}
+
+#[test]
 fn a_failed_drive_write_s_internal_error_unkeys_with_reason_5_and_drops_the_arm_with_6_at_the_next_pass_t_a3_79_k4() {
     // T-A3-79 (spec 5fdd109; fw-m2's K4): the board raises INTERNAL_ERROR (code 19, class 2) for
     // a drive write that fails while keyed; the fault acts at the next pass, when sync_faults
