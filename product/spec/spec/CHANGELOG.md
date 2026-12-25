@@ -7,9 +7,18 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B6-09's marks (tb, through openg7250): `rx_lost` rises by exactly the packets skipped with
+  byte 30 bit [0] (Table M-6), judged over a window bracketed by two of the radio's own
+  `GET_STATS` answers, a skip within one DDC0 packet period of an answer counting in either
+  window; the fail sentence says "does not rise by the packets skipped" (2026-12-25).
+- B10.7 "DDC0 beside a DUC stream" item 1 (fw-m4, through openg7250): "keyed" and "the keyed
+  interval" start at the key sequence's first step (A3.9a item 4), as in item 2, and end at the
+  unkey; the reason-15 pause starts there, so the packets not sent during the settle are part of
+  its planned skip (no byte 30 bit [0], not in `rx_lost`); T-B10-55 says so (2026-12-25).
 - T-B6-09's marks (fw-m4, through openg7250): every loss raises `rx_lost`, and only a loss from a
   late sample-ready service also raises `rx_late`, as Table M-6 and B11.7 say, which win; a
-  send-side loss (DDC0 giving way for the bus, a full transmit buffer) raises `rx_lost` alone. A
+  send-side loss (a packet dropped at a full transmit buffer) raises `rx_lost` alone (the
+  example "DDC0 giving way for the bus" dropped, gate review 291 N1: no loss case in the spec). A
   run fails if `rx_lost` does not rise with a loss, not if `rx_late` does not. T-B10-55 to -57
   take this through "the marks of T-B6-09" (2026-12-25).
 - T-B6-09 (tb and fw-m4, through openg7250): the unkeyed run beside the owner's DUC stream has
@@ -356,6 +365,22 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0152 accepted by ON8ST on 2026-12-25: (a) firmware cost work first, the spec unchanged and the
+  tick's work kept; (b) as the named fallback if the cut leaves less than 10 % margin (b1 or b2
+  then a new word from ON8ST, with gate review 293 N1's basis line); sub-choice (i): r1.0 ships
+  with `ddc0_keyed_max` 0, T-B10-55's second half and T-B10-58 open for later. No requirement
+  changes: B10.7 gains two informative sentences (item 1 of "DDC0 beside a DUC stream", the
+  firmware note of "DUC I&Q bursts"); checklist and release notes.
+- 0152 (proposed 2026-12-25, not applied): the keyed DUC stream at 192 ksps on the 64 MHz core
+  (fw-m4's DUC FIFO rerun through openg7250: about 91 % of a keyed second before anything else,
+  `gap_1029` +3 to +4 and an underflow). Already decided, no change: `ddc0_keyed_max` stays 0
+  until the run shows 48 (0142), and port 1029's 2 ms bound holds keyed (0141). Options for the
+  margin: (a) firmware cost work, recommended first; (b) status every 2 ms (b1) or 10 ms (b2)
+  while keyed beside a DUC stream (0006 option 5B), the named fallback; (c) 128 MHz (0149 (b));
+  sub-choice (i) r1.0 ships with `ddc0_keyed_max` 0, recommended, or (ii) waits for 48. Context
+  updated the same day with fw-m4's split (6185106c): the core waits during a 1029 read (BDMA
+  with polling; only `DucHeld` overlaps), about 630 ms a second bound to the bus and 360 to the
+  core, so 128 MHz frees about 18 % (an estimate); the tick's work is kept.
 - 0151 accepted by ON8ST on 2026-12-24 (PLAN 41 settled).
 - 0151 (accepted 2026-12-24): MIT for everything in OpenG7250, documents, firmware, g7250ctl,
   reference model, test bench and HIS included; supersedes 0018 for this repository and the
