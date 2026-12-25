@@ -7,6 +7,30 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.6 after Table A3-6b (gate review 298 N1): PF4 "not named as a candidate" ([HIS] HIS 85), not
+  "no SEND candidate"; its open function cited as `analysis/his-questions-transmit-2026-11-30.md`
+  question 1 (2026-12-25).
+- SEND after gate review 297: F1, chain A's T/R bit 7 is "a T/R relay or PA-enable line" as
+  [HIS] HIS 85 says, not "one of the relays" (A3.6 and the line below); nothing firmer than
+  HYPOTHESIS on which of PC7, PF6, PH11 is SEND, PF4 not named as a candidate ([HIS] HIS 85). N2: "not driven"
+  while P-SYS-8 is pending means not driven as SEND; the three lines are driven as T/R lines and
+  taken as SEND only for the order (A3.6, Annex P's P-SYS-8 row, a dated note in 0066 item 8)
+  (2026-12-25).
+- SEND named (tb and fw-m4, through openg7250): SEND in A3.9a and A3.1b is the rear SEND
+  contact's transmit control (HIS-09, P-SYS-8), not chain A's T/R bit 7 (a T/R relay or PA-enable
+  line, [HIS] HIS 85), which A3.9a orders with the relays; [HIS] HIS 85 has it as likely one of
+  PC7, PF6, PH11 (HYPOTHESIS). Until P-SYS-8 names the line, all
+  three count as SEND at the unkey, and no relay of A3.9a moves until all three are back, in a
+  later write; the order among the T/R lines, and at the key, waits for P-SYS-8. T-A3-76 says so
+  (2026-12-25).
+- T-B6-09's window (gate review 295 N1): its edge is as fine as the bench can place the answer;
+  a skip in a packet received between a `GET_STATS` request and its answer, or within one DDC0
+  packet period after the answer, counts in either window, every other skip in its own
+  (2026-12-25).
+- `ddc0_keyed_max` read the same everywhere after 0152 (i) (openg7250's consistency pass): T-B4-12
+  accepts 48 on the emulator keying and DDC0 build (its value under test, Annex P) or on another
+  build once B4.8's run has passed, not "the rate the build has shown"; the release notes' 4.1
+  paragraph no longer says 0 "in every build", the combined build excepted (2026-12-25).
 - T-B6-09's marks (tb, through openg7250): `rx_lost` rises by exactly the packets skipped with
   byte 30 bit [0] (Table M-6), judged over a window bracketed by two of the radio's own
   `GET_STATS` answers, a skip within one DDC0 packet period of an answer counting in either

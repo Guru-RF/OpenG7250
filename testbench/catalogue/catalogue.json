@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "f631d764",
-  "sha256_of_inputs": "a6cb8f76d2bd66a421e764134036d8f4481d8b02b999305c4918d79e16d81c19"
+  "commit": "8686ac46",
+  "sha256_of_inputs": "b8f9e4678965aec9a86c29c5f43a8280b2025a634d177cb496c1a28a73756c96"
  },
  "his": {
   "commit": "069ea0b"
@@ -4762,11 +4762,13 @@
    "id": "T-A3-76",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.9a on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: over a band change, RF off, `t_rf_off` (P-RF-3, simulated: RF gone), SEND released, the relays (T/R relay, RX attenuator during TX, the deferred band relays), `t_settle` (P-RF-2, simulated), then SEND (A3.9a items 1, 2, 4); no relay write while SEND is asserted, which follows from that order at the unkey and the key and from no RF-path change applied while keyed (A3.9a item 4; A3.1b), over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit)",
+   "title": "A3.9a on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: over a band change, RF off, `t_rf_off` (P-RF-3, simulated: RF gone), SEND released (until P-SYS-8: each of PC7, PF6, PH11 back at its RX level, A3.6 after Table A3-6b), the relays in a later write (T/R relay, RX attenuator during TX, the deferred band relays), `t_settle` (P-RF-2, simulated), then SEND (A3.9a items 1, 2, 4); no relay write while SEND is asserted, which follows from that order at the unkey and the key and from no RF-path change applied while keyed (A3.9a item 4; A3.1b), over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit)",
    "reqs": [
     "A3",
     "A3.9a",
-    "A3.1b"
+    "A3.6",
+    "A3.1b",
+    "Table A3-6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5799,10 +5801,11 @@
    "id": "T-B4-12",
    "origin": "spec",
    "part": "A-B",
-   "title": "`cap_version` is 1.2, `cap_length` is 208, `mgmt` is 0x1C530001, `regmap_version` is 1.0, the version 1.1 fields match the behaviour tested in B9, and `ddc0_keyed_max` is 0 or the rate the build has shown (0142).",
+   "title": "`cap_version` is 1.2, `cap_length` is 208, `mgmt` is 0x1C530001, `regmap_version` is 1.0, the version 1.1 fields match the behaviour tested in B9, and `ddc0_keyed_max` is 0, or 48 on the emulator keying and DDC0 build (its value under test, Annex P), or 48 on another build once the run of B4.8 has passed (0142; 0152 (i)).",
    "reqs": [
     "B4",
-    "B9"
+    "B9",
+    "B4.8"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6663,7 +6666,7 @@
    "id": "T-B6-09",
    "origin": "spec",
    "part": "A-B",
-   "title": "48 and 96 ksps stream without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream in two sub-runs: TX not armed (port 1029 may be read only to the header, B10.7 \"DDC0 beside a DUC stream\" item 3), and TX armed and unkeyed on a build that accepts the arm (port 1029 read in full from the arm on, item 3; DDC0 still has the bus first, item 2), each DDC0 rate of the armed sub-run set before the arm and none changed while armed, so reason 16 does not occur here (0144); 192 ksps (and 384 if offered) the same, judged by the marks, not \"without loss\": every loss shows as a sequence skip with byte 30 bit [0] and in `rx_lost`, which rises by exactly the packets so skipped (Table M-6), judged over a window bracketed by two of the radio's own `GET_STATS` answers, a skip in a packet that arrives within one DDC0 packet period of an answer counting in either window; and a loss from a late service of the sample-ready signal also in `rx_late` (Table M-6; B11.7): a loss on the send side, such as a packet dropped at a full transmit buffer, raises `rx_lost` and not `rx_late`; with no skip without the bit and no counter rise without a skip, and the loss stays within the share A3.10's budget leaves at the 64 MHz core clock (0149 (a1)): the sample blocks lost, as a share of those due over the run, at most 18 % on the emulator builds from fw/v2-m1 eec20e76 on (fw-m4's corrected count for 0149: the service at 120 % of the budget at the 10 % DRDY tolerance, 1 − 500/600.6 ≈ 16.7 %, with margin; 96 ksps without loss also only from eec20e76 on), and on the radio a bound set after the FPGA bus timing is measured ([HIS] HIS 90 F4-Q1), until then judged by the marks alone; a run in which a skip has no byte 30 bit [0], or `rx_lost` does not rise by the packets skipped, fails (\"the marks of T-B6-09\" below); keyed beside that stream with the host's I&Q at least 5 ms ahead (0148), each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 \"DDC0 beside a DUC stream\" item 1, judged in T-B10-55, not here (B6.7; B10.7; A3.10; 0142, 0149).",
+   "title": "48 and 96 ksps stream without loss for a set duration with no DUC I&Q stream, and unkeyed beside the owner's DUC I&Q stream in two sub-runs: TX not armed (port 1029 may be read only to the header, B10.7 \"DDC0 beside a DUC stream\" item 3), and TX armed and unkeyed on a build that accepts the arm (port 1029 read in full from the arm on, item 3; DDC0 still has the bus first, item 2), each DDC0 rate of the armed sub-run set before the arm and none changed while armed, so reason 16 does not occur here (0144); 192 ksps (and 384 if offered) the same, judged by the marks, not \"without loss\": every loss shows as a sequence skip with byte 30 bit [0] and in `rx_lost`, which rises by exactly the packets so skipped (Table M-6), judged over a window bracketed by two of the radio's own `GET_STATS` answers; the window's edge is as fine as the bench can place the answer: a skip in a packet received between a `GET_STATS` request and its answer, or within one DDC0 packet period after the answer, counts in either window, and every other skip in the window it falls in; and a loss from a late service of the sample-ready signal also in `rx_late` (Table M-6; B11.7): a loss on the send side, such as a packet dropped at a full transmit buffer, raises `rx_lost` and not `rx_late`; with no skip without the bit and no counter rise without a skip, and the loss stays within the share A3.10's budget leaves at the 64 MHz core clock (0149 (a1)): the sample blocks lost, as a share of those due over the run, at most 18 % on the emulator builds from fw/v2-m1 eec20e76 on (fw-m4's corrected count for 0149: the service at 120 % of the budget at the 10 % DRDY tolerance, 1 − 500/600.6 ≈ 16.7 %, with margin; 96 ksps without loss also only from eec20e76 on), and on the radio a bound set after the FPGA bus timing is measured ([HIS] HIS 90 F4-Q1), until then judged by the marks alone; a run in which a skip has no byte 30 bit [0], or `rx_lost` does not rise by the packets skipped, fails (\"the marks of T-B6-09\" below); keyed beside that stream with the host's I&Q at least 5 ms ahead (0148), each offered rate up to record `ddc0_keyed_max` streams without loss, and a higher rate takes the planned pause of B10.7 \"DDC0 beside a DUC stream\" item 1, judged in T-B10-55, not here (B6.7; B10.7; A3.10; 0142, 0149).",
    "reqs": [
     "B6",
     "B10.7",
