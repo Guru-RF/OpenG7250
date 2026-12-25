@@ -3135,6 +3135,10 @@ fn every_short_spi6_transfer_is_one_bounded_lean_transfer_a() {
     let ch394 = code_of(&std::fs::read_to_string(firmware_root().join("crates/ch394/src/lib.rs")).unwrap());
     assert!(!ch394.contains("Operation::Transfer("), "the CH394 driver builds no Operation::Transfer");
     assert!(net.contains("iflean_len<=LEAN_MAX{"));
+    // 0152 (a) S3: any transaction of LEAN_MAX bytes in all goes lean, whatever its operations'
+    // lengths; a datagram whose header and data fit goes at once as one (the status packet).
+    assert!(net.contains("letlean_len:usize=ops.iter().map(|op|matchop{Operation::Read(b)=>b.len(),Operation::TransferInPlace(b)=>b.len(),Operation::Write(b)=>b.len(),_=>LEAN_MAX+1,}).fold(0,|a,l|a.saturating_add(l));"), "the lean rule by the total");
+    assert!(net.contains("ifhead.len()+data.len()<=LEAN_MAX||data.len()<DMA_MIN||data.len()>DMA_BUF{returnself.transaction("), "a short datagram at once");
     assert_eq!(net.matches("lean_in_place(h)").count(), 2, "the kept transfers' headers");
     assert!(net.contains("+LEAN_STUCK.load(core::sync::atomic::Ordering::Relaxed)asu64;"), "counted in spi_dma_stuck");
 }

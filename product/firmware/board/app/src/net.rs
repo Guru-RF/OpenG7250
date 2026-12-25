@@ -854,7 +854,9 @@ impl g7250_ch394::DeferredWrite for CsDevice<'_> {
     /// is short, or longer than the buffer, goes at once, as in `transaction`.
     fn start_write(&mut self, head: &[u8], data: &[u8]) -> Result<bool, spi::Error> {
         self.finish_write()?;
-        if data.len() < DMA_MIN || data.len() > DMA_BUF {
+        // A short datagram (header and data within LEAN_MAX, the status packet) goes at once as one
+        // lean transfer (S3); one that is short of BDMA's minimum or longer than its buffer too.
+        if head.len() + data.len() <= LEAN_MAX || data.len() < DMA_MIN || data.len() > DMA_BUF {
             return self.transaction(&mut [Operation::Write(head), Operation::Write(data)]).map(|()| false);
         }
         spi6_clear_errors();
@@ -1087,12 +1089,15 @@ impl SpiDevice for CsDevice<'_> {
         }).sum());
         spi6_clear_errors();
         self.cs.set_low();
-        // Keyed 48's (A): a transaction of short operations (the command header and register data,
-        // LEAN_MAX bytes at most, none for BDMA) goes as one lean transfer.
+        // Keyed 48's (A): a transaction of LEAN_MAX bytes at most in all (the command header and
+        // register data, or a short datagram such as the 60-byte status packet) goes as one lean
+        // transfer, whatever its operations' lengths: the same bus time without BDMA's set-up and
+        // the copies through SRAM4 (0152 (a) cut S3: the status packet's 3 + 60 bytes went by
+        // BDMA, about 5 us of CPU a packet, 1000 packets a keyed second).
         let lean_len: usize = ops.iter().map(|op| match op {
-            Operation::Read(b) if b.len() < DMA_MIN => b.len(),
-            Operation::TransferInPlace(b) if b.len() < DMA_MIN => b.len(),
-            Operation::Write(b) if b.len() < DMA_MIN => b.len(),
+            Operation::Read(b) => b.len(),
+            Operation::TransferInPlace(b) => b.len(),
+            Operation::Write(b) => b.len(),
             _ => LEAN_MAX + 1,
         }).fold(0, |a, l| a.saturating_add(l));
         if lean_len <= LEAN_MAX {
