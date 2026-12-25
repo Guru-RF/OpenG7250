@@ -14,22 +14,23 @@ def ev(t, kind, **k):
     return dict(t_us=t, kind=kind, **k)
 
 
-def trace(bias_at=FAIL + 20, pb14_at=FAIL + 25, send_at=FAIL + 20 + 30_000, tr_at=None, keyed_after=False):
-    """Keyed (bias on, SEND set, T/R at TX) before the failure; then the bias, PB14, SEND and T/R as given."""
-    tr_at = send_at + 100 if tr_at is None else tr_at
+def trace(bias_at=FAIL + 20, pb14_at=FAIL + 25, send_at=FAIL + 20 + 30_000, chain_at=None, keyed_after=False):
+    """Keyed (bias on, chain A bit 7 set, T/R at TX) before the failure; then the bias, PB14, SEND (spec 8686ac46: the
+    T/R lines PC7, PF6, PH11 back at RX, with PF4) and chain A's T/R bit 7 cleared as given."""
+    chain_at = send_at + 100 if chain_at is None else chain_at
     out = [ev(10, "pa_dac", channel=c, value=500) for c in (2, 7, 8)]
     out += [ev(11, "gpio", pin="PB14", level=1)]
     out += [ev(12, "spi", bus="SPI1", data="80"), ev(13, "gpio", pin="PA11", level=0), ev(13, "gpio", pin="PA11", level=1)]
     out += [ev(14, "gpio", pin=p, level=1 - v) for p, v in T.TR_RX.items()]
     out += [ev(bias_at, "pa_dac", channel=c, value=0) for c in (2, 7, 8)]
     out += [ev(pb14_at, "gpio", pin="PB14", level=0)]
+    out += [ev(send_at, "gpio", pin=p, level=v) for p, v in T.TR_RX.items()]
     # each frame as the emulator gives it (run a381f): one spi_byte, then PA11 0 and 1 at once (the rising edge latches)
-    out += [ev(send_at, "spi_byte", bus="SPI1", data="00"), ev(send_at, "gpio", pin="PA11", level=0),
-            ev(send_at, "gpio", pin="PA11", level=1)]
-    out += [ev(tr_at, "gpio", pin=p, level=v) for p, v in T.TR_RX.items()]
+    out += [ev(chain_at, "spi_byte", bus="SPI1", data="00"), ev(chain_at, "gpio", pin="PA11", level=0),
+            ev(chain_at, "gpio", pin="PA11", level=1)]
     if keyed_after:
-        out += [ev(tr_at + 10, "spi_byte", bus="SPI1", data="80"), ev(tr_at + 11, "gpio", pin="PA11", level=0),
-                ev(tr_at + 11, "gpio", pin="PA11", level=1)]
+        out += [ev(chain_at + 10, "spi_byte", bus="SPI1", data="80"), ev(chain_at + 11, "gpio", pin="PA11", level=0),
+                ev(chain_at + 11, "gpio", pin="PA11", level=1)]
     return out
 
 
@@ -55,8 +56,16 @@ class Order(unittest.TestCase):
     def test_no_log_entry_fails(self):
         self.assertFalse(judge(trace(), fault_ms=None)["INTERNAL_ERROR logged"])
 
+    THEN = "then chain A's T/R bit 7 cleared in a later write than SEND's release, and every T/R line at its RX level"
+
     def test_chain_a_keyed_again_fails(self):
-        self.assertFalse(judge(trace(keyed_after=True))["then the T/R lines at their RX levels and chain A with SEND clear"])
+        self.assertFalse(judge(trace(keyed_after=True))[self.THEN])
+
+    def test_chain_a_before_or_with_send_fails(self):
+        """Spec 8686ac46: chain A's bit 7 is a relay; the image's order of dedd9601 (bit 7 first, the lines after)
+        and the same write both fail."""
+        self.assertFalse(judge(trace(chain_at=FAIL + 20 + 30_000 - 1_000))[self.THEN])
+        self.assertFalse(judge(trace(chain_at=FAIL + 20 + 30_000))[self.THEN])
 
     def test_pb14_never_low_fails(self):
         ev_ = [e for e in trace() if not (e.get("pin") == "PB14" and e.get("level") == 0)]

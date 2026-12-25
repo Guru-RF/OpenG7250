@@ -560,7 +560,7 @@ class T_A3_76_Lines(unittest.TestCase):
         g = lambda t, pin, lv: dict(t_us=t, kind="gpio", pin=pin, level=lv)
         ev = [g(10, "PF4", 0), g(20, "PF6", 1), g(21, "PC7", 1), g(22, "PH11", 1), g(100, "PF6", 0), g(101, "PC7", 0),
               g(102, "PH11", 0), g(150, "PF4", 1)]
-        self.assertEqual(send_line_changes(ev), [(22, 1), (102, 0)], "PF4 is no SEND candidate (HIS 85)")
+        self.assertEqual(send_line_changes(ev), [(22, 1), (102, 0)], "PF4 is not named as a SEND candidate (spec 8686ac46; HIS 85)")
 
 
 class T_A3_70_Relays(unittest.TestCase):
