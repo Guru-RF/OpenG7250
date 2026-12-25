@@ -462,7 +462,7 @@ fn after_a_ch394_reset_the_safety_tick_ends_the_session_before_it_pushes_anythin
 /// 200 us more in each tick_limits. The sample is taken near the start of tick_limits (after the
 /// DUC take), the action is at its end; the next safety tick is due SAFETY_TICK_DUE_US after the
 /// end of one (P2::safety_tick_due). `read_period_us`: the reading is new only when the last one is
-/// this old (telemetry::latest's SENSOR_READ_MS, 10 ms, before 1a); 0: a new reading at every
+/// this old (the published reading's SENSOR_READ_MS, 10 ms, before 1a); 0: a new reading at every
 /// tick (telemetry::fresh). Returns the latest crossing-to-action time over the phases.
 fn limits_chain_worst_us(read_period_us: u64) -> u64 {
     use g7250_radio::session::SAFETY_TICK_DUE_US;

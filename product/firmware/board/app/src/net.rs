@@ -856,6 +856,8 @@ impl g7250_ch394::DeferredWrite for CsDevice<'_> {
         self.finish_write()?;
         // A short datagram (header and data within LEAN_MAX, the status packet) goes at once as one
         // lean transfer (S3); one that is short of BDMA's minimum or longer than its buffer too.
+        // For a caller: such a datagram is not left going out; the core waits its bus time here,
+        // as in `transaction` (gate 318 N1). Today only DDC0's 1444-byte packets come here.
         if head.len() + data.len() <= LEAN_MAX || data.len() < DMA_MIN || data.len() > DMA_BUF {
             return self.transaction(&mut [Operation::Write(head), Operation::Write(data)]).map(|()| false);
         }

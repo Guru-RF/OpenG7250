@@ -4,10 +4,15 @@
 //! are read, not used for limits while TX is disabled). What the words mean is in
 //! `g7250_radio::telemetry`.
 //!
-//! No task of its own: a reading is made when the High Priority status packet asks for one
-//! (every 50 ms in a session, B9.4) and kept for `pending::SENSOR_READ_MS`, so the idle radio
-//! gains no wakes. Every wait on the ADC is bounded; an ADC that does not answer is logged once
-//! and the status words stay 0, so a missing clock can never stall the network loop.
+//! No task of its own: the safety tick's limits step makes a new reading at every tick
+//! ([`fresh`]) and publishes it every `pending::SENSOR_READ_MS`; the TLM_* registers and the
+//! High Priority status packet's words take the published one as it stands ([`published`]),
+//! with no conversion of their own (0152 (a) S5). So the words' age is bounded only while the
+//! safety tick runs in every pass that builds a status packet: the tick runs from every check of
+//! port 1027 once due (A3.10), in the same P2 pass as the status packet (P2::tick_limits, then
+//! the status from read_1027 and the tick's sends). Every wait on the ADC is bounded; an ADC that
+//! does not answer is logged once and the status words stay 0, so a missing clock can never stall
+//! the network loop.
 //!
 //! Register facts (RM0468, ADC and RCC chapters; channel numbers from the STM32H725 pin data):
 //! - inputs: PA1_C ADC1_INP1 (supply), PF11 INP2 (forward), PA6 INP3 (reflected), PC4 INP4

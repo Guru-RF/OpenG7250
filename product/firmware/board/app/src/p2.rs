@@ -1306,6 +1306,8 @@ impl P2 {
     /// Whether a DUC stream runs now (B2.3 "Beside a DUC stream" items 1 and 2; 0143): ended at
     /// once on an owner change or when the owner's I&Q stops feeding the DUC, else 25 ms after its
     /// last packet (ddc::DUC_STREAM_END_MS).
+    // Out of line: four callers each held a copy (the flash budget; paired with 0152 (a) T6).
+    #[inline(never)]
     pub fn duc_stream_running(&mut self, now: u64) -> bool {
         let (owner, feeds) = (self.session.owner(), self.duc_feeds());
         self.duc_stream.running(owner, feeds, now)

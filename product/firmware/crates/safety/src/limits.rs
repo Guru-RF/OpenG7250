@@ -835,6 +835,8 @@ impl Limits {
 /// Whether the SWR of forward power `f` and reflected power `r` is strictly above `s_x1000` /
 /// 1000: SWR = (1 + Γ) / (1 - Γ) with Γ = sqrt(r / f), so SWR > S exactly when
 /// r × (S + 1)² > f × (S - 1)² (all in thousandths, no square root).
+// Out of line: two callers each held a copy (the flash budget; paired with 0152 (a) T6).
+#[inline(never)]
 pub fn swr_above(f_mw: u32, r_mw: u32, s_x1000: u32) -> bool {
     if s_x1000 <= 1000 {
         return r_mw > 0;

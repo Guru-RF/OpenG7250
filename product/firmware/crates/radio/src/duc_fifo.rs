@@ -249,6 +249,72 @@ impl<const N: usize> DucFifo<N> {
         let want = now.saturating_sub(self.last_ms) * SAMPLES_PER_MS;
         self.last_ms = now.max(self.last_ms);
         let mut taken = 0;
+        // Each millisecond's pieces (across packet boundaries, and the zeros after the last
+        // sample) merged into one window update: (ms, max, sum, n). The sums are of non-negative
+        // terms, so merging first and saturating once gives the same bin (0152 (a) cut T6: about
+        // 800 instructions a tick fewer in the window's slot and block lookups).
+        let mut piece = Merge(None);
+        while taken < want && self.len > 0 {
+            let n = (PACKET_SAMPLES - self.read).min(want - taken);
+            // From the packet's power taken at its arrival, no per-sample work here, inside the
+            // FIFO's critical section (DRDY, B11.7; fw-m2's C1-a): the last non-zero sample of
+            // these n and its time, and the window's runs.
+            let power = self.slots[self.head].power;
+            let (lo, hi) = (self.read as usize, (self.read + n) as usize);
+            // 240 and 192 are multiples of 48: every range taken here is whole segments, so its
+            // sum is exact (fw-m2's N1 on 7b9e02ac).
+            debug_assert!(lo.is_multiple_of(crate::fwd_window::SEGMENT) && hi.is_multiple_of(crate::fwd_window::SEGMENT), "{lo}..{hi}");
+            if let (_, _, Some(i)) = power.range(lo, hi) {
+                self.last_nonzero_ms = Ms::at(start + per_ms(taken + (i - lo) as u64).0);
+            }
+            if let Some(w) = win.as_mut() {
+                // One millisecond's run at a time: whole 48-sample segments, so its sum is exact
+                // (fw-m2's S1), its max the packet's (never below its own: the safe side).
+                let mut k = 0u64;
+                while k < n {
+                    let idx = taken + k;
+                    let (idx_ms, idx_in) = per_ms(idx);
+                    let run = (SAMPLES_PER_MS - idx_in).min(n - k);
+                    let (max, sum, _) = power.range(lo + k as usize, lo + (k + run) as usize);
+                    piece.put(w, start + idx_ms, max, sum, run as u32);
+                    k += run;
+                }
+            }
+            self.read += n;
+            taken += n;
+            if self.read == PACKET_SAMPLES {
+                self.pop();
+            }
+        }
+        // The zeros of the rest of the period, per millisecond (a zero run: n only).
+        if let Some(w) = win.as_mut() {
+            let mut k = taken;
+            while k < want {
+                let k_ms = per_ms(k).0;
+                let end = ((k_ms + 1) * SAMPLES_PER_MS).min(want);
+                piece.put(w, start + k_ms, 0, 0, (end - k) as u32);
+                k = end;
+            }
+            piece.flush(w);
+        }
+        if taken < want && self.underflow_since.get().is_none() {
+            // It ran empty inside this period, at the moment its last sample went out.
+            let ran_out = now.saturating_sub(per_ms(want - taken).0);
+            self.underflow_since = Ms::at(ran_out);
+        }
+        taken
+    }
+
+    /// consume_into as it was before cut T6 (one window update per piece): the test's reference.
+    #[cfg(test)]
+    fn consume_into_unmerged(&mut self, now: u64, mut win: Option<&mut crate::fwd_window::FwdWindows>) -> u64 {
+        if !self.keyed || self.drop_all {
+            return 0;
+        }
+        let start = self.last_ms;
+        let want = now.saturating_sub(self.last_ms) * SAMPLES_PER_MS;
+        self.last_ms = now.max(self.last_ms);
+        let mut taken = 0;
         while taken < want && self.len > 0 {
             let n = (PACKET_SAMPLES - self.read).min(want - taken);
             // From the packet's power taken at its arrival, no per-sample work here, inside the
@@ -281,7 +347,7 @@ impl<const N: usize> DucFifo<N> {
                 self.pop();
             }
         }
-        // The zeros of the rest of the period, per millisecond.
+        // The zeros of the rest of the period, per millisecond (a zero run: n only).
         if let Some(w) = win.as_mut() {
             let mut k = taken;
             while k < want {
@@ -297,6 +363,35 @@ impl<const N: usize> DucFifo<N> {
             self.underflow_since = Ms::at(ran_out);
         }
         taken
+    }
+}
+
+/// One millisecond's pieces of a consume, merged before the window takes them (cut T6): the
+/// millisecond, the largest power, the sum, the count. `FwdWindows::run` adds with saturation and
+/// takes the max, so one call with the merged piece leaves the bin and its block as the calls
+/// for each piece did (the terms are all non-negative).
+struct Merge(Option<(u64, u64, u64, u32)>);
+
+impl Merge {
+    fn put(&mut self, w: &mut crate::fwd_window::FwdWindows, ms: u64, max: u64, sum: u64, n: u32) {
+        match self.0.as_mut() {
+            Some(p) if p.0 == ms => {
+                p.1 = p.1.max(max);
+                p.2 = p.2.saturating_add(sum);
+                p.3 = p.3.saturating_add(n);
+            }
+            _ => {
+                if let Some((m, x, s, k)) = self.0.replace((ms, max, sum, n)) {
+                    w.run(m, x, s, k);
+                }
+            }
+        }
+    }
+
+    fn flush(&mut self, w: &mut crate::fwd_window::FwdWindows) {
+        if let Some((m, x, s, k)) = self.0.take() {
+            w.run(m, x, s, k);
+        }
     }
 }
 
@@ -547,6 +642,50 @@ mod tests {
         assert_eq!(f.oldest_ms(), None, "empty");
         f.push(&pkt(1), 7);
         assert_eq!(f.oldest_ms(), Some(7));
+    }
+
+    #[test]
+    fn consume_into_s_merged_runs_give_the_window_sample_by_sample_0152_a_t6() {
+        // Random packets consumed in irregular steps, the FIFO running empty now and then: the
+        // window consume_into fed (one update per millisecond) equals the one the unmerged form
+        // fed (one per piece and per zero run), at every millisecond.
+        use crate::fwd_window::FwdWindows;
+        let mut x = 0x243f_6a88_85a3_08d3u64;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for run in 0..20 {
+            let (mut f, mut g): (DucFifo<20>, DucFifo<20>) = (DucFifo::new(), DucFifo::new());
+            f.key(0, true);
+            g.key(0, true);
+            let (mut w, mut r) = (FwdWindows::new(), FwdWindows::new());
+            let mut now = 0u64;
+            for _ in 0..120 {
+                // Packets in: 0 to 2, each with its own random samples.
+                for _ in 0..rnd() % 3 {
+                    let mut p = std::vec![0u8; PACKET_LEN];
+                    for c in p[4..].chunks_mut(6) {
+                        let v = rnd();
+                        let scale = 1 + (v >> 60) as u32;
+                        let i = ((v as u32) % (1 << 22) / scale) as i32 - (1 << 21) / scale as i32;
+                        let q = (((v >> 24) as u32) % (1 << 22) / scale) as i32 - (1 << 21) / scale as i32;
+                        c[0..3].copy_from_slice(&i.to_be_bytes()[1..]);
+                        c[3..6].copy_from_slice(&q.to_be_bytes()[1..]);
+                    }
+                    assert_eq!(f.push(&p, now), g.push(&p, now));
+                }
+                now += 1 + rnd() % 3;
+                assert_eq!(f.consume_into(now, Some(&mut w)), g.consume_into_unmerged(now, Some(&mut r)));
+                for m in 0..=now {
+                    w.fwd(m, 1_000);
+                    r.fwd(m, 1_000);
+                }
+                assert_eq!(w.window(now), r.window(now), "run {run}, now {now}");
+            }
+        }
     }
 
     #[test]
