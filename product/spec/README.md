@@ -89,4 +89,6 @@ the spec. Two local branches show their result and are never pushed as they stan
 
 ## Licence
 
-Documents: CC BY 4.0 (`LICENSE.md`; decision 0018).
+MIT, as everything in this repository (`LICENSE.md`, the root `LICENSE` and `LICENSES.md`;
+decision 0151, 2026-12-24, which supersedes 0018 here). Code contributed to AetherSDR stays
+GPL-3.0, as AetherSDR (0018).

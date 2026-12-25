@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "c0c723ac",
-  "sha256_of_inputs": "b9709fbc77f5093d6042ef1882eaec520f721a9adc64c91efff68e40b9f69277"
+  "sha256_of_inputs": "56b8b635b00d15b48033d25aad07457a835a4a6af14fb82b8ee1f8011d238fd6"
  },
  "his": {
   "commit": "069ea0b"
@@ -9539,9 +9539,11 @@
    "id": "T-B11-17",
    "origin": "spec",
    "part": "A-B",
-   "title": "While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134), with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8).",
+   "title": "While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. The retunes and the keys and unkeys run at 96 ksps, and the rate changes between 48 and 96 ksps are judged as above; a rate change to or from 192 ksps (and 384 if offered), where losses are lawful and marked (B6.7; 0149 (a1)), is judged by the marks of T-B6-09 at that rate, the rest of this row unchanged (no packet across the change, no packet of two rates, no skip at the change with byte 30 bit [0]). On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134), with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8).",
    "reqs": [
     "B11",
+    "B6.7",
+    "B6",
     "B11.7",
     "B6.5",
     "B6.8"
@@ -9566,9 +9568,10 @@
    "id": "T-B11-18",
    "origin": "spec",
    "part": "A-B",
-   "title": "On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134): after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither, although the sequence numbers skip there, as those skips come without byte 30 bit [0]; throughout, `rx_lost` rises by exactly the packets skipped with byte 30 bit [0] set, so an unintended loss in the same pass (a slow pass during the settle) counts and shows bit [0] (B11.7; Table M-6; 0130).",
+   "title": "On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134), DDC0 at 96 ksps, a rate without loss (B6.7; 0149 (a1)), so that no background loss enters the counter windows: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither, although the sequence numbers skip there, as those skips come without byte 30 bit [0]; throughout, `rx_lost` rises by exactly the packets skipped with byte 30 bit [0] set, so an unintended loss in the same pass (a slow pass during the settle) counts and shows bit [0] (B11.7; Table M-6; 0130).",
    "reqs": [
     "B11",
+    "B6.7",
     "B11.7"
    ],
    "scope": "v1.0",

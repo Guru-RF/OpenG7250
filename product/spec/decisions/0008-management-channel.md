@@ -67,6 +67,8 @@ What constrains the choice:
   `design-note.md` section 4). Watchdog and safety details are in 0007.
 - **Licence.** The firmware is GPL-3.0-or-later (0018), which requires installation
   information for consumer devices: the owner must be able to install a modified build.
+  Note 2026-12-24: the firmware is MIT since 0151; the owner's ability to install their own
+  build stays as this project's choice (owner control, U-8), no longer as a licence duty.
 
 ## Options considered
 

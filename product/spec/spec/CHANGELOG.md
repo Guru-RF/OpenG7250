@@ -1,12 +1,23 @@
 # Changelog — G7250-P2 network-interface spec
 
-- © 2026 ON8ST, CC BY 4.0 (see `LICENSE.md`)
+- © 2026 ON8ST, MIT (see `LICENSE.md`; 0151)
 
 All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B11-17 and T-B11-18 after 0149 (a1) (tb's count triage, through openg7250): at 192 ksps the
+  64 MHz core loses with each loss marked (B6.7), which 0149 did not carry into these rows.
+  T-B11-17: the retunes and the keys and unkeys at 96 ksps, the rate changes between 48 and 96
+  judged as written, a change to or from 192 (and 384 if offered) judged by the marks of T-B6-09
+  at that rate, the rest of the row unchanged. T-B11-18 runs at 96 ksps, so that no background
+  loss enters its counter windows (2026-12-25).
+- 0151 and `LICENSES.md` (gate review 284 F1 and F2, ON8ST's word through openg7250): MIT covers
+  everything except the third-party material listed; Xiegu's own files in `re/analysis/firmware/`
+  added to that list, under Xiegu's terms (0024 R7), excluded only and kept where they are (the
+  owner's choice); `re/analysis/`'s holder per part: Joeri Van Dooren (Guru-RF) for the RE
+  material moved in on 2026-11-19, ON8ST for the documents written since (2026-12-24).
 - B2.3 "during flash work" and T-B5-22 (what the text meant; openg7250, from emu's run): the bus
   hold covers each erase and each word program from its start to the end of its programming, not
   the gaps between the word programs of one write, where the flash is idle and bus cycles may
@@ -321,6 +332,14 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0151 accepted by ON8ST on 2026-12-24 (PLAN 41 settled).
+- 0151 (accepted 2026-12-24): MIT for everything in OpenG7250, documents, firmware, g7250ctl,
+  reference model, test bench and HIS included; supersedes 0018 for this repository and the
+  licence lines of 0019, 0026, 0027 and 0033 (dated notes there and in 0008 and 0024).
+  Third-party code and quoted material keep their own licence; the backend contributed to
+  AetherSDR stays GPL-3.0, as AetherSDR. Applied: the licence line of every spec header and of
+  `register-map.yaml` (CC BY 4.0 to MIT), `LICENSE.md`, the root `LICENSES.md` and the MIT text
+  in `LICENSE`. No requirement and no test changes.
 - 0150 accepted by ON8ST on 2026-12-22 (proposal (a)).
 - 0150 (accepted 2026-12-22, (a)): a simulated P-RF-3 in mode 0 for an emulator build (no
   build holds the threshold mode; `emu-keys` holds mode 1, 30 ms; T-A1-36, -37, -41, -49 need

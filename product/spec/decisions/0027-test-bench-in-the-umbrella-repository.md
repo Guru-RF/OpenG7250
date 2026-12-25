@@ -23,7 +23,8 @@ umbrella repository itself, as already foreseen in its structure.
 3. The product-side work tree currently holds only `product/` (sparse checkout, cone mode).
    Work on `testbench/` from the product side needs `testbench` added to that checkout; the
    openg7250 session arranges it when the test bench work starts.
-4. Code in `testbench/` follows 0018 (GPL-3.0-or-later).
+4. Code in `testbench/` follows 0018 (GPL-3.0-or-later). Note 2026-12-24: MIT since 0151, which
+   supersedes this item.
 
 ## Consequences
 

@@ -5,7 +5,7 @@
 - Status: for review by ON8ST with the v1.0 package
 - Structure: as agreed in 0001, amended by decisions 0002–0038 (status of each in
   `product-handover.md`).
-- © 2026 ON8ST. Licensed under CC BY 4.0 (see `LICENSE.md`, decision 0018).
+- © 2026 ON8ST. Licensed under MIT (see `LICENSE.md`, decision 0151).
 - The normative interface is in `spec/network-interface.md` (parts A and B, Annexes P and
   X1–X3) and `spec/part-c-tci-profile.md`. This note describes the product; it does not
   define the protocol.

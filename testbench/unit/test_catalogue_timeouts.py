@@ -39,6 +39,14 @@ class LinkLocalConflicts(unittest.TestCase):
         self.assertLessEqual(r["T-A1-10"]["timeout_s"], r["T-A1-73"]["timeout_s"], "T-A1-73 runs the same case and more")
 
 
+class B11_18OnTheEmulator(unittest.TestCase):
+    """spec 4c42f38d: T-B11-18 at 96 ksps, "a rate without loss" in its text; still an emulator row, not needs-radio."""
+
+    def test_target(self):
+        r = rows()["T-B11-18"]
+        self.assertEqual((r["target"], r["also"]), ("emulator", []))
+
+
 class RfLogAlso(unittest.TestCase):
     """openg7250, 6 Dec 2026: the rf.log rows keep their target and list the emulator in also."""
 

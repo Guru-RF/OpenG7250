@@ -143,7 +143,9 @@ CAL_SET = ([f"P-RF-{i}" for i in range(1, 6)] + [f"P-PWR-{i}" for i in range(1, 
 ECC_LIMIT = ("it shows a double ECC error only in the flash flags and cannot deliver the bus fault the chip "
              "gives on the read")
 OVERRIDES: dict[str, dict] = {
-    "T-B11-18": {"tx_part": True, "notes": ["the key and unkey half needs the TX path (M4, or the 0129 keying build)"]},
+    # spec 4c42f38d: "a rate without loss" in its text is not the radio's line-rate test (RADIO): the emulator row
+    "T-B11-18": {"target": "emulator", "also": [], "tx_part": True,
+                 "notes": ["the key and unkey half needs the TX path (M4, or the 0129 keying build)"]},
     "T-B11-17": {"target": "emulator", "also": ["host"], "pending": ["P-RX-2"],
          "notes": ["DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
                    "the samples (no packet across a gap or of two rates, the skips) need rx.signal counter at the 384 ksps "

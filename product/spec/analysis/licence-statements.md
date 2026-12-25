@@ -1,5 +1,9 @@
 # Licence statements in product/, and where they disagree
 
+- Closed 2026-12-24: ON8ST decided MIT for everything in OpenG7250 (decision 0151; PLAN 41
+  settled). The statements below are as found on 2026-12-05 and are kept as history; what
+  changes, per branch and owner session, is in 0151's Applied paragraph for spec/draft and in the
+  list sent to openg7250 on 2026-12-24 for the other branches.
 - Status: analysis, 2026-12-05 (PLAN 41). Changes nothing: no licence, header or file is changed
   here. A list for the repository owner's decision (Guru-RF), raised by ON8ST.
 - Scope: `LICENSES.md` at the repository root (its product rows), and every licence statement
