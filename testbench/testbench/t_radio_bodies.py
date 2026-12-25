@@ -1119,7 +1119,7 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
                 counted: list[tuple[float, int]] | None = None,
                 edge: list[tuple[float, int]] | None = None) -> list[tuple[str, bool, str]]:
     """The marks of 0149 (a1) (T-B6-09; T-B10-55 to -57 by spec 3a50cb83): every skip with byte 30 bit 0 in a status
-    packet near it; with skips rx_lost risen by at least the packets skipped (spec 617728e1: every loss in rx_lost,
+    packet near it; with skips rx_lost risen by exactly the packets skipped (spec db509927; 617728e1: every loss in rx_lost,
     rx_late only for a late service, a send-side loss rx_lost alone, so rx_late is information, not judged); with none
     neither counter risen; where `share` is given, the loss within it of the packets due (the emulator builds: 18 %; on the
     radio a bound after HIS 90 F4-Q1, until then the marks alone). `counted`: the skips GET_STATS s0 to s1 can see
@@ -1135,8 +1135,11 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
     out = [("every sequence skip with byte 30 bit 0 in a status packet near it (B11.7)", not bare,
             f"{len(skips)} skips ({lost} packets), {len(bare)} without the bit, first at {bare[:3]} s")]
     if counted or edge:
-        out.append(("the skips counted: rx_lost by at least the packets skipped (Table M-6; B11.7)",
-                    dl is not None and dl >= c_lost,
+        sums = {0}  # spec db509927: an edge skip counts in either window, so any subset of them may be in this one
+        for _, n in edge or []:
+            sums |= {x + n for x in sums}
+        out.append(("the skips counted: rx_lost by exactly the packets skipped (Table M-6; B11.7; spec db509927)",
+                    dl is not None and dl - c_lost in sums,
                     f"rx_lost +{dl}, {c_lost} packets skipped between the two GET_STATS answers"
                     + (f" (and {sum(n for _, n in edge)} in {len(edge)} skips at their edges, either side)" if edge else "")
                     + f"; rx_late +{dt} (a late service's share, not judged: spec 617728e1)"))

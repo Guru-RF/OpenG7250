@@ -136,7 +136,7 @@ class MarkedLoss0149(unittest.TestCase):
         r = self.run_(marks=(1.5,))
         self.assertFalse(r["every sequence skip with byte 30 bit 0 in a status packet near it"][0])
 
-    COUNTED = "the skips counted: rx_lost by at least the packets skipped"
+    COUNTED = "the skips counted: rx_lost by exactly the packets skipped"
 
     def test_a_counter_that_does_not_rise_fails(self):
         self.assertFalse(self.run_(dl=2)[self.COUNTED][0])
@@ -238,11 +238,24 @@ class Bracketed(unittest.TestCase):
         s0 = {"rx_lost": 0, "rx_late": 0}
         r = {n.split(" (")[0]: (ok, d) for n, ok, d in
              marked_loss(ddc, st, s0, {"rx_lost": 2, "rx_late": 0}, 9, None, [(0, 2), (7, 8)])}
-        ok, d = r["the skips counted: rx_lost by at least the packets skipped"]
+        ok, d = r["the skips counted: rx_lost by exactly the packets skipped"]
         self.assertTrue(ok, d)
         self.assertIn("2 packets skipped between the two GET_STATS answers (and 2 in 2 skips at their edges", d)
         r = {n.split(" (")[0]: ok for n, ok, d in marked_loss(ddc, st, s0, {"rx_lost": 2, "rx_late": 0}, 9, None)}
-        self.assertFalse(r["the skips counted: rx_lost by at least the packets skipped"], "unbracketed: all 4 counted")
+        self.assertFalse(r["the skips counted: rx_lost by exactly the packets skipped"], "unbracketed: all 4 counted")
+
+    def test_exactly_with_the_edge_in_either_window(self):
+        """spec db509927: rx_lost rises by exactly the packets skipped in the window; an edge skip may count in it or
+        in the next; one packet more or less fails."""
+        from testbench.t_radio_bodies import judge_marks
+        inside, edge = [(0.2, 5), (0.3, 2)], [(0.1, 3), (0.9, 1)]
+        st = [(t, 1) for t in (0.1, 0.2, 0.3, 0.9)]
+
+        def ok(dl):
+            out = judge_marks(inside + edge, 100, st, {"rx_lost": 0, "rx_late": 0}, {"rx_lost": dl, "rx_late": 0},
+                              counted=inside, edge=edge)
+            return next(k for n, k, _ in out if n.startswith("the skips counted"))
+        self.assertEqual([d for d in range(0, 14) if ok(d)], [7, 8, 10, 11], "7 plus none, 1, 3 or both edges")
 
     def test_edge_only_is_no_rise_without_a_skip(self):
         from testbench.t_radio_bodies import judge_marks
