@@ -146,7 +146,7 @@ class KeyedCase(unittest.TestCase):
                 mock.patch("testbench.t_m3_caps.iq_feed", lambda *a, **k: feed), \
                 mock.patch("testbench.t_m3_caps.wait_keyed", lambda *a: True):
             Z.keyed_case(c, rate, paused)
-        self.thirds = thirds
+        self.thirds, self.c = thirds, c
         return {k["name"].split(" [")[0]: k["ok"] for k in c.checks if not k["name"].startswith("information")}
 
     def test_the_pause_passes(self):
@@ -171,6 +171,15 @@ class KeyedCase(unittest.TestCase):
     def test_no_resume_fails(self):
         r = self.go(stop_at=0.55)
         self.assertFalse(r["DDC0 resumes after the unkey"], r)
+
+    def test_the_resume_detail_names_what_was_found(self):
+        """emu's rerun of dedd9601 (25 Dec): the pass read "no packet after the unkey"; it names the first packet."""
+        self.go()
+        d = next(k["detail"] for k in self.c.checks if k["name"].startswith("DDC0 resumes after the unkey"))
+        self.assertTrue(d.startswith("the first after it at "), d)
+        self.go(stop_at=0.55)
+        d = next(k["detail"] for k in self.c.checks if k["name"].startswith("DDC0 resumes after the unkey"))
+        self.assertEqual(d, "no packet after the unkey")
 
     def test_48_runs_on_at_the_rate(self):
         r = self.go(rate=48, paused=False)

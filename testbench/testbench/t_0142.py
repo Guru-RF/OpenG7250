@@ -342,7 +342,8 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
         pre = seqs[:r] if r is not None else [s for t, s in w.ddc0 if t < t_unkey]
         post = seqs[r:] if r is not None else []
         t_resume = w.ddc0[r][0] if r is not None else t_end
-        ctx.check(f"DDC0 resumes after the unkey {tag}", r is not None, "no packet after the unkey")
+        ctx.check(f"DDC0 resumes after the unkey {tag}", r is not None, "no packet after the unkey" if r is None else
+                  f"the first after it at {t_resume - t_unkey:.3f} s, number {w.ddc0[r][1]}")
         if marks:
             pause_marks(ctx, w, r, t_s0, t_s1, t_key, t_resume, s0, s1, tag)
         else:
