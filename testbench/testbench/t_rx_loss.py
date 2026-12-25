@@ -91,6 +91,13 @@ def forced(ctx, h: Host, label: str, fixture: str, args: dict, want) -> None:
            "the two GET_STATS)", delta(c0, c1), want(n))
 
 
+def loss_free_rates(offered: list[int]) -> list[int]:
+    """The offered DDC0 rates without loss (0149 (a1): 48 and 96 ksps at the 64 MHz core), ascending; the lowest
+    offered where none is (T-B11-17, T-B11-18 by spec 4c42f38d)."""
+    from .t_radio_bodies import LOSS_FREE_MAX
+    return sorted(r for r in offered if r <= LOSS_FREE_MAX) or sorted(offered)[:1]
+
+
 @test("T-B11-18", own_boot=True, whole=True)
 def t_b11_18(ctx: Ctx):
     """On the emulator: after a start GET_STATS lists rx_lost and rx_late at 0; a forced RX overrun raises rx_lost by
@@ -110,7 +117,9 @@ def t_b11_18(ctx: Ctx):
     with Host(ctx.net) as h:
         need_ddc0(ctx, h, emu_build=True)
         from .t_b6_ddc import offered_rates
-        rates = offered_rates(need_record(ctx, h))
+        # spec 4c42f38d: at 96 ksps, a rate without loss (0149 (a1)), so no background loss enters the counter windows
+        # (count of dedd9601 at 192: 41 skipped against rx_lost 40); the rate change between the loss-free rates
+        rates = loss_free_rates(offered_rates(need_record(ctx, h)))
         h.start(rate=rates[-1])
         h.recv_alive(0.3)
         forced(ctx, h, "a forced RX overrun", "rx.overrun", {"ms": 50}, lambda n: {"rx_lost": n, "rx_late": 0})

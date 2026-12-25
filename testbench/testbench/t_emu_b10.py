@@ -226,6 +226,17 @@ def first_element(ctx: Ctx, cw) -> None:
               f"{'cw.log' if log.from_cw else 'key.log'}; rf.log no rf 1 where offered; B10.5a item 4)",
               not log.marks and log.open is None and not rf_on,
               f"marks {log.marks}, open {log.open}, rf on {rf_on[:3]}")
+    # the plan, as (1)'s: the release inside the key sequence, before RF can be enabled (A3.9a item 4: the T/R
+    # switch, then at least t_settle); a press that outlasts it would be a lawful key, so its 'no RF' says nothing
+    from .t_m3_rfpath import t_settle_us
+    press3 = log.edges[0][0] if log.edges else None
+    rel3 = log.edges[1][0] if len(log.edges) > 1 else None
+    settle = t_settle_us(ctx)
+    ctx.check(f"(3) iambic clear, the {SHORT_PRESS_MS} ms press released inside the key sequence (before press + "
+              f"t_settle {settle / 1000:g} ms, as planned)",
+              press3 is not None and rel3 is not None and rel3 - press3 < settle,
+              f"press {press3}, release {rel3}" + ("" if press3 is None or rel3 is None else
+                                                    f" ({(rel3 - press3) / 1000:.2f} ms)"))
     cw.idle(HANG_MS / 1000 + 0.1)
     cw.ddc0_hz = rx_was
     cw.duc(IAMBIC, 20)

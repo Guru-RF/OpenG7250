@@ -1122,16 +1122,20 @@ def judge_b11_17(ctx, ddc: list[bytes], status: list[bytes], counter: bool) -> N
 @test("T-B11-17", whole=True)
 def t_b11_17(ctx: Ctx):
     """B11.7 at a host's command (spec 4211d99): 100 DDC0 retunes and 10 changes between offered rates while DDC0
-    runs; judge_b11_17 on every DDC0 and status packet. The samples need the test signal of known phase per sample
+    runs, at 96 ksps and between 48 and 96 (spec 4c42f38d); judge_b11_17 on every DDC0 and status packet. The samples need the test signal of known phase per sample
     (rx.signal {kind: counter}); without it they are a part."""
     from .p2 import need_ddc0, need_record
     with Host(ctx.net) as h:
         need_ddc0(ctx, h, emu_build=True)
         mask = need_record(ctx, h).get(0x10, 0)
-        rates = [r for r, b in ((48, 0), (96, 1), (192, 2), (384, 3)) if mask >> b & 1]
-        start = 192 if 192 in rates else (rates[0] if rates else 192)  # an offered rate, so each change below is real
-        if start in rates:
-            rates = rates[rates.index(start):] + rates[:rates.index(start)]  # rates[0] is the rate in force
+        offered = [r for r, b in ((48, 0), (96, 1), (192, 2), (384, 3)) if mask >> b & 1]
+        # spec 4c42f38d (0149 (a1)): the retunes at 96 ksps and the rate changes between 48 and 96, the rates without
+        # loss, judged as written (count of dedd9601: at 192 a lawful marked loss gave byte 30 bit 0 in 1 of 85); a
+        # change to or from 192 would be judged by T-B6-09's marks, and this row makes none
+        from .t_rx_loss import loss_free_rates
+        rates = loss_free_rates(offered) if offered else [96]
+        start = rates[-1]  # the top rate without loss, in force first; each change below is between offered rates
+        rates = rates[rates.index(start):] + rates[:rates.index(start)]  # rates[0] is the rate in force
         counter = "rx.signal" in ctx.endpoint.get("fixtures", [])
         if counter:
             ctx.fixture("rx.signal", kind="counter")

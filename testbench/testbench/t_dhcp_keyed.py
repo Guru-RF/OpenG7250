@@ -38,10 +38,14 @@ def dotted(v) -> str | None:
     return None
 
 
-def addr_write_after(entries: list[dict], since_us: int, old: str) -> dict | None:
-    """The first sock.log WRITE of the radio's own address (reg source_ip) from since_us on, in the last boot, whose
-    value is not the old address: the address taken or given up."""
+def addr_write_after(entries: list[dict], since_us: int, old: str, first_boot: bool = False) -> dict | None:
+    """The first sock.log WRITE of the radio's own address (reg source_ip) from since_us on, in the last boot (or,
+    first_boot, in the first boot of a log started at the event: a reset after it starts another), whose value is not
+    the old address: the address taken or given up."""
     from .t_b2_sockets import last_boot
+    if first_boot and any("boot" in e for e in entries):
+        b0 = min(e.get("boot", 0) for e in entries)
+        entries = [e for e in entries if e.get("boot", 0) == b0]
     for e in last_boot(entries):
         if str(e.get("action", "")).upper() == "WRITE" and e.get("reg") == ADDR_REG and e.get("t_us", 0) >= since_us \
                 and dotted(e.get("value")) != old:
@@ -49,10 +53,29 @@ def addr_write_after(entries: list[dict], since_us: int, old: str) -> dict | Non
     return None
 
 
-def this_boot(events: list[dict]) -> list[dict]:
-    """The hw.trace events from the last boot event on (t_us restarts at each power-on)."""
-    last = max((i for i, e in enumerate(events) if e.get("kind") == "boot"), default=0)
-    return events[last:]
+def this_boot(events: list[dict], boots: int | None = None) -> list[dict]:
+    """The hw.trace events of one boot (t_us restarts at each power-on): the last one; or, with `boots` (the number
+    of boot events the trace held when the event was started, boot_count), the boot then current, up to the next
+    boot event (count of dedd9601, T-A1-35: the image reset itself after the event and before the judge, and the
+    last boot then was the one after the reset, whose t_us lay before the event's)."""
+    at = [i for i, e in enumerate(events) if e.get("kind") == "boot"]
+    if boots is None:
+        return events[at[-1] if at else 0:]
+    lo = at[boots - 1] if 0 < boots <= len(at) else 0
+    hi = at[boots] if boots < len(at) else len(events)
+    return events[lo:hi]
+
+
+def boot_count(ctx) -> int | None:
+    """The boot events in this test's hw.trace now (this_boot's `boots`); None without a trace."""
+    path = ctx.__dict__.get("_trace_path")
+    if not path:
+        return None
+    from .trace import load
+    try:
+        return sum(e.get("kind") == "boot" for e in load(path))
+    except (OSError, ValueError):
+        return None
 
 
 def bias_on_at(events: list[dict], t_us: int) -> bool:
@@ -73,17 +96,17 @@ ORDER_US = 5_000  # RF gone comes before the bias reaches 0 (A3.9a item 1: RF of
 
 
 def addr_vs_rf_off(events: list[dict], entries: list[dict], since_us: int, old: str, guard_us: int,
-                   tol_us: int) -> list[tuple[str, bool | None, str]]:
+                   tol_us: int, boots: int | None = None) -> list[tuple[str, bool | None, str]]:
     """(name, ok, detail) for: keyed at since_us (a bias channel above 0), the address written after it, and that
     write not before RF gone, which the bias at 0 marks (fw-m3, 13 Dec, ek23: on a guard-time build RF gone is the
     unkey plus t_rf_off, and the bias reaches 0 then, so t_rf_off is not added again; guard_us is only named in the
     detail), tol_us + ORDER_US in the image's favour. ok None: no write of another address (the caller decides
     whether one is required)."""
     from .trace import bias_zero_at
-    ev = this_boot(events)
+    ev = this_boot(events, boots)
     out = [("keyed when the event came (a PA DAC bias channel 2, 7, 8 above 0, hw.trace)", bias_on_at(ev, since_us),
             f"at {since_us} us")]
-    w = addr_write_after(entries, since_us, old)
+    w = addr_write_after(entries, since_us, old, first_boot=boots is not None)
     if w is None:
         out.append((f"the address ({ADDR_REG}) written after the key (sock.log)", None,
                     f"no {ADDR_REG} WRITE of another address than {old} from {since_us} us on"))
@@ -135,6 +158,7 @@ class AddrTiming:
         if self.missing:
             return
         self.ctx.fixture("sock.log", action="start", writes=True)
+        self.boots = boot_count(self.ctx)  # the boot this event falls in (a reset may come before the judge)
         self.t0 = int((self.ctx.fixture("hw.observe") or {}).get("t_us", 0))
 
     def judge(self, old: str, required: bool = True):
@@ -155,7 +179,8 @@ class AddrTiming:
             ctx.part(f"{self.label}: the address applied only after RF is gone: no hw.trace for this test")
             return
         guard = t_rf_off_us(ctx) if guard_time_build(ctx) else 0
-        for name, ok, detail in addr_vs_rf_off(load(path), entries, self.t0, old, guard, TOL_US):
+        for name, ok, detail in addr_vs_rf_off(load(path), entries, self.t0, old, guard, TOL_US,
+                                               getattr(self, "boots", None)):
             if ok is None:
                 if required:
                     ctx.check(f"{self.label}: {name}", False, detail)
@@ -184,7 +209,7 @@ def flash_end(e: dict) -> int:
 
 
 def store_reply_vs_rf_gone(events: list[dict], flash: list[dict], net: list[dict], since_us: int,
-                           tol_us: int) -> list[tuple[str, bool | None, str]]:
+                           tol_us: int, boots: int | None = None) -> list[tuple[str, bool | None, str]]:
     """A SET_CONFIG that drops the arm (spec 17aa837f: A1.6 C-1, A1.9, B2.3 "Flash work"; T-A1-30): unkey and
     disarm, RF gone, the store write, the reply. (name, ok, detail) for: the first flash program or erase from
     since_us on (flash.log) not before RF gone, which the bias at 0 in hw.trace marks (as addr_vs_rf_off, tol_us +
@@ -195,7 +220,7 @@ def store_reply_vs_rf_gone(events: list[dict], flash: list[dict], net: list[dict
     from .mgmt import CMD
     from .p2 import PORT_MGMT
     from .trace import bias_zero_at
-    gone = bias_zero_at(this_boot(events), since_us)
+    gone = bias_zero_at(this_boot(events, boots), since_us)
     w = sorted((e for e in flash if e.get("op") in ("program", "erase") and e.get("t_us", 0) >= since_us),
                key=lambda e: e["t_us"])
     rep = [e["t_us"] for e in net if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_MGMT
@@ -241,6 +266,7 @@ class StoreTiming:
         from .t_flash import flog_start
         flog_start(self.ctx)
         netlog_start(self.ctx)
+        self.boots = boot_count(self.ctx)
         self.t0 = int((self.ctx.fixture("hw.observe") or {}).get("t_us", 0))
 
     def judge(self):
@@ -256,7 +282,8 @@ class StoreTiming:
         if not path:
             ctx.part(f"{self.label}: the store write and the reply after RF gone: no hw.trace for this test")
             return
-        for name, ok, detail in store_reply_vs_rf_gone(load(path), flog(ctx), netlog_read(ctx), self.t0, TOL_US):
+        for name, ok, detail in store_reply_vs_rf_gone(load(path), flog(ctx), netlog_read(ctx), self.t0, TOL_US,
+                                                     getattr(self, "boots", None)):
             ctx.check(f"{self.label}: {name}", bool(ok), detail)
 
 

@@ -173,6 +173,16 @@ class FirstElement(unittest.TestCase):
         k = next(c for n, c in r.items() if "as planned" in c["name"])
         self.assertFalse(k["ok"])
 
+    def test_case_3_plan_check(self):
+        # count of dedd9601: (3) needs the plan check (1) has: the press released inside the key sequence (t_settle)
+        r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log())
+        k = next(c for c in r.values() if c["name"].startswith("(3) iambic clear, the 10 ms press released inside"))
+        self.assertTrue(k["ok"], k)
+        self.assertIn("(10.00 ms)", k["detail"])
+        r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log(release_us=25_000))
+        k = next(c for c in r.values() if c["name"].startswith("(3) iambic clear, the 10 ms press released inside"))
+        self.assertFalse(k["ok"], "released after t_settle (20 ms): a lawful key, not as planned")
+
     def test_item_3_no_element_and_not_keyed_pass(self):
         r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log())
         two = [c for n, c in r.items() if n.startswith("(2)")]

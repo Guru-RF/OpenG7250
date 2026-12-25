@@ -106,6 +106,8 @@ class Mgmt:
 
     pace = 0  # requests per second at most from this socket (0 = unpaced; A1.10 S4 caps at 20)
     clock = None  # core.RadioClock: pacing and reply waits also in radio time (an emulator)
+    host_time = False  # True: reply waits in host time only, calling no fixture (a load thread beside a blocking
+    # fixture such as time.wait: its hw.observe would wait for it; T-B5-23, count of dedd9601)
     why = ""  # why the last retransmitted request has no reply
 
     def raw(self, data: bytes, timeout: float = 0.5, kind: str = "unicast") -> list[dict]:
@@ -146,7 +148,7 @@ class Mgmt:
         from .core import WALL_CAP
         from .p2 import Host
         sent = parse(data)
-        clock = Host.radio_clock() if Host.radio_clock else None
+        clock = Host.radio_clock() if Host.radio_clock and not self.host_time else None
         # a clock that costs a fixture round trip is read after the first select's datagram is handled, not before it
         # (as Host.recv, emu 2 Dec): a reply is not delayed by it; the radio window only gets longer
         from .p2 import clock_round_trip

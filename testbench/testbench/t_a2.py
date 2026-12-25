@@ -20,7 +20,7 @@ from .p2 import radio_s  # host intervals in radio time (time_scale)
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import is_model, radio_wait, Ctx, test
-from .p2 import (collect_for, PORT_DISC, PORT_DUCIQ, PORT_REG, TX_ARM_STATE, TX_ARM_TOKEN, Host, general,
+from .p2 import (collect_for, PORT_DDC, PORT_DISC, PORT_DUCIQ, PORT_REG, TX_ARM_STATE, TX_ARM_TOKEN, Host, general,
                  need_token, parse_regs, value, write_status)
 
 DROP_TAKEOVER = 4  # TX_ARM_STATE [23:16] (Table B8-3)
@@ -640,6 +640,40 @@ def seqs_from(got, port: int) -> list[int]:
     return [seq_of(d) for p, d, _ in got if p == port and len(d) >= 4]
 
 
+TAKEOVER_US = 150_000  # B's first status within 150 ms of its General packet (T-A2-07)
+
+
+def takeover_us(entries: list[dict], b_port: int) -> int | None:
+    """net.log (radio time): from the arrival of B's General packet (to_radio, port 1024) to the radio's first
+    status packet to B (from_radio, port 1025) after it; None where either is missing."""
+    mine = lambda e: str(e.get("peer", "")).endswith(f":{b_port}")  # noqa: E731
+    g = next((e["t_us"] for e in entries if e.get("dir") == "to_radio" and e.get("radio_port") == PORT_DISC
+              and mine(e)), None)
+    if g is None:
+        return None
+    st = next((e["t_us"] for e in entries if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_DDC
+               and mine(e) and e["t_us"] >= g), None)
+    return None if st is None else st - g
+
+
+def owner_at_once(ctx, got_b: list, t0: float, b_port: int) -> None:
+    """"B is owner at once": on the radio's clock (count of dedd9601: the host clock is the radio's only on the model;
+    on an emulator slower than real time 150 ms of host time is less of the radio's, stricter than the spec). net.log
+    where it runs; the host's receive times on the model; elsewhere a part."""
+    name = "B is owner at once: its first status within 150 ms of the General packet"
+    if ctx.__dict__.get("_netlog"):
+        us = takeover_us(netlog_read(ctx), b_port)
+        ctx.check(f"{name} (net.log, radio time)", us is not None and 0 <= us <= TAKEOVER_US,
+                  "General packet or first status not in net.log" if us is None else f"first status after {us / 1000:.1f} ms")
+        return
+    if not same_clock(ctx):
+        ctx.part(f"{name}: no net.log, and the host clock is not the radio's")
+        return
+    st_b = [t for p, _, t in got_b if p == PORT_DDC]
+    ctx.check(name, bool(st_b) and st_b[0] - t0 <= TAKEOVER_US / 1e6,
+              f"first status after {(st_b[0] - t0) * 1000:.0f} ms" if st_b else "no status to B")
+
+
 @test("T-A2-07")
 def t_a2_07(ctx):
     """Takeover by a General packet while host A runs (A2.4, B2.4): B is owner at once (its status within 150 ms),
@@ -659,10 +693,7 @@ def t_a2_07(ctx):
         t0 = time.monotonic()
         b.send(PORT_DISC, general())  # the takeover: B's first C&C packet is a General packet; B sends nothing more
         got_a, got_b = split_window(a, b, 0.6)
-        st_b = [t for p, _, t in got_b if p == PORT_DDC]
-        ctx.check("B is owner at once: its first status within 150 ms of the General packet",
-                  bool(st_b) and st_b[0] - t0 <= 0.150, f"first status after {(st_b[0] - t0) * 1000:.0f} ms" if st_b
-                  else "no status to B")
+        owner_at_once(ctx, got_b, t0, b.port)
         s = seqs_from(got_b, PORT_DDC)
         ctx.check("status to B from sequence 0 (B2.7)", bool(s) and s[0] == 0, f"port 1025 sequence {s[:5]}")
         if offered:

@@ -1696,6 +1696,9 @@ def rf_on_times(ctx, t0: float) -> list[int]:
     return [t for t, v in rf_events(ctx, kind, t0) if v == 1]
 
 
+TEST_DRIVE = 255  # High Priority byte 345 for T-B10-13's keys (as t_cw.CW_DRIVE): the drive in force is min(this, the caps)
+
+
 @test("T-B10-13", whole=True)
 @on_route
 def t_b10_13(ctx: Ctx):
@@ -1718,6 +1721,7 @@ def t_b10_13(ctx: Ctx):
                          ("rf" if rf_offers(ctx, "rf") else "key") + " events")
     with Host(ctx.net) as h:
         o = unarmed_owner(ctx, h)
+        o.hp["drive"] = TEST_DRIVE  # a drive that keys RF where armed, so "no SEND" is not a zero drive's
         ctx.fixture("rf.log", action="start")
         try:
             t0 = mark(ctx)
@@ -1732,7 +1736,9 @@ def t_b10_13(ctx: Ctx):
             h.stop()
     for how in ("disarm", "session end", "standby"):
         with Host(ctx.net) as h:
-            o = armed_owner(ctx, h)
+            # a non-zero drive (count of dedd9601, emu: rf.log's rf 1 needs the key and a non-zero PA drive word; with
+            # High Priority byte 345 at 0 the image wrote drive 0, rightly, and no RF came)
+            o = armed_owner(ctx, h, drive=TEST_DRIVE)
             ctx.fixture("rf.log", action="start")
             try:
                 t0 = mark(ctx)

@@ -139,5 +139,51 @@ class Catalogue(unittest.TestCase):
         self.assertIn("by at least one", r["title"])
 
 
+class Rates4c42(unittest.TestCase):
+    """spec 4c42f38d (0149 (a1)): the retunes at 96 ksps and the rate changes between 48 and 96, not at 192 (count of
+    dedd9601: a lawful marked loss at 192 set byte 30 bit 0 in 1 of 85 status packets)."""
+
+    def test_the_rates_used(self):
+        import struct
+        from unittest import mock
+        from testbench import core, p2, t_b5_more
+        log = []
+
+        class FakeHost:
+            def __init__(self, net):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def start(self, rate=192, **k):
+                log.append(("start", rate))
+
+            def send(self, port, data):
+                if port == p2.PORT_DDC:
+                    log.append(("rate", struct.unpack_from(">H", data, 18)[0]))
+
+            def recv(self, *a, **k):
+                return []
+            recv_alive = recv
+
+            def keepalive(self, **k):
+                pass
+
+            def stop(self):
+                pass
+
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch.object(t_b5_more, "Host", FakeHost), mock.patch.object(p2, "need_ddc0", lambda *a, **k: None), \
+                mock.patch.object(p2, "need_record", lambda *a, **k: {0x10: 0b111}), \
+                mock.patch.object(t_b5_more, "judge_b11_17", lambda *a, **k: None):
+            t_b5_more.t_b11_17(ctx)
+        self.assertEqual(log[0], ("start", 96))
+        self.assertEqual([r for k, r in log if k == "rate"], [48, 96] * 5)
+
+
 if __name__ == "__main__":
     unittest.main()

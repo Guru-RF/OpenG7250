@@ -177,5 +177,55 @@ class FirstStamp(unittest.TestCase):
         self.assertEqual(clock.calls, [])
 
 
+class HostTimeLoad(unittest.TestCase):
+    """T-B5-23 (count of dedd9601): the load thread's management reads wait in host time and call no fixture, so they
+    never wait behind the main thread's time.wait (its hw.observe waited 19.5 s wall)."""
+
+    def mgmt(self, host_time):
+        c = mgmt.Mgmt.__new__(mgmt.Mgmt)
+        c.s, c.net, c.host_time = object(), mock.Mock(radio_port=lambda src: 7251, ep=None), host_time
+        return c
+
+    def test_no_clock_reading_and_a_host_window(self):
+        fake = Fake(0.0)  # a radio clock that stands still (blocked behind time.wait)
+        read = []
+
+        def clock():
+            read.append(fake.w)
+            return 0.0
+
+        def select(r, w, x, t):
+            fake.wait(t)
+            return ([], [], [])
+        c = self.mgmt(True)
+        with mock.patch.object(mgmt.select, "select", select), mock.patch.object(mgmt.time, "monotonic", fake.monotonic), \
+                mock.patch.object(p2.Host, "radio_clock", lambda: clock):
+            got = c.listen(mgmt.build(1, b"", 7), 0.5)
+        self.assertEqual((got, read), ([], []))
+        self.assertAlmostEqual(fake.w, 0.5, places=6, msg="the host window only")
+
+    def test_default_still_waits_in_radio_time(self):
+        fake = Fake(0.0)
+        read = []
+
+        def clock():
+            read.append(fake.w)
+            return 0.0
+
+        def select(r, w, x, t):
+            fake.wait(t)
+            return ([], [], [])
+        c = self.mgmt(False)
+        with mock.patch.object(mgmt.select, "select", select), mock.patch.object(mgmt.time, "monotonic", fake.monotonic), \
+                mock.patch.object(p2.Host, "radio_clock", lambda: clock):
+            c.listen(mgmt.build(1, b"", 7), 0.5)
+        self.assertTrue(read, "a test's own reads keep the radio clock")
+
+    def test_t_b5_23_load_thread_uses_it(self):
+        import inspect
+        from testbench import t_p2
+        self.assertIn("m2.pace, m2.host_time = 10, True", inspect.getsource(t_p2.t_b5_23))
+
+
 if __name__ == "__main__":
     unittest.main()

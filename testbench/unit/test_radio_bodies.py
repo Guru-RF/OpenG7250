@@ -191,5 +191,23 @@ class ImageNote3586205e(unittest.TestCase):
         self.assertEqual((m.notes, r.notes), ([], []))
 
 
+class B6_09Stats(unittest.TestCase):
+    """fw-m4 (count of dedd9601): GET_STATS before and after each sub-run of T-B6-09, its rx_lost and rx_late rises
+    reported at 48 and 96 too, so a loss there can be told apart (late service, overrun, shed)."""
+
+    def test_delta(self):
+        from testbench.t_radio_bodies import stats_delta
+        self.assertEqual(stats_delta({"rx_lost": 3, "rx_late": 1}, {"rx_lost": 5, "rx_late": 1}), "rx_lost +2, rx_late +0")
+        self.assertEqual(stats_delta(None, {"rx_lost": 0}), "GET_STATS not read")
+        self.assertEqual(stats_delta({"rx_lost": 0}, {"rx_lost": 1}), "rx_lost +1, rx_late not listed")
+
+    def test_read_at_every_rate(self):
+        import inspect
+        from testbench import t_radio_bodies
+        src = inspect.getsource(t_radio_bodies.t_b6_09)
+        self.assertIn("s0 = stats_of(ctx)  # every rate", src)
+        self.assertIn("stats_delta(s0, s1)", src)
+
+
 if __name__ == "__main__":
     unittest.main()

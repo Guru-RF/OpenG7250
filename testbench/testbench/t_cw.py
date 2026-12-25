@@ -484,12 +484,17 @@ def repeated(ctx, cw: Cw, label: str, paddle: int, hold_ms: int, dash: bool):
                      f"{len(log.marks)} marks" if log.marks else "no key-on in key.log"):
         return log
     m0 = log.marks[0][0]  # the first mark is measured from RF enabled (B10.5a item 6)
-    k0 = log.key_on(p)
+    # primed: the press is inside a transmission, so its key-on is the element's RF on, its mark's start (cw.log where
+    # offered, else key.log); rf.log keys once per transmission on the emulator, and its next key 1 was the next
+    # transmission's (count of dedd9601: 1091 ms). Not primed: the start of the A3.9a key sequence (rf.log)
+    k0 = m0 if cw.prime else log.key_on(p)
     if k0 is None:
         ctx.part(f"{label}: first key-on within 5 ms of the press (item 4): key-on is the start of the A3.9a key "
                  "sequence, not RF; not visible here (rf.log is a model fixture)")
     else:
-        ctx.check(f"{label}: first key-on within 5 ms of the press (item 4: to the start of the key sequence)",
+        what = (f"inside a transmission: the element's start, {'cw.log' if log.from_cw else 'key.log'}" if cw.prime
+                else "to the start of the key sequence")
+        ctx.check(f"{label}: first key-on within 5 ms of the press (item 4: {what})",
                   0 <= k0 - p <= LATENCY_US, f"{(k0 - p) / 1000:.2f} ms after the packet's arrival")
     points = [m0 + k * period for k in range(1, 40)]
     guard(ctx, f"{label}: release", r, points, unit_us(cw.speed))

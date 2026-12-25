@@ -253,5 +253,20 @@ class CatalogueRow(unittest.TestCase):
         self.assertTrue({"hw.trace", "rf_off.fail"} <= set(self.rows()["T-A3-80"]["needs"]))
 
 
+class LossFreeRates(unittest.TestCase):
+    """spec 4c42f38d: T-B11-18 (and T-B11-17) at 96 ksps, a rate without loss under 0149 (a1)."""
+
+    def test_rates(self):
+        self.assertEqual(R.loss_free_rates([48, 96, 192]), [48, 96])
+        self.assertEqual(R.loss_free_rates([192, 96, 48, 384]), [48, 96])
+        self.assertEqual(R.loss_free_rates([192]), [192])
+
+    def test_t_b11_18_starts_at_the_top_loss_free_rate(self):
+        import inspect
+        src = inspect.getsource(R.t_b11_18)
+        self.assertIn("rates = loss_free_rates(offered_rates(", src)
+        self.assertIn("h.start(rate=rates[-1])", src)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -61,5 +61,46 @@ class StartsNetLog(unittest.TestCase):
         self.assertEqual(order, ["netlog", "host"])
 
 
+class OwnerAtOnce(unittest.TestCase):
+    """Count of dedd9601: "B is owner at once" (150 ms) on the radio's clock: net.log where it runs, the host's receive
+    times only where the host clock is the radio's (the model); elsewhere a part, never stricter than the spec."""
+    B = 41000
+
+    def log(self, general_us, status_us):
+        return [{"dir": "to_radio", "radio_port": 1024, "peer": f"10.0.0.2:{self.B}", "t_us": general_us},
+                {"dir": "from_radio", "radio_port": 1025, "peer": "10.0.0.2:40000", "t_us": general_us + 1000},
+                {"dir": "from_radio", "radio_port": 1025, "peer": f"10.0.0.2:{self.B}", "t_us": status_us}]
+
+    def run_it(self, kind, netlog, entries=None, host_after=0.5):
+        ctx = core.Ctx({"kind": kind, "radio": {"ip": "x"},
+                        "fixtures": ["net.log"] if netlog else []})
+        ctx.__dict__["_netlog"] = netlog
+        with mock.patch.object(t_a2, "netlog_read", lambda c: entries or []):
+            t_a2.owner_at_once(ctx, [(1025, b"s", 10.0 + host_after)], 10.0, self.B)
+        return ctx
+
+    def test_net_log_radio_time(self):
+        c = self.run_it("emulator", True, self.log(5_000_000, 5_120_000), host_after=0.9)
+        self.assertEqual([k["ok"] for k in c.checks], [True], "120 ms of radio time, though 900 ms on the host")
+        self.assertIn("120.0 ms", c.checks[0]["detail"])
+        c = self.run_it("emulator", True, self.log(5_000_000, 5_160_000))
+        self.assertEqual([k["ok"] for k in c.checks], [False])
+
+    def test_another_hosts_status_not_taken(self):
+        self.assertEqual(t_a2.takeover_us(self.log(5_000_000, 5_100_000), self.B), 100_000)
+
+    def test_missing_in_net_log_fails(self):
+        c = self.run_it("emulator", True, self.log(5_000_000, 5_100_000)[:2])
+        self.assertEqual([k["ok"] for k in c.checks], [False])
+
+    def test_emulator_without_net_log_a_part(self):
+        c = self.run_it("emulator", False)
+        self.assertEqual((c.checks, len(c.parts)), ([], 1))
+
+    def test_model_host_clock(self):
+        self.assertEqual([k["ok"] for k in self.run_it("refmodel", False, host_after=0.1).checks], [True])
+        self.assertEqual([k["ok"] for k in self.run_it("refmodel", False, host_after=0.2).checks], [False])
+
+
 if __name__ == "__main__":
     unittest.main()

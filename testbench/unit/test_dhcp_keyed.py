@@ -507,5 +507,36 @@ class OldAddress(unittest.TestCase):
         self.assertEqual(sa.call_args[0][1], "NET")
 
 
+class BootOfTheEvent(unittest.TestCase):
+    """Count of dedd9601 (emu): the bias up from the key at 5.459 s past the event at 5.653 s, then the image's own
+    reset at 10.68 s before the judge read the trace; the last boot was then the one after the reset, whose t_us lay
+    before the event's, and 'keyed when the event came' failed with the bias up. Judged in the boot current at start."""
+    EVENTS = [{"kind": "boot", "t_us": 0}, bias(5_458_954, 2, 1), bias(5_458_960, 7, 2),
+              {"kind": "pa_dac_reset", "t_us": 10_681_381}, {"kind": "boot", "t_us": 0}, bias(1_000, 2, 0)]
+
+    def keyed(self, boots):
+        out = D.addr_vs_rf_off(self.EVENTS, [], 5_653_264, "10.0.0.5", 0, 2000, boots)
+        return out[0][1]
+
+    def test_the_boot_at_start(self):
+        self.assertTrue(self.keyed(1))
+
+    def test_the_last_boot_was_wrong(self):
+        self.assertFalse(self.keyed(None), "the old reading: the boot after the reset")
+
+    def test_slices(self):
+        ev = [{"kind": "x", "t_us": 1}, {"kind": "boot", "t_us": 0}, {"kind": "y", "t_us": 2}, {"kind": "boot", "t_us": 0},
+              {"kind": "z", "t_us": 3}]
+        self.assertEqual([e["kind"] for e in D.this_boot(ev, 0)], ["x"], "before the first boot event")
+        self.assertEqual([e["kind"] for e in D.this_boot(ev, 1)], ["boot", "y"])
+        self.assertEqual([e["kind"] for e in D.this_boot(ev, 2)], ["boot", "z"])
+        self.assertEqual([e["kind"] for e in D.this_boot(ev)], ["boot", "z"])
+
+    def test_sock_log_first_boot(self):
+        entries = [wr(6_000_000, "10.0.0.7", boot=3), wr(100, "10.0.0.5", boot=4), wr(200, "10.0.0.9", boot=4)]
+        self.assertEqual(D.addr_write_after(entries, 5_653_264, "10.0.0.5", first_boot=True)["value"], "10.0.0.7")
+        self.assertIsNone(D.addr_write_after(entries, 5_653_264, "10.0.0.5"), "the last boot's writes lie before it")
+
+
 if __name__ == "__main__":
     unittest.main()

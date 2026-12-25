@@ -1798,7 +1798,9 @@ def t_b5_23(ctx):
             def mgmt_reads():  # management reads, paced (A1.10 S4): GET_STATS and IDENTIFY
                 from .mgmt import req_retransmit
                 with Mgmt(ctx.net) as m2:
-                    m2.pace = 10
+                    # host time only, no fixture: the main thread's time.wait blocks the runner, and an hw.observe from
+                    # here waited 19.5 s wall for it (count of dedd9601); these answers are load, not judged
+                    m2.pace, m2.host_time = 10, True
                     while not stop.is_set():
                         stats(m2)
                         req_retransmit(m2, "IDENTIFY")

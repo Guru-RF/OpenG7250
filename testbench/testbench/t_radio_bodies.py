@@ -1097,6 +1097,13 @@ LOSS_SHARE = 0.18  # spec 3a50cb83, 3586205e: lost sample blocks over those due,
 MARK_BEFORE_S, MARK_AFTER_S = 0.06, 0.11  # a skip's byte 30 bit 0 in a status packet this near it (one each 50 ms)
 
 
+def stats_delta(s0: dict | None, s1: dict | None) -> str:
+    """rx_lost and rx_late risen between two GET_STATS (fw-m4, count of dedd9601: T-B6-09's loss at 96 told apart)."""
+    if not s0 or not s1:
+        return "GET_STATS not read"
+    return ", ".join(f"{k} +{s1[k] - s0[k]}" if k in s0 and k in s1 else f"{k} not listed" for k in ("rx_lost", "rx_late"))
+
+
 def stats_of(ctx) -> dict | None:
     from .t_0142 import stats_now
     return stats_now(ctx)
@@ -1200,15 +1207,17 @@ def t_b6_09(ctx: Ctx):
                 ddc_session(ctx, h, rate)
                 with (iq_feed(ctx, h, 0.05) if beside else nullcontext()):
                     alive(h, 0.2, PORT_DDC0)
-                    s0 = stats_of(ctx) if rate > LOSS_FREE_MAX else None
+                    s0 = stats_of(ctx)  # every rate: at 48 and 96 for the information below (fw-m4), above by the marks
                     pk = alive(h, secs)
-                    s1 = stats_of(ctx) if rate > LOSS_FREE_MAX else None
+                    s1 = stats_of(ctx)
                 h.stop()
             got = [d for p_, d, _ in pk if p_ == PORT_DDC0]
             want = rate * 1000 / 238 * secs
             if rate <= LOSS_FREE_MAX:  # 0149 (a1): 48 and 96 ksps without loss
                 ctx.check(f"{rate} ksps, {where}: {secs:g} s without loss (no sequence gap; about {want:.0f} packets)",
                           not seq_gaps(got) and len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
+                ctx.check(f"information (not judged): {rate} ksps, {where}: GET_STATS over the sub-run (a loss told "
+                          "apart: rx_late a late service, rx_lost alone an overrun or a shed)", True, stats_delta(s0, s1))
             else:  # 0149 (a1): 192 (and 384) offered with every loss marked and counted
                 ddc = [(t, int.from_bytes(d[:4], "big")) for p_, d, t in pk if p_ == PORT_DDC0]
                 st = [(t, d[30]) for p_, d, t in pk if p_ == PORT_DDC and len(d) > 30]
