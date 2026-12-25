@@ -352,9 +352,13 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
                     }
                     &l.as_ref().expect("set just above").2
                 };
-                let (s, regs) = limits_input_cal(raw.as_ref(), laws, now);
+                // The registers of the new reading only when it is the published one (the SWR
+                // register's square root is not taken for a reading that is not published; 0152
+                // (a)); else the sample alone.
+                let own = published == raw;
+                let (s, regs) = limits_input_cal(raw.as_ref(), laws, now, own);
                 let regs = match cached {
-                    _ if published == raw => regs,
+                    _ if own => regs,
                     Some(r) => r,
                     None => {
                         let pub_own;
@@ -364,7 +368,7 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
                         } else {
                             laws
                         };
-                        limits_input_cal(published.as_ref(), pub_laws, now).1
+                        limits_input_cal(published.as_ref(), pub_laws, now, true).1
                     }
                 };
                 (s, regs)

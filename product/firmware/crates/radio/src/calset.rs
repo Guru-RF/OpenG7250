@@ -1282,7 +1282,7 @@ mod tests {
                     if !follows {
                         assert_eq!(cal, sensor_cal_in_force(p, None, band, raw.as_ref()), "the laws do not follow the reading here");
                     }
-                    let (s, regs) = limits_input_cal(raw.as_ref(), &cal, i);
+                    let (s, regs) = limits_input_cal(raw.as_ref(), &cal, i, true);
                     let (v, want, _) = old(raw.as_ref(), p, band, i);
                     assert_eq!(regs, want, "registers, band {band:?}");
                     assert_eq!((s.fwd_mw, s.rev_mw, s.pa_temp_mc, s.supply_mv, s.current_ma), (v.fwd_mw, v.rev_mw, v.pa_temp_mc, v.supply_mv, v.pa_current_ma));

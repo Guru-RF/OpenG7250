@@ -469,20 +469,6 @@ impl SensorCal {
     }
 }
 
-/// Integer square root (floor).
-fn isqrt(v: u128) -> u128 {
-    if v < 2 {
-        return v;
-    }
-    let mut x = v;
-    let mut y = x.div_ceil(2);
-    while y < x {
-        x = y;
-        y = (x + v / x) / 2;
-    }
-    x
-}
-
 /// 1000 × SWR of forward power `f` and reflected power `r` (B9.5): SWR = (1 + Γ) / (1 - Γ), Γ =
 /// sqrt(r / f); `u32::MAX` when all is reflected (Γ >= 1).
 pub fn swr_x1000(f_mw: u32, r_mw: u32) -> u32 {
@@ -490,7 +476,12 @@ pub fn swr_x1000(f_mw: u32, r_mw: u32) -> u32 {
         return u32::MAX;
     }
     const ONE: u128 = 1_000_000_000; // Γ in 10⁻⁹, the result rounded to the nearest thousandth
-    let g = isqrt(r_mw as u128 * ONE * ONE / f_mw as u128);
+    // Γ² in 10⁻¹⁸ is below 10¹⁸ (r < f), so it fits a u64, and its floor square root is core's
+    // u64 isqrt (the forward-power window's too). The u128 Newton this replaces started at v and
+    // took about thirty u128 divisions, each an inline loop on the target: 460 to 700 µs a call
+    // with reflected power (fw-m4's cost report on dedd9601, 0152 (a)). The same floor.
+    let g2 = (r_mw as u128 * ONE * ONE / f_mw as u128) as u64;
+    let g = g2.isqrt() as u128;
     let (num, den) = (1000 * (ONE + g), ONE - g);
     ((num + den / 2) / den).min(u32::MAX as u128) as u32
 }
@@ -667,7 +658,7 @@ impl TlmClock {
 /// or no law a value is `None` (not judged as a value; the plausibility row judges a missing
 /// sensor). The board's sensor step is this and the key path (PLAN 34: host-testable).
 pub fn limits_input(raw: Option<&Raw>, p_sen_1: Option<&crate::calset::PSen1>, p_sen_6: Option<&PSen6>, band: Option<usize>, now_ms: u64) -> (g7250_safety::limits::Sample, Registers) {
-    limits_input_cal(raw, &sensor_cal_in_force(p_sen_1, p_sen_6, band, raw), now_ms)
+    limits_input_cal(raw, &sensor_cal_in_force(p_sen_1, p_sen_6, band, raw), now_ms, true)
 }
 
 /// The laws in force for a reading: P-SEN-1's for the band (calset::sensor_cal_for), with P-SEN-6:
@@ -687,10 +678,14 @@ pub fn sensor_cal_follows_reading(p_sen_1: Option<&crate::calset::PSen1>, band: 
 
 /// [`limits_input`] with the laws in force given ([`sensor_cal_in_force`]): each reading converted
 /// once, for the sample and the registers both.
+/// `regs`: whether the registers are wanted. The board's tick takes the sample of every new
+/// reading but publishes the registers of one reading in 10 ms (B9.4), so it asks for them only
+/// for that one, and the SWR register's square root is not taken for the others (0152 (a));
+/// without them the registers are the default. The sample is the same either way.
 #[inline(never)]
-pub fn limits_input_cal(raw: Option<&Raw>, cal: &SensorCal, now_ms: u64) -> (g7250_safety::limits::Sample, Registers) {
+pub fn limits_input_cal(raw: Option<&Raw>, cal: &SensorCal, now_ms: u64, regs: bool) -> (g7250_safety::limits::Sample, Registers) {
     let v = raw.map(|r| cal.values(r)).unwrap_or_default();
-    let regs = if raw.is_some() { Registers::from_values(&v, cal.p_min_mw) } else { Registers::default() };
+    let regs = if regs && raw.is_some() { Registers::from_values(&v, cal.p_min_mw) } else { Registers::default() };
     // The raw words too: the plausibility row judges them, not the converted values (0137).
     let raw_words = raw.map(|r| [r.fwd, r.rev, r.pa_temp, r.supply, r.pa_current]);
     let s = g7250_safety::limits::Sample { now_ms, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, raw: raw_words, ..Default::default() };
@@ -1087,11 +1082,70 @@ mod tests {
         assert_eq!(c.next_due_us(true), 3_000);
     }
 
+    /// The square root as it was (Newton from `v`, u128): the reference swr_x1000 must match.
+    fn isqrt_ref(v: u128) -> u128 {
+        if v < 2 {
+            return v;
+        }
+        let mut x = v;
+        let mut y = x.div_ceil(2);
+        while y < x {
+            x = y;
+            y = (x + v / x) / 2;
+        }
+        x
+    }
+
+    fn swr_ref(f: u32, r: u32) -> u32 {
+        if f == 0 || r >= f {
+            return u32::MAX;
+        }
+        let g = isqrt_ref(r as u128 * 1_000_000_000 * 1_000_000_000 / f as u128);
+        let (num, den) = (1000 * (1_000_000_000 + g), 1_000_000_000 - g);
+        ((num + den / 2) / den).min(u32::MAX as u128) as u32
+    }
+
     #[test]
-    fn isqrt_is_the_floor_square_root() {
-        // Boundary mutation, m4-plan H1: 2 and 3 are below 2 squared.
-        for (v, r) in [(0u128, 0u128), (1, 1), (2, 1), (3, 1), (4, 2), (8, 2), (9, 3), (u64::MAX as u128, u32::MAX as u128)] {
-            assert_eq!(isqrt(v), r, "{v}");
+    fn swr_x1000_with_the_u64_square_root_is_the_u128_newton_s_0152_a() {
+        // Γ² in 10⁻¹⁸ stays below 10¹⁸ < 2⁶⁴ for every r < f, the largest at r = f - 1.
+        assert!((u32::MAX as u128 - 1) * 1_000_000_000 * 1_000_000_000 / u32::MAX as u128 <= u64::MAX as u128);
+        let mut pairs = std::vec::Vec::new();
+        for f in [1u32, 2, 3, 10, 999, 1000, 1001, 25_000, 100_000, 125_000, 1 << 31, u32::MAX] {
+            for r in [0u32, 1, 2, 5, 99, 500, 24_999, 99_999, f / 4, f / 2, f.saturating_sub(1), f] {
+                pairs.push((f, r));
+            }
+        }
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..50_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let f = (x >> 32) as u32;
+            pairs.push((f, (x as u32) % f.max(1)));
+            pairs.push(((x >> 40) as u32 + 1, (x >> 52) as u32));
+        }
+        for (f, r) in pairs {
+            assert_eq!(swr_x1000(f, r), swr_ref(f, r), "{f} {r}");
+        }
+        // The floor at the squares' edges (Γ² of k² - 1, k² and k² + 1 in 10⁻¹⁸).
+        for k in [1u64, 2, 3, 999_999, 1_000_000, 999_999_999] {
+            for v in [k * k - 1, k * k, k * k + 1] {
+                assert_eq!(v.isqrt() as u128, isqrt_ref(v as u128), "{v}");
+            }
+        }
+    }
+
+    #[test]
+    fn limits_input_cal_s_sample_is_the_same_with_or_without_the_registers_0152_a() {
+        let cal = SensorCal::default();
+        for raw in [None, Some(R)] {
+            let (with, regs) = limits_input_cal(raw.as_ref(), &cal, 7, true);
+            let (without, none) = limits_input_cal(raw.as_ref(), &cal, 7, false);
+            assert_eq!(with, without);
+            assert_eq!(none, Registers::default());
+            if raw.is_none() {
+                assert_eq!(regs, Registers::default());
+            }
         }
     }
 
