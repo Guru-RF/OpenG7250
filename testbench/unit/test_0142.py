@@ -182,6 +182,7 @@ class KeyedCase(unittest.TestCase):
         d = next(k["detail"] for k in self.c.checks if "the skips counted" in k["name"])
         self.assertIn("between the two GET_STATS answers", d)
         self.assertRegex(d, r", [1-9][0-9]* packets skipped between", "the pre-key skip is inside")
+        self.assertIn("; the brackets 0 and 0 packets wide", d, "gate 295 N1: a fake watch has no drain")
 
     def test_the_resume_detail_names_what_was_found(self):
         """emu's rerun of dedd9601 (25 Dec): the pass read "no packet after the unkey"; it names the first packet."""

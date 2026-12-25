@@ -241,6 +241,7 @@ class Bracketed(unittest.TestCase):
         ok, d = r["the skips counted: rx_lost by exactly the packets skipped"]
         self.assertTrue(ok, d)
         self.assertIn("2 packets skipped between the two GET_STATS answers (and 2 in 2 skips at their edges", d)
+        self.assertIn("; the brackets 2 and 1 packets wide", d, "gate 295 N1")
         r = {n.split(" (")[0]: ok for n, ok, d in marked_loss(ddc, st, s0, {"rx_lost": 2, "rx_late": 0}, 9, None)}
         self.assertFalse(r["the skips counted: rx_lost by exactly the packets skipped"], "unbracketed: all 4 counted")
 

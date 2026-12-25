@@ -1117,14 +1117,15 @@ def seq_skips(ddc: list[tuple[float, int]]) -> list[tuple[float, int]]:
 def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tuple[float, int]], s0, s1,
                 want: float | None = None, share: float | None = None,
                 counted: list[tuple[float, int]] | None = None,
-                edge: list[tuple[float, int]] | None = None) -> list[tuple[str, bool, str]]:
+                edge: list[tuple[float, int]] | None = None, widths=None) -> list[tuple[str, bool, str]]:
     """The marks of 0149 (a1) (T-B6-09; T-B10-55 to -57 by spec 3a50cb83): every skip with byte 30 bit 0 in a status
     packet near it; with skips rx_lost risen by exactly the packets skipped (spec db509927; 617728e1: every loss in rx_lost,
     rx_late only for a late service, a send-side loss rx_lost alone, so rx_late is information, not judged); with none
     neither counter risen; where `share` is given, the loss within it of the packets due (the emulator builds: 18 %; on the
     radio a bound after HIS 90 F4-Q1, until then the marks alone). `counted`: the skips GET_STATS s0 to s1 can see
     (default all); `edge`: skips at a GET_STATS bracket's edge (t_0142.counted_skips), counted on either side, shown
-    and not judged; the bit and the share are judged over every skip."""
+    and not judged; `widths`: each GET_STATS bracket's width in DDC0 packets, printed with the result (gate 295 N1);
+    the bit and the share are judged over every skip."""
     from .t_0142 import delta
     lost = sum(n for _, n in skips)
     counted = skips if counted is None else counted
@@ -1142,6 +1143,7 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
                     dl is not None and dl - c_lost in sums,
                     f"rx_lost +{dl}, {c_lost} packets skipped between the two GET_STATS answers"
                     + (f" (and {sum(n for _, n in edge)} in {len(edge)} skips at their edges, either side)" if edge else "")
+                    + (f"; the brackets {' and '.join(str(w) for w in widths)} packets wide" if widths else "")
                     + f"; rx_late +{dt} (a late service's share, not judged: spec 617728e1)"))
     else:
         out.append(("no counter rise without a skip (rx_lost and rx_late unchanged)", dl == 0 and dt == 0,
@@ -1163,7 +1165,8 @@ def marked_loss(ddc: list[tuple[float, int]], status: list[tuple[float, int]], s
         return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share)
     from .t_0142 import counted_skips
     inside, edge = counted_skips(ddc, brackets[0], brackets[-1])
-    return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, inside, edge)
+    return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, inside, edge,
+                       [b - a for a, b in (brackets[0], brackets[-1])])
 
 
 def loss_share(ctx) -> float | None:

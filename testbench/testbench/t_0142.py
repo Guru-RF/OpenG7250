@@ -509,11 +509,13 @@ def pause_marks(ctx, w: Watch, r: int | None, t_s0: float, t_s1: float, t_key: f
     br = getattr(w, "brackets", None)
     if br and len(br) >= 2:  # the counters see the skips between the two answers, in the DDC0 stream (fw-m4, 25 Dec)
         win, edge = counted_skips(w.ddc0, br[0], br[-1], exclude=() if r is None else (r,))
+        widths = [b - a for a, b in (br[0], br[-1])]  # gate 295 N1
     else:
-        win, edge = [(t, n) for t, n in sk if t_s0 <= t <= t_s1], []
+        win, edge, widths = [(t, n) for t, n in sk if t_s0 <= t <= t_s1], [], None
     t_end = w.ddc0[-1][0] if w.ddc0 else t_resume
     want = 192 * 1000 / 238 * (max(0.0, t_key - w.start) + max(0.0, t_end - t_resume))
-    for name, ok, d in judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, loss_share(ctx), win, edge):
+    for name, ok, d in judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, loss_share(ctx), win, edge,
+                                   widths):
         ctx.check(f"before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: {name} "
                   f"{tag}", ok, d)
     near = win + edge  # the upper bound over every skip that may lie between the answers
