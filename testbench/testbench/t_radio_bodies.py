@@ -13,7 +13,7 @@ from contextlib import nullcontext
 
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
-from .core import Ctx, Skip, radio_wait, test
+from .core import Blocked, Ctx, Skip, radio_wait, test
 from .mgmt import CMD, build, config_tlv
 from .p2 import ARM_MAGIC, PORT_REG, TX_ARM, TX_ARM_STATE, TX_STATE, Host, parse_regs, value
 from .t_atu import read
@@ -1182,6 +1182,10 @@ def image_note(ctx) -> None:
                      + ". On an older image a share or 96 ksps fail is that image's, not the rule's")
 
 
+SUB_RUNS = (("none", "no TX IQ"), ("beside", "unkeyed beside the owner's DUC stream"),
+            ("armed", "armed and unkeyed beside the owner's DUC stream"))  # T-B6-09's unkeyed sub-runs (spec 7a312051)
+
+
 @test("T-B6-09")
 def t_b6_09(ctx: Ctx):
     """Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX
@@ -1189,7 +1193,9 @@ def t_b6_09(ctx: Ctx):
     DUC I&Q stream, and unkeyed beside the owner's DUC stream (192 ksps; duc.feed, net.inject or the host), each rate
     without loss; keyed beside it only the rates up to record ddc0_keyed_max, a higher rate taking the planned pause of
     B10.7 item 1 (judged in T-B10-55), reported as a part. 0149 (a1; spec f9bcd19c): 48 and 96 ksps without loss; 192 (and
-    384) judged by the marks (marked_loss). 0148 (spec 06f58d88): the keyed case with the host's I&Q
+    384) judged by the marks (marked_loss). Spec 7a312051: beside the owner's DUC stream two unkeyed sub-runs, TX not
+    armed and TX armed (armed_owner, each rate set before the arm, none changed while armed; a part on a build that
+    does not accept the arm), each judged as the others. 0148 (spec 06f58d88): the keyed case with the host's I&Q
     at least 5 ms ahead: the feed runs LEAD_FEED_S before the key, and the lead is judged from the DUC depth
     (keyed_lead)."""
     from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
@@ -1202,12 +1208,19 @@ def t_b6_09(ctx: Ctx):
     from .t_m3_caps import iq_feed
     if ctx.kind == "emulator":
         image_note(ctx)  # 96 ksps without loss also only from eec20e76 on (spec 3586205e)
-    for beside in (False, True):  # with no DUC I&Q stream; unkeyed beside the owner's (spec 173e47f4; 0142 item 2)
-        where = "unkeyed beside the owner's DUC stream" if beside else "no TX IQ"
+    from .t_b10_more import armed_owner
+    for mode, where in SUB_RUNS:  # no DUC I&Q stream; unkeyed beside the owner's, not armed and armed (7a312051)
         for rate in rates:
             with Host(ctx.net) as h:
-                ddc_session(ctx, h, rate)
-                with (iq_feed(ctx, h, 0.05) if beside else nullcontext()):
+                if mode == "armed":  # the rate set before the arm, a session per rate: none changed while armed (0144)
+                    try:
+                        armed_owner(ctx, h, rate=rate)
+                    except Blocked as e:
+                        ctx.part(f"{where}: needs a build that accepts the arm (spec 7a312051): {e}")
+                        break
+                else:
+                    ddc_session(ctx, h, rate)
+                with (iq_feed(ctx, h, 0.05) if mode != "none" else nullcontext()):
                     alive(h, 0.2, PORT_DDC0)
                     s0 = stats_of(ctx)  # every rate: at 48 and 96 for the information below (fw-m4), above by the marks
                     pk = alive(h, secs)
@@ -1225,7 +1238,6 @@ def t_b6_09(ctx: Ctx):
                 st = [(t, d[30]) for p_, d, t in pk if p_ == PORT_DDC and len(d) > 30]
                 for name, ok, detail in marked_loss(ddc, st, s0, s1, want, share):
                     ctx.check(f"{rate} ksps, {where}: {name}", ok, detail)
-    from .t_b10_more import armed_owner
     paused = [r for r in rates if r > kmax]
     if paused:
         ctx.part(f"with TX IQ (keyed) at {paused} ksps: above ddc0_keyed_max {kmax}, DDC0 pauses while keyed beside the "

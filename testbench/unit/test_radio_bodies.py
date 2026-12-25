@@ -2,6 +2,7 @@
 samples, the DFT bin's sign, sequence gaps. No network. MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import math
 import unittest
+from unittest import mock
 
 from testbench.t_radio_bodies import ddc_iq, dft_db, s24, seq_gaps
 
@@ -213,6 +214,54 @@ class B6_09Stats(unittest.TestCase):
         src = inspect.getsource(t_radio_bodies.t_b6_09)
         self.assertIn("s0 = stats_of(ctx)  # every rate", src)
         self.assertIn("stats_delta(s0, s1)", src)
+
+
+class B6_09Armed(unittest.TestCase):
+    """Spec 7a312051: beside the owner's DUC stream an unkeyed sub-run armed (each rate set before the arm, a session
+    per rate, none changed while armed), judged as the others; a part where the build does not accept the arm."""
+
+    def run_b6_09(self, blocked=False):
+        from testbench import core, t_radio_bodies as R
+        c = core.Ctx({"kind": "model", "radio": {"ip": "x"}, "fixtures": []})
+        calls = []
+
+        def armed(ctx_, h, rate=192, **k):
+            calls.append(("armed", rate))
+            if blocked:
+                raise core.Blocked("TX locked")
+
+        def feed(ctx_, h, amp):
+            calls.append(("feed",))
+            return R.nullcontext()
+        from testbench.p2 import PORT_DDC0
+        alive = lambda h, secs, port=None: [(PORT_DDC0, n.to_bytes(4, "big"), 0.0) for n in range(1, 2000)]
+        with mock.patch.object(R, "Host", mock.MagicMock()), \
+                mock.patch.object(R, "offered_rates", lambda c_, h: [48, 96]), \
+                mock.patch("testbench.p2.need_record", lambda c_, h: {0xCF: 0}), \
+                mock.patch.object(R, "ddc_session", lambda c_, h, rate: calls.append(("plain", rate))), \
+                mock.patch("testbench.t_b10_more.armed_owner", armed), \
+                mock.patch("testbench.t_m3_caps.iq_feed", feed), \
+                mock.patch.object(R, "alive", alive), \
+                mock.patch.object(R, "stats_of", lambda c_: {"rx_lost": 0, "rx_late": 0}), \
+                mock.patch.object(R, "loss_share", lambda c_: None):
+            R.t_b6_09(c)
+        return c, calls
+
+    def test_three_sub_runs_the_armed_one_per_rate(self):
+        c, calls = self.run_b6_09()
+        self.assertEqual([x for x in calls if x[0] == "armed"], [("armed", 48), ("armed", 96)])
+        self.assertEqual([x for x in calls if x[0] == "plain"], [("plain", 48), ("plain", 96)] * 2)
+        self.assertEqual(sum(1 for x in calls if x[0] == "feed"), 4, "beside: not armed and armed")
+        names = [k["name"] for k in c.checks]
+        self.assertTrue(any(n.startswith("48 ksps, armed and unkeyed beside the owner's DUC stream: 2 s without loss")
+                            for n in names), names)
+        self.assertFalse([p for p in c.parts if "arm" in p], c.parts)
+
+    def test_a_build_that_does_not_arm_is_a_part(self):
+        c, calls = self.run_b6_09(blocked=True)
+        self.assertEqual([x for x in calls if x[0] == "armed"], [("armed", 48)], "given up at the first rate")
+        self.assertTrue(any("needs a build that accepts the arm" in p for p in c.parts), c.parts)
+        self.assertFalse(any("armed and unkeyed" in k["name"] for k in c.checks))
 
 
 if __name__ == "__main__":
