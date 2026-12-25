@@ -1654,13 +1654,22 @@ impl P2 {
     /// write (B2.3 "Flash work"), whose session goes on (a C-3 change). The key path's pass alone,
     /// which drives the unkey sequence to RF gone (its poll, the relays, the sensor readings it
     /// judges RF by). Nothing is sent and no P2 port is read: the next tick catches up.
+    ///
+    /// The backstop's stamps as in the normal pass (A3.6 "Stall while keyed", 0147 (b); KH1):
+    /// stamp_key after the key path's tick, stamp_tick after the limits step, every ms. Without
+    /// them the backstop kept the last stamp before the disarm (keyed, the tick frozen) and tripped
+    /// "keyed-stall" 19 ms into the wait, which lasts t_rf_off or longer (emu, dedd9601 count:
+    /// T-A1-30's C-3 SET_CONFIG while armed, T-A1-35's address changes). The wait itself is still
+    /// watched: if it stops stepping, the stamps stop too and the backstop trips as designed.
     pub fn rf_off_pass(&mut self, now: u64) {
         let mut rf = crate::BoardRf;
         let _ = self.key.tick(now, self.regs.keyed_timeout_ms, self.regs.tx_time_in_force(), &mut self.tx, &mut rf);
+        crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed_or_keying(), self.regs.keyed_timeout_ms);
         let kctx = self.key_ctx(&[]);
         let _ = self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
         let iq_silent = duc(|f| f.silent_since(now.saturating_sub(1)));
         let _ = crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
+        crate::backstop::stamp_tick();
     }
 
     /// Discovery byte 4 (B3.4) and the REDISCOVERY drop (Table A3-1 event 12).

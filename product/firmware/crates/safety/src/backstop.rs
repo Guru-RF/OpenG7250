@@ -111,6 +111,33 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_for_rf_gone_that_stamps_every_ms_never_trips_and_one_that_stops_stamping_trips_kh1() {
+        // KH1 (emu, dedd9601 count: T-A1-30, T-A1-35): a SET_CONFIG or an address change while
+        // armed disarms, then waits for RF gone (net.rs rf_gone_wait) for t_rf_off (30 ms
+        // simulated) or longer, its pass (p2.rs rf_off_pass) stepping every ms. That pass now stamps
+        // the key path's keyed state and the limits' tick: keyed until the disarm's tick, then not.
+        let timeout = 500;
+        // The wait from ms 1000: the disarm at its first pass, so keyed is false from then on.
+        let mut hp = 1000u32;
+        for now in 1000..1100u32 {
+            let keyed = now < 1001;
+            if keyed {
+                hp = now;
+            }
+            let tick = now;
+            assert_eq!(stalled(now, keyed, hp, tick, timeout), None, "{now}: a stepping wait never trips");
+        }
+        // Without the stamps (the bug): keyed stays true and the tick frozen at the disarm.
+        let frozen = 1000u32;
+        let first = (1000..1100u32).find(|&now| stalled(now, true, frozen, frozen, timeout).is_some());
+        assert_eq!(first, Some(1000 + TRIP_TICKS + 1), "the old path tripped 20 ms into a 30 ms wait");
+        // A wait that stops stepping while still keyed (its stamps stop): it trips at the bound.
+        let stop = 1010u32;
+        let trip = (stop..stop + 100).find(|&now| stalled(now, true, stop, stop, timeout).is_some());
+        assert_eq!(trip, Some(stop + TRIP_TICKS + 1), "a stalled wait is still caught");
+    }
+
+    #[test]
     fn the_backstop_trips_on_either_stamp_only_while_keyed_and_never_before_its_bound_0147() {
         for timeout in [500u32, 100] {
             // The packet trigger: not at KEYED_TIMEOUT + 19 ticks, at + 20.

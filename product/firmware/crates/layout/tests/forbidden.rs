@@ -3078,8 +3078,18 @@ fn the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147()
         assert!(!bs.contains(bad), "backstop.rs names {bad}");
     }
     let p2 = board_code("app/src/p2.rs");
-    assert_eq!(p2.matches("crate::backstop::stamp_key(self.key.last_hp_ms(),self.key.keyed_or_keying(),self.regs.keyed_timeout_ms);").count(), 2, "after each acted packet and each tick_key, keyed from the key sequence's first step (N1)");
-    assert_eq!(p2.matches("crate::backstop::stamp_tick();").count(), 1, "the limits' tick");
+    assert_eq!(p2.matches("crate::backstop::stamp_key(self.key.last_hp_ms(),self.key.keyed_or_keying(),self.regs.keyed_timeout_ms);").count(), 3, "after each acted packet, each tick_key and each rf_off_pass's tick, keyed from the key sequence's first step (N1)");
+    assert_eq!(p2.matches("crate::backstop::stamp_tick();").count(), 2, "the limits' tick, in the normal pass and in rf_off_pass");
+    // The RF-gone wait's pass stamps both, after its tick and after its limits step (KH1: without
+    // them a SET_CONFIG or an address change while armed tripped keyed-stall 19 ms into the wait).
+    let rfo = fn_body(&p2, "pubfnrf_off_pass(&mutself,now:u64){");
+    let tick = rfo.find("let_=self.key.tick(").expect("the key path's tick");
+    let sk = rfo.find("crate::backstop::stamp_key(").expect("stamp_key in rf_off_pass");
+    let lim = rfo.find("crate::telemetry::limits_step(").expect("the limits step");
+    let st = rfo.find("crate::backstop::stamp_tick();").expect("stamp_tick in rf_off_pass");
+    assert!(tick < sk && sk < lim && lim < st, "stamp_key after the tick, stamp_tick after the limits step");
+    let net = board_code("app/src/net.rs");
+    assert_eq!(fn_body(&net, "asyncfnrf_gone_wait(").matches("p2.rf_off_pass(crate::now_ms());").count(), 2, "the wait steps rf_off_pass every ms");
     let main = board_code("app/src/main.rs");
     // The interrupt: TIM6, its handler the backstop's tick alone; tx_path no longer checks.
     assert!(main.contains("fnTIM6_DAC(){backstop::on_tick();}"));

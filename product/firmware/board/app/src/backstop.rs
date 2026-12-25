@@ -37,6 +37,8 @@ static STALLED: AtomicBool = AtomicBool::new(false);
 /// `keyed`: from the key sequence's first step to the unkey (KeyPath::keyed_or_keying; gate's N1
 /// on 231). A packet is stamped (the counter's value now) only when the key path's last_hp_ms
 /// changed, i.e. one was acted on since the last call.
+// Out of line: called from three places in p2.rs (the flash budget).
+#[inline(never)]
 pub fn stamp_key(last_hp_ms: u64, keyed: bool, keyed_timeout_ms: u32) {
     if LAST_HP_MS.swap(last_hp_ms as u32, Relaxed) != last_hp_ms as u32 {
         HP.store(COUNTER.load(Relaxed), Relaxed);
