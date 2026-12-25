@@ -775,26 +775,6 @@ def t_b10_17(ctx: Ctx):
     refused_case(ctx, "EER set", duc_specific(eer=True), SR_EER)
 
 
-@test("T-B10-12")
-def t_b10_12(ctx: Ctx):
-    """A TX request with DUC0 outside the transmit ranges does not key."""
-    from .t_atu import tx_state
-    with Host(ctx.net) as h:
-        o = armed_owner(ctx, h)
-        try:
-            o.set(duc0_hz=15_000_000)  # between 14.35 and 18.068 MHz: outside Table A3-0
-            o.idle(0.05)
-            o.set(ptt=True)
-            o.idle(0.15)
-            ts = tx_state(h)
-            ctx.eq("PTT with DUC0 at 15 MHz: not keyed, TX_STATE bit 3 (outside the TX ranges)",
-                   None if ts is None else (ts & 1, ts >> 3 & 1), (0, 1))
-        finally:
-            o.set(ptt=False)
-            o.idle(0.06)
-            h.stop()
-
-
 def underflow_unkey(ctx, label: str, mode_class: int, kt: int | None = None):
     """PTT keyed with the host's own full I&Q, then the I&Q stops: the unkey (reason 3, arm kept) and, with rf.log,
     its time after the underflow starts (duc.fifo: its time plus the samples still in the FIFO at 192 ksps)."""

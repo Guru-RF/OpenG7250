@@ -363,14 +363,18 @@ def t_a3_63(ctx: Ctx):
 @on_route
 def t_b10_12(ctx: Ctx):
     """A TX request with DUC0 outside the transmit ranges, or in a band whose limit in force is 0 W, does not key
-    (0084)."""
+    (0084). Outside the ranges both ways: set before the arm, and retuned to 15 MHz after it (the case of the body
+    this one replaced, t_b10_more's, gate 319 N1)."""
     from .t_m3_rfpath import F14, F_OUT
 
-    def no_key(label, duc):
+    def no_key(label, duc, retune=None):
         with Host(ctx.net) as h:
             o = Owner(ctx, h)
             o.hp = dict(duc0_hz=duc)
             o.setup(CLASS_SSB)
+            if retune:
+                o.set(duc0_hz=retune)
+                o.idle(0.05)
             o.set(ptt=True)
             o.idle(0.1)
             ts = tx_state(h)
@@ -379,20 +383,25 @@ def t_b10_12(ctx: Ctx):
             o.idle(0.05)
             h.stop()
     no_key("DUC0 at 13.0 MHz, outside every range", F_OUT)
+    no_key("DUC0 retuned after the arm to 15 MHz (between 14.35 and 18.068 MHz), outside every range", F14,
+           retune=15_000_000)
     with closed_14(ctx):
         no_key("0084: DUC0 at 14.2 MHz in a band at 0 W", F14)
 
 
 @test("T-B8-16", own_boot=True, whole=True)
 def t_b8_16(ctx: Ctx):
-    """ATU_TUNE = 1 while armed and unkeyed but inhibited, in fault, or with DUC0 outside the ranges or in a band at
-    0 W (0084) is rejected with NOT_KEYABLE and does not start later."""
+    """ATU_TUNE = 1 while armed and unkeyed but inhibited, or with DUC0 outside the ranges or in a band at 0 W (0084),
+    is rejected with NOT_KEYABLE and does not start later; in fault (the arm dropped at the fault entry, A3.5) it is
+    rejected with NOT_ARMED and does not start later (gate 319 N1: the in-fault case of the body this one replaced,
+    t_radio_bodies 5deac2f8: a fault entry while armed, PA above T4)."""
     from .t_atu import ATU_TUNE, atu_state
     from .t_m3_atu import CLASS_CW, rejected
+    from .t_m3_faults import NORMAL_MC, PaFilter
     from .t_m3_rfpath import F14, F_OUT
     ctx.need("sensor.set")
 
-    def refused(label, duc=F14, before=None, after=None):
+    def refused(label, duc=F14, before=None, after=None, want="NOT_KEYABLE"):
         with Host(ctx.net) as h:
             o = Owner(ctx, h)
             o.hp = dict(duc0_hz=duc)
@@ -400,7 +409,7 @@ def t_b8_16(ctx: Ctx):
             if before:
                 before(o)
             ans = o.write([(ATU_TUNE, 1)])
-            ctx.check(f"{label}: ATU_TUNE = 1 rejected with NOT_KEYABLE", rejected(ans, "NOT_KEYABLE"), f"{ans}")
+            ctx.check(f"{label}: ATU_TUNE = 1 rejected with {want}", rejected(ans, want), f"{ans}")
             if after:
                 after(o)
             o.idle(0.3)
@@ -414,8 +423,13 @@ def t_b8_16(ctx: Ctx):
                 after=lambda o: sensors(ctx, pa_temp_mc=NORMAL["pa_temp_mc"]))
         with closed_14(ctx):
             refused("0084: DUC0 in a band at 0 W")
-        ctx.part("in fault: an arm in fault is refused (IN_FAULT), so armed and in fault needs a fault entry while "
-                 "armed, which drops the arm (A3.5); not built here")
+
+        def fault_entry(o):  # armed, then the PA above T4: the fault entry drops the arm (A3.5; Table A3-1)
+            sensors(ctx, pa_temp_mc=T4 + 2_000)
+            PaFilter(ctx, NORMAL_MC).wait(o, T4 + 2_000, T4)  # T4 acts on the filtered value (P-SEN-4)
+        # last: the fault stays until leave's power cycle
+        refused("in fault (the arm dropped at the fault entry)", before=fault_entry, want="NOT_ARMED",
+                after=lambda o: sensors(ctx, pa_temp_mc=NORMAL["pa_temp_mc"]))
     finally:
         leave(ctx)
 

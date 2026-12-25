@@ -934,51 +934,6 @@ def t_b8_12(ctx: Ctx):
         leave(ctx)
 
 
-@test("T-B8-16", own_boot=True)
-def t_b8_16(ctx: Ctx):
-    """ATU_TUNE = 1 while armed and unkeyed but inhibited or with DUC0 outside the ranges is rejected with NOT_KEYABLE
-    and does not start later; in fault (the arm dropped at the fault entry, A3.5) it is rejected with NOT_ARMED and does
-    not start later (row text of spec/draft ecca1e4)."""
-    ctx.need("sensor.set")
-    from .p2 import write_status
-    from .t_atu import ATU_TUNE, atu_state, setup, wait
-    from .t_m3_faults import leave, sensors
-    def hold(h, secs, hz):
-        e = Elapsed(secs)  # host and radio time (the host-clock audit, 2 Dec)
-        while e.more():
-            h.keepalive(duc0_hz=hz)
-            h.recv(min(0.05, e.left()))
-
-    def case(label, prepare, undo, hz=None, want="NOT_KEYABLE"):
-        from .t_atu import F_TX as F
-        radio_wait(ctx, 2.2)  # an earlier cycle's 2 s
-        with Host(ctx.net) as h:
-            setup(ctx, h)
-            try:
-                prepare(h)
-                hold(h, 0.3, hz or F)  # t_atu.wait would put DUC0 back at 14.05 MHz
-                ws = write_status(h.write([(ATU_TUNE, 1)]))
-                ok = any(r == want for _, _, r in ws) if want else bool(ws)
-                ctx.check(f"{label}: ATU_TUNE = 1 rejected with {want or 'a reason'}", ok, str(ws))
-                undo(h)
-                hold(h, 0.4, F)
-                ts = read(h, TX_STATE)
-                ctx.check(f"{label}: and it does not start later (not keyed, ATU_STATE not 2)",
-                          (ts or 0) & 1 == 0 and atu_state(h) != 2, f"TX_STATE {ts}, ATU_STATE {atu_state(h)}")
-            finally:
-                h.stop()
-    from .t_atu import F_TX
-    try:
-        case("inhibited", lambda h: sensors(ctx, pa_temp_mc=T3_MC), lambda h: sensors(ctx, pa_temp_mc=T3_LIFT_MC))
-        case("DUC0 outside the ranges", lambda h: None, lambda h: None, hz=15_000_000)
-        leave(ctx)
-        # a fault entry drops the arm (A3.5; Table A3-1), so ATU_TUNE gets NOT_ARMED (A3.9b item 1; spec ecca1e4)
-        case("in fault (the arm dropped at the fault entry)", lambda h: sensors(ctx, pa_temp_mc=T4_MC),
-             lambda h: sensors(ctx, pa_temp_mc=T3_LIFT_MC), want="NOT_ARMED")
-    finally:
-        leave(ctx)
-
-
 @test("T-B8-20")
 def t_b8_20(ctx: Ctx):
     """Writing 0 to LIMIT_FWD_POWER after 10 000 mW returns the answer with the limit in force at the persistent value
