@@ -594,6 +594,18 @@ def git(*args: str) -> str:
         return "unknown"
 
 
+def spec_commit() -> str:
+    """The spec/draft commit this catalogue's product/spec is (gate 295 nit: the header named tb's import commit): the
+    newest spec/draft commit whose product/spec tree equals the one in the index (an import is a checkout of it); else
+    the last commit that touched product/spec, as before."""
+    tree = git("write-tree", "--prefix=product/spec/")
+    for ref in ("refs/remotes/origin/spec/draft", "refs/heads/spec/draft"):
+        for c in git("log", "--format=%h", "-n", "300", ref, "--", "product/spec").split():
+            if c != "unknown" and git("rev-parse", f"{c}:product/spec") == tree:
+                return c
+    return git("log", "-1", "--format=%h", "--", "product/spec")
+
+
 # The firmware's emulator run sheet (Store ST-, Update UP-), as relayed by openg7250 with the
 # stimulus only (the bench does not read product/firmware/): which spec tests judge the same
 # situation. "covers" on a test lists the run-sheet ids it judges; UNCOVERED lists those no spec
@@ -803,8 +815,7 @@ def main() -> int:
         tests.append(row)
     src_hash = hashlib.sha256(ni.read_bytes() + pc.read_bytes()).hexdigest()
     doc = {"format": "g7250-catalogue", "version": 1,
-           "spec": {"branch": "spec/draft", "commit": git("log", "-1", "--format=%h", "--",
-                    "product/spec"), "sha256_of_inputs": src_hash},
+           "spec": {"branch": "spec/draft", "commit": spec_commit(), "sha256_of_inputs": src_hash},
            "his": {"commit": "069ea0b"},
            "targets": ["host", "emulator", "needs-radio"],
            "tests": tests}
