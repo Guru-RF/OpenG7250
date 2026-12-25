@@ -170,12 +170,17 @@ pub const SUPPLY_STARTING: SupplyLimits = SupplyLimits { low_mv: 11_730, high_mv
 /// halved until below 2^-6, its Taylor series to the fourth power (error below 2^-35 there), then squared
 /// back. Integer only (no floating-point library in the firmware); host-tested against f64.
 pub fn one_minus_exp_neg_q32(dt: u64, tau: u32) -> u64 {
-    const ONE: u128 = 1 << 32;
+    // In u64 (0152 (a) cut T2: each u128 division was an inline loop of about 1450 instructions
+    // on the target): a = dt / tau in Q32 with u64 for dt below 2^32 ms, u128 only past it; after
+    // the halving b is below 2^26, so every product and term below fits a u64. The same integers
+    // as the u128 form (host-tested against it).
+    const ONE: u64 = 1 << 32;
     if tau == 0 {
-        return ONE as u64;
+        return ONE;
     }
     // a = dt / tau in Q32, below 20 here.
-    let mut b = ((dt as u128) << 32) / tau as u128;
+    let a = if dt < 1 << 32 { (dt << 32) / tau as u64 } else { (((dt as u128) << 32) / tau as u128).min(u64::MAX as u128) as u64 };
+    let mut b = a;
     let mut k = 0;
     while b >= ONE >> 6 {
         b >>= 1;
@@ -187,9 +192,10 @@ pub fn one_minus_exp_neg_q32(dt: u64, tau: u32) -> u64 {
     let b4 = (b3 * b) >> 32;
     let mut e = ONE - b + b2 / 2 - b3 / 6 + b4 / 24;
     for _ in 0..k {
-        e = (e * e) >> 32;
+        // e <= 2^32: its square fits a u128, shifted back below 2^32.
+        e = ((e as u128 * e as u128) >> 32) as u64;
     }
-    (ONE - e.min(ONE)) as u64
+    ONE - e.min(ONE)
 }
 
 /// The current row's built-in limit (Table A3-2: UNKEY above 23 A [G7250-MAN]; final HIS-12).
@@ -1220,6 +1226,51 @@ mod tests {
         let mut l = Limits::new(th(None));
         l.step(&at(0, 25_000));
         assert_eq!(l.step(&at(10, 100_000)).cap_mw, Some(30_000));
+    }
+
+    /// The filter step as it was, in u128: the reference the u64 form must match exactly.
+    fn one_minus_exp_neg_q32_ref(dt: u64, tau: u32) -> u64 {
+        const ONE: u128 = 1 << 32;
+        if tau == 0 {
+            return ONE as u64;
+        }
+        let mut b = ((dt as u128) << 32) / tau as u128;
+        let mut k = 0;
+        while b >= ONE >> 6 {
+            b >>= 1;
+            k += 1;
+        }
+        let b2 = (b * b) >> 32;
+        let b3 = (b2 * b) >> 32;
+        let b4 = (b3 * b) >> 32;
+        let mut e = ONE - b + b2 / 2 - b3 / 6 + b4 / 24;
+        for _ in 0..k {
+            e = (e * e) >> 32;
+        }
+        (ONE - e.min(ONE)) as u64
+    }
+
+    #[test]
+    fn the_filter_step_in_u64_is_the_u128_one_s_0152_a_t2() {
+        // Every dt below the filter's 20 tau, and its edges, over the taus a P-SEN-6 can give.
+        let taus = [0u32, 1, 2, 3, 7, 10, 99, 100, 1_000, 4_999, 5_000, 10_000, 60_000, 1 << 20, u32::MAX];
+        for &tau in &taus {
+            let top = (20 * tau as u64).min(200_000);
+            let mut dts: std::vec::Vec<u64> = (0..top.min(3_000)).collect();
+            dts.extend([top.saturating_sub(1), top, 20 * tau as u64, (20 * tau as u64).saturating_sub(1), (1 << 32) - 1, 1 << 32, (1 << 32) + 1, u32::MAX as u64 * 20]);
+            let mut x = 0x2545_f491_4f6c_dd1du64 ^ tau as u64;
+            for _ in 0..2_000 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                dts.push(x % (20 * tau as u64 + 1));
+            }
+            for dt in dts {
+                if dt < 20 * tau as u64 || tau == 0 {
+                    assert_eq!(one_minus_exp_neg_q32(dt, tau), one_minus_exp_neg_q32_ref(dt, tau), "{dt} {tau}");
+                }
+            }
+        }
     }
 
     #[test]
