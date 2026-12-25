@@ -7,6 +7,14 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B6-09's marks (tb, through openg7250): `rx_lost` rises by exactly the packets skipped with
+  byte 30 bit [0] (Table M-6), judged over a window bracketed by two of the radio's own
+  `GET_STATS` answers, a skip within one DDC0 packet period of an answer counting in either
+  window; the fail sentence says "does not rise by the packets skipped" (2026-12-25).
+- B10.7 "DDC0 beside a DUC stream" item 1 (fw-m4, through openg7250): "keyed" and "the keyed
+  interval" start at the key sequence's first step (A3.9a item 4), as in item 2, and end at the
+  unkey; the reason-15 pause starts there, so the packets not sent during the settle are part of
+  its planned skip (no byte 30 bit [0], not in `rx_lost`); T-B10-55 says so (2026-12-25).
 - T-B6-09's marks (fw-m4, through openg7250): every loss raises `rx_lost`, and only a loss from a
   late sample-ready service also raises `rx_late`, as Table M-6 and B11.7 say, which win; a
   send-side loss (a packet dropped at a full transmit buffer) raises `rx_lost` alone (the
