@@ -1383,7 +1383,8 @@ impl P2 {
                     duc_underflow,
                     ddc_samples: ddc_samples as u32,
                     duc_samples: duc_samples.min(u32::MAX as u64) as u32,
-                    raw: crate::telemetry::latest(),
+                    // The published words as they stand (S5): the tick's fresh() keeps them current.
+                    raw: crate::telemetry::published(),
                 });
                 self.seq_status = self.seq_status.wrapping_add(1);
                 let _ = chip.udp_send(S1025, owner.0, owner.1, &b);

@@ -173,23 +173,19 @@ fn convert(c: u8) -> Option<u16> {
     Some(adc.dr().read().rdata())
 }
 
-/// The latest reading, new if the last one is `SENSOR_READ_MS` old; `None` while ADC1 is not
-/// ready. A conversion that does not end marks the ADC failed (logged once). This is the
-/// published reading: the TLM_* registers (B9.4, fast registers every 10 ms), the status packet's
-/// words and SENSORS_RAW take it, at its 10 ms cadence. The limits take [`fresh`].
-pub fn latest() -> Option<Raw> {
-    let now = crate::now_ms();
+/// The published reading as it stands, with no conversion: the TLM_* registers (B9.4, fast
+/// registers every 10 ms, from limits_step) and the status packet's words take it. The safety
+/// tick's [`fresh`] publishes it every `SENSOR_READ_MS`, so it is never older than that and one
+/// tick. The limits take [`fresh`]. In place of `latest`, which converted the five channels again
+/// when the reading was 10 ms old (0152 (a) cut S5: in the status packet one call in ten, 11 to
+/// 22 us, beside the tick's own conversion; in limits_step right after fresh had published, so
+/// never). `None` while ADC1 is not ready, has failed, or has no reading yet.
+pub fn published() -> Option<Raw> {
     let r = free(|cs| READER.borrow(cs).get());
     match r.state {
-        State::Ready => {}
-        State::Off | State::Failed => return None,
+        State::Ready => r.last,
+        State::Off | State::Failed => None,
     }
-    if r.last.is_some() && now.saturating_sub(r.at_ms) < pending::SENSOR_READ_MS {
-        return r.last;
-    }
-    let raw = convert_all()?;
-    publish(raw, now);
-    Some(raw)
 }
 
 /// A new reading at every call, for the limits of Table A3-2 at the safety tick: the time from a
@@ -324,7 +320,7 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
     // The limits take a new reading at every safety tick (fresh); the registers keep the published
     // one at its 10 ms cadence (latest, B9.4), as before.
     let raw = fresh();
-    let published = latest();
+    let published = published();
     let band = key.tx_band();
     let generation = CAL_GEN.lock(|g| *g.borrow());
     let cached = PUB_REGS.lock(|r| r.borrow().filter(|&(p, b, g, _)| p == published && b == band && g == generation).map(|(.., regs)| regs));

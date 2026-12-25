@@ -3652,13 +3652,16 @@ fn the_board_and_the_host_tests_build_sha256_in_the_same_compact_form() {
 fn the_limits_take_a_new_reading_at_every_tick_and_the_registers_the_published_one() {
     let tel = board_code("app/src/telemetry.rs");
     let step = fn_body(&tel, "pubfnlimits_step(");
-    assert!(step.contains("letraw=fresh();") && step.contains("letpublished=latest();"), "limits_step's readings");
+    assert!(step.contains("letraw=fresh();") && step.contains("letraw=fresh();letpublished=published();"), "limits_step's readings");
     assert!(step.contains("letown=published==raw;let(s,regs)=limits_input_cal(raw.as_ref(),laws,now,own);") && step.contains("limits_input_cal(published.as_ref(),pub_laws,now,true)"), "the sample from the new reading, its registers only when it is the published one (0152 (a)), else the published one's");
     let fresh = fn_body(&tel, "pubfnfresh()->Option<Raw>{");
     assert!(fresh.contains("letraw=convert_all()?;"), "fresh converts at every call");
     assert!(fresh.contains(">=pending::SENSOR_READ_MS{publish(raw,now);}"), "fresh publishes at the published cadence only");
-    let latest = fn_body(&tel, "pubfnlatest()->Option<Raw>{");
-    assert!(latest.contains("<pending::SENSOR_READ_MS{returnr.last;}"), "latest keeps its 10 ms cadence");
+    // 0152 (a) S5: the status packet takes the published words as they stand, with no conversion.
+    let published = fn_body(&tel, "pubfnpublished()->Option<Raw>{");
+    assert!(!published.contains("convert"), "published converts nothing");
+    let p2s = board_code("app/src/p2.rs");
+    assert!(p2s.contains("raw:crate::telemetry::published(),") && !tel.contains("fnlatest("), "the status packet's words from published()");
     // Only limits_step takes the new reading.
     let app = firmware_root().join("board/app/src");
     let mut n = 0;
