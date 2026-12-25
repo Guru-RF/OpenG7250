@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "8686ac46",
-  "sha256_of_inputs": "b8f9e4678965aec9a86c29c5f43a8280b2025a634d177cb496c1a28a73756c96"
+  "commit": "258129ae",
+  "sha256_of_inputs": "31aabcb32823ea406ed14e1eff5434e9f8b8630dd077ae8ecead52f07da99e12"
  },
  "his": {
   "commit": "069ea0b"
@@ -4830,14 +4830,18 @@
    "id": "T-A3-79",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.5 on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8).",
+   "title": "A3.5 on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change, in separate runs, keyed with High Priority drive level 255; the drive change is the host's: while keyed, a High Priority packet with drive level 128 (below the drive in force after the cap of A3.4 rule 4 under the simulated values, else a level below that) lowers the drive in force (B10.8). A lower `LIMIT_FWD_POWER` is no such trigger: it caps the drive only at the next key (A3.4 rule 4; 0085), and while keyed acts only through the loop of Table A3-2 (T-A3-81 (c)). Where a build acts on the drive by scaling the samples alone (0086), it writes no drive DAC at a drive change, and that case is recorded as not applicable. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8).",
    "reqs": [
     "A3",
     "A3.5",
+    "A3.4",
+    "B10.8",
     "A3.9a",
     "B8",
-    "B10.8",
-    "Table B8-3"
+    "Table A3-2",
+    "Table B8-3",
+    "0085",
+    "0086"
    ],
    "scope": "v1.0",
    "target": "emulator",

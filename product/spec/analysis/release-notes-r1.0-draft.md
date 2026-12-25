@@ -493,7 +493,10 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
 - The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0152 after it, or a later tag
   (ON8ST).
 - The keyed DUC stream at 192 ksps within port 1029's 2 ms bound on the 64 MHz core: fw-m4's
-  cost work (0152 (a)); not met on fw-m4's reading of dedd9601. DDC0 at 48 keyed (T-B10-55's
+  cost work (0152 (a)); not met on fw-m4's reading of dedd9601. Cut 0 is on fw/v2-m1 (52fd8237,
+  the SWR register's square root in u64 and the registers built only for the published reading,
+  which also removes a latent hazard on the radio with reflected power; about 800 bytes less
+  flash). fw-m4's static estimate on our own image for the cuts so far is about 4.7 % of the keyed second that can be counted (6 to 7 % with HIS 40 and the ADC reading started a tick earlier, itself a spec question), the margin itself to be measured on the next count; below 10 %, 0152 (b) goes to ON8ST. DDC0 at 48 keyed (T-B10-55's
   second half, T-B10-58) is not needed for r1.0 (0152 (i)).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.
@@ -510,7 +513,10 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   item 2), and keyed every check of port 1027 is a status check too (6185106c; T-B9-01); also
   the keyed-stall backstop no longer trips in the firmware's own wait for RF gone (68872e55;
   T-A1-30, T-A1-35; 0147 (b)). The bench's fixes from the same count are on tb/v1.1 (c872817a,
-  bce46b76). The rerun on 6185106c or later is pending; until it, T-A3-76's relay order is a
+  bce46b76). Since then fw/v2-m1 9028cc17 starts the keyed interval beside a DUC stream at the key
+  sequence's first step (spec db509927; DDC0's reason-15 pause and port 1029's lead start there),
+  with chain A written only after the three SEND candidates, checked at build (A3.6 after Table
+  A3-6b); gate reviews 311 and 312. The rerun on 6185106c or later is pending; until it, T-A3-76's relay order is a
   likely image finding on dedd9601 under rerun, and no result is claimed for the fixed image.
 - Drill F1 before the first flash; P-SYS-1 before the first key (0093); the measurement days
   (section 3).

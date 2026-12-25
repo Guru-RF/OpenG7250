@@ -228,7 +228,15 @@ Step 3b of 0.1, after P-RX-2 and before any keyed step, with no drive and the PA
    states on the first confirmed band (its bit with T/R state 0, then `bit | 0x80` with T/R state
    1), a passive probe of at least 1 MΩ on the rear SEND contact against the chassis; only if it
    shows no change, a pull-up of at least 10 kΩ to at most 5 V from a bench supply. Which T/R line
-   moves SEND is a hardware fact for the HIS, as step 1a's (1.4).
+   moves SEND is a hardware fact for the HIS, as step 1a's (1.4). T/R state 1 sets the four T/R
+   lines together, so this step gives SEND's levels in receive and transmit but not its line;
+   the line comes from step 1a's capture, or from a test state per line, which needs a decision
+   (`analysis/radio-day-checklist.md` section 4.3 point 5; 2026-12-25). Then, for what chain A
+   bit 7 drives: frame `0x80` with T/R state 0 (bit 7 alone, the T/R lines at their receive
+   levels, the PA DAC in reset), with check 1's receive-path signal; a drop of that signal or a
+   click on the antenna path is recorded as a T/R relay; no change, as not shown to be a T/R
+   relay (the PA enable not shown either); a fact for the HIS either way. It goes in the operator's notes with the capture files, not in the data file below, whose
+   format stays as ctl writes it.
 
 The writes are made with `RF_PATH_TEST` (0125, measurement build, flag cleared, no session): one
 command per bit for step 1 (frame with that bit, T/R state 0), and pairs of commands for each
@@ -259,7 +267,7 @@ same bit with bit 7 set (`bit | 0x80`) and T/R state 1, so the T/R relay or PA-e
   then one row per latch bit: `"check": "0.7-4"`, `"latch"` (`"PD13"`,
   `"PG2"`, `"PG5"`), `"bit"` (0–7), `"relay_clicked"` (text), and for PD13 bits 4–5
   `"antenna_port"` (`"ANT1"`, `"ANT2"`, `"none"`); step 6 one row: `"check": "0.7-5"`,
-  `"send_line"` (the T/R line that moves SEND, as `"PF4"`, `"PF6"`, `"PC7"`, `"PH11"`, or null),
+  `"send_line"` (the T/R line that moves SEND, as `"PF4"`, `"PF6"`, `"PC7"`, `"PH11"`, or null; null when the step cannot tell, which with all four lines moving together is the rule),
   `"send_mv_rx"` and `"send_mv_tx"` (integers, mV, the probe's reading in each state), `"pull_up"`
   (true or false; the resistor and voltage in `"note"`). Hardware facts
   for the HIS: they enter neither `value` nor `encoded`, and no check judges them.
