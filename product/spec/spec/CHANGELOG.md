@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P's P-SYS-8 row names what the radio check settles for A3.6's SEND text: which of PC7,
+  PF6, PH11 is the rear SEND, PF4's function, and what chain A bit 7 drives; the bench method is
+  in the radio-day list (step 1a's capture, step 3b's frame `0x80` with T/R state 0), with
+  `analysis/his-questions-transmit-2026-11-30.md` question 1 and measurement protocols 0.7 step 6
+  updated; a test state per T/R line, if step 1a leaves it open, would be a proposed decision
+  (2026-12-25).
 - A3.6 after Table A3-6b (gate review 298 N1): PF4 "not named as a candidate" ([HIS] HIS 85), not
   "no SEND candidate"; its open function cited as `analysis/his-questions-transmit-2026-11-30.md`
   question 1 (2026-12-25).
