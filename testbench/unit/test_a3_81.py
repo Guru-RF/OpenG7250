@@ -19,6 +19,14 @@ def send_frame(t_us: int, byte: int) -> list[dict]:
             dict(t_us=t_us, kind="gpio", pin=T.CHAIN_A_LATCH, level=1)]
 
 
+def lines(t_tx: int, t_rx: int | None) -> list[dict]:
+    """SEND as spec 8686ac46 takes it until P-SYS-8: PC7, PF6, PH11 leaving RX at t_tx and back at RX at t_rx."""
+    out = [dict(t_us=t_tx, kind="gpio", pin=p, level=1 - T.TR_RX[p]) for p in T.SEND_LINES]
+    if t_rx is not None:
+        out += [dict(t_us=t_rx, kind="gpio", pin=p, level=T.TR_RX[p]) for p in T.SEND_LINES]
+    return out
+
+
 def hp(t_us: int, port: int = 50000) -> dict:
     return dict(t_us=t_us, dir="to_radio", radio_port=1027, peer=f"127.0.0.1:{port}")
 
@@ -37,18 +45,21 @@ class Timeout(unittest.TestCase):
             last = 1_000_000 * (i + 1)
             rf = last + int(ms * 1000)
             sd = (send_ms[i] if send_ms else 31.0)
-            trials.append(dict(stop_us=last + 3_000, ts=ts, arm=arm, last_hp_us=last, has_rf=True, rf_off_us=rf,
-                               off_us=None if sd is None else rf + int(sd * 1000)))
+            trials.append(dict(stop_us=last + 3_000, ts=ts, arm=arm, last_hp_us=last, has_rf=True, rf_off_us=rf))
+            self.ev += lines(last - 100_000, None if sd is None else rf + int(sd * 1000))
         c = ctx()
-        A.judge_timeout(c, [], [], 50000, trials, 500, guard)
+        A.judge_timeout(c, self.ev, [], 50000, trials, 500, guard)
         return c
+
+    def setUp(self):
+        self.ev = []
 
     def test_inside_the_window_passes(self):
         c = self.go([500.5, 503.0, 509.9])
         self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
         self.assertIn("RF off 500 to 510 ms", c.checks[0]["name"])
         self.assertIn("latest 509.90 ms", c.checks[0]["detail"])
-        self.assertIn("SEND released 30 to 40 ms", c.checks[1]["name"])
+        self.assertIn("SEND (PC7, PF6, PH11 back at RX) released 30 to 40 ms", c.checks[1]["name"])
 
     def test_the_latest_late_fails(self):
         c = self.go([501] * 99 + [512])
@@ -72,7 +83,7 @@ class Timeout(unittest.TestCase):
     def test_no_rf_list_is_a_part_and_send_information(self):
         c = ctx()
         trials = [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=1_000_000, off_us=1_531_000, has_rf=False)]
-        A.judge_timeout(c, [], [], 50000, trials, 500, 30_000)
+        A.judge_timeout(c, lines(900_000, 1_531_000), [], 50000, trials, 500, 30_000)
         self.assertTrue(any("rf list" in p for p in c.parts), c.parts)
         self.assertTrue(c.checks[0]["name"].startswith("information (not judged)"))
         self.assertIn("latest 531.00 ms", c.checks[0]["detail"])
@@ -87,14 +98,14 @@ class Unkey(unittest.TestCase):
     """(b) under f4b990b6: RF off within 10 ms of the injected sample, SEND t_rf_off to + 10 ms after it."""
 
     def go(self, rf_ms, ts=(A.LIMIT_SWR_ID << 24) | (A.REASON_LIMIT << 16), send_ms=31.0):
-        trials = []
+        trials, ev = [], []
         for i, ms in enumerate(rf_ms):
             inj = 1_000_000 * (i + 1)
             rf = None if ms is None else inj + int(ms * 1000)
-            trials.append(dict(inj_us=inj, ts=ts, has_rf=True, rf_off_us=rf,
-                               off_us=None if rf is None else rf + int(send_ms * 1000)))
+            trials.append(dict(inj_us=inj, ts=ts, has_rf=True, rf_off_us=rf))
+            ev += lines(inj - 100_000, None if rf is None else rf + int(send_ms * 1000))
         c = ctx()
-        A.judge_unkey(c, [], trials, 30_000)
+        A.judge_unkey(c, ev, trials, 30_000)
         return c
 
     def test_within_10_ms_passes(self):
@@ -114,7 +125,7 @@ class Unkey(unittest.TestCase):
 
     def test_no_rf_list_is_a_part(self):
         c = ctx()
-        A.judge_unkey(c, send_frame(500, 0x80) + send_frame(3000, 0), [dict(inj_us=1000, ts=0, has_rf=False)], 30_000)
+        A.judge_unkey(c, lines(500, 3000), [dict(inj_us=1000, ts=0, has_rf=False)], 30_000)
         self.assertTrue(any("rf list" in p for p in c.parts))
         self.assertIn("latest 2.00 ms", c.checks[0]["detail"])
 
@@ -155,7 +166,8 @@ class Helpers(unittest.TestCase):
         self.assertIsNone(A.last_hp_before(nl, 50000, 50))
 
     def test_send_released_at(self):
-        ev = send_frame(100, 0x80) + send_frame(300, 0x00) + send_frame(500, 0x80)
+        """Spec 8686ac46: SEND released is PC7, PF6, PH11 back at RX; chain A's bit 7 (a relay) does not count."""
+        ev = lines(100, 300) + lines(500, None) + send_frame(200, 0x00)
         self.assertEqual(A.send_released_at(ev, 0), 300)
         self.assertIsNone(A.send_released_at(ev, 400))
 
@@ -222,7 +234,7 @@ class Run381(unittest.TestCase):
         self.assertEqual([t["last_hp_us"] for t in out], [5, 5, 5])
 
     def test_judge_takes_the_trials_own_last_packet(self):
-        events = send_frame(500_000, 0x80) + send_frame(1_000_000 + 505_000, 0x00)
+        events = lines(500_000, 1_000_000 + 505_000)
         c = ctx()
         A.judge_timeout(c, events, [], 50000, [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=1_000_000)],
                         500, 0)
@@ -266,7 +278,8 @@ class KeyLogTiming(unittest.TestCase):
         trials = [dict(stop_us=1_003_000, ts=0x20000, arm=1, last_hp_us=1_000_000, has_rf=True,
                        rf_off_us=1_000_000 + 504_000, off_us=1_000_000 + 535_000)]
         A.judge_timeout(c, [], [], 50000, trials, 500, 30_000)  # no trace events at all: key.log alone
-        self.assertTrue(c.checks[0]["ok"] and c.checks[1]["ok"], c.checks)
+        self.assertTrue(c.checks[0]["ok"], c.checks)
+        self.assertTrue(any("read from hw.trace" in p for p in c.parts), "SEND without hw.trace: a part (8686ac46)")
         self.assertIn("key.log", c.checks[0]["name"])
         self.assertIn("latest 504.00 ms", c.checks[0]["detail"])
         c = ctx()

@@ -54,9 +54,10 @@ def wait_ms(ctx, ms: float):
 
 
 def send_released_at(events: list[dict], since_us: int) -> int | None:
-    """The first hw.trace frame with SEND clear from since_us on."""
-    from .trace import chain_a_frames
-    return next((t for t, b in chain_a_frames(events, since_us) if not b & CHAIN_A_SEND), None)
+    """SEND's release from since_us on (spec 8686ac46): PC7, PF6, PH11 all back at RX in hw.trace
+    (trace.send_line_changes), not chain A's bit 7, one of the relays."""
+    from .trace import send_line_changes
+    return next((t for t, v in send_line_changes(events) if v == 0 and t >= since_us), None)
 
 
 def last_hp_before(netlog: list[dict], port: int, t_us: int) -> int | None:
@@ -142,19 +143,28 @@ def keylog_timing(log: dict, stop_us: int) -> tuple[int | None, int | None]:
     return last, off
 
 
-def judge_send_after_rf_off(ctx, trials: list[dict], rf_off_us: int, label: str) -> None:
-    """SEND (key.log's key off) between t_rf_off and t_rf_off + 10 ms after RF off in every trial, guard mode (the
-    build's simulated P-RF-3; f4b990b6, B10.5): the earliest and the latest judged. rf_off_us 0: a threshold-mode
-    build, whose SEND waits for a reading below P_rf_off: a part here."""
+def judge_send_after_rf_off(ctx, trials: list[dict], rf_off_us: int, label: str, events=None) -> None:
+    """SEND released between t_rf_off and t_rf_off + 10 ms after RF off in every trial, guard mode (the build's
+    simulated P-RF-3; f4b990b6, B10.5): the earliest and the latest judged. SEND (spec 8686ac46): PC7, PF6, PH11 all
+    back at RX after the trial's RF off (hw.trace, send_released_at), not key.log's key off (chain A's bit 7, one of
+    the relays); without hw.trace a part. rf_off_us 0: a threshold-mode build, whose SEND waits for a reading below
+    P_rf_off: a part here."""
     if not rf_off_us:
         ctx.part(f"{label} SEND after RF off: a threshold-mode build (SEND within 10 ms of the first reading below "
                  "P_rf_off) is not judged here")
         return
-    ds = [None if tr.get("rf_off_us") is None or tr.get("off_us") is None else tr["off_us"] - tr["rf_off_us"]
-          for tr in trials]
+    if not events:
+        ctx.part(f"{label} SEND after RF off: SEND is PC7, PF6, PH11 until P-SYS-8 (spec 8686ac46), read from hw.trace; "
+                 "no hw.trace events for this test")
+        return
+    ds = []
+    for tr in trials:
+        rel = None if tr.get("rf_off_us") is None else send_released_at(events, tr["rf_off_us"])
+        ds.append(None if rel is None else rel - tr["rf_off_us"])
     v = [d for d in ds if d is not None]
-    ctx.check(f"{label} SEND released {rf_off_us // 1000} to {rf_off_us // 1000 + 10} ms (t_rf_off to + 10 ms) after "
-              f"RF off in every trial (key.log key off after rf off; the earliest and the latest judged)",
+    ctx.check(f"{label} SEND (PC7, PF6, PH11 back at RX) released {rf_off_us // 1000} to {rf_off_us // 1000 + 10} ms "
+              f"(t_rf_off to + 10 ms) after RF off in every trial (hw.trace after key.log's rf off; the earliest and "
+              "the latest judged)",
               len(v) == len(ds) and bool(v) and min(v) >= rf_off_us and max(v) <= rf_off_us + REACT_US, latest(ds))
 
 
@@ -172,13 +182,13 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
         ctx.check(f"(a) RF off {kt_ms} to {kt_ms + 10} ms after the last High Priority packet in every trial (key.log "
                   f"rf; the latest judged) {tag}",
                   len(v) == len(ds) and bool(v) and min(v) >= lo and max(v) <= hi, latest(ds))
-        judge_send_after_rf_off(ctx, trials, rf_off_us, f"(a) {tag}")
+        judge_send_after_rf_off(ctx, trials, rf_off_us, f"(a) {tag}", events)
     else:
         ctx.part(f"(a) RF off and SEND after it {tag}: need key.log's rf list (RF off on the radio's clock; f4b990b6)")
         ds = []
         for tr in trials:
             last = tr["last_hp_us"] if "last_hp_us" in tr else last_hp_before(netlog, port, tr["stop_us"])
-            rel = tr["off_us"] if "off_us" in tr else (None if last is None else send_released_at(events, last))
+            rel = None if last is None else send_released_at(events, last)
             ds.append(None if rel is None or last is None else rel - last)
         ctx.check(f"information (not judged): (a) SEND released after the last High Priority packet {tag}", True,
                   latest(ds))
@@ -216,7 +226,7 @@ def judge_unkey(ctx, events, trials: list[dict], rf_off_us: int) -> None:
         v = [d for d in ds if d is not None]
         ctx.check("(b) reverse power above S2: RF off within 10 ms of the injected sample in every trial (key.log rf; "
                   "the latest judged)", len(v) == len(ds) and bool(v) and max(v) <= REACT_US, latest(ds))
-        judge_send_after_rf_off(ctx, trials, rf_off_us, "(b)")
+        judge_send_after_rf_off(ctx, trials, rf_off_us, "(b)", events)
     else:
         ctx.part("(b) RF off and SEND after it: need key.log's rf list (RF off on the radio's clock; f4b990b6)")
         ds = []
