@@ -50,7 +50,7 @@ radio run waits for `tx` bit 4, the freeze rule of Annex P, and for 0093.
 | Set | Pass | Part | Skip | No body | Not run |
 |---|---|---|---|---|---|
 | 58 radio-target M3 tests (50 T-A3, 8 T-B11) on the reference model (70476ff) | 47 | 11 | 0 | 0 | — |
-| The same 58 on the reference model (57629d6d, unlocked; section 3) | 47 | 11 (skip; part or skip, the rows do not tell) | — | 0 | — |
+| The same 58 on the reference model (57629d6d, unlocked; section 3) | 47 | 11 (skip in the rows; parts by tb's answer, section 3) | — | 0 | — |
 | B5 and T-B10 tests in the counted emulator run 85a2c31 (section 6) | 16 | — | 2 (T-B10-01, -16) | — | 9 blocked |
 | 21 B5 and T-B10 tests on the reference model (section 6; 70476ff, and unchanged at 57629d6d) | 20 | — | 1 (T-B10-01, not applicable) | — | — |
 | 12 emulator-target T-A3 tests on the emulator (85a2c31) | 7 | — | 3 | — | 2 out of v1.0 scope (T-A3-07, -42; 0030) |
@@ -66,9 +66,10 @@ T-A3-51 is skipped there by target (needs-radio) and passes on the reference mod
 Updated 2026-12-25: the reference-model column is tb's recount at tb/v1.1 57629d6d (inputs; jobs
 my362csg and my3ayoyf), unlocked, with 70476ff where it differs and the settle variant where it
 differs from unlocked. Six tests changed against 70476ff: T-A3-02, -53 and -57 pass (parts at
-70476ff); T-A3-13, -16 and -25 skip unlocked (passes at 70476ff; T-A3-13 passes on the settle
-variant), their reason not in the rows file (asked of tb). On the settle variant T-A3-54 and -56
-pass (parts unlocked). The emulator column is the dedd9601 count (section 10), where a test
+70476ff); T-A3-13, -16 and -25 are parts unlocked (passes at 70476ff; T-A3-13 passes on the settle
+variant). tb's answers (relayed by openg7250, 2026-12-25): their unlocked skips are parts, not
+runner skips (each row's own checks ran and passed, and it names one part that cannot run); in
+the last column. On the settle variant T-A3-54 and -56 pass whole (parts unlocked). The emulator column is the dedd9601 count (section 10), where a test
 ran there ("not in the count": a needs-radio test, judged on the model and later the radio). The
 rerun on 6185106c or later replaces it.
 
@@ -87,9 +88,9 @@ body needs one. The last column is what its later radio run needs, from the cata
 | T-A3-10 | While keyed, an Alex word or step-attenuator change in the High … | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): a register write that switches an RF-path relay: the antenna is read-only until P-ANT-1 and the ATU network is not addressable, so no such register exists yet; a controller ANT or ATU press (ctrl.set): not modelled | keying (calibrated radio, after Annex P); fixtures ctrl.set, hw.observe |
 | T-A3-11 | SWR above S1 caps forward power at `P_swr` to the end of the … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-PWR-2; fixtures sensor.set |
 | T-A3-12 | PA temperature above T2 caps power at `P_temp` | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): a spike shorter than the filter time constant does not cap: the model has no temperature filter (P-SEN-4) | keying (calibrated radio, after Annex P); values P-PWR-2; fixtures sensor.set |
-| T-A3-13 | Under a received flood at line rate to every open port, the watchdog, … | skip (pass at 70476ff); settle: pass | skip (ek) | a pass again unlocked, or the reason for the skip (asked of tb); it passes on the settle variant and passed at 70476ff | keying (calibrated radio, after Annex P) |
+| T-A3-13 | Under a received flood at line rate to every open port, the watchdog, … | part (pass at 70476ff); settle: pass | skip (ek) | nothing on the model: the one part, the flood at line rate, is load-dependent (tb: 629 Mbit/s reached unlocked; the settle variant reached 1096 Mbit/s and passed, 70476ff 1189); every other check ran and passed | keying (calibrated radio, after Annex P) |
 | T-A3-14 | With a class 1 and a class 2 code flagged, `FAULT_CLASS` is 2 and … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
-| T-A3-16 | A PTT bit held at 1 while PA enable is 0, while EER or a DUC rate … | skip (pass at 70476ff); settle: skip | not in the count | a pass again, or the reason for the skip (asked of tb); it passed at 70476ff | keying (calibrated radio, after Annex P) |
+| T-A3-16 | A PTT bit held at 1 while PA enable is 0, while EER or a DUC rate … | part (pass at 70476ff); settle: skip | not in the count | the one part, by 0084: the condition cannot clear under a held PTT (tb); the other conditions and the unarmed case are judged. Listed as not shown on the model (0092 item 3) unless a pass comes | keying (calibrated radio, after Annex P) |
 | T-A3-17 | `ATU_TUNE` = 1 while the owner is keyed with PTT, CWX or KEY is … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-18 | In a tune cycle the drive is at the tune power before RF starts and … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-ATU-1; fixtures hw.observe |
 | T-A3-19 | After an unkey no RF-path relay moves until forward power is below … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-RF-3, P-RF-2; fixtures sensor.set, hw.observe |
@@ -98,7 +99,7 @@ body needs one. The last column is what its later radio run needs, from the cata
 | T-A3-22 | Decaying RF within `t_blank` after a normal unkey gives no … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-SEN-3 |
 | T-A3-23 | `FAULT_CLEAR` less than 10 s after the latest fault entry is rejected … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-24 | The third `SWR_REPEATED` entry since power-on gives `FAULT_CLASS` 2 … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); fixtures power.cycle, sensor.set |
-| T-A3-25 | While keyed, a retune inside one `tx_band` entry that would make the … | skip (pass at 70476ff); settle: skip | not in the count | a pass again, or the reason for the skip (asked of tb); it passed at 70476ff | keying (calibrated radio, after Annex P) |
+| T-A3-25 | While keyed, a retune inside one `tx_band` entry that would make the … | part (pass at 70476ff); settle: skip | not in the count | the one part, by 0103: no retune inside one `tx_band` entry, finer segments waiting for P-ATU-1 (tb); the retune to another entry while keyed is judged (it unkeys with reason 6). Listed as not shown on the model (0092 item 3) unless a pass comes | keying (calibrated radio, after Annex P) |
 | T-A3-26 | After an unkey, a session end and a takeover, the DUC FIFO is empty: … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); fixtures time.scale |
 | T-A3-27 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, unkeyed, the RF path is in … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-RF-2 |
 | T-A3-28 | Unkeyed, a DUC0 change into another `tx_band` entry moves no relay, … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
@@ -126,7 +127,7 @@ body needs one. The last column is what its later radio run needs, from the cata
 | T-A3-53 | With `t_blank` below the gap between elements (reference model): with … | pass (part at 70476ff; pass 8/8 since tb 7b63690 with cfc5906) | not in the count | nothing | keying (calibrated radio, after Annex P); values P-SEN-3; fixtures hw.observe |
 | T-A3-54 | With DDC0 changed while keyed (receive frequency only) and a PTT 0→1 … | skip (part at 70476ff); settle: pass | not in the count | nothing: it passes on the settle variant at 57629d6d (`--relays settle`, section 8 group 11), the model whose relays cannot be commanded again before they settle | keying (calibrated radio, after Annex P); fixtures hw.observe |
 | T-A3-55 | With break-in and a hang delay of 500 ms: High Priority packets in a … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
-| T-A3-56 | With a DUC0 change that needs another RF-path state sent with a PTT … | skip (part at 70476ff); settle: pass | not in the count | the settle variant passes at 57629d6d; whether that run judges the part (the PTT refused at the bound, RF held past it while a PTT waits, section 8 group 12) is tb's to say (asked); until then the part as at 70476ff | keying (calibrated radio, after Annex P); values P-RF-2 |
+| T-A3-56 | With a DUC0 change that needs another RF-path state sent with a PTT … | part (as at 70476ff); settle: pass, whole | not in the count | nothing: the settle variant judges the bound part (tb): a PTT edge with CWX held lands past `t_rf_off` + `t_settle`; the PTT is refused at the bound, nothing keys with PTT released and CWX still held, a new CWX edge keys; an edge that does not land past the bound records a part and cannot pass. Unlocked the bound half stays a part ("needs a model started with --relays settle"), locked it is blocked | keying (calibrated radio, after Annex P); values P-RF-2 |
 | T-A3-57 | Level 1, a P2 host sending CW as DUC I&Q with PTT, zero samples (I = … | pass (part at 70476ff) | not in the count | nothing: it passes at 57629d6d. At 70476ff the part was zero samples fed during an underflow shorter than the underrun time | keying (calibrated radio, after Annex P); values P-SEN-3, P-TIM-2 |
 | T-B11-02 | A truncated High Priority packet with PTT set does not key | pass | not in the count | nothing | none (runs on an uncalibrated radio) |
 | T-B11-06 | DUC I&Q arriving faster than 192 ksps loses whole packets only | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
@@ -285,8 +286,10 @@ Groups 8 (a second host) and 10 (DHCP) block no test of sections 3 to 6.
 
 **The recount at 57629d6d** (section 3) against this list, which tb has not redone: T-A3-02 (group
 4) and T-A3-57 (group 4) pass, so their parts are judged; T-A3-54 (group 11) passes on the settle
-variant, so its part is shown; T-A3-56 (group 12) passes on the settle variant, whether its part
-with it is tb's to say. The other parts stand as listed.
+variant, so its part is shown; T-A3-56 (group 12) passes whole on the settle variant, so its bound
+part is judged there (tb). New parts not in the list: T-A3-13 (the flood at line rate,
+load-dependent), T-A3-16 (by 0084) and T-A3-25 (by 0103; section 3). The other parts stand as
+listed.
 
 **The Alex words.** Under spec ef61499 the Alex 0/1 words are ignored and are no RF-path
 change. tb's run leaves no part for them: T-A3-10, T-A3-49 and T-A3-55 judge "no effect" on the
@@ -297,8 +300,8 @@ item 3.
 - T-A3-53: its break-in-clear part is judged since tb 7b63690 (with cfc5906):
   pass 8/8. At 70476ff it is still a part; at 57629d6d it passes (section 3).
 - T-A3-18, T-A3-25 and T-A3-37 are whole passes on the unlocked model (15, 6 and 10 checks), so
-  tb's list names them in no group. At 57629d6d T-A3-25 skips unlocked (section 3; reason asked
-  of tb).
+  tb's list names them in no group. At 57629d6d T-A3-25 is a part unlocked, by 0103 (section 3;
+  tb's answer).
 - T-A3-13, T-A3-26, T-B11-06, T-B10-01, T-B10-16 and T-B10-18 all have bodies. All but T-B10-01
   pass; T-B10-01 is skipped as not applicable (section 6).
 
@@ -412,8 +415,8 @@ For M3 (0092 (a)) this leaves, as of 2026-12-25:
   fixture.
 - **Item 1, reference-model half:** section 3 counts tb/v1.1 57629d6d (the recount, jobs
   my362csg and my3ayoyf; 0 fails in the three variants once the timing rows pass in the quiet
-  rerun). Open from it: T-A3-13, -16 and -25 skip unlocked where they passed at 70476ff, and
-  whether T-A3-56's settle pass judges its part (both asked of tb).
+  rerun). T-A3-13, -16 and -25 are parts unlocked where they passed at 70476ff (section 3: the
+  flood below line rate, 0084, 0103); T-A3-56's bound part is judged on the settle variant.
 - **Item 2:** the radio checks without RF (section 5) wait on the radio: the A3.6 pin levels,
   drill F3 item 5, P-SYS-2, P-SYS-9 and T-A3-60.
 - **Item 3:** the not-shown list (section 7) is drawn up after the rerun and the radio days.
