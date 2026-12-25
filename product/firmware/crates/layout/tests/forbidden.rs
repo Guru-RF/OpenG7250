@@ -1599,7 +1599,7 @@ fn a_measurement_build_takes_its_relays_from_0_7_s_encoded_pair_and_a_release_fr
 fn ddc0_first_and_the_1029_budget_do_not_test_the_arm_b10_7_item_2() {
     let p2 = board_code("app/src/p2.rs");
     assert_eq!(fn_body(&p2, "pubfnddc0_first(&self)->bool{"), "{self.regs.stream_status asu8==g7250_radio::stream::RUNNING&&!self.keyed_beside_duc()}".replace(' ', ""));
-    assert_eq!(fn_body(&p2, "pubfnkeyed_beside_duc(&self)->bool{"), "{self.transmitting()&&self.key.duc_iq_in_use()}");
+    assert_eq!(fn_body(&p2, "pubfnkeyed_beside_duc(&self)->bool{"), "{self.transmitting()&&self.key.duc_iq_in_use_from_the_sequence()}");
     let net = board_code("app/src/net.rs");
     let drained = fn_body(&net, "fnread_hp_drained(");
     let budget = drained.find("letduc_max=if!first{").expect("the 1029 budget");
@@ -1610,6 +1610,27 @@ fn ddc0_first_and_the_1029_budget_do_not_test_the_arm_b10_7_item_2() {
         assert!(!rule.contains(arm), "the budget does not test {arm}");
         assert!(!fn_body(&p2, "pubfnddc0_first(&self)->bool{").contains(arm));
     }
+}
+
+/// Gate 303 (T-A3-76, tb 82797dde; spec 3f96443e: SEND is PC7, PF6 and PH11 until P-SYS-8): at
+/// the unkey's T/R step the three T/R lines go back to their RX levels by plain GPIO writes
+/// (safe::KeySequence.unkey_step over keyseq's ALL_BACK) before chain A's frame (bit 7 clear) is
+/// shifted and latched, so chain A is written strictly after the lines' return.
+#[test]
+fn at_the_unkey_chain_a_is_written_after_the_three_t_r_lines_are_back_gate_303() {
+    let main = board_code("app/src/main.rs");
+    let step = fn_body(&main, "fnunkey_step(&mutself,s:g7250_safety::keyseq::UnkeyStep){");
+    let pins = step.find("safe::KeySequence.unkey_step(s);").expect("the pins back");
+    let shift = step.find("spi1::shift_then(frame,safe::chain_a_latch_pulse)").expect("chain A's frame");
+    assert!(pins < shift, "the pins first, then chain A");
+    assert_eq!(step.matches("spi1::").count(), 1, "one chain A write in the unkey step");
+    let ks = code_of(&std::fs::read_to_string(firmware_root().join("crates/safety/src/keyseq.rs")).unwrap());
+    let back = ks.find("constALL_BACK:[(Port,u8);9]=[").expect("ALL_BACK");
+    let list = &ks[back..back + ks[back..].find("];").unwrap()];
+    assert_eq!(list.matches("TR_AND_RX_ATTENUATOR[").count(), 7, "the whole T/R step back, its T/R lines among them");
+    assert!(ks.contains("constTR_AND_RX_ATTENUATOR:[(Port,u8);7]=[safe_state::TR_LINES[0],safe_state::TR_LINES[1],safe_state::TR_LINES[2],safe_state::TR_LINES[3],"), "every T/R line in the T/R step");
+    let ss = code_of(&std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap());
+    assert!(ss.contains("pubconstTR_LINES:[(Port,u8);4]=[(F,4),(F,6),(C,7),(H,11)];"), "PF6, PC7 and PH11 among the T/R lines");
 }
 
 /// Gate's N1 on 2927adea (287): the keyer timer's sync pends TIM7 and then reads the mirror,
@@ -3022,7 +3043,7 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     // 1029 at a check that leaves it unread; item 2: feeding the DUC as B10.7 item 3 says.
     assert_eq!(p2c.matches("self.duc_stream.read(").count(), 1, "the owner's datagram on 1029 only");
     assert_eq!(p2c.matches("self.duc_stream.held(").count(), 1, "a datagram held in 1029");
-    assert_eq!(fn_body(&p2c, "fnduc_feeds(&self)->bool{"), "{self.duc_takes_iq()&&!(self.transmitting()&&!self.key.duc_iq_in_use())}");
+    assert_eq!(fn_body(&p2c, "fnduc_feeds(&self)->bool{"), "{self.duc_takes_iq()&&!(self.transmitting()&&!self.key.duc_iq_in_use_from_the_sequence())}");
     assert!(p2c.contains("if!old_owner&&let[a,b,c,d,..]=*p{self.gaps_1029.on(u32::from_be_bytes([a,b,c,d]));letfeeds=self.duc_feeds();self.duc_stream.read(from,Some(from),feeds,now);}"), "read on the owner's branch of duc_iq_cpu");
     let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
     let lines: Vec<&str> = net.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
@@ -3044,7 +3065,7 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     // DDC0 first (0142 item 2): the pass's own 1029 entries step aside; 1029 only through read_hp.
     assert!(net.contains("if sock == crate::p2::S1029 && p2.ddc0_first() {\n                        continue;\n                    }"));
     assert_eq!(fn_body(&p2c, "pubfnddc0_first(&self)->bool{"), "{self.regs.stream_status asu8==g7250_radio::stream::RUNNING&&!self.keyed_beside_duc()}".replace(" ", ""));
-    assert_eq!(fn_body(&p2c, "fnkeyed_beside_duc(&self)->bool{"), "{self.transmitting()&&self.key.duc_iq_in_use()}");
+    assert_eq!(fn_body(&p2c, "fnkeyed_beside_duc(&self)->bool{"), "{self.transmitting()&&self.key.duc_iq_in_use_from_the_sequence()}");
     assert_eq!(net.matches("if p2.ddc0_backlog() {").count(), 3, "both sleeps end at once while a DDC0 packet waits, and read_hp_drained's cap");
     assert_eq!(net.matches("} else if p2.ddc0_backlog() {").count(), 1, "read_hp_drained's: none of 1029 while a DDC0 packet waits (0142 item 2)");
 }

@@ -1300,7 +1300,7 @@ impl P2 {
     /// the FIFO takes it (a session, record `tx` bits 1 and 4, no update, no refusal;
     /// P2::duc_takes_iq) and the radio is not keyed with its own CW or the tune carrier.
     fn duc_feeds(&self) -> bool {
-        self.duc_takes_iq() && !(self.transmitting() && !self.key.duc_iq_in_use())
+        self.duc_takes_iq() && !(self.transmitting() && !self.key.duc_iq_in_use_from_the_sequence())
     }
 
     /// Whether a DUC stream runs now (B2.3 "Beside a DUC stream" items 1 and 2; 0143): ended at
@@ -1351,8 +1351,11 @@ impl P2 {
         self.margin_wait.update(crate::now().as_micros(), waiting, margin_ok, ksps);
     }
 
+    /// Keyed beside a DUC stream, from the key sequence's first step (A3.9a item 4; spec
+    /// db509927): the relay settle and the key wait of a PTT key count, so DDC0's reason-15 pause
+    /// and 1029's lead start there.
     pub fn keyed_beside_duc(&self) -> bool {
-        self.transmitting() && self.key.duc_iq_in_use()
+        self.transmitting() && self.key.duc_iq_in_use_from_the_sequence()
     }
 
     /// The High Priority status packet (B9.4) if it is due: from the tick, and while keyed also

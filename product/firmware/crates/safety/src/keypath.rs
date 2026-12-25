@@ -1458,6 +1458,15 @@ impl KeyPath {
         self.source == Some(Source::Ptt) && !(!self.duc.break_in && self.duc.cw_select)
     }
 
+    /// [`Self::duc_iq_in_use`] from the key sequence's first step on: the source of the key in
+    /// force or of the one under way (its relay settle, its key wait). The keyed interval beside a
+    /// DUC stream starts there (A3.9a item 4; spec db509927): DDC0's reason-15 pause, and port
+    /// 1029 first (B10.7 "DDC0 beside a DUC stream" items 1 and 2), so DDC0 loses nothing in the
+    /// settle (emu's DUC FIFO rerun on dedd9601: 25 packets lost in the first 44 ms).
+    pub fn duc_iq_in_use_from_the_sequence(&self) -> bool {
+        self.source.or(self.relay_wait).or(self.key_wait) == Some(Source::Ptt) && !(!self.duc.break_in && self.duc.cw_select)
+    }
+
     /// The DUC FIFO underflow check (B10.5): an underflow lasting longer than the underrun time,
     /// bounded by `KEYED_TIMEOUT`, unkeys with reason 3, arm kept. `since` is the start of the
     /// underflow. Returns true if `TX_STATE` changed.
@@ -2632,6 +2641,45 @@ mod tests {
         let no_pa = KeyContext { pa_enabled: false, ..ctx() };
         k.on_high_priority(ptt(true), 80, &mut tx, &no_pa, &mut rf);
         assert!(k.keyed().is_none());
+    }
+
+    #[test]
+    fn the_host_s_i_q_counts_from_the_key_sequence_s_first_step_for_the_keyed_interval_db509927() {
+        // spec db509927 (A3.9a item 4): the keyed interval beside a DUC stream starts at the key
+        // sequence's first step. A PTT key whose sequence runs over several calls: duc_iq_in_use
+        // (the underrun check, the crest factor) waits for the key; the sequence's form holds
+        // from the request on, and both hold once keyed.
+        let (mut tx, mut k, mut rf) = path();
+        rf.pending = 3;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none() && k.keyed_or_keying(), "the sequence runs");
+        assert!(!k.duc_iq_in_use(), "not keyed yet");
+        assert!(k.duc_iq_in_use_from_the_sequence(), "the keyed interval from the first step");
+        let mut t = 5;
+        while k.keyed().is_none() && t < 100 {
+            k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+            assert!(k.keyed().is_some() || k.duc_iq_in_use_from_the_sequence(), "through the whole sequence ({t} ms)");
+            t += 5;
+        }
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert!(k.duc_iq_in_use() && k.duc_iq_in_use_from_the_sequence());
+        // Released: neither.
+        k.on_high_priority(ptt(false), t, &mut tx, &ctx(), &mut rf);
+        k.tick(t + 1, 500, 300_000, &mut tx, &mut rf);
+        assert!(!k.keyed_or_keying() && !k.duc_iq_in_use_from_the_sequence());
+        // CW selected without break-in: the host's I&Q is not in use, keyed or keying.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(CW, 20, 200));
+        assert!(k.duc().cw_select && !k.duc().break_in);
+        rf.pending = 3;
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert!(!k.duc_iq_in_use_from_the_sequence());
+        // A CWX key's sequence is not the host's I&Q.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        rf.pending = 3;
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed_or_keying() && !k.duc_iq_in_use_from_the_sequence());
     }
 
     #[test]

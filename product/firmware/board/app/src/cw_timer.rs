@@ -64,6 +64,9 @@ pub fn start() {
 /// The key path's inputs and its mirror (Keyer::cw_sync). One lock: the mirror is the keyer as
 /// the timer last left it; on a change TIM7's interrupt is pended and steps at once.
 pub fn sync(cw: &mut CwKeyer, active: bool, dot: bool, dash: bool, duc: &DucSettings, duc_generation: u32) {
+    // Gate's optional N1 on 294: the pend-then-read below holds only below TIM7's priority; the
+    // build check pins thread mode, this asserts it in a debug build (none in a release).
+    debug_assert!(cortex_m::peripheral::SCB::vect_active() == cortex_m::peripheral::scb::VectActive::ThreadMode, "cw_timer::sync outside thread mode");
     // Gate's 242 N1: a change to inactive writes the output off here, under the same lock.
     let (k, changed) = cortex_m::interrupt::free(|cs| {
         let (k, changed, off) = CW.borrow(cs).borrow_mut().sync(active, dot, dash, duc, duc_generation);
