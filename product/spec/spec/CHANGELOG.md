@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B11-17 and T-B11-18 after 0149 (a1) (tb's count triage, through openg7250): at 192 ksps the
+  64 MHz core loses with each loss marked (B6.7), which 0149 did not carry into these rows.
+  T-B11-17: the retunes and the keys and unkeys at 96 ksps, the rate changes between 48 and 96
+  judged as written, a change to or from 192 (and 384 if offered) judged by the marks of T-B6-09
+  at that rate, the rest of the row unchanged. T-B11-18 runs at 96 ksps, so that no background
+  loss enters its counter windows (2026-12-25).
 - 0151 and `LICENSES.md` (gate review 284 F1 and F2, ON8ST's word through openg7250): MIT covers
   everything except the third-party material listed; Xiegu's own files in `re/analysis/firmware/`
   added to that list, under Xiegu's terms (0024 R7), excluded only and kept where they are (the
