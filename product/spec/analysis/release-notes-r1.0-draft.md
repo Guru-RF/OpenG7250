@@ -496,7 +496,7 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   cost work (0152 (a)); not met on fw-m4's reading of dedd9601. Cut 0 is on fw/v2-m1 (52fd8237,
   the SWR register's square root in u64 and the registers built only for the published reading,
   which also removes a latent hazard on the radio with reflected power; about 800 bytes less
-  flash). fw-m4's estimate for the cuts so far is about 4.7 % of the keyed second that can be counted (6 to 7 % with HIS 40 and T7), the margin itself to be measured on the next count; below 10 %, 0152 (b) goes to ON8ST. DDC0 at 48 keyed (T-B10-55's
+  flash). fw-m4's static estimate on our own image for the cuts so far is about 4.7 % of the keyed second that can be counted (6 to 7 % with HIS 40 and the ADC reading started a tick earlier, itself a spec question), the margin itself to be measured on the next count; below 10 %, 0152 (b) goes to ON8ST. DDC0 at 48 keyed (T-B10-55's
   second half, T-B10-58) is not needed for r1.0 (0152 (i)).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.
