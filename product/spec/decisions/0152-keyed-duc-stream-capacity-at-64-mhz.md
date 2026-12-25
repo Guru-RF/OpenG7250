@@ -1,0 +1,154 @@
+# 0152 — The keyed DUC stream at 192 ksps on the 64 MHz core
+
+- Status: proposed 2026-12-25, not accepted. From fw-m4's reading of the DUC FIFO rerun
+  (T-B10-55 on the emulator keying and DDC0 build, timed bus, fw/v2-m1 dedd9601), relayed by the
+  openg7250 session with three questions; draft by this session the same day. fw-m4's measured
+  cuts come in through the openg7250 session as they firm up; the figures below are the first
+  reading.
+- Date: 2026-12-25
+- Builds on: 0006 (High Priority status every 1 ms while transmitting; option 5B, slower status
+  during TX, kept as the fallback "if 1 ms is too costly"), 0053 (Table B2-2: port 1029 has 4 KB,
+  the receive pool fully given out), 0141 (port 1029's burst figures and the 2 ms read bound,
+  keyed and unkeyed), 0142 (DDC0 beside a DUC stream; `ddc0_keyed_max`, 0 until a run shows 48),
+  0145 and 0148 (DDC0's keyed slot and its reason-17 pause), 0149 (a1) (64 MHz for r1.0, counted
+  from the sample-ready service alone), A3.10, B9.4, B10.5, B10.7, Annex P "Emulator keying and
+  DDC0 build", P-NET-1, [HIS] HIS 40 (the CH394's SPI clock, about 17 MHz on the board).
+- Question for ON8ST: at the 64 MHz core and SPI6 at 16 MHz, the image barely keeps the owner's
+  DUC stream at 192 ksps while keyed, even with DDC0 paused. Is the margin to come from firmware
+  cost work alone ((a)), from slower status while keyed beside a DUC stream ((b), 0006 option
+  5B), or from a faster core clock ((c), 0149 (b))?
+
+## What the spec already decides (no decision needed)
+
+1. **`ddc0_keyed_max` stays 0.** 0142 does not assume that DDC0 at 48 fits keyed: B4.8 and B10.7
+   item 1 set the field to 48 only once a run on the gate-reviewed emulator keying and DDC0 build
+   shows DDC0 at 48 keyed beside the DUC stream without loss and within the 2 ms bounds of B2.3
+   and B10.7. Until then every build but that one carries 0 (Annex P), DDC0 pauses for the keyed
+   interval beside a DUC stream with reason 15 (B10.7 item 1; Table B8-3), and that is conformant.
+   `analysis/r1.0-pr-checklist.md` section 3 already lists the run as open. So "0 at 64 MHz" is
+   the spec's default, and "48 once a cost project shows it" is the spec's path. Neither needs
+   0152.
+2. **Port 1029's bound holds keyed, with no margin figure.** 0141 item 1 and B10.7 "DUC I&Q
+   bursts" (items 1 and 2 and the firmware note) say the radio MUST take, keyed, any sequence at
+   least 1 ms apart and a back-to-back pair, each packet out of the socket within 2 ms of its
+   arrival, at the SPI clock known to work (0141 item 2). With the owner's paced stream (one
+   packet each 1.25 ms) a `gap_1029` rise or a DUC0 underflow while keyed fails T-B10-54 and
+   B10.5 (byte 30 bit [2]). The spec states no margin; it is met or not. On fw-m4's figures it is
+   not met at dedd9601 (Context).
+3. **The losses fall in the safe direction.** A3.10 lets load cost the owner's packets, never
+   delay an unkey or the safety tick. A dropped DUC packet keyed is an underflow (B10.5), not a
+   safety fault; the tick must not be cut to make room.
+
+What the spec does not decide is how the image gets the margin that item 2 needs at 64 MHz.
+0149 (a1) kept 64 MHz from a count of the sample-ready service alone; the keyed DUC path was not
+counted there.
+
+## Context
+
+fw-m4's reading (2026-12-25, emulator keying and DDC0 build, timed bus, fw/v2-m1 dedd9601; one
+keyed second beside the owner's DUC stream at 192 ksps, DDC0 paused with reason 15, so port 1029
+has the bus):
+
+| Part | Time a second | Note |
+|---|---|---|
+| Pass time used (`pass_us_ps`) | 992 ms | of 1000 |
+| DUC I&Q (`duc_iq`) | 716 ms | about 870 µs a datagram with its handling, 800 datagrams a second |
+| Status while keyed (`status_keyed`) | 103 ms | 72 to 100 µs a status packet, one each ms (B9.4) |
+| Safety tick | 92 ms | about 190 µs a call, 15 to 16 calls a pass |
+| Sum of the three | about 91 % | before anything else runs |
+
+- Any tick part or status burst beyond that costs a datagram: `gap_1029` +3 to +4, and the DUC
+  FIFO underflows.
+- Port 1029's socket holds 4 KiB, two 1452-byte datagrams with the chip's header, 2.5 ms at
+  192 ksps (0053; 0141). The 2 ms bound from arrival includes the read.
+- The read itself is near the wire time: 1452 bytes at 16 MHz take about 726 µs, so the reads
+  alone are about 581 ms a second of bus time at 800 a second. A faster core does not shorten
+  them; only a faster SPI clock does (P-NET-1; about 17 MHz is the board bound, [HIS] HIS 40).
+  `ducproc` (about 130 µs a datagram) already overlaps the read.
+- fw-m4's estimate: a 10 to 15 % cut gives the DUC a margin; `ddc0_keyed_max` 48 needs about
+  16 % more on top (0142 measured DDC0 at 48 at about 17 % of the bus). fw-m4 is measuring what can
+  be cut.
+
+Open for fw-m4 (not answered by this draft): whether the core waits for the bus during a 1029 read
+or runs other work beside it (a DMA transfer); on that depends what (c) buys.
+
+## Options
+
+### (a) Firmware cost work; the spec unchanged
+
+- fw-m4 cuts the keyed path by the 10 to 15 % it estimates: the tick's work per call or per pass
+  (not its timing, A3.10), the status packet's build and send, the DUC handling outside the
+  read, and whatever overlap with the read the firmware allows. 1 ms status stays, 0141 stays,
+  `ddc0_keyed_max` stays 0 unless the run passes.
+- For: no deviation; no host is affected. Against: the margin is measured on the emulator, and on
+  the radio the figures are a floor (0149, "On the radio these figures are a floor"); a cut that
+  leaves a few per cent may be gone on the radio. Unknown size until fw-m4's numbers come.
+- Cost: fw only; tb reruns T-B10-54 and T-B10-55 keyed.
+
+### (b) Slower status while keyed beside a DUC stream (0006 option 5B)
+
+- While keyed and the owner's DUC I&Q feeds the DUC (B2.3 "Beside a DUC stream"), High Priority
+  status comes every 2 ms (b1) or every 10 ms (b2), not 1 ms; keyed with the radio's own CW or
+  tune carrier, or with no DUC stream, 1 ms stays. B9.4's tolerance and T-B9-01 take the period
+  in force; `status_rates` states it; Annex X1 lists the deviation, as 0006 foresaw. It mirrors
+  B2.3's 10 ms for the host's High Priority packets beside a DUC stream (0142 item 4).
+- Saves, on fw-m4's figures: about 50 ms a second (b1) or about 93 ms (b2), 5 or 9 % of the
+  pass. (b2) is near fw-m4's 10 % on its own.
+- For: a spec change of known size, no hardware fact needed. Against: a deviation from [P2]'s
+  1 ms while transmitting; SWR and forward power reach the host at 2 or 10 ms (0006 5B's
+  "against"); A3.4's limits act in the radio and are not slowed. A host that judges status
+  timing by [P2] sees a slower period only beside its own DUC stream.
+- Cost: B9.4, `status_rates`, Annex X1 one entry, T-B9-01 one case; fw a period switch; tb one
+  case; backend none known (it reads what comes).
+
+### (c) A faster core clock (0149 (b))
+
+- PLL1 from the HSI to 128 MHz, as 0149 (b) describes, for r1.0 instead of after it.
+- For: halves the core-bound parts (the tick, the status build, the DUC handling outside the
+  read); with 0149 it also brings 192 ksps DDC0 within the sample-ready budget. Against: the
+  read's wire time does not change, so the gain is only on the part of the second that is not
+  bus time; it reverses 0149 (a1) for r1.0; it needs RM0468's and DS13311's citations first, fw's
+  no-clock-code rule lifted by ON8ST, and a radio check of the supply current (0149 (b)).
+- Cost: as 0149 (b): fw's `CORE_HZ` and what follows it, SPI6's prescaler to stay at 16 MHz, the
+  citations; radio checks.
+
+### Not an option: more buffer on 1029
+
+0141 (b) and 0053: the 16 KB receive pool is fully given out; 8 KB for 1029 comes only from port
+1027's two-packet hold (reversing 0054 item 1). It would widen the bound but not add capacity.
+
+## Sub-choice for r1.0, whichever option
+
+- (i) r1.0 ships with `ddc0_keyed_max` 0 if the run for 48 has not passed: DDC0 pauses while
+  keyed beside a DUC stream (reason 15), T-B10-55's second half and T-B10-58 stay open for a
+  later version, and the release notes say so.
+- (ii) r1.0 waits until the run shows 48.
+
+## Recommendation
+
+(a) first, with (b1) as the named fallback if fw-m4's measured cut leaves less than the 10 %
+fw-m4 names; (b2) only if (b1) is not enough; (c) stays with 0149 (b) for after r1.0. Sub-choice
+(i). This keeps P2's status rate unless the numbers show it cannot be kept, and keeps r1.0 from
+waiting on a DDC0 feature that 0142 already made conditional. Pending fw-m4's numbers.
+
+## Cost
+
+- (a): fw; tb reruns. (b): the spec text above, fw, tb. (c): 0149 (b)'s list.
+- Spec, at acceptance: (a) none beyond the checklist and release notes; (b) B9.4, `status_rates`,
+  Annex X1, T-B9-01; (i) the release notes and checklist section 3.
+
+## Consequences
+
+- Until accepted: the spec stands as it is. `ddc0_keyed_max` is 0 in every build but the
+  combined one, and the keyed 1029 bound is a MUST that dedd9601 does not meet on fw-m4's
+  reading.
+- Whichever option, T-B10-54 and T-B10-55 keyed are rerun on the image that carries it.
+
+## Sources
+
+- Spec B4.8 (`ddc0_keyed_max`), B9.4 (status rates, tolerance), B10.5, B10.7 "DUC I&Q bursts" and
+  "DDC0 beside a DUC stream", B2.3 "Beside a DUC stream", A3.10, Table B2-2, Annex P "Emulator
+  keying and DDC0 build", Annex X1; decisions 0006 (option 5B), 0053, 0054, 0141, 0142, 0145,
+  0148, 0149; P-NET-1; [HIS] HIS 40; `analysis/r1.0-pr-checklist.md` section 3; fw-m4's reading
+  of the DUC FIFO rerun (fw/v2-m1 dedd9601, emulator keying and DDC0 build, timed bus), relayed by
+  the openg7250 session on 2026-12-25.

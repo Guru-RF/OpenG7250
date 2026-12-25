@@ -9,7 +9,8 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 Editorial:
 - T-B6-09's marks (fw-m4, through openg7250): every loss raises `rx_lost`, and only a loss from a
   late sample-ready service also raises `rx_late`, as Table M-6 and B11.7 say, which win; a
-  send-side loss (DDC0 giving way for the bus, a full transmit buffer) raises `rx_lost` alone. A
+  send-side loss (a packet dropped at a full transmit buffer) raises `rx_lost` alone (the
+  example "DDC0 giving way for the bus" dropped, gate review 291 N1: no loss case in the spec). A
   run fails if `rx_lost` does not rise with a loss, not if `rx_late` does not. T-B10-55 to -57
   take this through "the marks of T-B6-09" (2026-12-25).
 - T-B6-09 (tb and fw-m4, through openg7250): the unkeyed run beside the owner's DUC stream has
@@ -356,6 +357,13 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0152 (proposed 2026-12-25, not applied): the keyed DUC stream at 192 ksps on the 64 MHz core
+  (fw-m4's DUC FIFO rerun through openg7250: about 91 % of a keyed second before anything else,
+  `gap_1029` +3 to +4 and an underflow). Already decided, no change: `ddc0_keyed_max` stays 0
+  until the run shows 48 (0142), and port 1029's 2 ms bound holds keyed (0141). Options for the
+  margin: (a) firmware cost work, recommended first; (b) status every 2 ms (b1) or 10 ms (b2)
+  while keyed beside a DUC stream (0006 option 5B), the named fallback; (c) 128 MHz (0149 (b));
+  sub-choice (i) r1.0 ships with `ddc0_keyed_max` 0, recommended, or (ii) waits for 48.
 - 0151 accepted by ON8ST on 2026-12-24 (PLAN 41 settled).
 - 0151 (accepted 2026-12-24): MIT for everything in OpenG7250, documents, firmware, g7250ctl,
   reference model, test bench and HIS included; supersedes 0018 for this repository and the
