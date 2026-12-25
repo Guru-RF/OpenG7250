@@ -116,6 +116,27 @@ fn split_receive_in_7_mhz_state_key_in_14_mhz_with_settle_send_rf_delay() {
 }
 
 #[test]
+fn at_the_unkey_the_relays_move_in_a_later_write_than_sends_release() {
+    // spec 8686ac46 (A3.9a): SEND released, then the relays (T/R, the band relays) in a later write, not the same one
+    let mut b = B::new(0);
+    b.ptt = true;
+    b.hp();
+    b.at(80 * MS);
+    assert!(b.r.tx.keyed);
+    b.ptt = false;
+    b.hp();
+    let off = b.t;
+    b.at(60 * MS);
+    let send0 = b.when("send", 0, off).expect("SEND released");
+    let tr0 = b.when("tr", 0, off).expect("T/R back");
+    let relay = b.when("relay", 3, off).expect("the 7 MHz state");
+    assert!(send0 >= off + T_RF_OFF_US, "SEND released after t_rf_off");
+    assert!(tr0 > send0 && relay > send0, "the T/R relay and the band relays after SEND's release, in a later write");
+    let same: Vec<_> = b.events().into_iter().filter(|e| e.0 == send0 && e.1 != "send").collect();
+    assert!(same.is_empty(), "nothing else in SEND's release write: {:?}", same);
+}
+
+#[test]
 fn while_keyed_a_duc0_change_to_another_state_unkeys_first() {
     let mut b = B::new(0);
     b.ptt = true;

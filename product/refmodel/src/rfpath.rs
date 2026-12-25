@@ -10,6 +10,9 @@
 //! reading) below `P_rf_off`. At `t_reset_wait` (2 s) with RF still present, the fault state with RF_NOT_KEYED
 //! (A3.9a item 1a).
 //!
+//! At the unkey SEND is released in one write and the relays move in a later one (spec 8686ac46): SEND is the rear
+//! SEND contact's transmit control (P-SYS-8), the model's own line ("send"), apart from the T/R relay and the band relays.
+//!
 //! The sequence of a key (A3.9a items 3, 4): the wait (RF gone; the band relays to the TX state and settled, while
 //! unkeyed; bounded by `t_rf_off` + `t_settle` from the edge), then the key (T/R relay and RX attenuator to TX:
 //! TX_STATE bit 0 and the TX time from here, A3.4d), the T/R settle, SEND, the RF delay, RF.
@@ -51,6 +54,9 @@ pub struct RfPath {
     pub last_cmd: u64,
     /// the unkey whose RF is still going
     pub unkey_at: Option<u64>,
+    /// SEND released at: the return to receive (T/R, the relays, the deferred attenuators) comes in a later write,
+    /// not the same one (spec 8686ac46, A3.9a: SEND released, the relays in a later write)
+    pub release_at: Option<u64>,
     pub pending: Option<Pending>,
     /// rf.log (model only): (t_us, kind, value)
     pub log: Option<Vec<(u64, &'static str, u32)>>,

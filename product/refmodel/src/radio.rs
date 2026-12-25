@@ -1895,8 +1895,17 @@ impl Radio {
             if now >= u + self.rf.t_rf_off() && fwd < P_RF_OFF_MW {
                 self.rf.unkey_at = None;
                 self.rf.set_send(now, false);
-                if self.rf.pending.is_none() {
-                    // the return to receive (A3.1b, A3.9a item 4); a waiting edge goes straight to TX (item 3a)
+                self.rf.release_at = Some(now); // the relays in a later write (spec 8686ac46)
+            } else if now >= u + T_RESET_WAIT_US && self.tx_calibrated() {
+                self.enter_fault(crate::safety::code::RF_NOT_KEYED, out); // A3.9a item 1a
+            }
+        }
+        if let Some(r) = self.rf.release_at {
+            if now > r {
+                self.rf.release_at = None;
+                if self.rf.pending.is_none() && !self.tx.keyed && !self.rf.send {
+                    // the return to receive (A3.1b, A3.9a item 4), a write after SEND's release; a waiting edge goes
+                    // straight to TX (item 3a), and one that keyed meanwhile keeps the TX state
                     self.rf.tr(now, false);
                     let rx = self.rx_state();
                     self.rf.relays(now, rx);
@@ -1911,21 +1920,23 @@ impl Radio {
                         self.rf.note(now, "fe_att", v as u32);
                     }
                 }
-            } else if now >= u + T_RESET_WAIT_US && self.tx_calibrated() {
-                self.enter_fault(crate::safety::code::RF_NOT_KEYED, out); // A3.9a item 1a
             }
         }
-        if self.rf.pending.is_none() && !self.tx.keyed && self.rf.unkey_at.is_none()
+        if self.rf.pending.is_none() && !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at.is_none()
             && (self.rf.tr_tx || self.rf.send || self.rf.state != self.rx_state())
         {
-            // a key refused or released before it keyed (or before RF): no RF to wait for, back to the receive state
-            // at once (A3.1b: unkeyed, the relays follow DDC0)
-            self.rf.set_send(now, false);
-            self.rf.tr(now, false);
-            let rx = self.rx_state();
-            self.rf.relays(now, rx);
-            let f = self.ddc_hz();
-            self.atu_follow(now, f);
+            // a key refused or released before it keyed (or before RF): no RF to wait for, back to the receive state;
+            // SEND asserted is released first and the relays follow in a later write (spec 8686ac46)
+            if self.rf.send {
+                self.rf.set_send(now, false);
+                self.rf.release_at = Some(now);
+            } else {
+                self.rf.tr(now, false);
+                let rx = self.rx_state();
+                self.rf.relays(now, rx);
+                let f = self.ddc_hz();
+                self.atu_follow(now, f);
+            }
         }
         let Some(mut p) = self.rf.pending else { return };
         let keyable = match p.source {
@@ -2091,7 +2102,7 @@ impl Radio {
                 let w = self.tx_state_word();
                 self.push(&[(reg::TX_STATE, w)], out);
             }
-        } else if !self.tx.keyed && self.rf.unkey_at.is_none() {
+        } else if !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at.is_none() {
             let now = self.now;
             let rx = self.rx_state();
             self.rf.relays(now, rx); // unkeyed: the state of the receive frequency (A3.1b)
@@ -2114,7 +2125,7 @@ impl Radio {
             return;
         }
         let now = self.now;
-        if !self.tx.keyed && self.rf.unkey_at.is_none() {
+        if !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at.is_none() {
             self.fe_att = step;
             self.fe_att_pending = None;
             self.rf.last_cmd = now;
@@ -2139,7 +2150,7 @@ impl Radio {
             return;
         }
         let now = self.now;
-        if !self.tx.keyed && self.rf.unkey_at.is_none() {
+        if !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at.is_none() {
             // unkeyed nothing switches: the attenuation during TX takes effect with the next key
             self.rx_att = Some(v);
             self.rx_att_pending = None;
