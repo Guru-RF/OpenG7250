@@ -146,7 +146,7 @@ class KeyedCase(unittest.TestCase):
                 mock.patch("testbench.t_m3_caps.iq_feed", lambda *a, **k: feed), \
                 mock.patch("testbench.t_m3_caps.wait_keyed", lambda *a: True):
             Z.keyed_case(c, rate, paused)
-        self.thirds, self.c = thirds, c
+        self.thirds, self.c, self.w = thirds, c, w
         return {k["name"].split(" [")[0]: k["ok"] for k in c.checks if not k["name"].startswith("information")}
 
     def test_the_pause_passes(self):
@@ -171,6 +171,17 @@ class KeyedCase(unittest.TestCase):
     def test_no_resume_fails(self):
         r = self.go(stop_at=0.55)
         self.assertFalse(r["DDC0 resumes after the unkey"], r)
+
+    def test_the_first_get_stats_before_the_pre_key_run(self):
+        """fw-m4, 25 Dec: the pre-key losses fall inside a window: s0 bracketed before any DDC0 packet of the run,
+        s1 after the last; the counters judged over the skips between them."""
+        self.go(lost=(0.2, 0.25))
+        self.assertEqual(len(self.w.brackets), 2)
+        self.assertEqual(self.w.brackets[0], (0, 0))
+        self.assertEqual(self.w.brackets[-1][0], len(self.w.ddc0))
+        d = next(k["detail"] for k in self.c.checks if "the skips counted" in k["name"])
+        self.assertIn("between the two GET_STATS answers", d)
+        self.assertRegex(d, r", [1-9][0-9]* packets skipped between", "the pre-key skip is inside")
 
     def test_the_resume_detail_names_what_was_found(self):
         """emu's rerun of dedd9601 (25 Dec): the pass read "no packet after the unkey"; it names the first packet."""

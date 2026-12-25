@@ -109,23 +109,32 @@ class Watch:
         if self.start is None:
             self.start = t0
         while self.clock.now() - t0 < seconds and time.monotonic() - w0 < seconds * WALL_PER_RADIO + 30:
-            got = self.h.recv(0.05)
-            now = self.clock.now()
-            for p, d, _ in got:
-                if p == PORT_DDC0 and len(d) >= 4:
-                    self.ddc0.append((now, int.from_bytes(d[:4], "big")))
-                    if self.keep:
-                        self.data.append(d)
-                elif p == PORT_REG:
-                    pairs = parse_regs(d)
-                    self.regs += pairs
-                    self.pushes += [(now, v) for a, v in pairs if a == STREAM_STATUS]
-                elif p == PORT_DDC and len(d) > 30:
-                    self.status.append((now, d[30]))
-                    if len(d) > 36:
-                        self.depth.append((now, int.from_bytes(d[35:37], "big")))
+            now = self._take(self.h.recv(0.05))
             if self.probe is not None:
                 self.probes.append((now, self.probe()))
+
+    def drain(self):
+        """The datagrams already queued, taken at once (Host.recv_ready): a GET_STATS bracket's edge."""
+        got = self.h.recv_ready()
+        if got:
+            self._take(got)
+
+    def _take(self, got) -> float:
+        now = self.clock.now()
+        for p, d, _ in got:
+            if p == PORT_DDC0 and len(d) >= 4:
+                self.ddc0.append((now, int.from_bytes(d[:4], "big")))
+                if self.keep:
+                    self.data.append(d)
+            elif p == PORT_REG:
+                pairs = parse_regs(d)
+                self.regs += pairs
+                self.pushes += [(now, v) for a, v in pairs if a == STREAM_STATUS]
+            elif p == PORT_DDC and len(d) > 30:
+                self.status.append((now, d[30]))
+                if len(d) > 36:
+                    self.depth.append((now, int.from_bytes(d[35:37], "big")))
+        return now
 
     def now(self) -> float:
         return self.clock.now()
@@ -171,6 +180,38 @@ def stats_now(ctx) -> dict | None:
     from .mgmt import stats
     from .t_emu_measure import mgmt_try
     return mgmt_try(ctx, stats)
+
+
+def bracketed_stats(ctx, w) -> dict | None:
+    """GET_STATS with its bracket in the DDC0 stream (fw-m4, 25 Dec): the packets queued taken first (i0: received
+    before the request), the answer, the packets queued meanwhile taken (i1: received after the answer); the bracket
+    (i0, i1) appended to w.brackets. A watch without drain (a fake) brackets at one index."""
+    if hasattr(w, "drain"):
+        w.drain()
+    i0 = len(w.ddc0)
+    s = stats_now(ctx)
+    if hasattr(w, "drain"):
+        w.drain()
+    w.brackets = list(getattr(w, "brackets", [])) + [(i0, len(w.ddc0))]
+    return s
+
+
+def counted_skips(ddc0: list[tuple[float, int]], b0: tuple[int, int], b1: tuple[int, int],
+                  exclude=()) -> tuple[list[tuple[float, int]], list[tuple[float, int]]]:
+    """The skips of ddc0 (t of the packet after the gap, packets skipped) between two bracketed GET_STATS answers
+    (bracketed_stats): (inside, edge). Inside: the packet before the gap received after b0's answer and the one after
+    it before b1's request, so the image counted it between its two answers; edge: one of the two inside a bracket,
+    counted on either side. `exclude`: indices of the packet after a gap left out (a planned pause)."""
+    inside, edge = [], []
+    for k in range(1, len(ddc0)):
+        n = ((ddc0[k][1] - ddc0[k - 1][1]) & 0xFFFFFFFF) - 1
+        if n == 0 or k in exclude:
+            continue
+        if k - 1 >= b0[1] and k < b1[0]:
+            inside.append((ddc0[k][0], n))
+        elif k >= b0[0] and k - 1 < b1[1]:
+            edge.append((ddc0[k][0], n))
+    return inside, edge
 
 
 def delta(a: dict | None, b: dict | None, k: str):
@@ -291,9 +332,9 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
         w = Watch(ctx, h, probe=(lambda: fifo_ms(ctx)) if has_fifo and not paused else None)
         with iq_feed(ctx, h, FEED_AMP) as feed, RadioKeepalive(ctx, h) as ka:
             bus_load_start(ctx)
-            w.run(0.5)
             t_s0 = w.now()
-            s0 = stats_now(ctx)
+            s0 = bracketed_stats(ctx, w)  # before the pre-key run, so its losses fall inside a window (fw-m4, 25 Dec)
+            w.run(0.5)
             lead = fifo_ms(ctx)  # the host's I&Q ahead at the key (0145: at least 10 ms), where the bench can read it
             key(o, h, True)
             if not ctx.check(f"keyed (TX_STATE bit 0) {tag}", w.keyed(KEYED_WAIT_S), "not keyed"):
@@ -312,7 +353,7 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
             key(o, h, False)
             w.run(0.5)
             t_end = w.now()
-            s1 = stats_now(ctx)
+            s1 = bracketed_stats(ctx, w)
             t_s1 = w.now()
             bus_load_info(ctx, f"over the run {tag}")
         ctx.check(f"information (not judged): the DUC feed {tag}", True, f"{getattr(feed, 'result', None)}")
@@ -424,10 +465,10 @@ def unkeyed_run(ctx, h: Host, seconds: float):
         bus_load_start(ctx)
         w.run(0.3)
         w.t_s0 = w.now()
-        s0 = stats_now(ctx)
+        s0 = bracketed_stats(ctx, w)  # bracketed in the DDC0 stream (fw-m4, 25 Dec)
         w.run(seconds)
         w.end = w.now()
-        s1 = stats_now(ctx)
+        s1 = bracketed_stats(ctx, w)
         bus_load_info(ctx, "over the unkeyed run")
     res = getattr(feed, "result", None) or {}
     sent = res.get("count") if isinstance(res, dict) and "count" in res else getattr(feed, "n", None)
@@ -446,7 +487,11 @@ def unkeyed_judged(ctx, w: Watch, s0, s1, tag: str, t_end: float, rate: int = 19
     t0 = getattr(w, "t_s0", w.start)
     ddc = [(t, q) for t, q in w.ddc0 if t >= t0]
     want = rate * 1000 / 238 * (t_end - t0)
-    for name, ok, d in marked_loss(ddc, w.status, s0, s1, want, loss_share(ctx)):
+    br = getattr(w, "brackets", None)
+    if br and len(br) >= 2:  # the brackets as indices into ddc, which starts at s0's bracket
+        i = len(w.ddc0) - len(ddc)
+        br = [(max(0, a - i), max(0, b - i)) for a, b in br]
+    for name, ok, d in marked_loss(ddc, w.status, s0, s1, want, loss_share(ctx), br):
         ctx.check(f"DDC0 at {rate} ksps judged by the marks of T-B6-09 (0149 (a1)): {name} {tag}", ok, d)
 
 
@@ -461,17 +506,23 @@ def pause_marks(ctx, w: Watch, r: int | None, t_s0: float, t_s1: float, t_key: f
     pre = [(t, q) for k, (t, q) in enumerate(w.ddc0) if r is None or k < r]
     post = [(t, q) for k, (t, q) in enumerate(w.ddc0) if r is not None and k >= r]
     sk = seq_skips(pre) + seq_skips(post)  # the whole session outside the pause (openg7250, 15 Dec): bit and share
-    win = [(t, n) for t, n in sk if t_s0 <= t <= t_s1]  # the counters see only those between the two GET_STATS
+    br = getattr(w, "brackets", None)
+    if br and len(br) >= 2:  # the counters see the skips between the two answers, in the DDC0 stream (fw-m4, 25 Dec)
+        win, edge = counted_skips(w.ddc0, br[0], br[-1], exclude=() if r is None else (r,))
+    else:
+        win, edge = [(t, n) for t, n in sk if t_s0 <= t <= t_s1], []
     t_end = w.ddc0[-1][0] if w.ddc0 else t_resume
     want = 192 * 1000 / 238 * (max(0.0, t_key - w.start) + max(0.0, t_end - t_resume))
-    for name, ok, d in judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, loss_share(ctx), win):
+    for name, ok, d in judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, loss_share(ctx), win, edge):
         ctx.check(f"before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: {name} "
                   f"{tag}", ok, d)
-    lost = sum(n for _, n in win)
+    near = win + edge  # the upper bound over every skip that may lie between the answers
+    lost = sum(n for _, n in near)
     dl = delta(s0, s1, "rx_lost")
     ctx.check(f"the pause's skip not counted: rx_lost risen by no more than the marked skips' packets plus one each "
-              f"{tag}", dl is not None and dl <= lost + len(win),
-              f"rx_lost +{dl}, {lost} packets in {len(win)} marked skips between the two GET_STATS"
+              f"{tag}", dl is not None and dl <= lost + len(near),
+              f"rx_lost +{dl}, {lost} packets in {len(near)} marked skips between the two GET_STATS answers"
+              + (f" ({len(edge)} at their edges)" if edge else "")
               + (f"; the pause skipped {w.ddc0[r][1] - w.ddc0[r - 1][1] - 1}" if r else ""))
     during = [b for t, b in w.status if t_key + SETTLE_S <= t <= t_resume - SETTLE_S]
     ctx.check(f"byte 30 bit 0 clear during the pause {tag}", bool(during) and not any(b & 1 for b in during),

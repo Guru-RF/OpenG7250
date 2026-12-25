@@ -1116,13 +1116,15 @@ def seq_skips(ddc: list[tuple[float, int]]) -> list[tuple[float, int]]:
 
 def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tuple[float, int]], s0, s1,
                 want: float | None = None, share: float | None = None,
-                counted: list[tuple[float, int]] | None = None) -> list[tuple[str, bool, str]]:
+                counted: list[tuple[float, int]] | None = None,
+                edge: list[tuple[float, int]] | None = None) -> list[tuple[str, bool, str]]:
     """The marks of 0149 (a1) (T-B6-09; T-B10-55 to -57 by spec 3a50cb83): every skip with byte 30 bit 0 in a status
     packet near it; with skips rx_lost risen by at least the packets skipped (spec 617728e1: every loss in rx_lost,
     rx_late only for a late service, a send-side loss rx_lost alone, so rx_late is information, not judged); with none
     neither counter risen; where `share` is given, the loss within it of the packets due (the emulator builds: 18 %; on the
     radio a bound after HIS 90 F4-Q1, until then the marks alone). `counted`: the skips GET_STATS s0 to s1 can see
-    (default all); the bit and the share are judged over every skip."""
+    (default all); `edge`: skips at a GET_STATS bracket's edge (t_0142.counted_skips), counted on either side, shown
+    and not judged; the bit and the share are judged over every skip."""
     from .t_0142 import delta
     lost = sum(n for _, n in skips)
     counted = skips if counted is None else counted
@@ -1132,11 +1134,12 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
     dl, dt = delta(s0, s1, "rx_lost"), delta(s0, s1, "rx_late")
     out = [("every sequence skip with byte 30 bit 0 in a status packet near it (B11.7)", not bare,
             f"{len(skips)} skips ({lost} packets), {len(bare)} without the bit, first at {bare[:3]} s")]
-    if counted:
+    if counted or edge:
         out.append(("the skips counted: rx_lost by at least the packets skipped (Table M-6; B11.7)",
                     dl is not None and dl >= c_lost,
-                    f"rx_lost +{dl}, {c_lost} packets skipped between the two GET_STATS; rx_late +{dt} (a late "
-                    "service's share, not judged: spec 617728e1)"))
+                    f"rx_lost +{dl}, {c_lost} packets skipped between the two GET_STATS answers"
+                    + (f" (and {sum(n for _, n in edge)} in {len(edge)} skips at their edges, either side)" if edge else "")
+                    + f"; rx_late +{dt} (a late service's share, not judged: spec 617728e1)"))
     else:
         out.append(("no counter rise without a skip (rx_lost and rx_late unchanged)", dl == 0 and dt == 0,
                     f"rx_lost +{dl}, rx_late +{dt}, no skip"))
@@ -1149,10 +1152,15 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
 
 
 def marked_loss(ddc: list[tuple[float, int]], status: list[tuple[float, int]], s0, s1, want: float,
-                share: float | None) -> list[tuple[str, bool, str]]:
+                share: float | None, brackets=None) -> list[tuple[str, bool, str]]:
     """T-B6-09 at 192 ksps (0149 (a1); B11.7; Table M-6): judged by the marks, not "without loss", over one stream of
-    DDC0 packets (judge_marks)."""
-    return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share)
+    DDC0 packets (judge_marks). `brackets`: the two GET_STATS answers' (i0, i1) in ddc (t_0142.bracketed_stats): the
+    counters judged over the skips between them (fw-m4, 25 Dec), not over all."""
+    if brackets is None or len(brackets) < 2:
+        return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share)
+    from .t_0142 import counted_skips
+    inside, edge = counted_skips(ddc, brackets[0], brackets[-1])
+    return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, inside, edge)
 
 
 def loss_share(ctx) -> float | None:
@@ -1222,9 +1230,19 @@ def t_b6_09(ctx: Ctx):
                     ddc_session(ctx, h, rate)
                 with (iq_feed(ctx, h, 0.05) if mode != "none" else nullcontext()):
                     alive(h, 0.2, PORT_DDC0)
+                    # GET_STATS bracketed in the DDC0 stream (fw-m4, 25 Dec): the packets queued before each request
+                    # and those queued while it was answered (Host.recv_ready), not when the bench reads them
+                    list(h.recv_ready())  # received before s0's request: not in the run
                     s0 = stats_of(ctx)  # every rate: at 48 and 96 for the information below (fw-m4), above by the marks
+                    a0 = list(h.recv_ready())
                     pk = alive(h, secs)
+                    q1 = list(h.recv_ready())
                     s1 = stats_of(ctx)
+                    a1 = list(h.recv_ready())
+                    n_ddc = lambda xs: sum(1 for x in xs if x[0] == PORT_DDC0)
+                    brackets = [(0, n_ddc(a0)), (n_ddc(a0) + n_ddc(pk) + n_ddc(q1),
+                                                 n_ddc(a0) + n_ddc(pk) + n_ddc(q1) + n_ddc(a1))]
+                    pk = a0 + list(pk) + q1 + a1
                 h.stop()
             got = [d for p_, d, _ in pk if p_ == PORT_DDC0]
             want = rate * 1000 / 238 * secs
@@ -1236,7 +1254,7 @@ def t_b6_09(ctx: Ctx):
             else:  # 0149 (a1): 192 (and 384) offered with every loss marked and counted
                 ddc = [(t, int.from_bytes(d[:4], "big")) for p_, d, t in pk if p_ == PORT_DDC0]
                 st = [(t, d[30]) for p_, d, t in pk if p_ == PORT_DDC and len(d) > 30]
-                for name, ok, detail in marked_loss(ddc, st, s0, s1, want, share):
+                for name, ok, detail in marked_loss(ddc, st, s0, s1, want, share, brackets):
                     ctx.check(f"{rate} ksps, {where}: {name}", ok, detail)
     paused = [r for r in rates if r > kmax]
     if paused:

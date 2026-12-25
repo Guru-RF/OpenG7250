@@ -432,6 +432,19 @@ class Host:
                     break
         return got
 
+    def recv_ready(self, cap: int = 20_000):
+        """The datagrams already queued, read without waiting (those kept first), host-stamped: the edge of a window
+        that another socket's answer closes (fw-m4, 25 Dec: GET_STATS bracketed by the DDC0 numbers received around
+        its answer, not by when the bench reads its datagrams)."""
+        got = list(self.__dict__.pop("_pending", None) or [])
+        while len(got) < cap and select.select([self.s], [], [], 0)[0]:
+            data, src = self.s.recvfrom(4096)
+            p = self.net.radio_port(src)
+            if Host.watch_takeover and p == PORT_REG:
+                self._watch(data)
+            got.append((p, data, time.monotonic()))
+        return got
+
     def drain(self, t: float = 0.05):
         self.recv(t)
 

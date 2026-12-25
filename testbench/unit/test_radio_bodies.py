@@ -167,7 +167,7 @@ class MarkedLoss0149(unittest.TestCase):
         import inspect
         src = inspect.getsource(R.t_b6_09)
         self.assertIn("if rate <= LOSS_FREE_MAX:", src)
-        self.assertIn("marked_loss(ddc, st, s0, s1, want, share)", src)
+        self.assertIn("marked_loss(ddc, st, s0, s1, want, share, brackets)", src)
 
 
 class ImageNote3586205e(unittest.TestCase):
@@ -216,6 +216,56 @@ class B6_09Stats(unittest.TestCase):
         self.assertIn("stats_delta(s0, s1)", src)
 
 
+class Bracketed(unittest.TestCase):
+    """fw-m4, 25 Dec: the image's rx_lost equals the skips between its own GET_STATS answers (T-B10-56 625 for 625);
+    the bench bracketed them by when it read its datagrams (633). The counters judged over the skips between the
+    answers in the DDC0 stream; those at a bracket's edge shown, not judged."""
+
+    def test_counted_skips_inside_and_edge(self):
+        from testbench.t_0142 import counted_skips
+        seqs = [1, 2, 4, 5, 6, 9, 10, 11, 15, 16, 18]  # skips after indices 1, 4, 7, 9 (into 2, 5, 8, 10)
+        ddc = [(0.01 * i, q) for i, q in enumerate(seqs)]
+        inside, edge = counted_skips(ddc, (1, 3), (8, 9))
+        self.assertEqual([n for _, n in inside], [2], "4 to 5 and 6 to 9: only 6 to 9 lies wholly between")
+        self.assertEqual([n for _, n in edge], [1, 3], "2 to 4 at s0's edge, 11 to 15 at s1's")
+        self.assertEqual(counted_skips(ddc, (1, 3), (8, 9), exclude=(5,))[0], [], "a planned pause left out")
+
+    def test_marked_loss_judges_the_skips_between_the_answers(self):
+        from testbench.t_radio_bodies import marked_loss
+        seqs = [1, 3, 4, 5, 8, 9, 10, 11, 13]
+        ddc = [(0.01 * i, q) for i, q in enumerate(seqs)]
+        st = [(0.01 * i, 1) for i in range(len(seqs))]
+        s0 = {"rx_lost": 0, "rx_late": 0}
+        r = {n.split(" (")[0]: (ok, d) for n, ok, d in
+             marked_loss(ddc, st, s0, {"rx_lost": 2, "rx_late": 0}, 9, None, [(0, 2), (7, 8)])}
+        ok, d = r["the skips counted: rx_lost by at least the packets skipped"]
+        self.assertTrue(ok, d)
+        self.assertIn("2 packets skipped between the two GET_STATS answers (and 2 in 2 skips at their edges", d)
+        r = {n.split(" (")[0]: ok for n, ok, d in marked_loss(ddc, st, s0, {"rx_lost": 2, "rx_late": 0}, 9, None)}
+        self.assertFalse(r["the skips counted: rx_lost by at least the packets skipped"], "unbracketed: all 4 counted")
+
+    def test_edge_only_is_no_rise_without_a_skip(self):
+        from testbench.t_radio_bodies import judge_marks
+        out = judge_marks([(0.1, 3)], 10, [(0.1, 1)], {"rx_lost": 0, "rx_late": 0}, {"rx_lost": 3, "rx_late": 0},
+                          counted=[], edge=[(0.1, 3)])
+        self.assertTrue(all(ok for _, ok, _ in out), out)
+
+    def test_bracketed_stats_drains_around_the_answer(self):
+        from unittest import mock
+        from testbench import core, t_0142 as Z
+        w = mock.MagicMock()
+        w.ddc0, w.brackets = [(0, 1)] * 5, []
+        order = []
+        w.drain.side_effect = lambda: (order.append("drain"), w.ddc0.extend([(0, 2)] * 3))
+
+        def stats(c_):
+            order.append("stats")
+            return {"rx_lost": 1}
+        with mock.patch.object(Z, "stats_now", stats):
+            s = Z.bracketed_stats(core.Ctx({"kind": "emulator", "radio": {"ip": "x"}}), w)
+        self.assertEqual((s, order, w.brackets), ({"rx_lost": 1}, ["drain", "stats", "drain"], [(8, 11)]))
+
+
 class B6_09Armed(unittest.TestCase):
     """Spec 7a312051: beside the owner's DUC stream an unkeyed sub-run armed (each rate set before the arm, a session
     per rate, none changed while armed), judged as the others; a part where the build does not accept the arm."""
@@ -235,7 +285,9 @@ class B6_09Armed(unittest.TestCase):
             return R.nullcontext()
         from testbench.p2 import PORT_DDC0
         alive = lambda h, secs, port=None: [(PORT_DDC0, n.to_bytes(4, "big"), 0.0) for n in range(1, 2000)]
-        with mock.patch.object(R, "Host", mock.MagicMock()), \
+        H = mock.MagicMock()
+        H.return_value.__enter__.return_value.recv_ready.return_value = []
+        with mock.patch.object(R, "Host", H), \
                 mock.patch.object(R, "offered_rates", lambda c_, h: [48, 96]), \
                 mock.patch("testbench.p2.need_record", lambda c_, h: {0xCF: 0}), \
                 mock.patch.object(R, "ddc_session", lambda c_, h, rate: calls.append(("plain", rate))), \
