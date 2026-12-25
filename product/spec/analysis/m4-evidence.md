@@ -306,15 +306,23 @@ For M4 this leaves, as of 2026-12-25:
 - **Radio:** every needs-radio T-B10 test, after the freeze rule, 0093 and M3 closed (section 1);
   the key sequence's pin facts (SEND's line among them, P-SYS-8; the radio-day list section 3).
 
-**The dedd9601 count, per row** (filled 2026-12-25 from emu's per-row report in bench terms, read
-and copied by the openg7250 session; not from a branch): fw/v2-m1 dedd9601 in four image builds,
-repro (the plain image), ek (the keying build), dd (the DDC0 build) and kd (both); emulator
-83699d52, tb/v1.1 d4883c61; run 2026-12-24 to 25, 14 run ids. A build part's result replaces the
+**The dedd9601 count, per row** (filled 2026-12-25 from emu's per-row report of 2026-12-25 in bench
+terms, read and copied by the openg7250 session; not from a branch; the copy is kept at
+`.work/dedd9601-count-matrix.md` at the repository root, local, not tracked): fw/v2-m1 dedd9601 in
+four image builds, repro (the plain image), ek (the keying build), dd (the DDC0 build) and kd
+(both); emulator 83699d52, tb/v1.1 d4883c61; run 2026-12-24 to 25; the 14 run ids: fw-dedd960-d488-soft, fw-dedd960-d488-quiet, fw-dedd960-d488-qtimed, fw-dedd960-ek-d488-b1q, fw-dedd960-ek-d488-b1, fw-dedd960-ek-d488-b1-t522, fw-dedd960-dd-d488-b2, fw-dedd960-dd-d488-b2-t522, fw-dedd960-dd-d488-b2-b609, fw-dedd960-dd-d488-b2-duc, fw-dedd960-kd-d488-b3, fw-dedd960-kd-d488-b3-b609, fw-dedd960-kd-d488-b3-duc, fw-dedd960-dd-d488-b7. A build part's result replaces the
 repro result for its id; the DUC FIFO reruns on the emulator's timed bus replace the untimed
 skips of T-B10-55 to -57; an id run on two builds takes the worse status; the measurement-build
 part (T-A1-104, -109, -111) is not counted. Totals: 323 rows, 237 pass, 18 fail, 40 skip, 24
 blocked, 4 error. A fail or error here is the row as dedd9601 and tb d4883c61 judged it; the
 "Since" column names what changed after it, and the rerun on 6185106c or later is the evidence.
+
+Outside this page's sets, the count's other non-pass rows with an owner named (openg7250,
+2026-12-25): T-A1-14 and T-B3-06 fail on the emulator's start race (the bench's first datagram
+came before the radio had opened its ports), not on the image; emu owns the fix, a ready check
+that waits for the ports to be open. T-B6-09 at 96 ksps beside the owner's DUC stream (the image
+stopped streaming) is the sample-ready (DRDY) hang, under emu's probe (H1, H2', H5) with fw-m4
+analysing; it reruns on 6185106c.
 
 B10, B9 and T-B6-09: 41 rows; pass 24: T-B10-03, T-B10-08, T-B10-16, T-B10-19, T-B10-33, T-B10-41, T-B10-42, T-B10-43, T-B10-45, T-B10-46, T-B10-49, T-B10-50, T-B10-52, T-B10-53, T-B10-54, T-B10-L01, T-B10-L07, T-B10-L09, T-B10-L11, T-B10-L13, T-B9-02, T-B9-05, T-B9-06, T-B9-07.
 
@@ -334,6 +342,6 @@ B10, B9 and T-B6-09: 41 rows; pass 24: T-B10-03, T-B10-08, T-B10-16, T-B10-19, T
 | T-B10-56 | fail (dd): DDC0 at 192 ksps beside the DUC stream, unkeyed: rx_lost rose by fewer than the packets skipped, rx_late did not rise | as T-B10-55 (fw-m4: rx_lost equals the skips between the image's own answers, 625 for 625); bench 76841957 |
 | T-B10-57 | fail (dd): DDC0 at 192 ksps beside the DUC stream with transmit locked: rx_lost rose by fewer than the packets skipped, rx_late did not rise | as T-B10-55; bench 76841957 |
 | T-B10-58 | fail (kd): a status packet showed a receive loss while the I&Q feed was moved ahead mid-transmission | bench de372664 (the top-up paced); not needed for r1.0 (0152 (i)) |
-| T-B6-09 | fail (dd, kd): 96 ksps beside the owner's DUC stream: no packets in the 2 s window (the image stopped streaming) | bench c872817a (GET_STATS), 76841957; image dbaae19c is tests only; that the image stopped streaming has no fix named |
+| T-B6-09 | fail (dd, kd): 96 ksps beside the owner's DUC stream: no packets in the 2 s window (the image stopped streaming) | bench c872817a (GET_STATS), 76841957; image dbaae19c is tests only; the stopped stream is the DRDY hang, under emu's probe (H1, H2', H5) with fw-m4 analysing, rerun on 6185106c |
 | T-B9-01 | fail (ek): keyed with the DUC I&Q feed: gaps up to 2.28 ms (limit 2 ms), 320 over the 1 ms period | image 6185106c |
 | T-B9-04 | skip (repro): a fault, limit, sensor or ATU change needs a fixture | — |

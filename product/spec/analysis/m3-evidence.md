@@ -361,15 +361,23 @@ For M3 (0092 (a)) this leaves, as of 2026-12-25:
   drill F3 item 5, P-SYS-2, P-SYS-9 and T-A3-60.
 - **Item 3:** the not-shown list (section 7) is drawn up after the rerun and the radio days.
 
-**The dedd9601 count, per row** (filled 2026-12-25 from emu's per-row report in bench terms, read
-and copied by the openg7250 session; not from a branch): fw/v2-m1 dedd9601 in four image builds,
-repro (the plain image), ek (the keying build), dd (the DDC0 build) and kd (both); emulator
-83699d52, tb/v1.1 d4883c61; run 2026-12-24 to 25, 14 run ids. A build part's result replaces the
+**The dedd9601 count, per row** (filled 2026-12-25 from emu's per-row report of 2026-12-25 in bench
+terms, read and copied by the openg7250 session; not from a branch; the copy is kept at
+`.work/dedd9601-count-matrix.md` at the repository root, local, not tracked): fw/v2-m1 dedd9601 in
+four image builds, repro (the plain image), ek (the keying build), dd (the DDC0 build) and kd
+(both); emulator 83699d52, tb/v1.1 d4883c61; run 2026-12-24 to 25; the 14 run ids: fw-dedd960-d488-soft, fw-dedd960-d488-quiet, fw-dedd960-d488-qtimed, fw-dedd960-ek-d488-b1q, fw-dedd960-ek-d488-b1, fw-dedd960-ek-d488-b1-t522, fw-dedd960-dd-d488-b2, fw-dedd960-dd-d488-b2-t522, fw-dedd960-dd-d488-b2-b609, fw-dedd960-dd-d488-b2-duc, fw-dedd960-kd-d488-b3, fw-dedd960-kd-d488-b3-b609, fw-dedd960-kd-d488-b3-duc, fw-dedd960-dd-d488-b7. A build part's result replaces the
 repro result for its id; the DUC FIFO reruns on the emulator's timed bus replace the untimed
 skips of T-B10-55 to -57; an id run on two builds takes the worse status; the measurement-build
 part (T-A1-104, -109, -111) is not counted. Totals: 323 rows, 237 pass, 18 fail, 40 skip, 24
 blocked, 4 error. A fail or error here is the row as dedd9601 and tb d4883c61 judged it; the
 "Since" column names what changed after it, and the rerun on 6185106c or later is the evidence.
+
+Outside this page's sets, the count's other non-pass rows with an owner named (openg7250,
+2026-12-25): T-A1-14 and T-B3-06 fail on the emulator's start race (the bench's first datagram
+came before the radio had opened its ports), not on the image; emu owns the fix, a ready check
+that waits for the ports to be open. T-B6-09 at 96 ksps beside the owner's DUC stream (the image
+stopped streaming) is the sample-ready (DRDY) hang, under emu's probe (H1, H2', H5) with fw-m4
+analysing; it reruns on 6185106c.
 
 A2 and A3: 42 rows; pass 29: T-A2-01, T-A2-05, T-A2-08, T-A2-09, T-A2-10, T-A2-11, T-A2-13, T-A2-15, T-A2-16, T-A2-17, T-A3-03, T-A3-06, T-A3-15, T-A3-38, T-A3-47, T-A3-58, T-A3-59, T-A3-61, T-A3-66, T-A3-69, T-A3-70, T-A3-71, T-A3-72, T-A3-73, T-A3-74, T-A3-75, T-A3-77, T-A3-78, T-A3-80.
 
