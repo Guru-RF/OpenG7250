@@ -453,12 +453,12 @@ def t_a3_e02(ctx: Ctx):
             p.o.idle(0.15)
             ev = p.events()
             key = p.at("key", 1, t1)
-            moves = [t for t in relay_moves(ev, t1) if key is None or t <= key]
-            ctx.check("a PTT edge with DUC0 on another tx_band entry: the relays set before SEND", bool(moves) and
+            moves = relay_moves(ev, t1)
+            ctx.check("a PTT edge with DUC0 on another tx_band entry: the relays set at the key", bool(moves) and
                       key is not None, f"relay moves {moves[:4]}, key {key}")
-            if moves and key is not None:
-                ctx.check("and SEND no earlier than t_settle after the last relay move", key - moves[-1] >= t_settle_us(ctx)
-                          - TOL_US, f"{(key - moves[-1]) / 1000:.1f} ms, t_settle {t_settle_us(ctx) / 1000:.0f} ms")
+            # spec 77b16ffd (gate 297): SEND is PC7, PF6, PH11 until P-SYS-8; the order at the key waits for it
+            ctx.part("a PTT edge on another tx_band entry: the relays switch and settle before SEND (t_settle): the "
+                     "order at the key waits for P-SYS-8 to name SEND's line (spec 77b16ffd)")
             p.o.set(ptt=False)
             p.o.idle(0.2)
             t2 = mark(ctx)
@@ -969,6 +969,18 @@ def t_a3_e06(ctx: Ctx):
         ctx.part(CONTROL)
 
 
+SEND_NOTE = "SEND on the emulator is PC7, PF6, PH11 until P-SYS-8 (spec 77b16ffd), read from hw.trace"
+
+
+def send_release(ctx, after_us: int) -> int | None | bool:
+    """The emulator's SEND release from after_us on (spec 77b16ffd): the first time all three of PC7, PF6, PH11 are
+    back at RX (hw.trace, trace.send_line_changes); None if none; False without hw.trace."""
+    if not ctx.trace_file:
+        return False
+    from .trace import load, send_line_changes
+    return next((t for t, v in send_line_changes(load(ctx.trace_file)) if v == 0 and t >= after_us), None)
+
+
 def first_index(events: list[dict], kind: str, value=None, after: int = 0) -> int | None:
     """The position in rf.log's order (the emulator's fixed order within one command: rf 0, relay_word, key,
     tr_lines, tr, rf 1) of the first event of kind (and value) from after on."""
@@ -1001,11 +1013,19 @@ def t_a3_e07(ctx: Ctx):
             p.o.set(duc0_hz=F7)
             p.o.idle(0.15)
             ev = p.events()
-            k0, r0 = first_index(ev, "key", 0, t0), first_index(ev, "relay_word", None, t0)
-            ctx.check("a keyed retune to another tx_band entry: the key released before the first relay word",
-                      k0 is not None and (r0 is None or k0 < r0),
-                      f"key 0 at {None if k0 is None else ev[k0]['t_us']}, relay_word at "
-                      f"{None if r0 is None else ev[r0]['t_us']} (positions {k0}, {r0})")
+            rel = send_release(ctx, t0)
+            # every relay of A3.9a: the low-pass word and chain A's T/R bit 7 (rf.log key 0), in a later write than
+            # SEND's release (spec 77b16ffd; gate 297: the same t_us is not after it)
+            moves = sorted(e["t_us"] for e in ev if e.get("t_us", 0) >= t0 and (
+                e.get("kind") == "relay_word" or (e.get("kind") == "key" and e.get("value") == 0)))
+            if rel is False:
+                ctx.part(f"a keyed retune to another tx_band entry: SEND released before any relay moves: {SEND_NOTE}; "
+                         "no hw.trace for this test")
+            else:
+                ctx.check("a keyed retune to another tx_band entry: SEND released (PC7, PF6, PH11 back at RX) before "
+                          "any relay moves (the low-pass word, chain A's T/R bit 7), in a later write",
+                          rel is not None and (not moves or moves[0] > rel),
+                          f"SEND released at {rel}, the first relay move at {moves[0] if moves else None} us")
             ts = read(h, TX_STATE)
             ctx.eq("and TX_STATE unkeyed with reason 6 ([23:16])", None if ts is None else (ts & 1, ts >> 16 & 0xFF),
                    (0, 6))
@@ -1030,24 +1050,22 @@ BANDS_HZ = (3.6e6, 7.1e6, 10.12e6, 14.2e6, 18.1e6, 21.2e6, 24.94e6, 28.5e6)  # o
 RETUNES = 1000  # the row's count; params retunes for a shorter run (noted)
 
 
-SEND_KINDS = ("send", "tr", "key")  # T-A3-76's SEND in rf.log, the first offered: the model's send, the T/R lines, the key
+SEND_KINDS = ("send", "key")  # band_change_order's SEND in rf.log: the model's send (the emulator: band_change_order_lines)
 
 
 def band_change_order(events: list[dict], t_rf_off: int, t_settle: int, tol: int) -> tuple[list[str], int]:
     """Over rf.log in its order, the order of A3.9a after spec 617728e1 (A3.1b): RF off, t_rf_off, SEND released, the
-    relays, t_settle, SEND. SEND is the send kind where rf.log has it (the model), else the T/R lines' tr (the
-    emulator: 1 all four at TX, 0 all at RX; openg7250 25 Dec, emu's reading of dedd9601: the key's latch writes the
-    relay word with the T/R lines still at TX, back to RX 0.5 to 3 ms later), else key. Judged:
-    each SEND release no earlier than t_rf_off after the RF off (rf 0) since the last SEND, where one is seen; no relay
-    move while SEND is asserted; each SEND no earlier than t_settle after the last relay move since the release. A
-    relay move sharing its t_us with the release is one latch with it (the emulator logs a latch's events in the order
-    rf 0, relay_word, key), not a move while SEND is asserted. A relay entry repeating the value before it is no move.
-    (the problems, the number of band changes seen)."""
+    relays, t_settle, SEND, where rf.log has SEND (the model's send; else key, a scope capture). Judged: each SEND
+    release no earlier than t_rf_off after the RF off (rf 0) since the last SEND, where one is seen; no relay move while
+    SEND is asserted, nor in the same write as its release (gate 297 N1: the same t_us is not after it); each SEND no
+    earlier than t_settle after the last relay move since the release. A relay entry repeating the value before it is
+    no move. The emulator: band_change_order_lines (SEND the three lines, spec 77b16ffd). (the problems, the number of
+    band changes seen)."""
     from .t_m3_rfpath import RELAY_MOVES
     kinds = {e.get("kind") for e in events}
     send = next(k for k in SEND_KINDS if k in kinds or k == "key")
     bad, asserted, rf_off, released, last_move, counted, changes, prev = [], False, None, None, None, False, 0, {}
-    for i, e in enumerate(events):
+    for e in events:
         k, t, v = e.get("kind"), e.get("t_us", 0), e.get("value")
         if k == "rf" and v == 0:
             rf_off = t
@@ -1064,15 +1082,60 @@ def band_change_order(events: list[dict], t_rf_off: int, t_settle: int, tol: int
             if k in prev and prev[k] == v:
                 continue
             prev[k] = v
-            latch = asserted and any(x.get("kind") == send and x.get("value") == 0 and x.get("t_us") == t
-                                     for x in events[i + 1:i + 8])
-            if asserted and not latch:
+            if asserted:
                 bad.append(f"{t}: a relay move while SEND is asserted")
+                continue
+            if released is not None and t == released:  # gate 297 N1: the same write as the release is not after it
+                bad.append(f"{t}: a relay move in the same write as SEND's release, not after it")
                 continue
             if not counted:
                 changes += 1
                 counted = True
             last_move = t
+    return bad, changes
+
+
+def band_change_order_lines(events: list[dict], lines: list[tuple[int, int]], t_rf_off: int,
+                            tol: int) -> tuple[list[str], int]:
+    """T-A3-76 on the emulator after spec 77b16ffd (gate 297): SEND is the three lines PC7, PF6, PH11 (hw.trace,
+    trace.send_line_changes: 1 all at TX, 0 all back at RX) until P-SYS-8 names its line. At each unkey: SEND released
+    (0) no earlier than t_rf_off after the RF off (rf 0) since the last key; every relay of A3.9a, the low-pass word
+    (relay_word) and chain A's T/R bit 7 (rf.log key 0), in a later write than that release: one before it, or at its
+    t_us (the same write), fails. While keyed (after the key's own latch, rf.log key 1, and before the release) no
+    relay_word moves. The order at the key (the relays, t_settle, SEND) waits for P-SYS-8: not judged here. A relay
+    entry repeating the value before it is no move. (the problems, the number of band changes seen)."""
+    from .t_m3_rfpath import RELAY_MOVES
+    ev = sorted([dict(e) for e in events] + [dict(t_us=t, kind="send3", value=v) for t, v in lines],
+                key=lambda e: (e.get("t_us", 0), e.get("kind") != "send3"))  # at one t_us the lines first: same write
+    bad, rf_off, k1, released, counted, changes, prev = [], None, None, None, False, 0, {}
+    for e in ev:
+        k, t, v = e.get("kind"), e.get("t_us", 0), e.get("value")
+        if k == "rf" and v == 0:
+            rf_off = t
+        elif k == "key" and v == 1:
+            k1, released, rf_off, counted = t, None, None, False
+        elif k == "send3" and v == 0 and k1 is not None and released is None:
+            if rf_off is not None and t - rf_off < t_rf_off - tol:
+                bad.append(f"{t}: SEND (PC7, PF6, PH11) back at RX {(t - rf_off) / 1000:.1f} ms after RF off (t_rf_off)")
+            released = t
+        elif k == "key" and v == 0 and k1 is not None:
+            if released is None:
+                bad.append(f"{t}: chain A's T/R bit 7 released (key 0) before SEND (PC7, PF6, PH11) is back at RX")
+            elif t == released:
+                bad.append(f"{t}: chain A's T/R bit 7 released in the same write as SEND, not after it")
+        elif k in RELAY_MOVES:
+            if k in prev and prev[k] == v:
+                continue
+            prev[k] = v
+            if k1 is not None and t > k1 and released is None:
+                bad.append(f"{t}: a relay move while SEND is asserted")
+                continue
+            if released is not None and t == released:
+                bad.append(f"{t}: a relay move in the same write as SEND's release, not after it")
+                continue
+            if released is not None and not counted:
+                changes += 1
+                counted = True
     return bad, changes
 
 
@@ -1087,7 +1150,9 @@ def t_a3_e08(ctx: Ctx):
     n = int(ctx.params.get("retunes", RETUNES))
     if n < RETUNES:
         ctx.notes.append(f"{n} retunes (params retunes), not the row's {RETUNES}")
+    from .t_m3_rfpath import rf_offers
     rnd = random.Random(76)
+    lines = False
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)
         try:
@@ -1102,14 +1167,34 @@ def t_a3_e08(ctx: Ctx):
                 p.o.idle(0.1)
             p.o.set(ptt=False)
             p.o.idle(0.1)
-            bad, changes = band_change_order(p.events(), t_rf_off_us(ctx), t_settle_us(ctx), TOL_US)
+            ev = p.events()
+            if rf_offers(ctx, "send"):  # the model: its own send, the order at the key judged too
+                bad, changes = band_change_order(ev, t_rf_off_us(ctx), t_settle_us(ctx), TOL_US)
+            elif ctx.trace_file:  # the emulator: SEND the three lines (spec 77b16ffd)
+                from .trace import load, send_line_changes
+                bad, changes = band_change_order_lines(ev, send_line_changes(load(ctx.trace_file)), t_rf_off_us(ctx),
+                                                       TOL_US)
+                lines = True
+            else:
+                bad, changes = None, None
         finally:
             p.o.set(ptt=False)
             p.o.idle(0.1)
             p.stop()
             h.stop()
+    if bad is None:
+        ctx.part("RF off, t_rf_off, SEND released, the relays: SEND on the emulator is PC7, PF6, PH11 (spec 77b16ffd), "
+                 "read from hw.trace; no hw.trace for this test")
+        return
     ctx.check(f"{n} random band changes: band relay moves seen after the key release", changes >= n * 0.9,
               f"{changes} band changes in rf.log")
+    if lines:
+        ctx.check("RF off, t_rf_off, SEND released (PC7, PF6, PH11 back at RX), then the relays in a later write (the "
+                  "low-pass word, chain A's T/R bit 7); no relay move while SEND is asserted", not bad,
+                  f"{len(bad)} problems: {bad[:5]}")
+        ctx.part("the order at the key (the relays, t_settle, then SEND): waits for P-SYS-8 to name SEND's line "
+                 "(spec 77b16ffd)")
+        return
     ctx.check("RF off, t_rf_off, SEND released, the relays, t_settle, SEND; no relay move while SEND is asserted", not bad,
               f"{len(bad)} problems: {bad[:5]}")
 
@@ -1157,10 +1242,14 @@ def class_change_keyed(ctx: Ctx):
             t0 = now_us(ctx)
             ans = p.o.write([(TX_MODE_CLASS, 2)], 0.1)
             t1 = now_us(ctx)
-            k0 = first_index(p.events(), "key", 0, t0)
-            t_k = None if k0 is None else p.events()[k0]["t_us"]
-            ctx.check("keyed, TX_MODE_CLASS 2 written: the key released by the time the answer reads it back",
-                      t_k is not None and t_k <= t1, f"key 0 at {t_k}, the write from {t0} to {t1}")
+            rel = send_release(ctx, t0)
+            if rel is False:
+                ctx.part(f"keyed, TX_MODE_CLASS 2 written: SEND released by the time the answer reads it back: "
+                         f"{SEND_NOTE}; no hw.trace for this test")
+            else:
+                ctx.check("keyed, TX_MODE_CLASS 2 written: SEND released (PC7, PF6, PH11 back at RX) by the time the "
+                          "answer reads it back", rel is not None and rel <= t1,
+                          f"SEND released at {rel}, the write from {t0} to {t1}")
             ctx.eq("the answer reads the class back changed (2)", value(ans, TX_MODE_CLASS), 2)
             ts = read(h, TX_STATE)
             ctx.eq("TX_STATE unkeyed with reason 10 ([23:16])", None if ts is None else (ts & 1, ts >> 16 & 0xFF),

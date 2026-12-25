@@ -378,7 +378,7 @@ class T_A3_72_Caps(unittest.TestCase):
 
 
 class T_A3_75_Retune(unittest.TestCase):
-    def go(self, retune_events, alex_events=()):
+    def go(self, retune_events, alex_events=(), rel=250):
         from testbench import t_m3_rfpath as R
         ctx = emu_ctx(["rf.log"])
         marks = iter([100, 1000])
@@ -395,22 +395,34 @@ class T_A3_75_Retune(unittest.TestCase):
                 pass
         with mock.patch.object(t_emu_a3, "Host", lambda net: host_mock()), mock.patch.object(t_emu_a3, "tx_path", lambda c, h: True), \
                 mock.patch.object(R, "Path", lambda *a, **k: P()), mock.patch.object(R, "mark", lambda c: next(marks)), \
-                mock.patch.object(R, "alex", lambda p: None), mock.patch.object(t_emu_a3, "read", lambda h, r: next(reads)):
+                mock.patch.object(R, "alex", lambda p: None), mock.patch.object(t_emu_a3, "read", lambda h, r: next(reads)), \
+                mock.patch.object(t_emu_a3, "send_release", lambda c, t: rel):
             t_emu_a3.t_a3_e07(ctx)
         return ctx
 
-    def test_key_released_before_the_relay_word(self):
-        ctx = self.go([dict(t_us=200, kind="rf", value=0), dict(t_us=200, kind="key", value=0),
-                       dict(t_us=230, kind="relay_word", value=5)])
+    NAME = "before any relay moves"
+
+    def test_send_released_then_the_relays(self):
+        """Spec 77b16ffd: SEND (PC7, PF6, PH11 back at RX, hw.trace) released at 250, then the key bit and the word."""
+        ctx = self.go([dict(t_us=200, kind="rf", value=0), dict(t_us=260, kind="key", value=0),
+                       dict(t_us=260, kind="relay_word", value=5)])
         self.assertEqual([c["ok"] for c in ctx.checks], [True] * 5, ctx.checks)
 
-    def test_relay_word_before_the_key_release_fails(self):
+    def test_dedd9601_shape_fails(self):
+        """The latch clears the key bit and writes the word at 200; the three lines back at 250."""
         ctx = self.go([dict(t_us=200, kind="rf", value=0), dict(t_us=200, kind="relay_word", value=5),
                        dict(t_us=200, kind="key", value=0)])
-        self.assertFalse(next(c for c in ctx.checks if "before the first relay word" in c["name"])["ok"])
+        self.assertFalse(next(c for c in ctx.checks if self.NAME in c["name"])["ok"])
+
+    def test_the_same_write_fails_and_no_trace_is_a_part(self):
+        ctx = self.go([dict(t_us=250, kind="key", value=0), dict(t_us=250, kind="relay_word", value=5)])
+        self.assertFalse(next(c for c in ctx.checks if self.NAME in c["name"])["ok"])
+        ctx = self.go([dict(t_us=260, kind="relay_word", value=5)], rel=False)
+        self.assertFalse([c for c in ctx.checks if self.NAME in c["name"]])
+        self.assertTrue(any("PC7, PF6, PH11" in p for p in ctx.parts), ctx.parts)
 
     def test_a_relay_word_from_the_alex_change_fails(self):
-        ctx = self.go([dict(t_us=200, kind="key", value=0), dict(t_us=230, kind="relay_word", value=5)],
+        ctx = self.go([dict(t_us=260, kind="key", value=0), dict(t_us=270, kind="relay_word", value=5)],
                       [dict(t_us=1200, kind="relay_word", value=9)])
         self.assertFalse(next(c for c in ctx.checks if "Alex" in c["name"])["ok"])
 
@@ -434,15 +446,20 @@ class T_A3_77_Keyed(unittest.TestCase):
         with mock.patch.object(t_emu_a3, "Host", lambda net: host_mock()), mock.patch.object(R, "Path", lambda *a, **k: P()), \
                 mock.patch.object(ctx, "fixture", lambda op, **a: {"t_us": next(clock)}), \
                 mock.patch.object(t_emu_a3, "read", lambda h, r: next(reads)), \
-                mock.patch.object(t_emu_a3, "value", lambda ans, reg: dict(ans).get(reg)):
+                mock.patch.object(t_emu_a3, "value", lambda ans, reg: dict(ans).get(reg)), \
+                mock.patch.object(t_emu_a3, "send_release", lambda c, t: key0_at):
             t_emu_a3.class_change_keyed(ctx)
         return ctx
 
     def test_released_before_the_answer(self):
-        self.assertEqual([c["ok"] for c in self.go(700).checks], [True] * 4)
+        """Spec 77b16ffd: SEND's release is PC7, PF6, PH11 back at RX (send_release, hw.trace)."""
+        c = self.go(700)
+        self.assertEqual([k["ok"] for k in c.checks], [True] * 4)
+        self.assertIn("SEND released (PC7, PF6, PH11 back at RX)", c.checks[1]["name"])
 
     def test_released_after_the_answer_fails(self):
         self.assertFalse(self.go(950).checks[1]["ok"])
+        self.assertFalse(self.go(None).checks[1]["ok"], "never released")
 
 
 class T_A3_76_Order(unittest.TestCase):
@@ -476,19 +493,19 @@ class T_A3_76_Order(unittest.TestCase):
 
     def test_rf_off_then_t_rf_off_then_the_release(self):
         K, R, F = T_A3_76_Order.K, T_A3_76_Order.R, T_A3_76_Order.F
-        ev = [K(0, 1), F(10_000, 1), F(100_000, 0), K(131_000, 0), R(131_000), K(152_000, 1)]
+        ev = [K(0, 1), F(10_000, 1), F(100_000, 0), K(131_000, 0), R(131_500), K(152_000, 1)]
         self.assertEqual(self.judge(ev), ([], 1))
         bad, _ = self.judge([K(0, 1), F(10_000, 1), F(100_000, 0), K(110_000, 0), R(111_000), K(140_000, 1)])
         self.assertEqual(len(bad), 1, bad)
         self.assertIn("SEND released 10.0 ms after RF off (t_rf_off)", bad[0])
 
-    def test_one_latch_the_relay_logged_before_the_release(self):
-        """emu: a latch's events in the order rf 0, relay_word, key at one t_us: not a move while SEND is asserted."""
-        K, R, F = T_A3_76_Order.K, T_A3_76_Order.R, T_A3_76_Order.F
-        ev = [K(0, 1), F(100_000, 0), dict(t_us=131_000, kind="relay_word", value=5), K(131_000, 0), K(152_000, 1)]
-        self.assertEqual(self.judge(ev), ([], 1))
-        ev = [K(0, 1), dict(t_us=120_000, kind="relay_word", value=5), K(131_000, 0)]
-        self.assertTrue(any("while SEND is asserted" in b for b in self.judge(ev)[0]), "a move a latch before")
+    def test_the_same_write_as_the_release_fails(self):
+        """Gate 297 N1: a relay at the release's t_us is not after it, whatever its place in rf.log's order."""
+        K, F = T_A3_76_Order.K, T_A3_76_Order.F
+        before = [K(0, 1), F(100_000, 0), dict(t_us=131_000, kind="relay_word", value=5), K(131_000, 0)]
+        after = [K(0, 1), F(100_000, 0), K(131_000, 0), dict(t_us=131_000, kind="relay_word", value=5)]
+        self.assertTrue(any("while SEND is asserted" in b for b in self.judge(before)[0]))
+        self.assertTrue(any("in the same write as SEND's release" in b for b in self.judge(after)[0]))
 
     def test_the_send_kind_where_given(self):
         """The model: SEND is rf.log's send; key (the host's) is then not SEND."""
@@ -498,24 +515,52 @@ class T_A3_76_Order(unittest.TestCase):
         bad, _ = self.judge([S(0, 1), K(90_000, 0), R(100_000), S(131_000, 0)])
         self.assertTrue(any("while SEND is asserted" in b for b in bad), bad)
 
-    def test_the_t_r_lines_are_send_on_the_emulator(self):
-        """openg7250, 25 Dec (emu on dedd9601): the key's latch writes the relay word with the T/R lines still at TX,
-        back at RX about 1 ms later: with tr in rf.log, that is a move while SEND is asserted."""
-        K, R = T_A3_76_Order.K, T_A3_76_Order.R
-        T = lambda t, v: dict(t_us=t, kind="tr", value=v)
-        ev = [K(0, 1), T(1_000, 1), K(100_000, 0), dict(t_us=100_000, kind="relay_word", value=5), T(101_060, 0),
-              K(150_000, 1), T(150_000, 1)]
-        bad, _ = self.judge(ev)
-        self.assertTrue(any("100000: a relay move while SEND is asserted" in b for b in bad), bad)
-        ok = [K(0, 1), T(1_000, 1), dict(t_us=90_000, kind="rf", value=0), K(100_000, 0), T(121_000, 0),
-              dict(t_us=121_000, kind="relay_word", value=5), K(150_000, 1), T(150_000, 1)]
-        self.assertEqual(self.judge(ok), ([], 1), "RF off, t_rf_off, the T/R lines to RX, the relays, t_settle, SEND")
-
     def test_an_unchanged_relay_value_is_no_move(self):
         K = T_A3_76_Order.K
         w = lambda t, v: dict(t_us=t, kind="relay_word", value=v)
         bad, n = self.judge([w(0, 5), K(10_000, 1), w(50_000, 5), K(100_000, 0), w(110_000, 6), K(140_000, 1)])
         self.assertEqual((bad, n), ([], 2), "the move at 0 and the one at 110 ms; 50 ms repeats 5")
+
+
+class T_A3_76_Lines(unittest.TestCase):
+    """Spec 77b16ffd (gate 297): on the emulator SEND is PC7, PF6, PH11 (hw.trace) until P-SYS-8; at the unkey every
+    relay, the low-pass word and chain A's T/R bit 7 (rf.log key 0) included, in a later write than all three back at
+    RX; the order at the key not judged. t_rf_off 30 ms, 2 ms tolerance."""
+    K = lambda t, v: dict(t_us=t, kind="key", value=v)
+    W = lambda t, v: dict(t_us=t, kind="relay_word", value=v)
+    F = lambda t, v: dict(t_us=t, kind="rf", value=v)
+
+    def judge(self, ev, lines):
+        return t_emu_a3.band_change_order_lines(ev, lines, 30_000, 2_000)
+
+    def test_dedd9601_shape_fails(self):
+        """emu (dedd9601): the latch clears key 0 and writes the relay word; the three lines back 1.06 ms later."""
+        K, W, F = T_A3_76_Lines.K, T_A3_76_Lines.W, T_A3_76_Lines.F
+        ev = [K(0, 1), F(10_000, 1), F(100_000, 0), W(131_000, 5), K(131_000, 0)]
+        bad, _ = self.judge(ev, [(0, 1), (132_060, 0)])
+        self.assertTrue(any("relay move while SEND is asserted" in b for b in bad), bad)
+        self.assertTrue(any("key 0) before SEND (PC7, PF6, PH11) is back at RX" in b for b in bad), bad)
+
+    def test_the_lines_back_then_the_relays_passes(self):
+        K, W, F = T_A3_76_Lines.K, T_A3_76_Lines.W, T_A3_76_Lines.F
+        ev = [K(0, 1), W(0, 3), F(10_000, 1), F(100_000, 0), K(132_000, 0), W(132_000, 5), K(200_000, 1), W(200_000, 6)]
+        self.assertEqual(self.judge(ev, [(0, 1), (131_000, 0), (199_980, 1)]), ([], 1),
+                         "the key's own latch (key 1 with the word) is the order at the key: not judged")
+
+    def test_t_rf_off_to_the_lines_and_the_same_write(self):
+        K, W, F = T_A3_76_Lines.K, T_A3_76_Lines.W, T_A3_76_Lines.F
+        bad, _ = self.judge([K(0, 1), F(100_000, 0), K(140_000, 0), W(140_000, 5)], [(0, 1), (110_000, 0)])
+        self.assertTrue(any("10.0 ms after RF off (t_rf_off)" in b for b in bad), bad)
+        bad, _ = self.judge([K(0, 1), F(100_000, 0), K(131_000, 0), W(131_000, 5)], [(0, 1), (131_000, 0)])
+        self.assertEqual(len(bad), 2, bad)
+        self.assertTrue(all("same write" in b for b in bad), bad)
+
+    def test_send_line_changes_three_lines_not_pf4(self):
+        from testbench.trace import send_line_changes
+        g = lambda t, pin, lv: dict(t_us=t, kind="gpio", pin=pin, level=lv)
+        ev = [g(10, "PF4", 0), g(20, "PF6", 1), g(21, "PC7", 1), g(22, "PH11", 1), g(100, "PF6", 0), g(101, "PC7", 0),
+              g(102, "PH11", 0), g(150, "PF4", 1)]
+        self.assertEqual(send_line_changes(ev), [(22, 1), (102, 0)], "PF4 is no SEND candidate (HIS 85)")
 
 
 class T_A3_70_Relays(unittest.TestCase):

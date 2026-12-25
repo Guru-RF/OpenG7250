@@ -325,6 +325,28 @@ BIAS_CHANNELS = (2, 7, 8)
 TR_RX = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # the T/R lines at their RX levels (HIS 85)
 
 
+SEND_LINES = ("PC7", "PF6", "PH11")  # spec 77b16ffd: until P-SYS-8 each counts as SEND at the unkey (HIS 85; not PF4)
+
+
+def send_line_changes(events: list[dict], since_t_us: int = 0) -> list[tuple[int, int]]:
+    """SEND on the emulator until P-SYS-8 names its line (spec 77b16ffd; gate 297): (t_us, state) at each change of
+    the three lines' joint state from hw.trace gpio events, 1 when all three are at TX (SEND certainly asserted), 0 when
+    all three are back at RX (SEND released); a mixed state is no change. The lines start at their RX levels."""
+    lvl = {p: TR_RX[p] for p in SEND_LINES}
+    out, state = [], 0
+    for e in sorted(events, key=_t):
+        if e.get("kind") != "gpio" or e.get("pin") not in lvl or _lvl(e) not in (0, 1):
+            continue
+        lvl[e["pin"]] = _lvl(e)
+        at_tx = [lvl[p] != TR_RX[p] for p in SEND_LINES]
+        new = 1 if all(at_tx) else 0 if not any(at_tx) else state
+        if new != state:
+            state = new
+            if _t(e) >= since_t_us:
+                out.append((_t(e), state))
+    return out
+
+
 def key_order_0088(events: list[dict], since_t_us: int = 0) -> tuple[bool, str]:
     """From since_t_us: the first bias write other than 0, the first chain A enable (PA10 low) and the first T/R line
     leaving its RX level; ok when both the bias and the enable come no later than that T/R move."""
