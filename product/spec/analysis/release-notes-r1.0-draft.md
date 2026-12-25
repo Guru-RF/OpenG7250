@@ -172,7 +172,8 @@ decided, before the first key (0093).
   values of the freeze rule, P-TX-1 and P-SYS-9, and keying waits for the key sequence (section 1). After P-RX-2, reception depends on P-RF-1 and P-RF-5: a weak or silent DDC0 is
   possible and is not an error.
 - While keyed beside a DUC I&Q stream, DDC0 pauses at every rate until record `ddc0_keyed_max`
-  is set: 0 in every build until an emulator run shows DDC0 at 48 ksps beside a keyed DUC stream
+  is set: 0 in every build but the emulator keying and DDC0 build (which carries 48 as its value
+  under test, Annex P) until a run on that build shows DDC0 at 48 ksps beside a keyed DUC stream
   without loss, and the DUC without underflow, then 48 (B4.8, B10.7; 0142, 0145). 0145's slot is
   built (section 4.4), but the firmware's own model shows DDC0 at 48 ksps keyed beside a DUC
   stream at 192 ksps not yet keeping up at its target costs (T-B10-58's second half), so the run

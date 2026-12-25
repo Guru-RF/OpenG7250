@@ -5362,7 +5362,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B4-09 | `ddc_rates`, `num_ddc`, `streams`, `duc_format`, `wb_format`, `wb_frame`, `link` and `tx` match the behaviour tested in B5, B6 and B10. |
 | T-B4-10 | Unused bits and unused range, band and calibration entries are zero (B4). |
 | T-B4-11 | `CAP_REQUEST` with a value other than 1 is rejected with `BAD_VALUE` and sends no record (B4). |
-| T-B4-12 | `cap_version` is 1.2, `cap_length` is 208, `mgmt` is 0x1C530001, `regmap_version` is 1.0, the version 1.1 fields match the behaviour tested in B9, and `ddc0_keyed_max` is 0 or the rate the build has shown (0142). |
+| T-B4-12 | `cap_version` is 1.2, `cap_length` is 208, `mgmt` is 0x1C530001, `regmap_version` is 1.0, the version 1.1 fields match the behaviour tested in B9, and `ddc0_keyed_max` is 0, or 48 on the emulator keying and DDC0 build (its value under test, Annex P), or 48 on another build once the run of B4.8 has passed (0142; 0152 (i)). |
 | T-B4-13 | A `CAP_REQUEST` from the future session socket before the first General packet is answered to that socket and does not make it the owner (B4.5). |
 | T-B4-14 | `CAP_REQUEST`s from a non-owner source at 10 per second are answered at most once per second; from 20 sources, at most 10 answers per second in total (B11.14). |
 | T-B4-15 | General packets from a source without a session get no record; under a takeover ping-pong between two hosts the unasked record reaches each destination at most once per second (B4). |

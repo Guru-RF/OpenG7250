@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- `ddc0_keyed_max` read the same everywhere after 0152 (i) (openg7250's consistency pass): T-B4-12
+  accepts 48 on the emulator keying and DDC0 build (its value under test, Annex P) or on another
+  build once B4.8's run has passed, not "the rate the build has shown"; the release notes' 4.1
+  paragraph no longer says 0 "in every build", the combined build excepted (2026-12-25).
 - T-B6-09's marks (tb, through openg7250): `rx_lost` rises by exactly the packets skipped with
   byte 30 bit [0] (Table M-6), judged over a window bracketed by two of the radio's own
   `GET_STATS` answers, a skip within one DDC0 packet period of an answer counting in either
