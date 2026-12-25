@@ -1,6 +1,6 @@
 # Licence
 
-Copyright © 2026 ON8ST.
+Copyright © 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 The documents in this directory (`product/spec/`), including the design note, the
 network-interface spec, the decision records, the analyses, `sources.md` and

@@ -5,7 +5,7 @@
   later decisions that concern level 2 (`product-handover.md`). This file is part C of the
   network interface specification; `spec/network-interface.md` points to it ("Part C — Level
   2: TCI"). Level 2 is not offered before gate G6 (0011).
-- © 2026 ON8ST, MIT (see `LICENSE.md`; 0151); quoted TCI material © Expert Group LLC under its
+- © 2026 Joeri Van Dooren (Guru-RF) and ON8ST, MIT (see `LICENSE.md`; 0151); quoted TCI material © Expert Group LLC under its
   MIT notice.
 - Builds on: 0011 (two levels, single owner, shared safety core, level 2 only after G6), 0012
   (full functionality), 0013 (AetherSDR), 0014 (one G7250 TCI profile), 0004 (rates), 0006

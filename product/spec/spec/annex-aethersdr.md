@@ -3,7 +3,7 @@
 - Version: 1.0, 2026-11-21, accepted by ON8ST
 - Status: version 1.0 (tag `spec-v1.0`). Informative annex to `spec/network-interface.md`
   (0001, spec section 13; 0013, 0014, 0016).
-- © 2026 ON8ST, MIT (see `LICENSE.md`, decision 0151).
+- © 2026 Joeri Van Dooren (Guru-RF) and ON8ST, MIT (see `LICENSE.md`, decision 0151).
 
 Sources are cited by key (see `sources.md`) or by decision number (see `decisions/`).
 AetherSDR source is cited as `path:line` relative to the root of the public repository

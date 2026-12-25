@@ -57,6 +57,11 @@ What is known:
   spec and is documented separately, once HIS-19 shows it.
 - **R7 Licence.** This project never redistributes a vendor image: no release, repository,
   reference model or test contains one. The owner supplies it (0018).
+  Note 2026-12-25 (0151): R7 does not hold for `re/analysis/firmware/`. Xiegu's stock release and
+  images tracked there stay, the repository owner's choice, made knowingly against R7 for that
+  folder (ON8ST, 2026-12-24 and 2026-12-25). They are excluded from MIT and listed as Xiegu's
+  material in `LICENSES.md`. Releases, the reference model and the tests still contain no
+  vendor image.
 
 ## Options considered for R3
 

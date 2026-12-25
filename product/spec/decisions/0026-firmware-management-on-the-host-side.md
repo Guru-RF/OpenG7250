@@ -82,7 +82,8 @@ Option A.
    not the other way round. Upstream work needs a go from ON8ST (AGENTS.md rule 6).
 5. **Licence.** The CLI is host software written by this project: GPL-3.0-or-later, © ON8ST,
    consistent with 0018 and compatible with AetherSDR (GPL-3.0). Note 2026-12-24: MIT, © ON8ST,
-   since 0151, which supersedes this point.
+   since 0151, which supersedes this point. Note 2026-12-25: held by Joeri Van Dooren (Guru-RF) and ON8ST together
+   (0151, gate review 286 F1).
 
 ## Consequences
 

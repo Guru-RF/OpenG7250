@@ -19,6 +19,12 @@ closed; `analysis/r1.0-pr-checklist.md` section 1, `analysis/r1.0-readiness.md` 
 the release notes section 6. The other components' files change in their own branches, each by
 its owner session (the list sent to openg7250 on 2026-12-24).
 
+Applied (2026-12-25, gate review 286 F1, ON8ST's word): the joint holders in `LICENSES.md`'s
+table, except the two `re/analysis/` rows, and in the notices of the spec's own files
+(`product/spec/LICENSE.md`, the spec document headers, `design-note.md`, `register-map.yaml` and
+`tools/regmap.py`, the AetherSDR RFC draft); a dated note in 0026 point 5; 0024 R7's dated note
+on `re/analysis/firmware/`. The other components' notices change in their own branches.
+
 ## Context
 
 - 0018 set CC BY 4.0 for the documents and GPL-3.0-or-later for the firmware; 0019, 0026 and 0027
@@ -47,16 +53,20 @@ None from this session: a choice for the repository owner, made by ON8ST on 2026
 - Everything in OpenG7250, except the third-party material below, is licensed under the **MIT
   licence**, one text, `LICENSE` at the root.
 - Copyright: the repository's notice in `LICENSE` is "Copyright (c) 2026 Joeri Van Dooren
-  (Guru-RF) and ON8ST" (ON8ST, 2026-12-24). The holder of each part is in `LICENSES.md`, and a
-  part's own notice names it: ON8ST for what ON8ST holds, as before (0018: ON8ST asked that all
-  copyright is held by ON8ST); `re/analysis/` per part (ON8ST, 2026-12-24, gate review 284 F2): Joeri
+  (Guru-RF) and ON8ST" (ON8ST, 2026-12-24). Joeri Van Dooren (Guru-RF) and ON8ST hold
+  everything together, and each part's own notice reads "Copyright (c) 2026 Joeri Van Dooren
+  (Guru-RF) and ON8ST": the firmware, the test bench, g7250ctl, the emulator, the website and
+  the documents (ON8ST, 2026-12-25, gate review 286 F1; this replaces 0018's "all copyright is
+  held by ON8ST"). `LICENSES.md` lists the parts. Two exceptions: the third-party material
+  below, and `re/analysis/`, held per part (ON8ST, 2026-12-24, gate review 284 F2): Joeri
   Van Dooren (Guru-RF) for the RE material moved in on 2026-11-19, who agrees to MIT, and ON8ST
   for the documents written there since (the gate reviews and the other analysis documents).
 - Third-party code and material keep their own licence, are not covered by MIT, and stay listed
   in `LICENSES.md`: Xiegu's own files in `re/analysis/firmware/` (the stock firmware release
   and images, Xiegu's documents, driver and rig file; gate review 284 F1), under Xiegu's terms,
   for which this project grants no right (0024 R7); they are only excluded and stay where they
-  are, the owner's choice (ON8ST, 2026-12-24); the vendored
+  are, the owner's choice (ON8ST, 2026-12-24), made knowingly against 0024 R7 for that folder
+  (ON8ST, 2026-12-25; dated note in 0024); the vendored
   `embassy-stm32` 0.6.0 (`MIT OR Apache-2.0`, with its `LICENSE-MIT` and `LICENSE-APACHE`), the
   crates of the firmware's and g7250ctl's `DEPENDENCIES.md`, and the quoted protocol, TCI,
   datasheet and manual material named in `sources.md`.

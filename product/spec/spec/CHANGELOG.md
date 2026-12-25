@@ -1,12 +1,36 @@
 # Changelog — G7250-P2 network-interface spec
 
-- © 2026 ON8ST, MIT (see `LICENSE.md`; 0151)
+- © 2026 Joeri Van Dooren (Guru-RF) and ON8ST, MIT (see `LICENSE.md`; 0151)
 
 All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B6-09's marks (fw-m4, through openg7250): every loss raises `rx_lost`, and only a loss from a
+  late sample-ready service also raises `rx_late`, as Table M-6 and B11.7 say, which win; a
+  send-side loss (DDC0 giving way for the bus, a full transmit buffer) raises `rx_lost` alone. A
+  run fails if `rx_lost` does not rise with a loss, not if `rx_late` does not. T-B10-55 to -57
+  take this through "the marks of T-B6-09" (2026-12-25).
+- T-B6-09 (tb and fw-m4, through openg7250): the unkeyed run beside the owner's DUC stream has
+  two sub-runs, TX not armed (port 1029 may be read to the header only, B10.7 item 3) and TX
+  armed (port 1029 read in full from the arm on, DDC0 still first, item 2), the armed sub-run's
+  rates set before the arm (0144); the same marks for both. 0142 item 2's "unkeyed" covers both
+  (2026-12-25).
+- 0151 and `LICENSES.md` (gate review 286 F1, ON8ST's word, 2026-12-25): Joeri Van Dooren
+  (Guru-RF) and ON8ST hold everything together, and every part's notice reads the same, except
+  the third-party material and the `re/analysis/` split; the spec's own notices changed. 0024
+  R7: dated note that the Xiegu files in `re/analysis/firmware/` stay, knowingly against R7 for
+  that folder (2026-12-25).
+- T-A3-76 (fw-m4's triage, through openg7250): the row's order follows A3.9a, which wins: RF
+  off, `t_rf_off` (RF gone), SEND released, the relays, `t_settle`, SEND (items 1, 2, 4), not
+  SEND released before `t_rf_off`; "no relay write while SEND is asserted" stated as a
+  consequence of that order and of A3.1b (no RF-path change applied while keyed) (2026-12-25).
+- B10.7 "DUC I&Q bursts", firmware note (what the text meant; fw-m4's capacity report on
+  fw/v2-m1 dedd9601, through openg7250): its 2 ms read of port 1029 "keyed or not" holds, like
+  the figures above it, while keyed and unkeyed only while DDC0 does not run; unkeyed beside DDC0,
+  DDC0 has the bus first and port 1029 is read as the bus and core time left allow, losses in
+  `gap_1029` (item 2; item 3 while not armed) (2026-12-25).
 - T-B11-17 and T-B11-18 after 0149 (a1) (tb's count triage, through openg7250): at 192 ksps the
   64 MHz core loses with each loss marked (B6.7), which 0149 did not carry into these rows.
   T-B11-17: the retunes and the keys and unkeys at 96 ksps, the rate changes between 48 and 96

@@ -7,7 +7,7 @@
   changes (`GOVERNANCE.md:99–142`, cited in annex §4).
 - Sources: `spec/annex-aethersdr.md` (§2–§4, §6), `spec/network-interface.md`,
   `spec/part-c-tci-profile.md`, decisions 0002, 0007, 0013, 0016, 0018, 0021, 0026.
-- © 2026 ON8ST, MIT (this draft; 0151). Code contributed to AetherSDR would be GPL-3.0 (0018).
+- © 2026 Joeri Van Dooren (Guru-RF) and ON8ST, MIT (this draft; 0151). Code contributed to AetherSDR would be GPL-3.0 (0018).
 
 Everything below the line is the text that would be posted. It names no source other than the
 public spec, and it contains nothing from the reverse-engineering side.
