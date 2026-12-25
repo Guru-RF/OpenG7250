@@ -199,10 +199,19 @@ class T_A3_73_Coupler(unittest.TestCase):
                     rf=[dict(t_us=1_000_150, on=1), dict(t_us=rf, on=0)], count_key=2, count_hp=0, count_rf=2,
                     dropped=0)
 
-    def guard(self, **kw):
+    def guard(self, send_at=None, **kw):
+        """send_at: SEND's release (spec 8686ac46: PC7, PF6, PH11 back at RX in hw.trace); default key.log's key off."""
+        from testbench import trace as T
+        lg = kw.get("keylog")
+        if send_at is None and lg and lg.get("key"):
+            send_at = lg["key"][-1]["t_us"]
+        ev = self.trace(unkey_at=1_100_000 + 232_100)
+        ev += [dict(t_us=1_000_180, kind="gpio", pin=p, level=1 - T.TR_RX[p]) for p in T.SEND_LINES]
+        if send_at is not None:
+            ev += [dict(t_us=send_at, kind="gpio", pin=p, level=T.TR_RX[p]) for p in T.SEND_LINES]
         with mock.patch("testbench.t_reset_rf.guard_time_build", lambda c: True), \
                 mock.patch("testbench.t_m3_rfpath.t_rf_off_us", lambda c: 30_000):
-            return self.go(trace=self.trace(unkey_at=1_100_000 + 232_100), **kw)
+            return self.go(trace=ev, **kw)
 
     def test_rf_off_and_send_split_pass(self):
         """f4b990b6: UNKEY is RF off (key.log rf) 200 to 210 ms after the REDUCE; SEND t_rf_off to + 10 ms after it."""
@@ -222,6 +231,15 @@ class T_A3_73_Coupler(unittest.TestCase):
     def test_send_too_early_after_rf_off_fails(self):
         ctx, _ = self.guard(keylog=self.log(send_after_rf_ms=5))
         self.assertFalse(next(c for c in ctx.checks if "SEND" in c["name"])["ok"])
+
+    def test_send_is_the_three_lines_not_the_key_off(self):
+        """Spec 8686ac46: key.log's key off (chain A's bit 7) at 30.1 ms is a relay; SEND is the lines' return."""
+        rf = 1_100_000 + 202_000
+        ctx, _ = self.guard(keylog=self.log(), send_at=rf + 45_000)
+        sd = next(c for c in ctx.checks if "SEND" in c["name"])
+        self.assertFalse(sd["ok"])
+        self.assertEqual(sd["detail"], "45.0 ms")
+        self.assertIn("PC7, PF6, PH11 back at RX", sd["name"])
 
     def test_rf_off_by_the_reduce_drive_0_is_a_part(self):
         """emu 97d83f09: rf off is also the drive back to 0; one 40 ms after the REDUCE with the key still on is the

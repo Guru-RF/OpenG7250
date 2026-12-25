@@ -700,7 +700,8 @@ def reduce_and_unkey_us(events: list[dict], since_us: int, guard_us: int = 0) ->
 
 def judge_unkey_73(ctx, t_r: int, t_u: int | None, guard: int, log: dict | None, events: list | None = None) -> None:
     """T-A3-73 above L (f4b990b6): UNKEY is RF off (key.log's rf list) 200 to 210 ms after the REDUCE started, and SEND
-    (key.log's key off) t_rf_off to t_rf_off + 10 ms after it, on a guard-time build (B10.5). Without the rf list
+    (PC7, PF6, PH11 back at RX in hw.trace, spec 8686ac46) t_rf_off to t_rf_off + 10 ms after it, on a guard-time build
+    (B10.5). Without the rf list
     both are a part, and the bias at 0 (less t_rf_off) after the REDUCE is information."""
     from .t_a3_81 import first_off
     lo, hi = UNKEY_AFTER_REDUCE_US
@@ -735,10 +736,14 @@ def judge_unkey_73(ctx, t_r: int, t_u: int | None, guard: int, log: dict | None,
         ctx.part("above L: SEND after RF gone on a threshold-mode build (within 10 ms of the first reading below "
                  "P_rf_off) is not judged here")
         return
-    send = None if rf is None else first_off(log["key"], rf)
+    from .t_a3_81 import send_released_at
+    # SEND (spec 8686ac46, until P-SYS-8): PC7, PF6, PH11 back at RX (hw.trace), not key.log's key off (chain A's bit
+    # 7, one of the relays)
+    send = None if rf is None else send_released_at(events or [], rf)
     e = None if send is None else send - rf
-    ctx.check(f"above L: SEND released {guard // 1000} to {guard // 1000 + 10} ms (t_rf_off to + 10 ms) after RF off "
-              "(key.log key off; B10.5)", e is not None and guard <= e <= guard + 10_000,
+    ctx.check(f"above L: SEND (PC7, PF6, PH11 back at RX) released {guard // 1000} to {guard // 1000 + 10} ms (t_rf_off "
+              "to + 10 ms) after RF off (hw.trace after key.log's rf off; B10.5)",
+              e is not None and guard <= e <= guard + 10_000,
               "no SEND after RF off" if e is None else f"{e / 1000:.1f} ms")
 
 
