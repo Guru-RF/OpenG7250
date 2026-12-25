@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-76 (fw-m4's triage, through openg7250): the row's order follows A3.9a, which wins: RF
+  off, `t_rf_off` (RF gone), SEND released, the relays, `t_settle`, SEND (items 1, 2, 4), not
+  SEND released before `t_rf_off`; "no relay write while SEND is asserted" stated as a
+  consequence of that order and of A3.1b (no RF-path change applied while keyed) (2026-12-25).
 - B10.7 "DUC I&Q bursts", firmware note (what the text meant; fw-m4's capacity report on
   fw/v2-m1 dedd9601, through openg7250): its 2 ms read of port 1029 "keyed or not" holds, like
   the figures above it, while keyed and unkeyed only while DDC0 does not run; unkeyed beside DDC0,
