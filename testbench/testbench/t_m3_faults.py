@@ -373,6 +373,8 @@ def t_a3_31(ctx: Ctx):
 INTERNAL_ERROR = 19  # Table B8-3 code 19, class 2
 UNKEY_FAULT, DROP_FAULT = 5, 6  # TX_STATE unkey reason [23:16] 5 fault; TX_ARM_STATE drop reason [23:16] 6 FAULT
 DAC_KEY_DRIVE, DAC_CHANGE_DRIVE = 255, 128  # T-A3-79 (spec 258129ae): keyed at drive level 255, then 128 while keyed
+# dac_fail_case's outcomes: the drive write failed (judged); keyed (TX_STATE bit 0) with no drive DAC write; neither
+DAC_FIRED, DAC_KEYED_NO_WRITE, DAC_NOT_JUDGED = "fired", "keyed, no drive write", "not judged"
 
 
 def lower_drive(in_force: int | None) -> int | None:
@@ -390,13 +392,15 @@ def drive_in_force(limit_mw: int | None, host_drive: int = DAC_KEY_DRIVE) -> int
     return None if limit_mw is None else min(host_drive, capped_drive(limit_mw))
 
 
-def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str, key_wrote: bool = True) -> bool:
+def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str, key_case: str = DAC_FIRED) -> str:
     """One run of T-A3-79: an armed owner keyed by PTT at drive level 255; the drive DAC write failing (pa_dac.fail)
     at the key or at a drive change while keyed (spec 258129ae: a High Priority packet with a lower drive level, 128
     below the capped drive in force, B10.8; a lower LIMIT_FWD_POWER caps only at the next key, 0085); then the fault
-    state and what follows it. True where the drive write failed (the case judged). key_wrote: the key's case got its
-    failed write; where it did not either, the build wrote no drive DAC at all (it acts by scaling the samples alone,
-    0086) and the drive change's case is recorded not applicable (a note), not a part."""
+    state and what follows it. Returns DAC_FIRED where the drive write failed (the case judged), DAC_KEYED_NO_WRITE
+    where the radio keyed (TX_STATE bit 0) with no drive DAC write, else DAC_NOT_JUDGED. key_case: the key case's
+    outcome; only where that key reached keyed with no drive write (gate 326 N1: a key that never came is no evidence)
+    does the build write no drive DAC (it acts by scaling the samples alone, 0086), and the drive change's case is
+    then recorded not applicable (a note), not a part."""
     from .mgmt import Mgmt, read_log
     from .p2 import ARM_MAGIC, PORT_DDC, PORT_REG, TX_ARM, TX_STATE, need_token, parse_regs, value
     from .t_atu import F_TX
@@ -429,13 +433,13 @@ def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str, key_wrote: bool = T
                          f"{limit})")
                 h.stop()
                 stop_rf()
-                return False
+                return DAC_NOT_JUDGED
             o.set(ptt=True)
             o.idle(0.1)
             if not ctx.eq(f"{label}: keyed before the drive change", (read(h, TX_STATE) or 0) & 1, 1):
                 h.stop()
                 stop_rf()
-                return False
+                return DAC_NOT_JUDGED
         ctx.fixture("pa_dac.fail", when=when, channel=1)
         if when == "key":
             o.set(ptt=True)
@@ -447,17 +451,21 @@ def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str, key_wrote: bool = T
         pushed = sum((parse_regs(d) for _, d, _ in h.recv_alive(0.3, PORT_REG)), [])
         rec = ctx.fixture("pa_dac.fail", read=True) or {}
         if rec.get("state") != "fired":
-            if when == "next" and not key_wrote:
-                ctx.notes.append(f"{label}: not applicable, no drive DAC write at the key either (a build that acts on "
-                                 f"the drive by scaling the samples alone, 0086; spec 258129ae; pa_dac.fail read: {rec})")
+            ts = read(h, TX_STATE)
+            keyed = ts is not None and ts & 1 == 1
+            if when == "next" and key_case == DAC_KEYED_NO_WRITE:
+                ctx.notes.append(f"{label}: not applicable, the key case keyed (TX_STATE bit 0) with no drive DAC write "
+                                 f"either (a build that acts on the drive by scaling the samples alone, 0086; spec "
+                                 f"258129ae; pa_dac.fail read: {rec})")
             else:
-                ctx.part(f"{label}: not judged, the drive write did not fail (pa_dac.fail read: {rec})")
+                ctx.part(f"{label}: not judged, the drive write did not fail (pa_dac.fail read: {rec}; "
+                         f"{'keyed' if keyed else 'not keyed'}, TX_STATE {ts})")
             o.set(ptt=False)
             o.idle(0.05)
             h.stop()
             stop_rf()
             ctx.fixture("pa_dac.fail", clear=True)
-            return False
+            return DAC_KEYED_NO_WRITE if keyed else DAC_NOT_JUDGED
         if rec.get("latch_pulsed"):
             ctx.notes.append(f"{label}: the image pulsed the DAC latch for the failed word (latch_pulsed; no output "
                              "changes, not judged)")
@@ -498,7 +506,7 @@ def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str, key_wrote: bool = T
         pass
     with Host(ctx.net) as h:
         ctx.eq(f"{label}: after a RESTART without the fixture SAFETY_STATE 0", read(h, SAFETY_STATE), 0)
-    return True
+    return DAC_FIRED
 
 
 @test("T-A3-79", whole=True)
@@ -521,8 +529,8 @@ def t_a3_79(ctx: Ctx):
             raise Skip("the PA drive DAC write failing at a key and at a drive change: " + EMU_KEYS + LOCKED)
     s = secret(ctx)
     try:
-        wrote = dac_fail_case(ctx, s, "key", "the drive write failing at the key")
-        dac_fail_case(ctx, s, "next", "the drive write failing at a drive change while keyed", key_wrote=wrote)
+        key_case = dac_fail_case(ctx, s, "key", "the drive write failing at the key")
+        dac_fail_case(ctx, s, "next", "the drive write failing at a drive change while keyed", key_case=key_case)
     finally:
         try:
             ctx.fixture("pa_dac.fail", clear=True)

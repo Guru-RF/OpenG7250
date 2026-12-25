@@ -1,6 +1,7 @@
 """T-A3-79's drive change after spec 258129ae: keyed at drive level 255, then a High Priority packet with drive level
-128 while keyed (below the capped drive in force, else a lower level), not a lower LIMIT_FWD_POWER; a build that writes
-no drive DAC at the key either records the drive change's case not applicable. Fakes; no network.
+128 while keyed (below the capped drive in force, else a lower level), not a lower LIMIT_FWD_POWER; the drive change's
+case is not applicable only where the key case keyed (TX_STATE bit 0) with no drive DAC write (gate 326 N1: a key that
+never came is no evidence). Fakes; no network.
 MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 import contextlib
 import unittest
@@ -66,7 +67,7 @@ class FakeOwner:
         return []
 
 
-def run(when, fired=False, key_wrote=True, limit=100_000, keyed=1):
+def run(when, fired=False, key_case=F.DAC_FIRED, limit=100_000, keyed=1):
     FakeOwner.made = []
     calls = []
     ctx = Ctx({"radio": {"ip": "127.0.0.1"}, "fixtures": ["pa_dac.fail", "hw.observe"]})
@@ -85,14 +86,14 @@ def run(when, fired=False, key_wrote=True, limit=100_000, keyed=1):
             mock.patch.object(F, "read", lambda h, a: keyed), \
             mock.patch("testbench.mgmt.Mgmt", mgmt), mock.patch("testbench.t_mgmt.last_seq", lambda c: 0), \
             mock.patch("testbench.t_atu.read_limit", lambda h, a: limit):
-        got = F.dac_fail_case(ctx, b"s", when, "case", key_wrote=key_wrote)
+        got = F.dac_fail_case(ctx, b"s", when, "case", key_case=key_case)
     return got, ctx, calls, FakeOwner.made[0]
 
 
 class DriveChange(unittest.TestCase):
     def test_keyed_at_255_then_128_while_keyed_no_limit_write(self):
         got, ctx, calls, o = run("next")
-        self.assertFalse(got)
+        self.assertEqual(got, F.DAC_KEYED_NO_WRITE)
         self.assertEqual(o.setup_hp.get("drive"), 255)
         self.assertEqual(o.sets[0], {"ptt": True, "ptt_now": True})
         self.assertEqual(o.sets[1], {"drive": 128, "ptt_now": True})  # while keyed
@@ -101,10 +102,15 @@ class DriveChange(unittest.TestCase):
         self.assertEqual(arm, [{"when": "next", "channel": 1}])
         self.assertTrue(any("not judged, the drive write did not fail" in p for p in ctx.parts))
 
-    def test_not_applicable_where_no_drive_dac_write_at_the_key_either(self):
-        _, ctx, _, _ = run("next", key_wrote=False)
+    def test_not_applicable_where_the_key_case_keyed_with_no_drive_write(self):
+        _, ctx, _, _ = run("next", key_case=F.DAC_KEYED_NO_WRITE)
         self.assertEqual(ctx.parts, [])
         self.assertTrue(any("not applicable" in n and "0086" in n for n in ctx.notes))
+
+    def test_a_key_that_never_came_is_no_evidence_a_part(self):  # gate 326 N1
+        _, ctx, _, _ = run("next", key_case=F.DAC_NOT_JUDGED)
+        self.assertTrue(any("not judged" in p for p in ctx.parts))
+        self.assertFalse(any("not applicable" in n for n in ctx.notes))
 
     def test_a_level_below_the_drive_in_force_where_128_is_not(self):
         _, _, _, o = run("next", limit=75_000)  # 75 W -> drive 128 in force: 64
@@ -118,10 +124,15 @@ class DriveChange(unittest.TestCase):
 
     def test_the_key_case_keys_at_255(self):
         got, ctx, _, o = run("key")
-        self.assertFalse(got)
+        self.assertEqual(got, F.DAC_KEYED_NO_WRITE)  # keyed, the fixture not fired
         self.assertEqual(o.setup_hp.get("drive"), 255)
         self.assertEqual(o.sets[0]["ptt"], True)
-        self.assertTrue(ctx.parts)  # not fired: a part at the key, whatever key_wrote
+        self.assertTrue(ctx.parts)  # not fired: a part at the key itself
+
+    def test_the_key_case_not_keyed_not_judged(self):
+        got, ctx, _, _ = run("key", keyed=0)
+        self.assertEqual(got, F.DAC_NOT_JUDGED)
+        self.assertTrue(any("not keyed" in p for p in ctx.parts))
 
 
 if __name__ == "__main__":
