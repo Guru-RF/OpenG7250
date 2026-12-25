@@ -496,7 +496,7 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   cost work (0152 (a)); not met on fw-m4's reading of dedd9601. Cut 0 is on fw/v2-m1 (52fd8237,
   the SWR register's square root in u64 and the registers built only for the published reading,
   which also removes a latent hazard on the radio with reflected power; about 800 bytes less
-  flash). fw-m4's static estimate on our own image for the cuts so far is about 4.7 % of the keyed second that can be counted (6 to 7 % with HIS 40 and the ADC reading started a tick earlier, itself a spec question), the margin itself to be measured on the next count; below 10 %, 0152 (b) goes to ON8ST. DDC0 at 48 keyed (T-B10-55's
+  flash). Since then fw/v2-m1 09eb8f02 (gate reviews 315 to 320 and 329) adds six more cuts of 0152 (a), each giving the same results by fw's commits: T2, the PA-temperature filter's step in u64 (3d09f985); T3, the crest factor's division in u64 (fae41eae); T4, PowerLaw's quotient exact by shift and subtract (dceebf43); S3, every CH394 transaction of 64 bytes or less as one lean transfer, the keyed status packet's among them (838355c4); S5, the status packet and the limit step taking the published reading as it stands, never older than the 10 ms read period plus one tick as B9.4 has it (6605ef21); T6, one forward-power window update per millisecond (09eb8f02). fw-m4's static estimate on our own image for the cuts up to 9028cc17 (as relayed then) is about 4.7 % of the keyed second that can be counted (6 to 7 % with HIS 40 and the ADC reading started a tick earlier, itself a spec question), the margin itself, with the cuts since, to be measured on the next count; below 10 %, 0152 (b) goes to ON8ST. DDC0 at 48 keyed (T-B10-55's
   second half, T-B10-58) is not needed for r1.0 (0152 (i)).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.
@@ -516,8 +516,8 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   bce46b76). Since then fw/v2-m1 9028cc17 starts the keyed interval beside a DUC stream at the key
   sequence's first step (spec db509927; DDC0's reason-15 pause and port 1029's lead start there),
   with chain A written only after the three SEND candidates, checked at build (A3.6 after Table
-  A3-6b); gate reviews 311 and 312. The rerun on 6185106c or later is pending; until it, T-A3-76's relay order is a
-  likely image finding on dedd9601 under rerun, and no result is claimed for the fixed image.
+  A3-6b); gate reviews 311 and 312. The reruns on 6185106c so far, as fw's and the bench's terms allow (openg7250, 2026-12-25): T-B6-09 passes on the DDC0 build (dd), and armed on the keying and DDC0 build (kd) waits on its rerun with tb/v1.1 a3ab9df5; T-A1-30 passes; T-A3-79 passes with its drive-change case triggered by the host's drive level (spec 258129ae) at tb/v1.1 6ca86893; T-B10-51's break-in case is still an image finding, its fix with fw-m4. The counted rerun as a whole is pending; no other row of it is claimed; until it, T-A3-76's relay order is a
+  likely image finding on dedd9601 under rerun. fw/v2-m1 is at 09eb8f02 since (the 0152 (a) cuts above).
 - Drill F1 before the first flash; P-SYS-1 before the first key (0093); the measurement days
   (section 3).
 - The licence: decided 2026-12-24, MIT for everything in OpenG7250 (0151). Changed on their
