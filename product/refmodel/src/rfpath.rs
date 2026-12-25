@@ -23,6 +23,9 @@ pub const T_SETTLE_US: u64 = 20_000;
 pub const T_RF_OFF_US: u64 = 30_000;
 pub const P_RF_OFF_MW: u32 = 1_000;
 pub const T_RESET_WAIT_US: u64 = 2_000_000;
+/// A write after SEND's release (spec 8686ac46: the relays in a later write): this long after it, in the same tick, so
+/// the bound of A3.9a item 3 keeps its time (a whole tick later cost T-A3-76 about one key in ten on rgate)
+pub const WRITE_GAP_US: u64 = 10;
 
 /// The relay state a frequency needs: the index (1-based) of its `tx_band` entry, 0 for a receive frequency in no
 /// entry (P-RF-1's placeholder: each entry its own state; outside them the widest receive segment).
@@ -54,8 +57,9 @@ pub struct RfPath {
     pub last_cmd: u64,
     /// the unkey whose RF is still going
     pub unkey_at: Option<u64>,
-    /// SEND released at: the return to receive (T/R, the relays, the deferred attenuators) comes in a later write,
-    /// not the same one (spec 8686ac46, A3.9a: SEND released, the relays in a later write)
+    /// SEND released at (this tick): the return to receive (T/R, the relays, the deferred attenuators) and a waiting
+    /// key's relays come in a later write, WRITE_GAP_US after it, and no other relay change comes in this tick
+    /// (spec 8686ac46, A3.9a: SEND released, the relays in a later write)
     pub release_at: Option<u64>,
     pub pending: Option<Pending>,
     /// rf.log (model only): (t_us, kind, value)

@@ -1885,58 +1885,64 @@ impl Radio {
         }
     }
 
+    /// The return to receive at `t` (A3.1b, A3.9a item 4): T/R back, the relay state of the receive frequency, the
+    /// ATU's, and the deferred attenuators; at the unkey a write after SEND's release (spec 8686ac46).
+    fn return_to_receive(&mut self, t: u64) {
+        self.rf.tr(t, false);
+        let rx = self.rx_state();
+        self.rf.relays(t, rx);
+        let f = self.ddc_hz();
+        self.atu_follow(t, f);
+        if let Some(v) = self.rx_att_pending.take() {
+            self.rx_att = Some(v); // the deferred RX attenuator (spec ef61499)
+            self.rf.note(t, "rx_att", v as u32);
+        }
+        if let Some(v) = self.fe_att_pending.take() {
+            self.fe_att = v; // 0101: the deferred step attenuator
+            self.rf.note(t, "fe_att", v as u32);
+        }
+    }
+
     /// The RF path every tick (A3.9a): RF gone after an unkey, then SEND released, T/R back and the deferred changes
     /// (the relay state of the receive frequency); a pending key: TX state, T/R, settle, SEND, RF delay, RF.
     pub fn rf_tick(&mut self, out: &mut Vec<Tx>) {
-        use crate::rfpath::{P_RF_OFF_MW, T_RESET_WAIT_US};
+        use crate::rfpath::{P_RF_OFF_MW, T_RESET_WAIT_US, WRITE_GAP_US};
         let now = self.now;
+        if self.rf.release_at.map_or(false, |r| now > r) {
+            self.rf.release_at = None; // a release of an earlier tick: its later write is done
+        }
         if let Some(u) = self.rf.unkey_at {
             let fwd = self.sensors.seen(false).fwd_mw;
             if now >= u + self.rf.t_rf_off() && fwd < P_RF_OFF_MW {
                 self.rf.unkey_at = None;
                 self.rf.set_send(now, false);
                 self.rf.release_at = Some(now); // the relays in a later write (spec 8686ac46)
+                if self.rf.pending.is_none() {
+                    // the return to receive (A3.1b, A3.9a item 4), a write after SEND's release; a waiting edge goes
+                    // straight to TX (item 3a)
+                    self.return_to_receive(now + WRITE_GAP_US);
+                }
             } else if now >= u + T_RESET_WAIT_US && self.tx_calibrated() {
                 self.enter_fault(crate::safety::code::RF_NOT_KEYED, out); // A3.9a item 1a
             }
         }
-        if let Some(r) = self.rf.release_at {
-            if now > r {
-                self.rf.release_at = None;
-                if self.rf.pending.is_none() && !self.tx.keyed && !self.rf.send {
-                    // the return to receive (A3.1b, A3.9a item 4), a write after SEND's release; a waiting edge goes
-                    // straight to TX (item 3a), and one that keyed meanwhile keeps the TX state
-                    self.rf.tr(now, false);
-                    let rx = self.rx_state();
-                    self.rf.relays(now, rx);
-                    let f = self.ddc_hz();
-                    self.atu_follow(now, f);
-                    if let Some(v) = self.rx_att_pending.take() {
-                        self.rx_att = Some(v); // the deferred RX attenuator (spec ef61499)
-                        self.rf.note(now, "rx_att", v as u32);
-                    }
-                    if let Some(v) = self.fe_att_pending.take() {
-                        self.fe_att = v; // 0101: the deferred step attenuator
-                        self.rf.note(now, "fe_att", v as u32);
-                    }
-                }
-            }
-        }
-        if self.rf.pending.is_none() && !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at.is_none()
+        if self.rf.pending.is_none() && !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at != Some(now)
             && (self.rf.tr_tx || self.rf.send || self.rf.state != self.rx_state())
         {
             // a key refused or released before it keyed (or before RF): no RF to wait for, back to the receive state;
             // SEND asserted is released first and the relays follow in a later write (spec 8686ac46)
-            if self.rf.send {
+            let t = if self.rf.send {
                 self.rf.set_send(now, false);
                 self.rf.release_at = Some(now);
+                now + WRITE_GAP_US
             } else {
-                self.rf.tr(now, false);
-                let rx = self.rx_state();
-                self.rf.relays(now, rx);
-                let f = self.ddc_hz();
-                self.atu_follow(now, f);
-            }
+                now
+            };
+            self.rf.tr(t, false);
+            let rx = self.rx_state();
+            self.rf.relays(t, rx);
+            let f = self.ddc_hz();
+            self.atu_follow(t, f);
         }
         let Some(mut p) = self.rf.pending else { return };
         let keyable = match p.source {
@@ -1965,9 +1971,8 @@ impl Radio {
         if self.rf.unkey_at.is_some() {
             return; // RF still going: no relay moves (item 1)
         }
-        if self.rf.release_at.is_some() {
-            return; // SEND released in this write: a waiting key's relays come in a later one (spec 8686ac46)
-        }
+        // SEND released in this tick: a waiting key's relays in a later write, WRITE_GAP_US after it (spec 8686ac46)
+        let tw = if self.rf.release_at == Some(now) { now + WRITE_GAP_US } else { now };
         if p.key_at.is_none() {
             // the wait of item 3: the band relays to the TX state, settled while unkeyed. With --relays settle a
             // relay still moving (the return to receive) is not commanded again before it settles
@@ -1975,10 +1980,10 @@ impl Radio {
                 self.rf.pending = Some(p);
                 return;
             }
-            self.rf.relays(now, p.target);
+            self.rf.relays(tw, p.target);
             if p.source != SRC_ATU {
                 let f = self.duc_hz();
-                self.atu_follow(now, f); // the key recalls the stored state for the TX frequency, or bypass (A3.9b item 7)
+                self.atu_follow(tw, f); // the key recalls the stored state for the TX frequency, or bypass (A3.9b item 7)
             }
             if !self.rf.settled(now) {
                 self.rf.pending = Some(p);
@@ -1996,6 +2001,11 @@ impl Radio {
                 }
                 let w = self.tx_state_word();
                 self.push(&[(reg::TX_STATE, w)], out);
+                return;
+            }
+            if self.rf.release_at == Some(now) {
+                // SEND released in this tick: the key (and SEND again) in a later one, not the release's own write
+                self.rf.pending = Some(p);
                 return;
             }
             // the key (A3.1a): T/R relay and RX attenuator to TX; TX_STATE bit 0 and the TX time from here (A3.4d)
@@ -2105,7 +2115,7 @@ impl Radio {
                 let w = self.tx_state_word();
                 self.push(&[(reg::TX_STATE, w)], out);
             }
-        } else if !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at.is_none() {
+        } else if !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at != Some(self.now) {
             let now = self.now;
             let rx = self.rx_state();
             self.rf.relays(now, rx); // unkeyed: the state of the receive frequency (A3.1b)
@@ -2128,7 +2138,7 @@ impl Radio {
             return;
         }
         let now = self.now;
-        if !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at.is_none() {
+        if !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at != Some(self.now) {
             self.fe_att = step;
             self.fe_att_pending = None;
             self.rf.last_cmd = now;
@@ -2153,7 +2163,7 @@ impl Radio {
             return;
         }
         let now = self.now;
-        if !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at.is_none() {
+        if !self.tx.keyed && self.rf.unkey_at.is_none() && self.rf.release_at != Some(self.now) {
             // unkeyed nothing switches: the attenuation during TX takes effect with the next key
             self.rx_att = Some(v);
             self.rx_att_pending = None;
