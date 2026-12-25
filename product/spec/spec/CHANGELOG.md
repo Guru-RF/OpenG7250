@@ -363,7 +363,10 @@ Decisions:
   until the run shows 48 (0142), and port 1029's 2 ms bound holds keyed (0141). Options for the
   margin: (a) firmware cost work, recommended first; (b) status every 2 ms (b1) or 10 ms (b2)
   while keyed beside a DUC stream (0006 option 5B), the named fallback; (c) 128 MHz (0149 (b));
-  sub-choice (i) r1.0 ships with `ddc0_keyed_max` 0, recommended, or (ii) waits for 48.
+  sub-choice (i) r1.0 ships with `ddc0_keyed_max` 0, recommended, or (ii) waits for 48. Context
+  updated the same day with fw-m4's split (6185106c): the core waits during a 1029 read (BDMA
+  with polling; only `DucHeld` overlaps), about 630 ms a second bound to the bus and 360 to the
+  core, so 128 MHz frees about 18 % (an estimate); the tick's work is kept.
 - 0151 accepted by ON8ST on 2026-12-24 (PLAN 41 settled).
 - 0151 (accepted 2026-12-24): MIT for everything in OpenG7250, documents, firmware, g7250ctl,
   reference model, test bench and HIS included; supersedes 0018 for this repository and the

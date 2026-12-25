@@ -4,7 +4,7 @@
   (T-B10-55 on the emulator keying and DDC0 build, timed bus, fw/v2-m1 dedd9601), relayed by the
   openg7250 session with three questions; draft by this session the same day. fw-m4's measured
   cuts come in through the openg7250 session as they firm up; the figures below are the first
-  reading.
+  reading. Context updated 2026-12-25 with fw-m4's answer on the bus and core split (6185106c).
 - Date: 2026-12-25
 - Builds on: 0006 (High Priority status every 1 ms while transmitting; option 5B, slower status
   during TX, kept as the fallback "if 1 ms is too costly"), 0053 (Table B2-2: port 1029 has 4 KB,
@@ -69,8 +69,26 @@ has the bus):
   16 % more on top (0142 measured DDC0 at 48 at about 17 % of the bus). fw-m4 is measuring what can
   be cut.
 
-Open for fw-m4 (not answered by this draft): whether the core waits for the bus during a 1029 read
-or runs other work beside it (a DMA transfer); on that depends what (c) buys.
+**Where the second goes: the bus and the core** (fw-m4, 2026-12-25, from fw/v2-m1 6185106c
+`net.rs` `CsDevice`, relayed by the openg7250 session; this draft's question). During a 1029 read
+the core waits on the bus. Short transactions go as a lean transfer, the core feeding and
+draining SPI6 byte by byte. Long ones go by BDMA into SRAM4 while the net task copies and polls for
+the end and does nothing else; only interrupts run beside it. The one overlap is `DucHeld`, keyed
+beside a DUC stream: datagram n+1 comes in by BDMA while the core handles n (about 130 µs, the
+`ducproc` above). From emu's keyed second (at 21.467 s, DDC0 paused):
+
+| Part of the 992 ms busy | Time a second | Bound to |
+|---|---|---|
+| 1029 reads, 722 µs a datagram of wire time, 800 datagrams | about 578 ms | the bus |
+| 1000 status packets sent | about 50 ms | the bus |
+| The rest: the tick, the status build, the DUC handling outside the read | about 360 ms | the core |
+
+So about 630 ms a second is bound to the bus at 16 MHz and does not shrink with the core clock.
+At 128 MHz the core's part halves, freeing about 180 ms a second (about 18 %). That is fw-m4's
+estimate from the load line's totals, not a measurement. A faster SPI clock would cut the bus
+part, but P-NET-1 holds it at about 17 MHz ([HIS] HIS 40). fw-m4's cost work for (a) keeps the
+tick's work as it is (A3.10; "What the spec already decides" item 3) and looks only for the same
+results at lower cost; fw-m4's report per call follows.
 
 ## Options
 
@@ -100,14 +118,20 @@ or runs other work beside it (a DMA transfer); on that depends what (c) buys.
   timing by [P2] sees a slower period only beside its own DUC stream.
 - Cost: B9.4, `status_rates`, Annex X1 one entry, T-B9-01 one case; fw a period switch; tb one
   case; backend none known (it reads what comes).
+- At acceptance of (b1) or (b2) (gate review 293 N1): 0006 ties option 5B to HIS-14 and HIS-18
+  showing that 1 ms is not affordable. The accepted text then names its basis, the emulator
+  count of this Context (a floor for the radio, not a radio measurement), and says whether
+  HIS-14 and HIS-18 still get a radio check.
 
 ### (c) A faster core clock (0149 (b))
 
 - PLL1 from the HSI to 128 MHz, as 0149 (b) describes, for r1.0 instead of after it.
 - For: halves the core-bound parts (the tick, the status build, the DUC handling outside the
-  read); with 0149 it also brings 192 ksps DDC0 within the sample-ready budget. Against: the
-  read's wire time does not change, so the gain is only on the part of the second that is not
-  bus time; it reverses 0149 (a1) for r1.0; it needs RM0468's and DS13311's citations first, fw's
+  read), about 180 ms a second of the 360 (about 18 %, fw-m4's estimate, Context), which covers
+  fw-m4's 10 to 15 % for the DUC margin; with 0149 it also brings 192 ksps DDC0 within the
+  sample-ready budget. Against: the 630 ms a second bound to the bus does not change, and 18 %
+  is short of the 10 to 15 % plus about 16 % that `ddc0_keyed_max` 48 needs, so DDC0 at 48 keyed
+  would still need (a) or (b) beside it; it reverses 0149 (a1) for r1.0; it needs RM0468's and DS13311's citations first, fw's
   no-clock-code rule lifted by ON8ST, and a radio check of the supply current (0149 (b)).
 - Cost: as 0149 (b): fw's `CORE_HZ` and what follows it, SPI6's prescaler to stay at 16 MHz, the
   citations; radio checks.
@@ -133,7 +157,7 @@ waiting on a DDC0 feature that 0142 already made conditional. Pending fw-m4's nu
 
 ## Cost
 
-- (a): fw; tb reruns. (b): the spec text above, fw, tb. (c): 0149 (b)'s list.
+- (a): fw (fw-m4: the same results at lower cost, the tick's work kept); tb reruns. (b): the spec text above, fw, tb. (c): 0149 (b)'s list.
 - Spec, at acceptance: (a) none beyond the checklist and release notes; (b) B9.4, `status_rates`,
   Annex X1, T-B9-01; (i) the release notes and checklist section 3.
 
