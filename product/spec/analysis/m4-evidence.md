@@ -8,7 +8,8 @@
 
 - Status: analysis, 2026-12-01, with the 70476ff results; the counted emulator run 85a2c31 added
   2026-12-02 (section 6, per test); the runs after it, the dedd9601 count and the rerun added
-  2026-12-25 (section 8; the count's per-row results and the rerun's figures pending). Changes
+  2026-12-25 (section 8; the count's per-row results and the rerun's figures pending); the reference-model recount at tb/v1.1 57629d6d
+  added 2026-12-25 (sections 2, 3, 6, 8). Changes
   nothing normative. No decision yet names what closes
   M4; this file lists the transmit tests the way `analysis/m3-evidence.md` lists M3's, so that
   such a list can be drawn up from it. Test outcomes only; no RE content.
@@ -22,7 +23,8 @@
   - tb's gap list `testbench/docs/model-coverage.md` (tb/v1.1 28980de; run at tb/v1.1 70476ff):
     the parts each test has on the reference model, by the gap behind them (tb's group numbers);
   - tb's per-test results of the reference-model runs at tb/v1.1 70476ff (model 52eb4aa; TX
-    unlocked and locked, fresh; 1 Dec 2026, sent by tb directly), for every B10 test.
+    unlocked and locked, fresh; 1 Dec 2026, sent by tb directly), for every B10 test;
+  - tb's reference-model recount (tb/v1.1 57629d6d against 70476ff; rgate my362csg, a plain job, and the quiet rerun my3ayoyf for the timing rows; 25 Dec 2026, relayed by the openg7250 session): three variants, unlocked (`--tx unlocked`), locked (`--tx locked`) and settle (`--tx unlocked --relays settle --t-rf-off-ms 10`, no 70476ff baseline); per row in tb's rows file, kept at `.work/model-recount-57629d6d-rows.tsv` at the repository root (local, not tracked). The rows carry the runner's status only (pass, fail, skip, blocked): a part shows as skip, so a 57629d6d skip of a test that was a part at 70476ff is written "part" as at 70476ff; tb's gap list is not redone at 57629d6d (its content is as at 28980de). Totals: unlocked 309 pass, 1 fail, 121 skip, 1 blocked; locked 195, 0, 112, 125; settle 310, 3, 118, 1; the four fails are timing rows (T-B9-01 unlocked and settle, T-A3-02 and T-B10-40 settle) that pass in the quiet rerun, so 0 fails in all three variants; 432 rows against 300 (132 new, none removed, 19 changed): section 3 counts it.
 - Words as in `analysis/m3-evidence.md`: **pass**, **part**, **skip**, **no body**.
 
 ## 1. What M4 is
@@ -48,6 +50,7 @@ The AetherSDR half of the M4 row is outside the bench and not covered here.
 | With a bench body at tb 28980de | 50 of 50 (15 of them "whole") |
 | With a part on the reference model (tb's gap list) | 13 |
 | On the reference model (70476ff) | 39 pass, 10 part, 1 skip (T-B10-01, not applicable) |
+| On the reference model (57629d6d, the recount) | the same: 39 pass, 10 part (skip in the rows), 1 skip |
 | In the counted emulator run 85a2c31 (2 Dec), B10 | 10 pass, 2 skip, 7 blocked (section 6) |
 | In the dedd9601 count (2026-12-24 to 25), B10 | section 8: per row; the rerun pending |
 
@@ -56,11 +59,13 @@ counts.
 
 ## 3. The 50 v1.0 tests
 
-Updated 2026-12-25: the reference-model column stays at tb/v1.1 70476ff until tb's recount after
-its reference-model change; the emulator column is the dedd9601 count (section 8), "not in the
+Updated 2026-12-25: the reference-model column is tb's recount at tb/v1.1 57629d6d (inputs; jobs
+my362csg and my3ayoyf), with 70476ff where it differs. Every result that counts is as at 70476ff;
+the TX-locked tests on the unlocked model and T-B10-40 on the settle variant are named in their
+cells. The emulator column is the dedd9601 count (section 8), "not in the
 count" for a needs-radio test. The rerun on 6185106c or later replaces it.
 
-"Reference model" is the result at 70476ff that counts: the unlocked instance, the locked one
+"Reference model" is the result at 57629d6d that counts: the unlocked instance, the locked one
 for a TX-locked test (T-B10-41, -42, -L01, -L07, -L11), both for T-B10-10. "Part on the model" is
 tb's group and part, "none" where tb's list names no part. The last column is what the radio
 run needs beyond the gates of section 1, from the catalogue.
@@ -104,19 +109,24 @@ run needs beyond the gates of section 1, from the catalogue.
 | T-B10-36 | Break-in set, armed: inside a PTT transmission a KEY closure or CWX … | needs-radio | yes (whole) | part | not in the count | 1: a KEY closure inside a PTT transmission; 14: the byte 5 change judged while still keyed | — |
 | T-B10-38 | With TX source PTT and CW select clear, a DUC-specific packet with … | needs-radio | yes (whole) | pass | not in the count | none | — |
 | T-B10-39 | With break-in clear, CW selected and `t_settle` 20 ms (reference … | needs-radio | yes | pass | blocked (repro) | none | values P-RF-2 |
-| T-B10-40 | With break-in clear, CW selected and no element, a PTT bit held by … | needs-radio | yes | pass | blocked (repro) | none | — |
-| T-B10-41 | With record `tx` bit 1 = 1 and bit 4 = 0 (transmit parameters of … | emulator | yes | pass (locked; fails by design unlocked) | pass | none | — |
-| T-B10-42 | With record `tx` bit 4 = 0, DUC I&Q from the owner is discarded and … | emulator | yes | pass (locked; fails by design unlocked) | pass | none | fixtures hw.observe |
+| T-B10-40 | With break-in clear, CW selected and no element, a PTT bit held by … | needs-radio | yes | pass; settle variant: fail under load, pass in the quiet rerun my3ayoyf | blocked (repro) | none | — |
+| T-B10-41 | With record `tx` bit 1 = 1 and bit 4 = 0 (transmit parameters of … | emulator | yes | pass (locked; unlocked: skip at 57629d6d, fail by design at 70476ff) | pass | none | — |
+| T-B10-42 | With record `tx` bit 4 = 0, DUC I&Q from the owner is discarded and … | emulator | yes | pass (locked; unlocked: skip at 57629d6d, fail by design at 70476ff) | pass | none | fixtures hw.observe |
 | T-B10-43 | With CWX, iambic set, *S* = 20 wpm and *W* = 50: a held dot paddle … | emulator | yes | pass | pass | none | values the full calibration set; fixtures key.log |
 | T-B10-44 | Weight: at *S* = 20 wpm, *W* = 66 gives dot marks of 79.2 ms with … | emulator | yes | pass | fail (ek) | none | values the full calibration set; fixtures key.log |
 | T-B10-45 | Strict character spacing: with bit [6] set, a paddle pressed 1.5 *T* … | emulator | yes | pass | pass | none | values the full calibration set; fixtures key.log |
 | T-B10-46 | Iambic, dash paddle held: (a) dot paddle also pressed during the dash … | emulator | yes | pass | pass | none | values the full calibration set; fixtures key.log |
 | T-B10-47 | An ATU tune cycle (reference model with a complete calibration set) … | emulator | yes | pass | blocked (repro) | none | values the full calibration set |
-| T-B10-L01 | TX frozen: record `tx` reads bit 0 = 1, bit 1 = 1 (0036), bits 2 and … | emulator | yes | pass (locked; fails by design unlocked) | pass | none | — |
-| T-B10-L07 | TX frozen: `ATU_TUNE` = 0 from the owner is accepted as a no-op, … | emulator | yes | pass (locked; fails by design unlocked) | pass | none | — |
+| T-B10-L01 | TX frozen: record `tx` reads bit 0 = 1, bit 1 = 1 (0036), bits 2 and … | emulator | yes | pass (locked; unlocked: skip at 57629d6d, fail by design at 70476ff) | pass | none | — |
+| T-B10-L07 | TX frozen: `ATU_TUNE` = 0 from the owner is accepted as a no-op, … | emulator | yes | pass (locked; unlocked: pass at 57629d6d, fail by design at 70476ff) | pass | none | — |
 | T-B10-L09 | TX frozen: `TX_MODE_CLASS`, `KEYED_TIMEOUT`, `LIMIT_TX_TIME` and … | emulator | yes | pass | pass | none | fixtures hw.observe |
-| T-B10-L11 | TX frozen: the HIS 85 safe state is held, traced from power-on, … | emulator | yes | pass (locked; fails by design unlocked) | pass | none | fixtures hw.observe, power.cycle, net.hosts |
+| T-B10-L11 | TX frozen: the HIS 85 safe state is held, traced from power-on, … | emulator | yes | pass (locked; unlocked: skip at 57629d6d, fail by design at 70476ff) | pass | none | fixtures hw.observe, power.cycle, net.hosts |
 | T-B10-L13 | TX frozen: `TX_STATE` bit 4 (PA disabled by the host) reads 1 while … | emulator | yes | pass | pass | none | — |
+
+The rows numbered since 70476ff, T-B10-48 to -58, on the model at 57629d6d (unlocked, settle the
+same for each; locked after the semicolon): pass T-B10-48 and -55 (locked blocked), -49 to -54
+(locked skip), -56 (locked pass); T-B10-57 skip (locked pass); T-B10-58 skip in all three (a timing
+row).
 
 ## 4. What is missing to show it, by gap
 
@@ -152,7 +162,7 @@ tests that run on the emulator target. Their needs-radio tests run on the refere
 3). The 14 proposed emulator tests (Annex X3; T-B10-E01 to -E05 among them) skip: they need the TX
 path (M4). The run's one fail is outside B10 (T-B5-12, fixed in fw/v2 189be1f).
 
-Section 3's table stays on the reference model (70476ff). Per test (emu's list, 2 Dec):
+Section 3's table is on the reference model (57629d6d since 2026-12-25). Per test (emu's list, 2 Dec):
 
 | Status | B10 tests |
 |---|---|
@@ -305,8 +315,9 @@ For M4 this leaves, as of 2026-12-25:
   T-B10-58 are run but not needed for r1.0 (0152 (i)). The keyed DUC stream at 192 ksps within
   port 1029's 2 ms bound waits on fw-m4's cost work (0152 (a)). The threshold-mode build's rows
   (T-A1-36, -37, -41, -49; 0150 (a)) wait on its image.
-- **Reference model:** section 3 counts tb/v1.1 70476ff; the recount is tb's after its
-  reference-model change.
+- **Reference model:** section 3 counts tb/v1.1 57629d6d (the recount, jobs my362csg and
+  my3ayoyf): every result that counts as at 70476ff, 0 fails once the timing rows pass in the
+  quiet rerun.
 - **Radio:** every needs-radio T-B10 test, after the freeze rule, 0093 and M3 closed (section 1);
   the key sequence's pin facts (SEND's line among them, P-SYS-8; the radio-day list section 3).
 

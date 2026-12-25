@@ -9,8 +9,9 @@
 - Status: analysis, 2026-11-30; gap section 8 and the 70476ff results added 2026-12-01; the counted
   emulator run 85a2c31 added 2026-12-02 (section 9; per test in sections 4 and 6); the runs
   after it, the dedd9601 count and the rerun added 2026-12-25 (section 10; the count's per-row
-  results and the rerun's figures pending). Changes nothing normative. It is the list ON8ST closes M3 on, if
-  0092 (a) is accepted; until then it is a status report. Test outcomes only; no RE content.
+  results and the rerun's figures pending); the reference-model recount at tb/v1.1 57629d6d added
+  2026-12-25 (sections 2, 3, 4, 6, 8, 10). Changes nothing normative. It is the list ON8ST
+  closes M3 on, if 0092 (a) is accepted; until then it is a status report. Test outcomes only; no RE content.
 - Inputs:
   - the catalogue in the tb tree (`testbench/catalogue/catalogue.json`, built from `spec/draft`
     6c0dec8): targets, needed fixtures, pending Annex P values and whether a test keys;
@@ -26,7 +27,8 @@
     own record): every part and skip on the model, grouped by the gap behind it (section 8);
   - tb's per-test results of those two runs (153 A3, B11, B5 and B10 ids; bench tb/v1.1 70476ff,
     model 52eb4aa; 1 Dec 2026, sent by tb directly): sections 2, 3 and 6 use them in place of
-    ddd6bcc and ae43b50. Three later tb commits (pushed on tb/v1.1) are noted where they apply.
+    ddd6bcc and ae43b50. Three later tb commits (pushed on tb/v1.1) are noted where they apply;
+  - tb's reference-model recount (tb/v1.1 57629d6d against 70476ff; rgate my362csg, a plain job, and the quiet rerun my3ayoyf for the timing rows; 25 Dec 2026, relayed by the openg7250 session): three variants, unlocked (`--tx unlocked`), locked (`--tx locked`) and settle (`--tx unlocked --relays settle --t-rf-off-ms 10`, no 70476ff baseline); per row in tb's rows file, kept at `.work/model-recount-57629d6d-rows.tsv` at the repository root (local, not tracked). The rows carry the runner's status only (pass, fail, skip, blocked): a part shows as skip, so a 57629d6d skip of a test that was a part at 70476ff is written "skip (part at 70476ff)"; tb's gap list is not redone at 57629d6d (its content is as at 28980de). Totals: unlocked 309 pass, 1 fail, 121 skip, 1 blocked; locked 195, 0, 112, 125; settle 310, 3, 118, 1; the four fails are timing rows (T-B9-01 unlocked and settle, T-A3-02 and T-B10-40 settle) that pass in the quiet rerun, so 0 fails in all three variants; 432 rows against 300 (132 new, none removed, 19 changed): sections 3, 4 and 6 count it, with 70476ff where it differs.
 - Words: **pass**, the body ran and every check passed; **part**, every check that ran passed,
   but the claim has parts the model cannot run (the runner reports skip, never pass);
   **skip**, nothing of the test runs there; **no body**, no test code yet.
@@ -48,8 +50,9 @@ radio run waits for `tx` bit 4, the freeze rule of Annex P, and for 0093.
 | Set | Pass | Part | Skip | No body | Not run |
 |---|---|---|---|---|---|
 | 58 radio-target M3 tests (50 T-A3, 8 T-B11) on the reference model (70476ff) | 47 | 11 | 0 | 0 | — |
+| The same 58 on the reference model (57629d6d, unlocked; section 3) | 47 | 11 (skip; part or skip, the rows do not tell) | — | 0 | — |
 | B5 and T-B10 tests in the counted emulator run 85a2c31 (section 6) | 16 | — | 2 (T-B10-01, -16) | — | 9 blocked |
-| 21 B5 and T-B10 tests on the reference model (section 6; 70476ff) | 20 | — | 1 (T-B10-01, not applicable) | — | — |
+| 21 B5 and T-B10 tests on the reference model (section 6; 70476ff, and unchanged at 57629d6d) | 20 | — | 1 (T-B10-01, not applicable) | — | — |
 | 12 emulator-target T-A3 tests on the emulator (85a2c31) | 7 | — | 3 | — | 2 out of v1.0 scope (T-A3-07, -42; 0030) |
 | Counted emulator run 85a2c31 (2 Dec), A2, A3, B5, B11 (section 9) | 33 | — | 13 | — | 2 blocked; 1 fail (T-B5-12, fixed in fw/v2 189be1f) |
 | dedd9601 count, A2, A3, B5, B11 (section 10) | see section 10 | — | — | — | the rerun on 6185106c or later pending |
@@ -60,8 +63,12 @@ T-A3-51 is skipped there by target (needs-radio) and passes on the reference mod
 
 ## 3. The 58 radio-target tests on the reference model
 
-Updated 2026-12-25: the reference-model column stays at tb/v1.1 70476ff until tb's recount after
-its reference-model change; the emulator column is the dedd9601 count (section 10), where a test
+Updated 2026-12-25: the reference-model column is tb's recount at tb/v1.1 57629d6d (inputs; jobs
+my362csg and my3ayoyf), unlocked, with 70476ff where it differs and the settle variant where it
+differs from unlocked. Six tests changed against 70476ff: T-A3-02, -53 and -57 pass (parts at
+70476ff); T-A3-13, -16 and -25 skip unlocked (passes at 70476ff; T-A3-13 passes on the settle
+variant), their reason not in the rows file (asked of tb). On the settle variant T-A3-54 and -56
+pass (parts unlocked). The emulator column is the dedd9601 count (section 10), where a test
 ran there ("not in the count": a needs-radio test, judged on the model and later the radio). The
 rerun on 6185106c or later replaces it.
 
@@ -69,10 +76,10 @@ rerun on 6185106c or later replaces it.
 skip, either the missing piece is built or ON8ST accepts it as not shown (item 3); a test with no
 body needs one. The last column is what its later radio run needs, from the catalogue.
 
-| Test | Subject (catalogue title, shortened) | Reference model (70476ff) | Emulator, dedd9601 count (section 10) | Missing for M3 (0092 (a)) | On the radio later: needs |
+| Test | Subject (catalogue title, shortened) | Reference model (57629d6d; 70476ff where it differs) | Emulator, dedd9601 count (section 10) | Missing for M3 (0092 (a)) | On the radio later: needs |
 |---|---|---|---|---|---|
-| T-A3-01 | Each drop event of Table A3-1 unkeys, disarms, issues a new token and … | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): row 13 FAULT (a TX path found not blocked, A3.7): no way to cause it here; row 9 SESSION_CHANGED: an address change while armed and keyed; T-A1-30 and T-B3-25 judge it | keying (calibrated radio, after Annex P) |
-| T-A3-02 | Each limit row of Table A3-2 gives its action and recovery, and the … | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): forward power still over 200 ms after REDUCE: UNKEY 200-210 ms; the model's REDUCE always brings the PA inside the bound | keying (calibrated radio, after Annex P); fixtures sensor.set |
+| T-A3-01 | Each drop event of Table A3-1 unkeys, disarms, issues a new token and … | skip (part at 70476ff, as tb's results of 1 Dec give it; the rows file has fail there) | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): row 13 FAULT (a TX path found not blocked, A3.7): no way to cause it here; row 9 SESSION_CHANGED: an address change while armed and keyed; T-A1-30 and T-B3-25 judge it | keying (calibrated radio, after Annex P) |
+| T-A3-02 | Each limit row of Table A3-2 gives its action and recovery, and the … | pass (part at 70476ff); settle: fail under load, pass in the quiet rerun my3ayoyf | not in the count | nothing: it passes at 57629d6d (unlocked). At 70476ff the part was forward power still over 200 ms after REDUCE (UNKEY 200-210 ms), the model's REDUCE always bringing the PA inside the bound | keying (calibrated radio, after Annex P); fixtures sensor.set |
 | T-A3-04 | A class 1 fault clears only with the current code and only when the … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-05 | A class 2 fault clears only by reset and is detected again at … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-08 | While keyed, a DUC0 retune inside the same transmit range and RF-path … | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): that the retune is followed (the DUC0 frequency in use) is not visible here: neither the reference model nor the emulator offers the frequency in use; judged: no unkey | keying (calibrated radio, after Annex P) |
@@ -80,9 +87,9 @@ body needs one. The last column is what its later radio run needs, from the cata
 | T-A3-10 | While keyed, an Alex word or step-attenuator change in the High … | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): a register write that switches an RF-path relay: the antenna is read-only until P-ANT-1 and the ATU network is not addressable, so no such register exists yet; a controller ANT or ATU press (ctrl.set): not modelled | keying (calibrated radio, after Annex P); fixtures ctrl.set, hw.observe |
 | T-A3-11 | SWR above S1 caps forward power at `P_swr` to the end of the … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-PWR-2; fixtures sensor.set |
 | T-A3-12 | PA temperature above T2 caps power at `P_temp` | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): a spike shorter than the filter time constant does not cap: the model has no temperature filter (P-SEN-4) | keying (calibrated radio, after Annex P); values P-PWR-2; fixtures sensor.set |
-| T-A3-13 | Under a received flood at line rate to every open port, the watchdog, … | pass | skip (ek) | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-13 | Under a received flood at line rate to every open port, the watchdog, … | skip (pass at 70476ff); settle: pass | skip (ek) | a pass again unlocked, or the reason for the skip (asked of tb); it passes on the settle variant and passed at 70476ff | keying (calibrated radio, after Annex P) |
 | T-A3-14 | With a class 1 and a class 2 code flagged, `FAULT_CLASS` is 2 and … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
-| T-A3-16 | A PTT bit held at 1 while PA enable is 0, while EER or a DUC rate … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-16 | A PTT bit held at 1 while PA enable is 0, while EER or a DUC rate … | skip (pass at 70476ff); settle: skip | not in the count | a pass again, or the reason for the skip (asked of tb); it passed at 70476ff | keying (calibrated radio, after Annex P) |
 | T-A3-17 | `ATU_TUNE` = 1 while the owner is keyed with PTT, CWX or KEY is … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-18 | In a tune cycle the drive is at the tune power before RF starts and … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-ATU-1; fixtures hw.observe |
 | T-A3-19 | After an unkey no RF-path relay moves until forward power is below … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-RF-3, P-RF-2; fixtures sensor.set, hw.observe |
@@ -91,7 +98,7 @@ body needs one. The last column is what its later radio run needs, from the cata
 | T-A3-22 | Decaying RF within `t_blank` after a normal unkey gives no … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-SEN-3 |
 | T-A3-23 | `FAULT_CLEAR` less than 10 s after the latest fault entry is rejected … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-24 | The third `SWR_REPEATED` entry since power-on gives `FAULT_CLASS` 2 … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); fixtures power.cycle, sensor.set |
-| T-A3-25 | While keyed, a retune inside one `tx_band` entry that would make the … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-25 | While keyed, a retune inside one `tx_band` entry that would make the … | skip (pass at 70476ff); settle: skip | not in the count | a pass again, or the reason for the skip (asked of tb); it passed at 70476ff | keying (calibrated radio, after Annex P) |
 | T-A3-26 | After an unkey, a session end and a takeover, the DUC FIFO is empty: … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); fixtures time.scale |
 | T-A3-27 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, unkeyed, the RF path is in … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-RF-2 |
 | T-A3-28 | Unkeyed, a DUC0 change into another `tx_band` entry moves no relay, … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
@@ -116,11 +123,11 @@ body needs one. The last column is what its later radio run needs, from the cata
 | T-A3-50 | `ATU_TUNE` = 0 from the owner is accepted while the tune cycle keys … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-51 | With break-in and a hang delay of 5000 ms written, the hang delay in … | pass | skip (ek) | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
 | T-A3-52 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, a PTT 0→1 edge arriving … | pass | not in the count | nothing | keying (calibrated radio, after Annex P); values P-RF-3, P-RF-2 |
-| T-A3-53 | With `t_blank` below the gap between elements (reference model): with … | part at 70476ff; pass 8/8 since tb 7b63690 with cfc5906 | not in the count | nothing | keying (calibrated radio, after Annex P); values P-SEN-3; fixtures hw.observe |
-| T-A3-54 | With DDC0 changed while keyed (receive frequency only) and a PTT 0→1 … | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): a reference model whose relays cannot be commanded again before they settle (P-RF-2's second half): needs a model started with --relays settle | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-53 | With `t_blank` below the gap between elements (reference model): with … | pass (part at 70476ff; pass 8/8 since tb 7b63690 with cfc5906) | not in the count | nothing | keying (calibrated radio, after Annex P); values P-SEN-3; fixtures hw.observe |
+| T-A3-54 | With DDC0 changed while keyed (receive frequency only) and a PTT 0→1 … | skip (part at 70476ff); settle: pass | not in the count | nothing: it passes on the settle variant at 57629d6d (`--relays settle`, section 8 group 11), the model whose relays cannot be commanded again before they settle | keying (calibrated radio, after Annex P); fixtures hw.observe |
 | T-A3-55 | With break-in and a hang delay of 500 ms: High Priority packets in a … | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
-| T-A3-56 | With a DUC0 change that needs another RF-path state sent with a PTT … | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): the PTT refused at the bound instead, with the CWX bit still held: needs RF held past the bound (sensor.set) while a PTT waits; not built yet | keying (calibrated radio, after Annex P); values P-RF-2 |
-| T-A3-57 | Level 1, a P2 host sending CW as DUC I&Q with PTT, zero samples (I = … | part | not in the count | each part: shown where section 8 says, or listed as not shown (0092 item 3): zero samples fed during an underflow shorter than the underrun time: not built yet (the model's DUC FIFO and underrun are in since 8c12249 and 62d7fd9) | keying (calibrated radio, after Annex P); values P-SEN-3, P-TIM-2 |
+| T-A3-56 | With a DUC0 change that needs another RF-path state sent with a PTT … | skip (part at 70476ff); settle: pass | not in the count | the settle variant passes at 57629d6d; whether that run judges the part (the PTT refused at the bound, RF held past it while a PTT waits, section 8 group 12) is tb's to say (asked); until then the part as at 70476ff | keying (calibrated radio, after Annex P); values P-RF-2 |
+| T-A3-57 | Level 1, a P2 host sending CW as DUC I&Q with PTT, zero samples (I = … | pass (part at 70476ff) | not in the count | nothing: it passes at 57629d6d. At 70476ff the part was zero samples fed during an underflow shorter than the underrun time | keying (calibrated radio, after Annex P); values P-SEN-3, P-TIM-2 |
 | T-B11-02 | A truncated High Priority packet with PTT set does not key | pass | not in the count | nothing | none (runs on an uncalibrated radio) |
 | T-B11-06 | DUC I&Q arriving faster than 192 ksps loses whole packets only | pass | not in the count | nothing | keying (calibrated radio, after Annex P) |
 | T-B11-08 | Datagrams to port 1028 and other closed ports get no reply from the … | pass | pass | nothing | none (runs on an uncalibrated radio) |
@@ -156,6 +163,14 @@ On the reference model (70476ff; unlocked, locked):
 - T-A3-60: blocked unlocked (armed), part locked; the part needs the radio (P-SYS-9);
 - T-A3-59, -61, -62: skip on both; they need emulator fixtures (`supply.sim`, `gpio.force`,
   `cpu.fault`). On the emulator (85a2c31) T-A3-59 and -61 pass; T-A3-62 still skips there.
+
+At tb/v1.1 57629d6d (the recount; unlocked, locked, settle) these are as at 70476ff: T-A3-03, -06,
+-15, -47 and -58 pass in all three; T-A3-38 pass, skip, pass; T-A3-60 blocked, skip, blocked;
+T-A3-59, -61 and -62 skip in all three. The rows numbered since 70476ff, T-A3-63 to -82, on the
+model at 57629d6d (unlocked, the settle variant the same for each; locked after the semicolon):
+- pass unlocked: T-A3-63, -64, -67, -68 (locked blocked); T-A3-65, -69, -70, -75, -76 (locked
+  skip); T-A3-74, -77, -78 (locked pass);
+- skip in all three: T-A3-66, -71, -72, -73, -79, -80, -81, -82.
 
 The emulator column is the counted run 85a2c31 (section 9). Against fw-a10d45f-56a7-s4, T-A3-03, -15
 and -59 now run and pass, and T-A3-38 now runs and skips.
@@ -201,40 +216,43 @@ stopped the test at a missing Annex P value before it started.
 | T-B10-33, -43, -44, -45, -46, -47 | blocked: `tx` bit 4 = 0 | 33 pass; 43 pass; 44 fail (ek); 45 pass; 46 pass; 47 blocked (repro) | none for M3: they key, so they need a calibrated radio, which 0092 item 1 leaves out; their reference-model results come from tb with TX unlocked |
 
 **On the reference model** (tb/v1.1 70476ff, model 52eb4aa, 1 Dec 2026, sent by tb directly;
-it replaces the ae43b50 run). The 21 B5 and T-B10 tests of v1.0 that need no calibrated radio
+it replaces the ae43b50 run; the column "57629d6d" is tb's recount of 25 Dec (see the inputs),
+given as unlocked, locked, settle). The 21 B5 and T-B10 tests of v1.0 that need no calibrated radio
 (catalogue target emulator or host), plus T-B10-33 and -43 to -47, run twice: with TX unlocked
 on simulated Annex P values (`--tx unlocked`), and locked in factory state (`--tx locked`). A
 TX-locked test (the state before calibration) counts on the locked instance and fails on the
 unlocked one by design; every other test counts on the unlocked one, or on the locked one where
 the unlocked one is blocked.
 
-| Test | Unlocked | Locked | Counts | Missing for M3 (0092 (a)) |
-|---|---|---|---|---|
-| T-B5-01 | pass | pass | pass | nothing |
-| T-B5-02 | pass | pass | pass | nothing |
-| T-B5-05 | pass | pass | pass | nothing |
-| T-B5-10 | pass | pass | pass | nothing |
-| T-B5-11 | pass | pass | pass | nothing |
-| T-B5-20 | pass | pass | pass | nothing |
-| T-B5-21 | pass | blocked (`tx` bit 4 = 0) | pass | nothing |
-| T-B5-22 | pass | pass | pass | nothing |
-| T-B10-01 | skip | skip | skip (not applicable) | nothing for M3 if ON8ST agrees: the claim is about a build without TX, and every r1.0 build reports `tx` bit 1 = 1 (0036; catalogue note) |
-| T-B10-03 | pass | pass | pass | nothing |
-| T-B10-08 | pass | pass | pass | nothing |
-| T-B10-16 | pass | part: the unkey between T and T + 10 ms: no arm here (record tx bit 4 = 0) | pass | nothing |
-| T-B10-18 | pass | blocked (`tx` bit 4 = 0) | pass | nothing |
-| T-B10-19 | pass | pass | pass | nothing |
-| T-B10-41 | fail by design (TX-locked test) | pass | pass | nothing |
-| T-B10-42 | fail by design (TX-locked test) | pass | pass | nothing |
-| T-B10-L01 | fail by design (TX-locked test) | pass | pass | nothing |
-| T-B10-L07 | fail by design (TX-locked test) | pass | pass | nothing |
-| T-B10-L09 | pass | pass | pass | nothing |
-| T-B10-L11 | fail by design (TX-locked test) | pass | pass | nothing |
-| T-B10-L13 | pass | pass | pass | nothing |
-| T-B10-33, -43, -44, -45, -46, -47 | pass | blocked (`tx` bit 4 = 0) | pass (keying; outside 0092 item 1, recorded) | nothing for M3 |
+| Test | Unlocked (70476ff) | Locked (70476ff) | 57629d6d | Counts | Missing for M3 (0092 (a)) |
+|---|---|---|---|---|---|
+| T-B5-01 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B5-02 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B5-05 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B5-10 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B5-11 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B5-20 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B5-21 | pass | blocked (`tx` bit 4 = 0) | pass, blocked, pass | pass | nothing |
+| T-B5-22 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B10-01 | skip | skip | skip, skip, skip | skip (not applicable) | nothing for M3 if ON8ST agrees: the claim is about a build without TX, and every r1.0 build reports `tx` bit 1 = 1 (0036; catalogue note) |
+| T-B10-03 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B10-08 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B10-16 | pass | part: the unkey between T and T + 10 ms: no arm here (record tx bit 4 = 0) | pass, skip, pass | pass | nothing |
+| T-B10-18 | pass | blocked (`tx` bit 4 = 0) | pass, blocked, pass | pass | nothing |
+| T-B10-19 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B10-41 | fail by design (TX-locked test) | pass | skip, pass, skip | pass | nothing |
+| T-B10-42 | fail by design (TX-locked test) | pass | skip, pass, skip | pass | nothing |
+| T-B10-L01 | fail by design (TX-locked test) | pass | skip, pass, skip | pass | nothing |
+| T-B10-L07 | fail by design (TX-locked test) | pass | pass, pass, pass | pass | nothing |
+| T-B10-L09 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B10-L11 | fail by design (TX-locked test) | pass | skip, pass, skip | pass | nothing |
+| T-B10-L13 | pass | pass | pass, pass, pass | pass | nothing |
+| T-B10-33, -43, -44, -45, -46, -47 | pass | blocked (`tx` bit 4 = 0) | pass, blocked, pass | pass (keying; outside 0092 item 1, recorded) | nothing for M3 |
 
 On the reference model: 20 of the 21 pass and T-B10-01 is skipped as not applicable; every one
-has a body now. T-B10-15 and -37 are out of v1.0's scope (0030).
+has a body now. At 57629d6d the counting is the same; the TX-locked tests T-B10-41, -42, -L01 and
+-L11 skip on the unlocked model where they failed there by design at 70476ff, and T-B10-L07 passes
+on it; T-B10-16's locked part shows as skip. T-B10-15 and -37 are out of v1.0's scope (0030).
 
 ## 7. Candidates for item 3 (not shown)
 
@@ -265,6 +283,11 @@ where the missing piece can be shown. A test can sit in two groups (T-A3-01, T-A
 
 Groups 8 (a second host) and 10 (DHCP) block no test of sections 3 to 6.
 
+**The recount at 57629d6d** (section 3) against this list, which tb has not redone: T-A3-02 (group
+4) and T-A3-57 (group 4) pass, so their parts are judged; T-A3-54 (group 11) passes on the settle
+variant, so its part is shown; T-A3-56 (group 12) passes on the settle variant, whether its part
+with it is tb's to say. The other parts stand as listed.
+
 **The Alex words.** Under spec ef61499 the Alex 0/1 words are ignored and are no RF-path
 change. tb's run leaves no part for them: T-A3-10, T-A3-49 and T-A3-55 judge "no effect" on the
 model. The Alex parts in section 3 (T-A3-10, -49, -55; ddd6bcc) are no longer candidates for
@@ -272,9 +295,10 @@ item 3.
 
 **Settled by tb's 70476ff results** (1 Dec 2026):
 - T-A3-53: its break-in-clear part is judged since tb 7b63690 (with cfc5906):
-  pass 8/8. At 70476ff it is still a part (section 3).
+  pass 8/8. At 70476ff it is still a part; at 57629d6d it passes (section 3).
 - T-A3-18, T-A3-25 and T-A3-37 are whole passes on the unlocked model (15, 6 and 10 checks), so
-  tb's list names them in no group; section 3 shows them as pass.
+  tb's list names them in no group. At 57629d6d T-A3-25 skips unlocked (section 3; reason asked
+  of tb).
 - T-A3-13, T-A3-26, T-B11-06, T-B10-01, T-B10-16 and T-B10-18 all have bodies. All but T-B10-01
   pass; T-B10-01 is skipped as not applicable (section 6).
 
@@ -386,8 +410,10 @@ For M3 (0092 (a)) this leaves, as of 2026-12-25:
   by their totals; the rerun on 6185106c or later carries T-A3-76, T-A3-79, T-A3-81 keyed
   and the A3 rows with keyed halves (the emulator keying build). T-A3-82 waits on emu's stall
   fixture.
-- **Item 1, reference-model half:** section 3 counts tb/v1.1 70476ff; the recount on today's
-  tb/v1.1 is tb's after its reference-model change (checklist section 4).
+- **Item 1, reference-model half:** section 3 counts tb/v1.1 57629d6d (the recount, jobs
+  my362csg and my3ayoyf; 0 fails in the three variants once the timing rows pass in the quiet
+  rerun). Open from it: T-A3-13, -16 and -25 skip unlocked where they passed at 70476ff, and
+  whether T-A3-56's settle pass judges its part (both asked of tb).
 - **Item 2:** the radio checks without RF (section 5) wait on the radio: the A3.6 pin levels,
   drill F3 item 5, P-SYS-2, P-SYS-9 and T-A3-60.
 - **Item 3:** the not-shown list (section 7) is drawn up after the rerun and the radio days.
