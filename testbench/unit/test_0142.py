@@ -595,9 +595,16 @@ class T_B10_58(unittest.TestCase):
         self.assertFalse(r["reason 17 clears to running once the DUC FIFO holds 5 ms again"], r)
         r = self.go(t_up=2.0, after=[0], post=(3,))
         self.assertFalse(r["the packets after the resume contiguous (no skip within the resumed run)"], r)
-        r = self.go(t_up=2.0, after=[0], depth_up=1500)
-        self.assertFalse(r["the host's I&Q moved to at least 10 ms ahead: a DUC depth at or above 1920 samples after "
-                           "the move (bytes 35-36)"], r)
+
+    def test_the_move_short_of_10_ms_is_the_bench_s_precondition(self):
+        """openg7250, 25 Dec: the depth checked before the judging; short of 1920 samples a NotHeld (retried, then a
+        runner fault), before any check is written."""
+        with self.assertRaises(Z.NotHeld) as e:
+            self.go(t_up=2.0, after=[0], depth_up=1500)
+        self.assertIn("the host's I&Q not moved to 10 ms ahead [t]: 1 packets, up to 1500 samples", str(e.exception))
+        r = self.go(t_up=2.0, after=[0])
+        self.assertTrue(r["the host's I&Q moved to at least 10 ms ahead: a DUC depth at or above 1920 samples after "
+                          "the move (bytes 35-36)"], r)
 
     def test_above_the_field_reason_15(self):
         for reasons, ok in (([15, 15], True), ([15, 17], False), ([], False)):
@@ -683,6 +690,91 @@ class GapFeedShift(unittest.TestCase):
         f.gap(38_000)
         f.gap(2_000)
         self.assertAlmostEqual(f.shift_s, 0.040)
+
+
+class GapFeedPaced(unittest.TestCase):
+    """The model's catch-up after ahead(): no two packets closer than TOPUP_SPACING_US (openg7250's go, 25 Dec)."""
+
+    def test_ahead_is_paced_not_at_once(self):
+        h = mock.MagicMock()
+        clock = [0.0]
+        sent = []
+        f = Z.GapFeed(ctx(), h, 0.05)
+        f.ahead(10_000)  # 8 packets due at once
+
+        def send(port, b):
+            sent.append(clock[0])
+            if len(sent) >= 10:
+                f.stop_ev.set()
+        h.send.side_effect = send
+
+        def sleep(s_):
+            clock[0] += 0.0001
+        with mock.patch.object(Z.time, "perf_counter", lambda: clock[0]), mock.patch.object(Z.time, "sleep", sleep):
+            f.run()
+        steps = [b - a for a, b in zip(sent, sent[1:])]
+        self.assertTrue(all(d >= Z.TOPUP_SPACING_US / 1e6 - 1e-9 for d in steps), steps)
+
+
+class EmuTopUpPaced(unittest.TestCase):
+    """emu with net.inject: a top-up's packets placed TOPUP_SPACING_US apart, the feed started after the last."""
+
+    def feed(self, fixtures=("duc.feed", "time.wait", "net.inject")):
+        c = ctx(fixtures)
+        calls = []
+
+        def fixture(op, **a):
+            calls.append((op, a))
+            if op == "duc.feed" and a.get("stop"):
+                return {"count": 400, "last_seq": 400, "t_us": 1_000_000}
+            if op == "duc.feed":
+                return {"t_us": 1_040_000, "period_us": 1250}
+            if op == "net.inject":
+                return {"t_us": [2_000_000 + x for x in a["at_us"]]}
+            return {}
+        c.fixture = fixture
+        h = mock.MagicMock()
+        h.port = 48800
+        return c, Z.DucGapFeed(c, h, 0.05), calls
+
+    def test_count_for_the_net_gain(self):
+        self.assertEqual(Z.topup_count(1), 3, "1.25 ms plus the 1 ms lead at 0.75 ms a packet")
+        self.assertEqual(Z.topup_count(8), 15)
+
+    def test_placed_apart_then_waited_then_the_feed(self):
+        c, f, calls = self.feed()
+        with f:
+            f.top_up(8)
+        f.h.send.assert_not_called()
+        ops = [op for op, a in calls]
+        i = ops.index("net.inject")
+        self.assertEqual(ops[i + 1], "time.wait")
+        inj, wait = calls[i][1], calls[i + 1][1]
+        m = Z.topup_count(8)
+        self.assertEqual(inj["at_us"], [1000 + 500 * k for k in range(m)])
+        from testbench.t_m3_caps import PORT_DUCIQ
+        self.assertEqual(inj["to_port"], PORT_DUCIQ)
+        seqs = [int(bytes.fromhex(x)[:4].hex(), 16) for x in inj["payloads"]]
+        self.assertEqual(seqs, list(range(401, 401 + m)))
+        self.assertEqual(wait["us"], inj["at_us"][-1] + 500, "past the last placed packet")
+        starts = [a["seq_start"] for op, a in calls if op == "duc.feed" and not a.get("stop")]
+        self.assertEqual(starts, [1, 401 + m])
+        self.assertEqual((f.top_ups, f.sent), ([8], [m]))
+
+    def test_without_net_inject_the_host_sends_them(self):
+        c, f, calls = self.feed(("duc.feed", "time.wait"))
+        with f:
+            f.top_up(2)
+        self.assertEqual(f.h.send.call_count, 2)
+        self.assertNotIn("net.inject", [op for op, a in calls])
+
+    def test_a_short_placement_is_an_error(self):
+        c, f, calls = self.feed()
+        inner = c.fixture
+        c.fixture = lambda op, **a: {"t_us": [1]} if op == "net.inject" else inner(op, **a)
+        with self.assertRaises(RuntimeError):
+            with f:
+                f.top_up(2)
 
 
 class EmuFifo(unittest.TestCase):

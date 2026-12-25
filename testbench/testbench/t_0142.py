@@ -1073,15 +1073,30 @@ class DucGapFeed:
                 return r
 
             def top_up(self, n: int) -> None:
-                """n packets more ahead: the feed stopped, n packets sent by the host at once on the numbers that
-                follow, the feed started again after them (duc.feed has no burst)."""
+                """n packets more ahead: the feed stopped, the packets on the numbers that follow, the feed started
+                again after them (duc.feed has no burst). With net.inject they are placed TOPUP_SPACING_US apart in
+                radio time (topup_count of them, so the net gain is n packets), then time.wait to past the last, so
+                the feed's next packet comes after them; elsewhere sent by the host at once. The count of dedd9601
+                (openg7250's go, 25 Dec): sent at once, the top-up's burst left gap_1029 +2 and the depth at 1392
+                samples, short of 10 ms."""
                 from .t_m3_caps import PORT_DUCIQ, packet
                 self.pause()
-                for i in range(n):
-                    seq = self.seq_start + i
-                    self.h.send(PORT_DUCIQ, packet(seq, lambda k: self.amp, 240 * (seq - 1)))
-                self.seq_start += n
+                paced = "net.inject" in self.ctx.endpoint.get("fixtures", [])
+                m = topup_count(n) if paced else n
+                pk = [packet(self.seq_start + i, lambda k: self.amp, 240 * (self.seq_start + i - 1)) for i in range(m)]
+                if paced:
+                    at = [TOPUP_LEAD_US + k * TOPUP_SPACING_US for k in range(m)]
+                    r = self.ctx.fixture("net.inject", host=0, from_port=self.h.port, to_port=PORT_DUCIQ, at_us=at,
+                                         payloads=[b.hex() for b in pk]) or {}
+                    if len(r.get("t_us") or []) != m:
+                        raise RuntimeError(f"net.inject placed {len(r.get('t_us') or [])} of {m} DUC I&Q packets")
+                    self.ctx.fixture("time.wait", us=at[-1] + TOPUP_SPACING_US)
+                else:
+                    for b in pk:
+                        self.h.send(PORT_DUCIQ, b)
+                self.seq_start += m
                 self.top_ups.append(n)
+                self.sent.append(m)
                 self.resume()
 
             def __exit__(self, *exc):
@@ -1090,8 +1105,19 @@ class DucGapFeed:
                 self.result = getattr(self, "stopped", None)
                 return False
         f = _Feed(ctx, h, amp)
-        f.gaps, f.top_ups = [], []
+        f.gaps, f.top_ups, f.sent = [], [], []
         return f
+
+
+TOPUP_SPACING_US = 500  # T-B10-58: a top-up's packets this far apart (2.5 times the nominal rate), not at once
+TOPUP_LEAD_US = 1000  # the first top-up packet this long after net.inject's receipt
+
+
+def topup_count(n: int) -> int:
+    """The packets to place TOPUP_SPACING_US apart for a net gain of n packets: the feed is stopped from the lead to
+    one spacing after the last, so each placed packet gains PACKET_MS less the spacing, the lead lost once."""
+    per = PACKET_MS - TOPUP_SPACING_US / 1000
+    return max(1, math.ceil((n * PACKET_MS + TOPUP_LEAD_US / 1000) / per))
 
 
 DRAIN_MARGIN_MS = 60.0  # emu: drained by the watch to this above the target, then by time.wait to it
@@ -1171,12 +1197,15 @@ class GapFeed:
 
             def run(self):
                 t0 = time.perf_counter()
-                period = 0.00125 / scale()
+                period, least = 0.00125 / scale(), TOPUP_SPACING_US / 1e6 / scale()
+                last = -1.0
                 while not self.stop_ev.is_set():
-                    if time.perf_counter() - t0 >= self.n * period + self.shift_s:
+                    now = time.perf_counter() - t0
+                    if now >= self.n * period + self.shift_s and now - last >= least:
                         from .t_m3_caps import PORT_DUCIQ, packet
                         self.h.send(PORT_DUCIQ, packet(self.n + 1, lambda k: self.amp, 240 * self.n))
                         self.n += 1
+                        last = now
                     else:
                         time.sleep(0.0002)
 
@@ -1189,7 +1218,8 @@ class GapFeed:
                 self.shift_s += us / 1e6
 
             def ahead(self, us: int):
-                """us of samples sent at once ahead of the nominal rate (0148's further run)."""
+                """us of samples sent ahead of the nominal rate (0148's further run), the catch-up no closer than
+                TOPUP_SPACING_US a packet (not at once: the count of dedd9601, openg7250's go 25 Dec)."""
                 self.shift_s -= us / 1e6
         return _Feed(h, amp)
 
@@ -1215,6 +1245,8 @@ REASON_SHORT = 17  # STREAM_STATUS DDC0: I&Q not far enough ahead, the planned p
 RESUME_LOW_S = 0.5  # T-B10-58's resume run: keyed with the FIFO low, then the I&Q moved ahead
 RESUMED_S = 0.5  # and watched this long after the move
 UP_MS = 12.0  # the I&Q moved this far ahead (0148's further run: at least 10 ms)
+UP_TRIES = 2  # moved again once if the depth after the move is short of 10 ms
+UP_CHECK_S = 0.05  # the depth read this long after each move
 ABOVE_RATE = 192  # T-B10-58's run above ddc0_keyed_max (48): reason 15, not 17
 
 
@@ -1230,6 +1262,10 @@ def judge_b10_58(ctx, w: Watch, t_low: float, t_end: float, held: list, reasons:
     detail = f"{len(held)} packets, {min(held, default=None)} to {max(held, default=None)} samples"
     if not (held and max(held) < SLOT_DEPTH):  # the bench's precondition, not the image's: retried, then a fault
         raise NotHeld(f"the DUC FIFO not held under 5 ms while keyed {tag}: {detail}")
+    ups = depths(w, t_up, t_up + 0.2) if t_up is not None else []
+    if t_up is not None and not (ups and max(ups) >= LEAD_DEPTH):  # the resume run's precondition (openg7250 25 Dec)
+        raise NotHeld(f"the host's I&Q not moved to 10 ms ahead {tag}: {len(ups)} packets, up to "
+                      f"{max(ups, default=None)} samples")
     ctx.check(f"the DUC FIFO held under 5 ms while keyed: depth below {SLOT_DEPTH} samples in every status packet "
               f"(bytes 35-36) {tag}", True, detail)
     inside = [s for t, s in w.ddc0 if t_low + SETTLE_S <= t <= t_end]
@@ -1254,9 +1290,8 @@ def judge_b10_58(ctx, w: Watch, t_low: float, t_end: float, held: list, reasons:
     flat(ctx, f"gap_1029 does not rise while keyed (GET_STATS) {tag}", s0, s1, "gap_1029")
     if t_up is None:
         return
-    ups = depths(w, t_up, t_up + 0.2)
     ctx.check(f"the host's I&Q moved to at least 10 ms ahead: a DUC depth at or above {LEAD_DEPTH} samples after the "
-              f"move (bytes 35-36) {tag}", bool(ups) and max(ups) >= LEAD_DEPTH,
+              f"move (bytes 35-36) {tag}", True,
               f"{len(ups)} packets, up to {max(ups, default=None)} samples")
     last = [r for r in (after or []) if r is not None]
     ctx.check(f"reason 17 clears to running once the DUC FIFO holds 5 ms again {tag}", bool(last) and last[-1] == 0,
@@ -1336,10 +1371,16 @@ def low_lead_run(ctx, tag: str, rate: int = 48, mode: str = "low") -> None:
             if mode == "resume":  # 0148: the I&Q moved to at least 10 ms ahead during the transmission
                 f = last_depth_ms(w) or LOW_LEAD_MS
                 t_up = w.now()
-                if emu:
-                    feed.top_up(max(1, math.ceil((UP_MS - f) / PACKET_MS)))
-                else:
-                    feed.ahead(int((UP_MS - f) * 1000))
+                for _ in range(UP_TRIES):  # the depth checked before the judging: short of 10 ms, moved again
+                    if emu:
+                        feed.top_up(max(1, math.ceil((UP_MS - f) / PACKET_MS)))
+                    else:
+                        feed.ahead(int((UP_MS - f) * 1000))
+                    w.run(UP_CHECK_S)
+                    ups = depths(w, t_up, w.now())
+                    if ups and max(ups) >= LEAD_DEPTH:
+                        break
+                    f = last_depth_ms(w) or f
                 n = 0
                 while w.now() - t_up < RESUMED_S:
                     w.run(0.05)
