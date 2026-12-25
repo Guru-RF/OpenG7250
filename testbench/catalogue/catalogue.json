@@ -6690,7 +6690,7 @@
    ],
    "tx_part": true,
    "notes": [],
-   "timeout_s": 180
+   "timeout_s": 240
   },
   {
    "id": "T-B6-10",

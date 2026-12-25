@@ -122,13 +122,62 @@ class Budget(unittest.TestCase):
 
     def test_guard(self):
         self.assertTrue(R.budget_left(100.0, 6.0))
-        self.assertFalse(R.budget_left(170.0, 6.0))
+        self.assertFalse(R.budget_left(R.B6_09_BUDGET_S - 10.0, 6.0))
 
     def test_a_run_out_is_a_part_no_pass(self):
         c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
         R.out_of_budget(c, "192 ksps, armed", 175.0, 7.0)
         self.assertTrue(c.no_pass)
         self.assertIn("not run, the row's budget", c.parts[0])
+
+
+def pkts(*seqs):
+    return [n.to_bytes(4, "big") + b"\0" * 4 for n in seqs]
+
+
+class Span(unittest.TestCase):
+    """openg7250's go, 25 Dec: "without loss" on N consecutive sequence numbers from the first judged, a tail of up to
+    2 s more radio time for packets still on the way; short with no gap a part (DDC0 delivery lagged), a gap a fail."""
+
+    def test_judge(self):
+        self.assertEqual(R.judge_span(pkts(*range(5, 10)), 5)[0], "ok")
+        self.assertEqual(R.judge_span(pkts(*range(5, 12)), 5)[0], "ok")  # more than N: the first N judged
+        self.assertEqual(R.judge_span(pkts(5, 6, 8, 9, 10), 5)[0], "fail")
+        v, detail = R.judge_span(pkts(5, 6, 7), 5)
+        self.assertEqual(v, "lag")
+        self.assertIn("3 of 5", detail)
+
+    def test_span_and_wrap(self):
+        self.assertEqual(R.seq_span(pkts(0xFFFFFFFE, 0xFFFFFFFF, 0, 1)), 4)
+        self.assertEqual(R.seq_span([]), 0)
+        self.assertTrue(R.span_reached(pkts(1, 5), 5, by_span=True))  # 192: the span, skips lawful when marked
+        self.assertFalse(R.span_reached(pkts(1, 5), 5, by_span=False))
+
+    def test_tail_collects_until_the_span_is_in(self):
+        class H:
+            def __init__(self):
+                self.next, self.keeps = 3, 0
+
+            def recv(self, t, port=None):
+                self.next += 1
+                return [(PORT_DDC0, pkts(self.next)[0], 0.0), (PORT_DDC, b"\0" * 40, 0.0)]
+        h = H()
+        extra = R.tail_until(h, pkts(1, 2, 3), 6, False, lambda: setattr(h, "keeps", h.keeps + 1), limit_s=2.0)
+        self.assertEqual([R.seq_of(d) for p_, d, _ in extra if p_ == PORT_DDC0], [4, 5, 6])
+        self.assertEqual(h.keeps, 3)
+        self.assertEqual(len(extra), 6, "every port kept in order (the status packets for the marks)")
+
+    def test_tail_gives_up_after_its_radio_time(self):
+        class H:
+            def recv(self, t, port=None):
+                return []
+        self.assertEqual(R.tail_until(H(), pkts(1), 5, False, lambda: None, limit_s=0.1), [])
+
+    def test_no_tail_when_already_in(self):
+        class H:
+            def recv(self, t, port=None):
+                raise AssertionError("no receive needed")
+        self.assertEqual(R.tail_until(H(), pkts(1, 2, 3), 3, False, lambda: None), [])
 
 
 if __name__ == "__main__":

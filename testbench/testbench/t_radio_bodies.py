@@ -1028,6 +1028,52 @@ def seq_gaps(packets: list[bytes]) -> list[tuple[int, int]]:
     return [(a, b) for a, b in zip(seqs, seqs[1:]) if (b - a) & 0xFFFFFFFF != 1]
 
 
+TAIL_S = 2.0  # T-B6-09: radio time after a window for the DDC0 packets of its span still on the way (openg7250, 25 Dec)
+LAGGED = "DDC0 delivery lagged; not judged"
+
+
+def seq_of(d: bytes) -> int:
+    return int.from_bytes(d[:4], "big")
+
+
+def seq_span(packets: list[bytes]) -> int:
+    """The sequence numbers from the first packet to the last, both counted (0 for none)."""
+    return ((seq_of(packets[-1]) - seq_of(packets[0])) & 0xFFFFFFFF) + 1 if packets else 0
+
+
+def span_reached(packets: list[bytes], n: int, by_span: bool) -> bool:
+    """T-B6-09's span is in: n packets received (48, 96, keyed: judged without loss), or n sequence numbers spanned
+    (192 and 384: judged by the marks, a skip lawful when marked)."""
+    return (seq_span(packets) if by_span else len(packets)) >= n
+
+
+def judge_span(packets: list[bytes], n: int) -> tuple[str, str]:
+    """T-B6-09 "without loss" on n consecutive sequence numbers from the first packet judged (openg7250's go, 25 Dec):
+    ("fail", ...) on a sequence gap among them, ("lag", ...) short of n with no gap (the packets not delivered by the
+    tail's end, no verdict on the image), else ("ok", ...)."""
+    first = packets[:n]
+    gaps = seq_gaps(first)
+    if gaps:
+        return "fail", f"{len(first)} packets of {n}, gaps {gaps[:3]}"
+    if len(first) < n:
+        return "lag", f"{len(first)} of {n} consecutive packets by the tail's end, no gap"
+    return "ok", f"{n} consecutive packets from {seq_of(first[0])}, no gap"
+
+
+def tail_until(h, packets: list[bytes], n: int, by_span: bool, keep, limit_s: float = TAIL_S) -> list:
+    """After a window: receive on (keep() sends the session's keepalive) until the span is in, up to limit_s of radio
+    time (Elapsed: host and radio time); the extra (port, data, t) received, every port, in order."""
+    from .p2 import PORT_DDC0
+    extra, ddc0 = [], list(packets)
+    e = Elapsed(limit_s)
+    while not span_reached(ddc0, n, by_span) and e.more():
+        keep()
+        got = h.recv(min(0.05, e.left()))
+        extra += got
+        ddc0 += [d for p_, d, _ in got if p_ == PORT_DDC0]
+    return extra
+
+
 LEAD_FEED_S = 0.5  # T-B6-09's keyed case: the DUC feed runs this long before the key (the FIFO about 25 ms ahead)
 LEAD_MIN_DEPTH = 960  # 5 ms at 192 ksps: the host's I&Q at least this far ahead while keyed (0148)
 
@@ -1215,17 +1261,17 @@ def armed_at(ctx: Ctx, h: Host, rate: int, label: str):
 
 
 # T-B6-09's emulated-time budget (catalogue timeout_s; openg7250, 25 Dec: r3 kd ran out of the default 30 s about 1 s
-# into the armed 192 sub-run, the image streaming). Each rate, b6_09_s = 2 s: no stream and beside about 3.5 s each,
-# armed 3.5 s + the two waits of up to SETTLE_LIMIT_S, keyed the run + LEAD_FEED_S + 1.5 s + the two waits: with four
-# rates about 80 s, the margin for an emulator's slower fixture answers. A sub-run the rest cannot hold is not started:
+# into the armed 192 sub-run, the image streaming). Each rate, b6_09_s = 2 s: no stream and beside about 3.5 s each and
+# the span's tail of up to TAIL_S, armed that + the two waits of up to SETTLE_LIMIT_S, keyed the run + the tail +
+# LEAD_FEED_S + 1.5 s + the two waits: with four rates about 110 s, the margin for an emulator's slower answers. A sub-run the rest cannot hold is not started:
 # a part (no pass), not the runner's timeout error.
-B6_09_BUDGET_S = 180
+B6_09_BUDGET_S = 240
 BUDGET_MARGIN_S = 5.0
 
 
 def b6_09_cost(mode: str, secs: float) -> float:
     """The radio s one T-B6-09 session may take (the estimate the budget guard uses)."""
-    base = secs + 1.5
+    base = secs + TAIL_S + 1.5
     if mode == "keyed":
         return base + LEAD_FEED_S + 2 * SETTLE_LIMIT_S + 0.5
     return base + (2 * SETTLE_LIMIT_S + 0.5 if mode == "armed" else 0.0)
@@ -1301,7 +1347,15 @@ def t_b6_09(ctx: Ctx):
                     list(h.recv_ready())  # received before s0's request: not in the run
                     s0 = stats_of(ctx)  # every rate: at 48 and 96 for the information below (fw-m4), above by the marks
                     a0 = list(h.recv_ready())
+                    w0 = clock.now()
                     pk = alive(h, secs)
+                    win_s, win_n = clock.now() - w0, sum(1 for x in pk if x[0] == PORT_DDC0)
+                    # the span: N consecutive sequence numbers from the first judged, the tail before s1 so that
+                    # GET_STATS brackets it too (openg7250's go, 25 Dec: DDC0 delivery lagging its clock under load)
+                    n_want = round(rate * 1000 / 238 * secs)
+                    so_far = [d for p_, d, _ in a0 + list(pk) if p_ == PORT_DDC0]
+                    pk = list(pk) + tail_until(h, so_far, n_want, rate > LOSS_FREE_MAX,
+                                               lambda: h.keepalive(**getattr(h, "hp_kw", {})))
                     q1 = list(h.recv_ready())
                     s1 = stats_of(ctx)
                     a1 = list(h.recv_ready())
@@ -1313,16 +1367,28 @@ def t_b6_09(ctx: Ctx):
                     disarm_before_stop(ctx, h, f"{rate} ksps, {where}")
                 h.stop()
             got = [d for p_, d, _ in pk if p_ == PORT_DDC0]
-            want = rate * 1000 / 238 * secs
+            ctx.check(f"information (not judged): {rate} ksps, {where}: the window, {win_s:.2f} s of radio time, "
+                      f"{win_n} DDC0 packets in it; {len(got)} with the brackets and the tail", True,
+                      f"span {seq_span(got)} sequence numbers")
             if rate <= LOSS_FREE_MAX:  # 0149 (a1): 48 and 96 ksps without loss
-                ctx.check(f"{rate} ksps, {where}: {secs:g} s without loss (no sequence gap; about {want:.0f} packets)",
-                          not seq_gaps(got) and len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
+                verdict, detail = judge_span(got, n_want)
+                name = f"{rate} ksps, {where}: {secs:g} s without loss ({n_want} consecutive DDC0 sequence numbers)"
+                if verdict == "lag":
+                    ctx.part(f"{name}: {LAGGED} ({detail})")
+                    ctx.no_pass = True
+                else:
+                    ctx.check(name, verdict == "ok", detail)
                 ctx.check(f"information (not judged): {rate} ksps, {where}: GET_STATS over the sub-run (a loss told "
                           "apart: rx_late a late service, rx_lost alone an overrun or a shed)", True, stats_delta(s0, s1))
             else:  # 0149 (a1): 192 (and 384) offered with every loss marked and counted
                 ddc = [(t, int.from_bytes(d[:4], "big")) for p_, d, t in pk if p_ == PORT_DDC0]
                 st = [(t, d[30]) for p_, d, t in pk if p_ == PORT_DDC and len(d) > 30]
-                for name, ok, detail in marked_loss(ddc, st, s0, s1, want, share, brackets):
+                if seq_span(got) < n_want:  # the marks still judged; the count against the span due not
+                    ctx.part(f"{rate} ksps, {where}: the {n_want} sequence numbers due: {LAGGED} (span "
+                             f"{seq_span(got)}, {len(got)} received)")
+                    ctx.no_pass = True
+                for name, ok, detail in marked_loss(ddc, st, s0, s1, n_want if seq_span(got) >= n_want else None,
+                                                    share, brackets):
                     ctx.check(f"{rate} ksps, {where}: {name}", ok, detail)
     paused = [r for r in rates if r > kmax]
     if paused:
@@ -1349,6 +1415,7 @@ def t_b6_09(ctx: Ctx):
                     h.recv(0.05, PORT_DDC0)
                     got, depth = [], []
                     e = Elapsed(secs)  # host and radio time (the host-clock audit, 2 Dec)
+                    w0 = clock.now()
                     while e.more():
                         h.keepalive(**dict(o.hp, ptt=True))
                         for p_, d, _ in h.recv(min(0.02, e.left())):
@@ -1356,11 +1423,24 @@ def t_b6_09(ctx: Ctx):
                                 got.append(d)
                             elif p_ == PORT_DDC and len(d) > 36:
                                 depth.append(int.from_bytes(d[35:37], "big"))
+                    win_s, win_n = clock.now() - w0, len(got)
+                    n_want = round(rate * 1000 / 238 * secs)
+                    for p_, d, _ in tail_until(h, got, n_want, False, lambda: h.keepalive(**dict(o.hp, ptt=True))):
+                        if p_ == PORT_DDC0:  # the tail while still keyed
+                            got.append(d)
                     o.set(ptt=False)
                 keyed_lead(ctx, depth, rate)
-                want = rate * 1000 / 238 * secs
-                ctx.check(f"{rate} ksps with TX IQ (keyed): {secs:g} s without loss", not seq_gaps(got) and
-                          len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
+                ctx.check(f"information (not judged): {rate} ksps with TX IQ (keyed): the window, {win_s:.2f} s of radio "
+                          f"time, {win_n} DDC0 packets in it; {len(got)} with the tail", True,
+                          f"span {seq_span(got)} sequence numbers")
+                verdict, detail = judge_span(got, n_want)
+                name = (f"{rate} ksps with TX IQ (keyed): {secs:g} s without loss ({n_want} consecutive DDC0 sequence "
+                        "numbers)")
+                if verdict == "lag":
+                    ctx.part(f"{name}: {LAGGED} ({detail})")
+                    ctx.no_pass = True
+                else:
+                    ctx.check(name, verdict == "ok", detail)
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)

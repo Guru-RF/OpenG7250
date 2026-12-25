@@ -168,7 +168,7 @@ class MarkedLoss0149(unittest.TestCase):
         import inspect
         src = inspect.getsource(R.t_b6_09)
         self.assertIn("if rate <= LOSS_FREE_MAX:", src)
-        self.assertIn("marked_loss(ddc, st, s0, s1, want, share, brackets)", src)
+        self.assertIn("marked_loss(ddc, st, s0, s1, n_want if seq_span(got) >= n_want else None,", src)
 
 
 class ImageNote3586205e(unittest.TestCase):
