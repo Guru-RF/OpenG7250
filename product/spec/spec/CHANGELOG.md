@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B6-09's marks (fw-m4, through openg7250): every loss raises `rx_lost`, and only a loss from a
+  late sample-ready service also raises `rx_late`, as Table M-6 and B11.7 say, which win; a
+  send-side loss (DDC0 giving way for the bus, a full transmit buffer) raises `rx_lost` alone. A
+  run fails if `rx_lost` does not rise with a loss, not if `rx_late` does not. T-B10-55 to -57
+  take this through "the marks of T-B6-09" (2026-12-25).
 - T-B6-09 (tb and fw-m4, through openg7250): the unkeyed run beside the owner's DUC stream has
   two sub-runs, TX not armed (port 1029 may be read to the header only, B10.7 item 3) and TX
   armed (port 1029 read in full from the arm on, DDC0 still first, item 2), the armed sub-run's
