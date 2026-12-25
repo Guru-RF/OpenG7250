@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B6-09's window (gate review 295 N1): its edge is as fine as the bench can place the answer;
+  a skip in a packet received between a `GET_STATS` request and its answer, or within one DDC0
+  packet period after the answer, counts in either window, every other skip in its own
+  (2026-12-25).
 - `ddc0_keyed_max` read the same everywhere after 0152 (i) (openg7250's consistency pass): T-B4-12
   accepts 48 on the emulator keying and DDC0 build (its value under test, Annex P) or on another
   build once B4.8's run has passed, not "the rate the build has shown"; the release notes' 4.1
