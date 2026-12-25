@@ -33,9 +33,11 @@ class Owner:
     def __init__(self, ctx: Ctx, h: Host):
         self.ctx, self.h, self.hp = ctx, h, dict(duc0_hz=F_TX)
 
-    def setup(self, mode_class: int, cw_opts: int = 0, arm: bool = True, hang: int = 0, rate: int = 192):
+    def setup(self, mode_class: int, cw_opts: int = 0, arm: bool = True, hang: int = 0, rate: int = 192,
+              before_arm=None):
         """`rate`: DDC0's rate, set here while disarmed, before the arm (0144: a rate set while armed waits for the
-        safe state, reason 16)."""
+        safe state, reason 16). `before_arm`: called after the set-up packets and the mode class, before the arm; a
+        false result leaves the session unarmed and setup returns False (T-B6-09: DDC0 streaming at the rate first)."""
         ctx, h = self.ctx, self.h
         from .t_b10_more import route_or_block
         route_or_block(ctx, need_record(ctx, h), h)  # the measurement-build route sets the flag here (0124)
@@ -48,11 +50,14 @@ class Owner:
         h.write([(TX_MODE_CLASS, mode_class)])
         if not arm:
             return
+        if before_arm is not None and not before_arm():
+            return False
         tok = self.tok = need_token(ctx, h, pairs)
         st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)]), TX_ARM_STATE)
         if not ctx.check("armed (TX_ARM_STATE [3:0] = 1)", st is not None and st & 0xF == 1, f"TX_ARM_STATE {st}"):
             raise Skip("arm not accepted")
         self.idle(0.05)  # an edge >= 10 ms after the arm confirmation (B11.6a)
+        return True
 
     def set(self, **kw):
         self.hp = dict(self.hp, **kw)

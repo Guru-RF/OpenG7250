@@ -105,9 +105,10 @@ class KeyedLead0148(unittest.TestCase):
         import inspect
         from testbench import t_radio_bodies as R
         src = inspect.getsource(R.t_b6_09)
-        self.assertIn("armed_owner(ctx, h, rate=rate)", src)
-        k = src.index("armed_owner(ctx, h, rate=rate)")
+        self.assertIn("armed_at(ctx, h, rate,", src)
+        k = src.index("armed_at(ctx, h, rate,")
         self.assertNotIn("ddc_specific(rate, True)", src[k:])
+        self.assertNotIn("armed_owner(", src)  # every armed session through armed_at (DDC0 streaming first)
 
 
 class MarkedLoss0149(unittest.TestCase):
@@ -289,10 +290,11 @@ class B6_09Armed(unittest.TestCase):
         c = core.Ctx({"kind": "model", "radio": {"ip": "x"}, "fixtures": []})
         calls = []
 
-        def armed(ctx_, h, rate=192, **k):
+        def armed(ctx_, h, rate, label):
             calls.append(("armed", rate))
             if blocked:
                 raise core.Blocked("TX locked")
+            return mock.MagicMock()
 
         def feed(ctx_, h, amp):
             calls.append(("feed",))
@@ -305,7 +307,8 @@ class B6_09Armed(unittest.TestCase):
                 mock.patch.object(R, "offered_rates", lambda c_, h: [48, 96]), \
                 mock.patch("testbench.p2.need_record", lambda c_, h: {0xCF: 0}), \
                 mock.patch.object(R, "ddc_session", lambda c_, h, rate: calls.append(("plain", rate))), \
-                mock.patch("testbench.t_b10_more.armed_owner", armed), \
+                mock.patch.object(R, "armed_at", armed), \
+                mock.patch.object(R, "disarm_before_stop", lambda c_, h, label: calls.append(("disarm", label))), \
                 mock.patch("testbench.t_m3_caps.iq_feed", feed), \
                 mock.patch.object(R, "alive", alive), \
                 mock.patch.object(R, "stats_of", lambda c_: {"rx_lost": 0, "rx_late": 0}), \
@@ -316,6 +319,11 @@ class B6_09Armed(unittest.TestCase):
     def test_three_sub_runs_the_armed_one_per_rate(self):
         c, calls = self.run_b6_09()
         self.assertEqual([x for x in calls if x[0] == "armed"], [("armed", 48), ("armed", 96)])
+        disarms = [x[1] for x in calls if x[0] == "disarm"]
+        self.assertEqual(disarms, ["48 ksps, armed and unkeyed beside the owner's DUC stream",
+                                   "96 ksps, armed and unkeyed beside the owner's DUC stream"])
+        k = [i for i, x in enumerate(calls) if x[0] in ("armed", "disarm")]
+        self.assertEqual([calls[i][0] for i in k], ["armed", "disarm"] * 2, "each armed session disarmed before the next")
         self.assertEqual([x for x in calls if x[0] == "plain"], [("plain", 48), ("plain", 96)] * 2)
         self.assertEqual(sum(1 for x in calls if x[0] == "feed"), 4, "beside: not armed and armed")
         names = [k["name"] for k in c.checks]

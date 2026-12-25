@@ -1151,6 +1151,101 @@ def image_note(ctx) -> None:
                      + ". On an older image a share or 96 ksps fail is that image's, not the rule's")
 
 
+SETTLE_LIMIT_S = 1.0  # T-B6-09: radio time for DDC0 to stream before the arm, and for the disarm to show before the stop
+DDC0_RUNNING, DDC0_HELD_ARMED = 0x80, 16  # STREAM_STATUS DDC0 byte: bit 7 running, [6:0] reason (16: held until safe, 0144)
+
+
+def ddc0_status(h: Host) -> int | None:
+    """STREAM_STATUS's DDC0 byte (bit 7 running, bits 6:0 the reason), None without an answer."""
+    from .p2 import STREAM_STATUS
+    ss = value(h.write([(STREAM_STATUS, 0)]), STREAM_STATUS)
+    return None if ss is None else ss & 0xFF
+
+
+def ddc0_streaming(h: Host, limit_s: float = SETTLE_LIMIT_S, status=ddc0_status) -> tuple[bool, str]:
+    """T-B6-09, before an arm (openg7250's go, 25 Dec): after the DDC-specific packet and run = 1, wait up to limit_s
+    of radio time until DDC0 streams at the rate set (DDC0 packets and STREAM_STATUS DDC0 running, reason 0); (ok,
+    detail), the detail naming the last reason where not reached."""
+    from .p2 import PORT_DDC0
+    e, n, ss = Elapsed(limit_s), 0, None
+    while True:
+        n += sum(1 for p_, _, _ in h.recv_alive(0.05, PORT_DDC0) if p_ == PORT_DDC0)
+        ss = status(h)
+        if n and ss == DDC0_RUNNING:
+            return True, f"{n} DDC0 packets, STREAM_STATUS DDC0 {ss:#04x}"
+        if not e.more():
+            why = "no STREAM_STATUS answer" if ss is None else f"STREAM_STATUS DDC0 {ss:#04x} (reason {ss & 0x7F})"
+            return False, f"{n} DDC0 packets in {limit_s:g} s, {why}"
+
+
+def disarm_settled(h: Host, limit_s: float = SETTLE_LIMIT_S, status=ddc0_status, arm_state=None) -> tuple[bool, str]:
+    """T-B6-09, before a session's stop (openg7250's go, 25 Dec): a TX_ARM disarm write, then wait up to limit_s of
+    radio time for TX_ARM_STATE [3:0] = 0 and STREAM_STATUS DDC0's reason not 16 (0144: a DDC0 frame waits for the safe
+    state), so that the next session's rate is not asked while armed; (ok, detail)."""
+    from .t_b10_more import arm
+    arm_state = arm_state or (lambda: (lambda st: None if st is None else st & 0xF)(read(h, TX_ARM_STATE)))
+    arm(h, 0)
+    e = Elapsed(limit_s)
+    while True:
+        a, ss = arm_state(), status(h)
+        if a == 0 and ss is not None and ss & 0x7F != DDC0_HELD_ARMED:
+            return True, f"TX_ARM_STATE [3:0] 0, STREAM_STATUS DDC0 {ss:#04x}"
+        if not e.more():
+            return False, f"after {limit_s:g} s: TX_ARM_STATE [3:0] {a}, STREAM_STATUS DDC0 " + \
+                ("no answer" if ss is None else f"{ss:#04x}")
+        h.recv_alive(0.05)
+
+
+def armed_at(ctx: Ctx, h: Host, rate: int, label: str):
+    """An armed owner for T-B6-09 (each rate set before the arm, none while armed, by observation): the set-up packets
+    with DDC0 at `rate` and run = 1, DDC0 streaming at it before the arm (else a fail naming the reason and None, the
+    session unarmed); Blocked as armed_owner where the build does not accept the arm."""
+    from .t_m3_atu import Owner
+    from .t_atu import F_TX
+    o = Owner(ctx, h)
+    o.hp = dict(duc0_hz=F_TX)
+    seen = {}
+
+    def ready():
+        ok, detail = ddc0_streaming(h)
+        seen["detail"] = detail
+        return ctx.check(f"{label}: DDC0 streaming at {rate} ksps before the arm (the rate set unarmed, 0144)", ok,
+                         detail)
+    return o if o.setup(1, rate=rate, before_arm=ready) else None
+
+
+# T-B6-09's emulated-time budget (catalogue timeout_s; openg7250, 25 Dec: r3 kd ran out of the default 30 s about 1 s
+# into the armed 192 sub-run, the image streaming). Each rate, b6_09_s = 2 s: no stream and beside about 3.5 s each,
+# armed 3.5 s + the two waits of up to SETTLE_LIMIT_S, keyed the run + LEAD_FEED_S + 1.5 s + the two waits: with four
+# rates about 80 s, the margin for an emulator's slower fixture answers. A sub-run the rest cannot hold is not started:
+# a part (no pass), not the runner's timeout error.
+B6_09_BUDGET_S = 180
+BUDGET_MARGIN_S = 5.0
+
+
+def b6_09_cost(mode: str, secs: float) -> float:
+    """The radio s one T-B6-09 session may take (the estimate the budget guard uses)."""
+    base = secs + 1.5
+    if mode == "keyed":
+        return base + LEAD_FEED_S + 2 * SETTLE_LIMIT_S + 0.5
+    return base + (2 * SETTLE_LIMIT_S + 0.5 if mode == "armed" else 0.0)
+
+
+def budget_left(used_s: float, cost_s: float, budget_s: float = B6_09_BUDGET_S, margin_s: float = BUDGET_MARGIN_S) -> bool:
+    return used_s + cost_s + margin_s <= budget_s
+
+
+def out_of_budget(ctx: Ctx, what: str, used_s: float, cost_s: float):
+    ctx.part(f"{what}: not run, the row's budget of {B6_09_BUDGET_S} s of radio time (timeout_s) cannot hold it "
+             f"({used_s:.1f} s used, about {cost_s:.1f} s needed): a bench limit, no verdict on the image")
+    ctx.no_pass = True
+
+
+def disarm_before_stop(ctx: Ctx, h: Host, label: str):
+    ok, detail = disarm_settled(h)
+    ctx.check(f"{label}: disarmed before the stop (TX_ARM_STATE [3:0] 0, DDC0 not held, reason not 16)", ok, detail)
+
+
 SUB_RUNS = (("none", "no TX IQ"), ("beside", "unkeyed beside the owner's DUC stream"),
             ("armed", "armed and unkeyed beside the owner's DUC stream"))  # T-B6-09's unkeyed sub-runs (spec 7a312051)
 
@@ -1163,8 +1258,10 @@ def t_b6_09(ctx: Ctx):
     without loss; keyed beside it only the rates up to record ddc0_keyed_max, a higher rate taking the planned pause of
     B10.7 item 1 (judged in T-B10-55), reported as a part. 0149 (a1; spec f9bcd19c): 48 and 96 ksps without loss; 192 (and
     384) judged by the marks (marked_loss). Spec 7a312051: beside the owner's DUC stream two unkeyed sub-runs, TX not
-    armed and TX armed (armed_owner, each rate set before the arm, none changed while armed; a part on a build that
-    does not accept the arm), each judged as the others. 0148 (spec 06f58d88): the keyed case with the host's I&Q
+    armed and TX armed (armed_at, each rate set before the arm, none changed while armed; a part on a build that
+    does not accept the arm), each judged as the others; by observation (openg7250's go, 25 Dec, after fw-m4 on 0144):
+    DDC0 streaming at the rate before each arm (ddc0_streaming), and a disarm shown (TX_ARM_STATE 0, DDC0 not held
+    with reason 16) before each armed session's stop (disarm_settled), the keyed part as well. 0148 (spec 06f58d88): the keyed case with the host's I&Q
     at least 5 ms ahead: the feed runs LEAD_FEED_S before the key, and the lead is judged from the DUC depth
     (keyed_lead)."""
     from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
@@ -1177,13 +1274,21 @@ def t_b6_09(ctx: Ctx):
     from .t_m3_caps import iq_feed
     if ctx.kind == "emulator":
         image_note(ctx)  # 96 ksps without loss also only from eec20e76 on (spec 3586205e)
-    from .t_b10_more import armed_owner
+    from .core import RadioClock
+    clock = RadioClock(ctx)
+    t0 = clock.now()
     for mode, where in SUB_RUNS:  # no DUC I&Q stream; unkeyed beside the owner's, not armed and armed (7a312051)
         for rate in rates:
+            used, cost = clock.now() - t0, b6_09_cost(mode, secs)
+            if not budget_left(used, cost):
+                out_of_budget(ctx, f"{rate} ksps, {where}", used, cost)
+                return
             with Host(ctx.net) as h:
                 if mode == "armed":  # the rate set before the arm, a session per rate: none changed while armed (0144)
                     try:
-                        armed_owner(ctx, h, rate=rate)
+                        if armed_at(ctx, h, rate, f"{rate} ksps, {where}") is None:
+                            h.stop()
+                            continue
                     except Blocked as e:
                         ctx.part(f"{where}: needs a build that accepts the arm (spec 7a312051): {e}")
                         break
@@ -1204,6 +1309,8 @@ def t_b6_09(ctx: Ctx):
                     brackets = [(0, n_ddc(a0)), (n_ddc(a0) + n_ddc(pk) + n_ddc(q1),
                                                  n_ddc(a0) + n_ddc(pk) + n_ddc(q1) + n_ddc(a1))]
                     pk = a0 + list(pk) + q1 + a1
+                if mode == "armed":  # the next session's rate not asked while armed (0144)
+                    disarm_before_stop(ctx, h, f"{rate} ksps, {where}")
                 h.stop()
             got = [d for p_, d, _ in pk if p_ == PORT_DDC0]
             want = rate * 1000 / 238 * secs
@@ -1222,8 +1329,15 @@ def t_b6_09(ctx: Ctx):
         ctx.part(f"with TX IQ (keyed) at {paused} ksps: above ddc0_keyed_max {kmax}, DDC0 pauses while keyed beside the "
                  "DUC stream (0142 item 1; judged by T-B10-55)")
     for rate in [r for r in rates if r <= kmax]:
+        used, cost = clock.now() - t0, b6_09_cost("keyed", secs)
+        if not budget_left(used, cost):
+            out_of_budget(ctx, f"{rate} ksps with TX IQ (keyed)", used, cost)
+            return
         with Host(ctx.net) as h:
-            o = armed_owner(ctx, h, rate=rate)  # the rate set before the arm: one sent while armed is held (0144)
+            o = armed_at(ctx, h, rate, f"{rate} ksps with TX IQ (keyed)")  # the rate set before the arm (0144)
+            if o is None:
+                h.stop()
+                continue
             h.mute()
             try:
                 # TX IQ at 192 ksps (iq_feed: duc.feed, net.inject or the host), running LEAD_FEED_S before the key so
@@ -1250,6 +1364,7 @@ def t_b6_09(ctx: Ctx):
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)
+                disarm_before_stop(ctx, h, f"{rate} ksps with TX IQ (keyed)")
                 h.stop()
 
 

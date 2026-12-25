@@ -698,6 +698,8 @@ RFLOG_ALSO = {"T-A1-29", "T-A3-13", "T-B10-13", "T-B10-39", "T-B10-40", "T-B11-1
 # Tests that need more than the 30 s default (radio time; the emulator runner enforces it in
 # emulated time with a wall cap of 30 x timeout_s + 120 s).
 TIMEOUTS: dict[str, int] = {
+    # openg7250, 25 Dec (r3 kd): the default 30 s ran out in the armed 192 sub-run; t_radio_bodies.B6_09_BUDGET_S counts it
+    "T-B6-09": 180,
     "T-B9-05": 120,  # 0140: 11.2 s of snapshots (10 gaps at 1 s), an arm, 1.25 s keyed; emulated time
     # two time.advance of 61 s (0121's 60 s Set IP spacing + 1), three moves of up to 10 s (MOVE_S), a RESTART's move
     # and reach of up to 40 s each, the burst and the session: 247 s, with margin (count of 13fca427: 30 s cut it)
