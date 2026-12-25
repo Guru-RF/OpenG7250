@@ -166,7 +166,8 @@ class Helpers(unittest.TestCase):
         self.assertIsNone(A.last_hp_before(nl, 50000, 50))
 
     def test_send_released_at(self):
-        """Spec 8686ac46: SEND released is PC7, PF6, PH11 back at RX; chain A's bit 7 (a relay) does not count."""
+        """Spec 8686ac46: SEND released is PC7, PF6, PH11 back at RX; chain A's T/R bit 7 (a T/R relay or PA-enable
+        line, HIS 85) does not count."""
         ev = lines(100, 300) + lines(500, None) + send_frame(200, 0x00)
         self.assertEqual(A.send_released_at(ev, 0), 300)
         self.assertIsNone(A.send_released_at(ev, 400))

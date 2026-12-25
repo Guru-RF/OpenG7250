@@ -1675,7 +1675,8 @@ def t_b10_40(ctx: Ctx):
 def send_changes(ctx, t0: float) -> list[tuple[int, int]]:
     """SEND's changes from t0 on, (t_us, 0 or 1): rf.log's send events where it offers them; else (the emulator) from
     hw.trace, SEND as spec 8686ac46 takes it until P-SYS-8: 1 when any of PC7, PF6, PH11 leaves RX, 0 when all three
-    are back (trace.send_line_changes), not chain A's bit 7 (one of the relays)."""
+    are back (trace.send_line_changes), not chain A's T/R bit 7 (a T/R relay or PA-enable line, HIS 85), ordered with
+    the relays (A3.9a)."""
     from .t_m3_rfpath import rf_offers
     if rf_offers(ctx, "send"):
         return rf_events(ctx, "send", t0)

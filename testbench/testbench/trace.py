@@ -364,7 +364,9 @@ def key_order_0088(events: list[dict], since_t_us: int = 0) -> tuple[bool, str]:
 
 
 # ---- A3.9a item 1c (0131; T-A3-80): an RF off that keeps failing, its order on the trace ----
-SEND_BIT = 0x80  # chain A bit 7: the image's key bit (key.log, rf.log key), a T/R bit and one of the relays, not SEND (spec 8686ac46)
+# chain A's T/R bit 7 (a T/R relay or PA-enable line, HIS 85): the image's key bit (key.log, rf.log key), ordered with
+# the relays (A3.9a), not SEND
+SEND_BIT = 0x80
 
 
 def chain_a_frames(events: list[dict], since_t_us: int = 0) -> list[tuple[int, int]]:
@@ -426,7 +428,8 @@ def rf_off_fail_order(events: list[dict], fail_us: int, fault_ms: int | None, t_
     fault_ms, whole ms, read on the trace's clock since boot) after the bias and before SEND is released; in guard mode
     SEND released t_rf_off after the bias reached 0, not before (tol_us in the image's favour); then chain A's T/R bit
     7 cleared, in a later write, and every T/R line at its receive level. SEND is PC7, PF6, PH11 back at RX until
-    P-SYS-8 (send_line_changes), not chain A's bit 7, one of the relays. (name, ok, detail) each."""
+    P-SYS-8 (send_line_changes), not chain A's T/R bit 7 (a T/R relay or PA-enable line, HIS 85), ordered with the
+    relays (A3.9a). (name, ok, detail) each."""
     bias = bias_zero_at(events, fail_us)
     pb14 = pin_level_at(events, "PB14", 0, fail_us)
     send = next((t for t, v in send_line_changes(events) if v == 0 and t >= fail_us), None)

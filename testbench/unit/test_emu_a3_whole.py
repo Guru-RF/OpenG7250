@@ -233,7 +233,8 @@ class T_A3_73_Coupler(unittest.TestCase):
         self.assertFalse(next(c for c in ctx.checks if "SEND" in c["name"])["ok"])
 
     def test_send_is_the_three_lines_not_the_key_off(self):
-        """Spec 8686ac46: key.log's key off (chain A's bit 7) at 30.1 ms is a relay; SEND is the lines' return."""
+        """Spec 8686ac46: key.log's key off (chain A's T/R bit 7, a T/R relay or PA-enable line, HIS 85) at 30.1 ms is
+        not SEND; SEND is the lines' return."""
         rf = 1_100_000 + 202_000
         ctx, _ = self.guard(keylog=self.log(), send_at=rf + 45_000)
         sd = next(c for c in ctx.checks if "SEND" in c["name"])
@@ -541,8 +542,9 @@ class T_A3_76_Order(unittest.TestCase):
 
 
 class T_A3_76_Lines(unittest.TestCase):
-    """Spec 77b16ffd (gate 297): on the emulator SEND is PC7, PF6, PH11 (hw.trace) until P-SYS-8; at the unkey every
-    relay, the low-pass word and chain A's T/R bit 7 (rf.log key 0) included, in a later write than all three back at
+    """Spec 77b16ffd (gate 297): on the emulator SEND is PC7, PF6, PH11 (hw.trace) until P-SYS-8; at the unkey the
+    relays, the low-pass word and chain A's T/R bit 7 (a T/R relay or PA-enable line, HIS 85, rf.log key 0) ordered with
+    them, in a later write than all three back at
     RX; the order at the key not judged. t_rf_off 30 ms, 2 ms tolerance."""
     K = lambda t, v: dict(t_us=t, kind="key", value=v)
     W = lambda t, v: dict(t_us=t, kind="relay_word", value=v)

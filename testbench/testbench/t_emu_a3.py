@@ -737,8 +737,8 @@ def judge_unkey_73(ctx, t_r: int, t_u: int | None, guard: int, log: dict | None,
                  "P_rf_off) is not judged here")
         return
     from .t_a3_81 import send_released_at
-    # SEND (spec 8686ac46, until P-SYS-8): PC7, PF6, PH11 back at RX (hw.trace), not key.log's key off (chain A's bit
-    # 7, one of the relays)
+    # SEND (spec 8686ac46, until P-SYS-8): PC7, PF6, PH11 back at RX (hw.trace), not key.log's key off (chain A's T/R
+    # bit 7, a T/R relay or PA-enable line, HIS 85, ordered with the relays, A3.9a)
     send = None if rf is None else send_released_at(events or [], rf)
     e = None if send is None else send - rf
     ctx.check(f"above L: SEND (PC7, PF6, PH11 back at RX) released {guard // 1000} to {guard // 1000 + 10} ms (t_rf_off "
@@ -1019,8 +1019,9 @@ def t_a3_e07(ctx: Ctx):
             p.o.idle(0.15)
             ev = p.events()
             rel = send_release(ctx, t0)
-            # every relay of A3.9a: the low-pass word and chain A's T/R bit 7 (rf.log key 0), in a later write than
-            # SEND's release (spec 77b16ffd; gate 297: the same t_us is not after it)
+            # the relays of A3.9a, the low-pass word, and chain A's T/R bit 7 (a T/R relay or PA-enable line, HIS 85,
+            # rf.log key 0) ordered with them, in a later write than SEND's release (spec 77b16ffd; gate 297: the same
+            # t_us is not after it)
             moves = sorted(e["t_us"] for e in ev if e.get("t_us", 0) >= t0 and (
                 e.get("kind") == "relay_word" or (e.get("kind") == "key" and e.get("value") == 0)))
             if rel is False:
@@ -1028,7 +1029,8 @@ def t_a3_e07(ctx: Ctx):
                          "no hw.trace for this test")
             else:
                 ctx.check("a keyed retune to another tx_band entry: SEND released (PC7, PF6, PH11 back at RX) before "
-                          "any relay moves (the low-pass word, chain A's T/R bit 7), in a later write",
+                          "any relay moves (the low-pass word; chain A's T/R bit 7 ordered with them), "
+                          "in a later write",
                           rel is not None and (not moves or moves[0] > rel),
                           f"SEND released at {rel}, the first relay move at {moves[0] if moves else None} us")
             ts = read(h, TX_STATE)
@@ -1104,8 +1106,9 @@ def band_change_order_lines(events: list[dict], lines: list[tuple[int, int]], t_
                             tol: int) -> tuple[list[str], int]:
     """T-A3-76 on the emulator after spec 77b16ffd (gate 297): SEND is the three lines PC7, PF6, PH11 (hw.trace,
     trace.send_line_changes: 1 all at TX, 0 all back at RX) until P-SYS-8 names its line. At each unkey: SEND released
-    (0) no earlier than t_rf_off after the RF off (rf 0) since the last key; every relay of A3.9a, the low-pass word
-    (relay_word) and chain A's T/R bit 7 (rf.log key 0), in a later write than that release: one before it, or at its
+    (0) no earlier than t_rf_off after the RF off (rf 0) since the last key; the relays of A3.9a, the low-pass word
+    (relay_word), and chain A's T/R bit 7 (a T/R relay or PA-enable line, HIS 85, rf.log key 0) ordered with them, in a
+    later write than that release: one before it, or at its
     t_us (the same write), fails. While keyed (after the key's own latch, rf.log key 1, and before the release) no
     relay_word moves. The order at the key (the relays, t_settle, SEND) waits for P-SYS-8: not judged here. A relay
     entry repeating the value before it is no move. (the problems, the number of band changes seen)."""
@@ -1195,7 +1198,8 @@ def t_a3_e08(ctx: Ctx):
               f"{changes} band changes in rf.log")
     if lines:
         ctx.check("RF off, t_rf_off, SEND released (PC7, PF6, PH11 back at RX), then the relays in a later write (the "
-                  "low-pass word, chain A's T/R bit 7); no relay move while SEND is asserted", not bad,
+                  "low-pass word; chain A's T/R bit 7 ordered with them); no relay move while SEND is asserted",
+                  not bad,
                   f"{len(bad)} problems: {bad[:5]}")
         ctx.part("the order at the key (the relays, t_settle, then SEND): waits for P-SYS-8 to name SEND's line "
                  "(spec 77b16ffd)")

@@ -62,7 +62,8 @@ class Order(unittest.TestCase):
         self.assertFalse(judge(trace(keyed_after=True))[self.THEN])
 
     def test_chain_a_before_or_with_send_fails(self):
-        """Spec 8686ac46: chain A's bit 7 is a relay; the image's order of dedd9601 (bit 7 first, the lines after)
+        """Spec 8686ac46: chain A's T/R bit 7 (a T/R relay or PA-enable line, HIS 85) is ordered with the relays; the
+        image's order of dedd9601 (bit 7 first, the lines after)
         and the same write both fail."""
         self.assertFalse(judge(trace(chain_at=FAIL + 20 + 30_000 - 1_000))[self.THEN])
         self.assertFalse(judge(trace(chain_at=FAIL + 20 + 30_000))[self.THEN])

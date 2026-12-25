@@ -102,7 +102,8 @@ class SendFromTrace(unittest.TestCase):
         for t, v in changes:
             ev += [{"kind": "gpio", "t_us": t, "pin": q, "level": T.TR_RX[q] if v == 0 else 1 - T.TR_RX[q]}
                    for q in T.SEND_LINES]
-            ev += latch(t + 5, 0x90 if v == 0 else 0x10)  # chain A's bit 7 against SEND: a relay, not read as SEND
+            # chain A's T/R bit 7 against SEND (a T/R relay or PA-enable line, HIS 85): not read as SEND
+            ev += latch(t + 5, 0x90 if v == 0 else 0x10)
         p.write_text("\n".join(json.dumps(dict(e, seq=i)) for i, e in enumerate(ev)))
         return str(p)
 

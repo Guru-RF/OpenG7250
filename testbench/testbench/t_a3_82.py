@@ -79,7 +79,7 @@ def _code_count(cmds) -> int:
 
 def outputs_after(events: list[dict], t0: int, t1: int) -> list[str]:
     """What the backstop must not do from PB14 low (t0) to the reset (t1): a PA DAC write, a change of a T/R line, a
-    chain A frame (SEND is its bit 7 on the emulator)."""
+    chain A frame (its T/R bit 7: a T/R relay or PA-enable line, HIS 85, not SEND, spec 8686ac46)."""
     from .trace import TR_RX, chain_a_frames
     out = []
     lv: dict = {}

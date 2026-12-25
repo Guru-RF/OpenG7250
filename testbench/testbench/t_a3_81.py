@@ -54,7 +54,8 @@ def wait_ms(ctx, ms: float):
 
 def send_released_at(events: list[dict], since_us: int) -> int | None:
     """SEND's release from since_us on (spec 8686ac46): PC7, PF6, PH11 all back at RX in hw.trace
-    (trace.send_line_changes), not chain A's bit 7, one of the relays."""
+    (trace.send_line_changes), not chain A's T/R bit 7 (a T/R relay or PA-enable line, HIS 85), ordered with the relays
+    (A3.9a)."""
     from .trace import send_line_changes
     return next((t for t, v in send_line_changes(events) if v == 0 and t >= since_us), None)
 
@@ -145,8 +146,9 @@ def keylog_timing(log: dict, stop_us: int) -> tuple[int | None, int | None]:
 def judge_send_after_rf_off(ctx, trials: list[dict], rf_off_us: int, label: str, events=None) -> None:
     """SEND released between t_rf_off and t_rf_off + 10 ms after RF off in every trial, guard mode (the build's
     simulated P-RF-3; f4b990b6, B10.5): the earliest and the latest judged. SEND (spec 8686ac46): PC7, PF6, PH11 all
-    back at RX after the trial's RF off (hw.trace, send_released_at), not key.log's key off (chain A's bit 7, one of
-    the relays); without hw.trace a part. rf_off_us 0: a threshold-mode build, whose SEND waits for a reading below
+    back at RX after the trial's RF off (hw.trace, send_released_at), not key.log's key off (chain A's T/R bit 7,
+    a T/R relay or PA-enable line, HIS 85, ordered with the relays, A3.9a); without hw.trace a part. rf_off_us 0: a
+    threshold-mode build, whose SEND waits for a reading below
     P_rf_off: a part here."""
     if not rf_off_us:
         ctx.part(f"{label} SEND after RF off: a threshold-mode build (SEND within 10 ms of the first reading below "
