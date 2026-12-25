@@ -1674,19 +1674,13 @@ def t_b10_40(ctx: Ctx):
 
 def send_changes(ctx, t0: float) -> list[tuple[int, int]]:
     """SEND's changes from t0 on, (t_us, 0 or 1): rf.log's send events where it offers them; else (the emulator) from
-    hw.trace, the SEND bit (trace.SEND_BIT) of each latched frame (trace.chain_a_frames), a change where it differs
-    from the frame before (the first frame from t0 counts as a change)."""
+    hw.trace, SEND as spec 8686ac46 takes it until P-SYS-8: 1 when any of PC7, PF6, PH11 leaves RX, 0 when all three
+    are back (trace.send_line_changes), not chain A's bit 7 (one of the relays)."""
     from .t_m3_rfpath import rf_offers
     if rf_offers(ctx, "send"):
         return rf_events(ctx, "send", t0)
-    from .trace import SEND_BIT, chain_a_frames, load
-    out, prev = [], None
-    for t, b in chain_a_frames(load(ctx.trace_file), int(t0)):
-        v = 1 if b & SEND_BIT else 0
-        if v != prev:
-            out.append((t, v))
-            prev = v
-    return out
+    from .trace import load, send_line_changes
+    return send_line_changes(load(ctx.trace_file), int(t0))
 
 
 def rf_on_times(ctx, t0: float) -> list[int]:
@@ -1716,8 +1710,8 @@ def t_b10_13(ctx: Ctx):
         return
     send_events = lambda t0: send_changes(ctx, t0)  # noqa: E731 - rf.log's send, else hw.trace's (emulator)
     if not rf_offers(ctx, "send"):
-        ctx.notes.append("T-B10-13: SEND read from hw.trace (the latched frames' SEND bit, trace.SEND_BIT; as key.log "
-                         "and T-A3-81 read it on the emulator), RF on from rf.log's " +
+        ctx.notes.append("T-B10-13: SEND read from hw.trace (PC7, PF6, PH11 until P-SYS-8, spec 8686ac46; as T-A3-81 "
+                         "reads it on the emulator), RF on from rf.log's " +
                          ("rf" if rf_offers(ctx, "rf") else "key") + " events")
     with Host(ctx.net) as h:
         o = unarmed_owner(ctx, h)

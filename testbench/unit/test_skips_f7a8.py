@@ -93,11 +93,25 @@ class SendFromTrace(unittest.TestCase):
         p.write_text("\n".join(json.dumps(dict(e, seq=i)) for i, e in enumerate(ev)))
         return str(p)
 
-    def test_changes_of_the_send_bit(self):
+    def lines(self, changes):
+        """hw.trace with PC7, PF6, PH11 at TX (1) or back at RX (0) at each (t, state), and chain A frames between."""
+        from testbench import trace as T
+        d = tempfile.mkdtemp()
+        p = Path(d) / "t.jsonl"
+        ev = []
+        for t, v in changes:
+            ev += [{"kind": "gpio", "t_us": t, "pin": q, "level": T.TR_RX[q] if v == 0 else 1 - T.TR_RX[q]}
+                   for q in T.SEND_LINES]
+            ev += latch(t + 5, 0x90 if v == 0 else 0x10)  # chain A's bit 7 against SEND: a relay, not read as SEND
+        p.write_text("\n".join(json.dumps(dict(e, seq=i)) for i, e in enumerate(ev)))
+        return str(p)
+
+    def test_send_is_the_three_lines(self):
+        """Spec 8686ac46 (until P-SYS-8): SEND from PC7, PF6, PH11, not chain A's bit 7."""
         c = ctx()
-        c.trace_file = self.trace([(100, 0x10), (200, 0x90), (300, 0x90), (400, 0x10), (500, 0x10)])
-        self.assertEqual(t_b10_more.send_changes(c, 0), [(102, 0), (202, 1), (402, 0)])
-        self.assertEqual(t_b10_more.send_changes(c, 250), [(302, 1), (402, 0)])
+        c.trace_file = self.lines([(200, 1), (400, 0), (600, 1)])
+        self.assertEqual(t_b10_more.send_changes(c, 0), [(200, 1), (400, 0), (600, 1)])
+        self.assertEqual(t_b10_more.send_changes(c, 250), [(400, 0), (600, 1)])
 
     def test_rf_log_send_where_offered(self):
         c = ctx(kind="refmodel")

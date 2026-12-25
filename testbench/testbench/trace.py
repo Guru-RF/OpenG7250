@@ -364,7 +364,7 @@ def key_order_0088(events: list[dict], since_t_us: int = 0) -> tuple[bool, str]:
 
 
 # ---- A3.9a item 1c (0131; T-A3-80): an RF off that keeps failing, its order on the trace ----
-SEND_BIT = 0x80  # chain A bit 7: the key signal (SEND) on the emulator (key.log; HIS 85)
+SEND_BIT = 0x80  # chain A bit 7: the image's key bit (key.log, rf.log key), a T/R bit and one of the relays, not SEND (spec 8686ac46)
 
 
 def chain_a_frames(events: list[dict], since_t_us: int = 0) -> list[tuple[int, int]]:

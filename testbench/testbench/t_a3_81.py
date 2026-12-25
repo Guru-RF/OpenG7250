@@ -38,7 +38,6 @@ REASON_TIMEOUT, REASON_LIMIT = 2, 4  # TX_STATE [23:16]
 FWD_MW = 10_000  # above P_min (1 W, tb's simulated P-PWR-2), inside L
 REV_OVER_S2_MW = 3_600  # SWR 4.0 at 10 W forward: above S2 (3.0)
 REV_S1_S2_MW = 1_837  # SWR 2.5: above S1 (2.0), below S2 (3.0) (t_emu_a3.SWR_25)
-CHAIN_A_SEND = 0x80  # hw.trace's SEND (trace.SEND_BIT)
 TRIP_GAP_US = 5_200_000  # (b): a key at least this long after the previous trip, so no 3 SWR UNKEY trips fall within
 # 10 s (Table A3-2: 3 within 10 s enter FAULT SWR_REPEATED, A3.5)
 CLEAR_AFTER_MS = 10_500  # FAULT_CLEAR: 10 s since the latest fault entry (B8 FAULT_CLEAR, A3.5)
