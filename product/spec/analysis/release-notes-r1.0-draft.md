@@ -15,7 +15,8 @@
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
   updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
   MIT: section 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
-  the open list).
+  the open list; and the same day, section 6 against the branches: the dedd9601 count's
+  firmware fixes and their rerun, the licence by branch, the TX path's state).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
@@ -495,13 +496,28 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   second half, T-B10-58) is not needed for r1.0 (0152 (i)).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.
-- The firmware's run-time TX path and key sequence (fw-m3, in work; `analysis/m4-firmware-tx-path.md`;
-  the key sequence waits for the HIS key-sequence facts), then M3 and M4 closed as 0092 and 0109 say (ON8ST).
+- The firmware's run-time TX path and key sequence: built in fw/v2-m1 as far as the facts allow,
+  keyed only in the emulator keying build; in a release or measurement build the key sequence
+  takes no step until the HIS key-sequence facts and the pin facts are complete, and the bias
+  stays 0 until P-PWR-5 (`analysis/r1.0-pr-checklist.md` section 2, S2;
+  `analysis/m4-firmware-tx-path.md`); then M3 and M4 closed as 0092 and 0109 say (ON8ST).
+- The counted emulator rerun after the dedd9601 count. That count's image findings are fixed on
+  fw/v2-m1 after dedd9601 (openg7250's fixes (1) to (5)): the relays wait until SEND is released
+  at an unkey (8076a607; T-A3-76, A3.9a items 1 and 4), a key that fails on the board at its key
+  reports unkey reason 5 (f2d99291; T-A3-79), a latched first dot sent whole (2927adea; T-B10-51),
+  armed and unkeyed beside a DUC stream DDC0 keeps the bus first (dbaae19c, tests only; B10.7
+  item 2), and keyed every check of port 1027 is a status check too (6185106c; T-B9-01); also
+  the keyed-stall backstop no longer trips in the firmware's own wait for RF gone (68872e55;
+  T-A1-30, T-A1-35; 0147 (b)). The bench's fixes from the same count are on tb/v1.1 (c872817a,
+  bce46b76). The rerun on 6185106c or later is pending; until it, T-A3-76's relay order is a
+  likely image finding on dedd9601 under rerun, and no result is claimed for the fixed image.
 - Drill F1 before the first flash; P-SYS-1 before the first key (0093); the measurement days
   (section 3).
-- The licence: decided 2026-12-24, MIT for everything in OpenG7250 (0151); the firmware,
-  g7250ctl, model and bench statements are changed on their branches before the release, and
-  packages carry the MIT text and the linked crates' licence files.
+- The licence: decided 2026-12-24, MIT for everything in OpenG7250 (0151). Changed on their
+  branches: the spec (spec/draft), the firmware (fw/v2-m1 95e781b2), the model and bench (tb/v1.1,
+  no GPL statement left under `testbench/` or `product/refmodel/`). Open: g7250ctl on ctl/main
+  (its `Cargo.toml`, README, `DEPENDENCIES.md` and source headers still state GPL-3.0). Packages
+  carry the MIT text and the linked crates' licence files.
 - The radio checks of section 4.4: T-A3-81 on the radio day, and the overlapped DUC I&Q read
   (`docs/ddc0-bring-up.md` section 8 on the firmware branch), which decides whether release images
   keep it or take `duc-read-blocking`.
