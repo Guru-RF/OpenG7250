@@ -724,6 +724,26 @@ class GapFeedPaced(unittest.TestCase):
         steps = [b - a for a, b in zip(sent, sent[1:])]
         self.assertTrue(all(d >= Z.TOPUP_SPACING_US / 1e6 - 1e-9 for d in steps), steps)
 
+    def test_a_stall_without_a_move_catches_up_as_before(self):
+        """Only ahead()'s catch-up is paced; a host stall's packets go as soon as due (the low run unchanged)."""
+        h = mock.MagicMock()
+        clock = [0.0]
+        sent, sleeps = [], []
+        f = Z.GapFeed(ctx(), h, 0.05)
+
+        def send(port, b):
+            sent.append(clock[0])
+            if len(sent) >= 8:
+                f.stop_ev.set()
+        h.send.side_effect = send
+        def sleep(s_):  # the first sleep a 10 ms stall: 8 packets then due at once
+            sleeps.append(1)
+            clock[0] += 0.010 if len(sleeps) == 1 else 0.0001
+        with mock.patch.object(Z.time, "perf_counter", lambda: clock[0]), mock.patch.object(Z.time, "sleep", sleep):
+            f.run()
+        self.assertEqual(sent[0], 0.0)
+        self.assertEqual(set(sent[1:]), {0.010}, "all at once, as before")
+
 
 class EmuTopUpPaced(unittest.TestCase):
     """emu with net.inject: a top-up's packets placed TOPUP_SPACING_US apart, the feed started after the last."""

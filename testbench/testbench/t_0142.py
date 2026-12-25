@@ -1194,7 +1194,7 @@ class GapFeed:
         from .t_m3_caps import Load, scale
 
         class _Feed(Load):
-            shift_s = 0.0
+            shift_s, catching = 0.0, False
 
             def run(self):
                 t0 = time.perf_counter()
@@ -1202,7 +1202,10 @@ class GapFeed:
                 last = -1.0
                 while not self.stop_ev.is_set():
                     now = time.perf_counter() - t0
-                    if now >= self.n * period + self.shift_s and now - last >= least:
+                    due = now >= self.n * period + self.shift_s
+                    if not due:
+                        self.catching = False  # the move ahead caught up: the schedule as before
+                    if due and (not self.catching or now - last >= least):
                         from .t_m3_caps import PORT_DUCIQ, packet
                         self.h.send(PORT_DUCIQ, packet(self.n + 1, lambda k: self.amp, 240 * self.n))
                         self.n += 1
@@ -1220,7 +1223,9 @@ class GapFeed:
 
             def ahead(self, us: int):
                 """us of samples sent ahead of the nominal rate (0148's further run), the catch-up no closer than
-                TOPUP_SPACING_US a packet (not at once: the count of dedd9601, openg7250's go 25 Dec)."""
+                TOPUP_SPACING_US a packet (not at once: the count of dedd9601, openg7250's go 25 Dec); only this catch-up,
+                the rest of the schedule as before (a host stall's catch-up unchanged)."""
+                self.catching = True
                 self.shift_s -= us / 1e6
         return _Feed(h, amp)
 
