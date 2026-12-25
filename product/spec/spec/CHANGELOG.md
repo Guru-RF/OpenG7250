@@ -7,9 +7,16 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- SEND after gate review 297: F1, chain A's T/R bit 7 is "a T/R relay or PA-enable line" as
+  [HIS] HIS 85 says, not "one of the relays" (A3.6 and the line below); nothing firmer than
+  HYPOTHESIS on which of PC7, PF6, PH11 is SEND, PF4 no candidate, its function open ([HIS] HIS 85). N2: "not driven"
+  while P-SYS-8 is pending means not driven as SEND; the three lines are driven as T/R lines and
+  taken as SEND only for the order (A3.6, Annex P's P-SYS-8 row, a dated note in 0066 item 8)
+  (2026-12-25).
 - SEND named (tb and fw-m4, through openg7250): SEND in A3.9a and A3.1b is the rear SEND
-  contact's transmit control (HIS-09, P-SYS-8), not chain A's T/R bit 7, one of the relays; [HIS]
-  HIS 85 has it as likely one of PC7, PF6, PH11 (HYPOTHESIS). Until P-SYS-8 names the line, all
+  contact's transmit control (HIS-09, P-SYS-8), not chain A's T/R bit 7 (a T/R relay or PA-enable
+  line, [HIS] HIS 85), which A3.9a orders with the relays; [HIS] HIS 85 has it as likely one of
+  PC7, PF6, PH11 (HYPOTHESIS). Until P-SYS-8 names the line, all
   three count as SEND at the unkey, and no relay of A3.9a moves until all three are back, in a
   later write; the order among the T/R lines, and at the key, waits for P-SYS-8. T-A3-76 says so
   (2026-12-25).

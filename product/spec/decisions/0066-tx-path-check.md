@@ -49,6 +49,10 @@ pin as the hardware sees it, nor how fast. The test bench and the firmware need 
    not checked.
 8. SEND and the TUNER trigger, while P-SYS-8 is pending: no pin, not driven, not offered, not
    checked. When P-SYS-8 is set, their pins join Table A3-6b with their released level.
+   Note 2026-12-25 (spec 77b16ffd, gate review 297 N2): "not driven" means not driven as SEND.
+   SEND's candidate lines in [HIS] HIS 85, PC7, PF6 and PH11 (HYPOTHESIS), are T/R lines of
+   Table A3-6b, driven and checked as such; until P-SYS-8 they are taken as SEND only for the
+   order of A3.9a (A3.6 after Table A3-6b).
 
 ## Addendum: start of the check and the DAC rows (firmware questions, 2026-11-21)
 
