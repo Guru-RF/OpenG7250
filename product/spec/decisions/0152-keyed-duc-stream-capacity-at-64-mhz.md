@@ -1,11 +1,23 @@
 # 0152 — The keyed DUC stream at 192 ksps on the 64 MHz core
 
-- Status: proposed 2026-12-25, not accepted. From fw-m4's reading of the DUC FIFO rerun
+- Status: accepted (ON8ST, 2026-12-25, (a) with (b) as the named fallback, and sub-choice (i);
+  relayed by the openg7250 session). Proposed 2026-12-25. From fw-m4's reading of the DUC FIFO rerun
   (T-B10-55 on the emulator keying and DDC0 build, timed bus, fw/v2-m1 dedd9601), relayed by the
   openg7250 session with three questions; draft by this session the same day. fw-m4's measured
   cuts come in through the openg7250 session as they firm up; the figures below are the first
   reading. Context updated 2026-12-25 with fw-m4's answer on the bus and core split (6185106c).
 - Date: 2026-12-25
+
+Applied (2026-12-25, at acceptance): no normative requirement changes. The rule of
+`ddc0_keyed_max` (0 in every build until the run on the emulator keying and DDC0 build shows 48;
+B4.8, Annex P) already gives (i), and (a) keeps the requirements as they are. B10.7 gains two
+informative sentences: item 1 of "DDC0 beside a DUC stream", that r1.0 ships with 0 unless the run
+has passed; the firmware note of "DUC I&Q bursts", that at 64 MHz the bound is met by the
+firmware's costs, the tick's work kept, not by slower status. `analysis/r1.0-pr-checklist.md`
+sections 1 and 3 and the release notes (sections 2 and 5 and the list of decisions) state the
+choice; T-B10-55's second half and T-B10-58 are marked open for after r1.0 there, their text
+unchanged.
+
 - Builds on: 0006 (High Priority status every 1 ms while transmitting; option 5B, slower status
   during TX, kept as the fallback "if 1 ms is too costly"), 0053 (Table B2-2: port 1029 has 4 KB,
   the receive pool fully given out), 0141 (port 1029's burst figures and the 2 ms read bound,
@@ -153,7 +165,23 @@ results at lower cost; fw-m4's report per call follows.
 (a) first, with (b1) as the named fallback if fw-m4's measured cut leaves less than the 10 %
 fw-m4 names; (b2) only if (b1) is not enough; (c) stays with 0149 (b) for after r1.0. Sub-choice
 (i). This keeps P2's status rate unless the numbers show it cannot be kept, and keeps r1.0 from
-waiting on a DDC0 feature that 0142 already made conditional. Pending fw-m4's numbers.
+waiting on a DDC0 feature that 0142 already made conditional. ON8ST chose so on 2026-12-25.
+
+## Decision ((a), (b) as fallback, (i); accepted)
+
+1. **(a) Firmware cost work first; the spec unchanged.** The keyed path gets its margin from
+   lower costs: the same results at lower cost, the safety tick's work kept as it is (A3.10;
+   "What the spec already decides" item 3). 1 ms status while transmitting (B9.4; 0006), port
+   1029's figures and its 2 ms bound (0141) stay.
+2. **(b) The named fallback.** If fw-m4's measured cut leaves less than 10 % margin on the keyed
+   second, slower status while keyed beside a DUC stream comes back to ON8ST: (b1) 2 ms or (b2)
+   10 ms is then a new word from ON8ST, not chosen now. That word names its basis, the emulator
+   count (a floor for the radio, not a radio measurement), and says whether HIS-14 and HIS-18
+   still get a radio check (gate review 293 N1; 0006 option 5B).
+3. **(i) r1.0 ships with `ddc0_keyed_max` 0** unless the run that sets 48 has passed: DDC0
+   pauses while keyed beside a DUC stream (reason 15, B10.7 item 1). T-B10-55's second half and
+   T-B10-58 (DDC0 at 48 keyed) stay open for a later version; r1.0 does not wait on them.
+4. (c), 128 MHz, stays with 0149 (b), after r1.0.
 
 ## Cost
 
@@ -163,9 +191,10 @@ waiting on a DDC0 feature that 0142 already made conditional. Pending fw-m4's nu
 
 ## Consequences
 
-- Until accepted: the spec stands as it is. `ddc0_keyed_max` is 0 in every build but the
-  combined one, and the keyed 1029 bound is a MUST that dedd9601 does not meet on fw-m4's
-  reading.
+- The spec stands as it is. `ddc0_keyed_max` is 0 in every build but the combined one, and r1.0
+  ships with 0 unless the run passes. The keyed 1029 bound is a MUST that dedd9601 does not meet
+  on fw-m4's reading; fw-m4's cost work is to meet it, the tick kept.
+- If the cut leaves less than 10 %, (b) goes back to ON8ST with gate review 293 N1's basis line.
 - Whichever option, T-B10-54 and T-B10-55 keyed are rerun on the image that carries it.
 
 ## Sources

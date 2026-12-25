@@ -357,6 +357,12 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0152 accepted by ON8ST on 2026-12-25: (a) firmware cost work first, the spec unchanged and the
+  tick's work kept; (b) as the named fallback if the cut leaves less than 10 % margin (b1 or b2
+  then a new word from ON8ST, with gate review 293 N1's basis line); sub-choice (i): r1.0 ships
+  with `ddc0_keyed_max` 0, T-B10-55's second half and T-B10-58 open for later. No requirement
+  changes: B10.7 gains two informative sentences (item 1 of "DDC0 beside a DUC stream", the
+  firmware note of "DUC I&Q bursts"); checklist and release notes.
 - 0152 (proposed 2026-12-25, not applied): the keyed DUC stream at 192 ksps on the 64 MHz core
   (fw-m4's DUC FIFO rerun through openg7250: about 91 % of a keyed second before anything else,
   `gap_1029` +3 to +4 and an underflow). Already decided, no change: `ddc0_keyed_max` stays 0

@@ -4087,7 +4087,11 @@ read at most 2 ms. Neither a read started every 2 ms nor 2 ms between the end of
 start of the next is enough when a read is due just after the check. Like the figures, this holds
 while keyed, and unkeyed only while DDC0 does not run: unkeyed beside DDC0, DDC0 has the bus
 first and port 1029 is read as the bus and core time left allow, its losses shown in `gap_1029`
-(B10.7 "DDC0 beside a DUC stream" item 2; while TX is not armed, item 3).
+(B10.7 "DDC0 beside a DUC stream" item 2; while TX is not armed, item 3). At the 64 MHz core
+of this version, keyed beside the owner's stream at 192 ksps, the reads of port 1029 and the
+1 ms status take about 630 ms a second of bus time at the SPI clock known to work (counted on
+the emulator, a floor for the radio); the firmware
+meets the bound by its costs, the safety tick's work kept (A3.10), not by slower status (0152).
 
 Host note: a host SHOULD send DUC I&Q packets at least 1 ms apart and never more than two back to
 back. A host that forms its TX signal in blocks SHOULD pace the packets of a block, for example by
@@ -4127,7 +4131,7 @@ at its rate.
    packet holds. A host that wants DDC0 keyed at such a rate sends its I&Q at least 5 ms ahead
    (0148). `ddc0_keyed_max` becomes 48 only once a run shows DDC0 at 48 keyed,
    with the host's I&Q at least 5 ms ahead, without loss and the DUC without underflow under this
-   rule (B4.8).
+   rule (B4.8). Version r1.0 ships with 0 unless that run has passed (0152 (i)).
 2. **Unkeyed.** DDC0 has the bus first. Port 1029 is read as the budget allows; a DUC packet the
    CH394 drops while unkeyed is not a fault and shows only in `gap_1029`. The FIFO below keeps the
    newest samples it has read, at most 25 ms; from the first step of the key sequence on, the reads
