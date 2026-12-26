@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- The root `LICENSES.md`: the g7250ctl row names the tool's own `product/tools/g7250ctl/LICENSE`
+  (MIT, shipped at the top of its package; ctl/mit-m4 4bb0cd62) in place of the root `LICENSE`
+  (gate review 356 N1).
 - The DG-503 on the reserved bench (gate review 346 N1 to N3): the manual's ±5 % is flat; the
   14 to 50 MHz near-high-power figure is labelled the spec's conservative reading of the
   calibration points and the 28.5 MHz, 100 W alignment, and "larger and not stated" holds below

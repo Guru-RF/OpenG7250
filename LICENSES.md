@@ -18,7 +18,7 @@ the third-party material listed below.
 | `his/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `LICENSE` |
 | `product/spec/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `product/spec/LICENSE.md` |
 | `product/firmware/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `LICENSE`; `product/firmware/DEPENDENCIES.md` |
-| `product/tools/g7250ctl/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `LICENSE`; `product/tools/g7250ctl/DEPENDENCIES.md` |
+| `product/tools/g7250ctl/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `product/tools/g7250ctl/LICENSE` (the tool's own, shipped at the top of its package; ctl/mit-m4 4bb0cd62, gate review 356); `product/tools/g7250ctl/DEPENDENCIES.md` |
 | `product/refmodel/`, `testbench/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `LICENSE` |
 | Root documents, `tools/`, `.github/`, `website/` | MIT | Joeri Van Dooren (Guru-RF) and ON8ST | `LICENSE` |
 
