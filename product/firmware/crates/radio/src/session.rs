@@ -381,6 +381,30 @@ pub const HP_DUC_PER_PASS: usize = 2;
 /// whose steps are slower than the emulator's (wait states); T-A3-81 on the radio checks it.
 pub const SAFETY_TICK_DUE_US: u64 = 2_000;
 
+/// How long the keyed timeout may wait for a High Priority datagram held unread in port 1027's
+/// socket, ms past `KEYED_TIMEOUT` (B10.5; spec c2232be0, gate 349 N1 and gate 350 N1): the
+/// timeout counts from the owner's packet's arrival, so before it acts the socket is asked (its
+/// received size); a held datagram counts only once read and found to be the owner's, so the
+/// timeout waits for that read, at most this long. With the tick's longest gap (about 5 ms) and
+/// the stamp's lag (the check that finds the packet, under 1 ms) the unkey still comes within
+/// `KEYED_TIMEOUT` + 10 ms of the owner's last arrival, whatever another sender keeps in the socket.
+pub const KEYED_TIMEOUT_HELD_MS: u32 = 3;
+// The wait, the tick's longest gap (5 ms), the stamp's lag (1 ms) and the ms rounding (1 ms).
+const _: () = assert!(KEYED_TIMEOUT_HELD_MS as u64 + 7 <= 10);
+
+/// The keyed timeout in force for one tick, ms: `keyed_timeout_ms`, or [`KEYED_TIMEOUT_HELD_MS`]
+/// more while it would act now (keyed, `now_ms` past it from `last_hp_ms`) and port 1027 holds a
+/// datagram not yet read (`held`, asked only then: one register read), up to that bound.
+pub fn keyed_timeout_in_force(keyed_timeout_ms: u32, keyed: bool, now_ms: u64, last_hp_ms: u64, held: impl FnOnce() -> bool) -> u32 {
+    let age = now_ms.saturating_sub(last_hp_ms);
+    let kt = keyed_timeout_ms as u64;
+    if keyed && age > kt && age <= kt + KEYED_TIMEOUT_HELD_MS as u64 && held() {
+        keyed_timeout_ms + KEYED_TIMEOUT_HELD_MS
+    } else {
+        keyed_timeout_ms
+    }
+}
+
 /// One pass of the net loop over the P2 sockets, after 1024: (socket, datagrams at most). Port
 /// 1027 is checked before and after every other entry, and every other entry takes one datagram,
 /// so at most one datagram (≤ 1444 bytes, about 0.75 ms over SPI) is read between two checks of
@@ -1710,5 +1734,39 @@ mod tests {
         assert_eq!(k.keyed(), Some(Source::Ptt));
         assert!(send(&mut k, &mut tx, &pkt(13, false, true, 21_200_000), 160));
         assert_eq!(k.keyed(), Some(Source::Ptt), "no retune from the stop's DUC0");
+    }
+
+    /// B10.5 (spec c2232be0; gate 349 N1, gate 350 N1; T-A3-81): before the keyed timeout acts,
+    /// port 1027 is asked; a held datagram defers it to its read, at most KEYED_TIMEOUT_HELD_MS,
+    /// whoever sent it. The socket is asked only when the timeout would act.
+    #[test]
+    fn the_keyed_timeout_waits_for_a_held_high_priority_datagram_at_most_3_ms_gate_349_350() {
+        let asked = core::cell::Cell::new(0);
+        let held = |h: bool| {
+            let a = &asked;
+            move || {
+                a.set(a.get() + 1);
+                h
+            }
+        };
+        assert_eq!(KEYED_TIMEOUT_HELD_MS, 3);
+        // Not due (age 500 of 500): the timeout as set, the socket not asked.
+        assert_eq!(keyed_timeout_in_force(500, true, 1_500, 1_000, held(true)), 500);
+        // Unkeyed: never asked.
+        assert_eq!(keyed_timeout_in_force(500, false, 1_501, 1_000, held(true)), 500);
+        assert_eq!(asked.get(), 0, "asked only when the timeout would act");
+        // Due, a datagram held: it waits, up to 3 ms past the timeout.
+        for age in 501..=503 {
+            assert_eq!(keyed_timeout_in_force(500, true, 1_000 + age, 1_000, held(true)), 503, "age {age}");
+        }
+        assert_eq!(asked.get(), 3);
+        // Past the bound: it acts, held or not (another sender cannot hold it off).
+        assert_eq!(keyed_timeout_in_force(500, true, 1_504, 1_000, held(true)), 500);
+        assert_eq!(asked.get(), 3, "not asked past the bound");
+        // Due, the socket empty: it acts at once.
+        assert_eq!(keyed_timeout_in_force(500, true, 1_501, 1_000, held(false)), 500);
+        // The bound with the tick's longest gap and the stamp's lag stays within B10.5's 10 ms.
+        assert!(KEYED_TIMEOUT_HELD_MS as u64 + 7 <= 10, "the wait, 5 ms of tick gap, 1 ms of lag and 1 of rounding");
+        assert_eq!(SAFETY_TICK_DUE_US, 2_000);
     }
 }

@@ -1124,7 +1124,13 @@ impl P2 {
         // 0105 item 5: the provisional maximum continuous TX time under the measurement flag.
         #[cfg(feature = "measurement")]
         let max_tx_ms = if self.tx.measurement_active() { max_tx_ms.min(g7250_safety::limits::Thresholds::PROVISIONAL_MAX_TX_MS) } else { max_tx_ms };
-        let mut changed = self.key.tick(now, self.regs.keyed_timeout_ms, max_tx_ms, &mut self.tx, &mut rf);
+        // B10.5 (spec c2232be0; gate 349 N1, gate 350 N1): before the keyed timeout acts, port
+        // 1027's socket is asked; a datagram held there waits for its read (the owner's or not),
+        // at most session::KEYED_TIMEOUT_HELD_MS.
+        let kt = g7250_radio::session::keyed_timeout_in_force(self.regs.keyed_timeout_ms, self.key.keyed_or_keying(), now, self.key.last_hp_ms(), || {
+            chip.rx_pending(1 << S1027).is_ok_and(|m| m != 0)
+        });
+        let mut changed = self.key.tick(now, kt, max_tx_ms, &mut self.tx, &mut rf);
         // M4 step 3 point 3: the relays in time every pass (pending commands, RF gone, a waiting
         // edge keyed once settled or refused at the bound); a no-op without relays (this build).
         let kctx = self.key_ctx(&[]);

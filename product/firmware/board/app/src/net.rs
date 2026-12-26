@@ -565,7 +565,9 @@ fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut
             rx[tail_at] = tail[0];
         }
         *hp_rx += 1;
-        p2.cnc(chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::HighPriority, &rx[..d.len], crate::now_ms());
+        // Stamped at the check that found the packet held (`t`, before its read), not after the
+        // read: the keyed timeout counts from its arrival (B10.5, spec c2232be0; T-A3-81).
+        p2.cnc(chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::HighPriority, &rx[..d.len], t.as_millis());
         step(steps, 2, t);
         any = true;
     }
