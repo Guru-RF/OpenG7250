@@ -227,3 +227,13 @@ The flash savings paired with these commits (`TxCore::arm_state_reg`, `DucStream
 `net::step_us`, `TakeGate::may_take`, `Limits::trip`, `HpOrder::edge`, `Store::read_header`,
 proto `dhcp::base`, `Ch394::rx_pending`, calset's highest-law search and the load line's buffer)
 move code out of line with the same results.
+
+Added to section 13 after 40b6f87d (spec 3ebdd170 and 11402423, gate 383): every return to the
+safe state with the TX path open writes the three T/R lines before PA10 in a later write. The
+unkey's T/R step does so for every unkey entry (keyseq `ALL_BACK`; ae240c9c's test
+`every_unkey_entry_returns_the_rf_path_through_the_one_unkey_sequence_send_before_pa10_before_chain_a`).
+The unexpected stop and every run-time reassert now do too: `safe_state::SAFE_STATE` begins PB14,
+PF4, PF6, PC7, PH11, then PA10 and PH10, so `RESET_PLAN` writes ports B, F, C, H, then A
+(`the_reset_plan_writes_pb14_first_and_the_three_t_r_lines_before_pa10_11402423`,
+`the_returns_to_the_safe_state_use_only_the_tested_orders_11402423`). Only the order changed, every pin
+still to its safe level: nothing is raised; check-safe-margin's 20 us bound holds.

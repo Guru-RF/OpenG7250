@@ -4051,3 +4051,23 @@ fn every_drdy_service_counts_in_drdy_serves_ps_m3() {
     let wakes = board_code("app/src/wakes.rs");
     assert!(wakes.contains("#[inline(always)]pubfndrdy_served(){NET[Net::DrdyServesasusize].fetch_add(1,Relaxed);}"));
 }
+
+/// Spec 11402423 (gate 383): every return to the safe state with the TX path open writes the
+/// three T/R lines before PA10 in a later write, the unexpected stop included. Those returns use
+/// only the orders host-tested in safe_state (SAFE_STATE, and RESET_PLAN built from it): the stop
+/// and the fault vectors through safe::apply_at_reset (RESET_PLAN's steps in order), every
+/// run-time reassert through SAFE_STATE's order, and the unkey through keyseq's ALL_BACK
+/// (ae240c9c's test, every unkey entry). No other code writes these pins in another order.
+#[test]
+fn the_returns_to_the_safe_state_use_only_the_tested_orders_11402423() {
+    let safe = board_code("common/src/safe.rs");
+    let at_reset = fn_body(&safe, "pubfnapply_at_reset(){");
+    assert!(at_reset.contains("reset_step::<0>();reset_step::<1>();reset_step::<2>();reset_step::<3>();reset_step::<4>();reset_step::<5>();reset_step::<6>();reset_step::<7>();"), "RESET_PLAN's steps in order");
+    assert!(fn_body(&safe, "fnreset_step<constI:usize>(){").contains("lets=RESET_PLAN[I];"), "each step from RESET_PLAN");
+    assert!(fn_body(&safe, "pubfnreassert(){").starts_with("{forrinSAFE_STATE.iter().filter(|r|r.is_safety()){"), "reassert in SAFE_STATE's order");
+    let stop = board_code("common/src/stop.rs");
+    let others = stop.matches("crate::safe::").count() - stop.matches("crate::safe::apply_at_reset();").count() - stop.matches("crate::safe::us_since_boot_stage()").count();
+    assert_eq!(others, 0, "stop.rs moves pins only through apply_at_reset (and reads the boot clock)");
+    assert!(stop.contains("crate::safe::apply_at_reset();"));
+}
+

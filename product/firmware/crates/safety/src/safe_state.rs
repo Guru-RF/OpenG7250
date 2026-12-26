@@ -84,15 +84,18 @@ pub const SAFE_STATE: &[PinRule] = &[
     // 0 (HIS 85 "SPI2": "drive PB14 low as the first RF-section step", his/next 5c3fc6ce; the DAC
     // has no power-on reset, so its output latches are unknown until then; gate review 18).
     r(B, 14, DriveLow, "PA bias/drive DAC RESET asserted (outputs at VrefL)"),
-    // Then the output enables of both shift-register chains inactive, so that whatever the chains
-    // hold cannot reach the relays (HIS 85: PA10, PH10 high = outputs disabled).
-    r(A, 10, DriveHigh, "SPI1 chain A (TX LPF + T/R) output enable inactive"),
-    r(H, 10, DriveHigh, "SPI1 chain B (RX BPF, preamp, attenuator) output enable inactive"),
-    // T/R lines at their RX levels (HIS 85: PF4 high; PF6, PC7, PH11 low).
+    // Then the T/R lines at their RX levels (HIS 85: PF4 high; PF6, PC7, PH11 low), before chain
+    // A's output enable: at every return to the safe state with the TX path open the three T/R
+    // lines (SEND until P-SYS-8) go before PA10, in a later write, the unexpected stop included
+    // (spec 11402423, gate 383; 3ebdd170). At the start only PB14 first is HIS 85's order.
     r(F, 4, DriveHigh, "T/R line, RX level"),
     r(F, 6, DriveLow, "T/R line, RX level"),
     r(C, 7, DriveLow, "T/R line, RX level"),
     r(H, 11, DriveLow, "T/R line, RX level"),
+    // Then the output enables of both shift-register chains inactive, so that whatever the chains
+    // hold cannot reach the relays (HIS 85: PA10, PH10 high = outputs disabled).
+    r(A, 10, DriveHigh, "SPI1 chain A (TX LPF + T/R) output enable inactive"),
+    r(H, 10, DriveHigh, "SPI1 chain B (RX BPF, preamp, attenuator) output enable inactive"),
     r(D, 12, DriveLow, "unknown output, keep low (HIS 85)"),
     // ATU latch strobes inactive (high, HIS 85 `d199d33`, MEDIUM). Driven high from the
     // high-impedance reset state: the level is written before the pin becomes an output, so the
@@ -406,10 +409,28 @@ mod tests {
     }
 
     #[test]
-    fn pa_dac_reset_first_then_the_output_enables_his_85_s1() {
-        assert_eq!((SAFE_STATE[0].port, SAFE_STATE[0].pin, SAFE_STATE[0].action), (B, 14, DriveLow));
-        assert_eq!((SAFE_STATE[1].port, SAFE_STATE[1].pin), (A, 10));
-        assert_eq!((SAFE_STATE[2].port, SAFE_STATE[2].pin), (H, 10));
+    fn pa_dac_reset_first_then_the_t_r_lines_then_the_output_enables_his_85_s1_11402423() {
+        // PB14 first (HIS 85 S1), then the four T/R lines, then PA10 and PH10 (spec 11402423).
+        let head: std::vec::Vec<_> = SAFE_STATE[..7].iter().map(|r| (r.port, r.pin)).collect();
+        assert_eq!(head, [(B, 14), (F, 4), (F, 6), (C, 7), (H, 11), (A, 10), (H, 10)]);
+        assert_eq!(SAFE_STATE[0].action, DriveLow);
+    }
+
+    #[test]
+    fn the_reset_plan_writes_pb14_first_and_the_three_t_r_lines_before_pa10_11402423() {
+        // The unexpected stop and the boot stage write one BSRR per port in RESET_PLAN's order
+        // (safe::apply_at_reset): PB14's port first; every port holding PF6, PC7 or PH11 before
+        // port A, so PA10 comes in a later write than the three lines (spec 11402423, 0075).
+        let ports: std::vec::Vec<Port> = RESET_PLAN[..RESET_PORTS].iter().map(|s| s.port).collect();
+        assert_eq!(&ports[..5], &[B, F, C, H, A], "{ports:?}");
+        let at = |p: Port| ports.iter().position(|&x| x == p).unwrap();
+        for (p, _) in [(F, 6), (C, 7), (H, 11)] {
+            assert!(at(p) < at(A), "port {p:?} before port A");
+        }
+        // Each step writes its port's pins in one BSRR: PH11 and PH10 together, PA10 alone in A.
+        let h = RESET_PLAN[at(H)].bsrr;
+        assert!(h & (1 << (11 + 16)) != 0 && h & (1 << 10) != 0, "PH11 low and PH10 high in H's write");
+        assert!(RESET_PLAN[at(A)].bsrr & (1 << 10) != 0, "PA10 high in A's write");
     }
 
     #[test]
@@ -464,7 +485,7 @@ mod tests {
                 // Before MODER changes: every pin that becomes an output already has its level.
                 g.moder = (g.moder & !st.moder_clear) | st.moder_set;
             }
-            assert_eq!(&order[..3], &[B, A, H], "the PA DAC reset first (HIS 85 S1), then the output enables");
+            assert_eq!(&order[..5], &[B, F, C, H, A], "the PA DAC reset first (HIS 85 S1), then the T/R lines' ports, then PA10's (spec 11402423)");
             for p in [A, B, C, D, E, F, G, H] {
                 let (g, b) = (regs[p as usize], before[p as usize]);
                 for pin in 0..16u8 {
