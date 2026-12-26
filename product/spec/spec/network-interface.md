@@ -6,9 +6,10 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122–0128, accepted by ON8ST on 2026-12-06, listed under "After
-  1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
-  which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
+  `spec/CHANGELOG.md`; after 1.1 also 0122–0152, accepted by ON8ST between 2026-12-06 and
+  2026-12-25 (0152 (b) decided conditionally on 2026-12-26), listed under "After 1.1" (not yet a
+  version; a 1.2 tag holding them is decided, cut before the r1.0 PR on ON8ST's go). Complete
+  for milestones M1–M5 except for the values that need the radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
 - © 2026 Joeri Van Dooren (Guru-RF) and ON8ST, MIT (see `LICENSE.md`; 0151).
 - Structure: decision 0001, "(2) Network-interface spec", as revised by 0016, split into parts

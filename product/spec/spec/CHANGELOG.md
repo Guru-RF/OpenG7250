@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- The header's Status line names the decisions after 1.1 as 0122–0152 (accepted 2026-12-06 to
+  2026-12-25, 0152 (b) conditional on 2026-12-26) and the decided 1.2 tag; it still said
+  0122–0128 (openg7250, 2026-12-26).
 - T-A3-79's drive-change case is triggered by a host drive-level change while keyed (keyed at
   drive level 255, then 128; B10.8), not by a lower `LIMIT_FWD_POWER`, which caps the drive only
   at the next key (A3.4 rule 4, 0085) and while keyed acts only through the loop; a build whose

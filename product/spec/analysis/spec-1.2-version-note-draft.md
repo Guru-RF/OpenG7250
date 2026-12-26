@@ -73,9 +73,8 @@ tag. None changes a decision; each names its source.
 ## 4. For the tag
 
 - The spec header (`spec/network-interface.md`, Version and Status lines) names 1.2, its date and
-  tag, and "Applies decisions 0001–0152", with 0122–0152 listed under 1.2. Today's Status line
-  still says "after 1.1 also 0122–0128" and is out of date for 0129–0152; the tag commit
-  corrects it.
+  tag, and "Applies decisions 0001–0152", with 0122–0152 listed under 1.2. Its "after 1.1 also
+  0122–0152" (corrected 2026-12-26 from a stale "0122–0128") then moves under 1.2.
 - `spec/CHANGELOG.md`: a heading "## 1.2 — version 1.2, <date> (tag `spec-v1.2`)" in place of
   "## After 1.1 (from 2026-12-06; not a version)", with an opening paragraph like 1.1's, and a new
   empty "After 1.2" above it.
