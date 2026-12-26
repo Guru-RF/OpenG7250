@@ -1632,6 +1632,29 @@ RENEW_TRIES = 7  # bursts at most, one per renewal (every T1), until one meets t
 RENEW_STEP_US = 1_500  # each further burst's first packet this much later from R: 7 steps sweep a 10 ms train's phase
 RENEW_MARGIN_US = 1_000_000  # a renewal nearer than this to now is passed over for the next (the hp_rx read before it)
 RENEW_FIXTURES = ("dhcp.server", "power.cycle", "net.inject", "time.wait", "sock.log", "hw.observe", "net.endpoint")
+B5_23_BUDGET_S = 300  # T-B5-23's catalogue timeout_s (catalogue/build.py TIMEOUTS), radio s
+B5_23_MARGIN_S = 5.0  # kept free of the budget for the row's end (dhcp.stop, the closes)
+B5_23_CASE_S = 3.0  # one case's bursts and their GET_STATS reads, radio s (about 2), with the DUC stream's start
+
+
+def b5_23_fits(used_s: float, cost_s: float, budget_s: float = B5_23_BUDGET_S,
+               margin_s: float = B5_23_MARGIN_S) -> bool:
+    """Whether a step of about cost_s radio s still fits T-B5-23's budget after used_s (as T-B6-09's budget_left)."""
+    return used_s + cost_s + margin_s <= budget_s
+
+
+def b5_23_guard(ctx, clock, r0: float):
+    """fits(what, cost_s): True where the step fits the row's radio-time budget; else a part naming it, no pass (a
+    bench limit, no verdict on the image: openg7250, 26 Dec, as T-B6-09), and False."""
+    def fits(what: str, cost_s: float) -> bool:
+        used = clock.now() - r0
+        if b5_23_fits(used, cost_s):
+            return True
+        ctx.part(f"{what}: not run, the row's budget of {B5_23_BUDGET_S} s of radio time (timeout_s) cannot hold it "
+                 f"({used:.1f} s used, about {cost_s:.1f} s needed): a bench limit, no verdict on the image")
+        ctx.no_pass = True
+        return False
+    return fits
 
 
 def radio_requests(msgs: list[dict]) -> list[int]:
@@ -1712,13 +1735,15 @@ def renewal_lease(ctx) -> bool:
     return True
 
 
-def renewal_burst(ctx, port: int, hp_rx, tag: str, spacing_us: int, rule: tuple[str, int] = RENEW_A) -> None:
+def renewal_burst(ctx, port: int, hp_rx, tag: str, spacing_us: int, rule: tuple[str, int] = RENEW_A,
+                  fits=None) -> None:
     """20 High Priority packets spacing_us apart placed (net.inject) from the radio's next renewal R (next_renewal_us
     from dhcp.log) plus rule[1], hp_rx read before and after the burst (management retransmitted through the borrow,
     A1.4), hp_rx +20 judged for each burst. Where sock.log shows no borrow covering it by rule[0] (renewal_cover),
     another burst at each following renewal, its first packet RENEW_STEP_US later each time, at most RENEW_TRIES
     (openg7250, 21 Dec: the image's REQUEST comes 1 to 18 ms after R, and a 10 ms train meets a 2 ms window by
-    chance); a part naming the times only if every burst missed."""
+    chance); a part naming the times only if every burst missed. fits(what, cost_s) (b5_23_guard): each burst
+    only where the wait for its renewal and the burst still fit the row's budget; else a part, no pass."""
     cover, lead = rule
     from .t_mgmt import borrows_of, dhcp_messages, sock_log_read
     label = f"{tag} 20 packets {spacing_us // 1000} ms apart during a DHCP renewal's borrow of the management socket"
@@ -1737,6 +1762,8 @@ def renewal_burst(ctx, port: int, hp_rx, tag: str, spacing_us: int, rule: tuple[
             while r + step - now < 50_000:  # the read took us past it: the next renewal
                 r += int(RENEW_LEASE_S * 1e6 / 2)
             offs = [r + step - now + n * spacing_us for n in range(20)]
+            if fits and not fits(f"{label}, burst {k + 1}", offs[-1] / 1e6 + 1.0):
+                return
             rep = ctx.fixture("net.inject", host=0, from_port=port, to_port=PORT_HP, at_us=offs,
                               payloads=[high_priority(run=True).hex() for _ in offs]) or {}
             placed = rep.get("t_us") or []
@@ -1781,6 +1808,9 @@ def t_b5_23(ctx):
     from .t_m3_caps import iq_feed
     fx = ctx.endpoint.get("fixtures", [])
     inject = "net.inject" in fx and "time.wait" in fx
+    from .core import RadioClock
+    clock = RadioClock(ctx)
+    fits = b5_23_guard(ctx, clock, clock.now())  # from the row's start: the lease's power cycle counts
     renew = renewal_lease(ctx)  # before any session and before the management socket: the address may change
     mg = Mgmt(ctx.net)
 
@@ -1847,15 +1877,19 @@ def t_b5_23(ctx):
                     ctx.notes.append(f"{tag} a third packet 1 ms after a pair (outside B2.3's figures): hp_rx +{got} "
                                      "of 3, not judged")
                     if renew:  # inside the DUC stream of (b), as the other bursts
-                        renewal_burst(ctx, h.port, hp_rx, tag, spacing_us, rule)
+                        renewal_burst(ctx, h.port, hp_rx, tag, spacing_us, rule, fits)
             finally:
                 stop.set()
                 load.join(2)
                 h.stop()
 
+    first = B5_23_CASE_S + (RENEW_LEASE_S / 2 + 1.0 if renew else 0.0)  # the bursts, and one renewal's wait
     try:
-        case("(a) under management load, no DUC stream:", False, 1000, RENEW_A)
-        case("(b) under management load beside the owner's DUC stream at 192 ksps:", True, 10_000, RENEW_B)
+        for args in (("(a) under management load, no DUC stream:", False, 1000, RENEW_A),
+                     ("(b) under management load beside the owner's DUC stream at 192 ksps:", True, 10_000, RENEW_B)):
+            if not fits(f"case {args[0].split(' ')[0]}", first):
+                break
+            case(*args)
     finally:
         if renew:
             ctx.fixture("dhcp.stop")

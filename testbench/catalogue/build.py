@@ -700,6 +700,10 @@ RFLOG_ALSO = {"T-A1-29", "T-A3-13", "T-B10-13", "T-B10-39", "T-B10-40", "T-B11-1
 TIMEOUTS: dict[str, int] = {
     # openg7250, 25 Dec (r3 kd): the default 30 s ran out in the armed 192 sub-run; t_radio_bodies.B6_09_BUDGET_S counts it
     "T-B6-09": 240,  # with the span's tail (TAIL_S) per session
+    # openg7250, 26 Dec (660a2a4e count, quiet): T-B5-23 cut at the default 30 s (37.3 s emulated) since its DHCP case
+    # (21 Dec). Its bench bounds in radio s: the lease's power cycle and reach 60, then per case (a, b) the bursts
+    # about 2 and up to RENEW_TRIES (7) renewals at T1 = 10 s with a 0.2 s burst each, 72: 60 + 2 x 74 = 208, with margin
+    "T-B5-23": 300,
     "T-B9-05": 120,  # 0140: 11.2 s of snapshots (10 gaps at 1 s), an arm, 1.25 s keyed; emulated time
     # two time.advance of 61 s (0121's 60 s Set IP spacing + 1), three moves of up to 10 s (MOVE_S), a RESTART's move
     # and reach of up to 40 s each, the burst and the session: 247 s, with margin (count of 13fca427: 30 s cut it)

@@ -6356,7 +6356,8 @@
    ],
    "pending": [],
    "tx_part": false,
-   "notes": []
+   "notes": [],
+   "timeout_s": 300
   },
   {
    "id": "T-B5-24",
