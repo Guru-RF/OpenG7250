@@ -300,11 +300,11 @@ class B6_09Armed(unittest.TestCase):
             calls.append(("feed",))
             return R.nullcontext()
         from testbench.p2 import PORT_DDC0
-        alive = lambda h, secs, port=None: [(PORT_DDC0, n.to_bytes(4, "big"), 0.0) for n in range(1, 2000)]
+        alive = lambda h, secs, port=None, stamps=None: [(PORT_DDC0, n.to_bytes(4, "big"), 0.0) for n in range(1, 2000)]
         H = mock.MagicMock()
         H.return_value.__enter__.return_value.recv_ready.return_value = []
         with mock.patch.object(R, "Host", H), \
-                mock.patch.object(R, "offered_rates", lambda c_, h: [48, 96]), \
+                mock.patch.object(R, "offered_rates", lambda c_, h, rec=None: [48, 96]), \
                 mock.patch("testbench.p2.need_record", lambda c_, h: {0xCF: 0}), \
                 mock.patch.object(R, "ddc_session", lambda c_, h, rate: calls.append(("plain", rate))), \
                 mock.patch.object(R, "armed_at", armed), \

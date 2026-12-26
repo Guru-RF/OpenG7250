@@ -202,12 +202,12 @@ class Short192(unittest.TestCase):
 
     def run_(self, tail_n, status):
         c = core.Ctx({"kind": "model", "radio": {"ip": "x"}, "fixtures": []})
-        alive = lambda h, secs, port=None: [(PORT_DDC0, n.to_bytes(4, "big") + b"\0" * 4, 0.0) for n in range(1, 900)]
+        alive = lambda h, secs, port=None, stamps=None: [(PORT_DDC0, n.to_bytes(4, "big") + b"\0" * 4, 0.0) for n in range(1, 900)]
         tail = [(PORT_DDC0, n.to_bytes(4, "big") + b"\0" * 4, 0.0) for n in range(900, 900 + tail_n)]
         H = mock.MagicMock()
         H.return_value.__enter__.return_value.recv_ready.return_value = []
         with mock.patch.object(R, "Host", H), \
-                mock.patch.object(R, "offered_rates", lambda c_, h: [192]), \
+                mock.patch.object(R, "offered_rates", lambda c_, h, rec=None: [192]), \
                 mock.patch("testbench.p2.need_record", lambda c_, h: {0xCF: 0}), \
                 mock.patch.object(R, "ddc_session", lambda c_, h, rate: None), \
                 mock.patch.object(R, "armed_at", lambda *a: mock.MagicMock()), \

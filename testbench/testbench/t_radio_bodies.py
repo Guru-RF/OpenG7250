@@ -1004,19 +1004,65 @@ def ddc_session(ctx, h, rate: int, hz: float = 7.1e6):
     h.hp_kw = dict(ddc0_hz=hz)
 
 
-def alive(h, secs: float, port: int | None = None):
+def alive(h, secs: float, port: int | None = None, stamps=None):
     """recv() with a keepalive every 100 ms in the host's own High Priority state (Host.recv_alive sends the default
-    state, DDC0 at 7.1 MHz, which would retune DDC0)."""
+    state, DDC0 at 7.1 MHz, which would retune DDC0). stamps (a KeepaliveStamps): each keepalive's time noted."""
     got, e = [], Elapsed(secs)  # host and radio time (the host-clock audit, 2 Dec)
     while e.more():
         h.keepalive(**getattr(h, "hp_kw", {}))
+        if stamps is not None:
+            stamps.note()
         got += h.recv(min(0.1, e.left()), port)
     return got
 
 
-def offered_rates(ctx, h) -> list[int]:
+WATCHDOG_MIN_S = 1.0  # B5.6: the radio MUST NOT go to standby while the owner's last C&C packet is under 1000 ms old
+
+
+class KeepaliveStamps:
+    """T-B6-09: the host time and the radio time (clock, the test's RadioClock) of each keepalive the bench sent, so a
+    stream that stopped can be told apart from a bench pause (emu's rA on 660a2a4e-kd under rgate load: 'stopped after
+    155 of 403 packets'): a gap of WATCHDOG_MIN_S or more of radio time between two keepalives, before the last DDC0
+    packet came, may have let B5.6's watchdog end RUN, which is the bench's doing."""
+
+    def __init__(self, clock):
+        self.clock, self.at = clock, []
+
+    def note(self):
+        self.at.append((time.monotonic(), self.clock()))
+
+    def gap_before(self, host_t: float | None) -> tuple[float, float | None]:
+        """The longest radio-time gap between two keepalives whose first was sent before host_t (the last DDC0
+        packet's receipt; None: all), and the radio time it began."""
+        g, at = 0.0, None
+        for (h0, r0), (_, r1) in zip(self.at, self.at[1:]):
+            if host_t is not None and h0 > host_t:
+                break
+            if r1 - r0 > g:
+                g, at = r1 - r0, r0
+        return g, at
+
+
+def bench_paused(ctx, stamps, last_host_t, name: str) -> bool:
+    """A short span with no sign the radio kept streaming: where the bench left WATCHDOG_MIN_S or more of radio time
+    between two keepalives before the stream's last packet, a bench part (the stop may be B5.6's watchdog, caused by
+    the bench), no pass; True then. Else False: the stop is judged as the radio's."""
+    if stamps is None:
+        return False
+    g, at = stamps.gap_before(last_host_t)
+    if g < WATCHDOG_MIN_S:
+        return False
+    ctx.part(f"{name}: the bench sent no C&C packet for {g:.2f} s of radio time (from {at:.2f} s; host load), so B5.6's "
+             "watchdog may have ended RUN: the stop is the bench's, not judged")
+    ctx.no_pass = True
+    return True
+
+
+def offered_rates(ctx, h, rec=None) -> list[int]:
+    """The offered DDC0 rates from the record (rec where read already: one CAP_REQUEST, B4.4's once a second per
+    source for a non-owner)."""
     from .p2 import need_record
-    rec = need_record(ctx, h)
+    rec = rec if rec is not None else need_record(ctx, h)
     if not rec[0x0C] & 1:
         from .p2 import PENDING_RX
         raise Skip(PENDING_RX)
@@ -1324,9 +1370,10 @@ def t_b6_09(ctx: Ctx):
     (keyed_lead)."""
     from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
     secs = float(ctx.params.get("b6_09_s", 2))
-    with Host(ctx.net) as h:
-        rates = offered_rates(ctx, h)
-        kmax = need_record(ctx, h).get(0xCF, 0) or 0
+    with Host(ctx.net) as h:  # one CAP_REQUEST (emu's rA: a second within 1 s rests on its retry, B4.4 item 4)
+        rec = need_record(ctx, h)
+        rates = offered_rates(ctx, h, rec)
+        kmax = rec.get(0xCF, 0) or 0
     ctx.check("rates offered (record 0x10)", bool(rates), f"{rates}")
     share = loss_share(ctx)
     from .t_m3_caps import iq_feed
@@ -1352,22 +1399,23 @@ def t_b6_09(ctx: Ctx):
                         break
                 else:
                     ddc_session(ctx, h, rate)
+                stamps = KeepaliveStamps(clock.now)
                 with (iq_feed(ctx, h, 0.05) if mode != "none" else nullcontext()):
-                    alive(h, 0.2, PORT_DDC0)
+                    alive(h, 0.2, PORT_DDC0, stamps)
                     # GET_STATS bracketed in the DDC0 stream (fw-m4, 25 Dec): the packets queued before each request
                     # and those queued while it was answered (Host.recv_ready), not when the bench reads them
                     list(h.recv_ready())  # received before s0's request: not in the run
                     s0 = stats_of(ctx)  # every rate: at 48 and 96 for the information below (fw-m4), above by the marks
                     a0 = list(h.recv_ready())
                     w0 = clock.now()
-                    pk = alive(h, secs)
+                    pk = alive(h, secs, stamps=stamps)
                     win_s, win_n = clock.now() - w0, sum(1 for x in pk if x[0] == PORT_DDC0)
                     # the span: N consecutive sequence numbers from the first judged, the tail before s1 so that
                     # GET_STATS brackets it too (openg7250's go, 25 Dec: DDC0 delivery lagging its clock under load)
                     n_want = round(rate * 1000 / 238 * secs)
                     so_far = [d for p_, d, _ in a0 + list(pk) if p_ == PORT_DDC0]
                     tail = tail_until(h, so_far, n_want, rate > LOSS_FREE_MAX,
-                                      lambda: h.keepalive(**getattr(h, "hp_kw", {})))
+                                      lambda: h.keepalive(**getattr(h, "hp_kw", {})) or stamps.note())
                     pk = list(pk) + tail
                     q1 = list(h.recv_ready())
                     s1 = stats_of(ctx)
@@ -1385,10 +1433,13 @@ def t_b6_09(ctx: Ctx):
             ctx.check(f"information (not judged): {rate} ksps, {where}: the window, {win_s:.2f} s of radio time, "
                       f"{win_n} DDC0 packets in it; {len(got)} with the brackets and the tail", True,
                       f"span {seq_span(got)} sequence numbers")
+            last_t = max((t for p_, _, t in pk if p_ == PORT_DDC0), default=None)
             if rate <= LOSS_FREE_MAX:  # 0149 (a1): 48 and 96 ksps without loss
                 verdict, detail = judge_span(got, n_want, sign)
                 name = f"{rate} ksps, {where}: {secs:g} s without loss ({n_want} consecutive DDC0 sequence numbers)"
-                if verdict == "lag":
+                if verdict == "fail" and got and not seq_gaps(got[:n_want]) and bench_paused(ctx, stamps, last_t, name):
+                    pass  # short, no gap, no sign: the bench's keepalives paused (a part)
+                elif verdict == "lag":
                     ctx.part(f"{name}: {LAGGED} ({detail})")
                     ctx.no_pass = True
                 else:
@@ -1403,6 +1454,8 @@ def t_b6_09(ctx: Ctx):
                     if got and sign:
                         ctx.part(f"{due}: {LAGGED} (span {seq_span(got)}, {len(got)} received; still streaming)")
                         ctx.no_pass = True
+                    elif got and bench_paused(ctx, stamps, last_t, due):
+                        pass
                     else:
                         ctx.check(due, False, f"span {seq_span(got)}, {len(got)} received, and no sign the radio kept "
                                               "streaming (no DDC0 packet in the tail with STREAM_STATUS DDC0 0x80 after it)")
