@@ -337,11 +337,22 @@ answers "fixture not offered: <name>".
 
 - Arguments: `from_port` (the source port on the host), `rate_ksps` (48, 96, 192 or 384), `amp` (0 to 1 of full
   scale); optional `host` (index into hosts, default 0), `to_port` (default 1029), `tone_hz` (default 0), `seq_start`
-  (default 1); or `{stop: true}`.
+  (default 1); or `{stop: true}`; or, on the running feed, `{pause_us: N}` (alone, 1 to 10000000) or `{ahead: n,
+  spacing_us: S}` (together, n 1 to 64, S 0 to 100000).
 - Answer: start `{t_us, period_us}`, the radio time of the first packet and the period (240 samples at the rate:
-  1250 us at 192 ksps); stop `{count, last_seq, t_us}`.
+  1250 us at 192 ksps); stop `{count, last_seq, t_us}`; pause `{t_us, resume_us, next_seq, period_us}`; ahead
+  `{t_us, last_us, first_seq, last_seq, period_us}`.
+- Pause (2026-12-26, tb through the coordinator, for T-B10-58's drain): from the call's radio time t_us the feed sends
+  no packet for N us; at resume_us = t_us + N it sends the next packet (next_seq, the sample index going on, nothing
+  skipped), then one every period from there. Ahead: n packets more at t_us, t_us + S, ... last_us, each on the next
+  sequence number and the next 240 samples (S 0: all n at t_us); the regular packets keep their own times, so the feed
+  then runs n packets further ahead, without a stop. A regular packet due inside the run of extras goes out at its
+  own time with the next number, so the sequence stays contiguous; last_seq is first_seq + n - 1 when none falls
+  inside (net.log has each packet's number and time). One pause or ahead run at a time; stop cancels a pending one.
 - Refusals: "emulator not ready"; "unknown arguments [...]"; "bad arguments: <text>"; "rate_ksps must be 48, 96, 192
-  or 384"; "stop must be true and alone"; "running: stop first" (a second start).
+  or 384"; "stop must be true and alone"; "running: stop first" (a second start, a paused feed included); "pause_us
+  must be alone"; "pause_us must be 1 to 10000000"; "ahead and spacing_us together, nothing else"; "ahead must be 1
+  to 64, spacing_us 0 to 100000"; "not running" (pause or ahead with no feed); "busy: a pause or ahead in progress".
 - Limits: Limit: the emulator makes a DUC0 feed on its own radio clock (tb 2b43eeea's packet, 1444 bytes: the sequence
   as 4 bytes most significant first, then 240 samples of I then Q, each a signed 24-bit value most significant first;
   I is amp times full scale (2^23 - 1) truncated, Q 0; with tone_hz above 0, cosine and sine of the sample index from

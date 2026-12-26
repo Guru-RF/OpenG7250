@@ -841,6 +841,20 @@
    "timeout_s": 120
   },
   {
+   "id": "T-EMU-92",
+   "title": "duc.feed pause and ahead: a gap of N radio us, n packets more S us apart, on the running feed",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "duc.feed",
+    "net.log"
+   ],
+   "timeout_s": 120
+  },
+  {
    "id": "T-EMU-87",
    "title": "bus.load: the network chip's bus busy share (refused without SPI6 timing)",
    "reqs": [

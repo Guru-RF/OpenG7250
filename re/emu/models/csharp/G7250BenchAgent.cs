@@ -4482,7 +4482,17 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "ducfeed":
                     {
                         if(w.Length == 2 && w[1] == "stop") { var s = Call(Ch394(), "DucFeedStop"); return s == null ? "err no CH394" : "ok " + s; }
-                        if(w.Length != 9 || w[1] != "start") return "err ducfeed start <ip> <from> <to> <rate> <amp> <tone> <seq> | ducfeed stop";
+                        if(w.Length == 3 && w[1] == "pause")
+                        {
+                            var s = Call(Ch394(), "DucFeedPause", long.Parse(w[2], CultureInfo.InvariantCulture));
+                            return s == null ? "err no CH394" : s.StartsWith("err") ? s : "ok " + s;
+                        }
+                        if(w.Length == 4 && w[1] == "ahead")
+                        {
+                            var s = Call(Ch394(), "DucFeedAhead", int.Parse(w[2], CultureInfo.InvariantCulture), long.Parse(w[3], CultureInfo.InvariantCulture));
+                            return s == null ? "err no CH394" : s.StartsWith("err") ? s : "ok " + s;
+                        }
+                        if(w.Length != 9 || w[1] != "start") return "err ducfeed start <ip> <from> <to> <rate> <amp> <tone> <seq> | ducfeed pause <us> | ducfeed ahead <n> <spacing_us> | ducfeed stop";
                         var r = Call(Ch394(), "DucFeedStart", w[2], int.Parse(w[3], CultureInfo.InvariantCulture), int.Parse(w[4], CultureInfo.InvariantCulture),
                                      int.Parse(w[5], CultureInfo.InvariantCulture), double.Parse(w[6], CultureInfo.InvariantCulture),
                                      double.Parse(w[7], CultureInfo.InvariantCulture), long.Parse(w[8], CultureInfo.InvariantCulture));

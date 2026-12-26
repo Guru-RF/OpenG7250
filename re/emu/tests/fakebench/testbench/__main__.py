@@ -27,6 +27,7 @@ of the runner itself against firmware-tests/bench/net_test.c:
   T-EMU-87  bus.load: refused without SPI6 timing; with it, the bus busy share after 20 echoes
   T-EMU-88  duc.fifo: start, read, log and stop through the agent; empty and not draining on net_test (no key)
   T-EMU-86  duc.feed: a DUC0 feed at 192 ksps to net_test's echo port, tb's packet layout byte for byte, 1250 us apart
+  T-EMU-92  duc.feed pause and ahead: a gap of 5000 radio us, 4 packets more 300 us apart, the sequence contiguous
   T-EMU-80  a target host row with "emulator" in also and no needs runs (T-EMU-81: one whose need is not offered skips)
   T-EMU-82  rx.signal counter: DDC0 samples carry n at 384 kS/s (steps 1, 2, 8; +8 a block, gaps); off; in
             tests/fakebench/rx-signal.json
@@ -2500,6 +2501,59 @@ def run_test(tid, ep):
                 check("stop answers the count and the last sequence (the count at least the packets logged)",
                       isinstance(sp.get("count"), int) and sp.get("count", 0) >= len(inj) and sp.get("last_seq") == sp.get("count"), sp),
                 check("a rate not in 48, 96, 192, 384 is refused", not bad.get("ok"), bad)]
+    if tid == "T-EMU-92":
+        # duc.feed pause and ahead (2026-12-26, tb through the coordinator, T-B10-58's drain): on the running feed to
+        # net_test's echo port, a pause of 5000 radio us (nothing in it; the next number at resume_us exactly, then each
+        # 1250 us), an ahead run of 4 packets 300 us apart (at t_us, +300, +600, +900), the sequence contiguous from 1;
+        # a start while paused refused (running), a second pause while one is pending refused (busy), stop cancels,
+        # pause with no feed refused (not running), and the argument rules
+        h = ep["hosts"][0]
+        fp = h["ports"][0] + 41
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], fp))
+        ctl.op("net.log", action="start")
+        st = ctl.op("duc.feed", from_port=fp, to_port=1024, rate_ksps=192, amp=0.05)
+        time.sleep(1.0)
+        pz = ctl.op("duc.feed", pause_us=5000)
+        time.sleep(1.0)
+        ah = ctl.op("duc.feed", ahead=4, spacing_us=300)
+        time.sleep(1.0)
+        long_p = ctl.op("duc.feed", pause_us=3000000)
+        busy = ctl.op("duc.feed", pause_us=1000)
+        again = ctl.op("duc.feed", from_port=fp, rate_ksps=192, amp=0.05)
+        sp = ctl.op("duc.feed", stop=True)
+        none = ctl.op("duc.feed", pause_us=1000)
+        alone = ctl.op("duc.feed", pause_us=1000, amp=0.1)
+        half = ctl.op("duc.feed", ahead=2)
+        ents = (ctl.op("net.log", action="stop").get("value") or {}).get("entries", [])
+        sk.close()
+        inj = [x for x in ents if x.get("dir") in ("to_radio", "dropped") and x.get("radio_port") == 1024 and x.get("injected")]
+        seqs = [int(x.get("head", "00000000")[:8], 16) for x in inj]
+        at = {int(x.get("head", "00000000")[:8], 16): x["t_us"] for x in inj}
+        p, a = pz.get("value") or {}, ah.get("value") or {}
+        quiet = [x["t_us"] for x in inj if p and p.get("t_us", 0) < x["t_us"] < p.get("resume_us", 0)]
+        ns = p.get("next_seq")
+        after = [at.get(ns, 0) + 1250 * k for k in range(1, 4)] if ns else []
+        times = sorted(x["t_us"] for x in inj)
+        extra = [a.get("t_us", -1) + 300 * k for k in range(4)] if a else []
+        return [check("the feed starts", st.get("ok"), st),
+                check("pause answers t_us, resume_us = t_us + 5000, next_seq and period_us 1250",
+                      pz.get("ok") and p.get("resume_us") == p.get("t_us", 0) + 5000 and isinstance(ns, int) and p.get("period_us") == 1250, pz),
+                check("no packet inside the pause", pz.get("ok") and not quiet, quiet[:5]),
+                check("next_seq goes out at resume_us exactly, the one before it before the pause",
+                      ns is not None and at.get(ns) == p.get("resume_us") and at.get(ns - 1, 1 << 62) <= p.get("t_us", 0), (at.get(ns), at.get((ns or 1) - 1), p)),
+                check("after the pause one each 1250 us from resume_us", bool(after) and all(t in times for t in after), after),
+                check("ahead answers t_us, last_us = t_us + 900, first_seq and last_seq",
+                      ah.get("ok") and a.get("last_us") == a.get("t_us", 0) + 900 and isinstance(a.get("first_seq"), int), ah),
+                check("the 4 extra packets at t_us, +300, +600, +900", bool(extra) and all(t in times for t in extra), extra),
+                check("the sequence runs from 1 on by one through pause and ahead", seqs == list(range(1, len(seqs) + 1)), seqs[:8]),
+                check("a second pause while one is pending is refused (busy)",
+                      long_p.get("ok") and not busy.get("ok") and "busy" in str(busy.get("error")), (long_p, busy)),
+                check("a start while paused is refused (running)", not again.get("ok") and "running" in str(again.get("error")), again),
+                check("stop cancels the pending pause and answers", sp.get("ok"), sp),
+                check("pause with no feed is refused (not running)", not none.get("ok") and "not running" in str(none.get("error")), none),
+                check("pause_us with another argument refused; ahead without spacing_us refused",
+                      not alone.get("ok") and not half.get("ok"), (alone, half))]
     if tid == "T-EMU-36":
         # the radio moves address (net_test FI: SIPR written): radio.former names the address before the last
         # move, with a connect map of its own (B + 300 + P, format v1.10); a datagram to the current map is

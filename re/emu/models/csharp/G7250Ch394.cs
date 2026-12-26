@@ -1269,7 +1269,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private double feedAmp, feedTone;
         private long feedSeq, feedN, feedCount;
         private ulong feedFirstUs, feedLastUs;
-        public bool FeedRunning { get { return feedTimer != null && feedTimer.Enabled; } }
+        public bool FeedRunning { get { return (feedTimer != null && feedTimer.Enabled) || feedXMode == "pause"; } }   // a paused feed still runs
 
         public string DucFeedStart(string srcIp, int fromPort, int toPort, int rateKsps, double amp, double toneHz, long seqStart)
         {
@@ -1301,10 +1301,127 @@ namespace Antmicro.Renode.Peripherals.SPI
             return res;
         }
 
+        // duc.feed pause and ahead (2026-12-26, tb through the coordinator, for T-B10-58's drain): both act on the running
+        // feed, on the emulator's clock. Pause: from the call's time t0 no packet for N us; at t0 + N the next packet (next
+        // sequence number, the sample index going on), then every period from there. Ahead: n packets more at t0, t0 + S,
+        // ... on the next numbers; the regular ticks keep their own grid. One at a time; stop cancels either.
+        private Antmicro.Renode.Peripherals.Timers.LimitTimer feedXTimer;    // one-shot: the pause's end or the next extra
+        private string feedXMode;          // null, "pause" or "ahead"
+        private int feedXLeft;             // extras still to send
+        private ulong feedXSpacing, feedXPeriod;
+
+        private void FeedXArm(ulong inUs)
+        {
+            if(feedXTimer == null)
+            {
+                feedXTimer = new Antmicro.Renode.Peripherals.Timers.LimitTimer(machine.ClockSource, 1000000, this, "ducfeedx", 1UL << 40,
+                    direction: Antmicro.Renode.Time.Direction.Ascending, enabled: false,
+                    workMode: Antmicro.Renode.Time.WorkMode.OneShot, eventEnabled: true);
+                feedXTimer.LimitReached += FeedXFire;
+            }
+            feedXTimer.Enabled = false;
+            feedXTimer.Value = (1UL << 40) - Math.Max(1UL, inUs);
+            feedXTimer.Enabled = true;
+        }
+
+        private void FeedXFire()
+        {
+            string mode;
+            lock(paceSync)
+            {
+                if(feedXTimer != null) feedXTimer.Enabled = false;
+                mode = feedXMode;
+                if(mode == null || feedHead == null) return;
+            }
+            FeedTick();
+            lock(paceSync)
+            {
+                if(mode == "pause")
+                {
+                    feedXMode = null;
+                    if(feedTimer != null) { feedTimer.Value = 0; feedTimer.Enabled = true; }   // every period from here
+                }
+                else if(--feedXLeft > 0) FeedXArm(feedXSpacing);
+                else feedXMode = null;
+            }
+        }
+
+        public string DucFeedPause(long n)
+        {
+            if(n < 1 || n > 10000000) return "err pause_us must be 1 to 10000000";
+            string res = null;
+            var done = new System.Threading.ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                lock(paceSync)
+                {
+                    if(!FeedRunning) res = "err not running";
+                    else if(feedXMode != null) res = "err busy: a pause or ahead in progress";
+                    else
+                    {
+                        ulong t0 = NowUs();
+                        feedTimer.Enabled = false;
+                        feedXMode = "pause";
+                        FeedXArm((ulong)n);
+                        ulong period = (ulong)Math.Round(240.0 * 1000.0 / feedRate);
+                        res = "{\"t_us\": " + t0 + ", \"resume_us\": " + (t0 + (ulong)n) + ", \"next_seq\": " + feedSeq + ", \"period_us\": " + period + "}";
+                    }
+                }
+                done.Set();
+            });
+            if(!done.Wait(30000)) return "err emulator not ready";
+            return res;
+        }
+
+        public string DucFeedAhead(int n, long spacingUs)
+        {
+            if(n < 1 || n > 64) return "err ahead must be 1 to 64";
+            if(spacingUs < 0 || spacingUs > 100000) return "err spacing_us must be 0 to 100000";
+            string res = null;
+            var done = new System.Threading.ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                long first = -1, last = -1;
+                ulong t0 = 0;
+                bool go = false;
+                lock(paceSync)
+                {
+                    if(!FeedRunning) res = "err not running";
+                    else if(feedXMode != null) res = "err busy: a pause or ahead in progress";
+                    else { go = true; t0 = NowUs(); feedXMode = "ahead"; feedXSpacing = (ulong)spacingUs; }
+                }
+                if(go)
+                {
+                    // with S = 0 every extra goes now; otherwise the first now and the rest on the one-shot timer
+                    int nowCount = spacingUs == 0 ? n : 1;
+                    for(int k = 0; k < nowCount; k++)
+                    {
+                        lock(paceSync) { if(first < 0) first = feedSeq; }
+                        FeedTick();
+                    }
+                    lock(paceSync)
+                    {
+                        feedXLeft = n - nowCount;
+                        // the numbers the extras take if no regular tick falls between them (reported as planned)
+                        last = first + n - 1;
+                        if(feedXLeft > 0) FeedXArm(feedXSpacing); else feedXMode = null;
+                        ulong period = (ulong)Math.Round(240.0 * 1000.0 / feedRate);
+                        res = "{\"t_us\": " + t0 + ", \"last_us\": " + (t0 + (ulong)(n - 1) * (ulong)spacingUs) + ", \"first_seq\": " + first
+                            + ", \"last_seq\": " + last + ", \"period_us\": " + period + "}";
+                    }
+                }
+                done.Set();
+            });
+            if(!done.Wait(30000)) return "err emulator not ready";
+            return res;
+        }
+
         public string DucFeedStop()
         {
             lock(paceSync)
             {
+                feedXMode = null; feedXLeft = 0;
+                if(feedXTimer != null) feedXTimer.Enabled = false;
                 if(feedTimer != null) feedTimer.Enabled = false;
                 return "{\"count\": " + feedCount + ", \"last_seq\": " + (feedCount > 0 ? (feedSeq - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) : "null")
                     + ", \"t_us\": " + NowUs() + "}";

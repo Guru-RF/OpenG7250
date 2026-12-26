@@ -2185,6 +2185,28 @@ class FixtureServer:
                 if args != {"stop": True}:
                     return {"ok": False, "error": "stop must be true and alone"}
                 r = agent.ask("ducfeed stop", timeout=30)
+            elif "pause_us" in args:
+                # pause (2026-12-26, tb through the coordinator): the running feed sends nothing for N radio us
+                if set(args) != {"pause_us"}:
+                    return {"ok": False, "error": "pause_us must be alone"}
+                try:
+                    n = int(args["pause_us"])
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "bad arguments: pause_us an integer"}
+                if not 1 <= n <= 10000000:
+                    return {"ok": False, "error": "pause_us must be 1 to 10000000"}
+                r = agent.ask("ducfeed pause %d" % n, timeout=40)
+            elif "ahead" in args or "spacing_us" in args:
+                # ahead (2026-12-26): n packets more, S radio us apart from the call, the feed going on
+                if set(args) != {"ahead", "spacing_us"}:
+                    return {"ok": False, "error": "ahead and spacing_us together, nothing else"}
+                try:
+                    n, sp = int(args["ahead"]), int(args["spacing_us"])
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "bad arguments: ahead and spacing_us integers"}
+                if not 1 <= n <= 64 or not 0 <= sp <= 100000:
+                    return {"ok": False, "error": "ahead must be 1 to 64, spacing_us 0 to 100000"}
+                r = agent.ask("ducfeed ahead %d %d" % (n, sp), timeout=40)
             else:
                 known = {"host", "from_port", "to_port", "rate_ksps", "amp", "tone_hz", "seq_start"}
                 if set(args) - known:
