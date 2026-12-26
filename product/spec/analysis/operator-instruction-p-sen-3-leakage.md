@@ -13,7 +13,8 @@
 - The HackRF is not calibrated for absolute values; ON8ST accepts its accuracy as a known error
   margin, with no cross-check (as for the meter of 0.2a). Its readings are logged as read,
   converted to mW. At the port without the attenuator its input must stay below −5 dBm
-  ([HACKRF-DOC], "Maximum input power"); the stop at −20 dBm keeps it there.
+  ([HACKRF-DOC], "Maximum input power"). The preconditions keep it there: a key would pass −5 dBm
+  before any stop could act. The −20 dBm stop only catches an unexpected signal early.
 
 ## The three set-ups, each rewired by ON8ST on the host's call
 
