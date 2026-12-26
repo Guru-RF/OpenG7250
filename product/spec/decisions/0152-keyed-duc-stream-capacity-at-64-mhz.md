@@ -40,12 +40,15 @@ check. So (b1) applies: B9.4 (2 ms status while keyed beside a DUC stream, 1 ms 
 radio's own CW, the tune carrier or no DUC stream, and the tolerance with the period in force),
 `status_rates` (Table B4-1: the 2 ms period stated, the record 1.2 unchanged), B10.7 "DUC I&Q
 bursts" (the firmware sentence), Annex X1 D37 and T-B9-01. (b1) alone is expected to leave the
-margin under 10 %: fw-m4 expects it to free about 53 ms a second, about 5.6 % margin with it. The
-step-bound firmware item, the long management step while keyed, is fixed under (a) and measured
-by `gap_1029` on the emulator's rerun; (b2) goes back to ON8ST only if (b1) and that fix together
-still leave `gap_1029` rising while keyed. `analysis/r1.0-pr-checklist.md`
+margin under 10 %: fw-m4 expects it to free about 53 ms a second, about 5.6 % margin with it.
+ON8ST's decision (2026-12-26, relayed by the openg7250 session; gate review 347 F1): (b1) applied,
+together with the step-bound firmware item under (a): the long steps while keyed, the `GET_STATS`
+answer (4 to 6 ms) and a console print, made short so that port 1029 is served in between, the
+same results at lower cost; measured by no `gap_1029` rise while keyed on the emulator's rerun.
+(b2) returns to ON8ST only if (b1) and that fix together still leave `gap_1029` rising while
+keyed. `analysis/r1.0-pr-checklist.md`
 section 3, the release notes (sections 2 and 5) and `analysis/spec-1.2-version-note-draft.md`
-state it. Then fw builds the period switch and tb reruns T-B9-01, T-B10-54 and T-B10-55 keyed.
+state it. Then fw builds the period switch and the step fix, and tb reruns T-B9-01, T-B10-54 and T-B10-55 keyed.
 
 - Builds on: 0006 (High Priority status every 1 ms while transmitting; option 5B, slower status
   during TX, kept as the fallback "if 1 ms is too costly"), 0053 (Table B2-2: port 1029 has 4 KB,
