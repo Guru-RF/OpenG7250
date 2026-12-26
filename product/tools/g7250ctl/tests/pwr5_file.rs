@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `measure pwr5-file` (P-PWR-5, protocol 6.1; spec a4bceb42, 5f440ce2) through the binary on the
 //! unit fake: the codes per channel, 6.1-b from a P-SEN-3 file's step 1 rows, and measure check.
 

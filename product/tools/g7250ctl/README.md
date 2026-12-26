@@ -24,8 +24,8 @@ from the computer, without the controller and without AetherSDR.
   CALIBRATION.md is the TX calibration procedure: the order of work, the tool per parameter,
   the stored result and the way back (`calibration status`, `save`, `add`, `restore`).
   `tests/operator_guide.rs` checks that every command and option the three pages name exists.
-- Dependencies: DEPENDENCIES.md lists every crate of `Cargo.lock` with its licence, all of them
-  compatible with GPL-3.0-or-later; `tests/dependencies.rs` keeps it in step with the lock file.
+- Dependencies: DEPENDENCIES.md lists every crate of `Cargo.lock` with its licence, each of them
+  offering MIT or Apache-2.0; `tests/dependencies.rs` keeps it in step with the lock file.
 
 ## Build and test
 
@@ -45,12 +45,12 @@ comments that clap shows as `--help`, write it without brackets instead.
 `scripts/package.sh` makes a release package for this host in `target/package/`, and publishes
 nothing:
 - `g7250ctl-<version>-<commit>-<host>.tar.gz` with the binary, README, OPERATOR, RUNBOOK,
-  CALIBRATION and DEPENDENCIES, `LICENSES/GPL-3.0-or-later.txt`, and under `licences/` the
-  licence files of every crate linked in;
+  CALIBRATION and DEPENDENCIES, `LICENSE` (the MIT text), and under `licences/` the licence
+  files of every crate linked in;
 - `SHA256SUMS` for the binary and the tarball.
 
 The name comes from `--version`. The script refuses a tree whose tool folder has uncommitted
-changes, and refuses to run without the GPL-3.0 text at `LICENSES/GPL-3.0-or-later.txt`. The
+changes, and refuses to run without the MIT text in `LICENSE`. The
 tarball is reproducible: sorted names, owner 0:0, and the commit's time as every mtime.
 
 Its own cargo workspace; the protocol crate is `../../firmware/crates/proto` (`g7250-proto`).
@@ -1265,4 +1265,5 @@ its own confirmation.
 
 ## Licence
 
-GPL-3.0-or-later, © 2026 ON8ST (decisions 0018, 0026).
+MIT (decision 0151): Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST; the text is in
+`LICENSE`. Third-party code keeps its own licence: `DEPENDENCIES.md` lists every crate.

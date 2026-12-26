@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The kernel's arrival time of a datagram (SO_TIMESTAMP, read with recvmsg), for tests that
 //! judge the spacing of packets as the receiving side saw them. A receive thread's own clock
 //! stamps a packet when the thread runs, which bunches packets behind a busy scheduler; the

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The capability record dump (M6; spec B4). Read-only: a `CAP_REQUEST` write starts no
 //! session and takes nothing over (B4.5).
 //!

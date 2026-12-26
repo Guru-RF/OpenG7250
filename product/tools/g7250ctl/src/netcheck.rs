@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `net-check`: whether this host can open a P2 session with a radio (B11.15).
 //!
 //! The radio takes C&C, DUC I&Q and register packets only from its own subnet, the address and

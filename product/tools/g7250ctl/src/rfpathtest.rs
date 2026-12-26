@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `RF_PATH_TEST` (0x0071) of a measurement build (decision 0125, accepted by ON8ST on 2026-12-06
 //! as (a); spec/draft 6ea02106): the unkeyed test state that protocol 0.7 needs. Chain A is
 //! latched with its output enable active and the T/R lines set, while the PA DAC is held in reset

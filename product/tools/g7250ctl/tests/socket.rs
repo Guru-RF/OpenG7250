@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Host-side behaviour against a local socket (0070 point 1.1; part of T-A1-93 before the
 //! reference-model run). The fake radio is in `common`.
 

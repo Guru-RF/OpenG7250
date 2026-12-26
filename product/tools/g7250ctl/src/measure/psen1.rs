@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! P-SEN-1, detector laws and calibration (spec analysis/measurement-protocols.md 2, spec/draft
 //! cf08668; the encoding of Table P-2, 0095): the supply logger of 2.2, and the data
 //! file built from its CSV and the power CSV of the keyed steps (2.3 to 2.5).

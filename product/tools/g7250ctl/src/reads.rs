@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The read commands of milestone M2: `READ_LOG` in pages (A1.7 L-3), `GET_CONFIG` (A1.6,
 //! Table M-3), `GET_CALIBRATION` (A1.12, Tables M-1 and M-5). None needs authentication.
 

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Return to the stock firmware (M5; spec A1.8a).
 //!
 //! - `RETURN_TO_STOCK` and `ENTER_VENDOR_RECOVERY` are reserved in this version: no stock

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A small strict JSON parser (RFC 8259), for checking data files written by any tool. Numbers
 //! keep their text, so that "an integer" can be told from "a number with a fraction".
 

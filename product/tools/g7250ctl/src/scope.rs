@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl capture`: a scope's CSV export into the testbench's readings file, for the radio
 //! harness's RF-path tests (tb/v1.1 readings.py `capture`, t_m3_rfpath.py). Each trigger's
 //! capture becomes `"scope T<n>": [{"kind", "value", "t_ms"}, ...]` under the test's id, with

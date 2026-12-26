@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! DEPENDENCIES.md lists every crate of Cargo.lock at its version, and every licence in it is
-//! one g7250ctl (GPL-3.0-or-later) can take.
+//! one g7250ctl (MIT, decision 0151) can take.
 
 use std::collections::BTreeMap;
 
@@ -64,7 +64,7 @@ fn every_locked_crate_is_listed_at_its_version() {
 fn every_licence_is_one_g7250ctl_can_take() {
     for (name, (_, licence)) in listed() {
         if name == "g7250-proto" {
-            assert_eq!(licence, "GPL-3.0-or-later", "the in-repository protocol crate");
+            assert_eq!(licence, "MIT", "the in-repository protocol crate");
         } else {
             assert!(accepted(&licence), "{name}: {licence} is not in the accepted set");
         }

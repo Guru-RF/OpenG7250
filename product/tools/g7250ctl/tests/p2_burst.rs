@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The B2.3 host note (0054) against the P2 fake, which notes when each datagram arrives: however
 //! fast the session is asked for changes, its High Priority packets go out at least 1 ms apart,
 //! so no three arrive within 2 ms, and each one carries the state in force when it went.

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A level-1 P2 session from the host side (B5): set-up packets, run, the 100 ms keepalive,
 //! receive with demultiplexing by the radio's source port, register writes and answers, the
 //! arm handshake (B10.2), and stop. Reading registers without a session (B8.4a, B8.5) is here

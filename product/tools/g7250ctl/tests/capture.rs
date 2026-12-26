@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl capture` through the binary, on synthetic scope captures: the readings file the
 //! testbench's radio harness reads (tb/v1.1 readings.py `capture`), merged into an existing one.
 

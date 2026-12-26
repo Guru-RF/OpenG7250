@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The radio-day rehearsal: the measure commands in the order of measurement-protocols.md 0.1,
 //! through the binary, against the bench fake (tests/common/bench.rs), with the operator's
 //! inputs typed at the prompts: the supply step (2.2), the P-RX-2 confirmation twice (1.2) and

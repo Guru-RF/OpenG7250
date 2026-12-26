@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl bench`, part of the `g7250ctl` binary (T-A1-93; see `g7250ctl::bench`).
 
 use std::path::PathBuf;

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl preflight HOST`: before a radio day, read only. The radio's identity and build
 //! (IDENTIFY, P2 discovery), the record's tx bits, DDC0 rates, status_fill and TX ranges, the
 //! calibration set and its P-SEN-1 filled bits, the session and safety state; then which

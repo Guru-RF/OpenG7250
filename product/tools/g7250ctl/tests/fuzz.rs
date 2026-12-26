@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Robustness of everything g7250ctl reads from a radio: random bytes and mutations of valid
 //! samples go into every decoder, and whatever decodes is rendered as text and JSON. No input
 //! may panic. Through the binary, a radio that answers with a valid header and a random payload

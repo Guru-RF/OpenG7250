@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The drive sweep (Annex P: P-PWR-2, and the TX calibration steps of spec
 //! analysis/measurement-protocols.md 2.3, 2.4-cw, 2.5 and 6.2): a grid of TX frequencies and
 //! drive levels into a dummy load. At each step the tool sets DUC0 and the drive, and either

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A fake radio for the socket tests. Replies are built by hand from Table A1-1, not with the
 //! protocol crate, so the tests do not share the crate's reading of the header.
 #![allow(dead_code)]

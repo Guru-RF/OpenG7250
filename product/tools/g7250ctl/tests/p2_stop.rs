@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The stop packet (B5.4; 0108): run clear, PTT clear, the state in force kept in its other
 //! fields (not defaults), and the next High Priority number. The radio applies none of those
 //! other fields (0108; T-B5-24 judges that on the radio side).

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl`: the reference host implementation of the G7250 management channel (spec part A,
 //! A1.1a; decisions 0026, 0037, 0070). The message layouts come from the protocol crate shared
 //! with the firmware (`g7250-proto`); this crate holds the host side: transport and

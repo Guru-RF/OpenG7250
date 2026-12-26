@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl report day DIR`: a radio day's folder as one archive for spec to take as data. The
 //! data files (measurement-protocols.md 0.5), the CSVs, result files and logs, with
 //! SHA256SUMS and a summary. A secret file is never packed; a file that holds the local home

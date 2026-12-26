@@ -1,10 +1,11 @@
 # g7250ctl: dependencies and their licences
 
-g7250ctl is GPL-3.0-or-later (decision 0026; LICENSES.md). Every crate in `Cargo.lock` is listed
-here with the licence its `Cargo.toml` declares. Every one offers MIT or Apache-2.0, and both are
-compatible with GPL-3.0-or-later; g7250ctl takes each under MIT. `tests/dependencies.rs` fails
-when `Cargo.lock` holds a crate or version that is missing here, or a licence outside the
-accepted set.
+g7250ctl is MIT (decision 0151: everything in OpenG7250 is MIT licensed, Copyright (c) 2026
+Joeri Van Dooren (Guru-RF) and ON8ST; `Cargo.toml`, `LICENSE`, the SPDX lines of its sources).
+Third-party code keeps its licence and is listed here: every crate in `Cargo.lock`, with the
+licence its `Cargo.toml` declares. Every one offers MIT or Apache-2.0; g7250ctl takes each under
+MIT. `tests/dependencies.rs` fails when `Cargo.lock` holds a crate or version that is missing
+here, or a licence outside the accepted set.
 
 Sources: `cargo tree -e normal,build --format "{p} | {l}"` and `cargo tree -e dev` on
 aarch64-apple-darwin. For the crates other platforms pull in (`r-efi`, `wasip2`, `wit-bindgen`,
@@ -12,7 +13,7 @@ aarch64-apple-darwin. For the crates other platforms pull in (`r-efi`, `wasip2`,
 
 | Crate | Version | Licence | Used |
 |---|---|---|---|
-| g7250-proto | 0.1.0 | GPL-3.0-or-later | runtime; in this repository (product/firmware/crates/proto) |
+| g7250-proto | 0.1.0 | MIT | runtime; in this repository (product/firmware/crates/proto) |
 | anstyle | 1.0.14 | MIT OR Apache-2.0 | runtime (clap) |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 | runtime (digest) |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | runtime (getrandom, sha2) |
@@ -43,8 +44,5 @@ aarch64-apple-darwin. For the crates other platforms pull in (`r-efi`, `wasip2`,
 
 ## Open, for the owner
 
-- `g7250-proto` declares GPL-3.0-or-later (`product/firmware/Cargo.toml`), while LICENSES.md says
-  `product/firmware/` is "not yet set". Whichever licence the owner sets for the firmware, the
-  protocol crate that g7250ctl links must allow GPL-3.0-or-later.
 - `unicode-ident` adds Unicode-3.0 for its tables. It is used at build time only (by the macros
   that clap derives) and is not linked into the binary.

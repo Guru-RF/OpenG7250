@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The unkeyed RF-path checks of spec analysis/measurement-protocols.md 0.7 (0123): the record of
 //! the chain A TX filter bit per band (check 1), the relay settle times (check 2) and the guard
 //! time (check 3), with the provisional values a measurement build is built with. Kind: board,

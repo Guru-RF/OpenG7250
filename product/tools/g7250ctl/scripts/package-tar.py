@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Helper of scripts/package.sh: copy the licence files of every crate linked into the host build,
 then write a reproducible tar.gz of a staged folder.
 

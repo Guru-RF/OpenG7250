@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! One capture of the sensor values over a window: the raw words of the High Priority status
 //! (B9.3, Table B9-1) as count, mean, minimum and maximum, and the telemetry registers with
 //! `SENSOR_VALID` (Table B8-2, group 3).

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A fake radio on a fake bench, for the radio-day rehearsal (tests/radio_day.rs). Not a model
 //! of the G7250: it answers only what the measure commands ask, and its words follow the bench
 //! state the test sets, so that the operator's typed readings and the radio's words agree.

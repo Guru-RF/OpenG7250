@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `RF_PATH_TEST` (0x0071, 0125) on the wire against a fake radio: a challenge, then the
 //! authenticated 2-byte request, and no `END_WRITE_SESSION` after it (any other management
 //! request would end the test state). The refusals name their reason. And `measure rfpath --step

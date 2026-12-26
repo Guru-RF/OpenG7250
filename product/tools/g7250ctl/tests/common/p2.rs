@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A small P2 fake for the tests of owner writes: it listens on every radio port at an offset,
 //! pushes `TX_ARM_TOKEN` when a High Priority packet with run set comes, and answers each
 //! written register with what `answer` returns (for a read-only address where it returns

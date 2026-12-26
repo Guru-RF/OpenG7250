@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `measure rfpath` (protocol 0.7, 0123) through the binary: the operator's rows and the fake's
 //! one tx_band (7.0-7.2 MHz) give the P-RF-path data file, which `measure check` passes;
 //! `--dry-run` writes nothing.

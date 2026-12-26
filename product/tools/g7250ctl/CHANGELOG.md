@@ -7,6 +7,12 @@ them and names the commits. Decisions are spec's `decisions/NNNN`; sections are 
 
 ## Unreleased: ctl/main toward r1.0
 
+- **2026-12-26, licence to MIT (decision 0151):** g7250ctl is MIT, Copyright (c) 2026 Joeri Van
+  Dooren (Guru-RF) and ON8ST, in place of GPL-3.0-or-later (0026 point 5): `Cargo.toml`'s
+  licence and authors, the SPDX and copyright lines of every source and script, the MIT text in
+  `LICENSE`, which `scripts/package.sh` now puts into the package, README, DEPENDENCIES.md (the
+  protocol crate is MIT; the Unicode-3.0 note on `unicode-ident` stays) and
+  `tests/dependencies.rs`. The entries below are left as they were written.
 - **Base:** spec 1.0 (tag `spec-v1.0`, 2026-11-21, decisions 0001-0066), with the decisions
   accepted after it: 0067-0083, and 0084-0115 (ON8ST, 2026-12-05; spec/draft bc0335a). The
   protocols are those of `analysis/measurement-protocols.md` at 6c0e125. The radio side it was

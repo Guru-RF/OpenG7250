@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `measure rxlevel` against a fake that streams a DDC0 tone: one row per point and rate, the
 //! level at full scale from the tone, and a stop when DDC0 does not run.
 

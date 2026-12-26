@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! P-PWR-5, the PA bias (spec analysis/measurement-protocols.md 6.1; readings fixed with ctl on
 //! 2026-12-06, a4bceb42 and 5f440ce2). Kind: unit. Encoding of Table P-4: the DAC codes of
 //! channels 2, 7 and 8 (3 x u16, MSB first).

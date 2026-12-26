@@ -1,15 +1,15 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 #
 # A release package of g7250ctl for this host, in target/package/. Nothing is published.
 #   g7250ctl-<version>-<commit>-<host triple>.tar.gz holding the binary, README.md, OPERATOR.md,
-#   RUNBOOK.md, CALIBRATION.md, DEPENDENCIES.md, LICENSES/GPL-3.0-or-later.txt and, under
+#   RUNBOOK.md, CALIBRATION.md, DEPENDENCIES.md, LICENSE (the MIT text) and, under
 #   licences/, the licence files of every crate linked into the binary;
 #   SHA256SUMS for the binary and the tarball.
 # The version and commit come from `g7250ctl --version`. A tree with uncommitted changes in the
-# tool's folder ("-dirty") is refused unless ALLOW_DIRTY=1. The GPL-3.0 text must be at
-# LICENSES/GPL-3.0-or-later.txt (GPL_TEXT=FILE points elsewhere, for a trial). The tarball is reproducible: sorted names, owner 0:0, and the
+# tool's folder ("-dirty") is refused unless ALLOW_DIRTY=1. The MIT text must be in LICENSE
+# (decision 0151). The tarball is reproducible: sorted names, owner 0:0, and the
 # commit's time as every mtime (scripts/package-tar.py).
 # Extra cargo flags (for example --offline) can be given in CARGO_FLAGS.
 # The build is reproducible for one checkout path: the tree's root, CARGO_HOME and the build's
@@ -20,9 +20,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 flags=${CARGO_FLAGS:-}
-gpl=${GPL_TEXT:-LICENSES/GPL-3.0-or-later.txt}
-if [ ! -s "$gpl" ]; then
-    echo "package: $gpl is missing: g7250ctl is GPL-3.0-or-later and its text goes into the package" >&2
+if ! grep -q "^MIT License" LICENSE 2>/dev/null; then
+    echo "package: LICENSE is missing or not the MIT text: g7250ctl is MIT and its text goes into the package" >&2
     exit 1
 fi
 root=$(cd ../../.. && pwd)
@@ -48,10 +47,10 @@ name="g7250ctl-$ver-$commit-$host"
 out=target/package
 stage="$out/$name"
 rm -rf "${stage:?}"
-mkdir -p "$stage/LICENSES" "$stage/licences"
+mkdir -p "$stage/licences"
 cp "$bin" "$stage/"
 cp README.md OPERATOR.md RUNBOOK.md CALIBRATION.md DEPENDENCIES.md "$stage/"
-cp "$gpl" "$stage/LICENSES/GPL-3.0-or-later.txt"
+cp LICENSE "$stage/LICENSE"
 python3 -I scripts/package-tar.py licences . "$stage/licences"
 # The commit's time, so that two packages of one commit are the same bytes.
 mtime=$(git log -1 --format=%ct 2>/dev/null || echo 0)

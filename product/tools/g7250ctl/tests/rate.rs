@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `p2 rate` (T-B6-08) and `measure rxlevel` through the binary against a fake radio that streams DDC0 at the rate the
 //! host asks for (rate / 238 packets per second, deadline-paced), optionally losing packets.
 

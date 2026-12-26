@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl p2 atu` (0100) against the P2 fake: `ATU_MODE` 1 or 0 in a session of its
 //! own, `ATU_STATE` after it, and the refusals in words.
 

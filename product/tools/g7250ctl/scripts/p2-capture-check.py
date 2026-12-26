@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Compatibility list from a capture of scripts/p2-relay.py: every packet a P2 host sent is decoded
 against the G7250-P2 spec (Tables B7-1, B7-2, B6-2, B10-1, B8-2; B2.3, B11.6a), and each field
 value the host used is listed once with what the spec does with it. Then a summary of what the

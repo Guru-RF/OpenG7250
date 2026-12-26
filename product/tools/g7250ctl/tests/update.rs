@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The M4 update against a local fake radio (0070 points 1.3, 1.4; T-A1-93 host side). The
 //! fake radio checks HMACs, block CRCs and the image hash with its own code (hmac, sha2, a
 //! CRC-32 written here), and package files are built here by hand from Table M-4.

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The `GET_SENSORS_RAW` logger of protocols 3 and 4 (spec analysis/measurement-protocols.md;
 //! 0098): it polls the raw words at a fixed rate and writes one CSV row per sensor entry per
 //! reply. It needs no secret and no P2 session, so it runs beside a keyed sweep of `measure pwr`

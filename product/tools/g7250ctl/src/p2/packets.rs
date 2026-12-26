@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Host side of the G7250-P2 packets (spec part B): the C&C packets a host sends (General,
 //! DDC-specific, DUC-specific, High Priority), register packets both ways, and the packets the
 //! radio sends (High Priority status, DDC0 I&Q). Byte offsets are those of Tables B6-1, B6-2,

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `measure sen2-file` (protocol 3, P-SEN-2) through the binary: a step 1 log of `measure
 //! sensors-log` and the operator's sensor file give the data file of measurement-protocols.md
 //! 0.5 and 3.

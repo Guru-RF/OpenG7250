@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `Session::write_answered` against the P2 fake: the write waits for the token, takes the value
 //! in force from the answer and the reject reason from a `WRITE_STATUS` for its address, and
 //! refuses a read-only register.

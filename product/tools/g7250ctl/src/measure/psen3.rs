@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! P-SEN-3, "RF while not keyed": the derivation and checks of spec
 //! analysis/measurement-protocols.md 4, and the encoding of Table P-4 (0106): threshold (u32,
 //! mW), `t_blank` (u32, µs), shortest CW element gap (u32, µs). Kind: unit or board (0094: per

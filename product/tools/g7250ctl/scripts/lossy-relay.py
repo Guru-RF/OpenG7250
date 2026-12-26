@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Lossy UDP relay for g7250ctl runs against the reference model (T-A1-93 needs lost replies;
 the model's fixtures lose none). Usage: lossy-relay.py LISTEN_PORT TARGET_PORT SECONDS.
 Listens on 127.0.0.1:LISTEN_PORT, forwards to 127.0.0.1:TARGET_PORT, and drops the first reply

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Tone analysis of DDC0 I&Q for the T-B6-28 confirmation: a Hann-windowed FFT (radix 2,
 //! written here), the strongest tone with its frequency interpolated between bins, its level
 //! against full scale, and the level of its image at the mirrored frequency.

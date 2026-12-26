@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The measurement data file of spec analysis/measurement-protocols.md 0.5 (spec/draft
 //! 6c0e125; the encodings of Tables P-2 to P-4, in Table P-1 since 0095 and 0106 were accepted):
 //! one JSON file per protocol run and unit, named `<mac>-<parameter>-<YYYYMMDD>T<HHMMSS>Z.json`,

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl report <host>`: a read-only bundle for a fault report. One folder (and, with
 //! `--tar`, a tar of it) with what `info`, `stats`, `config get`, `calibration get`, `caps --raw`,
 //! `logs` (the whole log) and `check` show, in text and JSON, and `report.txt` / `report.json`

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! DDC0 packet rate per offered sample rate (T-B6-08): packets per second against rate / 238,
 //! and the sequence numbers' gaps, losses, duplicates and reorders over a capture (B2.7, B6.4,
 //! B11.6). Read-only: it needs a receive session and never arms.

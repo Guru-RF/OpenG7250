@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! How a receive session went, from this host's side (PLAN 27): the times of the status packets
 //! from the moment `start` returned (the run packet sent), whether a takeover notice came, and
 //! when it ended. One line shows whether a short count came from a late start, a gap or an early

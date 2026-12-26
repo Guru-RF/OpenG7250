@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The measurement flag of a measurement build (decision 0105): `SET_MEASUREMENT_FLAG`
 //! (0x0070), authenticated, known only to a measurement build; a release answers 16 (unknown
 //! command). While the flag is set, an arm is accepted without the calibration set; every other

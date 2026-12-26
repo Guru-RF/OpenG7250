@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl net-check` against a fake radio on 127.0.0.1: P2 discovery on one port, IDENTIFY and
 //! GET_CONFIG on another. This host's address toward it is 127.0.0.1 on the loopback interface.
 

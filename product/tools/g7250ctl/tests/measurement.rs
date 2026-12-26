@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The measurement flag (SET_MEASUREMENT_FLAG 0x0070, 0105) through the binary against a
 //! fake radio, the 0105 guards before anything is sent, and the measurement permit path.
 

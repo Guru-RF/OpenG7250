@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Calibration set handling on the host (A1.12, Annex P): the saved form of a set and its
 //! reading back, merging one entry into a set, and which parameters of the Annex P freeze rule
 //! a set holds.

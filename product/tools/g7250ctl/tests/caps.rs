@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! M6 against a local fake register port: the capability record (B4.4 items 1 and 4, B8.1,
 //! B8.5). Records and packets are built here by hand from Table B4-1 and B8.1.
 

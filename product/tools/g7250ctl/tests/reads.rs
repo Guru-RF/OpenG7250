@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The M2 read commands against a local fake radio: `READ_LOG` paging (A1.7 L-3, 0068),
 //! `GET_CONFIG` (Table M-3), `GET_CALIBRATION` (Tables M-1, M-5).
 

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The host's own load, for a timing STOP: a rate measured on a busy host (or with an emulator
 //! on it) can fall short for the host's reasons, not the radio's.
 

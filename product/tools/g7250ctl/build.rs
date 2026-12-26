@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The commit for `--version`: the short id of HEAD, with "-dirty" when the tool's own folder
 //! has uncommitted changes. Without git (a source archive), G7250CTL_REV is taken as given, else
 //! "unknown". The build runs again when HEAD, its branch or the index changes.

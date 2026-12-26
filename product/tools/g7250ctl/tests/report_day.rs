@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `report day DIR` through the binary: one archive of the day's folder with SHA256SUMS and a
 //! summary; the secret left out; a local path refused; an archive never overwritten.
 

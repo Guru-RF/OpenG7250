@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The M3 authenticated commands against a local fake radio (0070 point 1.2; T-A1-93 host
 //! side). The fake radio checks HMAC trailers, unmasks `CHANGE_SECRET` and keeps the write
 //! session with its own code (hmac, sha2), not with the protocol crate.

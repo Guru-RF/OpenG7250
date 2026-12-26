@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `measure check FILE...`: a data file against spec analysis/measurement-protocols.md 0.5 (the
 //! envelope) and the value forms ctl knows (1.3 P-RX-2, 2.6 P-SEN-1, 6.2 P-PWR-1): fields and
 //! their types, the integer units, the readings and their `used`, the verdict and `encoded`

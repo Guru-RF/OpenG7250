@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl check <host>`: the read-only first-power-up check for the open firmware on a radio.
 //! It runs the no-keying parts of tests/live.rs and prints one pass, note or STOP line each:
 //! management, P2 discovery, the capability record, registers, a receive session with

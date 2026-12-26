@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! DDC0 sequence numbers and the overrun flag (B11.7, spec 568d4f0).
 //!
 //! Consecutive sequence numbers on port 1035 always mean contiguous samples. A skip is a gap:

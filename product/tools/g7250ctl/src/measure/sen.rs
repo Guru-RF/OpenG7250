@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! P-SEN logger (Annex P, P-SEN-1, P-SEN-2, P-SEN-5): at each point the operator types what the
 //! reference instruments show; the tool captures the radio's raw words and telemetry registers
 //! over a window and writes one CSV row. The detector laws and calibration are fitted offline

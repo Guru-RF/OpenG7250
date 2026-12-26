@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Recording UDP relay between an openHPSDR Protocol 2 host and a G7250 (radio, emulator or
 reference model), to see what a host sends. It changes no packet: every datagram is forwarded
 byte for byte, and logged.

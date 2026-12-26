@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! M5 against a local fake radio: the reserved RETURN_TO_STOCK and ENTER_VENDOR_RECOVERY, and
 //! the streaming installation of a stock image (A1.8a items 2 to 5). The fake checks HMACs and
 //! the image hash with its own code (hmac, sha2), and reads the package header by hand from

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! P-RF-3 in threshold mode (mode 0) from protocol 4 step 5, the RF-gone decay (decision 0116;
 //! spec analysis/measurement-protocols.md 4, a4bceb42). Kind: board, so nothing is written to the
 //! radio: the bytes are printed for the spec change. It only feeds a later mode-0 P-RF-3; the

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Request/response over the management channel (spec A1.4, Table A1-1).
 //!
 //! Host rules implemented here (0070 point 1.1; T-A1-93):

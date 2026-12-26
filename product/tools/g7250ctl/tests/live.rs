@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Integration tests against a live target: the reference model, emu's instance, or a radio.
 //! They are `#[ignore]`, so `cargo test` never touches the network; run them with
 //!

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Measurement tools for the pending hardware parameters of Annex P, on the P2 client. Each
 //! writes what it measured; fitting and deciding values is done offline, and a value goes into
 //! the calibration set (A1.12) only after its own confirmation.

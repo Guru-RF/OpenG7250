@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Receive level log (Annex P: P-RX-2 level per rate, P-SEN-5): at each point the operator
 //! types the generator's level and frequency, or `off`; at every rate asked the tool tunes DDC0,
 //! checks that it runs, captures the I&Q and writes one CSV row with the raw values (mean I and

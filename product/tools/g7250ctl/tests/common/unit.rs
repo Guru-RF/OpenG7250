@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! A fake for the data-file commands: IDENTIFY on 7251 (MAC 02:00:00:00:00:aa, version 1.2.300)
 //! and READ_LOG (fw's two start lines),
 //! P2 discovery on 1024 (fw 0.1, beta) and the capability record on 7250 (one tx_band entry,

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! P-PWR-2, the limit values (spec analysis/measurement-protocols.md 5; readings fixed with ctl on
 //! 2026-12-06, a4bceb42 and e80c863a). Kind: board (0094 (b)): the 60 bytes of Table P-3 are
 //! printed for the spec change, and nothing is written to the radio.

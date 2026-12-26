@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `measure rx1-file` through the binary: the capture, the parameter file and the two runs give
 //! the P-RX-2 data file of measurement-protocols.md 0.5 and 1.3.
 

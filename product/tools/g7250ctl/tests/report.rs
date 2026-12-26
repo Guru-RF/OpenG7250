@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `g7250ctl report` against a fake management port: the bundle holds every section the radio
 //! answered, the log to its end, the check, the time and the version; the radio gets only read
 //! commands; no secret goes in; a radio that does not answer still gives a bundle (exit 3).

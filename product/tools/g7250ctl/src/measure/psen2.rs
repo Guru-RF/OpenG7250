@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! P-SEN-2, sensor read rates, response and detection times: the derivation and checks of spec
 //! analysis/measurement-protocols.md 3, and the encoding of Table P-4 (0106). Kind: board (0094
 //! (b)), so the value goes into Table P-1 by a spec change: the tool prints its bytes and writes

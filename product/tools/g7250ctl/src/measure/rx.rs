@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! T-B6-28 confirmation of a candidate P-RX-2 (Annex P "P-RX-2 route", 0060): the candidate
 //! entry from a parameter file, its encoding (Table P-1), and the verdict over the tones
 //! measured at every rate. The values themselves come from the logic capture on the radio,

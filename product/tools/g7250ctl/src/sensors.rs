@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `GET_SENSORS_RAW` (0x0063, decision 0098): the raw ADC word of every sensor, read without
 //! authentication and without a P2 session (Table A1-2, B9.5). The layout is Table M-1's: uptime
 //! u32, count u8, then per entry kind u8, index u8, raw word u16, read time u32 (ms of uptime);

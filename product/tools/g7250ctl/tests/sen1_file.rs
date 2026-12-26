@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `measure sen1-file` through the binary: a fake answers IDENTIFY (7251), P2 discovery (1024)
 //! and the capability record (7250); the tool reads the CSVs, derives P-SEN-1 and writes the
 //! data file of measurement-protocols.md 0.5, never over an existing one.

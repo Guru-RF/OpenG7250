@@ -1,6 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 #
 # Everything a review checks, in one go, from the g7250ctl folder: the tests and clippy with
 # warnings as errors, each without and with the live-tests feature, and cargo doc with warnings

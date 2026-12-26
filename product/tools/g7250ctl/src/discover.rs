@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Finding radios: `IDENTIFY` to a broadcast address on the management port (A1.5: "MUST
 //! also be answered to a broadcast request"), and optionally P2 discovery on port 1024 (B3.2).
 
