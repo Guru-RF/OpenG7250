@@ -25,6 +25,32 @@ FAULT_CLASS = 0x0213  # Table B8-2: 0 none, 1 host-clearable, 2 latched until re
 from .t_atu import F_TX, read
 
 TRIALS = 100  # each case at least 100 times (the row)
+TRIALS_PARAM, TRIALS_ENV = "t_a3_81_trials", "G7250_T_A3_81_TRIALS"  # a diagnostic run's count (openg7250, 27 Dec)
+
+
+def trials_of(ctx) -> int:
+    """The trials per case: params t_a3_81_trials, else the environment's G7250_T_A3_81_TRIALS, else TRIALS (100). A
+    count below TRIALS is a diagnostic run, not evidence: the row gives a part and no pass (trials_note)."""
+    import os
+    v = (getattr(ctx, "params", None) or {}).get(TRIALS_PARAM, os.environ.get(TRIALS_ENV))
+    try:
+        n = int(v) if v not in (None, "") else TRIALS
+    except (TypeError, ValueError):
+        raise Skip(f"{TRIALS_PARAM} / {TRIALS_ENV} {v!r}: not a whole number") from None
+    if n < 1:
+        raise Skip(f"{TRIALS_PARAM} / {TRIALS_ENV} {n}: at least 1")
+    return n
+
+
+def trials_note(ctx, n: int) -> None:
+    """A non-default count named; below TRIALS a part and no pass (a diagnostic run, not evidence of the row)."""
+    if n == TRIALS:
+        return
+    ctx.notes.append(f"T-A3-81: {n} trials per case ({TRIALS_PARAM} / {TRIALS_ENV}), not the row's {TRIALS}")
+    if n < TRIALS:
+        ctx.part(f"{n} trials per case, below the row's {TRIALS} ({TRIALS_PARAM} / {TRIALS_ENV}): a diagnostic run, "
+                 "not evidence; no pass")
+        ctx.no_pass = True
 PHASE_MAX_MS = 100  # the stop or the injection at a random phase: 0 to 100 ms after the key settles
 REACT_US = 10_000  # within 10 ms (Table A3-2; B10.5's + 10 ms)
 TIMEOUTS_MS = (500, 100)  # KEYED_TIMEOUT after a session start, and a written 100 ms
@@ -467,7 +493,7 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[
     High Priority packet and the key-off on the radio's clock), else net.log (the last packet; SEND from hw.trace)."""
     out = []
     s.o.write([(KEYED_TIMEOUT, kt_ms)])
-    for _ in range(TRIALS):
+    for _ in range(trials_of(ctx)):
         alive_if_due(ctx, out[-1].get("ts_us", out[-1]["stop_us"]) if out else None)  # no PA word stuck (Table A3-2)
         s.keepalives(True)
         ctx.fixture("key.log" if keylog else "net.log", action="start")  # this trial's log only, far below the cap
@@ -557,7 +583,7 @@ def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False, keylog: bool
     s.keepalives(True)
     clear_swr(ctx)  # nothing left from (a) or the case before
     trips = []  # (b): each paced trial's read time, at or after its trip
-    for _ in range(TRIALS):
+    for _ in range(trials_of(ctx)):
         if getattr(s, "latched", None) is not None:
             break  # a class 2 fault: no key can be confirmed until a reset
         alive_if_due(ctx, out[-1].get("ts_us", out[-1]["inj_us"]) if out else None)  # no PA word stuck (Table A3-2)
@@ -616,7 +642,9 @@ def t_a3_81(ctx: Ctx):
     from .trace import load
     seed = random.randrange(1 << 30)
     rng = random.Random(seed)
-    ctx.notes.append(f"T-A3-81: random phases from seed {seed}; {TRIALS} trials per case")
+    n_trials = trials_of(ctx)
+    ctx.notes.append(f"T-A3-81: random phases from seed {seed}; {n_trials} trials per case")
+    trials_note(ctx, n_trials)
     netlog = "net.log" in ctx.endpoint.get("fixtures", [])  # started before each trial of (a) (run_timeout)
     keylog = "key.log" in ctx.endpoint.get("fixtures", [])  # preferred for (a): both times on the radio's clock
     timeouts, unkeys, reduces, port = {}, [], [], None
