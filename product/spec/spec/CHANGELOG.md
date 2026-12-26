@@ -405,6 +405,13 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0152 (b) conditionally decided by ON8ST on 2026-12-26: if fw-m4's measured cut leaves less than
+  10 % margin on the keyed second, (b1), 2 ms High Priority status while keyed beside a DUC
+  stream, applies; basis the emulator count (a floor for the radio, not a radio measurement);
+  HIS-14 and HIS-18 keep their radio check (gate review 293 N1). Applied only once the count
+  measures the margin; no normative change now (Decision item 2, Applied 2026-12-26). Also
+  decided that day: r1.0 ships with a spec 1.2 tag on spec/draft cut just before the PR, 0122–0152
+  in its version note (`analysis/spec-1.2-version-note-draft.md`), the tag on ON8ST's separate go.
 - 0152 accepted by ON8ST on 2026-12-25: (a) firmware cost work first, the spec unchanged and the
   tick's work kept; (b) as the named fallback if the cut leaves less than 10 % margin (b1 or b2
   then a new word from ON8ST, with gate review 293 N1's basis line); sub-choice (i): r1.0 ships

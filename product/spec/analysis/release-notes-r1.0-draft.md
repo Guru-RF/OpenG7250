@@ -14,7 +14,7 @@
   and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
   updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
-  MIT: section 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
+  MIT: section 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
   the open list; and the same day, section 6 against the branches: the dedd9601 count's
   firmware fixes and their rerun, the licence by branch, the TX path's state).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
@@ -98,9 +98,11 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   (a). Then 0135 (2026-12-11), 0136 and 0137 (2026-12-12) and 0138 (2026-12-13), each (a); 0139
   (2026-12-13), 0140 (2026-12-14), 0141–0143 (2026-12-15) and 0144 (2026-12-16), each (a), 0145 (2026-12-19, (c)), 0146 (2026-12-20, (a)), 0147
   (2026-12-21, (b)), 0148 (2026-12-22, (c)), 0149 (2026-12-22, (a1)) and 0150 (2026-12-22, (a));
-  0151 (2026-12-24, MIT) and 0152 (2026-12-25, (a) with (b) as fallback and (i)), neither
-  changing a requirement. r1.0 implements 1.1 with 0122–0152; whether a 1.2 tag holds them before the release is
-  ON8ST's.
+  0151 (2026-12-24, MIT) and 0152 (2026-12-25, (a) with (b) as fallback and (i); (b) decided
+  conditionally on 2026-12-26: (b1) if the count measures under 10 % margin), neither changing a
+  requirement so far. r1.0 implements spec 1.2, a tag on spec/draft cut just before the PR with
+  0122–0152 in its version note (ON8ST, 2026-12-26; `analysis/spec-1.2-version-note-draft.md`);
+  the tag waits for ON8ST's separate go.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
     limits);
@@ -181,8 +183,9 @@ decided, before the first key (0093).
   64 MHz for r1.0 (0149 (a1)). r1.0 ships with `ddc0_keyed_max` 0 unless that run passes (0152
   (i), ON8ST 2026-12-25): a host that keys beside its own DUC stream gets no DDC0 while keyed,
   shown as reason 15. The keyed DUC stream at 192 ksps gets its margin from firmware cost work
-  (0152 (a)); if that leaves less than 10 %, slower status while keyed beside a DUC stream goes
-  back to ON8ST (0152 (b)). In the
+  (0152 (a)); if that leaves less than 10 %, status comes every 2 ms while keyed beside a DUC
+  stream instead of 1 ms (0152 (b1), decided conditionally by ON8ST on 2026-12-26; applied only
+  once the count measures the margin). In the
   counted emulator run of 2026-12-20 (section 4.4) the keyed DUC stream at 192 ksps was nearly
   clean, with underflow in 6 of 1761 status packets on the proving run.
 - Whether the drive and bias at VrefL (PB14 low), the first step of 0147's backstop and of an RF
@@ -490,13 +493,14 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0152 after it, or a later tag
-  (ON8ST).
+- The spec version r1.0 names: 1.2, a tag on spec/draft cut just before the PR with 0122–0152 in
+  its version note (ON8ST, 2026-12-26; draft `analysis/spec-1.2-version-note-draft.md`); the tag
+  waits for ON8ST's separate go.
 - The keyed DUC stream at 192 ksps within port 1029's 2 ms bound on the 64 MHz core: fw-m4's
   cost work (0152 (a)); not met on fw-m4's reading of dedd9601. Cut 0 is on fw/v2-m1 (52fd8237,
   the SWR register's square root in u64 and the registers built only for the published reading,
   which also removes a latent hazard on the radio with reflected power; about 800 bytes less
-  flash). Since then fw/v2-m1 09eb8f02 (gate reviews 315 to 320 and 329) adds six more cuts of 0152 (a), each giving the same results by fw's commits: T2, the PA-temperature filter's step in u64 (3d09f985); T3, the crest factor's division in u64 (fae41eae); T4, PowerLaw's quotient exact by shift and subtract (dceebf43); S3, every CH394 transaction of 64 bytes or less as one lean transfer, the keyed status packet's among them (838355c4); S5, the status packet and the limit step taking the published reading as it stands, never older than the 10 ms read period plus one tick as B9.4 has it (6605ef21); T6, one forward-power window update per millisecond (09eb8f02). fw-m4's static estimate on our own image for these cuts, made before they were written (T2 to T6, S3 and S5; T5 deferred until the count), is about 4.7 % of the keyed second that can be counted (6 to 7 % with HIS 40 and the ADC reading started a tick earlier, itself a spec question), the margin itself measured on the count of the image set at fw/v2-m1 660a2a4e, running (no figure yet); below 10 %, 0152 (b) goes to ON8ST. DDC0 at 48 keyed (T-B10-55's
+  flash). Since then fw/v2-m1 09eb8f02 (gate reviews 315 to 320 and 329) adds six more cuts of 0152 (a), each giving the same results by fw's commits: T2, the PA-temperature filter's step in u64 (3d09f985); T3, the crest factor's division in u64 (fae41eae); T4, PowerLaw's quotient exact by shift and subtract (dceebf43); S3, every CH394 transaction of 64 bytes or less as one lean transfer, the keyed status packet's among them (838355c4); S5, the status packet and the limit step taking the published reading as it stands, never older than the 10 ms read period plus one tick as B9.4 has it (6605ef21); T6, one forward-power window update per millisecond (09eb8f02). fw-m4's static estimate on our own image for these cuts, made before they were written (T2 to T6, S3 and S5; T5 deferred until the count), is about 4.7 % of the keyed second that can be counted (6 to 7 % with HIS 40 and the ADC reading started a tick earlier, itself a spec question), the margin itself measured on the count of the image set at fw/v2-m1 660a2a4e, running (no figure yet); below 10 %, (b1) applies, 2 ms status while keyed beside a DUC stream (0152 (b), decided conditionally by ON8ST on 2026-12-26; basis the emulator count, a floor for the radio; HIS-14 and HIS-18 keep their radio check). DDC0 at 48 keyed (T-B10-55's
   second half, T-B10-58) is not needed for r1.0 (0152 (i)).
 - The board values of the freeze rule, fixed by a spec change and built in (0094 item 3), and
   P-TX-1 and P-SYS-9 held by the build (A1.12 item 3); without them no build sets `tx` bit 4.
@@ -524,7 +528,7 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   (section 3).
 - The licence: decided 2026-12-24, MIT for everything in OpenG7250 (0151). Changed on their
   branches: the spec (spec/draft), the firmware (fw/v2-m1 95e781b2), the model and bench (tb/v1.1,
-  no GPL statement left under `testbench/` or `product/refmodel/`). Open: g7250ctl on ctl/main
+  no GPL statement left under `testbench/` or `product/refmodel/`). Open: g7250ctl on ctl/main, done by fw-m4 (ON8ST, 2026-12-26)
   (its `Cargo.toml`, README, `DEPENDENCIES.md` and source headers still state GPL-3.0). Packages
   carry the MIT text and the linked crates' licence files.
 - The radio checks of section 4.4: T-A3-81 on the radio day, and the overlapped DUC I&Q read
