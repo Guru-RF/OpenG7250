@@ -443,14 +443,16 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0153 (proposed 2026-12-27, not applied): the bounded wait of A3.9a item 3 and the firmware's own
-  steps at the unkey. Item 4's order (RF gone, SEND released, the relays in a later write, then
-  `t_settle`) makes an edge that arrives within that step after an unkey miss the bound
-  `t_rf_off` + `t_settle` from the edge, though item 3 names that edge as covered (fw-m4's f3857a77
-  reruns of T-A3-76: 85 of 697 key starts dropped just past the bound). Options: (a) a fixed step
-  allowance `t_step`, 5 ms recommended, in the bound and in B10.5's key latency, the budget
-  `t_rf_off` + `t_settle` ≤ 93.75 ms; (b) `t_settle` counted from the relay command; (c) narrow
-  item 3 and let such an edge be refused. For ON8ST.
+- 0153 (proposed 2026-12-27, not applied): the bounded wait of A3.9a item 3 for an edge that comes
+  before the unkey it waits for. On a keyed retune to another band the host's new PTT edge arrives
+  5 to 15 ms before the image's unkey (reason 6), so RF gone plus `t_settle` ends 55 to 65 ms after
+  the edge, past the bound `t_rf_off` + `t_settle` from the edge, and the edge is refused (fw-m4's
+  reading of the f3857a77 reruns of T-A3-76). emu's step *s* from RF gone to the relay command is
+  12 to 58 µs over 697 unkeys, not the cause (gate review 371 N1, N2). Options: (a) recommended,
+  the bound from the later of the edge and the unkey, `t_rf_off` + `t_step` + `t_settle` with
+  `t_step` 1 ms, the unkey's own step given a figure, *s* ≤ `t_step` a firmware duty (A3.10), the
+  budget `t_rf_off` + `t_settle` ≤ 97.75 ms; (b) a fixed allowance from the edge (at least 15 ms);
+  (c) refuse such an edge (a second press). For ON8ST.
 - 0152 (b1) applied (2026-12-26): the count at fw/v2-m1 660a2a4e (emulator fw-660a2a4-kd, timed
   bus; tb 3a643810) measures 0.3 % margin on the keyed second (fw-m4: 1021980 µs of pass time in a 1025068 µs
   window), under 10 %; with (b1) about 5.6 % expected. ON8ST's decision (2026-12-26; gate review
