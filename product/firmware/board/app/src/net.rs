@@ -258,6 +258,29 @@ fn step_us(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, us: u64) {
     }
 }
 
+/// The console's load line (mgmt::LoadReport), the same bytes as one `println!`: formatted into
+/// one buffer in parts of mgmt::LOAD_PART_FIELDS fields and written to the console whole, so no
+/// other line comes inside it. Keyed beside a DUC stream a check (read_hp) runs between the parts
+/// (0152 (a): no step keeps 1029 waiting over about 1 ms; emu's count on 660a2a4e: a 1029 datagram
+/// dropped 2.5 ms after the keyed line printed in one stretch). Out of line: the buffer
+/// (mgmt::LOAD_LINE_MAX bytes) is on the stack only while it runs.
+#[inline(never)]
+fn load_line(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held: &mut DucHeld, hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS], stats: &g7250_radio::mgmt::Stats) {
+    use g7250_radio::mgmt::{LoadReport, LOAD_FIELDS, LOAD_PART_FIELDS};
+    let mut line: heapless::String<{ g7250_radio::mgmt::LOAD_LINE_MAX }> = heapless::String::new();
+    let _ = line.push_str("net: ");
+    let mut from = 0;
+    while from < LOAD_FIELDS {
+        let _ = LoadReport(stats).write_part(&mut line, from, from + LOAD_PART_FIELDS);
+        from += LOAD_PART_FIELDS;
+        if from < LOAD_FIELDS && p2.keyed_beside_duc() {
+            read_hp(chip, p2, rx, held, hp_rx, steps);
+        }
+    }
+    g7250_board::console::write_bytes(line.as_bytes());
+    g7250_board::console::write_bytes(b"\r\n");
+}
+
 /// Read and handle what the High Priority socket holds (up to two packets, Table B2-2), only
 /// the parsed bytes over SPI. Called at the start of every pass and after every step that can
 /// take long (each tick, DHCP, a General packet, a management request), so that 1027 is read
@@ -2546,7 +2569,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 if keyed_due || g7250_radio::mgmt::load_report_due(last_load_ms, now_load, crate::rx::on()) {
                     last_load_ms = Some(now_load);
                     keyed_lines.printed(p2.transmitting(), crate::wakes::rolls());
-                    println!("net: {}", g7250_radio::mgmt::LoadReport(&server.stats));
+                    load_line(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps, &server.stats);
                     printed_steps = server.stats.steps;
                 }
                 if unprobed != unprobed_logged {
@@ -2695,6 +2718,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     crate::measurement::sync(p2, server, &mgmt.config);
                     // The handling alone (step_mghandle_us; the measurement build's sync with it).
                     step(&mut steps, 12, t_handle);
+                    // Keyed beside a DUC stream, 1029 is read between the request's parts too, not
+                    // only at its receipt and before the reply (0152 (a): no step keeps 1029 waiting
+                    // over about 1 ms; emu's count on 660a2a4e: two gap_1029 rises 1.3 ms after a
+                    // GET_STATS answer, each request about 3.7 ms). The answers keep their order.
+                    if p2.keyed_beside_duc() {
+                        read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
+                    }
                     // Arms get MAINTENANCE from a commanded reset's acceptance on (spec 976e69e1).
                     p2.reset_under_way = server.reset_under_way();
                     let mut store_failed = false;
@@ -2805,6 +2835,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config)); // C-3 tag 8 (A3.4 rule 2; 0118)
                     let (s2, t3) = g7250_radio::record::c3_s2_t3(&mgmt.config);
                     p2.regs.set_persistent_s2_t3(s2, t3);
+                    // And after the limits' update from the configuration (0152 (a), as above).
+                    if p2.keyed_beside_duc() {
+                        read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
+                    }
                     // 0105: the measurement flag of this request, in a measurement build only.
                     #[cfg(feature = "measurement")]
                     crate::measurement::sync(p2, server, &mgmt.config);

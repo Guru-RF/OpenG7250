@@ -1781,6 +1781,8 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     // bound raised to 1830).
     let line = format!("net: {}", LoadReport(&s.stats));
     assert!(line.len() < 1830, "{}", line.len());
+    // The net task's buffer for the line formatted in parts holds it (0152 (a); net.rs load_line).
+    assert!(line.len() <= g7250_radio::mgmt::LOAD_LINE_MAX, "{}", line.len());
     assert!(line.len() > 1750, "the bound follows the line: {}", line.len());
     assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615 chip_long_polls=18446744073709551615 spi_dma_stuck=18446744073709551615"));
     assert!(line.contains(" step_slot_us=18446744073709551615 step_catchup_us=18446744073709551615 "));
@@ -3774,4 +3776,66 @@ fn busy_per_s_is_the_windows_share_of_a_second_and_never_above_one_p4_c() {
             assert!((busy_per_s(b, w) as i64 - exact).abs() <= 1 + exact / 1000, "{b} of {w}: {} against {exact}", busy_per_s(b, w));
         }
     }
+}
+
+/// 0152 (a), emu's count on 660a2a4e: keyed beside a DUC stream the net task formats the load line
+/// in parts of LOAD_PART_FIELDS fields with a check of 1027 and 1029 between them (net.rs
+/// load_line), into one buffer of LOAD_LINE_MAX bytes written whole. The parts in turn are the
+/// line of one println!, byte for byte, for every part size, at the line's longest too.
+#[test]
+fn the_load_line_in_parts_is_the_same_bytes_as_the_whole_line_0152_a() {
+    use g7250_radio::mgmt::{LOAD_FIELDS, LOAD_LINE_MAX, LOAD_NAMES, LOAD_PART_FIELDS, LOAD_TAIL_NAMES, LoadReport, PASSES, PASS_NAMES, STEPS, STEP_NAMES, Stats};
+    assert_eq!(LOAD_FIELDS, STEP_NAMES.len() + LOAD_NAMES.len() + PASS_NAMES.len() + LOAD_TAIL_NAMES.len());
+    assert_eq!((STEPS, PASSES), (STEP_NAMES.len(), PASS_NAMES.len()));
+    let mut st = Stats::default();
+    for (k, v) in st.steps.iter_mut().enumerate() {
+        *v = 1000 + k as u64;
+    }
+    for (k, v) in st.wakes_per_s.iter_mut().enumerate() {
+        *v = 2000 + k as u64;
+    }
+    for (k, v) in st.busy_us_per_s.iter_mut().enumerate() {
+        *v = 3000 + k as u64;
+    }
+    for (k, v) in st.pass_per_s.iter_mut().enumerate() {
+        *v = 4000 + k as u64;
+    }
+    (st.hp_gap_max_us, st.hp_gap_duc_max_us, st.chip_long_polls, st.spi_dma_stuck) = (5001, 5002, 5003, 5004);
+    let parts = |st: &Stats, n: usize| {
+        let mut line = String::from("net: ");
+        let mut from = 0;
+        while from < LOAD_FIELDS {
+            LoadReport(st).write_part(&mut line, from, from + n).unwrap();
+            from += n;
+        }
+        line
+    };
+    let whole = format!("net: {}", LoadReport(&st));
+    for n in 1..=LOAD_FIELDS + 1 {
+        assert_eq!(parts(&st, n), whole, "parts of {n}");
+    }
+    // Each field once, in the order of the names, its own value.
+    let mut at = 0;
+    let values = st.steps.iter().chain(&st.wakes_per_s).chain(&st.busy_us_per_s).chain(&st.pass_per_s).copied().chain([5001, 5002, 5003, 5004]);
+    for (n, v) in STEP_NAMES.iter().chain(LOAD_NAMES.iter()).chain(PASS_NAMES.iter()).chain(LOAD_TAIL_NAMES.iter()).zip(values) {
+        let f = format!(" {}={v}", String::from_utf8_lossy(n));
+        let i = whole[at..].find(&f).unwrap_or_else(|| panic!("{f} after {at} in {whole}"));
+        at += i + f.len();
+    }
+    assert_eq!(at, whole.len(), "nothing after the last field");
+    // A part past the end writes nothing; part 0 alone starts with "load".
+    let mut empty = String::new();
+    LoadReport(&st).write_part(&mut empty, LOAD_FIELDS, LOAD_FIELDS + 5).unwrap();
+    assert!(empty.is_empty());
+    let mut first = String::new();
+    LoadReport(&st).write_part(&mut first, 0, 1).unwrap();
+    assert_eq!(first, "load step_tick_us=1000");
+    // At the line's longest, the board's part size into a buffer of LOAD_LINE_MAX bytes, as the
+    // board's heapless::String: the whole line fits, no part is cut.
+    let max = Stats { steps: [u64::MAX; STEPS], wakes_per_s: [u64::MAX; g7250_radio::mgmt::LOADS], busy_us_per_s: [u64::MAX; g7250_radio::mgmt::LOADS], pass_per_s: [u64::MAX; PASSES], hp_gap_max_us: u64::MAX, hp_gap_duc_max_us: u64::MAX, chip_long_polls: u64::MAX, spi_dma_stuck: u64::MAX, ..Stats::default() };
+    let line = parts(&max, LOAD_PART_FIELDS);
+    assert_eq!(line, format!("net: {}", LoadReport(&max)));
+    assert!(line.len() <= LOAD_LINE_MAX, "{} bytes", line.len());
+    // A part of the board's size at its longest is a fraction of the line (about a sixth).
+    assert!(LOAD_FIELDS.div_ceil(LOAD_PART_FIELDS) >= 5, "{} parts", LOAD_FIELDS.div_ceil(LOAD_PART_FIELDS));
 }

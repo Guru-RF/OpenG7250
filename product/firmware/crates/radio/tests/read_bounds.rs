@@ -1091,3 +1091,41 @@ fn unkeyed_the_status_packet_keeps_55_ms_through_a_long_catch_up_pass_from_every
     assert!(checks <= 55_000, "from every check: {checks} us");
     assert!(tick_only > 70_000, "at the tick alone: {tick_only} us");
 }
+
+/// 0152 (a), emu's count on 660a2a4e (T-B10-55's 192 half, DDC0 paused): keyed beside the owner's
+/// DUC stream at 192 kS/s (a datagram each 1.25 ms, two held by the socket), a management request
+/// of about 3.7 ms (GET_STATS, mgmt_us_ps 11301 for three) or the keyed load line run as one
+/// stretch with no check lose a 1029 datagram at most phases, as gap_1029 rose 1.3 ms after a
+/// GET_STATS answer and 2.5 ms after the load line printed. The same work in parts of at most
+/// 1 ms with a check between (net.rs: the management request's checks after its handling and after
+/// the limits' update, load_line's between its parts) loses none at any phase.
+#[test]
+fn keyed_beside_a_duc_stream_a_long_step_in_parts_of_at_most_1_ms_with_a_check_between_loses_no_1029_datagram_0152_a() {
+    let step = |parts: &[u64], phase: u64| {
+        let mut l = Loop { t: 0, duc: Socket::new(every(1250, 64)(phase)), hp: Socket::new(none(0)), gate: Gate::Never, other_us: 200, duc_us: DATAGRAM_SPI_US, slots: 0 };
+        l.run(20_000);
+        let before = l.duc.dropped;
+        for &p in parts {
+            l.work(p);
+            l.check();
+        }
+        l.run(SPAN_US);
+        (before, l.duc.dropped - before)
+    };
+    let (mut whole, mut split, mut line) = (0, 0, 0);
+    for phase in (0..1250).step_by(25) {
+        let (before, after) = step(&[3_700], phase);
+        assert_eq!(before, 0, "phase {phase}: nothing lost before the step");
+        whole += (after > 0) as u32;
+        // The request in four parts: its receipt and handling, the effects and the limits'
+        // update, the reply's send, as net.rs checks between them.
+        assert_eq!(step(&[925, 925, 925, 925], phase).1, 0, "phase {phase}: the request in parts");
+        split += 1;
+        // The load line: 2.6 ms in one stretch, then in parts of about a sixth.
+        line += (step(&[2_600], phase).1 > 0) as u32;
+        assert_eq!(step(&[440; 6], phase).1, 0, "phase {phase}: the load line in parts");
+    }
+    assert!(whole * 10 >= split * 9, "one stretch of 3.7 ms loses a datagram at most phases: {whole} of {split}");
+    assert!(line > 0, "one stretch of 2.6 ms loses one at some phases: {line} of {split}");
+}
+

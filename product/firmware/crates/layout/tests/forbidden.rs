@@ -1172,8 +1172,15 @@ fn once_hands_out_its_mut_reference_once_from_an_unsafe_cell() {
 fn the_load_line_prints_on_an_idle_pass_inside_its_measured_span_on_a_buffered_console_0054() {
     let root = firmware_root().join("board/app/src");
     let net = std::fs::read_to_string(root.join("net.rs")).unwrap();
-    const PRINT: &str = "println!(\"net: {}\", g7250_radio::mgmt::LoadReport(&server.stats));";
-    assert_eq!(net.matches("mgmt::LoadReport(").count(), 1, "one load line");
+    const PRINT: &str = "load_line(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps, &server.stats);";
+    assert_eq!(net.matches("LoadReport(").count(), 1, "one load line");
+    assert_eq!(net.matches("load_line(&mut chip").count(), 1, "printed at one place");
+    // 0152 (a): formatted in parts into one buffer, a check between the parts keyed beside a DUC
+    // stream, then written whole (the same bytes as one println!, no other line inside it).
+    let code = board_code("app/src/net.rs");
+    let body = fn_body(&code, "fnload_line(");
+    assert!(body.contains("whilefrom<LOAD_FIELDS{let_=LoadReport(stats).write_part(&mutline,from,from+LOAD_PART_FIELDS);from+=LOAD_PART_FIELDS;iffrom<LOAD_FIELDS&&p2.keyed_beside_duc(){read_hp(chip,p2,rx,held,hp_rx,steps);}}"), "{body}");
+    assert!(body.ends_with("g7250_board::console::write_bytes(line.as_bytes());g7250_board::console::write_bytes(b\"\\r\\n\");}"), "{body}");
     let print = net.find(PRINT).expect("the load line's println");
     let handled = net[..print].rfind("if handled {").expect("the handled branch before it");
     let branch_end = handled + net[handled..].find("\n                }").expect("its end");
@@ -2592,7 +2599,7 @@ fn the_radio_resets_itself_only_on_a_commanded_reset_or_the_stop_path_never_to_c
     // before it (mgmt::RisenSteps; emu on T-A1-94), the trial limit's when it is due.
     assert_eq!(net.matches("steps_before_reset(&mutsteps,&printed_steps,p2);crate::safe_reset(mgmt,").count(), 3);
     assert!(net.contains("ifcrate::update::trial_state().limit_due(crate::now_ms()){steps_before_reset(&mutsteps,&printed_steps,p2);}crate::trial_limit();"));
-    assert!(net.contains("println!(\"net:{}\",g7250_radio::mgmt::LoadReport(&server.stats));printed_steps=server.stats.steps;"), "what the load line printed");
+    assert!(net.contains("load_line(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps,&server.stats);printed_steps=server.stats.steps;"), "what the load line printed");
     let write = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/mgmt/write.rs")).unwrap());
     let reason = block_at(&write, write.find("pubenumReason").expect("the Reason enum"));
     assert_eq!(reason, "{Restart,FactoryReset,Activated{slot:u8,version:u32},Rollback(super::Rollback),UpdateAbandoned,TrialUnconfirmed,}", "every reset reason is a command or the trial's end");
@@ -3908,7 +3915,7 @@ fn busy_net_counts_the_passes_and_stays_under_a_second_p4_c() {
 fn the_load_line_follows_the_rolls_while_keyed_b() {
     let net = board_code("app/src/net.rs");
     assert_eq!(net.matches("letkeyed_due=keyed_lines.due(p2.transmitting(),crate::wakes::rolls());").count(), 1);
-    assert_eq!(net.matches("ifkeyed_due||g7250_radio::mgmt::load_report_due(last_load_ms,now_load,crate::rx::on()){last_load_ms=Some(now_load);keyed_lines.printed(p2.transmitting(),crate::wakes::rolls());println!(\"net:{}\",g7250_radio::mgmt::LoadReport(&server.stats));").count(), 1);
+    assert_eq!(net.matches("ifkeyed_due||g7250_radio::mgmt::load_report_due(last_load_ms,now_load,crate::rx::on()){last_load_ms=Some(now_load);keyed_lines.printed(p2.transmitting(),crate::wakes::rolls());load_line(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps,&server.stats);").count(), 1);
     let wakes = board_code("app/src/wakes.rs");
     let roll = fn_body(&wakes, "pubfnroll(){");
     assert!(roll.ends_with("ROLLS.fetch_add(1,Relaxed);}"), "the count last, after the rates");

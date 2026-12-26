@@ -345,17 +345,57 @@ impl KeyedLines {
 
 impl core::fmt::Display for LoadReport<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("load")?;
+        self.write_part(f, 0, LOAD_FIELDS)
+    }
+}
+
+/// The load line's `name=value` fields after "load": the step maxima, the per-second loads, the
+/// net loop's per-second figures, then the four counts of [`LOAD_TAIL_NAMES`].
+pub const LOAD_FIELDS: usize = STEPS + LOAD_NAMES.len() + PASSES + LOAD_TAIL_NAMES.len();
+
+/// The line's last four fields: the two 1027 gaps, each against its bound (2 ms; 10 ms beside a
+/// DUC stream); the CH394's long polls since start (P3; a count, not a rate); the kept SPI6
+/// transfers stopped at their bound since start (a count, not a rate).
+pub const LOAD_TAIL_NAMES: [&[u8]; 4] = [b"hp_gap_max_us", b"hp_gap_beside_us", b"chip_long_polls", b"spi_dma_stuck"];
+
+/// Fields per part when the net task formats the load line in parts with a check of 1027 and 1029
+/// between them, keyed beside a DUC stream (0152 (a); emu's count on 660a2a4e: a 1029 datagram
+/// dropped 2.5 ms after the keyed line printed in one stretch). The line is the same bytes.
+pub const LOAD_PART_FIELDS: usize = 12;
+
+/// The longest load line with its "net: ", bytes (every value at u64::MAX; a host test pins it):
+/// the net task's buffer for the line formatted in parts.
+pub const LOAD_LINE_MAX: usize = 1830;
+
+impl LoadReport<'_> {
+    /// Field `i` of [`LOAD_FIELDS`]: its name and value.
+    fn field(&self, i: usize) -> (&'static [u8], u64) {
         let s = self.0;
-        for (n, v) in STEP_NAMES.iter().zip(s.steps).chain(LOAD_NAMES.iter().zip(s.load_values())).chain(PASS_NAMES.iter().zip(s.pass_per_s)) {
-            write!(f, " {}={}", core::str::from_utf8(n).unwrap_or("?"), v)?;
+        let tail = [s.hp_gap_max_us, s.hp_gap_duc_max_us, s.chip_long_polls, s.spi_dma_stuck];
+        let (l, p) = (STEPS + LOAD_NAMES.len(), STEPS + LOAD_NAMES.len() + PASSES);
+        if i < STEPS {
+            (STEP_NAMES[i], s.steps[i])
+        } else if i < l {
+            let j = i - STEPS;
+            (LOAD_NAMES[j], if j < LOADS { s.wakes_per_s[j] } else { s.busy_us_per_s[j - LOADS] })
+        } else if i < p {
+            (PASS_NAMES[i - l], s.pass_per_s[i - l])
+        } else {
+            (LOAD_TAIL_NAMES[i - p], tail[i - p])
         }
-        // The two 1027 gaps, each against its bound (2 ms; 10 ms beside a DUC stream).
-        write!(f, " hp_gap_max_us={} hp_gap_beside_us={}", s.hp_gap_max_us, s.hp_gap_duc_max_us)?;
-        // The CH394's long polls since start (P3; a count, not a rate).
-        write!(f, " chip_long_polls={}", s.chip_long_polls)?;
-        // Kept SPI6 transfers stopped at their bound since start (a count, not a rate).
-        write!(f, " spi_dma_stuck={}", s.spi_dma_stuck)
+    }
+
+    /// Fields `from..to` of the line (`to` at most [`LOAD_FIELDS`]), each as " name=value", after
+    /// "load" when `from` is 0: the parts in turn make the whole line, byte for byte.
+    pub fn write_part(&self, w: &mut impl core::fmt::Write, from: usize, to: usize) -> core::fmt::Result {
+        if from == 0 {
+            w.write_str("load")?;
+        }
+        for i in from..to.min(LOAD_FIELDS) {
+            let (n, v) = self.field(i);
+            write!(w, " {}={}", core::str::from_utf8(n).unwrap_or("?"), v)?;
+        }
+        Ok(())
     }
 }
 
@@ -703,12 +743,6 @@ impl Stats {
             self.drdy_gap_max_us,
             self.wdg_gap_max_ms,
         ]
-    }
-
-    /// The values of [`LOAD_NAMES`], in its order: wakes per second, then busy us per second.
-    fn load_values(&self) -> [u64; LOAD_NAMES.len()] {
-        let (w, b) = (self.wakes_per_s, self.busy_us_per_s);
-        core::array::from_fn(|i| if i < LOADS { w[i] } else { b[i - LOADS] })
     }
 
     fn encode(&self, out: &mut [u8]) -> usize {
