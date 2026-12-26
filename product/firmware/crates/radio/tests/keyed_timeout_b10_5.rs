@@ -134,7 +134,12 @@ impl Keyer for Board {
             (None, _) => fwd_mw,
         };
         self.seq.now_us = self.now_us;
-        let _ = self.unkey.poll(&mut self.seq, now_ms * 1000, fwd);
+        // In µs, as main.rs's BoardRf (T-A3-76): RF gone by the guard at t_rf_off.
+        let _ = now_ms;
+        let _ = self.unkey.poll(&mut self.seq, self.now_us, fwd);
+    }
+    fn unkey_pending(&self) -> bool {
+        self.unkey.pending()
     }
     fn key_timing(&mut self, timing: Option<Timing>) {
         self.timing = timing;
@@ -431,3 +436,81 @@ fn in_threshold_mode_send_follows_the_first_reading_below_p_rf_off_within_10_ms_
     assert!(n > 100, "{n} trials");
     std::println!("{n} trials: SEND at most {worst} us after the first reading below P_rf_off");
 }
+
+/// T-A3-76 on f3857a77 (emu's n4 rows): a keyed retune to another TX state, the release packet
+/// carrying the new DUC0 (the unkey, reason 6) and the press 0.3 ms after it (the new edge). The
+/// edge waits for the relays (A3.9a item 3): they move once the unkey has released SEND, at RF
+/// gone (t_rf_off, 30 ms, after the unkey), and settle for t_settle. With the safety tick only
+/// every 2 ms from a check, RF gone was judged up to a tick late and the settle ended past the
+/// bound of t_rf_off + t_settle from the edge: refused at some phases of the tick. With the tick
+/// due at the unkey's RF-gone time too (session::safety_tick_due, keyseq::UnkeyRun::gone_due_us),
+/// the relays move at RF gone and the edge keys at every phase, within the bound and a tick.
+/// The guard mode's case (P-RF-3 mode 1, the emulator keying build's 30 ms): in the threshold
+/// build (feature prf3-mode0) RF gone comes from a reading below P_rf_off at a tick, not from the
+/// time, so this rig without readings does not apply there.
+#[cfg(not(feature = "prf3-mode0"))]
+#[test]
+fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_gone_t_a3_76() {
+    use g7250_radio::session::{safety_tick_due, SAFETY_TICK_DUE_US};
+    const HZ2: u64 = 7_100_000;
+    // One trial: the unkey at `t_u` µs, the tick's phase `phase` µs; `fix`: the tick due at RF
+    // gone too. Returns when the relays let the key go on after the edge (the wait's end, the key
+    // sequence then under way), µs, or None (refused at the bound).
+    let trial = |tick_phase: u64, frac: u64, fix: bool| -> Option<u64> {
+        let (mut key, mut tx, ctx, mut b) = keyed(Mode::Guard);
+        assert_ne!(key.state_of(HZ), key.state_of(HZ2), "another TX state");
+        let t_u = b.now_us + 20_000 + frac;
+        let edge = t_u + 300;
+        let ctx2 = KeyContext { freq_in_range: key.state_of(HZ2).is_some(), ..ctx };
+        let mut last = t_u - tick_phase;
+        let mut released = false;
+        let mut pressed = false;
+        let mut t = t_u;
+        while t < edge + 80_000 {
+            if !released {
+                b.now_us = t;
+                let r = Requests { ptt: false, duc0: Some(phase(HZ2)), ..hp() };
+                key.on_high_priority(r, t / 1000, &mut tx, &ctx2, &mut b);
+                assert_eq!(key.keyed(), None, "the retune unkeys");
+                released = true;
+            }
+            if !pressed && t >= edge {
+                b.now_us = t;
+                let r = Requests { ptt: true, duc0: Some(phase(HZ2)), ..hp() };
+                key.on_high_priority(r, t / 1000, &mut tx, &ctx2, &mut b);
+                pressed = true;
+            }
+            let gone = if fix { b.unkey.gone_due_us() } else { None };
+            let due = if fix { safety_tick_due(t, last, gone) } else { t.saturating_sub(last) >= SAFETY_TICK_DUE_US };
+            if pressed && due {
+                b.now_us = t;
+                key.tick(t / 1000, 500, 60_000, &mut tx, &mut b);
+                key.poll_relays(t / 1000, &mut tx, &ctx2, &mut b);
+                last = t;
+                // The relays' wait ends: the key sequence under way (item 3's Key), or refused.
+                if key.relay_wait().is_none() {
+                    return key.keyed_or_keying().then(|| t - edge);
+                }
+            } else if due {
+                last = t;
+            }
+            // A check every 100 µs (the loop's stretch between checks).
+            t += 100;
+        }
+        None
+    };
+    let (mut refused_before, mut worst) = (0, 0);
+    for frac in [0, 250, 500, 750, 950] {
+        for ph in (0..SAFETY_TICK_DUE_US).step_by(100) {
+            let got = trial(ph, frac, true);
+            let us = got.unwrap_or_else(|| panic!("frac {frac}, phase {ph}: refused with the tick due at RF gone"));
+            // Within t_rf_off + t_settle (the bound) plus one tick and the ms of the key path's clock.
+            assert!(us <= 50_000 + SAFETY_TICK_DUE_US + 1_000, "frac {frac}, phase {ph}: the wait ended {us} us after the edge");
+            worst = worst.max(us);
+            refused_before += trial(ph, frac, false).is_none() as u32;
+        }
+    }
+    assert!(refused_before > 0, "without it some phases are refused at the bound, as emu saw");
+    println!("T-A3-76: the wait ends at most {worst} us after the edge; {refused_before} of 100 refused without the rule");
+}
+

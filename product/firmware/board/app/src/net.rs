@@ -3110,6 +3110,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // (B9.4; T-B9-01; emu on 736638d5 keyed, ek23 on b95e09d2 unkeyed).
                     let wake = embassy_time::Instant::from_millis(due);
                     let wake = p2.status_due_us().map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
+                    // A pending unkey's RF-gone time still to come: the pass then runs the safety
+                    // tick (P2::safety_tick_due), so RF gone is judged at t_rf_off (T-A3-76).
+                    let now_us = crate::now().as_micros();
+                    let wake = crate::unkey_gone_due_us().filter(|&t| t > now_us).map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
                     // A DDC0 packet's worth waits (the slot's cap held it back): no sleep, the
                     // next pass at once, after socket 7 above (ddc::Ddc0::backlog).
                     let wake = if p2.ddc0_backlog() { crate::now() } else { wake };

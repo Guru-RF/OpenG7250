@@ -236,6 +236,12 @@ pub fn take_bias_zero_failed() -> bool {
     BIAS_ZERO_FAILED.swap(false, core::sync::atomic::Ordering::Relaxed)
 }
 
+/// When a pending unkey's RF counts as gone by time, µs (UNKEY; keyseq::UnkeyRun::gone_due_us):
+/// the safety tick is due then too (session::safety_tick_due; T-A3-76).
+pub fn unkey_gone_due_us() -> Option<u64> {
+    cortex_m::interrupt::free(|cs| UNKEY.borrow(cs).get().gone_due_us())
+}
+
 /// When a key under way ends its settle, ms (KEY_RUN), for the net task's wake (fw-m2's K2).
 pub fn key_due_ms() -> Option<u64> {
     cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get().settle_end_us()).map(|us| us.div_ceil(1000))
@@ -597,7 +603,10 @@ impl Keyer for BoardRf {
         // receive while RF is present (HIS 85). With no reading, RF counts as gone t_rf_off after
         // the unkey (spec 7421728); the missing reading is the plausibility check's fault. RF off
         // still owed past an ended run is tried again here at each pass (fw-m2's N1).
-        if let g7250_safety::keyseq::UnkeyPoll::AtBound { .. } = unkey_run(|u| u.poll(&mut BoardSequence, now_ms * 1000, fwd_mw)) {
+        // The time in µs, as the run's start (unkey): RF gone by the guard at t_rf_off, not at the
+        // next whole ms past it (T-A3-76). `now_ms` is the key path's ms.
+        let _ = now_ms;
+        if let g7250_safety::keyseq::UnkeyPoll::AtBound { .. } = unkey_run(|u| u.poll(&mut BoardSequence, crate::now().as_micros(), fwd_mw)) {
             fault::raise(g7250_safety::fault::code::RF_NOT_KEYED);
         }
     }

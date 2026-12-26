@@ -1160,7 +1160,7 @@ impl P2 {
     /// one ended): net.rs read_hp_drained then runs tick_key and tick_limits, each with a check
     /// after it (A3.10; T-A3-81).
     pub fn safety_tick_due(&self, now_us: u64) -> bool {
-        now_us.saturating_sub(self.safety_tick_us) >= g7250_radio::session::SAFETY_TICK_DUE_US
+        g7250_radio::session::safety_tick_due(now_us, self.safety_tick_us, crate::unkey_gone_due_us())
     }
 
     /// The DUC's and the limits' part of the tick, one stretch, in the order emu ek26 asks: the

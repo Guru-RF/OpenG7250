@@ -2959,7 +2959,8 @@ fn at_t_reset_wait_with_rf_not_gone_the_fault_is_entered_and_pushed_before_the_w
     assert_eq!(rf.matches("return").count(), 2, "no other way out");
     assert!(net.contains("constBOUND_PASSES:u32=10;"), "at least a pass past the unkey run's bound");
     let main = board_code("app/src/main.rs");
-    assert!(main.contains("UnkeyPoll::AtBound{..}=unkey_run(|u|u.poll(&mutBoardSequence,now_ms*1000,fwd_mw)){fault::raise(g7250_safety::fault::code::RF_NOT_KEYED);"), "the pass's unkey poll raises it at the bound");
+    // In us, as the run's start (T-A3-76).
+    assert!(main.contains("UnkeyPoll::AtBound{..}=unkey_run(|u|u.poll(&mutBoardSequence,crate::now().as_micros(),fwd_mw)){fault::raise(g7250_safety::fault::code::RF_NOT_KEYED);"), "the pass's unkey poll raises it at the bound");
 }
 
 #[test]
@@ -3539,7 +3540,8 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     // last one handled packets (0054 item 2; emu's F3 on 9e0edb2e, hp_gap_max_us 2227 at 96).
     assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letmutlast=read_1027(chip,p2,rx,hp_rx,steps);letmutany=last;ifp2.safety_tick_due(crate::now().as_micros()){lett=crate::now();p2.tick_key(chip,crate::now_ms());step(steps,g7250_radio::mgmt::STEP_TICK_KEY,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;lett=crate::now();p2.tick_limits(chip,crate::now_ms());step(steps,g7250_radio::mgmt::STEP_TICK_LIMITS,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}letfirst=p2.ddc0_first();iffirst&&p2.ddc0_backlog(){iflast{last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}if!last{p2.ddc0_slot(chip);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,crate::now_ms());0}else{1};"), "{body}");
     let p2c = board_code("app/src/p2.rs");
-    assert_eq!(fn_body(&p2c, "pubfnsafety_tick_due(&self,now_us:u64)->bool{"), "{now_us.saturating_sub(self.safety_tick_us)>=g7250_radio::session::SAFETY_TICK_DUE_US}");
+    // Once 2 ms old, or at a pending unkey's RF-gone time (session::safety_tick_due; T-A3-76).
+    assert_eq!(fn_body(&p2c, "pubfnsafety_tick_due(&self,now_us:u64)->bool{"), "{g7250_radio::session::safety_tick_due(now_us,self.safety_tick_us,crate::unkey_gone_due_us())}");
     let lim = fn_body(&p2c, "pubfntick_limits(&mutself,chip:&mutChip,now:u64){");
     // ...and its stamp for A3.6 "Stall while keyed" right after (0147 (b)).
     assert!(lim.ends_with("self.safety_tick_us=crate::now().as_micros();crate::backstop::stamp_tick();}"), "the safety tick's time set at its end, at every tick_limits");

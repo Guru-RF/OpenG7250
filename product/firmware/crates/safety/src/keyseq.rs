@@ -788,6 +788,18 @@ impl UnkeyRun {
         self.since_us.is_some()
     }
 
+    /// When a pending unkey's RF counts as gone by time at the earliest, µs: `t_rf_off` after its
+    /// start (the guard; in threshold mode the time without a reading). `None` with no unkey
+    /// pending. The board's safety tick is due then too (session::safety_tick_due; T-A3-76), so
+    /// RF gone is judged at once and not up to a tick period later.
+    pub fn gone_due_us(&self) -> Option<u64> {
+        let (t0, g) = (self.since_us?, self.gone?);
+        let t = match g {
+            crate::relays::RfGoneBy::Guard { t_rf_off_us } | crate::relays::RfGoneBy::Threshold { t_rf_off_us, .. } => t_rf_off_us,
+        };
+        Some(t0 + t as u64)
+    }
+
     /// The unkey at `now_us`: RF off now, the rest at once or once RF is gone. `rf_was_on`: the key
     /// sequence reached its RF step since the last unkey. Nothing new while one is pending (a
     /// fault entry during the wait unkeys again: the wait goes on as it was). False when RF off
@@ -1520,6 +1532,19 @@ mod tests {
         for s in UNKEY_ORDER.into_iter().filter(|s| *s != UnkeyStep::TrBiasChainABack) {
             assert_eq!(safe_level_writes(s).count(), 0, "{s:?}");
         }
+    }
+
+    #[test]
+    fn a_pending_unkey_s_rf_gone_is_due_t_rf_off_after_its_start_t_a3_76() {
+        assert_eq!(UnkeyRun::new().gone_due_us(), None, "no unkey pending");
+        let t = crate::relays::Timing { t_settle_us: 20_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 30_000 } };
+        let mut a = RecSeq::default();
+        let mut u = UnkeyRun::new();
+        assert!(u.start(&mut a, 1_000_300, Some(&t), true));
+        assert_eq!(u.gone_due_us(), Some(1_030_300));
+        assert_eq!(u.poll(&mut a, 1_030_299, None), UnkeyPoll::Waiting, "not before");
+        assert_eq!(u.poll(&mut a, 1_030_300, None), UnkeyPoll::Ended, "at the due time, to the us");
+        assert_eq!(u.gone_due_us(), None, "ended");
     }
 
     #[test]

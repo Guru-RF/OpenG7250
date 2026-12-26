@@ -381,6 +381,16 @@ pub const HP_DUC_PER_PASS: usize = 2;
 /// whose steps are slower than the emulator's (wait states); T-A3-81 on the radio checks it.
 pub const SAFETY_TICK_DUE_US: u64 = 2_000;
 
+/// Whether the safety tick is due at `now_us` from a check, its last run at `last_us`: once
+/// [`SAFETY_TICK_DUE_US`] old, and also at a pending unkey's RF-gone time (`gone_due_us`,
+/// keyseq::UnkeyRun::gone_due_us) when no tick has run since it came. So RF gone is judged within
+/// a check's stretch of `t_rf_off`, not up to a tick period later, and a keyed retune's next key
+/// settles inside A3.9a item 3's bound (emu's T-A3-76 on f3857a77: RF gone 0.3 to 2.9 ms past
+/// t_rf_off, 304 edges refused at the bound by that much).
+pub fn safety_tick_due(now_us: u64, last_us: u64, gone_due_us: Option<u64>) -> bool {
+    now_us.saturating_sub(last_us) >= SAFETY_TICK_DUE_US || gone_due_us.is_some_and(|t| now_us >= t && last_us < t)
+}
+
 /// How long the keyed timeout may wait for a High Priority datagram held unread in port 1027's
 /// socket, ms past `KEYED_TIMEOUT` (B10.5; spec c2232be0, gate 349 N1 and gate 350 N1): the
 /// timeout counts from the owner's packet's arrival, so before it acts the socket is asked (its
@@ -1768,5 +1778,20 @@ mod tests {
         // The bound with the tick's longest gap and the stamp's lag stays within B10.5's 10 ms.
         assert!(KEYED_TIMEOUT_HELD_MS as u64 + 7 <= 10, "the wait, 5 ms of tick gap, 1 ms of lag and 1 of rounding");
         assert_eq!(SAFETY_TICK_DUE_US, 2_000);
+    }
+
+    /// T-A3-76: the safety tick from a check once 2 ms old, and at a pending unkey's RF-gone time
+    /// once, when no tick ran since it came.
+    #[test]
+    fn the_safety_tick_is_due_every_2_ms_and_at_a_pending_unkey_s_rf_gone_time_t_a3_76() {
+        assert!(!safety_tick_due(1_999, 0, None));
+        assert!(safety_tick_due(2_000, 0, None));
+        // RF gone due at 1 500: due there, not before, and not again once a tick ran past it.
+        assert!(!safety_tick_due(1_499, 0, Some(1_500)));
+        assert!(safety_tick_due(1_500, 0, Some(1_500)));
+        assert!(!safety_tick_due(1_600, 1_500, Some(1_500)), "the tick at RF gone ran");
+        assert!(safety_tick_due(3_500, 1_500, Some(1_500)), "and the 2 ms rule goes on");
+        // A due time already behind the last tick changes nothing.
+        assert!(!safety_tick_due(1_000, 900, Some(800)));
     }
 }
