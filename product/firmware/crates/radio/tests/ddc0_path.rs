@@ -1245,6 +1245,49 @@ fn a_rate_change_or_a_retune_while_armed_reads_reason_16_until_the_disarm_writes
 
 /// 0144: the first set-up of a session while armed waits too, with reason 16; DDC0 starts at the
 /// disarm, its first packet number 0.
+/// T-B6-09's armed sub-run in tb's order (spec 7a312051; emu's r3 on 6185106c-kd): a session
+/// streams at 48 unarmed, stops, a new session asks the same rate, and the arm follows. DDC0
+/// streams on through the arm with no new frame (its frame is in force; RUNNING, not 16). A later
+/// session at another rate while the arm still holds waits (16) until the disarm writes it.
+#[test]
+fn an_armed_session_at_the_frame_in_force_streams_and_one_at_another_rate_waits_for_the_disarm_t_b6_09() {
+    let mut r = Radio::new();
+    r.cnc(A, CnC::General, &general());
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 48));
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    assert_eq!(r.status(), stream::RUNNING);
+    r.stream(2);
+    assert!(!r.take_out().is_empty(), "streams unarmed");
+    // The stop, then a new session from another port at the same rate, then the arm.
+    r.cnc(A, CnC::HighPriority, &hp(false, W1));
+    r.tick();
+    r.cnc(B, CnC::General, &general());
+    r.cnc(B, CnC::DdcSpecific, &ddc_packet(true, 48));
+    r.cnc(B, CnC::HighPriority, &hp(true, W1));
+    r.armed = true;
+    r.tick();
+    assert_eq!(r.status(), stream::RUNNING, "the frame in force: no wait while armed");
+    let frames = r.fake.frames.len();
+    r.stream(3);
+    let out = r.take_out();
+    assert!(out.len() >= 2 && out.iter().all(|o| o.to == B), "the new session streams armed: {} packets", out.len());
+    assert_eq!(r.fake.frames.len(), frames, "no frame write while armed");
+    // A later session at another rate, the arm still holding: reason 16 until the disarm.
+    r.cnc(B, CnC::HighPriority, &hp(false, W1));
+    r.tick();
+    r.cnc(A, CnC::General, &general());
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 96));
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), stream::SETUP_WAITS);
+    r.tick();
+    assert_eq!(r.fake.frames.len(), frames, "still no write armed");
+    r.armed = false;
+    r.tick();
+    assert_eq!(r.status(), stream::RUNNING);
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 96, word: W1 }));
+}
+
 #[test]
 fn a_first_ddc0_set_up_while_armed_reads_reason_16_and_starts_at_the_disarm_0144() {
     let mut r = Radio::new();
