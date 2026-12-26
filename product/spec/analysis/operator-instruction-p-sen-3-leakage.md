@@ -1,69 +1,63 @@
-# Operator instruction: the P-SEN-3 leakage reading with the mini spectrum analyser
+# Operator instruction: the P-SEN-3 leakage reading with the HackRF at the port
 
-- Status: analysis, 2026-12-26. Bench instruction for ON8ST, one page. Changes nothing
-  normative. From ON8ST's word of 2026-12-26 (relayed by the openg7250 session): protocol 4 step
-  1's leakage at 0.3's −90 dBm is measured once, by ON8ST, manually, with ON8ST's mini spectrum
-  analyser directly at the radio's port (not through the 60 dB attenuator), recorded with the
-  instrument and the date (`analysis/measurement-protocols.md` 0.2a and 4).
-- Stop rule: **no keying while the analyser is on a port.** The analyser on a port is a changed
-  set-up (0.2a): the bench condition is suspended until the reserved set-up is restored.
+- Status: analysis, 2026-12-26. Bench instruction, one page. Changes nothing normative. From
+  ON8ST's words of 2026-12-26 (relayed by the openg7250 session): protocol 4 step 1's leakage
+  (0.3's −90 dBm) is read once, unkeyed, with the HackRF directly at the radio's port, **without
+  the attenuator**, in place of the mini spectrum analyser named earlier that day. The host runs
+  the measurement (automated); ON8ST only rewires, on the host's call
+  (`analysis/measurement-protocols.md` 0.2a and 4 step 1).
+- ON8ST's choice (A) stands: the unkeyed reading counts as step 1's leakage, and P-SEN-3 is set
+  from it as written, its threshold the larger of four times the highest leakage and the forward
+  word's unkeyed noise (protocol 4 step 2). The keyed zero-sample leakage is not measured; the
+  P-SEN-3 data file says so in `note` and names this instruction as step 1's method. If the keyed zero-sample leakage is higher than the unkeyed reading, the threshold and `P_rf_off` (set equal to it, step 5) sit low: then a "RF while not keyed" trip, or a 4-d fail, in the first keyed tests with a zero feed points to this choice, not to the image; it fails closed (gate review 340 N4).
+- The HackRF is not calibrated for absolute values; ON8ST accepts its accuracy (as for the meter
+  of 0.2a). Its readings are logged as read, converted to mW.
 
-## What this reading gives, and what it does not
+## The three set-ups, each rewired by ON8ST on the host's call
 
-Protocol 4 step 1 as written reads the leakage **keyed**, with all-zero DUC samples at full drive,
-because the check "RF while not keyed" also runs inside a transmission in a run of zero samples
-(Table A3-2; A3.9a item 6), with the PA biased and the T/R path at transmit. With no keying while
-the analyser is on the port, this instruction reads the **unkeyed** leakage only: the radio in its
-receive state, the PA bias at 0 (A3.6). That reading and the forward word's unkeyed noise give a
-threshold for the unkeyed case (with check 4-c). ON8ST decided on 2026-12-26 (choice (A), last
-section) that this unkeyed reading counts as step 1's leakage, and P-SEN-3 is set from it as
-written.
+- (a) the HackRF directly on port 1, the 100 W dummy load on port 2;
+- (b) the HackRF directly on port 2, the dummy load on port 1 (until P-ANT-1 it is not known
+  which port transmits);
+- (c) back to the reserved bench: the 60 dB attenuator and the HackRF on port 1, the dummy load on
+  port 2.
 
-## Before
+## Hard preconditions before every call for (a) or (b)
 
-1. The radio powered from the laboratory supply at 13.8 V, running the measurement build of step 3c
-   (the build that is to key later; not the factory firmware, whose idle state is not this
-   firmware's), its start lines read through `READ_LOG` as in protocols 0.1. No P2 session open, no
-   measurement flag set, nothing keyed; `check` shows the safe state and `tx` bit 4 = 0.
-2. The analyser's input rating read from its label or manual, and noted; its own floor read with
-   its input terminated in 50 Ω at the settings below, and noted.
-3. Port 2's dummy load stays. Remove the 60 dB attenuator and the HackRF from port 1; connect the
-   analyser to **port 1** by a short 50 Ω cable. Then, as a second run, the analyser on **port 2**
-   with the dummy load on port 1 (until P-ANT-1 it is not known which port transmits).
+Checked by the host and logged, before each call that puts the HackRF on a port without the
+attenuator. If any one is not met, there is no call and no rewiring:
+1. this firmware's measurement build runs (the step 3c build, its start lines read through
+   `READ_LOG`, protocols 0.1), never the factory firmware;
+2. no P2 session and no other controller session is open; the host's own reads open none;
+3. the TX lock is closed: the record's `tx` bit 4 = 0, the calibration set incomplete (P-SEN-3
+   itself is part of it, A1.12);
+4. `TX_ARM_STATE` not armed, and no measurement flag set;
+5. the safe state confirmed (`check`).
 
-## Settings and readings
+## While the HackRF is on a port without the attenuator
 
-4. For each `tx_band` entry with a maximum above 0 W (the record's list; a 0 W entry, 50 MHz until
-   P-PWR-2, named and also read): centre frequency the entry's centre, span 100 kHz, resolution
-   bandwidth 1 kHz (narrower if the analyser's floor at 1 kHz is not 10 dB below −90 dBm), peak
-   hold over 10 s. Then one sweep 1.8–54 MHz at RBW 10 kHz, peak hold 30 s.
-5. Beside each band reading, 20 forward raw words through `GET_SENSORS_RAW` (0098; g7250ctl's
-   sensors log), for protocol 4 step 2's noise term and check 4-c.
+- No keying, no P2 session, no measurement flag and no arm, by anyone. The bench condition of
+  0.2a (transmit without a separate go) does not apply. Transmit is allowed again only after (c)
+  is restored and ON8ST has confirmed it.
+- The host stops, and calls for (c) at once, if any reading exceeds −20 dBm at the HackRF, if a
+  relay clicks, or if the radio's state changes (`TX_STATE`, `TX_ARM_STATE`, a fault, a reset).
+
+## The measurement, in each of (a) and (b)
+
+1. For each `tx_band` entry (the record's list; a 0 W entry, 50 MHz until P-PWR-2, read and
+   named): centre frequency the entry's centre, span 100 kHz, resolution bandwidth 1 kHz, peak hold
+   over 10 s. Then one sweep 1.8–54 MHz at RBW 10 kHz, peak hold 30 s.
+2. The HackRF's floor at the same settings, per band and for the sweep: read with its input
+   terminated in 50 Ω (before (a) or after (b), the host's choice, named in the file), its gain
+   settings as in the reading.
+3. Beside each band reading, 20 forward raw words through `GET_SENSORS_RAW` (0098), for protocol 4
+   step 2's noise term and check 4-c.
 
 ## What to record
 
-6. Per port and band: `band_index`, centre Hz, span, RBW, the peak in dBm and its frequency, the
-   analyser floor at the same settings, the mean and spread of the 20 forward raw words. The wide
-   sweep's highest peak and its frequency. In `equipment`: the analyser's model, serial, firmware
-   and its input rating, the cable; the date and time; the radio's build and its start lines; the
-   supply voltage. The bias codes as 0 (unkeyed, A3.6). A peak within 3 dB of the analyser's floor
-   is recorded as "at floor" with the floor's value, an upper bound.
-
-## Stop rules
-
-7. No keying, no P2 session and no measurement flag while the analyser is on a port.
-8. Stop and disconnect the analyser if any reading exceeds −20 dBm, if a relay clicks, or if the
-   radio's state changes (`TX_STATE`, a fault): the radio is not in the state this reading assumes.
-9. After the reading: the analyser off the port, the 60 dB attenuator and the HackRF back on port 1
-   and the dummy load on port 2, checked by eye; only then does the bench condition of 0.2a apply
-   again.
-
-## ON8ST's choice (2026-12-26): (A)
-
-The keyed zero-sample leakage of step 1 is not read by this instruction. Of (A) the unkeyed
-reading as step 1's leakage, (B) a keyed reading behind an attenuator rated 100 W, or (C) another
-basis, ON8ST chose **(A)** (relayed by the openg7250 session): the unkeyed reading with the
-analyser directly at the port counts as protocol 4 step 1's leakage, and P-SEN-3 is set from it as
-written, its threshold the larger of four times the highest leakage and the forward word's
-unkeyed noise (protocol 4 step 2). The keyed zero-sample leakage is not measured; the P-SEN-3 data
-file says so in `note` and names this instruction as step 1's method.
+Per port and band: `band_index`, centre Hz, span, RBW, the peak in dBm and its frequency, the
+HackRF floor at the same settings, the mean and spread of the 20 forward raw words. The sweep's
+highest peak and its frequency. Where a band's floor is not at least 10 dB below −90 dBm, its
+reading is an **upper bound**, named so in the row (`"upper_bound": true`), and step 2 uses it as
+read. In `equipment`: the HackRF's model, serial, firmware and gain settings, the cable, the
+termination; the set-up, (a) or (b); the date and time; the preconditions' log; the radio's build
+and its start lines; the supply voltage; the bias codes as 0 (unkeyed, A3.6).

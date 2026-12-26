@@ -419,8 +419,10 @@ Decisions:
   condition (protocols 0.2a): transmit when a step needs it without a separate go, at the least
   power it needs, up to 100 W only where high power is the measurement, never above 100 W; a
   changed set-up brings back TX only after measured values and an explicit go. Also that day, for
-  the same bench: protocol 4 step 1's leakage (−90 dBm) is read once by ON8ST with a mini spectrum
-  analyser directly at the port, unkeyed (`analysis/operator-instruction-p-sen-3-leakage.md`),
+  the same bench: protocol 4 step 1's leakage (−90 dBm) is read once, unkeyed, with the HackRF
+  directly at each port without the attenuator, run by the host, ON8ST rewiring, under hard
+  preconditions and with no keying while it lasts (in place of the mini analyser named earlier
+  that day; `analysis/operator-instruction-p-sen-3-leakage.md`),
   which counts as step 1's leakage, P-SEN-3 set from it as written (ON8ST's choice (A)), and the −43 dBc harmonic check runs on the HackRF after a sanity check
   (protocols 0.2a).
 - 0152 (b) conditionally decided by ON8ST on 2026-12-26: if fw-m4's measured cut leaves less than

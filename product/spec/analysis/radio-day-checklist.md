@@ -52,9 +52,11 @@ reinstallable: no write to the vendor bootloader or the option bytes, the EEPROM
 Decisions stay in force: 0093 before the first key, 0105's caps, limits and bench conditions; on
 this bench the HackRF reading through the 60 dB attenuator replaces the external wattmeter, also
 for absolute power, without a separate calibration (ON8ST, 2026-12-26; protocols 0.2a, 0105).
-Step 5's leakage (protocols 4 step 1, −90 dBm) is read once by ON8ST with a mini spectrum
-analyser directly at the port, unkeyed, no keying while it is on the port
-(`analysis/operator-instruction-p-sen-3-leakage.md`); that unkeyed reading counts as step 1's
+Step 5's leakage (protocols 4 step 1, −90 dBm) is read once, unkeyed, with the HackRF directly
+at each port without the attenuator, run by the host, ON8ST rewiring on its call; before each
+such rewiring the measurement build runs, no session is open, `tx` bit 4 = 0, nothing is armed and
+the safe state is confirmed, and while it lasts nothing keys and the bench condition does not
+apply (`analysis/operator-instruction-p-sen-3-leakage.md`); that unkeyed reading counts as step 1's
 leakage and P-SEN-3 is set from it as written (ON8ST, 2026-12-26, choice (A)); step 10's −43 dBc harmonic runs on the HackRF
 after the sanity check of protocols 0.2a. fw's E-GO assert goes in its own reviewed commit
 (agreed, 2026-12-26).
