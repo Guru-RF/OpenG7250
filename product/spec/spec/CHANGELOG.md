@@ -443,16 +443,16 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0153 (proposed 2026-12-27, not applied): the bounded wait of A3.9a item 3 for an edge that comes
-  before the unkey it waits for. On a keyed retune to another band the host's new PTT edge arrives
-  5 to 15 ms before the image's unkey (reason 6), so RF gone plus `t_settle` ends 55 to 65 ms after
-  the edge, past the bound `t_rf_off` + `t_settle` from the edge, and the edge is refused (fw-m4's
-  reading of the f3857a77 reruns of T-A3-76). emu's step *s* from RF gone to the relay command is
-  12 to 58 µs over 697 unkeys, not the cause (gate review 371 N1, N2). Options: (a) recommended,
-  the bound from the later of the edge and the unkey, `t_rf_off` + `t_step` + `t_settle` with
-  `t_step` 1 ms, the unkey's own step given a figure, *s* ≤ `t_step` a firmware duty (A3.10), the
-  budget `t_rf_off` + `t_settle` ≤ 97.75 ms; (b) a fixed allowance from the edge (at least 15 ms);
-  (c) refuse such an edge (a second press). For ON8ST.
+- 0153 (proposed 2026-12-27, not applied): the bounded wait of A3.9a item 3 for an edge right after
+  a keyed retune's unkey. On the f3857a77 reruns of T-A3-76 the new PTT edge comes about 0.3 ms
+  after the reason-6 unkey (the earlier "5 to 15 ms before" withdrawn); RF gone was judged at the
+  next safety tick, 0 to 2.9 ms after `t_rf_off`, so 304 edges were refused at the bound by 0 to
+  2.6 ms; *s*, RF gone to the relay command, is 12 to 58 µs (emu; fw-m4; gate review 371 N1, N2).
+  fw-m4's fix (fw/v2-m1 95df1af4) judges RF gone within about 1 ms of `t_rf_off`, and its host
+  test keys every trial at most 49.7 ms after the edge. Item 3 already lets the bound refuse such
+  an edge, so the text is consistent. Options: (a) `t_step` 1 ms in the bound from the later of the
+  edge and the unkey, budget 97.75 ms; (b) an allowance from the edge; (c) no change, recommended.
+  For ON8ST, to close as (c) or choose (a).
 - 0152 (b1) applied (2026-12-26): the count at fw/v2-m1 660a2a4e (emulator fw-660a2a4-kd, timed
   bus; tb 3a643810) measures 0.3 % margin on the keyed second (fw-m4: 1021980 µs of pass time in a 1025068 µs
   window), under 10 %; with (b1) about 5.6 % expected. ON8ST's decision (2026-12-26; gate review
