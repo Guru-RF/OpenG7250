@@ -65,10 +65,16 @@ def shift_bursts(tdir):
             continue
         if e.get("dir") in ("to_radio", "dropped"):
             ents.append(e)
-    bursts, cur = [], None
+    # grouped per boot and radio port (2026-12-26, the coordinator, T-B3-36): datagrams to other ports within 100 ms,
+    # such as management requests through the host bridge, no longer join a burst placed by net.inject
+    bursts, cur_of = [], {}
     for e in ents:
-        if cur is None or e["t_us"] - cur["last"] > 100000 or e.get("boot") != cur["boot"]:
-            cur = {"boot": e.get("boot"), "first_t_us": e["t_us"], "last": e["t_us"], "count": 0, "dropped": 0, "max_shift_us": 0}
+        key = (e.get("boot"), e.get("radio_port"))
+        cur = cur_of.get(key)
+        if cur is None or e["t_us"] - cur["last"] > 100000:
+            cur = {"boot": e.get("boot"), "radio_port": e.get("radio_port"), "first_t_us": e["t_us"], "last": e["t_us"],
+                   "count": 0, "dropped": 0, "max_shift_us": 0}
+            cur_of[key] = cur
             bursts.append(cur)
         cur["last"] = e["t_us"]
         cur["count"] += 1
@@ -76,6 +82,7 @@ def shift_bursts(tdir):
         cur["max_shift_us"] = max(cur["max_shift_us"], abs(int(e.get("shift_us", 0))))
     for b in bursts:
         b["last_t_us"] = b.pop("last")
+    bursts.sort(key=lambda b: (b["first_t_us"], b["radio_port"] or 0))
     return bursts
 
 
@@ -88,6 +95,10 @@ SHIFT_LIMIT_US = {"T-B5-20": 200}
 # coordinator): its 20 Set IPs within 1 s and its 60 s store-write gap (a 0.4 ms margin was seen) are judged on radio
 # times, and under the soft part's load the burst's delivery shifted by 27 to 30 ms
 SHIFT_LIMIT_ALL_US = {"T-B3-36": 1000}
+# the radio ports whose bursts the rule looks at (2026-12-26, the coordinator): T-B3-36 judges its Set IP burst (port
+# 1024, placed by net.inject since tb moved it there) and the store writes it causes, not the management requests the
+# bench sends through the host bridge (port 7251), whose live delivery may shift by tens of ms without touching a verdict
+SHIFT_LIMIT_ALL_PORTS = {"T-B3-36": {1024}}
 _BURST = re.compile(r"\[burst ([^,\]]+), host wall ([0-9.]+)-([0-9.]+)\]")
 
 
@@ -132,6 +143,9 @@ def shift_all_verdict(tid, e, bursts):
     """SHIFT_LIMIT_ALL_US: a pass or fail of a listed test becomes an error ("not evidence") when any burst of 3
     datagrams or more was delivered shifted past the test's limit in emulated time. Changes e in place."""
     lim = SHIFT_LIMIT_ALL_US.get(tid)
+    ports = SHIFT_LIMIT_ALL_PORTS.get(tid)
+    if ports is not None:   # a burst without a port (an older net.log) still counts
+        bursts = [b for b in bursts if b.get("radio_port") is None or b.get("radio_port") in ports]
     worst = max([b["max_shift_us"] for b in bursts if b.get("count", 0) >= 3] or [0])
     if lim is not None and worst > lim and e.get("status") in ("pass", "fail"):
         e["reason"] = ("not evidence: datagram delivery shifted by up to %d us in emulated time in a burst of the test "

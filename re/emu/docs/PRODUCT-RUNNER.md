@@ -550,7 +550,12 @@ emulated time (the host could not hand them over at their own spacing). Two rule
 reason starting "not evidence": for T-B5-20, a burst the bench names in its checks shifted by more than 200 us; and
 (since 2026-12-10, the coordinator) for T-B3-36, any burst of 3 datagrams or more shifted by more than 1000 us, since
 its 1 s burst window and its 60 s store-write gap are judged on radio times (SHIFT_LIMIT_ALL_US in testlist_run.py;
-tests/baseline/shift_all_check.py).
+tests/baseline/shift_all_check.py). Since 2026-12-26 (the coordinator) a burst is grouped per boot and radio port
+(datagrams to one port, each within 100 ms of the one before; each burst carries its `radio_port`), and T-B3-36's
+rule looks only at port 1024, the Set IP burst (SHIFT_LIMIT_ALL_PORTS): tb places that burst with net.inject, and the
+management requests it sends through the host bridge (port 7251) are not judged on their timing. In the 660a2a4e
+count two such requests, shifted 20 to 23 ms, had joined the Set IP burst 76 ms later and made the bench's pass an
+error.
 
 ## Format v1.9 fixtures
 
