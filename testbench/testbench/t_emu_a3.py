@@ -25,6 +25,7 @@ from __future__ import annotations
 import time
 
 from .core import Ctx, Skip, radio_wait, test
+from .item4 import item4_after
 from .p2 import (ARM_MAGIC, KEYED_TIMEOUT, PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE,
                  TX_MODE_CLASS, TX_STATE, Host, ddc_specific, duc_specific, general, high_priority, need_record,
                  need_token, parse_regs, value)
@@ -864,6 +865,7 @@ def keyed_with_fwd(ctx, h: Host, fwd_mw: int, secs: float, diag: bool = False,
 
 
 @test("T-A3-73")
+@item4_after("T-A3-73")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_a3_e05(ctx: Ctx):
     """A3.4c on an image that keys (the emu-keys build; tx_path writes tb's simulated set): the coupler gives a
     forward-power reading while keyed (sensor.set fwd_power_mw, while_keyed, raw where the endpoint takes raw). Inside
@@ -1013,6 +1015,7 @@ def first_index(events: list[dict], kind: str, value=None, after: int = 0) -> in
 
 
 @test("T-A3-75")
+@item4_after("T-A3-75")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_a3_e07(ctx: Ctx):
     """A3.9 on an image that keys (the emu-keys build; Path writes tb's simulated set through route_or_block): keyed
     on 14.2 MHz, a DUC0 retune to 7.1 MHz (another tx_band entry) releases the key (rf.log key 0) before the first
@@ -1326,6 +1329,7 @@ def band_change_order_lines(events: list[dict], lines: list[tuple], t_rf_off: in
 
 
 @test("T-A3-76")
+@item4_after("T-A3-76")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_a3_e08(ctx: Ctx):
     """A3.9a on an image that keys (rf.log), after spec 617728e1 (A3.1b): over a band change RF off, t_rf_off (P-RF-3,
     simulated), SEND released, the relays, t_settle (P-RF-2, simulated), then SEND; no relay move while SEND is asserted; over 1000 random retunes,

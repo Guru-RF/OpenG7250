@@ -241,6 +241,18 @@ def keylog_timing(log: dict, stop_us: int) -> tuple[int | None, int | None]:
     return last, off
 
 
+def item4_case(ctx, events, trials: list[dict], start: str, label: str) -> int:
+    """A3.9a item 4 at each unkey of one case (gate, 27 Dec, on emu's finding at f3857a77: 83 to 87 of 100 broken, no
+    row judging it): item4.item4_unkeys over the releases from the case's first trial's start to its last TX_STATE
+    read (ts_us); the unkeys judged."""
+    from .item4 import item4_unkeys
+    t0 = min((tr[start] for tr in trials if tr.get(start) is not None), default=None)
+    t1 = max((tr.get("ts_us") or tr.get(start) or 0 for tr in trials), default=None)
+    if t0 is None:
+        return 0
+    return item4_unkeys(ctx, f"T-A3-81 {label}", t0, t1, events)
+
+
 def judge_send_after_rf_off(ctx, trials: list[dict], rf_off_us: int, label: str, events=None) -> None:
     """SEND released between t_rf_off and t_rf_off + 10 ms after RF off in every trial, guard mode (the build's
     simulated P-RF-3; f4b990b6, B10.5): the earliest and the latest judged. SEND (spec 8686ac46): PC7, PF6, PH11 all
@@ -654,6 +666,9 @@ def t_a3_81(ctx: Ctx):
             s = Session(ctx, h)
             clear_swr(ctx)  # (a): no forward or reverse reading left by an earlier row (a threshold-mode RF-gone
             # wait would wait for forward power below P_rf_off; openg7250, 20 Dec)
+            rflog = "rf.log" in ctx.endpoint.get("fixtures", [])
+            if rflog:  # the SEND lines' ports hooked, their writes store-exact, for item 4's order (emu, 27 Dec)
+                ctx.fixture("rf.log", action="start")
             with iq_feed(ctx, h, 0.05):  # duc.feed where offered (the radio clock), else net.inject, else the host
                 for kt in TIMEOUTS_MS:
                     if keylog or netlog:
@@ -679,6 +694,8 @@ def t_a3_81(ctx: Ctx):
                              "follow_drive false, emu/bench eaf2e287)")
                 s.keepalives(False)
                 s.ptt(False)
+            if rflog:
+                ctx.fixture("rf.log", action="stop")
             h.stop()
     finally:
         clear_swr(ctx)
@@ -696,7 +713,9 @@ def t_a3_81(ctx: Ctx):
     for kt, trials in timeouts.items():
         judge_timeout(ctx, events, [], port, trials, kt, guard)
         timing_info(ctx, events, trials, f"[KEYED_TIMEOUT {kt} ms]")
+        item4_case(ctx, events, trials, "stop_us", f"(a) [KEYED_TIMEOUT {kt} ms]")
     if unkeys:
         judge_unkey(ctx, events, unkeys, guard)
+        item4_case(ctx, events, unkeys, "inj_us", "(b) [above S2]")
     if reduces:
         judge_reduce(ctx, events, reduces, drive_code(capped_drive(CAP_MW)))

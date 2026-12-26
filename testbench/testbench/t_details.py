@@ -939,10 +939,18 @@ def fault_case(ctx, s: bytes, mode: str, judge):
         h.start()
         if not ctx.at_least(f"{label}: RX running before it", len(h.recv(0.3, PORT_DDC)), what="status packets in 0.3 s"):
             return
+        rflog = "rf.log" in ctx.endpoint.get("fixtures", [])
+        if rflog:  # ports A, C, F, H hooked, their writes store-exact, for the stop's pin order (gate 383 N1)
+            ctx.fixture("rf.log", action="start")
         ctx.fixture("cpu.fault", in_us=300_000, mode=mode, within_us=5_000_000)
         h.recv_alive(2.0)  # the session goes on until the fault and the reset
         h.stop(settle=0)
     judge_after_fault(ctx, label, mode, judge)
+    if rflog:
+        try:
+            ctx.fixture("rf.log", action="stop")
+        except Skip:
+            pass
 
 
 def judge_after_fault(ctx, label: str, mode: str | None, judge, boot_stage: bool = False):
@@ -978,6 +986,7 @@ def judge_after_fault(ctx, label: str, mode: str | None, judge, boot_stage: bool
     else:
         ctx.check(f"{label}: (2) the reset within 10 ms of the handler's entry (emulated time: boot event - entry.t_us)",
                   0 < boot - entry <= 10_000, f"{(boot - entry) / 1000:.3f} ms (boot {boot}, entry {entry} us)")
+    stop_order(ctx, label, entry)
     software_cause(ctx, label)
     # (3) the fault line before the start entry
     log = entries(ctx)
@@ -994,6 +1003,31 @@ def judge_after_fault(ctx, label: str, mode: str | None, judge, boot_stage: bool
     start_evidence(ctx, label)
     # (1) every pin of Table A3-6b at its safe level, no PA bias write: from the test's start through the next start
     safe(ctx, f"{label}: (1)")
+
+
+def stop_order(ctx, label: str, entry) -> None:
+    """Gate 383 N1: the stop path's pin order on the emulator (trace.stop_pin_order) from the handler's entry: the
+    three T/R lines before PA10 high, in a later write, within 20 us, judged only where the lines' ports are hooked
+    (rf.log running: item4.hooked); PB14 first only on a store-exact event, else a part (port B is sampled)."""
+    if entry is None or not getattr(ctx, "trace_file", None):
+        return
+    from .item4 import hooked
+    from .trace import load, stop_pin_order
+    try:
+        events = load(ctx.trace_file)
+    except OSError:
+        return
+    if not hooked(ctx.__dict__.get("_rf_log_runs") or [], entry):
+        ctx.check(f"information (not judged): {label}: the stop path's pin order (A3.6): sampled", True,
+                  "the T/R lines' ports are hooked, their writes store-exact, only while rf.log runs (emu, 27 Dec)")
+        return
+    r = stop_pin_order(events, entry)
+    ctx.check(f"{label}: the stop path (A3.6): the T/R lines PF6, PC7, PH11 written, then PA10 high in a later write, "
+              "within 20 us of the handler's entry (hw.trace, by seq)", r["ok"], r["detail"])
+    if r["pb14"] is None:
+        ctx.part(f"{label}: PB14 first on the stop path: not judged, port B is sampled after the boot (emu, 27 Dec)")
+    else:
+        ctx.check(f"{label}: PB14 written first on the stop path, before the T/R lines (A3.6)", r["pb14"], r["detail"])
 
 
 def software_cause(ctx, label: str) -> None:

@@ -17,6 +17,7 @@ import threading
 import time
 
 from .core import Blocked, Ctx, RadioClock, RunnerFault, Skip, is_model, test
+from .item4 import item4_after
 from .p2 import (PORT_DDC, PORT_DDC0, PORT_HP, PORT_REG, STREAM_STATUS, Host, ddc_specific, high_priority, need_record,
                  parse_regs)
 
@@ -431,6 +432,7 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
 
 
 @test("T-B10-55")
+@item4_after("T-B10-55")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_b10_55(ctx: Ctx):
     """0142 item 1 (B10.7 "DDC0 beside a DUC stream"; B11.7): with ddc0_keyed_max 0 (or below the host's rate), DDC0 at
     192 ksps and the owner's DUC stream at 192 ksps: keyed for 2 s, DDC0 pauses (STREAM_STATUS reason 15) and resumes
@@ -544,6 +546,7 @@ def unkeyed_info(ctx, s0, s1, sent, tag: str):
 
 
 @test("T-B10-56")
+@item4_after("T-B10-56")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_b10_56(ctx: Ctx):
     """0142 item 2 (B10.7 "DDC0 beside a DUC stream"): unkeyed, DDC0 at 192 ksps and the owner's DUC stream at 192 ksps
     for 10 s of radio time: DDC0 without a skip, rx_lost unchanged; gap_1029 (allowed to rise), duc_not_tx, bus.load
@@ -595,6 +598,7 @@ def keyed_half(ctx, kmax: int):
 
 
 @test("T-B10-57")
+@item4_after("T-B10-57")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_b10_57(ctx: Ctx):
     """0142 item 3 (B10.7 "DDC0 beside a DUC stream"): with record tx bit 4 = 0 and the owner's DUC stream at 192
     ksps, DDC0 at 192 ksps unkeyed for 10 s of radio time runs without a skip, rx_lost unchanged; duc_not_tx rises by
@@ -1559,6 +1563,7 @@ def low_lead_run(ctx, tag: str, rate: int = 48, mode: str = "low") -> None:
 
 
 @test("T-B10-58")
+@item4_after("T-B10-58")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_b10_58(ctx: Ctx):
     """0145 (B10.7 "DDC0 beside a DUC stream" item 1; B11.7): keyed beside the owner's DUC stream at 192 ksps, DDC0 at
     48 ksps and ddc0_keyed_max 48. First run, the host's I&Q under 5 ms ahead (the FIFO drained to about 3 ms once

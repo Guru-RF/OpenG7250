@@ -316,9 +316,27 @@ class Ctx:
             elif not args.get("read") and op not in armed:
                 armed.append(op)
         val = rep.get("value")
+        if op == "rf.log" and args.get("action") in ("start", "stop") and args.get("from") is None:
+            self.rf_log_mark(args["action"], val)
         if op == "rf.log" and args.get("action") in ("read", "stop") and args.get("from") is None:
             val = self.rf_log_pages(val, args["action"])
         return val
+
+    def rf_log_mark(self, action: str, val) -> None:
+        """rf.log's runs in radio time, (start, stop or None) in _rf_log_runs: on the emulator the SEND lines' ports
+        (A, C, F, H) are hooked, their gpio events store-exact, only while rf.log runs (emu, 27 Dec); elsewhere a 50 us
+        sampler's (item4). The time from the answer's t_us, else hw.observe, else None (unknown)."""
+        t = val.get("t_us") if isinstance(val, dict) else None
+        if t is None and "hw.observe" in self.endpoint.get("fixtures", []):
+            try:
+                t = (self.fixture("hw.observe") or {}).get("t_us")
+            except Skip:
+                t = None
+        runs = self.__dict__.setdefault("_rf_log_runs", [])
+        if action == "start":
+            runs.append([t, None])
+        elif runs and runs[-1][1] is None:
+            runs[-1][1] = t if t is not None else -1  # stopped at an unknown time: -1, judged as not hooked after it
 
     def rf_log_pages(self, val, action: str):
         """The emulator's rf.log answers at most 5000 events a page ({count, dropped, from, next, events}): the rest is

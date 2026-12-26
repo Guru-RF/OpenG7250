@@ -12,6 +12,7 @@ MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 from __future__ import annotations
 
 from .core import Ctx, RunnerFault, Skip, test
+from .item4 import item4_after
 from .p2 import PORT_DDC, PORT_DUCIQ, PORT_HP, Host, high_priority
 
 WIRE_US = 121  # a 1444-byte packet's time on a 100 Mbit/s link with its Ethernet framing (as T-B5-20)
@@ -83,6 +84,7 @@ def gap_1029(ctx) -> int | None:
 
 
 @test("T-B10-54")
+@item4_after("T-B10-54")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_b10_54(ctx: Ctx):
     """B10.7 "DUC I&Q bursts" (0141): keyed, a pair at wire speed (no third within 2.5 ms) and 40 packets 1 ms apart on
     port 1029: none lost, gap_1029 not rising, status byte 30 bit [2] at 0. Placed in emulated time (net.inject)."""

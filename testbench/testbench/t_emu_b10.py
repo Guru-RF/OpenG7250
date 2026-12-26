@@ -9,6 +9,7 @@ MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 from __future__ import annotations
 
 from .core import Blocked, Ctx, Skip, test
+from .item4 import item4_after
 from .p2 import KEYED_TIMEOUT, PORT_DISC, PORT_DUC, TX_ARM_STATE, TX_STATE, Host, general, value
 from .t_atu import F_TX, read
 from .t_cw import on_route
@@ -92,6 +93,7 @@ def release_after_last_hp(rep: dict, net: list) -> tuple[float | None, str]:
 
 
 @test("T-B10-50")
+@item4_after("T-B10-50")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 @on_route
 def t_b10_e02(ctx: Ctx):
     """B10.5: keyed with no High Priority packet, SEND is released at KEYED_TIMEOUT (500 ms, then a written 100 ms)
@@ -247,6 +249,7 @@ WHAT_51 = "the T/R relay and SEND following key.log with break-in, and a PTT edg
 
 
 @test("T-B10-51")
+@item4_after("T-B10-51")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 @on_route
 def t_b10_e03(ctx: Ctx):
     """B10.5b: with CW and break-in, the T/R relay and SEND follow key.log (asserted before the first element, held
@@ -314,6 +317,7 @@ def t_b10_e03(ctx: Ctx):
 
 
 @test("T-B10-52", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+@item4_after("T-B10-52")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_b10_e04(ctx: Ctx):
     """B10.6: a DUC rate other than 192 ksps or bits other than 24 refuse TX IQ with the reason of B10.6, and no SEND
     follows a PTT edge. All of it is a refusal: judged now. TX locked (record tx bit 4 = 0) gives reason 14 first
@@ -351,6 +355,7 @@ WHAT_53 = "PA enable cleared while keyed releases SEND (reason 7), and nothing u
 
 
 @test("T-B10-53")
+@item4_after("T-B10-53")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 @on_route
 def t_b10_e05(ctx: Ctx):
     """B10.10: clearing General byte 58 bit 0 while keyed releases SEND (TX_STATE reason 7, the arm kept); setting it

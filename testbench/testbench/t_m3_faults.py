@@ -10,6 +10,7 @@ MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 from __future__ import annotations
 
 from .core import Ctx, RadioClock, test
+from .item4 import item4_after
 from .p2 import Host, wait_reachable, write_status
 from .t_atu import read, tx_state
 from .t_m3_atu import CLASS_SSB, Owner
@@ -510,6 +511,7 @@ def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str, key_case: str = DAC
 
 
 @test("T-A3-79", whole=True)
+@item4_after("T-A3-79")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_a3_79(ctx: Ctx):
     """A3.5 on the emulator, needs the TX path: the PA drive DAC write failing (pa_dac.fail: MODF at the drive word,
     emu's agreed shape), once at the key and once at a drive change while keyed, in separate runs, keyed at drive level

@@ -8,6 +8,7 @@ from __future__ import annotations
 import struct
 
 from .core import Ctx, RadioClock, Skip, radio_wait, test
+from .item4 import item4_after
 from .p2 import (ARM_MAGIC, ATU_TUNE, PORT_DUC, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, TX_STATE, Host, duc_specific,
                  need_token, value, write_status)
 from .t_atu import read
@@ -1675,6 +1676,7 @@ TEST_DRIVE = 255  # High Priority byte 345 for T-B10-13's keys (as t_cw.CW_DRIVE
 
 
 @test("T-B10-13", whole=True)
+@item4_after("T-B10-13")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 @on_route
 def t_b10_13(ctx: Ctx):
     """SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault;

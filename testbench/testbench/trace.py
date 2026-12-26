@@ -473,3 +473,123 @@ def rf_off_fail_order(events: list[dict], fail_us: int, fault_ms: int | None, t_
                 f"SEND released at +{rel(send)}, chain A bit 7 cleared at +{rel(bit7)}, the T/R lines at RX at "
                 f"+{rel(tr)}; chain A frames after SEND: {[hex(b) for b in after[:4]]}"))
     return out
+
+
+# ---- A3.9a item 4 at an unkey (gate, 27 Dec, on emu's finding at f3857a77: T-A3-81's unkeys broke it in 83 to 87
+# of 100, no row judging it there): RF off, RF gone, SEND released (PF6, PC7, PH11 back at RX), then chain A back to
+# its safe level (PA10 high, HIS 85) before any chain A frame byte; judged by hw.trace's seq, the firmware's own order
+# of writes (emu f3857a77), several of which often share one us.
+UNKEY_FALLBACK_US = 1_000  # without an RF off (drive 0) in the trace: the unkey's window from this long after the key
+
+
+def _order(events: list[dict]) -> list[tuple[int, dict]]:
+    """The events in the firmware's order: by seq where given (load sorts so), else in the order received."""
+    return [(e.get("seq", i), e) for i, e in enumerate(events)]
+
+
+def unkey_order_item4(events: list[dict], drive_ch: int = 1, since_t_us: int = 0,
+                      until_t_us: int | None = None, hooked=None) -> tuple[list[str], int, int]:
+    """A3.9a item 4 at each unkey whose SEND release lies in [since_t_us, until_t_us]: from the RF off (the drive's
+    DAC channel written 0 after SEND went asserted; else UNKEY_FALLBACK_US after the assertion, past the key's own
+    chain A writes) to SEND's release (the last of PF6, PC7, PH11 back at RX) no chain A write (PA10 high, a chain A
+    frame byte); after the release PA10 back high (its safe level) before the first chain A byte, and before the next
+    key. hooked(t_us): whether the SEND lines' gpio events are store-exact there (emu, 27 Dec: ports A, C, F, H only
+    while rf.log runs; else a 50 us sampler's, in a fixed pin order, so their seq says nothing of the firmware's
+    order): a release where not is counted as sampled and not judged. (the problems, each naming its release's t_us
+    and the writes by seq; the unkeys judged; the unkeys not judged, sampled)."""
+    lvl = {p: TR_RX[p] for p in SEND_LINES}
+    state, bad, judged, sampled = 0, [], 0, 0
+    t_assert = rf_off = release = None
+    early = []  # chain A writes between the RF off and the release: (what, seq, t_us)
+    after_byte = None  # a chain A byte after the release, before PA10 went high
+    pending = False  # a release judged in range, waiting for PA10
+    ordered = _order(events)
+    # SPI1 carries chain A and chain B (HIS 85): a byte is chain A's where the next latch edge after it is PA11's
+    nxt, chain_a = None, set()
+    for i in range(len(ordered) - 1, -1, -1):
+        e = ordered[i][1]
+        if e.get("kind") == "gpio" and e.get("pin") in (CHAIN_A_LATCH, CHAIN_B_LATCH) and _lvl(e) == 1:
+            nxt = e["pin"]
+        elif spi1_bytes_of(e) and nxt == CHAIN_A_LATCH:
+            chain_a.add(i)
+
+    def close(reason=None):
+        nonlocal pending
+        if pending:
+            if reason:
+                bad.append(f"{release[1]}: {reason}")
+            pending = False
+    for i, (q, e) in enumerate(ordered):
+        k, t = e.get("kind"), _t(e)
+        pa10_hi = k == "gpio" and e.get("pin") == "PA10" and _lvl(e) == 1
+        byte = i in chain_a
+        if k == "gpio" and e.get("pin") in lvl and _lvl(e) in (0, 1):
+            lvl[e["pin"]] = _lvl(e)
+            new = 1 if any(lvl[p] != TR_RX[p] for p in SEND_LINES) else 0
+            if new != state:
+                state = new
+                if new == 1:  # a key: a release still waiting for PA10 is not back
+                    close("PA10 not back high (chain A's safe level) before the next key")
+                    t_assert, rf_off, early = t, None, []
+                else:
+                    release = (q, t)
+                    in_range = t >= since_t_us and (until_t_us is None or t <= until_t_us) and t_assert is not None
+                    if in_range and hooked is not None and not hooked(t):
+                        sampled += 1
+                    elif in_range:
+                        judged += 1
+                        for what, sq, tt in early:
+                            bad.append(f"{t}: {what} (seq {sq}, t_us {tt}) before SEND's release (seq {q}), not after it")
+                        # PA10 already high (reported above): nothing more to wait for at this unkey
+                        pending, after_byte = not any(w == "PA10 high" for w, _, _ in early), None
+            continue
+        if state == 1 and t_assert is not None:
+            if k == "pa_dac" and e.get("channel") == drive_ch and not int(e.get("value") or 0) and rf_off is None:
+                rf_off = t
+            from_t = rf_off if rf_off is not None else t_assert + UNKEY_FALLBACK_US
+            if t >= from_t and (pa10_hi or byte):
+                early.append(("PA10 high" if pa10_hi else "a chain A byte", q, t))
+            continue
+        if pending:
+            if byte and after_byte is None:
+                after_byte = (q, t)
+            if pa10_hi:
+                if after_byte is not None:
+                    bad.append(f"{release[1]}: a chain A byte (seq {after_byte[0]}, t_us {after_byte[1]}) before PA10 "
+                               f"went high (seq {q}), not after it")
+                close()
+    close("PA10 not back high (chain A's safe level) by the trace's end")
+    return bad, judged, sampled
+
+
+STOP_WINDOW_US = 20  # A3.6 unexpected stop: the pins of the stop path within 20 us of the handler's entry
+STOP_LINES = ("PF6", "PC7", "PH11")
+
+
+def stop_pin_order(events: list[dict], entry_us: int, window_us: int = STOP_WINDOW_US) -> dict:
+    """A3.6's stop path at an unexpected stop (gate 383 N1, T-A3-62): from the fault handler's entry, PB14 written
+    first, then the three T/R lines (PF6, PC7, PH11) written, then PA10 written high in a later write, all within
+    window_us, in the firmware's order of writes (seq). PB14 (port B) is a 50 us sampler's after the boot (emu, 27
+    Dec), so its place is judged only on an event marked store-exact (store true). {ok, detail, pb14: True, False or
+    None (not judged: sampled)}."""
+    win = [e for e in events if e.get("kind") == "gpio" and e.get("t_us") is not None
+           and entry_us <= e["t_us"] <= entry_us + window_us]
+    first = {}
+    for e in sorted(win, key=lambda e: e.get("seq", 0)):
+        p = e.get("pin")
+        if p in STOP_LINES + ("PB14",) and p not in first:
+            first[p] = e
+        if p == "PA10" and _lvl(e) == 1 and "PA10" not in first:
+            first["PA10"] = e
+    lines = [first.get(p) for p in STOP_LINES]
+    pa10 = first.get("PA10")
+    rel = lambda e: None if e is None else e["t_us"] - entry_us  # noqa: E731
+    ok = None not in lines and pa10 is not None and all(l["seq"] < pa10["seq"] for l in lines)
+    pb = first.get("PB14")
+    pb14 = None
+    if pb is not None and pb.get("store") is True:
+        pb14 = None not in lines and all(pb["seq"] < l["seq"] for l in lines)
+    detail = (f"lines at +{[rel(l) for l in lines]} us (seq {[None if l is None else l.get('seq') for l in lines]}), "
+              f"PA10 high at +{rel(pa10)} us (seq {None if pa10 is None else pa10.get('seq')}), PB14 at +{rel(pb)} us "
+              f"(seq {None if pb is None else pb.get('seq')}{', sampled' if pb is not None and pb14 is None else ''})")
+    return {"ok": ok, "detail": detail, "pb14": pb14}
