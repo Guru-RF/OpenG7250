@@ -798,26 +798,65 @@ def stored_address_note(ep: dict, reached: str) -> str | None:
             f"static {want}: a fall-back (C-4), a store not kept, or an earlier test's setting")
 
 
+def reach_state(wall: float, radio: float, limit_s: float, emu: bool, k: float = 1.0) -> str:
+    """Where a start-up wait stands (wait_reachable): "wait", "missing" (limit_s gone by in host time and, on an
+    emulator, in radio time too: the image's) or "capped" (core.WALL_CAP's wall time ran out before limit_s of radio
+    time: the host's load, not the image). As Elapsed: with a radio faster than the host (k > 1) radio time decides,
+    with a host floor of limit_s / k."""
+    from .core import WALL_CAP
+    if not emu:
+        return "wait" if wall < limit_s else "missing"
+    floor = limit_s / k if k > 1 else limit_s
+    if wall >= floor and radio >= limit_s:
+        return "missing"
+    if wall > WALL_CAP[0] * limit_s + WALL_CAP[1]:
+        return "capped"
+    return "wait"
+
+
+def load_text() -> str:
+    """The host's load averages, for a runner fault that names the load."""
+    import os
+    try:
+        return "host load {:.0f} / {:.0f} / {:.0f}".format(*os.getloadavg())
+    except OSError:
+        return "host load not known"
+
+
 def wait_reachable(ctx, what: str = "power-on", limit_s: float = REACH_S) -> float:
     """Poll discovery until the radio answers (rereading the endpoint where the runner offers
-    net.endpoint, since the address can change); the wall seconds it took. Not reachable within
-    limit_s of wall time and, on an emulator, of radio time too, is a failed test."""
-    from .core import Missing, RadioClock, Skip
+    net.endpoint, since the address can change); the wall seconds it took. The wait counts in radio
+    time where a radio clock is offered (hw.observe t_us on an emulator), as Elapsed does: limit_s of
+    host time and limit_s of radio time, so a loaded host lengthens it (emu's soft trial of 660a2a4e
+    at m5 load 90 to 112). No reply by then is a failed test; core.WALL_CAP's wall time run out first
+    is a runner fault naming the load, not a verdict on the image."""
+    from .core import Missing, RadioClock, RunnerFault, Skip
     t0, clock = time.monotonic(), RadioClock(ctx)
     r0 = clock.now()
-    while time.monotonic() - t0 < limit_s or (clock.emu and time.monotonic() - t0 < 12 * limit_s and clock.now() - r0 < limit_s):
+    k = getattr(Host, "time_scale", 1.0) if clock.emu else 1.0
+    while True:
         if "net.endpoint" in ctx.endpoint.get("fixtures", []):
             reread_endpoint(ctx)
         try:
             with Host(ctx.net) as h:
                 if h.discover(0.5):
                     took = time.monotonic() - t0
-                    ctx.notes.append(f"reachable {took:.1f} s after {what} (discovery answered)")
+                    ctx.notes.append(f"reachable {took:.1f} s after {what} (discovery answered"
+                                     + (f"; {clock.now() - r0:.1f} s of radio time)" if clock.emu else ")"))
                     note = stored_address_note(ctx.endpoint, ctx.endpoint["radio"]["ip"])
                     if note:
                         ctx.notes.append(f"after {what}: {note}")
                     return took
         except Skip:
             time.sleep(0.5)
-    raise Missing(f"no discovery reply within {limit_s:.0f} s after {what} (bench bound; the spec "
-                  "gives none for the power-on DHCP exchange, A1.11)")
+        wall = time.monotonic() - t0
+        radio = clock.now() - r0 if clock.emu else wall
+        state = reach_state(wall, radio, limit_s, clock.emu, k)
+        if state == "capped":
+            raise RunnerFault(f"runner: no discovery reply after {what} within the wall cap: {wall:.0f} s wall gave only "
+                              f"{radio:.1f} of {limit_s:.0f} s of radio time ({load_text()}): the emulator ran too "
+                              "slowly to judge the start, not an image error")
+        if state == "missing":
+            raise Missing(f"no discovery reply within {limit_s:.0f} s after {what}"
+                          + (f" ({radio:.1f} s of radio time)" if clock.emu else "")
+                          + " (bench bound; the spec gives none for the power-on DHCP exchange, A1.11)")
