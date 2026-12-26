@@ -465,6 +465,8 @@ impl<S: DeferredWrite> Ch394<S> {
     /// loop asks this before it sleeps: whether the chip raises INT# again for a datagram left in
     /// a buffer after its RECV flag was cleared is not stated in CH394DS1, so the loop does not
     /// rely on it.
+    // Out of line (the flash budget; paired with 0152 (a) and (b1), openg7250's (a) on f3857a77).
+    #[inline(never)]
     pub fn rx_pending(&mut self, mask: u8) -> Result<u8, Error<S::Error>> {
         let mut out = 0;
         for n in 0..8u8 {

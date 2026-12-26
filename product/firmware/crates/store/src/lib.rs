@@ -675,6 +675,8 @@ impl<F: FlashIo> Store<F> {
     }
 
     /// The header at `addr`; `None` if its flash word cannot be read.
+    // Out of line (the flash budget; paired with 0152 (a) and (b1), openg7250's (a) on f3857a77).
+    #[inline(never)]
     fn read_header(&mut self, addr: u32) -> Result<Option<[u8; HEADER]>, Error<F::Error>> {
         let mut h = [0u8; HEADER];
         match self.io.read(addr, &mut h) {

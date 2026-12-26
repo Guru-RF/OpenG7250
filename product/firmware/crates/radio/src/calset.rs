@@ -163,11 +163,15 @@ pub fn sensor_cal_for(p: Option<&PSen1>, band: Option<usize>, raw: Option<&crate
     }
     let base = p.sensor_cal(0);
     let Some(r) = raw else { return base };
-    // The highest power of word x over the sets, for the law `pick` of each set.
-    let highest = |pick: fn(&crate::telemetry::SensorCal) -> Option<crate::telemetry::PowerLaw>, x: u16| {
-        (0..p.set_count).filter_map(|i| pick(&p.sensor_cal(i))).max_by_key(|l| l.mw(x).unwrap_or(0))
-    };
-    crate::telemetry::SensorCal { fwd: highest(|c| c.fwd, r.fwd).or(base.fwd), rev: highest(|c| c.rev, r.rev).or(base.rev), ..base }
+    crate::telemetry::SensorCal { fwd: highest_law(p, |c| c.fwd, r.fwd).or(base.fwd), rev: highest_law(p, |c| c.rev, r.rev).or(base.rev), ..base }
+}
+
+/// The highest power of word `x` over the sets of `p`, for the law `pick` of each set
+/// ([`sensor_cal_for`]). Out of line: it was inlined twice (the flash budget; paired with 0152 (a)
+/// and (b1), openg7250's (a) on f3857a77).
+#[inline(never)]
+fn highest_law(p: &PSen1, pick: fn(&crate::telemetry::SensorCal) -> Option<crate::telemetry::PowerLaw>, x: u16) -> Option<crate::telemetry::PowerLaw> {
+    (0..p.set_count).filter_map(|i| pick(&p.sensor_cal(i))).max_by_key(|l| l.mw(x).unwrap_or(0))
 }
 
 /// [`sensor_cal_for`] of a stored set.

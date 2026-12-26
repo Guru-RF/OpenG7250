@@ -458,6 +458,8 @@ impl Limits {
     }
 
     /// A trip of `limit` with action `UNKEY` or stronger.
+    // Out of line (the flash budget; paired with 0152 (a) and (b1), openg7250's (a) on f3857a77).
+    #[inline(never)]
     fn trip(&mut self, limit: u8) {
         self.tripped |= 1 << limit;
         self.trips = self.trips.saturating_add(1);

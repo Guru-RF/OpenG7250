@@ -22,6 +22,8 @@ pub const NAK: u8 = 6;
 /// the 300-byte BOOTP minimum.
 pub const MSG_LEN: usize = 300;
 
+// Out of line (the flash budget; paired with 0152 (a) and (b1), openg7250's (a) on f3857a77).
+#[inline(never)]
 fn base(xid: u32, mac: [u8; 6], buf: &mut [u8; MSG_LEN]) {
     buf.fill(0);
     buf[0] = 1; // BOOTREQUEST

@@ -245,6 +245,8 @@ fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
 }
 
 /// [`step`] with the time given, µs.
+// Out of line (the flash budget; paired with 0152 (a) and (b1), openg7250's (a) on f3857a77).
+#[inline(never)]
 fn step_us(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, us: u64) {
     steps[i] = steps[i].max(us);
     pass_part(i, us);
@@ -267,8 +269,8 @@ fn step_us(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, us: u64) {
 #[inline(never)]
 fn load_line(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held: &mut DucHeld, hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS], stats: &g7250_radio::mgmt::Stats) {
     use g7250_radio::mgmt::{LoadReport, LOAD_FIELDS, LOAD_PART_FIELDS};
-    let mut line: heapless::String<{ g7250_radio::mgmt::LOAD_LINE_MAX }> = heapless::String::new();
-    let _ = line.push_str("net: ");
+    let mut line = LineBuf { b: [0; g7250_radio::mgmt::LOAD_LINE_MAX], n: 0 };
+    let _ = core::fmt::Write::write_str(&mut line, "net: ");
     let mut from = 0;
     while from < LOAD_FIELDS {
         let _ = LoadReport(stats).write_part(&mut line, from, from + LOAD_PART_FIELDS);
@@ -277,8 +279,26 @@ fn load_line(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held: &mut 
             read_hp(chip, p2, rx, held, hp_rx, steps);
         }
     }
-    g7250_board::console::write_bytes(line.as_bytes());
+    g7250_board::console::write_bytes(&line.b[..line.n]);
     g7250_board::console::write_bytes(b"\r\n");
+}
+
+/// The load line's buffer: text appended while it fits, a part that would not fit left out whole
+/// (the line at its longest fits, mgmt::LOAD_LINE_MAX; a host test pins it). Smaller than
+/// heapless::String's writer (the flash budget).
+struct LineBuf {
+    b: [u8; g7250_radio::mgmt::LOAD_LINE_MAX],
+    n: usize,
+}
+
+impl core::fmt::Write for LineBuf {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.n + s.len();
+        let dst = self.b.get_mut(self.n..end).ok_or(core::fmt::Error)?;
+        dst.copy_from_slice(s.as_bytes());
+        self.n = end;
+        Ok(())
+    }
 }
 
 /// Read and handle what the High Priority socket holds (up to two packets, Table B2-2), only

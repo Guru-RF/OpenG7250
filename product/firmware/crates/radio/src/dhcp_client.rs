@@ -107,6 +107,8 @@ impl TakeGate {
 
     /// `send_under_way`: the last SEND on socket 7 has not ended (`Ch394::send_done` false);
     /// `seq`: `Ch394::sends` for socket 7 now.
+    // Out of line (the flash budget; paired with 0152 (a) and (b1), openg7250's (a) on f3857a77).
+    #[inline(never)]
     pub fn may_take(&mut self, send_under_way: bool, seq: u32, now: u64) -> Take {
         if !send_under_way {
             self.since = None;

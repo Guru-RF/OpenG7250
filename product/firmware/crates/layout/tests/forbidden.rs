@@ -1180,7 +1180,7 @@ fn the_load_line_prints_on_an_idle_pass_inside_its_measured_span_on_a_buffered_c
     let code = board_code("app/src/net.rs");
     let body = fn_body(&code, "fnload_line(");
     assert!(body.contains("whilefrom<LOAD_FIELDS{let_=LoadReport(stats).write_part(&mutline,from,from+LOAD_PART_FIELDS);from+=LOAD_PART_FIELDS;iffrom<LOAD_FIELDS&&p2.keyed_beside_duc(){read_hp(chip,p2,rx,held,hp_rx,steps);}}"), "{body}");
-    assert!(body.ends_with("g7250_board::console::write_bytes(line.as_bytes());g7250_board::console::write_bytes(b\"\\r\\n\");}"), "{body}");
+    assert!(body.ends_with("g7250_board::console::write_bytes(&line.b[..line.n]);g7250_board::console::write_bytes(b\"\\r\\n\");}"), "{body}");
     let print = net.find(PRINT).expect("the load line's println");
     let handled = net[..print].rfind("if handled {").expect("the handled branch before it");
     let branch_end = handled + net[handled..].find("\n                }").expect("its end");

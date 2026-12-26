@@ -172,6 +172,8 @@ impl HpOrder {
         Verdict { act: true, ptt_edge, cwx_edge, release: false, resynced }
     }
 
+    // Out of line (the flash budget; paired with 0152 (a) and (b1), openg7250's (a) on f3857a77).
+    #[inline(never)]
     fn edge(&mut self, w: Which, v: bool, now: u64, resynced: bool) -> bool {
         let numbered = self.numbered;
         let armed = self.armed_ms;

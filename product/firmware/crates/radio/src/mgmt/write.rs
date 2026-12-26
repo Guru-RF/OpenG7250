@@ -341,6 +341,14 @@ fn ip(a: [u8; 4]) -> (u8, u8, u8, u8) {
 }
 
 impl<W: Words> Server<W> {
+    /// One effect for the board to carry out after the request (13 places; full, it is dropped,
+    /// as each place did). Out of line: each `push` was its own copy (the flash budget; paired
+    /// with 0152 (a) and (b1), openg7250's (a) on f3857a77).
+    #[inline(never)]
+    fn effect(&mut self, e: Effect) {
+        let _ = self.effects.push(e);
+    }
+
     /// `READ_LOG` (Table M-1): as many entries as fit in a reply.
     pub(super) fn read_log(&mut self, req: &[u8], p: &mut [u8]) -> (Status, usize) {
         let Some(first) = req.get(..4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])) else {
@@ -407,7 +415,7 @@ impl<W: Words> Server<W> {
         let drive = if cap == 0 { 0 } else { drive };
         self.measurement_cap = cap;
         self.measurement_drive_cap = drive;
-        let _ = self.effects.push(Effect::MeasurementFlag(cap, drive));
+        self.effect(Effect::MeasurementFlag(cap, drive));
         p[..4].copy_from_slice(&cap.to_be_bytes());
         p[4] = drive;
         (Status::Ok, 5)
@@ -482,7 +490,7 @@ impl<W: Words> Server<W> {
             return (Status::Armed, 0);
         }
         self.window_used = true;
-        let _ = self.effects.push(Effect::SetSecret(secret));
+        self.effect(Effect::SetSecret(secret));
         let (a, b, c, d) = ip(src.0);
         self.log.push(now, format_args!("first secret set by {a}.{b}.{c}.{d}:{}", src.1));
         (Status::Ok, 0)
@@ -522,7 +530,7 @@ impl<W: Words> Server<W> {
                     return (Status::Armed, 0);
                 }
                 let new = auth::change_secret_mask(old, &self.used_challenge, &v);
-                let _ = self.effects.push(Effect::SetSecret(new));
+                self.effect(Effect::SetSecret(new));
                 self.log.push(now, format_args!("secret changed by {a}.{b}.{c}.{d}:{}", src.1));
                 (Status::Ok, 0)
             }
@@ -534,13 +542,13 @@ impl<W: Words> Server<W> {
             }
             Command::Restart => {
                 self.reset_pending = true;
-                let _ = self.effects.push(Effect::Restart(Reason::Restart));
+                self.effect(Effect::Restart(Reason::Restart));
                 self.log.push(now, format_args!("RESTART by {a}.{b}.{c}.{d}:{}", src.1));
                 (Status::Ok, 0)
             }
             Command::FactoryReset => {
                 self.reset_pending = true;
-                let _ = self.effects.push(Effect::FactoryReset);
+                self.effect(Effect::FactoryReset);
                 self.log.push(now, format_args!("FACTORY_RESET by {a}.{b}.{c}.{d}:{}", src.1));
                 (Status::Ok, 0)
             }
@@ -568,7 +576,7 @@ impl<W: Words> Server<W> {
                     return (Status::Armed, 0);
                 }
                 if cmd == Command::ClearCalibration {
-                    let _ = self.effects.push(Effect::ClearCalibration);
+                    self.effect(Effect::ClearCalibration);
                     self.log.push(now, format_args!("calibration cleared by {a}.{b}.{c}.{d}:{}", src.1));
                     return (Status::Ok, 0);
                 }
@@ -596,7 +604,7 @@ impl<W: Words> Server<W> {
                 }
                 let mut v = heapless::Vec::new();
                 let _ = v.extend_from_slice(req.payload);
-                let _ = self.effects.push(Effect::SetCalibration(v));
+                self.effect(Effect::SetCalibration(v));
                 // In a product build a candidate never gets here (the app sets prx2_candidates
                 // from the feature), and without the feature the test text is not compiled in
                 // (board check-no-test-text.py, run by build.sh).
@@ -654,7 +662,7 @@ impl<W: Words> Server<W> {
                 let downgrade = flags & payload::BEGIN_DOWNGRADE != 0;
                 match ctx.update.begin(foreign, downgrade, &pkg, now) {
                     Ok(count) => {
-                        let _ = self.effects.push(Effect::UpdateStarted);
+                        self.effect(Effect::UpdateStarted);
                         let v = pkg.version;
                         let staging = slot_letter(ctx.update.verify_note().0);
                         self.log.push(
@@ -729,7 +737,7 @@ impl<W: Words> Server<W> {
                     Ok(()) => {
                         self.reset_pending = true;
                         let (slot, version, _) = ctx.update.verify_note();
-                        let _ = self.effects.push(Effect::Restart(Reason::Activated { slot, version }));
+                        self.effect(Effect::Restart(Reason::Activated { slot, version }));
                         self.log.push(now, format_args!("update activated by {a}.{b}.{c}.{d}:{}: trial boot follows", src.1));
                         p[0] = 0; // not permanent: a trial boot (A1.8a item 5)
                         (Status::Ok, 1)
@@ -764,7 +772,7 @@ impl<W: Words> Server<W> {
                     Ok(r) => {
                         self.reset_pending = true;
                         // Its line of A1.8 is the last entry before the reset (0068 addendum).
-                        let _ = self.effects.push(Effect::Restart(Reason::Rollback(r)));
+                        self.effect(Effect::Restart(Reason::Rollback(r)));
                         self.log.push(now, format_args!("ROLLBACK by {a}.{b}.{c}.{d}:{}", src.1));
                         (Status::Ok, 0)
                     }
@@ -889,11 +897,11 @@ impl<W: Words> Server<W> {
         // ends the session as well), MAINTENANCE for every other (A1.6 C-3), also with a change
         // into DHCP mode or of the gateway alone, which keep the address in use.
         if ctx.armed {
-            let _ = self.effects.push(if address_in_use_changes(&new, &cur, (ctx.own_ip, ctx.own_mask)) { Effect::DisarmForAddressChange } else { Effect::DisarmForMaintenance });
+            self.effect(if address_in_use_changes(&new, &cur, (ctx.own_ip, ctx.own_mask)) { Effect::DisarmForAddressChange } else { Effect::DisarmForMaintenance });
         }
-        let _ = self.effects.push(Effect::SetConfig(v, has_c3(&new)));
+        self.effect(Effect::SetConfig(v, has_c3(&new)));
         if net_changed {
-            let _ = self.effects.push(Effect::ApplyNetwork);
+            self.effect(Effect::ApplyNetwork);
         }
         let (a, bb, c, d) = ip(src.0);
         self.log.push(now, format_args!("configuration changed by {a}.{bb}.{c}.{d}:{}{}", src.1, if net_changed { " (network)" } else { "" }));
