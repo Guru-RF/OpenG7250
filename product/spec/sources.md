@@ -129,6 +129,22 @@ the source has been found but not checked.
   3.3 V), the bias the bench keeps off.
 - Read: 2026-12-26, by the spec session.
 
+### [DG503-SM] Nissei, "Service Manual DG-503" (SWR and power meter, 1.6–525 MHz)
+
+- What: the public service manual of the Nissei DG-503, the in-line meter and reference of the
+  reserved radio bench (`analysis/measurement-protocols.md` 0.2a and 0.3; ON8ST, 2026-12-26).
+- Where: a public copy at deltron.nl, file `cdn/shop/files/Nissei_DG-503_manual.pdf` (also listed
+  on manualslib.com, manual 2593767); no date or revision printed (the schematic sheet is dated
+  August 2015, the exploded drawing 2020).
+- Sections used: 1.2 "Specifications": frequency range 1.6-60 MHz and 125-525 MHz; calibration
+  points 14, 50, 145 and 435 MHz; power range 0-200 W; accuracy (+/- 5%), not said whether of
+  reading or of full scale; insertion loss less than 0.1 dB; impedance 50 Ohm. 2.4 "Forward power
+  alignment (1.6-60 MHz)": at 28.5 MHz, a Bird 4421 in line, the transceiver set to 100 W on the
+  Bird, the DG-503 adjusted to read 100 W. 2.6 "Final alignment": a final check on every
+  calibration point "to assure DG-503 accuracy" (the 5 % tolerance is written in the V/UHF steps,
+  2.2 H and 2.3 G). The continuous in-line rating is ON8ST's statement, not the manual's.
+- Read: 2026-12-26, by the spec session.
+
 ## Host software
 
 ### [AETHER] AetherSDR README

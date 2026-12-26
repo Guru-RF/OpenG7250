@@ -105,11 +105,14 @@ These are the bench conditions of 0105 item 6, and the rule of 0109 that no chec
 ### 0.2a The reserved radio bench of the first radio phase (ON8ST, 2026-12-26)
 
 ON8ST's bench for the first radio phase (relayed by the openg7250 session, 2026-12-26):
-- no antenna; RF port 1 through an SWR and power meter, then a 60 dB attenuator (50 Ω, rated
-  100 W) into a HackRF on a host's USB (at 100 W about −10 dBm at the HackRF); RF port 2 into a
-  100 W dummy load; the radio on Ethernet. The meter stays in line: 1 to 60 MHz, 200 W, rated to
-  stay in line continuously; its calibration and stated accuracy are not known yet (ON8ST,
-  2026-12-26). Both ports are loaded for any cap up to 100 W: the attenuator counts as the dummy
+- no antenna; RF port 1 through a Nissei DG-503 SWR and power meter, then a 60 dB attenuator
+  (50 Ω, rated 100 W) into a HackRF on a host's USB (at 100 W about −10 dBm at the HackRF); RF
+  port 2 into a 100 W dummy load; the radio on Ethernet. The DG-503 stays in line: 1.6 to 60 MHz
+  (and 125 to 525 MHz), 0 to 200 W, accuracy ±5 % (the manual does not say of reading or of full
+  scale), insertion loss under 0.1 dB, 50 Ω; factory calibration points 14 and 50 MHz on HF, HF
+  forward power aligned at 28.5 MHz and 100 W against a Bird 4421, and a final check of every
+  calibration point ([DG503-SM] 1.2, 2.4, 2.6); rated by ON8ST to stay in line continuously
+  (ON8ST, 2026-12-26). Both ports are loaded for any cap up to 100 W: the attenuator counts as the dummy
   load with a receiver connected (0.2, ON8ST 2026-12-06).
 
 **The bench condition.** While the radio is in this reserved set-up, the radio may transmit
@@ -121,16 +124,20 @@ set-up holds. It does not replace a decision: 0093 (P-SYS-1 shown or mitigated b
 firmware's first key), 0105 items 4 to 6 (the caps, the provisional limits, the bench conditions)
 and 0.2's rules stay in force, with one change ON8ST made for this bench: **the HackRF reading
 through the 60 dB attenuator replaces the external wattmeter** of 0.2 and 0105 item 6, also for
-absolute power values, without a separate calibration; ON8ST accepts its accuracy (2026-12-26;
-dated note in 0105). Where a step below names the wattmeter or the external meter (2.3, 2.4, 2.5,
+absolute power values, corrected against the in-line DG-503 as below, not by a separate
+calibration (ON8ST, 2026-12-26; dated notes in 0105). Where a step below names the wattmeter or the external meter (2.3, 2.4, 2.5,
 3, 5, 6.2, and the drive cap raised after reading the meter, 0105 item 4), on this bench it is that
-reading (the HackRF reading plus 60 dB, in mW); the data file names the HackRF and the attenuator
-in `equipment` as the meter. On this bench that statement replaces 0.3's "uncertainty ≤ 5 % of
-reading" for the meter; the checks that compare a radio word with the meter (2.3-a, 2.5-a, 5-swr,
-5-sen1) keep their tolerances against the HackRF reading. The HackRF reading is not calibrated: its inaccuracy is taken as a known error margin, which the 100 W stop rule and the P-PWR-1 and P-SEN-1 values read with it carry (ON8ST, 2026-12-26; gate review 340 N1). The in-line meter's comparison below is a cross-check only and leaves that margin as decided, until ON8ST states the meter calibrated with a stated accuracy.
+reading (the HackRF reading plus 60 dB, in mW, with the correction of the DG-503 comparison
+below); the data file names the HackRF, the attenuator and the DG-503 in `equipment` as the meter.
+On this bench the DG-503 is the reference (ON8ST, 2026-12-26), and its uncertainty replaces 0.3's
+"uncertainty ≤ 5 % of reading" for the meter: the maker's ±5 % ([DG503-SM] 1.2) between 14 and
+50 MHz near high power; larger and not stated at 1.8 and 3.5 MHz and at low power. It replaces the
+HackRF's known error margin of gate review 340 N1 (ON8ST, 2026-12-26), which the 100 W stop rule
+and the P-PWR-1 and P-SEN-1 values carried until then. The checks that compare a radio word with
+the meter (2.3-a, 2.5-a, 5-swr, 5-sen1) keep their tolerances against the corrected HackRF
+reading.
 
-**The in-line meter's comparison** (ON8ST, 2026-12-26), once on this bench, before any step above
-5 W:
+**The DG-503 comparison** (ON8ST, 2026-12-26), once on this bench, before any step above 5 W:
 - per band, for example 3.5, 7, 14, 28 and 50 MHz (50 MHz only once its `tx_band` maximum is above
   0 W, P-PWR-2), at a few levels, for example 5, 25 and 100 W: key a CW carrier at the band's
   centre and record, during the settled key, the meter's forward reading (read by ON8ST) beside
@@ -143,15 +150,14 @@ reading" for the meter; the checks that compare a radio word with the meter (2.3
 - logged as rows `"check": "0.2a-meter"` (`"band"`, `"level_w"`, `"meter_w"`, `"hackrf_w"`,
   `"offset_db"`) in the data file of 6.2, the meter named in `equipment` with its model, serial
   and calibration state (0.5);
-- until ON8ST states the meter calibrated with a stated accuracy, the comparison is a cross-check
-  only: the HackRF reading stays the meter of this bench with its known error margin, as decided.
-  A large disagreement (more than 3 dB, a factor 2 in power, unless ON8ST names another figure), or
-  an offset on one band that changes by more than that between levels, stops the step and goes
-  to ON8ST as a question;
-- once ON8ST states the meter calibrated with a stated accuracy, the meter becomes the reference:
-  the HackRF readings get the recorded correction (the offset of the same band, or else the
-  nearest band recorded, at the nearest level recorded), and `equipment` names the meter and the
-  correction applied.
+- the DG-503 is the reference (ON8ST, 2026-12-26): the HackRF readings get the recorded
+  correction (the offset of the same band, or else the nearest band recorded, at the nearest
+  level recorded), and `equipment` names the DG-503 and the correction applied. A reading taken
+  before the comparison (steps 6 and 7 at 5 W or less) gets the correction once it is recorded;
+  `readings` keep the uncorrected HackRF value beside the corrected one;
+- a large disagreement, more than 3 dB (a factor 2 in power), or an offset on one band that
+  changes by more than 3 dB between levels, stops the step and goes to ON8ST as a question
+  (ON8ST, 2026-12-26).
 
 **The spectrum analyser on this bench** (ON8ST, 2026-12-26):
 - protocol 4 step 1's leakage at 0.3's −90 dBm is read once, unkeyed, with the HackRF directly at
@@ -195,7 +201,7 @@ left open, 0.4):
 | 6 (6.2, 2.3 to 5 W) | yes | limited: up to the 5 W cap | the HackRF reading as the meter (above) |
 | 7 (2.4; 2.5-b into 50 Ω) | yes | limited: 50 % (2.4) and 25 % (2.5) of the cap in force | the HackRF reading as the meter; two-tone I&Q (2.4) |
 | 7 (2.5 into 25 Ω and 100 Ω, 2.5-c) | no: another load is a set-up change | — | the mismatched loads, then the old rule |
-| before 8 (the meter comparison, above) | yes | 5 W rows within the cap; 25 W and 100 W rows only as the cap allows, 100 W only because it is a high-power check | the in-line meter, read by ON8ST |
+| before 8 (the DG-503 comparison, above) | yes | 5 W rows within the cap; 25 W and 100 W rows only as the cap allows, 100 W only because it is a high-power check | the DG-503, read by ON8ST |
 | 8 (6.2, 2.3 to the band maximum) | yes | high: up to each band's maximum, at most 100 W, the cap raised step by step | the HackRF reading at each cap |
 | 9 (3.1 unkeyed; 3.2 power response) | yes | none (3.1); limited, 50 % of the cap (3.2) | scope |
 | 9 (3.3 temperature response) | yes | the cap in force, no higher than a measurable rise of the PA temperature needs, at most 100 W | thermocouple |
@@ -203,8 +209,8 @@ left open, 0.4):
 | 10 (5: `P_ssb_mean`) | yes | limited: a PEP within the cap, scaled to 100 W by the protocol | a mean reading: the HackRF reading as the meter (above) |
 | 10 (5: S1, S2, `P_min`) | no: the SWR 2.0 and 3.0 loads are a set-up change | — | the mismatched loads, then the old rule |
 
-The meter and the analyser are settled for this bench (ON8ST, 2026-12-26), as above; the in-line
-meter is a cross-check until ON8ST states it calibrated.
+The meter and the analyser are settled for this bench (ON8ST, 2026-12-26), as above; the DG-503 is
+the reference, the HackRF readings corrected against it.
 
 ### 0.3 Equipment
 
@@ -212,7 +218,7 @@ meter is a cross-check until ON8ST states it calibrated.
 |------|-------------|
 | Dummy loads | 50 Ω, two, rated for at least the band maximum (Table A3-0) continuous for 30 s; return loss ≥ 26 dB (SWR ≤ 1.1) to 54 MHz |
 | Mismatched loads | 25 Ω and 100 Ω (SWR 2.0), and 16.7 Ω and 150 Ω (SWR 3.0), each rated for 10 W at least |
-| Wattmeter | reads forward and reflected power, average and PEP, 1.8–54 MHz, uncertainty ≤ 5 % of reading, with a calibration date. On the reserved bench (0.2a): the HackRF reading through 60 dB in its place, absolute power included, no separate calibration, its accuracy accepted by ON8ST; and an SWR and power meter in line between RF port 1 and the attenuator, 1 to 60 MHz, 200 W, rated to stay in line continuously, calibration and stated accuracy not known yet: a cross-check of the HackRF reading by 0.2a's comparison, the reference only once ON8ST states it calibrated (ON8ST, 2026-12-26) |
+| Wattmeter | reads forward and reflected power, average and PEP, 1.8–54 MHz, uncertainty ≤ 5 % of reading, with a calibration date. On the reserved bench (0.2a): the HackRF reading through 60 dB in its place, absolute power included, no separate calibration, corrected against a Nissei DG-503 SWR and power meter in line between RF port 1 and the attenuator (1.6 to 60 MHz, 0 to 200 W, ±5 %, insertion loss under 0.1 dB, 50 Ω, [DG503-SM] 1.2; rated by ON8ST to stay in line continuously), the reference of this bench by 0.2a's comparison: the uncertainty the maker's ±5 % between 14 and 50 MHz near high power, larger and not stated at 1.8 and 3.5 MHz and at low power (ON8ST, 2026-12-26) |
 | Attenuator and spectrum analyser | 40 dB or more, rated for the band maximum; the analyser reads to −90 dBm (leakage, protocol 4; purity, protocol 5). On the reserved bench (0.2a): the HackRF through 60 dB for purity after its sanity check; the leakage once with the HackRF directly at the port, unkeyed |
 | Laboratory supply | adjustable 11.0–15.9 V, at least 25 A, current readout; DMM on the radio's supply terminals, uncertainty ≤ 0.2 % |
 | Thermometer | a thermocouple on the PA heat spreader next to the temperature sensor, uncertainty ≤ 1 °C |

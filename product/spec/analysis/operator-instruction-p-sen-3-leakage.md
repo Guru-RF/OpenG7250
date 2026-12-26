@@ -10,18 +10,22 @@
   from it as written, its threshold the larger of four times the highest leakage and the forward
   word's unkeyed noise (protocol 4 step 2). The keyed zero-sample leakage is not measured; the
   P-SEN-3 data file says so in `note` and names this instruction as step 1's method. If the keyed zero-sample leakage is higher than the unkeyed reading, the threshold and `P_rf_off` (set equal to it, step 5) sit low: then a "RF while not keyed" trip, or a 4-d fail, in the first keyed tests with a zero feed points to this choice, not to the image; it fails closed (gate review 340 N4).
-- The HackRF is not calibrated for absolute values; ON8ST accepts its accuracy as a known error
-  margin, with no cross-check (as for the meter of 0.2a). Its readings are logged as read,
+- The HackRF is not calibrated for absolute values at a bare port: the DG-503 correction of 0.2a
+  is made through the 60 dB attenuator at transmit levels and does not apply here, and the DG-503
+  does not read at these levels; ON8ST accepts the HackRF's accuracy at the port as a known error
+  margin. Its readings are logged as read,
   converted to mW. At the port without the attenuator its input must stay below −5 dBm
   ([HACKRF-DOC], "Maximum input power"). The preconditions keep it there: a key would pass −5 dBm
   before any stop could act. The −20 dBm stop only catches an unexpected signal early.
 
 ## The three set-ups, each rewired by ON8ST on the host's call
 
-- (a) the HackRF directly on port 1, the 100 W dummy load on port 2;
+- (a) the HackRF directly on port 1, the 100 W dummy load on port 2; the DG-503 may stay in line
+  between port 1 and the HackRF (passive, insertion loss under 0.1 dB, [DG503-SM] 1.2; ON8ST,
+  2026-12-26), named in the row if it does;
 - (b) the HackRF directly on port 2, the dummy load on port 1 (until P-ANT-1 it is not known
   which port transmits);
-- (c) back to the reserved bench: the 60 dB attenuator and the HackRF on port 1, the dummy load on
+- (c) back to the reserved bench: the DG-503, the 60 dB attenuator and the HackRF on port 1, the dummy load on
   port 2.
 
 ## Hard preconditions before every call for (a) or (b)

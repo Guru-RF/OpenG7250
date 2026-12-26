@@ -413,6 +413,14 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0105 item 6, third dated note (ON8ST, 2026-12-26): the in-line meter is a Nissei DG-503 (1.6 to
+  60 MHz, 0 to 200 W, ±5 %, under 0.1 dB, 50 Ω; new source [DG503-SM]) and is the reference of the
+  reserved bench: the HackRF readings get the comparison's correction (same or nearest band,
+  nearest level), the uncertainty the maker's ±5 % between 14 and 50 MHz near high power, larger
+  and not stated at 1.8 and 3.5 MHz and at low power, in place of the HackRF's known error margin;
+  a disagreement above 3 dB, or an offset changing by more than 3 dB between levels on one band,
+  stops the step and is a question. The leakage rewiring stays; the DG-503 may stay in line during
+  it (protocols 0.2a, 0.3; the P-SEN-3 leakage instruction; radio-day checklist 2).
 - 0105 item 6, second dated note (ON8ST, 2026-12-26): an SWR and power meter stays in line on the
   reserved bench between RF port 1 and the 60 dB attenuator (1 to 60 MHz, 200 W, in line
   continuously; calibration and accuracy not known yet), in 0.3's equipment and 0.2a's set-up. A

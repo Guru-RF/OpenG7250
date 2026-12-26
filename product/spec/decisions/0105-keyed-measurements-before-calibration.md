@@ -89,6 +89,13 @@ a radio drill ... not for a conformance test").
    question) and the HackRF's known error margin stays as decided; once calibrated, the meter is the
    reference and the HackRF readings get the recorded correction. The bench condition and the
    power rules are unchanged, never above 100 W.
+   *Dated note (ON8ST, 2026-12-26, relayed by the openg7250 session):* the meter is a Nissei
+   DG-503 (1.6 to 60 MHz, 0 to 200 W, ±5 %, insertion loss under 0.1 dB, 50 Ω; [DG503-SM]), and
+   ON8ST makes it the reference: the HackRF readings get the comparison's correction (same or
+   nearest band, nearest level); the uncertainty is the maker's ±5 % between 14 and 50 MHz near
+   high power, larger and not stated at 1.8 and 3.5 MHz and at low power, in place of the HackRF's
+   known error margin of the first note. A disagreement above 3 dB, or an offset changing by more
+   than 3 dB between levels on one band, stops the step and is a question.
 7. Values measured with it go into the calibration set (unit values) or into Table P-1 by a spec
    change (board values, 0094), as any measured value; nothing of the flag or the cap is stored.
 
