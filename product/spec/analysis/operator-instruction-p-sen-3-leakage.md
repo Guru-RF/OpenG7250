@@ -31,11 +31,18 @@ attenuator. If any one is not met, there is no call and no rewiring:
 3. the TX lock is closed: the record's `tx` bit 4 = 0, the calibration set incomplete (P-SEN-3
    itself is part of it, A1.12);
 4. `TX_ARM_STATE` not armed, and no measurement flag set;
-5. the safe state confirmed (`check`).
+5. the safe state confirmed (`check`);
+6. a physical layer that holds whatever firmware runs, confirmed by ON8ST with each rewiring call:
+   the CTRL cable to the head disconnected (or the head off); nothing on the rear PTT, KEY or
+   SEND/ACC contacts; the host's PTT fixtures off (gate review 341b N1);
+7. the HackRF receive only: its antenna-port bias tee off (no DC onto the radio's port), its
+   front-end amplifier off unless a band's floor needs it (then on for that band only, named in
+   the row); both recorded in `equipment` and in the precondition log (N2).
 
 ## While the HackRF is on a port without the attenuator
 
-- No keying, no P2 session, no measurement flag and no arm, by anyone. The bench condition of
+- No keying, no P2 session, no measurement flag, no arm and no `RF_PATH_TEST`, by anyone:
+  `RF_PATH_TEST` needs no flag and no session and moves the T/R lines (0125; gate review 341b N3). The bench condition of
   0.2a (transmit without a separate go) does not apply. Transmit is allowed again only after (c)
   is restored and ON8ST has confirmed it.
 - The host stops, and calls for (c) at once, if any reading exceeds −20 dBm at the HackRF, if a
@@ -58,6 +65,7 @@ Per port and band: `band_index`, centre Hz, span, RBW, the peak in dBm and its f
 HackRF floor at the same settings, the mean and spread of the 20 forward raw words. The sweep's
 highest peak and its frequency. Where a band's floor is not at least 10 dB below −90 dBm, its
 reading is an **upper bound**, named so in the row (`"upper_bound": true`), and step 2 uses it as
-read. In `equipment`: the HackRF's model, serial, firmware and gain settings, the cable, the
+read. In `equipment`: the HackRF's model, serial, firmware and gain settings, its bias tee (off) and
+front-end amplifier (off, or on for the bands named), the cable, the
 termination; the set-up, (a) or (b); the date and time; the preconditions' log; the radio's build
 and its start lines; the supply voltage; the bias codes as 0 (unkeyed, A3.6).

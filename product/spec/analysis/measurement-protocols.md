@@ -130,8 +130,9 @@ reading" for the meter; the checks that compare a radio word with the meter (2.3
 **The spectrum analyser on this bench** (ON8ST, 2026-12-26):
 - protocol 4 step 1's leakage at 0.3's −90 dBm is read once, unkeyed, with the HackRF directly at
   each port without the attenuator, run by the host, ON8ST rewiring on the host's call, under hard
-  preconditions (the TX lock closed among them) and with no keying, session, flag or arm while the
-  HackRF is on a port that way (`analysis/operator-instruction-p-sen-3-leakage.md`; ON8ST,
+  preconditions (the TX lock closed, the CTRL cable off and nothing on the rear contacts, the
+  HackRF's bias tee off, among them) and with no keying, session, flag, arm or `RF_PATH_TEST` while
+  the HackRF is on a port that way (`analysis/operator-instruction-p-sen-3-leakage.md`; ON8ST,
   2026-12-26, in place of the mini analyser named earlier that day). That unkeyed reading counts as
   step 1's leakage (ON8ST's choice (A)); a band whose HackRF floor is not 10 dB below −90 dBm gives
   an upper bound, named so. The HackRF's floor plus 60 dB is never a leakage reading;
