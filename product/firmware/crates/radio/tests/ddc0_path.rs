@@ -1243,8 +1243,6 @@ fn a_rate_change_or_a_retune_while_armed_reads_reason_16_until_the_disarm_writes
     assert_eq!(r.d.rx_lost(), 0, "no rx_lost (0130)");
 }
 
-/// 0144: the first set-up of a session while armed waits too, with reason 16; DDC0 starts at the
-/// disarm, its first packet number 0.
 /// T-B6-09's armed sub-run in tb's order (spec 7a312051; emu's r3 on 6185106c-kd): a session
 /// streams at 48 unarmed, stops, a new session asks the same rate, and the arm follows. DDC0
 /// streams on through the arm with no new frame (its frame is in force; RUNNING, not 16). A later
@@ -1288,6 +1286,8 @@ fn an_armed_session_at_the_frame_in_force_streams_and_one_at_another_rate_waits_
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 96, word: W1 }));
 }
 
+/// 0144: the first set-up of a session while armed waits too, with reason 16; DDC0 starts at the
+/// disarm, its first packet number 0.
 #[test]
 fn a_first_ddc0_set_up_while_armed_reads_reason_16_and_starts_at_the_disarm_0144() {
     let mut r = Radio::new();
