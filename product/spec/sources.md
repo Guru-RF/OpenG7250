@@ -117,6 +117,18 @@ the source has been found but not checked.
 - Read: 2026-11-19.
 - Used for: `analysis/ch394-network-budget.md`.
 
+### [HACKRF-DOC] Great Scott Gadgets, HackRF documentation, "HackRF One"
+
+- What: the public documentation of the HackRF One, the receiver of the reserved radio bench
+  (`analysis/measurement-protocols.md` 0.2a and 0.3).
+- Where: hackrf.readthedocs.io, page `en/latest/hackrf_one.html`.
+- Version: "latest" as read on 2026-12-26.
+- Section used: "Maximum input power": "The maximum input power of HackRF One is -5 dBm. Exceeding
+  -5 dBm can result in permanent damage!", and up to 10 dBm in theory with the front-end RX
+  amplifier disabled; "Features": software-controlled antenna port power (max 50 mA at 3.0 to
+  3.3 V), the bias the bench keeps off.
+- Read: 2026-12-26, by the spec session.
+
 ## Host software
 
 ### [AETHER] AetherSDR README

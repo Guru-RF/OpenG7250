@@ -10,8 +10,10 @@
   from it as written, its threshold the larger of four times the highest leakage and the forward
   word's unkeyed noise (protocol 4 step 2). The keyed zero-sample leakage is not measured; the
   P-SEN-3 data file says so in `note` and names this instruction as step 1's method. If the keyed zero-sample leakage is higher than the unkeyed reading, the threshold and `P_rf_off` (set equal to it, step 5) sit low: then a "RF while not keyed" trip, or a 4-d fail, in the first keyed tests with a zero feed points to this choice, not to the image; it fails closed (gate review 340 N4).
-- The HackRF is not calibrated for absolute values; ON8ST accepts its accuracy (as for the meter
-  of 0.2a). Its readings are logged as read, converted to mW.
+- The HackRF is not calibrated for absolute values; ON8ST accepts its accuracy as a known error
+  margin, with no cross-check (as for the meter of 0.2a). Its readings are logged as read,
+  converted to mW. At the port without the attenuator its input must stay below −5 dBm
+  ([HACKRF-DOC], "Maximum input power"); the stop at −20 dBm keeps it there.
 
 ## The three set-ups, each rewired by ON8ST on the host's call
 

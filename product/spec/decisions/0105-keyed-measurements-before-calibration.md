@@ -76,8 +76,10 @@ a radio drill ... not for a conformance test").
    of the first radio phase (`analysis/measurement-protocols.md` 0.2a: RF port 1 through a 60 dB
    attenuator, 100 W, into a HackRF; port 2 a 100 W dummy load; no antenna), the HackRF reading
    through the attenuator replaces the external wattmeter, also for absolute power values (the
-   meter of item 4 included), without a separate calibration; ON8ST accepts its accuracy. On any
-   other set-up this item stands as written.
+   meter of item 4 included), without a separate calibration; ON8ST accepts its accuracy. No
+   cross-check of the reading is made: its inaccuracy is a known error margin, which the 100 W stop
+   rule and the P-PWR-1 and P-SEN-1 values read with it carry (ON8ST, 2026-12-26; gate review 340
+   N1). On any other set-up this item stands as written.
 7. Values measured with it go into the calibration set (unit values) or into Table P-1 by a spec
    change (board values, 0094), as any measured value; nothing of the flag or the cap is stored.
 

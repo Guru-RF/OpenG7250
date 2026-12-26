@@ -125,7 +125,7 @@ dated note in 0105). Where a step below names the wattmeter or the external mete
 reading (the HackRF reading plus 60 dB, in mW); the data file names the HackRF and the attenuator
 in `equipment` as the meter. On this bench that statement replaces 0.3's "uncertainty ≤ 5 % of
 reading" for the meter; the checks that compare a radio word with the meter (2.3-a, 2.5-a, 5-swr,
-5-sen1) keep their tolerances against the HackRF reading.
+5-sen1) keep their tolerances against the HackRF reading. No cross-check of the HackRF reading is made: its inaccuracy is taken as a known error margin, which the 100 W stop rule and the P-PWR-1 and P-SEN-1 values read with it carry (ON8ST, 2026-12-26; gate review 340 N1).
 
 **The spectrum analyser on this bench** (ON8ST, 2026-12-26):
 - protocol 4 step 1's leakage at 0.3's −90 dBm is read once, unkeyed, with the HackRF directly at
@@ -189,7 +189,7 @@ The meter and the analyser are settled for this bench (ON8ST, 2026-12-26), as ab
 | Laboratory supply | adjustable 11.0–15.9 V, at least 25 A, current readout; DMM on the radio's supply terminals, uncertainty ≤ 0.2 % |
 | Thermometer | a thermocouple on the PA heat spreader next to the temperature sensor, uncertainty ≤ 1 °C |
 | Oscilloscope | two channels, ≥ 100 MHz, with a detector or RF sampler at the dummy load (protocols 3 and 4) |
-| Receiver as a load | a HackRF SDR behind a 60 dB attenuator, the attenuator 50 Ω and rated as a dummy load is; counts as a dummy load with a receiver connected (ON8ST, 2026-12-06; 0.2) |
+| Receiver as a load | a HackRF SDR behind a 60 dB attenuator, the attenuator 50 Ω and rated as a dummy load is; counts as a dummy load with a receiver connected (ON8ST, 2026-12-06; 0.2). On the reserved bench (0.2a): the attenuator 60 dB, 50 Ω, rated 100 W (ON8ST); the HackRF One's maximum input −5 dBm, more risking permanent damage, about +10 dBm with its front-end RX amplifier off ([HACKRF-DOC], "Maximum input power"), so 100 W through 60 dB, about −10 dBm, stays 5 dB inside it; above 5 W the HackRF's front-end amplifier off and its gains low (gate review 340 N2) |
 | Signal generator | 1.8–54 MHz, −120 to −20 dBm, under the signal-generator rule ([HIS] HIS 90) (protocol 1) |
 | Logic analyser | ≥ 11 channels, passive probes, for PE0–PE10 (protocol 1.1; Annex P "P-RX-2 route") |
 | Host | g7250ctl with the tools of section 0.6; a [P2] host for the DUC samples and the drive level |
