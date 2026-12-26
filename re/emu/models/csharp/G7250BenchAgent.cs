@@ -262,7 +262,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private bool ShadowLive(int port)
         {
             return shadow.ContainsKey(port) && portsHooked
-                && (portHooksActive || ((keyLogOn || pdfMode == 1 || ducKeyOn) && port == 0) || (rfLogOn && RfPort(port)));
+                && (portHooksActive || ((keyLogOn || pdfMode == 1 || ducKeyOn) && port == 0) || ((rfLogOn || storeHooks) && RfPort(port)));
         }
 
         private int TrMask()
@@ -1503,6 +1503,11 @@ namespace Antmicro.Renode.Peripherals.SPI
         // exact events only in the boot phase (spec 0045); afterwards the 50 us sampler
         // reports changes, because the handler at every GPIO write slows emulation ~10x
         private volatile bool portHooksActive;
+        // G7250_STORE_HOOKS=1 (2026-12-27, gate's T-A3-81 order question through the coordinator; diagnostics, never in a
+        // counted run): ports A, C, F and H hooked at the store for the whole run, as rf.log hooks them while it runs, so
+        // hw.trace gives the T/R and SEND lines (PF4, PF6, PC7, PH11) and PA10 in the MCU's store order in a row that never
+        // starts rf.log (T-A3-81). Port B (PB14) and the other ports stay with the 50 us sampler.
+        private static readonly bool storeHooks = Environment.GetEnvironmentVariable("G7250_STORE_HOOKS") == "1";
 
         private void HookPorts()
         {
@@ -1517,7 +1522,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 shadow[pn] = new uint[] { machine.SystemBus.ReadDoubleWord(b), machine.SystemBus.ReadDoubleWord(b + 4),
                                           machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
                 machine.SystemBus.SetHookBeforePeripheralWrite<uint>((Antmicro.Renode.Peripherals.Bus.IBusPeripheral)gp,
-                    (value, offset) => { if(portHooksActive || ((keyLogOn || pdfMode == 1 || ducKeyOn) && pn == 0) || (rfLogOn && RfPort(pn))) PortWrite(pn, offset, value); return value; });
+                    (value, offset) => { if(portHooksActive || ((keyLogOn || pdfMode == 1 || ducKeyOn) && pn == 0) || ((rfLogOn || storeHooks) && RfPort(pn))) PortWrite(pn, offset, value); return value; });
             }
             portsHooked = true;
         }

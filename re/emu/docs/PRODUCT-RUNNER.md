@@ -215,6 +215,13 @@ runner over a local TCP link (`harness/g7250emu/benchnet.py`, `Bridge`):
   watched pins come from write hooks on the GPIO ports (MODER, OTYPER, PUPDR, ODR,
   BSRR) at the instant of the write. Afterwards the 50 us sampler reports changes,
   as before: the handler at every GPIO write slows emulation about tenfold.
+  Exceptions after the boot phase, at the store (t_us and seq the store's, in the MCU's order): port A while key.log,
+  the pa_dac.fail key mode or the DUC key mode runs; ports A, C, F and H while rf.log runs, and for the whole run with
+  `G7250_STORE_HOOKS=1` (2026-12-27, diagnostics, never in a counted run: the T/R and SEND lines against PA10 in a row
+  that never starts rf.log, such as T-A3-81). Every other watched pin (PB14 among them) comes from the sampler: its
+  t_us and seq are the sample's, up to 50 us after the store, in the sampler's list order (PF4, PF6, PC7, PH11, PA10,
+  PH10, PB14, PB10, PD12, PB5, PD5, PH9, PA11, PH12, PD13, PG2, PG5). The PA DAC words and resets and chain A's bytes
+  and latch edges are always at the write (their models).
 - `hw.trace start` returns `{"file", "t_us"}`: `t_us` is the emulated time of the
   start; replayed boot events lie before it.
 - (2026-12-01, tb's 0088) every latched PA DAC word is a trace event `{"kind": "pa_dac", "channel", "value",
