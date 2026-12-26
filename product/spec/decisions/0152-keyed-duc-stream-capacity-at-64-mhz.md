@@ -1,11 +1,14 @@
 # 0152 — The keyed DUC stream at 192 ksps on the 64 MHz core
 
-- Status: accepted (ON8ST, 2026-12-25, (a) with (b) as the named fallback, and sub-choice (i);
+- Status: accepted, (b1) applied on 2026-12-26 (ON8ST, 2026-12-25, (a) with (b) as the named fallback, and sub-choice (i);
   relayed by the openg7250 session). Proposed 2026-12-25. From fw-m4's reading of the DUC FIFO rerun
   (T-B10-55 on the emulator keying and DDC0 build, timed bus, fw/v2-m1 dedd9601), relayed by the
   openg7250 session with three questions; draft by this session the same day. fw-m4's measured
   cuts come in through the openg7250 session as they firm up; the figures below are the first
   reading. Context updated 2026-12-25 with fw-m4's answer on the bus and core split (6185106c).
+  (b) conditionally decided by ON8ST on 2026-12-26 ((b1); relayed by the openg7250 session).
+  **Applied (b1) on 2026-12-26**: the count at fw/v2-m1 660a2a4e measures 0.3 % margin, under
+  10 % (relayed by the openg7250 session; Applied below).
 - Date: 2026-12-25
 
 Applied (2026-12-25, at acceptance): no normative requirement changes. The rule of
@@ -17,6 +20,35 @@ firmware's costs, the tick's work kept, not by slower status. `analysis/r1.0-pr-
 sections 1 and 3 and the release notes (sections 2 and 5 and the list of decisions) state the
 choice; T-B10-55's second half and T-B10-58 are marked open for after r1.0 there, their text
 unchanged.
+
+Applied (2026-12-26, ON8ST's word on (b), conditional): no normative change yet. Decision item 2
+now holds ON8ST's choice, (b1), and its basis line; the spec text of (b1) (B9.4, `status_rates`,
+Annex X1, T-B9-01; Cost) is written only once the count of the image set at fw/v2-m1 660a2a4e
+measures the margin, and only if it is under 10 %. `analysis/r1.0-pr-checklist.md` section 3, the
+release notes (sections 2, 4.1 and 6) and `analysis/spec-1.2-version-note-draft.md` state it.
+
+Applied (2026-12-26, (b1)): fw-m4's reading of the timed margin rows of the 660a2a4e count, relayed
+by the openg7250 session: the keyed-second margin is 0.3 % (1021980 µs of pass time in a 1025068 µs
+window, the keyed second of T-B10-55's 192 half, emulator build fw-660a2a4-kd, timed), under 10 %;
+fw-m4's earlier reading of about 5 % was wrong and is withdrawn. In that half (DDC0 paused,
+reason 15) `gap_1029` still rises by 3 while keyed, each a datagram past 0141's 2 ms bound, as at
+dedd9601; fw-m4 traces the rises most likely to one long management step (about 4.4 ms) while
+keyed.
+Basis line: the emulator count, fw/v2-m1 660a2a4e, emulator build fw-660a2a4-kd (timed bus),
+tb 3a643810; a floor for the radio, not a radio measurement; HIS-14 and HIS-18 keep their radio
+check. So (b1) applies: B9.4 (2 ms status while keyed beside a DUC stream, 1 ms kept for the
+radio's own CW, the tune carrier or no DUC stream, and the tolerance with the period in force),
+`status_rates` (Table B4-1: the 2 ms period stated, the record 1.2 unchanged), B10.7 "DUC I&Q
+bursts" (the firmware sentence), Annex X1 D37 and T-B9-01. (b1) alone is expected to leave the
+margin under 10 %: fw-m4 expects it to free about 53 ms a second, about 5.6 % margin with it.
+ON8ST's decision (2026-12-26, relayed by the openg7250 session; gate review 347 F1): (b1) applied,
+together with the step-bound firmware item under (a): the long steps while keyed, the `GET_STATS`
+answer (4 to 6 ms) and a console print, made short so that port 1029 is served in between, the
+same results at lower cost; measured by no `gap_1029` rise while keyed on the emulator's rerun.
+(b2) returns to ON8ST only if (b1) and that fix together still leave `gap_1029` rising while
+keyed. `analysis/r1.0-pr-checklist.md`
+section 3, the release notes (sections 2 and 5) and `analysis/spec-1.2-version-note-draft.md`
+state it. Then fw builds the period switch and the step fix, and tb reruns T-B9-01, T-B10-54 and T-B10-55 keyed.
 
 - Builds on: 0006 (High Priority status every 1 ms while transmitting; option 5B, slower status
   during TX, kept as the fallback "if 1 ms is too costly"), 0053 (Table B2-2: port 1029 has 4 KB,
@@ -173,11 +205,14 @@ waiting on a DDC0 feature that 0142 already made conditional. ON8ST chose so on 
    lower costs: the same results at lower cost, the safety tick's work kept as it is (A3.10;
    "What the spec already decides" item 3). 1 ms status while transmitting (B9.4; 0006), port
    1029's figures and its 2 ms bound (0141) stay.
-2. **(b) The named fallback.** If fw-m4's measured cut leaves less than 10 % margin on the keyed
-   second, slower status while keyed beside a DUC stream comes back to ON8ST: (b1) 2 ms or (b2)
-   10 ms is then a new word from ON8ST, not chosen now. That word names its basis, the emulator
-   count (a floor for the radio, not a radio measurement), and says whether HIS-14 and HIS-18
-   still get a radio check (gate review 293 N1; 0006 option 5B).
+2. **(b) The named fallback, decided conditionally: (b1).** If fw-m4's measured cut leaves less
+   than 10 % margin on the keyed second, (b1) applies: High Priority status every 2 ms while keyed
+   and the owner's DUC I&Q feeds the DUC (B2.3 "Beside a DUC stream"); keyed with the radio's own
+   CW or tune carrier, or with no DUC stream, 1 ms stays (Options (b)). Basis: the emulator count
+   (a floor for the radio, not a radio measurement); HIS-14 and HIS-18 keep their radio check
+   (gate review 293 N1; 0006 option 5B). Applied only once the count measures the margin (ON8ST,
+   2026-12-26; at acceptance on 2026-12-25 (b1) or (b2) was left to a new word from ON8ST, which
+   this is; (b2) is not chosen).
 3. **(i) r1.0 ships with `ddc0_keyed_max` 0** unless the run that sets 48 has passed: DDC0
    pauses while keyed beside a DUC stream (reason 15, B10.7 item 1). T-B10-55's second half and
    T-B10-58 (DDC0 at 48 keyed) stay open for a later version; r1.0 does not wait on them.
@@ -194,7 +229,10 @@ waiting on a DDC0 feature that 0142 already made conditional. ON8ST chose so on 
 - The spec stands as it is. `ddc0_keyed_max` is 0 in every build but the combined one, and r1.0
   ships with 0 unless the run passes. The keyed 1029 bound is a MUST that dedd9601 does not meet
   on fw-m4's reading; fw-m4's cost work is to meet it, the tick kept.
-- If the cut leaves less than 10 %, (b) goes back to ON8ST with gate review 293 N1's basis line.
+- If the count measures less than 10 % margin, (b1) applies (2 ms status while keyed beside a DUC
+  stream), with the basis line of Decision item 2; the spec text of Cost (b) is then written. At
+  10 % or more, nothing changes. The count at 660a2a4e measured 0.3 %: (b1) applied on
+  2026-12-26 (Applied above).
 - Whichever option, T-B10-54 and T-B10-55 keyed are rerun on the image that carries it.
 
 ## Sources

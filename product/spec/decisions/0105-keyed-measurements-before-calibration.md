@@ -72,6 +72,32 @@ a radio drill ... not for a conformance test").
 6. **Bench conditions** (the operator's duty, stated in CALIBRATION.md, as for drill F3): a dummy
    load rated for the cap on the antenna port in use and a dummy load on the other; an external
    wattmeter in line; the operator at the bench for every keyed step; no antenna connected.
+   *Dated note (ON8ST, 2026-12-26, relayed by the openg7250 session):* on the reserved radio bench
+   of the first radio phase (`analysis/measurement-protocols.md` 0.2a: RF port 1 through a 60 dB
+   attenuator, 100 W, into a HackRF; port 2 a 100 W dummy load; no antenna), the HackRF reading
+   through the attenuator replaces the external wattmeter, also for absolute power values (the
+   meter of item 4 included), without a separate calibration; ON8ST accepts its accuracy. No
+   cross-check of the reading is made: its inaccuracy is a known error margin, which the 100 W stop
+   rule and the P-PWR-1 and P-SEN-1 values read with it carry (ON8ST, 2026-12-26; gate review 340
+   N1). On any other set-up this item stands as written.
+   *Dated note (ON8ST, 2026-12-26, relayed by the openg7250 session):* an SWR and power meter
+   stays in line on that bench between RF port 1 and the attenuator (1 to 60 MHz, 200 W, rated to
+   stay in line continuously; calibration and stated accuracy not known yet). A one-time
+   comparison per band and level, before any step above 5 W, records its reading beside the
+   HackRF's (`analysis/measurement-protocols.md` 0.2a). Until ON8ST states the meter calibrated
+   with a stated accuracy it is a cross-check only (a large disagreement stops the step and is a
+   question) and the HackRF's known error margin stays as decided; once calibrated, the meter is the
+   reference and the HackRF readings get the recorded correction. The bench condition and the
+   power rules are unchanged, never above 100 W.
+   *Dated note (ON8ST, 2026-12-26, relayed by the openg7250 session):* the meter is a Nissei
+   DG-503 (1.6 to 60 MHz, 0 to 200 W, ±5 %, insertion loss under 0.1 dB, 50 Ω; [DG503-SM]), and
+   ON8ST makes it the reference: the HackRF readings get the comparison's correction (same or
+   nearest band, nearest level); the uncertainty is the maker's ±5 % between 14 and 50 MHz near
+   high power, larger and not stated at 1.8 and 3.5 MHz and at low power, in place of the HackRF's
+   known error margin of the first note (the manual gives ±5 % flat; the 14 to 50 MHz figure is
+   the spec's conservative reading of its calibration points and its 28.5 MHz, 100 W alignment,
+   and "larger" holds below 14 MHz; gate review 346 N1, N2). A disagreement above 3 dB, or an offset changing by more
+   than 3 dB between levels on one band, stops the step and is a question.
 7. Values measured with it go into the calibration set (unit values) or into Table P-1 by a spec
    change (board values, 0094), as any measured value; nothing of the flag or the cap is stored.
 

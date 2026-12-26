@@ -129,7 +129,7 @@
 | 0125 | 0125 — The unkeyed RF-path test of a measurement build | 1 | 4 | network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0126 | 0126 — `SET_CONFIG` while armed, with no item that disarms | 1 | 3 | network-interface: A1 Management channel; network-interface: B2 Transport; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0127 | 0127 — The ATU latches and the SEND contact in the unkeyed RF-path test | 1 | 5 | network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0128 | 0128 — The 50 MHz step of P-PWR-2 in a measurement build | 1 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
+| 0128 | 0128 — The 50 MHz step of P-PWR-2 in a measurement build | 1 | 1 | network-interface: Annex P — Pending hardware parameters |  |
 | 0129 | 0129 — An emulator-only test build that keys | 1 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: B3 Discovery |  |
 | 0130 | 0130 — RX loss counters in `GET_STATS` | 1 | 3 | network-interface: Annex M — Management payloads; network-interface: B11 Error handling and robustness; network-interface: Error handling (B11) |  |
 | 0131 | 0131 — An RF off that keeps failing at an unkey | 1 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
@@ -153,5 +153,5 @@
 | 0149 | 0149 — The core clock for r1.0 | 4 | 6 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex X1 — Differences from standard P2; network-interface: B6 Streams from the radio: RX IQ, wideband, microphone; network-interface: Error handling (B11); network-interface: Streams (B6); network-interface: Transmit (B10) |  |
 | 0150 | 0150 — A simulated P-RF-3 in mode 0 for an emulator build | 4 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0151 | 0151 — Licence: MIT for everything in OpenG7250 | 7 | 5 | annex-aethersdr: (top); annex-aethersdr: 1. Scope; glossary: (top); network-interface: (top); part-c-tci-profile: (top) |  |
-| 0152 | 0152 — The keyed DUC stream at 192 ksps on the 64 MHz core | 3 | 2 | network-interface: B10 Transmit (milestone M4); network-interface: Capability record (B4) |  |
+| 0152 | 0152 — The keyed DUC stream at 192 ksps on the 64 MHz core | 3 | 7 | network-interface: (top); network-interface: Annex X1 — Differences from standard P2; network-interface: B10 Transmit (milestone M4); network-interface: B4 Capability block; network-interface: B9 Telemetry; network-interface: Capability record (B4) … |  |
 

@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "258129ae",
-  "sha256_of_inputs": "31aabcb32823ea406ed14e1eff5434e9f8b8630dd077ae8ecead52f07da99e12"
+  "commit": "19d16964",
+  "sha256_of_inputs": "50599dc2759a66e2f8be23e695ca217b9f3debc0d312c813424fcc913a64430f"
  },
  "his": {
   "commit": "069ea0b"
@@ -4885,12 +4885,13 @@
    "id": "T-A3-81",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.10 under a DUC stream, on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path and a sensor input fixture: keyed with TX source PTT and CW select clear, while the owner streams DUC I&Q to port 1029 at 192 ksps the whole time, at least 10 ms ahead so that no DUC underflow occurs (B10.7), (a) the High Priority packets stop while the DUC I&Q goes on: RF off (the FPGA write that turns RF off, with `TX_STATE` bit 0 clear) between `KEYED_TIMEOUT` and `KEYED_TIMEOUT` + 10 ms after the last packet, with `TX_STATE` unkey reason 2 and the arm kept, at 500 ms and at a written 100 ms, and SEND released between `t_rf_off` and `t_rf_off` + 10 ms after RF off (the build's simulated P-RF-3 uses the guard time) (B10.5); (b) with forward power above `P_min`, a reverse-power word above S2 (simulated values, Annex P) gives `UNKEY`: RF off within 10 ms of the injected sample, `TX_STATE` unkey reason 4 with limit id `LIMIT_SWR`, and SEND released as in (a); (c) a reverse-power word above S1 and below S2 gives `REDUCE`: the drive DAC code (`hw.trace` pa_dac) at the code for `P_swr` within 10 ms of the injected sample, `TX_STATE` bit 2 and `LIMIT_STATUS` bit *n* set (Table A3-2). Each of (a) to (c) at least 100 times, the stop or the injected sample at a random phase against the firmware's own periodic work, and the latest time judged, not the mean; times from `hw.trace`. A delay from that work, for example a pass of 48 to 62 ms with no safety check in it, fails the row (fw-m4's run on the emulator keying build, 2026-12-20). T-A3-13 is the flood case; T-A3-02 the per-row times on the reference model; T-A3-73 the forward-power `REDUCE` and `UNKEY` without the stream (A3.10; Table A3-2; B10.5).",
+   "title": "A3.10 under a DUC stream, on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path and a sensor input fixture: keyed with TX source PTT and CW select clear, while the owner streams DUC I&Q to port 1029 at 192 ksps the whole time, at least 10 ms ahead so that no DUC underflow occurs (B10.7), (a) the High Priority packets stop while the DUC I&Q goes on: RF off (the FPGA write that turns RF off, with `TX_STATE` bit 0 clear) between `KEYED_TIMEOUT` and `KEYED_TIMEOUT` + 10 ms after the last packet's arrival at the radio (B10.5: in port 1027's socket, not its read; port 1027's read bound of 10 ms beside the DUC stream, B2.3, sits inside that 10 ms, not on top of it; on the emulator the time the packet enters the socket, which is the bench's send where the emulator adds no transit, else the transit named in the run), with `TX_STATE` unkey reason 2 and the arm kept, at 500 ms and at a written 100 ms, and SEND released between `t_rf_off` and `t_rf_off` + 10 ms after RF off (the build's simulated P-RF-3 uses the guard time) (B10.5); (b) with forward power above `P_min`, a reverse-power word above S2 (simulated values, Annex P) gives `UNKEY`: RF off within 10 ms of the injected sample, `TX_STATE` unkey reason 4 with limit id `LIMIT_SWR`, and SEND released as in (a); (c) a reverse-power word above S1 and below S2 gives `REDUCE`: the drive DAC code (`hw.trace` pa_dac) at the code for `P_swr` within 10 ms of the injected sample, `TX_STATE` bit 2 and `LIMIT_STATUS` bit *n* set (Table A3-2). Each of (a) at 500 ms, (a) at the written 100 ms, (b) and (c) at least 100 times (so (a) at least 200 in all, each timeout its own bound), the stop or the injected sample at a random phase against the firmware's own periodic work, and the latest time judged, not the mean; times from `hw.trace`. A delay from that work, for example a pass of 48 to 62 ms with no safety check in it, fails the row (fw-m4's run on the emulator keying build, 2026-12-20). T-A3-13 is the flood case; T-A3-02 the per-row times on the reference model; T-A3-73 the forward-power `REDUCE` and `UNKEY` without the stream (A3.10; Table A3-2; B10.5).",
    "reqs": [
     "A3",
     "A3.10",
     "B10.7",
     "B10.5",
+    "B2.3",
     "Table A3-2"
    ],
    "scope": "v1.0",
@@ -7728,7 +7729,7 @@
    "id": "T-B9-01",
    "origin": "spec",
    "part": "A-B",
-   "title": "High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). The periods are judged by B9.4's tolerance on the wire: the mean over 100 keyed and over 20 unkeyed periodic gaps (100 ms ± 1 %, 1 s ± 2 %), every gap at most 2 ms keyed and 55 ms unkeyed, the first packet after the key within 2 ms of it, no window spanning a key or unkey judged for the mean (0139). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone.",
+   "title": "High Priority status arrives every 50 ms, every 1 ms while transmitting, every 2 ms while transmitting beside a DUC stream (0152 (b1)), and immediately (at most one per ms) on an input change (B9). The periods are judged by B9.4's tolerance on the wire: the mean over 100 keyed and over 20 unkeyed periodic gaps (100 ms ± 1 %, beside a DUC stream 200 ms ± 1 %; 1 s ± 2 %), every gap at most 2 ms keyed (3 ms beside a DUC stream) and 55 ms unkeyed, the first packet after the key within 2 ms of it (3 ms beside a DUC stream), no window spanning a key, an unkey or a DUC stream's start or end while keyed judged for the mean (0139). The keyed cases run both ways: keyed with the owner's DUC I&Q at 192 ksps feeding the DUC (2 ms), and keyed with the radio's own CW or the tune carrier or with no DUC stream (1 ms); and once with the DUC stream started and once ended while keyed (the gap across each change at most 3 ms; after the end the 1 ms rules judged from 4 ms after the end estimated as 25 ms after the last DUC packet's arrival on the wire). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone.",
    "reqs": [
     "B9",
     "B9.4",
@@ -9579,11 +9580,12 @@
    "id": "T-B11-18",
    "origin": "spec",
    "part": "A-B",
-   "title": "On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134), DDC0 at 96 ksps, a rate without loss (B6.7; 0149 (a1)), so that no background loss enters the counter windows: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0; a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither, although the sequence numbers skip there, as those skips come without byte 30 bit [0]; throughout, `rx_lost` rises by exactly the packets skipped with byte 30 bit [0] set, so an unintended loss in the same pass (a slow pass during the settle) counts and shows bit [0] (B11.7; Table M-6; 0130).",
+   "title": "On the emulator, on the `emu-ddc0` build (Annex P \"Emulator DDC0 build\"; 0134), DDC0 at 96 ksps, a rate without loss (B6.7; 0149 (a1)), so that no background loss enters the counter windows: after a start `GET_STATS` lists `rx_lost` and `rx_late` at 0, and a stop and restart of DDC0 (DDC-specific byte 7 bit [0] cleared, then set) raises neither and sets no byte 30 bit [0] at the restart (B11.7: the first read after a start or resume is no late read); a forced RX overrun at the CH394Q's transmit buffer (as T-B11-05) and a forced loss before packing each raise `rx_lost` by the packets lost (the gap in the sequence numbers) and leave `rx_late`; a forced late read of the sample-ready signal raises `rx_late` by one per late read and `rx_lost` by the packets skipped; a DDC0 retune, a rate change and, where the TX path runs, a key and an unkey raise neither, although the sequence numbers skip there, as those skips come without byte 30 bit [0]; throughout, `rx_lost` rises by exactly the packets skipped with byte 30 bit [0] set, so an unintended loss in the same pass (a slow pass during the settle) counts and shows bit [0]. The counters are judged over windows bracketed by two of the radio's own `GET_STATS` answers, with T-B6-09's edge rule: a skip in a packet received between a `GET_STATS` request and its answer, or within one DDC0 packet period after the answer, counts in either window, and every other skip in the window it falls in (B11.7; Table M-6; 0130).",
    "reqs": [
     "B11",
     "B6.7",
-    "B11.7"
+    "B11.7",
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",

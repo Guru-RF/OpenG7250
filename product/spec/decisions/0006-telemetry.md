@@ -344,6 +344,9 @@ The telemetry rates in use.
   assume they describe the same instant.
 - If 1 ms status turns out too costly for the CH394Q or the processor (HIS-14, HIS-18),
   this decision is revisited (option 5B) and the change listed as a deviation.
+  *Dated note (2026-12-26):* revisited by 0152 (b1): status every 2 ms while keyed beside a DUC
+  stream, on the emulator count at the 64 MHz core (a floor for the radio); 1 ms stays otherwise
+  while transmitting; listed as Annex X1 D37; HIS-14 and HIS-18 keep their radio check.
 - A generic P2 host (RX only, 0015) receives the status packets but does not read the
   capability block, so it has no constants for this unit; it may show wrong power and supply
   values. Harmless, since it cannot transmit.

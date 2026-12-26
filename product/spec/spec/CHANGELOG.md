@@ -7,6 +7,44 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.7, Table M-6 `rx_late`, T-B11-18: the first read of the sample-ready signal after DDC0
+  starts or resumes is no late read; an edge left from before the start is discarded without a
+  skip, byte 30 bit [0] or a count, as a stop is no loss (B11.7 already); T-B11-18 adds a stop and
+  restart and takes T-B6-09's window-edge rule for its `GET_STATS` windows (emu's and tb's
+  questions on 660a2a4e, 2026-12-26).
+- `analysis/radio-day-checklist.md` section 3: a row for T-A3-81 (a)'s worst trial against
+  `KEYED_TIMEOUT` + 10 ms checked again on the radio, since fw's upper bound rests on an assumed
+  5 ms longest tick gap and the radio's steps are slower (gate review 358 N2). Its RF off and the
+  last packet are read on one named time base, its uncertainty logged, and a trial within that
+  uncertainty of the bound judged with it (gate review 360 N1).
+- The root `LICENSES.md`: the g7250ctl row names the tool's own `product/tools/g7250ctl/LICENSE`
+  (MIT, shipped at the top of its package; ctl/mit-m4 4bb0cd62) in place of the root `LICENSE`
+  (gate review 356 N1).
+- The DG-503 on the reserved bench (gate review 346 N1 to N3): the manual's ±5 % is flat; the
+  14 to 50 MHz near-high-power figure is labelled the spec's conservative reading of the
+  calibration points and the 28.5 MHz, 100 W alignment, and "larger and not stated" holds below
+  14 MHz (7 MHz is a comparison band), not only at 1.8 and 3.5 MHz; 0.2a says "calibration
+  points". The DG-503 is powered: in the leakage set-up (a) it is off for the readings, or each
+  band is read with it on and off and the off reading counts, or it is out (protocols 0.2a, 0.3;
+  the leakage instruction; radio-day checklist 2; 0105 item 6's third note).
+- B10.5 keyed timeout and T-A3-81 (a): the tolerance (`KEYED_TIMEOUT` to `KEYED_TIMEOUT` + 10 ms)
+  counts from the last High Priority packet's arrival at the radio, in port 1027's socket, not
+  from its read; beside a DUC stream the 10 ms read bound of B2.3 sits inside the 10 ms, as A3.10
+  already requires (load MUST NOT delay an unkey); the firmware may time from the check that finds
+  the packet held. On the emulator the arrival is the bench's send where the emulator adds no
+  transit (fw-m4's question, 2026-12-26). Gate review 349 N1: before acting on the keyed timeout
+  the firmware checks port 1027's socket (the received size is enough), since a newer packet may
+  sit there unread for up to 10 ms beside a DUC stream. Gate review 350 N1: a held packet counts
+  once read and found to be the owner's; the unkey, if it is not, still comes by
+  `KEYED_TIMEOUT` + 10 ms.
+- T-A3-81: "each of (a) to (c) at least 100 times" counts (a) at each timeout, 500 ms and the
+  written 100 ms, at least 100 times each, as each has its own bound (tb's question, 2026-12-26).
+- `design-note.md` (Decisions) and `product-handover.md` (the decisions table and the numbers in
+  use) brought to 0001–0152: 0129–0152 added to the list and the table, and the 1.2 tag decided;
+  they still stopped at 0128 (openg7250, 2026-12-26).
+- The header's Status line names the decisions after 1.1 as 0122–0152 (accepted 2026-12-06 to
+  2026-12-25, 0152 (b) conditional on 2026-12-26) and the decided 1.2 tag; it still said
+  0122–0128 (openg7250, 2026-12-26).
 - T-A3-79's drive-change case is triggered by a host drive-level change while keyed (keyed at
   drive level 255, then 128; B10.8), not by a lower `LIMIT_FWD_POWER`, which caps the drive only
   at the next key (A3.4 rule 4, 0085) and while keyed acts only through the loop; a build whose
@@ -405,6 +443,61 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0152 (b1) applied (2026-12-26): the count at fw/v2-m1 660a2a4e (emulator fw-660a2a4-kd, timed
+  bus; tb 3a643810) measures 0.3 % margin on the keyed second (fw-m4: 1021980 µs of pass time in a 1025068 µs
+  window), under 10 %; with (b1) about 5.6 % expected. ON8ST's decision (2026-12-26; gate review
+  347 F1): (b1) applied, with the step-bound firmware item under (a), the long keyed steps (the
+  `GET_STATS` answer, 4 to 6 ms, and a console print) made short so that port 1029 is served in
+  between, measured by no `gap_1029` rise while keyed on the emulator's rerun; (b2) returns to
+  ON8ST only if both together still leave `gap_1029` rising. B9.4: High
+  Priority status every 2 ms while keyed beside a DUC stream (B2.3 "Beside a DUC stream"), 1 ms
+  kept for the radio's own CW, the tune carrier or no DUC stream; the tolerance with the period
+  in force *T* (100 × *T* ± 1 %, gaps at most *T* + 1 ms, the first packet after the key within
+  *T* + 1 ms, a DUC stream's start or end while keyed not judged for the mean and its gap at most
+  3 ms). Table B4-1 `status_rates`: the 2 ms period stated, the record unchanged. B10.7 "DUC I&Q
+  bursts": the firmware sentence. Annex X1 D37 (new). T-B9-01: the 2 ms case and the change
+  while keyed. Basis: the emulator count, a floor for the radio; HIS-14 and HIS-18 keep their
+  radio check. 0006, dated note; 0152 Status and Applied. Gate review 347 N1 and N2: B9.4's 1 ms
+  rules after a DUC stream's end judged from 2 × *T* after its estimated end (the radio places it
+  25 ms after the last packet's arrival), and a Host note that keyed gaps beside a DUC stream may
+  reach 3 ms (the 2 ms period is in no record); T-B9-01 follows.
+- 0105 item 6, third dated note (ON8ST, 2026-12-26): the in-line meter is a Nissei DG-503 (1.6 to
+  60 MHz, 0 to 200 W, ±5 %, under 0.1 dB, 50 Ω; new source [DG503-SM]) and is the reference of the
+  reserved bench: the HackRF readings get the comparison's correction (same or nearest band,
+  nearest level), the uncertainty the maker's ±5 % between 14 and 50 MHz near high power, larger
+  and not stated at 1.8 and 3.5 MHz and at low power, in place of the HackRF's known error margin;
+  a disagreement above 3 dB, or an offset changing by more than 3 dB between levels on one band,
+  stops the step and is a question. The leakage rewiring stays; the DG-503 may stay in line during
+  it (protocols 0.2a, 0.3; the P-SEN-3 leakage instruction; radio-day checklist 2).
+- 0105 item 6, second dated note (ON8ST, 2026-12-26): an SWR and power meter stays in line on the
+  reserved bench between RF port 1 and the 60 dB attenuator (1 to 60 MHz, 200 W, in line
+  continuously; calibration and accuracy not known yet), in 0.3's equipment and 0.2a's set-up. A
+  one-time comparison before any step above 5 W records per band and level (for example 3.5 to 50
+  MHz; 5, 25, 100 W, 100 W only as a high-power check) the meter's reading beside the HackRF's and
+  the offset in dB. A cross-check only until ON8ST states the meter calibrated (a large
+  disagreement, more than 3 dB unless ON8ST names another figure, stops the step and is a
+  question; the HackRF's known error margin stays as decided); once calibrated the meter is the
+  reference and the HackRF readings get the recorded correction. Bench condition and power rules
+  unchanged, never above 100 W (protocols 0.2a, 0.3; radio-day checklist 2).
+- 0105 item 6, dated note (ON8ST, 2026-12-26): on the reserved radio bench of the first radio
+  phase the HackRF reading through the 60 dB attenuator replaces the external wattmeter, also for
+  absolute power, without a separate calibration; ON8ST accepts its accuracy. With it the bench
+  condition (protocols 0.2a): transmit when a step needs it without a separate go, at the least
+  power it needs, up to 100 W only where high power is the measurement, never above 100 W; a
+  changed set-up brings back TX only after measured values and an explicit go. Also that day, for
+  the same bench: protocol 4 step 1's leakage (−90 dBm) is read once, unkeyed, with the HackRF
+  directly at each port without the attenuator, run by the host, ON8ST rewiring, under hard
+  preconditions and with no keying while it lasts (in place of the mini analyser named earlier
+  that day; `analysis/operator-instruction-p-sen-3-leakage.md`),
+  which counts as step 1's leakage, P-SEN-3 set from it as written (ON8ST's choice (A)), and the −43 dBc harmonic check runs on the HackRF after a sanity check
+  (protocols 0.2a).
+- 0152 (b) conditionally decided by ON8ST on 2026-12-26: if fw-m4's measured cut leaves less than
+  10 % margin on the keyed second, (b1), 2 ms High Priority status while keyed beside a DUC
+  stream, applies; basis the emulator count (a floor for the radio, not a radio measurement);
+  HIS-14 and HIS-18 keep their radio check (gate review 293 N1). Applied only once the count
+  measures the margin; no normative change now (Decision item 2, Applied 2026-12-26). Also
+  decided that day: r1.0 ships with a spec 1.2 tag on spec/draft cut just before the PR, 0122–0152
+  in its version note (`analysis/spec-1.2-version-note-draft.md`), the tag on ON8ST's separate go.
 - 0152 accepted by ON8ST on 2026-12-25: (a) firmware cost work first, the spec unchanged and the
   tick's work kept; (b) as the named fallback if the cut leaves less than 10 % margin (b1 or b2
   then a new word from ON8ST, with gate review 293 N1's basis line); sub-choice (i): r1.0 ships
