@@ -735,8 +735,9 @@ impl KeyPath {
         // paddles do next (B10.5a item 4, spec 6775dca2), as a press that arrives during the
         // sequence is (on_high_priority). Before, only that later press was latched, so a dot held
         // through the settle and released inside the sequence formed no element (emu's T-B10-51
-        // break-in case on 6185106c: DDC0 and DUC0 in different bands, a 30 ms dot, key-on 10.6 ms
-        // and no element).
+        // break-in case on 6185106c: DDC0 and DUC0 in different bands, a 30 ms dot; the key sequence
+        // started 20.73 ms after the press, the release came 9.2 ms later inside it, and the key
+        // was given up: key-on to key-off 10.6 ms, no element).
         // Both callers come here with the request held (poll_relays_inner's `still`, key_or_wait's
         // edge), and a key wait of Cwx is this source's.
         if !keyed && self.duc.iambic && self.key_wait == Some(Source::Cwx) {
@@ -1976,10 +1977,6 @@ mod tests {
         assert_eq!(rf.log, ["key", "key", "key", "unkey"]);
     }
 
-    /// emu's T-B10-51 on f0d1c1f5 (spec: the first element is delayed whole, B10.5a items 4 and
-    /// 6): break-in, iambic, 20 wpm, a press released while the board's key sequence still runs.
-    /// The key is kept, and once in force the keyer gives the press's element in full: one 60 ms
-    /// dot, or one 180 ms dash, from the key; then the hang delay from its end and Released.
     #[test]
     fn a_dot_held_through_the_relays_settle_and_released_inside_the_key_sequence_is_sent_whole_t_b10_51_break_in() {
         // tb's break-in case: byte 5 iambic and break-in, 20 wpm, DUC0 in another band than the
@@ -2099,6 +2096,10 @@ mod tests {
         }
     }
 
+    /// emu's T-B10-51 on f0d1c1f5 (spec: the first element is delayed whole, B10.5a items 4 and
+    /// 6): break-in, iambic, 20 wpm, a press released while the board's key sequence still runs.
+    /// The key is kept, and once in force the keyer gives the press's element in full: one 60 ms
+    /// dot, or one 180 ms dash, from the key; then the hang delay from its end and Released.
     #[test]
     fn a_press_released_inside_the_key_sequence_gives_its_whole_first_element_t_b10_51() {
         for (dot, mark) in [(true, 60u64), (false, 180)] {
