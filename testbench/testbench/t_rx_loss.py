@@ -1,7 +1,9 @@
 """T-B11-18 (0130): GET_STATS's RX loss counters rx_lost and rx_late (Table M-6; B11.7). On the emulator: 0 after a
 start; a forced RX overrun raises rx_lost by the packets skipped in the sequence numbers and leaves rx_late; a forced
 late read of the sample-ready signal raises rx_late by one per late read and rx_lost by the packets skipped; a DDC0
-retune, a rate change and, where the TX path runs, a key and an unkey raise neither.
+retune, a rate change and, where the TX path runs, a key and an unkey raise neither; a stop and restart of DDC0 raises
+neither and sets no byte 30 bit [0] at the restart (spec 19d16964). The counters judged over windows bracketed by two
+GET_STATS answers with T-B6-09's edge rule (edge_judged).
 
 Fixtures (testlist format, emu/bench e272bf8e): `rx.overrun {ms}` (the DDC0 socket's Sn_TX_FS at 0 for ms, so whole
 packets are lost) and `rx.late {count, delay_us}` (no DRDY edge for delay_us in each of the next count gaps, each a
@@ -40,17 +42,68 @@ def seqs_of(got) -> list[int]:
 
 
 def counted_window(ctx, h: Host, body) -> tuple[dict, dict, list]:
+    """counted_window_b without the brackets."""
+    return counted_window_b(ctx, h, body)[:3]
+
+
+def counted_window_b(ctx, h: Host, body) -> tuple[dict, dict, list, list]:
     """The counters before and after body(), and every datagram received between the two GET_STATS (the counter
     window): rx_lost counts every loss in it, so the skips are judged over the same window, not a listen after the
     forced event only (emu's 4c3d31ea: the 0.6 s listen missed most of each loss; the background loss at the rate in
-    force falls into the window too). What came before the first GET_STATS is dropped."""
+    force falls into the window too). What came before the first GET_STATS is dropped. With the brackets (spec
+    19d16964, T-B6-09's edge rule): each GET_STATS's (i0, i1) in the window's DDC0 packets, i0 the first received
+    after its request, i1 past those received before the drain after its answer and one packet more (within one DDC0
+    packet period after the answer)."""
     h.recv(0)
     c0 = counters(ctx)
     got = h.recv(0)
+    b0 = (0, n_ddc0(got) + 1)
     got += body()
+    i0 = n_ddc0(got)
     c1 = counters(ctx)
     got += h.recv(0)
-    return c0, c1, got
+    return c0, c1, got, [b0, (i0, n_ddc0(got) + 1)]
+
+
+def n_ddc0(got) -> int:
+    return sum(1 for p, d, _ in got if p == PORT_DDC0 and len(d) >= 4)
+
+
+def skips_marked(got) -> list[tuple[int, int, bool]]:
+    """Each skip in the DDC0 sequence numbers: (index of the packet after it among the DDC0 packets, packets skipped,
+    byte 30 bit [0] in the first status packet received after it: flagged_skips's rule)."""
+    out, last, k, open_ = [], None, -1, []
+    for p, d, _ in got:
+        if p == PORT_DDC0 and len(d) >= 4:
+            k += 1
+            q = int.from_bytes(d[:4], "big")
+            if last is not None:
+                gap = ((q - last) & 0xFFFFFFFF) - 1
+                if 0 < gap < 1 << 31:
+                    open_.append([k, gap, False])
+            last = q
+        elif p == PORT_DDC and len(d) > 30 and open_:
+            for o in open_:
+                o[2] = bool(d[30] & 1)
+            out += [tuple(o) for o in open_]
+            open_ = []
+    return out + [tuple(o) for o in open_]
+
+
+def edge_judged(dl, skips: list[tuple[int, int]], brackets: list) -> tuple[bool, str]:
+    """T-B6-09's edge rule (spec 19d16964 for T-B11-18): a skip whose packet before or after it lies in a GET_STATS
+    bracket (received between the request and its answer, or within one DDC0 packet period after it) counts in either
+    window, any other in the window it falls in; rx_lost's rise dl judged against the inside skips plus any subset of
+    the edge ones. (ok, detail)."""
+    (a0, a1), (b0_, b1) = brackets[0], brackets[-1]
+    inside = sum(n for k, n in skips if k - 1 >= a1 and k < b0_)
+    edge = [n for k, n in skips if not (k - 1 >= a1 and k < b0_)]
+    sums = {0}
+    for n in edge:
+        sums |= {x + n for x in sums}
+    return (dl is not None and dl - inside in sums,
+            f"rx_lost +{dl}: {inside} packets skipped inside the window"
+            + (f", {sum(edge)} in {len(edge)} skips at a GET_STATS edge (either window)" if edge else ""))
 
 
 def flagged_skips(got) -> int:
@@ -85,10 +138,38 @@ def forced(ctx, h: Host, label: str, fixture: str, args: dict, want) -> None:
         got += h.recv_alive(LISTEN_S)
         got += take_loss_flag(h, got)  # byte 30 bit [0] taken in this session, not the next test's (fw-m4 F1)
         return got + h.recv_alive(0.1)
-    c0, c1, got = counted_window(ctx, h, body)
+    c0, c1, got, br = counted_window_b(ctx, h, body)
     n = skipped(seqs_of(got))
-    ctx.eq(f"{label}: rx_lost and rx_late raised as B11.7 counts ({n} packets skipped in the sequence numbers between "
-           "the two GET_STATS)", delta(c0, c1), want(n))
+    d, w = delta(c0, c1), want(n)
+    ok, detail = edge_judged(d["rx_lost"], [(k, g) for k, g, _ in skips_marked(got)], br)
+    ctx.check(f"{label}: rx_lost and rx_late raised as B11.7 counts ({n} packets skipped in the sequence numbers between "
+              "the two GET_STATS; T-B6-09's edge rule, spec 19d16964)", ok and d["rx_late"] == w["rx_late"],
+              f"{detail}; rx_late +{d['rx_late']} (want +{w['rx_late']})")
+
+
+def stop_restart(ctx, h: Host, rate: int) -> None:
+    """Spec 19d16964 (B11.7): a stop and restart of DDC0 (DDC-specific byte 7 bit [0] cleared, then set) raises
+    neither rx_lost nor rx_late and sets no byte 30 bit [0] at the restart (the first read after a start or resume is
+    no late read); a loss byte 30 bit [0] marks elsewhere in the window still counts (the edge rule)."""
+    marks = []
+
+    def body():
+        got = h.recv_alive(0.1)
+        h.send(PORT_DDC, ddc_specific(rate, enable=False))
+        got += h.recv_alive(0.2)
+        h.send(PORT_DDC, ddc_specific(rate, enable=True))
+        after = h.recv_alive(0.4)
+        marks.extend(p for p, d, _ in after if p == PORT_DDC and len(d) > 30 and d[30] & 1)
+        return got + after + h.recv_alive(0.1)
+    c0, c1, got, br = counted_window_b(ctx, h, body)
+    d = delta(c0, c1)
+    ok, detail = edge_judged(d["rx_lost"], [(k, g) for k, g, f in skips_marked(got) if f], br)
+    ctx.check("a stop and restart of DDC0 (byte 7 bit [0] cleared, then set) raises neither rx_lost nor rx_late: the "
+              "first read after the restart is no late read, the samples of the stop a planned discard (B11.7; spec "
+              "19d16964; a loss byte 30 bit [0] marks counts, T-B6-09's edge rule)", ok and d["rx_late"] == 0,
+              f"{detail} (flagged skips only); rx_late +{d['rx_late']}")
+    ctx.check("no byte 30 bit [0] at the restart (status packets in the 0.4 s after it)", not marks,
+              f"{len(marks)} status packets with the bit")
 
 
 def loss_free_rates(offered: list[int]) -> list[int]:
@@ -122,6 +203,7 @@ def t_b11_18(ctx: Ctx):
         rates = loss_free_rates(offered_rates(need_record(ctx, h)))
         h.start(rate=rates[-1])
         h.recv_alive(0.3)
+        stop_restart(ctx, h, rates[-1])  # spec 19d16964
         forced(ctx, h, "a forced RX overrun", "rx.overrun", {"ms": 50}, lambda n: {"rx_lost": n, "rx_late": 0})
         forced(ctx, h, "3 forced late reads of the sample-ready signal", "rx.late", {"count": 3, "delay_us": 2000},
                lambda n: {"rx_lost": n, "rx_late": 3})
@@ -139,10 +221,13 @@ def t_b11_18(ctx: Ctx):
             else:
                 ctx.part(f"a rate change: only {rates} offered here")
             return got + h.recv_alive(0.1)
-        c0, c1, got = counted_window(ctx, h, changes)
+        c0, c1, got, br = counted_window_b(ctx, h, changes)
         n = flagged_skips(got)
-        ctx.eq("a DDC0 retune and a rate change raise neither rx_lost nor rx_late: the planned pauses count 0, a loss "
-               f"byte 30 bit [0] marks in the window counts ({n} such packets skipped; spec 499cbf99)",
-               delta(c0, c1), {"rx_lost": n, "rx_late": 0})
+        d = delta(c0, c1)
+        ok, detail = edge_judged(d["rx_lost"], [(k, g) for k, g, f in skips_marked(got) if f], br)
+        ctx.check("a DDC0 retune and a rate change raise neither rx_lost nor rx_late: the planned pauses count 0, a loss "
+                  f"byte 30 bit [0] marks in the window counts ({n} such packets skipped; spec 499cbf99; T-B6-09's edge "
+                  "rule, spec 19d16964)", ok and d["rx_late"] == 0, f"{detail} (flagged skips only); rx_late "
+                  f"+{d['rx_late']}")
         ctx.part("a key and an unkey raise neither: needs the TX path (M4, or the 0129 keying build)")
         h.stop()
