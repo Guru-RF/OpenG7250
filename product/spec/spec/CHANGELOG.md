@@ -9,7 +9,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 Editorial:
 - `analysis/radio-day-checklist.md` section 3: a row for T-A3-81 (a)'s worst trial against
   `KEYED_TIMEOUT` + 10 ms checked again on the radio, since fw's upper bound rests on an assumed
-  5 ms longest tick gap and the radio's steps are slower (gate review 358 N2).
+  5 ms longest tick gap and the radio's steps are slower (gate review 358 N2). Its RF off and the
+  last packet are read on one named time base, its uncertainty logged, and a trial within that
+  uncertainty of the bound judged with it (gate review 360 N1).
 - The root `LICENSES.md`: the g7250ctl row names the tool's own `product/tools/g7250ctl/LICENSE`
   (MIT, shipped at the top of its package; ctl/mit-m4 4bb0cd62) in place of the root `LICENSE`
   (gate review 356 N1).
