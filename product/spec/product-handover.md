@@ -165,10 +165,36 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0126 | A SET_CONFIG while armed with no item that drops the arm (C-1 address, C-3, C-7 closing) is refused with 50; B2.3 and the A1.9 list agree | accepted (2026-12-06) |
 | 0127 | RF_PATH_TEST in a measurement build gains a 5-byte form that writes the ATU latches PD13, PG2, PG5 unkeyed (no arm until the next start; power off before any keyed step), and a passive probe may watch the rear SEND contact during 0.7 | accepted (2026-12-06) |
 | 0128 | A measurement build keys 50 MHz under the flag's cap (the 0 W of 0079 not applied under the flag), so protocol 5 can measure P50; the record and releases keep 0 W until P-PWR-2 | accepted (2026-12-06) |
+| 0129 | An emulator-only test build that keys | accepted (2026-12-09) |
+| 0130 | RX loss counters in `GET_STATS` | accepted (2026-12-09) |
+| 0131 | An RF off that keeps failing at an unkey | accepted (2026-12-09) |
+| 0132 | A bound on stopping the streams | accepted (2026-12-09) |
+| 0133 | How many destinations or sources a per-address limit tracks | accepted (2026-12-09) |
+| 0134 | An emulator-only DDC0 test build | accepted (2026-12-10) |
+| 0135 | How many addresses the authentication-failure limit tracks | accepted (2026-12-11) |
+| 0136 | A P-PWR-1 whose forward power falls as drive rises | accepted (2026-12-12) |
+| 0137 | Where the sensor plausibility row gets its ranges | accepted (2026-12-12) |
+| 0138 | A PA temperature limit T3 set at or below T1 or T2 | accepted (2026-12-13) |
+| 0139 | Tolerance of the High Priority status period | accepted (2026-12-13) |
+| 0140 | Tolerance of the register-map push periods and the wideband frame period | accepted (2026-12-14) |
+| 0141 | DUC I&Q bursts the radio must take without loss | accepted (2026-12-15) |
+| 0142 | DDC0 and DUC I&Q on one network bus | accepted (2026-12-15) |
+| 0143 | When a DUC stream has ended (High Priority back to the 1 ms figure) | accepted (2026-12-15) |
+| 0144 | A DDC0 set-up that waits for the safe state | accepted (2026-12-16) |
+| 0145 | A DDC0 slot while keyed beside a DUC stream | accepted (2026-12-19, (c), N = 5 ms) |
+| 0146 | The TX enable bit in P-RX-2's byte 0 | accepted (2026-12-20) |
+| 0147 | A backstop when the radio stalls while keyed | accepted (2026-12-21, (b)) |
+| 0148 | DDC0 waiting keyed below the DUC margin: loss or pause | accepted (2026-12-22, (c)) |
+| 0149 | The core clock for r1.0 | accepted (2026-12-22, (a1)) |
+| 0150 | A simulated P-RF-3 in mode 0 for an emulator build | accepted (2026-12-22) |
+| 0151 | Licence: MIT for everything in OpenG7250 | accepted (2026-12-24, PLAN 41 settled) |
+| 0152 | The keyed DUC stream at 192 ksps on the 64 MHz core | accepted (2026-12-25, (a) with (b) as the named fallback, (i); (b) decided conditionally on 2026-12-26: (b1)) |
 
-All numbers 0001–0128 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0128 on 2026-12-06.
-Version 1.1 of the spec (decisions 0001–0121) is tagged `spec-v1.1` (tag object `9fb579a` on
-`ebe02c9`, 2026-12-06, ON8ST's go); 0122–0128 are after 1.1.
+All numbers 0001–0152 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0152 between
+2026-12-06 and 2026-12-25 (0152 (b) decided conditionally on 2026-12-26). Version 1.1 of the spec
+(decisions 0001–0121) is tagged `spec-v1.1` (tag object `9fb579a` on `ebe02c9`, 2026-12-06, ON8ST's
+go); 0122–0152 are after 1.1, and a 1.2 tag holding them is decided for before the r1.0 PR, on
+ON8ST's go (`analysis/spec-1.2-version-note-draft.md`).
 
 ## Open questions for ON8ST
 
