@@ -127,8 +127,31 @@ class KeysReached(unittest.TestCase):
 
     def test_emulator_starts_at_the_key_latch(self):
         ev = [dict(kind="key", t_us=t, value=1) for t in (1000, 100_000)]
-        self.assertEqual(E.key_starts(ev), ([1000, 100_000], "rf.log key 1"))
+        self.assertEqual(E.key_starts(ev), ([1000, 100_000], "rf.log key 1, the window from 100 us before it"))
         self.assertEqual(E.key_windows(ev, [1000, 100_000], 70_000)[1], [], "SEND at the latch's own t_us is inside")
+
+    def test_emu_send_before_its_latch_is_its_own(self):  # emu f3857a77: key 7, SEND 21 us before the latch
+        ev = [dict(kind="key", t_us=t, value=1) for t in (20_750_000, 20_840_646, 20_930_000)]
+        asserts = [20_749_990, 20_840_625, 20_929_999]
+        self.assertEqual(E.key_windows(ev, asserts, 70_000)[1], [], "no 'late' from the next key's SEND")
+
+    def test_hp_entries_give_the_edges_and_releases(self):
+        hp = [dict(t_us=t, b4=b) for t, b in ((0, 3), (40_000, 3), (70_000, 1), (72_000, 3), (100_000, 3),
+                                             (105_000, 1), (107_000, 3))]
+        got = [(e["kind"], e["t_us"], e["value"]) for e in E.hp_ptt_events(hp)]
+        self.assertEqual(got, [("ptt_edge", 0, 1), ("ptt_release", 70_000, 1), ("ptt_edge", 72_000, 1),
+                               ("ptt_release", 105_000, 1), ("ptt_edge", 107_000, 0)],
+                         "the last edge 7 ms after the keepalive at 100 ms: ignored (B11.6a)")
+        self.assertEqual(E.key_starts(E.hp_ptt_events(hp))[1], "key.log hp PTT edges")
+
+    def test_an_ignored_edge_is_the_benchs_part_not_a_missing_key(self):
+        cy = [cycle(90_000 * i) for i in range(11)]
+        cy[5] = [dict(kind="ptt_edge", t_us=90_000 * 5 + 3_000, value=0)]  # ignored: no key there
+        c = run(cy)
+        k = c.checks[-1]
+        self.assertTrue(k["ok"], k)
+        self.assertIn("1 edges ignored by B11.6a", k["detail"])
+        self.assertTrue(any("ignored by B11.6a" in p for p in c.parts), c.parts)
 
 
 def dropped_window():

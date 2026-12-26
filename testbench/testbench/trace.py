@@ -328,11 +328,12 @@ TR_RX = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # the T/R lines at their RX l
 SEND_LINES = ("PC7", "PF6", "PH11")  # spec 77b16ffd: until P-SYS-8 each counts as SEND at the unkey (HIS 85; not PF4)
 
 
-def send_line_changes(events: list[dict], since_t_us: int = 0) -> list[tuple[int, int]]:
+def send_line_changes(events: list[dict], since_t_us: int = 0, with_seq: bool = False) -> list[tuple]:
     """SEND on the emulator until P-SYS-8 names its line (spec 77b16ffd; gate 297): (t_us, state) at each change of
     the three lines' joint state from hw.trace gpio events, 1 when any of the three leaves RX (SEND may be asserted),
     0 when all three are back at RX (SEND released), so a partial key still shows its release (gate 300 N1). The
-    lines start at their RX levels."""
+    lines start at their RX levels. with_seq: (t_us, state, seq), seq the write that made the change (hw.trace's
+    own order of writes, emu f3857a77; None where the trace gives none)."""
     lvl = {p: TR_RX[p] for p in SEND_LINES}
     out, state = [], 0
     for e in sorted(events, key=_t):
@@ -344,8 +345,23 @@ def send_line_changes(events: list[dict], since_t_us: int = 0) -> list[tuple[int
         if new != state:
             state = new
             if _t(e) >= since_t_us:
-                out.append((_t(e), state))
+                out.append((_t(e), state, e.get("seq")) if with_seq else (_t(e), state))
     return out
+
+
+CHAIN_A_WRITE_PINS = ("PA10", "PA11")  # chain A's output enable and latch (HIS 85): the relay and key-bit writes
+
+
+def later_in_same_us(events: list[dict], t_us: int, after_seq) -> bool:
+    """emu (f3857a77 reruns): hw.trace's seq orders the firmware's writes, several often in one us. Whether the
+    writes at t_us that move the relays or chain A's key bit (PA10, PA11, the SPI1 frame bytes) all come after the
+    write numbered after_seq (SEND's release): then a relay move logged at that t_us is a later write, not the same
+    one. False where after_seq is None, no such write is at t_us, or any of them comes before."""
+    if after_seq is None:
+        return False
+    at = [e for e in events if e.get("t_us") == t_us and e.get("seq") is not None and (
+        e.get("kind") == "gpio" and e.get("pin") in CHAIN_A_WRITE_PINS or e.get("kind") in ("spi", "spi_byte"))]
+    return bool(at) and all(e["seq"] > after_seq for e in at)
 
 
 def key_order_0088(events: list[dict], since_t_us: int = 0) -> tuple[bool, str]:

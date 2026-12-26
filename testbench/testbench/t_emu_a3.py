@@ -986,6 +986,25 @@ def send_release(ctx, after_us: int) -> int | None | bool:
     return next((t for t, v in send_line_changes(load(ctx.trace_file)) if v == 0 and t >= after_us), None)
 
 
+def moves_at(ev: list[dict], t0: int) -> list[int]:
+    """T-A3-75's relay moves from t0 on: the low-pass word and chain A's T/R bit 7 (rf.log key 0), sorted."""
+    return sorted(e["t_us"] for e in ev if e.get("t_us", 0) >= t0 and (
+        e.get("kind") == "relay_word" or (e.get("kind") == "key" and e.get("value") == 0)))
+
+
+def release_seq(ctx, rel) -> tuple:
+    """The write number (hw.trace seq, emu f3857a77) of SEND's release at rel (send_release), and the trace: (seq or
+    None, events); (None, []) without hw.trace or a release."""
+    if not ctx.trace_file or rel in (None, False):
+        return None, []
+    from .trace import load, send_line_changes
+    try:
+        tr = load(ctx.trace_file)
+    except OSError:
+        return None, []
+    return next((q for t, v, q in send_line_changes(tr, with_seq=True) if v == 0 and t == rel), None), tr
+
+
 def first_index(events: list[dict], kind: str, value=None, after: int = 0) -> int | None:
     """The position in rf.log's order (the emulator's fixed order within one command: rf 0, relay_word, key,
     tr_lines, tr, rf 1) of the first event of kind (and value) from after on."""
@@ -1000,6 +1019,7 @@ def t_a3_e07(ctx: Ctx):
     low-pass relay word changes (relay_word), in rf.log's order, with TX_STATE reason 6; keyed again, an Alex word
     change writes no relay word and keeps the key."""
     from .t_m3_rfpath import F7, F14, Path, alex, mark
+    from .trace import later_in_same_us
     ctx.need("rf.log")
     with Host(ctx.net) as h:
         keys = tx_path(ctx, h)
@@ -1019,11 +1039,12 @@ def t_a3_e07(ctx: Ctx):
             p.o.idle(0.15)
             ev = p.events()
             rel = send_release(ctx, t0)
+            same_us = rel not in (None, False) and bool(moves_at(ev, t0)) and moves_at(ev, t0)[0] == rel
+            rel_seq, tr = release_seq(ctx, rel) if same_us else (None, [])  # the trace read only for a tie
             # the relays of A3.9a, the low-pass word, and chain A's T/R bit 7 (a T/R relay or PA-enable line, HIS 85,
             # rf.log key 0) ordered with them, in a later write than SEND's release (spec 77b16ffd; gate 297: the same
             # t_us is not after it)
-            moves = sorted(e["t_us"] for e in ev if e.get("t_us", 0) >= t0 and (
-                e.get("kind") == "relay_word" or (e.get("kind") == "key" and e.get("value") == 0)))
+            moves = moves_at(ev, t0)
             if rel is False:
                 ctx.part(f"a keyed retune to another tx_band entry: SEND released before any relay moves: {SEND_NOTE}; "
                          "no hw.trace for this test")
@@ -1031,8 +1052,11 @@ def t_a3_e07(ctx: Ctx):
                 ctx.check("a keyed retune to another tx_band entry: SEND released (PC7, PF6, PH11 back at RX) before "
                           "any relay moves (the low-pass word; chain A's T/R bit 7 ordered with them), "
                           "in a later write",
-                          rel is not None and (not moves or moves[0] > rel),
-                          f"SEND released at {rel}, the first relay move at {moves[0] if moves else None} us")
+                          rel is not None and (not moves or moves[0] > rel
+                                               or moves[0] == rel and later_in_same_us(tr, rel, rel_seq)),
+                          f"SEND released at {rel} (seq {rel_seq}), the first relay move at "
+                          f"{moves[0] if moves else None} us (a later write in the same us by hw.trace's seq counts as "
+                          "after it, emu f3857a77)")
             ts = read(h, TX_STATE)
             ctx.eq("and TX_STATE unkeyed with reason 6 ([23:16])", None if ts is None else (ts & 1, ts >> 16 & 0xFF),
                    (0, 6))
@@ -1080,14 +1104,38 @@ def send_asserts(events: list[dict], lines=None, kind: str = "send") -> list[int
     return out
 
 
+LATCH_LEAD_US = 100  # a window from the key latch opens this far before it: SEND comes 0 to 21 us before the latch (emu)
+EDGE_GAP_US = 10_000  # B11.6a: a 0->1 of the PTT bit less than 10 ms after the last packet with it at 1 is ignored
+
+
+def hp_ptt_events(hp: list[dict]) -> list[dict]:
+    """key.log's hp entries (every High Priority packet on the radio's clock, b4 bit 1 the PTT bit) as T-A3-76's
+    events: ptt_edge at each 0->1 (value 1 where B11.6a accepts it: EDGE_GAP_US or more after the last packet with the
+    bit at 1, else 0, ignored), ptt_release at each 1->0. The emulator's rf.log has neither (emu f3857a77: only 697
+    key latches for 1001 retunes; a key that never latches leaves no rf.log start)."""
+    out, ptt, last1 = [], False, None
+    for e in sorted(hp, key=lambda e: e.get("t_us", 0)):
+        t, now = e.get("t_us", 0), bool(int(e.get("b4") or 0) & 0b10)
+        if now and not ptt:
+            out.append(dict(kind="ptt_edge", t_us=t, value=int(last1 is None or t - last1 >= EDGE_GAP_US), src="hp"))
+        elif ptt and not now:
+            out.append(dict(kind="ptt_release", t_us=t, value=1, src="hp"))
+        if now:
+            last1 = t
+        ptt = now
+    return out
+
+
 def key_starts(events: list[dict]) -> tuple[list[int], str]:
-    """Each key's own start for T-A3-76's windows (gate 359 F1): rf.log's PTT edges (ptt_edge 1, the model) where
-    present, else the image's key latch (key 1, chain A's T/R bit 7; the emulator, a little after the edge). (the
-    times, the source named)."""
-    edges = sorted(e["t_us"] for e in events if e.get("kind") == "ptt_edge" and e.get("value") == 1)
+    """Each key's own start for T-A3-76's windows (gate 359 F1): the accepted PTT edges (ptt_edge 1: rf.log's on the
+    model, key.log hp's on the emulator, hp_ptt_events) where present, else the image's key latch (rf.log key 1,
+    chain A's T/R bit 7), whose window opens LATCH_LEAD_US before it (key_windows). (the times, the source named)."""
+    edges = [e for e in events if e.get("kind") == "ptt_edge" and e.get("value") == 1]
     if edges:
-        return edges, "rf.log ptt_edge"
-    return sorted(e["t_us"] for e in events if e.get("kind") == "key" and e.get("value") == 1), "rf.log key 1"
+        src = "key.log hp PTT edges" if any(e.get("src") == "hp" for e in edges) else "rf.log ptt_edge"
+        return sorted(e["t_us"] for e in edges), src
+    return (sorted(e["t_us"] for e in events if e.get("kind") == "key" and e.get("value") == 1),
+            f"rf.log key 1, the window from {LATCH_LEAD_US} us before it")
 
 
 RELEASE_UNKEY_US = 10_000  # gate 363 N1: the unkey (RF off) within 10 ms of the PTT release as the radio saw it
@@ -1103,14 +1151,15 @@ def key_windows(events: list[dict], asserts: list[int], hold_us: int) -> tuple[l
     tr 0, inside the window with no SEND: A3.9a item 3's bounded wait; its time after the start), "late" (an assertion
     after the window, before the next key: its time after the start), "never". (the starts, [(index, start, class,
     time after the start or None)])."""
-    starts, _ = key_starts(events)
+    starts, src = key_starts(events)
+    lead = LATCH_LEAD_US if src.startswith("rf.log key 1") else 0  # emu f3857a77: SEND 0 to 21 us before the latch
     ev = sorted(events, key=lambda e: e.get("t_us", 0))
     logged = any(e.get("kind") == "ptt_release" for e in ev)
     missing = []
     for i, t0 in enumerate(starts):
         nxt = starts[i + 1] if i + 1 < len(starts) else None
-        end = t0 + hold_us if nxt is None else min(t0 + hold_us, nxt)
-        if any(t0 <= a <= end for a in asserts):
+        end = t0 + hold_us if nxt is None else min(t0 + hold_us, nxt - lead)
+        if any(t0 - lead <= a <= end for a in asserts):
             continue
         prev = starts[i - 1] if i else None
         unkey = prev is None or any(prev < e.get("t_us", 0) <= t0 and e.get("value") == 0 and e.get("kind") in
@@ -1150,6 +1199,7 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
     from .t_m3_rfpath import TOL_US
     starts, missing = key_windows(events, asserts, int(hold * 1e6))
     _, src = key_starts(events)
+    ignored = sorted(e["t_us"] for e in events if e.get("kind") == "ptt_edge" and e.get("value") == 0)
     fails = [m for m in missing if m[2] in ("late", "never", "unreleased")
              or m[2] == "dropped" and m[3] < bound_us - TOL_US]
     parts = [m for m in missing if m not in fails]
@@ -1160,8 +1210,9 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
                          for i, t0, c, d in ms[:5]) + (" and more" if len(ms) > 5 else "")
     ctx.check(f"each key's SEND within its own hold of {hold * 1000:.0f} ms (t_rf_off + t_settle + "
               f"{HOLD_MARGIN_S * 1000:.0f} ms, A3.9a item 3) after its start ({src}): {n + 1} keys (the first and "
-              f"{n} retunes)", len(starts) == n + 1 and not fails,
-              f"{len(starts) - len(missing)} of {len(starts)} keys in their window ({n + 1} expected); "
+              f"{n} retunes)", len(starts) + len(ignored) == n + 1 and not fails,
+              f"{len(starts) - len(missing)} of {len(starts)} keys in their window ({n + 1} expected"
+              + (f", {len(ignored)} edges ignored by B11.6a" if ignored else "") + "); "
               + (f"failing: {show(fails)}" if fails else "none late or missing") + (f"; parts: {show(parts)}" if parts else ""))
     for c, why in (("dropped", "dropped by the image's bounded wait (A3.9a item 3) at or after the bound, not keyed: "
                     "their order at the key not judged"),
@@ -1170,6 +1221,9 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
         ms = [m for m in parts if m[2] == c]
         if ms:
             ctx.part(f"{len(ms)} of {len(starts)} keys {why} ({show(ms)})")
+    if ignored:
+        ctx.part(f"{len(ignored)} PTT edges ignored by B11.6a (less than 10 ms after the last packet with the bit at "
+                 f"1: the bench's keepalive close before its release), no key there (at {ignored[:3]} us)")
 
 
 SEND_KINDS = ("send", "key")  # band_change_order's SEND in rf.log: the model's send (the emulator: band_change_order_lines)
@@ -1217,8 +1271,8 @@ def band_change_order(events: list[dict], t_rf_off: int, t_settle: int, tol: int
     return bad, changes
 
 
-def band_change_order_lines(events: list[dict], lines: list[tuple[int, int]], t_rf_off: int,
-                            tol: int) -> tuple[list[str], int]:
+def band_change_order_lines(events: list[dict], lines: list[tuple], t_rf_off: int,
+                            tol: int, trace: list[dict] | None = None) -> tuple[list[str], int]:
     """T-A3-76 on the emulator after spec 77b16ffd (gate 297): SEND is the three lines PC7, PF6, PH11 (hw.trace,
     trace.send_line_changes: 1 all at TX, 0 all back at RX) until P-SYS-8 names its line. At each unkey: SEND released
     (0) no earlier than t_rf_off after the RF off (rf 0) since the last key; the relays of A3.9a, the low-pass word
@@ -1226,11 +1280,19 @@ def band_change_order_lines(events: list[dict], lines: list[tuple[int, int]], t_
     later write than that release: one before it, or at its
     t_us (the same write), fails. While keyed (after the key's own latch, rf.log key 1, and before the release) no
     relay_word moves. The order at the key (the relays, t_settle, SEND) waits for P-SYS-8: not judged here. A relay
-    entry repeating the value before it is no move. (the problems, the number of band changes seen)."""
+    entry repeating the value before it is no move. Where the lines carry hw.trace's seq (send_line_changes with_seq)
+    and `trace` is given, a move at the release's own t_us whose chain A writes all come after the release's write by
+    seq is a later write (emu f3857a77: PF6, PC7, PH11, then PA10 in one us, seq 58 to 62; trace.later_in_same_us).
+    (the problems, the number of band changes seen)."""
     from .t_m3_rfpath import RELAY_MOVES
-    ev = sorted([dict(e) for e in events] + [dict(t_us=t, kind="send3", value=v) for t, v in lines],
+    from .trace import later_in_same_us
+    ev = sorted([dict(e) for e in events] + [dict(t_us=ln[0], kind="send3", value=ln[1],
+                                                 seq3=ln[2] if len(ln) > 2 else None) for ln in lines],
                 key=lambda e: (e.get("t_us", 0), e.get("kind") != "send3"))  # at one t_us the lines first: same write
-    bad, rf_off, k1, released, counted, changes, prev = [], None, None, None, False, 0, {}
+    bad, rf_off, k1, released, counted, changes, prev, rel_seq = [], None, None, None, False, 0, {}, None
+
+    def same_write(t):
+        return t == released and not (trace and later_in_same_us(trace, t, rel_seq))
     for e in ev:
         k, t, v = e.get("kind"), e.get("t_us", 0), e.get("value")
         if k == "rf" and v == 0:
@@ -1240,11 +1302,11 @@ def band_change_order_lines(events: list[dict], lines: list[tuple[int, int]], t_
         elif k == "send3" and v == 0 and k1 is not None and released is None:
             if rf_off is not None and t - rf_off < t_rf_off - tol:
                 bad.append(f"{t}: SEND (PC7, PF6, PH11) back at RX {(t - rf_off) / 1000:.1f} ms after RF off (t_rf_off)")
-            released = t
+            released, rel_seq = t, e.get("seq3")
         elif k == "key" and v == 0 and k1 is not None:
             if released is None:
                 bad.append(f"{t}: chain A's T/R bit 7 released (key 0) before SEND (PC7, PF6, PH11) is back at RX")
-            elif t == released:
+            elif same_write(t):
                 bad.append(f"{t}: chain A's T/R bit 7 released in the same write as SEND, not after it")
         elif k in RELAY_MOVES:
             if k in prev and prev[k] == v:
@@ -1253,7 +1315,7 @@ def band_change_order_lines(events: list[dict], lines: list[tuple[int, int]], t_
             if k1 is not None and t > k1 and released is None:
                 bad.append(f"{t}: a relay move while SEND is asserted")
                 continue
-            if released is not None and t == released:
+            if released is not None and same_write(t):
                 bad.append(f"{t}: a relay move in the same write as SEND's release, not after it")
                 continue
             if released is not None and not counted:
@@ -1282,6 +1344,9 @@ def t_a3_e08(ctx: Ctx):
             f = F14
             hold = retune_hold_s(ctx)
             ctx.notes.append(f"keyed {hold * 1000:.0f} ms per retune (t_rf_off + t_settle + {HOLD_MARGIN_S * 1000:.0f} ms)")
+            hp_log = "key.log" in ctx.endpoint.get("fixtures", []) and not rf_offers(ctx, "ptt_edge")
+            if hp_log:  # the emulator: each key's PTT edge from key.log's hp entries (hp_ptt_events)
+                ctx.fixture("key.log", action="start")
             p.o.set(ptt=True)
             p.o.idle(0.1)
             for _ in range(n):
@@ -1293,14 +1358,24 @@ def t_a3_e08(ctx: Ctx):
             p.o.set(ptt=False)
             p.o.idle(0.1)
             ev = p.events()
+            extra = []
+            if hp_log:
+                from .t_a3_81 import keylog_read
+                log = keylog_read(ctx)
+                ctx.fixture("key.log", action="stop")
+                if log.get("dropped"):
+                    ctx.notes.append(f"key.log dropped {log['dropped']} entries: the keys from rf.log's key latch")
+                else:
+                    extra = hp_ptt_events(log.get("hp", []))
             asserts = None
             if rf_offers(ctx, "send"):  # the model: its own send, the order at the key judged too
                 bad, changes = band_change_order(ev, t_rf_off_us(ctx), t_settle_us(ctx), TOL_US)
                 asserts = send_asserts(ev)
             elif ctx.trace_file:  # the emulator: SEND the three lines (spec 77b16ffd)
                 from .trace import load, send_line_changes
-                sl = send_line_changes(load(ctx.trace_file))
-                bad, changes = band_change_order_lines(ev, sl, t_rf_off_us(ctx), TOL_US)
+                tr = load(ctx.trace_file)
+                sl = send_line_changes(tr, with_seq=True)
+                bad, changes = band_change_order_lines(ev, sl, t_rf_off_us(ctx), TOL_US, tr)
                 asserts = send_asserts(ev, sl)
                 lines = True
             else:
@@ -1316,7 +1391,7 @@ def t_a3_e08(ctx: Ctx):
         return
     ctx.check(f"{n} random band changes: band relay moves seen after the key release", changes >= n * 0.9,
               f"{changes} band changes in rf.log")
-    keys_reached(ctx, ev, asserts, n, hold, t_rf_off_us(ctx) + t_settle_us(ctx))  # gate 341 N1, gate 359 F1
+    keys_reached(ctx, ev + extra, asserts, n, hold, t_rf_off_us(ctx) + t_settle_us(ctx))  # gate 341 N1, 359 F1
     if lines:
         ctx.check("RF off, t_rf_off, SEND released (PC7, PF6, PH11 back at RX), then the relays in a later write (the "
                   "low-pass word; chain A's T/R bit 7 ordered with them); no relay move while SEND is asserted",
