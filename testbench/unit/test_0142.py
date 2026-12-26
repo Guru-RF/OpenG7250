@@ -798,7 +798,7 @@ class EmuTopUpPaced(unittest.TestCase):
         seqs = [int(bytes.fromhex(x)[:4].hex(), 16) for x in inj["payloads"]]
         self.assertEqual(seqs, list(range(401, 401 + m)))
         self.assertEqual(wait["us"], inj["at_us"][-1] + 500, "past the last placed packet")
-        starts = [a["seq_start"] for op, a in calls if op == "duc.feed" and not a.get("stop")]
+        starts = [a["seq_start"] for op, a in calls if op == "duc.feed" and "seq_start" in a]
         self.assertEqual(starts, [1, 401 + m])
         self.assertEqual((f.top_ups, f.sent), ([8], [m]))
 
@@ -924,7 +924,7 @@ class EmuGap(unittest.TestCase):
         with f:
             f.pause()
             f.resume()
-        starts = [a["seq_start"] for op, a in calls if op == "duc.feed" and not a.get("stop")]
+        starts = [a["seq_start"] for op, a in calls if op == "duc.feed" and "seq_start" in a]
         self.assertEqual(starts, [1, 401])
         self.assertEqual(f.gaps, [40_000])
         self.assertEqual(sum(1 for op, a in calls if a.get("stop")), 2, "stopped at the pause and at the end")
@@ -987,7 +987,7 @@ class EmuGap(unittest.TestCase):
         self.assertEqual(f.h.send.call_count, 2)
         sent = [c.args[1][:4] for c in f.h.send.call_args_list]
         self.assertEqual([int.from_bytes(b, "big") for b in sent], [401, 402], "the numbers after last_seq")
-        starts = [a["seq_start"] for op, a in calls if op == "duc.feed" and not a.get("stop")]
+        starts = [a["seq_start"] for op, a in calls if op == "duc.feed" and "seq_start" in a]
         self.assertEqual(starts, [1, 403], "the feed goes on after the host's packets")
         self.assertEqual(steps[-1], "held 480 to 720 samples")
         self.assertFalse(drains)

@@ -1108,6 +1108,45 @@ class DucGapFeed:
 
         class _Feed(DucFeed):
             running, gaps = False, []
+            native = None  # duc.feed pause_us and ahead (emu, 26 Dec): None until probed, then True or False
+
+            def _native(self, **args) -> dict | None:
+                """duc.feed's pause_us or ahead, probed once: the first call that errs other than 'not running' or
+                'busy', or answers without the new reply's fields, marks them not offered (None, the stop and start
+                path then); 'not running' and 'busy' are the bench's own order and raised."""
+                if self.native is False:
+                    return None
+                try:
+                    r = self.ctx.fixture("duc.feed", **args) or {}
+                except Skip as e:
+                    if self.native is None and not any(k in str(e) for k in ("not running", "busy")):
+                        self.native = False
+                        return None
+                    raise
+                if r.get("resume_us" if "pause_us" in args else "last_us") is None:
+                    self.native = False
+                    return None
+                self.native = True
+                return r
+
+            def pause_for(self, us: int) -> dict | None:
+                """duc.feed {pause_us}: no packet for us of radio time from the call's own radio time, then the next
+                number at t0 + us; one call, so the gap is us whatever the host's speed (emu's untimed bus, 26 Dec:
+                each stop and start about 65 to 81 ms of radio time). None where not offered."""
+                r = self._native(pause_us=max(1, min(10_000_000, int(us))))
+                if r is not None:
+                    self.gaps.append(r["resume_us"] - r["t_us"])
+                return r
+
+            def ahead(self, n: int) -> dict | None:
+                """duc.feed {ahead, spacing_us}: n packets more, TOPUP_SPACING_US apart from the call's radio time, the
+                regular ticks on their grid, so a net gain of n with no stop. None where not offered."""
+                n = max(1, min(64, n))
+                r = self._native(ahead=n, spacing_us=TOPUP_SPACING_US)
+                if r is not None:
+                    self.top_ups.append(n)
+                    self.sent.append(n)
+                return r
 
             def start(self):
                 r = super().start()
@@ -1134,6 +1173,8 @@ class DucGapFeed:
                 (openg7250's go, 25 Dec): sent at once, the top-up's burst left gap_1029 +2 and the depth at 1392
                 samples, short of 10 ms."""
                 from .t_m3_caps import PORT_DUCIQ, packet
+                if self.ahead(n) is not None:
+                    return
                 self.pause()
                 paced = "net.inject" in self.ctx.endpoint.get("fixtures", [])
                 m = topup_count(n) if paced else n
@@ -1191,13 +1232,18 @@ def drain_emu(ctx, w: Watch, feed, tries: int = 3, level=None) -> float | None:
     dry: a bench pacing note (the count's first try at 660a2a4e: drained from 4.00 ms, the stop, a level read, the
     time.wait and the start took about 0.9 s of host time, 54.95 ms of radio time, and 50 status packets read
     underflow). `level`: the level in ms now (the latest status depth after a short watch; fifo_ms where not
-    given)."""
+    given). Where duc.feed offers pause_us (feed.pause_for), the drain is one such pause of (level - LOW_LEAD_MS),
+    watched through; the stop and start path only where not."""
     level = level or (lambda: fifo_ms(ctx))
     clock = "hw.observe" in ctx.endpoint.get("fixtures", [])
     f = level()
     for _ in range(tries):
         if f is None or f < DRAIN_MIN_MS:
             break
+        if getattr(feed, "pause_for", None) and feed.pause_for(int((f - LOW_LEAD_MS) * 1000)) is not None:
+            w.run((f - LOW_LEAD_MS) / 1000 + 0.05)  # the pause runs out on the radio clock; the watch goes on
+            f = level()
+            continue
         f_stop = f
         t_stop = (feed.pause() or {}).get("t_us")
         coarse = f - LOW_LEAD_MS - DRAIN_MARGIN_MS
