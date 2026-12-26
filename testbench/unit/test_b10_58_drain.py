@@ -96,7 +96,7 @@ class Drain(unittest.TestCase):
         with b.feed:
             Z.drain_emu(b.c, w, b.feed, level=lambda: next(levels))
         self.assertAlmostEqual(w.run.call_args_list[0].args[0], (200 - 3 - 60) / 1000)
-        self.assertAlmostEqual(b.waits()[0], 60_500 - 2_000, delta=10)
+        self.assertAlmostEqual(b.waits()[0], 60_500 - 2_000 - 2_000, delta=10)  # the stop's cost too (gate 353 N1)
 
 
 if __name__ == "__main__":

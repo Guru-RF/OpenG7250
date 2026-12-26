@@ -23,6 +23,8 @@ class Emu:
         self.calls.append((op, a))
         if op == "time.wait":
             self.t += a["us"]
+        if op == "hw.observe":
+            return {"t_us": self.t}
         if op != "duc.feed":
             return {}
         if "pause_us" in a or "ahead" in a:
@@ -54,7 +56,19 @@ class Native(unittest.TestCase):
         self.assertEqual([a["pause_us"] for op, a in e.calls if "pause_us" in a], [6000])
         self.assertEqual(e.feed.gaps, [6000])
         self.assertFalse([1 for op, a in e.calls if op == "time.wait"])
-        self.assertGreaterEqual(w.run.call_args_list[0].args[0], 0.006, "watched through the pause")
+        self.assertGreaterEqual(w.run.call_args_list[0].args[0], 0.006, "watched through the pause (no radio clock)")
+
+    def test_watched_until_the_radio_clock_passes_resume(self):  # gate 355 N1
+        e = Emu()
+        e.c.endpoint["fixtures"].append("hw.observe")
+        w = mock.MagicMock()
+        w.run.side_effect = lambda sec: setattr(e, "t", e.t + 1_000)  # each watch step 1 ms of radio time
+        levels = iter([9.0, 3.1])
+        with e.feed:
+            Z.drain_emu(e.c, w, e.feed, level=lambda: next(levels))
+        resume = next(a for op, a in e.calls if "pause_us" in a)["pause_us"] + 1_000_000
+        self.assertGreaterEqual(e.t, resume, "the radio clock past resume_us before the level read")
+        self.assertTrue(all(c.args[0] == Z.PAST_STEP_S for c in w.run.call_args_list[:-1]), w.run.call_args_list)
 
     def test_top_up_is_one_ahead(self):
         e = Emu()

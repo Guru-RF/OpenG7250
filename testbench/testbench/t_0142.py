@@ -1220,6 +1220,22 @@ LOW_HIGH_MS = 4.5  # emu: hold_low drains again where the mean is above this
 DRAIN_MIN_MS = SLOT_DEPTH / SAMPLES_PER_MS  # emu: drained only from 5 ms on: under it the FIFO is already held (0145)
 
 
+PAST_STEP_S = 0.01  # watch_past: watched in steps this long until the radio time is past the pause's end
+PAST_TRIES = 1000  # and at most this many steps
+
+
+def watch_past(ctx, w: Watch, until_us: int | None, seconds: float) -> None:
+    """Watch until the radio time (hw.observe) is past until_us, the native pause's resume_us (gate 355 N1: the pause
+    runs on radio time, the watch need not); without hw.observe or until_us, a watch of `seconds`."""
+    if until_us is None or "hw.observe" not in ctx.endpoint.get("fixtures", []):
+        w.run(seconds)
+        return
+    for _ in range(PAST_TRIES):
+        if radio_us(ctx) >= until_us:
+            return
+        w.run(PAST_STEP_S)
+
+
 def drain_emu(ctx, w: Watch, feed, tries: int = 3, level=None) -> float | None:
     """emu: drain the FIFO to about LOW_LEAD_MS with the feed stopped, only where the level is at or above
     DRAIN_MIN_MS (5 ms, the precondition's own bound). The restart is timed from the stop's own radio time (duc.feed
@@ -1240,24 +1256,30 @@ def drain_emu(ctx, w: Watch, feed, tries: int = 3, level=None) -> float | None:
     for _ in range(tries):
         if f is None or f < DRAIN_MIN_MS:
             break
-        if getattr(feed, "pause_for", None) and feed.pause_for(int((f - LOW_LEAD_MS) * 1000)) is not None:
-            w.run((f - LOW_LEAD_MS) / 1000 + 0.05)  # the pause runs out on the radio clock; the watch goes on
+        r = feed.pause_for(int((f - LOW_LEAD_MS) * 1000)) if getattr(feed, "pause_for", None) else None
+        if r is not None:
+            watch_past(ctx, w, r.get("resume_us"), (f - LOW_LEAD_MS) / 1000)  # the pause runs out on the radio clock
+            w.run(0.05)
             f = level()
             continue
         f_stop = f
         t_stop = (feed.pause() or {}).get("t_us")
         coarse = f - LOW_LEAD_MS - DRAIN_MARGIN_MS
-        t_ref = t_stop
+        t_ref, stop_cost = t_stop, None
         if coarse > 0:
+            if clock and t_stop is not None:  # gate 353 N1: the stop's own radio time, the first start estimate
+                stop_cost = max(0, radio_us(ctx) - t_stop)
             w.run(coarse / 1000)
             t_ref = radio_us(ctx) if clock else None
-            f = level() or 0.0
+            f = level() or 0.0  # gate 353 N2: read after t_ref, so a little lower than at t_ref: lands a bit high
+            # (the safe side: hold_low drains again above LOW_HIGH_MS)
         drain_us = max(0.0, f - LOW_LEAD_MS) * 1000
         now = radio_us(ctx) if clock and t_ref is not None else None
         if now is not None:
             start = getattr(feed, "start_cost_us", None)
-            if start is None:  # not measured yet: as long as the calls since the stop took, never more drain
-                start = now - t_ref if t_ref == t_stop else 0
+            if start is None:  # not measured yet: as long as the calls since the stop took (after a long drain the
+                # stop's own cost, gate 353 N1), never more drain
+                start = now - t_ref if t_ref == t_stop else (stop_cost or 0)
             left = int(t_ref + drain_us - start - now)
         else:
             left = int(drain_us - getattr(feed, "chain_cost_us", 0))
