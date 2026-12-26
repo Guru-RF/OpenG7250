@@ -1964,8 +1964,11 @@ releases every chain A output at once, so it comes after the three lines, in a l
 order holds for every return to the safe state at run time while the TX path is open (an unkey;
 a session end, takeover, standby or fault entry; a key refused or released during its sequence;
 a reassert of the safe state the firmware makes when it finds pins out), after RF is gone (A3.9a
-items 1 and 5); [HIS] HIS 85's reset order (PB14 first, then the output enables, PA10 before the
-lines) is kept at the start (A3.6 "From when"), where no transmission precedes it.
+items 1 and 5), except the unexpected stop (A3.6 "Unexpected stop of the firmware", 0075), which
+sets the pins within 20 µs without that wait; inside those 20 µs it still writes the three lines
+before PA10, in a later write, as the order costs no time there. At the start (A3.6 "From when"),
+where no transmission precedes it, [HIS] HIS 85's reset rule holds (PB14 first); the order of the
+other pins there is the firmware's own.
 A pin whose safe level is unknown
 ([HIS] HIS 85: PA4, PA12, PD12) is not in the check.
 
