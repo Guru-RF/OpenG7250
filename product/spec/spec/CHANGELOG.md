@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.7, Table M-6 `rx_late`, T-B11-18: the first read of the sample-ready signal after DDC0
+  starts or resumes is no late read; an edge left from before the start is discarded without a
+  skip, byte 30 bit [0] or a count, as a stop is no loss (B11.7 already); T-B11-18 adds a stop and
+  restart and takes T-B6-09's window-edge rule for its `GET_STATS` windows (emu's and tb's
+  questions on 660a2a4e, 2026-12-26).
 - `analysis/radio-day-checklist.md` section 3: a row for T-A3-81 (a)'s worst trial against
   `KEYED_TIMEOUT` + 10 ms checked again on the radio, since fw's upper bound rests on an assumed
   5 ms longest tick gap and the radio's steps are slower (gate review 358 N2). Its RF off and the
