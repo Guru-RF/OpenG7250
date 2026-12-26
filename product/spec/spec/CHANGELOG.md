@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B10.5 keyed timeout and T-A3-81 (a): the tolerance (`KEYED_TIMEOUT` to `KEYED_TIMEOUT` + 10 ms)
+  counts from the last High Priority packet's arrival at the radio, in port 1027's socket, not
+  from its read; beside a DUC stream the 10 ms read bound of B2.3 sits inside the 10 ms, as A3.10
+  already requires (load MUST NOT delay an unkey); the firmware may time from the check that finds
+  the packet held. On the emulator the arrival is the bench's send where the emulator adds no
+  transit (fw-m4's question, 2026-12-26).
 - T-A3-81: "each of (a) to (c) at least 100 times" counts (a) at each timeout, 500 ms and the
   written 100 ms, at least 100 times each, as each has its own bound (tb's question, 2026-12-26).
 - `design-note.md` (Decisions) and `product-handover.md` (the decisions table and the numbers in
