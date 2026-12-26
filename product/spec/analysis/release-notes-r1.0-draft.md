@@ -14,7 +14,7 @@
   and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
   updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
-  MIT: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
+  MIT: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
   the open list; and the same day, section 6 against the branches: the dedd9601 count's
   firmware fixes and their rerun, the licence by branch, the TX path's state).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
@@ -542,6 +542,11 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   no GPL statement left under `testbench/` or `product/refmodel/`), and g7250ctl on ctl/mit-m4
   4bb0cd62 by fw-m4 (gate review 356; its own `LICENSE`, MIT), not yet on ctl/main. Packages
   carry the MIT text and the linked crates' licence files.
+- No radio keying with an image from fw/v2-m1 cd9a22ac on until the fix of the unkey's order is
+  gate-cleared: emu found T-A3-81's unkeys (keyed timeout, limit, trial end) on f3857a77 releasing
+  SEND after PA10, often after chain A, in 83 to 87 of 100 trials, against A3.9a item 4 (RF gone,
+  SEND released, then the relays and chain A); the TX lock audit's section 13 is reopened
+  (`analysis/r1.0-pr-checklist.md` section 5; the gate, 2026-12-27).
 - The radio checks of section 4.4: T-A3-81 on the radio day, and the overlapped DUC I&Q read
   (`docs/ddc0-bring-up.md` section 8 on the firmware branch), which decides whether release images
   keep it or take `duc-read-blocking`.
