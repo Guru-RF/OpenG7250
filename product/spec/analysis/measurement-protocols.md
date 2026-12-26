@@ -132,9 +132,8 @@ reading" for the meter; the checks that compare a radio word with the meter (2.3
   mini spectrum analyser directly at the radio's port (not through the 60 dB), recorded with the
   instrument and the date, so that P-SEN-3 is set as written (ON8ST, 2026-12-26). The operator
   instruction is `analysis/operator-instruction-p-sen-3-leakage.md`; its stop rule, no keying
-  while the analyser is on a port, makes it an unkeyed reading, and whether that stands for step
-  1's keyed zero-sample leakage is open with ON8ST there. The HackRF's floor plus 60 dB is never a
-  leakage reading;
+  while the analyser is on a port, makes it an unkeyed reading, which counts as step 1's leakage
+  (ON8ST, 2026-12-26, choice (A)). The HackRF's floor plus 60 dB is never a leakage reading;
 - the −43 dBc second-harmonic check of protocol 5's 50 MHz step runs on the HackRF through the 60
   dB attenuator, after this sanity check on the bench, before any harmonic reading counts: at
   limited power (within the 5 W cap) on one confirmed band, read the fundamental and the second
@@ -620,8 +619,11 @@ Encoding of Table P-4: threshold (mW), `t_blank` (µs), shortest CW element gap 
 or board (0094: per unit if the leakage differs per unit).
 
 Steps:
-1. **Leakage.** (On the reserved bench of 0.2a: once by ON8ST with the mini analyser at the port,
-   `analysis/operator-instruction-p-sen-3-leakage.md`.) Measurement build, cap 5 W. On each `tx_band` entry with a maximum above 0 W (a
+1. **Leakage.** On the reserved bench of 0.2a (ON8ST, 2026-12-26, choice (A)): read once by ON8ST,
+   unkeyed, with the mini spectrum analyser directly at the port, as
+   `analysis/operator-instruction-p-sen-3-leakage.md` says; that unkeyed reading counts as this
+   step's leakage, and steps 2 to 4 use it as written. The keyed reading below is then not made.
+   Elsewhere: measurement build, cap 5 W. On each `tx_band` entry with a maximum above 0 W (a
    0 W entry, 50 MHz until P-PWR-2, is named in the file, not keyed; as 6.2-d), at its centre, keyed with
    all-zero DUC samples at full drive for 10 s: read the leakage on the spectrum analyser
    through the attenuator (dBm, converted to mW) and 20 forward raw words. "Full drive" is the

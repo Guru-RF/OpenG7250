@@ -54,8 +54,8 @@ this bench the HackRF reading through the 60 dB attenuator replaces the external
 for absolute power, without a separate calibration (ON8ST, 2026-12-26; protocols 0.2a, 0105).
 Step 5's leakage (protocols 4 step 1, −90 dBm) is read once by ON8ST with a mini spectrum
 analyser directly at the port, unkeyed, no keying while it is on the port
-(`analysis/operator-instruction-p-sen-3-leakage.md`; whether that unkeyed reading stands for the
-keyed zero-sample leakage is open with ON8ST there); step 10's −43 dBc harmonic runs on the HackRF
+(`analysis/operator-instruction-p-sen-3-leakage.md`); that unkeyed reading counts as step 1's
+leakage and P-SEN-3 is set from it as written (ON8ST, 2026-12-26, choice (A)); step 10's −43 dBc harmonic runs on the HackRF
 after the sanity check of protocols 0.2a. fw's E-GO assert goes in its own reviewed commit
 (agreed, 2026-12-26).
 
