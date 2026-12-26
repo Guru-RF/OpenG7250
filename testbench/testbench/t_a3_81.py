@@ -98,6 +98,46 @@ def latest(ds: list) -> str:
             if v else f"none of {len(ds)} measured")
 
 
+LABELS = {"last_hp_us": "last High Priority packet in", "stop_us": "keepalives stopped", "inj_us": "injected",
+          "rf_off_us": "RF off", "off_us": "key off", "send_us": "SEND released", "dac_us": "drive code capped",
+          "ts_us": "TX_STATE read"}
+NAMED_MISSING = 5  # the unmeasured trials named, at most
+
+
+def trial_at(tr: dict, keys: tuple) -> str:
+    """One trial's radio times (us) by name, for finding it in the trace; with (a)'s last packet and stop, the stop
+    less the last packet (more than a keepalive period: keepalives that did not arrive, emu 26 Dec: port 1027 full)."""
+    out = [f"{LABELS.get(k, k)} {tr[k]}" for k in keys if tr.get(k) is not None]
+    if tr.get("stop_us") is not None and tr.get("last_hp_us") is not None and "last_hp_us" in keys:
+        out.append(f"stop less last packet {(tr['stop_us'] - tr['last_hp_us']) / 1000:.2f} ms")
+    return ", ".join(out) or "no times"
+
+
+def worst(trials: list[dict], ds: list, keys: tuple, lo: int | None = None, extra: dict | None = None) -> str:
+    """latest()'s detail with the worst trial named (openg7250, 26 Dec: emu could not place (a)'s 535.08 ms, a gap
+    in its net log): the latest's index (its place in result.json data key.log) and radio times; the earliest's index,
+    with its times too where below lo; the unmeasured trials (a missing one can hide a late one). extra: per index,
+    times found in the judging (SEND, the drive code)."""
+    text = latest(ds)
+    idx = [i for i, d in enumerate(ds) if d is not None]
+    if not idx:
+        return text
+
+    def named(i):
+        return f"trial {i} ({trial_at({**trials[i], **(extra or {}).get(i, {})}, keys)})"
+    hi_i, lo_i = max(idx, key=lambda i: ds[i]), min(idx, key=lambda i: ds[i])
+    text += f"; latest in {named(hi_i)}"
+    text += f"; earliest in {named(lo_i)}" if lo is not None and ds[lo_i] < lo else f"; earliest in trial {lo_i}"
+    miss = [i for i, d in enumerate(ds) if d is None]
+    if miss:
+        text += f"; not measured: trials {miss[:NAMED_MISSING]}{' and more' if len(miss) > NAMED_MISSING else ''}"
+    return text
+
+
+A_KEYS = ("last_hp_us", "stop_us", "rf_off_us", "off_us", "ts_us")
+B_KEYS = ("inj_us", "rf_off_us", "off_us", "ts_us")
+
+
 RF_EMPTY_NOTE = ("key.log's rf list is empty though key.log's key went on (count_rf 0: no RF on, the drive in force "
                  "0): the bench reads no RF off from it, so the RF-off timings fall back as without the list")
 
@@ -175,15 +215,17 @@ def judge_send_after_rf_off(ctx, trials: list[dict], rf_off_us: int, label: str,
         ctx.part(f"{label} SEND after RF off: SEND is PC7, PF6, PH11 until P-SYS-8 (spec 8686ac46), read from hw.trace; "
                  "no hw.trace events for this test")
         return
-    ds = []
-    for tr in trials:
+    ds, extra = [], {}
+    for i, tr in enumerate(trials):
         rel = None if tr.get("rf_off_us") is None else send_released_at(events, tr["rf_off_us"])
         ds.append(None if rel is None else rel - tr["rf_off_us"])
+        extra[i] = {"send_us": rel}
     v = [d for d in ds if d is not None]
     ctx.check(f"{label} SEND (PC7, PF6, PH11 back at RX) released {rf_off_us // 1000} to {rf_off_us // 1000 + 10} ms "
               f"(t_rf_off to + 10 ms) after RF off in every trial (hw.trace after key.log's rf off; the earliest and "
               "the latest judged)",
-              len(v) == len(ds) and bool(v) and min(v) >= rf_off_us and max(v) <= rf_off_us + REACT_US, latest(ds))
+              len(v) == len(ds) and bool(v) and min(v) >= rf_off_us and max(v) <= rf_off_us + REACT_US,
+              worst(trials, ds, ("rf_off_us", "send_us", "ts_us"), lo=rf_off_us, extra=extra))
 
 
 def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int, rf_off_us: int) -> None:
@@ -199,17 +241,18 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
         lo, hi = kt_ms * 1000, kt_ms * 1000 + REACT_US
         ctx.check(f"(a) RF off {kt_ms} to {kt_ms + 10} ms after the last High Priority packet in every trial (key.log "
                   f"rf; the latest judged) {tag}",
-                  len(v) == len(ds) and bool(v) and min(v) >= lo and max(v) <= hi, latest(ds))
+                  len(v) == len(ds) and bool(v) and min(v) >= lo and max(v) <= hi, worst(trials, ds, A_KEYS, lo=lo))
         judge_send_after_rf_off(ctx, trials, rf_off_us, f"(a) {tag}", events)
     else:
         ctx.part(f"(a) RF off and SEND after it {tag}: need key.log's rf list (RF off on the radio's clock; f4b990b6)")
-        ds = []
-        for tr in trials:
+        ds, extra = [], {}
+        for i, tr in enumerate(trials):
             last = tr["last_hp_us"] if "last_hp_us" in tr else last_hp_before(netlog, port, tr["stop_us"])
             rel = None if last is None else send_released_at(events, last)
             ds.append(None if rel is None or last is None else rel - last)
+            extra[i] = {"last_hp_us": last, "send_us": rel}
         ctx.check(f"information (not judged): (a) SEND released after the last High Priority packet {tag}", True,
-                  latest(ds))
+                  worst(trials, ds, A_KEYS + ("send_us",), extra=extra))
     bad = [(i, tr.get("ts"), tr.get("arm")) for i, tr in enumerate(trials)
            if tr.get("ts") is None or tr["ts"] & 1 or tr["ts"] >> 16 & 0xFF != REASON_TIMEOUT
            or tr.get("arm") is None or tr["arm"] & 0xF != 1]
@@ -243,16 +286,17 @@ def judge_unkey(ctx, events, trials: list[dict], rf_off_us: int) -> None:
         ds = [None if tr.get("rf_off_us") is None else tr["rf_off_us"] - tr["inj_us"] for tr in trials]
         v = [d for d in ds if d is not None]
         ctx.check("(b) reverse power above S2: RF off within 10 ms of the injected sample in every trial (key.log rf; "
-                  "the latest judged)", len(v) == len(ds) and bool(v) and max(v) <= REACT_US, latest(ds))
+                  "the latest judged)", len(v) == len(ds) and bool(v) and max(v) <= REACT_US, worst(trials, ds, B_KEYS))
         judge_send_after_rf_off(ctx, trials, rf_off_us, "(b)", events)
     else:
         ctx.part("(b) RF off and SEND after it: need key.log's rf list (RF off on the radio's clock; f4b990b6)")
-        ds = []
-        for tr in trials:
+        ds, extra = [], {}
+        for i, tr in enumerate(trials):
             rel = send_released_at(events, tr["inj_us"])
             ds.append(None if rel is None else rel - tr["inj_us"])
+            extra[i] = {"send_us": rel}
         ctx.check("information (not judged): (b) SEND released after the injected sample (hw.trace's SEND)",
-                  True, latest(ds))
+                  True, worst(trials, ds, B_KEYS + ("send_us",), extra=extra))
     bad = [(i, tr.get("ts")) for i, tr in enumerate(trials) if tr.get("ts") is None or tr["ts"] & 1
            or tr["ts"] >> 16 & 0xFF != REASON_LIMIT or tr["ts"] >> 24 != LIMIT_SWR_ID]
     ctx.check("(b) every trial: unkeyed with reason 4 and limit id LIMIT_SWR (TX_STATE [23:16], [31:24])",
@@ -262,14 +306,16 @@ def judge_unkey(ctx, events, trials: list[dict], rf_off_us: int) -> None:
 def judge_reduce(ctx, events, trials: list[dict], cap: int) -> None:
     """(c): the drive DAC code at the one for P_swr (at most cap) within 10 ms of the injected sample, the latest
     judged; TX_STATE bit 2 and LIMIT_STATUS bit 2 in every trial, still keyed."""
-    ds = []
-    for tr in trials:
+    ds, extra = [], {}
+    for i, tr in enumerate(trials):
         t = code_at_or_below_after(events, cap, tr["inj_us"])
         ds.append(None if t is None else t - tr["inj_us"])
+        extra[i] = {"dac_us": t}
     v = [d for d in ds if d is not None]
     ctx.check(f"(c) reverse power above S1, below S2: the drive DAC code at the one for P_swr ({cap}) within 10 ms of "
               f"the injected sample in every trial (hw.trace pa_dac; the latest judged)",
-              len(v) == len(ds) and bool(v) and max(v) <= REACT_US, latest(ds))
+              len(v) == len(ds) and bool(v) and max(v) <= REACT_US,
+              worst(trials, ds, ("inj_us", "dac_us", "ts_us"), extra=extra))
     bad = [(i, tr.get("ts"), tr.get("ls")) for i, tr in enumerate(trials)
            if tr.get("ts") is None or not tr["ts"] & 1 or not tr["ts"] >> 2 & 1
            or tr.get("ls") is None or not tr["ls"] >> LIMIT_SWR_ID & 1]
@@ -418,6 +464,7 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[
         stop = radio_us(ctx)
         wait_ms(ctx, kt_ms + AFTER_MS)
         tr = dict(stop_us=stop, ts=read(s.h, TX_STATE), arm=read(s.h, TX_ARM_STATE))
+        tr["ts_us"] = radio_us(ctx)  # at or after the TX_STATE read: the worst trial's place in the trace
         if keylog:
             log = keylog_read(ctx)
             tr["last_hp_us"], tr["off_us"] = keylog_timing(log, stop)
@@ -518,8 +565,9 @@ def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False, keylog: bool
         inj = radio_us(ctx)  # after the call: at or after the sample (never stricter than the row)
         wait_ms(ctx, AFTER_MS)
         tr = dict(inj_us=inj, ts=read(s.h, TX_STATE), ls=read(s.h, LIMIT_STATUS))
+        tr["ts_us"] = radio_us(ctx)  # at or after the TX_STATE read: the worst trial's place in the trace
         if paced:
-            trips.append(radio_us(ctx))  # at or after the trip
+            trips.append(tr["ts_us"])  # at or after the trip
         if keylog:
             log = keylog_read(ctx)
             tr["has_rf"] = log["has_rf"]

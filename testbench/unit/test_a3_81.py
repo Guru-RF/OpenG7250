@@ -366,7 +366,8 @@ class SwrPerTrial(unittest.TestCase):
     def test_states_read_before_the_clear(self):
         out, log = self.run_swr([True])
         i = [k for k, e in enumerate(log) if e != "key" and e[1] == "rev_power_mw" and e[2]][0]
-        self.assertEqual(log[i + 1:], [("hw.observe", None, None, None),
+        self.assertEqual(log[i + 1:], [("hw.observe", None, None, None),  # the injection's time
+                                       ("hw.observe", None, None, None),  # the TX_STATE read's (ts_us)
                                        ("sensor.set", "rev_power_mw", 0, None),
                                        ("sensor.set", "fwd_power_mw", 0, None)])
         self.assertEqual(out[0]["inj_us"], 1000)
