@@ -153,5 +153,5 @@
 | 0149 | 0149 — The core clock for r1.0 | 4 | 6 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex X1 — Differences from standard P2; network-interface: B6 Streams from the radio: RX IQ, wideband, microphone; network-interface: Error handling (B11); network-interface: Streams (B6); network-interface: Transmit (B10) |  |
 | 0150 | 0150 — A simulated P-RF-3 in mode 0 for an emulator build | 4 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0151 | 0151 — Licence: MIT for everything in OpenG7250 | 7 | 5 | annex-aethersdr: (top); annex-aethersdr: 1. Scope; glossary: (top); network-interface: (top); part-c-tci-profile: (top) |  |
-| 0152 | 0152 — The keyed DUC stream at 192 ksps on the 64 MHz core | 3 | 3 | network-interface: (top); network-interface: B10 Transmit (milestone M4); network-interface: Capability record (B4) |  |
+| 0152 | 0152 — The keyed DUC stream at 192 ksps on the 64 MHz core | 3 | 7 | network-interface: (top); network-interface: Annex X1 — Differences from standard P2; network-interface: B10 Transmit (milestone M4); network-interface: B4 Capability block; network-interface: B9 Telemetry; network-interface: Capability record (B4) … |  |
 

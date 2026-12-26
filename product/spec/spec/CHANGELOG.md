@@ -413,6 +413,18 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0152 (b1) applied (2026-12-26): the count at fw/v2-m1 660a2a4e (emulator fw-660a2a4-kd, timed
+  bus; tb 3a643810) measures 0.3 % margin on the keyed second (fw-m4: 1021980 µs of pass time in a 1025068 µs
+  window), under 10 %; with (b1) about 5.6 % expected, the long management step keyed fixed under
+  (a) and measured by `gap_1029`, (b2) back to ON8ST only if both leave it rising. B9.4: High
+  Priority status every 2 ms while keyed beside a DUC stream (B2.3 "Beside a DUC stream"), 1 ms
+  kept for the radio's own CW, the tune carrier or no DUC stream; the tolerance with the period
+  in force *T* (100 × *T* ± 1 %, gaps at most *T* + 1 ms, the first packet after the key within
+  *T* + 1 ms, a DUC stream's start or end while keyed not judged for the mean and its gap at most
+  3 ms). Table B4-1 `status_rates`: the 2 ms period stated, the record unchanged. B10.7 "DUC I&Q
+  bursts": the firmware sentence. Annex X1 D37 (new). T-B9-01: the 2 ms case and the change
+  while keyed. Basis: the emulator count, a floor for the radio; HIS-14 and HIS-18 keep their
+  radio check. 0006, dated note; 0152 Status and Applied.
 - 0105 item 6, third dated note (ON8ST, 2026-12-26): the in-line meter is a Nissei DG-503 (1.6 to
   60 MHz, 0 to 200 W, ±5 %, under 0.1 dB, 50 Ω; new source [DG503-SM]) and is the reference of the
   reserved bench: the HackRF readings get the comparison's correction (same or nearest band,

@@ -7,7 +7,7 @@
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
   `spec/CHANGELOG.md`; after 1.1 also 0122–0152, accepted by ON8ST between 2026-12-06 and
-  2026-12-25 (0152 (b) decided conditionally on 2026-12-26), listed under "After 1.1" (not yet a
+  2026-12-25 (0152 (b) decided conditionally on 2026-12-26 and (b1) applied the same day), listed under "After 1.1" (not yet a
   version; a 1.2 tag holding them is decided, cut before the r1.0 PR on ON8ST's go). Complete
   for milestones M1–M5 except for the values that need the radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -2954,7 +2954,7 @@ Table B4-1 — Capability record, version 1.2 (0003 §3; 0020 §26; 0142)
 | 0xBA | `clock_ref` | bit 0 reference PLL present; 0 means "no reference PLL" and status byte 4 [4] is always 0 | HIS-05 (0020 §26) |
 | 0xBB | `coupler` | [3:0] coupler position: 0 not reported, 1 between PA and ATU, 2 antenna side of the ATU | HIS-08, HIS-11 (0006; 0020 §26) |
 | 0xBC | `tlm_rates` | [31:16] snapshot period, ms; [15:8] fast period during TX, ms; [7:0] minimum spacing of event pushes, ms | 1000, 10, 1 (B9.4; 0006; 0020 §26) |
-| 0xBD | `status_rates` | [31:16] High Priority status period when not transmitting, ms; [15:0] while transmitting, ms | 50, 1 (B9.4; 0020 §26) |
+| 0xBD | `status_rates` | [31:16] High Priority status period when not transmitting, ms; [15:0] while transmitting, ms, with no DUC stream; beside a DUC stream the period while transmitting is 2 ms in this version, fixed by B9.4 and not carried in the record (0152 (b1)) | 50, 1 (B9.4; 0020 §26; 0152) |
 | 0xBE | `tlm_count` | number of valid telemetry descriptors (max 8) | HIS-11 (0020 §26) |
 | 0xBF–0xCE | `tlm_desc[0..7]` | 2 registers each: [31:16] telemetry register address, [15:0] sensor update period in ms; [31:16] resolution, [15:0] hysteresis, both in the register's milli-units; a register is present when it has a descriptor | HIS-11 (0006; 0020 §26); unused entries 0 |
 | 0xCF | `ddc0_keyed_max` | highest DDC0 rate in ksps that runs while keyed beside a DUC I&Q stream, with the host's I&Q at least 5 ms ahead (below that margin DDC0 pauses with reason 17, 0148); 0 none: DDC0 then pauses while keyed at every rate (B10.7 "DDC0 beside a DUC stream") | 0 until a run on the emulator keying and DDC0 build (Annex P) shows DDC0 at 48 ksps beside a keyed DUC stream without loss and within the 2 ms bounds of B2.3 and B10.7, then 48; the combined build carries 48 as its value under test (Annex P); a faster bus clock raises it (P-NET-1; 0142) |
@@ -3686,17 +3686,25 @@ B9.4 **Rates.**
   §11; 0022 §20).
 - High Priority status: every 50 ms, every 1 ms while transmitting, and immediately when an
   input bit (bytes 4, 5) changes; immediate sends are limited to one per 1 ms ([P2] High
-  Priority Status packet; 0006, Decision). If 1 ms is too costly (HIS-14, HIS-18), this is
-  revisited and listed as a deviation (0006, Consequences). Tolerance (0139), on the wire at the
-  radio's Ethernet port: (1) the periodic packets keep the period as a mean: while transmitting
-  any 100 consecutive periodic gaps sum to 100 ms ± 1 %, otherwise any 20 sum to 1 s ± 2 %;
-  immediate sends are extra packets and not counted; (2) no gap between two consecutive status
-  packets is longer than 2 ms while transmitting (the period plus 1 ms, room for one SPI transfer
-  of about 0.7 ms ahead of it, "High Priority bursts") or 55 ms otherwise (the period plus the 5 ms
-  of "immediately"); a gap has no lower bound, the one-per-1-ms limit binding only immediate sends;
-  (3) the first status packet after the key comes within 2 ms of it and the 1 ms rules apply from
-  it; after the unkey the 50 ms rules apply from the first packet after it; a window that spans a
-  key or an unkey is not judged for the mean. `status_rates` states the nominal periods.
+  Priority Status packet; 0006, Decision). **Beside a DUC stream** (while the owner's DUC I&Q
+  feeds the DUC; its start and end as B2.3 "Beside a DUC stream" items 1 and 2) the period while
+  transmitting is 2 ms, not 1 ms (0152 (b1); Annex X1, D37); keyed with CW that the radio forms or
+  with the tune carrier (A3.4c), or with no DUC stream, it stays 1 ms. Basis: the emulator count of
+  the keyed second beside the owner's DUC stream at 192 ksps (fw/v2-m1 660a2a4e, timed bus), 0.3 %
+  margin with 1 ms status, under 0152's 10 %; a floor for the radio, not a radio measurement;
+  HIS-14 and HIS-18 keep their radio check (0006 option 5B, Consequences; 0152). Tolerance (0139),
+  on the wire at the radio's Ethernet port, with *T* the period while transmitting (1 ms, or 2 ms
+  beside a DUC stream): (1) the periodic packets keep the period as a mean: while transmitting any
+  100 consecutive periodic gaps sum to 100 × *T* ± 1 % (100 ms, or 200 ms), otherwise any 20 sum
+  to 1 s ± 2 %; immediate sends are extra packets and not counted; (2) no gap between two
+  consecutive status packets is longer than *T* + 1 ms while transmitting (2 ms, or 3 ms; room for
+  one SPI transfer of about 0.7 ms ahead of it, "High Priority bursts") or 55 ms otherwise (the
+  period plus the 5 ms of "immediately"); a gap has no lower bound, the one-per-1-ms limit binding
+  only immediate sends; (3) the first status packet after the key comes within *T* + 1 ms of it
+  and the rules of *T* apply from it; after the unkey the 50 ms rules apply from the first packet
+  after it; while transmitting, when a DUC stream starts or ends, *T* changes from the first
+  packet after it and the gap across the change is at most 3 ms; a window that spans a key, an
+  unkey or such a change is not judged for the mean. `status_rates` states the nominal periods.
 - Register map (placeholders until HIS-11, HIS-14, HIS-18; 0006, Decision; Resolved): event
   registers immediately on change, at most one packet per 1 ms; fast registers every 10 ms
   while transmitting, otherwise with the periodic snapshot; a periodic snapshot of all
@@ -4101,9 +4109,11 @@ while keyed, and unkeyed only while DDC0 does not run: unkeyed beside DDC0, DDC0
 first and port 1029 is read as the bus and core time left allow, its losses shown in `gap_1029`
 (B10.7 "DDC0 beside a DUC stream" item 2; while TX is not armed, item 3). At the 64 MHz core
 of this version, keyed beside the owner's stream at 192 ksps, the reads of port 1029 and the
-1 ms status take about 630 ms a second of bus time at the SPI clock known to work (counted on
-the emulator, a floor for the radio); the firmware
-meets the bound by its costs, the safety tick's work kept (A3.10), not by slower status (0152).
+1 ms status took about 630 ms a second of bus time at the SPI clock known to work (counted on
+the emulator, a floor for the radio); the firmware meets the bound by its costs, the safety
+tick's work kept (A3.10), and, since those costs left under 10 % of the keyed second (0.3 %,
+counted at fw/v2-m1 660a2a4e), by status every 2 ms while keyed beside a DUC stream (B9.4; 0152
+(b1)); never by cutting the tick.
 
 Host note: a host SHOULD send DUC I&Q packets at least 1 ms apart and never more than two back to
 back. A host that forms its TX signal in blocks SHOULD pace the packets of a block, for example by
@@ -5059,6 +5069,7 @@ open in the sections concerned.
 | D34 | DUC I&Q pacing | Nothing on how a host spaces DUC I&Q packets ([P2] DUC I&Q Data packet) | The radio takes two packets back to back when no third follows within 2.5 ms, and any sequence at least 1 ms apart; a host SHOULD send them at least 1 ms apart, at most two back to back, pacing the packets of a block; more may be lost, shown in `gap_1029` and as a DUC0 underflow | 0141 | B10.7, B2.3 |
 | D35 | DDC0 beside a DUC stream | DDC and DUC streams run together (full duplex); nothing on a shared bus ([P2] "Detailed operation") | While keyed, DDC0 runs only up to record `ddc0_keyed_max` and pauses above it as a planned pause (numbers skip without byte 30 bit [0], `STREAM_STATUS` reason 15); up to it, only in the DUC's slack, a slot ahead of port 1029 while the DUC FIFO holds at least 5 ms, so DDC0 never causes a DUC underflow; after one DDC0 packet period without a slot, a planned pause shown as reason 17 (I&Q not far enough ahead) until the DUC FIFO holds 5 ms again, the unkey or the DUC stream's end, its end skipped as reason 15's; unkeyed, DDC0 has the bus first and DUC packets may be lost; beside a DUC stream the High Priority figure is 10 ms, not 1 ms, until 25 ms after the owner's last DUC packet (host SHOULD keep 10 ms until then) | 0142, 0143, 0145, 0148 | B10.7, B2.3, B4.8 |
 | D36 | DDC0 at 192 ksps with counted losses | [P2] lists the rates a host may set (DDC specific packet bytes 18–19) and has no rate that streams with loss | At the 64 MHz core clock of this version DDC0 at 192 ksps loses samples to the sample-ready service's budget, each loss marked and counted (byte 30 bit [0], the sequence skip, `rx_lost`, `rx_late`); 48 and 96 ksps run without loss; a faster clock is a later decision | 0149 | B6.7, A3.10, B11.7 |
+| D37 | Status every 2 ms while keyed beside a DUC stream | High Priority status "every 1 ms" while transmitting ([P2] High Priority Status packet) | While keyed and the owner's DUC I&Q feeds the DUC (B2.3 "Beside a DUC stream"), the periodic status comes every 2 ms; keyed with the radio's own CW or the tune carrier, or with no DUC stream, every 1 ms; immediate sends on an input change at most one per 1 ms as before; SWR and forward power reach the host at 2 ms there, while A3.4's limits act in the radio and are not slowed. Basis: the emulator count (a floor for the radio); HIS-14 and HIS-18 keep their radio check | 0152 (b1), 0006 option 5B | B9.4, B4.8 |
 
 Not deviations, but G7250 choices within [P2]: board type 200 (0002); short discovery reply
 only, bytes 14–19 and 24–59 zero (0003); one DDC (0004; HIS-02); a contiguous subset of the
@@ -5487,7 +5498,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 
 | Id | Description |
 |----|-------------|
-| T-B9-01 | High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). The periods are judged by B9.4's tolerance on the wire: the mean over 100 keyed and over 20 unkeyed periodic gaps (100 ms ± 1 %, 1 s ± 2 %), every gap at most 2 ms keyed and 55 ms unkeyed, the first packet after the key within 2 ms of it, no window spanning a key or unkey judged for the mean (0139). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone. |
+| T-B9-01 | High Priority status arrives every 50 ms, every 1 ms while transmitting, every 2 ms while transmitting beside a DUC stream (0152 (b1)), and immediately (at most one per ms) on an input change (B9). The periods are judged by B9.4's tolerance on the wire: the mean over 100 keyed and over 20 unkeyed periodic gaps (100 ms ± 1 %, beside a DUC stream 200 ms ± 1 %; 1 s ± 2 %), every gap at most 2 ms keyed (3 ms beside a DUC stream) and 55 ms unkeyed, the first packet after the key within 2 ms of it (3 ms beside a DUC stream), no window spanning a key, an unkey or a DUC stream's start or end while keyed judged for the mean (0139). The keyed cases run both ways: keyed with the owner's DUC I&Q at 192 ksps feeding the DUC (2 ms), and keyed with the radio's own CW or the tune carrier or with no DUC stream (1 ms); and once with the DUC stream started and once ended while keyed (the gap across each change at most 3 ms). The input bits are bytes 4 and 5 (B9.4). In v1.0 byte 4 [0]–[2] stay 0 (0030; judged in T-A3-58), so the input-change case runs on byte 4 [4] and byte 5 [0] where the record's `status_fill` bits 2 and 3 say the build fills them (Table B9-1); with neither filled it does not apply, and the row is judged on the rates alone. |
 | T-B9-02 | Bytes listed as 0 in Table B9-1 are zero; bytes 39–40 never exceed 32767. |
 | T-B9-03 | Known supply and power inputs, converted with the record constants and the Appendix A formulas, match within the stated accuracy (B9). |
 | T-B9-04 | Event registers arrive before or with the next status packet after a change (B9.5). |

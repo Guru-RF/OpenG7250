@@ -18,9 +18,9 @@ and 2026-12-26, and the editorial changes and tools listed under "After 1.1" in
 measurement and emulator test builds (0122–0125, 0127–0129, 0134, 0150), the receive and transmit
 streams on one network bus at the 64 MHz core (0130, 0132, 0139–0146, 0148, 0149, 0152), the
 transmit path's limits, sensors and faults (0131, 0136–0138, 0147), per-address limits (0133, 0135),
-`SET_CONFIG` while armed (0126) and the licence (0151, MIT). 0152 (b) is decided only
-conditionally: (b1) applies if the count measures less than 10 % margin (section 2); until then the
-spec text is as 0152 (a) leaves it.
+`SET_CONFIG` while armed (0126) and the licence (0151, MIT). 0152 (b) was decided conditionally and
+(b1) applied on 2026-12-26, the count measuring 0.3 % margin: status every 2 ms while keyed
+beside a DUC stream (section 2).
 
 ## 2. Accepted decisions (in force)
 
@@ -56,14 +56,17 @@ spec text is as 0152 (a) leaves it.
 | 0149 | The core clock for r1.0 | 2026-12-22 | (a1) |
 | 0150 | A simulated P-RF-3 in mode 0 for an emulator build | 2026-12-22 | (a) |
 | 0151 | Licence: MIT for everything in OpenG7250 | 2026-12-24 | MIT (PLAN 41 settled) |
-| 0152 | The keyed DUC stream at 192 ksps on the 64 MHz core | 2026-12-25 | (a) with (b) as the named fallback, (i); (b) conditionally decided 2026-12-26: (b1) |
+| 0152 | The keyed DUC stream at 192 ksps on the 64 MHz core | 2026-12-25 | (a) with (b) as the named fallback, (i); (b) conditionally decided 2026-12-26: (b1), applied that day |
 
 0152 (b), conditionally decided 2026-12-26: if fw-m4's measured cut leaves under 10 % margin on the
 keyed second, (b1), High Priority status every 2 ms while keyed beside a DUC stream, applies; its
 basis is the emulator count (a floor for the radio, not a radio measurement), and HIS-14 and HIS-18
 keep their radio check (gate review 293 N1's basis line). It is applied (B9.4, `status_rates`,
-Annex X1, T-B9-01; 0152 Cost) only once the count measures the margin; if that is before the tag,
-the 1.2 note says so, else the change comes after 1.2.
+Annex X1, T-B9-01; 0152 Cost) only once the count measures the margin. Applied 2026-12-26, before
+the tag: the count at fw/v2-m1 660a2a4e (emulator fw-660a2a4-kd, timed bus; tb 3a643810) measures
+0.3 % (fw-m4's reading; with (b1) about 5.6 % expected), so 1.2 carries B9.4's 2 ms period
+while keyed beside a DUC stream, `status_rates`' note, B10.7's firmware sentence, Annex X1 D37 and
+T-B9-01.
 
 ## 3. Editorial changes and tools (no decision changes)
 
