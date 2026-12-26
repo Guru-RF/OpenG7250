@@ -7,6 +7,8 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-81: "each of (a) to (c) at least 100 times" counts (a) at each timeout, 500 ms and the
+  written 100 ms, at least 100 times each, as each has its own bound (tb's question, 2026-12-26).
 - `design-note.md` (Decisions) and `product-handover.md` (the decisions table and the numbers in
   use) brought to 0001–0152: 0129–0152 added to the list and the table, and the 1.2 tag decided;
   they still stopped at 0128 (openg7250, 2026-12-26).
