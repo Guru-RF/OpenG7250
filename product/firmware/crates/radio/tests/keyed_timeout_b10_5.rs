@@ -46,15 +46,20 @@ struct Seq {
     now_us: u64,
     rf_off_us: Option<u64>,
     send_us: Option<u64>,
+    /// The unkey's steps in order, with their times, then pins_back (None).
+    unkey_log: std::vec::Vec<(Option<UnkeyStep>, u64)>,
 }
 
 impl SeqActuator for Seq {
     fn pins_out(&mut self) {}
-    fn pins_back(&mut self) {}
+    fn pins_back(&mut self) {
+        self.unkey_log.push((None, self.now_us));
+    }
     fn key_step(&mut self, _s: KeyStep) -> bool {
         true
     }
     fn unkey_step(&mut self, s: UnkeyStep) {
+        self.unkey_log.push((Some(s), self.now_us));
         match s {
             UnkeyStep::RfOff => self.rf_off_us = Some(self.now_us),
             UnkeyStep::SendReleased => self.send_us = Some(self.now_us),
@@ -514,3 +519,94 @@ fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_go
     println!("T-A3-76: the wait ends at most {worst} us after the edge; {refused_before} of 100 refused without the rule");
 }
 
+/// Gate (T-A3-81's order question; spec 3f96443e, 3ebdd170): every unkey entry of the key path
+/// and the TX core returns the RF path through the one unkey sequence: RF off at the decision,
+/// RF gone t_rf_off later, SEND released, then the T/R step (keyseq ALL_BACK: the T/R lines, PF6,
+/// PC7 and PH11 among them, and only then PA10; then main.rs writes the bias zeros and chain A
+/// 0x10, gate 303's check), then the deferred changes and pins_back. Entries: the keyed timeout,
+/// a limit (the maximum TX time), the release, a keyed retune, PA disabled, and the arm's drop
+/// for each cause (host disarm, watchdog, fault, session change and end, maintenance, link down).
+/// The stall backstop moves PB14 alone (backstop.rs, pinned by
+/// the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147).
+#[test]
+fn every_unkey_entry_returns_the_rf_path_through_the_one_unkey_sequence_send_before_pa10_before_chain_a() {
+    use g7250_safety::keyseq::{safe_level_writes, UNKEY_ORDER};
+    use g7250_safety::safe_state::{CHAIN_A_OE, TR_LINES};
+    // The T/R step's pins: every T/R line before PA10, PA10 its last write.
+    let w: std::vec::Vec<_> = safe_level_writes(UnkeyStep::TrBiasChainABack).map(|(p, n, _)| (p, n)).collect();
+    let oe = w.iter().position(|&x| x == CHAIN_A_OE).expect("PA10 in the T/R step");
+    assert_eq!(oe, w.len() - 1);
+    for t in TR_LINES {
+        assert!(w.iter().position(|&x| x == t).unwrap() < oe, "{t:?} before PA10");
+    }
+    type Entry = fn(&mut KeyPath, &mut TxCore, &KeyContext, &mut Board, u64);
+    let entries: [(&str, Entry); 12] = [
+        ("keyed timeout", |_, _, _, _, _| {}),
+        ("maximum TX time", |_, _, _, _, _| {}),
+        ("release", |k, tx, c, b, ms| {
+            k.on_high_priority(Requests { ptt: false, ..hp() }, ms, tx, c, b);
+        }),
+        ("keyed retune", |k, tx, c, b, ms| {
+            k.on_high_priority(Requests { ptt: false, duc0: Some(phase(7_100_000)), ..hp() }, ms, tx, c, b);
+        }),
+        ("PA disabled", |k, tx, _, b, _| {
+            k.pa_enable(false, tx, b);
+        }),
+        ("host disarm", |k, tx, _, b, _| {
+            tx.drop(tx::DropReason::HostDisarm, b);
+            k.arm_dropped();
+        }),
+        ("watchdog", |k, tx, _, b, _| {
+            tx.drop(tx::DropReason::Watchdog, b);
+            k.arm_dropped();
+        }),
+        ("fault", |k, tx, _, b, _| {
+            tx.drop(tx::DropReason::Fault, b);
+            k.arm_dropped();
+        }),
+        ("session change", |k, tx, _, b, _| {
+            tx.drop(tx::DropReason::SessionChanged, b);
+            k.arm_dropped();
+        }),
+        ("session end", |k, tx, _, b, _| {
+            tx.drop(tx::DropReason::RunCleared, b);
+            k.arm_dropped();
+            k.session_end();
+        }),
+        ("maintenance", |k, tx, _, b, _| {
+            tx.drop(tx::DropReason::Maintenance, b);
+            k.arm_dropped();
+        }),
+        ("link down", |k, tx, _, b, _| {
+            tx.drop(tx::DropReason::LinkDown, b);
+            k.arm_dropped();
+        }),
+    ];
+    for (name, entry) in entries {
+        let (mut key, mut tx, ctx, mut b) = keyed(Mode::Guard);
+        b.seq.unkey_log.clear();
+        let t0 = b.now_us / 1000 + 1;
+        // The maximum TX time 20 ms for its own entry, else 60 s; packets every 10 ms except for
+        // the keyed timeout's entry.
+        let max_tx = if name == "maximum TX time" { 20 } else { 60_000 };
+        for ms in t0..t0 + 700 {
+            b.now_us = ms * 1000;
+            if ms == t0 + 5 {
+                entry(&mut key, &mut tx, &ctx, &mut b, ms);
+            }
+            if name != "keyed timeout" && ms % 10 == 0 && key.keyed().is_some() {
+                key.on_high_priority(hp(), ms, &mut tx, &ctx, &mut b);
+            }
+            key.tick(ms, 500, max_tx, &mut tx, &mut b);
+            key.poll_relays(ms, &mut tx, &ctx, &mut b);
+        }
+        assert_eq!(key.keyed(), None, "{name}: unkeyed");
+        let steps: std::vec::Vec<_> = b.seq.unkey_log.iter().map(|e| e.0).collect();
+        let mut want: std::vec::Vec<_> = UNKEY_ORDER.iter().map(|&s| Some(s)).collect();
+        want.push(None);
+        assert_eq!(steps, want, "{name}: the one unkey sequence, in order, once");
+        let at = |s: UnkeyStep| b.seq.unkey_log.iter().find(|e| e.0 == Some(s)).unwrap().1;
+        assert!(at(UnkeyStep::TrBiasChainABack) >= at(UnkeyStep::RfOff) + 30_000, "{name}: the T/R step after RF gone (t_rf_off)");
+        assert!(at(UnkeyStep::SendReleased) <= at(UnkeyStep::TrBiasChainABack), "{name}: SEND released before the T/R step");
+    }
+}
