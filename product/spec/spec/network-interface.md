@@ -1959,6 +1959,13 @@ names its line, each of the three is taken as SEND at the unkey: no relay
 of A3.9a (chain A's word, its T/R bit 7 included, the RX attenuator during TX, the band relays)
 moves until all three are back at their RX levels, in a later write, not the same one; the
 order among the T/R lines themselves, and at the key, is judged once P-SYS-8 names SEND's line.
+PA10, chain A's output enable, counts as chain A's word here: setting it to its safe level
+releases every chain A output at once, so it comes after the three lines, in a later write. This
+order holds for every return to the safe state at run time while the TX path is open (an unkey;
+a session end, takeover, standby or fault entry; a key refused or released during its sequence;
+a reassert of the safe state the firmware makes when it finds pins out), after RF is gone (A3.9a
+items 1 and 5); [HIS] HIS 85's reset order (PB14 first, then the output enables, PA10 before the
+lines) is kept at the start (A3.6 "From when"), where no transmission precedes it.
 A pin whose safe level is unknown
 ([HIS] HIS 85: PA4, PA12, PD12) is not in the check.
 

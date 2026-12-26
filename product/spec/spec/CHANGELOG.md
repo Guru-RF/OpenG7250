@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.6 after Table A3-6b: PA10 (chain A's output enable) counts as chain A's word for the unkey's
+  order, after the three T/R lines in a later write, at every run-time return to the safe state
+  while the TX path is open (an unkey, a session end, takeover, standby or fault entry, a key
+  refused or released during its sequence, a reassert when pins are found out), after RF gone;
+  [HIS] HIS 85's reset order (PB14, the output enables, PA10 before the lines) is kept at the start
+  (fw-m4's question for the unkey-order fix, 2026-12-27).
 - B11.7, Table M-6 `rx_late`, T-B11-18: the first read of the sample-ready signal after DDC0
   starts or resumes is no late read; an edge left from before the start is discarded without a
   skip, byte 30 bit [0] or a count, as a stop is no loss (B11.7 already); T-B11-18 adds a stop and
