@@ -1496,6 +1496,8 @@ impl P2 {
         crate::fault::TX_OPEN.store(self.key.tx_path_open(), core::sync::atomic::Ordering::Relaxed);
         let f = crate::fault::now();
         if f == self.regs.faults {
+            // A failed key's mark ends at this check when no fault entry took it (T-A3-79).
+            self.key.faults_synced();
             return;
         }
         self.regs.faults = f;
@@ -1515,6 +1517,9 @@ impl P2 {
             self.event_batch.add(&[(SAFETY_STATE, f.safety_state()), (FAULT_CODE, f.first_code()), (FAULT_FLAGS, f.flags()), (FAULT_CLASS, f.class())]);
         }
         self.flush_events(chip, now);
+        // The fault entry's drop took a failed key's mark, if any (KeyPath::arm_dropped); else it
+        // ends here (T-A3-79).
+        self.key.faults_synced();
     }
 
     pub fn disarm_for_maintenance(&mut self, chip: &mut Chip, now: u64) {

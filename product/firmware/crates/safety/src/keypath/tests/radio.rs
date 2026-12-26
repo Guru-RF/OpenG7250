@@ -209,8 +209,9 @@ fn a_drive_write_failing_at_the_key_gives_unkey_reason_5_at_the_fault_entry_s_dr
 
 #[test]
 fn a_key_given_up_by_its_release_or_a_pass_before_gets_no_unkey_reason_5_from_a_later_drop_t_a3_79() {
-    // The mark is for a key that failed with its request held, and lives one pass: a released
-    // PTT's given-up key, or a failed key whose drop comes after the next tick, reports nothing.
+    // The mark is for a key that failed with its request held, and lives to the board's next
+    // fault check (faults_synced): a released PTT's given-up key, or a failed key whose fault
+    // check passed with no drop, reports nothing from a later drop.
     let (mut tx, mut k, mut rf) = path();
     rf.pending = 1;
     k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
@@ -228,8 +229,33 @@ fn a_key_given_up_by_its_release_or_a_pass_before_gets_no_unkey_reason_5_from_a_
     k.tick(11, 500, 300_000, &mut tx, &mut rf);
     k.poll_relays(11, &mut tx, &ctx(), &mut rf);
     k.tick(12, 500, 300_000, &mut tx, &mut rf);
+    k.faults_synced();
+    k.tick(13, 500, 300_000, &mut tx, &mut rf);
     assert!(tx.drop(crate::tx::DropReason::Fault, &mut rf));
-    assert!(!k.arm_dropped(), "the mark lives one pass");
+    assert!(!k.arm_dropped(), "the mark lives to the next fault check");
+}
+
+#[test]
+fn a_failed_key_s_mark_outlives_the_ticks_before_the_fault_check_t_a3_79_660a2a4e() {
+    // emu's T-A3-79 at-key run on 660a2a4e: the drive write failed at the key's RF step and the
+    // fault entry dropped the arm (6), but no TX_STATE push came: the safety tick runs from any
+    // check once due, and a tick before the next pass's fault check cleared the mark. Ticks no
+    // longer clear it; the fault check's drop reports unkey reason 5.
+    let (mut tx, mut k, mut rf) = path();
+    rf.pending = 1;
+    k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+    rf.drop_run = true;
+    k.tick(11, 500, 300_000, &mut tx, &mut rf);
+    k.poll_relays(11, &mut tx, &ctx(), &mut rf);
+    assert!(k.keyed().is_none() && !k.keyed_or_keying(), "given up");
+    for t in [13, 15, 17] {
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+    }
+    assert!(tx.drop(crate::tx::DropReason::Fault, &mut rf));
+    assert!(k.arm_dropped(), "TX_STATE changed: pushed");
+    assert_eq!(reason(&k).0, UnkeyReason::ArmDropped as u32, "unkey reason 5 at the key");
+    k.faults_synced();
 }
 
 #[test]

@@ -291,9 +291,11 @@ pub struct KeyPath {
     /// 3's wait (the relays' t_settle) latches nothing.
     first_press: Option<(bool, bool)>,
     /// A key under way failed on the board with its request still held (a drive write that failed
-    /// at the key, A3.5; T-A3-79), given up at this pass. Its fault entry drops the arm at the next
-    /// pass's start (P2::sync_faults), before the next tick clears this: that drop reports it with
-    /// unkey reason 5, as for a transmission the drop ends.
+    /// at the key, A3.5; T-A3-79), given up at this pass. Its fault entry drops the arm at the
+    /// board's next fault check (P2::sync_faults), which then clears this ([`Self::faults_synced`]):
+    /// that drop reports it with unkey reason 5, as for a transmission the drop ends. Not cleared
+    /// by the tick: the safety tick runs from any check once due, so several ticks can come
+    /// before the next pass's fault check (emu's T-A3-79 at-key run on 660a2a4e: no TX_STATE push).
     key_failed: bool,
     /// Break-in clear: the CWX request has been 0 since the PTT key (B10.5b item 2.2).
     cwx_ready: bool,
@@ -1412,8 +1414,6 @@ impl KeyPath {
 
     fn tick_inner(&mut self, now: u64, keyed_timeout_ms: u32, max_tx_ms: u32, tx: &mut TxCore, rf: &mut impl Keyer) -> bool {
         self.now_ms = now;
-        // A failed key's mark lives one pass: to the fault entry at the next pass's start (T-A3-79).
-        self.key_failed = false;
         // An unkey waiting for RF to be gone goes on at every pass, keyed or not (F3).
         rf.unkey_poll(now, self.last_fwd_mw);
         let Some(s) = self.source else { return false };
@@ -1703,7 +1703,7 @@ impl KeyPath {
             self.end();
             return true;
         }
-        // A key that failed on the board at its key, given up a pass ago with its request still
+        // A key that failed on the board at its key, given up since the last fault check with its request still
         // held: the fault entry's drop is why it ended (T-A3-79: unkey reason 5 at the key too).
         if core::mem::take(&mut self.key_failed) {
             self.last_unkey = UnkeyReason::ArmDropped as u8;
@@ -1711,6 +1711,12 @@ impl KeyPath {
             return true;
         }
         false
+    }
+
+    /// The board's fault check has run (P2::sync_faults): a failed key's mark, if its fault entry
+    /// did not take it ([`Self::arm_dropped`]), ends here, so a later drop does not report it.
+    pub fn faults_synced(&mut self) {
+        self.key_failed = false;
     }
 
     /// Session end or takeover: request levels and the TX frequency forgotten, PA enable cleared, DUC-specific
