@@ -7,6 +7,13 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- The DG-503 on the reserved bench (gate review 346 N1 to N3): the manual's ±5 % is flat; the
+  14 to 50 MHz near-high-power figure is labelled the spec's conservative reading of the
+  calibration points and the 28.5 MHz, 100 W alignment, and "larger and not stated" holds below
+  14 MHz (7 MHz is a comparison band), not only at 1.8 and 3.5 MHz; 0.2a says "calibration
+  points". The DG-503 is powered: in the leakage set-up (a) it is off for the readings, or each
+  band is read with it on and off and the off reading counts, or it is out (protocols 0.2a, 0.3;
+  the leakage instruction; radio-day checklist 2; 0105 item 6's third note).
 - B10.5 keyed timeout and T-A3-81 (a): the tolerance (`KEYED_TIMEOUT` to `KEYED_TIMEOUT` + 10 ms)
   counts from the last High Priority packet's arrival at the radio, in port 1027's socket, not
   from its read; beside a DUC stream the 10 ms read bound of B2.3 sits inside the 10 ms, as A3.10

@@ -57,9 +57,12 @@ Before any step above 5 W, the DG-503's one-time comparison: per band (for examp
 28, 50 MHz) and level (for example 5, 25, 100 W; 100 W only as a high-power check, the cap raised
 only as 0105 allows) the DG-503 reading, read by ON8ST, beside the HackRF reading, the offset in dB
 recorded. The DG-503 is the reference: the HackRF readings get the recorded correction, the
-uncertainty the maker's ±5 % between 14 and 50 MHz near high power, larger and not stated at 1.8
-and 3.5 MHz and at low power; more than 3 dB apart stops the step and is a question (protocols
-0.2a; ON8ST, 2026-12-26). The DG-503 may stay in line during the leakage rewiring.
+uncertainty the manual's ±5 % flat, read by the spec conservatively as ±5 % between 14 and 50 MHz
+near high power (the calibration points and the 28.5 MHz, 100 W alignment), larger and not stated
+below 14 MHz and at low power; more than 3 dB apart stops the step and is a question (protocols
+0.2a; ON8ST, 2026-12-26). The DG-503 may stay in line during the leakage rewiring, switched off for the readings of set-up
+(a), or each band read with it on and off and the off reading used, or taken out for (a)
+(gate review 346 N3).
 Step 5's leakage (protocols 4 step 1, −90 dBm) is read once, unkeyed, with the HackRF directly
 at each port without the attenuator, run by the host, ON8ST rewiring on its call; before each
 such rewiring the measurement build runs, no session is open, `tx` bit 4 = 0, nothing is armed,

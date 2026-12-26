@@ -22,7 +22,11 @@
 
 - (a) the HackRF directly on port 1, the 100 W dummy load on port 2; the DG-503 may stay in line
   between port 1 and the HackRF (passive, insertion loss under 0.1 dB, [DG503-SM] 1.2; ON8ST,
-  2026-12-26), named in the row if it does;
+  2026-12-26), named in the row if it does. The DG-503 is powered (its display and processor), and
+  its own noise would raise the reading, the fail-open direction (a higher leakage raises P-SEN-3's
+  threshold): if it stays in line, it is switched off for the readings of (a), or each band is
+  read with it on and with it off, both logged, and the off reading counts; or it is taken out for
+  (a) (gate review 346 N3);
 - (b) the HackRF directly on port 2, the dummy load on port 1 (until P-ANT-1 it is not known
   which port transmits);
 - (c) back to the reserved bench: the DG-503, the 60 dB attenuator and the HackRF on port 1, the dummy load on

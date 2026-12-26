@@ -94,7 +94,9 @@ a radio drill ... not for a conformance test").
    ON8ST makes it the reference: the HackRF readings get the comparison's correction (same or
    nearest band, nearest level); the uncertainty is the maker's ±5 % between 14 and 50 MHz near
    high power, larger and not stated at 1.8 and 3.5 MHz and at low power, in place of the HackRF's
-   known error margin of the first note. A disagreement above 3 dB, or an offset changing by more
+   known error margin of the first note (the manual gives ±5 % flat; the 14 to 50 MHz figure is
+   the spec's conservative reading of its calibration points and its 28.5 MHz, 100 W alignment,
+   and "larger" holds below 14 MHz; gate review 346 N1, N2). A disagreement above 3 dB, or an offset changing by more
    than 3 dB between levels on one band, stops the step and is a question.
 7. Values measured with it go into the calibration set (unit values) or into Table P-1 by a spec
    change (board values, 0094), as any measured value; nothing of the flag or the cap is stored.
