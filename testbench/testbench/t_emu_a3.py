@@ -1068,6 +1068,32 @@ def retune_hold_s(ctx) -> float:
     return (t_rf_off_us(ctx) + settle) / 1e6 + HOLD_MARGIN_S
 
 
+def send_asserts(events: list[dict], lines=None, kind: str = "send") -> list[int]:
+    """The times SEND went asserted (0 to 1): the emulator's three lines (lines, trace.send_line_changes) where given,
+    else rf.log's `kind` (the model's send)."""
+    seq = lines if lines is not None else [(e.get("t_us", 0), e.get("value")) for e in events if e.get("kind") == kind]
+    out, prev = [], 0
+    for t, v in sorted(seq, key=lambda x: x[0]):
+        if v == 1 and prev != 1:
+            out.append(t)
+        prev = v
+    return out
+
+
+def keys_reached(ctx: Ctx, asserts: list[int], n: int, hold: float) -> None:
+    """Gate 341 N1: the retunes whose key reached SEND, judged. Each key is held hold (A3.9a item 3's bound + 20 ms)
+    before the next unkey; a key whose SEND has not come by then leaves no release to judge, so it counts here as a
+    key past the bound + 20 ms, a fail: the first key and the n retunes, n + 1 SEND assertions. The longest span
+    between two assertions names where one is missing (about two holds)."""
+    gaps = [(b - a, a) for a, b in zip(asserts, asserts[1:])]
+    g, at = max(gaps, default=(0, None))
+    ctx.check(f"each key reached SEND within the hold of {hold * 1000:.0f} ms (t_rf_off + t_settle + "
+              f"{HOLD_MARGIN_S * 1000:.0f} ms, A3.9a item 3) before the next unkey: {n + 1} keys (the first and "
+              f"{n} retunes)", len(asserts) >= n + 1,
+              f"{len(asserts)} of {n + 1} keys reached SEND; the longest span between two {g / 1000:.1f} ms"
+              + (f" from {at} us" if at is not None else ""))
+
+
 SEND_KINDS = ("send", "key")  # band_change_order's SEND in rf.log: the model's send (the emulator: band_change_order_lines)
 
 
@@ -1189,12 +1215,15 @@ def t_a3_e08(ctx: Ctx):
             p.o.set(ptt=False)
             p.o.idle(0.1)
             ev = p.events()
+            asserts = None
             if rf_offers(ctx, "send"):  # the model: its own send, the order at the key judged too
                 bad, changes = band_change_order(ev, t_rf_off_us(ctx), t_settle_us(ctx), TOL_US)
+                asserts = send_asserts(ev)
             elif ctx.trace_file:  # the emulator: SEND the three lines (spec 77b16ffd)
                 from .trace import load, send_line_changes
-                bad, changes = band_change_order_lines(ev, send_line_changes(load(ctx.trace_file)), t_rf_off_us(ctx),
-                                                       TOL_US)
+                sl = send_line_changes(load(ctx.trace_file))
+                bad, changes = band_change_order_lines(ev, sl, t_rf_off_us(ctx), TOL_US)
+                asserts = send_asserts(ev, sl)
                 lines = True
             else:
                 bad, changes = None, None
@@ -1209,6 +1238,7 @@ def t_a3_e08(ctx: Ctx):
         return
     ctx.check(f"{n} random band changes: band relay moves seen after the key release", changes >= n * 0.9,
               f"{changes} band changes in rf.log")
+    keys_reached(ctx, asserts, n, hold)  # gate 341 N1: the keys that reached SEND, not only the relay moves
     if lines:
         ctx.check("RF off, t_rf_off, SEND released (PC7, PF6, PH11 back at RX), then the relays in a later write (the "
                   "low-pass word; chain A's T/R bit 7 ordered with them); no relay move while SEND is asserted",
