@@ -114,8 +114,9 @@ Only then does tb's stage 4 run: the keyed T-B10 tests on a release build, as M4
 
 ## 3. HIS radio checks with no RUNBOOK step yet
 
-Each check below is named in the cleared HIS or in `analysis/his-questions-transmit-2026-11-30.md`.
-Each produces a value of the freeze rule, or a fact the keying needs.
+Each check below is named in the cleared HIS or in `analysis/his-questions-transmit-2026-11-30.md`,
+or (the last row) asked by a gate review. Each produces a value of the freeze rule, or a fact the
+keying needs.
 
 | Check | Source | Produces | Needed for | Where it fits |
 |-------|--------|----------|------------|---------------|
@@ -132,6 +133,7 @@ Each produces a value of the freeze rule, or a fact the keying needs.
 | The highest SPI clock to the CH394 that works | spec P-NET-1 | **P-NET-1** | 384 ksps (B6) | A throughput run after step 2a. |
 | The PA temperature and current sensor conversion | spec P-SEN-6 (0102) | **P-SEN-6** (a unit value in the rule) | the freeze rule; the T1–T4 limits (O4) | No protocol in `measurement-protocols.md`. Its readings could come with steps 4–8 (`GET_SENSORS_RAW`, 0098). |
 | P-SEN-4, P-PWR-3, P-PWR-4, P-TIM-1, P-TIM-2 | Table P-1 (HIS-11, HIS-12, HIS-18) | board values of the rule | the freeze rule | No protocol yet. Some wait on HIS answers (O2). |
+| The keyed timeout's worst trial on the radio: T-A3-81 (a) again, with the radio's slower steps | gate review 358 N2: fw's upper bound for the keyed timeout rests on an assumed longest tick gap of 5 ms, and the emulator's times are a floor for the radio (0149) | the latest RF off after the owner's last High Priority packet's arrival, against `KEYED_TIMEOUT` + 10 ms (B10.5), at 500 ms and at a written 100 ms, beside a DUC stream, the stop at a random phase; RF off read on the bench (the HackRF or a scope at the load) against the last packet on the wire (a capture at the host), `TX_STATE` unkey reason 2 and the arm kept | whether B10.5's tolerance holds on the radio, not only on the emulator; a late trial is a firmware finding before r1.0's radio sign-off | No step yet: a keyed step at limited power within the 5 W cap under the bench condition, after step 6 (the measurement build keying, its stream running); the number of trials as the radio day allows, the latest judged, not the mean. |
 
 ## 3a. Build status of what the radio day uses (kept current)
 
