@@ -117,7 +117,31 @@ limited power (in this file: the 5 W cap of 0105 item 4 or the step's own lower 
 replaces "ON8ST's go" for keying (step 1a's go of 2026-12-06 and E-GO, 0.1) for as long as the
 set-up holds. It does not replace a decision: 0093 (P-SYS-1 shown or mitigated before this
 firmware's first key), 0105 items 4 to 6 (the caps, the provisional limits, the bench conditions)
-and 0.2's rules stay in force.
+and 0.2's rules stay in force, with one change ON8ST made for this bench: **the HackRF reading
+through the 60 dB attenuator replaces the external wattmeter** of 0.2 and 0105 item 6, also for
+absolute power values, without a separate calibration; ON8ST accepts its accuracy (2026-12-26;
+dated note in 0105). Where a step below names the wattmeter or the external meter (2.3, 2.4, 2.5,
+3, 5, 6.2, and the drive cap raised after reading the meter, 0105 item 4), on this bench it is that
+reading (the HackRF reading plus 60 dB, in mW); the data file names the HackRF and the attenuator
+in `equipment` as the meter. On this bench that statement replaces 0.3's "uncertainty ≤ 5 % of
+reading" for the meter; the checks that compare a radio word with the meter (2.3-a, 2.5-a, 5-swr,
+5-sen1) keep their tolerances against the HackRF reading.
+
+**The spectrum analyser on this bench** (ON8ST, 2026-12-26):
+- protocol 4 step 1's leakage at 0.3's −90 dBm is not measured on this bench: it stays not shown,
+  or is measured later with other equipment. What the HackRF shows there (its floor plus 60 dB)
+  may be logged as an upper bound in `note`, never as a leakage reading. P-SEN-3's threshold
+  (protocol 4 step 2) and its check 4-bands then wait on that equipment, and with them P-SEN-3, a
+  unit value of the freeze rule (A1.12);
+- the −43 dBc second-harmonic check of protocol 5's 50 MHz step runs on the HackRF through the 60
+  dB attenuator, after this sanity check on the bench, before any harmonic reading counts: at
+  limited power (within the 5 W cap) on one confirmed band, read the fundamental and the second
+  harmonic at two HackRF gain settings 10 dB apart. A harmonic produced by the radio keeps its dBc
+  within 1 dB; one produced in the HackRF changes with its gain. The check passes when the dBc
+  agrees within 1 dB, the harmonic is at least 10 dB above the HackRF's floor at the setting used,
+  and the fundamental stays within the HackRF's rated input. Logged as a row `"check":
+  "0.2a-harmonic"` with both settings in the protocol 5 file; if it fails, the harmonic rows do not
+  count and the 50 MHz step stops before the cap is raised.
 
 **Stop rules added** (each stops the step; the step's data file is kept with `verdict` "fail" or
 left open, 0.4):
@@ -137,23 +161,19 @@ left open, 0.4):
 | 1a | yes, under the bench condition | the factory firmware's lowest power | the logic analyser |
 | 3b, 3c | yes | none (unkeyed, no drive, bias 0) | the generator and scope (0.7) |
 | 4 (6.1 bias) | yes | zero DUC samples: no RF commanded, leakage only; cap 5 W | the supply readout (current) |
-| 5 (4 steps 1–4) | yes; leakage read on the HackRF through the 60 dB | zero samples (1); CW at the 5 W cap (3) | the HackRF as the analyser, if it reads the leakage above its own floor (0.3 asks −90 dBm) |
+| 5 (4 steps 1–4) | step 1's leakage: not on this bench (not shown, or later with other equipment); steps 3 and 4 yes | zero samples (1, with other equipment); CW at the 5 W cap (3) | an analyser that reads −90 dBm (step 1); scope (3) |
 | 5 (4 step 5, RF-gone decay) | yes | high: the band maximum, at most 100 W (the decay is measured from it) | scope |
-| 6 (6.2, 2.3 to 5 W) | yes | limited: up to the 5 W cap | the wattmeter of 0.2 and 0105 item 6 |
-| 7 (2.4; 2.5-b into 50 Ω) | yes | limited: 50 % (2.4) and 25 % (2.5) of the cap in force | the wattmeter; two-tone I&Q (2.4) |
+| 6 (6.2, 2.3 to 5 W) | yes | limited: up to the 5 W cap | the HackRF reading as the meter (above) |
+| 7 (2.4; 2.5-b into 50 Ω) | yes | limited: 50 % (2.4) and 25 % (2.5) of the cap in force | the HackRF reading as the meter; two-tone I&Q (2.4) |
 | 7 (2.5 into 25 Ω and 100 Ω, 2.5-c) | no: another load is a set-up change | — | the mismatched loads, then the old rule |
-| 8 (6.2, 2.3 to the band maximum) | yes | high: up to each band's maximum, at most 100 W, the cap raised step by step | the wattmeter at each cap |
+| 8 (6.2, 2.3 to the band maximum) | yes | high: up to each band's maximum, at most 100 W, the cap raised step by step | the HackRF reading at each cap |
 | 9 (3.1 unkeyed; 3.2 power response) | yes | none (3.1); limited, 50 % of the cap (3.2) | scope |
 | 9 (3.3 temperature response) | yes | the cap in force, no higher than a measurable rise of the PA temperature needs, at most 100 W | thermocouple |
-| 10 (5: T1–T4 offset, under-voltage sweep, 50 MHz maximum) | yes | high: steady state at the cap, full drive, and the 50 MHz rating, at most 100 W | the wattmeter, thermocouple, the HackRF as the analyser for the harmonic and IMD (if its range reads −43 dBc) |
-| 10 (5: `P_ssb_mean`) | yes | limited: a PEP within the cap, scaled to 100 W by the protocol | a thermal meter |
+| 10 (5: T1–T4 offset, under-voltage sweep, 50 MHz maximum) | yes | high: steady state at the cap, full drive, and the 50 MHz rating, at most 100 W | the HackRF reading as the meter, thermocouple, the HackRF as the analyser for the harmonic and IMD, after the sanity check above |
+| 10 (5: `P_ssb_mean`) | yes | limited: a PEP within the cap, scaled to 100 W by the protocol | a mean reading: the HackRF reading as the meter (above) |
 | 10 (5: S1, S2, `P_min`) | no: the SWR 2.0 and 3.0 loads are a set-up change | — | the mismatched loads, then the old rule |
 
-Two points stay open for ON8ST: the bench as described names no wattmeter, which 0105 item 6 and
-0.2 ask in line for every keyed step and 2.3, 2.5, 5 and 6.2 use as their reference (0.3: ≤ 5 %
-of reading); the HackRF behind 60 dB is a receiver, not a calibrated power meter. And whether the
-HackRF serves as the spectrum analyser of 0.3 (−90 dBm for the leakage, −43 dBc for the 50 MHz
-harmonic) is to be shown on the bench before those steps count.
+The meter and the analyser are settled for this bench (ON8ST, 2026-12-26), as above.
 
 ### 0.3 Equipment
 
@@ -161,8 +181,8 @@ harmonic) is to be shown on the bench before those steps count.
 |------|-------------|
 | Dummy loads | 50 Ω, two, rated for at least the band maximum (Table A3-0) continuous for 30 s; return loss ≥ 26 dB (SWR ≤ 1.1) to 54 MHz |
 | Mismatched loads | 25 Ω and 100 Ω (SWR 2.0), and 16.7 Ω and 150 Ω (SWR 3.0), each rated for 10 W at least |
-| Wattmeter | reads forward and reflected power, average and PEP, 1.8–54 MHz, uncertainty ≤ 5 % of reading, with a calibration date |
-| Attenuator and spectrum analyser | 40 dB or more, rated for the band maximum; the analyser reads to −90 dBm (leakage, protocol 4; purity, protocol 5) |
+| Wattmeter | reads forward and reflected power, average and PEP, 1.8–54 MHz, uncertainty ≤ 5 % of reading, with a calibration date. On the reserved bench (0.2a): the HackRF reading through 60 dB in its place, absolute power included, no separate calibration, its accuracy accepted by ON8ST |
+| Attenuator and spectrum analyser | 40 dB or more, rated for the band maximum; the analyser reads to −90 dBm (leakage, protocol 4; purity, protocol 5). On the reserved bench (0.2a): the HackRF through 60 dB for purity after its sanity check; the leakage not measured there |
 | Laboratory supply | adjustable 11.0–15.9 V, at least 25 A, current readout; DMM on the radio's supply terminals, uncertainty ≤ 0.2 % |
 | Thermometer | a thermocouple on the PA heat spreader next to the temperature sensor, uncertainty ≤ 1 °C |
 | Oscilloscope | two channels, ≥ 100 MHz, with a detector or RF sampler at the dummy load (protocols 3 and 4) |

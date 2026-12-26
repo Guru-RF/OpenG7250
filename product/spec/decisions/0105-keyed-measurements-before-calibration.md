@@ -72,6 +72,12 @@ a radio drill ... not for a conformance test").
 6. **Bench conditions** (the operator's duty, stated in CALIBRATION.md, as for drill F3): a dummy
    load rated for the cap on the antenna port in use and a dummy load on the other; an external
    wattmeter in line; the operator at the bench for every keyed step; no antenna connected.
+   *Dated note (ON8ST, 2026-12-26, relayed by the openg7250 session):* on the reserved radio bench
+   of the first radio phase (`analysis/measurement-protocols.md` 0.2a: RF port 1 through a 60 dB
+   attenuator, 100 W, into a HackRF; port 2 a 100 W dummy load; no antenna), the HackRF reading
+   through the attenuator replaces the external wattmeter, also for absolute power values (the
+   meter of item 4 included), without a separate calibration; ON8ST accepts its accuracy. On any
+   other set-up this item stands as written.
 7. Values measured with it go into the calibration set (unit values) or into Table P-1 by a spec
    change (board values, 0094), as any measured value; nothing of the flag or the cap is stored.
 

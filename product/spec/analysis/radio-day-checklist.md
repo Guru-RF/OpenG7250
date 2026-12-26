@@ -49,8 +49,13 @@ while the set-up holds; a changed set-up (an antenna, another load, the attenuat
 back the old rule, TX only after measured values and an explicit go, and the mismatched-load
 steps (2.5, and S1, S2, `P_min` of 10) are such a change. Never above 100 W. Stock firmware stays
 reinstallable: no write to the vendor bootloader or the option bytes, the EEPROM read only.
-Decisions stay in force: 0093 before the first key, 0105's caps, limits and bench conditions (the
-wattmeter among them: not on the bench as described, open with ON8ST, protocols 0.2a).
+Decisions stay in force: 0093 before the first key, 0105's caps, limits and bench conditions; on
+this bench the HackRF reading through the 60 dB attenuator replaces the external wattmeter, also
+for absolute power, without a separate calibration (ON8ST, 2026-12-26; protocols 0.2a, 0105).
+Step 5's leakage (protocols 4 step 1, −90 dBm) is not measured on this bench: not shown, or later
+with other equipment, so P-SEN-3 waits on it; step 10's −43 dBc harmonic runs on the HackRF
+after the sanity check of protocols 0.2a. fw's E-GO assert goes in its own reviewed commit
+(agreed, 2026-12-26).
 
 The whole session: RX, with dummy loads on both ports. A HackRF SDR behind a 60 dB attenuator
 always counts as a dummy load with a receiver connected (ON8ST, 2026-12-06; protocols 0.2 and

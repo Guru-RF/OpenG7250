@@ -413,6 +413,15 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0105 item 6, dated note (ON8ST, 2026-12-26): on the reserved radio bench of the first radio
+  phase the HackRF reading through the 60 dB attenuator replaces the external wattmeter, also for
+  absolute power, without a separate calibration; ON8ST accepts its accuracy. With it the bench
+  condition (protocols 0.2a): transmit when a step needs it without a separate go, at the least
+  power it needs, up to 100 W only where high power is the measurement, never above 100 W; a
+  changed set-up brings back TX only after measured values and an explicit go. Also that day, for
+  the same bench: protocol 4 step 1's leakage (−90 dBm) is not measured there (not shown, or later
+  with other equipment), and the −43 dBc harmonic check runs on the HackRF after a sanity check
+  (protocols 0.2a).
 - 0152 (b) conditionally decided by ON8ST on 2026-12-26: if fw-m4's measured cut leaves less than
   10 % margin on the keyed second, (b1), 2 ms High Priority status while keyed beside a DUC
   stream, applies; basis the emulator count (a floor for the radio, not a radio measurement);
