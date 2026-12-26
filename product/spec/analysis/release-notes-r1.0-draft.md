@@ -14,7 +14,7 @@
   and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
   updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
-  MIT: section 6; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
+  MIT: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
   the open list; and the same day, section 6 against the branches: the dedd9601 count's
   firmware fixes and their rerun, the licence by branch, the TX path's state).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
@@ -244,6 +244,13 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   a link-local address, every source on the link counts as inside (0111).
 - A host sends all C&C packets of a session from one UDP port. A new port is a new host and takes
   over (A2.2).
+- A `CLEAR_CALIBRATION` (outside a session, unarmed) compacts the store and holds the management
+  loop for as long as that takes (about 1.33 s on the emulator; fw-m4). Nothing reads the
+  management socket meanwhile, so a burst of retransmissions or other requests can overflow it and
+  be lost (on the bench the next `GET_CHALLENGE` was dropped 5 times). Retransmit no faster than
+  the store's work allows, every 500 ms as A1.4 says, never in a burst; once the work has ended,
+  repeats are answered from the stored reply (0069). This is flash work, which B2.3 "Flash work"
+  exempts from the figures; no requirement changes.
 - Set IP is applied at once, but stored at most once per 60 s, and not while a P2 session runs; a
   reset before the store write starts with the address stored before (B3.9; 0121).
 - A radio whose CH394 gives no usable MAC address shows a locally administered one, the same at
