@@ -42,9 +42,10 @@ TRIP_WINDOW_US = 10_000_000  # Table A3-2: 3 SWR UNKEY trips within 10 s enter F
 TRIP_MARGIN_US = 200_000  # (b): each key this much past the window after the trip before the previous one
 # (openg7250, 26 Dec: paced from the trips' own times, so any three trips span more than 10 s, at 2 trips per 10.2 s;
 # before, a fixed 5.2 s from each trip's read to the next key, about 5.4 s a trial)
-ALIVE_EVERY_US = 5_000_000  # sensors_alive at most this long of radio time apart (plus one trial), not every trial:
-# no longer than (b)'s spacing before (a call per trial about 5.4 s apart, which held: emu 1594966a's stuck word
-# came only with no call at all)
+ALIVE_EVERY_US = 5_000_000  # sensors_alive due this long of radio time after the last call, checked at each trial's
+# start and inside (b)'s pacing wait (wait_alive), so calls are at most this plus one trial apart (about 1 s); gate
+# 341 N2: checked only before the wait, (b)'s calls could be about 10.2 s apart. Before: a call per trial, about
+# 5.4 s apart in (b), which held (emu 1594966a's stuck word came only with no call at all)
 CLEAR_AFTER_MS = 10_500  # FAULT_CLEAR: 10 s since the latest fault entry (B8 FAULT_CLEAR, A3.5)
 
 
@@ -62,6 +63,20 @@ def alive_if_due(ctx, now_us: int | None) -> bool:
     sensors_alive(ctx)
     ctx.__dict__["_a3_81_alive_us"] = now_us
     return True
+
+
+def wait_alive(ctx, now_us: int, left_us: int) -> int:
+    """(b)'s pacing wait of left_us from now_us (radio time), in steps no longer than to the next sensors_alive due
+    (alive_if_due), so the wait holds no span of more than ALIVE_EVERY_US without a call (gate 341 N2). The radio time
+    at its end."""
+    end = now_us + max(0, left_us)
+    while now_us < end:
+        last = ctx.__dict__.get("_a3_81_alive_us")
+        step = end - now_us if last is None else min(end - now_us, max(1, last + ALIVE_EVERY_US - now_us))
+        wait_ms(ctx, step / 1000)
+        now_us += step
+        alive_if_due(ctx, now_us)
+    return now_us
 
 
 def wait_ms(ctx, ms: float):
@@ -453,7 +468,7 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[
     out = []
     s.o.write([(KEYED_TIMEOUT, kt_ms)])
     for _ in range(TRIALS):
-        alive_if_due(ctx, out[-1]["stop_us"] if out else None)  # no PA word stuck in a long row (Table A3-2)
+        alive_if_due(ctx, out[-1].get("ts_us", out[-1]["stop_us"]) if out else None)  # no PA word stuck (Table A3-2)
         s.keepalives(True)
         ctx.fixture("key.log" if keylog else "net.log", action="start")  # this trial's log only, far below the cap
         if not s.key():
@@ -545,13 +560,14 @@ def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False, keylog: bool
     for _ in range(TRIALS):
         if getattr(s, "latched", None) is not None:
             break  # a class 2 fault: no key can be confirmed until a reset
-        alive_if_due(ctx, out[-1]["inj_us"] if out else None)  # no PA word stuck in a long row (Table A3-2)
+        alive_if_due(ctx, out[-1].get("ts_us", out[-1]["inj_us"]) if out else None)  # no PA word stuck (Table A3-2)
         if paced and trips:
             s.ptt(False)
             if len(trips) >= 2:
-                left = trip_wait_us(trips, radio_us(ctx))
+                now = radio_us(ctx)
+                left = trip_wait_us(trips, now)
                 if left > 0:
-                    wait_ms(ctx, left / 1000)
+                    wait_alive(ctx, now, left)  # sensors_alive inside the wait (gate 341 N2)
         if keylog:
             ctx.fixture("key.log", action="start")  # this trial's log only
         if not s.key():

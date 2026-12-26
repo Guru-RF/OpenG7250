@@ -374,6 +374,20 @@ class SwrPerTrial(unittest.TestCase):
 
 
 class AliveByTime(unittest.TestCase):
+    def test_wait_alive_steps_no_span_over_the_period(self):
+        from unittest import mock
+        from testbench.core import Ctx
+        ctx, calls, waits = Ctx({"fixtures": []}), [], []
+        ctx.__dict__["_a3_81_alive_us"] = 0
+        with mock.patch("testbench.t_emu_a3.sensors_alive", lambda c: calls.append(1)), \
+                mock.patch.object(A, "wait_ms", lambda c_, ms: waits.append(ms)):
+            end = A.wait_alive(ctx, 200_000, 10_100_000)
+        self.assertEqual(end, 10_300_000)
+        self.assertEqual(waits, [4800.0, 5000.0, 300.0])
+        self.assertEqual(len(calls), 2, "at 5 s and 10 s")
+        with mock.patch.object(A, "wait_ms", lambda c_, ms: waits.append(ms)):
+            self.assertEqual(A.wait_alive(ctx, 5, 0), 5)
+
     def test_due_by_radio_time(self):
         from unittest import mock
         from testbench.core import Ctx
@@ -497,15 +511,19 @@ class SensorsAlive(unittest.TestCase):
 
         def wait(c_, ms):
             clock[0] += int(ms * 1000)
-        s.ctx.fixture = lambda op, **a: (sets.append((a["name"], a["raw"])) if op == "sensor.set" and "raw" in a
-                                         else None) or {"t_us": clock[0]}
+        at = []
+        s.ctx.fixture = lambda op, **a: (sets.append((a["name"], a["raw"])) or at.append(clock[0])
+                                         if op == "sensor.set" and "raw" in a else None) or {"t_us": clock[0]}
         with mock.patch.object(A, "TRIALS", 3), mock.patch.object(A, "wait_ms", wait), \
                 mock.patch.object(A, "read", lambda h, a: 0x02040000 if a != A.SAFETY_STATE else 0):
             A.run_swr(s.ctx, s, __import__("random").Random(1), A.REV_OVER_S2_MW, paced=True)
         temp = [r for k, r in sets if k == "pa_temp_mc"]
         supply = [r for k, r in sets if k == "supply_mv"]
-        self.assertEqual(temp, [1501, 1500])
-        self.assertEqual(supply, [2761, 2760])
+        # gate 341 N2: the third trial's 10.2 s wait holds calls at 5 s steps, so 4 calls, none over 5 s apart
+        self.assertEqual(temp, [1501, 1500, 1501, 1500])
+        self.assertEqual(supply, [2761, 2760, 2761, 2760])
+        t = sorted(set(at))
+        self.assertTrue(all(b - a <= A.ALIVE_EVERY_US for a, b in zip(t, t[1:])), t)
         self.assertNotIn("pa_temp_mc", s.ctx.__dict__.get("_sensors_test") or set(), "not the test's own set")
         self.assertEqual(sum("sensors_alive" in n for n in s.ctx.notes), 1)
 
