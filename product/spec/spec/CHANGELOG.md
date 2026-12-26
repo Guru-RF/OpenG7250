@@ -448,7 +448,7 @@ Decisions:
   after the reason-6 unkey (the earlier "5 to 15 ms before" withdrawn); RF gone was judged at the
   next safety tick, 0 to 2.9 ms after `t_rf_off`, so 304 edges were refused at the bound by 0 to
   2.6 ms; *s*, RF gone to the relay command, is 12 to 58 µs (emu; fw-m4; gate review 371 N1, N2).
-  fw-m4's fix (fw/v2-m1 95df1af4) judges RF gone within about 1 ms of `t_rf_off`, and its host
+  fw-m4's fix (fw/v2-m1 07d02618, gate review 378) judges RF gone within about 1 ms of `t_rf_off`, and its host
   test keys every trial at most 49.7 ms after the edge. Item 3 already lets the bound refuse such
   an edge, so the text is consistent. Options: (a) `t_step` 1 ms in the bound from the later of the
   edge and the unkey, budget 97.75 ms; (b) an allowance from the edge; (c) no change, recommended.

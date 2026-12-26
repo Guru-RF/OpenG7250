@@ -3,7 +3,7 @@
 - Status: proposed (2026-12-27). From fw-m4's question on the f3857a77 reruns of T-A3-76's keys
   check, relayed by the openg7250 session; draft by this session the same day; reworked the same
   day with emu's measurements (the step *s*, the edge's place; gate review 371 N1, N2) and fw-m4's
-  placing of the refused edges and its fix (fw/v2-m1 95df1af4, local). Recommendation: (c), no
+  placing of the refused edges and its fix (fw/v2-m1 07d02618, gate review 378). Recommendation: (c), no
   change. ON8ST's word is needed only to close it so; (a) stays open if ON8ST wants the key
   guaranteed.
 - Date: 2026-12-27
@@ -41,7 +41,7 @@ emu's per-edge and per-unkey rows, cited by the run only; relayed by the openg72
   edges). The bench's first "85 drops" was its window reading (tb fixes it); edges with PTT held
   across a retune do not occur in this run.
 
-**The fix** (fw-m4, fw/v2-m1 95df1af4, local, its full line running): the safety tick is also due
+**The fix** (fw-m4, fw/v2-m1 07d02618, gate review 378): the safety tick is also due
 at a pending unkey's RF-gone time, so RF gone is judged within one check's stretch after
 `t_rf_off`: about 1 ms or less keyed or streaming, tens of µs idle. fw-m4's host test of emu's case
 (keyed retune, unkey on the release, edge 0.3 ms later, 100 trials over the tick's phase): the
@@ -78,13 +78,13 @@ fix).
 ### (c) No change (recommended)
 
 Item 3 stands: an edge right after an unkey waits within `t_rf_off` + `t_settle` from itself and
-is refused at the bound, as it says. The firmware keeps its own lag small (fw/v2-m1 95df1af4: RF
+is refused at the bound, as it says. The firmware keeps its own lag small (fw/v2-m1 07d02618: RF
 gone judged within about 1 ms of `t_rf_off`, *s* tens of µs), so a keyed retune keys in practice;
 a host that sees no key (`TX_STATE`) presses again.
 - For: no normative change, no budget change; the text is already consistent and met in the
   measured case with the fix. Against: no guarantee for an edge within about 1 ms of an unkey; the
   lag and *s* are not spec duties.
-- Cost: none in the spec; fw 95df1af4 through its review; T-A3-76 rerun on it, tb's window fixed
+- Cost: none in the spec; fw 07d02618 (gate review 378); T-A3-76 rerun on it, tb's window fixed
   to the SEND assertion.
 
 ## Recommendation
@@ -104,6 +104,6 @@ Open (ON8ST).
 - Spec A3.9a items 1 to 4 and 3a, A3.1a, A3.9 "TX frequency", A3.10, B10.5 "Bounds", A1.12 item 1,
   Table P-1 P-RF-2 and P-RF-3, Annex P "Emulator keying build" (P-RF-3 mode 1); T-A3-09, T-A3-30,
   T-A3-76, T-B10-32; `analysis/radio-day-checklist.md` section 3; decisions 0088, 0116; fw-m4's
-  question, placing and fix (fw/v2-m1 95df1af4, local), and emu's measurements (fw/v2-m1
+  question, placing and fix (fw/v2-m1 07d02618, gate review 378), and emu's measurements (fw/v2-m1
   f3857a77, emulator keying build, tb ffa50327), relayed by the openg7250 session on 2026-12-27;
   gate reviews 358 N2, 360 N1, 371 N1 and N2.
