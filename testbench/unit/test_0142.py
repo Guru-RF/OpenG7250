@@ -899,16 +899,20 @@ class EmuFifo(unittest.TestCase):
 class EmuGap(unittest.TestCase):
     """emu: duc.feed has no gap; stopped, waited in radio time, started again on last_seq + 1."""
 
-    def feed(self):
+    def feed(self, clocked=False):
+        """clocked: a radio clock that only time.wait moves (stop and start at its time), else fixed times."""
         c = ctx(("duc.fifo", "duc.feed", "time.wait"))
         calls = []
+        t = [1_000_000]
 
         def fixture(op, **a):
             calls.append((op, a))
+            if op == "time.wait":
+                t[0] += a["us"]
             if op == "duc.feed" and a.get("stop"):
-                return {"count": 400, "last_seq": 400, "t_us": 1_000_000}
+                return {"count": 400, "last_seq": 400, "t_us": t[0] if clocked else 1_000_000}
             if op == "duc.feed":
-                return {"t_us": 1_040_000, "period_us": 1250}
+                return {"t_us": t[0] if clocked else 1_040_000, "period_us": 1250}
             return {}
         c.fixture = fixture
         h = mock.MagicMock()
@@ -932,7 +936,7 @@ class EmuGap(unittest.TestCase):
         self.assertEqual(sum(1 for op, a in calls if a.get("stop")), 1)
 
     def test_drain_long_by_the_watch_then_time_wait(self):
-        c, f, calls = self.feed()
+        c, f, calls = self.feed(clocked=True)
         levels = iter([200.0, 63.5, 3.2])
         w = mock.MagicMock()
         with mock.patch.object(Z, "fifo_ms", lambda c_: next(levels)):
@@ -944,18 +948,21 @@ class EmuGap(unittest.TestCase):
         self.assertEqual(waits, [60_500])
 
     def test_drain_again_while_high_and_not_at_all_when_low(self):
-        c, f, calls = self.feed()
-        levels = iter([10.0, 10.0, 6.0, 6.0, 3.0])
+        c, f, calls = self.feed(clocked=True)
+        levels = iter([10.0, 6.0, 3.0])  # no level read inside the pause (gate: the read cost radio time)
         w = mock.MagicMock()
         with mock.patch.object(Z, "fifo_ms", lambda c_: next(levels)):
             with f:
                 self.assertEqual(Z.drain_emu(c, w, f), 3.0)
         self.assertEqual([a["us"] for op, a in calls if op == "time.wait"], [7000, 3000])
-        c, f, calls = self.feed()
-        with mock.patch.object(Z, "fifo_ms", lambda c_: 3.5):
-            with f:
-                self.assertEqual(Z.drain_emu(c, mock.MagicMock(), f), 3.5)
-        self.assertFalse([1 for op, a in calls if op == "time.wait"])
+        self.assertFalse(c.notes, "the FIFO never ran dry")
+        for low in (3.5, 4.9):  # under 5 ms (SLOT_DEPTH): already held, no drain
+            c, f, calls = self.feed()
+            with mock.patch.object(Z, "fifo_ms", lambda c_: low):
+                with f:
+                    self.assertEqual(Z.drain_emu(c, mock.MagicMock(), f), low)
+            self.assertFalse([1 for op, a in calls if op == "time.wait"])
+            self.assertEqual(sum(1 for op, a in calls if a.get("stop")), 1, "only the stop at the end")
 
     def hold(self, windows):
         """hold_low over watched windows of depths (samples); the watch's clock moves 0.05 s a run."""
@@ -1056,7 +1063,7 @@ class StatusDepth(unittest.TestCase):
         h = mock.MagicMock()
         h.port = 48800
         f = Z.DucGapFeed(c, h, 0.05)
-        levels = iter([25.0, 25.0, 3.1])
+        levels = iter([25.0, 3.1])
         with f:
             got = Z.drain_emu(c, mock.MagicMock(), f, level=lambda: next(levels))
         self.assertEqual(got, 3.1)

@@ -1175,28 +1175,60 @@ def topup_count(n: int) -> int:
 
 
 DRAIN_MARGIN_MS = 60.0  # emu: drained by the watch to this above the target, then by time.wait to it
-LOW_HIGH_MS = 4.5  # emu: a level above this after a gap is drained again
+LOW_HIGH_MS = 4.5  # emu: hold_low drains again where the mean is above this
+DRAIN_MIN_MS = SLOT_DEPTH / SAMPLES_PER_MS  # emu: drained only from 5 ms on: under it the FIFO is already held (0145)
 
 
 def drain_emu(ctx, w: Watch, feed, tries: int = 3, level=None) -> float | None:
-    """emu: drain the FIFO to about LOW_LEAD_MS with the feed stopped. A long drain runs by the watch (the keepalive
-    and the stream go on), the last DRAIN_MARGIN_MS by time.wait on a fresh level; then the feed starts again. Done
-    again while the level is above LOW_HIGH_MS. `level`: the level in ms now (the latest status depth after a short
-    watch; fifo_ms where not given)."""
+    """emu: drain the FIFO to about LOW_LEAD_MS with the feed stopped, only where the level is at or above
+    DRAIN_MIN_MS (5 ms, the precondition's own bound). The restart is timed from the stop's own radio time (duc.feed
+    stop's t_us): the depth falls 1 ms a ms with the feed stopped, so the feed starts again at t_stop + (level -
+    LOW_LEAD_MS), less the start call's radio time as last measured (before the first, as long as the calls since
+    the stop took); time.wait covers only what is left of that at
+    the radio time read after the stop (hw.observe), none where nothing is. Without hw.observe the wait is the drain
+    less the chain's radio time as last measured (the gap less the wait). A long drain runs by the watch first (the
+    keepalive and the stream go on), then the level read fresh. A gap longer than the level at the stop ran the FIFO
+    dry: a bench pacing note (the count's first try at 660a2a4e: drained from 4.00 ms, the stop, a level read, the
+    time.wait and the start took about 0.9 s of host time, 54.95 ms of radio time, and 50 status packets read
+    underflow). `level`: the level in ms now (the latest status depth after a short watch; fifo_ms where not
+    given)."""
     level = level or (lambda: fifo_ms(ctx))
+    clock = "hw.observe" in ctx.endpoint.get("fixtures", [])
     f = level()
     for _ in range(tries):
-        if f is None or f <= LOW_HIGH_MS:
+        if f is None or f < DRAIN_MIN_MS:
             break
-        feed.pause()
+        f_stop = f
+        t_stop = (feed.pause() or {}).get("t_us")
         coarse = f - LOW_LEAD_MS - DRAIN_MARGIN_MS
+        t_ref = t_stop
         if coarse > 0:
             w.run(coarse / 1000)
-        f = level() or 0.0
-        us = int(max(0.0, f - LOW_LEAD_MS) * 1000)
-        if us:
-            ctx.fixture("time.wait", us=us)
-        feed.resume()
+            t_ref = radio_us(ctx) if clock else None
+            f = level() or 0.0
+        drain_us = max(0.0, f - LOW_LEAD_MS) * 1000
+        now = radio_us(ctx) if clock and t_ref is not None else None
+        if now is not None:
+            start = getattr(feed, "start_cost_us", None)
+            if start is None:  # not measured yet: as long as the calls since the stop took, never more drain
+                start = now - t_ref if t_ref == t_stop else 0
+            left = int(t_ref + drain_us - start - now)
+        else:
+            left = int(drain_us - getattr(feed, "chain_cost_us", 0))
+        left = max(0, left)
+        if left:
+            ctx.fixture("time.wait", us=left)
+        t_go = (feed.resume() or {}).get("t_us")
+        if t_go is not None and now is not None:
+            feed.start_cost_us = max(0, t_go - (now + left))
+        if t_go is not None and t_stop is not None:
+            gap = t_go - t_stop
+            if coarse <= 0:
+                feed.chain_cost_us = max(0, gap - left)
+            if gap > f_stop * 1000:
+                ctx.notes.append(f"T-B10-58: the bench's drain ran the DUC FIFO dry: the feed stopped {gap / 1000:.2f} "
+                                 f"ms of radio time with {f_stop:.2f} ms in it (the fixture calls' own radio time), a "
+                                 "bench pacing fault, not the image's")
         w.run(0.05)
         f = level()
     return f
