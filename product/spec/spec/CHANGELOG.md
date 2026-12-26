@@ -14,7 +14,9 @@ Editorial:
   the packet held. On the emulator the arrival is the bench's send where the emulator adds no
   transit (fw-m4's question, 2026-12-26). Gate review 349 N1: before acting on the keyed timeout
   the firmware checks port 1027's socket (the received size is enough), since a newer packet may
-  sit there unread for up to 10 ms beside a DUC stream.
+  sit there unread for up to 10 ms beside a DUC stream. Gate review 350 N1: a held packet counts
+  once read and found to be the owner's; the unkey, if it is not, still comes by
+  `KEYED_TIMEOUT` + 10 ms.
 - T-A3-81: "each of (a) to (c) at least 100 times" counts (a) at each timeout, 500 ms and the
   written 100 ms, at least 100 times each, as each has its own bound (tb's question, 2026-12-26).
 - `design-note.md` (Decisions) and `product-handover.md` (the decisions table and the numbers in

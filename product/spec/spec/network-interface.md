@@ -3828,7 +3828,9 @@ B10.5 **Keyed timeout and TX IQ underrun** (0007, Decision 2):
   unkey still comes by `KEYED_TIMEOUT` + 10 ms after the arrival. Before acting on the keyed
   timeout the firmware checks port 1027's socket (the received size is enough, B2.3 "Beside a DUC
   stream" item 1): a newer packet held there unread has arrived, and an unkey against it would
-  be early (gate review 349 N1). Here, as for every timed unkey (the
+  be early (gate review 349 N1); a held packet counts once it is read and found to be the
+  owner's High Priority packet, and the unkey, if it is not, still comes by `KEYED_TIMEOUT` +
+  10 ms (gate review 350 N1). Here, as for every timed unkey (the
   underrun time below, the reaction times of Table A3-2, the maximum continuous TX time and the
   ATU tune time), "unkeyed" means that the unkey's first step of A3.9a item 4 has taken effect:
   RF off (the FPGA write that turns RF off, A3.9a item 1c), with `TX_STATE` bit 0 clear. SEND is
