@@ -98,9 +98,13 @@ const TR_AND_RX_ATTENUATOR: [(Port, u8); 7] = [
     safe_state::CHAIN_B_OE,
     safe_state::CHAIN_B_LATCH,
 ];
+/// The unkey's T/R step, written in this order (safe_level_writes; the board drives each pin in
+/// turn): chain A's output enable PA10 last, strictly after the T/R lines PF6, PC7 and PH11 (SEND
+/// until P-SYS-8, spec 3f96443e) are back at RX, in a later write (T-A3-75, T-A3-76: with PA10
+/// second, emu's bench read the enable going off with or before the SEND lines as a relay move
+/// in the same write; the bench's key is chain A's latched bit 7 and its output enable).
 const ALL_BACK: [(Port, u8); 9] = [
     BIAS_AND_CHAIN_A[0],
-    BIAS_AND_CHAIN_A[1],
     TR_AND_RX_ATTENUATOR[0],
     TR_AND_RX_ATTENUATOR[1],
     TR_AND_RX_ATTENUATOR[2],
@@ -108,6 +112,7 @@ const ALL_BACK: [(Port, u8); 9] = [
     TR_AND_RX_ATTENUATOR[4],
     TR_AND_RX_ATTENUATOR[5],
     TR_AND_RX_ATTENUATOR[6],
+    BIAS_AND_CHAIN_A[1],
 ];
 /// The deferred RF-path changes (A3.1b): chain A's filter bits, chain B, the ATU latches.
 const DEFERRED: [(Port, u8); 6] =
@@ -1515,6 +1520,20 @@ mod tests {
         for s in UNKEY_ORDER.into_iter().filter(|s| *s != UnkeyStep::TrBiasChainABack) {
             assert_eq!(safe_level_writes(s).count(), 0, "{s:?}");
         }
+    }
+
+    #[test]
+    fn at_the_unkey_chain_a_s_enable_goes_off_last_after_the_three_send_lines_t_a3_75_t_a3_76() {
+        // T-A3-75, T-A3-76 on 660a2a4e (emu): PA10 went off with or before PF6, PC7 and PH11, which
+        // the bench reads as a relay move in the same write as SEND's release. PA10 is now the
+        // step's last write, each T/R line (SEND until P-SYS-8, spec 3f96443e) an earlier one.
+        let w: std::vec::Vec<(Port, u8)> = safe_level_writes(UnkeyStep::TrBiasChainABack).map(|(p, n, _)| (p, n)).collect();
+        let oe = w.iter().position(|&x| x == safe_state::CHAIN_A_OE).expect("PA10 put back");
+        assert_eq!(oe, w.len() - 1, "PA10 last: {w:?}");
+        for t in safe_state::TR_LINES {
+            assert!(w.iter().position(|&x| x == t).expect("each T/R line put back") < oe, "{t:?} before PA10");
+        }
+        assert_eq!(w.first(), Some(&safe_state::PA_DAC_RESET), "PB14 low first, as before");
     }
 
     #[test]

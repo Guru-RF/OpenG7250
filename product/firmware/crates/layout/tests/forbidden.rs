@@ -1639,6 +1639,10 @@ fn at_the_unkey_chain_a_is_written_after_the_three_t_r_lines_are_back_gate_303()
     let back = ks.find("constALL_BACK:[(Port,u8);9]=[").expect("ALL_BACK");
     let list = &ks[back..back + ks[back..].find("];").unwrap()];
     assert_eq!(list.matches("TR_AND_RX_ATTENUATOR[").count(), 7, "the whole T/R step back, its T/R lines among them");
+    // T-A3-75, T-A3-76 (emu on 660a2a4e): chain A's output enable PA10 is the list's last pin, a
+    // later write than every T/R line's (keyseq tests pin the writes' order).
+    assert!(list.ends_with("TR_AND_RX_ATTENUATOR[6],BIAS_AND_CHAIN_A[1],"), "{list}");
+    assert!(ks.contains("constBIAS_AND_CHAIN_A:[(Port,u8);2]=[safe_state::PA_DAC_RESET,safe_state::CHAIN_A_OE];"));
     assert!(ks.contains("constTR_AND_RX_ATTENUATOR:[(Port,u8);7]=[safe_state::TR_LINES[0],safe_state::TR_LINES[1],safe_state::TR_LINES[2],safe_state::TR_LINES[3],"), "every T/R line in the T/R step");
     let ss = code_of(&std::fs::read_to_string(firmware_root().join("crates/safety/src/safe_state.rs")).unwrap());
     assert!(ss.contains("pubconstTR_LINES:[(Port,u8);4]=[(F,4),(F,6),(C,7),(H,11)];"), "PF6, PC7 and PH11 among the T/R lines");
