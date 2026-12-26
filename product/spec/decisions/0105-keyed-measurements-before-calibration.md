@@ -80,6 +80,15 @@ a radio drill ... not for a conformance test").
    cross-check of the reading is made: its inaccuracy is a known error margin, which the 100 W stop
    rule and the P-PWR-1 and P-SEN-1 values read with it carry (ON8ST, 2026-12-26; gate review 340
    N1). On any other set-up this item stands as written.
+   *Dated note (ON8ST, 2026-12-26, relayed by the openg7250 session):* an SWR and power meter
+   stays in line on that bench between RF port 1 and the attenuator (1 to 60 MHz, 200 W, rated to
+   stay in line continuously; calibration and stated accuracy not known yet). A one-time
+   comparison per band and level, before any step above 5 W, records its reading beside the
+   HackRF's (`analysis/measurement-protocols.md` 0.2a). Until ON8ST states the meter calibrated
+   with a stated accuracy it is a cross-check only (a large disagreement stops the step and is a
+   question) and the HackRF's known error margin stays as decided; once calibrated, the meter is the
+   reference and the HackRF readings get the recorded correction. The bench condition and the
+   power rules are unchanged, never above 100 W.
 7. Values measured with it go into the calibration set (unit values) or into Table P-1 by a spec
    change (board values, 0094), as any measured value; nothing of the flag or the cap is stored.
 

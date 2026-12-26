@@ -39,8 +39,9 @@ step runs in RX, with a dummy load on both ANT1 and ANT2.
 
 ## 2. The radio day, in the RUNBOOK's order
 
-**The reserved bench (ON8ST, 2026-12-26; protocols 0.2a).** No antenna; RF port 1 through a 60
-dB attenuator (50 Ω, 100 W) into a HackRF on a host's USB; RF port 2 into a 100 W dummy load;
+**The reserved bench (ON8ST, 2026-12-26; protocols 0.2a).** No antenna; RF port 1 through an
+SWR and power meter (1 to 60 MHz, 200 W, in line continuously) and a 60 dB attenuator (50 Ω,
+100 W) into a HackRF on a host's USB; RF port 2 into a 100 W dummy load;
 Ethernet. While the radio is in this set-up it may transmit whenever a step needs it without a
 separate go, at the least power the measurement strictly needs: up to 100 W only for steps that
 depend on high power (protocols 0.2a: 5's RF-gone decay, 8, 10's temperature, under-voltage and
@@ -52,6 +53,12 @@ reinstallable: no write to the vendor bootloader or the option bytes, the EEPROM
 Decisions stay in force: 0093 before the first key, 0105's caps, limits and bench conditions; on
 this bench the HackRF reading through the 60 dB attenuator replaces the external wattmeter, also
 for absolute power, without a separate calibration (ON8ST, 2026-12-26; protocols 0.2a, 0105).
+Before any step above 5 W, the in-line meter's one-time comparison: per band (for example 3.5, 7,
+14, 28, 50 MHz) and level (for example 5, 25, 100 W; 100 W only as a high-power check, the cap
+raised only as 0105 allows) the meter reading, read by ON8ST, beside the HackRF reading, the
+offset in dB recorded; a cross-check only until ON8ST states the meter calibrated (more than 3 dB
+apart stops the step and is a question), then the meter is the reference and the HackRF readings
+get the recorded correction (protocols 0.2a; ON8ST, 2026-12-26).
 Step 5's leakage (protocols 4 step 1, −90 dBm) is read once, unkeyed, with the HackRF directly
 at each port without the attenuator, run by the host, ON8ST rewiring on its call; before each
 such rewiring the measurement build runs, no session is open, `tx` bit 4 = 0, nothing is armed,

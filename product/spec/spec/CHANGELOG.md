@@ -413,6 +413,16 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0105 item 6, second dated note (ON8ST, 2026-12-26): an SWR and power meter stays in line on the
+  reserved bench between RF port 1 and the 60 dB attenuator (1 to 60 MHz, 200 W, in line
+  continuously; calibration and accuracy not known yet), in 0.3's equipment and 0.2a's set-up. A
+  one-time comparison before any step above 5 W records per band and level (for example 3.5 to 50
+  MHz; 5, 25, 100 W, 100 W only as a high-power check) the meter's reading beside the HackRF's and
+  the offset in dB. A cross-check only until ON8ST states the meter calibrated (a large
+  disagreement, more than 3 dB unless ON8ST names another figure, stops the step and is a
+  question; the HackRF's known error margin stays as decided); once calibrated the meter is the
+  reference and the HackRF readings get the recorded correction. Bench condition and power rules
+  unchanged, never above 100 W (protocols 0.2a, 0.3; radio-day checklist 2).
 - 0105 item 6, dated note (ON8ST, 2026-12-26): on the reserved radio bench of the first radio
   phase the HackRF reading through the 60 dB attenuator replaces the external wattmeter, also for
   absolute power, without a separate calibration; ON8ST accepts its accuracy. With it the bench
