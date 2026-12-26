@@ -1055,6 +1055,17 @@ def t_a3_e07(ctx: Ctx):
 
 BANDS_HZ = (3.6e6, 7.1e6, 10.12e6, 14.2e6, 18.1e6, 21.2e6, 24.94e6, 28.5e6)  # one frequency in each tx_band entry
 RETUNES = 1000  # the row's count; params retunes for a shorter run (noted)
+HOLD_MARGIN_S = 0.02  # T-A3-76: keyed this long past the key's bound before the next retune
+
+
+def retune_hold_s(ctx) -> float:
+    """T-A3-76's keyed hold per retune (openg7250's go, 26 Dec, in place of 100 ms): A3.9a item 3's bound, t_rf_off +
+    t_settle, plus HOLD_MARGIN_S, so each key has finished (SEND asserted) before the next unkey; on a target whose
+    relays wait out their settle before a re-command (the model's --relays settle, item 3a) one t_settle more, the
+    return's own settle before the switch."""
+    from .t_m3_rfpath import t_rf_off_us, t_settle_us
+    settle = t_settle_us(ctx) * (2 if (ctx.endpoint.get("model") or {}).get("relays") == "settle" else 1)
+    return (t_rf_off_us(ctx) + settle) / 1e6 + HOLD_MARGIN_S
 
 
 SEND_KINDS = ("send", "key")  # band_change_order's SEND in rf.log: the model's send (the emulator: band_change_order_lines)
@@ -1165,6 +1176,8 @@ def t_a3_e08(ctx: Ctx):
         p = Path(ctx, h, ddc=F14, duc=F14)
         try:
             f = F14
+            hold = retune_hold_s(ctx)
+            ctx.notes.append(f"keyed {hold * 1000:.0f} ms per retune (t_rf_off + t_settle + {HOLD_MARGIN_S * 1000:.0f} ms)")
             p.o.set(ptt=True)
             p.o.idle(0.1)
             for _ in range(n):
@@ -1172,7 +1185,7 @@ def t_a3_e08(ctx: Ctx):
                 p.o.set(ptt=False, duc0_hz=f)
                 radio_wait(ctx, 0.002, every=0.001)
                 p.o.set(ptt=True)
-                p.o.idle(0.1)
+                p.o.idle(hold)
             p.o.set(ptt=False)
             p.o.idle(0.1)
             ev = p.events()
