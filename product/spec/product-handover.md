@@ -153,8 +153,22 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0114 | Return to stock over the network in r1.0: no streaming installer; a foreign UPDATE_BEGIN gets 56 whatever F1 shows; the way back through the controller only; the deviation named in A1.8a item 3 | accepted (2026-12-05) |
 | 0115 | Run-time TX calibration in r1.0: r1.0 includes the run-time TX path, tx bit 4 from the stored set (A1.12 item 3), and is released only once M4 is closed (0036) | accepted (2026-12-05) |
 | 0116 | P-RF-3's threshold mode also gives t_rf_off, the measured bound on the RF decay to P_rf_off, used in A3.9a item 3's bound and the 98.75 ms check | accepted (2026-12-05) |
+| 0117 | A MAC address when the CH394 gives none: a locally administered unicast address from the MCU's unique id, stable per unit, logged | accepted (2026-12-05) |
+| 0118 | LIMIT_FWD_POWER against the per-band persistent limit: looser only above the loosest band's C-3 value; the limit in force stays per band; the answer shows the band of DUC0 | accepted (2026-12-05) |
+| 0119 | A set value that breaks a rule against a board value of the build (P-SEN-3's threshold at or below P_rf_off, in P-RF-3 mode 0 only) gets 48 at the write and counts as not held at start | accepted (2026-12-05) |
+| 0120 | A stored set this build does not accept: the entries that pass are used, the others count as not held and are logged; the stored set is kept unchanged | accepted (2026-12-05) |
+| 0121 | Set IP's store write at most once per 60 s, the newest address written when the 60 s have passed; the address itself applied at once and logged | accepted (2026-12-05) |
+| 0122 | P-ATU-1 a board value built into the firmware, no set encoding (recommended (b)); or a unit value with an encoding fixed now (a) | accepted (2026-12-06) |
+| 0123 | A measurement build holds provisional RF-path values from the unkeyed relay checks (P-RF-1 placeholder with confirmed TX filter bits, measured t_settle + 10 %, guard 98.75 ms − t_settle), so the keyed calibration steps can run | accepted (2026-12-06) |
+| 0124 | In a measurement build with the flag set, DUC I&Q from the owner is accepted as if tx bit 4 were 1, with provisional P-TIM-2 (underrun time = KEYED_TIMEOUT in force, FIFO the unkeyed depth) | accepted (2026-12-06) |
+| 0125 | A measurement build offers an authenticated RF_PATH_TEST command: chain A and the T/R lines set unkeyed, PA DAC held in reset, back to safe levels after 2 s or any session, fault or reset; for protocol 0.7 | accepted (2026-12-06) |
+| 0126 | A SET_CONFIG while armed with no item that drops the arm (C-1 address, C-3, C-7 closing) is refused with 50; B2.3 and the A1.9 list agree | accepted (2026-12-06) |
+| 0127 | RF_PATH_TEST in a measurement build gains a 5-byte form that writes the ATU latches PD13, PG2, PG5 unkeyed (no arm until the next start; power off before any keyed step), and a passive probe may watch the rear SEND contact during 0.7 | accepted (2026-12-06) |
+| 0128 | A measurement build keys 50 MHz under the flag's cap (the 0 W of 0079 not applied under the flag), so protocol 5 can measure P50; the record and releases keep 0 W until P-PWR-2 | accepted (2026-12-06) |
 
-All numbers 0001–0116 are now in use; 0084–0116 are accepted (2026-12-05).
+All numbers 0001–0128 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0128 on 2026-12-06.
+Version 1.1 of the spec (decisions 0001–0121) is tagged `spec-v1.1` (tag object `9fb579a` on
+`ebe02c9`, 2026-12-06, ON8ST's go); 0122–0128 are after 1.1.
 
 ## Open questions for ON8ST
 

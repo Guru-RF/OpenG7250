@@ -1,6 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 # Test of build.sh --repro's guard, in a throwaway clone of this tree's HEAD (nothing built: the
 # guard runs with G7250_REPRO_DRY=1 and stops after it):
 # - a clean tree: taken;

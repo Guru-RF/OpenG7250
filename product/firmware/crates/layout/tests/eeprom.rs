@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The EEPROM at I²C1 0x50 is read-only ([HIS] HIS 15 rule 3).
 use embedded_hal::i2c::{ErrorKind, ErrorType, I2c, Operation};
 use g7250_layout::eeprom::*;

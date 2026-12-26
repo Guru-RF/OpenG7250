@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Transmit gate of the safety core: arm handshake (spec B10.2), drop events (A3.2, Table
 //! A3-1), the key rule's arm and edge conditions (A3.1a), `ATU_TUNE` (Table B8-2; 0032), and the
 //! calibration gate (ON8ST, 2026-11-20: TX is part of r1.0, but can only be armed once the
@@ -284,7 +284,7 @@ impl Tokens {
         Self { boot: boot_counter, seq: 0, last: 0 }
     }
 
-    pub fn next(&mut self) -> u32 {
+    pub fn next_token(&mut self) -> u32 {
         loop {
             self.seq = self.seq.wrapping_add(1);
             // High half from the boot counter, low half from the sequence, mixed so that
@@ -314,6 +314,13 @@ pub struct TxCore {
     /// The operator's measurement flag (0105; measurement build only; RAM only): every reset,
     /// session end and fault entry clears it.
     measurement: bool,
+    /// A limit inhibit of Table A3-2 stands (the key path's limits): an armed core reads
+    /// `TX_ARM_STATE` state 2 (Table B8-2).
+    inhibit: bool,
+    /// 0127: an `RF_PATH_TEST` wrote the ATU latches (measurement build only; RAM only, so the
+    /// next start clears it). No safe value is known to restore them: every arm gets
+    /// `NOT_CALIBRATED` and `ATU_STATE` reads 5 while it is set.
+    atu_latches: bool,
 }
 
 /// Outcome of a write to `TX_ARM`.
@@ -331,7 +338,7 @@ impl TxCore {
     /// State after any reset: disarmed, drop reason `RESET`, a new token (Table A3-1 event 5).
     pub fn new(boot_counter: u32, measured: &Measured) -> Self {
         let mut tokens = Tokens::new(boot_counter);
-        let token = tokens.next();
+        let token = tokens.next_token();
         Self {
             state: ArmState::Disarmed,
             token,
@@ -344,6 +351,8 @@ impl TxCore {
             cal: Calibration::from_measured(measured),
             implemented: TX_IMPLEMENTED,
             measurement: false,
+            inhibit: false,
+            atu_latches: false,
         }
     }
 
@@ -367,6 +376,19 @@ impl TxCore {
     /// The measurement flag is set (0105).
     pub fn measurement_active(&self) -> bool {
         self.measurement
+    }
+
+    /// 0127: an `RF_PATH_TEST` wrote the ATU latches. Until the next start every arm gets
+    /// `NOT_CALIBRATED` and `ATU_STATE` reads 5 ([`Self::atu_params`] gives none). Measurement
+    /// build only: a release has no `RF_PATH_TEST`.
+    #[cfg(feature = "measurement")]
+    pub fn atu_latches_written(&mut self) {
+        self.atu_latches = true;
+    }
+
+    /// Whether the ATU latches were written since the start (0127).
+    pub fn atu_latches_dirty(&self) -> bool {
+        self.atu_latches
     }
 
     /// The calibration a key uses: the set's, or, in a measurement build with the flag set, the
@@ -403,6 +425,9 @@ impl TxCore {
     }
     /// The ATU parameters of the calibration set (P-ATU-1); none in this build.
     pub fn atu_params(&self) -> Option<AtuParams> {
+        if self.atu_latches {
+            return None;
+        }
         self.cal.as_ref().and_then(|c| c.atu)
     }
     /// The underrun time of the calibration set (B10.5; P-TIM-2); none in this build.
@@ -421,8 +446,19 @@ impl TxCore {
 
     /// `TX_ARM_STATE` (Table B8-2): [3:0] state, [15:8] last reject, [23:16] last drop,
     /// [31:24] generation.
+    // Out of line: twelve callers each held a copy (the flash budget; with the T-B10-51 break-in fix).
+    #[inline(never)]
     pub fn arm_state_reg(&self) -> u32 {
-        (self.state as u32) | ((self.last_reject as u32) << 8) | ((self.last_drop as u32) << 16) | ((self.generation as u32) << 24)
+        // Table B8-2 [3:0]: 2 inhibited, "armed, but a limit inhibit is active so TX requests do
+        // not key; entered from 1 when an inhibit starts, back to 1 when it lifts, no new
+        // generation". The arm itself stays (state Armed): only the reported state differs.
+        let state = if self.state == ArmState::Armed && self.inhibit { ArmState::Inhibited } else { self.state };
+        (state as u32) | ((self.last_reject as u32) << 8) | ((self.last_drop as u32) << 16) | ((self.generation as u32) << 24)
+    }
+
+    /// Whether a limit inhibit stands (the key path after each sample; Table B8-2 state 2).
+    pub fn set_inhibit(&mut self, on: bool) {
+        self.inhibit = on;
     }
 
     /// Record `tx` bit 1, "TX implemented in this firmware" (B4.8).
@@ -470,7 +506,7 @@ impl TxCore {
         if !self.implemented {
             return self.reject(Refusal::Arm(ArmReject::TxNotImplemented));
         }
-        if self.key_cal().is_none() {
+        if self.key_cal().is_none() || self.atu_latches {
             return self.reject(Refusal::NotCalibrated);
         }
         self.state = ArmState::Armed;
@@ -488,7 +524,7 @@ impl TxCore {
     /// A 0→1 edge of a TX request (A3.1a). A refused request is not latched: the caller needs a
     /// new edge (A3.1a, last paragraph).
     pub fn tx_request(&mut self, source: Source, ctx: &KeyContext) -> Result<KeyPermit<'_>, Refusal> {
-        let Some(cal) = Self::cal_for(&self.cal, self.measurement) else { return Err(Refusal::NotCalibrated) };
+        let Some(cal) = Self::cal_for(&self.cal, self.measurement).filter(|_| !self.atu_latches) else { return Err(Refusal::NotCalibrated) };
         if self.state != ArmState::Armed || !self.confirmed {
             return Err(Refusal::Arm(ArmReject::NotRunning));
         }
@@ -535,7 +571,7 @@ impl TxCore {
         self.keyed = None;
         self.state = ArmState::Disarmed;
         self.confirmed = false;
-        self.token = self.tokens.next();
+        self.token = self.tokens.next_token();
         self.last_drop = reason as u8;
         true
     }
@@ -545,7 +581,7 @@ impl TxCore {
     /// new token, so that an unarmed old owner learns it lost the radio (0022 §79).
     pub fn takeover(&mut self, rf: &mut impl RfActuator) {
         if !self.drop(DropReason::Takeover, rf) {
-            self.token = self.tokens.next();
+            self.token = self.tokens.next_token();
             self.last_drop = DropReason::Takeover as u8;
         }
     }
@@ -556,7 +592,7 @@ impl TxCore {
         if self.state != ArmState::Disarmed {
             self.drop(DropReason::RunCleared, rf);
         } else {
-            self.token = self.tokens.next();
+            self.token = self.tokens.next_token();
         }
     }
 }
@@ -574,6 +610,10 @@ pub fn check_mode_class(v: u32) -> Result<u8, WriteReject> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: tx/tests/radio.rs.
+    mod radio;
+    // The host tests of the M4 tests (T-B10), the arm level: tx/tests/b10.rs.
+    mod b10;
 
     #[derive(Default)]
     struct Rf {
@@ -728,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn every_tx_request_rejected_not_calibrated() {
+    fn every_tx_request_rejected_not_calibrated_t_b4_18() {
         let mut c = TxCore::new(7, &MEASURED);
         let mut rf = Rf::default();
         let v = c.token() ^ ARM_MAGIC;
@@ -746,6 +786,12 @@ mod tests {
         assert_eq!(b.write_tx_arm(vb, &ok_ctx(), &mut rf), ArmOutcome::Rejected(Refusal::Arm(ArmReject::TxNotImplemented)));
         assert_eq!((b.arm_state_reg() >> 8) & 0xFF, 11);
         assert!(!b.record_tx_bit4());
+        // T-B4-18: 11 precedes 12 with both failing (bit 1 clear and no complete set).
+        let mut both = TxCore::new(7, &MEASURED).not_implemented();
+        let vb = both.token() ^ ARM_MAGIC;
+        assert_eq!(both.write_tx_arm(vb, &ok_ctx(), &mut rf), ArmOutcome::Rejected(Refusal::Arm(ArmReject::TxNotImplemented)), "11 before 12");
+        assert_eq!((both.arm_state_reg() >> 8) & 0xFF, 11);
+        assert!(!both.record_tx_bit4());
         for s in [Source::Ptt, Source::Cwx, Source::Key, Source::Atu] {
             assert_eq!(c.tx_request(s, &key_ctx()).unwrap_err(), Refusal::NotCalibrated);
         }
@@ -807,6 +853,25 @@ mod tests {
     }
 
     #[test]
+    fn a_discovery_from_the_owner_drops_the_arm_with_rediscovery_unkey_first_b3_2() {
+        // B3.2: a discovery from the owner's IP and port while armed is drop event 12
+        // (REDISCOVERY, Table A3-1): unkey, disarm, a new token, reason 12; not armed, nothing.
+        let mut c = armed_core(false);
+        let mut rf = Rf::default();
+        let t0 = c.token();
+        assert!(c.tx_request(Source::Ptt, &key_ctx()).is_ok());
+        assert!(c.drop(DropReason::Rediscovery, &mut rf));
+        assert_eq!(rf.log, ["unkey"]);
+        assert_eq!((c.state(), c.keyed()), (ArmState::Disarmed, None));
+        assert_ne!(c.token(), t0);
+        assert_eq!((c.arm_state_reg() >> 16) & 0xFF, 12);
+        assert_eq!(DropReason::Rediscovery as u32, 12);
+        let mut rf = Rf::default();
+        assert!(!c.drop(DropReason::Rediscovery, &mut rf), "not armed: nothing to push");
+        assert!(rf.log.is_empty());
+    }
+
+    #[test]
     fn every_freeze_rule_item_is_needed_p_sys_9_and_p_tim_2_included() {
         assert!(test_measured(false).complete_for_tx());
         let m = Measured { reset_ram_kept: None, ..test_measured(false) };
@@ -852,7 +917,7 @@ mod tests {
             let mut t = Tokens::new(boot);
             let mut prev = 0;
             for _ in 0..70_000 {
-                let x = t.next();
+                let x = t.next_token();
                 assert!(x != 0 && x != 0xFFFF_FFFF && x != ARM_MAGIC);
                 assert_ne!(x, prev);
                 prev = x;
@@ -860,9 +925,73 @@ mod tests {
         }
         // The first token of one boot differs from the tokens of the boot before.
         let mut a = Tokens::new(41);
-        let last_a = (0..100).map(|_| a.next()).last().unwrap();
+        let last_a = (0..100).map(|_| a.next_token()).last().unwrap();
         let mut b = Tokens::new(42);
-        assert_ne!(b.next(), last_a);
+        assert_ne!(b.next_token(), last_a);
+    }
+
+    #[test]
+    fn a_boot_that_issued_few_tokens_is_not_repeated_by_the_next_boot_b10_2_item_5() {
+        // The logic sweep of 3d730c04 (tx.rs:292, the high half's `&` as `|`): the boot counter
+        // must take part in every token, so the next boot's first token never repeats the last
+        // token of a boot that issued only one, two or a few (B10.2 item 5).
+        for boot in [0u32, 41, 0x1234_5678, 0xFFFF_FFFE] {
+            for issued in [1usize, 2, 3, 17] {
+                let mut a = Tokens::new(boot);
+                let last = (0..issued).map(|_| a.next_token()).last().unwrap();
+                assert_ne!(Tokens::new(boot.wrapping_add(1)).next_token(), last, "boot {boot:#x}, {issued} token(s)");
+            }
+        }
+    }
+
+    #[test]
+    fn the_boot_counters_half_keeps_the_next_boot_from_repeating_a_long_boots_last_token_b10_2_item_5() {
+        // The measurement-feature logic sweep of e48fa6fb (tx.rs:292, the high half's mask `&` as
+        // `|`): with the boot counter's half lost, boot 0's token after 0x79B9 tokens (K's low
+        // half, ORed with the sequence) would equal boot 1's first token. The real high halves
+        // differ (B10.2 item 5).
+        let mut a = Tokens::new(0);
+        let last = (0..0x79B9).map(|_| a.next_token()).last().unwrap();
+        assert_ne!(Tokens::new(1).next_token(), last);
+    }
+
+    #[test]
+    fn the_forbidden_values_are_skipped_where_the_generator_meets_them_b10_2_item_5() {
+        // The logic sweep of 3d730c04 (tx.rs:294, each `&&` as `||`): for the boot counters whose
+        // mixed high half makes a raw value give 0, 0xFFFFFFFF or ARM_MAGIC, the generator reaches
+        // it within 2^16 + 1 tokens and must skip it.
+        const K: u32 = 0x9E37_79B9;
+        // K's inverse mod 2^32 (Newton's iteration; K is odd).
+        let mut inv: u32 = K;
+        for _ in 0..5 {
+            inv = inv.wrapping_mul(2u32.wrapping_sub(K.wrapping_mul(inv)));
+        }
+        assert_eq!(K.wrapping_mul(inv), 1);
+        for forbidden in [0u32, 0xFFFF_FFFF, ARM_MAGIC] {
+            let raw = forbidden ^ 0x5A5A_0000;
+            let boot = (raw & 0xFFFF_0000).wrapping_mul(inv);
+            assert_eq!(boot.wrapping_mul(K) & 0xFFFF_0000, raw & 0xFFFF_0000);
+            let mut t = Tokens::new(boot);
+            let mut prev = 0;
+            for _ in 0..=0x1_0001u32 {
+                let x = t.next_token();
+                assert!(x != 0 && x != 0xFFFF_FFFF && x != ARM_MAGIC, "boot {boot:#x}: {x:#x}");
+                assert_ne!(x, prev);
+                prev = x;
+            }
+        }
+    }
+
+    #[test]
+    fn set_measurement_sets_the_flag_only_in_a_measurement_build_and_clears_it_0105() {
+        // The measurement-feature logic sweep of e48fa6fb (tx.rs:372, `on && MEASUREMENT_BUILD` as
+        // `||`): a release never takes the flag; a measurement build takes it and a write of 0
+        // clears it again (0105).
+        let mut tx = TxCore::new(1, &MEASURED);
+        assert_eq!(tx.set_measurement(true), TxCore::MEASUREMENT_BUILD);
+        assert_eq!(tx.measurement_active(), TxCore::MEASUREMENT_BUILD);
+        assert!(!tx.set_measurement(false));
+        assert!(!tx.measurement_active(), "cleared by a write of 0");
     }
 
     #[test]
@@ -872,6 +1001,9 @@ mod tests {
         assert_eq!(check_keyed_timeout(500), Ok(500));
         assert_eq!(check_keyed_timeout(501), Err(WriteReject::BadValue));
         assert_eq!(check_mode_class(0), Err(WriteReject::BadValue));
+        // Both ends of 1-4 (the boundary sweep of 3d730c04: tx.rs's range had no test at its ends).
+        assert_eq!(check_mode_class(1), Ok(1));
+        assert_eq!(check_mode_class(4), Ok(4));
         assert_eq!(check_mode_class(3), Ok(3));
         assert_eq!(check_mode_class(5), Err(WriteReject::BadValue));
     }

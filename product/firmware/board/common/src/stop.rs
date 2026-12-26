@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Unexpected stop of the firmware (A3.6; 0075, 0078), in the boot stage and the application:
 //! every processor fault vector (HardFault, MemManage, BusFault, UsageFault) and the panic path
 //! end here. In this order: a stack pointer of known value (the old one is not trusted), the RF
@@ -46,6 +46,10 @@ macro_rules! fault_vector {
         /// A processor fault vector (A3.6 "Unexpected stop of the firmware"): a stack of known
         /// value first, then the pins, then [`fault_entry`] with the vector number.
         /// On a flash word of its own with its literal (`.fault_text` in the memory scripts).
+        ///
+        /// # Safety
+        /// Never called by code: the processor enters it as an exception handler (the vector
+        /// table), with any stack; it sets its own stack first and does not return.
         #[unsafe(no_mangle)]
         #[unsafe(naked)]
         #[unsafe(link_section = concat!(".text.g7250_fault_vector_", stringify!($vector)))]
@@ -104,7 +108,24 @@ extern "C" fn fault_entry(vector: u32) -> ! {
 /// The firmware's own stop (a panic, a failed assertion): `code` lower-case letters, digits and
 /// hyphens, at most 16 characters (0075 point 2).
 pub fn stop(code: &'static str) -> ! {
-    crate::safe::apply_at_reset();
+    stop_with(code, true)
+}
+
+/// A3.6 "Stall while keyed" (0147 (b)): the same stop, `restart: stop keyed-stall`, without the
+/// pins. The backstop has put PB14 low (the drive and the bias at VrefL) just before; the
+/// relays, SEND and chain A stay as they are until the start's safe state, as 0147 asks (no relay
+/// moved while the FPGA's transmit enable may be set). Gate's condition (1): one shared function,
+/// only apply_at_reset behind the flag.
+pub fn stop_keyed_stall() -> ! {
+    stop_with(g7250_safety::kept::KEYED_STALL_STOP, false)
+}
+
+/// [`stop`], the RF control pins set by apply_at_reset only with `pins`; the commanded word, the
+/// log line and the reset are the same code either way.
+fn stop_with(code: &'static str, pins: bool) -> ! {
+    if pins {
+        crate::safe::apply_at_reset();
+    }
     cortex_m::interrupt::disable();
     crate::persist::clear_commanded();
     if !ENTERED.first() {

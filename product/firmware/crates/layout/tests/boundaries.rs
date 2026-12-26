@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The header's and the range's bounds at their boundaries (the item 33 boundary sweep,
 //! tools/boundary_mut.py): each at the value, one below and one above, so that a flipped
 //! comparison fails here. This crate's own tests never built a header before; the image check

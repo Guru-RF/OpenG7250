@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! What a read made with bus faults ignored says afterwards (the board's `flash::read_tolerant`
 //! and `kept::read_tolerant`): whether the data it returned may be used. Pure decisions on the
 //! register values, so that host tests cover them.

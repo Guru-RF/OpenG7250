@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The register-map face of the M2 values that wait for radio measurements (PLAN 22; Annex P,
 //! Table P-1): each register shows the safe placeholder of its row until the value is measured.
 //! - P-ATU-1: `ATU_STATE` 5 (unknown), `ATU_TUNE` 1 rejected with `NOT_CALIBRATED`;
 //! - P-ANT-1: `ANT_STATE` 0 (unknown), read-only;
 //! - P-SEN-1: `TLM_*` 0, `SENSOR_VALID` 0, read-only; record `coupler` 0.
+//!
 //! The latch strobes behind P-ATU-1 and P-ANT-1 (PD13, PG2, PG5) are held inactive by the safe
 //! state and never pulsed; that is tested in g7250-safety (safe_state.rs) and by the `forbidden`
 //! source scan (g7250-layout).
@@ -79,6 +80,8 @@ fn atu_state_is_read_only() {
 }
 
 #[test]
+// P-ANT-1 pending in this build: not the emulator keying build's simulated one (0129 (a)).
+#[cfg(not(feature = "emu-keys"))]
 fn antenna_reads_unknown_and_is_read_only() {
     let (mut m, mut tx) = (map(), TxCore::new(1, &MEASURED));
     assert_eq!(m.read(ANT_STATE, &tx), Some(0), "P-ANT-1: 0 unknown");

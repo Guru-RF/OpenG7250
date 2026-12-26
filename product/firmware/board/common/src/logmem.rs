@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The memory of the log ring (A1.7; 0068; g7250_safety::logring), kept over a reset without
 //! power loss: section `.logring` (NOLOAD), at the same address in the boot stage and in both
 //! application slots, outside the RAM of all three, as the persist block (persist.rs): never the

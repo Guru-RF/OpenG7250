@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The RF-path relays in time: settle, RF gone, and the bounded wait of a TX request (M4 step 3;
 //! A3.1b, A3.9a items 1, 1a, 2, 3, 3a; `docs/m4-plan.md`). Pure rules on simulated P-RF-2 and
 //! P-RF-3 ([`Timing`]); the board calls nothing here yet.
@@ -27,6 +27,24 @@ use crate::tx::Source;
 
 /// The bound on `t_rf_off` + `t_settle` (B10.5; Table P-1 P-RF-3), µs.
 pub const KEY_LATENCY_BOUND_US: u64 = 98_750;
+
+/// The settle step's length at a key (A3.9a item 4, spec ed0cc27; 0088 item 4): `t_settle` from
+/// the T/R command and the bias settle time from the bias write run at once, so the step lasts the
+/// longer of them. Where the bias settle is the longer, this length takes `t_settle`'s place in
+/// B10.5's bound ([`Timing::within_key_latency`]) and in P-RF-3 mode 1's guard time (98.75 ms minus
+/// it). `bias_us` `None`: not known (HIS-12), `t_settle` alone; the key sequence refuses then
+/// anyway (`keyseq::PinFacts::complete`). µs.
+pub const fn settle_in_force_us(t_settle_us: u32, bias_us: Option<u32>) -> u64 {
+    match bias_us {
+        Some(b) if b > t_settle_us => b as u64,
+        _ => t_settle_us as u64,
+    }
+}
+
+/// [`settle_in_force_us`] with this build's bias settle time (`keyseq::FACTS`).
+pub const fn build_settle_in_force_us(t_settle_us: u32) -> u64 {
+    settle_in_force_us(t_settle_us, crate::keyseq::FACTS.bias_settle_us)
+}
 
 /// `t_reset_wait` (A1.9; A3.9a item 1a), µs.
 pub const T_RESET_WAIT_US: u64 = 2_000_000;
@@ -62,9 +80,14 @@ impl Timing {
     pub fn wait_bound_us(&self) -> u64 {
         self.t_rf_off_us() + self.t_settle_us as u64
     }
-    /// P-RF-3's row (B10.5): `t_rf_off` + `t_settle` at most 98.75 ms, in both modes (0116).
+    /// P-RF-3's row (B10.5): `t_rf_off` + the settle step's length at most 98.75 ms, in both
+    /// modes (0116), with this build's bias settle time (spec ed0cc27).
     pub fn within_key_latency(&self) -> bool {
-        self.wait_bound_us() <= KEY_LATENCY_BOUND_US
+        self.within_key_latency_with(crate::keyseq::FACTS.bias_settle_us)
+    }
+    /// [`Timing::within_key_latency`] with the bias settle time `bias_us`.
+    pub fn within_key_latency_with(&self, bias_us: Option<u32>) -> bool {
+        self.t_rf_off_us() + settle_in_force_us(self.t_settle_us, bias_us) <= KEY_LATENCY_BOUND_US
     }
 }
 
@@ -75,6 +98,10 @@ pub enum PathState {
     Rx(u16),
     Tx(usize),
 }
+
+/// The receive state before the filter plan (P-RF-1) maps receive frequencies to states: one
+/// that no TX state equals, so the first key always switches and waits `t_settle` (fail safe).
+pub const RX_UNKNOWN: PathState = PathState::Rx(u16::MAX);
 
 /// What an edge or a poll gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,15 +147,23 @@ pub struct Relays {
     deferred_rx: Option<PathState>,
     wait: Option<Wait>,
     keyed: bool,
+    /// The board's unkey sequence has not released SEND yet (A3.9a items 1 and 4: RF off, RF
+    /// gone, SEND released, then the relays; no relay write while SEND is asserted; T-A3-76): no
+    /// relay is commanded while set, whatever the relays' own guard time says.
+    held: bool,
 }
 
 impl Relays {
     pub fn new(timing: Timing, rx: PathState) -> Self {
-        Relays { timing, state: rx, last_command_us: None, pending: None, unkey_at_us: None, deferred_rx: None, wait: None, keyed: false }
+        Relays { timing, state: rx, last_command_us: None, pending: None, unkey_at_us: None, deferred_rx: None, wait: None, keyed: false, held: false }
     }
 
     pub fn state(&self) -> PathState {
         self.state
+    }
+    /// The timing these relays were made with (P-RF-2 and P-RF-3 as decoded).
+    pub fn timing(&self) -> Timing {
+        self.timing
     }
     pub fn waiting(&self) -> bool {
         self.wait.is_some()
@@ -138,9 +173,20 @@ impl Relays {
         self.last_command_us.is_none_or(|t| now >= t + self.timing.t_settle_us as u64)
     }
 
+    /// The board's unkey sequence holds SEND (see `held`): set by the key path at every pass from
+    /// `Keyer::unkey_pending`, before the relays are polled.
+    pub fn hold(&mut self, held: bool) {
+        self.held = held;
+    }
+
     /// RF of the last transmission is gone (item 1): by the guard time, or by `fwd_mw` below the
-    /// threshold. True when no unkey is pending.
+    /// threshold. True when no unkey is pending. Never while the board's unkey still holds SEND
+    /// (`held`): one condition for every relay command, so the relays and the unkey sequence do
+    /// not judge t_rf_off on two clocks (T-A3-76: the relays moved a pass before SEND was released).
     fn rf_gone(&self, now: u64, fwd_mw: Option<u32>) -> bool {
+        if self.held {
+            return false;
+        }
         let Some(t) = self.unkey_at_us else { return true };
         match self.timing.rf_gone {
             RfGoneBy::Guard { t_rf_off_us } => now >= t + t_rf_off_us as u64,
@@ -151,7 +197,10 @@ impl Relays {
     /// Command `s` now if the relays may move: RF gone, and settled or re-commandable. Else keep
     /// it pending.
     fn command(&mut self, s: PathState, now: u64, fwd_mw: Option<u32>) {
-        if s == self.state && self.pending.is_none() {
+        // The state already commanded: no relay moves, and a command still pending for another
+        // state is dropped (item 3a: a return to receive not completed, straight back).
+        if s == self.state {
+            self.pending = None;
             return;
         }
         if self.rf_gone(now, fwd_mw) && (self.timing.recommand_before_settled || self.settled(now)) {
@@ -166,10 +215,10 @@ impl Relays {
     /// A TX request edge of `source` at `now` that needs the TX state `need` (A3.1b "at every
     /// key"). `fwd_mw`: the forward power read now, if the hardware measures it.
     pub fn edge(&mut self, source: Source, need: PathState, now: u64, fwd_mw: Option<u32>) -> Outcome {
-        if let Some(w) = self.wait {
-            if w.source != source {
-                return Outcome::Refused(Refusal::KeyedByOther);
-            }
+        if let Some(w) = self.wait
+            && w.source != source
+        {
+            return Outcome::Refused(Refusal::KeyedByOther);
         }
         // Item 3a: whatever return to receive was due is not completed; straight to the TX state.
         if self.wait.is_none() {
@@ -273,6 +322,23 @@ mod tests {
 
     fn guard() -> Timing {
         Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: RfGoneBy::Guard { t_rf_off_us: 5_000 } }
+    }
+
+    #[test]
+    fn the_settle_step_s_length_replaces_t_settle_in_the_bound_where_the_bias_settle_is_longer_ed0cc27() {
+        assert_eq!(settle_in_force_us(10_000, None), 10_000);
+        assert_eq!(settle_in_force_us(10_000, Some(9_999)), 10_000);
+        assert_eq!(settle_in_force_us(10_000, Some(10_000)), 10_000);
+        assert_eq!(settle_in_force_us(10_000, Some(10_001)), 10_001);
+        assert_eq!(build_settle_in_force_us(10_000), 10_000, "this build: the bias settle unknown (HIS-12)");
+        let t = |t_rf_off_us: u32| Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: RfGoneBy::Guard { t_rf_off_us } };
+        // t_settle the longer: the bound as before.
+        assert!(t(88_750).within_key_latency_with(Some(5_000)) && !t(88_751).within_key_latency_with(Some(5_000)));
+        // The bias settle the longer: it takes t_settle's place; at the bound, one below, one above.
+        assert!(t(68_750).within_key_latency_with(Some(30_000)));
+        assert!(t(68_749).within_key_latency_with(Some(30_000)));
+        assert!(!t(68_751).within_key_latency_with(Some(30_000)));
+        assert!(t(88_750).within_key_latency(), "this build: unchanged while the bias settle is unknown");
     }
 
     #[test]

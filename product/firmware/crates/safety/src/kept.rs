@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The block of RAM kept over a reset that holds the counters and the boot stage's handover
 //! (the board's persist.rs, which places it and reads it with bus faults ignored): what is taken
 //! from it and what is written to it, for host tests with words that cannot be read.
@@ -16,6 +16,30 @@ pub const HANDOVER: usize = 2 * SLOT_WORDS;
 /// The commanded-reset word (0078 point 1).
 pub const COMMANDED: usize = HANDOVER + 3;
 pub const WORDS: usize = COMMANDED + 1;
+
+/// Where the board places the block: section `.persist` (board/common/src/persist.rs) in the
+/// `PERSIST` region of the boot stage's and both slots' memory.x; check-kept-ram.py checks the
+/// symbol in every ELF. The host test below holds these to those files.
+pub const BASE: u32 = 0x2401_FF80;
+pub const LEN: u32 = 128;
+const _: () = assert!(WORDS * 8 <= LEN as usize);
+/// The commanded-reset word's address and size (one whole 64-bit word).
+pub const COMMANDED_ADDR: u32 = BASE + COMMANDED as u32 * 8;
+pub const COMMANDED_SIZE: u32 = 8;
+
+/// The `[kept_ram]` part of the store map (build.sh's `g7250-store-map.txt`), for the emulator's
+/// fixtures (T-A3-62); the radio never reads it.
+pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
+    writeln!(w, "[kept_ram]")?;
+    writeln!(w, "# RAM kept over a reset without power loss (A3.5, A3.6; 0078), written in whole aligned 64-bit words (ECC).")?;
+    writeln!(w, "persist = 0x{:08X}-0x{:08X}", BASE, BASE + LEN)?;
+    writeln!(w, "reset_word = 0x{:08X}  (the commanded-reset word, A1.7, A3.6; 0078)", COMMANDED_ADDR)?;
+    writeln!(
+        w,
+        "reset_word_size = {}  bytes (u64: low u32 the reason line's sequence number, high u32 !(sequence ^ 0x{:08X}); 0 = cleared)",
+        COMMANDED_SIZE, COMMANDED_MIX
+    )
+}
 
 /// The commanded-reset word holds the reason line's sequence number in its low half and that
 /// number, inverted and mixed with this, in its high half: 0 (the cleared state) and a half
@@ -51,6 +75,15 @@ pub fn is_reason_line(text: &[u8]) -> bool {
     const WHOLE: [&[u8]; 5] = [b"restart: restart", b"restart: factory-reset", b"restart: update-abandoned", b"restart: installer-abandoned", b"restart: trial-unconfirmed"];
     const PREFIX: [&[u8]; 2] = [b"restart: update-activated slot ", b"rollback commanded: slot "];
     WHOLE.contains(&text) || PREFIX.iter().any(|p| text.len() > p.len() && text.starts_with(p))
+}
+
+/// The stop code of A3.6 "Stall while keyed" (0147 (b)).
+pub const KEYED_STALL_STOP: &str = "keyed-stall";
+
+/// Whether `text` is the backstop's stop line, `restart: stop keyed-stall` (0147 (b)): the start
+/// after it raises INTERNAL_ERROR `keyed-stall` (class 2) instead of WDT_RESET_AT_START.
+pub fn is_keyed_stall(text: &[u8]) -> bool {
+    text == b"restart: stop keyed-stall"
 }
 
 /// The kind in the line `restart: processor fault <kind>` (0075 point 2): the vector (3 HardFault,
@@ -180,10 +213,8 @@ fn newest(m: &impl Words) -> Option<(usize, u32, Counters)> {
 /// block is then written and not read). Returns the counters kept over the reset, and whether they
 /// were found (false: they start again at 0).
 pub fn start(m: &mut impl Words, power_lost: bool) -> (Counters, bool) {
-    if !power_lost {
-        if let Some((_, _, c)) = newest(m) {
-            return (c, true);
-        }
+    if !power_lost && let Some((_, _, c)) = newest(m) {
+        return (c, true);
     }
     let z = Counters::default();
     write(m, 0, &z.encode(0));
@@ -274,6 +305,8 @@ pub fn set(m: &mut impl Words, c: &Counters) {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: kept/tests/radio.rs.
+    mod radio;
 
     /// The block with words that cannot be read (a whole write makes a word good again, as the
     /// ECC is written with it); every read is counted, the words written are kept in order.
@@ -545,6 +578,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_write_of_the_commanded_word_reads_as_the_old_value_the_new_one_or_none_t_a3_62() {
+        // T-A3-62's cut writes (emu ram.cut): the 64-bit write may be two 32-bit stores, and a
+        // reset may land between them, either half first. Every such tear of a set (0 to the
+        // word) and of a clear (the word to 0) reads as the value before, the value after, or
+        // no commanded reset: never as another sequence number.
+        let tears = |from: u64, to: u64| {
+            let (lo, hi) = (0xFFFF_FFFFu64, !0xFFFF_FFFFu64);
+            [from, (from & hi) | (to & lo), (to & hi) | (from & lo), to]
+        };
+        let mut m = ram(0);
+        for seq in [0u32, 1, 41, 0x8000_0000, !COMMANDED_MIX, u32::MAX] {
+            for (from, to, what) in [(0, commanded(seq), "set"), (commanded(seq), 0, "clear")] {
+                let ok = [read_word(from), read_word(to)];
+                for w in tears(from, to) {
+                    m.w[COMMANDED] = w;
+                    let r = read_commanded(&m);
+                    assert!(r.is_none() || ok.contains(&r), "{what} of {seq}: torn {w:#x} reads {r:?}");
+                }
+            }
+        }
+        fn read_word(w: u64) -> Option<u32> {
+            (w == commanded(w as u32)).then_some(w as u32)
+        }
+    }
+
+    #[test]
     fn reason_lines_of_a1_7() {
         for t in ["restart: restart", "restart: factory-reset", "restart: update-abandoned", "restart: installer-abandoned", "restart: trial-unconfirmed", "restart: update-activated slot B 0.1.2", "rollback commanded: slot B 0.1.2 to slot A 0.1.1"] {
             assert!(is_reason_line(t.as_bytes()), "{t}");
@@ -690,5 +749,41 @@ mod tests {
         write_handover(&mut m, &none);
         assert_eq!(m.writes.last(), Some(&HANDOVER), "the magic word last");
         assert_eq!(take_handover(&mut m), Some(none));
+    }
+    #[test]
+    fn the_map_s_reset_word_is_where_the_board_places_it_t_a3_62() {
+        // The PERSIST region of the boot stage and both slots, and the ELF check, all name BASE and
+        // LEN; the commanded-reset word is the block's last word.
+        let region = format!("PERSIST : ORIGIN = 0x{:08X}, LENGTH = {}", BASE, LEN);
+        for (name, x) in [
+            ("boot/memory.x", include_str!("../../../board/boot/memory.x")),
+            ("app/memory-slot-a.x", include_str!("../../../board/app/memory-slot-a.x")),
+            ("app/memory-slot-b.x", include_str!("../../../board/app/memory-slot-b.x")),
+        ] {
+            assert!(x.contains(&region), "{name} lacks {region}");
+        }
+        let check = include_str!("../../../board/check-kept-ram.py");
+        assert!(check.contains(&format!("\".persist\": (0x{:08X}, {})", BASE, LEN)), "check-kept-ram.py WANT");
+        assert!(check.contains(&format!("\"persist6REGION\": 0x{:08X}", BASE)), "check-kept-ram.py SYMBOLS");
+        assert_eq!(COMMANDED_ADDR, 0x2401_FFF8);
+        assert_eq!(COMMANDED_ADDR + COMMANDED_SIZE, BASE + LEN, "the last word of the block");
+        assert_eq!(COMMANDED_ADDR % 8, 0, "a whole aligned 64-bit word");
+
+        let mut m = String::new();
+        write_map(&mut m).unwrap();
+        assert!(m.starts_with("[kept_ram]\n"), "{m}");
+        for l in ["persist = 0x2401FF80-0x24020000", "reset_word = 0x2401FFF8  (", "reset_word_size = 8  bytes (", "^ 0x4737434D); 0 = cleared)"] {
+            assert!(m.contains(l), "{l} in {m}");
+        }
+
+        // The word the map describes is the one set_commanded writes and read_commanded takes.
+        let mut w = Ram { w: [0; WORDS], bad: [false; WORDS], reads: Cell::new(0), writes: vec![] };
+        set_commanded(&mut w, 0x1234_5678);
+        let v = w.get(COMMANDED).unwrap();
+        assert_eq!(v as u32, 0x1234_5678);
+        assert_eq!((v >> 32) as u32, !(0x1234_5678u32 ^ 0x4737_434D));
+        assert_eq!(read_commanded(&w), Some(0x1234_5678));
+        clear_commanded(&mut w);
+        assert_eq!(w.get(COMMANDED), Some(0));
     }
 }

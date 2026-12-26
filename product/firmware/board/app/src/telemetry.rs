@@ -1,13 +1,18 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! ADC1 reader for the metering inputs of [HIS] HIS 85 (PLAN 22, M2; B9; P-SEN-2: the sensors
 //! are read, not used for limits while TX is disabled). What the words mean is in
 //! `g7250_radio::telemetry`.
 //!
-//! No task of its own: a reading is made when the High Priority status packet asks for one
-//! (every 50 ms in a session, B9.4) and kept for `pending::SENSOR_READ_MS`, so the idle radio
-//! gains no wakes. Every wait on the ADC is bounded; an ADC that does not answer is logged once
-//! and the status words stay 0, so a missing clock can never stall the network loop.
+//! No task of its own: the safety tick's limits step makes a new reading at every tick
+//! ([`fresh`]) and publishes it every `pending::SENSOR_READ_MS`; the TLM_* registers and the
+//! High Priority status packet's words take the published one as it stands ([`published`]),
+//! with no conversion of their own (0152 (a) S5). So the words' age is bounded only while the
+//! safety tick runs in every pass that builds a status packet: the tick runs from every check of
+//! port 1027 once due (A3.10), in the same P2 pass as the status packet (P2::tick_limits, then
+//! the status from read_1027 and the tick's sends). Every wait on the ADC is bounded; an ADC that
+//! does not answer is logged once and the status words stay 0, so a missing clock can never stall
+//! the network loop.
 //!
 //! Register facts (RM0468, ADC and RCC chapters; channel numbers from the STM32H725 pin data):
 //! - inputs: PA1_C ADC1_INP1 (supply), PF11 INP2 (forward), PA6 INP3 (reflected), PC4 INP4
@@ -27,9 +32,12 @@ use cortex_m::interrupt::{Mutex, free};
 use embassy_stm32::pac;
 use embassy_stm32::pac::adc::vals::{Adcaldif, Boost, Difsel, Pcsel, Res, SampleTime};
 use embassy_stm32::pac::adccommon::vals::{Ckmode, Presc};
-use embassy_time::Instant;
 use g7250_board::println;
 use g7250_radio::telemetry::{Raw, pending};
+
+/// A value only the net task's thread touches: locked without masking interrupts
+/// (embassy_sync's thread-mode mutex, which refuses a lock from an interrupt).
+type ThreadMutex<T> = embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, core::cell::RefCell<T>>;
 
 /// Channels of ADC1 in the order of [`Raw`]'s fields: forward, reflected, PA current, PA
 /// temperature, supply.
@@ -61,9 +69,9 @@ static READER: Mutex<Cell<Reader>> = Mutex::new(Cell::new(Reader { state: State:
 
 /// Wait until `done` holds, at most `us` microseconds.
 fn wait(us: u64, done: impl Fn() -> bool) -> bool {
-    let t = Instant::now();
+    let t = crate::now();
     while !done() {
-        if t.elapsed().as_micros() > us {
+        if crate::since(t).as_micros() > us {
             return false;
         }
     }
@@ -112,8 +120,8 @@ fn start() -> Result<(), &'static str> {
         w.set_advregen(true);
         w.set_boost(Boost::LT50);
     });
-    let t = Instant::now();
-    while t.elapsed().as_micros() < REGULATOR_US {}
+    let t = crate::now();
+    while crate::since(t).as_micros() < REGULATOR_US {}
 
     adc.difsel().write(|w| {
         for n in 0..20 {
@@ -167,21 +175,45 @@ fn convert(c: u8) -> Option<u16> {
     if !wait(CONVERSION_US, || adc.isr().read().eoc()) {
         return None;
     }
-    Some(adc.dr().read().rdata() as u16)
+    Some(adc.dr().read().rdata())
 }
 
-/// The latest reading, new if the last one is `SENSOR_READ_MS` old; `None` while ADC1 is not
-/// ready. A conversion that does not end marks the ADC failed (logged once).
-pub fn latest() -> Option<Raw> {
-    let now = Instant::now().as_millis();
+/// The published reading as it stands, with no conversion: the TLM_* registers (B9.4, fast
+/// registers every 10 ms, from limits_step) and the status packet's words take it. The safety
+/// tick's [`fresh`] publishes it every `SENSOR_READ_MS`, so it is never older than that and one
+/// tick. The limits take [`fresh`]. In place of `latest`, which converted the five channels again
+/// when the reading was 10 ms old (0152 (a) cut S5: in the status packet one call in ten, 11 to
+/// 22 us, beside the tick's own conversion; in limits_step right after fresh had published, so
+/// never). `None` while ADC1 is not ready, has failed, or has no reading yet.
+pub fn published() -> Option<Raw> {
+    let r = free(|cs| READER.borrow(cs).get());
+    match r.state {
+        State::Ready => r.last,
+        State::Off | State::Failed => None,
+    }
+}
+
+/// A new reading at every call, for the limits of Table A3-2 at the safety tick: the time from a
+/// threshold to its action is then one tick gap and this conversion, not the published reading's
+/// 10 ms on top (T-A3-81 (b) and (c), "within 10 ms of the injected sample"; radio
+/// tests/stop_bound.rs). It is published too when the published reading is `SENSOR_READ_MS` old,
+/// so the published cadence stays as it was. `None` while ADC1 is not ready or has failed.
+pub fn fresh() -> Option<Raw> {
+    let now = crate::now_ms();
     let r = free(|cs| READER.borrow(cs).get());
     match r.state {
         State::Ready => {}
         State::Off | State::Failed => return None,
     }
-    if r.last.is_some() && now.saturating_sub(r.at_ms) < pending::SENSOR_READ_MS {
-        return r.last;
+    let raw = convert_all()?;
+    if r.last.is_none() || now.saturating_sub(r.at_ms) >= pending::SENSOR_READ_MS {
+        publish(raw, now);
     }
+    Some(raw)
+}
+
+/// The five channels converted now; a conversion that does not end marks the ADC failed.
+fn convert_all() -> Option<Raw> {
     let mut w = [0u16; 5];
     for (i, c) in CHANNELS.into_iter().enumerate() {
         match convert(c) {
@@ -199,7 +231,11 @@ pub fn latest() -> Option<Raw> {
             }
         }
     }
-    let raw = Raw { fwd: w[0], rev: w[1], pa_current: w[2], pa_temp: w[3], supply: w[4] };
+    Some(Raw { fwd: w[0], rev: w[1], pa_current: w[2], pa_temp: w[3], supply: w[4] })
+}
+
+/// `raw`, read at `now`, becomes the published reading.
+fn publish(raw: Raw, now: u64) {
     free(|cs| {
         let cell = READER.borrow(cs);
         let mut s = cell.get();
@@ -207,7 +243,6 @@ pub fn latest() -> Option<Raw> {
         s.at_ms = now;
         cell.set(s);
     });
-    Some(raw)
 }
 
 /// The sensor calibration in force: P-SEN-1 has no encoding yet (0095), so no law is
@@ -217,13 +252,65 @@ pub fn latest() -> Option<Raw> {
 // laws are in force from the session whose record carries their constants.
 // The laws follow the band of the DUC0 frequency in force with one constant set per band (fw
 // review F2), so the stored P-SEN-1 is kept and each reading converted with its band's set.
-static CAL: Mutex<core::cell::RefCell<Option<g7250_radio::calset::PSen1>>> = Mutex::new(core::cell::RefCell::new(None));
+// A thread-mode mutex, not a critical section (the set and the limits step both run in the net
+// task): converting a reading under masked interrupts held the DRDY interrupt off past the next
+// edge, 20 to 24 µs at every P2 tick (emu's trace on dc8b8d3c, PC in the PSen1 copies).
+static CAL: ThreadMutex<Option<g7250_radio::calset::PSen1>> = ThreadMutex::new(core::cell::RefCell::new(None));
 
 /// The valid P-SEN-1 of the stored set (0095 point 6; calset::p_sen_1_of_set).
 pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
-    free(|cs| *CAL.borrow(cs).borrow_mut() = p);
+    CAL.lock(|c| *c.borrow_mut() = p);
+    cal_changed();
 }
-// The PA temperature and current laws come from P-SEN-6 (0102; pending: invalid).
+
+/// The published reading's registers (item 2 E): the reading they were made from, the band, the
+/// calibration's generation, and the registers. The published reading is new only every 10 ms,
+/// and limits_input's registers depend only on it, the band and the P-SEN-1 and P-SEN-6 in
+/// force, so between new readings the second limits_input of limits_step is not run again.
+static PUB_REGS: ThreadMutex<Option<PubRegs>> = ThreadMutex::new(core::cell::RefCell::new(None));
+/// [`PUB_REGS`]'s entry: the published reading, the band, the calibration's generation, the registers.
+type PubRegs = (Option<Raw>, Option<usize>, u32, g7250_radio::telemetry::Registers);
+/// The laws in force (telemetry::sensor_cal_in_force) for the calibration's generation and the
+/// band, while they do not follow the reading (telemetry::sensor_cal_follows_reading; item D).
+static LAWS: ThreadMutex<Option<Laws>> = ThreadMutex::new(core::cell::RefCell::new(None));
+/// [`LAWS`]'s entry: the calibration's generation, the band, the laws.
+type Laws = (u32, Option<usize>, g7250_radio::telemetry::SensorCal);
+/// Bumped at every write of CAL or P6, so a cached register set is never from another calibration.
+static CAL_GEN: ThreadMutex<u32> = ThreadMutex::new(core::cell::RefCell::new(0));
+
+fn cal_changed() {
+    CAL_GEN.lock(|g| {
+        let mut g = g.borrow_mut();
+        *g = g.wrapping_add(1);
+    });
+}
+
+/// The PA temperature and current laws: the stored set's held P-SEN-6 (0094 point 6, 0102, Table
+/// P-4; 0120), set at start and after every calibration write as P-SEN-1 is; none: those
+/// registers invalid.
+static P6: ThreadMutex<Option<g7250_radio::telemetry::PSen6>> = ThreadMutex::new(core::cell::RefCell::new(None));
+
+/// The held P-SEN-6 of the stored set (calset::p_sen_6_of_set).
+pub fn set_p_sen_6(p: Option<g7250_radio::telemetry::PSen6>) {
+    P6.lock(|c| *c.borrow_mut() = p);
+    cal_changed();
+}
+
+/// The sliding 100 ms forward-power window with the PEP estimate's crest factor (A3.4c;
+/// g7250_radio::fwd_window, host-tested): the DUC's samples (p2.rs's DUC pass), the keyer's or the
+/// tune carrier's constant envelope, and the coupler's readings (here). In DTCM, out of the AXI
+/// RAM of the stack: all-zero is its empty state, and main zeroes the section at start
+/// (rx::clear_dtcm). A thread-mode lock, not a critical section: every user is in the net task
+/// (the DUC pass, limits_step, the key's start), and the window's walk over its 100 bins must not
+/// hold off the DRDY interrupt (fw-m2's C1-b on 7b9b77bd; B11.7).
+#[unsafe(link_section = ".dtcm")]
+static FWD_WIN: embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, core::cell::RefCell<g7250_radio::fwd_window::FwdWindows>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(g7250_radio::fwd_window::FwdWindows::new()));
+
+/// `f` on the forward-power window (the net task only).
+pub fn fwd_window<R>(f: impl FnOnce(&mut g7250_radio::fwd_window::FwdWindows) -> R) -> R {
+    FWD_WIN.lock(|w| f(&mut w.borrow_mut()))
+}
 
 /// One step of the sensors: the latest ADC1 reading through the P-SEN-1 laws ([`CAL`]) into the
 /// telemetry registers (`TLM_*`, `SENSOR_VALID`) and into the limits of Table A3-2 through the
@@ -235,12 +322,73 @@ pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
 /// (DucFifo::silent_since), so RF is not commanded and "RF while not keyed" runs in that gap
 /// once it is longer than `t_blank` (A3.9a item 6; P-SEN-3).
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
-    let raw = latest();
+    // The limits take a new reading at every safety tick (fresh); the registers keep the published
+    // one at its 10 ms cadence (latest, B9.4), as before.
+    let raw = fresh();
+    let published = published();
     let band = key.tx_band();
-    let cal = free(|cs| g7250_radio::calset::sensor_cal_for(CAL.borrow(cs).borrow().as_ref(), band, raw.as_ref())).with_p_sen_6(g7250_radio::telemetry::P_SEN_6.as_ref());
-    let v = raw.map(|r| cal.values(&r)).unwrap_or_default();
-    let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&cal));
-    let s = g7250_safety::limits::Sample { now_ms: now, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
+    let generation = CAL_GEN.lock(|g| *g.borrow());
+    let cached = PUB_REGS.lock(|r| r.borrow().filter(|&(p, b, g, _)| p == published && b == band && g == generation).map(|(.., regs)| regs));
+    // The sample and registers of these readings (host-tested in g7250_radio::telemetry), with
+    // interrupts on: the DRDY interrupt must never wait for this conversion. The registers from
+    // the published reading: the new one's when they are the same reading, else the cached ones
+    // when the published reading, the band and the calibration are unchanged (item 2 E).
+    // The laws in force are kept, by reference, while the calibration and the band are unchanged
+    // and they do not follow the reading (item D: each PSen1::sensor_cal built and copied a
+    // 264-byte SensorCal twice, about 21 us at every tick on the emulator).
+    let (mut s, regs) = CAL.lock(|c| {
+        P6.lock(|p6| {
+            let (c, p6) = (c.borrow(), p6.borrow());
+            LAWS.lock(|l| {
+                use g7250_radio::telemetry::{limits_input_cal, sensor_cal_follows_reading, sensor_cal_in_force};
+                let mut l = l.borrow_mut();
+                let follows = sensor_cal_follows_reading(c.as_ref(), band);
+                let own;
+                let laws = if follows {
+                    own = sensor_cal_in_force(c.as_ref(), p6.as_ref(), band, raw.as_ref());
+                    &own
+                } else {
+                    if !l.as_ref().is_some_and(|(g, b, _)| *g == generation && *b == band) {
+                        *l = Some((generation, band, sensor_cal_in_force(c.as_ref(), p6.as_ref(), band, None)));
+                    }
+                    &l.as_ref().expect("set just above").2
+                };
+                // The registers of the new reading only when it is the published one (the SWR
+                // register's square root is not taken for a reading that is not published; 0152
+                // (a)); else the sample alone.
+                let own = published == raw;
+                let (s, regs) = limits_input_cal(raw.as_ref(), laws, now, own);
+                let regs = match cached {
+                    _ if own => regs,
+                    Some(r) => r,
+                    None => {
+                        let pub_own;
+                        let pub_laws = if follows {
+                            pub_own = sensor_cal_in_force(c.as_ref(), p6.as_ref(), band, published.as_ref());
+                            &pub_own
+                        } else {
+                            laws
+                        };
+                        limits_input_cal(published.as_ref(), pub_laws, now, true).1
+                    }
+                };
+                (s, regs)
+            })
+        })
+    });
+    PUB_REGS.lock(|r| *r.borrow_mut() = Some((published, band, generation, regs)));
+    // The coupler's reading into the 100 ms window, and the window into the sample (A3.4c); the
+    // forward-power row acts on it only while keyed and once its thresholds are set.
+    // The window only while keyed (the row judges only keyed samples): no walk over its bins in RX.
+    let keyed = key.keyed().is_some();
+    s.fwd_window = fwd_window(|w| {
+        // The keyed edge first, so this step's window already starts at the key (fw-m2's K1).
+        w.track_key(keyed, now);
+        if let Some(mw) = s.fwd_mw {
+            w.fwd(now, mw);
+        }
+        if keyed { w.window(now) } else { None }
+    });
     let r = key.on_sample(s, iq_silent, tx, rf);
     match r.fault {
         Some(g7250_safety::fault::code::INTERNAL_ERROR) => {
@@ -259,18 +407,6 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
 /// (forward, reflected, PA temperature 0, supply voltage, PA current). No reading yet: no entry.
 /// It reads the cached words and starts no conversion, so the reply changes nothing.
 pub fn sensors_raw_reply(now: u64, out: &mut [u8]) -> usize {
-    use g7250_proto::mgmt::payload::{SensorRaw, encode_sensors_raw, sensor_kind as k};
     let r = free(|cs| READER.borrow(cs).get());
-    let at = r.at_ms as u32;
-    let mut e = [SensorRaw { kind: 0, index: 0, raw: 0, read_ms: 0 }; 5];
-    let n = match r.last {
-        Some(w) => {
-            for (i, (kind, raw)) in [(k::FWD_POWER, w.fwd), (k::REV_POWER, w.rev), (k::PA_TEMP, w.pa_temp), (k::SUPPLY_V, w.supply), (k::PA_CURRENT, w.pa_current)].into_iter().enumerate() {
-                e[i] = SensorRaw { kind, index: 0, raw, read_ms: at };
-            }
-            5
-        }
-        None => 0,
-    };
-    encode_sensors_raw(now as u32, &e[..n], out).unwrap_or(0)
+    g7250_radio::telemetry::sensors_raw(r.last.as_ref(), r.at_ms, now, out)
 }

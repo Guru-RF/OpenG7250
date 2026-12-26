@@ -156,3 +156,65 @@ Section 3's table stays on the reference model (70476ff). Per test (emu's list, 
 
 The catalogue's needs-radio T-B10 tests are not in an emulator run; they count on the reference
 model (section 3).
+
+## 7. Keyed emulator runs on the 0129 build (from 2026-12-09)
+
+0129 (accepted 2026-12-09) lets fw build an emulator-only test build that keys (`emu-keys`).
+Its keyed emulator runs count for 0109 item 1, as the reference model's runs on simulated Annex P
+values do; never for item 2, which needs a release build on the radio after 0093. Each run is
+named here with: the fw commit, the `emu-keys` feature, the simulated values used (board values
+and HIS pin facts), and that a release build differs only by the feature.
+
+One row per run, filled from the run's report (Annex P "Emulator test builds": commit, feature,
+simulated values, and that a release build differs only by the feature):
+
+| Run (date, counted or not) | Image: fw commit, feature | Simulated values: tb table commit; pin facts fw commit | Bench (tb) and emulator (emu) commits | Rows judged | Result (pass, part, fail, skip per row) | Evidence for | Not evidence for |
+|---|---|---|---|---|---|---|---|
+| Keyed trials (2026-12-12, not counted: trials) | fw/v2-m3 a0558f5b, `emu-keys` | tb c11b2b6; fw-m3's pin facts (E-PINS, fw/v2-m3 89f8af03) | tb d7792204 then 2ec3ddd8, emu 91807b0e then 397b7123 | T-A3-74, T-A3-80 | T-A3-74 pass, 21 of 21 (the image keyed: PA bias, T/R lines to TX, chain A enabled); T-A3-80 fail, 11 of 12 (`rf_off.fail` fired, `FAULT` 19 class 2, bias and RX levels back; the logged steps missing from `READ_LOG`, being fixed in the image) | 0109 item 1 in part (as trials, not counted) | 0109 item 2; any value measured on the radio; the release build's own key path on the radio; T-A3-80 until its log steps pass |
+
+A release build differs from the run's image only by the `emu-keys` feature: each row states it,
+or names what else differs.
+
+Simulated values of the `emu-keys` build. The Annex P values are tb's table of simulated values
+of the reference model, shared with this build (tb/v1.1 c11b2b6; fw-m3's build values checked
+against it on 2026-12-10). It holds the calibration-set values (P-SEN-1 to -6, P-PWR-1 to -5,
+P-RF-2, P-RF-3, P-TIM-1, P-TIM-2, P-RX-2) and the board values the build holds: P-RF-1 (each
+`tx_band` entry its own relay state), P-RF-4 (attenuator steps 0, 10 and 20 dB, start 0 dB),
+P-ANT-1 (default antenna 1, valid 1 to 2, the default again at every start and for another
+host) and P-ATU-1 (tune power 10 W, tune time 11 s); P-RF-5, P-TX-1 and P-SYS-9 have no
+simulated value. A run named in the table above cites the table's commit, not a copy here. Two
+things the table leaves out, because the model has no pins and no chain A word, come from fw-m3
+(2026-12-10):
+- **Chain A TX filter bits:** band *i* gets bit `min(i, 6)` (`CHAIN_A_BITS`), so bands 6 to 9
+  share bit 6. A band change between two of them moves no chain A relay in this build, and a run
+  shows nothing on chain A for it. Tests that judge a relay change on chain A (T-A3-75, T-A3-76,
+  T-B10-32, T-B10-39) must use a change that involves a band below 6, or one of bands 6 to 9
+  against a band below 6; a change among bands 6 to 9 judges only that no relay moved. On the
+  radio each band has its own measured bit (0.7-1, step 3b).
+- **The simulated HIS pin facts** (E-PINS), as fw-m3 states them (fw/v2-m3 89f8af03, against
+  the HIS at his/next 27a96e7a; relayed by the openg7250 session, 2026-12-10). In `emu-keys` the
+  key sequence's facts are `emu_keys::FACTS`; in a release build each of them is absent, so the
+  release keys nothing until the HIS settles them. Each stands in for one open HIS fact:
+  1. PA10 enabled at each key and disabled at each unkey (`chain_a_oe_per_key`). Stands in for
+     HIS 85: raising PA10 drops all of chain A's outputs together (HYPOTHESIS; HIS question 3).
+  2. The RX attenuator during TX left as it is, no chain B write (`rx_attenuator_tx`). Stands in
+     for HIS 85: chain B's preamplifier and attenuator selectors at their transmit value while
+     transmitting (PROBABLE; the chain B bit meanings MEDIUM to HYPOTHESIS). A compile-time check
+     stops a release fact without the write.
+  3. SEND as a logged step with no pin (`SendLine::Fpga`). Stands in for HIS 85: one of PC7, PF6,
+     PH11 is likely the rear SEND output, which one is open (HYPOTHESIS).
+  4. The FPGA transmit enable as byte 0, bits 0x01, a logged step with the bus gate closed
+     (`fpga_tx_enable`). Stands in for HIS 80: the configuration frame carries a transmit enable
+     (PROBABLE), in byte 0 (PROBABLE), its bits not known.
+  5. The bias settle time 1 ms (`bias_settle_us`). Stands in for HIS 85: not known (HIS-12, a
+     radio check; A3.9a item 4).
+
+  Kept from the HIS, not simulated: PB14 and the bias DAC channels 2, 7, 8 (VERIFIED); PA10 and
+  chain A bit 7 as the T/R bit (bit 7 set in transmit, PROBABLE); the T/R line levels in
+  transmit, PF4 low and PF6, PC7, PH11 high (PROBABLE).
+
+  Also simulated, outside those facts: the chain A filter bits above (P-RF-1); the RF delay
+  (DUC-specific byte 13) a no-op, so SEND to RF is 0 on the emulator; the RF off write a no-op
+  whose result is an emulator word the T-A3-80 fixture sets. Tests that judge SEND's pin, the RF
+  delay or the bias settle on the emulator judge only the order of the logged steps, not a pin
+  or a time from the HIS.

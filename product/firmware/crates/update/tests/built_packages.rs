@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The packages that leave the build, through the update path the radio runs (A1.8; 0043, 0067,
 //! 0071). `build.sh` runs this test on its own `out/` (G7250_PKG_DIR): each
 //! `g7250-<version>-slot-<a|b>.g7pk` is checked as a host checks a file (proto
@@ -11,6 +11,7 @@
 //!   before the block was framed) UPDATE_VERIFY refuses it;
 //! - the build's test packages (bad hardware id, kind, entry vector) pass UPDATE_BEGIN and fail
 //!   UPDATE_VERIFY on their image check.
+//!
 //! Without G7250_PKG_DIR (a plain `cargo test`) there is nothing to check, and it says so.
 
 use g7250_layout::{Range, STORE, Slot, Writer};
@@ -74,9 +75,9 @@ fn offer(p: &Package) -> Offer {
 /// UPDATE_BEGIN, every block, UPDATE_VERIFY, as the board drives them (board update.rs), with
 /// `run` running; `image` is what is sent.
 fn stage_and_verify(p: &Package, image: &[u8], run: Slot) -> Result<[u8; 32], Refusal> {
-    let run = Running { slot: run, version: 0, hw_revision: 0, trial: false, app_ram: APP_RAM };
+    let run = Running { slot: run, version: 0, hw_revision: 0, trial: false, app_ram: APP_RAM, on_emulator: || false };
     let mut store = Store::open(Mem::new(), Writer::Application { running: run.slot }).map_err(|_| Refusal::VerifyFailed)?;
-    assert!(STORE.start >= AREA.start && STORE.end <= AREA.end);
+    const { assert!(STORE.start >= AREA.start && STORE.end <= AREA.end) };
     let mut io = Mem::new();
     let mut g = Stager::new();
     let n = g.begin(&offer(p), &run, 0)?;

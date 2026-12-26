@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Independent watchdog IWDG1, raw. Whether it starts from reset is open ([HIS] HIS 10); we
 //! start it ourselves in the boot stage, so that a hung boot stage, a hung trial image or a hung
 //! application resets the MCU, and the reset brings the safe state back.

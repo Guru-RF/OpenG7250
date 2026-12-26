@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! TLV lists of Annex M: tag (1 byte), length (1 byte), value. A reader MUST skip a TLV with an
 //! unknown tag (Annex M, introduction); the caller does that by ignoring tags it does not know.
 

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! IPv4 link-local address claim, RFC 3927 sections 2.1, 2.2.1, 2.4 and 9 (spec A1.11; 0048):
 //! probe a candidate three times, announce it twice, and take the next candidate on a conflict.
 //! The board sends and receives the ARP frames on CH394 socket 0 in MACRAW mode, before any P2
@@ -173,14 +173,19 @@ impl Claim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The host tests of the M5 checklist (T-A1-72), with these helpers: ipv4ll/tests/radio.rs.
+    mod radio;
     extern crate std;
     use std::vec::Vec;
 
     const MAC: [u8; 6] = [2, 0, 0, 0, 0x72, 0x50];
     const OTHER: [u8; 6] = [2, 0, 0, 0, 0x11, 0x22];
 
+    /// (time, frame) of every send, and the claim's time and configuration.
+    type Run = (Vec<(u64, [u8; FRAME_LEN])>, Option<(u64, NetConfig)>);
+
     /// Run the claim 1 ms at a time; returns (time, frame) of every send and the claim time.
-    fn run(c: &mut Claim, from: u64, to: u64, mut inject: impl FnMut(u64, &Claim) -> Option<[u8; FRAME_LEN]>) -> (Vec<(u64, [u8; FRAME_LEN])>, Option<(u64, NetConfig)>) {
+    fn run(c: &mut Claim, from: u64, to: u64, mut inject: impl FnMut(u64, &Claim) -> Option<[u8; FRAME_LEN]>) -> Run {
         let mut sent = Vec::new();
         for t in from..to {
             if let Some(f) = inject(t, c) {
@@ -196,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn three_probes_then_two_announcements_within_the_section_9_times() {
+    fn three_probes_then_two_announcements_within_the_section_9_times_t_a1_70_t_a1_71() {
         let mut c = Claim::new(MAC, 0);
         let cand = c.candidate().ip;
         let (sent, claimed) = run(&mut c, 0, 20_000, |_, _| None);
@@ -223,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_while_probing_or_announcing_takes_the_next_candidate() {
+    fn a_conflict_while_probing_or_announcing_takes_the_next_candidate_t_a1_70() {
         // Another host answers for the candidate after the first probe.
         let mut c = Claim::new(MAC, 0);
         let first = c.candidate().ip;

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: MIT */
 /* Application, slot A: sectors 2-3 (g7250-layout SLOT_A). */
 MEMORY
 {
@@ -14,7 +14,8 @@ MEMORY
      SPI6 DMA buffers. The Backup SRAM at 0x38800000 is never used ([HIS] HIS 15 rule 4). */
   SRAM4 : ORIGIN = 0x38000000, LENGTH = 16K
   /* DTCM (128 KiB, CPU only: no DMA reaches it, RM0468; [HIS] HIS 15: "DTCM and D2 SRAM add
-     RAM"): the DDC0 ring (rx.rs). NOLOAD; main zeroes it with word stores (rx::clear_dtcm). */
+     RAM"): the DDC0 ring (rx.rs) and the 100 ms forward-power window (telemetry.rs FWD_WIN,
+     all-zero when empty). NOLOAD; main zeroes it with word stores (rx::clear_dtcm). */
   DTCM : ORIGIN = 0x20000000, LENGTH = 128K
 }
 

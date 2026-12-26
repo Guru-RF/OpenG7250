@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Update, trial boot, confirmation and rollback with power cut at every flash step.
 
 use crate::boot::{self, UpdateState};
@@ -19,7 +19,7 @@ const V2: u32 = header::version(1, 0, 2);
 fn image(slot: Slot, version: u32, len: usize, seed: u8) -> Vec<u8> {
     let mut v: Vec<u8> = (0..len).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect();
     v[0..4].copy_from_slice(&0x2401_0000u32.to_le_bytes());
-    v[4..8].copy_from_slice(&((slot.range().start + 0x501) as u32).to_le_bytes());
+    v[4..8].copy_from_slice(&(slot.range().start + 0x501).to_le_bytes());
     let h = header::to_bytes(&Header::unsealed(ImgKind::Application, slot.range().start, version, false, "test"));
     let o = HEADER_OFFSET as usize;
     v[o..o + h.len()].copy_from_slice(&h);
@@ -44,7 +44,7 @@ fn offer(img: &[u8], version: u32) -> Offer {
 }
 
 fn running(slot: Slot, version: u32) -> Running {
-    Running { slot, version, hw_revision: 0, trial: false, app_ram: RAM }
+    Running { slot, version, hw_revision: 0, trial: false, app_ram: RAM, on_emulator: || false }
 }
 
 /// As the boot stage: the image check of the slot (A1.8; 0067).
@@ -309,7 +309,7 @@ fn a_rollback_target_starts_as_a_trial_and_a_failed_one_returns() {
 }
 
 #[test]
-fn begin_checks_in_order_and_writes_nothing() {
+fn begin_checks_in_order_and_writes_nothing_t_a1_06() {
     let (mut s, _) = installed(false);
     let b = image(Slot::B, V2, 2600, 9);
     let run = running(Slot::A, V1);
@@ -375,7 +375,6 @@ fn blocks_crc_order_repeat_and_verify() {
     let mut copy = s.clone();
     let mut st = Store::open(&mut copy, Writer::Application { running: Slot::A }).unwrap();
     assert_eq!(g.activate(&mut st, &run, 0), Err(Refusal::VerifyFailed)); // before verify
-    drop(st);
     assert_eq!(g.verify(&mut s, &run, 0), Ok(o.sha256));
     assert_eq!(g.status(), (2, 3, 3));
 }
@@ -406,7 +405,9 @@ fn verify_refuses_a_wrong_hash_and_an_image_for_the_wrong_slot() {
 }
 
 #[test]
-fn abort_and_abandonment() {
+fn abort_and_abandonment_t_a1_23_t_a1_34_t_a1_46_t_a1_82() {
+    // T-A1-34, -46, -82: the abandonment time is 10 min (A1.8), written out here.
+    assert_eq!(stage::ABANDON_MS, 600_000);
     let (mut s, _) = installed(false);
     let b = image(Slot::B, V2, 1300, 9);
     let run = running(Slot::A, V1);
@@ -428,6 +429,14 @@ fn abort_and_abandonment() {
     // A discarded transfer is never activated; slot B is not bootable.
     assert!(!valid(&mut s, Slot::B));
     assert_eq!(boot(&mut s), Choice::Boot(Slot::A));
+    // T-A1-46: abandoned after a good verify: nothing is activated, the running image boots.
+    let b = image(Slot::B, V2, 2000, 3);
+    let (mut s, mut g) = transferred(&b, offer(&b, V2));
+    assert!(g.verify(&mut s, &run, 10).is_ok());
+    assert_eq!(g.phase(), Phase::Verified);
+    assert!(!g.abandoned(10), "not yet");
+    assert!(g.abandoned(10 + stage::ABANDON_MS), "abandoned 10 min on");
+    assert_eq!(boot(&mut s), Choice::Boot(Slot::A), "the running image boots");
 }
 
 #[test]
@@ -607,7 +616,7 @@ fn no_transfer_in_progress_block_54_verify_and_activate_55() {
 }
 
 #[test]
-fn refused_commands_and_a_second_abort_never_delay_the_restart() {
+fn refused_commands_and_a_second_abort_never_delay_the_restart_t_a1_84() {
     // T-A1-82 (0063 addendum): after UPDATE_ABORT, stray commands every 60 s are refused (block
     // 54, verify and activate 55, begin and ROLLBACK 58, a second abort 0 with no effect), and
     // the restart into the running image still comes 10 min after the reply to the first abort.
@@ -708,13 +717,26 @@ fn verify_names_the_first_failed_check_t_a1_88() {
         assert_eq!(g.status().0, 1, "{word}: the transfer stays in progress");
         let mut st = Store::open(&mut s, Writer::Application { running: Slot::A }).unwrap();
         assert_eq!(g.activate(&mut st, &run, 3), Err(Refusal::VerifyFailed), "{word}");
-        drop(st);
         assert_eq!(s.mem, before, "{word}: nothing written");
         // The boot stage reaches the same result from the slot alone, except for the header
         // check, which needs the package: there the image itself is good.
         let r = image_word(&mut s, Slot::B);
         assert_eq!(r, if word == "header" { None } else { Some(word) });
     }
+    // T-A1-88: only the last block missing: 55 with missing-blocks (not hash); that block alone,
+    // sent then, makes the next verify succeed.
+    let img = good.clone();
+    let (mut s, _) = installed(false);
+    let mut g = Stager::new();
+    let n = g.begin(&offer(&img, V2), &run, 0).unwrap();
+    assert!(n >= 2);
+    for k in 0..n - 1 {
+        g.block(&mut s, &run, k, true, block_of(&img, k), 1).unwrap();
+    }
+    assert_eq!(g.verify(&mut s, &run, 2), Err(Refusal::VerifyFailed));
+    assert_eq!(g.verify_failure(), Some("missing-blocks"));
+    g.block(&mut s, &run, n - 1, true, block_of(&img, n - 1), 3).unwrap();
+    assert_eq!(g.verify(&mut s, &run, 4), Ok(offer(&img, V2).sha256));
     // Hash before everything else: a wrong hash of an image that also fails the image check.
     let wrong = image(Slot::A, V2, 3000, 7);
     let mut of = offer(&wrong, V2);
@@ -827,7 +849,7 @@ fn marked_update(s: &core::cell::RefCell<Sim>, g: &mut Stager, img: &[u8], o: Of
 }
 
 #[test]
-fn tag_9_through_an_update_t_a1_89() {
+fn tag_9_through_an_update_t_a1_89_t_a1_88() {
     let run = running(Slot::A, V1);
     let img = image(Slot::B, V2, 2000, 7);
     let (s, _) = installed(false);
@@ -1065,7 +1087,6 @@ fn store_full_during_a_transfer_64_and_a_verify_that_makes_room_t_a1_88() {
     let e = s.borrow().erases;
     assert!(g.verify_marked(Some(&mut st), &mut io, &run, 400_003).is_ok());
     assert_eq!((s.borrow().erases - e, g.take_room_made(), g.verify_failure()), (1, true, None));
-    drop(st);
     assert_eq!(tag9(&mut s.borrow_mut(), Slot::B), 1);
 }
 
@@ -1086,13 +1107,12 @@ fn a_verify_whose_mark_cannot_be_written_discards_the_transfer_0043() {
     assert_eq!(g.verify_marked(Some(&mut st), &mut io, &run, 2), Err(Refusal::VerifyFailed));
     // A write failure: discarded, a new UPDATE_BEGIN accepted (A1.8 "Write failure").
     assert_eq!((g.phase(), g.verify_failure()), (Phase::Failed, None));
-    drop(st);
     s.borrow_mut().power_on();
     assert_eq!(tag9(&mut s.borrow_mut(), Slot::B), 0);
 }
 
 #[test]
-fn after_a_write_failure_a_new_begin_is_accepted_t_a1_85() {
+fn after_a_write_failure_a_new_begin_is_accepted_t_a1_85_t_a1_67() {
     // A1.8 "Write failure" (0043): the transfer is discarded (UPDATE_STATUS idle), the update
     // state remains until a restart and its 10-minute rule runs from the last command answered
     // 0 (the 55 does not restart it); unlike after UPDATE_ABORT, a new UPDATE_BEGIN is accepted.
@@ -1108,6 +1128,8 @@ fn after_a_write_failure_a_new_begin_is_accepted_t_a1_85() {
     assert_eq!(g.status().0, 0, "no transfer in progress");
     assert!(g.in_progress(), "the update state remains");
     assert!(!g.abandoned(1_000 + stage::ABANDON_MS - 1) && g.abandoned(1_000 + stage::ABANDON_MS), "10 min from the BEGIN answered 0");
+    // T-A1-67: the running image and the boot record are unchanged: slot A still boots.
+    assert_eq!(boot(&mut s.borrow_mut()), Choice::Boot(Slot::A));
     assert_eq!(g.begin(&offer(&img, V2), &run, 3_000), Ok(offer(&img, V2).length.div_ceil(stage::BLOCK)), "a new BEGIN");
     // After UPDATE_ABORT, by contrast: 58.
     g.abort(4_000);
@@ -1180,4 +1202,85 @@ fn the_image_check_and_the_stager_at_their_boundaries_item_22() {
         assert!(g.block(&mut s, &run, n, true, d, 1).is_ok());
     }
     assert_eq!(g.block(&mut s, &run, 3, true, &b[..276], 1), Err(Refusal::OutOfOrder), "block 3 of 3");
+}
+
+#[test]
+fn after_a_verify_without_activate_only_update_status_for_10_min_abandons_the_update_t_a1_46() {
+    // T-A1-46 (A1.8): after UPDATE_VERIFY without UPDATE_ACTIVATE, with no update command but
+    // UPDATE_STATUS for 10 min, the update is abandoned (the caller logs and restarts into the
+    // running image). UPDATE_STATUS does not count as an update command.
+    let (mut s, _) = installed(false);
+    let b = image(Slot::B, V2, 1300, 9);
+    let run = running(Slot::A, V1);
+    let mut g = Stager::new();
+    let o = offer(&b, V2);
+    g.begin(&o, &run, 0).unwrap();
+    g.block(&mut s, &run, 0, true, &b[..512], 1_000).unwrap();
+    g.block(&mut s, &run, 1, true, &b[512..1024], 2_000).unwrap();
+    g.block(&mut s, &run, 2, true, &b[1024..], 3_000).unwrap();
+    assert_eq!(g.verify(&mut s, &run, 7_000), Ok(o.sha256));
+    let _ = g.status(); // UPDATE_STATUS: a read, no update command
+    assert!(!g.abandoned(7_000 + stage::ABANDON_MS - 1));
+    assert!(g.abandoned(7_000 + stage::ABANDON_MS));
+    assert_eq!(g.abandon_due(), Some(7_000 + stage::ABANDON_MS));
+}
+
+#[test]
+fn a_test_marked_image_is_refused_off_the_emulator_at_a_start_and_a_verify_and_taken_on_it_0129() {
+    // 0129 (a) item 2: the boot and update paths refuse a test image outside the emulator.
+    let mut v = image(Slot::B, V2, 3000, 7);
+    v[HEADER_OFFSET as usize + 30] = header::MARK_TEST_IMAGE;
+    header::seal(&mut v).unwrap();
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &v);
+    // The image check of A1.8 alone takes it; check_for refuses it without the identity.
+    assert!(crate::image::check(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}).is_ok());
+    let off = crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, || false);
+    assert_eq!(off.err(), Some(crate::image::Check::TestImage));
+    assert_eq!(crate::image::Check::TestImage.word(), "test-image");
+    assert!(crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, || true).is_ok(), "on the emulator");
+    // An unmarked image: the same answer either way.
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &image(Slot::B, V2, 3000, 8));
+    // An unmarked image never asks for the identity (gate review 39, N1).
+    assert!(crate::image::check_for(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}, || panic!("asked")).is_ok());
+    // The stager's verify uses check_for with Running::on_emulator, false in every test run here.
+    assert!(!(running(Slot::A, V1).on_emulator)());
+}
+
+#[test]
+fn a_good_verify_hands_its_image_check_to_the_judgement_once() {
+    // openg7250 on emu's 3683aa56 count: the board's judgement of the other slot after a good
+    // verify reuses the verify's image check (Stager::take_checked) instead of a second pass over
+    // the slot. It must be exactly what image::check_for gives for that slot, and only once.
+    let (s, _) = installed(false);
+    let img = image(Slot::B, V2, 2000, 7);
+    let run = running(Slot::A, V1);
+    let s = core::cell::RefCell::new(s);
+    let mut io = Shared(&s);
+    let mut st = Store::open(Shared(&s), Writer::Application { running: Slot::A }).unwrap();
+    let mut g = Stager::new();
+    let n = g.begin(&offer(&img, V2), &run, 0).unwrap();
+    g.block_marked(Some(&mut st), &mut io, &run, 0, true, block_of(&img, 0), 1).unwrap();
+    // Blocks missing: the verify fails and hands nothing.
+    assert!(g.verify_marked(Some(&mut st), &mut io, &run, 2).is_err());
+    assert_eq!(g.take_checked(), None);
+    for k in 1..n {
+        g.block_marked(Some(&mut st), &mut io, &run, k, true, block_of(&img, k), 3).unwrap();
+    }
+    g.verify_marked(Some(&mut st), &mut io, &run, 4).unwrap();
+    let own = crate::image::check_for(&mut io, ImgKind::Application, Slot::B.range(), run.app_ram, &mut || {}, run.on_emulator);
+    assert!(own.is_ok());
+    assert_eq!(g.take_checked(), own.ok());
+    assert_eq!(g.take_checked(), None, "once");
+}
+
+#[test]
+fn the_verify_bound_is_inside_the_iwdg() {
+    // The bound of stage::VERIFY_BOUND_MS: a whole slot at 170 cycles a byte at 64 MHz, against the
+    // IWDG's 2 s less the watchdog task's 250 ms period (the board asserts the same with its own
+    // constants). emu's 741 ms on 3683aa56 was the old path (three passes, a bitwise CRC).
+    const _: () = assert!(stage::VERIFY_BOUND_MS + 250 <= 2000);
+    assert_eq!(stage::VERIFY_BOUND_MS, 697);
+    assert_eq!(stage::VERIFY_BOUND_MS, (256 * 1024 * 170 * 1000u64).div_ceil(64_000_000));
 }

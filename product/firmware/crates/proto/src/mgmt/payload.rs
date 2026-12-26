@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Payloads of the management commands (Annex M, Tables M-1 to M-5). Each type encodes into a
 //! caller buffer and decodes from a received payload, so both ends use the same layout.
 
@@ -193,6 +193,13 @@ pub struct Config {
 pub const MAX_CONFIG: usize = 256;
 
 impl Config {
+    /// [`Config::decode`], or the empty configuration when the bytes do not decode. Out of line:
+    /// four callers each held an inlined copy of the default and its match (the flash budget).
+    #[inline(never)]
+    pub fn decode_or_default(b: &[u8]) -> Self {
+        Self::decode(b).unwrap_or_default()
+    }
+
     /// Factory configuration (Table A1-4; A1.6): DHCP with link-local fall-back, no static
     /// address, default level 1, region 0 (Table A3-0), maximum continuous TX time 5 min (0007
     /// Resolved 3), empty TCI allow-list. Not reported yet: per-band power limits (tag 8) and
@@ -323,7 +330,7 @@ impl Config {
                     if v.len() % 5 != 0 || v.len() / 5 > MAX_ALLOW {
                         return Err(Bad);
                     }
-                    for (i, e) in v.chunks_exact(5).enumerate() {
+                    for (i, e) in v.as_chunks::<5>().0.iter().enumerate() {
                         c.allow[i] = ([e[0], e[1], e[2], e[3]], e[4]);
                     }
                     c.allow_count = Some((v.len() / 5) as u8);
@@ -903,6 +910,9 @@ pub fn well_formed(cmd: super::Command, p: &[u8]) -> bool {
         // 0105 (spec/draft a321d95): the power cap, u32 mW PEP (0 clears the flag), then the
         // drive cap, u8 0-255: 5 bytes.
         C::SetMeasurementFlag => p.len() == 5,
+        // 0125 (spec/draft 6ea0210): the chain A frame (u8) and the T/R state (u8): 2 bytes; 0127
+        // (47d9333): or 5, with the ATU latch values PD13, PG2, PG5.
+        C::RfPathTest => p.len() == 2 || p.len() == 5,
         _ => true,
     }
 }

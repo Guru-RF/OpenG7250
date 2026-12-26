@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: MIT */
 /* Boot stage: sector 1, where the vendor bootloader starts an application ([HIS] HIS 10). */
 MEMORY
 {

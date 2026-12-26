@@ -233,7 +233,7 @@ These parts of the ANAN P2 code already match the G7250 and need no change, only
   for the G2: DSP clock (`P2Protocol.h:73`), rate list (`:70`), two ADCs and dither for both
   (`P2Protocol.cpp:100–106`), phase-word mode (`:85`), fixed `RadioCapabilities`
   (`AnanBackend.cpp:535–716`).
-- **Change.** A record decoder (207 registers in record version 1.1, 0020 §26; B4) and a mapping into
+- **Change.** A record decoder (208 registers in record version 1.2, 0020 §26, 0142; B4) and a mapping into
   `RadioCapabilities`: `ddc_rates` → rate list and pan limits; discovery byte 21 and the
   phase-word scale are fixed and already match (G-11); `rx_range` → tuning limits; `tx_band` →
   `txPowerBands` (`RadioCapabilities.h:550–553`); `antennas`, `atu` → `hasTuner` (757) and

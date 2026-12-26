@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Host end of management payloads that [`crate::mgmt::payload`] only reads on the radio end
 //! (Annex M, Table M-1), for `g7250ctl` (0037). Nothing here is used by the firmware.
 

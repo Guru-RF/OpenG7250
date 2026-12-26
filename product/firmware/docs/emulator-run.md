@@ -70,7 +70,7 @@ discarded, B11.3); set-up phase (B5.1a), run bit start, owner IP + port, stop, t
 C&C of another host, watchdog 1 s (only when General byte 38 bit 0 is set or no General yet),
 restart by the same host (B5.4), refusal below 100 Mbit/s (B5.8); discovery byte 4 = 0x03 for
 other hosts while running; REDISCOVERY drop. Register map on 7250 (B8): `CAP_REQUEST` from any
-host → echo + whole record (207 registers) in one packet, the unasked record once per session,
+host → echo + whole record (208 registers, version 1.2) in one packet, the unasked record once per session,
 every register of Table B8-2 readable by write, the write rules of B8.4/B8.5 (non-owner
 `NOT_OWNER` once per 100 ms, no answer to source port 7250). High Priority status (60 bytes,
 from 1025) every 50 ms while running; all fields 0 except the sequence number.

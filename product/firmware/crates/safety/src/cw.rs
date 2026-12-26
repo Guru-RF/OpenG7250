@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The DUC-specific settings that the key path uses (spec B10.6, Table B10-1) and the CW keyer
 //! for CWX (B10.5a "Keyer timing", decision 0046; B10.5b): unit, elements and spaces, weight,
 //! iambic mode A and B (Curtis; element memory in mode B only, SF-19), strict character
@@ -69,6 +69,10 @@ impl Clamped {
 }
 
 impl DucSettings {
+    /// Every field zero (the keyer timer's initial cell, before its first sync; speed 0 forms no
+    /// element).
+    pub const ZERO: DucSettings = DucSettings { eer: false, cw_select: false, iambic: false, mode_b: false, strict: false, break_in: false, speed_wpm: 0, weight: 0, hang_ms: 0, rf_delay_ms: 0, rate_ok: false, bits_ok: false, ramp_ms: 0 };
+
     /// The values at power-on and after every session end and takeover (A3.6a, Table A3-4).
     pub const SESSION_START: DucSettings = DucSettings {
         eer: false,
@@ -206,7 +210,14 @@ pub struct CwKeyer {
 
 impl Default for CwKeyer {
     fn default() -> Self {
-        CwKeyer { phase: Phase::Idle, mem: false, prev: Paddles::default(), last_mark_end: None, last_end: None }
+        Self::new()
+    }
+}
+
+impl CwKeyer {
+    /// An idle keyer (a const, for the keyer timer's static cell).
+    pub const fn new() -> Self {
+        CwKeyer { phase: Phase::Idle, mem: false, prev: Paddles { dot: false, dash: false }, last_mark_end: None, last_end: None }
     }
 }
 
@@ -221,6 +232,22 @@ impl CwKeyer {
         self.last_end.map(|us| us.div_ceil(1000))
     }
 
+    /// End of the last mark, its key-off, us: the hang delay runs from here, the space after it
+    /// included (B10.5b; spec's reading of 21 Dec).
+    pub fn last_mark_end_us(&self) -> Option<u64> {
+        self.last_mark_end
+    }
+
+    /// A mark is on, or (mode B) the space after one holds a memory that starts the next element
+    /// at its end: the transmission's hang delay cannot end now.
+    pub fn element_due(&self, mode_b: bool) -> bool {
+        match self.phase {
+            Phase::On(..) => true,
+            Phase::Space(..) => mode_b && self.mem,
+            Phase::Idle => false,
+        }
+    }
+
     /// The keyer stops (end of the transmission, a refused element, B10.5a, B10.5b).
     pub fn stop(&mut self) {
         *self = CwKeyer::default();
@@ -228,11 +255,41 @@ impl CwKeyer {
 
     /// Advance to `now_ms` with the paddles as they are; returns whether a mark is on.
     pub fn step(&mut self, now_ms: u64, dot: bool, dash: bool, s: &DucSettings) -> bool {
-        let now = now_ms * 1000;
+        self.step_us(now_ms * 1000, dot, dash, s)
+    }
+
+    /// [`CwKeyer::step`] at `now_us`: the keyer timer (crate::cw_timer) steps it at the actual
+    /// microsecond of each edge, so marks and spaces hold B10.5a item 6's tolerance (spec's
+    /// reading of 21 Dec, item (2)).
+    pub fn step_us(&mut self, now_us: u64, dot: bool, dash: bool, s: &DucSettings) -> bool {
         let p = Paddles { dot, dash };
-        let on = self.advance(now, p, s);
+        let on = self.advance(now_us, p, s);
         self.prev = p;
         on
+    }
+
+    /// A mark is on.
+    pub fn mark_on(&self) -> bool {
+        matches!(self.phase, Phase::On(..))
+    }
+
+    /// The time of the keyer's next edge, us, with the paddles unchanged: a mark's end, a space's
+    /// end (its decision point), or under strict spacing the end of the 3 T wait for a new
+    /// character. `None`: nothing is due until a paddle changes (idle; or a straight-key mark,
+    /// which ends on release).
+    pub fn next_edge_us(&self, s: &DucSettings) -> Option<u64> {
+        match self.phase {
+            Phase::On(_, u64::MAX) => None,
+            Phase::On(_, until) | Phase::Space(_, until) => Some(until),
+            Phase::Idle => {
+                let t = Timing::of(s)?;
+                if s.strict && s.iambic {
+                    self.last_mark_end.map(|e| e + 3 * t.t)
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     fn advance(&mut self, now: u64, p: Paddles, s: &DucSettings) -> bool {
@@ -293,9 +350,7 @@ impl CwKeyer {
                     // The decision point: the end of the 1 T space (item 4; SF-19). Mode A
                     // counts only the paddles held now; mode B also its memory of the mark.
                     let o = el.other();
-                    let next = if s.mode_b && self.mem {
-                        Some(o)
-                    } else if p.dot && p.dash {
+                    let next = if (s.mode_b && self.mem) || (p.dot && p.dash) {
                         Some(o)
                     } else if p.get(el) {
                         Some(el)
@@ -445,7 +500,9 @@ mod tests {
         // (b) Dot pressed and released during the mark, dash held throughout.
         let p = |t: u64| ((40..60).contains(&t), true);
         assert_eq!(&run(&mut CwKeyer::default(), &a, 0, 900, p)[..2], &[(0, 180), (240, 420)], "b: mode A another dash");
-        assert_eq!(&run(&mut CwKeyer::default(), &b, 0, 1100, p)[..3], &[(0, 180), (240, 300), (360, 540)], "b: mode B a dot, then dashes");
+        // T-B10-46 (b) "then dashes": every element after the dot a dash while the dash is held.
+        let e = run(&mut CwKeyer::default(), &b, 0, 1100, p);
+        assert_eq!(&e[..5], &[(0, 180), (240, 300), (360, 540), (600, 780), (840, 1020)], "b: mode B a dot, then dashes");
         // (c) Dot pressed only in the space: no memory; the decision point sees what is held.
         let p = |t: u64| ((200..230).contains(&t), true);
         for k in [a, b] {

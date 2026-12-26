@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The radio's fault latch (A3.5; g7250_safety::fault), shared by the tasks that raise a fault
 //! (the watchdog task's safe-state check, the net loop after flash work) and read by P2 for the
 //! registers, the arm and the key path. A class 2 fault also stops a trial from confirming
@@ -62,7 +62,7 @@ pub fn raise(code: u8) -> bool {
     if !g7250_safety::fault::may_raise(code) {
         return false;
     }
-    let now = embassy_time::Instant::now().as_millis();
+    let now = crate::now_ms();
     let new = cortex_m::interrupt::free(|cs| {
         let mut l = LATCH.borrow(cs).borrow_mut();
         if l.flags() & (1 << code) != 0 {

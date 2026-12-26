@@ -16,10 +16,14 @@ bench = false
 default = []
 # Link for slot B instead of slot A (an image is linked for one slot; g7250-layout SLOT_A/SLOT_B).
 slot-b = []
+# Item 3's switch back (gate review 172 C1): every DUC I&Q datagram read and then handled, with
+# no overlap of the read and the handling (net.rs DUC_READ_OVERLAP); for the radio check of
+# docs/ddc0-bring-up.md section 8.
+duc-read-blocking = []
 # Test build for the emulator: compact the store at every start (never in a product image).
 test-compact-at-start = ["g7250-store/force-compaction"]
 # Measurement build (0105; never a release): knows SET_MEASUREMENT_FLAG and arms under its flag.
-measurement = ["g7250-safety/measurement", "g7250-radio/measurement"]
+measurement = ["g7250-safety/measurement", "g7250-radio/measurement", "g7250-board/measurement"]
 # Test build for the emulator: fill the live store sector at start until 6 flash words stay
 # unwritten, so that a first secret compacts in its own request (T-A1-04, T-A1-16; never in a
 # product image).
@@ -27,6 +31,25 @@ test-fill-store = []
 # Test build for the T-B6-28 confirmation (Annex P "P-RX-2 route"; 0060): take a P-RX-2
 # candidate set (source "p-rx-2-candidate") into RAM, never the store (never in a product image).
 prx2-candidate = ["g7250-radio/prx2-candidate"]
+# Emulator keying build (0129 (a); Annex P "Emulator keying build"; never a release or a
+# measurement build, never in out/ or SHA256SUMS): simulated board values and pin facts, keys
+# only with the emulator's identity present ([HIS] HIS 10), the FPGA gate closed.
+emu-keys = ["g7250-safety/emu-keys", "g7250-radio/emu-keys"]
+# Emulator DDC0 build (0134 (a); never a release or a measurement build, never in out/ or
+# SHA256SUMS): the emulator bus permit (fpga_gate::EMULATOR, from the cleared HIS 80) only while the
+# emulator's identity is present ([HIS] HIS 10), read in the bus path; the FPGA DUC closed.
+emu-ddc0 = ["g7250-safety/emulator-fpga-bus"]
+# Emulator keying and DDC0 build (0142 Annex P addendum; ON8ST 2026-12-15; never a release or a
+# measurement build, never in out/ or SHA256SUMS, never for a radio): both builds above in one
+# image, each guard in its own path (the key path, the bus path), and record ddc0_keyed_max 48 as
+# its value under test (spec ad70470b). The only way the two are built together (main.rs).
+emu-keys-ddc0 = ["emu-keys", "emu-ddc0", "g7250-radio/emu-keys-ddc0"]
+# Emulator threshold-mode keying build (0150 (a); spec a2001de1, Annex P "Emulator threshold-mode
+# keying build"; never a release or a measurement build, never in out/ or SHA256SUMS, never for a
+# radio, never with emu-ddc0 (main.rs)): the keying build with its simulated P-RF-3 in mode 0,
+# P_rf_off 1000 mW, t_rf_off 30 ms (tb's reference-model values); every other value and guard the
+# keying build's.
+emu-keys-prf3-mode0 = ["emu-keys", "g7250-radio/prf3-mode0"]
 
 [dependencies]
 g7250-board = { workspace = true }

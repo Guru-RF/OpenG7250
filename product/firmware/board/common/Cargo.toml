@@ -13,3 +13,9 @@ g7250-layout = { workspace = true }
 g7250-store = { workspace = true }
 cortex-m = { workspace = true }
 stm32-metapac = { workspace = true }
+
+[features]
+default = []
+# Measurement build (0105, 0125; never a release): the TX path check during an RF_PATH_TEST
+# test state judges PB14 and the bias channels only (safe::rf_path_test).
+measurement = ["g7250-safety/measurement"]

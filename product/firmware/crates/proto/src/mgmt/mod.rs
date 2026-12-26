@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Management channel, UDP port 7251 (spec A1, Annex M; spec/draft 56197e4).
 //!
 //! The shared protocol crate of 0037: the firmware (the radio end) and `g7250ctl` (the host
@@ -69,10 +69,13 @@ pub enum Command {
     /// 0105, measurement builds only (a release answers 16): set or clear the operator's
     /// measurement flag with its power cap and drive cap.
     SetMeasurementFlag = 0x0070,
+    /// 0125, measurement builds only (a release answers 16): one unkeyed test state of chain A
+    /// and the T/R lines for the RF-path checks (protocol 0.7).
+    RfPathTest = 0x0071,
 }
 
 impl Command {
-    pub const ALL: [Command; 27] = [
+    pub const ALL: [Command; 28] = [
         Command::Identify,
         Command::GetStats,
         Command::GetChallenge,
@@ -100,6 +103,7 @@ impl Command {
         Command::ClearCalibration,
         Command::GetSensorsRaw,
         Command::SetMeasurementFlag,
+        Command::RfPathTest,
     ];
 
     pub fn from_u16(v: u16) -> Option<Command> {
@@ -396,6 +400,9 @@ pub fn parse_reply(d: &[u8]) -> Option<Reply<'_>> {
 mod tests {
     use super::*;
 
+    // The host tests of the M5 checklist (T-A1-47), with these helpers: mgmt/tests/radio.rs.
+    mod radio;
+
     fn req(cmd: u16, payload: &[u8], flags: u8) -> std::vec::Vec<u8> {
         let mut v = std::vec![0u8; HEADER_LEN + payload.len()];
         Header { major: 1, minor: 0, msg_type: 1, flags, request_id: 0xA1B2C3D4, command: cmd, status: 0, payload_len: payload.len() as u16 }.write(&mut v);
@@ -417,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn drops_and_framing_order() {
+    fn drops_and_framing_order_t_a1_13_t_a1_19_t_a1_43_t_a1_47() {
         assert_eq!(check(b"XXXX"), Incoming::Drop);
         let mut r = req(1, &[], 0);
         r[6] = TYPE_REPLY;

@@ -1,0 +1,5 @@
+# Host builds of the firmware workspace (cargo test): SHA-256 in the same compact software form as
+# the board (board/.cargo/config.toml), so the known-answer tests of g7250-proto (mgmt::auth) run
+# the backend the image uses. The board's own target rustflags take precedence there.
+[build]
+rustflags = ["--cfg", "sha2_backend=\"soft\"", "--cfg", "sha2_backend_soft=\"compact\""]

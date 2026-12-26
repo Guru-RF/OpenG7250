@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """No test text in a product image: the bytes an ELF loads (PT_LOAD segments, file part)
 hold no "TEST " string and none of FORBID. Test builds mark their output with "TEST "
-(test-compact-at-start, test-fill-store, prx2-candidate); a product image must hold none of it.
+(test-compact-at-start, test-fill-store, prx2-candidate, emu-keys, emu-ddc0); a product image must hold none of it.
 FORBID holds text that only a test or measurement path may log, even where the code that holds
 it is shared (0104: a release build never logs a forced compaction).
 
-usage: check-no-test-text.py <product.elf>... [--expect <test.elf>...] [--sources <dir>...]
+usage: check-no-test-text.py <product.elf|product.bin>... [--expect <test.elf>...] [--sources <dir>...]
+A .bin argument that is no ELF is a flat image, checked whole (addresses are then offsets).
 The two options come in any order; each takes the arguments up to the next option. A product or
 --expect argument must be a file and a --sources argument a directory. The --expect images must hold the marker, which shows that this check finds it. --sources: in
 every .rs file under the dirs (test files aside), each item behind a test feature that prints or
@@ -21,8 +22,8 @@ import struct
 import sys
 
 MARK = b"TEST "
-FORBID = [b"compaction (forced)", b"measurement flag"]
-TEST_FEATURES = ("test-compact-at-start", "test-fill-store", "prx2-candidate")
+FORBID = [b"compaction (forced)", b"measurement flag", b"RF path test", b"rf-path test", b"ATU latches written", b"measurement build:", b"emu-keys build:", b"emu-ddc0 build:"]  # 0125, 0127: RF_PATH_TEST; a measurement build's start lines (provisional_rf::start_lines)
+TEST_FEATURES = ("test-compact-at-start", "test-fill-store", "prx2-candidate", "emu-keys", "emu-ddc0", "emulator-fpga-bus", "emu-keys-ddc0", "emu-keys-prf3-mode0", "prf3-mode0")
 CFG = re.compile(r'#\[cfg\(|\bcfg!\(')
 FEATURE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')
 STR = r'"((?:[^"\\]|\\.)*)"'
@@ -45,6 +46,9 @@ def test_gated(cond):
 
 def loaded(path):
     d = open(path, "rb").read()
+    if path.endswith(".bin") and d[:4] != b"\x7fELF":
+        # A flat image (g7250-first-install.bin, the sealed .bin files): all of it, at its offsets.
+        return [(0, d)]
     if d[:4] != b"\x7fELF" or d[4] != 1 or d[5] != 1:
         raise SystemExit(f"{path}: not a 32-bit little-endian ELF")
     phoff, = struct.unpack_from("<I", d, 28)

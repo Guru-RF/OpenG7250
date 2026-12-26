@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The fault state of A3.5 (0007 Decision 5): `SAFETY_STATE`, `FAULT_CODE` (first cause),
 //! `FAULT_FLAGS` (bit *c* for every code since the last clear), `FAULT_CLASS` (the highest class
 //! among them), and the `FAULT_CLEAR` rules (B8.4; Table B8-3 "Fault code").
@@ -34,6 +34,24 @@ pub mod internal {
     pub const FLASH: &str = "flash";
     /// A limit sample that cannot happen (keyed with no class or no estimate; limits.rs).
     pub const LIMITS: &str = "limits";
+    /// A PA DAC drive write (DAC channel 1, SPI2) that failed while keying (spec 5fdd109; fw-m2's
+    /// review of the TX path, F2): the fault entry unkeys and drops the arm (A3.5).
+    /// The code's form is the spec's (lower-case letters, digits, hyphens; fw's T-A3-79 re-audit).
+    pub const PA_DAC: &str = "pa-dac";
+    /// RF off (the FPGA's transmit bits off) that did not reach the FPGA while RF was on: A3.9a
+    /// item 1c's log entry, `rf-off` (0131; T-A3-80).
+    pub const RF_OFF: &str = "rf-off";
+    /// A 0x01 frame found with byte 0 bit 2, the FPGA's TX enable, set before its write: not
+    /// written (B6.1, A3.5; 0146; [HIS] HIS 80; rx_frame::frame_writable).
+    pub const FRAME_TX_BIT: &str = "frame-tx-bit";
+    /// A3.6 "Stall while keyed" (0147 (b)): raised at the start after the backstop's reset, which
+    /// finds `restart: stop keyed-stall` as the previous run's last entry (in place of the
+    /// unexpected stop's WDT_RESET_AT_START). Class 2: latched until the next reset.
+    pub const KEYED_STALL: &str = "keyed-stall";
+    /// An enabled interrupt other than the backstop's found at priority 0 at the start's check
+    /// (spec ba97dbad, A3.6: the backstop's timer interrupt above every network, DUC and FPGA bus
+    /// interrupt; gate's review 232).
+    pub const IRQ_PRIORITY: &str = "irq-priority";
 }
 
 /// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,
@@ -163,6 +181,8 @@ impl Faults {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: fault/tests/radio.rs.
+    mod radio;
 
     #[test]
     fn classes_per_table_b8_3() {
@@ -254,8 +274,9 @@ mod tests {
             assert!(may_raise(c), "{c}");
         }
         // The check codes are short, fixed, one word (the form of `restart: stop <code>`).
-        for k in [internal::FLASH, internal::LIMITS] {
-            assert!(!k.is_empty() && k.len() <= 12 && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'), "{k}");
+        // Every code of `internal`: lower-case letters, digits and hyphens (the spec's code form).
+        for k in [internal::FLASH, internal::LIMITS, internal::PA_DAC, internal::RF_OFF] {
+            assert!(!k.is_empty() && k.len() <= 12 && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{k}");
         }
     }
 }

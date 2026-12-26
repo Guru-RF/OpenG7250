@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """Check the fault-tolerant reads of the flash (board/common/src/flash.rs) and of the RAM kept over a
 reset (kept.rs), each a read_tolerant, in a built ELF:
 one instance, FAULTMASK set once and cleared once, and in between, in this order:

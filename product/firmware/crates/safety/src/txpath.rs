@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The TX path check of A3.6b (0066 as corrected in c245f5e; 0088 (a)): while no transmission is
 //! keyed (the CW hang delay counts as keyed; the arm opens nothing), the TX-side outputs of A3.6 are checked at least every [`PERIOD_MS`]; a mismatch seen
 //! by every check over at least [`HOLD_MS`] is drop event 13, fault 16 `TX_PATH_NOT_BLOCKED`
@@ -21,6 +21,13 @@ pub const HOLD_MS: u64 = 10;
 /// The TX-side outputs of A3.6 the check covers ([HIS] HIS 85), as (port, pin, safe level);
 /// named in the safe state, the one place that names RF pins.
 pub const PINS: [(Port, u8, bool); 6] = crate::safe_state::TX_PATH_PINS;
+
+/// Whether the check judges a pin of [`PINS`] during a test state of `RF_PATH_TEST` (Table
+/// A3-6b note; 0125): only the PA DAC's RESET (PB14, held low); not the T/R lines and PA10, which
+/// the test state sets. The bias channels 2, 7 and 8 stay judged ([`bias_mismatch`]).
+pub fn judged_in_rf_path_test(pin: (Port, u8)) -> bool {
+    pin == crate::safe_state::PA_DAC_RESET
+}
 
 /// Which comparison failed (A3.6b items 1 and 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +158,17 @@ impl Check {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_test_state_of_rf_path_test_is_judged_by_pb14_and_the_bias_alone_0125() {
+        let judged: std::vec::Vec<(Port, u8)> = PINS.iter().map(|p| (p.0, p.1)).filter(|&p| judged_in_rf_path_test(p)).collect();
+        assert_eq!(judged, [crate::safe_state::PA_DAC_RESET]);
+        assert!(!judged_in_rf_path_test(crate::safe_state::CHAIN_A_OE));
+        assert!(crate::safe_state::TR_LINES.iter().all(|&p| !judged_in_rf_path_test(p)));
+        // PB14's safe level is low (the DAC held in reset), as the test state holds it.
+        assert!(PINS.contains(&(crate::safe_state::PA_DAC_RESET.0, crate::safe_state::PA_DAC_RESET.1, false)));
+        assert_eq!(bias_mismatch([0, 0, 0]), None);
+    }
+
     const M: Mismatch = Mismatch { port: PINS[1].0, pin: PINS[1].1, what: Comparison::PinLevel };
 
     /// Checks every `period` ms from 0 to `end`, the mismatch from `from` for `len` ms; the time
@@ -205,7 +223,7 @@ mod tests {
         // Forced and released within the erase, seen for under 10 ms: no fault.
         let mut s = Sampler::default();
         for t in (0..2_000_000u32).step_by(1000) {
-            let bad = (t >= 100_000 && t < 100_000 + HOLD - 64_000).then_some(1);
+            let bad = (100_000..100_000 + HOLD - 64_000).contains(&t).then_some(1);
             s.sample(t, bad, HOLD);
         }
         assert_eq!((s.held, s.open_at(2_000_000)), (None, None));
@@ -215,7 +233,7 @@ mod tests {
         // Seen for 10 ms in the loop: the fault at once after the operation.
         let mut s = Sampler::default();
         for t in (0..2_000_000u32).step_by(1000) {
-            s.sample(t, (t >= 100_000 && t < 100_000 + HOLD + 1000).then_some(2), HOLD);
+            s.sample(t, (100_000..100_000 + HOLD + 1000).contains(&t).then_some(2), HOLD);
         }
         assert_eq!(s.held, Some(2));
         assert!(Check::new().after_flash(5_000, true, None));
@@ -252,10 +270,11 @@ mod tests {
     }
 
     #[test]
-    fn no_check_while_armed_or_keyed() {
-        // The path open while armed: no fault, however long; the run starts again after it.
+    fn no_check_while_the_tx_path_is_open_and_the_run_starts_again_after_it() {
+        // The path open (keyed, or a key or unkey sequence with pins out; the arm opens nothing,
+        // 0088): no fault, however long; the run starts again after it.
         assert_eq!(run(PERIOD_MS, 0, 1000, 1000, |_| true), None);
-        assert_eq!(run(PERIOD_MS, 0, 1000, 1000, |t| t % 50 < 45), None, "an arm every 50 ms keeps resetting the run");
+        assert_eq!(run(PERIOD_MS, 0, 1000, 1000, |t| t % 50 < 45), None, "the path open 45 ms of every 50 keeps resetting the run");
     }
 
     #[test]

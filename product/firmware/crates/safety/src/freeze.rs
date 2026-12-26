@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The freeze rule of Annex P as data, and record `tx` bit 4 from it (A1.12 item 3; 0035, 0096,
 //! 0094 (b) point 6; 0115 (a)).
 //!
@@ -48,14 +48,27 @@ pub const FREEZE_RULE: [(&str, Held); 22] = [
     ("P-SEN-6", Held::Set),
     ("P-RX-2", Held::Set),
     ("P-TX-1", Held::Build),
-    ("P-ATU-1", Held::Set),
+    // 0122 (b): a board value (Table P-1), no longer a unit value of the set.
+    ("P-ATU-1", Held::Build),
     ("P-ANT-1", Held::Build),
     ("P-SYS-9", Held::Build),
 ];
 
 /// The parameters of the freeze rule this build holds: board values, facts and drill results,
 /// each added by a spec change that fixes it in Table P-1 (0094 (b) point 3). None yet.
+#[cfg(not(feature = "emu-keys"))]
 pub const BUILD_HOLDS: &[&str] = &[];
+
+/// The emulator keying build (0129 (a)): every board id of the freeze rule, SIMULATED. The values
+/// are the reference model's simulated ones (tb/v1.1 7e7ea26, encodings::simulated, byte for
+/// byte: g7250_radio::calset::values's BUILD_P_* in this build); P-RF-1, P-RF-5, P-TX-1 and
+/// P-SYS-9 are held by name with no value, P-RF-4 and P-ANT-1 by simulated values of this build
+/// (coordinator, 10 Dec; spec names them in m4-evidence section 7). Never a unit's values.
+#[cfg(feature = "emu-keys")]
+pub const BUILD_HOLDS: &[&str] = &[
+    "P-RF-1", "P-RF-3", "P-RF-4", "P-RF-5", "P-PWR-2", "P-PWR-3", "P-PWR-4", "P-TIM-1", "P-TIM-2", "P-SEN-2", "P-SEN-4", "P-TX-1", "P-ATU-1", "P-ANT-1",
+    "P-SYS-9",
+];
 
 const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -128,6 +141,15 @@ pub fn first_missing(set_holds: impl Fn(&str) -> bool, build: &[&str]) -> Option
     }).map(|&(id, _)| id)
 }
 
+/// [`first_missing`] with the build's side as a judgement per id, as [`tx_calibrated_by`]: `None`
+/// exactly when [`tx_calibrated_by`] is true.
+pub fn first_missing_by(set_holds: impl Fn(&str) -> bool, build_holds: impl Fn(&str) -> bool) -> Option<&'static str> {
+    FREEZE_RULE.iter().find(|&&(id, held)| match held {
+        Held::Set => !set_holds(id),
+        Held::Build => !build_holds(id),
+    }).map(|&(id, _)| id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +165,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "emu-keys"))]
     fn this_build_holds_no_part_of_the_rule_so_no_set_sets_bit_4() {
         assert!(BUILD_HOLDS.is_empty());
         assert!(!build_holds_its_part());
@@ -152,12 +175,44 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "emu-keys")]
+    fn the_emulator_keying_build_holds_every_board_id_simulated_0129() {
+        let mut want = build_ids();
+        let mut got = BUILD_HOLDS.to_vec();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "exactly the build's part of the rule");
+        assert!(build_holds_its_part());
+        assert!(!tx_calibrated(|_| false, BUILD_HOLDS), "a set holding nothing still calibrates nothing");
+        assert!(tx_calibrated(|_| true, BUILD_HOLDS), "with every unit value in the stored set");
+    }
+
+    #[test]
+    fn first_missing_by_is_none_exactly_when_tx_calibrated_by_holds_and_names_the_first_gap() {
+        let build = build_ids();
+        let holds = |id: &str| build.contains(&id);
+        assert_eq!(first_missing_by(|_| true, holds), None);
+        assert!(tx_calibrated_by(|_| true, holds));
+        for &(id, held) in &FREEZE_RULE {
+            let (set_ok, build_ok) = (|i: &str| held != Held::Set || i != id, |i: &str| holds(i) && (held != Held::Build || i != id));
+            assert_eq!(first_missing_by(set_ok, build_ok), Some(id), "{id} alone missing");
+            assert!(!tx_calibrated_by(set_ok, build_ok), "{id}");
+        }
+        // Several missing: the first in the rule's order.
+        assert_eq!(first_missing_by(|_| false, |_| false), Some(FREEZE_RULE[0].0));
+        assert_eq!(first_missing_by(|_| false, holds), Some(set_ids()[0]));
+    }
+
+    #[test]
     fn bit_4_needs_every_set_value_and_every_build_value_each_one_missing_clears_it() {
         let set = set_ids();
         let build = build_ids();
         assert_eq!(set.len() + build.len(), FREEZE_RULE.len());
         assert!(tx_calibrated(|_| true, &build), "everything held");
         assert_eq!(first_missing(|_| true, &build), None);
+        // The whole build part held: its check runs to the end of the rule (boundary mutation,
+        // m4-plan H1: an index past the end panics).
+        assert!(build_holds_part(&build), "the build's whole part");
         for missing in &set {
             assert!(!tx_calibrated(|id| id != *missing, &build), "set without {missing}");
             assert_eq!(first_missing(|id| id != *missing, &build), Some(*missing));

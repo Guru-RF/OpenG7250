@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Minimal DHCP client messages (RFC 2131, RFC 2132): DISCOVER, REQUEST and the parsing of
 //! OFFER, ACK and NAK. The exchange runs at power-on before the P2 sockets are opened (spec
 //! A1.11, provisional). Renewal is not implemented yet: the lease time is reported, and the
@@ -168,7 +168,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn t_a1_74_discover_and_request_carry_ciaddr_0_and_the_broadcast_flag() {
+    fn t_a1_74_discover_and_request_carry_ciaddr_0_and_the_broadcast_flag_t_a1_73_t_a1_100() {
         // 0052: also while link-local, whatever the source address (power-on: 0.0.0.0, the
         // chip's address is not set yet; later the link-local one).
         let mac = [2, 0, 0, 0, 0x72, 0x50];

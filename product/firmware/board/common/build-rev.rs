@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Shared by the build scripts of the boot stage and the application (included with `include!`).
 // Sets G7250_REV to the short source revision ("<git id>" or "<git id>-dirty"), or to the value
 // of the G7250_REV environment variable if set, and links the chosen memory script.

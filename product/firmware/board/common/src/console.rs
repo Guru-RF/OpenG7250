@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Blocking debug console on USART1 TX (PB6, AF7; [HIS] HIS 90 step 4: "Main debug console
 //! (USART1 TX on PB6, RX on PB7, AF7; VERIFIED)"). 115200 8N1 is this firmware's choice.
 //! Used by the boot stage and by panic output; the application has its own async console on the
@@ -225,10 +225,21 @@ impl core::fmt::Write for Console {
     }
 }
 
+/// One console line: `args`, then the line end. Out of line, so that each `println!` is a call
+/// and not its own copy of `write_fmt` (67 places, about 20 bytes each; openg7250 on the flash at
+/// 87.7 %). The bytes are those of `writeln!`: the text, then "\n", which `write_str` turns into
+/// "\r\n" as before.
+#[doc(hidden)]
+#[inline(never)]
+pub fn print_line(args: core::fmt::Arguments) {
+    use core::fmt::Write as _;
+    let _ = Console.write_fmt(args);
+    let _ = Console.write_str("\n");
+}
+
 #[macro_export]
 macro_rules! println {
     ($($arg:tt)*) => {{
-        use core::fmt::Write as _;
-        let _ = writeln!($crate::console::Console, $($arg)*);
+        $crate::console::print_line(format_args!($($arg)*));
     }};
 }

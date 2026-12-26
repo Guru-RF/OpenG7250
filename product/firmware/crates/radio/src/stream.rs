@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! `STREAM_STATUS` (Table B8-2): one byte per stream, bit 7 running, [6:0] reason (Table B8-3
 //! "Stream reason"): 0 none or running; 1 not enabled by the host; 2 not offered by this
 //! firmware; 3 sample rate not offered; 4 sample size not offered; 5 data format not offered
@@ -24,7 +24,40 @@ pub struct DdcInputs {
     pub ddc0_built: bool,
     /// A firmware update is in progress (reason 10, A1.8).
     pub update: bool,
+    /// Keyed beside a DUC I&Q stream: from the first step of the key sequence to the unkey, while
+    /// the owner's DUC I&Q feeds the DUC (SSB, AM, FM from port 1029; not keyed CW or the tune
+    /// carrier, which discard the host's I&Q; B10.7 "DDC0 beside a DUC stream", 0142, spec
+    /// ad70470b).
+    pub keyed_beside_duc: bool,
+    /// Record `ddc0_keyed_max`, ksps (B4.8; ddc::DDC0_KEYED_MAX_KSPS).
+    pub keyed_max_ksps: u32,
+    /// A new DDC0 set-up waits for the safe state of A3.6 to have its frame written (reason 16;
+    /// B6.1; 0144): ddc::Ddc0::waits_for_safe_state.
+    pub setup_waits: bool,
+    /// DDC0 waits keyed beside a DUC stream with the DUC FIFO below the slot's 5 ms margin, for a
+    /// DDC0 packet period or more (reason 17; B10.7 item 1; 0148 (c)): ddc::MarginWait.
+    pub duc_margin_wait: bool,
 }
+
+/// DDC0 reason 15: paused while keyed beside a DUC stream at a rate above record
+/// `ddc0_keyed_max` (Table B8-3; B10.7 "DDC0 beside a DUC stream" item 1; 0142). A planned pause:
+/// DDC0 runs on in the radio and its numbers skip by the packets not sent (ddc::Ddc0).
+pub const KEYED_PAUSE: u8 = 15;
+
+/// DDC0 reason 16: a new set-up (a rate or a frequency, or the first frame) waits for the safe
+/// state of A3.6, because a configuration frame is written only then (B6.1; Table B8-3; 0144):
+/// from the first pass that holds it until its frame is written. No DDC0 packet goes meanwhile;
+/// at the frame write the stream goes on at the new set-up, skipping at least one number
+/// without byte 30 bit [0] (B11.7; ddc::Ddc0::frame_written).
+pub const SETUP_WAITS: u8 = 16;
+
+/// DDC0 reason 17: "I&Q not far enough ahead" (Table B8-3; B10.7 "DDC0 beside a DUC stream" item
+/// 1; decision 0148 (c), spec 2f746330 and 06f58d88): keyed beside a DUC stream at or below
+/// `ddc0_keyed_max`, the DUC FIFO below the 5 ms margin 0145 (c)'s slot needs, for one DDC0 packet
+/// period. A planned pause as reason 15's (ddc::Ddc0): the reader stops, the numbers skip at its
+/// end, no byte 30 bit [0], neither rx_lost nor rx_late. Ends when the FIFO holds the margin
+/// again, at the unkey, or at the DUC stream's end (ddc::MarginWait).
+pub const DUC_MARGIN_WAIT: u8 = 17;
 
 /// Byte 39 values read as the offered format (Big-Endian, 3-byte): 0x00, and only bit [0]
 /// and/or bit [2] set (B6.3; Annex X2, C9).
@@ -59,8 +92,8 @@ fn radio_wide(update: bool, running: bool, link_ok: bool) -> Option<u8> {
     }
 }
 
-/// DDC0 byte of `STREAM_STATUS`, in the order of Table B8-3 (spec/draft 2469917; 0110): 10, 8, 9;
-/// 1; 13, 6, 11, 12, 5; 2, 14; 3, 4, 7.
+/// DDC0 byte of `STREAM_STATUS`, in the order of Table B8-3 (spec/draft 2469917; 0110; 0142;
+/// 0144; 0148): 10, 8, 9; 1; 13, 6, 11, 12, 5; 2, 14; 15, 17, 16; 3, 4, 7.
 pub fn ddc0(i: &DdcInputs) -> u8 {
     if let Some(r) = radio_wide(i.update, i.running, i.link_ok) {
         return r;
@@ -87,6 +120,19 @@ pub fn ddc0(i: &DdcInputs) -> u8 {
     // Before P-RX-2 a DDC0 enable gets reason 2, whatever the rate and size (B6.1; 0042).
     if !i.ddc0_built {
         return 2;
+    }
+    // 15 after 2 and 14 (14 applies to DUC0 only), before the stream parameters (0142).
+    if i.keyed_beside_duc && u32::from(d.rate_ksps) > i.keyed_max_ksps {
+        return KEYED_PAUSE;
+    }
+    // 17 after 15 and before 16 (0148 (c)).
+    if i.keyed_beside_duc && i.duc_margin_wait {
+        return DUC_MARGIN_WAIT;
+    }
+    // 16 right after 15 (0144). It applies only to a set-up DDC0 can run with (an offered rate
+    // and sample size; ddc::asked), so it never stands in for 3 or 4.
+    if i.setup_waits {
+        return SETUP_WAITS;
     }
     if !rate_offered(d.rate_ksps, i.rates) {
         return 3;
@@ -145,7 +191,8 @@ pub fn duc0(i: &DucInputs) -> u8 {
     if !i.bits_ok {
         return 4;
     }
-    0
+    // Nothing refuses: running (Table B8-2, bit 7; reason 0), as the other stream bytes.
+    RUNNING
 }
 
 /// Whether General bytes 24-28 ask for the fixed wideband parameters (B6.10; Annex X1 D14):
@@ -209,7 +256,85 @@ mod tests {
             rates: 0x07,
             ddc0_built: true,
             update: false,
+            keyed_beside_duc: false,
+            keyed_max_ksps: 0,
+            setup_waits: false,
+            duc_margin_wait: false,
         }
+    }
+
+    #[test]
+    fn reason_17_waiting_for_the_duc_margin_after_15_and_before_16_in_table_b8_3_order_0148() {
+        let mut i = ok();
+        i.keyed_max_ksps = 192;
+        i.duc_margin_wait = true;
+        assert_eq!(ddc0(&i), RUNNING, "only keyed beside a DUC stream");
+        i.keyed_beside_duc = true;
+        assert_eq!(DUC_MARGIN_WAIT, 17);
+        assert_eq!(ddc0(&i), DUC_MARGIN_WAIT);
+        i.setup_waits = true;
+        assert_eq!(ddc0(&i), DUC_MARGIN_WAIT, "17 before 16");
+        i.keyed_max_ksps = 96;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "15 before 17");
+        i.keyed_max_ksps = 192;
+        i.ddc0_built = false;
+        assert_eq!(ddc0(&i), 2, "2 before 17");
+    }
+
+    #[test]
+    fn reason_16_a_set_up_waiting_for_the_safe_state_right_after_15_in_table_b8_3_order_0144() {
+        let mut i = ok();
+        i.setup_waits = true;
+        assert_eq!(SETUP_WAITS, 16);
+        assert_eq!(ddc0(&i), SETUP_WAITS);
+        i.keyed_beside_duc = true;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "15 before 16");
+        i.keyed_beside_duc = false;
+        i.ddc0_built = false;
+        assert_eq!(ddc0(&i), 2, "2 before 16");
+        i.ddc0_built = true;
+        i.running = false;
+        assert_eq!(ddc0(&i), 9, "the radio-wide reasons before 16");
+        i.running = true;
+        i.ddc = Some(Ddc { enable: false, rate_ksps: 192, size: 24 });
+        assert_eq!(ddc0(&i), 1, "1 before 16");
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 192, size: 24 });
+        i.setup_waits = false;
+        assert_eq!(ddc0(&i), RUNNING);
+    }
+
+    #[test]
+    fn reason_15_keyed_beside_a_duc_stream_above_ddc0_keyed_max_in_table_b8_3_order_0142() {
+        let mut i = ok();
+        i.keyed_beside_duc = true;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "192 above a max of 0");
+        i.keyed_max_ksps = 48;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "192 above 48");
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 48, size: 24 });
+        assert_eq!(ddc0(&i), RUNNING, "48 runs at a max of 48");
+        i.keyed_max_ksps = 0;
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "every rate pauses at a max of 0");
+        // Order: 10, 8, 9, 1, 13, 6, 11, 5, 2 before 15; 15 before 3, 4.
+        i.ddc0_built = false;
+        assert_eq!(ddc0(&i), 2);
+        i.ddc0_built = true;
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 384, size: 24 });
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "15 before 3");
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 192, size: 16 });
+        assert_eq!(ddc0(&i), KEYED_PAUSE, "15 before 4");
+        i.general = Some(General { phase_word: true, format: 0x02, ..Default::default() });
+        assert_eq!(ddc0(&i), 5, "5 before 15");
+        let mut i = ok();
+        i.keyed_beside_duc = true;
+        i.ddc = Some(Ddc { enable: false, rate_ksps: 192, size: 24 });
+        assert_eq!(ddc0(&i), 1, "1 before 15");
+        i.ddc = Some(Ddc { enable: true, rate_ksps: 192, size: 24 });
+        i.running = false;
+        assert_eq!(ddc0(&i), 9, "9 before 15");
+        // Not keyed beside a DUC stream: DDC0 runs at its rate.
+        i.running = true;
+        i.keyed_beside_duc = false;
+        assert_eq!(ddc0(&i), RUNNING);
     }
 
     #[test]
@@ -236,6 +361,11 @@ mod tests {
         assert_eq!(ddc0(&i), 5);
         i.general = Some(General { phase_word: true, format: 0x05, ..Default::default() });
         assert_eq!(ddc0(&i), RUNNING);
+        // B6.6-c: VITA-49 (byte 37 bit 1) alone refuses with 6, as the timestamp bit does.
+        i.general = Some(General { phase_word: true, vita: true, format: 0x05, ..Default::default() });
+        assert_eq!(ddc0(&i), 6, "VITA-49 alone: 6");
+        i.general = Some(General { phase_word: true, timestamp: true, format: 0x05, ..Default::default() });
+        assert_eq!(ddc0(&i), 6, "timestamp alone: 6");
         let mut i = ok();
         i.ddc = None;
         assert_eq!(ddc0(&i), 1);
@@ -287,7 +417,7 @@ mod tests {
             rate_ok: true,
             bits_ok: true,
         };
-        assert_eq!(duc0(&ok), 0);
+        assert_eq!(duc0(&ok), RUNNING, "nothing refuses: running, bit 7 (Table B8-2)");
         assert_eq!(duc0(&DucInputs { tx_calibrated: false, ..ok }), 14);
         assert_eq!(duc0(&DucInputs { tx_implemented: false, tx_calibrated: false, ..ok }), 2, "2 before 14");
         assert_eq!(duc0(&DucInputs { eer: true, tx_implemented: false, ..ok }), 12, "12 before 2");
@@ -297,7 +427,7 @@ mod tests {
         assert_eq!(duc0(&DucInputs { general: None, tx_calibrated: false, ..ok }), 14);
         // The other General refusals are DDC's, not DUC0's.
         let ddc_only = Some(General { phase_word: true, timestamp: true, vna: true, format: 0x02, ..Default::default() });
-        assert_eq!(duc0(&DucInputs { general: ddc_only, ..ok }), 0);
+        assert_eq!(duc0(&DucInputs { general: ddc_only, ..ok }), RUNNING);
         // The radio-wide reasons come first: 10, then 8, then 9 (0110).
         // 3 (rate) and 4 (bits) after 2 and 14, rate before bits (spec 1e52198; T-B10-10).
         assert_eq!(duc0(&DucInputs { rate_ok: false, ..ok }), 3);

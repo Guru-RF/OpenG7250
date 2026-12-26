@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
+//! B10.5's keyed timeout under a full DUC stream, as spec f4b990b6 reads it (T-A3-81 (a)): the
+//! last acted High Priority packet arrives at a random point of the keyed loop's pass; RF off
+//! (the unkey, `TX_STATE` bit 0 clear) comes between `KEYED_TIMEOUT` and `KEYED_TIMEOUT` + 10 ms
+//! after its arrival, never before; SEND is released after RF gone: in guard mode between
+//! `t_rf_off` and `t_rf_off` + 10 ms after RF off, in threshold mode within 10 ms of the first
+//! reading below `P_rf_off`.
+//!
+//! The firmware under test is the real one: `KeyPath` (the High Priority stamp, the keyed timeout
+//! in `tick`, the unkey), `keyseq::UnkeyRun` (RF off at once, RF gone judged at each tick, then
+//! SendReleased) and the relays from tb's simulated set with the emulator keying build's P-RF-3
+//! (guard, 30 ms), or a threshold P-RF-3 through `calset::relays_with`. The board is
+//! tests/emu_keys_ptt.rs's, which does what main.rs's `BoardRf` does with those parts.
+//!
+//! The time is a model of the keyed net loop at 192 kS/s, in µs, from tests/read_bounds.rs's
+//! `Keyed` rig: the pass's parts (tick 15 us, its sends 290 us, tick_key 15 us, tick_limits 470
+//! us, twice; the untimed rest in 200 us pieces; then six 1027 entries and two 1029 entries),
+//! a check (1027 emptied, two datagrams at most, then 1029 one datagram each) after every part,
+//! the keyed status packet every ms, a DUC I&Q datagram every 1.25 ms (read 890 us, handling
+//! 110 us, status 50 us: the targets that keep it without a drop), and the safety tick (`tick`)
+//! from any check once `SAFETY_TICK_DUE_US` old and at the pass's two tick_limits. The key path
+//! sees the clock in whole ms, as `crate::now_ms()` gives it. 1027 holds two datagrams; a third is
+//! dropped, and the bound then counts from the last packet the key path acted on.
+#![cfg(feature = "emu-keys")]
+
+use g7250_radio::calset;
+use g7250_radio::ddc::{CHECK_US, HP_READ_US};
+use g7250_radio::session::SAFETY_TICK_DUE_US;
+use g7250_safety::keypath::{KeyPath, Keyer, Requests, DSP_CLOCK_HZ};
+use g7250_safety::keyseq::{self, ChainALatch, DriveWriter, KeyProgress, KeyRun, KeyStep, SeqActuator, UnkeyRun, UnkeyStep, IN_FORCE};
+use g7250_safety::relays::{PathState, Timing};
+use g7250_safety::tx::{self, ArmContext, ArmOutcome, KeyContext, KeyPermit, RfActuator, Source, TxCore, MEASURED};
+
+fn chain_a_bits() -> [Option<u8>; g7250_radio::record::TX_BANDS.len()] {
+    let mut b = [None; g7250_radio::record::TX_BANDS.len()];
+    for (i, x) in b.iter_mut().enumerate() {
+        *x = Some(if i < 6 { i as u8 } else { 6 });
+    }
+    b
+}
+
+/// The board's unkey steps with the board's clock at each, µs.
+#[derive(Default)]
+struct Seq {
+    now_us: u64,
+    rf_off_us: Option<u64>,
+    send_us: Option<u64>,
+}
+
+impl SeqActuator for Seq {
+    fn pins_out(&mut self) {}
+    fn pins_back(&mut self) {}
+    fn key_step(&mut self, _s: KeyStep) -> bool {
+        true
+    }
+    fn unkey_step(&mut self, s: UnkeyStep) {
+        match s {
+            UnkeyStep::RfOff => self.rf_off_us = Some(self.now_us),
+            UnkeyStep::SendReleased => self.send_us = Some(self.now_us),
+            _ => {}
+        }
+    }
+    fn bias_safe(&mut self) {}
+}
+
+/// main.rs's `BoardRf` (as tests/emu_keys_ptt.rs), with the forward-power reading the model
+/// gives at each tick in threshold mode.
+#[derive(Default)]
+struct Board {
+    seq: Seq,
+    now_us: u64,
+    key_run: KeyRun,
+    unkey: UnkeyRun,
+    chain_a: ChainALatch,
+    drive: DriveWriter,
+    timing: Option<Timing>,
+    /// The reading falls below `P_rf_off` this long after RF off (threshold mode); `None`: no
+    /// reading given (guard mode).
+    decay_us: Option<u64>,
+    /// When the first reading below `P_rf_off` was given.
+    below_us: Option<u64>,
+}
+
+impl RfActuator for Board {
+    fn unkey(&mut self) {
+        self.key_run = KeyRun::new();
+        let rf_was_on = self.drive.rf_reached();
+        self.drive.at_unkey();
+        let t = self.timing;
+        self.seq.now_us = self.now_us;
+        assert!(self.unkey.start(&mut self.seq, self.now_us, t.as_ref(), rf_was_on), "RF off took");
+    }
+}
+
+impl Keyer for Board {
+    fn key(&mut self, _permit: &KeyPermit<'_>) -> bool {
+        if self.unkey.pending() || self.unkey.rf_off_owed() {
+            return false;
+        }
+        let out = if self.chain_a.may_key() {
+            let t = self.timing;
+            self.seq.now_us = self.now_us;
+            self.key_run.start(&IN_FORCE, t.as_ref(), &mut self.seq, self.now_us)
+        } else {
+            self.key_run.abandon();
+            Err(keyseq::KeyStop::FactsPending)
+        };
+        if out == Ok(KeyProgress::Keyed) {
+            let _ = self.drive.before_rf();
+        }
+        out == Ok(KeyProgress::Keyed)
+    }
+    fn key_pending(&self) -> bool {
+        self.key_run.pending()
+    }
+    fn cw_element(&mut self, _on: bool) {}
+    fn atu_step(&mut self, _now_ms: u64) -> Option<bool> {
+        Some(false)
+    }
+    fn relay_state(&mut self, state: PathState) {
+        if self.chain_a.on_state(state, &chain_a_bits()).is_some() {
+            self.chain_a.latched(true);
+        }
+    }
+    fn unkey_poll(&mut self, now_ms: u64, fwd_mw: Option<u32>) {
+        // Threshold mode: the reading of this tick, above P_rf_off until the decay after RF off.
+        let fwd = match (self.decay_us, self.seq.rf_off_us) {
+            (Some(d), Some(off)) if self.now_us >= off + d => {
+                self.below_us.get_or_insert(self.now_us);
+                Some(0)
+            }
+            (Some(_), _) => Some(P_RF_OFF_MW * 2),
+            (None, _) => fwd_mw,
+        };
+        self.seq.now_us = self.now_us;
+        let _ = self.unkey.poll(&mut self.seq, now_ms * 1000, fwd);
+    }
+    fn key_timing(&mut self, timing: Option<Timing>) {
+        self.timing = timing;
+    }
+    fn drive_level(&mut self, level: u8) {
+        let _ = self.drive.set(level);
+    }
+}
+
+fn set(entries: &[(&str, std::vec::Vec<u8>)]) -> std::vec::Vec<u8> {
+    let mut s = std::vec![0, 0, 0, 1, 3, b'e', b'm', b'u'];
+    for (id, v) in entries {
+        s.push(id.len() as u8);
+        s.extend_from_slice(id.as_bytes());
+        s.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        s.extend_from_slice(v);
+    }
+    s
+}
+
+/// tb's simulated set (tests/emu_keys_ptt.rs `tb_set`).
+fn tb_set() -> std::vec::Vec<u8> {
+    let mut sen1 = std::vec![1u8, 1, 0b1011];
+    sen1.extend_from_slice(&4095u16.to_be_bytes());
+    sen1.extend_from_slice(&20_000_000u32.to_be_bytes());
+    sen1.push(1);
+    for c in [10_000_000u32, 1_000_000, 10_000_000, 1_000_000, 0, 0] {
+        sen1.extend_from_slice(&c.to_be_bytes());
+    }
+    let mut rx2 = std::vec![0u8, 5, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
+    rx2.extend_from_slice(&[0; 10]);
+    let mut sen6 = std::vec![1u8, 5, 0, 0];
+    sen6.extend_from_slice(&(-100i32).to_be_bytes());
+    sen6.extend_from_slice(&7_326_008i32.to_be_bytes());
+    set(&[
+        ("P-RF-2", std::vec![0, 0, 0x4E, 0x20, 1]),
+        ("P-PWR-1", std::vec![1, 2, 0, 0, 0, 0, 0, 255, 0, 2, 0x49, 0xF0]),
+        ("P-PWR-5", std::vec![0, 1, 0, 2, 0, 3]),
+        ("P-SEN-1", sen1),
+        ("P-SEN-3", std::vec![0, 0, 0, 100, 0, 0, 0, 10, 0, 0, 0, 10]),
+        ("P-SEN-6", sen6),
+        ("P-RX-2", rx2),
+    ])
+}
+
+const HZ: u64 = 14_200_000;
+/// The threshold mode's P_rf_off, mW, and its t_rf_off (used only without a reading), µs.
+const P_RF_OFF_MW: u32 = 500;
+const T_RF_OFF_US: u32 = 30_000;
+/// The emulator keying build's guard time (calset values::simulated::P_RF_3).
+const GUARD_US: u64 = 30_000;
+
+fn phase(hz: u64) -> u32 {
+    (hz << 32).div_ceil(DSP_CLOCK_HZ) as u32
+}
+
+/// PTT held, DUC0 at 14.2 MHz, drive 255; sequence number 0 as tb's bench sends (unnumbered).
+fn hp() -> Requests {
+    Requests { ptt: true, duc0: Some(phase(HZ)), seq: 0, drive: Some(255), ..Default::default() }
+}
+
+/// RF gone by threshold (P-RF-3 mode 0) or the build's guard (mode 1, 30 ms).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Guard,
+    Threshold { decay_us: u64 },
+}
+
+/// Keyed with tb's set and the arm, as the emu-keys image after SET_CALIBRATION, the arm and a
+/// PTT edge: a pass every ms until keyed. Returns the key path, the TX core, the context, the
+/// board and the ms keyed.
+fn keyed(mode: Mode) -> (KeyPath, TxCore, KeyContext, Board) {
+    let stored = tb_set();
+    let mut b = Board::default();
+    let mut tx = TxCore::new(1, &MEASURED);
+    assert!(tx.set_measured(&calset::measured_of_set(&stored)));
+    let relays = match mode {
+        Mode::Guard => calset::relays_of_set(&stored),
+        Mode::Threshold { decay_us } => {
+            b.decay_us = Some(decay_us);
+            let mut p3 = std::vec![0u8];
+            p3.extend_from_slice(&P_RF_OFF_MW.to_be_bytes());
+            p3.extend_from_slice(&T_RF_OFF_US.to_be_bytes());
+            calset::relays_with(&stored, Some(&p3))
+        }
+    }
+    .expect("relays from the set's P-RF-2 and P-RF-3");
+    let mut key = KeyPath::new();
+    key.set_closed_bands(0);
+    key.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+    key.set_relays(Some(relays));
+    key.set_drive_maps(calset::drive_maps_of_set(&stored));
+    key.limits.set_fwd(calset::fwd_limits_of_set(&stored));
+    key.pa_enable(true, &mut tx, &mut b);
+    let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+    let v = tx.token() ^ tx::ARM_MAGIC;
+    assert_eq!(tx.write_tx_arm(v, &arm, &mut b), ArmOutcome::Armed);
+    let ctx = KeyContext { freq_in_range: key.state_of(HZ).is_some(), pa_enabled: true, mode_class_declared: true, limit_mw: 100_000, class: Some(g7250_safety::limits::ModeClass::Ssb), ..Default::default() };
+    let t0 = 1000;
+    b.now_us = t0 * 1000;
+    key.on_high_priority(hp(), t0, &mut tx, &ctx, &mut b);
+    for ms in t0 + 1..t0 + 200 {
+        b.now_us = ms * 1000;
+        if ms % 10 == 0 {
+            key.on_high_priority(hp(), ms, &mut tx, &ctx, &mut b);
+        }
+        key.tick(ms, 500, 60_000, &mut tx, &mut b);
+        key.poll_relays(ms, &mut tx, &ctx, &mut b);
+    }
+    assert_eq!(key.keyed(), Some(Source::Ptt), "keyed after t_settle");
+    (key, tx, ctx, b)
+}
+
+/// The keyed loop's time (read_bounds.rs `Keyed`), driving the key path.
+struct Loop {
+    key: KeyPath,
+    tx: TxCore,
+    ctx: KeyContext,
+    b: Board,
+    timeout_ms: u32,
+    t: u64,
+    /// 1027: arrivals not yet in the socket, the socket (two places), the last acted packet's
+    /// arrival, the drops.
+    hp: std::collections::VecDeque<u64>,
+    held: std::collections::VecDeque<u64>,
+    last_acted: Option<u64>,
+    hp_dropped: u32,
+    /// 1029: the next arrival (every 1250 us) and the datagrams held.
+    duc_next: u64,
+    duc_held: u32,
+    status_at: u64,
+    safety_at: u64,
+}
+
+impl Loop {
+    fn work(&mut self, us: u64) {
+        self.t += us;
+        while self.hp.front().is_some_and(|&a| a <= self.t) {
+            let a = self.hp.pop_front().unwrap();
+            if self.held.len() >= 2 {
+                self.hp_dropped += 1;
+            } else {
+                self.held.push_back(a);
+            }
+        }
+        while self.duc_next <= self.t {
+            self.duc_held = (self.duc_held + 1).min(2);
+            self.duc_next += 1250;
+        }
+    }
+    /// The safety tick (P2::tick_key, the key path's tick at this ms; then tick_limits).
+    fn safety(&mut self) {
+        let elapsed = self.t - self.safety_at;
+        self.work(15);
+        self.b.now_us = self.t;
+        let ms = self.t / 1000;
+        self.key.tick(ms, self.timeout_ms, 60_000, &mut self.tx, &mut self.b);
+        self.key.poll_relays(ms, &mut self.tx, &self.ctx, &mut self.b);
+        self.work(CHECK_US);
+        self.work(100 + 40 * elapsed / 1000);
+        self.work(CHECK_US);
+        self.safety_at = self.t;
+    }
+    fn status(&mut self) {
+        if self.t >= self.status_at {
+            self.work(50);
+            self.status_at += 1000;
+        }
+    }
+    /// 1027 emptied (two datagrams at most), each acted on at the read's ms.
+    fn read_1027(&mut self) {
+        self.work(CHECK_US);
+        let mut n = 0;
+        while n < 2 {
+            let Some(a) = self.held.pop_front() else { break };
+            self.work(HP_READ_US);
+            self.b.now_us = self.t;
+            self.key.on_high_priority(hp(), self.t / 1000, &mut self.tx, &self.ctx, &mut self.b);
+            self.last_acted = Some(a);
+            n += 1;
+        }
+    }
+    /// A check: the safety tick when due, 1027, then 1029 up to `max` datagrams with 1027 after each.
+    fn check(&mut self, max: u32) {
+        if self.t - self.safety_at >= SAFETY_TICK_DUE_US {
+            self.safety();
+        }
+        self.read_1027();
+        let mut n = 0;
+        while self.duc_held > 0 && n < max {
+            self.status();
+            self.duc_held -= 1;
+            self.work(890 + 110);
+            self.read_1027();
+            n += 1;
+        }
+    }
+    fn pass(&mut self) {
+        let parts = [15, 290, 15, 470, 15, 290, 15, 470, 200, 200, 200, 200, 200, 200, 200, 200];
+        for (i, p) in parts.into_iter().enumerate() {
+            self.status();
+            if i == 3 || i == 7 {
+                self.safety();
+            } else {
+                self.work(p);
+            }
+            self.check(2);
+        }
+        for _ in 0..6 {
+            self.status();
+            self.check(2);
+            self.work(50);
+        }
+        for _ in 0..2 {
+            self.status();
+            self.check(1);
+        }
+    }
+}
+
+/// One trial: keyed, High Priority packets every `period_us` from `start_us` after the key to the
+/// last one at `start_us + 300 ms` (the stop), then nothing on 1027. Returns (the last acted
+/// packet's arrival, RF off, SEND released, the first reading below P_rf_off, 1027 drops), µs.
+fn trial(mode: Mode, timeout_ms: u32, period_us: u64, start_us: u64) -> (u64, u64, u64, Option<u64>, u32) {
+    let (key, tx, ctx, b) = keyed(mode);
+    let t0 = b.now_us + 1000;
+    let stop = t0 + start_us + 300_000;
+    let hp: std::collections::VecDeque<u64> = (0..).map(|k| t0 + start_us + k * period_us).take_while(|&a| a <= stop).collect();
+    let mut l = Loop { key, tx, ctx, b, timeout_ms, t: t0, hp, held: Default::default(), last_acted: None, hp_dropped: 0, duc_next: t0, duc_held: 0, status_at: t0, safety_at: t0 };
+    let end = stop + timeout_ms as u64 * 1000 + 200_000;
+    while l.t < end && l.b.seq.send_us.is_none() {
+        l.pass();
+    }
+    let last = l.last_acted.expect("a packet acted on");
+    let rf_off = l.b.seq.rf_off_us.expect("RF off");
+    let send = l.b.seq.send_us.expect("SEND released");
+    assert_eq!(l.key.keyed(), None);
+    (last, rf_off, send, l.b.below_us, l.hp_dropped)
+}
+
+/// The High Priority periods: tb's median and longest spacing in emu's T-A3-81 (a) split
+/// (4.61 ms, 24.87 ms), and 10 ms between.
+const PERIODS_US: [u64; 3] = [4_610, 10_000, 24_870];
+
+fn starts(period_us: u64) -> impl Iterator<Item = u64> {
+    // The last packet's arrival at points spread over a pass and a period.
+    (0..period_us.max(6_000)).step_by(173)
+}
+
+#[test]
+fn rf_off_between_keyed_timeout_and_10_ms_after_the_last_acted_packet_never_before_send_after_the_guard_b10_5_f4b990b6() {
+    let mut worst = (u64::MAX, 0u64, u64::MAX, 0u64);
+    let mut n = 0;
+    for timeout_ms in [100u32, 500] {
+        let t = timeout_ms as u64 * 1000;
+        for period in PERIODS_US {
+            for start in starts(period).step_by(3) {
+                let (last, rf_off, send, _, _) = trial(Mode::Guard, timeout_ms, period, start);
+                let after = rf_off - last;
+                assert!(after >= t, "{timeout_ms} ms, period {period}, start {start}: RF off {after} us after the last acted packet, not before KEYED_TIMEOUT");
+                assert!(after <= t + 10_000, "{timeout_ms} ms, period {period}, start {start}: RF off {after} us after the last acted packet, within KEYED_TIMEOUT + 10 ms");
+                let send_after = send - rf_off;
+                assert!((GUARD_US..=GUARD_US + 10_000).contains(&send_after), "{timeout_ms} ms, period {period}, start {start}: SEND {send_after} us after RF off, between t_rf_off and t_rf_off + 10 ms");
+                worst = (worst.0.min(after - t), worst.1.max(after - t), worst.2.min(send_after), worst.3.max(send_after));
+                n += 1;
+            }
+        }
+    }
+    assert!(n > 100, "{n} trials");
+    std::println!("{n} trials: RF off KEYED_TIMEOUT + {} to + {} us after the last acted packet; SEND {} to {} us after RF off", worst.0, worst.1, worst.2, worst.3);
+}
+
+#[test]
+fn in_threshold_mode_send_follows_the_first_reading_below_p_rf_off_within_10_ms_b10_5_f4b990b6() {
+    let mut worst = 0u64;
+    let mut n = 0;
+    for timeout_ms in [100u32, 500] {
+        let t = timeout_ms as u64 * 1000;
+        for period in PERIODS_US {
+            for start in starts(period).step_by(7) {
+                for decay_us in [0u64, 3_000, 17_000, 29_000] {
+                    let (last, rf_off, send, below, _) = trial(Mode::Threshold { decay_us }, timeout_ms, period, start);
+                    let after = rf_off - last;
+                    assert!(after >= t && after <= t + 10_000, "{timeout_ms} ms, period {period}, start {start}: RF off {after} us after the last acted packet");
+                    let below = below.expect("a reading below P_rf_off");
+                    assert!(below >= rf_off + decay_us, "the model's reading");
+                    assert!(send >= below && send - below <= 10_000, "{timeout_ms} ms, period {period}, start {start}, decay {decay_us}: SEND {} us after the first reading below P_rf_off", send as i64 - below as i64);
+                    worst = worst.max(send - below);
+                    n += 1;
+                }
+            }
+        }
+    }
+    assert!(n > 100, "{n} trials");
+    std::println!("{n} trials: SEND at most {worst} us after the first reading below P_rf_off");
+}

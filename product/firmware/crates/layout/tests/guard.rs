@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The hard guard: nothing ever writes or erases 0x08000000-0x0801FFFF ([HIS] HIS 15 rule 1).
 use g7250_layout::*;
 

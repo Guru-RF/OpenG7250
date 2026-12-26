@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! DHCP client state (spec A1.11, A1.11a; RFC 2131): power-on exchange, keep trying while on a
 //! link-local address, renewal at T1 (unicast to the server), rebinding at T2 (broadcast), end
 //! of lease, DHCPNAK. The board executes the [`Action`]s; it borrows the management socket for
@@ -52,6 +52,107 @@ pub enum State {
     Renewing { until_ms: u64 },
     /// REQUEST broadcast, waiting until `until_ms`.
     Rebinding { until_ms: u64 },
+}
+
+/// The firmware's bound for a SEND to end (SEND_OK or TIMEOUT): past it the chip is taken as
+/// not responding. [HIS] HIS 40 (his/next `8de5214c`): an unanswered ARP holds a SEND about 1.8
+/// to 2.0 s, from RTIME's default of 200 ms and RCN's default of 8 repeats (that RCN counts ARP
+/// repeats is HIGH; whether 8 or 9 is open), so 2.5 s leaves margin over it.
+///
+/// The bound holds only with RTIME (0x0019) and RCN (0x001B) at their reset values: the
+/// firmware writes neither, and `crates/layout/tests/forbidden.rs`
+/// (`ch394_retry_time_and_count_stay_at_their_defaults`) fails if code does. A change there
+/// needs this bound changed with it.
+///
+/// Before a borrow the wait happens with port 7251 still open. At the give-back it holds 7251
+/// closed: a DHCP send still under way then (a renewal's ARP to the server) can bring the borrow
+/// past [`BORROW_MS`] (HIS 40's MUST comes first; a spec point for A1.11).
+pub const SEND_END_MS: u64 = 2_500;
+
+/// What the board does with socket 7 this pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// No SEND under way: the socket may be closed and taken now.
+    Now,
+    /// A SEND under way: no CLOSE yet, the client is not polled; again next pass.
+    Wait,
+    /// A SEND under way for [`SEND_END_MS`]: the chip is not responding. No CLOSE: the board
+    /// resets the chip by its software reset and counts the datagram as lost.
+    ChipStuck,
+}
+
+/// The CH394 rule for socket 7 before a DHCP borrow and its give-back ([HIS] HIS 40, his/next
+/// `8de5214c`, F2-Q6): never
+/// CLOSE or reopen a socket after a SEND until it has ended (SEND_OK or TIMEOUT; TIMEOUT is a
+/// lost datagram), and with neither within the firmware's bound, a software reset of the chip
+/// instead of a CLOSE, the datagram counted as lost. `udp_send` returns before the datagram
+/// leaves, so a management reply may still be under way when DHCP falls due.
+///
+/// The bound counts per SEND, from the SEND itself (fw-m2's B1 and B2 on fb569f9d): the board
+/// notes each SEND it makes on socket 7 ([`Self::note_send`], with `Ch394::sends`), and a SEND
+/// it did not note counts from the first pass that finds it under way. A new SEND (another
+/// count) starts the bound again, so a chain of short SENDs, each ending, is never taken for one
+/// that does not end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TakeGate {
+    /// The SEND watched (its `Ch394::sends` count) and when it was made, or first found.
+    since: Option<(u32, u64)>,
+}
+
+impl TakeGate {
+    /// SEND number `seq` (`Ch394::sends` after it) was made on socket 7 at `now`.
+    pub fn note_send(&mut self, seq: u32, now: u64) {
+        self.since = Some((seq, now));
+    }
+
+    /// `send_under_way`: the last SEND on socket 7 has not ended (`Ch394::send_done` false);
+    /// `seq`: `Ch394::sends` for socket 7 now.
+    pub fn may_take(&mut self, send_under_way: bool, seq: u32, now: u64) -> Take {
+        if !send_under_way {
+            self.since = None;
+            return Take::Now;
+        }
+        let at = match self.since {
+            Some((s, at)) if s == seq => at,
+            _ => {
+                self.since = Some((seq, now));
+                now
+            }
+        };
+        if now.saturating_sub(at) >= SEND_END_MS {
+            self.since = None;
+            return Take::ChipStuck;
+        }
+        Take::Wait
+    }
+}
+
+/// The bound of [`SEND_END_MS`] on every socket's SEND, not only socket 7's ([HIS] HIS 40,
+/// his/next `8de5214c`, F2-Q6: a SEND that ends neither by SEND_OK nor by TIMEOUT within the
+/// firmware's bound means a software reset of the chip; the MUST is per SEND). Without it a SEND
+/// on socket 5 that never ends left every later DDC0 packet dropped as Busy for the rest of the
+/// session (fw-m2's B1 on f56be006). One [`TakeGate`] a socket, fed once per net-loop pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SendWatch {
+    gates: [TakeGate; 8],
+}
+
+impl SendWatch {
+    /// One pass. `under_way[n]`: socket `n`'s last SEND has not ended (`Ch394::send_done` false);
+    /// `seqs`: `Ch394::sends`. Returns the lowest socket whose SEND has been under way for
+    /// [`SEND_END_MS`]: the board resets the chip, and every socket's watch starts again.
+    pub fn pass(&mut self, under_way: [bool; 8], seqs: [u32; 8], now: u64) -> Option<u8> {
+        let mut stuck = None;
+        for (n, g) in self.gates.iter_mut().enumerate() {
+            if g.may_take(under_way[n], seqs[n], now) == Take::ChipStuck && stuck.is_none() {
+                stuck = Some(n as u8);
+            }
+        }
+        if stuck.is_some() {
+            *self = Self::default();
+        }
+        stuck
+    }
 }
 
 /// What the board must do.
@@ -206,13 +307,12 @@ impl Client {
         // A static address kept for a change into DHCP mode, with no lease in time: the
         // link-local address, an address change with the probe; an exchange still running is
         // abandoned, and DHCP goes on trying (0082).
-        if let Some(t) = self.keep_until {
-            if self.lease.is_none() && now >= t {
+        if let Some(t) = self.keep_until
+            && self.lease.is_none() && now >= t {
                 self.keep_until = None;
                 self.state = State::Init { attempt: 1, next_ms: now + BACKOFF_MS[0] };
                 return Action::Use(self.link_local);
             }
-        }
         match self.state {
             State::Init { attempt, next_ms } if now >= next_ms => {
                 self.xid = self.xid.wrapping_add(1);

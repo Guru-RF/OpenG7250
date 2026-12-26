@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Raw flash driver for the Main's single bank (RM0468, FLASH bank 1 registers), shared by the
 //! boot stage and the application, without the HAL.
 //!
@@ -10,8 +10,10 @@
 //!
 //! Erase and program run from RAM with interrupts masked: the CPU cannot fetch from the bank
 //! while it is erased or programmed (vector table and handlers are in it), and a sector erase can
-//! outlast the 2 s IWDG, so the routines refresh it on every poll. `board/check-ramfunc.sh` checks
-//! that they are in RAM and never branch to flash.
+//! outlast the 2 s IWDG, so the routines refresh it on every poll, up to the limit (`LIMIT_MS`).
+//! Past it the operation has failed, and the routine waits on for its end without refreshing:
+//! a late end is answered 55 at once, an end that never comes is the watchdog reset (0081).
+//! `board/check-ramfunc.sh` checks that they are in RAM and never branch to flash.
 //!
 //! Reads are fault-tolerant (R0): a flash word left half-programmed or half-erased by a power
 //! loss can carry an invalid ECC, and a CPU read of it returns a bus error (RM0468, flash ECC:
@@ -99,16 +101,19 @@ struct RamPins {
     base: [u32; 6],
     pin: [u32; 6],
     high: [bool; 6],
+    /// The pins judged now (all, but PB14 alone during an RF_PATH_TEST test state; 0125 (a)).
+    judged: [bool; 6],
     /// No samples while TX is armed or keyed (the path is meant to be open).
     on: bool,
 }
 
 fn ram_pins() -> RamPins {
-    let mut p = RamPins { base: [0; 6], pin: [0; 6], high: [false; 6], on: !crate::safe::tx_check_paused() };
+    let mut p = RamPins { base: [0; 6], pin: [0; 6], high: [false; 6], judged: [true; 6], on: !crate::safe::tx_check_paused() };
     for (k, (port, pin, high)) in g7250_safety::txpath::PINS.iter().enumerate() {
         p.base[k] = crate::safe::gpio_base(*port);
         p.pin[k] = *pin as u32;
         p.high[k] = *high;
+        p.judged[k] = crate::safe::tx_path_judged(*port, *pin);
     }
     p
 }
@@ -116,7 +121,10 @@ fn ram_pins() -> RamPins {
 /// The samples of the last flash operation, for the TX path check (taken by
 /// [`take_samples`]): a mismatch held for 10 ms (pin index, bit 7 = the configuration, else the
 /// pin level), and a run still open at the end (cycles before the end, index).
-static SAMPLES: cortex_m::interrupt::Mutex<core::cell::Cell<Option<(Option<u8>, Option<(u32, u8)>)>>> = cortex_m::interrupt::Mutex::new(core::cell::Cell::new(None));
+static SAMPLES: cortex_m::interrupt::Mutex<core::cell::Cell<Option<Samples>>> = cortex_m::interrupt::Mutex::new(core::cell::Cell::new(None));
+/// The wait-loop samples of a flash operation: the mismatch held for 10 ms (pin index, bit 7 =
+/// the configuration), and the run still open at the end (cycles before the end, index).
+pub type Samples = (Option<u8>, Option<(u32, u8)>);
 /// Called when a flash operation ends (the application wakes its TX path check); 0 = none.
 static ON_END: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -153,7 +161,7 @@ pub fn on_operation_end(f: fn()) {
 }
 
 /// The wait-loop samples of the flash operations since the last call, if any.
-pub fn take_samples() -> Option<(Option<u8>, Option<(u32, u8)>)> {
+pub fn take_samples() -> Option<Samples> {
     cortex_m::interrupt::free(|cs| SAMPLES.borrow(cs).take())
 }
 
@@ -177,6 +185,33 @@ fn operation_ended(s: &g7250_safety::txpath::Sampler) {
     }
 }
 
+/// Every refresh of the IWDG, for `wdg_gap_max_ms` (g7250_safety::wdg_gap): the flash wait
+/// loop's (`wait_and_lock`) and the watchdog task's ([`iwdg_refreshed_now`]). In RAM (.bss), so
+/// the RAM routines reach it with the bank busy. Written only with interrupts masked: in
+/// `wait_and_lock` (masked, from RAM) and in [`iwdg_refreshed_now`] (a critical section).
+static mut WDG_GAP: g7250_safety::wdg_gap::WdgGap = g7250_safety::wdg_gap::WdgGap::new();
+
+/// The IWDG was just refreshed at cycle `now`. Inline: the RAM routines call it.
+#[inline(always)]
+unsafe fn iwdg_refreshed(now: u32) {
+    // SAFETY: interrupts are masked at every caller, and nothing else touches WDG_GAP.
+    unsafe { (*core::ptr::addr_of_mut!(WDG_GAP)).refreshed(now) }
+}
+
+/// The application refreshed the IWDG (right after each `IndependentWatchdog::pet`).
+pub fn iwdg_refreshed_now() {
+    // SAFETY: masked, so no flash routine and no interrupt runs between the read and the stores.
+    cortex_m::interrupt::free(|_| unsafe { iwdg_refreshed(cycles_now()) });
+}
+
+/// The longest time between two refreshes of the IWDG so far, ms (`wdg_gap_max_ms`), counting
+/// from the first refresh after start.
+pub fn wdg_gap_max_ms() -> u32 {
+    // SAFETY: masked, as above; a copy of the tracker.
+    let g = cortex_m::interrupt::free(|_| unsafe { *core::ptr::addr_of!(WDG_GAP) });
+    g.max_ms(crate::console::CORE_HZ)
+}
+
 /// The DWT cycle counter (running from the first flash operation on, [`cycle_counter_on`]).
 pub fn cycles_now() -> u32 {
     // SAFETY: a read of DWT CYCCNT.
@@ -191,6 +226,10 @@ unsafe fn sample_pins(p: &RamPins) -> Option<u8> {
     use core::ptr::read_volatile as rd;
     let mut k = 0;
     while k < 6 {
+        if !p.judged[k] {
+            k += 1;
+            continue;
+        }
         let b = p.base[k];
         let n = p.pin[k];
         // SAFETY: GPIO registers of the ports of Table A3-6 (clocked since the safe state).
@@ -207,8 +246,9 @@ unsafe fn sample_pins(p: &RamPins) -> Option<u8> {
     None
 }
 
-/// Start the DWT cycle counter (idempotent).
-fn cycle_counter_on() {
+/// Start the DWT cycle counter (idempotent). The flash operations start it, and main at start
+/// (the load line's EXTI15_10 time, wakes.rs).
+pub fn cycle_counter_on() {
     use core::ptr::{read_volatile as rd, write_volatile as wr};
     // SAFETY: core debug registers, always present on the Cortex-M7; only the counter is enabled.
     unsafe {
@@ -235,6 +275,7 @@ pub enum FlashError {
 /// One instance (never inlined): `board/check-faultmask.py` checks that nothing between `cpsid f`
 /// and `cpsie f` calls or branches out of it.
 #[inline(never)]
+#[allow(clippy::result_unit_err)] // the error says only "not valid"; check-faultmask.py pins the body
 pub fn read_tolerant(addr: u32, buf: &mut [u8]) -> Result<(), ()> {
     use core::ptr::{read_volatile as rd, write_volatile as wr};
     // SAFETY: on-chip flash, always mapped; the SCB and FLASH registers are the core's and the
@@ -300,19 +341,31 @@ unsafe fn wait_and_lock(clear_bits: u32, pins: &RamPins, s: &mut g7250_safety::t
     unsafe {
         let mut sr = rd(FLASH_SR1 as *const u32);
         let t0 = rd(DWT_CYCCNT as *const u32);
+        let mut gave_up = false;
         while sr & SR_BUSY != 0 {
-            wr(IWDG1_KR as *mut u32, 0xAAAA);
-            // A3.6b during flash work (0066 addendum (a)): a sample where the IWDG is fed.
+            // Past the limit the operation has failed (0065 point 2), but it is still running: the
+            // wait goes on here, in RAM and masked, without feeding the IWDG (fw-m2's F-T1). An
+            // operation that ends late is answered 55 right after its end (0081 point 1); one that
+            // never ends is the stall path of B2.3, the watchdog reset (0081 point 2). Nothing
+            // is fetched from flash and no next operation starts while it is busy: what the
+            // hardware's stall on a flash fetch gave implicitly, now explicit.
+            if !gave_up {
+                wr(IWDG1_KR as *mut u32, 0xAAAA);
+                iwdg_refreshed(rd(DWT_CYCCNT as *const u32));
+                gave_up = rd(DWT_CYCCNT as *const u32).wrapping_sub(t0) > LIMIT_CYCLES;
+            }
+            // A3.6b during flash work (0066 addendum (a)): a sample at every poll, also after the
+            // give-up, up to the operation's end or the watchdog (fw-m2's N2 on 7ceae91b).
             if pins.on {
                 s.sample(rd(DWT_CYCCNT as *const u32), sample_pins(pins), HOLD_CYCLES);
             }
-            if rd(DWT_CYCCNT as *const u32).wrapping_sub(t0) > LIMIT_CYCLES {
-                sr = TIMEOUT;
-                break;
-            }
             sr = rd(FLASH_SR1 as *const u32);
         }
+        if gave_up {
+            sr = TIMEOUT;
+        }
         wr(IWDG1_KR as *mut u32, 0xAAAA);
+        iwdg_refreshed(rd(DWT_CYCCNT as *const u32));
         let cr = rd(FLASH_CR1 as *const u32) & !clear_bits;
         wr(FLASH_CR1 as *mut u32, cr | CR_LOCK);
         wr(FLASH_CCR1 as *mut u32, SR_ERRORS | (1 << 16));
@@ -367,10 +420,11 @@ impl FlashIo for RawFlash {
 
     fn program(&mut self, addr: u32, data: &[u8]) -> Result<(), FlashError> {
         FlashGuard::check(self.writer, Op::Program, addr, data.len() as u32).map_err(|_| FlashError::Guard)?;
-        for (k, chunk) in data.chunks_exact(FLASH_WORD as usize).enumerate() {
+        // Whole flash words only (the guard above checks the length).
+        for (k, chunk) in data.as_chunks::<{ FLASH_WORD as usize }>().0.iter().enumerate() {
             let mut w = [0u32; 8];
-            for (i, b) in chunk.chunks_exact(4).enumerate() {
-                w[i] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            for (i, b) in chunk.as_chunks::<4>().0.iter().enumerate() {
+                w[i] = u32::from_le_bytes(*b);
             }
             let a = addr + k as u32 * FLASH_WORD;
             cycle_counter_on();

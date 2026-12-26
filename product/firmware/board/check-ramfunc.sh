@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 # Check that the flash erase and program routines (board/common/src/flash.rs) run from RAM and
 # never branch to flash while the bank is busy. Usage: check-ramfunc.sh <elf>
 set -eu

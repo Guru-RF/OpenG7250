@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! G7250-P2 session, ownership and watchdog (spec B5; A2.2-A2.4; 0007 sub-decisions 2, 3).
 //!
 //! C&C packets are General (port 1024, byte 4 = 0x00, at least 60 bytes), DDC-specific (1025,
@@ -113,20 +113,18 @@ impl CnC {
     }
 }
 
-/// Bytes of a High Priority packet ([P2], 1444 bytes) that this firmware parses: byte 4 (run,
-/// PTT), 5 (CWX), 329-332 (DUC0 frequency, A3.9), and up to 345 (drive level, B10.8, for the key
-/// sequence); and, once P-RF-4 is set, byte 1443 (the step attenuator, 0101), so the
-/// whole packet. The net loop reads only these over SPI (0054) and zero-fills the rest. The whole
-/// packet costs about 0.55 ms more SPI per packet at 16 MHz: checked against 0054 when P-RF-4
-/// comes; until then byte 1443 has no use and is not read.
-///
-/// TRIPWIRE for P-RF-4 (fw re-review N1): before setting P-RF-4, do not keep this switch to
-/// 1444. Read byte 1443 alone instead, at its offset in the socket's receive buffer (the
-/// datagram's start plus 1443), next to the first 346 bytes, so that a High Priority packet
-/// costs no more SPI time than today (B2.3 "High Priority bursts": 1027 read at least every
-/// 2 ms). The test `byte_1443_is_read_from_the_wire_once_p_rf_4_is_set_0101` then checks that
-/// read.
-pub const HP_BYTES_USED: usize = if crate::frontend::P_RF_4.is_some() { 1444 } else { 346 };
+/// Bytes of a High Priority packet ([P2], 1444 bytes) that this firmware parses from its start:
+/// byte 4 (run, PTT), 5 (CWX), 329-332 (DUC0 frequency, A3.9), and up to 345 (drive level,
+/// B10.8, for the key sequence). Once P-RF-4 is set, byte 1443 (the step attenuator, 0101) is
+/// read alone, at its offset ([`HP_TAIL`]), not the bytes between: a High Priority read then
+/// costs one register access more, not 0.55 ms more (B2.3 "High Priority bursts"; 0054; the
+/// tripwire of fw re-review N1, done for the emulator keying build's simulated P-RF-4). The net
+/// loop zero-fills the rest. The test `byte_1443_is_read_from_the_wire_once_p_rf_4_is_set_0101`
+/// checks that read.
+pub const HP_BYTES_USED: usize = 346;
+/// The one byte of a High Priority packet read past [`HP_BYTES_USED`]: byte 1443 once P-RF-4 is
+/// set (0101), else none.
+pub const HP_TAIL: Option<usize> = if crate::frontend::P_RF_4.is_some() { Some(1443) } else { None };
 /// Bytes of a DDC-specific packet that this firmware parses (7, 18-19, 22; Table B6-2).
 pub const DDC_BYTES_USED: usize = 64;
 
@@ -155,6 +153,20 @@ pub struct General {
     /// A G7250 local port in bytes 5-12, 15-22 or 29-30 that is neither zero nor its default:
     /// not honoured, logged, `LINK_STATUS` bit 17 (B2.3, Table B7-1; 0020 §13).
     pub foreign_port: bool,
+    /// The first of those fields that asks for the management port (A1.3: never given away; the
+    /// conflict is logged): its first General byte.
+    pub mgmt_port_at: Option<u8>,
+}
+
+/// The log line of A1.3's conflict: a General packet asks to move a P2 port (General bytes
+/// `self.0`, `self.0 + 1`) onto the management port; the management socket stays and the port
+/// keeps its default. Within one log entry (72 bytes).
+pub struct PortConflict(pub u8);
+
+impl core::fmt::Display for PortConflict {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "P2 port conflict: bytes {}-{} asked for {} (mgmt port), default kept", self.0, self.0 + 1, g7250_proto::mgmt::PORT)
+    }
 }
 
 /// The G7250 local port fields of the General packet and their defaults (Table B2-1, B7-1).
@@ -178,8 +190,18 @@ impl General {
                 let v = u16::from_be_bytes([p[at], p[at + 1]]);
                 v != 0 && v != def
             }),
+            mgmt_port_at: GENERAL_PORTS.iter().find(|&&(at, _)| u16::from_be_bytes([p[at], p[at + 1]]) == g7250_proto::mgmt::PORT).map(|&(at, _)| at as u8),
         }
     }
+}
+
+/// The frequency encoding of the owner's General packet against discovery byte 21 (B3.8): the
+/// G7250 reports 1 (phase word), so byte 37 bit [3] clear is a mismatch. `Some(true)` when a
+/// mismatch begins, `Some(false)` when a General packet with the matching bit ends it, `None` when
+/// nothing changes; each change is logged once (A1.7; 0022 §73 item 12).
+pub fn encoding_change(was_mismatch: bool, g: &General) -> Option<bool> {
+    let m = !g.phase_word;
+    (m != was_mismatch).then_some(m)
 }
 
 /// The DDC-specific packet fields for DDC0 (Table B6-2).
@@ -224,6 +246,20 @@ pub enum Event {
     /// A run bit on a link below 100 Mbit/s: no session; answer with `LINK_STATUS` and
     /// `STREAM_STATUS` (B5.8).
     Refused { from: Addr },
+}
+
+impl Event {
+    /// B2.7: the session's outgoing counters (1025 status, 1035 DDC0, 7250 to the owner) restart
+    /// at zero at a stop, at a takeover and at a start by a host other than the last owner; a
+    /// start by the same host continues them, and other ends (watchdog, link, address change)
+    /// leave them for the next start to judge. The 7250 counter for non-owners never restarts.
+    pub fn restarts_counters(&self) -> bool {
+        match *self {
+            Event::Ended { reason, .. } => matches!(reason, EndReason::Stop | EndReason::Takeover),
+            Event::Started { same_host, .. } => !same_host,
+            Event::Refused { .. } => false,
+        }
+    }
 }
 
 /// Packets kept in the set-up phase, per source (B5.1a item 1).
@@ -307,6 +343,11 @@ pub enum P2Socket {
 
 /// The receive buffer the net loop reads a datagram into: a whole [P2] datagram.
 pub const RX_BUF: usize = 1444;
+/// Bytes of a DUC I&Q datagram (port 1029) the net loop reads while TX is not armed (B10.7 "DDC0
+/// beside a DUC stream" item 3; 0142): the sequence number alone, for the owner check, the gap
+/// counter (B11.6) and the counts; the samples are discarded. The chip moves past the rest (board
+/// p2.rs duc_header_only, net.rs duc_want).
+pub const DUC_DISCARD_BYTES: usize = 4;
 
 impl P2Socket {
     /// The most bytes one datagram of this socket costs over SPI: what the net loop reads of it.
@@ -325,6 +366,20 @@ impl P2Socket {
 /// 4 KB socket holds (two datagrams, Table B2-2; 0053), so that a burst is read within the time
 /// two packets take to arrive (T-B5-20).
 pub const HP_DUC_PER_PASS: usize = 2;
+
+/// The safety tick (P2::tick_key, then P2::tick_limits: the keyed timeout, the TX time, the hang
+/// delay, the relays, the DUC take and the limits of Table A3-2) runs from any check of 1027 once
+/// its last run is this old, µs, besides the pass's own tick sites, so the keyed timeout (B10.5,
+/// +10 ms) and every reaction of Table A3-2 (10 ms) hold under any load (A3.10; T-A3-81). Emu's
+/// proving rerun on 9e0edb2e: keyed beside a DUC stream at 192 a pass lasted 48 to 62 ms, and the
+/// tick ran once a pass. With a check at most about 2.4 ms after another, the longest gap is about
+/// 5 ms (radio tests/read_bounds.rs Keyed). 2 ms since fw-m4's 1a: the limits take a new reading
+/// at every safety tick (telemetry::fresh), and from a threshold crossing to its action is then one
+/// tick period and the next tick_limits, at most 6990 us with every step at its maximum in emu's
+/// proving job on 3683aa56 (7458 us on 2a89969e; radio tests/stop_bound.rs, refreshed at every rerun
+/// on a new head, gate's O1), with margin under A3.10's 10 ms for the radio,
+/// whose steps are slower than the emulator's (wait states); T-A3-81 on the radio checks it.
+pub const SAFETY_TICK_DUE_US: u64 = 2_000;
 
 /// One pass of the net loop over the P2 sockets, after 1024: (socket, datagrams at most). Port
 /// 1027 is checked before and after every other entry, and every other entry takes one datagram,
@@ -346,31 +401,44 @@ pub const P2_PASS: [(P2Socket, usize); 11] = [
 ];
 
 /// The longest stretch the net loop spends between two checks of port 1027 while a session
-/// runs, in µs (`GET_STATS` `hp_gap_max_us`). B2.3 "High Priority bursts" (0054): with two
+/// runs, in µs, in two maxima by the bound in force when the stretch ends: `max_us` with no DUC
+/// stream (`GET_STATS` `hp_gap_max_us`, 2 ms), `duc_max_us` beside one (`hp_gap_beside_us`,
+/// 10 ms; B2.3 "Beside a DUC stream", 4358a9a0, 0143), so a 4-packet DDC0 slot beside a stream
+/// (allowed) never reads as a breach of the 2 ms bound. B2.3 "High Priority bursts" (0054): with two
 /// datagrams in the socket buffer, port 1027 must be read at least every 2 ms. A sleep that INT#
 /// ends (an arrival on 1027 wakes the loop) and flash work (exempt, B2.3 "Flash work") restart the
 /// reference without counting; every other wait counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GapMeter {
     from_us: Option<u64>,
-    /// The longest stretch seen since the start.
+    /// The longest stretch seen since the start with no DUC stream (the 2 ms bound).
     pub max_us: u64,
+    /// The longest stretch seen since the start that ended beside a DUC stream (the 10 ms bound).
+    pub duc_max_us: u64,
 }
 
 impl GapMeter {
     pub const fn new() -> Self {
-        GapMeter { from_us: None, max_us: 0 }
+        GapMeter { from_us: None, max_us: 0, duc_max_us: 0 }
     }
 
     /// A check of port 1027 at `now_us` (whether or not a datagram was waiting). `session`: a
     /// session runs; without one nothing is measured.
     pub fn check(&mut self, now_us: u64, session: bool) {
+        self.check_beside(now_us, session, false);
+    }
+
+    /// [`GapMeter::check`], with `beside`: a DUC stream runs at this check (P2::duc_stream_running,
+    /// 0143), so the stretch that ends here counts in `duc_max_us`, else in `max_us`.
+    pub fn check_beside(&mut self, now_us: u64, session: bool, beside: bool) {
         if !session {
             self.from_us = None;
             return;
         }
         if let Some(f) = self.from_us {
-            self.max_us = self.max_us.max(now_us - f);
+            let gap = now_us.saturating_sub(f);
+            let m = if beside { &mut self.duc_max_us } else { &mut self.max_us };
+            *m = (*m).max(gap);
         }
         self.from_us = Some(now_us);
     }
@@ -459,13 +527,29 @@ impl Session {
         self.owner.is_some()
     }
 
+    /// `IDENTIFY` tag 14 (A2.5, I-4): the owner's IP address and UDP port, its source address
+    /// (not the register destination), zeros if no session runs.
+    pub fn identify_owner(&self) -> ([u8; 4], u16) {
+        self.owner.unwrap_or(([0; 4], 0))
+    }
+
     /// Discovery byte 4 (B3.4): 0x03 while running and the request is not from the owner.
     pub fn discovery_in_use(&self, from: Addr) -> bool {
         self.owner.is_some_and(|o| o != from)
     }
 
+    /// B3.2-h: a discovery from the owner, its IP address and source port both, drops the arm
+    /// (`REDISCOVERY`); one from the owner's IP on another port does not (T-B3-28). False with no
+    /// session.
+    pub fn rediscovery(&self, from: Addr) -> bool {
+        self.owner == Some(from)
+    }
+
     /// Where register packets for the owner go (B8.1): General bytes 31-32 if non-zero, else
     /// the owner's source port.
+    // Out of line: about twenty callers (the pushes and the register map) each held a copy
+    // (the flash budget).
+    #[inline(never)]
     pub fn register_destination(&self) -> Option<Addr> {
         let o = self.owner?;
         match self.general {
@@ -522,6 +606,14 @@ impl Session {
         if self.discard_short(kind, p) {
             return ev;
         }
+        // B5.8: no session on a link that is down or below 100 Mbit/s. A packet that arrives on
+        // such a link ends the running session first, whoever sent it (not only at the next
+        // tick), and is then handled as with no owner: a run request is refused, a set-up packet
+        // kept; so neither the owner's packets nor a takeover act on a down link (fw-m4 on
+        // 73a5ed6f: the first pass after a CH394 reset read the owner's packet before its tick).
+        if !link_ok {
+            self.end(EndReason::LinkDown, &mut ev);
+        }
         let run = kind == CnC::HighPriority && p[4] & 0x01 != 0;
         match self.owner {
             Some(o) if o == from => {
@@ -577,12 +669,11 @@ impl Session {
         // without (B5.2), unless carried over below.
         let mut ddc = if takeover { self.ddc } else { None };
         self.duc_setup = None;
-        if restart {
-            if let Some((_, g, d)) = self.last_owner {
+        if restart
+            && let Some((_, g, d)) = self.last_owner {
                 general = g.map(|g| General { timer: false, pa_enable: false, ..g });
                 ddc = d;
             }
-        }
         if let Some(k) = kept {
             if let Some(g) = k.general {
                 general = Some(g);
@@ -626,6 +717,16 @@ impl Session {
         }
     }
 
+    /// B5.8: the link is down or below 100 Mbit/s: the running session ends with `LinkDown` now
+    /// (as [`Session::tick`] would). For the caller that acts on a packet before
+    /// [`Session::on_cnc`] (the High Priority order filter), so nothing acts with a session on a
+    /// down link.
+    pub fn end_on_link_down(&mut self) -> Option<Event> {
+        let mut ev = heapless::Vec::<Event, 2>::new();
+        self.end(EndReason::LinkDown, &mut ev);
+        ev.first().copied()
+    }
+
     /// Call often (every few ms). `timer_effective`: General byte 38 bit [0] OR armed, enabled
     /// before any General packet (B5.6).
     pub fn tick(&mut self, now: u64, timer_effective: bool, link_ok: bool) -> Option<Event> {
@@ -661,6 +762,41 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The host tests of the M2 checklist (T-B5-13, -16, -17), with these helpers: session/tests/radio.rs.
+    mod radio;
+
+    #[test]
+    fn the_gap_meter_takes_a_step_back_in_time_as_no_gap() {
+        // T-A1-85's panic: a time that steps back gives a gap of 0, not an overflow.
+        let mut g = GapMeter::new();
+        g.check(1_000, true);
+        g.check(500, true);
+        assert_eq!(g.max_us, 0);
+        g.check(800, true);
+        assert_eq!(g.max_us, 300);
+    }
+
+    #[test]
+    fn a_stretch_beside_a_duc_stream_counts_apart_from_the_2_ms_ones_0143() {
+        // openg7250's (A): hp_gap_max_us holds only stretches with no DUC stream (2 ms bound),
+        // hp_gap_duc_max_us those that end beside one (10 ms; a 4-packet DDC0 slot is allowed).
+        let mut g = GapMeter::new();
+        g.check_beside(0, true, false);
+        g.check_beside(1_500, true, false);
+        g.check_beside(5_000, true, true);
+        g.check_beside(6_000, true, true);
+        assert_eq!((g.max_us, g.duc_max_us), (1_500, 3_500));
+        g.check_beside(7_900, true, false);
+        assert_eq!((g.max_us, g.duc_max_us), (1_900, 3_500));
+        // No session: nothing counts, and the next stretch starts at the next check.
+        g.check_beside(20_000, false, true);
+        g.check_beside(30_000, true, true);
+        g.check_beside(30_100, true, true);
+        assert_eq!((g.max_us, g.duc_max_us), (1_900, 3_500));
+        // check() is the no-stream case.
+        g.check(32_100, true);
+        assert_eq!(g.max_us, 2_000);
+    }
 
     #[test]
     fn the_slow_link_answer_reads_8_in_every_stream_byte_as_the_stream_rules_give_0110() {
@@ -782,6 +918,48 @@ mod tests {
     }
 
     #[test]
+    fn the_timer_pa_enable_and_ptt_bits_read_as_set_only_when_set_sweep_10_dec() {
+        // The logic sweep of 10 Dec: | for & in these bit reads survived every test (each bit then
+        // read as always set: Rust's & binds before !=), and && for || in start's PTT. Each bit
+        // here is read clear with every other bit of its byte set, then set.
+        // General byte 38 bit 0 (the hardware timer, B5.6) and byte 58 bit 0 (PA enable, B10.10).
+        let mut p = std::vec![0u8; 60];
+        p[38] = 0xFE;
+        p[58] = 0xFE;
+        let g = General::parse(&p);
+        assert!(!g.timer && !g.pa_enable, "bit 0 clear: neither");
+        p[38] = 0x01;
+        p[58] = 0x01;
+        let g = General::parse(&p);
+        assert!(g.timer && g.pa_enable, "bit 0 set: both");
+        // High Priority byte 4 bit 1 (PTT), bit 0 run: the start packet (Session::start) and the
+        // owner's later packets (on_cnc) read PTT only when its bit is set.
+        let mut run_no_ptt = hp(true);
+        run_no_ptt[4] = 0xFD;
+        let mut run_ptt = hp(true);
+        run_ptt[4] = 0x03;
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &run_no_ptt, 0, true);
+        assert!(s.running() && !s.ptt, "the start packet without PTT");
+        s.on_cnc(A, CnC::HighPriority, &run_no_ptt, 5, true);
+        assert!(!s.ptt, "the owner's packet without PTT");
+        s.on_cnc(A, CnC::HighPriority, &run_ptt, 10, true);
+        assert!(s.ptt, "with PTT");
+        s.on_cnc(A, CnC::HighPriority, &run_no_ptt, 15, true);
+        assert!(!s.ptt, "and without again");
+        // A takeover by another host's General packet starts a session with no PTT: only a High
+        // Priority packet carries it, whatever the General packet's byte 4 holds.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &run_ptt, 0, true);
+        assert!(s.ptt);
+        let mut g = general(false, 0);
+        g[4] = 0x02;
+        s.on_cnc(B, CnC::General, &g, 5, true);
+        assert_eq!(s.owner(), Some(B), "taken over");
+        assert!(!s.ptt, "a General packet's byte 4 is no PTT");
+    }
+
+    #[test]
     fn the_ddc0_phase_word_follows_the_owner_and_is_kept_as_an_rx_setting() {
         let mut s = Session::new();
         assert_eq!(s.ddc0_word, None);
@@ -856,6 +1034,114 @@ mod tests {
     }
 
     #[test]
+    fn a_port_moved_onto_the_management_port_is_named_in_its_own_line_t_a1_11() {
+        // A1.3: the conflict is logged as such, naming the field and 7251; any other foreign port
+        // is no conflict.
+        for &(at, _) in GENERAL_PORTS.iter() {
+            let mut q = general(false, 0);
+            q[at..at + 2].copy_from_slice(&7251u16.to_be_bytes());
+            assert_eq!(General::parse(&q).mgmt_port_at, Some(at as u8), "byte {at}");
+            q[at..at + 2].copy_from_slice(&7252u16.to_be_bytes());
+            assert_eq!(General::parse(&q).mgmt_port_at, None, "byte {at}");
+        }
+        // Two fields asking for it: the first is named. Bytes 31-32 (the host's own port) are not
+        // a radio port: 7251 there is no conflict.
+        let mut q = general(false, 7251);
+        assert_eq!(General::parse(&q).mgmt_port_at, None);
+        q[21..23].copy_from_slice(&7251u16.to_be_bytes());
+        q[17..19].copy_from_slice(&7251u16.to_be_bytes());
+        assert_eq!(General::parse(&q).mgmt_port_at, Some(17));
+        assert_eq!(
+            std::format!("{}", PortConflict(17)),
+            "P2 port conflict: bytes 17-18 asked for 7251 (mgmt port), default kept"
+        );
+        // The line tb's T-A1-11 looks for names the port, and fits a log entry.
+        let l = std::format!("{}", PortConflict(29));
+        assert!(l.contains("7251") && l.contains("conflict") && l.len() <= g7250_safety::logring::TEXT, "{l}");
+    }
+
+    #[test]
+    fn the_wideband_and_byte_37_fields_are_parsed_from_the_wire_b6_10_b6_6() {
+        // Byte 23: only bit [0] (ADC0) is the enable; other ADCs' bits are not followed (B6.10).
+        let mut p = general(false, 0);
+        for (b23, on) in [(0x00u8, false), (0x01, true), (0x02, false), (0xFE, false), (0xFF, true)] {
+            p[23] = b23;
+            assert_eq!(General::parse(&p).wb_enable, on, "byte 23 = {b23:#04x}");
+        }
+        // Bytes 24-28 as sent, in order (B6.10; X1 D14 reads them).
+        p[24..29].copy_from_slice(&[0x02, 0x00, 16, 50, 8]);
+        assert_eq!(General::parse(&p).wb_params, [0x02, 0x00, 16, 50, 8]);
+        // Byte 37: bit [0] time stamp, [1] VITA-49, [2] VNA, [3] phase word, each alone (B6.6, B3.8).
+        for (bit, want) in [(0u8, (true, false, false, false)), (1, (false, true, false, false)), (2, (false, false, true, false)), (3, (false, false, false, true))] {
+            let mut q = general(false, 0);
+            q[37] = 1 << bit;
+            let g = General::parse(&q);
+            assert_eq!((g.timestamp, g.vita, g.vna, g.phase_word), want, "byte 37 bit {bit}");
+        }
+    }
+
+    #[test]
+    fn a_phase_word_mismatch_is_logged_once_when_it_begins_and_once_when_a_matching_general_ends_it_b3_8() {
+        let mut p = general(false, 0);
+        let g = |p: &[u8]| General::parse(p);
+        // Bit 3 clear: a mismatch begins; the same again changes nothing.
+        assert_eq!(encoding_change(false, &g(&p)), Some(true));
+        assert_eq!(encoding_change(true, &g(&p)), None);
+        // Bit 3 set: the mismatch ends; again, nothing.
+        p[37] = 0x08;
+        assert_eq!(encoding_change(true, &g(&p)), Some(false));
+        assert_eq!(encoding_change(false, &g(&p)), None);
+        // The other bits of byte 37 do not count.
+        p[37] = 0x07;
+        assert_eq!(encoding_change(false, &g(&p)), Some(true));
+        p[37] = 0x0F;
+        assert_eq!(encoding_change(true, &g(&p)), Some(false));
+    }
+
+    #[test]
+    fn during_a_phase_word_mismatch_high_priority_frequencies_are_still_read_as_phase_words_b3_8() {
+        // B3.8: on a byte 37 bit [3] mismatch the radio keeps reading High Priority frequencies in
+        // the encoding of discovery byte 21 (1, the phase word): bytes 9-12 taken as they are, not
+        // as Hz, before and after the mismatch begins and ends.
+        let mut s = Session::new();
+        let word = 0x1D9F_4A56; // about 14.2 MHz at 122.88 MHz; read as Hz it would be 497 MHz
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, word), 0, true);
+        assert_eq!(s.ddc0_word, Some(word));
+        let mut g = general(false, 0);
+        s.on_cnc(A, CnC::General, &g, 10, true);
+        assert!(!s.general.unwrap().phase_word, "a mismatch stands");
+        for (i, w) in [word, 14_200_000, 0xFFFF_FFFF].into_iter().enumerate() {
+            s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, w), 20 + i as u64, true);
+            assert_eq!(s.ddc0_word, Some(w), "bytes 9-12 as they are during the mismatch");
+        }
+        g[37] = 0x08;
+        s.on_cnc(A, CnC::General, &g, 50, true);
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, 14_200_000), 60, true);
+        assert_eq!(s.ddc0_word, Some(14_200_000), "the same reading after it ends");
+    }
+
+    #[test]
+    fn the_ddc_specific_packet_reads_only_byte_7_bit_0_bytes_18_19_and_22_b6_5() {
+        // Every other byte of 0-63 and byte 7 bits [1]-[7] (DDC1 and up) change nothing (B6.5).
+        let mut base = std::vec![0u8; 1444];
+        base[7] = 1;
+        base[18..20].copy_from_slice(&192u16.to_be_bytes());
+        base[22] = 24;
+        let want = Ddc { enable: true, rate_ksps: 192, size: 24 };
+        assert_eq!(Ddc::parse(&base), want);
+        for at in (0..DDC_BYTES_USED).filter(|a| ![7, 18, 19, 22].contains(a)) {
+            let mut q = base.clone();
+            q[at] = 0xFF;
+            assert_eq!(Ddc::parse(&q), want, "byte {at}");
+        }
+        let mut q = base.clone();
+        q[7] = 0xFE;
+        assert_eq!(Ddc::parse(&q), Ddc { enable: false, ..want }, "bits 1-7 without bit 0: DDC0 off");
+        q[7] = 0xFF;
+        assert_eq!(Ddc::parse(&q), want);
+    }
+
+    #[test]
     fn nothing_beyond_the_bytes_read_is_parsed() {
         // The net loop reads HP_BYTES_USED and DDC_BYTES_USED and zero-fills the rest (0054).
         let mut full = std::vec![0xA5u8; 1444];
@@ -863,6 +1149,9 @@ mod tests {
         full[5] = 0x07;
         let mut cut = full.clone();
         cut[HP_BYTES_USED..].fill(0);
+        if let Some(t) = HP_TAIL {
+            cut[t] = full[t];
+        }
         let r = |p: &[u8]| g7250_safety::keypath::Requests::parse(p);
         assert_eq!(r(&full), r(&cut));
         let mut s1 = Session::new();
@@ -877,6 +1166,9 @@ mod tests {
     }
 
     #[test]
+    // This build's own board values (none, or none yet): not the emulator keying build's
+    // simulated ones (0129 (a); emu_keys checks those in calset's tests).
+    #[cfg(not(feature = "emu-keys"))]
     fn the_p2_pass_reads_at_most_one_datagram_between_two_checks_of_1027() {
         // 0054: between two checks of 1027 at most one datagram, whatever its socket.
         let mut since = 0;
@@ -947,7 +1239,41 @@ mod tests {
     }
 
     #[test]
-    fn run_starts_stop_ends_and_short_packets_are_discarded() {
+    fn the_session_counters_restart_as_b2_7_says_b2_7_b_e() {
+        // B2.7: a stop and a takeover restart them; a watchdog or link end does not (the next
+        // start judges); a start by another host restarts them, by the same host continues.
+        let end = |reason| Event::Ended { owner: A, reason };
+        assert!(end(EndReason::Stop).restarts_counters());
+        assert!(end(EndReason::Takeover).restarts_counters());
+        assert!(!end(EndReason::Watchdog).restarts_counters());
+        assert!(!end(EndReason::LinkDown).restarts_counters());
+        let start = |same_host| Event::Started { owner: B, restart: false, takeover: false, same_host };
+        assert!(start(false).restarts_counters());
+        assert!(!start(true).restarts_counters());
+        assert!(!Event::Refused { from: A }.restarts_counters());
+        // The 7250 counters (B2.7-e): the owner's restarts, the non-owners' does not; a takeover
+        // notice takes the old owner's counter before the reset.
+        let mut c = crate::regmap::Port7250Seq::default();
+        c.next_owner();
+        c.next_owner();
+        c.next_other();
+        let for_notice = c.owner;
+        if end(EndReason::Takeover).restarts_counters() {
+            c.session_reset();
+        }
+        assert_eq!((for_notice, c.owner, c.other), (2, 0, 1));
+        // A watchdog end then a start by the same host: the counter goes on.
+        c.next_owner();
+        for e in [end(EndReason::Watchdog), start(true)] {
+            if e.restarts_counters() {
+                c.session_reset();
+            }
+        }
+        assert_eq!(c.next_owner(), 1);
+    }
+
+    #[test]
+    fn run_starts_stop_ends_and_short_packets_are_discarded_t_b3_08_t_b3_28() {
         let mut s = Session::new();
         assert!(s.on_cnc(A, CnC::HighPriority, &hp(true)[..1443], 0, true).is_empty());
         assert_eq!(s.short_discarded, 1);
@@ -957,9 +1283,14 @@ mod tests {
         assert!(!s.discovery_in_use(A));
         assert!(s.discovery_in_use(B));
         assert!(s.discovery_in_use((A.0, 1234))); // same IP, other port
+        // B3.2-h, T-B3-28: only the owner's exact IP and port is a rediscovery (drops the arm).
+        assert!(s.rediscovery(A));
+        assert!(!s.rediscovery(B));
+        assert!(!s.rediscovery((A.0, 1234)), "the owner's IP on another port does not drop the arm");
         let e = s.on_cnc(A, CnC::HighPriority, &hp(false), 10, true);
         assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::Stop }]);
         assert!(!s.running());
+        assert!(!s.rediscovery(A), "no session: no rediscovery");
     }
 
     #[test]
@@ -975,6 +1306,38 @@ mod tests {
     }
 
     #[test]
+    fn identify_names_the_owner_by_its_source_address_and_zeros_without_a_session_t_a2_01() {
+        // A2.5 (T-A2-01): IDENTIFY tag 14 is the owner's IP and port, zeros if none (I-4); the
+        // source address, also when General bytes 31-32 name another register port.
+        let mut s = Session::new();
+        assert_eq!(s.identify_owner(), ([0; 4], 0), "before any session");
+        s.on_cnc(A, CnC::General, &general(false, 7000), 0, true);
+        assert_eq!(s.identify_owner(), ([0; 4], 0), "a set-up phase is no session");
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
+        assert_eq!(s.register_destination(), Some((A.0, 7000)));
+        assert_eq!(s.identify_owner(), A, "the source address, not the register destination");
+        s.on_cnc(B, CnC::HighPriority, &hp(true), 10, true);
+        assert_eq!(s.identify_owner(), B, "the new owner after a takeover");
+        s.on_cnc(B, CnC::HighPriority, &hp(false), 20, true);
+        assert_eq!(s.identify_owner(), ([0; 4], 0), "after the end");
+    }
+
+    #[test]
+    fn after_a_takeover_the_watchdog_runs_from_the_new_owners_packets_t_a2_07() {
+        // T-A2-07 (A2.2): B becomes the owner at once and B's watchdog runs: from B's last C&C
+        // packet, not A's; A's later packets would take the radio back, so none is sent here.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::General, &general(true, 0), 0, true);
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 100, true);
+        assert!(matches!(e.as_slice(), [Event::Ended { owner: A, reason: EndReason::Takeover }, Event::Started { owner: B, takeover: true, .. }]), "{e:?}");
+        assert_eq!(s.owner(), Some(B), "at once");
+        s.on_cnc(B, CnC::HighPriority, &hp(true), 300, true);
+        assert_eq!(s.tick(300 + WATCHDOG_MS - 1, true, true), None, "B's last packet at 300 feeds it");
+        assert!(matches!(s.tick(300 + WATCHDOG_MS, true, true), Some(Event::Ended { owner: B, reason: EndReason::Watchdog })));
+    }
+
+    #[test]
     fn takeover_by_any_cnc_from_another_host() {
         let mut s = Session::new();
         s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
@@ -987,6 +1350,39 @@ mod tests {
         // The owner's IP on a new port is a takeover too (0007 Resolved 4).
         let e = s.on_cnc((B.0, 1), CnC::General, &general(true, 0), 20, true);
         assert_eq!(e.len(), 2);
+    }
+
+    #[test]
+    fn the_old_owners_notice_goes_to_its_register_destination_at_a_takeover_t_a2_13_t_a2_17() {
+        // A2.4 "Notice destination": the three copies and the repeated notice go to the old
+        // session's register destination, General bytes 31-32 if non-zero, else its source port;
+        // a General carried over at a restart by the run bit counts (0022 §87 item 2). The board
+        // hands `ended_destination` to `Notices::start` (p2.rs).
+        let a: Addr = (A.0, 40000);
+        let take = |s: &mut Session, now: u64| {
+            let e = s.on_cnc(B, CnC::HighPriority, &hp(true), now, true);
+            assert!(matches!(e.as_slice(), [Event::Ended { reason: EndReason::Takeover, .. }, Event::Started { owner: B, takeover: true, .. }]), "{e:?}");
+            s.ended_destination
+        };
+        // T-A2-13: bytes 31-32 = 50000: A's address on port 50000; with 0: A's source port.
+        for (reg_port, want) in [(50000u16, (A.0, 50000)), (0, a)] {
+            let mut s = Session::new();
+            s.on_cnc(a, CnC::General, &general(false, reg_port), 0, true);
+            s.on_cnc(a, CnC::HighPriority, &hp(true), 1, true);
+            assert_eq!(take(&mut s, 10), Some(want), "bytes 31-32 = {reg_port}");
+        }
+        // T-A2-17: A sent no General (no register map either): its source port.
+        let mut s = Session::new();
+        s.on_cnc(a, CnC::HighPriority, &hp(true), 0, true);
+        assert_eq!(take(&mut s, 10), Some(a));
+        // T-A2-17: a session carried over at a restart by the run bit with General 6000: port 6000.
+        let mut s = Session::new();
+        s.on_cnc(a, CnC::General, &general(false, 6000), 0, true);
+        s.on_cnc(a, CnC::HighPriority, &hp(true), 1, true);
+        s.on_cnc(a, CnC::HighPriority, &hp(false), 10, true);
+        let e = s.on_cnc(a, CnC::HighPriority, &hp(true), 20, true);
+        assert!(matches!(e.as_slice(), [Event::Started { restart: true, .. }]), "{e:?}");
+        assert_eq!(take(&mut s, 30), Some((A.0, 6000)));
     }
 
     #[test]
@@ -1096,12 +1492,81 @@ mod tests {
     }
 
     #[test]
+    fn the_owner_s_packets_act_in_arrival_order_whatever_their_sequence_numbers_b2_7() {
+        // B2.7: the receive side SHOULD NOT reject or reorder by sequence number (numbered High
+        // Priority packets aside, B11.6a: the order filter before the session, hp_before_session).
+        // A stale, a repeated and a wrapped number each act and feed the watchdog.
+        let seq = |mut p: std::vec::Vec<u8>, n: u32| {
+            p[0..4].copy_from_slice(&n.to_be_bytes());
+            p
+        };
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &seq(hp_tuned(true, 0x100), 5), 0, true);
+        assert_eq!(s.owner(), Some(A));
+        for (i, (n, port)) in [(9u32, 1031u16), (3, 1032), (3, 1033), (u32::MAX, 1034), (0, 1035), (7, 1036)].into_iter().enumerate() {
+            let now = 10 * (i as u64 + 1);
+            assert!(s.on_cnc(A, CnC::General, &seq(general(false, port), n), now, true).is_empty(), "General {n}: no event");
+            assert_eq!(s.register_destination(), Some((A.0, port)), "General {n} acted");
+            assert_eq!(s.last_cnc_ms, now, "General {n} fed the watchdog");
+        }
+        for (i, (n, word)) in [(4u32, 0x200u32), (4, 0x300), (1, 0x400)].into_iter().enumerate() {
+            let now = 100 + 10 * i as u64;
+            s.on_cnc(A, CnC::HighPriority, &seq(hp_tuned(true, word), n), now, true);
+            assert_eq!((s.ddc0_word, s.last_cnc_ms), (Some(word), now), "High Priority {n} acted");
+        }
+        // A stop with a stale number stops.
+        let e = s.on_cnc(A, CnC::HighPriority, &seq(hp(false), 0), 200, true);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::Stop }]);
+    }
+
+    #[test]
     fn slow_link_refuses_and_link_loss_ends() {
         let mut s = Session::new();
         assert_eq!(s.on_cnc(A, CnC::HighPriority, &hp(true), 0, false).as_slice(), &[Event::Refused { from: A }]);
         assert!(!s.running());
         s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
         assert_eq!(s.tick(10, true, false), Some(Event::Ended { owner: A, reason: EndReason::LinkDown }));
+    }
+
+    #[test]
+    fn a_packet_on_a_down_link_ends_the_session_before_it_acts_b5_8() {
+        // fw-m4 on 73a5ed6f: after a CH394 reset the link counts as down, and the first pass may
+        // read the owner's packet before its tick. The packet ends the session (LinkDown) and
+        // acts as with no owner; nothing of it is applied to a session.
+        // The owner's run packet: ended, then refused (no new start on a down link).
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 5, false);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::LinkDown }, Event::Refused { from: A }]);
+        assert!(!s.running());
+        assert_eq!(s.last_cnc_ms, 0, "the packet fed no watchdog");
+        // The owner's General packet: ended, then kept as set-up (B5.1a), not applied to a session.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(A, CnC::General, &general(false, 1031), 5, false);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::LinkDown }]);
+        assert!(!s.running() && s.general.is_none(), "nothing applied to a session");
+        // Another host's run packet on a down link: no takeover, the session ends, the start is
+        // refused.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 5, false);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::LinkDown }, Event::Refused { from: B }]);
+        assert_eq!(s.owner(), None);
+        // The owner's stop on a down link: one end, LinkDown (the link went first).
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(false), 5, false);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::LinkDown }]);
+        // end_on_link_down, the board's call before the High Priority filter: once, then nothing.
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
+        assert_eq!(s.end_on_link_down(), Some(Event::Ended { owner: A, reason: EndReason::LinkDown }));
+        assert_eq!(s.end_on_link_down(), None);
+        assert_eq!(s.tick(10, true, false), None, "the tick finds no session to end");
+        // With the link up again a run packet starts as after any LinkDown end (B5.4 restart).
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 20, true);
+        assert!(matches!(e.as_slice(), [Event::Started { owner: A, restart: true, .. }]), "{e:?}");
     }
 
     #[test]
@@ -1162,6 +1627,21 @@ mod tests {
         assert!(matches!(e.as_slice(), [Event::Started { restart: true, .. }]));
         assert_eq!(s.ddc0_word, Some(w(14_200_000)));
         assert!(s.ddc.is_some(), "the DDC-specific settings carried over");
+    }
+
+    #[test]
+    fn a_receive_frequency_outside_the_range_is_tuned_as_sent_without_refusal_or_clamp_b6_8() {
+        // rx_range is 0.5-30 MHz and 50-54 MHz (B4.8); outside it DDC0 is tuned as requested
+        // (B6.8; B11.8), so the word goes unchanged into the set-up DDC0 runs with (ddc::want),
+        // which rx_frame::config_frame writes as it is.
+        let w = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        let d = Ddc { enable: true, rate_ksps: 192, size: 24 };
+        for word in [0, w(100_000), w(499_999), w(30_000_001), w(40_000_000), w(54_000_001), w(61_440_000), u32::MAX] {
+            let mut s = Session::new();
+            s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, word), 0, true);
+            assert_eq!(s.ddc0_word, Some(word), "{word:#010x}");
+            assert_eq!(crate::ddc::want(crate::stream::RUNNING, Some(d), s.ddc0_word), Some(crate::ddc::Setup { ksps: 192, word }));
+        }
     }
 
     #[test]

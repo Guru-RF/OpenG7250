@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
-"""The DDC0 ring is in DTCM: in each application ELF the symbol of rx::RING lies inside DTCM
-(0x20000000, 128 KiB; memory-slot-*.x), holds at least the ring's bytes, and nothing of it
-is in the AXI RAM that holds the stack. The ring is kept in every build (#[used], KEEP), so
-this holds also before a bus permit exists.
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
+"""The DDC0 ring and the DUC FIFO are in DTCM: in each application ELF the symbols of rx::RING
+and p2::DUC lie inside DTCM (0x20000000, 128 KiB; memory-slot-*.x), each holds at least its
+bytes (the ring: the size given; the FIFO: 20 packets of 1440 I&Q bytes, B10.7's unkeyed depth),
+and nothing of them is in the AXI RAM that holds the stack (openg7250 on the AXI RAM, 1594966a).
+The ring is kept in every build (#[used], KEEP), so this holds also before a bus permit exists.
 
 usage: check-dtcm.py <min ring bytes> <app.elf>..."""
 import struct
 import sys
 
 DTCM = (0x2000_0000, 0x2002_0000)
+# The DUC FIFO's data: 20 packets of 1440 I&Q bytes (g7250_radio::duc_fifo, B10.7).
+DUC_MIN = 20 * 1440
 
 
 def symbols(path):
@@ -35,21 +38,24 @@ def main(argv):
         raise SystemExit(__doc__)
     need = int(argv[0])
     bad = False
+    checks = [("rx::RING", ("2rx4RING", "g7250_app::rx::RING"), need), ("p2::DUC", ("2p23DUC", "g7250_app::p2::DUC"), DUC_MIN)]
     for p in argv[1:]:
-        ring = [(n, v, s) for n, v, s in symbols(p) if n.endswith("2rx4RING") or n == "g7250_app::rx::RING"]
-        if len(ring) != 1:
-            print(f"{p}: FAIL rx::RING found {len(ring)} times")
-            bad = True
-            continue
-        _, v, s = ring[0]
-        if not (DTCM[0] <= v and v + s <= DTCM[1]):
-            print(f"{p}: FAIL rx::RING at 0x{v:08x}+{s} is not in DTCM")
-            bad = True
-        elif s < need:
-            print(f"{p}: FAIL rx::RING is {s} bytes, less than {need}")
-            bad = True
-        else:
-            print(f"{p}: rx::RING in DTCM at 0x{v:08x}, {s} bytes")
+        syms = list(symbols(p))
+        for label, names, least in checks:
+            found = [(n, v, s) for n, v, s in syms if n.endswith(names[0]) or n == names[1]]
+            if len(found) != 1:
+                print(f"{p}: FAIL {label} found {len(found)} times")
+                bad = True
+                continue
+            _, v, s = found[0]
+            if not (DTCM[0] <= v and v + s <= DTCM[1]):
+                print(f"{p}: FAIL {label} at 0x{v:08x}+{s} is not in DTCM")
+                bad = True
+            elif s < least:
+                print(f"{p}: FAIL {label} is {s} bytes, less than {least}")
+                bad = True
+            else:
+                print(f"{p}: {label} in DTCM at 0x{v:08x}, {s} bytes")
     return 1 if bad else 0
 
 

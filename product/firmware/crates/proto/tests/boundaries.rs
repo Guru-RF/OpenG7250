@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The length and range gates of the protocol crate at their boundaries: each at the value, one
 //! below and one above, so that a flipped comparison fails a test (the item 22 boundary sweep,
 //! tools/boundary_mut.py). Received frames first (B11, A1.4, B3, A1.11, RFC 3927), then the

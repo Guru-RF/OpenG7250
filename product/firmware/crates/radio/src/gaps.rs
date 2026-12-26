@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Sequence-number gaps on ports 1027 and 1029 (B11.6; Table M-6 `gap_1027`, `gap_1029`; 0078).
 //!
 //! A gap is a packet whose sequence number is newer than the newest one received on that port

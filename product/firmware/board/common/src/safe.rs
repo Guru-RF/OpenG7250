@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Applies the safe-state table of `g7250-safety` with raw GPIO writes.
 
 use crate::pac;
@@ -40,14 +40,148 @@ pub fn pins_back() {
     PINS_OUT.store(false, core::sync::atomic::Ordering::SeqCst);
 }
 
+/// The board's side of the A3.9a key and unkey sequences (g7250_safety::keyseq; M4 S2-2), run by
+/// `keyseq::run_key` and `run_unkey`. A key step writes its pins (`keyseq::key_level_writes` for
+/// the facts in force, `keyseq::IN_FORCE`); `run_key` takes no step while those facts are
+/// incomplete (FactsPending), which they are in every release and measurement build, so there
+/// nothing moves. The steps' bus parts (the PA DAC, chain A's frame, the FPGA) are the app's
+/// (main.rs `BoardSequence`). An unkey step puts its pins back at their safe levels
+/// (`keyseq::safe_level_writes`), and `pins_back` re-applies the whole safe state, which ends
+/// the TX path check's pause.
+pub struct KeySequence;
+
+impl g7250_safety::keyseq::SeqActuator for KeySequence {
+    fn pins_out(&mut self) {
+        pins_out();
+    }
+    fn pins_back(&mut self) {
+        reassert();
+    }
+    fn key_step(&mut self, s: g7250_safety::keyseq::KeyStep) -> bool {
+        for (port, pin, high) in g7250_safety::keyseq::key_level_writes(&g7250_safety::keyseq::IN_FORCE, s) {
+            drive(port, pin, high);
+        }
+        true
+    }
+    fn unkey_step(&mut self, s: g7250_safety::keyseq::UnkeyStep) {
+        for (port, pin, high) in g7250_safety::keyseq::safe_level_writes(s) {
+            drive(port, pin, high);
+        }
+    }
+    /// A3.9a item 1c (0131): PB14 low, its safe level, at once. The bias channels' 0 writes are
+    /// the PA DAC owner's (board/app/src/pa_dac.rs), after this.
+    fn bias_safe(&mut self) {
+        for (port, pin, high) in g7250_safety::keyseq::bias_safe_writes() {
+            drive(port, pin, high);
+        }
+    }
+}
+
+/// A3.6 "Stall while keyed" (0147 (b); KH1): PB14 low now, the drive and the bias at VrefL
+/// ([HIS] HIS 85 "RESET and RF out (KH1)", his/next 458f9882: a step that puts the bias and the
+/// drive at VrefL, not shown to be an RF-off step). The same writes as the key sequence's bias
+/// safe step (keyseq::bias_safe_writes); no other pin. For the backstop on the safety executor,
+/// under openg7250's coordination (this file is fw-m3's).
+pub fn bias_safe_now() {
+    for (port, pin, high) in g7250_safety::keyseq::bias_safe_writes() {
+        drive(port, pin, high);
+    }
+}
+
+/// One rising edge of SPI1 chain A's latch PA11 (idle high; [HIS] HIS 85), for the relays' frame
+/// (M4 S2-5): called by the SPI1 owner once the frame has left SPI1, under its lock (interrupts enabled).
+/// PA10 is not touched: chain A's outputs stay as the safe state or the key sequence holds them.
+/// Named only as the latch argument of `spi1::shift_then` in main.rs, so it never latches a byte
+/// other than its own frame (fw-m2's review, F4; crates/layout/tests/forbidden.rs).
+pub fn chain_a_latch_pulse() {
+    use g7250_safety::safe_state::CHAIN_A_LATCH;
+    drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, false);
+    cortex_m::asm::delay(64); // 1 us at 64 MHz
+    drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, true);
+}
+
 /// Whether the TX path check (and its samples during flash work) is paused now
 /// (g7250_safety::txpath::paused).
 pub fn tx_check_paused() -> bool {
     g7250_safety::txpath::paused(TX_OPEN.load(core::sync::atomic::Ordering::Relaxed), PINS_OUT.load(core::sync::atomic::Ordering::SeqCst))
 }
 
-/// The register base address of a port, for the flash wait loop's samples.
-pub fn gpio_base(p: Port) -> u32 {
+/// An `RF_PATH_TEST` test state stands (0125 (a); measurement build only): chain A latched with
+/// PA10 enabled and the T/R lines at the requested levels, unkeyed, PB14 held low. The TX path
+/// check (A3.6b), its flash-wait samples included, then judges PB14 and the bias channels only
+/// (g7250_safety::txpath::judged_in_rf_path_test). Set by the board's outputs before the first
+/// pin moves, cleared after the last one is back.
+#[cfg(feature = "measurement")]
+static RF_PATH_TEST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A test state begins (`true`, before any pin moves) or has ended (`false`, every pin back).
+#[cfg(feature = "measurement")]
+pub fn set_rf_path_test(on: bool) {
+    RF_PATH_TEST.store(on, core::sync::atomic::Ordering::SeqCst);
+}
+
+/// `RF_PATH_TEST` (measurement build): chain A's latch PA11 to `high` (idle high; a rising edge
+/// latches; [HIS] HIS 85).
+#[cfg(feature = "measurement")]
+pub fn rf_path_chain_a_latch(high: bool) {
+    use g7250_safety::safe_state::CHAIN_A_LATCH;
+    drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, high);
+}
+
+/// `RF_PATH_TEST`: chain A's outputs enabled (PA10 low) or disabled (PA10 high, its safe level).
+#[cfg(feature = "measurement")]
+pub fn rf_path_chain_a_enabled(on: bool) {
+    use g7250_safety::safe_state::CHAIN_A_OE;
+    drive(CHAIN_A_OE.0, CHAIN_A_OE.1, !on);
+}
+
+/// `RF_PATH_TEST`: the T/R lines at their transmit levels (`tx`; [HIS] HIS 85 PROBABLE) or their
+/// receive levels (the safe state's, VERIFIED).
+#[cfg(feature = "measurement")]
+pub fn rf_path_tr_lines(tx: bool) {
+    use g7250_safety::safe_state::{TR_LINES, TR_TX_LEVELS, TX_PATH_PINS};
+    for (k, &(port, pin)) in TR_LINES.iter().enumerate() {
+        let rx = TX_PATH_PINS.iter().find(|p| p.0 == port && p.1 == pin).is_some_and(|p| p.2);
+        drive(port, pin, if tx { TR_TX_LEVELS[k] } else { rx });
+    }
+}
+
+/// `RF_PATH_TEST` (0127): ATU strobe `i` (0 PD13, 1 PG2, 2 PG5) to `high` (inactive high, a
+/// rising edge latches; [HIS] HIS 85). Any other `i` drives nothing.
+#[cfg(feature = "measurement")]
+pub fn rf_path_atu_strobe(i: usize, high: bool) {
+    if let Some(&(port, pin)) = g7250_safety::safe_state::ATU_STROBES.get(i) {
+        drive(port, pin, high);
+    }
+}
+
+/// `RF_PATH_TEST`'s end: every output of Table A3-6b at its safe level, in its order (PB14 last).
+#[cfg(feature = "measurement")]
+pub fn rf_path_tx_path_safe() {
+    for (port, pin, high) in g7250_safety::safe_state::TX_PATH_PINS {
+        drive(port, pin, high);
+    }
+}
+
+/// Whether an `RF_PATH_TEST` test state stands; never in a release build.
+#[inline(always)]
+pub fn rf_path_test() -> bool {
+    #[cfg(feature = "measurement")]
+    return RF_PATH_TEST.load(core::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(feature = "measurement"))]
+    false
+}
+
+/// Whether the TX path check judges `(port, pin)` now: always, except the T/R lines and chain A's
+/// output enable during an `RF_PATH_TEST` test state (0125 (a); A3.6b's exception).
+#[inline(always)]
+pub(crate) fn tx_path_judged(port: Port, pin: u8) -> bool {
+    !rf_path_test() || g7250_safety::txpath::judged_in_rf_path_test((port, pin))
+}
+
+/// The register base address of a port, for the flash wait loop's samples. Crate-private, as
+/// every function here that takes a port and pin (crates/layout/tests/forbidden.rs).
+pub(crate) fn gpio_base(p: Port) -> u32 {
     gpio(p).as_ptr() as u32
 }
 
@@ -67,27 +201,40 @@ fn enable_gpio_clocks() {
 }
 
 /// Drive one pin as a push-pull output. The level is written first, so the pin never shows
-/// the opposite level when it becomes an output.
-pub fn drive(port: Port, pin: u8, high: bool) {
+/// the opposite level when it becomes an output. Private: other crates move RF pins only through
+/// the safe-state functions here and, in a measurement build, the `rf_path_*` ones, each of
+/// which drives one fixed set of pins (crates/layout/tests/forbidden.rs).
+fn drive(port: Port, pin: u8, high: bool) {
     let g = gpio(port);
     let n = pin as usize;
     g.bsrr().write(|w| if high { w.set_bs(n, true) } else { w.set_br(n, true) });
-    g.otyper().modify(|w| w.set_ot(n, Ot::PUSH_PULL));
-    g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::FLOATING));
-    g.ospeedr().modify(|w| w.set_ospeedr(n, Ospeedr::LOW_SPEED));
-    g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+    // The configuration's read-modify-writes in one short critical section: a caller in thread
+    // mode (the relays' latch pulse, the key sequence) can be preempted by the TX path check's
+    // reassert on the same port, which a write of a stale read would undo (fw-m2's review of
+    // 4a88615, R1). The level above is one atomic BSRR write.
+    cortex_m::interrupt::free(|_| {
+        g.otyper().modify(|w| w.set_ot(n, Ot::PUSH_PULL));
+        g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::FLOATING));
+        g.ospeedr().modify(|w| w.set_ospeedr(n, Ospeedr::LOW_SPEED));
+        g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+    });
 }
 
 /// Input with the internal pull-up. The pull-up is set first, while the pin is still in its
-/// reset (analog) mode, so the pin is never a floating input and is never driven.
-pub fn input_pull_up(port: Port, pin: u8) {
+/// reset (analog) mode, so the pin is never a floating input and is never driven. Crate-private:
+/// another crate could take PB14 or a T/R line off its safe level with it (fw-m2's review of
+/// e66f9e4; crates/layout/tests/forbidden.rs).
+pub(crate) fn input_pull_up(port: Port, pin: u8) {
     let g = gpio(port);
     let n = pin as usize;
     // Output register high as well: should anything ever switch the pin to an output, it drives
     // the idle level, not low.
     g.bsrr().write(|w| w.set_bs(n, true));
-    g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::PULL_UP));
-    g.moder().modify(|w| w.set_moder(n, Moder::INPUT));
+    // The configuration's read-modify-writes in one short critical section, as in `drive`.
+    cortex_m::interrupt::free(|_| {
+        g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::PULL_UP));
+        g.moder().modify(|w| w.set_moder(n, Moder::INPUT));
+    });
 }
 
 /// The safe state at reset (0045; A3.6): called from the boot stage's `__pre_init`, before the
@@ -332,6 +479,9 @@ pub fn tx_path_mismatch() -> Option<g7250_safety::txpath::Mismatch> {
         return Some(Mismatch { port, pin, what: Comparison::DacValue(ch) });
     }
     for (port, pin, high) in PINS {
+        if !tx_path_judged(port, pin) {
+            continue;
+        }
         let g = gpio(port);
         let n = pin as usize;
         let config = g.moder().read().moder(n) == Moder::OUTPUT
@@ -348,8 +498,10 @@ pub fn tx_path_mismatch() -> Option<g7250_safety::txpath::Mismatch> {
 }
 
 /// The values last written to PA DAC channels 2, 7, 8 (g7250_safety::txpath::BIAS_CHANNELS).
-/// This firmware has no DAC driver and never writes the DAC (RESET held, all outputs at VrefL),
-/// so they stay 0; a DAC driver stores every value it writes here.
+/// The PA DAC's one driver (board/app/src/pa_dac.rs, M4 S2-3) writes only channel 1, the drive,
+/// and never these channels, so they stay 0 (and RESET, held low whenever not keyed, keeps every
+/// output at VrefL). A bias write, when it comes with the key steps, MUST go through a path that
+/// stores every value it writes here, since the TX path check reads them (fw-m2's review, F1).
 pub static DAC_BIAS_LAST: [core::sync::atomic::AtomicU16; 3] = [const { core::sync::atomic::AtomicU16::new(0) }; 3];
 
 /// The watchdog task's hold check (fw review F5): the safety pins of

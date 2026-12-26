@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Board side of the firmware update (A1.8): the stager of `g7250-update` on the raw flash, the
 //! boot record in the store, the trial boot's self-confirmation (U-6).
 //!
@@ -17,6 +17,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 static CLASS2: AtomicBool = AtomicBool::new(false);
 static TRIAL_PENDING: AtomicBool = AtomicBool::new(false);
+/// The watchdog task's last refresh, ms: the trial's "watchdog serviced" (0044). The gap between
+/// any two refreshes of the IWDG is g7250_board::flash's (wdg_gap_max_ms).
 static WDG_PET_MS: AtomicU32 = AtomicU32::new(0);
 
 /// A class 2 fault was seen in this run (0007 sub-decision 5): the safe state found not held, a
@@ -31,12 +33,21 @@ pub fn class2_fault() -> bool {
 pub fn watchdog_petted(now_ms: u64) {
     WDG_PET_MS.store(now_ms as u32, Ordering::Relaxed);
 }
+/// The longest time between two refreshes of the IWDG since start, ms (wdg_gap_max_ms): every
+/// refresh counts, the watchdog task's and the flash wait loop's (g7250_safety::wdg_gap).
+pub fn watchdog_gap_max_ms() -> u32 {
+    g7250_board::flash::wdg_gap_max_ms()
+}
 fn watchdog_serviced(now_ms: u64) -> bool {
     (now_ms as u32).wrapping_sub(WDG_PET_MS.load(Ordering::Relaxed)) < 1000
 }
 /// The running image is a trial that has not confirmed itself.
 pub fn trial_pending() -> bool {
     TRIAL_PENDING.load(Ordering::Relaxed)
+}
+/// The trial's state as g7250_update::trial judges it (B2.3-ae: its confirmation and its limit).
+pub fn trial_state() -> trial::TrialState {
+    trial::TrialState::new(trial_pending())
 }
 /// The criterion of 0044 at `now_ms`, checked from the main loop, which runs from
 /// `network_up_ms` on (CH394 initialised, management socket open).
@@ -64,6 +75,12 @@ const MARK_ROOM: u32 = 4096;
 
 const APP_RAM: Range = Range::new(0x2400_0000, 0x2402_0000);
 
+// UPDATE_VERIFY's bound (g7250_update::stage::VERIFY_BOUND_MS, a whole slot) and the watchdog
+// task's period inside the IWDG's timeout: nothing feeds the IWDG during the verify's hash and
+// image check. The bound was worked out at this core clock.
+const _: () = assert!(g7250_update::stage::VERIFY_CORE_HZ == g7250_board::console::CORE_HZ as u64);
+const _: () = assert!(g7250_update::stage::VERIFY_BOUND_MS + crate::WDG_PET_MS <= g7250_board::wdg::TIMEOUT_MS as u64);
+
 pub struct BoardUpdate {
     pub stager: Stager,
     pub run: Running,
@@ -81,7 +98,7 @@ impl BoardUpdate {
     pub fn new(mut store: Option<&mut NvStore>, slot: Slot) -> Self {
         let rec = store.as_deref_mut().and_then(|s| boot::load(s).ok().flatten());
         let state = boot::state(rec, slot);
-        let run = Running { slot, version: g7250_board::FW_VERSION, hw_revision: 0, trial: state == UpdateState::Trial, app_ram: APP_RAM };
+        let run = Running { slot, version: g7250_board::FW_VERSION, hw_revision: 0, trial: state == UpdateState::Trial, app_ram: APP_RAM, on_emulator: g7250_board::emulator::present };
         TRIAL_PENDING.store(run.trial, Ordering::Relaxed);
         let mut u = BoardUpdate { stager: Stager::new(), run, state, other: 0, other_version: 0, other_failed: None };
         u.judge(store);
@@ -90,27 +107,47 @@ impl BoardUpdate {
 
     /// Judge the other slot: at start, at a good verify, at each `ROLLBACK` (0067 point 4).
     pub fn judge(&mut self, store: Option<&mut NvStore>) {
+        self.judge_with(store, None);
+    }
+
+    /// [`Self::judge`], with the other slot's image check already made when `checked` is given:
+    /// a good verify's, of the same slot with the same RAM range and emulator test
+    /// (Stager::take_checked), and nothing has written the slot since.
+    fn judge_with(&mut self, store: Option<&mut NvStore>, checked: Option<g7250_layout::header::Header>) {
         let other = self.run.slot.other();
         let open = store.and_then(|s| boot::staging_open(s).ok().flatten()) == Some(other);
-        let mut io = RawFlash::new(Writer::Application { running: self.run.slot });
-        let c = image::check(&mut io, ImageKind::Application, other.range(), APP_RAM, &mut || {});
+        let c = match checked {
+            Some(h) => Ok(h),
+            None => {
+                let mut io = RawFlash::new(Writer::Application { running: self.run.slot });
+                image::check_for(&mut io, ImageKind::Application, other.range(), APP_RAM, &mut || {}, g7250_board::emulator::present)
+            }
+        };
         self.other = boot::integrity(open, &c);
         self.other_version = if self.other == 1 { c.map_or(0, |h| h.fw_version) } else { 0 };
         self.other_failed = c.err().map(|e| e.word());
     }
 
-    /// The trial's self-confirmation (U-6). Returns true when the record was written.
-    pub fn confirm(&mut self, store: Option<&mut NvStore>) -> bool {
+    /// The trial's self-confirmation (U-6) at `now_ms`, the network up since `network_up_ms`:
+    /// the boot record written through trial::TrialState::try_confirm, so a write that started
+    /// before the 60 s counts however long it takes, and none starts at or after them (B2.3
+    /// "time over flash work"; B2.3-ae). Returns true when the record was written.
+    ///
+    /// That rests on this write and main.rs trial_limit running on the same thread-mode executor
+    /// (the net task and the main task, spawned on main's executor): trial_limit cannot run while
+    /// the write is under way. Moving either to SAFETY_EXECUTOR, or an await inside the write,
+    /// would break it (fw-m2's N1).
+    pub fn confirm(&mut self, store: Option<&mut NvStore>, now_ms: u64, network_up_ms: u64) -> bool {
         let Some(s) = store else { return false };
-        match boot::confirm(s, self.run.slot) {
-            Ok(_) => {
-                TRIAL_PENDING.store(false, Ordering::Relaxed);
-                self.run.trial = false;
-                self.state = UpdateState::Normal;
-                true
-            }
-            Err(_) => false,
+        let slot = self.run.slot;
+        let mut t = trial_state();
+        if !t.try_confirm(now_ms, network_up_ms, || boot::confirm(s, slot).is_ok()) {
+            return false;
         }
+        TRIAL_PENDING.store(t.pending(), Ordering::Relaxed);
+        self.run.trial = false;
+        self.state = UpdateState::Normal;
+        true
     }
 }
 
@@ -172,7 +209,10 @@ impl Updater for Port<'_> {
     fn verify(&mut self, now: u64) -> Result<[u8; 32], Status> {
         let mut io = RawFlash::new(Writer::Application { running: self.u.run.slot });
         let h = self.u.stager.verify_marked(self.store.as_deref_mut(), &mut io, &self.u.run, now).map_err(status)?;
-        self.u.judge(self.store.as_deref_mut());
+        // The judgement of the other slot reuses the verify's image check of that slot: one pass
+        // over it, not two, while nothing feeds the IWDG (stage::VERIFY_BOUND_MS).
+        let checked = self.u.stager.take_checked();
+        self.u.judge_with(self.store.as_deref_mut(), checked);
         Ok(h)
     }
 

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Flash layout of the G7250 main unit, and the hard guards that keep the vendor path intact.
 //!
 //! Sources: [HIS] HIS 10 (image placement), HIS 15 (rules 1-5, Main flash) at `9d10e72`;
@@ -178,7 +178,7 @@ impl FlashGuard {
             Op::Program => FLASH_WORD,
             Op::Erase => SECTOR_SIZE,
         };
-        if addr % align != 0 || len % align != 0 {
+        if !addr.is_multiple_of(align) || !len.is_multiple_of(align) {
             return Err(Refusal::Misaligned);
         }
         let allowed = match writer {
@@ -211,6 +211,6 @@ const _: () = {
     assert!(STORE_SECTORS[1].end == STORE.end);
     assert!(STORE_SECTORS[0].len() == SECTOR_SIZE && STORE_SECTORS[1].len() == SECTOR_SIZE);
     assert!(SLOT_A.len() == SLOT_B.len());
-    assert!(SLOT_A.start % SECTOR_SIZE == 0 && SLOT_B.start % SECTOR_SIZE == 0);
+    assert!(SLOT_A.start.is_multiple_of(SECTOR_SIZE) && SLOT_B.start.is_multiple_of(SECTOR_SIZE));
     assert!(VENDOR_BOOTLOADER.end == APPLICATION_AREA.start);
 };

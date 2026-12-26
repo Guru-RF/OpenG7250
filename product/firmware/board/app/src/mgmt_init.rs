@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! What the management server needs, prepared once at start from flash and the store
 //! (A1.5 identification, A1.6 configuration, A1.12 calibration set; Annex M).
 
@@ -14,7 +14,7 @@ pub type NvStore = Store<crate::nv::BoardFlash>;
 pub struct MgmtInit {
     /// Kept for the write commands (step 4).
     pub store: Option<NvStore>,
-    pub secret: Option<[u8; 32]>,
+    pub secret: Option<[u8; g7250_store::SECRET_LEN]>,
     /// `GET_CONFIG` reply payload (Table M-3).
     pub config: heapless::Vec<u8, { m::payload::MAX_CONFIG }>,
     /// `GET_CALIBRATION` reply payload: set id (SHA-256 of the stored set), then the set.
@@ -87,14 +87,14 @@ impl MgmtInit {
         let mut get = |k: Kind, buf: &mut [u8]| store.as_mut().and_then(|s| s.get(k, buf).ok().flatten()).map(|(_, n)| n);
 
         let secret = match get(Kind::Secret, &mut buf) {
-            Some(32) => buf[..32].try_into().ok(),
+            Some(g7250_store::SECRET_LEN) => buf[..g7250_store::SECRET_LEN].try_into().ok(),
             _ => None,
         };
         let mut fell_back = (false, false, secret.is_none());
         // The start check (A1.10 "The old secret in flash"; 0069 and its addendum): another secret
         // than the live one, or data that is no complete record, in the sector that is not live.
         if let Some(s) = store.as_mut() {
-            let (done, failed) = match s.stale(Kind::Secret, secret.as_ref().map(|s: &[u8; 32]| &s[..])) {
+            let (done, failed) = match s.stale(Kind::Secret, secret.as_ref().map(|s: &[u8; g7250_store::SECRET_LEN]| &s[..])) {
                 Ok(Stale::Other) => ("store: stale secret erased", "store: stale secret not erased; erase failed"),
                 Ok(Stale::Unrecognised) => ("store: non-live sector erased (unrecognised data)", "store: non-live sector not erased (unrecognised data); erase failed"),
                 Ok(Stale::Nothing) | Err(_) => ("", ""),
@@ -194,7 +194,7 @@ pub fn apply_stored(m: &mut MgmtInit, e: g7250_radio::mgmt::Effect) -> Result<Op
             let st = m.store.as_mut().ok_or("no store")?;
             // A new secret over an old one: by a compaction, so that the old one is in a sector that
             // is no longer live; the next start, or the next compaction, erases it (0069).
-            let r = if m.secret.is_some() { st.replace(Kind::Secret, 1, &s) } else { st.put(Kind::Secret, 1, &s) };
+            let r = if m.secret.is_some() { st.replace(Kind::Secret, g7250_store::SECRET_VERSION, &s) } else { st.put(Kind::Secret, g7250_store::SECRET_VERSION, &s) };
             r.map_err(|_| "secret")?;
             m.secret = Some(s);
             m.identify.secret_set = true;
@@ -209,9 +209,9 @@ pub fn apply_stored(m: &mut MgmtInit, e: g7250_radio::mgmt::Effect) -> Result<Op
             let mut b = [0u8; m::payload::MAX_CONFIG];
             let n = record_of(&c).encode(&mut b).ok_or("configuration")?;
             if c3 {
-                st.write_limits(Some((Kind::Config, 1, &b[..n])), limits_of(&c)).map_err(|_| "configuration")?;
+                st.write_limits(Some((Kind::Config, g7250_store::CONFIG_VERSION, &b[..n])), limits_of(&c)).map_err(|_| "configuration")?;
             } else {
-                st.put(Kind::Config, 1, &b[..n]).map_err(|_| "configuration")?;
+                st.put(Kind::Config, g7250_store::CONFIG_VERSION, &b[..n]).map_err(|_| "configuration")?;
             }
             let l = st.limits();
             m.c3_lost = l.lost;
@@ -244,7 +244,7 @@ pub fn apply_stored(m: &mut MgmtInit, e: g7250_radio::mgmt::Effect) -> Result<Op
         }
         later @ (Effect::ApplyNetwork | Effect::Restart(_) | Effect::FactoryReset | Effect::UpdateStarted) => Ok(Some(later)),
         // Applied by the net loop before any store write (0055).
-        Effect::DisarmForMaintenance => Ok(None),
+        Effect::DisarmForMaintenance | Effect::DisarmForAddressChange => Ok(None),
         // 0105: only a measurement build (app feature `measurement`) answers SET_MEASUREMENT_FLAG;
         // a release answers 16 and never gets here. Nothing to store (the flag is RAM only): the
         // net loop brings the TX core and the key path in line with the server's flag
@@ -275,8 +275,8 @@ pub fn network_at_start(m: &MgmtInit) -> (g7250_proto::netcfg::NetConfig, &'stat
 /// The fall-back of A1.6 C-4 after an address conflict on a static address: the C-1 items of
 /// `prev` (the configuration before the change) back in the store, every other item kept.
 pub fn restore_network(m: &mut MgmtInit, prev: &[u8]) -> Result<(), &'static str> {
-    let cur = Config::decode(&m.config).unwrap_or_default();
-    let back = cur.with_network_of(&Config::decode(prev).unwrap_or_default());
+    let cur = Config::decode_or_default(&m.config);
+    let back = cur.with_network_of(&Config::decode_or_default(prev));
     let mut b = [0u8; m::payload::MAX_CONFIG];
     let n = back.encode(&mut b).ok_or("configuration")?;
     let mut v = heapless::Vec::new();
@@ -289,7 +289,7 @@ pub fn restore_network(m: &mut MgmtInit, prev: &[u8]) -> Result<(), &'static str
 /// the items are already stored). The caller drops the arm first (B2.3; 0055).
 pub fn store_set_ip(m: &mut MgmtInit, want: &g7250_proto::netcfg::NetConfig) -> Result<bool, &'static str> {
     use g7250_proto::netcfg::{valid_host, Mode};
-    let cur = Config::decode(&m.config).unwrap_or_default();
+    let cur = Config::decode_or_default(&m.config);
     let usable = want.mode == Mode::Static && valid_host(want.ip, want.mask);
     let new = cur.with_set_ip(usable.then_some((want.ip, want.mask, want.gateway)));
     if (new.address_mode, new.address, new.netmask, new.gateway) == (cur.address_mode, cur.address, cur.netmask, cur.gateway) {

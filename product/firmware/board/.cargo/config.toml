@@ -2,4 +2,8 @@
 target = "thumbv7em-none-eabihf"
 
 [target.thumbv7em-none-eabihf]
-rustflags = ["-C", "link-arg=-Tlink.x", "-C", "link-arg=--nmagic"]
+# SHA-256 in its compact software form (sha2 0.11's sha2_backend_soft = "compact"): the same
+# digest from a rolled loop, 6.6 KB less flash than the unrolled default (fw-m4's flash budget,
+# 20 Dec: slot A from 236772 to 230116 bytes). The host tests use the same backend
+# (../.cargo/config.toml), where the RFC 4231 and FIPS 180 known answers check it.
+rustflags = ["-C", "link-arg=-Tlink.x", "-C", "link-arg=--nmagic", "--cfg", "sha2_backend=\"soft\"", "--cfg", "sha2_backend_soft=\"compact\""]

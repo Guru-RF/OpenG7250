@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Management writes (spec A1.6, A1.6a, A1.7, A1.9, A1.10, A1.12; Annex M) and the log ring.
 //!
 //! The server decides and answers; what touches the hardware it returns as [`Effect`]s, which
@@ -42,6 +42,12 @@ pub(super) fn config_reply(stored: &[u8], p: &mut [u8]) -> Option<usize> {
             c.band_limit[i] = Some(band.2);
         }
     }
+    // Tags 9 and 10 once the build holds S2 and T3 (0074; 0094 (b)): the stored value, else the
+    // build's (S2 x 100, T3 in 0.1 degC); left out while it holds none.
+    if let Some((s2, t3)) = crate::calset::build_s2_t3() {
+        c.swr_s2_x100 = c.swr_s2_x100.or(Some((s2 / 10).min(u16::MAX as u32) as u16));
+        c.pa_temp_t3 = c.pa_temp_t3.or(Some((t3.max(0) / 100).min(u16::MAX as i32) as u16));
+    }
     c.encode(p)
 }
 
@@ -51,18 +57,84 @@ pub(super) fn config_reply(stored: &[u8], p: &mut [u8]) -> Option<usize> {
 /// of 0 returns to the persistent value (B8.6), so the session tier never closes a band. A
 /// configuration that does not decode closes every band (u16::MAX, as `KeyPath::new` starts), the
 /// same failure as `record::band_limits_mw`'s 0 W (fail closed; fw review F4, N4).
-pub fn closed_bands(config: &[u8]) -> u16 {
+///
+/// `flag` is the measurement flag in force (`KeyPath::measurement`): under it 50 MHz is not closed
+/// for its built-in 0 W ([`closed_by_limits`]; 0128). A release build has no flag.
+pub fn closed_bands(config: &[u8], flag: Option<(u32, u8)>) -> u16 {
+    #[allow(unused_mut)]
+    let mut m = closed_by_limits(config, flag);
+    // 0123 (a): in a measurement build a band whose chain A TX low-pass bit is not confirmed
+    // (check 0.7) is not keyable; closed with the 0 W bands (fw-m2's review of a485738).
+    #[cfg(feature = "measurement")]
+    {
+        m |= crate::provisional_rf::closed_mask(&crate::provisional_rf::CHAIN_A_BIT);
+    }
+    m
+}
+
+/// The bands [`closed_bands`] closes for their power limits alone (0084 (a)). Under the
+/// measurement flag (a measurement build only) the 50 MHz entry's built-in 0 W does not close it:
+/// its limit is the flag's cap (0128 (a); [`measurement_band_cap`]); a stored C-3 limit of 0 does.
+pub fn closed_by_limits(config: &[u8], flag: Option<(u32, u8)>) -> u16 {
     let Ok(c) = Config::decode(config) else {
         return u16::MAX;
     };
     let mut m = 0;
     for (i, band) in crate::record::TX_BANDS.iter().enumerate() {
         let stored = c.band_limit[i];
-        if band.2 == 0 || stored == Some(0) {
+        let builtin_closes = band.2 == 0 && !measurement_opens(i, flag);
+        if builtin_closes || stored == Some(0) {
             m |= 1 << i;
         }
     }
     m
+}
+
+/// The `tx_band` entry of 50 MHz (Table A3-0; record `tx_band` range 10).
+#[cfg_attr(not(feature = "measurement"), allow(dead_code))]
+const BAND_50_MHZ: usize = 9;
+
+/// Whether the measurement flag `flag` sets aside `tx_band` entry `band`'s built-in maximum for
+/// the flag's cap (0128 (a)): 50 MHz, under the flag, in a measurement build. Never in a release.
+#[allow(unused_variables)]
+pub(crate) fn measurement_opens(band: usize, flag: Option<(u32, u8)>) -> bool {
+    #[cfg(feature = "measurement")]
+    return band == BAND_50_MHZ && flag.is_some_and(|(cap, _)| cap != 0);
+    #[cfg(not(feature = "measurement"))]
+    false
+}
+
+/// What `measurement::sync` (board) does to bring the TX core, the key path and the server in line
+/// (0105 point 3; Annex P: the flag is cleared at every session end and fault entry).
+#[cfg(feature = "measurement")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlagSync {
+    /// All agree.
+    Keep,
+    /// The TX core dropped the flag (a session end or a fault entry): clear the server's and the
+    /// key path's too, so the server's cap cannot set it again.
+    Clear,
+    /// The server's flag changed by command: set (or clear) it in the TX core and the key path.
+    Set(Option<(u32, u8)>),
+}
+
+/// The decision of `measurement::sync` from the key path's flag, the TX core's and the server's,
+/// and whether a `SET_MEASUREMENT_FLAG` was accepted since the last sync
+/// (`Server::take_measurement_command`). A command is applied as the server holds it: its reply
+/// said so, even when a session end dropped the old flag earlier in the same pass (fw-m2's review
+/// of f906676). Otherwise the key path keeps its flag over a session end
+/// (`KeyPath::session_end`), so a flag it holds that the TX core no longer does was dropped.
+#[cfg(feature = "measurement")]
+pub fn flag_sync(key: Option<(u32, u8)>, tx_active: bool, server: Option<(u32, u8)>, command: bool) -> FlagSync {
+    if command {
+        FlagSync::Set(server)
+    } else if key.is_some() && !tx_active {
+        FlagSync::Clear
+    } else if server == key {
+        FlagSync::Keep
+    } else {
+        FlagSync::Set(server)
+    }
 }
 
 /// The first measurement cap after a start is at most this (0105 point 4): 5 W PEP.
@@ -91,15 +163,68 @@ pub fn highest_band_max_mw() -> u32 {
 }
 
 /// The measurement cap in force on `tx_band` entry `band` (0105): the lower of the cap and that
-/// band's maximum, so 50 MHz stays at 0 W until P-PWR-2; it acts as a persistent C-3 power limit.
+/// band's maximum; at 50 MHz the cap itself, not the lower of the cap and its 0 W maximum (0128
+/// (a), until P-PWR-2). It acts as a persistent C-3 power limit.
 #[cfg(feature = "measurement")]
 pub fn measurement_band_cap(cap_mw: u32, band: usize) -> u32 {
+    if band == BAND_50_MHZ {
+        return cap_mw;
+    }
     crate::record::TX_BANDS.get(band).map_or(0, |b| cap_mw.min(b.2 as u32 * 100))
+}
+
+/// The forward-power limits the key path holds, mW PEP per `tx_band` entry
+/// (`KeyPath::set_band_limits`): the persistent limits ([`crate::record::band_limits_mw`]) and, in
+/// a measurement build under the flag `Some((power cap, drive cap))`, the power cap as a
+/// persistent C-3 power limit on every band ([`measurement_band_cap`]; 0105 item 4). Every setting
+/// of the key path's limits goes through here with the flag in force, so a configuration write
+/// under the flag keeps the cap (crates/layout/tests/forbidden.rs). A release build has no flag.
+pub fn key_band_limits(config: &[u8], flag: Option<(u32, u8)>) -> [u32; crate::record::TX_BANDS.len()] {
+    #[allow(unused_mut)]
+    let mut l = crate::record::band_limits_mw(config);
+    #[cfg(feature = "measurement")]
+    if let Some((cap, _)) = flag {
+        let c3 = Config::decode(config).ok();
+        for (i, x) in l.iter_mut().enumerate() {
+            *x = if measurement_opens(i, flag) {
+                // 0128 (a): the flag's cap, under a stored C-3 limit if there is one; 0 W for a
+                // configuration that does not decode (fail closed, as band_limits_mw).
+                c3.as_ref().map_or(0, |c| c.band_limit[i].map_or(cap, |v| cap.min(v as u32 * 100)))
+            } else {
+                (*x).min(measurement_band_cap(cap, i))
+            };
+        }
+    }
+    #[cfg(not(feature = "measurement"))]
+    let _ = flag;
+    l
 }
 
 /// The request holds a C-3 item (A1.6 C-3: tags 7 to 10).
 fn has_c3(c: &Config) -> bool {
     c.max_tx_time_ms.is_some() || c.band_limit.iter().any(|l| l.is_some()) || c.swr_s2_x100.is_some() || c.pa_temp_t3.is_some()
+}
+
+/// A `SET_CONFIG` that drops the arm itself (A1.9; B2.3 "Flash work"; 0126), decided from the
+/// decoded request before any write: a C-3 item, changed or not, or a C-1 change of the radio's
+/// address or netmask ([`address_in_use_changes`]). A gateway alone does not drop it. The third
+/// case, a C-7 allow-list that closes a TCI connection of the arm holder or of a keying client,
+/// needs level 2 (after G6); this build has no TCI connection, so a C-7 list closes none.
+fn drops_arm(new: &Config, cur: &Config, own: ([u8; 4], [u8; 4])) -> bool {
+    has_c3(new) || address_in_use_changes(new, cur, own)
+}
+
+/// The address or netmask in use after the request differs from the one in use now (A1.9; 0126
+/// answer): the request ends in static mode with an address or netmask other than `own`. A change
+/// into DHCP mode is none in itself (A1.11 "Change into DHCP mode while running", 0082: the radio
+/// keeps the address it holds; a lease later is an A1.11a change), nor is static with the address
+/// and netmask in use. Only a request with a C-1 address, mode or netmask item can change it.
+fn address_in_use_changes(new: &Config, cur: &Config, own: ([u8; 4], [u8; 4])) -> bool {
+    if new.address_mode.is_none() && new.address.is_none() && new.netmask.is_none() {
+        return false;
+    }
+    let static_mode = new.address_mode.or(cur.address_mode) == Some(1);
+    static_mode && (new.address.or(cur.address), new.netmask.or(cur.netmask)) != (Some(own.0), Some(own.1))
 }
 
 /// The request holds every C-3 item: the TX time, the power limit of every band, S2 and T3.
@@ -109,10 +234,15 @@ fn every_c3(c: &Config) -> bool {
 
 /// What the board must do after a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // no heap in this no_std firmware: no Box; the size is accepted
 pub enum Effect {
     /// Unkey and drop the arm (`MAINTENANCE`, Table A3-1 event 11) before any flash work of this
     /// request: a `SET_CONFIG` while armed (A1.6; B2.3 "Flash work", 0055). First in the list.
     DisarmForMaintenance,
+    /// Unkey and drop the arm (`SESSION_CHANGED`, Table A3-1 event 9) before any flash work: a
+    /// `SET_CONFIG` while armed that changes the radio's address or netmask (A1.6 C-1; T-A1-30).
+    /// First in the list, in place of [`Effect::DisarmForMaintenance`].
+    DisarmForAddressChange,
     /// Store the secret (before the reply).
     SetSecret([u8; 32]),
     /// Store the configuration, the full Table M-3 TLV list (before the reply); `true` if the
@@ -188,6 +318,9 @@ impl Reason {
 pub struct Log<W>(pub Ring<W>);
 
 impl<W: Words> Log<W> {
+    /// One log entry (A1.7). Out of line (flash headroom, openg7250's saving 5): about 90
+    /// callers, each inlined copy the ring's write path; one copy now, the same entry and text.
+    #[inline(never)]
     pub fn push(&mut self, uptime_ms: u64, args: core::fmt::Arguments<'_>) {
         self.0.log(uptime_ms as u32, args);
     }
@@ -268,6 +401,8 @@ impl<W: Words> Server<W> {
         if cap != 0 {
             self.measurement_set_once = true;
         }
+        // For measurement::sync: this command's flag, not a drop earlier in the pass.
+        self.measurement_command = true;
         // Clearing clears both caps.
         let drive = if cap == 0 { 0 } else { drive };
         self.measurement_cap = cap;
@@ -276,6 +411,61 @@ impl<W: Words> Server<W> {
         p[..4].copy_from_slice(&cap.to_be_bytes());
         p[4] = drive;
         (Status::Ok, 5)
+    }
+
+    /// `RF_PATH_TEST` (0125 (a), 0127 (a); Table A1-2, Annex M, Annex P "Measurement build"):
+    /// after the framing group (17: a payload other than 2 or 5 bytes) and authentication, in the
+    /// precedence of Table A1-3: 58 during an update, 57 while a P2 session runs, 50 while armed
+    /// or keyed; then 48 while the measurement flag is set, while a fault holds (SAFETY_STATE 1;
+    /// spec 6e087db), with a T/R state other than 0 or 1,
+    /// or with a T/R state other than 0 in the 5-byte form; all before any write. A 2-byte command
+    /// with frame 0 and T/R state 0 ends the test state; a 5-byte one is always a test state and
+    /// writes the ATU latches PD13, PG2, PG5 after chain A, and from then until the next start
+    /// the board refuses every arm (`atu_latches_written`). Each test state is logged (A1.7), at
+    /// its start and at each change of frame, T/R state or latch values, not at a renewal with
+    /// the same bytes (spec 311fc28), as
+    /// "rf-path test: frame 0x<hh> tr <t> source <address>:<port>"; the 5-byte form's is followed
+    /// by the entry "rf-path test latches 0x<hh> 0x<hh> 0x<hh>" (PD13, PG2, PG5: one line would
+    /// not fit a log entry's 72 bytes); the end has no line (spec c54361a, f9a9650a). The reply is the
+    /// uptime, µs, at which the outputs changed (u64). A repeat answered from the stored reply
+    /// (A1.4) does not come here: it drives nothing and does not restart the 2 s.
+    #[cfg(feature = "measurement")]
+    pub(super) fn rf_path_test(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>, p: &mut [u8]) -> (Status, usize) {
+        let now = ctx.now_ms;
+        let (frame, tr, latches) = match *payload {
+            [frame, tr] => (frame, tr, None),
+            [frame, tr, pd13, pg2, pg5] => (frame, tr, Some([pd13, pg2, pg5])),
+            _ => return (Status::Malformed, 0),
+        };
+        if ctx.update.in_progress() {
+            return (Status::UpdateInProgress, 0);
+        }
+        if ctx.p2_session {
+            return (Status::P2SessionRuns, 0);
+        }
+        if ctx.armed {
+            return (Status::Armed, 0);
+        }
+        if self.measurement_cap != 0 || ctx.in_fault || tr > 1 || (latches.is_some() && tr != 0) {
+            return (Status::InvalidConfig, 0);
+        }
+        let Some(out) = ctx.rf_path.as_deref_mut() else { return (Status::UnknownCommand, 0) };
+        let (a, b, c, d) = ip(src.0);
+        // A renewal: the same bytes while the test state stands. It drives again and restarts
+        // the 2 s, but is not logged (311fc28).
+        let renewal = self.rf_path_state.current() == Some((frame, tr == 1, latches));
+        let t = self.rf_path_state.request(frame, tr == 1, latches, now, out);
+        // A 2-byte end (frame 0, T/R 0) is no test state: no line.
+        let starts = latches.is_some() || frame != 0 || tr != 0;
+        if starts && !renewal {
+            self.log.push(now, format_args!("rf-path test: frame 0x{frame:02x} tr {tr} source {a}.{b}.{c}.{d}:{}", src.1));
+            if let Some([l0, l1, l2]) = latches {
+                self.log.push(now, format_args!("rf-path test latches 0x{l0:02x} 0x{l1:02x} 0x{l2:02x}"));
+            }
+        }
+        self.atu_latches |= latches.is_some();
+        p[..8].copy_from_slice(&t.to_be_bytes());
+        (Status::Ok, 8)
     }
 
     /// `SET_FIRST_SECRET` (A1.10): only in the one-time window while no secret is set.
@@ -311,11 +501,10 @@ impl<W: Words> Server<W> {
         }
         // Write session (A1.10): one holder; RESTART is exempt and neither opens nor refreshes it.
         if cmd != Command::Restart {
-            if let Some((h, t)) = self.writer {
-                if h != src && now.saturating_sub(t) < WRITE_SESSION_MS {
+            if let Some((h, t)) = self.writer
+                && h != src && now.saturating_sub(t) < WRITE_SESSION_MS {
                     return (Status::Busy, 0);
                 }
-            }
             self.writer = Some((src, now));
             self.writer_executing = true;
         }
@@ -364,6 +553,8 @@ impl<W: Words> Server<W> {
             },
             #[cfg(feature = "measurement")]
             Command::SetMeasurementFlag => self.set_measurement_flag(src, req.payload, ctx, p),
+            #[cfg(feature = "measurement")]
+            Command::RfPathTest => self.rf_path_test(src, req.payload, ctx, p),
             Command::SetCalibration | Command::ClearCalibration => {
                 // Structure (17) is checked before authentication (0056). Then, in the Table
                 // A1-3 order, 58, 57, 50, and the values (48: an id outside Annex P, A1.12).
@@ -434,6 +625,15 @@ impl<W: Words> Server<W> {
             | Command::Rollback
             | Command::ReturnToStock
             | Command::EnterVendorRecovery => {
+                // During another firmware update: 58 for the commands that would hand the radio
+                // to another image (RETURN_TO_STOCK, ENTER_VENDOR_RECOVERY, a foreign
+                // UPDATE_BEGIN), before 50 (Table A1-3 order; A1.8a item 6; Table A1-2 rows
+                // 0x0050, 0x0051; T-A1-52). An UPDATE_BEGIN of this firmware during a transfer
+                // resumes or restarts it (A1.8 U-3).
+                let foreign_begin = cmd == Command::UpdateBegin && payload::parse_update_begin(req.payload).is_ok_and(|(f, _)| f & payload::BEGIN_FOREIGN != 0);
+                if (foreign_begin || matches!(cmd, Command::ReturnToStock | Command::EnterVendorRecovery)) && ctx.update.in_progress() {
+                    return (Status::UpdateInProgress, 0);
+                }
                 if ctx.armed {
                     return (Status::Armed, 0);
                 }
@@ -581,19 +781,43 @@ impl<W: Words> Server<W> {
     fn set_config(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>, p: &mut [u8]) -> (Status, usize) {
         let now = ctx.now_ms;
         let Ok(new) = Config::decode(payload) else { return (Status::Malformed, 0) };
-        let cur = Config::decode(ctx.config).unwrap_or_default();
+        let cur = Config::decode_or_default(ctx.config);
         // Region change while a P2 session runs: 57, before the command-specific codes (A1.6 C-6).
         if new.region.is_some_and(|r| Some(r) != cur.region) && ctx.p2_session {
             return (Status::P2SessionRuns, 0);
+        }
+        // Region change while armed or keyed on either level: 50, also before the value checks
+        // (A1.6 C-6; T-A1-25). On level 1 an armed radio has a P2 session, so 57 comes first.
+        if new.region.is_some_and(|r| Some(r) != cur.region) && ctx.armed {
+            return (Status::Armed, 0);
+        }
+        // Armed or keyed, with no item that drops the arm: 50, nothing written, the TX state
+        // unchanged (A1.9; B2.3 "Flash work"; 0126). Decided before every value check, as the
+        // region's 50 above (Table A1-3: 50 before the command-specific codes).
+        if ctx.armed && !drops_arm(&new, &cur, (ctx.own_ip, ctx.own_mask)) {
+            return (Status::Armed, 0);
         }
         // While C-3 is lost, only a write of every C-3 item ends it; one of some gets 48, before
         // the 62 of S2 and T3 (A1.6 "Lost"; 0072 points 5, A, G).
         if ctx.c3_lost && has_c3(&new) && !every_c3(&new) {
             return (Status::InvalidConfig, 0);
         }
-        // S2 and T3 need the calibration set (Table M-3 note; A1.12).
-        if new.touches_calibrated_limits() {
-            return (Status::NeedsCalibration, 0);
+        // S2 and T3 need the build's P-PWR-2 (Table M-3 note; A1.12; 0094 (b)): 62 without it;
+        // with it, at most the build's values (A3.4 rule 1: tightened only).
+        match (new.touches_calibrated_limits(), crate::calset::build_s2_t3()) {
+            (false, _) => {}
+            (true, None) => return (Status::NeedsCalibration, 0),
+            (true, Some((s2, t3))) => {
+                // An SWR below 1.0 is no SWR (spec 7e4b018c): 48.
+                if new.swr_s2_x100.is_some_and(|v| v < 100) {
+                    return (Status::InvalidConfig, 0);
+                }
+                let above_s2 = new.swr_s2_x100.is_some_and(|v| v as u32 * 10 > s2);
+                let above_t3 = new.pa_temp_t3.is_some_and(|v| v as i64 * 100 > t3 as i64);
+                if above_s2 || above_t3 {
+                    return (Status::NotAllowed, 0);
+                }
+            }
         }
         let mut m = cur;
         macro_rules! take {
@@ -644,26 +868,28 @@ impl<W: Words> Server<W> {
             if !netcfg::valid_host(a, k) {
                 return (Status::InvalidConfig, 0);
             }
-            if let Some(g) = m.gateway {
-                if g != [0; 4] && !netcfg::in_subnet(a, k, g) {
+            if let Some(g) = m.gateway
+                && g != [0; 4] && !netcfg::in_subnet(a, k, g) {
                     return (Status::InvalidConfig, 0);
                 }
-            }
         }
-        if let Some(n) = m.allow_count {
-            if m.allow[..n as usize].iter().any(|(_, len)| *len > 32) {
+        if let Some(n) = m.allow_count
+            && m.allow[..n as usize].iter().any(|(_, len)| *len > 32) {
                 return (Status::InvalidConfig, 0);
             }
-        }
         let mut b = [0u8; 256];
         let Some(n) = m.encode(&mut b) else { return (Status::InvalidConfig, 0) };
         let Some(r) = config_reply(&b[..n], p) else { return (Status::TooLarge, 0) };
         let net_changed = (m.address_mode, m.address, m.netmask, m.gateway) != (cur.address_mode, cur.address, cur.netmask, cur.gateway);
         let mut v = heapless::Vec::new();
         let _ = v.extend_from_slice(&b[..n]);
-        // While armed: unkey and disarm first, then write (A1.6; 0055).
+        // While armed (only with an item that drops the arm, 0126): unkey and disarm first, then
+        // write the whole request, its other items included (B2.3 "Flash work"; A1.6; A1.9; 0055).
+        // The reason: SESSION_CHANGED for a change of the address or netmask in use (A1.6 C-1; it
+        // ends the session as well), MAINTENANCE for every other (A1.6 C-3), also with a change
+        // into DHCP mode or of the gateway alone, which keep the address in use.
         if ctx.armed {
-            let _ = self.effects.push(Effect::DisarmForMaintenance);
+            let _ = self.effects.push(if address_in_use_changes(&new, &cur, (ctx.own_ip, ctx.own_mask)) { Effect::DisarmForAddressChange } else { Effect::DisarmForMaintenance });
         }
         let _ = self.effects.push(Effect::SetConfig(v, has_c3(&new)));
         if net_changed {
@@ -708,22 +934,151 @@ mod tests {
     }
 
     #[test]
-    fn closed_bands_from_the_built_in_and_the_c3_limits_0084() {
+    fn the_key_path_s_limits_hold_the_measurement_cap_over_the_persistent_ones_0105() {
+        let mut c = Config::factory();
+        c.band_limit[4] = Some(30);
+        let cfg = enc(&c);
+        let persistent = crate::record::band_limits_mw(&cfg);
+        assert_eq!(key_band_limits(&cfg, None), persistent, "no flag: the persistent limits");
+        assert_eq!(key_band_limits(&[0xFF; 3], None), [0; crate::record::TX_BANDS.len()], "fail closed");
+        #[cfg(feature = "measurement")]
+        {
+            let l = key_band_limits(&cfg, Some((5_000, 25)));
+            assert_eq!(l[0], 5_000, "1.8 MHz: the cap under its 100 W");
+            assert_eq!(l[4], 3_000, "14 MHz: its 3 W C-3 limit under the cap");
+            assert_eq!(l[9], 5_000, "50 MHz: the flag's cap, not 0 W (0128)");
+            assert_eq!(key_band_limits(&[0xFF; 3], Some((5_000, 25))), [0; crate::record::TX_BANDS.len()]);
+        }
+        #[cfg(not(feature = "measurement"))]
+        assert_eq!(key_band_limits(&cfg, Some((5_000, 25))), persistent, "a release build has no flag");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_session_end_clears_the_measurement_flag_everywhere_and_closes_50_mhz_again() {
+        // fw-m2's review of 648b2a1 (blocker; Annex P: the flag is cleared at every session end).
+        // The flag set between sessions: server, TX core and key path agree.
+        let f = Some((5_000, 25));
+        let mut k = g7250_safety::keypath::KeyPath::new();
+        assert_eq!(flag_sync(None, false, f, true), FlagSync::Set(f), "set by command");
+        k.set_measurement(f);
+        let mut tx_active = true;
+        let mut server = f;
+        assert_eq!(flag_sync(k.measurement(), tx_active, server, false), FlagSync::Keep);
+        let factory = enc(&Config::factory());
+        assert_eq!(closed_by_limits(&factory, k.measurement()) & 1 << BAND_50_MHZ, 0, "50 MHz open for its limits");
+        // The session ends: the TX core drops its flag (TxCore::drop), the key path ends its
+        // session (p2 Event::Ended, address_changed).
+        tx_active = false;
+        k.session_end();
+        let sync = flag_sync(k.measurement(), tx_active, server, false);
+        assert_eq!(sync, FlagSync::Clear, "cleared everywhere, not set again from the server's cap");
+        // What the board does for Clear (measurement::sync): the server and the key path.
+        server = None;
+        k.set_measurement(None);
+        assert_ne!(closed_by_limits(&factory, k.measurement()) & 1 << BAND_50_MHZ, 0, "50 MHz closed again (0084)");
+        assert_eq!(key_band_limits(&factory, k.measurement())[BAND_50_MHZ], 0);
+        // And it stays cleared at every later pass.
+        assert_eq!(flag_sync(k.measurement(), tx_active, server, false), FlagSync::Keep);
+        // A fault entry with the session still running: the same Clear.
+        k.set_measurement(f);
+        assert_eq!(flag_sync(k.measurement(), false, f, false), FlagSync::Clear);
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_flag_set_by_command_after_a_session_end_in_the_same_pass_is_set_not_cleared() {
+        // fw-m2's review of f906676: a session end late in a net pass (p2.tick, a CNC stop or
+        // takeover, address_changed) and a SET_MEASUREMENT_FLAG handled in the same pass, before
+        // the next sync: the reply said set, so the flag is set, not cleared with the old one.
+        let old = Some((5_000, 25));
+        for new in [Some((3_000, 25)), old, None] {
+            let mut k = g7250_safety::keypath::KeyPath::new();
+            k.set_measurement(old);
+            k.session_end();
+            // The TX core dropped the old flag; the server holds the command's.
+            assert_eq!(flag_sync(k.measurement(), false, new, true), FlagSync::Set(new), "{new:?}");
+            // No command since: the drop clears it, as before.
+            assert_eq!(flag_sync(k.measurement(), false, old, false), FlagSync::Clear);
+        }
+        // fw-m2's review of caa25f5: the command is synced directly after server.handle, so a
+        // fault entered later in the request block finds it applied, and its drop clears it
+        // (Annex P: cleared at every fault entry), the mark already taken.
+        let mut k = g7250_safety::keypath::KeyPath::new();
+        assert_eq!(flag_sync(None, false, old, true), FlagSync::Set(old));
+        k.set_measurement(old);
+        assert_eq!(flag_sync(k.measurement(), false, old, false), FlagSync::Clear, "TxCore::drop(Fault) after the command");
+    }
+
+    #[test]
+    fn under_the_measurement_flag_50_mhz_has_the_flag_s_cap_and_is_closed_only_by_c3_or_its_chain_a_bit_0128() {
         let fifty = 1 << 9;
-        assert_eq!(closed_bands(&enc(&Config::factory())), fifty, "50 MHz: 0 W built in until P-PWR-2 (0079)");
+        let all = (1u16 << crate::record::TX_BANDS.len()) - 1;
+        let f = Some((5_000, 25));
+        let factory = enc(&Config::factory());
+        assert_eq!(crate::record::TX_BANDS[BAND_50_MHZ].0, 50_000_000, "the 50 MHz entry");
+        // The emulator keying build holds P-PWR-2 (50 MHz 90 W): open there, as any band; the rest
+        // of this test is about the builds without it.
+        if cfg!(feature = "emu-keys") {
+            assert_eq!(crate::record::TX_BANDS[BAND_50_MHZ].2, 900);
+            assert_eq!(closed_by_limits(&factory, None) & fifty, 0, "50 MHz open with P50 set");
+            assert_eq!(key_band_limits(&factory, None)[9], 90_000);
+            return;
+        }
+        assert_eq!(crate::record::TX_BANDS[BAND_50_MHZ].2, 0, "built in at 0 W until P-PWR-2");
+        // Without the flag: 50 MHz closed, 0 W (0084), in every build without P-PWR-2.
+        assert_eq!(closed_by_limits(&factory, None), fifty);
+        assert_eq!(key_band_limits(&factory, None)[9], 0);
+        #[cfg(feature = "measurement")]
+        {
+            // The flag's cap at 50 MHz, not min(cap, its tx_band maximum of 0 W).
+            assert_eq!(measurement_band_cap(5_000, 9), 5_000);
+            assert_eq!(key_band_limits(&factory, f)[9], 5_000);
+            assert_eq!(closed_by_limits(&factory, f), 0, "50 MHz not closed by its built-in 0 W under the flag");
+            // A stored C-3 limit at 50 MHz still holds (the C-3 check is unchanged): 0 closes it.
+            let mut c = Config::factory();
+            c.band_limit[9] = Some(0);
+            assert_eq!(key_band_limits(&enc(&c), f)[9], 0);
+            assert_eq!(closed_by_limits(&enc(&c), f), fifty);
+            // A configuration that does not decode: every band closed, 0 W, flag or not.
+            assert_eq!(closed_by_limits(&[0xFF; 3], f), u16::MAX);
+            // 50 MHz keys only with its TX filter bit confirmed (0123): none is, so it stays closed.
+            assert_eq!(closed_bands(&factory, f), all);
+            assert_eq!(closed_by_limits(&factory, f) | crate::provisional_rf::closed_mask(&crate::provisional_rf::CHAIN_A_BIT), closed_bands(&factory, f));
+        }
+        // A release build has no flag: 50 MHz closed and 0 W whatever is passed.
+        #[cfg(not(feature = "measurement"))]
+        {
+            assert_eq!(closed_by_limits(&factory, f), fifty);
+            assert_eq!(closed_bands(&factory, f), fifty);
+            assert_eq!(key_band_limits(&factory, f)[9], 0);
+        }
+        let _ = all;
+    }
+
+    #[test]
+    fn closed_bands_from_the_built_in_and_the_c3_limits_0084() {
+        // A release build closes for the limits alone; a measurement build adds its own (0123).
+        #[cfg(not(feature = "measurement"))]
+        assert_eq!(closed_bands(&[0u8; 0], None), closed_by_limits(&[0u8; 0], None));
+        // 50 MHz: 0 W built in until P-PWR-2 (0079), so closed; the emulator keying build holds
+        // P-PWR-2 (90 W), so open there.
+        let fifty = if crate::record::TX_BANDS[9].2 == 0 { 1 << 9 } else { 0 };
+        assert_eq!(fifty == 0, cfg!(feature = "emu-keys"));
+        assert_eq!(closed_by_limits(&enc(&Config::factory()), None), fifty, "50 MHz: closed only at 0 W (0079)");
         let mut c = Config::factory();
         c.band_limit[4] = Some(0);
         c.band_limit[5] = Some(50);
-        assert_eq!(closed_bands(&enc(&c)), fifty | 1 << 4, "a C-3 limit of 0 closes its band; 5 W does not");
+        assert_eq!(closed_by_limits(&enc(&c), None), fifty | 1 << 4, "a C-3 limit of 0 closes its band; 5 W does not");
         // C-3 lost: the radio sees 0 W on every band (mgmt_init::merged_config).
         let mut lost = Config::factory();
         for l in lost.band_limit.iter_mut().take(crate::record::TX_BANDS.len()) {
             *l = Some(0);
         }
-        assert_eq!(closed_bands(&enc(&lost)), (1 << crate::record::TX_BANDS.len()) - 1);
+        assert_eq!(closed_bands(&enc(&lost), None), (1 << crate::record::TX_BANDS.len()) - 1);
         // A configuration that does not decode: every band closed, as band_limits_mw gives 0 W
         // on every band for it (fw review F4).
-        assert_eq!(closed_bands(&[0xFF; 3]), u16::MAX, "fail closed");
-        assert_ne!(closed_bands(&enc(&Config::factory())), u16::MAX, "a good configuration is not read as one that fails");
+        assert_eq!(closed_bands(&[0xFF; 3], None), u16::MAX, "fail closed");
+        assert_ne!(closed_bands(&enc(&Config::factory()), None), u16::MAX, "a good configuration is not read as one that fails");
     }
 }

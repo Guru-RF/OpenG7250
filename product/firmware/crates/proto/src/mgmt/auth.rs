@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Authentication of management requests (A1.10; Annex M "Authentication"): the trailer is
 //! HMAC-SHA256(secret, challenge ‖ bytes 0 … 17 + N) [RFC2104], [FIPS180-4]; the secret is
 //! 32 bytes, the challenge 16 bytes from the hardware RNG. Challenge lifetime, the write
@@ -66,6 +66,24 @@ mod tests {
     }
 
     #[test]
+    fn sha256_gives_the_fips_180_answers_in_the_backend_the_image_uses() {
+        // The board builds SHA-256 in sha2's compact software form (board/.cargo/config.toml), and
+        // so do the host tests (.cargo/config.toml): the empty message, "abc", the two-block
+        // 448-bit message of FIPS 180-2, and 1000 bytes of 'a' (many blocks).
+        let hex = |s: &str| -> [u8; 32] {
+            let mut o = [0u8; 32];
+            for (i, b) in o.iter_mut().enumerate() {
+                *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+            }
+            o
+        };
+        assert_eq!(sha256(b""), hex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+        assert_eq!(sha256(b"abc"), hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert_eq!(sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), hex("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+        assert_eq!(sha256(&[b'a'; 1000]), hex("41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"));
+    }
+
+    #[test]
     fn trailer_covers_challenge_then_message() {
         let s = [7u8; 32];
         let c = [1u8; 16];
@@ -91,6 +109,21 @@ mod tests {
         let wire = change_secret_mask(&old, &c, &new);
         assert_ne!(wire, new);
         assert_eq!(change_secret_mask(&old, &c, &wire), new);
+    }
+
+    #[test]
+    fn change_secret_mask_is_the_table_m1_formula_t_a1_22() {
+        // T-A1-22, Table M-1: new XOR HMAC-SHA256(old, "G7NS" ‖ challenge). The expected bytes
+        // were computed outside this crate (Python hmac/hashlib) for old [7; 32], challenge
+        // 00 11 22 .. ff and new 00 01 .. 1f.
+        let old = [7u8; 32];
+        let c: [u8; 16] = core::array::from_fn(|i| (i as u8).wrapping_mul(0x11));
+        let new: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let want = [
+            0xca, 0x7e, 0xf5, 0xd6, 0x22, 0x4a, 0x22, 0x39, 0x20, 0x16, 0xbc, 0x1f, 0xf8, 0x63, 0xad, 0x27,
+            0xff, 0x30, 0xa3, 0x24, 0xf5, 0xc9, 0xe4, 0x92, 0x78, 0xb5, 0x2f, 0x2a, 0x87, 0xea, 0xdf, 0xbe,
+        ];
+        assert_eq!(change_secret_mask(&old, &c, &new), want);
     }
 
     #[test]

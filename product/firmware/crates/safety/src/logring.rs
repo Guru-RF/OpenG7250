@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The log ring of A1.7, kept over every reset without power loss (0068): [`ENTRIES`] entries in
 //! 64-bit words, each with a check word, and a header in two copies. Boot stage and application
 //! use the same ring: the boot stage opens it at every start and writes the start entry, the
@@ -148,7 +148,7 @@ impl<W: Words> Ring<W> {
             return None;
         }
         let mut text = [0u8; TEXT];
-        for (c, w) in text.chunks_exact_mut(8).zip(&e[2..]) {
+        for (c, w) in text.as_chunks_mut::<8>().0.iter_mut().zip(&e[2..]) {
             c.copy_from_slice(&w.to_le_bytes());
         }
         Some(Entry { seq, uptime_ms: (e[0] >> 32) as u32, len: len as u8, text })
@@ -180,8 +180,8 @@ impl<W: Words> Ring<W> {
         let mut e = [0u64; ENTRY];
         e[0] = self.next as u64 | (uptime_ms as u64) << 32;
         e[1] = n as u64;
-        for (w, c) in e[2..].iter_mut().zip(t.chunks_exact(8)) {
-            *w = u64::from_le_bytes(c.try_into().unwrap_or([0; 8]));
+        for (w, c) in e[2..].iter_mut().zip(t.as_chunks::<8>().0) {
+            *w = u64::from_le_bytes(*c);
         }
         e[ENTRY - 1] = check(&e[..ENTRY - 1]);
         if self.next.wrapping_sub(self.first) == ENTRIES {
@@ -338,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn kept_over_a_reset_with_the_sequence_going_on() {
+    fn kept_over_a_reset_with_the_sequence_going_on_t_a1_91() {
         for n in [0, 1, 5, 63, 64, 65, 200] {
             let (mut r, kept) = Ring::open(filled(n), false);
             assert!(kept, "{n}");
@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn power_loss_or_a_ring_that_fails_as_a_whole_starts_at_0() {
+    fn power_loss_or_a_ring_that_fails_as_a_whole_starts_at_0_t_a1_91() {
         let (r, kept) = Ring::open(filled(10), true);
         assert!(!kept);
         assert_eq!(r.range(), (0, 0));
@@ -426,6 +426,34 @@ mod tests {
                 if left == 39 {
                     assert_eq!(b, n + 1);
                 }
+            }
+        }
+    }
+
+    /// Gate's point (3) on 232 (A3.6 "Stall while keyed"): the backstop's interrupt, above every
+    /// task, may preempt a thread-mode push at any word; it opens the ring from memory and pushes
+    /// its stop line, then the reset follows and the thread never resumes. At every word of the
+    /// thread's push, the next start finds the ring kept, in sequence, with the backstop's line as
+    /// the last entry (what the start's keyed-stall judgement reads).
+    #[test]
+    fn a_push_preempted_at_any_word_by_the_backstop_s_line_leaves_that_line_last_0147() {
+        for n in [0u32, 3, 63, 64, 130] {
+            for left in 0..40 {
+                let (r, _) = Ring::open(filled(n), false);
+                // The thread's push, cut after `left` words: the memory as the interrupt finds it.
+                let mut c = Ring { w: Cut { m: r.w, left }, first: r.first, next: r.next, copy: r.copy };
+                c.log(9, format_args!("a thread line"));
+                // The backstop: a fresh open, its line, then the reset.
+                let (mut b, kept) = Ring::open(c.w.m, false);
+                assert!(kept, "n {n} left {left}: kept at the interrupt");
+                b.log(10, format_args!("restart: stop keyed-stall"));
+                // The next start.
+                let (r, kept) = Ring::open(b.w, false);
+                assert!(kept, "n {n} left {left}: kept at the start");
+                let t = texts(&r);
+                assert!(t.iter().enumerate().all(|(i, e)| e.0 == r.range().0 + i as u32), "n {n} left {left}: in sequence");
+                let last = r.entry(r.range().1 - 1).unwrap();
+                assert!(crate::kept::is_keyed_stall(last.text()), "n {n} left {left}: the backstop's line last");
             }
         }
     }

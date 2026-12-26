@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 ON8ST
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 """The RAM kept over a reset (the persist block, the log ring) lies at one fixed address in every
 image, in NOLOAD sections of its own, above the RAM of the image (data, bss, stack): the boot stage
 hands over to the application there (a mismatch lost the handover once), and the start code must

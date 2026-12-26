@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Read-only access to the 24Cxx EEPROM at I²C1 0x50 ([HIS] HIS 15 rule 3; HIS 30).
 //!
 //! [`GuardedI2c`] wraps the I²C bus. Towards address 0x50 it lets through exactly one shape of

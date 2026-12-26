@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! The board wiring of a measurement build (0105, 0112; accepted 5 Dec): only with the app feature
 //! `measurement`, never in a release build (the module is not compiled there, and build.sh's
 //! check-no-test-text.py forbids its log text in a product image).
@@ -32,28 +32,39 @@ pub fn set_bias() -> Option<[u16; 3]> {
 /// request and every pass of the net loop. `config` is the stored configuration (the band limits
 /// the power cap tightens).
 pub fn sync(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem>, config: &[u8]) {
-    // The TX core dropped the flag (a session end or a fault entry): so does everything else.
-    if p2.key.measurement().is_some() && !p2.tx.measurement_active() {
-        server.clear_measurement();
-        p2.key.set_measurement(None);
-        p2.key.set_band_limits(g7250_radio::record::band_limits_mw(config));
-        g7250_board::println!("app: measurement flag cleared (session end or fault)");
-        return;
+    // 0127 (a): the ATU latches were written (RF_PATH_TEST, 5 bytes): every arm NOT_CALIBRATED
+    // and ATU_STATE 5 until the next start (TxCore's flag, RAM only).
+    if server.atu_latches_written() && !p2.tx.atu_latches_dirty() {
+        p2.tx.atu_latches_written();
+        g7250_board::println!("app: ATU latches written: no arm until the next start");
     }
+    use g7250_radio::mgmt::write::{FlagSync, closed_bands, flag_sync, key_band_limits};
     let cap = server.measurement_cap();
-    let flag = (cap != 0).then(|| (cap, server.measurement_drive_cap()));
-    if flag == p2.key.measurement() {
-        return;
-    }
-    p2.tx.set_measurement(flag.is_some());
-    p2.key.set_measurement(flag);
-    let mut limits = g7250_radio::record::band_limits_mw(config);
-    if let Some((cap, _)) = flag {
-        // The power cap as a persistent C-3 power limit on every band, never above the band's
-        // maximum (0105 item 4): 50 MHz stays at 0 W until P-PWR-2.
-        for (i, l) in limits.iter_mut().enumerate() {
-            *l = (*l).min(g7250_radio::mgmt::write::measurement_band_cap(cap, i));
+    let server_flag = (cap != 0).then(|| (cap, server.measurement_drive_cap()));
+    // The decision is host-tested (flag_sync): the key path keeps its flag over a session end
+    // (KeyPath::session_end), so a flag the TX core dropped is cleared everywhere here, not set
+    // again from the server's cap (fw-m2's review of 648b2a1; Annex P: cleared at every session
+    // end).
+    let command = server.take_measurement_command();
+    let flag = match flag_sync(p2.key.measurement(), p2.tx.measurement_active(), server_flag, command) {
+        FlagSync::Keep => return,
+        FlagSync::Clear => {
+            // The TX core dropped the flag (a session end or a fault entry): so does everything else.
+            server.clear_measurement();
+            g7250_board::println!("app: measurement flag cleared (session end or fault)");
+            None
         }
+        FlagSync::Set(f) => {
+            p2.tx.set_measurement(f.is_some());
+            f
+        }
+    };
+    p2.key.set_measurement(flag);
+    if flag.is_none() {
+        p2.measurement_flag_cleared(); // 0124 (a): the DUC FIFO emptied
     }
-    p2.key.set_band_limits(limits);
+    // The power cap as a persistent C-3 power limit on every band (0105 item 4); 0128 (a): under
+    // the flag 50 MHz is not closed for its 0 W; cleared, it is (0084).
+    p2.key.set_band_limits(key_band_limits(config, flag));
+    p2.key.set_closed_bands(closed_bands(config, flag));
 }

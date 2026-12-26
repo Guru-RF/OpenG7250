@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Host end of the capability record (spec B4), carried in memory-mapped register packets
 //! (B8.1), for `g7250ctl` (0037). Written from B4 and B8 only. Nothing here is used by the
 //! firmware.
@@ -23,7 +23,7 @@ pub const CAP_MAGIC: u32 = 0x4737_3235;
 pub const KNOWN_MAJOR: u16 = 1;
 pub const KNOWN_MINOR: u16 = 1;
 
-/// Offsets of Table B4-1 (record version 1.1), relative to `CAP_BASE`.
+/// Offsets of Table B4-1 (record version 1.2; 0142), relative to `CAP_BASE`.
 pub mod off {
     pub const MAGIC: usize = 0x00;
     pub const VERSION: usize = 0x01;
@@ -73,6 +73,11 @@ pub mod off {
     pub const TLM_DESC: usize = 0xBF;
     /// One past the last field of version 1.1 (`cap_length` 0xCF).
     pub const END_V1_1: usize = 0xCF;
+    /// Version 1.2 (0142): the highest DDC0 rate, ksps, beside a keyed DUC stream; absent (get
+    /// gives None) in a version 1.1 record (B4.10 rules 1 and 2).
+    pub const DDC0_KEYED_MAX: usize = 0xCF;
+    /// One past the last field of version 1.2 (`cap_length` 0xD0).
+    pub const END_V1_2: usize = 0xD0;
     /// `cap_length` of version 1.0 (0xB9).
     pub const END_V1_0: usize = 0xB9;
 }
@@ -372,6 +377,16 @@ mod tests {
         r[1] = 0x0002_0000;
         assert_eq!(parse_answer(&packet(&record_pairs(&r), true)), Err(RecordError::Major(2)));
         assert_eq!(parse_answer(&packet(&[], true)), Err(RecordError::Magic(None)));
+    }
+
+    #[test]
+    fn version_1_2_carries_ddc0_keyed_max_and_1_1_has_none_0142() {
+        let mut r = regs(off::END_V1_2, 2);
+        r[off::DDC0_KEYED_MAX] = 48;
+        let rec = parse_answer(&packet(&record_pairs(&r), true)).unwrap();
+        assert_eq!((rec.version(), rec.len(), rec.get(off::DDC0_KEYED_MAX)), ((1, 2), 0xD0, Some(48)));
+        let rec = parse_answer(&packet(&record_pairs(&regs(off::END_V1_1, 1)), true)).unwrap();
+        assert_eq!(rec.get(off::DDC0_KEYED_MAX), None, "absent for a version 1.1 record");
     }
 
     #[test]

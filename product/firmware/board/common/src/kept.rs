@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! Reads of RAM kept over a reset (logmem.rs, persist.rs). The reset flags say whether it was
 //! written since power-up, but they alone must not keep a start alive (P-SYS-2 is open: the stage
 //! before the boot stage may have cleared them): a word never written, or hit by an ECC error, can

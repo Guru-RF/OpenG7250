@@ -1,23 +1,35 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 ON8ST
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
 //! G7250-P2 on the board, step 3: sockets of Table B2-1, session (B5), register map (B8),
 //! capability record (B4) and the High Priority status packet (B9.2). DDC0 I&Q (B6) comes in the
 //! next step: `STREAM_STATUS` reports DDC0 as not running.
 
 use g7250_board::println;
 use g7250_ch394::{Ch394, Error as ChError};
-use g7250_proto::ratelimit::{RateLimit, Spaced, apart};
-use g7250_radio::regmap::{self, Pair, RegMap, WriteCtx};
+use g7250_proto::ratelimit::apart;
+use g7250_radio::regmap::{self, EndDrop, Pair, RegMap};
 use g7250_radio::session::{Addr, CnC, EndReason, Event, Session};
 use core::cell::RefCell;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use g7250_radio::duc_fifo::DucFifo;
 use g7250_safety::keypath::{KeyPath, Requests};
 use g7250_safety::tx::{ArmContext, DropReason, KeyContext, TxCore};
 
-/// The DUC FIFO (B10.7), 20 packets; static, so its 29 KB stay out of the task's stack.
-static DUC: Mutex<CriticalSectionRawMutex, RefCell<DucFifo<20>>> = Mutex::new(RefCell::new(DucFifo::new()));
+/// The DUC FIFO (B10.7), 20 packets; static, so its 29 KB stay out of the task's stack. In DTCM,
+/// out of the AXI RAM of the stack (openg7250 on the AXI RAM at 94 %, 1594966a): only the CPU
+/// touches it (filled by copy from the CH394 read, whose BDMA reaches only SRAM4; drained to the
+/// FPGA bus on GPIOE, no DMA). The section is NOLOAD and main zeroes it at start
+/// (rx::clear_dtcm), and all-zero bytes are DucFifo::new() (duc_fifo tests).
+///
+/// A thread-mode lock, not a critical section (keyed 48's M2', openg7250's go): its only users
+/// are [`duc`]'s callers, P2's methods, which run in the net task in thread mode; no interrupt
+/// handler (the DRDY service in rx.rs among them) and no other executor (the safety executor's
+/// tx_path) reaches DUC. So interrupts stay on for every access, the 1440-byte copy of a push
+/// included (it held DRDY off up to 46 us, duc_lock_max_us on emu's 4a77bf73 run), and a use
+/// from an interrupt would panic, not race.
+#[unsafe(link_section = ".dtcm")]
+static DUC: Mutex<ThreadModeRawMutex, RefCell<DucFifo<20>>> = Mutex::new(RefCell::new(DucFifo::new()));
 
 fn duc<R>(f: impl FnOnce(&mut DucFifo<20>) -> R) -> R {
     DUC.lock(|d| f(&mut d.borrow_mut()))
@@ -44,6 +56,22 @@ pub const S1035: u8 = 5;
 pub const S7250: u8 = 6;
 pub const S7251: u8 = 7;
 pub const PORTS: [(u8, u16); 7] = [(S1024, 1024), (S1025, 1025), (S1026, 1026), (S1027, 1027), (S1029, 1029), (S1035, 1035), (S7250, 7250)];
+// Table B2-1 (B2.3): exactly these P2 ports, each on its own socket, 7250 one socket for both
+// directions; never 1028 (0017) nor 1036 and up (one DDC); socket 7 is management's (7251), so
+// 7 for P2 and one for management (gap list B2.3-a, -b, -c, -d, -l).
+const _: () = {
+    let want: [u16; 7] = [1024, 1025, 1026, 1027, 1029, 1035, 7250];
+    let mut i = 0;
+    while i < PORTS.len() {
+        assert!(PORTS[i].1 == want[i], "Table B2-1 ports");
+        assert!(PORTS[i].0 as usize == i && PORTS[i].0 != S7251, "one socket each, not management's");
+        assert!(PORTS[i].1 != 1028 && !(PORTS[i].1 >= 1036 && PORTS[i].1 < 7250), "no 1028, no 1036 and up");
+        // The socket's buffers (Table B2-2, g7250_proto::sockets) are those of this port.
+        assert!(g7250_proto::sockets::TABLE[i].port == PORTS[i].1, "Table B2-2 in socket order");
+        i += 1;
+    }
+    assert!(g7250_proto::sockets::TABLE[S7251 as usize].port == 7251, "socket 7: management");
+};
 
 /// Wideband ADC0 data (B6.10) is offered: false until a source of raw ADC0 blocks is cleared
 /// through the HIS (HIS 80 names no FPGA command for them; HIS-01, HIS-18). Until then record
@@ -67,25 +95,22 @@ pub struct P2 {
     /// The network key path (B10.1, B10.5, B10.10; behind the calibration gate).
     pub key: KeyPath,
     /// The DDC0 stream (B6): frame state, port 1035 counter, the packet being filled.
+    /// The DDC0 stream engine; it also keeps byte 30 bit 0 (Ddc0::take_overrun), cleared at a
+    /// session end (fw-m4's F1).
     ddc0: g7250_radio::ddc::Ddc0,
-    /// A DDC0 packet or samples were lost since the last status packet (B11.7: byte 30 bit 0).
-    rx_overrun: bool,
     seq_status: u32,
     /// Port 7250 sequence numbers per destination (B2.7; 0051): the session's counter for the
     /// owner's register destination, and one for every answer to a non-owner (NOT_OWNER and
     /// CAP_REQUEST answers, the refused-session and update answers), reset only by a reset of
     /// the radio.
     seq7250: regmap::Port7250Seq,
-    /// Last unasked record per destination (B4.4 item 2: at most once per 1 s).
-    last_unasked: Option<(Addr, u64)>,
-    /// The unasked record of this session has gone out (B4.4 item 2: once per session).
-    unasked_sent: bool,
-    /// `CAP_REQUEST` answers to non-owners: at most once per 1 s per source (B4.4 item 3) ...
-    record_last: Spaced<8>,
-    /// ... and 10 per second in total.
-    record_total: RateLimit<1>,
-    /// Last NOT_OWNER answer per source (B8.5: one per 100 ms).
-    not_owner_last: Spaced<8>,
+    /// The unasked capability record (B4.4 item 2): once per session, at most once per 1 s per
+    /// destination, in parts, one per tick (0054), all within 50 ms (0059); host-tested in
+    /// g7250_radio::unasked.
+    unasked: g7250_radio::unasked::Unasked,
+    /// The limits on answers to non-owners: `CAP_REQUEST` (B4.4 item 3) and `NOT_OWNER` (B8.5)
+    /// (g7250_radio::reggate).
+    answer_limits: g7250_radio::reggate::AnswerLimits,
     /// Link refusals (B5.8): once per 100 ms per source, 10 per second in total.
     /// B5.8: the LINK_STATUS and STREAM_STATUS answer on a slow link, to run requests and to
     /// CAP_REQUEST alike, under one limit.
@@ -111,72 +136,78 @@ pub struct P2 {
     /// (B11.6; gap_1027, gap_1029).
     pub gaps_1027: g7250_radio::gaps::Gaps,
     pub gaps_1029: g7250_radio::gaps::Gaps,
+    /// Whether a DUC stream runs (B2.3 "Beside a DUC stream" items 1 and 2; 0143).
+    duc_stream: g7250_radio::ddc::DucStream,
+    /// DDC0 reason 17's entry and exit (0148 (c); ddc::MarginWait), judged at each tick.
+    margin_wait: g7250_radio::ddc::MarginWait,
     /// Register packets shorter than a register packet (Table B11-1), dropped (drop_7250).
     pub dropped_reg_short: u64,
     /// The key path was keyed after the last call (to empty and arm the FIFO on a change).
     was_keyed: bool,
-    notice: Option<Notice>,
-    /// The unasked record is due: sent from the next ticks, not in the pass that starts the
-    /// session, in parts of RECORD_PART pairs, one part per tick, so that no tick holds the
-    /// whole 1246-byte send (0054). B4.4 item 2 asks for one record, not one packet (only the
-    /// CAP_REQUEST answer is one packet, item 1).
-    record_due: bool,
-    /// The next part: destination, first register, and the time of the first part (0059: all
-    /// parts within 50 ms of the first).
-    record_next: Option<(Addr, usize, u64)>,
+    /// The notices to every old owner within 5 s of its takeover (A2.4; g7250_radio::notice).
+    notices: g7250_radio::notice::Notices,
+    /// The status registers pushed on change with no event of their own (B8.2; radio::pushed).
+    pushed: g7250_radio::pushed::Pushed,
+    /// The periodic telemetry pushes of B9.4: the 1 s snapshot and the fast registers while
+    /// transmitting (g7250_radio::telemetry::TlmClock).
+    tlm_clock: g7250_radio::telemetry::TlmClock,
+    /// Event pushes waiting for their packet: one per step, at most one per 1 ms (B9.4).
+    event_batch: g7250_radio::pushed::Events,
     /// The longest session-event handling and the longest single register-packet send, us
-    /// (GET_STATS step_events_us, step_send_us).
+    /// (step_events_us, step_send_us on the console's load line, mgmt::LoadReport; no longer in
+    /// GET_STATS since 9fa8e8de).
     pub max_events_us: u64,
     pub max_send_us: u64,
+    /// The longest DDC0 slot (P2::ddc0_slot, a frame write included), µs (load line step_slot_us).
+    pub max_slot_us: u64,
+    /// The longest part of the record's catch-up (P2::record_catch_up), µs (step_catchup_us).
+    pub max_catchup_us: u64,
+    /// The longest keyed status packet between a pass's entries (P2::status_keyed), µs
+    /// (step_stkeyed_us).
+    pub max_status_keyed_us: u64,
+    /// When the safety tick (tick_key, then tick_limits) last ended, µs (P2::safety_tick_due).
+    safety_tick_us: u64,
     /// Takeovers since start (`GET_STATS`; A2.4), and the log limit: one entry per second per
     /// pair of hosts, with the count of the takeovers not logged (A2.4).
     pub takeovers: u64,
-    takeover_log: Option<(Addr, Addr, u64, u32)>,
+    takeover_log: g7250_radio::notice::TakeoverLog,
     pub dropped_record: u64,
     /// A firmware update is in progress (A1.8: STREAM_STATUS reason 10, register writes BUSY).
     pub update_in_progress: bool,
     /// The running image is an unconfirmed trial: arms get `MAINTENANCE` (A1.8; T-A1-24).
     pub trial: bool,
+    /// A commanded reset is under way, from its acceptance until the reset or its 59: arms get
+    /// `MAINTENANCE` (A1.9, spec 976e69e1; fw-m2's B1). Set by the net task from the server.
+    pub reset_under_way: bool,
     /// Last reason-10 answer to a run request during an update (at most one per 100 ms).
     last_update_answer: Option<u64>,
+    /// The owner's General packet asks for another frequency encoding than discovery byte 21
+    /// (B3.8), as last logged.
+    phase_mismatch: bool,
+    /// Log entries for net.rs to write ([`Self::take_notes`]; A1.7).
+    notes: u8,
+    /// A1.3's conflict in this session: the first General byte of the port field that asked for
+    /// the management port, logged once per session ([`note::PORT_CONFLICT`]).
+    port_conflict: Option<u8>,
+    /// The takeover entries of A2.4 for net.rs to write to the log READ_LOG reads (A1.7; at most
+    /// one per second per pair: (old owner, new owner, takeovers of this pair not logged since its
+    /// last entry); ek35 on 7b918c61, T-A2-09: they went to the console only).
+    takeover_entries: heapless::Vec<(Addr, Addr, u32), 4>,
+}
+
+/// The log entries P2 hands to net.rs (A1.7): a non-default port not honoured (B2.3), a
+/// frequency-encoding mismatch begun or ended (B3.8).
+pub mod note {
+    pub const PORT_NOT_HONOURED: u8 = 1;
+    pub const ENCODING_MISMATCH: u8 = 2;
+    pub const ENCODING_MATCH: u8 = 4;
+    /// A General packet asked to move a P2 port onto the management port (A1.3; once per session).
+    pub const PORT_CONFLICT: u8 = 8;
 }
 
 pub type Chip = Ch394<crate::net::CsDevice<'static>>;
 
-/// The notice to an old owner after a takeover (A2.4 step 1, "Repeated notice", "Notice
-/// destination", "Notice to every old owner"): the final `TX_ARM_STATE` (`TAKEOVER`) three times
-/// about 10 ms apart, then one copy per packet from the old owner for 5 s, at most one per 100 ms.
-struct Notice {
-    /// The old session's register destination: General bytes 31-32 if non-zero, else its
-    /// source port.
-    to: Addr,
-    /// The old owner (source address and port), whose packets get the repeated notice.
-    from: Addr,
-    /// The register content, identical in every copy.
-    value: u32,
-    sent: u8,
-    next_ms: u64,
-    until_ms: u64,
-    last_repeat_ms: Option<u64>,
-    /// Port 7250 sequence numbers of the copies: they continue the old session's counter
-    /// (consecutive, B2.7), independent of the new owner's, which restarts at 0.
-    seq: u32,
-}
 
-/// Pairs per part of the unasked record: 207 registers in three parts of up to 70 pairs (424
-/// bytes each), so that one send stays near a third of the whole (0054).
-const RECORD_PART: usize = 70;
-/// All parts of the unasked record go within 50 ms of the first (0059); from 40 ms on, the rest
-/// goes at once.
-const RECORD_WINDOW_MS: u64 = 40;
-
-const NOTICE_COPIES: u8 = 3;
-const NOTICE_SPACING_MS: u64 = 10;
-const NOTICE_REPEAT_FOR_MS: u64 = 5000;
-const NOTICE_REPEAT_MIN_MS: u64 = 100;
-
-/// `LINK_STATUS` bit 17: a non-default P2 port was asked for and not honoured (Table B8-2).
-const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
 
 impl P2 {
     /// A new P2 at `p`, field by field: the net task's static is made in place, with no 5.5 KB
@@ -185,10 +216,10 @@ impl P2 {
     ///
     /// # Safety
     /// `p` is valid for writes and aligned. What it held is overwritten without a drop.
-    pub unsafe fn init_at(p: *mut Self, tx: TxCore, mut regs: RegMap) {
+    pub unsafe fn init_at(p: *mut Self, tx: TxCore, regs: RegMap) {
         use core::ptr::addr_of_mut;
-        // Before any session: DDC0, DUC0, microphone and wideband 9 (run bit clear), Table B8-3.
-        regs.stream_status = g7250_radio::stream::register(9, 9, 9, 9);
+        // STREAM_STATUS before any session (9 in every byte, Table B8-3) is RegMap::new's
+        // (B8-SS-d, host-tested in regmap).
         // SAFETY: the caller's.
         unsafe {
             addr_of_mut!((*p).session).write(Session::new());
@@ -198,14 +229,10 @@ impl P2 {
             addr_of_mut!((*p).tx).write(tx);
             addr_of_mut!((*p).key).write(KeyPath::new());
             addr_of_mut!((*p).ddc0).write(g7250_radio::ddc::Ddc0::new());
-            addr_of_mut!((*p).rx_overrun).write(false);
             addr_of_mut!((*p).seq_status).write(0);
             addr_of_mut!((*p).seq7250).write(regmap::Port7250Seq::default());
-            addr_of_mut!((*p).last_unasked).write(None);
-            addr_of_mut!((*p).unasked_sent).write(false);
-            addr_of_mut!((*p).record_last).write(Spaced::new());
-            addr_of_mut!((*p).record_total).write(RateLimit::new(u16::MAX, 10));
-            addr_of_mut!((*p).not_owner_last).write(Spaced::new());
+            addr_of_mut!((*p).unasked).write(g7250_radio::unasked::Unasked::new());
+            addr_of_mut!((*p).answer_limits).write(g7250_radio::reggate::AnswerLimits::new());
             addr_of_mut!((*p).refused).write(g7250_radio::session::SlowLinkAnswer::new());
             addr_of_mut!((*p).status_clock).write(g7250_radio::telemetry::StatusClock::default());
             addr_of_mut!((*p).tlm_valid_next).write(0);
@@ -218,19 +245,31 @@ impl P2 {
             addr_of_mut!((*p).duc_not_tx).write(0);
             addr_of_mut!((*p).gaps_1027).write(g7250_radio::gaps::Gaps::new(true));
             addr_of_mut!((*p).gaps_1029).write(g7250_radio::gaps::Gaps::new(false));
+            addr_of_mut!((*p).duc_stream).write(g7250_radio::ddc::DucStream::default());
+            addr_of_mut!((*p).margin_wait).write(g7250_radio::ddc::MarginWait::new());
             addr_of_mut!((*p).dropped_reg_short).write(0);
             addr_of_mut!((*p).was_keyed).write(false);
-            addr_of_mut!((*p).notice).write(None);
-            addr_of_mut!((*p).record_due).write(false);
-            addr_of_mut!((*p).record_next).write(None);
+            addr_of_mut!((*p).notices).write(g7250_radio::notice::Notices::new());
+            addr_of_mut!((*p).pushed).write(g7250_radio::pushed::Pushed::new());
+            addr_of_mut!((*p).tlm_clock).write(g7250_radio::telemetry::TlmClock::new());
+            addr_of_mut!((*p).event_batch).write(g7250_radio::pushed::Events::new());
             addr_of_mut!((*p).max_events_us).write(0);
             addr_of_mut!((*p).max_send_us).write(0);
+            addr_of_mut!((*p).max_slot_us).write(0);
+            addr_of_mut!((*p).max_catchup_us).write(0);
+            addr_of_mut!((*p).max_status_keyed_us).write(0);
+            addr_of_mut!((*p).safety_tick_us).write(0);
             addr_of_mut!((*p).takeovers).write(0);
-            addr_of_mut!((*p).takeover_log).write(None);
+            addr_of_mut!((*p).takeover_log).write(g7250_radio::notice::TakeoverLog::new());
             addr_of_mut!((*p).dropped_record).write(0);
             addr_of_mut!((*p).update_in_progress).write(false);
             addr_of_mut!((*p).trial).write(false);
+            addr_of_mut!((*p).reset_under_way).write(false);
             addr_of_mut!((*p).last_update_answer).write(None);
+            addr_of_mut!((*p).phase_mismatch).write(false);
+            addr_of_mut!((*p).notes).write(0);
+            addr_of_mut!((*p).port_conflict).write(None);
+            addr_of_mut!((*p).takeover_entries).write(heapless::Vec::new());
             addr_of_mut!((*p).hp_gap).write(g7250_radio::session::GapMeter::new());
         }
     }
@@ -239,7 +278,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notice: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, margin_wait: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, max_slot_us: _, max_catchup_us: _, max_status_keyed_us: _, safety_tick_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -274,12 +313,34 @@ impl P2 {
             println!("p2: calibration not taken while armed or keyed");
         }
         g7250_radio::record::apply_tx(&mut self.regs.record, self.tx.record_tx_bit1(), self.tx.record_tx_bit4());
+        #[cfg(not(feature = "emu-ddc0"))]
         self.set_rx_cal(g7250_radio::calset::rx_cal_of_set(set));
+        // The emulator DDC0 build (0134 (a) item 2): its simulated P-RX-2 is a value of the build,
+        // never of the set; the set's P-RX-2 is not read.
+        #[cfg(feature = "emu-ddc0")]
+        self.set_rx_cal(Some(g7250_safety::rx_frame::EMULATOR_PRX2));
         g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
         crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
-        // "RF while not keyed" is live once the set holds P-SEN-1 and P-SEN-3 (A3.9a item 6).
-        self.key.limits.set_rf_not_keyed(g7250_radio::calset::rf_not_keyed_of_set(set));
+        crate::telemetry::set_p_sen_6(g7250_radio::calset::p_sen_6_of_set(set)); // 0094 point 6, 0102
+        // 0085: P-PWR-1 of the set, a drive map per tx_band entry, the band's taken at each key
+        // (no P-PWR-1 held: a cap of 0, fail closed; a falling one is not held, 0136 (a)).
+        self.key.set_drive_maps(g7250_radio::calset::drive_maps_of_set(set));
+        // The rows of Table A3-2 from the set and the build (calset::calibrated_rows_of_set): SWR,
+        // PA temperature and supply from the build's P-PWR-2; forward power from P-SEN-1's
+        // detector kind with the build's P-PWR-2 and P-PWR-3 (A3.4c); "RF while not keyed" once
+        // the set holds P-SEN-1 and P-SEN-3 (A3.9a item 6). Pending in a release but the last.
+        self.key.set_calibrated_rows(g7250_radio::calset::calibrated_rows_of_set(set));
+        // M4 step 3: the RF-path relays from the set's P-RF-2 and the build's P-RF-3, from an
+        // unknown receive state until P-RF-1; none in this build (no P-RF-3), so every key is
+        // refused for want of a ready RF path, as before. Calibration changes come only outside a
+        // session (57) and unarmed (50), so no edge waits here.
+        #[cfg(not(feature = "measurement"))]
+        self.key.set_relays(g7250_radio::calset::relays_of_set(set));
+        // A measurement build: check 0.7's encoded P-RF-2 and P-RF-3 once built in, the set's
+        // held P-RF-2 first (0123 (a)); until then the release route, so none either.
+        #[cfg(feature = "measurement")]
+        self.key.set_relays(g7250_radio::provisional_rf::relays_of_set(set));
         // 0112: P-PWR-5 of the stored set, for a measurement build's key under the flag.
         #[cfg(feature = "measurement")]
         crate::measurement::set_bias_of_set(set);
@@ -293,54 +354,138 @@ impl P2 {
 
     pub fn set_link(&mut self, l: g7250_ch394::Link) {
         self.link_ok = l.up && l.mbit_100;
-        let refusal = if l.up && !l.mbit_100 { 1u32 } else { 0 };
-        let kept = self.regs.link_status & LINK_PORT_NOT_HONOURED;
-        self.regs.link_status = l.speed() as u32 | ((l.full_duplex as u32) << 16) | kept | (refusal << 24);
+        // LINK_STATUS, bit 17 kept (regmap, host-tested; B2.3-i).
+        self.regs.set_link(l.up, l.mbit_100, l.full_duplex);
     }
 
     /// A General packet of the session with a non-default G7250 port (B2.3, Table B7-1; 0020
     /// §13): the default stays, the request is logged and `LINK_STATUS` bit 17 is set until the
     /// next session. Returns true if the bit was newly set.
     fn foreign_port(&mut self, g: Option<g7250_radio::session::General>) -> bool {
-        if !g.is_some_and(|g| g.foreign_port) || self.regs.link_status & LINK_PORT_NOT_HONOURED != 0 {
+        // A1.3: a port asked onto the management port is a conflict, logged as such once per
+        // session, whether or not bit 17 was already set by another port.
+        if let (None, Some(at)) = (self.port_conflict, g.and_then(|g| g.mgmt_port_at)) {
+            self.port_conflict = Some(at);
+            self.notes |= note::PORT_CONFLICT;
+        }
+        if !self.regs.port_not_honoured(g.is_some_and(|g| g.foreign_port)) {
             return false;
         }
-        self.regs.link_status |= LINK_PORT_NOT_HONOURED;
+        self.notes |= note::PORT_NOT_HONOURED;
         println!("p2: General packet asks for a non-default port: not honoured, default ports kept (LINK_STATUS bit 17)");
         true
     }
 
+    /// The owner's General packet against discovery byte 21 (B3.8): a mismatch logged once when
+    /// it begins, and once when a General packet with the matching bit ends it.
+    fn phase_encoding(&mut self) {
+        let Some(g) = self.session.general else { return };
+        if let Some(m) = g7250_radio::session::encoding_change(self.phase_mismatch, &g) {
+            self.phase_mismatch = m;
+            self.notes |= if m { note::ENCODING_MISMATCH } else { note::ENCODING_MATCH };
+        }
+    }
+
+    /// A1.3's conflict of this session: the port field's first General byte ([`note::PORT_CONFLICT`]).
+    pub fn port_conflict(&self) -> Option<u8> {
+        self.port_conflict
+    }
+
+    /// The log entries since the last call ([`note`]).
+    pub fn take_notes(&mut self) -> u8 {
+        core::mem::take(&mut self.notes)
+    }
+
     /// One copy of the notice to the old owner (A2.4).
-    fn send_notice(chip: &mut Chip, n: &mut Notice) {
+    fn send_notice(chip: &mut Chip, n: &mut g7250_radio::notice::Notice) {
         let mut out = [0u8; regmap::MAX_LEN];
         let len = regmap::encode(n.seq, &[(regmap::addr::TX_ARM_STATE, n.value)], &mut out);
-        n.seq = n.seq.wrapping_add(1);
+        n.sent_one();
         let _ = chip.udp_send(S7250, n.to.0, n.to.1, &out[..len]);
     }
 
     /// A packet from the old owner that does not make it the owner again (DUC I&Q, a register
     /// packet): within 5 s of the takeover, one copy of the notice, at most once per 100 ms.
     /// Its own limit, apart from the `NOT_OWNER` limit of B8.5 (A2.4, "Notice destination").
+    /// The old-owner notice [`P2::duc_iq_cpu`] asked for (net.rs sends it after the read that
+    /// held the chip ends; fw-m4's item 3).
+    pub fn duc_old_owner(&mut self, chip: &mut Chip, from: Addr, now: u64) {
+        self.old_owner_packet(chip, from, now);
+    }
+
     fn old_owner_packet(&mut self, chip: &mut Chip, from: Addr, now: u64) {
-        if let Some(n) = self.notice.as_mut() {
-            if n.from == from && now < n.until_ms && n.last_repeat_ms.is_none_or(|t| apart(t, now, NOTICE_REPEAT_MIN_MS)) {
-                n.last_repeat_ms = Some(now);
-                Self::send_notice(chip, n);
-            }
+        if let Some(n) = self.notices.old_owner_packet(from, now) {
+            Self::send_notice(chip, n);
         }
     }
 
     fn send_regs(&mut self, chip: &mut Chip, to: Addr, pairs: &[Pair]) {
-        let t = embassy_time::Instant::now();
+        let t = crate::now();
         Self::send_counted(chip, &mut self.seq7250.owner, to, pairs);
-        self.max_send_us = self.max_send_us.max(t.elapsed().as_micros());
+        self.pushed.note(pairs);
+        self.max_send_us = self.max_send_us.max(crate::since(t).as_micros());
+    }
+
+    /// The periodic telemetry pushes of B9.4: every 1 s a snapshot of every present telemetry
+    /// register and `SENSOR_VALID` in one packet, and while transmitting (from the key, its relay
+    /// settle and key sequence included, to the unkey) the fast registers every 10 ms
+    /// (g7250_radio::telemetry::TlmClock; record field `tlm_rates`).
+    fn push_telemetry(&mut self, chip: &mut Chip, now: u64) {
+        // Transmitting from the key, its relay settle and key sequence included (0140 point 3:
+        // the first fast push within 15 ms of the key; emu ek27 on 5e330be9: 20.418 ms, the rate
+        // started at the keyed state at the sequence's end).
+        let Some(push) = self.tlm_clock.due(now, self.transmitting()) else { return };
+        let Some(dest) = self.session.register_destination() else { return };
+        let addrs: &[u16] = match push {
+            g7250_radio::telemetry::TlmPush::Snapshot => &g7250_radio::telemetry::SNAPSHOT,
+            g7250_radio::telemetry::TlmPush::Fast => &g7250_radio::telemetry::FAST,
+        };
+        let mut pairs: heapless::Vec<Pair, 4> = heapless::Vec::new();
+        for a in addrs {
+            if let Some(v) = self.regs.read(*a, &self.tx) {
+                let _ = pairs.push((*a, v));
+            }
+        }
+        self.send_regs(chip, dest, &pairs);
+    }
+
+    /// `LINK_STATUS`, `WATCHDOG_STATE`, `TX_ARM_TOKEN` and `TX_ARM_STATE` to the owner when their
+    /// value in force differs from the last one it was sent (B8.2; Table B8-2 "on change", "on
+    /// every change"; radio::pushed). Once per step.
+    fn push_changed(&mut self, chip: &mut Chip, now_ms: u64) {
+        // STREAM_STATUS from the state every step, with or without a session, so that a read
+        // never shows a stale value (a slow link at start reads 8, Table B8-3; B8-SS-d) and a
+        // change with no packet of its own is pushed below (B8-SS-c; radio::pushed::TRACKED).
+        self.regs.stream_status = self.stream_status();
+        if self.session.register_destination().is_none() {
+            return;
+        }
+        let now = [
+            (regmap::addr::LINK_STATUS, self.regs.link_status),
+            (regmap::addr::TX_ARM_TOKEN, self.tx.token()),
+            (regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()),
+            (regmap::addr::WATCHDOG_STATE, self.regs.watchdog_state()),
+            (regmap::addr::STREAM_STATUS, self.regs.stream_status),
+        ];
+        let due = self.pushed.due(&now);
+        self.event_batch.add(&due);
+        self.flush_events(chip, now_ms);
+    }
+
+    /// The waiting event pushes as one packet, if the last one went at least 1 ms ago (B9.4;
+    /// radio::pushed::Events); otherwise they wait for the next step.
+    fn flush_events(&mut self, chip: &mut Chip, now: u64) {
+        let Some(dest) = self.session.register_destination() else { return };
+        if let Some(p) = self.event_batch.take(now) {
+            self.send_regs(chip, dest, &p);
+        }
     }
 
     /// Register packets to a host that is not the owner, on the non-owner counter (B2.7; 0051).
     fn send_regs_other(&mut self, chip: &mut Chip, to: Addr, pairs: &[Pair]) {
-        let t = embassy_time::Instant::now();
+        let t = crate::now();
         Self::send_counted(chip, &mut self.seq7250.other, to, pairs);
-        self.max_send_us = self.max_send_us.max(t.elapsed().as_micros());
+        self.max_send_us = self.max_send_us.max(crate::since(t).as_micros());
     }
 
     fn send_counted(chip: &mut Chip, seq: &mut u32, to: Addr, pairs: &[Pair]) {
@@ -360,15 +505,16 @@ impl P2 {
             inhibit: false,
             ptt_bit: self.session.ptt,
             level1_active: true,
-            maintenance: self.update_in_progress || self.trial,
+            maintenance: g7250_radio::mgmt::arm_maintenance(self.update_in_progress, self.trial, self.reset_under_way),
             mode_class_declared: self.regs.tx_mode_class != 0,
         }
     }
 
     /// Facts at a TX request edge (A3.1a). The TX frequency comes from the owner's High
-    /// Priority packets (A3.9). The RF-path relays and their switching are pending hardware
-    /// (P-RF-1, P-RF-2; HIS-07), so no RF path counts as ready; with the lock closed the request
-    /// is refused before that.
+    /// Priority packets (A3.9). `rf_path_ready` is never the board's: it stays `false` here, and
+    /// only the key path's relays make the RF path ready once switched and settled
+    /// (`KeyPath::key_through_relays`; M4 step 3 point 5). Without relays (this build: no P-RF-3)
+    /// every key is refused; with the lock closed it is refused before that.
     fn key_ctx(&self, p: &[u8]) -> KeyContext {
         // The packet's own frequency is applied before its edge (A3.9a item 3).
         let in_range = match Requests::parse(p).duc0 {
@@ -404,6 +550,9 @@ impl P2 {
     /// Bring `TX_STATE` up to date and push it to the owner on change (Table B8-2: on every
     /// change). An arm that dropped under a key (Table A3-1) is reported as reason 5.
     fn sync_tx_state(&mut self, chip: &mut Chip, now: u64) {
+        // S2 and T3 in force (LIMIT_SWR, LIMIT_PA_TEMP, C-3 tags 9 and 10) into the SWR and
+        // temperature rows (T-A3-03); a change only re-applies them.
+        self.key.set_limit_overrides(self.regs.s2_in_force(), self.regs.t3_in_force());
         if self.key.keyed().is_some() && self.tx.keyed().is_none() {
             self.key.arm_dropped();
         }
@@ -414,12 +563,14 @@ impl P2 {
             self.was_keyed = keyed;
             let iq = self.key.duc_iq_in_use();
             duc(|f| if keyed { f.key(now, iq) } else { f.unkey() });
+            // The window and the crest factor's constant envelope start at the keyed edge, which
+            // limits_step sees first in the pass (FwdWindows::track_key; fw-m2's K1).
         }
         let v = self.key.tx_state();
         if v != self.regs.tx_state {
             self.regs.tx_state = v;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::TX_STATE, v)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::TX_STATE, v)]);
             }
         }
         // LIMIT_STATUS and TRIP_COUNT are event registers (Table B8-2).
@@ -429,28 +580,28 @@ impl P2 {
                 g7250_board::persist::set_trip_count(tc);
             }
             (self.regs.limit_status, self.regs.trip_count) = (ls, tc);
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::LIMIT_STATUS, ls), (regmap::addr::TRIP_COUNT, tc)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::LIMIT_STATUS, ls), (regmap::addr::TRIP_COUNT, tc)]);
             }
         }
         // SENSOR_VALID is an event register (Table B8-2): pushed on change.
         if self.tlm_valid_next != self.regs.tlm.sensor_valid {
             self.regs.tlm.sensor_valid = self.tlm_valid_next;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::SENSOR_VALID, self.tlm_valid_next)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::SENSOR_VALID, self.tlm_valid_next)]);
             }
         }
         // LIMIT_INHIBIT is an event register (Table B8-2): pushed on change.
         let inh = self.key.limit_inhibit();
         if inh != self.regs.limit_inhibit {
             self.regs.limit_inhibit = inh;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::LIMIT_INHIBIT, inh)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::LIMIT_INHIBIT, inh)]);
             }
         }
         // A byte 1443 deferred while keyed applies right after the unkey (0101 point 3).
         if self.key.keyed().is_none() && self.regs.frontend.unkeyed() {
-            self.push_frontend(chip);
+            self.push_frontend();
         }
         // ATU_STATE is an event register (Table B8-2): pushed on every change.
         self.regs.atu_tune = self.key.atu_tune_in_force();
@@ -461,64 +612,65 @@ impl P2 {
         let a = self.key.atu_state(&self.tx);
         if a != self.regs.atu_state {
             self.regs.atu_state = a;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::ATU_STATE, a)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::ATU_STATE, a)]);
             }
         }
+        // The event pushes of this step as one packet, at most one per 1 ms (B9.4).
+        self.flush_events(chip, now);
     }
 
     /// Apply session events: drops (A3.2), session values (A3.6), pushes and counters (B2.7).
     fn events(&mut self, chip: &mut Chip, ev: &[Event], now: u64) {
-        let t = embassy_time::Instant::now();
+        let t = crate::now();
         self.events_inner(chip, ev, now);
-        self.max_events_us = self.max_events_us.max(t.elapsed().as_micros());
+        self.max_events_us = self.max_events_us.max(crate::since(t).as_micros());
     }
 
     fn events_inner(&mut self, chip: &mut Chip, ev: &[Event], now: u64) {
         for e in ev {
+            if let Event::Ended { .. } = *e {
+                // A deferred DDC0 send of the ended session that failed is its loss: counted
+                // before the end clears byte 30 bit [0] (fw-m2's N1 on 85e3b57f).
+                let _ = chip.complete();
+                self.ddc0.failed_sends(chip.accepted_lost(S1035), chip.sends[S1035 as usize]);
+            }
             // DDC0: the partial packet at every end, the 1035 counter as B2.7 says.
             self.ddc0.session_event(e);
             match *e {
                 Event::Ended { owner, reason } => {
-                    let r = match reason {
-                        EndReason::Stop => DropReason::RunCleared,
-                        EndReason::Watchdog => DropReason::Watchdog,
-                        EndReason::Takeover => DropReason::Takeover,
-                        EndReason::LinkDown => DropReason::LinkDown,
+                    // The next owner gets the session-start pairs first (radio::pushed).
+                    self.pushed.session_end();
+                    self.tlm_clock.stop();
+                    self.event_batch.session_end();
+                    let drop = match reason {
+                        EndReason::Stop => EndDrop::Reason(DropReason::RunCleared),
+                        EndReason::Watchdog => EndDrop::Reason(DropReason::Watchdog),
+                        // A takeover drops with TAKEOVER also while not armed (A2.4 step 1).
+                        EndReason::Takeover => EndDrop::Takeover,
+                        EndReason::LinkDown => EndDrop::Reason(DropReason::LinkDown),
                     };
                     let mut rf = crate::BoardRf;
-                    // A takeover drops with TAKEOVER also while not armed (A2.4 step 1).
-                    if reason == EndReason::Takeover {
-                        self.tx.takeover(&mut rf);
-                    } else {
-                        let _ = self.tx.drop(r, &mut rf);
-                    }
-                    self.tx.session_end(&mut rf);
-                    self.key.arm_dropped();
-                    self.key.session_end();
+                    // The shared session-end steps (regmap::end_session, host-tested).
+                    regmap::end_session(&mut self.regs, &mut self.tx, &mut self.key, drop, &mut rf);
                     self.was_keyed = false;
                     duc(|f| f.unkey());
-                    self.regs.tx_state = self.key.tx_state();
-                    self.regs.session_end();
-                    self.regs.armed = false;
                     if reason == EndReason::Takeover {
                         // The first of the three copies now; the others from tick, so that the
                         // new session does not wait for them (A2.4 step 1).
-                        let mut n = Notice {
-                            to: self.session.ended_destination.unwrap_or(owner),
-                            from: owner,
-                            value: self.tx.arm_state_reg(),
-                            sent: 1,
-                            next_ms: now + NOTICE_SPACING_MS,
-                            until_ms: now + NOTICE_REPEAT_FOR_MS,
-                            last_repeat_ms: None,
-                            seq: self.seq7250.owner,
-                        };
-                        Self::send_notice(chip, &mut n);
-                        self.notice = Some(n);
+                        // A notice per old owner: a second takeover within 5 s does not end
+                        // the first old owner's ("Notice to every old owner").
+                        let to = self.session.ended_destination.unwrap_or(owner);
+                        let (n, ended) = self.notices.start(to, owner, self.tx.arm_state_reg(), self.seq7250.owner, now);
+                        Self::send_notice(chip, n);
+                        if let Some(e) = ended {
+                            println!("p2: takeover notice to {}:{} ended early: {} old owners within 5 s", crate::net::ip_str(e.0).as_str(), e.1, g7250_radio::notice::SLOTS);
+                        }
                         self.takeovers += 1;
                     }
-                    if matches!(reason, EndReason::Stop | EndReason::Takeover) {
+                    // B2.7 (Event::restarts_counters, host-tested): after the takeover notice
+                    // above took the old owner's 7250 counter.
+                    if e.restarts_counters() {
                         self.seq_status = 0;
                         self.seq7250.session_reset();
                     }
@@ -529,7 +681,7 @@ impl P2 {
                     }
                 }
                 Event::Started { owner, restart, takeover, same_host } => {
-                    self.unasked_sent = false;
+                    self.unasked.session_started();
                     // RX-side register settings (0099): kept for the same host and a takeover.
                     self.regs.session_start(same_host, takeover);
                     // 0100 point 5: bypass when another host starts the next session; the same
@@ -543,11 +695,15 @@ impl P2 {
                     self.gaps_1029.session_start();
                     // Bit 17 is latched until the next session (Table B8-2); the start pushes
                     // below carry the value for this session's General packet.
-                    self.regs.link_status &= !LINK_PORT_NOT_HONOURED;
+                    self.regs.link_session_start();
+                    self.port_conflict = None;
                     self.foreign_port(self.session.general);
+                    // B3.8: judged afresh for each session.
+                    self.phase_mismatch = false;
+                    self.phase_encoding();
                     // Counters restart at a start by a host other than the last owner (B2.7); a
                     // stop and a takeover have reset them already.
-                    if !same_host {
+                    if e.restarts_counters() {
                         self.seq_status = 0;
                         self.seq7250.session_reset();
                     }
@@ -564,6 +720,8 @@ impl P2 {
                         log_clamped(clamped);
                     }
                     self.regs.tx_state = self.key.tx_state();
+                    // The new owner gets no notice of its own any more (it owns the radio).
+                    self.notices.owner(owner);
                     if takeover {
                         self.log_takeover(owner, now);
                     } else {
@@ -572,10 +730,11 @@ impl P2 {
                     let Some(dest) = self.session.register_destination() else { continue };
                     let pairs = self.regs.session_start_pairs(&self.tx);
                     self.send_regs(chip, dest, &pairs);
+                    self.tlm_clock.start(now);
                     // The unasked record, once per session, if the set-up had a General packet
                     // (B4.4 item 2), at most once per 1 s per destination.
                     if self.session.general.is_some() {
-                        self.record_due = true;
+                        self.unasked.mark_due();
                     }
                 }
                 Event::Refused { from } => {
@@ -587,35 +746,28 @@ impl P2 {
         }
     }
 
-    fn send_unasked_record(&mut self, chip: &mut Chip, dest: Addr, now: u64) {
-        if self.unasked_sent || self.last_unasked.is_some_and(|(a, t)| a == dest && !apart(t, now, 1000)) {
-            return;
-        }
-        self.unasked_sent = true;
-        self.last_unasked = Some((dest, now));
-        self.send_record_part(chip, dest, 0, now);
-    }
-
     /// After a tick: one more part of the unasked record, only if the record is late (its first
-    /// part `RECORD_WINDOW_MS` ago), so that every part goes within 50 ms of the first (0059;
-    /// RECORD_WINDOW_MS leaves a margin). True if a part went: the net loop reads 1027 and calls
-    /// again, so that at most one part goes between two reads of 1027 (0054).
+    /// part `unasked::WINDOW_MS` ago), so that every part goes within 50 ms of the first (0059).
+    /// True if a part went: the net loop reads 1027 and calls again, so that at most one part
+    /// goes between two reads of 1027 (0054).
     pub fn record_catch_up(&mut self, chip: &mut Chip, now: u64) -> bool {
-        match self.record_next {
-            // `f` is an earlier `now` (the record's first part), so the difference is never negative.
-            Some((d, a, f)) if now - f >= RECORD_WINDOW_MS => {
-                self.record_next = None;
-                self.send_record_part(chip, d, a, f);
+        match self.unasked.catch_up(self.session.register_destination(), now) {
+            Some(p) => {
+                let t = crate::now();
+                self.send_record_part(chip, p);
+                let us = crate::since(t).as_micros();
+                self.max_catchup_us = self.max_catchup_us.max(us);
+                crate::net::pass_part(g7250_radio::mgmt::STEP_CATCHUP, us);
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 
     /// A record is being sent in parts: the net loop then leaves management requests (which may
     /// write flash for a long time) in their socket until it is done (0059: 50 ms).
     pub fn record_pending(&self) -> bool {
-        self.record_due || self.record_next.is_some()
+        self.unasked.pending()
     }
 
     /// The tick must run every pass (2 ms at most apart): a session runs (status packet every
@@ -629,50 +781,57 @@ impl P2 {
         g7250_radio::telemetry::regular_reads(self.tx.calibrated(), self.tx.measurement_active(), self.key.limits.rf_not_keyed_row().is_some())
     }
 
-    pub fn needs_tick(&self) -> bool {
-        self.session.running() || self.record_pending() || self.notice.is_some() || crate::rx::on()
+    /// With an owner: when the next status packet is due, µs, every 1 ms while keyed and every
+    /// 50 ms otherwise (B9.4; the net task wakes then, telemetry::StatusClock::next_due_us).
+    /// `None` without an owner. Unkeyed too: the 2 ms tick alone let the 50 ms packet go up to 2 ms
+    /// late (emu ek23 on b95e09d2: 51.013 ms against T-B9-01's 51.002 ms).
+    pub fn status_due_us(&self) -> Option<u64> {
+        self.session.owner().is_some().then(|| self.status_clock.next_due_us(self.transmitting()))
     }
 
-    /// One part of the unasked record (RECORD_PART pairs from `at`, ascending register address);
-    /// the next part on the next tick, while the session's register destination is still
-    /// `dest`. Each part takes the next number of the session counter (B2.7): numbers increase,
-    /// with gaps where other pushes to that destination went between (0059).
-    fn send_record_part(&mut self, chip: &mut Chip, dest: Addr, at: usize, first: u64) {
-        if self.session.register_destination() != Some(dest) {
-            return;
+    /// "While transmitting" for the status rate (B9.4): from the key, its relay settle and key
+    /// sequence included, to the unkey (0139 point 3; KeyPath::keyed_or_keying).
+    pub(crate) fn transmitting(&self) -> bool {
+        self.was_keyed || self.key.keyed_or_keying()
+    }
+
+    pub fn needs_tick(&self) -> bool {
+        self.session.running() || self.record_pending() || self.notices.any() || self.event_batch.waiting() || crate::rx::on()
+    }
+
+    /// One part of the unasked record (registers `at..end`, ascending address). Each part takes
+    /// the next number of the session counter (B2.7): numbers increase, with gaps where other
+    /// pushes to that destination went between (0059).
+    fn send_record_part(&mut self, chip: &mut Chip, p: g7250_radio::unasked::Part) {
+        let mut pairs: heapless::Vec<Pair, { g7250_radio::unasked::PART }> = heapless::Vec::new();
+        for (k, &v) in self.regs.record[p.at..p.end].iter().enumerate() {
+            let _ = pairs.push(((p.at + k) as u16, v));
         }
-        let end = (at + RECORD_PART).min(self.regs.record.len());
-        let mut pairs: heapless::Vec<Pair, RECORD_PART> = heapless::Vec::new();
-        for i in at..end {
-            let _ = pairs.push((i as u16, self.regs.record[i]));
-        }
-        self.send_regs(chip, dest, &pairs);
-        self.record_next = (end < self.regs.record.len()).then_some((dest, end, first));
+        self.send_regs(chip, p.dest, &pairs);
     }
 
     /// The takeover log: at most one entry per second per pair of hosts, with the number of
     /// takeovers between this pair since its last entry (A2.4; ping-pong).
     fn log_takeover(&mut self, new: Addr, now: u64) {
-        let Some(old) = self.notice.as_ref().map(|n| n.from) else { return };
-        let pair = |a: Addr, b: Addr| (a, b) == (old, new) || (a, b) == (new, old);
-        match self.takeover_log.as_mut() {
-            Some((a, b, t, n)) if pair(*a, *b) && !apart(*t, now, 1000) => *n += 1,
-            other => {
-                let skipped = match other {
-                    Some((a, b, _, n)) if pair(*a, *b) => *n,
-                    _ => 0,
-                };
-                println!(
-                    "p2: takeover: session of {}:{} taken over by {}:{} ({} more takeovers of this pair since the last entry)",
-                    crate::net::ip_str(old.0).as_str(),
-                    old.1,
-                    crate::net::ip_str(new.0).as_str(),
-                    new.1,
-                    skipped
-                );
-                self.takeover_log = Some((old, new, now, 0));
-            }
+        let Some(old) = self.notices.latest() else { return };
+        // At most one entry per second per pair, with the count (g7250_radio::notice::TakeoverLog).
+        if let Some(skipped) = self.takeover_log.takeover(old, new, now) {
+            println!(
+                "p2: takeover: session of {}:{} taken over by {}:{} ({} more takeovers of this pair since the last entry)",
+                crate::net::ip_str(old.0).as_str(),
+                old.1,
+                crate::net::ip_str(new.0).as_str(),
+                new.1,
+                skipped
+            );
+            // And the same entry in the log READ_LOG reads (A2.4; A1.7), written by net.rs.
+            let _ = self.takeover_entries.push((old, new, skipped));
         }
+    }
+
+    /// The takeover entries waiting for the log (A2.4), oldest first.
+    pub fn take_takeover_entries(&mut self) -> heapless::Vec<(Addr, Addr, u32), 4> {
+        core::mem::take(&mut self.takeover_entries)
     }
 
     /// `STREAM_STATUS` now (Table B8-3, with its reason order).
@@ -688,6 +847,13 @@ impl P2 {
             // P-RX-2 in the calibration set (0042; 0060): reason 2 until then.
             ddc0_built: self.ddc0_offered(),
             update: self.update_in_progress,
+            keyed_beside_duc: self.keyed_beside_duc(),
+            keyed_max_ksps: g7250_radio::ddc::DDC0_KEYED_MAX_KSPS,
+            // Reason 16 (0144): the set-up the session asks for waits for the safe state, from
+            // the packet that brings it (cnc's update_stream_status) to the pass that writes it.
+            setup_waits: self.ddc0.waits_for_safe_state(g7250_radio::ddc::asked(self.session.ddc, self.session.ddc0_word, self.regs.record[0x10] as u8), self.rf_safe()),
+            // Reason 17 (0148 (c)): judged at the tick (margin_wait_tick), read here.
+            duc_margin_wait: self.margin_wait.on(),
         };
         let duc = stream::duc0(&stream::DucInputs {
             update: self.update_in_progress,
@@ -696,13 +862,34 @@ impl P2 {
             general: self.session.general,
             eer: self.key.duc().eer,
             tx_implemented: g7250_safety::tx::TX_IMPLEMENTED,
-            tx_calibrated: self.tx.calibrated(),
+            // 0124 (a): under the measurement flag DUC0 runs as if calibrated (record bit 4 stays 0).
+            tx_calibrated: self.tx.calibrated() || self.measurement_flag(),
             rate_ok: self.key.duc().rate_ok,
             bits_ok: self.key.duc().bits_ok,
         });
         let wb = stream::WbInputs { link_ok: self.link_ok, running: self.session.running(), update: self.update_in_progress, general: self.session.general, offered: WB_OFFERED };
         let mic = stream::microphone(self.update_in_progress, self.session.running(), self.link_ok);
         stream::register(stream::ddc0(&i), duc, mic, stream::wideband(&wb))
+    }
+
+    /// The measurement flag is set (0105): only a measurement build has one; a release build
+    /// never (0124 (a): it then counts as tx bit 4 for the owner's DUC I&Q only).
+    fn measurement_flag(&self) -> bool {
+        #[cfg(feature = "measurement")]
+        {
+            self.tx.measurement_active()
+        }
+        #[cfg(not(feature = "measurement"))]
+        {
+            false
+        }
+    }
+
+    /// The measurement flag cleared (0124 (a)): the DUC FIFO is emptied, and the owner's I&Q is
+    /// discarded again (duc_not_tx).
+    #[cfg(feature = "measurement")]
+    pub fn measurement_flag_cleared(&mut self) {
+        duc(|f| f.unkey());
     }
 
     /// Recompute `STREAM_STATUS` and push it to the owner on change (B8.2; Table B8-3).
@@ -720,17 +907,19 @@ impl P2 {
     /// `MAINTENANCE`), streams stop, and from now on until a restart no session starts.
     pub fn enter_update(&mut self, now: u64) {
         let mut rf = crate::BoardRf;
-        let _ = self.tx.drop(DropReason::Maintenance, &mut rf);
-        self.key.arm_dropped();
-        self.key.session_end();
         self.was_keyed = false;
         duc(|f| f.unkey());
-        self.regs.tx_state = self.key.tx_state();
         if let Some(owner) = self.session.owner() {
-            self.tx.session_end(&mut rf);
-            self.regs.session_end();
-            self.regs.armed = false;
+            // MAINTENANCE (A1.8; regmap::end_session, host-tested).
+            regmap::end_session(&mut self.regs, &mut self.tx, &mut self.key, EndDrop::Reason(DropReason::Maintenance), &mut rf);
             println!("p2: session of {}:{} ended (firmware update)", crate::net::ip_str(owner.0).as_str(), owner.1);
+        } else {
+            // No session: the arm and the key path only (no session values to return, and no
+            // new token from a session end, as before).
+            let _ = self.tx.drop(DropReason::Maintenance, &mut rf);
+            self.key.arm_dropped();
+            self.key.session_end();
+            self.regs.tx_state = self.key.tx_state();
         }
         self.session = Session::new();
         self.update_in_progress = true;
@@ -740,12 +929,12 @@ impl P2 {
 
     /// `FRONTEND_STATE` is an event register (0101): pushed to the owner on a change, once group 6
     /// is present.
-    fn push_frontend(&mut self, chip: &mut Chip) {
+    fn push_frontend(&mut self) {
         if !self.regs.frontend.present() {
             return;
         }
-        if let Some(dest) = self.session.register_destination() {
-            self.send_regs(chip, dest, &[(regmap::addr::FRONTEND_STATE, self.regs.frontend.state())]);
+        if self.session.register_destination().is_some() {
+            self.event_batch.add(&[(regmap::addr::FRONTEND_STATE, self.regs.frontend.state())]);
         }
     }
 
@@ -771,6 +960,11 @@ impl P2 {
         if self.session.discard_short(kind, p) {
             return;
         }
+        // B5.8: a packet on a link that is down (or below 100 Mbit/s) first ends the running
+        // session, before the High Priority order filter or anything else acts on it (fw-m4 on
+        // 73a5ed6f: after a CH394 reset the first pass read the owner's packet before its tick,
+        // with the session still running). Session::on_cnc ends it too, for its own callers.
+        self.end_if_link_down(chip, now);
         let first_general = kind == CnC::General && self.session.owner() == Some(from);
         // The owner's High Priority packet while its session runs, before the session layer
         // (session::hp_before_session; B11.6a, B5.6; 0108 (a)): a stop goes through the order
@@ -806,12 +1000,16 @@ impl P2 {
             match kind {
                 CnC::HighPriority if self.session.running() => {
                     let ctx = self.key_ctx(p);
-                    self.key.on_high_priority(Requests::parse(p), now, &mut self.tx, &ctx, &mut rf);
-                    // Byte 1443, the step attenuator (0101): to the nearest P-RF-4 step, deferred
-                    // while keyed; ignored until P-RF-4 is set. The chain B write is the board's
-                    // (P-RF-4 pending).
-                    if self.regs.frontend.on_packet(p, self.key.keyed().is_some()) {
-                        self.push_frontend(chip);
+                    // Byte 1443, the step attenuator (0101), first, then the request edge (A3.9a
+                    // item 3): to the nearest P-RF-4 step; an RF-path change, deferred while keyed,
+                    // in a gap between CW elements it ends the hang delay (reason 6) and applies,
+                    // during a relay wait it refuses the waiting edge and applies (Table B7-2; A3.9,
+                    // A3.4d); ignored until P-RF-4 is set. The chain B write is the board's.
+                    let (_, fe_changed) = g7250_radio::frontend::high_priority(&mut self.regs.frontend, &mut self.key, p, now, &mut self.tx, &ctx, &mut rf);
+                    // A3.6 "Stall while keyed" (0147 (b)): the key path's stamps, atomics only.
+                    crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed_or_keying(), self.regs.keyed_timeout_ms);
+                    if fe_changed {
+                        self.push_frontend();
                     }
                 }
                 CnC::DucSpecific => {
@@ -827,56 +1025,52 @@ impl P2 {
             // EER (DUC0 reason 12) is in force only once the key path applied the packet.
             self.update_stream_status(chip);
         }
-        if kind == CnC::General && self.session.owner() == Some(from) && self.foreign_port(self.session.general) {
-            if let Some(dest) = self.session.register_destination() {
+        if kind == CnC::General && self.session.owner() == Some(from) {
+            self.phase_encoding();
+        }
+        if kind == CnC::General && self.session.owner() == Some(from) && self.foreign_port(self.session.general)
+            && let Some(dest) = self.session.register_destination() {
                 let p = [(regmap::addr::LINK_STATUS, self.regs.link_status)];
                 self.send_regs(chip, dest, &p);
             }
-        }
-        if first_general {
-            if let Some(g) = self.session.general {
+        if first_general
+            && let Some(g) = self.session.general {
                 self.regs.watchdog_written = Some(g.timer);
                 // The unasked record at the owner's first General packet of the session
                 // (B4.4 item 2), if not sent at the start: from the next tick.
-                self.record_due = true;
+                self.unasked.mark_due();
             }
-        }
     }
 
     /// A datagram on 7250 (B8).
     pub fn register_packet(&mut self, chip: &mut Chip, from: Addr, p: &[u8], now: u64) {
-        // B11.15: no register answer to a source outside the subnet.
-        if !self.subnet.admit(g7250_radio::session::SUBNET_7250, from) {
-            return;
-        }
-        let owner = self.session.owner() == Some(from);
-        if p.len() < 10 {
-            self.dropped_reg_short += 1;
-            return; // Table B11-1
-        }
-        if !owner && from.1 == regmap::PORT {
-            self.dropped_reg_from_7250 += 1; // another G7250 (B8.5)
-            return;
-        }
-        if !owner {
-            self.old_owner_packet(chip, from, now);
-        }
+        // The subnet, Table B11-1 and B8.5, the old owner's notice and the register map:
+        // g7250_radio::regport (host-tested). The session is only read there: a register packet
+        // never starts, takes over or feeds a session (B4.5).
         let mut rf = crate::BoardRf;
         let arm = self.arm_ctx();
         let class = self.regs.tx_mode_class;
         let kctx = self.key_ctx(&[]);
-        let mut c = WriteCtx { from_owner: owner, busy: self.update_in_progress, tx: &mut self.tx, rf: &mut rf, arm, key: kctx, path: &mut self.key, now };
-        let ans = self.regs.handle(p, &mut c);
+        let mut d = g7250_radio::regport::Dispatch { session: &self.session, subnet: &mut self.subnet, notices: &mut self.notices, regs: &mut self.regs, tx: &mut self.tx, rf: &mut rf, path: &mut self.key, arm, key: kctx, busy: self.update_in_progress };
+        let (owner, ans) = match d.receive(from, p, now, |n| Self::send_notice(chip, n)) {
+            g7250_radio::regport::Received::Outside => return,
+            g7250_radio::regport::Received::Short => {
+                self.dropped_reg_short += 1;
+                return;
+            }
+            g7250_radio::regport::Received::From7250 => {
+                self.dropped_reg_from_7250 += 1; // another G7250
+                return;
+            }
+            g7250_radio::regport::Received::Handled { owner, ans } => (owner, ans),
+        };
         // An accepted FAULT_CLEAR (A3.5 "Clearing"): the board's latch clears with the same rule;
         // the registers then follow it (sync_faults pushes the change).
-        if let Some((v, t, unkeyed)) = self.regs.fault_cleared.take() {
-            let gone = |code: u8| match code {
-                g7250_safety::fault::code::WDT_RESET_AT_START => true,
-                g7250_safety::fault::code::SWR_REPEATED => unkeyed,
-                _ => false,
-            };
-            if crate::fault::clear(v, t, gone) {
-                crate::fault::note_cleared(v);
+        // The same judgement of which conditions are gone as the register map made (PA_OVERTEMP
+        // below T4 minus the hysteresis included), so an answered clear is the latch's clear.
+        if let Some(fc) = self.regs.fault_cleared.take() {
+            if crate::fault::clear(fc.value, fc.now_ms, |c| fc.gone(c)) {
+                crate::fault::note_cleared(fc.value);
             }
             self.sync_faults(chip, now);
         }
@@ -885,37 +1079,16 @@ impl P2 {
             self.key.mode_class_changed(&mut self.tx, &mut rf);
         }
         self.sync_tx_state(chip, now);
-        if ans.pairs.is_empty() {
-            return;
+        let r = g7250_radio::regport::route(&self.session, &mut self.refused, &mut self.answer_limits, owner, from, &ans, self.link_ok, self.regs.link_status, now);
+        if let Some(p) = r.extra {
+            self.send_regs_other(chip, from, &p);
         }
-        let dest = if owner { self.session.register_destination().unwrap_or(from) } else { from };
-        // B5.8: on a slow link a CAP_REQUEST is answered with LINK_STATUS and STREAM_STATUS too,
-        // under the run requests' limit, and in addition with the record below (B4.4).
-        if ans.record_sent && !self.link_ok {
-            if let Some(p) = self.refused.answer(from, now, self.regs.link_status) {
-                self.send_regs_other(chip, from, &p);
-            }
-        }
-        if !owner {
-            if ans.record_sent {
-                // B4.4 item 3: once per 1 s per source (a real interval, not a fixed window), 10
-                // per second in total; requests above it are dropped and counted.
-                if !self.record_last.allow(from.0, from.1, now, 1000) || !self.record_total.allow([0; 4], 0, now) {
-                    self.dropped_record += 1;
-                    return;
-                }
-            }
-            if ans.not_owner {
-                if !self.not_owner_last.allow(from.0, from.1, now, 100) {
-                    self.dropped_not_owner += 1;
-                    return;
-                }
-            }
-        }
-        if owner {
-            self.send_regs(chip, dest, &ans.pairs);
-        } else {
-            self.send_regs_other(chip, dest, &ans.pairs);
+        match r.dest {
+            g7250_radio::regport::Dest::Nothing => {}
+            g7250_radio::regport::Dest::DropRecord => self.dropped_record += 1,
+            g7250_radio::regport::Dest::DropNotOwner => self.dropped_not_owner += 1,
+            g7250_radio::regport::Dest::Owner(to) => self.send_regs(chip, to, &ans.pairs),
+            g7250_radio::regport::Dest::Other(to) => self.send_regs_other(chip, to, &ans.pairs),
         }
     }
 
@@ -926,28 +1099,25 @@ impl P2 {
             self.update_stream_status(chip);
         }
         // The unasked record of B4.4 item 2, one pass after the session start or first General.
-        if self.record_due {
-            self.record_due = false;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_unasked_record(chip, dest, now);
-            }
-        } else if let Some((dest, at, first)) = self.record_next.take() {
-            // One part per tick. If a long step held the loop, the net loop sends the rest at
-            // once with record_catch_up, one part at a time with a read of 1027 between (0059;
-            // B2.3 "High Priority bursts", 0054).
-            self.send_record_part(chip, dest, at, first);
+        // One part per tick. If a long step held the loop, the net loop sends the rest at once
+        // with record_catch_up, one part at a time with a read of 1027 between (0059; B2.3 "High
+        // Priority bursts", 0054).
+        if let Some(p) = self.unasked.tick(self.session.register_destination(), now) {
+            self.send_record_part(chip, p);
         }
         // The second and third copy of the takeover notice, about 10 ms apart (A2.4 step 1).
-        if let Some(n) = self.notice.as_mut() {
-            if n.sent < NOTICE_COPIES && now >= n.next_ms {
-                n.sent += 1;
-                n.next_ms += NOTICE_SPACING_MS;
-                Self::send_notice(chip, n);
-            }
-            if n.sent >= NOTICE_COPIES && now >= n.until_ms {
-                self.notice = None;
-            }
-        }
+        self.notices.due(now, |n| Self::send_notice(chip, n));
+    }
+
+    /// The key path's part of the tick (proposal item 3 on emu's prove run on 3e99a61f: the
+    /// tick, up to 1983 us as one stretch, held 1027 over the 2 ms bound with no DUC stream): the
+    /// keyed timeout and TX time, and the relays. net.rs runs it after the tick's sends, with a
+    /// check of 1027 before and after (0054).
+    pub fn tick_key(&mut self, chip: &mut Chip, now: u64) {
+        // 0132 (gate review 166 F1 on 6e2488be): the safety tick runs from any check, so after a
+        // CH394 reset it can come before the pass's p2.tick; a running session on the down link
+        // ends here first, before tick_key's or tick_limits' TX state and stream status pushes.
+        self.end_if_link_down(chip, now);
         // Keyed timeout, CWX cap, maximum TX time, hang delay (B10.5, B10.5a, B10.5b, Table A3-2).
         let mut rf = crate::BoardRf;
         let max_tx_ms = self.regs.tx_time_in_force();
@@ -955,27 +1125,90 @@ impl P2 {
         #[cfg(feature = "measurement")]
         let max_tx_ms = if self.tx.measurement_active() { max_tx_ms.min(g7250_safety::limits::Thresholds::PROVISIONAL_MAX_TX_MS) } else { max_tx_ms };
         let mut changed = self.key.tick(now, self.regs.keyed_timeout_ms, max_tx_ms, &mut self.tx, &mut rf);
+        // M4 step 3 point 3: the relays in time every pass (pending commands, RF gone, a waiting
+        // edge keyed once settled or refused at the bound); a no-op without relays (this build).
+        let kctx = self.key_ctx(&[]);
+        changed |= self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
+        // A3.6 "Stall while keyed" (0147 (b)): the key path's stamps after its tick (a key that
+        // landed or an unkey), atomics only.
+        crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed_or_keying(), self.regs.keyed_timeout_ms);
+        if changed {
+            self.sync_tx_state(chip, now);
+            self.update_stream_status(chip);
+        }
+    }
+
+    /// B5.8, 0132: a running session ends on a link that is down (or below 100 Mbit/s) before
+    /// anything else acts or sends (fw-m4 on 73a5ed6f: after a CH394 reset the first pass read the
+    /// owner's packet before its tick; gate review 166 F1: the safety tick could push before it).
+    /// The first statement of P2::cnc after its short-packet discard, and of P2::tick_key.
+    fn end_if_link_down(&mut self, chip: &mut Chip, now: u64) {
+        if !self.link_ok
+            && let Some(e) = self.session.end_on_link_down()
+        {
+            self.events(chip, &[e], now);
+        }
+    }
+
+    /// Whether the safety tick is due at `now_us` (session::SAFETY_TICK_DUE_US since the last
+    /// one ended): net.rs read_hp_drained then runs tick_key and tick_limits, each with a check
+    /// after it (A3.10; T-A3-81).
+    pub fn safety_tick_due(&self, now_us: u64) -> bool {
+        now_us.saturating_sub(self.safety_tick_us) >= g7250_radio::session::SAFETY_TICK_DUE_US
+    }
+
+    /// The DUC's and the limits' part of the tick, one stretch, in the order emu ek26 asks: the
+    /// DUC takes its samples, then the silence check and t_blank's start, then the limits and the
+    /// sensors; then the underrun, the TX state and the stream status, and the keyed pause's
+    /// drain. net.rs runs it after [`P2::tick_key`], with a check of 1027 before and after.
+    pub fn tick_limits(&mut self, chip: &mut Chip, now: u64) {
+        let mut rf = crate::BoardRf;
+        let mut changed = false;
+        // The DUC takes its samples while keyed; unkeyed, old I&Q ages out (B10.7). The underrun
+        // check needs the underrun time of the calibration set (P-TIM-2), none in this build.
+        // Before the silence check and the limits below, so that they see the samples the DUC
+        // took up to now, a refill of the FIFO included (emu ek26 on 7b0495ca, T-A3-73: taken
+        // after the check, the refill counted only a pass later and fault 10 came 1 ms after it).
+        // Samples taken here may come before limits_step's track_key sees a keyed edge (a key from
+        // a High Priority packet sets `was_keyed` in cnc's sync_tx_state before the tick): the
+        // window still starts at the key, since FwdWindows::window takes only bins from key_ms
+        // on (K1; fw-m2's C1 on 5e330be9).
+        let keyed = self.was_keyed;
+        // A3.4c: every sample fed to the DUC goes into the crest factor: the host's I&Q as the
+        // DUC takes them (zeros while the FIFO is empty), or, for the keyer's CW waveform and the
+        // tune carrier, their constant envelope, on or off in a CW gap.
+        let iq = self.key.duc_iq_in_use();
+        let envelope_on = self.key.envelope_on();
+        let since = duc(|f| {
+            if keyed {
+                crate::telemetry::fwd_window(|w| {
+                    if iq {
+                        f.consume_into(now, Some(w));
+                    } else {
+                        f.consume(now);
+                        w.constant(now, envelope_on);
+                    }
+                });
+            } else {
+                f.idle(now);
+            }
+            f.underflow_since()
+        });
         // The sensor limits of Table A3-2 (telemetry.rs; inert while their values are pending).
         // With DUC I&Q, RF is commanded only up to the last non-zero sample the DUC took (A3.9a
         // item 6): silent when none came in the last millisecond.
-        let iq_silent = duc(|f| f.silent_since(now.saturating_sub(1)));
+        let (iq_silent, last_nonzero) = duc(|f| (f.silent_since(now.saturating_sub(1)), f.last_nonzero_ms()));
+        // With DUC I&Q, commanded RF ended at the last non-zero sample: t_blank counts from there
+        // (A3.9a item 6; T-A3-57).
+        if let (true, Some(t)) = (iq_silent, last_nonzero) {
+            self.key.iq_rf_ended(t);
+        }
         let (lim_changed, tlm) = crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
         changed |= lim_changed || tlm.valid_changed(&self.regs.tlm);
         // TLM_* are read from here; SENSOR_VALID is pushed by sync_tx_state when it changes.
         let valid_before = self.regs.tlm.sensor_valid;
         self.regs.tlm = g7250_radio::telemetry::Registers { sensor_valid: valid_before, ..tlm };
         self.tlm_valid_next = tlm.sensor_valid;
-        // The DUC takes its samples while keyed; unkeyed, old I&Q ages out (B10.7). The underrun
-        // check needs the underrun time of the calibration set (P-TIM-2), none in this build.
-        let keyed = self.was_keyed;
-        let since = duc(|f| {
-            if keyed {
-                f.consume(now);
-            } else {
-                f.idle(now);
-            }
-            f.underflow_since()
-        });
         if let Some(u) = self.tx.underrun_ms() {
             changed |= self.key.underrun(now, since, u, self.regs.keyed_timeout_ms, &mut self.tx, &mut rf);
         }
@@ -984,12 +1217,160 @@ impl P2 {
             // DUC settings deferred while keyed apply at the unkey (EER: DUC0 reason 12).
             self.update_stream_status(chip);
         }
+        // Reason 17 (0148 (c)): the DUC FIFO against the slot's margin while DDC0 waits keyed
+        // beside a DUC stream, before the status is computed.
+        self.margin_wait_tick(now);
+        // DDC0 reason 15 comes and goes with the key and the mode (0142), reason 16 with the arm
+        // and the key while a new set-up waits (0144), reason 17 with the DUC FIFO (0148 (c)):
+        // pushed on change.
+        self.update_stream_status(chip);
+        // The keyed pause (0142): started, and the reader stopped, from the tick as soon as the
+        // status says reason 15, ended at the first DDC0 pass without it; no packet, so nothing
+        // over the network bus and no read bound touched. The slot may never come beside a keyed
+        // DUC stream (only after a check that found 1029 empty): emu's prove run on 3e99a61f
+        // showed the pause never started in Ddc0, the ring full of samples from the key went out
+        // as 8 packets after the unkey, and the rest as a loss of 1790 numbers.
+        if self.ddc0.paused() || g7250_radio::ddc::keyed_pause(self.regs.stream_status as u8) {
+            self.ddc0_pass(chip, 0);
+        } else if self.keyed_beside_duc() && self.regs.stream_status as u8 == g7250_radio::stream::RUNNING {
+            // Keyed beside a DUC stream at or below ddc0_keyed_max, DDC0 waiting for 0145 (c)'s
+            // slot: the ring keeps its newest samples, what it cannot keep is an unintended loss
+            // as it happens (B10.7 item 1; Ddc0::wait_drop). The slot still takes packets when
+            // the FIFO's margin allows.
+            // SAFETY: the tick is the ring's only consumer (as ddc0_pass).
+            let _ = unsafe { self.ddc0.wait_drop(&crate::rx::RING) };
+        }
+        // The safety tick has run (P2::safety_tick_due), and its stamp for A3.6 "Stall while
+        // keyed" (0147 (b): the limits' tick, atomics only).
+        self.safety_tick_us = crate::now().as_micros();
+        crate::backstop::stamp_tick();
+    }
+
+    /// The tick's sends: the High Priority status packet when due (B9.4) and the pushes of the
+    /// status registers and the telemetry (B8.2). net.rs runs them right after each
+    /// [`P2::tick`], with a check of 1027 and 1029 between the two and after them, so the tick's
+    /// state work and its sends are two stretches between checks, not one (0054 item 2, 0141;
+    /// emu's T-B10-55 run on 1c2f46b2: step_tick_us 1913 with no check inside). They come after
+    /// the session tick of the same pass, which ends a session first (0132).
+    pub fn tick_sends(&mut self, chip: &mut Chip, now: u64) {
+        self.status_pass(chip);
+        // The status registers changed since the owner last got them (B8.2; radio::pushed).
+        self.push_changed(chip, now);
+        self.push_telemetry(chip, now);
+    }
+
+    /// The DDC0 slot (B6): one packet at most (ddc::DDC0_PER_SLOT). The net loop calls it right
+    /// after each tick, between two checks of 1027 and 1029 (net.rs read_hp; 0054, 0141), so no
+    /// other send shares its stretch. The last packet's SPI DMA ends inside the slot's time
+    /// (`chip.complete()`), not in the 1027 check after it, whose first access would wait for it
+    /// anyway (Ch394::udp_send_deferred; emu's prove run on 3e99a61f: about 0.8 ms per packet
+    /// showed as untimed "other" in the long-pass lines); packing still overlaps the DMA within a
+    /// slot of several packets.
+    pub fn ddc0_slot(&mut self, chip: &mut Chip) {
+        crate::wakes::count(crate::wakes::Net::Slots, 1);
+        let t = crate::now();
+        let packets = self.ddc0_slot_packets(t.as_millis());
+        self.ddc0_pass(chip, packets);
+        let _ = chip.complete();
+        let us = crate::since(t).as_micros();
+        self.max_slot_us = self.max_slot_us.max(us);
+        crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);
+    }
+
+    /// The slot's cap: ddc::DDC0_PER_SLOT_BESIDE_DUC while DDC0 is first beside a DUC stream
+    /// (unkeyed, a DUC stream running by 0143's rule, P2::duc_stream_running), where 1027's bound
+    /// is 10 ms (B2.3 firmware note, B10.7 item 2; spec 4358a9a0); else ddc::DDC0_PER_SLOT, under
+    /// the 2 ms bounds of 1027 and 1029 (no DUC stream; keyed beside one, 1029 first; keyed CW or
+    /// tune carrier, whose I&Q feeds no DUC).
+    fn ddc0_slot_packets(&mut self, now: u64) -> usize {
+        let stream = self.duc_stream_running(now);
+        if self.ddc0_first() && !self.transmitting() && stream { g7250_radio::ddc::DDC0_PER_SLOT_BESIDE_DUC } else { g7250_radio::ddc::DDC0_PER_SLOT }
+    }
+
+    /// DDC0 has the bus first (B10.7 "DDC0 beside a DUC stream" item 2; 0142): DDC0 runs (its
+    /// `STREAM_STATUS` byte running, so offered and not in the keyed pause) and the radio is not
+    /// keyed beside a DUC stream (unkeyed, or keyed in CW or with the tune carrier, which discard
+    /// the host's I&Q; spec ad70470b). Then the net loop reads port 1029 as the budget allows
+    /// (net.rs read_hp_drained); keyed beside a DUC stream, 1029 comes first.
+    pub fn ddc0_first(&self) -> bool {
+        self.regs.stream_status as u8 == g7250_radio::stream::RUNNING && !self.keyed_beside_duc()
+    }
+
+    /// Whether the owner's DUC I&Q feeds the DUC now (B10.7 "DDC0 beside a DUC stream" item 3):
+    /// the FIFO takes it (a session, record `tx` bits 1 and 4, no update, no refusal;
+    /// P2::duc_takes_iq) and the radio is not keyed with its own CW or the tune carrier.
+    fn duc_feeds(&self) -> bool {
+        self.duc_takes_iq() && !(self.transmitting() && !self.key.duc_iq_in_use_from_the_sequence())
+    }
+
+    /// Whether a DUC stream runs now (B2.3 "Beside a DUC stream" items 1 and 2; 0143): ended at
+    /// once on an owner change or when the owner's I&Q stops feeding the DUC, else 25 ms after its
+    /// last packet (ddc::DUC_STREAM_END_MS).
+    // Out of line: four callers each held a copy (the flash budget; paired with 0152 (a) T6).
+    #[inline(never)]
+    pub fn duc_stream_running(&mut self, now: u64) -> bool {
+        let (owner, feeds) = (self.session.owner(), self.duc_feeds());
+        self.duc_stream.running(owner, feeds, now)
+    }
+
+    /// A check that leaves port 1029 unread (DDC0 first with a DDC0 packet waiting; net.rs
+    /// read_hp_drained): while a DUC stream runs, a datagram held in the socket is an arrival
+    /// (0143 item 1, the socket's received size), so the stream does not end while its packets
+    /// wait unread. One register read of 1029, and only while a stream runs.
+    pub fn duc_check_held(&mut self, chip: &mut Chip, now: u64) {
+        if self.duc_stream_running(now) && chip.rx_pending(1 << S1029).is_ok_and(|m| m != 0) {
+            let (owner, feeds) = (self.session.owner(), self.duc_feeds());
+            self.duc_stream.held(owner, feeds, now);
+        }
+    }
+
+    /// A keyed DDC0 slot ahead of port 1029 (B10.7 "DDC0 beside a DUC stream" item 1; 0145 (c);
+    /// T-B10-58): keyed beside a DUC stream, DDC0 running (at or below `ddc0_keyed_max`, so not in
+    /// the keyed pause), a DDC0 packet's worth waiting, and the DUC FIFO holding at least
+    /// ddc::KEYED_SLOT_DUC_MARGIN_MS of samples. net.rs read_hp_drained then sends one packet right
+    /// after a 1029 read and its 1027 check. Otherwise 1029 comes first and DDC0 waits; a sample
+    /// it loses meanwhile is an unintended loss (byte 30 bit [0], rx_lost), not reason 15.
+    pub fn keyed_slot_ok(&self) -> bool {
+        self.keyed_beside_duc()
+            && self.regs.stream_status as u8 == g7250_radio::stream::RUNNING
+            && self.ddc0_backlog()
+            && g7250_radio::ddc::keyed_slot_allowed(duc(|f| f.len_samples()))
+    }
+
+    /// Keyed beside a DUC I&Q stream (B10.7 "DDC0 beside a DUC stream"; 0142, spec ad70470b): from
+    /// the first step of the key sequence to the unkey (transmitting), while the owner's DUC I&Q
+    /// feeds the DUC (keypath duc_iq_in_use: SSB, AM, FM from port 1029; not keyed CW or the tune
+    /// carrier, which discard the host's I&Q).
+    /// Reason 17's state at this tick (0148 (c); ddc::MarginWait): waiting while keyed beside a
+    /// running DUC stream with DDC0 running or already in this pause; the margin as 0145 (c)'s
+    /// slot judges it. Its exit is the FIFO at the margin, the unkey, or the DUC stream's end.
+    fn margin_wait_tick(&mut self, now: u64) {
+        let status = self.regs.stream_status as u8;
+        let ddc0 = status == g7250_radio::stream::RUNNING || status == g7250_radio::stream::DUC_MARGIN_WAIT;
+        let waiting = ddc0 && self.keyed_beside_duc() && self.duc_stream_running(now);
+        let margin_ok = g7250_radio::ddc::keyed_slot_allowed(duc(|f| f.len_samples()));
+        let ksps = self.session.ddc.map_or(0, |d| d.rate_ksps);
+        self.margin_wait.update(crate::now().as_micros(), waiting, margin_ok, ksps);
+    }
+
+    /// Keyed beside a DUC stream, from the key sequence's first step (A3.9a item 4; spec
+    /// db509927): the relay settle and the key wait of a PTT key count, so DDC0's reason-15 pause
+    /// and 1029's lead start there.
+    pub fn keyed_beside_duc(&self) -> bool {
+        self.transmitting() && self.key.duc_iq_in_use_from_the_sequence()
+    }
+
+    /// The High Priority status packet (B9.4) if it is due: from the tick, and while keyed also
+    /// between the entries of the net pass (status_keyed), so that the 1 ms holds when a pass
+    /// reads the host's DUC I&Q and lasts longer than 1 ms (T-B9-01; emu on 1aa884f7).
+    fn status_pass(&mut self, chip: &mut Chip) {
         if let Some(owner) = self.session.owner() {
             // B9.4: every 50 ms, every 1 ms while transmitting, at once when byte 4 or 5
             // changes (at most one per 1 ms). Bytes 4 and 5 are 0 in this build (no PTT/KEY input
-            // in v1.0, 0030; FPGA bus closed), so only the periods act; the 1 ms needs this tick
-            // every 1 ms while keyed (M4).
-            if self.status_clock.due(now, self.was_keyed, [0, 0]) {
+            // in v1.0, 0030; FPGA bus closed), so only the periods act. The clock runs in µs: the
+            // net task wakes at its next due time while keyed (status_due_us), so the 1 ms holds.
+            let now_us = crate::now().as_micros();
+            if self.status_clock.due_us(now_us, self.transmitting(), [0, 0]) {
                 // Table B9-1, built and tested in g7250_radio::telemetry::status_packet: byte 30
                 // bit [2] DUC underflow (B10.7) and bit [0] DDC0 data lost since the last status
                 // packet (B11.7); bytes 31-32 and 35-36 the DDC0 ring and DUC FIFO depths in
@@ -1000,17 +1381,43 @@ impl P2 {
                 let ddc_samples = if g7250_safety::fpga_gate::permit().is_some() { crate::rx::RING.len() / g7250_radio::ddc::SAMPLE_BYTES } else { 0 };
                 let b = g7250_radio::telemetry::status_packet(&g7250_radio::telemetry::StatusInputs {
                     seq: self.seq_status,
-                    ddc_lost: core::mem::take(&mut self.rx_overrun),
+                    ddc_lost: self.ddc0.take_overrun(),
                     duc_underflow,
                     ddc_samples: ddc_samples as u32,
                     duc_samples: duc_samples.min(u32::MAX as u64) as u32,
-                    raw: crate::telemetry::latest(),
+                    // The published words as they stand (S5): the tick's fresh() keeps them current.
+                    raw: crate::telemetry::published(),
                 });
                 self.seq_status = self.seq_status.wrapping_add(1);
                 let _ = chip.udp_send(S1025, owner.0, owner.1, &b);
             }
         }
-        self.ddc0_pass(chip);
+    }
+
+    /// While keyed with an owner, the status packet if due: the net task calls this between the
+    /// entries of session::P2_PASS (B9.4; T-B9-01: two DUC I&Q datagrams, about 1.5 ms over SPI,
+    /// in one pass).
+    /// The status packet when due while not transmitting, from every check of 1027 (B9.4; T-B9-01:
+    /// every unkeyed gap at most 55 ms). The pass's tick alone held it 71 to 77 ms in an 82 ms
+    /// DDC0 catch-up pass after an unkey (emu's proving job on e69e873d). Keyed, status_keyed
+    /// sends it before every 1029 read and pass entry, as before. The clock counts each period
+    /// from the last due time, so a gap is at most 50 ms plus the longest stretch between checks
+    /// (one 4-packet DDC0 slot, about 4 ms; radio tests/read_bounds.rs).
+    pub fn status_check(&mut self, chip: &mut Chip) {
+        if !self.transmitting() && self.status_due_us().is_some() {
+            self.status_pass(chip);
+        }
+    }
+
+    pub fn status_keyed(&mut self, chip: &mut Chip) {
+        if self.transmitting() && self.status_due_us().is_some() {
+            let t = crate::now();
+            self.status_pass(chip);
+            let us = crate::since(t).as_micros();
+            self.max_status_keyed_us = self.max_status_keyed_us.max(us);
+            crate::net::pass_part(g7250_radio::mgmt::STEP_STATUS_KEYED, us);
+            crate::wakes::count(crate::wakes::Net::StatusKeyedUs, us);
+        }
     }
 
     /// DDC0 on this pass (B6), only with the FPGA bus permit and P-RX-2 (B6.1; 0060); neither
@@ -1021,20 +1428,55 @@ impl P2 {
     /// samples of the old frame are dropped. While streaming, the samples the reader put in the
     /// ring go out in packets to the owner from port 1035 (B6.1); a packet the CH394 does not
     /// take, or samples the full ring dropped, set High Priority status byte 30 bit [0] (B11.7).
-    fn ddc0_pass(&mut self, chip: &mut Chip) {
+    /// A DDC0 packet's worth waits for the next slot (ddc::Ddc0::backlog): the net loop then
+    /// makes its next pass at once instead of sleeping.
+    pub fn ddc0_backlog(&self) -> bool {
+        self.rx_cal.is_some() && self.ddc0.backlog(&crate::rx::RING)
+    }
+
+    /// The RF section in the safe state of A3.6 for a DDC0 frame write: not armed, not keyed
+    /// (B6.1; [HIS] HIS 80, HIS 85). Else a new set-up waits (Ddc0::step; reason 16, 0144).
+    fn rf_safe(&self) -> bool {
+        self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none()
+    }
+
+    /// `max_packets`: the slot's cap, or 0 for the keyed pause's drain from the tick (no packet
+    /// is sent while paused, so it reads nothing over the network bus).
+    fn ddc0_pass(&mut self, chip: &mut Chip, max_packets: usize) {
         let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
         let Some(cal) = self.rx_cal else { return };
-        let want = g7250_radio::ddc::want(self.stream_status() as u8, self.session.ddc, self.session.ddc0_word);
-        let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
+        let status = self.stream_status() as u8;
+        let want = g7250_radio::ddc::want(status, self.session.ddc, self.session.ddc0_word);
+        // Reason 15: the keyed pause beside a DUC stream (0142; ddc::Ddc0::set_keyed_pause).
+        self.ddc0.set_keyed_pause(g7250_radio::ddc::keyed_pause(status), crate::now().as_micros());
+        let rf_safe = self.rf_safe();
         let owner = self.session.owner();
         let mut board = crate::rx::Board { permit: &permit, cal: &cal };
+        // Packets accepted as sent whose data then failed to reach the chip, or whose SEND
+        // ended by TIMEOUT: lost, with their numbers (B11.7; Ddc0::failed_sends).
+        self.ddc0.failed_sends(chip.accepted_lost(S1035), chip.sends[S1035 as usize]);
+        // The loss result stays in Ddc0 for the next status packet (Ddc0::take_overrun).
         // SAFETY: the tick is the ring's only consumer.
-        let lost = unsafe {
-            self.ddc0.pass(&mut board, &crate::rx::RING, &cal, want, rf_safe, |p| {
-                owner.is_some_and(|o| chip.udp_send(S1035, o.0, o.1, p).is_ok())
+        let _ = unsafe {
+            // One packet at most (ddc::DDC0_PER_SLOT): the net loop reads 1029 and 1027 right
+            // after the tick (0141, 0054); what waits goes at the next slot.
+            self.ddc0.pass_max(&mut board, &crate::rx::RING, &cal, want, rf_safe, max_packets, |p| {
+                // The packet's data goes to the chip by DMA while the next one is packed; its
+                // SEND follows at the next access to the chip (Ch394::udp_send_deferred).
+                // Err(SendTimeout) reports an earlier packet's TIMEOUT, counted through
+                // accepted_lost above whoever read it; this packet went (fw-m2's T1 on a9384502).
+                let sent = owner.is_some_and(|o| matches!(chip.udp_send_deferred(S1035, o.0, o.1, p), Ok(()) | Err(g7250_ch394::Error::SendTimeout)));
+                if sent {
+                    crate::wakes::count(crate::wakes::Net::Ddc0Sent, 1);
+                }
+                sent
             })
         };
-        self.rx_overrun |= lost;
+        // Reason 16 ends at the pass that writes the frame (0144 item 3): running pushed from
+        // that pass, not a tick later (Ddc0::waits_for_safe_state).
+        if status == g7250_radio::stream::SETUP_WAITS {
+            self.update_stream_status(chip);
+        }
     }
 
     /// Unkey and drop the arm with `MAINTENANCE` (Table A3-1 event 11) before flash work or a
@@ -1057,62 +1499,139 @@ impl P2 {
             if self.tx.drop(DropReason::Fault, &mut rf) {
                 self.key.arm_dropped();
                 self.regs.armed = false;
-                if let Some(dest) = self.session.register_destination() {
-                    let p = [(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())];
-                    self.send_regs(chip, dest, &p);
+                if self.session.register_destination().is_some() {
+                    self.event_batch.add(&[(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())]);
                 }
                 self.sync_tx_state(chip, now);
             }
         }
-        if let Some(dest) = self.session.register_destination() {
+        if self.session.register_destination().is_some() {
             use regmap::addr::{FAULT_CLASS, FAULT_CODE, FAULT_FLAGS, SAFETY_STATE};
-            let p = [(SAFETY_STATE, f.safety_state()), (FAULT_CODE, f.first_code()), (FAULT_FLAGS, f.flags()), (FAULT_CLASS, f.class())];
-            self.send_regs(chip, dest, &p);
+            self.event_batch.add(&[(SAFETY_STATE, f.safety_state()), (FAULT_CODE, f.first_code()), (FAULT_FLAGS, f.flags()), (FAULT_CLASS, f.class())]);
         }
+        self.flush_events(chip, now);
     }
 
     pub fn disarm_for_maintenance(&mut self, chip: &mut Chip, now: u64) {
+        self.disarm_with(DropReason::Maintenance, chip, now);
+    }
+
+    /// Unkey and drop the arm with `reason` before a management request's flash work (B2.3).
+    /// The `TX_ARM_STATE` and `TX_STATE` pushes go at once, or, within 1 ms of the last event
+    /// packet (B9.4), from [`P2::flush_before_reply`] before the reply (T-A1-38): a commanded
+    /// reset follows the reply with no P2 step in between, which would lose them.
+    pub fn disarm_with(&mut self, reason: DropReason, chip: &mut Chip, now: u64) {
         let mut rf = crate::BoardRf;
-        if self.tx.drop(DropReason::Maintenance, &mut rf) {
+        if self.tx.drop(reason, &mut rf) {
             self.key.arm_dropped();
             self.regs.armed = false;
-            if let Some(dest) = self.session.register_destination() {
-                let p = [(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())];
-                self.send_regs(chip, dest, &p);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())]);
             }
             self.sync_tx_state(chip, now);
+            self.flush_events(chip, now);
         }
+    }
+
+    /// Event pushes still waiting for B9.4's 1 ms spacing, to an owner that is there: the caller
+    /// waits 1 ms and calls [`P2::flush_before_reply`] (T-A1-38).
+    pub fn events_waiting(&self) -> bool {
+        self.event_batch.waiting() && self.session.register_destination().is_some()
+    }
+
+    /// The waiting event pushes, before a management reply (T-A1-38; B9.4 spacing kept).
+    pub fn flush_before_reply(&mut self, chip: &mut Chip, now: u64) {
+        self.flush_events(chip, now);
     }
 
     /// A DUC I&Q packet on port 1029 (B10.7). It enters the FIFO only from the owner during its
     /// session, with record `tx` bits 1 and 4 set and no DUC-specific refusal standing; anything
-    /// else is discarded whole and counted, with no other effect.
-    pub fn duc_iq(&mut self, chip: &mut Chip, from: Addr, p: &[u8], now: u64) {
+    /// else is discarded whole and counted, with no other effect. `whole` false: the net loop read
+    /// only the header and the sequence number (while TX is not armed, [`P2::duc_header_only`]):
+    /// the owner check, the gap counter and the counts as for a whole packet, and the samples
+    /// discarded, never the FIFO (B10.7 "DDC0 beside a DUC stream" item 3; 0142).
+    pub fn duc_iq(&mut self, chip: &mut Chip, from: Addr, p: &[u8], whole: bool, now: u64) {
+        if self.duc_iq_cpu(from, p, whole, now) {
+            self.old_owner_packet(chip, from, now);
+        }
+    }
+
+    /// [`P2::duc_iq`] without the chip: everything but the old-owner notice, which the caller
+    /// sends when this returns true (net.rs runs this while the next datagram's data comes in
+    /// over SPI6, with the chip held by the read: fw-m4's item 3, gate review 172). The notice's
+    /// state (session::Notices) is apart from what this changes, so sending it after is the same.
+    pub fn duc_iq_cpu(&mut self, from: Addr, p: &[u8], whole: bool, now: u64) -> bool {
         // B11.15: discarded before the old-owner notice and the gap counter.
         if !self.subnet.admit(g7250_radio::session::SUBNET_1029, from) {
-            return;
+            return false;
         }
-        if self.session.owner() != Some(from) {
-            self.old_owner_packet(chip, from, now);
-        } else if let [a, b, c, d, ..] = *p {
+        // B11.3: a packet shorter than Table B11-1 is discarded whole with no effect: no
+        // old-owner notice, no gap counter, not the FIFO; counted as a discard on 1029.
+        if p.len() < g7250_radio::duc_fifo::PACKET_LEN {
+            self.duc_iq_ignored += 1;
+            return false;
+        }
+        let old_owner = self.session.owner() != Some(from);
+        if !old_owner && let [a, b, c, d, ..] = *p {
             self.gaps_1029.on(u32::from_be_bytes([a, b, c, d]));
+            // 0143 item 1: an arrival of the owner's packet, whole or its header alone; one that
+            // does not feed the DUC ends the stream (item 2).
+            let feeds = self.duc_feeds();
+            self.duc_stream.read(from, Some(from), feeds, now);
         }
-        let ok = self.session.owner() == Some(from)
-            && !self.update_in_progress
-            && self.tx.record_tx_bit1()
-            && self.tx.record_tx_bit4()
-            && !self.key.duc().refused();
+        // B10.7; 0124 (a): in a measurement build the flag counts as tx bit 4 for the owner's I&Q.
+        let tx_ok = g7250_radio::duc_fifo::iq_tx_ok(self.tx.record_tx_bit1(), self.tx.record_tx_bit4(), self.measurement_flag());
+        let ok = self.session.owner() == Some(from) && self.duc_takes_iq();
         if !ok {
             self.duc_iq_ignored += 1;
             if self.session.owner() != Some(from) {
                 self.duc_foreign += 1;
-            } else if !self.tx.record_tx_bit1() || !self.tx.record_tx_bit4() {
+            } else if !tx_ok {
                 self.duc_not_tx += 1;
             }
-            return;
+            return old_owner;
+        }
+        // 0142 item 3: not armed, the samples were not read; no key comes before an arm (B10.2),
+        // and from the arm on they are read in full.
+        if !whole {
+            return old_owner;
         }
         // A full FIFO while keyed, or I&Q while the keyer forms the RF: counted in the FIFO.
-        let _ = duc(|f| f.push(p, now));
+        // The packet's power for the crest factor (A3.4c) before the FIFO's lock, so its
+        // per-sample work runs with interrupts enabled (DRDY, B11.7).
+        let power = g7250_radio::fwd_window::packet_power(p.get(4..g7250_radio::duc_fifo::PACKET_LEN).unwrap_or(&[]));
+        // The push's time under the DUC lock, interrupts on (M2'), on the load line
+        // (duc_lock_us_ps, duc_lock_max_us; kept for one run, openg7250).
+        let _ = duc(|f| {
+            let t0 = g7250_board::flash::cycles_now();
+            let r = f.push_with(p, now, power);
+            crate::wakes::duc_lock(g7250_board::flash::cycles_now().wrapping_sub(t0));
+            r
+        });
+        old_owner
+    }
+
+    /// Whether the FIFO may take a DUC I&Q packet from the owner now (B10.7: a session, record
+    /// `tx` bits 1 and 4, no update, no DUC-specific refusal standing). False: [`P2::duc_iq`]
+    /// discards every packet, whatever its source.
+    fn duc_takes_iq(&self) -> bool {
+        let tx_ok = g7250_radio::duc_fifo::iq_tx_ok(self.tx.record_tx_bit1(), self.tx.record_tx_bit4(), self.measurement_flag());
+        self.session.owner().is_some() && !self.update_in_progress && tx_ok && !self.key.duc().refused()
+    }
+
+    /// Whether a DUC I&Q packet is read only as far as the CH394's header and its sequence number
+    /// (net.rs duc_want): while TX is not armed (not armed, not keyed), B10.7 "DDC0 beside a DUC
+    /// stream" item 3 (0142): no key comes before an arm (B10.2), and from the arm on the samples
+    /// are read in full, so the FIFO holds at a key only samples received since the arm. About
+    /// 70 µs a packet instead of 790 (emu's 0142 runs: an unkeyed DUC stream at 192 kS/s read
+    /// whole took 65 % of the SPI).
+    pub fn duc_header_only(&self) -> bool {
+        self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none()
+    }
+
+    /// DDC0 packets skipped by B11.7's loss rule since power-on (Table M-6 rx_lost, 0130).
+    pub fn rx_lost(&self) -> u64 {
+        self.ddc0.rx_lost()
     }
 
     /// DUC I&Q packets dropped while keyed in CW, and samples dropped from the FIFO by depth or
@@ -1128,22 +1647,41 @@ impl P2 {
         // the same host starts the next session.
         if let Some(owner) = self.session.address_changed() {
             let mut rf = crate::BoardRf;
-            let _ = self.tx.drop(DropReason::SessionChanged, &mut rf);
-            self.tx.session_end(&mut rf);
-            self.key.arm_dropped();
-            self.key.session_end();
+            // B3.9-f: SESSION_CHANGED (regmap::end_session, host-tested).
+            regmap::end_session(&mut self.regs, &mut self.tx, &mut self.key, EndDrop::Reason(DropReason::SessionChanged), &mut rf);
             self.was_keyed = false;
             duc(|f| f.unkey());
-            self.regs.tx_state = self.key.tx_state();
-            self.regs.session_end();
-            self.regs.armed = false;
             println!("p2: session of {}:{} ended (address change)", crate::net::ip_str(owner.0).as_str(), owner.1);
         }
     }
 
+    /// While a wait for RF gone runs (net.rs rf_gone_wait): an address change (address_change;
+    /// A1.11a), whose session is over, and a SET_CONFIG that dropped the arm before its store
+    /// write (B2.3 "Flash work"), whose session goes on (a C-3 change). The key path's pass alone,
+    /// which drives the unkey sequence to RF gone (its poll, the relays, the sensor readings it
+    /// judges RF by). Nothing is sent and no P2 port is read: the next tick catches up.
+    ///
+    /// The backstop's stamps as in the normal pass (A3.6 "Stall while keyed", 0147 (b); KH1):
+    /// stamp_key after the key path's tick, stamp_tick after the limits step, every ms. Without
+    /// them the backstop kept the last stamp before the disarm (keyed, the tick frozen) and tripped
+    /// "keyed-stall" 19 ms into the wait, which lasts t_rf_off or longer (emu, dedd9601 count:
+    /// T-A1-30's C-3 SET_CONFIG while armed, T-A1-35's address changes). The wait itself is still
+    /// watched: if it stops stepping, the stamps stop too and the backstop trips as designed.
+    pub fn rf_off_pass(&mut self, now: u64) {
+        let mut rf = crate::BoardRf;
+        let _ = self.key.tick(now, self.regs.keyed_timeout_ms, self.regs.tx_time_in_force(), &mut self.tx, &mut rf);
+        crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed_or_keying(), self.regs.keyed_timeout_ms);
+        let kctx = self.key_ctx(&[]);
+        let _ = self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
+        let iq_silent = duc(|f| f.silent_since(now.saturating_sub(1)));
+        let _ = crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
+        crate::backstop::stamp_tick();
+    }
+
     /// Discovery byte 4 (B3.4) and the REDISCOVERY drop (Table A3-1 event 12).
     pub fn discovery_from(&mut self, from: Addr) -> bool {
-        if self.session.owner() == Some(from) {
+        // B3.2-h (Session::rediscovery, host-tested): the owner's IP and port drop the arm.
+        if self.session.rediscovery(from) {
             let mut rf = crate::BoardRf;
             let _ = self.tx.drop(DropReason::Rediscovery, &mut rf);
             self.key.arm_dropped();

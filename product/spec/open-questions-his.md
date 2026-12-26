@@ -37,6 +37,11 @@ that would close each: `analysis/his-open-questions-order.md` (2026-12-01).
   the values the factory firmware writes into bytes 0 and 9–18 of the 0x01 frame, and if so
   where and in what layout? Until answered, P-RX-2 is taken from a capture of the frames on
   PE0–PE10 (HIS 90).
+- Added by 0144 (2026-12-16): may the 0x01 frame be written while TX is armed but not keyed, with
+  its transmit bits off, so that a DDC0 retune or rate change need not wait for the disarm (0144
+  (c))? The question, its parts, the spec rows that depend on it and the radio check that would
+  settle it: `analysis/his-questions-ddc0-frame-while-armed-2026-12-16.md`. Until answered, 0144
+  (a) holds (B6.1, reason 16).
 - Why: P2 reports the number of DDCs in the discovery reply [P2]. Each DDC adds one I&Q
   socket and its bandwidth (`analysis/ch394-network-budget.md`).
 - Known: "one receiver" comes from the start brief (0001) and is not stated in
@@ -83,6 +88,7 @@ that would close each: `analysis/his-open-questions-order.md` (2026-12-01).
 ### HIS-07 — Filter switching and front end (M2)
 
 - **HIS answer** ([HIS] `2a38b7f`): partly (HIS 85); see `analysis/his-2a38b7f-impact.md` §2.
+- **Update** ([HIS] `4f058e5`, gate review 12): chain A bit 7 set in transmit, clear in receive; chain B preamp and attenuator off in transmit (both PROBABLE); PA10 raised drops all of chain A, filters and bit 7 (HYPOTHESIS); relay settle time a radio check. `t_settle`, `t_rf_off`, `P_rf_off` and re-commanding before settle stay open; see `analysis/his-questions-transmit-2026-11-30.md` "Mapped onto HIS 85".
 - Question: which band-pass and low-pass filters, preamplifier and attenuator exist, how are
   they switched, and what does the main unit do automatically per frequency?
 - Why: G7250 register map (0005); which standard P2 fields (step attenuator, Alex words)
@@ -124,6 +130,7 @@ that would close each: `analysis/his-open-questions-order.md` (2026-12-01).
 ### HIS-10 — PTT and TX interlock (M3, M4)
 
 - **HIS answer** ([HIS] `2a38b7f`): partly (HIS 85); see `analysis/his-2a38b7f-impact.md` §2.
+- **Update** ([HIS] `4f058e5`, gate review 12): T/R transmit levels PF4 low, PF6, PC7, PH11 high (PROBABLE), function of each line HYPOTHESIS, one of PC7, PF6, PH11 likely SEND (radio check: the SEND contact against each line); the 0x01 frame's transmit status bits are the FPGA's transmit enable (PROBABLE, HIS 80). Whether the controller can key the PA without the Main firmware stays open; see `analysis/his-questions-transmit-2026-11-30.md` "Mapped onto HIS 85".
 - Question: where do PTT and the TX interlock sit in hardware, which sources can key the
   transmitter (network, controller microphone PTT, KEY input, SEND), and can the firmware
   block each of them?
@@ -165,6 +172,7 @@ that would close each: `analysis/his-open-questions-order.md` (2026-12-01).
 ### HIS-12 — Power control and limits (M4)
 
 - **HIS answer** ([HIS] `2a38b7f`): partly (HIS 85); see `analysis/his-2a38b7f-impact.md` §2.
+- **Update** ([HIS] `4f058e5`, gate review 12): bias settle time not known, and drive to forward power per band or single is a radio measurement; HIS 85 names the radio checks. The PA ratings, `P_swr`, `P_temp`, `P_rf_off` stay open; see `analysis/his-questions-transmit-2026-11-30.md` "Mapped onto HIS 85".
 - Question: how is output power set (drive level, PA bias), what are the limits per band and
   per mode, and is there a hardware power or SWR fold-back?
 - Why: P2 drive level 0–255 [P2]; limits in the safety core (0011, 0007).

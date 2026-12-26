@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! DHCP client (A1.11, A1.11a; RFC 2131).
 use g7250_proto::dhcp;
 use g7250_proto::netcfg::{self, Mode, NetConfig};
@@ -26,7 +26,7 @@ fn ll() -> NetConfig {
 }
 
 #[test]
-fn no_server_at_power_on_keeps_trying_with_backoff() {
+fn no_server_at_power_on_keeps_trying_with_backoff_t_a1_66_t_a1_74() {
     let mut c = Client::new(MAC, 100, ll(), None, 0);
     assert_eq!(c.poll(3_999), Action::None);
     let mut sends = vec![];
@@ -73,13 +73,12 @@ fn renewal_at_t1_unicast_then_rebinding_at_t2_broadcast() {
     let mut t = 500_000 + WAIT_MS;
     let mut got = None;
     while t < 1_000_000 {
-        if let Action::Send { to, .. } = c.poll(t) {
-            if to == [255; 4] {
+        if let Action::Send { to, .. } = c.poll(t)
+            && to == [255; 4] {
                 got = Some(t);
                 break;
             }
             // Renewing again: no answer.
-        }
         t += 1000;
     }
     assert!(got.unwrap() >= 875_000, "rebinding only from T2");
@@ -192,11 +191,11 @@ fn one_borrow_lasts_at_most_2_s_decision_0041() {
     assert!(!c.listening(), "abandoned 1.78 s after the first send");
     assert!(matches!(c.state, State::Init { .. }), "retried at the next interval");
     assert_eq!(WAIT_MS + RETURN_MS, BORROW_TARGET_MS);
-    assert!(BORROW_TARGET_MS + 200 <= BORROW_MS, "200 ms under the bound of 0041");
+    const { assert!(BORROW_TARGET_MS + 200 <= BORROW_MS, "200 ms under the bound of 0041") };
 }
 
 #[test]
-fn the_whole_borrow_close_and_reopen_included_is_at_most_2_s() {
+fn the_whole_borrow_close_and_reopen_included_is_at_most_2_s_t_a1_66() {
     // T-A1-66 (a), 0041: the net loop takes socket 7 at `t0` and sends at once; it polls the
     // client every 2 ms while it borrows (the borrowed path's sleep) and gives the socket back
     // at the first poll that finds the client no longer listening; the reopen then takes at
@@ -227,19 +226,17 @@ fn the_management_socket_is_free_at_least_4_s_between_borrows() {
     let (mut borrowed_at, mut free_since) = (None::<u64>, 10_000u64);
     let mut t = 10_000;
     while t < 400_000 {
-        if let Action::Send { .. } = c.poll(t) {
-            if borrowed_at.is_none() {
+        if let Action::Send { .. } = c.poll(t)
+            && borrowed_at.is_none() {
                 assert!(t - free_since >= 4_000, "borrow at {} only {} ms after the last", t, t - free_since);
                 borrowed_at = Some(t);
             }
-        }
-        if let Some(b) = borrowed_at {
-            if !c.listening() {
+        if let Some(b) = borrowed_at
+            && !c.listening() {
                 assert!(t - b <= WAIT_MS, "borrow from {} to {}", b, t);
                 borrowed_at = None;
                 free_since = t;
             }
-        }
         t += 10;
     }
 }
@@ -463,4 +460,113 @@ fn a_16_s_lease_without_answers_ends_at_16_s_not_later() {
         t += 10;
     }
     assert_eq!(ended, Some(20_200), "4.2 s + 16 s");
+}
+
+#[test]
+fn socket_7_is_not_closed_while_a_send_is_under_way_and_past_send_end_ms_the_chip_is_reset_his_40() {
+    use g7250_radio::dhcp_client::{SEND_END_MS, Take, TakeGate};
+    // [HIS] HIS 40 (8de5214c): no CLOSE or re-open after a SEND until SEND_OK or TIMEOUT; with
+    // neither within the firmware's bound, the software reset instead of a CLOSE.
+    // No send under way: the socket may be taken at once.
+    let mut g = TakeGate::default();
+    assert_eq!(g.may_take(false, 0, 1_000), Take::Now);
+    // SEND 1 found under way, not noted: wait, pass after pass, up to SEND_END_MS from the first
+    // look; an unanswered ARP (about 1.8 to 2.0 s, HIS 40) is still waited out.
+    assert_eq!(g.may_take(true, 1, 2_000), Take::Wait);
+    assert_eq!(g.may_take(true, 1, 2_002), Take::Wait);
+    assert_eq!(g.may_take(true, 1, 2_000 + 2_000), Take::Wait, "an ARP of 2.0 s ends before the bound");
+    assert_eq!(g.may_take(true, 1, 2_000 + SEND_END_MS - 1), Take::Wait);
+    // It ends: taken now, and the next wait starts from nothing.
+    assert_eq!(g.may_take(false, 1, 2_000 + SEND_END_MS - 1), Take::Now);
+    assert_eq!(g.may_take(true, 2, 9_000), Take::Wait);
+    assert_eq!(g.may_take(false, 2, 9_003), Take::Now);
+    // A SEND that never ends (no SEND_OK, no TIMEOUT): the chip is not responding at SEND_END_MS,
+    // never a CLOSE; the next wait starts fresh.
+    assert_eq!(g.may_take(true, 3, 20_000), Take::Wait);
+    assert_eq!(g.may_take(true, 3, 20_000 + SEND_END_MS - 1), Take::Wait);
+    assert_eq!(g.may_take(true, 3, 20_000 + SEND_END_MS), Take::ChipStuck);
+    assert_eq!(g.may_take(true, 3, 20_001 + SEND_END_MS), Take::Wait);
+    // Pass after pass with one SEND under way: Wait until exactly SEND_END_MS, never Now.
+    let mut g = TakeGate::default();
+    let mut t = 40_000;
+    let end = loop {
+        match g.may_take(true, 7, t) {
+            Take::Wait => t += 2,
+            other => break other,
+        }
+    };
+    assert_eq!((end, t), (Take::ChipStuck, 40_000 + SEND_END_MS));
+
+    // fw-m2's B1 on fb569f9d: a SEND the board notes counts from the SEND, not from the first
+    // look. A DHCP REQUEST at 100 000, the give-back first tried when the client stops listening
+    // (WAIT_MS later): stuck at SEND_END_MS from the REQUEST, not WAIT_MS + SEND_END_MS.
+    let mut g = TakeGate::default();
+    g.note_send(11, 100_000);
+    assert_eq!(g.may_take(true, 11, 100_000 + WAIT_MS), Take::Wait);
+    assert_eq!(g.may_take(true, 11, 100_000 + SEND_END_MS - 1), Take::Wait);
+    assert_eq!(g.may_take(true, 11, 100_000 + SEND_END_MS), Take::ChipStuck);
+    // A noted SEND that ends is taken at once.
+    let mut g = TakeGate::default();
+    g.note_send(12, 200_000);
+    assert_eq!(g.may_take(false, 12, 200_000 + WAIT_MS), Take::Now);
+
+    // fw-m2's B2: a chain of SENDs, each ending before the next, while every look finds one
+    // under way (management replies faster than passes): never stuck, however long it lasts.
+    let mut g = TakeGate::default();
+    let mut seq = 100u32;
+    let mut t = 300_000u64;
+    while t < 300_000 + 4 * SEND_END_MS {
+        seq += 1;
+        g.note_send(seq, t);
+        assert_eq!(g.may_take(true, seq, t + 1), Take::Wait, "at {t}");
+        t += 50;
+    }
+    // A SEND not noted but counted (another seq) restarts the bound at the first look too.
+    let mut g = TakeGate::default();
+    assert_eq!(g.may_take(true, 1, 500_000), Take::Wait);
+    assert_eq!(g.may_take(true, 2, 500_000 + SEND_END_MS - 1), Take::Wait, "a new SEND: from here");
+    assert_eq!(g.may_take(true, 2, 500_000 + SEND_END_MS), Take::Wait);
+    assert_eq!(g.may_take(true, 2, 500_000 + 2 * SEND_END_MS - 1), Take::ChipStuck);
+    // The bound lies above the longest unanswered ARP of HIS 40 (about 2.0 s).
+    #[allow(clippy::assertions_on_constants)]
+    const _: () = assert!(SEND_END_MS > 2_000);
+}
+
+#[test]
+fn every_socket_s_send_that_does_not_end_within_send_end_ms_resets_the_chip_fw_m2_b1() {
+    // fw-m2's B1 on f56be006: HIS 40's bound is per SEND, on every socket (DDC0 on 5, the
+    // register answers on 1025), not only socket 7's.
+    use g7250_radio::dhcp_client::{SEND_END_MS, SendWatch};
+    for n in 0..8usize {
+        let mut w = SendWatch::default();
+        let mut under = [false; 8];
+        let mut seqs = [0u32; 8];
+        under[n] = true;
+        seqs[n] = 1;
+        assert_eq!(w.pass(under, seqs, 1_000), None, "socket {n}: found under way");
+        assert_eq!(w.pass(under, seqs, 1_000 + SEND_END_MS - 1), None, "socket {n}: inside the bound");
+        assert_eq!(w.pass(under, seqs, 1_000 + SEND_END_MS), Some(n as u8), "socket {n}: past the bound");
+        // Every watch starts again after the reset.
+        assert_eq!(w.pass(under, seqs, 1_000 + SEND_END_MS + 1), None, "socket {n}: watched afresh");
+    }
+    // A chain of SENDs that each end is never one that does not: a new count starts the bound
+    // again, and an ended SEND clears it.
+    let mut w = SendWatch::default();
+    let mut seqs = [0u32; 8];
+    let mut under = [false; 8];
+    under[5] = true;
+    for k in 0..10u64 {
+        seqs[5] = k as u32;
+        assert_eq!(w.pass(under, seqs, k * (SEND_END_MS - 1)), None);
+    }
+    under[5] = false;
+    assert_eq!(w.pass(under, seqs, 100 * SEND_END_MS), None);
+    under[5] = true;
+    assert_eq!(w.pass(under, seqs, 100 * SEND_END_MS + 1), None, "found under way again: a new start");
+    // Two stuck at once: the lowest is named, one reset covers both.
+    let mut w = SendWatch::default();
+    let under = [false, true, false, false, false, true, false, false];
+    let seqs = [0; 8];
+    assert_eq!(w.pass(under, seqs, 0), None);
+    assert_eq!(w.pass(under, seqs, SEND_END_MS), Some(1));
 }
