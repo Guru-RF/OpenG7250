@@ -6,7 +6,8 @@
 > T-B10-49..53). Where this file calls those decisions or tests "proposed", they are now accepted
 > and in force; the proposed Annex P encodings are in Table P-1.
 
-- Status: analysis, 2026-12-01. Changes nothing normative. The steps, the equipment and the pass
+- Status: analysis, 2026-12-01; the reserved radio bench of the first radio phase added
+  2026-12-26 (0.2a, ON8ST). Changes nothing normative. The steps, the equipment and the pass
   criteria are proposals for ON8ST. Changing one is a change to this file, and ctl is told of it
   (section 0.6). The protocols cover P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3, P-PWR-2, and the TX
   calibration (P-PWR-1 and P-PWR-5).
@@ -63,7 +64,9 @@ through `READ_LOG`, fw's start lines since that start, "measurement build: P-RF-
 <hex|none>" and "measurement build: chain A bits ..." (fw 0bb3282), which show a measurement
 build running with 3b's values (no version string marks a measurement build: `IDENTIFY` and
 discovery carry numeric versions), and that the build holds the pin facts; then P-SYS-1
-shown or mitigated (0093) and ON8ST's go for keying (E-GO). A 5-byte `RF_PATH_TEST` after 3c's
+shown or mitigated (0093) and ON8ST's go for keying (E-GO), which on the reserved bench of
+0.2a is the bench condition for as long as the set-up holds (ON8ST, 2026-12-26; fw's assert in
+`BoardRf::key` goes in its own reviewed commit, `analysis/m4-test-needs.md` section 1). A 5-byte `RF_PATH_TEST` after 3c's
 flash still needs the power removed before step 4 (0127). Each measurement build is flashed by
 SWD into the running slot, never installed as an update (a trial is never confirmed; proposal in
 `analysis/radio-day-checklist.md` section 4.5).
@@ -98,6 +101,59 @@ These are the bench conditions of 0105 item 6, and the rule of 0109 that no chec
   - **its own**, as the CW carrier of 2.3 and 6.2.
   tb's declared feed is the proposal: quiet for the SWR and fault tests, zero where a test judges
   "RF not commanded".
+
+### 0.2a The reserved radio bench of the first radio phase (ON8ST, 2026-12-26)
+
+ON8ST's bench for the first radio phase (relayed by the openg7250 session, 2026-12-26):
+- no antenna; RF port 1 through a 60 dB attenuator (50 Ω, rated 100 W) into a HackRF on a
+  host's USB (at 100 W about −10 dBm at the HackRF); RF port 2 into a 100 W dummy load; the radio
+  on Ethernet. Both ports are loaded for any cap up to 100 W: the attenuator counts as the dummy
+  load with a receiver connected (0.2, ON8ST 2026-12-06).
+
+**The bench condition.** While the radio is in this reserved set-up, the radio may transmit
+whenever a step needs it, without a separate go, always at the least power the measurement
+strictly needs: up to 100 W only for a measurement that depends on high power, every other one at
+limited power (in this file: the 5 W cap of 0105 item 4 or the step's own lower figure). It
+replaces "ON8ST's go" for keying (step 1a's go of 2026-12-06 and E-GO, 0.1) for as long as the
+set-up holds. It does not replace a decision: 0093 (P-SYS-1 shown or mitigated before this
+firmware's first key), 0105 items 4 to 6 (the caps, the provisional limits, the bench conditions)
+and 0.2's rules stay in force.
+
+**Stop rules added** (each stops the step; the step's data file is kept with `verdict` "fail" or
+left open, 0.4):
+- the set-up changes (an antenna, another load, the attenuator out): the old rule returns, TX
+  only after measured values and an explicit go from ON8ST; a step that needs another load (the
+  mismatched loads of 2.5 and 5) is such a change;
+- never above 100 W: the flag's cap is never set above 100 W, whatever a band's maximum;
+- stock firmware stays reinstallable: no write to the vendor bootloader or the option bytes, and
+  the EEPROM read only. The measurement build's SWD route writes a slot range only
+  (`analysis/radio-day-checklist.md` section 4.5); F1 reads the option bytes only (B4).
+
+**Per step on this bench** (the steps of 0.1):
+
+| Step | Runs on this bench | Power it needs | Needs beyond the bench |
+|------|--------------------|----------------|------------------------|
+| 1, 2, 3 | yes (no RF from the radio; 1 and 2 with the generator through its attenuator, the signal-generator rule) | none | the logic analyser (1), the generator (1, 2), the laboratory supply and DMM (3) |
+| 1a | yes, under the bench condition | the factory firmware's lowest power | the logic analyser |
+| 3b, 3c | yes | none (unkeyed, no drive, bias 0) | the generator and scope (0.7) |
+| 4 (6.1 bias) | yes | zero DUC samples: no RF commanded, leakage only; cap 5 W | the supply readout (current) |
+| 5 (4 steps 1–4) | yes; leakage read on the HackRF through the 60 dB | zero samples (1); CW at the 5 W cap (3) | the HackRF as the analyser, if it reads the leakage above its own floor (0.3 asks −90 dBm) |
+| 5 (4 step 5, RF-gone decay) | yes | high: the band maximum, at most 100 W (the decay is measured from it) | scope |
+| 6 (6.2, 2.3 to 5 W) | yes | limited: up to the 5 W cap | the wattmeter of 0.2 and 0105 item 6 |
+| 7 (2.4; 2.5-b into 50 Ω) | yes | limited: 50 % (2.4) and 25 % (2.5) of the cap in force | the wattmeter; two-tone I&Q (2.4) |
+| 7 (2.5 into 25 Ω and 100 Ω, 2.5-c) | no: another load is a set-up change | — | the mismatched loads, then the old rule |
+| 8 (6.2, 2.3 to the band maximum) | yes | high: up to each band's maximum, at most 100 W, the cap raised step by step | the wattmeter at each cap |
+| 9 (3.1 unkeyed; 3.2 power response) | yes | none (3.1); limited, 50 % of the cap (3.2) | scope |
+| 9 (3.3 temperature response) | yes | the cap in force, no higher than a measurable rise of the PA temperature needs, at most 100 W | thermocouple |
+| 10 (5: T1–T4 offset, under-voltage sweep, 50 MHz maximum) | yes | high: steady state at the cap, full drive, and the 50 MHz rating, at most 100 W | the wattmeter, thermocouple, the HackRF as the analyser for the harmonic and IMD (if its range reads −43 dBc) |
+| 10 (5: `P_ssb_mean`) | yes | limited: a PEP within the cap, scaled to 100 W by the protocol | a thermal meter |
+| 10 (5: S1, S2, `P_min`) | no: the SWR 2.0 and 3.0 loads are a set-up change | — | the mismatched loads, then the old rule |
+
+Two points stay open for ON8ST: the bench as described names no wattmeter, which 0105 item 6 and
+0.2 ask in line for every keyed step and 2.3, 2.5, 5 and 6.2 use as their reference (0.3: ≤ 5 %
+of reading); the HackRF behind 60 dB is a receiver, not a calibrated power meter. And whether the
+HackRF serves as the spectrum analyser of 0.3 (−90 dBm for the leakage, −43 dBc for the 50 MHz
+harmonic) is to be shown on the bench before those steps count.
 
 ### 0.3 Equipment
 
@@ -359,9 +415,10 @@ rate and frequency.
 
 ### 1.4 Capture including transmit (step 1a)
 
-ON8ST's go (2026-12-06): on the radio day, before 3b, the factory firmware is keyed through the
-controller, at its lowest power, into a dummy load (or the HackRF behind 60 dB, 0.2), with the
-bench rules of 0.2 (wattmeter, operator, at most 30 s per key). The logic analyser's probes stay
+ON8ST's go (2026-12-06), on the reserved bench of 0.2a the bench condition (2026-12-26): on the
+radio day, before 3b, the factory firmware is keyed through the controller, at its lowest power,
+into a dummy load (or the HackRF behind 60 dB, 0.2), with the bench rules of 0.2 (wattmeter,
+operator, at most 30 s per key). The logic analyser's probes stay
 passive. It is the capture [HIS] HIS 90 names for HIS-02 (the radio including transmit), widened
 to the lines the HIS 85 radio checks name:
 - the FPGA bus PE0–PE10 over a key and an unkey: the 0x01 frame with its transmit status bits
