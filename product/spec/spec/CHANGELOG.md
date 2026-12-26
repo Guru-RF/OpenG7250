@@ -443,6 +443,14 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0153 (proposed 2026-12-27, not applied): the bounded wait of A3.9a item 3 and the firmware's own
+  steps at the unkey. Item 4's order (RF gone, SEND released, the relays in a later write, then
+  `t_settle`) makes an edge that arrives within that step after an unkey miss the bound
+  `t_rf_off` + `t_settle` from the edge, though item 3 names that edge as covered (fw-m4's f3857a77
+  reruns of T-A3-76: 85 of 697 key starts dropped just past the bound). Options: (a) a fixed step
+  allowance `t_step`, 5 ms recommended, in the bound and in B10.5's key latency, the budget
+  `t_rf_off` + `t_settle` ≤ 93.75 ms; (b) `t_settle` counted from the relay command; (c) narrow
+  item 3 and let such an edge be refused. For ON8ST.
 - 0152 (b1) applied (2026-12-26): the count at fw/v2-m1 660a2a4e (emulator fw-660a2a4-kd, timed
   bus; tb 3a643810) measures 0.3 % margin on the keyed second (fw-m4: 1021980 µs of pass time in a 1025068 µs
   window), under 10 %; with (b1) about 5.6 % expected. ON8ST's decision (2026-12-26; gate review
