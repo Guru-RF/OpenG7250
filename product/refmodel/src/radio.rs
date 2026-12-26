@@ -3140,6 +3140,11 @@ impl Radio {
             s.s.hp.last_ptt1_at = Some(now);
         }
         self.rf_on_frequency(duc_was != duc_new, out);
+        if !ptt && was {
+            // rf.log "ptt_release" (model only): the PTT bit's 1->0 as the radio saw it, before its unkey (gate 363
+            // N1: T-A3-76 tells a release seen and not acted on from one never seen)
+            self.rf.note(now, "ptt_release", 1);
+        }
         if ptt && !was {
             // B11.6a unnumbered rule: t_edge - t_ref >= 10 ms (exact on the model); a 0->1 in the packet that
             // resynchronises is ignored and not latched

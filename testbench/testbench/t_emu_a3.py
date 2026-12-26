@@ -1090,15 +1090,22 @@ def key_starts(events: list[dict]) -> tuple[list[int], str]:
     return sorted(e["t_us"] for e in events if e.get("kind") == "key" and e.get("value") == 1), "rf.log key 1"
 
 
+RELEASE_UNKEY_US = 10_000  # gate 363 N1: the unkey (RF off) within 10 ms of the PTT release as the radio saw it
+
+
 def key_windows(events: list[dict], asserts: list[int], hold_us: int) -> tuple[list[int], list[tuple]]:
     """Gate 359 F1: each key matched to its own window [start, start + hold_us] (key_starts), one SEND assertion in it;
     an assertion outside every window counts for none. The keys without one, classed: "coalesced" (no unkey, rf 0 or
-    key 0, since the key before: the bench's 2 ms PTT pair seen as one), "dropped" (the T/R relay back at RX,
+    key 0, since the key before: the bench's 2 ms PTT pair seen as one; gate 363 N1: where rf.log notes the release,
+    ptt_release (the model), only with no release seen there; a release seen with RF off or the key latch released
+    within RELEASE_UNKEY_US after it is a slow but correct unkey, classed on; without that unkey "unreleased", its
+    time before the start), "dropped" (the T/R relay back at RX,
     tr 0, inside the window with no SEND: A3.9a item 3's bounded wait; its time after the start), "late" (an assertion
     after the window, before the next key: its time after the start), "never". (the starts, [(index, start, class,
     time after the start or None)])."""
     starts, _ = key_starts(events)
     ev = sorted(events, key=lambda e: e.get("t_us", 0))
+    logged = any(e.get("kind") == "ptt_release" for e in ev)
     missing = []
     for i, t0 in enumerate(starts):
         nxt = starts[i + 1] if i + 1 < len(starts) else None
@@ -1112,8 +1119,18 @@ def key_windows(events: list[dict], asserts: list[int], hold_us: int) -> tuple[l
         drop = next((e["t_us"] for e in ev if t0 < e.get("t_us", 0) <= end and e.get("kind") == "tr"
                      and e.get("value") == 0), None)
         late = next((a for a in asserts if a > end and (nxt is None or a < nxt)), None)
+        if not unkey and logged:  # gate 363 N1: a release seen (rf.log ptt_release, the model) is no bench's pair
+            rel = next((e["t_us"] for e in ev if e.get("kind") == "ptt_release" and prev < e.get("t_us", 0) <= t0), None)
+            if rel is None:
+                missing.append((i, t0, "coalesced", None))
+                continue
+            if not any(rel <= e.get("t_us", 0) <= rel + RELEASE_UNKEY_US and e.get("value") == 0
+                       and e.get("kind") in ("rf", "key") for e in ev):
+                missing.append((i, t0, "unreleased", rel - t0))
+                continue
+            unkey = True  # a slow but correct unkey (RF off within 10 ms of the release, after the new edge)
         if not unkey:
-            missing.append((i, t0, "coalesced", None))
+            missing.append((i, t0, "coalesced", None))  # no release logged here (the emulator): told apart only so
         elif drop is not None:
             missing.append((i, t0, "dropped", drop - t0))
         elif late is not None:
@@ -1125,19 +1142,21 @@ def key_windows(events: list[dict], asserts: list[int], hold_us: int) -> tuple[l
 
 def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold: float, bound_us: int) -> None:
     """Gate 341 N1, gate 359 F1: each key judged in its own window (key_windows): SEND asserted within the hold
-    (A3.9a item 3's bound + 20 ms) after its start. A late assertion, none at all, or a drop before the bound (less
-    TOL_US) fails; a drop at or after the bound (the image's own bounded wait) and a coalesced pair (the bench's) are
+    (A3.9a item 3's bound + 20 ms) after its start. A late assertion, none at all, a release seen with no unkey
+    within 10 ms (gate 363 N1), or a drop before the bound (less TOL_US) fails; a drop at or after the bound (the image's own bounded wait) and a coalesced pair (the bench's) are
     parts, named. The missing keys listed by index and time (us). The model's run of 26 Dec at 6179fd27: 999 of 1001
     by the count alone; the dump showed drops about 51 ms after the edge (SEND released 32.5 ms after RF off,
     t_settle 20 ms, a little past the bound of 50 ms under host jitter)."""
     from .t_m3_rfpath import TOL_US
     starts, missing = key_windows(events, asserts, int(hold * 1e6))
     _, src = key_starts(events)
-    fails = [m for m in missing if m[2] in ("late", "never") or m[2] == "dropped" and m[3] < bound_us - TOL_US]
+    fails = [m for m in missing if m[2] in ("late", "never", "unreleased")
+             or m[2] == "dropped" and m[3] < bound_us - TOL_US]
     parts = [m for m in missing if m not in fails]
 
     def show(ms):
-        return "; ".join(f"key {i} at {t0} us {c}" + (f" {d / 1000:.1f} ms after" if d is not None else "")
+        return "; ".join(f"key {i} at {t0} us {c}" + (f" {abs(d) / 1000:.1f} ms {'after' if d >= 0 else 'before'}"
+                                                      if d is not None else "")
                          for i, t0, c, d in ms[:5]) + (" and more" if len(ms) > 5 else "")
     ctx.check(f"each key's SEND within its own hold of {hold * 1000:.0f} ms (t_rf_off + t_settle + "
               f"{HOLD_MARGIN_S * 1000:.0f} ms, A3.9a item 3) after its start ({src}): {n + 1} keys (the first and "

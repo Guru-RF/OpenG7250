@@ -1400,3 +1400,23 @@ fn status_bytes_35_36_carry_the_duc_fifo_depth() {
     assert!(b.r.tx.keyed);
     assert!(seen >= 150, "a status packet every 1 ms keyed: {seen}");
 }
+
+#[test]
+fn rf_log_notes_the_ptt_release_before_its_unkey() {
+    // gate 363 N1 (T-A3-76): the PTT bit's 1->0 as the radio saw it, so a release not acted on is told from none
+    let mut b = B::new(0);
+    b.ptt = true;
+    b.hp();
+    b.at(80 * MS);
+    assert!(b.r.tx.keyed);
+    b.ptt = false;
+    b.hp();
+    let off = b.t;
+    b.at(20 * MS);
+    assert_eq!(b.when("ptt_release", 1, 0), Some(off), "noted at the packet that clears the bit");
+    let rf0 = b.when("rf", 0, off).expect("RF off");
+    assert!(rf0 >= off && rf0 - off <= 10 * MS, "the unkey within 10 ms of the release");
+    let n = b.events().iter().filter(|e| e.1 == "ptt_release").count();
+    b.at(100 * MS);
+    assert_eq!(b.events().iter().filter(|e| e.1 == "ptt_release").count(), n, "keepalives with the bit at 0: none");
+}

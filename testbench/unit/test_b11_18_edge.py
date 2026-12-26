@@ -84,16 +84,21 @@ class StopRestart(unittest.TestCase):
         return ctx
 
     def test_neither_counter_and_no_bit(self):
-        ctx = self.go(ddc0(40, 41) + status(0), [{"rx_lost": 0, "rx_late": 0}] * 2)
-        self.assertEqual([c["ok"] for c in ctx.checks], [True, True], ctx.checks)
+        ctx = self.go(ddc0(4, 5) + status(0), [{"rx_lost": 0, "rx_late": 0}] * 2)
+        self.assertEqual([c["ok"] for c in ctx.checks], [True, True, True], ctx.checks)
 
     def test_a_late_read_at_the_restart_fails(self):
-        ctx = self.go(ddc0(40, 41) + status(1), [{"rx_lost": 0, "rx_late": 0}, {"rx_lost": 0, "rx_late": 1}])
-        self.assertEqual([c["ok"] for c in ctx.checks], [False, False], ctx.checks)
+        ctx = self.go(ddc0(4, 5) + status(1), [{"rx_lost": 0, "rx_late": 0}, {"rx_lost": 0, "rx_late": 1}])
+        self.assertEqual([c["ok"] for c in ctx.checks], [False, False, True], ctx.checks)
 
     def test_the_restarts_skip_unflagged_counts_0(self):  # 3 -> 40: the stop's planned discard, no bit
-        ctx = self.go(ddc0(40, 41) + status(0), [{"rx_lost": 0, "rx_late": 0}, {"rx_lost": 36, "rx_late": 0}])
-        self.assertFalse(ctx.checks[0]["ok"], "the stop's skip raised rx_lost")
+        ctx = self.go(ddc0(4, 5) + status(0), [{"rx_lost": 0, "rx_late": 0}, {"rx_lost": 36, "rx_late": 0}])
+        self.assertFalse(ctx.checks[0]["ok"], "rx_lost raised with no skip")
+
+    def test_gate_367_a_skip_across_the_stop_without_the_bit_fails(self):
+        ctx = self.go(ddc0(40, 41) + status(0), [{"rx_lost": 0, "rx_late": 0}] * 2)
+        self.assertEqual([c["ok"] for c in ctx.checks], [True, True, False], ctx.checks)
+        self.assertIn("last before the restart [3], first after [40]", ctx.checks[2]["detail"])
 
 
 if __name__ == "__main__":

@@ -151,7 +151,7 @@ def stop_restart(ctx, h: Host, rate: int) -> None:
     """Spec 19d16964 (B11.7): a stop and restart of DDC0 (DDC-specific byte 7 bit [0] cleared, then set) raises
     neither rx_lost nor rx_late and sets no byte 30 bit [0] at the restart (the first read after a start or resume is
     no late read); a loss byte 30 bit [0] marks elsewhere in the window still counts (the edge rule)."""
-    marks = []
+    marks, across = [], []
 
     def body():
         got = h.recv_alive(0.1)
@@ -160,6 +160,7 @@ def stop_restart(ctx, h: Host, rate: int) -> None:
         h.send(PORT_DDC, ddc_specific(rate, enable=True))
         after = h.recv_alive(0.4)
         marks.extend(p for p, d, _ in after if p == PORT_DDC and len(d) > 30 and d[30] & 1)
+        across.extend([seqs_of(got)[-1:], seqs_of(after)[:1]])
         return got + after + h.recv_alive(0.1)
     c0, c1, got, br = counted_window_b(ctx, h, body)
     d = delta(c0, c1)
@@ -170,6 +171,11 @@ def stop_restart(ctx, h: Host, rate: int) -> None:
               f"{detail} (flagged skips only); rx_late +{d['rx_late']}")
     ctx.check("no byte 30 bit [0] at the restart (status packets in the 0.4 s after it)", not marks,
               f"{len(marks)} status packets with the bit")
+    last, first = (across + [[], []])[:2]
+    ctx.check("no sequence skip across the stop: the first DDC0 packet after the restart numbered one past the last "
+              "before it (B11.7, B2.7; gate 367 N1: a skip there without bit [0] would pass the counters)",
+              bool(last) and bool(first) and (first[0] - last[0]) & 0xFFFFFFFF == 1,
+              f"last before the restart {last[:1]}, first after {first[:1]}")
 
 
 def loss_free_rates(offered: list[int]) -> list[int]:

@@ -34,6 +34,11 @@ def cycle(t0, sent=True, late_us=None, drop_us=None, unkey=True):
     return out
 
 
+def with_release(cy, t0, rel_dt=-1_000):
+    """A cycle's rf.log with the model's ptt_release (gate 363 N1) rel_dt from its RF off."""
+    return cy + [dict(kind="ptt_release", t_us=t0 + rel_dt, value=1)]
+
+
 def run(cycles, n=None, hold=0.07):
     ev = [e for cy in cycles for e in cy]
     c = ctx()
@@ -81,6 +86,35 @@ class KeysReached(unittest.TestCase):
         cy[5] = cycle(90_000 * 5, sent=False, unkey=False)
         c = run(cy)
         self.assertTrue(any("seen as one" in p and "key 5" in p for p in c.parts), c.parts)
+
+    def released(self, k, cyk):
+        cy = [with_release(cycle(90_000 * i), 90_000 * i) for i in range(11)]
+        cy[k] = cyk
+        return run(cy)
+
+    def test_gate_363_no_release_seen_is_the_benchs_pair(self):
+        c = self.released(5, cycle(90_000 * 5, sent=False, unkey=False))
+        self.assertTrue(c.checks[-1]["ok"], c.checks[-1])
+        self.assertTrue(any("seen as one" in p and "key 5" in p for p in c.parts), c.parts)
+
+    def test_gate_363_a_release_with_no_unkey_in_10_ms_fails(self):
+        t0 = 90_000 * 5
+        c = self.released(5, with_release(cycle(t0, sent=False, unkey=False), t0))
+        k = c.checks[-1]
+        self.assertFalse(k["ok"])
+        self.assertIn("key 5 at 453000 us unreleased 4.0 ms before", k["detail"])
+        self.assertFalse(c.parts)
+
+    def test_gate_363_a_slow_unkey_after_the_edge_is_no_pair(self):
+        t0 = 90_000 * 5  # released at t0 - 1 ms, the edge at t0 + 3 ms, RF off at t0 + 8 ms (9 ms after the release)
+        cy = with_release(cycle(t0, unkey=False), t0) + [dict(kind="rf", t_us=t0 + 8_000, value=0),
+                                                         dict(kind="send", t_us=t0 + 38_000, value=0)]
+        c = self.released(5, cy)
+        self.assertTrue(c.checks[-1]["ok"], c.checks[-1])
+        cy = with_release(cycle(t0, sent=False, unkey=False), t0) + [dict(kind="rf", t_us=t0 + 8_000, value=0)]
+        k = self.released(5, cy).checks[-1]
+        self.assertFalse(k["ok"], "no SEND then: never, not the bench's pair")
+        self.assertIn("key 5 at 453000 us never", k["detail"])
 
     def test_fewer_keys_than_retunes_fail(self):
         k = run([cycle(90_000 * i) for i in range(9)], n=10).checks[-1]
