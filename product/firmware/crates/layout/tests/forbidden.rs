@@ -1341,6 +1341,10 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     let owner = pass.find("ifletSome(owner)=self.session.owner(){").expect("the status packet's owner check");
     let block = block_at(pass, owner);
     assert!(block.contains("ifself.status_clock.due_us(now_us,self.transmitting(),[0,0]){"), "the status clock inside the owner check");
+    // 0152 (b1) (B9.4, spec 81711261): the clock told right before it is asked whether the radio
+    // transmits beside a DUC stream (keyed beside the owner's DUC I&Q, the stream running), once.
+    assert!(block.contains("letbeside=self.keyed_beside_duc()&&self.duc_stream_running(now_us/1000);self.status_clock.set_beside_duc(beside);ifself.status_clock.due_us(now_us,"), "the 2 ms judgement right before the clock");
+    assert_eq!(p2.matches("set_beside_duc(").count(), 1, "set at status_pass only");
     assert!(block.contains("chip.udp_send(S1025,owner.0,owner.1,&b);"), "the status packet to the owner, inside the check");
     assert_eq!(p2.matches("udp_send(S1025,").count(), 1, "one status send in p2.rs");
     let gate = "letSome(dest)=self.session.register_destination()else{return};";

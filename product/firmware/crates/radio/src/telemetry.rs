@@ -170,23 +170,58 @@ pub const STATUS_PERIOD_MS: u64 = 50;
 /// High Priority status period while transmitting, and the least spacing of the immediate
 /// sends on an input change, ms (B9.4; record `status_rates` [15:0]).
 pub const STATUS_FAST_MS: u64 = 1;
+/// High Priority status period while transmitting beside a DUC stream (while the owner's DUC I&Q
+/// feeds the DUC, B2.3 "Beside a DUC stream" items 1 and 2), ms: 2, not [`STATUS_FAST_MS`] (B9.4;
+/// 0152 (b1), spec 81711261; Annex X1 D37). Fixed by B9.4, not in record `status_rates`.
+/// Immediate sends on an input change stay at most one per [`STATUS_FAST_MS`].
+pub const STATUS_BESIDE_DUC_MS: u64 = 2;
 
 /// When the High Priority status packet goes (B9.4): every [`STATUS_PERIOD_MS`], every
 /// [`STATUS_FAST_MS`] while transmitting, and at once when an input bit (bytes 4, 5) changes,
 /// with immediate sends at most one per [`STATUS_FAST_MS`]. Kept in microseconds, so that the
 /// 1 ms while transmitting is a schedule and not whole-millisecond ticks (emu on 736638d5: 399 of
 /// 618 keyed gaps over 1 ms, the largest 3.264 ms): the net task wakes at [`StatusClock::next_due_us`]
-/// while keyed, and a packet sent late does not move the ones after it.
+/// while keyed, and a packet sent late does not move the ones after it. Beside a DUC stream
+/// ([`StatusClock::set_beside_duc`]) the period while transmitting is [`STATUS_BESIDE_DUC_MS`];
+/// a change counts from the next packet (B9.4 (3): when the stream starts, *T* changes from the
+/// first packet after it; when it ends, the 1 ms period counts from the last packet at once).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StatusClock {
     next_us: u64,
     last_us: Option<u64>,
     inputs: [u8; 2],
+    beside_duc: bool,
 }
 
-/// The least spacing of a periodic packet after the last one, µs: half the fast period, so that
-/// a packet sent late is not followed by one a few µs later when the schedule catches up (the
-/// gap after it is then between half a period and a period).
+impl StatusClock {
+    /// Whether the radio transmits beside a DUC stream now (the caller's judgement: keyed, the
+    /// owner's DUC I&Q feeding the DUC, the stream running; P2::status_pass). Set before each
+    /// [`StatusClock::due_us`]; it acts only while transmitting.
+    pub fn set_beside_duc(&mut self, on: bool) {
+        self.beside_duc = on;
+    }
+
+    /// The period while transmitting, ms: [`STATUS_BESIDE_DUC_MS`] beside a DUC stream, else
+    /// [`STATUS_FAST_MS`].
+    fn fast_ms(&self) -> u64 {
+        if self.beside_duc { STATUS_BESIDE_DUC_MS } else { STATUS_FAST_MS }
+    }
+
+    /// The period in force, µs.
+    fn period_us(&self, transmitting: bool) -> u64 {
+        1000 * if transmitting { self.fast_ms() } else { STATUS_PERIOD_MS }
+    }
+
+    /// The least spacing of a periodic packet after the last one, µs: half the period while
+    /// transmitting in force, so that a packet sent late is not followed by one a few µs later
+    /// when the schedule catches up (the gap after it is then between half a period and a period).
+    fn min_gap_us(&self) -> u64 {
+        if self.beside_duc { STATUS_BESIDE_DUC_MS * 1000 / 2 } else { STATUS_MIN_GAP_US }
+    }
+}
+
+/// The least spacing of a periodic packet after the last one with the 1 ms period, µs: half of
+/// it ([`StatusClock::min_gap_us`]).
 const STATUS_MIN_GAP_US: u64 = STATUS_FAST_MS * 1000 / 2;
 
 impl StatusClock {
@@ -203,14 +238,14 @@ impl StatusClock {
     /// Whether a packet goes at `now` µs, given whether the radio is transmitting and bytes 4 and
     /// 5 of the packet that would go. Call often; when it answers `true` the packet must be sent.
     pub fn due_us(&mut self, now: u64, transmitting: bool, inputs: [u8; 2]) -> bool {
-        let period = 1000 * if transmitting { STATUS_FAST_MS } else { STATUS_PERIOD_MS };
+        let period = self.period_us(transmitting);
         // The period in force counts from the last packet, so the start of a transmission
-        // shortens it at once.
+        // shortens it at once (and so does a DUC stream's end while transmitting).
         let periodic = now >= self.next_us || self.last_us.is_some_and(|l| now >= l + period);
         let changed = self.last_us.is_some() && inputs != self.inputs;
         // An input change at most one per fast period; a periodic packet half a fast period after
         // the last one at the least.
-        let gap = if periodic { STATUS_MIN_GAP_US } else { STATUS_FAST_MS * 1000 };
+        let gap = if periodic { self.min_gap_us() } else { STATUS_FAST_MS * 1000 };
         let spaced = self.last_us.is_none_or(|l| now >= l + gap);
         if spaced && (periodic || changed) {
             self.last_us = Some(now);
@@ -231,10 +266,10 @@ impl StatusClock {
     /// When the next periodic packet goes, µs (the earliest `now` at which [`StatusClock::due_us`]
     /// answers `true` with the inputs unchanged): the net task's wake time while transmitting.
     pub fn next_due_us(&self, transmitting: bool) -> u64 {
-        let period = 1000 * if transmitting { STATUS_FAST_MS } else { STATUS_PERIOD_MS };
+        let period = self.period_us(transmitting);
         match self.last_us {
             None => self.next_us,
-            Some(l) => self.next_us.min(l + period).max(l + STATUS_MIN_GAP_US),
+            Some(l) => self.next_us.min(l + period).max(l + self.min_gap_us()),
         }
     }
 }
@@ -1538,5 +1573,68 @@ mod tests {
         // The periods are those of record field tlm_rates.
         let r = crate::record::build(&crate::record::Params { fw_version: 0, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None });
         assert_eq!(r[0xBC], ((SNAPSHOT_MS as u32) << 16) | ((FAST_MS as u32) << 8) | 1);
+    }
+
+    /// 0152 (b1) (B9.4, spec 81711261; T-B9-01's 2 ms case and the change while keyed): while
+    /// transmitting beside a DUC stream the periodic packets come every 2 ms, judged by B9.4's
+    /// tolerance with *T* = 2 ms (100 gaps sum to 200 ms within 1 %, no gap over 3 ms); at the
+    /// stream's start *T* changes from the first packet after it, at its end the 1 ms rules hold
+    /// at once from the last packet; the gap across either change is at most 3 ms. Immediate sends
+    /// on an input change stay at most one per 1 ms; unkeyed the flag changes nothing.
+    #[test]
+    fn beside_a_duc_stream_the_keyed_period_is_2_ms_and_changes_at_the_next_packet_0152_b1() {
+        assert_eq!((STATUS_FAST_MS, STATUS_BESIDE_DUC_MS, STATUS_PERIOD_MS), (1, 2, 50));
+        // Keyed, 1 ms, then a DUC stream starts at 20.3 ms and ends at 520.7 ms; the loop asks
+        // every 50 µs with a latency of up to 300 µs, as on the board.
+        let mut c = StatusClock::default();
+        c.start(0);
+        let (start, end) = (20_300u64, 520_700u64);
+        let mut sent = std::vec::Vec::new();
+        let mut t = 0u64;
+        while t < 700_000 {
+            c.set_beside_duc((start..end).contains(&t));
+            if c.due_us(t, true, [0, 0]) {
+                sent.push(t);
+            }
+            t += 50 + (t / 50 * 7919) % 7 * 40;
+        }
+        let gaps = |from: u64, to: u64| sent.windows(2).filter(|w| w[0] >= from && w[1] <= to).map(|w| w[1] - w[0]).collect::<std::vec::Vec<_>>();
+        // Before: 1 ms, every gap at most 2 ms.
+        let before = gaps(0, start);
+        assert!(before.iter().all(|&g| g <= 2_000) && before.len() >= 18, "{before:?}");
+        // Beside: from the first packet after the start, 2 ms; 100 consecutive gaps sum to
+        // 200 ms within 1 %, none over 3 ms, none under 1 ms (half the period).
+        let first = *sent.iter().find(|&&s| s >= start).unwrap();
+        let beside = gaps(first, end);
+        assert!(beside.len() >= 240, "{}", beside.len());
+        for w in beside.windows(100) {
+            let sum: u64 = w.iter().sum();
+            assert!((198_000..=202_000).contains(&sum), "100 gaps sum to {sum}");
+        }
+        assert!(beside.iter().all(|&g| (1_000..=3_000).contains(&g)), "{:?}", (beside.iter().min(), beside.iter().max()));
+        // After the end: 1 ms again from the last packet, each gap at most 2 ms; across each
+        // change at most 3 ms.
+        let after = gaps(end, 700_000);
+        assert!(after.iter().all(|&g| g <= 2_000) && after.len() >= 170, "{after:?}");
+        for at in [start, end] {
+            let i = sent.iter().position(|&s| s >= at).unwrap();
+            assert!(sent[i] - sent[i - 1] <= 3_000, "the gap across {at}: {}", sent[i] - sent[i - 1]);
+        }
+        // An input change beside a DUC stream: at once, at most one per 1 ms.
+        let mut c = StatusClock::default();
+        c.set_beside_duc(true);
+        c.start(0);
+        assert!(c.due_us(0, true, [0, 0]));
+        assert!(!c.due_us(999, true, [1, 0]), "an input change within the ms waits");
+        assert!(c.due_us(1_000, true, [1, 0]), "then goes, 1 ms after the last");
+        assert!(!c.due_us(1_999, true, [1, 0]), "no change, no packet before the 2 ms period");
+        assert_eq!(c.next_due_us(true), 3_000, "the period counts from the input change's packet");
+        // Unkeyed the flag changes nothing: 50 ms, and the 1 ms input spacing.
+        let mut c = StatusClock::default();
+        c.set_beside_duc(true);
+        c.start(0);
+        assert!(c.due_us(0, false, [0, 0]));
+        assert_eq!(c.next_due_us(false), 50_000);
+        assert!(!c.due_us(49_999, false, [0, 0]) && c.due_us(50_000, false, [0, 0]));
     }
 }

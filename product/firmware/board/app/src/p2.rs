@@ -781,8 +781,8 @@ impl P2 {
         g7250_radio::telemetry::regular_reads(self.tx.calibrated(), self.tx.measurement_active(), self.key.limits.rf_not_keyed_row().is_some())
     }
 
-    /// With an owner: when the next status packet is due, µs, every 1 ms while keyed and every
-    /// 50 ms otherwise (B9.4; the net task wakes then, telemetry::StatusClock::next_due_us).
+    /// With an owner: when the next status packet is due, µs, every 1 ms while keyed (2 ms beside a
+    /// DUC stream, as status_pass last judged it; 0152 (b1)) and every 50 ms otherwise (B9.4; the net task wakes then, telemetry::StatusClock::next_due_us).
     /// `None` without an owner. Unkeyed too: the 2 ms tick alone let the 50 ms packet go up to 2 ms
     /// late (emu ek23 on b95e09d2: 51.013 ms against T-B9-01's 51.002 ms).
     pub fn status_due_us(&self) -> Option<u64> {
@@ -1365,11 +1365,16 @@ impl P2 {
     /// reads the host's DUC I&Q and lasts longer than 1 ms (T-B9-01; emu on 1aa884f7).
     fn status_pass(&mut self, chip: &mut Chip) {
         if let Some(owner) = self.session.owner() {
-            // B9.4: every 50 ms, every 1 ms while transmitting, at once when byte 4 or 5
+            // B9.4: every 50 ms, every 1 ms while transmitting (2 ms beside a DUC stream), at once when byte 4 or 5
             // changes (at most one per 1 ms). Bytes 4 and 5 are 0 in this build (no PTT/KEY input
             // in v1.0, 0030; FPGA bus closed), so only the periods act. The clock runs in µs: the
             // net task wakes at its next due time while keyed (status_due_us), so the 1 ms holds.
             let now_us = crate::now().as_micros();
+            // 0152 (b1) (B9.4, spec 81711261): every 2 ms while keyed beside a DUC stream (the
+            // owner's DUC I&Q feeding the DUC, the stream running, B2.3 items 1 and 2); keyed with
+            // the radio's own CW or the tune carrier, or with no DUC stream, 1 ms.
+            let beside = self.keyed_beside_duc() && self.duc_stream_running(now_us / 1000);
+            self.status_clock.set_beside_duc(beside);
             if self.status_clock.due_us(now_us, self.transmitting(), [0, 0]) {
                 // Table B9-1, built and tested in g7250_radio::telemetry::status_packet: byte 30
                 // bit [2] DUC underflow (B10.7) and bit [0] DDC0 data lost since the last status
