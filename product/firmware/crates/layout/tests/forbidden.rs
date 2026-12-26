@@ -983,7 +983,8 @@ fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1
     let net = board_code("app/src/net.rs");
     let run = fn_body(&net, "pubasyncfnrun(");
     let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,crate::now_ms());").expect("the unkey before flash work");
-    let wait = run.find("ifp2.events_waiting(){crate::after_ms(1).await;p2.flush_before_reply(&mutchip,crate::now_ms());}").expect("the 1 ms wait and the flush");
+    // 0152 (a): keyed beside a DUC stream the 1 ms is waited out with checks (read_hp), else slept.
+    let wait = run.find("ifp2.events_waiting(){ifp2.keyed_beside_duc(){letuntil=crate::now()+embassy_time::Duration::from_millis(1);whilecrate::now()<until{read_hp(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps);}}else{crate::after_ms(1).await;}p2.flush_before_reply(&mutchip,crate::now_ms());}").expect("the 1 ms wait and the flush");
     let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
     assert!(disarmed < wait && wait < reply, "unkey, its pushes, then the reply");
     assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");

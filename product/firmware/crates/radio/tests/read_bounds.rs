@@ -1129,3 +1129,40 @@ fn keyed_beside_a_duc_stream_a_long_step_in_parts_of_at_most_1_ms_with_a_check_b
     assert!(line > 0, "one stretch of 2.6 ms loses one at some phases: {line} of {split}");
 }
 
+/// 0152 (a), emu on f3857a77 (T-B10-55, gap_1029 +1 a half with GET_STATS): keyed beside a DUC
+/// stream at 192 kS/s (two datagrams held), what one stretch between two checks may last. Up to
+/// 1.4 ms loses nothing at any phase; 1.73 ms (step_mghandle_us, the setup's SET_CALIBRATION)
+/// loses one at some phases; 2 ms at every phase. So the reply's 1 ms push spacing as a sleep is
+/// safe only while the sleep, the fault sync before it and the event send after it stay under
+/// about 1.4 ms; waited out with checks (net.rs: read_hp until it has passed) it loses nothing
+/// whatever the wake-up's latency, and every other part of the request must stay under 1.4 ms.
+#[test]
+fn keyed_beside_a_duc_stream_one_stretch_between_checks_stays_under_1_4_ms_and_the_reply_s_spacing_waits_with_checks_0152_a() {
+    let run = |parts: &[(bool, u64)], phase: u64| {
+        let mut l = Loop { t: 0, duc: Socket::new(every(1250, 64)(phase)), hp: Socket::new(none(0)), gate: Gate::Never, other_us: 200, duc_us: DATAGRAM_SPI_US, slots: 0 };
+        l.run(20_000);
+        let before = l.duc.dropped;
+        for &(checks, us) in parts {
+            if checks {
+                let until = l.t + us;
+                while l.t < until {
+                    l.check();
+                }
+            } else {
+                l.work(us);
+            }
+            l.check();
+        }
+        l.run(SPAN_US);
+        l.duc.dropped - before
+    };
+    let phases = || (0..1250).step_by(25);
+    let lost = |parts: &[(bool, u64)]| phases().filter(|&p| run(parts, p) > 0).count();
+    assert_eq!(lost(&[(false, 1_400)]), 0, "1.4 ms in one stretch: nothing lost");
+    assert!(lost(&[(false, 1_730)]) > 0, "1.73 ms: lost at some phases");
+    assert_eq!(lost(&[(false, 2_000)]), phases().count(), "2 ms: lost at every phase");
+    // A GET_STATS request keyed: its handling, the limits' update, the fault sync, the 1 ms
+    // spacing, the reply's send, each followed by a check.
+    assert_eq!(lost(&[(false, 900), (false, 300), (false, 300), (true, 1_000), (false, 750)]), 0, "the spacing with checks");
+    assert!(lost(&[(false, 900), (false, 300), (false, 300 + 1_000 + 500), (false, 750)]) > 0, "slept, with 0.5 ms of wake-up and send: lost at some phases");
+}

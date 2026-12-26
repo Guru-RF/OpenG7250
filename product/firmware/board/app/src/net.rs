@@ -2868,7 +2868,17 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // T-A1-38: the pushes of an unkey (TX_STATE, TX_ARM_STATE) leave before the
                     // reply; one still within B9.4's 1 ms of the last event packet goes after it.
                     if p2.events_waiting() {
-                        crate::after_ms(1).await;
+                        if p2.keyed_beside_duc() {
+                            // Keyed beside a DUC stream the 1 ms is waited out with checks, not a
+                            // sleep, so 1029 is read through it (0152 (a); emu on f3857a77: gap_1029
+                            // +1 with the GET_STATS answers). The same pushes, then the reply.
+                            let until = crate::now() + embassy_time::Duration::from_millis(1);
+                            while crate::now() < until {
+                                read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
+                            }
+                        } else {
+                            crate::after_ms(1).await;
+                        }
                         p2.flush_before_reply(&mut chip, crate::now_ms());
                     }
                     // A1.9 step 2 (fw-m2's G1): a commanded reset accepted while RF is not gone (an
