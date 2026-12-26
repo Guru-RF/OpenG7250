@@ -128,11 +128,13 @@ reading" for the meter; the checks that compare a radio word with the meter (2.3
 5-sen1) keep their tolerances against the HackRF reading.
 
 **The spectrum analyser on this bench** (ON8ST, 2026-12-26):
-- protocol 4 step 1's leakage at 0.3's −90 dBm is not measured on this bench: it stays not shown,
-  or is measured later with other equipment. What the HackRF shows there (its floor plus 60 dB)
-  may be logged as an upper bound in `note`, never as a leakage reading. P-SEN-3's threshold
-  (protocol 4 step 2) and its check 4-bands then wait on that equipment, and with them P-SEN-3, a
-  unit value of the freeze rule (A1.12);
+- protocol 4 step 1's leakage at 0.3's −90 dBm is measured once, by ON8ST, manually, with ON8ST's
+  mini spectrum analyser directly at the radio's port (not through the 60 dB), recorded with the
+  instrument and the date, so that P-SEN-3 is set as written (ON8ST, 2026-12-26). The operator
+  instruction is `analysis/operator-instruction-p-sen-3-leakage.md`; its stop rule, no keying
+  while the analyser is on a port, makes it an unkeyed reading, and whether that stands for step
+  1's keyed zero-sample leakage is open with ON8ST there. The HackRF's floor plus 60 dB is never a
+  leakage reading;
 - the −43 dBc second-harmonic check of protocol 5's 50 MHz step runs on the HackRF through the 60
   dB attenuator, after this sanity check on the bench, before any harmonic reading counts: at
   limited power (within the 5 W cap) on one confirmed band, read the fundamental and the second
@@ -161,7 +163,7 @@ left open, 0.4):
 | 1a | yes, under the bench condition | the factory firmware's lowest power | the logic analyser |
 | 3b, 3c | yes | none (unkeyed, no drive, bias 0) | the generator and scope (0.7) |
 | 4 (6.1 bias) | yes | zero DUC samples: no RF commanded, leakage only; cap 5 W | the supply readout (current) |
-| 5 (4 steps 1–4) | step 1's leakage: not on this bench (not shown, or later with other equipment); steps 3 and 4 yes | zero samples (1, with other equipment); CW at the 5 W cap (3) | an analyser that reads −90 dBm (step 1); scope (3) |
+| 5 (4 steps 1–4) | step 1's leakage: once, by ON8ST, with the mini analyser at the port, unkeyed (the operator instruction); steps 3 and 4 yes | none while the analyser is on the port (1); CW at the 5 W cap (3) | the mini analyser (1); scope (3) |
 | 5 (4 step 5, RF-gone decay) | yes | high: the band maximum, at most 100 W (the decay is measured from it) | scope |
 | 6 (6.2, 2.3 to 5 W) | yes | limited: up to the 5 W cap | the HackRF reading as the meter (above) |
 | 7 (2.4; 2.5-b into 50 Ω) | yes | limited: 50 % (2.4) and 25 % (2.5) of the cap in force | the HackRF reading as the meter; two-tone I&Q (2.4) |
@@ -182,7 +184,7 @@ The meter and the analyser are settled for this bench (ON8ST, 2026-12-26), as ab
 | Dummy loads | 50 Ω, two, rated for at least the band maximum (Table A3-0) continuous for 30 s; return loss ≥ 26 dB (SWR ≤ 1.1) to 54 MHz |
 | Mismatched loads | 25 Ω and 100 Ω (SWR 2.0), and 16.7 Ω and 150 Ω (SWR 3.0), each rated for 10 W at least |
 | Wattmeter | reads forward and reflected power, average and PEP, 1.8–54 MHz, uncertainty ≤ 5 % of reading, with a calibration date. On the reserved bench (0.2a): the HackRF reading through 60 dB in its place, absolute power included, no separate calibration, its accuracy accepted by ON8ST |
-| Attenuator and spectrum analyser | 40 dB or more, rated for the band maximum; the analyser reads to −90 dBm (leakage, protocol 4; purity, protocol 5). On the reserved bench (0.2a): the HackRF through 60 dB for purity after its sanity check; the leakage not measured there |
+| Attenuator and spectrum analyser | 40 dB or more, rated for the band maximum; the analyser reads to −90 dBm (leakage, protocol 4; purity, protocol 5). On the reserved bench (0.2a): the HackRF through 60 dB for purity after its sanity check; the leakage once with ON8ST's mini analyser at the port |
 | Laboratory supply | adjustable 11.0–15.9 V, at least 25 A, current readout; DMM on the radio's supply terminals, uncertainty ≤ 0.2 % |
 | Thermometer | a thermocouple on the PA heat spreader next to the temperature sensor, uncertainty ≤ 1 °C |
 | Oscilloscope | two channels, ≥ 100 MHz, with a detector or RF sampler at the dummy load (protocols 3 and 4) |
@@ -618,7 +620,8 @@ Encoding of Table P-4: threshold (mW), `t_blank` (µs), shortest CW element gap 
 or board (0094: per unit if the leakage differs per unit).
 
 Steps:
-1. **Leakage.** Measurement build, cap 5 W. On each `tx_band` entry with a maximum above 0 W (a
+1. **Leakage.** (On the reserved bench of 0.2a: once by ON8ST with the mini analyser at the port,
+   `analysis/operator-instruction-p-sen-3-leakage.md`.) Measurement build, cap 5 W. On each `tx_band` entry with a maximum above 0 W (a
    0 W entry, 50 MHz until P-PWR-2, is named in the file, not keyed; as 6.2-d), at its centre, keyed with
    all-zero DUC samples at full drive for 10 s: read the leakage on the spectrum analyser
    through the attenuator (dBm, converted to mW) and 20 forward raw words. "Full drive" is the
