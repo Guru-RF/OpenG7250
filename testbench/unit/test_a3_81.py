@@ -372,6 +372,20 @@ class SwrPerTrial(unittest.TestCase):
         self.assertEqual(out[0]["inj_us"], 1000)
 
 
+class AliveByTime(unittest.TestCase):
+    def test_due_by_radio_time(self):
+        from unittest import mock
+        from testbench.core import Ctx
+        ctx, calls = Ctx({"fixtures": []}), []
+        with mock.patch("testbench.t_emu_a3.sensors_alive", lambda c: calls.append(1)):
+            self.assertTrue(A.alive_if_due(ctx, None))
+            ctx.__dict__["_a3_81_alive_us"] = 0
+            self.assertFalse(A.alive_if_due(ctx, A.ALIVE_EVERY_US - 1))
+            self.assertTrue(A.alive_if_due(ctx, A.ALIVE_EVERY_US))
+            self.assertFalse(A.alive_if_due(ctx, A.ALIVE_EVERY_US + 10))
+        self.assertEqual(len(calls), 2)
+
+
 class SwrRepeated(unittest.TestCase):
     """emu run a38194-T-A3-81-t1 (94faaf5f): (b)'s third trip within 10 s entered FAULT SWR_REPEATED (A3.5), so 3 of
     100 keys in (b) and none in (c) were confirmed. (b) is paced; a fault is cleared and the arm taken again."""
@@ -404,16 +418,25 @@ class SwrRepeated(unittest.TestCase):
             A.run_swr(s.ctx, s, __import__("random").Random(1), A.REV_OVER_S2_MW, paced=paced)
         return keys
 
-    def test_b_keys_at_least_the_gap_apart(self):
-        keys = self.keys_of(True, 4)
-        self.assertEqual(len(keys), 4)
-        gaps = [b - a for a, b in zip(keys, keys[1:])]
-        self.assertTrue(all(g >= A.TRIP_GAP_US for g in gaps), gaps)
-        self.assertGreater(2 * A.TRIP_GAP_US, 10_000_000, "3 trips span more than 10 s")
+    def test_b_any_three_keys_span_more_than_10_s(self):
+        keys = self.keys_of(True, 8)
+        self.assertEqual(len(keys), 8)
+        spans = [c - a for a, c in zip(keys, keys[2:])]
+        self.assertTrue(all(x > A.TRIP_WINDOW_US for x in spans), spans)
+
+    def test_b_paced_by_the_trips_not_a_fixed_gap(self):  # 2 trips per 10.2 s: under 5.4 s a trial on average
+        keys = self.keys_of(True, 9)
+        self.assertLess((keys[-1] - keys[0]) / 8, 5_400_000)
+        self.assertLess(keys[1] - keys[0], 1_000_000, "the second key waits for no window")
+
+    def test_trip_wait_pure(self):
+        self.assertEqual(A.trip_wait_us([0], 100), 0)
+        self.assertEqual(A.trip_wait_us([0, 500_000], 600_000), A.TRIP_WINDOW_US + A.TRIP_MARGIN_US - 600_000)
+        self.assertLess(A.trip_wait_us([0, 500_000], 11_000_000), 0)
 
     def test_c_not_paced(self):
         keys = self.keys_of(False, 3)
-        self.assertTrue(all(b - a < A.TRIP_GAP_US for a, b in zip(keys, keys[1:])))
+        self.assertTrue(all(b - a < 1_000_000 for a, b in zip(keys, keys[1:])))
 
     def recover(self, reads, rej=()):
         """reads: per register, a value or a list read in turn (the last one kept)."""
@@ -462,22 +485,26 @@ class SensorsAlive(unittest.TestCase):
                       "control": {"address": "127.0.0.1:1"}})
         return c
 
-    def test_every_trial_moves_both_words(self):
+    def test_both_words_moved_by_radio_time(self):  # trial 2 within 5 s: no call; trial 3 after the 10 s window
         from unittest import mock
         s = SwrRepeated().session()
         s.ctx = self.emu_ctx()
         sets = []
         s.key = lambda: True
         s.ptt = lambda on: None
+        clock = [0]
+
+        def wait(c_, ms):
+            clock[0] += int(ms * 1000)
         s.ctx.fixture = lambda op, **a: (sets.append((a["name"], a["raw"])) if op == "sensor.set" and "raw" in a
-                                         else None) or {"t_us": 0}
-        with mock.patch.object(A, "TRIALS", 3), mock.patch.object(A, "wait_ms", lambda c_, ms: None), \
+                                         else None) or {"t_us": clock[0]}
+        with mock.patch.object(A, "TRIALS", 3), mock.patch.object(A, "wait_ms", wait), \
                 mock.patch.object(A, "read", lambda h, a: 0x02040000 if a != A.SAFETY_STATE else 0):
             A.run_swr(s.ctx, s, __import__("random").Random(1), A.REV_OVER_S2_MW, paced=True)
         temp = [r for k, r in sets if k == "pa_temp_mc"]
         supply = [r for k, r in sets if k == "supply_mv"]
-        self.assertEqual(temp, [1501, 1500, 1501])
-        self.assertEqual(supply, [2761, 2760, 2761])
+        self.assertEqual(temp, [1501, 1500])
+        self.assertEqual(supply, [2761, 2760])
         self.assertNotIn("pa_temp_mc", s.ctx.__dict__.get("_sensors_test") or set(), "not the test's own set")
         self.assertEqual(sum("sensors_alive" in n for n in s.ctx.notes), 1)
 

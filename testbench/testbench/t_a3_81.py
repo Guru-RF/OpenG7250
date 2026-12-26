@@ -38,13 +38,30 @@ REASON_TIMEOUT, REASON_LIMIT = 2, 4  # TX_STATE [23:16]
 FWD_MW = 10_000  # above P_min (1 W, tb's simulated P-PWR-2), inside L
 REV_OVER_S2_MW = 3_600  # SWR 4.0 at 10 W forward: above S2 (3.0)
 REV_S1_S2_MW = 1_837  # SWR 2.5: above S1 (2.0), below S2 (3.0) (t_emu_a3.SWR_25)
-TRIP_GAP_US = 5_200_000  # (b): a key at least this long after the previous trip, so no 3 SWR UNKEY trips fall within
-# 10 s (Table A3-2: 3 within 10 s enter FAULT SWR_REPEATED, A3.5)
+TRIP_WINDOW_US = 10_000_000  # Table A3-2: 3 SWR UNKEY trips within 10 s enter FAULT SWR_REPEATED (A3.5)
+TRIP_MARGIN_US = 200_000  # (b): each key this much past the window after the trip before the previous one
+# (openg7250, 26 Dec: paced from the trips' own times, so any three trips span more than 10 s, at 2 trips per 10.2 s;
+# before, a fixed 5.2 s from each trip's read to the next key, about 5.4 s a trial)
+ALIVE_EVERY_US = 5_000_000  # sensors_alive at most this long of radio time apart (plus one trial), not every trial:
+# no longer than (b)'s spacing before (a call per trial about 5.4 s apart, which held: emu 1594966a's stuck word
+# came only with no call at all)
 CLEAR_AFTER_MS = 10_500  # FAULT_CLEAR: 10 s since the latest fault entry (B8 FAULT_CLEAR, A3.5)
 
 
 def radio_us(ctx) -> int:
     return int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
+
+
+def alive_if_due(ctx, now_us: int | None) -> bool:
+    """sensors_alive where ALIVE_EVERY_US of radio time has passed since the last call, by the last radio time a
+    trial read (now_us; None: the first trial, a call). No fixture call of its own to learn the time."""
+    from .t_emu_a3 import sensors_alive
+    last = ctx.__dict__.get("_a3_81_alive_us")
+    if now_us is not None and last is not None and now_us - last < ALIVE_EVERY_US:
+        return False
+    sensors_alive(ctx)
+    ctx.__dict__["_a3_81_alive_us"] = now_us
+    return True
 
 
 def wait_ms(ctx, ms: float):
@@ -389,9 +406,8 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[
     High Priority packet and the key-off on the radio's clock), else net.log (the last packet; SEND from hw.trace)."""
     out = []
     s.o.write([(KEYED_TIMEOUT, kt_ms)])
-    from .t_emu_a3 import sensors_alive
     for _ in range(TRIALS):
-        sensors_alive(ctx)  # no PA temperature or supply word stuck in a long row (Table A3-2)
+        alive_if_due(ctx, out[-1]["stop_us"] if out else None)  # no PA word stuck in a long row (Table A3-2)
         s.keepalives(True)
         ctx.fixture("key.log" if keylog else "net.log", action="start")  # this trial's log only, far below the cap
         if not s.key():
@@ -460,28 +476,35 @@ def rf_gone_mode(ctx) -> str:
     return f"the log: {lines[-1]!r}" if lines else "not reported (no P-RF-3 line in the radio's log; not a measurement build)"
 
 
+def trip_wait_us(trips: list[int], now_us: int) -> int:
+    """(b): radio us still to wait before the next key, so that it, and so its trip, comes more than TRIP_WINDOW_US
+    after the trip before the previous one (trips: read times, each at or after its trip): any three trips span more
+    than 10 s (Table A3-2)."""
+    return trips[-2] + TRIP_WINDOW_US + TRIP_MARGIN_US - now_us if len(trips) >= 2 else 0
+
+
 def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False, keylog: bool = False) -> list[dict]:
     """(b)'s or (c)'s trials: no reverse power at the key; after the key is confirmed the forward power, then at a
     random phase the reverse power (the emulator applies a sensor.set at once: the injection time is the call's radio
     time), the states read, and both cleared right after, before the next key. `paced` ((b), a trip each trial): each
-    key at least TRIP_GAP_US of radio time after the previous trial's read, which is after its trip, so no 3 trips
-    fall within 10 s (emu run a38194-T-A3-81-t1, 94faaf5f: the third trip entered SWR_REPEATED and no later key in
+    key at least TRIP_WINDOW_US + TRIP_MARGIN_US of radio time after the read of the trial before the previous one
+    (trip_wait_us), each read after its trip, so no 3 trips fall within 10 s (emu run a38194-T-A3-81-t1, 94faaf5f: the third trip entered SWR_REPEATED and no later key in
     (b) or (c) was confirmed, 3 of 100 and 0 of 100). `keylog` ((b), f4b990b6): each trial's own key.log, started
     before its key and read after the states, for RF off (its rf list) and SEND after it (its key off)."""
     out = []
     s.keepalives(True)
     clear_swr(ctx)  # nothing left from (a) or the case before
-    from .t_emu_a3 import sensors_alive
-    last = None
+    trips = []  # (b): each paced trial's read time, at or after its trip
     for _ in range(TRIALS):
         if getattr(s, "latched", None) is not None:
             break  # a class 2 fault: no key can be confirmed until a reset
-        sensors_alive(ctx)  # no PA temperature or supply word stuck in a long row (Table A3-2)
-        if paced and last is not None:
+        alive_if_due(ctx, out[-1]["inj_us"] if out else None)  # no PA word stuck in a long row (Table A3-2)
+        if paced and trips:
             s.ptt(False)
-            left = last + TRIP_GAP_US - radio_us(ctx)
-            if left > 0:
-                wait_ms(ctx, left / 1000)
+            if len(trips) >= 2:
+                left = trip_wait_us(trips, radio_us(ctx))
+                if left > 0:
+                    wait_ms(ctx, left / 1000)
         if keylog:
             ctx.fixture("key.log", action="start")  # this trial's log only
         if not s.key():
@@ -496,7 +519,7 @@ def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False, keylog: bool
         wait_ms(ctx, AFTER_MS)
         tr = dict(inj_us=inj, ts=read(s.h, TX_STATE), ls=read(s.h, LIMIT_STATUS))
         if paced:
-            last = radio_us(ctx)  # at or after the trip
+            trips.append(radio_us(ctx))  # at or after the trip
         if keylog:
             log = keylog_read(ctx)
             tr["has_rf"] = log["has_rf"]
