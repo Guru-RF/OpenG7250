@@ -139,7 +139,21 @@ def shift_all_verdict(tid, e, bursts):
         e["status"] = "error"
 
 
-BOOT_WALL_TIMEOUT = 180.0     # host seconds for the image to bring up its address
+BOOT_WALL_TIMEOUT = 180.0     # host seconds for the emulator to connect and its machine to start
+# The image's address wait (Boot.wait_ready) counts in radio time where the emulator's clock answers: it ends without
+# an address only when both floors are reached, BOOT_ADDR_RADIO_S of emulated time and BOOT_ADDR_HOST_S of host
+# time (an image error), or at the wall cap G7250_BOOT_WALL_CAP_S (default 1800 s host), which is a runner fault
+# that names the load and the radio time reached, not an image error (the coordinator, 26 Dec: at load 90 to 110 a
+# 180 s host wait gave 52 address errors in one lane while the emulator ran far below radio speed).
+BOOT_ADDR_RADIO_S = 180.0
+BOOT_ADDR_HOST_S = 180.0
+
+
+def boot_wall_cap():
+    try:
+        return max(BOOT_ADDR_HOST_S, float(os.environ.get("G7250_BOOT_WALL_CAP_S", "1800")))
+    except ValueError:
+        return 1800.0
 
 
 def _sha256(path):
@@ -408,14 +422,35 @@ class Boot:
                 self.bridge.set_radio("0.0.0.0", "255.255.255.0")   # endpoint only; the image has no address
             return None
         t0 = time.time()
-        while self.bridge.radio_ip is None and time.time() - t0 < BOOT_WALL_TIMEOUT:
+        cap = boot_wall_cap()
+        r0 = radio_s = None           # emulated seconds: the first clock answer, and the time since it
+        t_ask = 0.0
+        while self.bridge.radio_ip is None:
+            host_s = time.time() - t0
             if self.proc.poll() is not None:
                 return "emulator exited during boot"
-            if time.time() - t0 > 2.0 and self.agent.ask("halted") == "halted 1":
+            if host_s > 2.0 and self.agent.ask("halted") == "halted 1":
                 return "no image started (boot: %s)" % self.pr.BOOT_MODES[self.boot][1]
+            if time.time() - t_ask >= 0.5:
+                t_ask = time.time()
+                us = self.agent.now_us()
+                if us is not None:
+                    if r0 is None:
+                        r0 = us / 1e6
+                    radio_s = us / 1e6 - r0
+            if host_s >= BOOT_ADDR_HOST_S and (radio_s is None or radio_s >= BOOT_ADDR_RADIO_S):
+                break                 # both floors reached (no clock answer: host time only, as before)
+            if host_s >= cap:
+                return ("runner: the address wait's wall cap of %.0f s host ran out after %.1f s of radio time (floor "
+                        "%.0f s); host load %s (1, 5 min); a slow emulator, not an image result"
+                        % (cap, radio_s or 0.0, BOOT_ADDR_RADIO_S, "%.1f %.1f" % os.getloadavg()[:2]))
             time.sleep(0.1)
         if self.bridge.radio_ip is None:
-            return "the image configured no IP address on the Ethernet controller within %.0f s" % BOOT_WALL_TIMEOUT
+            return ("the image configured no IP address on the Ethernet controller within %.0f s of radio time "
+                    "(%.0f s host)" % (radio_s if radio_s is not None else 0.0, time.time() - t0)
+                    if radio_s is not None else
+                    "the image configured no IP address on the Ethernet controller within %.0f s (host; no emulator "
+                    "clock answer)" % (time.time() - t0))
         return None
 
     def close(self):

@@ -69,7 +69,12 @@ Per test (or once per list with `"boot": "per-list"`):
    devices), plus the network bridge and the bench agent. No
    stock image map, no stock-only shim.
 3. Wait until the image has programmed an address into the Ethernet
-   controller; else `error` "the image configured no IP address ...".
+   controller; else `error` "the image configured no IP address ...". The wait
+   counts in radio time where the emulator's clock answers: it gives up only
+   after 180 s of emulated time and 180 s of host time. At the wall cap
+   (`G7250_BOOT_WALL_CAP_S`, default 1800 s host) it is a runner fault
+   ("runner: the address wait's wall cap ...", naming the radio time reached and
+   the host load), not an image result.
 4. Write `endpoint.json` (radio address as the image set it, three hosts: two
    in its subnet and one outside, `radio.connect`, `broadcast.send_to`, the
    control socket, the offered fixtures) and run the test bench for that test.
