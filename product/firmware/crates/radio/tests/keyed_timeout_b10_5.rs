@@ -217,6 +217,11 @@ enum Mode {
 /// PTT edge: a pass every ms until keyed. Returns the key path, the TX core, the context, the
 /// board and the ms keyed.
 fn keyed(mode: Mode) -> (KeyPath, TxCore, KeyContext, Board) {
+    keyed_with(mode, None)
+}
+
+/// [`keyed`], with a DUC-specific packet taken before the key (`duc`: the CW settings).
+fn keyed_with(mode: Mode, duc: Option<[u8; 60]>) -> (KeyPath, TxCore, KeyContext, Board) {
     let stored = tb_set();
     let mut b = Board::default();
     let mut tx = TxCore::new(1, &MEASURED);
@@ -233,6 +238,9 @@ fn keyed(mode: Mode) -> (KeyPath, TxCore, KeyContext, Board) {
     }
     .expect("relays from the set's P-RF-2 and P-RF-3");
     let mut key = KeyPath::new();
+    if let Some(p) = duc {
+        key.on_duc_specific(&p);
+    }
     key.set_closed_bands(0);
     key.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
     key.set_relays(Some(relays));
@@ -524,8 +532,12 @@ fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_go
 /// RF gone t_rf_off later, SEND released, then the T/R step (keyseq ALL_BACK: the T/R lines, PF6,
 /// PC7 and PH11 among them, and only then PA10; then main.rs writes the bias zeros and chain A
 /// 0x10, gate 303's check), then the deferred changes and pins_back. Entries: the keyed timeout,
-/// a limit (the maximum TX time), the release, a keyed retune, PA disabled, and the arm's drop
-/// for each cause (host disarm, watchdog, fault, session change and end, maintenance, link down).
+/// a limit (the maximum TX time), Table A3-2's SWR UNKEY, the CWX cap, the release, a keyed
+/// retune, PA disabled, and the arm's drop for each cause (host disarm, watchdog, fault, session
+/// change and end, maintenance, link down) (gate 385's N1). The ATU's tune cycle needs a TX
+/// calibration this rig does not hold (NotCalibrated): its ends go through the same unkey
+/// (reason 11) and unkey_limit (its tune time, as the maximum TX time's), as keypath's own ATU
+/// tests show.
 /// The stall backstop moves PB14 alone (backstop.rs, pinned by
 /// the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147).
 #[test]
@@ -539,62 +551,118 @@ fn every_unkey_entry_returns_the_rf_path_through_the_one_unkey_sequence_send_bef
     for t in TR_LINES {
         assert!(w.iter().position(|&x| x == t).unwrap() < oe, "{t:?} before PA10");
     }
-    type Entry = fn(&mut KeyPath, &mut TxCore, &KeyContext, &mut Board, u64);
-    let entries: [(&str, Entry); 12] = [
-        ("keyed timeout", |_, _, _, _, _| {}),
-        ("maximum TX time", |_, _, _, _, _| {}),
-        ("release", |k, tx, c, b, ms| {
+    // An entry acts once at its start (`first`), or every ms from it on.
+    type Entry = fn(&mut KeyPath, &mut TxCore, &KeyContext, &mut Board, u64, bool);
+    let entries: [(&str, Entry); 14] = [
+        ("keyed timeout", |_, _, _, _, _, _| {}),
+        ("maximum TX time", |_, _, _, _, _, _| {}),
+        ("release", |k, tx, c, b, ms, first| {
+            if !first {
+                return;
+            }
             k.on_high_priority(Requests { ptt: false, ..hp() }, ms, tx, c, b);
         }),
-        ("keyed retune", |k, tx, c, b, ms| {
+        ("keyed retune", |k, tx, c, b, ms, first| {
+            if !first {
+                return;
+            }
             k.on_high_priority(Requests { ptt: false, duc0: Some(phase(7_100_000)), ..hp() }, ms, tx, c, b);
         }),
-        ("PA disabled", |k, tx, _, b, _| {
+        ("PA disabled", |k, tx, _, b, _, first| {
+            if !first {
+                return;
+            }
             k.pa_enable(false, tx, b);
         }),
-        ("host disarm", |k, tx, _, b, _| {
+        ("host disarm", |k, tx, _, b, _, first| {
+            if !first {
+                return;
+            }
             tx.drop(tx::DropReason::HostDisarm, b);
             k.arm_dropped();
         }),
-        ("watchdog", |k, tx, _, b, _| {
+        ("watchdog", |k, tx, _, b, _, first| {
+            if !first {
+                return;
+            }
             tx.drop(tx::DropReason::Watchdog, b);
             k.arm_dropped();
         }),
-        ("fault", |k, tx, _, b, _| {
+        ("fault", |k, tx, _, b, _, first| {
+            if !first {
+                return;
+            }
             tx.drop(tx::DropReason::Fault, b);
             k.arm_dropped();
         }),
-        ("session change", |k, tx, _, b, _| {
+        ("session change", |k, tx, _, b, _, first| {
+            if !first {
+                return;
+            }
             tx.drop(tx::DropReason::SessionChanged, b);
             k.arm_dropped();
         }),
-        ("session end", |k, tx, _, b, _| {
+        ("session end", |k, tx, _, b, _, first| {
+            if !first {
+                return;
+            }
             tx.drop(tx::DropReason::RunCleared, b);
             k.arm_dropped();
             k.session_end();
         }),
-        ("maintenance", |k, tx, _, b, _| {
+        ("maintenance", |k, tx, _, b, _, first| {
+            if !first {
+                return;
+            }
             tx.drop(tx::DropReason::Maintenance, b);
             k.arm_dropped();
         }),
-        ("link down", |k, tx, _, b, _| {
+        ("link down", |k, tx, _, b, _, first| {
+            if !first {
+                return;
+            }
             tx.drop(tx::DropReason::LinkDown, b);
             k.arm_dropped();
         }),
+        // Table A3-2's SWR UNKEY (reflected power far above S2; T-A3-81 (b)'s path), a sample
+        // every ms from the entry on.
+        ("SWR UNKEY", |k, tx, _, b, ms, first| {
+            if first {
+                use g7250_safety::limits::{SwrLimits, Thresholds};
+                let swr = SwrLimits { s1_x1000: 2_000, s2_x1000: 3_000, p_min_mw: 1_000, p_swr_mw: 20_000 };
+                k.limits.set_thresholds(Thresholds { swr: Some(swr), ..Thresholds::PENDING });
+            }
+            // After the unkey the coupler reads 0 (RF gone by a reading in the threshold build).
+            let (f, r) = if k.keyed().is_some() { (10_000, 9_000) } else { (0, 0) };
+            let s = g7250_safety::limits::Sample { now_ms: ms, keyed: true, fwd_mw: Some(f), rev_mw: Some(r), tx_calibrated: true, fwd_limit_mw: 100_000, rf_commanded: true, ..Default::default() };
+            k.on_sample(s, false, tx, b);
+        }),
+        // The CWX cap: PTT with CW selected (break-in clear), a paddle held past CWX_CAP_MS.
+        ("CWX cap", |k, tx, c, b, ms, _| {
+            if ms % 10 == 0 {
+                k.on_high_priority(Requests { dot: true, ..hp() }, ms, tx, c, b);
+            }
+        }),
     ];
     for (name, entry) in entries {
-        let (mut key, mut tx, ctx, mut b) = keyed(Mode::Guard);
-        b.seq.unkey_log.clear();
+        let cw = (name == "CWX cap").then(|| {
+            let mut p = [0u8; 60];
+            p[5] = 0x02; // CW selected, break-in clear (B10.5b item 2)
+            p[9] = 20;
+            p
+        });
+        let (mut key, mut tx, ctx, mut b) = keyed_with(Mode::Guard, cw);
         let t0 = b.now_us / 1000 + 1;
+        b.seq.unkey_log.clear();
         // The maximum TX time 20 ms for its own entry, else 60 s; packets every 10 ms except for
         // the keyed timeout's entry.
         let max_tx = if name == "maximum TX time" { 20 } else { 60_000 };
-        for ms in t0..t0 + 700 {
+        for ms in t0..t0 + 1_500 {
             b.now_us = ms * 1000;
-            if ms == t0 + 5 {
-                entry(&mut key, &mut tx, &ctx, &mut b, ms);
+            if ms >= t0 + 5 {
+                entry(&mut key, &mut tx, &ctx, &mut b, ms, ms == t0 + 5);
             }
-            if name != "keyed timeout" && ms % 10 == 0 && key.keyed().is_some() {
+            if !matches!(name, "keyed timeout" | "CWX cap") && ms % 10 == 0 && key.keyed().is_some() {
                 key.on_high_priority(hp(), ms, &mut tx, &ctx, &mut b);
             }
             key.tick(ms, 500, max_tx, &mut tx, &mut b);
@@ -606,7 +674,12 @@ fn every_unkey_entry_returns_the_rf_path_through_the_one_unkey_sequence_send_bef
         want.push(None);
         assert_eq!(steps, want, "{name}: the one unkey sequence, in order, once");
         let at = |s: UnkeyStep| b.seq.unkey_log.iter().find(|e| e.0 == Some(s)).unwrap().1;
-        assert!(at(UnkeyStep::TrBiasChainABack) >= at(UnkeyStep::RfOff) + 30_000, "{name}: the T/R step after RF gone (t_rf_off)");
+        // In the guard build RF is gone t_rf_off after RF off; in the threshold build at the first
+        // reading below P_rf_off (here the coupler's 0 at once after the SWR UNKEY).
+        if !cfg!(feature = "prf3-mode0") {
+            assert!(at(UnkeyStep::TrBiasChainABack) >= at(UnkeyStep::RfOff) + 30_000, "{name}: the T/R step after RF gone (t_rf_off)");
+        }
+        assert!(at(UnkeyStep::RfGone) <= at(UnkeyStep::TrBiasChainABack), "{name}: the T/R step after RF gone");
         assert!(at(UnkeyStep::SendReleased) <= at(UnkeyStep::TrBiasChainABack), "{name}: SEND released before the T/R step");
     }
 }
