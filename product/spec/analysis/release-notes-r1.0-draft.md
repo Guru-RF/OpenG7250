@@ -552,7 +552,7 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   session end (above). Only images from 306f8e5d on may key, in practice from the image set at
   cd323efe on (which also carries 90edbd24 and 07d02618), and those only once emu's rerun on the
   cd323efe set shows no chain A change before RF gone and tb's h5 check is in (widened by
-  openg7250, 2026-12-27, from "an image from cd9a22ac on"; gate review 404 N1). emu's T-A3-76 rerun on the
+  openg7250, 2026-12-27, from "an image from cd9a22ac on"; gate review 404 N1). Lifting the stop frees such an image only as far as this stop goes: each image set used to key a radio must still be gate-cleared for radio keying, and every set since 07d02618 is cleared for the emulator only (gate reviews 381 and 397; gate review 406 N1). emu's T-A3-76 rerun on the
   cd323efe set shows no chain A change before RF gone in its 1001 unkeys. tb's h5 check is in
   (tb/v1.1 f9e4cdeb, gate review 399, with ec22def5 and 6f7ffafb, gate review 400, and ec78e14d,
   gate review 401); the stop now waits only on emu's write-logged rerun of the seven session-end
