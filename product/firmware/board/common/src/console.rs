@@ -176,18 +176,23 @@ pub fn write_bytes(b: &[u8]) {
     }
 }
 
-/// Move buffered bytes into the transmit FIFO while it has room; never waits.
+/// Move buffered bytes into the transmit FIFO while it has room; never waits. One byte per
+/// critical section, written to TDR after the mask ends (g7250_safety::console_ring::take_one): the
+/// mask lasts a few instructions per byte whatever the UART does (emu's T-B10-55 on 08e38ede: one
+/// section that moved bytes while the FIFO had room held the DRDY service off 271.6 and 273.2 us
+/// while the load line printed). An interrupt-level print can come between a take and its write,
+/// so one byte can go out after that print's; only fault paths print at interrupt level.
 pub fn pump() {
     let u = pac::USART1;
-    cortex_m::interrupt::free(|cs| {
+    while let Some(c) = cortex_m::interrupt::free(|cs| {
         let mut r = OUT.borrow(cs).borrow_mut();
-        while r.len > 0 && u.isr().read().txe() {
-            let c = r.buf[r.head];
-            u.tdr().write_value(pac::usart::regs::Dr(c as u32));
-            r.head = (r.head + 1) % RING;
-            r.len -= 1;
-        }
-    });
+        let (i, head, len) = g7250_safety::console_ring::take_one(r.head, r.len, RING, u.isr().read().txe())?;
+        r.head = head;
+        r.len = len;
+        Some(r.buf[i])
+    }) {
+        u.tdr().write_value(pac::usart::regs::Dr(c as u32));
+    }
 }
 
 /// Buffered (the application, once running) or blocking. Switching off empties the ring first,

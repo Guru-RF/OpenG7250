@@ -4083,6 +4083,23 @@ fn the_console_copies_at_most_32_bytes_per_critical_section_t_b11_18() {
     assert_eq!(w.matches("cortex_m::interrupt::free(").count(), 1, "one critical section, per chunk");
 }
 
+/// emu's T-B10-55 on 08e38ede (two DRDY services 271.6 and 273.2 us late, 13 edges, at
+/// console::pump while the load line printed): pump takes one byte per critical section, and the
+/// transmit register is written after the mask ends, never inside it.
+#[test]
+fn the_console_pump_takes_one_byte_per_critical_section_and_writes_tdr_outside_it_t_b10_55() {
+    let console = board_code("common/src/console.rs");
+    let p = fn_body(&console, "pubfnpump(){");
+    assert_eq!(p.matches("cortex_m::interrupt::free(").count(), 1, "{p}");
+    let free = p.find("whileletSome(c)=cortex_m::interrupt::free(|cs|{").expect("one byte per section, in a loop");
+    let take = p.find("g7250_safety::console_ring::take_one(r.head,r.len,RING,u.isr().read().txe())?;").expect("the one step");
+    let end = p.find("Some(r.buf[i])}){").expect("the section ends with the byte taken");
+    let tdr = p.find("u.tdr().write_value(").expect("the TDR write");
+    assert!(free < take && take < end && end < tdr, "the take inside the mask, the TDR write after it: {p}");
+    assert_eq!(p.matches("u.tdr()").count(), 1);
+    assert!(!p.contains("whiler.len"), "no loop inside the mask");
+}
+
 /// Gate's (h1) on emu's unkey 399 (T-A3-81, f3857a77): every writer of chain A's frame, and its
 /// guard against a write under RF. main.rs has three: the key sequence's BiasAndChainA step (a key
 /// only, refused while an unkey waits: BoardRf::key), the unkey's T/R step (after RF gone), and
