@@ -192,6 +192,11 @@ impl Relays {
     pub fn waiting(&self) -> bool {
         self.wait.is_some()
     }
+    /// An edge that needs `need` at `now` moves no relay: they are there, commanded and settled
+    /// (T-B10-51: with `settle_in_key`, the key sequence's settle is otherwise item 3's wait).
+    pub fn in_place(&self, need: PathState, now: u64) -> bool {
+        self.pending.is_none() && self.state == need && self.settled(now)
+    }
 
     fn settled(&self, now: u64) -> bool {
         self.last_command_us.is_none_or(|t| now >= t.wrapping_add(self.timing.t_settle_us as u64))

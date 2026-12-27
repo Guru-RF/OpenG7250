@@ -297,6 +297,11 @@ pub struct KeyPath {
     /// up, and the keyer takes this press as its first element once the key is in force. Item
     /// 3's wait (the relays' t_settle) latches nothing.
     first_press: Option<(bool, bool)>,
+    /// The last edge's relays had to move and the board's key sequence settles them (`Keyer::
+    /// key_settles`): its settle step is then A3.9a item 3's wait for that edge, so a CWX press is
+    /// latched only once the settle has ended with it still held (emu's T-B10-51 (2) on 0cec9687,
+    /// B1 lane c: a dot released 5 ms into it gave a whole element; spec's T-B10-51).
+    settle_is_wait: bool,
     /// A key under way failed on the board with its request still held (a drive write that failed
     /// at the key, A3.5; T-A3-79), given up at this pass. Its fault entry drops the arm at the
     /// board's next fault check (P2::sync_faults), which then clears this ([`Self::faults_synced`]):
@@ -424,6 +429,7 @@ impl KeyPath {
             dash_since: None,
             cwx_blocked: false,
             first_press: None,
+            settle_is_wait: false,
             key_failed: false,
             cwx_ready: false,
             last_unkey: 0,
@@ -732,8 +738,13 @@ impl KeyPath {
         let need = self.tx_hz.and_then(|h| self.state_of(h));
         let fwd = self.last_fwd_mw;
         self.hold_relays(rf);
+        self.settle_is_wait = false;
         let (Some(r), Some(b)) = (self.relays.as_mut(), need) else { return self.try_key(s, now, tx, ctx, rf) };
-        match r.edge(s, crate::relays::PathState::Tx(b), now * 1000, fwd) {
+        let need = crate::relays::PathState::Tx(b);
+        let moves = rf.key_settles() && !r.in_place(need, now * 1000);
+        let out = r.edge(s, need, now * 1000, fwd);
+        self.settle_is_wait = moves;
+        match out {
             crate::relays::Outcome::Key => {
                 // The relays' new state on chain A before the key reads it (a key that need not
                 // wait their settle comes in the pass that commanded them).
@@ -762,8 +773,8 @@ impl KeyPath {
         // was given up: key-on to key-off 10.6 ms, no element).
         // Both callers come here with the request held (poll_relays_inner's `still`, key_or_wait's
         // edge), and a key wait of Cwx is this source's.
-        if !keyed && self.duc.iambic && self.key_wait == Some(Source::Cwx) {
-            self.first_press = Some((self.req.dot, self.req.dash));
+        if !keyed {
+            self.latch_first_press(self.key_wait, false);
         }
         // A key under way on the board is not refused (fw's F2): the relays hear of it when it
         // is given up (Self::give_up_key).
@@ -902,8 +913,23 @@ impl KeyPath {
             self.give_up_key(s, tx, rf);
         } else if keyed && s == Source::Ptt {
             self.cwx_ready = !self.req.cwx_request();
+        } else if keyed && self.settle_is_wait {
+            // The settle that played item 3's wait has ended with the press held: from here it is
+            // the first element, sent whole (B10.5a item 4), as a press inside the sequence is.
+            self.latch_first_press(Some(s), true);
         }
         self.tx_state() != before
+    }
+
+    /// The press in force latched as the first element (iambic CWX only, `s` the key's source;
+    /// B10.5a item 4, spec 6775dca2): at a key under way, unless the key sequence's settle is
+    /// still A3.9a item 3's wait for it (`settle_is_wait`), or once that settle has ended
+    /// (`settle_ended`; T-B10-51 (2), spec 9308a1ad). Out of line: one body for its three callers.
+    #[inline(never)]
+    fn latch_first_press(&mut self, s: Option<Source>, settle_ended: bool) {
+        if self.duc.iambic && s == Some(Source::Cwx) && (settle_ended || !self.settle_is_wait) {
+            self.first_press = Some((self.req.dot, self.req.dash));
+        }
     }
 
     /// A key under way given up (fw's F2): the board unkeys (RF never came on, so at once), the
@@ -1407,8 +1433,8 @@ impl KeyPath {
                 // once RF is enabled whatever the paddles do (B10.5a item 4, spec 6775dca2;
                 // emu's T-B10-51 on f0d1c1f5). Not in item 3's wait (the relays' t_settle), where
                 // a released paddle forms no element; not for a straight key.
-                if !ok && self.duc.iambic && self.key_wait == Some(Source::Cwx) {
-                    self.first_press = Some((r.dot, r.dash));
+                if !ok {
+                    self.latch_first_press(self.key_wait, false);
                 }
             }
             // Break-in set: a CWX paddle edge during a PTT transmission is refused for that
@@ -1816,6 +1842,9 @@ mod tests {
         /// `stale_mirror`) before it, as the board did before the fix.
         timer: Option<crate::cw_timer::CwShared>,
         stale_mirror: bool,
+        /// The board's key sequence settles the relays (`Keyer::key_settles`; the emulator keying
+        /// build).
+        settles: bool,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -1842,6 +1871,9 @@ mod tests {
         }
         fn unkey_pending(&self) -> bool {
             self.unkey_held
+        }
+        fn key_settles(&self) -> bool {
+            self.settles
         }
         fn cw_sync(&mut self, cw: &mut crate::cw::CwKeyer, i: &CwInputs<'_>) {
             let Some(c) = self.timer.as_mut() else {
@@ -2053,6 +2085,150 @@ mod tests {
                 assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
             }
         }
+    }
+
+    /// What one T-B10-51 (2) run gave ([`settle_run`]).
+    struct SettleRun {
+        on_ms: u64,
+        ever_keyed: bool,
+        mark_end: Option<u64>,
+        unkeyed_at: Option<u64>,
+        k: KeyPath,
+        tx: TxCore,
+        rf: Rf,
+    }
+
+    /// One press of `req(true)` at 0 ms that needs the TX state of 14.05 MHz, on the emulator
+    /// keying build's model: the board's key sequence settles the relays (`Keyer::key_settles`)
+    /// and answers keyed at its 21st call, the pass at 20 ms (the settle's end). `moves`: the
+    /// relays start at a receive state (a band change: their settle is A3.9a item 3's wait for the
+    /// edge), else already at that TX state (the board leaves them there after a key). `events`:
+    /// (ms, request, after the pass): the packet acted on before that ms's pass, or after it.
+    /// Break-in, 20 wpm (dot 60 ms), hang delay 500 ms; `iambic` or a straight key.
+    fn settle_run(moves: bool, iambic: bool, req: fn(bool) -> Requests, events: &[(u64, bool, bool)]) -> SettleRun {
+        let hz = 14_050_000u64;
+        let (mut tx, mut k, mut rf) = path();
+        let b = k.state_of(hz).expect("a TX state");
+        let start = if moves { crate::relays::PathState::Rx(0) } else { crate::relays::PathState::Tx(b) };
+        let timing = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 5_000 } };
+        k.set_relays(Some(crate::relays::Relays::new(timing, start)));
+        rf.settles = true;
+        rf.timer = Some(crate::cw_timer::CwShared::new());
+        k.on_duc_specific(&duc(BREAK_IN | if iambic { IAMBIC } else { 0 }, 20, 500));
+        rf.pending = 20;
+        let with_f = |r: Requests| Requests { duc0: Some(word(hz)), ..r };
+        k.on_high_priority(with_f(req(true)), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), None, "no wait of its own: the key sequence settles the relays");
+        assert!(k.keyed_or_keying() && k.keyed().is_none(), "the key sequence under way");
+        let mut r = SettleRun { on_ms: 0, ever_keyed: false, mark_end: None, unkeyed_at: None, k, tx, rf };
+        let mut last_req = true;
+        for t in 1..1_200u64 {
+            for &(at, on, after) in events {
+                if at == t && !after {
+                    r.k.on_high_priority(with_f(req(on)), t, &mut r.tx, &ctx(), &mut r.rf);
+                    last_req = on;
+                }
+            }
+            r.k.poll_relays(t, &mut r.tx, &ctx(), &mut r.rf);
+            for &(at, on, after) in events {
+                if at == t && after {
+                    r.k.on_high_priority(with_f(req(on)), t, &mut r.tx, &ctx(), &mut r.rf);
+                    last_req = on;
+                }
+            }
+            r.k.tick(t, 5_000, 300_000, &mut r.tx, &mut r.rf);
+            r.ever_keyed |= r.k.keyed().is_some();
+            if r.rf.timer.as_ref().is_some_and(|c| c.out()) {
+                r.on_ms += 1;
+            } else if r.on_ms > 0 && r.mark_end.is_none() {
+                r.mark_end = Some(t);
+            }
+            if !last_req && r.unkeyed_at.is_none() && !r.k.keyed_or_keying() {
+                r.unkeyed_at = Some(t);
+            }
+        }
+        r
+    }
+
+    #[test]
+    fn with_the_key_sequence_settling_a_band_change_a_dot_released_before_its_settle_ends_forms_nothing_t_b10_51_2() {
+        // emu's T-B10-51 (2) on 0cec9687 (B1 lane c): since 13777f6f the emulator keying build's
+        // key sequence settles the relays, so a band change's t_settle is its settle step, which
+        // is A3.9a item 3's wait for the edge (spec 9308a1ad; gate 453 (1)). Released 5 ms in, or
+        // just before the pass that finds the settle ended (the board's KeyRun judges that end in
+        // us at its pass; a release acted on before that pass, even by 1 us, is before it): no RF,
+        // no element, nothing latched, given up at that pass.
+        for at in [5u64, 20] {
+            let r = settle_run(true, true, |on| cwx(on, false), &[(at, false, false)]);
+            assert_eq!(r.on_ms, 0, "released at {at} ms, before the settle's end: no element");
+            assert!(!r.ever_keyed && !r.rf.log.contains(&"on"), "no RF ({at})");
+            assert!(r.k.first_press.is_none() && !r.k.keyed_or_keying(), "nothing latched, given up ({at})");
+            assert_eq!(r.unkeyed_at, Some(at), "given up at the pass of the release ({at})");
+            assert_eq!(r.k.tx_state() & 1, 0);
+        }
+        // The next press is a fresh edge: 10 ms or more after the last packet at 1 (B11.6a), after
+        // a packet with both paddles at 0 that followed the give-up (the host's next packet; the
+        // given-up edge blocks the keyer until then, as a refused one, A3.9a item 3). The relays
+        // are at its TX state by then (commanded at 0, settled at 10 ms): no move, its own dot.
+        let r = settle_run(true, true, |on| cwx(on, false), &[(5, false, false), (50, false, false), (100, true, false), (105, false, false)]);
+        assert_eq!(r.on_ms, 60, "the next press keys by itself and sends its own whole dot");
+        let end = r.mark_end.expect("its mark ended");
+        assert!(end >= 100 + 60, "the element is the new press's, not the first one's: ends at {end}");
+    }
+
+    #[test]
+    fn with_the_key_sequence_settling_a_band_change_a_dot_held_past_its_settle_is_sent_whole_and_the_key_ends_after_the_hang_t_b10_51_2() {
+        // Held past the settle's end (released at 30 ms), or released at the settle's end after
+        // the pass that found it ended (20 ms, the side named: that pass keys and latches the
+        // press, so the release comes inside the sequence's last steps): one whole 60 ms dot from
+        // the key, then the hang delay (500 ms) from the mark's end and the unkey, reason
+        // Released, not kept keyed (emu's trace: unkey 385 ms after the release, the hang).
+        for at in [30u64, 20] {
+            let r = settle_run(true, true, |on| cwx(on, false), &[(at, false, true)]);
+            assert_eq!(r.on_ms, 60, "released at {at} ms after the pass: the dot whole");
+            let (end, off) = (r.mark_end.expect("the mark ended"), r.unkeyed_at.expect("unkeyed after the hang"));
+            assert!(off >= end + 499 && off <= end + 501, "the hang delay from the mark's end: {end} to {off} ({at})");
+            assert!(!r.k.keyed_or_keying());
+            assert_eq!(r.k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
+        }
+    }
+
+    #[test]
+    fn a_second_press_in_the_same_settle_after_a_release_follows_the_edge_rule_never_a_latched_first_t_b10_51_2() {
+        // Released at 5 ms (given up), pressed again at 8 ms in what was the same settle: 8 ms after
+        // the last packet at 1, so not an edge (B11.6a, A3.1a): nothing keys, nothing is latched.
+        let r = settle_run(true, true, |on| cwx(on, false), &[(5, false, false), (8, true, false), (300, false, false)]);
+        assert_eq!(r.on_ms, 0, "no element");
+        assert!(!r.ever_keyed && r.k.first_press.is_none() && !r.k.keyed_or_keying());
+        // Pressed again at 16 ms, after the host's next packet at 0 (10 ms): an edge (16 ms after
+        // the last packet at 1, at 0), which keys by itself through its own sequence, its own whole
+        // dot; never the first press latched.
+        let r = settle_run(true, true, |on| cwx(on, false), &[(5, false, false), (10, false, false), (16, true, false), (19, false, false)]);
+        assert_eq!(r.on_ms, 60, "its own dot, through its own key sequence");
+        assert!(r.mark_end.expect("ended") >= 16 + 60);
+    }
+
+    #[test]
+    fn without_a_band_change_or_with_iambic_clear_the_first_element_rules_are_unchanged_t_b10_51() {
+        // Gate 453 (2): no relay move, a dot released 5 ms in, inside the key sequence: sent whole.
+        let r = settle_run(false, true, |on| cwx(on, false), &[(5, false, false)]);
+        assert_eq!(r.on_ms, 60, "no band change: the short dot sent whole");
+        // Iambic clear (a straight key): released before RF on, no RF, with or without a move.
+        for moves in [false, true] {
+            let r = settle_run(moves, false, |on| cwx(on, false), &[(5, false, false)]);
+            assert!(r.on_ms == 0 && !r.ever_keyed, "straight key released before RF: no RF ({moves})");
+        }
+    }
+
+    #[test]
+    fn ptt_with_a_band_change_released_during_the_settle_gives_no_rf_t_b10_51_2() {
+        // Gate 453 (3): a PTT edge with a band change, released 5 ms into the key sequence's
+        // settle (its item 3 wait): given up, no RF; held past it, keyed.
+        let r = settle_run(true, false, ptt, &[(5, false, false)]);
+        assert!(!r.ever_keyed && !r.k.keyed_or_keying(), "no RF");
+        assert_eq!(r.k.tx_state() & 1, 0);
+        let r = settle_run(true, false, ptt, &[(40, false, false)]);
+        assert!(r.ever_keyed, "held past the settle: keyed");
     }
 
     #[test]
