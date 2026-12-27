@@ -854,6 +854,7 @@ def refused_case(ctx, label: str, duc: bytes, reason: int):
                        f0.get("accepted", 0))
             else:
                 ctx.part(f"{label}: the host's DUC I&Q not accepted: the reference model's duc.fifo")
+                ctx.no_pass = True  # gate 498 N1: a part of the row's claim, so no pass without it (T-B10-17, -10)
         finally:
             o.set(ptt=False)
             o.idle(0.06)

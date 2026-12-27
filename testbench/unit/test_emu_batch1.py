@@ -472,6 +472,34 @@ class ModelFifo(unittest.TestCase):
             self.assertFalse(T.model_fifo(c2))
 
 
+    def test_refused_case_part_sets_no_pass(self):  # gate 498 N1
+        from unittest import mock
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["duc.fifo"]})
+
+        class H:
+            def __init__(self, net):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def send(self, *a):
+                pass
+
+            def stop(self, *a, **k):
+                pass
+        o = mock.MagicMock()
+        with mock.patch.object(T, "Host", H), mock.patch.object(T, "armed_owner", lambda ctx, h: o), \
+                mock.patch.object(T, "duc0_status", lambda h: (0, 12)), mock.patch("testbench.t_atu.tx_state", lambda h: 0), \
+                mock.patch.object(T, "is_model", lambda e: False):
+            T.refused_case(c, "EER set", b"", 12)
+        self.assertTrue(c.no_pass)
+        self.assertTrue(any("not accepted" in p for p in c.parts))
+
+
 
 class NumberedStop(unittest.TestCase):
     """emu 73a8d45a: T-B11-10 and -16 end in numbered mode, where an unnumbered stop is discarded: the phases' session
