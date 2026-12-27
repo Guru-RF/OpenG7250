@@ -85,6 +85,8 @@ struct Board {
     decay_us: Option<u64>,
     /// When the first reading below `P_rf_off` was given.
     below_us: Option<u64>,
+    /// Each relay frame written (Keyer::relay_state: chain A's frame on the board), µs.
+    relay_writes: std::vec::Vec<u64>,
 }
 
 impl RfActuator for Board {
@@ -124,6 +126,7 @@ impl Keyer for Board {
         Some(false)
     }
     fn relay_state(&mut self, state: PathState) {
+        self.relay_writes.push(self.now_us);
         if self.chain_a.on_state(state, &chain_a_bits()).is_some() {
             self.chain_a.latched(true);
         }
@@ -735,5 +738,53 @@ fn a_keyed_retune_keys_one_t_settle_after_the_relays_command_not_two_t_a3_76() {
     // One settle: t_rf_off + t_settle and up to two passes (the 2 ms tick) and the ms clock.
     assert!(us <= t_rf_off + t_settle + 2 * 2_000 + 1_000, "keyed {us} us after the edge (t_rf_off {t_rf_off}, t_settle {t_settle})");
     assert!(us + 1_000 >= t_rf_off + t_settle - 300, "not before one settle: {us} us");
+}
+
+/// emu's unkey 399 of T-A3-81 on f3857a77 (gate's (h1) to (h3)): while the board's unkey waits
+/// for RF gone (after RF off, before SEND and the T/R step), no entry of the key path writes a
+/// relay frame (chain A's): a session end, a takeover's drop, new relays from a calibration, a
+/// retune, a receive-frequency change, a tick and a relay poll. What changed goes after the T/R
+/// step. Before, a session end in the wait re-sent the relays' TX frame with bit 7 clear (0x90
+/// to 0x10) under RF.
+#[test]
+fn no_relay_frame_is_written_while_the_unkey_waits_for_rf_gone_t_a3_81_unkey_399() {
+    use g7250_safety::keyseq::UNKEY_ORDER;
+    let (mut key, mut tx, ctx, mut b) = keyed(Mode::Guard);
+    let t0 = b.now_us / 1000 + 1;
+    b.relay_writes.clear();
+    b.seq.unkey_log.clear();
+    b.now_us = t0 * 1000;
+    // The drop of a session end: RF off now, RF gone t_rf_off later.
+    tx.drop(tx::DropReason::RunCleared, &mut b);
+    key.arm_dropped();
+    assert!(b.unkey.pending(), "the unkey waits for RF gone");
+    let stored = tb_set();
+    for ms in t0 + 1..t0 + 28 {
+        b.now_us = ms * 1000;
+        match ms - t0 {
+            1 => key.session_end(),
+            3 => key.set_relays(calset::relays_of_set(&stored)),
+            5 => {
+                key.on_high_priority(Requests { ptt: false, duc0: Some(phase(7_100_000)), ..hp() }, ms, &mut tx, &ctx, &mut b);
+            }
+            7 => key.rx_state_changed(PathState::Rx(1), ms, &mut b),
+            _ => {}
+        }
+        key.tick(ms, 500, 60_000, &mut tx, &mut b);
+        key.poll_relays(ms, &mut tx, &ctx, &mut b);
+        assert!(b.unkey.pending(), "still waiting at {ms} ms");
+        assert!(b.relay_writes.is_empty(), "no relay frame while the unkey waits ({:?} at {ms} ms)", b.relay_writes);
+    }
+    // Then RF gone, SEND, the T/R step; the relays' frame only after it.
+    for ms in t0 + 28..t0 + 80 {
+        b.now_us = ms * 1000;
+        key.tick(ms, 500, 60_000, &mut tx, &mut b);
+        key.poll_relays(ms, &mut tx, &ctx, &mut b);
+    }
+    assert!(!b.unkey.pending());
+    let steps: std::vec::Vec<_> = b.seq.unkey_log.iter().map(|e| e.0).collect();
+    assert_eq!(&steps[..UNKEY_ORDER.len()], &UNKEY_ORDER.map(Some)[..]);
+    let tr = b.seq.unkey_log.iter().find(|e| e.0 == Some(UnkeyStep::TrBiasChainABack)).unwrap().1;
+    assert!(b.relay_writes.iter().all(|&w| w >= tr), "relay frames only after the T/R step: {:?}, T/R at {tr}", b.relay_writes);
 }
 

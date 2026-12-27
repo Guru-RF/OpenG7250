@@ -705,6 +705,13 @@ impl KeyPath {
     }
 
     fn sync_relays(&mut self, rf: &mut impl Keyer) {
+        // No relay frame while the board's unkey still waits for RF gone (A3.9a items 1 and 4,
+        // HIS 85: no T/R or relay write under RF): what changed goes at the first entry after
+        // the unkey's T/R step. emu's unkey 399 of T-A3-81 on f3857a77: a session end during the
+        // wait re-sent the relays' TX frame (bit 7 clear, 0x90 to 0x10) 10.6 ms after RF off.
+        if rf.unkey_pending() {
+            return;
+        }
         let Some(s) = self.relays.as_ref().map(|r| r.state()) else { return };
         if self.relay_out != Some(s) {
             self.relay_out = Some(s);
@@ -1746,7 +1753,9 @@ impl KeyPath {
         let tuned = (self.atu_states, self.antenna);
         // The relays are the radio's: where they are stays; a waiting edge ends, not latched.
         self.cancel_relay_wait();
-        let relays = (self.relays, self.last_fwd_mw, self.rx_state);
+        // relay_out too: the relays' frame on the board stays as it was, so no frame is re-sent for
+        // the state they already hold (T-A3-81's unkey 399).
+        let relays = (self.relays, self.last_fwd_mw, self.rx_state, self.relay_out);
         // The measurement flag is kept until the board clears it everywhere (measurement::sync,
         // g7250_radio::mgmt::write::flag_sync): reset here, the server's cap set it again (fw-m2's
         // review of 648b2a1). Its limits (self.limits, kept) go with it.
@@ -1765,7 +1774,7 @@ impl KeyPath {
         // ATU_STATE is the radio's: it stays until the next cycle or an in/out change (A3.9b).
         (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode) = atu;
         (self.atu_states, self.antenna) = tuned;
-        (self.relays, self.last_fwd_mw, self.rx_state) = relays;
+        (self.relays, self.last_fwd_mw, self.rx_state, self.relay_out) = relays;
         (self.measurement, self.cal_rows, self.limit_overrides) = (measurement, cal_rows, overrides);
     }
 }

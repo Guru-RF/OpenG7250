@@ -4083,3 +4083,33 @@ fn the_console_copies_at_most_32_bytes_per_critical_section_t_b11_18() {
     assert_eq!(w.matches("cortex_m::interrupt::free(").count(), 1, "one critical section, per chunk");
 }
 
+/// Gate's (h1) on emu's unkey 399 (T-A3-81, f3857a77): every writer of chain A's frame, and its
+/// guard against a write under RF. main.rs has three: the key sequence's BiasAndChainA step (a key
+/// only, refused while an unkey waits: BoardRf::key), the unkey's T/R step (after RF gone), and
+/// BoardRf::relay_state (the relays' frame), whose one caller KeyPath::sync_relays writes nothing
+/// while the unkey waits for RF gone; rf_path.rs (RF_PATH_TEST) is the measurement build's alone.
+/// PA10 is written only through safe.rs's lists (the key and unkey steps, the safe state).
+#[test]
+fn every_chain_a_writer_is_the_key_step_the_unkey_s_t_r_step_or_the_relays_frame_guarded_t_a3_81_399() {
+    let main = board_code("app/src/main.rs");
+    assert_eq!(main.matches("spi1::shift_then(").count(), 3, "three chain A writes in main.rs");
+    let key_step = fn_body(&main, "fnkey_step(&mutself,s:g7250_safety::keyseq::KeyStep)->bool{");
+    assert_eq!(key_step.matches("spi1::shift_then(").count(), 1, "the BiasAndChainA step");
+    let unkey_step = fn_body(&main, "fnunkey_step(&mutself,s:g7250_safety::keyseq::UnkeyStep){");
+    assert_eq!(unkey_step.matches("spi1::shift_then(").count(), 1, "the T/R step");
+    assert!(unkey_step.contains("ifs==UnkeyStep::TrBiasChainABack&&KEYED_BUSES.swap(false,"), "only at the T/R step");
+    let relay = fn_body(&main, "fnrelay_state(&mutself,state:g7250_safety::relays::PathState){");
+    assert_eq!(relay.matches("spi1::shift_then(").count(), 1, "the relays' frame");
+    assert!(fn_body(&main, "fnkey(&mutself,permit:&KeyPermit<'_>)->bool{").contains("ifunkey_run(|u|u.pending()||u.rf_off_owed()){returnfalse;}"), "no key while an unkey waits");
+    // The relays' frame: one caller, which writes nothing while the unkey waits for RF gone.
+    let kp = code_of(&std::fs::read_to_string(firmware_root().join("crates/safety/src/keypath.rs")).unwrap());
+    let sync = fn_body(&kp, "fnsync_relays(&mutself,rf:&mutimplKeyer){");
+    assert!(sync.starts_with("{ifrf.unkey_pending(){return;}"), "{sync}");
+    let code_only = kp.split("modtests{").next().unwrap();
+    assert_eq!(code_only.matches("rf.relay_state(").count(), 1, "relay_state from sync_relays only");
+    // rf_path.rs: the measurement build's RF_PATH_TEST only.
+    let rf = std::fs::read_to_string(firmware_root().join("board/app/src/rf_path.rs")).unwrap();
+    assert!(main.contains("#[cfg(feature=\"measurement\")]modrf_path;"), "rf_path only in a measurement build");
+    assert!(rf.contains("spi1::shift_then("));
+}
+
