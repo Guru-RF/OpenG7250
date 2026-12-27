@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B10-55: its 192 ksps half is judged by the marks of T-B6-09 alone; T-B6-09's 18 % share is
+  for DDC0 with no DUC stream (0149 (a1)'s count of the sample-ready service) and does not apply
+  beside an armed DUC stream, where port 1029 is read whole (B10.7 item 3); the share lost is
+  recorded, every loss counted and marked (D36) (fw-m4's question, emu's 20.5 to 21.4 % on
+  660a2a4e, 07d02618 and cd323efe, 2026-12-27).
 - A3.6 after Table A3-6b: PA10 (chain A's output enable) counts as chain A's word for the unkey's
   order, after the three T/R lines in a later write, at every run-time return to the safe state
   while the TX path is open (an unkey, a session end, takeover, standby or fault entry, a key
