@@ -29,6 +29,8 @@ def keyed(h: Host):
 def t_a3_08(ctx: Ctx):
     """While keyed, a DUC0 retune inside the same transmit range and RF-path state is followed without unkey. The
     retune stays inside one ATU memory slot (F_RETUNE), so no stored ATU state is recalled."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the key on emu-keys judged by TX_STATE; the supply inhibit by a raw word through tb's simulated set; no RF measured")
     with Host(ctx.net) as h:
         o = Owner(ctx, h)
         o.setup(CLASS_SSB)
@@ -89,6 +91,8 @@ def conditions(cw: bool):
 @test("T-A3-16", whole=True)
 def t_a3_16(ctx: Ctx):
     """A PTT bit held at 1 under a condition of A3.1a does not key when the condition clears; a new edge keys."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the key on emu-keys judged by TX_STATE; the supply inhibit by a raw word through tb's simulated set; no RF measured")
     ctx.part("0084: a PTT held in a band at 0 W: the band reopens only by a C-3 change, refused with 57 while the "
              "P2 session runs, so the condition cannot clear under a held PTT")
     for label, block, clear in conditions(cw=False):
@@ -117,11 +121,11 @@ def t_a3_16(ctx: Ctx):
         o.set(ptt=False)
         h.stop()
     if "sensor.set" in ctx.endpoint.get("fixtures", []):
-        from .t_m3_faults import NORMAL, sensors, wait_radio
+        from .t_m3_faults import NORMAL, sensor_settle, sensors, wait_radio
 
         def over(o):  # an over-voltage: UNKEY with inhibit, no fault (Table A3-2)
             sensors(ctx, supply_mv=20_000)
-            o.idle(0.05)
+            sensor_settle(ctx, o)  # 50 ms on the model, a few conversions on the emulator
 
         def back(o):  # inside the range for 2 s of radio time lifts the inhibit (Table A3-2)
             sensors(ctx, supply_mv=NORMAL["supply_mv"])
@@ -138,14 +142,16 @@ def t_a3_16(ctx: Ctx):
 def t_a3_48(ctx: Ctx):
     """CW break-in, hang delay 200 ms, CWX: an element under a condition of A3.1a does not key, and keys again only
     after a new paddle closure; ATU_TUNE = 1 during the hang delay gets KEYED (A3.1a, A3.4d, A3.9b)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the key on emu-keys judged by TX_STATE; the supply inhibit by a raw word through tb's simulated set; no RF measured")
     for label, block, clear in conditions(cw=True):
         blocked_then_edge(ctx, f"CWX, {label}", block, clear, cw=True)
     if "sensor.set" in ctx.endpoint.get("fixtures", []):
-        from .t_m3_faults import NORMAL, sensors, wait_radio
+        from .t_m3_faults import NORMAL, sensor_settle, sensors, wait_radio
 
         def over(o):
             sensors(ctx, supply_mv=20_000)
-            o.idle(0.05)
+            sensor_settle(ctx, o)
 
         def back(o):
             sensors(ctx, supply_mv=NORMAL["supply_mv"])
@@ -164,7 +170,9 @@ def t_a3_48(ctx: Ctx):
         o.idle(0.06)
         o.set(cwx=0)
         o.idle(0.03)  # inside the element or the 200 ms hang delay after it: keyed (A3.4d)
-        ans = o.write([(ATU_TUNE, 1)])
-        ctx.check("ATU_TUNE = 1 during the hang delay: KEYED (A3.9b item 1)", rejected(ans, "KEYED"), f"{ans}")
+        from .t_m3_atu import uncalibrated
+        if not uncalibrated(ctx, h, "ATU_TUNE = 1 during the hang delay", "KEYED"):  # spec f16be97d
+            ans = o.write([(ATU_TUNE, 1)])
+            ctx.check("ATU_TUNE = 1 during the hang delay: KEYED (A3.9b item 1)", rejected(ans, "KEYED"), f"{ans}")
         h.stop()
     ctx.notes.append("KEY and the hardware keyer: KEY is no requester in v1.0 (0030); CWX only")

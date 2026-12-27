@@ -518,7 +518,11 @@ OVERRIDES: dict[str, dict] = {
 # group A (openg7250, 27 Dec): rows while armed or keyed, also on the emulator (emu-keys), each entry's own fields kept
 GROUP_A_EMU = ("T-A1-02", "T-A1-05", "T-A1-27", "T-A1-33", "T-A1-38", "T-A1-52", "T-A1-110", "T-A2-14", "T-B3-27",
                "T-B3-28", "T-B5-04", "T-B7-05")
-for _t in GROUP_A_EMU:
+# and the A3 key sequence and RF path rows (27 Dec): relays by learned low-pass words, SEND from hw.trace (Path);
+# T-A3-25 not: it needs atu.sim (the model's; the ATU rows wait for P-ATU-1 in a build)
+GROUP_A3_EMU = ("T-A3-08", "T-A3-09", "T-A3-10", "T-A3-16", "T-A3-20", "T-A3-27", "T-A3-28", "T-A3-29",
+                "T-A3-30", "T-A3-35", "T-A3-45", "T-A3-46", "T-A3-48", "T-A3-49", "T-A3-52", "T-A3-54")
+for _t in GROUP_A_EMU + GROUP_A3_EMU:
     OVERRIDES[_t] = {**OVERRIDES.get(_t, TXR), "also": ["host", "emulator"]}
 
 # --- tests the bench adds: the TX-locked state (ON8ST, 2026-11-20) ----------------------

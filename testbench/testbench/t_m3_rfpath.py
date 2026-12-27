@@ -17,6 +17,8 @@ from .t_cw import BREAK_IN, CWX, DOT
 from .t_m3_atu import CLASS_CW, CLASS_SSB, Owner
 
 S7, S14, S21 = 3, 5, 7  # the model's relay states of the 7, 14 and 21 MHz tx_band entries
+ENTRY_HZ = {2: 3.6e6, 3: 7.1e6, 5: 14.2e6, 7: 21.2e6}  # the entries the rows name: the emulator learns their words (Path)
+LEARN_S = 0.15  # unkeyed, DDC0 moved: the relays switched and settled before the word is read
 F7, F14, F14B, F21 = 7.1e6, 14.2e6, 14.3e6, 21.2e6
 TOL_US = 2_000  # the model ticks every 1 ms
 
@@ -87,6 +89,14 @@ def scope_rflog(ctx, action: str | None) -> dict:
     return {"events": events, "t_us": d["_scope_n"] * TRIGGER_US + TRIGGER_US - 1}
 
 
+def emu_path(p) -> bool:
+    """Path.emu for a Path or a stand-in that borrows its methods (False where it has none of its attributes)."""
+    try:
+        return Path.emu(p)
+    except AttributeError:
+        return False
+
+
 class Path:
     """An owner with DDC0 and DUC0 set, and rf.log from start; on the radio target scope captures instead."""
 
@@ -98,11 +108,48 @@ class Path:
             self.captured: dict[int, list] = {}
         else:
             ctx.need("rf.log")
-            ctx.fixture("rf.log", action="start")
+            r = ctx.fixture("rf.log", action="start") or {}
+            self.base = r.get("relay_word_base") if isinstance(r, dict) else None
         self.o = Owner(ctx, h)
         self.o.hp = dict(ddc0_hz=ddc, duc0_hz=duc)
         self.o.setup(cls, cw_opts=cw_opts, arm=arm)
         self.o.idle(0.1)
+        self.words = self.learn() if self.emu() else {}
+
+    def emu(self) -> bool:
+        from .core import is_model
+        return not getattr(self, "radio", False) and getattr(self.ctx, "kind", None) == "emulator" \
+            and not is_model(self.ctx.endpoint)
+
+    def learn(self) -> dict:
+        """On the emulator: each tx_band entry's low-pass word (ENTRY_HZ), learned unkeyed with DDC0 in its band (A3.1b:
+        unkeyed the RF path is in the receive frequency's state), the relay_word in force after the move; then DDC0
+        back. A band's state is then told by its word; bands sharing a word stay a part (P-RF-1, pending)."""
+        words, ddc0 = {}, self.o.hp.get("ddc0_hz")
+        for entry, f in ENTRY_HZ.items():
+            self.o.set(ddc0_hz=f)
+            self.o.idle(LEARN_S)
+            rw = [e for e in self.raw_events() if e.get("kind") == "relay_word"]
+            words[entry] = rw[-1]["value"] if rw else self.base
+        self.o.set(ddc0_hz=ddc0)
+        self.o.idle(LEARN_S)
+        return words
+
+    def unique_word(self, entry: int):
+        """The learned word of a tx_band entry where no other learned entry shares it, else None."""
+        words = getattr(self, "words", None) or {}
+        w = words.get(entry)
+        return w if w is not None and list(words.values()).count(w) == 1 else None
+
+    def raw_events(self) -> list:
+        return (self.ctx.fixture("rf.log", action="read") or {}).get("events") or []
+
+    def send_events(self, after: int = 0) -> list:
+        """SEND on the emulator from hw.trace (PC7, PF6, PH11 joint state: trace.send_line_changes), as rf.log kind
+        send (value 1 asserted, 0 released)."""
+        from .emu_sensors import trace_events
+        from .trace import send_line_changes
+        return [dict(kind="send", value=v, t_us=t) for t, v in send_line_changes(trace_events(self.ctx), after)]
 
     def events(self) -> list:
         if not getattr(self, "radio", False):
@@ -128,12 +175,47 @@ class Path:
             raise PartSkip(NO_BAND)
 
     def at(self, kind: str, v: int, after: int = 0) -> int | None:
+        if emu_path(self):
+            if kind == "relay":  # the entry's learned low-pass word (learn), where no other entry shares it
+                w = self.unique_word(v)
+                if w is None:
+                    from .core import PartSkip
+                    self.ctx.no_pass = True
+                    raise PartSkip(f"{NO_BAND}; learned words {getattr(self, 'words', {})}: entry {v} shares its word "
+                                   "or none learned")
+                t = [e["t_us"] for e in self.events() if e["kind"] == "relay_word" and e["value"] == w
+                     and e["t_us"] >= after]
+                return t[0] if t else None
+            if kind == "send":
+                t = [e["t_us"] for e in self.send_events(after) if e["value"] == v]
+                return t[0] if t else None
+            if kind not in EMULATOR_RF_KINDS:
+                from .core import PartSkip
+                self.ctx.no_pass = True
+                raise PartSkip(f"rf.log kind {kind}: not in the emulator's rf.log (the reference model's)")
         if kind == "relay":
             self.no_band()
         t = [e["t_us"] for e in self.events() if e["kind"] == kind and e["value"] == v and e["t_us"] >= after]
         return t[0] if t else None
 
+    def unoffered(self, kind: str, what: str) -> None:
+        """On the emulator, a check that also counts rf.log kind `kind` (not offered there) judges without it: a part
+        naming it (no pass)."""
+        if emu_path(self) and kind not in EMULATOR_RF_KINDS:
+            self.ctx.part(f"{what}: rf.log kind {kind} is not in the emulator's rf.log, so that part of it is not judged")
+            self.ctx.no_pass = True
+
     def state(self) -> int | None:
+        if emu_path(self):  # the last relay_word mapped back to its entry, where the word is one entry's alone
+            rel = [e["value"] for e in self.events() if e["kind"] == "relay_word"]
+            w = rel[-1] if rel else getattr(self, "base", None)
+            hit = [k for k in (getattr(self, "words", None) or {}) if self.unique_word(k) == w]
+            if not hit:
+                from .core import PartSkip
+                self.ctx.no_pass = True
+                raise PartSkip(f"{NO_BAND}; learned words {getattr(self, 'words', {})}: the word in force {w} is no one "
+                               "entry's")
+            return hit[0]
         self.no_band()
         rel = [e["value"] for e in self.events() if e["kind"] == "relay"]
         return rel[-1] if rel else None
@@ -184,6 +266,8 @@ def rf_offers(ctx, kind: str) -> bool:
 def t_a3_27(ctx: Ctx):
     """Split, DDC0 7.1 MHz and DUC0 14.2 MHz: unkeyed the 7 MHz state; a PTT edge switches to the 14 MHz state
     unkeyed, waits t_settle and keys; after the unkey and RF gone back to the 7 MHz state (A3.1b)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h)
         try:
@@ -210,6 +294,8 @@ def t_a3_27(ctx: Ctx):
 @test("T-A3-28")
 def t_a3_28(ctx: Ctx):
     """Unkeyed, a DUC0 change into another tx_band entry moves no relay; the switch comes at the next key (A3.1b)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h)
         try:
@@ -235,6 +321,8 @@ def t_a3_28(ctx: Ctx):
 def t_a3_20(ctx: Ctx):
     """A High Priority packet with DUC0 in another tx_band entry and a PTT edge, unkeyed: the relays switch, t_settle,
     then the key; PTT 0 again before the end of the settle time: nothing keys (A3.9a items 2, 3)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h, duc=F7)
         try:
@@ -341,6 +429,8 @@ def t_a3_21(ctx: Ctx):
 def t_a3_46(ctx: Ctx):
     """CW break-in, hang delay 200 ms: SEND and T/R stay in TX between elements 100 ms apart and return only after
     200 ms without an element and RF gone; a drop event in the hang delay releases SEND at once after RF gone."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     def elements(p, n, gap_ms=100, hold_ms=30):
         for _ in range(n):
             p.o.set(cwx=CWX | DOT)
@@ -389,6 +479,8 @@ def t_a3_52(ctx: Ctx):
     """Split: a PTT edge while the RF path returns to the 7 MHz state keys one t_settle after the switch to the
     14 MHz state, never later than t_rf_off + t_settle after the edge; a DDC0-only change meanwhile waits for the
     next unkey (A3.9a item 3a)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h)
         try:
@@ -565,6 +657,8 @@ def t_a3_44(ctx: Ctx):
 def t_a3_30(ctx: Ctx):
     """A PTT edge within t_rf_off after an unkey keys only after RF gone, the deferred changes and the settle time;
     a further RF-path change during the wait refuses the request, which does not key later (A3.9a item 3)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14)
         try:
@@ -608,6 +702,8 @@ def t_a3_30(ctx: Ctx):
 def t_a3_45(ctx: Ctx):
     """During the bounded wait of a PTT edge that needs the TX state, a DDC0 change alone does not refuse the key and
     is applied after the next unkey; a DUC0 change to another tx_band entry refuses it (A3.9a item 3)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h)
         try:
@@ -643,6 +739,8 @@ def t_a3_54(ctx: Ctx):
     and the TX state; DDC0 stays deferred to the next unkey (A3.9a items 3, 3a). On a model started with --relays
     settle (relays not commanded again before they settle), an edge during the return keys after the return's settle,
     the TX state and its settle within the bound, and is refused where the bound is shorter."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14)
         try:
@@ -871,6 +969,8 @@ def unkey_reason(h) -> tuple | None:
 def t_a3_09(ctx: Ctx):
     """While keyed, a DUC0 change to another tx_band entry, or out of all ranges, unkeys before it applies (reason 6,
     or 4 with LIMIT_TX_FREQ), keeps the arm, switches relays only after the unkey; keying again needs a new edge."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     from .t_atu import read
     from .p2 import TX_ARM_STATE
     with Host(ctx.net) as h:
@@ -912,6 +1012,8 @@ def t_a3_09(ctx: Ctx):
 def t_a3_29(ctx: Ctx):
     """A packet with a DUC0 change that needs other relays and PTT 0, then 10 ms later PTT 0->1: keys once the relays
     have settled, not earlier, and is not refused (A3.9a item 3)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F7, duc=F7)
         try:
@@ -934,6 +1036,8 @@ def t_a3_29(ctx: Ctx):
 def t_a3_35(ctx: Ctx):
     """A key whose only relay movement is the T/R relay and the RX attenuator during TX is not held by the "relays
     settled" condition; it keys after the sequence of A3.9a item 4 (A3.1a)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)  # the band relays already in the TX state
         try:
@@ -989,11 +1093,14 @@ def t_a3_49(ctx: Ctx):
     T/R return before the relay, attenuator or class change; PA enable cleared ends it with reason 7; a DDC0 change
     alone keeps it and is applied after it; an Alex word change has no effect and keeps it (A3.4d, A3.9a item 4;
     spec ef61499)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     from .p2 import PORT_DISC, TX_MODE_CLASS, general
 
     def case(label, change, want_reason, relay_after=None, kind="relay"):
         with Host(ctx.net) as h:
             p = Path(ctx, h, ddc=F14, cls=CLASS_CW, cw_opts=BREAK_IN)
+            p.unoffered("rx_att", "no RF-path event at all in the gap (the RX attenuator half)")
             try:
                 h.send(PORT_DUC, duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=200))
                 element(p)
@@ -1135,8 +1242,11 @@ def t_a3_10(ctx: Ctx):
     """While keyed, an Alex word or step-attenuator change has no effect; with P-RF-4 simulated, a DUC-specific byte 59
     change applies only after the unkey; a register write that would switch an RF-path relay is rejected with KEYED;
     a controller ANT or ATU press is ignored and logged (A3.9; spec ef61499)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the RF path on emu-keys from rf.log (key, rf, tr, relay_word) and hw.trace (SEND: PC7, PF6, PH11); a band's relay state by its low-pass word learned unkeyed per tx_band entry (Path.learn), bands sharing a word a part (P-RF-1 pending); no RF measured")
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)
+        p.unoffered("rx_att", "no RF-path change from the Alex word or the step attenuator (the RX attenuator half)")
         try:
             h.send(PORT_DUC, duc59(1, 0, cw=False))
             p.o.idle(0.05)

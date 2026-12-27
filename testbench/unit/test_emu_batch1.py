@@ -312,5 +312,74 @@ class GroupA(unittest.TestCase):
         self.assertEqual(started, ["on", "off"])
 
 
+
+class EmuPath(unittest.TestCase):
+    """The A3 key sequence and RF path rows on the emulator (27 Dec): Path learns each tx_band entry's low-pass word,
+    tells a band's state by it, takes SEND from hw.trace, and makes a kind the emulator's rf.log lacks a part."""
+
+    def path(self, words, events, sends=()):
+        from unittest import mock
+        from testbench import t_m3_rfpath as R
+        p = object.__new__(R.Path)
+        p.ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
+        p.radio, p.base, p.words = False, 0, dict(words)
+        p.events = lambda: list(events)
+        p.send_events = lambda after=0: [e for e in sends if e["t_us"] >= after]
+        return R, p, mock.patch.object(core, "is_model", lambda e: False)
+
+    def ev(self, kind, value, t):
+        return {"kind": kind, "value": value, "t_us": t}
+
+    def test_relay_by_learned_word(self):
+        R, p, m = self.path({3: 0x04, 5: 0x10, 7: 0x20, 2: 0x02}, [self.ev("relay_word", 0x10, 500),
+                                                                   self.ev("relay_word", 0x04, 900)])
+        with m:
+            self.assertEqual(p.at("relay", R.S14, 0), 500)
+            self.assertEqual(p.at("relay", R.S7, 600), 900)
+            self.assertIsNone(p.at("relay", R.S21, 0))
+            self.assertEqual(p.state(), R.S7)
+
+    def test_a_shared_word_is_a_part(self):
+        R, p, m = self.path({3: 0x04, 5: 0x10, 7: 0x10, 2: 0x02}, [self.ev("relay_word", 0x10, 500)])
+        with m:
+            with self.assertRaises(core.PartSkip):
+                p.at("relay", R.S14, 0)
+            self.assertTrue(p.ctx.no_pass)
+
+    def test_send_from_the_trace(self):
+        R, p, m = self.path({}, [], sends=[self.ev("send", 1, 100), self.ev("send", 0, 400)])
+        with m:
+            self.assertEqual(p.at("send", 0, 0), 400)
+            self.assertIsNone(p.at("send", 1, 200))
+
+    def test_an_unoffered_kind_is_a_part(self):
+        R, p, m = self.path({}, [])
+        with m:
+            with self.assertRaises(core.PartSkip):
+                p.at("rx_att", 1, 0)
+            p2 = self.path({}, [])[1]
+            p2.unoffered("rx_att", "the RX attenuator half")
+            self.assertTrue(p2.ctx.no_pass and p2.ctx.parts)
+
+    def test_learn(self):
+        from unittest import mock
+        R, p, m = self.path({}, [])
+        seq = {3.6e6: 0x02, 7.1e6: 0x04, 14.2e6: 0x10, 21.2e6: 0x20}
+        cur = {"f": None}
+        o = mock.MagicMock()
+        o.hp = {"ddc0_hz": 7.1e6}
+        o.set = lambda **kw: cur.update(f=kw.get("ddc0_hz"))
+        p.o = o
+        p.raw_events = lambda: [self.ev("relay_word", seq.get(cur["f"], 0), 1)]
+        self.assertEqual(p.learn(), {2: 0x02, 3: 0x04, 5: 0x10, 7: 0x20})
+        self.assertEqual(cur["f"], 7.1e6, "DDC0 back")
+
+    def test_catalogue(self):
+        for t in ("T-A3-08", "T-A3-09", "T-A3-10", "T-A3-16", "T-A3-20", "T-A3-27", "T-A3-28", "T-A3-29", "T-A3-30",
+                  "T-A3-35", "T-A3-45", "T-A3-46", "T-A3-48", "T-A3-49", "T-A3-52", "T-A3-54"):
+            self.assertIn("emulator", ROWS[t]["also"], t)
+        self.assertNotIn("emulator", ROWS["T-A3-25"]["also"], "atu.sim: the model's")
+
+
 if __name__ == "__main__":
     unittest.main()
