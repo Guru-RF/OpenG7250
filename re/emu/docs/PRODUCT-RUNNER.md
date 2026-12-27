@@ -431,6 +431,14 @@ or `power.cut` starts a new emulator):
   fixture `reset.wdt` (no late refresh window) the ring is empty and the DRDY window fields null. The sampling runs only
   in those last 2 ms, when the image is already stuck. Runner self-check T-EMU-89 (a real expiry under hw.trace);
   sock_diag_check.py case (6).
+- `G7250_AGENT_ASK_S=<s>` (2026-12-27, tb's T-A3-13 on cd323efe through the coordinator): how long the runner waits
+  for the emulator's answer to each agent request a bench call sends (sensor.set's adcraw, hw.observe, hw.trace and
+  the others); default 10 s, from 1 to 25 (below the bench's 30 s socket timeout); not a number or outside the range
+  stops the run before the first boot. A call can set its own with the argument `agent_timeout_s` (docs/FIXTURES.md),
+  which wins over the env for that call. No answer within it: the call's error answer, carried_out "unknown". The
+  result's `emulator.agent_timeout` names `{job_s (the env's value or null), default_s, calls: [{op, s}]}` when the
+  env or a call set one. The runner's own steps keep their own timeouts (30 s for the log reads). The slow-call note
+  ("fixture call over its limit", SLOW_CALL_S 10 s) is separate: only a note, never a status.
 - `G7250_IRQ_PROBE=<file>[,<from_us>,<to_us>]` (2026-12-22, the coordinator for fw-m4's T-B6-09 hang question;
   diagnostics only, off by default, never in a counted run; unset, nothing is installed: no hook, no timer). The
   window is in emulated us since the time base, as the agent's other times (e.g. `...jsonl,17000000,40000000`);

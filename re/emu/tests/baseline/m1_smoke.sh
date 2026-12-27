@@ -121,6 +121,8 @@ echo "[2zr] rx.overrun, rx.late, rf_off.fail: the fixture server's forms and ref
 python3 tests/baseline/rx_fixtures_check.py > "$CL" 2>&1 && ok rx_fixtures || { bad rx_fixtures; keep; }
 echo "[2zs] the any-burst shift limit: a shifted burst makes T-B3-36's pass or fail an error, not evidence (no emulator)"
 python3 tests/baseline/shift_all_check.py > "$CL" 2>&1 && ok shift_all || { bad shift_all; keep; }
+echo "[2zs2] the agent request timeout: G7250_AGENT_ASK_S and a call's agent_timeout_s (1 to 25), taken, refused, waited, named in the result (no emulator)"
+python3 tests/baseline/agent_timeout_check.py > "$CL" 2>&1 && ok agent_timeout || { bad agent_timeout; keep; }
 echo "[2zt] lane/mklist.py --emu-build: only a marked emulator test build, absent packages left out, the runner's note (no emulator)"
 python3 tests/baseline/emu_build_check.py > "$CL" 2>&1 && ok emu_build || { bad emu_build; keep; }
 echo "[2zu] the lanes' port spans free before a multi-lane run starts, a holder named; a busy pinned base waited out between tests (no emulator)"

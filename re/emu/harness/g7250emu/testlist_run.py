@@ -139,6 +139,17 @@ def emu_build_reason(spec, e):
         e["reason"] = "%s; %s" % (eb["note"], e["reason"])
 
 
+def agent_timeout_block(e, fx, ask_s):
+    """The agent request timeout a row ran with (2026-12-27, tb's T-A3-13): named in the result's emulator block when
+    the job set G7250_AGENT_ASK_S or a call sent agent_timeout_s: {job_s (the env's value, or null), default_s,
+    calls: [{op, s}] (each call that set its own, in order)}; nothing when neither."""
+    env = os.environ.get("G7250_AGENT_ASK_S", "").strip()
+    calls = [{"op": x.get("of"), "s": x["agent_timeout_s"]} for x in fx if x.get("op") == "call" and "agent_timeout_s" in x]
+    if env or calls:
+        e.setdefault("emulator", {})["agent_timeout"] = {"job_s": ask_s if env else None,
+                                                         "default_s": benchnet.AGENT_ASK_DEFAULT_S, "calls": calls}
+
+
 def shift_all_verdict(tid, e, bursts):
     """SHIFT_LIMIT_ALL_US: a pass or fail of a listed test becomes an error ("not evidence") when any burst of 3
     datagrams or more was delivered shifted past the test's limit in emulated time. Changes e in place."""
@@ -590,6 +601,10 @@ def need_offered():
 def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin", pwr_cr3=None, no_address=False,
         flash_erase_us=0, flash_preload=(), dhcp_on=False):
     spec = json.load(open(tests_path))
+    try:
+        ask_s = benchnet.agent_ask_s()     # G7250_AGENT_ASK_S checked before any boot: a bad value stops the run here
+    except ValueError as err:
+        sys.exit(str(err))
     tbdir = testbench_dir(pr.REPO)
     root = os.path.join(pr.OUT_ROOT, run_id)
     if os.path.isdir(root) and os.listdir(root):
@@ -782,6 +797,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
                 " (start of the emulator %.1f s, quit %.1f s)" % (x["parts"]["start_s"], x["parts"]["quit_s"]) if x.get("parts") else "") for x in slow)
             e["reason"] = txt + ("; " + e["reason"] if e.get("reason") else "")
         fx = [x for x in bt.fixtures.fx_records if x["t_wall"] >= test_t0]
+        agent_timeout_block(e, fx, ask_s)
         # the bench requests of this test: those that waited for a power cycle, and the error answers by carried_out
         calls = [x for x in fx if x["op"] == "call"]
         cw = [x for x in fx if x["op"] == "cycle_wait"]

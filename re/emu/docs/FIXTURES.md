@@ -13,6 +13,12 @@ with their "err " prefix removed. A bench call that arrives while the runner pow
 new emulator; one that cannot get it answers "emulator not ready ...: not carried out". A handler that raises
 answers "bad request: <text>".
 
+**agent_timeout_s** (2026-12-27, tb's T-A3-13): any call may carry `"agent_timeout_s": <number from 1 to 25>` in
+its args. The runner removes it before the fixture sees the call and waits that many seconds for each emulator
+request the call makes (default 10 s, or the job's `G7250_AGENT_ASK_S`). Any other value (0, above 25, a boolean,
+a string, null) answers "agent_timeout_s must be a number from 1 to 25, not ...", not carried out. A call that used
+it, and a job that set the env, are named in the result's `emulator.agent_timeout`.
+
 **What a run offers**: the endpoint's `fixtures` list names the fixtures of this run (`net.endpoint` gives the same
 endpoint), and `fixture_options` names each fixture's options (below under Options). Some fixtures are offered only
 in some tests: `cpu.fault` only for a test whose list entry has the need `cpu.fault` (testlist_run.py maps the

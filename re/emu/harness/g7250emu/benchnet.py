@@ -1028,7 +1028,11 @@ class Agent:
             time.sleep(0.05)
         return self.conn is not None
 
-    def ask(self, line, timeout=10.0, internal=False):
+    def ask(self, line, timeout=None, internal=False):
+        # timeout None: the bench call's own agent_timeout_s (take_agent_timeout, kept in tl.ask_s for the call) or
+        # G7250_AGENT_ASK_S (agent_ask_s, default 10 s); the runner's own steps pass theirs
+        if timeout is None:
+            timeout = getattr(self.tl, "ask_s", None) or agent_ask_s()
         # during a power cycle only the runner's own steps (halt, flash dump) reach the
         # emulator. A bench request waits until the cycle has ended (the new emulator connected
         # and its clock running), at most CYCLE_WAIT_S (G7250_CYCLE_WAIT_S, default 20 s: below
@@ -1113,6 +1117,41 @@ class Agent:
 
 
 SLOW_CALL_S = 10.0      # a fixture call that took longer is written to the result (the stand-in waits 30 s)
+
+# The agent request timeout of a bench call (2026-12-27, tb's T-A3-13 on cd323efe through the coordinator): how long
+# the runner waits for the emulator's answer to each agent request a fixture call sends (sensor.set's adcraw,
+# hw.observe, hw.trace, ...). No answer within it gives the call an error answer with carried_out "unknown". The job
+# sets it with G7250_AGENT_ASK_S, a call with the optional argument agent_timeout_s; both from 1 to 25 s, below the
+# bench's 30 s socket timeout; default 10 s. The runner's own steps keep their own timeouts.
+AGENT_ASK_DEFAULT_S = 10.0
+AGENT_ASK_MIN_S, AGENT_ASK_MAX_S = 1.0, 25.0
+
+
+def agent_ask_s():
+    """G7250_AGENT_ASK_S as seconds: unset or empty is AGENT_ASK_DEFAULT_S; not a number, or outside 1 to 25, stops
+    the run (ValueError), so a typo never runs a row with a limit nobody chose."""
+    v = os.environ.get("G7250_AGENT_ASK_S", "").strip()
+    if not v:
+        return AGENT_ASK_DEFAULT_S
+    try:
+        f = float(v)
+    except ValueError:
+        raise ValueError("G7250_AGENT_ASK_S must be a number from 1 to 25, not %r" % v)
+    if not AGENT_ASK_MIN_S <= f <= AGENT_ASK_MAX_S:
+        raise ValueError("G7250_AGENT_ASK_S must be a number from 1 to 25, not %r" % v)
+    return f
+
+
+def take_agent_timeout(args):
+    """Remove the optional agent_timeout_s from a fixture call's args (in place, so the fixture never sees it).
+    Returns (seconds or None, error text or None): a number from 1 to 25 (not a boolean) is taken, anything else is
+    an error, and the call is then refused with carried_out false."""
+    if not isinstance(args, dict) or "agent_timeout_s" not in args:
+        return None, None
+    v = args.pop("agent_timeout_s")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not AGENT_ASK_MIN_S <= v <= AGENT_ASK_MAX_S:
+        return None, "agent_timeout_s must be a number from 1 to 25, not %r" % (v,)
+    return float(v), None
 
 
 def env_time_scale():
@@ -1376,8 +1415,14 @@ class FixtureServer:
                 if agent:
                     agent.tl.waits, agent.tl.why = [], []
                 waits, why = [], []
+                ats, ats_err = take_agent_timeout(req.get("args"))
+                if agent:
+                    agent.tl.ask_s = ats
                 try:
-                    rep = self.handle(req.get("op"), req.get("args") or {})
+                    if ats_err:
+                        rep = {"ok": False, "error": ats_err, "carried_out": False}
+                    else:
+                        rep = self.handle(req.get("op"), req.get("args") or {})
                     waits = list(getattr(agent.tl, "waits", [])) if agent else []
                     why = list(getattr(agent.tl, "why", [])) if agent else []
                     for w in waits:
@@ -1410,6 +1455,10 @@ class FixtureServer:
                     cr["error"], cr["carried_out"] = rep.get("error"), rep.get("carried_out")
                 if waits:
                     cr["cycle_waits"] = waits
+                if ats is not None:
+                    cr["agent_timeout_s"] = ats
+                if agent:
+                    agent.tl.ask_s = None
                 if why:
                     cr["why"] = why
                 # G7250_KEEP_ANSWERS (2026-12-09, tb's T-A3-13): the whole answer of the named fixtures (','-separated,
