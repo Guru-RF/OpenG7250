@@ -61,8 +61,11 @@ at +0.313, the PA DAC reset and SEND back at +30.813 (RF gone judged 0.5 ms afte
 from the decision), PA10 at +30.828, chain A at +30.83 and +30.87, then nothing to +75 ms with
 PTT held: the settle from about +30.9 ends past the edge's 50 ms bound by a fraction of a
 millisecond. RF gone is still judged 0 to about 0.8 ms after `t_rf_off` (the tick due at RF gone,
-within one check's stretch). So under (c) **71 of 1001 keyed retunes (about 7 %) are refused**,
-each by a fraction of a millisecond; under (a) with `t_step` 1 ms all of them key.
+within one check's stretch). So under (c) **70 of 1001 keyed retunes (about 7 %) are refused at
+the bound by a fraction of a millisecond**, plus one bench pairing artefact (key 9: release and
+press entered the socket in the same microsecond, the image unkeyed correctly, drive 0 173 µs
+after the release; tb names it a part; gate review 391 N1); under (a) with `t_step` 1 ms the 70
+key.
 
 B10.5 uses item 3's bound as the key latency: the underrun time MUST be at least the key latency
 plus 1.25 ms and at most `KEYED_TIMEOUT` (100 ms at its floor), so HIS-07 and HIS-12 must give
@@ -78,7 +81,7 @@ of the edge and the unkey; every other edge keeps `t_rf_off` + `t_settle` from t
 judged by T-A3-76 on the emulator and on the radio by the radio-day row of gate reviews 358 N2 and
 360 N1 (`analysis/radio-day-checklist.md` section 3), with *s* and the lag added there (gate review
 371 N2). The budget becomes `t_rf_off` + `t_settle` ≤ 97.75 ms.
-- For: an edge right after an unkey always keys, the 71 of 1001 of emu's rerun included; every
+- For: an edge right after an unkey always keys, the 70 of 1001 of emu's rerun included; every
   part judged. Against: a normative change and 1 ms of an unmeasured budget.
 - Cost: A3.9a item 3, B10.5 "Bounds", Table P-1 P-RF-3, A1.12 item 1, Annex P mode 1, T-A3-76,
   T-B10-32, the radio-day row; fw a constant; tb the bound.
@@ -96,7 +99,7 @@ is refused at the bound, as it says. The firmware keeps its own lag small (fw/v2
 gone judged within about 1 ms of `t_rf_off`, *s* tens of µs), so a keyed retune keys in practice;
 a host that sees no key (`TX_STATE`) presses again.
 - For: no normative change, no budget change; the text is already consistent. Against: about
-  7 % of keyed retunes refused on the emulator with the fix (71 of 1001, each by a fraction of a
+  7 % of keyed retunes refused on the emulator with the fix (70 of 1001, each by a fraction of a
   millisecond), so a host's retune between overs needs a second press that often, likely more on
   the radio's slower steps; the lag and *s* are not spec duties.
 - Cost: none in the spec; fw 07d02618 (gate review 378); T-A3-76 rerun on it, tb's window fixed

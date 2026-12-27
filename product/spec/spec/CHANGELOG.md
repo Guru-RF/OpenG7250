@@ -459,7 +459,8 @@ Decisions:
   fw-m4's fix (fw/v2-m1 07d02618, gate review 378) judges RF gone within about 1 ms of `t_rf_off`, and its host
   test keys every trial at most 49.7 ms after the edge. Item 3 already lets the bound refuse such
   an edge, so the text is consistent. emu's T-A3-76 rerun on 07d02618 (not counted) still refuses
-  71 of 1001 keyed retunes (about 7 %), each by a fraction of a millisecond. Options: (a) `t_step`
+  70 of 1001 keyed retunes (about 7 %) at the bound by a fraction of a millisecond, plus one bench
+  pairing artefact (gate review 391 N1). Options: (a) `t_step`
   1 ms in the bound from the later of the edge and the unkey, budget 97.75 ms, recommended (revised
   from (c) on that rerun); (b) an allowance from the edge; (c) no change. For ON8ST.
 - 0152 (b1) applied (2026-12-26): the count at fw/v2-m1 660a2a4e (emulator fw-660a2a4-kd, timed
