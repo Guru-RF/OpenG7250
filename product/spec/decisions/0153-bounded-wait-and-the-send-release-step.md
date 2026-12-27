@@ -3,9 +3,9 @@
 - Status: proposed (2026-12-27). From fw-m4's question on the f3857a77 reruns of T-A3-76's keys
   check, relayed by the openg7250 session; draft by this session the same day; reworked the same
   day with emu's measurements (the step *s*, the edge's place; gate review 371 N1, N2) and fw-m4's
-  placing of the refused edges and its fix (fw/v2-m1 07d02618, gate review 378). Recommendation: (c), no
-  change. ON8ST's word is needed only to close it so; (a) stays open if ON8ST wants the key
-  guaranteed.
+  placing of the refused edges and its fix (fw/v2-m1 07d02618, gate review 378), and emu's
+  T-A3-76 rerun on 07d02618 (the cost of (c) measured). Recommendation: (a), revised from (c) on
+  that rerun; it needs ON8ST's word (a bound and B10.5's budget by 1 ms).
 - Date: 2026-12-27
 
 ## Context
@@ -46,8 +46,23 @@ at a pending unkey's RF-gone time, so RF gone is judged within one check's stret
 `t_rf_off`: about 1 ms or less keyed or streaming, tens of µs idle. fw-m4's host test of emu's case
 (keyed retune, unkey on the release, edge 0.3 ms later, 100 trials over the tick's phase): the
 relays' wait ends at most 49.7 ms after the edge, inside the 50 ms bound every trial (7 of 100
-refused before the fix). So with the fix today's text is met in this case; an edge that comes
-within the lag plus *s* (about 1 ms or less) after an unkey can still be refused at the bound.
+refused before the fix). So with the fix today's text is met in that host test; an edge that
+comes within the lag plus *s* (about 1 ms or less) after an unkey can still be refused at the
+bound.
+
+**The cost of (c), measured** (emu's T-A3-76 rerun on the emulator keying build from fw/v2-m1
+07d02618, pins read store-exact on ports A, C, F and H; relayed by the openg7250 session,
+2026-12-27; not counted). Each keyed retune is a release (PTT 0 with the next frequency) and the
+press in the same microsecond, the previous key up. A keyed example: drive 0 at +0.245 ms after
+the edge (the unkey decision), the PA DAC reset and SEND back at +30.292 ms, PA10 at +30.309, the
+band's chain A writes at +30.33 and +30.35, then PA10 low and SEND up with chain A 0x82 at +50.29
+to +50.31: one settle from the last relay command, keyed inside the bound. A refused one: drive 0
+at +0.313, the PA DAC reset and SEND back at +30.813 (RF gone judged 0.5 ms after `t_rf_off`
+from the decision), PA10 at +30.828, chain A at +30.83 and +30.87, then nothing to +75 ms with
+PTT held: the settle from about +30.9 ends past the edge's 50 ms bound by a fraction of a
+millisecond. RF gone is still judged 0 to about 0.8 ms after `t_rf_off` (the tick due at RF gone,
+within one check's stretch). So under (c) **71 of 1001 keyed retunes (about 7 %) are refused**,
+each by a fraction of a millisecond; under (a) with `t_step` 1 ms all of them key.
 
 B10.5 uses item 3's bound as the key latency: the underrun time MUST be at least the key latency
 plus 1.25 ms and at most `KEYED_TIMEOUT` (100 ms at its floor), so HIS-07 and HIS-12 must give
@@ -55,7 +70,7 @@ plus 1.25 ms and at most `KEYED_TIMEOUT` (100 ms at its floor), so HIS-07 and HI
 
 ## Options
 
-### (a) A fixed allowance `t_step` in the bound
+### (a) A fixed allowance `t_step` in the bound (recommended)
 
 For an edge that waits on an unkey, the bound is `t_rf_off` + `t_step` + `t_settle` from the later
 of the edge and the unkey; every other edge keeps `t_rf_off` + `t_settle` from the edge. `t_step`
@@ -63,9 +78,8 @@ of the edge and the unkey; every other edge keeps `t_rf_off` + `t_settle` from t
 judged by T-A3-76 on the emulator and on the radio by the radio-day row of gate reviews 358 N2 and
 360 N1 (`analysis/radio-day-checklist.md` section 3), with *s* and the lag added there (gate review
 371 N2). The budget becomes `t_rf_off` + `t_settle` ≤ 97.75 ms.
-- For: an edge right after an unkey always keys; every part judged. Against: a normative change
-  and 1 ms of an unmeasured budget, for a window of about 1 ms that the fix already narrows to
-  what a host can hardly hit.
+- For: an edge right after an unkey always keys, the 71 of 1001 of emu's rerun included; every
+  part judged. Against: a normative change and 1 ms of an unmeasured budget.
 - Cost: A3.9a item 3, B10.5 "Bounds", Table P-1 P-RF-3, A1.12 item 1, Annex P mode 1, T-A3-76,
   T-B10-32, the radio-day row; fw a constant; tb the bound.
 
@@ -75,25 +89,27 @@ The bound stays from the edge, widened by `t_step` (3 ms would have covered the 
 fix).
 - For: one figure. Against: it widens every edge's wait, and B10.5's budget loses it all.
 
-### (c) No change (recommended)
+### (c) No change
 
 Item 3 stands: an edge right after an unkey waits within `t_rf_off` + `t_settle` from itself and
 is refused at the bound, as it says. The firmware keeps its own lag small (fw/v2-m1 07d02618: RF
 gone judged within about 1 ms of `t_rf_off`, *s* tens of µs), so a keyed retune keys in practice;
 a host that sees no key (`TX_STATE`) presses again.
-- For: no normative change, no budget change; the text is already consistent and met in the
-  measured case with the fix. Against: no guarantee for an edge within about 1 ms of an unkey; the
-  lag and *s* are not spec duties.
+- For: no normative change, no budget change; the text is already consistent. Against: about
+  7 % of keyed retunes refused on the emulator with the fix (71 of 1001, each by a fraction of a
+  millisecond), so a host's retune between overs needs a second press that often, likely more on
+  the radio's slower steps; the lag and *s* are not spec duties.
 - Cost: none in the spec; fw 07d02618 (gate review 378); T-A3-76 rerun on it, tb's window fixed
   to the SEND assertion.
 
 ## Recommendation
 
-(c). The text does not contradict itself: item 3 lets the bound refuse such an edge. With fw-m4's
-fix the measured case keys every trial, and what is left is a window of about 1 ms after the
-unkey. Closing 0153 as (c) changes nothing normative, so it needs only ON8ST's word that it is
-closed; (a) is the choice if ON8ST wants the key of an edge right after an unkey guaranteed, at
-1 ms of the budget.
+(a) with `t_step` = 1 ms, revised from (c) on emu's rerun. The text does not contradict itself
+(item 3 lets the bound refuse such an edge), but with fw-m4's fix the emulator still refuses
+about 7 % of keyed retunes, each by a fraction of a millisecond; 1 ms in the bound keys them all,
+makes the lag and *s* judged firmware duties, and costs 1 ms of a budget not yet measured
+(97.75 ms). It needs ON8ST's word. (c) remains if ON8ST prefers no budget change and accepts the
+second press.
 
 ## Decision
 
