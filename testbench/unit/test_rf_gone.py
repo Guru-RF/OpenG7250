@@ -60,6 +60,27 @@ class Holds(unittest.TestCase):
         s = S().frame(0, 0x90).drive(1000, 0).frame(5000, 0x10)
         self.assertEqual(T.rf_gone_holds(s.ev), ([], 0, 0), "no RF on, no RF off to judge")
 
+    def lines_tx(self, s, t):
+        for p in ("PF6", "PC7", "PH11"):
+            s.pin(t, p, 1)
+        return s
+
+    def test_gate_399_a_sampled_pb14_50_us_late_does_not_fail(self):  # n3: exact reset ...483, PB14 sampled ...500
+        s = self.lines_tx(keyed(), 500).drive(50_000, 0).add(80_483, kind="pa_dac_reset")
+        s.frame(80_495, 0x10).pin(80_500, "PB14", 0)  # chain A after the exact reset, before the sampled PB14
+        self.assertEqual(T.rf_gone_holds(s.ev)[0], [], "the exact DAC reset ends the window")
+        s = self.lines_tx(keyed(), 500).drive(50_000, 0).frame(80_495, 0x10).pin(80_500, "PB14", 0)
+        self.assertEqual(T.rf_gone_holds(s.ev)[0], [], "without the reset event: the sampled PB14 less 50 us")
+        s = self.lines_tx(keyed(), 500).drive(50_000, 0)
+        for p in ("PF6", "PC7", "PH11"):
+            s.pin(80_483, p, 0)  # SEND's release, store-exact while hooked
+        s.frame(80_495, 0x10).pin(80_560, "PB14", 0)
+        self.assertEqual(T.rf_gone_holds(s.ev, hooked=lambda t: True)[0], [], "SEND's release ends it first")
+
+    def test_the_finding_still_fails_with_the_reset_event(self):
+        s = keyed().drive(50_000, 0).frame(60_600, 0x10).add(84_600, kind="pa_dac_reset").pin(84_650, "PB14", 0)
+        self.assertEqual(len(T.rf_gone_holds(s.ev)[0]), 1)
+
 
 class Row(unittest.TestCase):
     def test_check_and_part(self):

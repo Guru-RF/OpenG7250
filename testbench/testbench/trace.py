@@ -633,17 +633,35 @@ def _chain_a_bytes(ordered: list[tuple[int, dict]]) -> list[tuple[int, int, int]
 
 
 RF_GONE_MAX_US = 200_000  # a DAC reset (PB14 low) this long after RF off at most is that unkey's RF gone
+SAMPLE_US = 50  # emu's sampler period for pins not hooked (port B after the boot; A, C, F, H without rf.log)
+DAC_RESET_KINDS = ("pa_dac_reset", "dac_reset")  # emu's write-logged PA DAC reset event (gate 399 N1)
+
+
+def _dac_reset(e: dict) -> bool:
+    """emu's exact PA DAC reset: an event of a DAC_RESET_KINDS kind, or a pa_dac event marked reset."""
+    return e.get("kind") in DAC_RESET_KINDS or (e.get("kind") == "pa_dac" and e.get("reset") in (True, 1))
 
 
 def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_000, hooked=None) -> tuple:
     """At each unkey with RF on (the drive's DAC channel above 0, then written 0: RF off) until RF gone (the DAC reset,
-    PB14 low; t_rf_off after RF off where no reset is logged): no change of chain A's T/R bit 7 (a chain A byte whose
+    PB14 low; t_rf_off after RF off where no reset is logged; gate 399 N1: the first of emu's exact DAC reset event,
+    PB14 low and SEND's release, a sampled one, a 50 us sampler's, taken SAMPLE_US earlier, as a correct unkey's chain
+    A write can come tens of us after the exact reset and before the sampled PB14): no change of chain A's T/R bit 7 (a chain A byte whose
     bit 7 differs from the one in force) and no PA10 rise. Bit 7 is judged always (chain A bytes are write-logged); a
     PA10 rise only where PA10's port is hooked (hooked(t): rf.log running), else counted as not judged. (the problems,
     the unkeys judged, the unkeys whose PA10 was not judged)."""
     ordered = _order(events)
     abytes = {i: b for i, _, b in _chain_a_bytes(ordered)}
-    resets = sorted(_t(e) for _, e in ordered if e.get("kind") == "gpio" and e.get("pin") == "PB14" and _lvl(e) == 0)
+    resets = []  # RF gone's candidates, each at the earliest the event can have been: exact, or a sample less 50 us
+    for _, e in ordered:
+        if _dac_reset(e):
+            resets.append(_t(e))
+        elif e.get("kind") == "gpio" and e.get("pin") == "PB14" and _lvl(e) == 0:
+            resets.append(_t(e) if e.get("store") is True else _t(e) - SAMPLE_US)
+    for t, v in send_line_changes(events):  # SEND's release: right after RF gone (A3.9a item 1)
+        if v == 0:
+            resets.append(t if hooked is None or hooked(t) else t - SAMPLE_US)
+    resets.sort()
     bad, judged, pa10_open = [], 0, 0
     bit7 = None  # chain A's bit 7 in force
     pa10 = None
@@ -667,8 +685,9 @@ def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_0
                 pa10_open += 0 if ok_h else 1
             drive = v
             continue
-        if k == "gpio" and e.get("pin") == "PB14" and _lvl(e) == 0 and win is not None and t >= win[1]:
-            close()  # RF gone: the DAC reset
+        if win is not None and t > win[1]:
+            close()  # RF gone
+        if k == "gpio" and e.get("pin") == "PB14":
             continue
         if i in abytes:
             b7 = abytes[i] >> 7 & 1
