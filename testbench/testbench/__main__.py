@@ -43,6 +43,30 @@ def load_catalogue() -> dict:
     return json.loads(CATALOGUE.read_text(encoding="utf-8"))
 
 
+# Rows whose run time grows with a parameter: (the parameter, its environment variable, timeout_s for a value n in
+# emulated s). T-B10-51 (08e38ede: 105 repeats of case (2) ran out of the default 30 s): per repeat the band reset
+# (0.2 s), the 300 ms play, the hang delay out (0.6 s) and a read, about 1.2 s; 2 s each with margin, on the row's 30 s
+SCALED_TIMEOUTS = {"T-B10-51": ("t_b10_51_repeat", "G7250_T_B10_51_REPEAT", lambda n: 30 + 2 * n)}
+
+
+def scaled_timeout(tid: str, params: dict, base: int | None) -> tuple[int | None, dict]:
+    """(timeout_s, the row's params) for a row whose run time grows with a parameter given to the list (--param) or
+    in the environment; else (base, {})."""
+    import os
+    rule = SCALED_TIMEOUTS.get(tid)
+    if rule is None:
+        return base, {}
+    key, env, f = rule
+    v = params.get(key, os.environ.get(env))
+    try:
+        n = int(v) if v not in (None, "") else 1
+    except (TypeError, ValueError):
+        return base, {}
+    if n <= 1:
+        return base, {}
+    return max(base or 30, f(n)), {key: n}
+
+
 def cmd_list(a) -> int:
     cat = load_catalogue()
     tests = []
@@ -63,8 +87,12 @@ def cmd_list(a) -> int:
             e["needs"] = t["needs"]
         if t.get("pending"):
             e["params"] = {"pending": t["pending"]}
-        if t.get("timeout_s"):
-            e["timeout_s"] = t["timeout_s"]
+        to, extra = scaled_timeout(t["id"], dict(p.split("=", 1) for p in getattr(a, "param", None) or []),
+                                   t.get("timeout_s"))
+        if extra:
+            e["params"] = {**e.get("params", {}), **extra}
+        if to:
+            e["timeout_s"] = to
         tests.append(e)
     doc = {"format": "g7250-testlist", "version": 1, "minor": FORMAT_MINOR, "spec": cat["spec"], "his": cat["his"],
            "catalogue": {"commit": git_commit(),
@@ -203,6 +231,8 @@ def build_parser() -> argparse.ArgumentParser:
     l.add_argument("--implemented", action="store_true", help="only tests the bench implements")
     l.add_argument("--boot", choices=["per-test", "per-list"], default="per-test",
                    help="per-list only for lists whose tests restore what they change")
+    l.add_argument("--param", action="append", default=[], help="key=value for the rows that take it; a row whose "
+                   "run time grows with it gets its params and timeout_s scaled (SCALED_TIMEOUTS: t_b10_51_repeat)")
     l.add_argument("-o")
     add_run_args(sub.add_parser("run"))
     rd = sub.add_parser("radio", help="run on the radio behind the TX guard (testbench/radio.py)")

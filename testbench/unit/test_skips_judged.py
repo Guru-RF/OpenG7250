@@ -101,7 +101,8 @@ class B11_13(unittest.TestCase):
 
     def test_judged_in_us_and_the_60_edge_free(self):
         c = ctx()
-        ev = [dict(kind="tr", t_us=1_021_000, value=1), dict(kind="tr", t_us=1_070_000, value=1)]
+        ev = [dict(kind="tr", t_us=1_021_000, value=1), dict(kind="rf", t_us=1_023_000, value=1),
+              dict(kind="tr", t_us=1_070_000, value=1)]
         B5.b11_13_from_keylog(c, self.hp(B5.VECTOR), ev)
         self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
         info = [k for k in c.checks if "free band" in k["name"]]
@@ -116,9 +117,31 @@ class B11_13(unittest.TestCase):
 
     def test_a_start_at_the_release_us_is_outside(self):  # in us, no rounded 24.5 to 25.5 gap
         c = ctx()
-        B5.b11_13_from_keylog(c, self.hp(B5.VECTOR), [dict(kind="tr", t_us=1_025_000, value=1)])
+        B5.b11_13_from_keylog(c, self.hp(B5.VECTOR), [dict(kind="tr", t_us=1_025_000, value=1),
+                                                     dict(kind="rf", t_us=1_024_000, value=1)])
         self.assertFalse(next(k for k in c.checks if k["name"].startswith("the 20 ms edge"))["ok"])
         self.assertFalse(next(k for k in c.checks if k["name"].startswith("nothing starts"))["ok"])
+
+    def test_no_rf_before_the_25_release_the_42_edge_keys(self):  # fw-m4, 08e38ede: start 17.4 ms after the release
+        c = ctx()
+        ev = [dict(kind="tr", t_us=1_021_000, value=1), dict(kind="tr", t_us=1_042_400, value=1)]
+        B5.b11_13_from_keylog(c, self.hp(B5.VECTOR), ev)
+        self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
+        self.assertTrue(any(k["name"].startswith("no RF on from the 25 ms release") for k in c.checks))
+        self.assertFalse(any(k["name"].startswith("nothing starts") for k in c.checks))
+
+    def test_no_rf_before_the_25_release_rf_on_after_fails(self):
+        c = ctx()
+        ev = [dict(kind="tr", t_us=1_021_000, value=1), dict(kind="tr", t_us=1_042_400, value=1),
+              dict(kind="rf", t_us=1_044_000, value=1)]
+        B5.b11_13_from_keylog(c, self.hp(B5.VECTOR), ev)
+        self.assertFalse(next(k for k in c.checks if k["name"].startswith("no RF on"))["ok"])
+
+    def test_no_rf_before_the_25_release_a_start_outside_the_42_press_fails(self):
+        c = ctx()
+        ev = [dict(kind="tr", t_us=1_021_000, value=1), dict(kind="tr", t_us=1_052_000, value=1)]
+        B5.b11_13_from_keylog(c, self.hp(B5.VECTOR), ev)
+        self.assertFalse(next(k for k in c.checks if k["name"].startswith("the 20 ms key did not reach RF"))["ok"])
 
     def test_a_bunched_delivery_is_the_benchs_part(self):
         c = ctx()

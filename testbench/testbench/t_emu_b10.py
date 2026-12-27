@@ -170,6 +170,30 @@ class _NoElements(Exception):
 
 ITEM3_PRESS_MS = 5  # T-B10-51 (2): released inside A3.9a item 3's wait (a relay switch, then at least t_settle)
 F_OTHER = 7.1e6  # T-B10-51 (2): DUC0 in another LPF band than F_TX (14.05 MHz), as T-A3-56's F7 and F14
+BAND_RESET_S = 0.1  # unkeyed, one receive state held this long: the relays moved and settled (t_settle well under it)
+
+
+def cw_relays_at_f_tx(cw) -> None:
+    """T-B10-51 (gate, 08e38ede): the relays put in F_TX's band before a case whose key moves them to F_OTHER's. A case
+    released in the settle (case (2)) leaves the relays in F_OTHER's band with no key, and the unkeyed image need not
+    move them back while the receive state is unchanged, so the next case's DUC0 move found them already there (no
+    relay move in rf.log). Unkeyed, DDC0 to F_OTHER and back to F_TX: the receive state changes twice and ends in F_TX's
+    band, whatever band the relays were in."""
+    cw.ddc0_hz = F_OTHER
+    cw.idle(BAND_RESET_S)
+    cw.ddc0_hz = F_TX  # the first-element cases' receive state (DDC0 in DUC0's band)
+    cw.idle(BAND_RESET_S)
+
+
+def owner_relays_at_rx(o) -> None:
+    """The PTT case's set-up (gate, 08e38ede): the relays put in the 7.1 MHz receive state's band before the PTT edge
+    whose key (DUC0 at F_TX) moves them. The earlier keyed cases at F_TX can leave them in F_TX's band unkeyed (the
+    receive state unchanged at 7.1 MHz), so the key found them there. Unkeyed, DDC0 to F_TX and back to 7.1 MHz."""
+    rx = o.hp.get("ddc0_hz", F_OTHER)
+    o.set(ddc0_hz=F_TX)
+    o.idle(BAND_RESET_S)
+    o.set(ddc0_hz=rx)
+    o.idle(BAND_RESET_S)
 THROUGH_PRESS_MS = 45  # T-B10-51 (4): a dot held through the one settle of a relay move (t_settle 20 ms + margin)
 PTT_SETTLE_RELEASE_MS = 5  # T-B10-51 PTT case: the release inside the settle after a relay move (spec 9308a1ad)
 SHORT_PRESS_MS = 10  # T-B10-51 (spec 6775dca2): a press released inside the key sequence of A3.9a item 4 (t_settle
@@ -215,6 +239,7 @@ def case2_repeated(ctx, cw, n: int) -> None:
     from .t_m3_rfpath import t_settle_us
     late, unverified, elem_bad, ts_bad, planned = [], [], [], [], 0
     for i in range(n):
+        cw_relays_at_f_tx(cw)  # the previous repeat left the relays in F_OTHER's band
         log = cw.play([(0, DOT), (ITEM3_PRESS_MS, 0)], 300, after_train=lambda: read(cw.h, TX_STATE),
                       duc0_hz=F_OTHER)
         ts = log.after
@@ -286,6 +311,7 @@ def first_element(ctx: Ctx, cw) -> None:
     else:
         # (2) the press packet itself carries DUC0 moved to another LPF band, so the key waits in A3.9a item 3 (the relays
         # switch, then t_settle); the dot released ITEM3_PRESS_MS later, inside that wait (openg7250, 22 Dec)
+        cw_relays_at_f_tx(cw)
         log = cw.play([(0, DOT), (ITEM3_PRESS_MS, 0)], 300, after_train=lambda: read(cw.h, TX_STATE), duc0_hz=F_OTHER)
         ts = log.after
         rf_on = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 1]
@@ -321,6 +347,7 @@ def first_element(ctx: Ctx, cw) -> None:
         cw.idle(HANG_MS / 1000 + 0.1)  # the keepalives carry F_TX: DUC0 back before the next case
     # (4) spec 9308a1ad: a dot pressed with the same move and held through the settle: key-on when the settle ends, the
     # element still held then sent whole
+    cw_relays_at_f_tx(cw)  # case (2) left the relays in F_OTHER's band (08e38ede: no relay move for (4))
     log = cw.play([(0, DOT), (THROUGH_PRESS_MS, 0)], 300, duc0_hz=F_OTHER)
     press4 = log.edges[0][0] if log.edges else None
     rel4 = log.edges[1][0] if len(log.edges) > 1 else None
@@ -381,7 +408,8 @@ def ptt_released_in_settle(ctx, h, o) -> None:
         ctx.no_pass = True  # gate 460 N1
         return
     o.set(ptt=False)
-    o.idle(HANG_IDLE_S)  # unkeyed, the relays settled back
+    o.idle(HANG_IDLE_S)  # unkeyed, the hang delay out
+    owner_relays_at_rx(o)  # 08e38ede: the relays still in F_TX's band from the keyed cases, no move at the edge
     ctx.fixture("rf.log", action="start")
     t_press = now_us(ctx)
     o.set(ptt=True)  # DUC0 at F_TX: the key moves the relays from DDC0's 7.1 MHz receive state

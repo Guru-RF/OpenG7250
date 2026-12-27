@@ -1359,7 +1359,9 @@ def b11_13_from_keylog(ctx, hp: list[dict], ev: list[dict]) -> None:
     with the bit at 1: at or below 9 ms the edge is ignored, at or above 11 ms accepted (B11.6a), between them free.
     The precondition: 20, 42 accepted and 28, 50 ignored by that rule on arrival (else a bench part, a delivery that
     bunched the vector). What the image shows: a key start (rf.log tr or key 1) after the 20 ms edge's arrival and
-    before the 25 ms release's; none from that release to the 60 ms edge's arrival; and for the 60 ms edge, whose
+    before the 25 ms release's; none from that release to the 60 ms edge's arrival where the 20 ms key reached RF (rf 1)
+    before the release; where it did not (its settle first, fw-m4 on 08e38ede), the 42 ms edge's key start within its
+    press (42 to 45 ms) and no RF on (rf 1) from the 25 ms release to the 60 ms edge; and for the 60 ms edge, whose
     distance is the free 10 ms on paper, a key start judged only where its measured distance is 11 ms or more (else
     information with the distance in us). Whether 28, 42 and 50 were accepted leaves no trace (the next release
     cancels each before a key): a part."""
@@ -1394,9 +1396,23 @@ def b11_13_from_keylog(ctx, hp: list[dict], ev: list[dict]) -> None:
     starts = sorted(e["t_us"] for e in ev if e.get("kind") in ("key", "tr") and e.get("value") == 1)
     ctx.check("the 20 ms edge starts its key: a key start (rf.log tr or key 1) after its arrival and before the 25 ms "
               "release's", any(e20 < x < r25 for x in starts), f"edge {e20}, release {r25}, starts {starts[:6]} us")
-    ctx.check("nothing starts from the 25 ms release to the 60 ms edge (28 and 50 ignored, 42 waiting for RF gone until "
-              "the 45 ms release)", not any(r25 <= x < e60 for x in starts),
-              f"release {r25}, edge 60 at {e60}, starts {[x for x in starts if r25 <= x < e60][:6]} us")
+    rf_on = sorted(e["t_us"] for e in ev if e.get("kind") == "rf" and e.get("value") == 1)
+    mid = [x for x in starts if r25 <= x < e60]
+    if any(e20 < x < r25 for x in rf_on):
+        ctx.check("nothing starts from the 25 ms release to the 60 ms edge (28 and 50 ignored, 42 waiting for RF gone "
+                  "until the 45 ms release)", not mid, f"release {r25}, edge 60 at {e60}, starts {mid[:6]} us")
+    else:
+        # fw-m4 (08e38ede): the 20 ms key never reached RF (its settle first), so the 25 ms release unkeys at once with
+        # no RF-gone wait; the 42 ms edge (accepted, B11.6a) keys at once (A3.1a) and the 45 ms release gives it up
+        # before RF: its key start expected, and no RF on from the 25 ms release to the 60 ms edge
+        ctx.check("the 20 ms key did not reach RF before the 25 ms release (rf.log no rf 1): the 42 ms edge keys at once "
+                  "(A3.1a; no RF-gone wait), its key start after its arrival and before the 45 ms release, and no other "
+                  "start from the 25 ms release to the 60 ms edge",
+                  bool(mid) and all(e42 <= x <= r45 for x in mid),
+                  f"release 25 at {r25}, edge 42 at {e42}, release 45 at {r45}, edge 60 at {e60}, starts {mid[:6]} us")
+        ctx.check("no RF on from the 25 ms release to the 60 ms edge (rf.log rf 1; 28 and 50 ignored, the 42 ms key "
+                  "given up by the 45 ms release before RF)", not any(r25 <= x < e60 for x in rf_on),
+                  f"rf 1 at {[x for x in rf_on if r25 <= x < e60][:4]} us")
     keyed60 = any(x >= e60 for x in starts)
     if d60 is not None and d60 >= B11_6A_ACCEPT_US:
         ctx.check("the 60 ms edge keys (its measured distance at or above 11 ms: accepted)", keyed60,

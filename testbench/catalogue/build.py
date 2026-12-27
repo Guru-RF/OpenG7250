@@ -294,6 +294,9 @@ OVERRIDES: dict[str, dict] = {
     "T-B9-05": {"target": "needs-radio", "also": ["host", "emulator"], "pending": ["P-SEN-1"]},
     # B10: whole group needs a transmission, except these
     **{t: TXR for t in [f"T-B10-{n:02d}" for n in range(1, 41)]},
+    # emu, 27 Dec: runs on emu-keys (no DUC I&Q at the key, rf.log's key and unkey; the stream's stop by duc.feed as
+    # information: the FIFO's drain is the emulator's model)
+    "T-B10-32": {"target": "needs-radio", "also": ["host", "emulator"], "needs": ["rf.log"]},
     "T-B10-01": {"target": "emulator", "also": ["host"], "tx_part": False,
                  "notes": ["record tx bit 1 = 1 in r1.0 (0036): this test applies to a build "
                            "without TX only; the r1.0 frozen state is T-B10-41, T-B10-42"]},

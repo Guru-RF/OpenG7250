@@ -159,25 +159,44 @@ def tracked_sources(ctx) -> None:
         with m(ctx) as c:
             d0 = (stats(c) or {}).get("mg_rate_drop")
         # gate (0cec9687): a round placed outside a DHCP renewal's borrow of port 7251 (A1.11, at most 2 s; 0041):
-        # after a reply to one request (port_open, as burst_per); a round with a source short is run once more the
-        # same way (it may have met a borrow), the second judged and the first noted
+        # after a reply to one request (port_open, as burst_per). Gate 475 F1: a short round is run once more only
+        # where the radio's record shows a borrow overlapping it (sock.log: the management socket opened on DHCP's
+        # port 68 inside the round), named in the detail; otherwise, and where no record is offered (the model), the
+        # first round is judged. The first round's figures stay in the detail.
+        logged = "sock.log" in ctx.endpoint.get("fixtures", [])
+        borrow_d = ""
         for k in (1, 2):
             if not port_open(socks[0]):
                 ctx.notes.append(f"T-A1-26: no reply to IDENTIFY before round {k} ({getattr(socks[0], 'why', '')})")
+            if logged:
+                ctx.fixture("sock.log", action="start")
+            t0 = round_clock_us(ctx)
             rounds: list = []
             counts = flood_per(socks, "GET_STATS", 1.0, TRACKED_EVERY_S, rounds)
             sent = rounds[0] if rounds else round(1.0 / TRACKED_EVERY_S)
             late = drain_per(ctx, socks, counts, sent)
+            t1 = round_clock_us(ctx)
             short = [(i, n) for i, n in enumerate(counts) if n < sent]
+            met = borrows_in(sock_log_read(ctx, judge=False), t0, t1) if logged else []  # emu: read after each round
+            if logged:
+                ctx.fixture("sock.log", action="stop")
+                ctx.notes.append(f"T-A1-26: round {k}: sock.log shows {len(met)} borrow(s) of port 7251 in it {met[:2]}")
             if not short or k == 2:
                 break
-            ctx.notes.append(f"T-A1-26: round 1, {sent} requests a source: short {short[:4]} (a borrow of port 7251, "
-                             "A1.11?); run once more after a reply")
+            if not met:
+                break  # gate 475 F1: no borrow on record, the first round judged
+            borrow_d = (f"round 1 met a borrow of port 7251 (sock.log: port 68 from {met[0][0]} to "
+                        f"{met[0][1] if met[0][1] is not None else 'past the round'} us, round {t0} to {t1} us; A1.11, "
+                        f"0041): {sent} requests a source, short {short[:4]}; run once more after a reply")
+            ctx.notes.append("T-A1-26: " + borrow_d)
             radio_pause(DRAIN_QUIET_S)
         with m(ctx) as c:
             d1 = (stats(c) or {}).get("mg_rate_drop")
-        ctx.eq(f"{TRACKED} sources at {sent} per second each: every request answered (A1.10 tracks at least {TRACKED} "
-               "sources; 0133): (source, replies) short", short, [])
+        which = "round 2 (round 1 met a borrow)" if borrow_d else "round 1"
+        ctx.check(f"{TRACKED} sources at {sent} per second each: every request answered (A1.10 tracks at least "
+                  f"{TRACKED} sources; 0133)", not short,
+                  f"{which}: (source, replies) short {short}" + (f"; {borrow_d}" if borrow_d else "")
+                  + ("" if logged else "; no sock.log here: a short round is not run again (gate 475 F1)"))
         if late:
             ctx.notes.append(f"T-A1-26: {late} replies read after the sending's wall-time window, on the radio's clock")
         ctx.eq("and mg_rate_drop does not rise", None if d0 is None or d1 is None else d1 - d0, 0)
@@ -1208,6 +1227,30 @@ def sock_log_read(ctx, judge: bool = True) -> list[dict]:
                 ctx.check("sock.log: no entries dropped", not r.get("dropped", 0), f"dropped {r.get('dropped', 0)}")
             break
     return out
+
+
+def round_clock_us(ctx) -> int | None:
+    """The radio's time (hw.observe t_us) where offered, for a round's span against sock.log; else None."""
+    if "hw.observe" not in ctx.endpoint.get("fixtures", []):
+        return None
+    t = (ctx.fixture("hw.observe") or {}).get("t_us")
+    return None if t is None else int(t)
+
+
+def borrows_in(entries: list[dict], t0: int | None, t1: int | None) -> list[tuple[int, int | None]]:
+    """Gate 475 F1: the borrows of the management socket (an OPEN on port 68, to the same socket's next OPEN on port
+    7251; A1.11, 0041) that overlap the round t0..t1 (us; None: unbounded on that side). sock.log started at the round,
+    so the socket is known from the OPEN on 68 itself, not from a start-up OPEN on 7251 (mgmt_borrows)."""
+    es = sorted(entries, key=lambda e: e.get("t_us", 0))
+    out, open68 = [], {}
+    for e in es:
+        act, sk, port = str(e.get("action", "")).upper(), e.get("socket"), e.get("port")
+        if act == "OPEN" and port == 68:
+            open68[sk] = e["t_us"]
+        elif act == "OPEN" and port == 7251 and sk in open68:
+            out.append((open68.pop(sk), e["t_us"]))
+    out += [(a, None) for a in open68.values()]
+    return [(a, b) for a, b in out if (t1 is None or a < t1) and (b is None or t0 is None or b > t0)]
 
 
 def mgmt_borrows(entries: list[dict]):

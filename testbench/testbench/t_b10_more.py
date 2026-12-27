@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import struct
 
-from .core import Ctx, RadioClock, Skip, radio_wait, test
+from .core import Ctx, RadioClock, Skip, is_model, radio_wait, test
 from .item4 import item4_after
 from .p2 import (ARM_MAGIC, ATU_TUNE, PORT_DUC, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, TX_STATE, Host, duc_specific,
                  need_token, value, write_status)
@@ -710,7 +710,48 @@ def t_b10_32(ctx: Ctx):
             o.set(ptt=False)
             o.idle(0.06)
             h.stop()
+    if not is_model(ctx.endpoint) and ctx.endpoint.get("kind") == "emulator":
+        stream_stop_underrun(ctx, u)
     ctx.part("the DUC gets zero samples while the FIFO is empty: the model's duc.fifo counts samples, not their values")
+
+
+IQ_PERIOD_US = 1_250  # one DUC I&Q packet at 192 ksps (240 samples)
+
+
+def stream_stop_underrun(ctx, u: int) -> None:
+    """T-B10-32 on emu-keys (emu, 27 Dec): keyed by PTT beside duc.feed's stream, the feed stopped; duc.feed {stop}
+    gives the last packet's radio time; the unkey (rf.log key 0) less that time, plus one packet period (the last
+    packet's own samples), is the underrun time as this run shows it. Information, not judged: the FIFO's drain after
+    the last packet is the emulator's model of the DUC FIFO, not the radio's (the record's underrun time named)."""
+    from .t_m3_caps import DucFeed
+    if "duc.feed" not in ctx.endpoint.get("fixtures", []):
+        ctx.notes.append("T-B10-32: the underrun after a stream's stop not shown: no duc.feed here")
+        return
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h)
+        route_kt(ctx, h, "the stream stopped while keyed")
+        h.mute()
+        try:
+            feed = DucFeed(ctx, h, 0.05)
+            feed.start()
+            o.set(ptt=True)
+            o.idle(0.2)
+            ctx.fixture("rf.log", action="start")
+            r = ctx.fixture("duc.feed", stop=True) or {}
+            o.idle(0.3)
+            ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+            last = r.get("last_us", r.get("t_us"))
+            off = None if last is None else next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0
+                                                  and e["t_us"] > last), None)
+            got = None if off is None else off - last + IQ_PERIOD_US
+            ctx.check("information (not judged): the underrun after the stream stopped while keyed (rf.log's unkey less "
+                      "duc.feed's last packet, plus one 1.25 ms period); the FIFO's drain is the emulator's model",
+                      True, f"{None if got is None else round(got / 1000, 3)} ms against the record's underrun time "
+                      f"{u / 1000} ms (last packet {last} us, unkey {off} us; duc.feed stop {r})")
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
 
 
 # ---- M4 bodies, batch 3: DUC refusals and sources (T-B10-10, -11, -12, -17, -21, -24, -38) -------------------------

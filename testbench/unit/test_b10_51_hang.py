@@ -344,5 +344,51 @@ class Repeat463(unittest.TestCase):
             self.assertEqual(E.repeat_of(core.Ctx({"kind": "emulator", "radio": {}, "fixtures": []})), 120)
 
 
+class BandReset(unittest.TestCase):
+    """gate (08e38ede: no relay move for (4) and the PTT case): each case sets up a band the relays must leave."""
+
+    def test_cw_passes_f_other_and_ends_at_f_tx(self):
+        seen = []
+
+        class CW:
+            ddc0_hz = E.F_OTHER  # as case (2) left the receive state's band
+
+            def idle(self, s):
+                seen.append(self.ddc0_hz)
+        cw = CW()
+        E.cw_relays_at_f_tx(cw)
+        self.assertEqual(seen, [E.F_OTHER, E.F_TX])
+        self.assertEqual(cw.ddc0_hz, E.F_TX)
+
+    def test_owner_passes_f_tx_and_ends_at_the_receive_state(self):
+        seen = []
+
+        class O:
+            hp = dict(ddc0_hz=7.1e6, duc0_hz=E.F_TX)
+
+            def set(self, **kw):
+                self.hp = dict(self.hp, **kw)
+
+            def idle(self, s):
+                seen.append(self.hp["ddc0_hz"])
+        o = O()
+        E.owner_relays_at_rx(o)
+        self.assertEqual(seen, [E.F_TX, 7.1e6])
+        self.assertEqual(o.hp["ddc0_hz"], 7.1e6)
+
+
+class ScaledTimeout(unittest.TestCase):
+    """08e38ede: 105 repeats ran out of the row's 30 s; the testlist scales T-B10-51's timeout_s with the repeat."""
+
+    def test_scaled(self):
+        from testbench import __main__ as M
+        self.assertEqual(M.scaled_timeout("T-B10-51", {"t_b10_51_repeat": "105"}, None), (240, {"t_b10_51_repeat": 105}))
+        with mock.patch.dict("os.environ", {}, clear=False):
+            import os
+            os.environ.pop("G7250_T_B10_51_REPEAT", None)
+            self.assertEqual(M.scaled_timeout("T-B10-51", {}, None), (None, {}))
+        self.assertEqual(M.scaled_timeout("T-A1-26", {"t_b10_51_repeat": "105"}, 30), (30, {}))
+
+
 if __name__ == "__main__":
     unittest.main()
