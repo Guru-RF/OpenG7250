@@ -213,12 +213,13 @@ def worst(trials: list[dict], ds: list, keys: tuple, lo: int | None = None, extr
     if not idx:
         return text
 
-    def named(i):
-        return f"trial {i} ({trial_at({**trials[i], **(extra or {}).get(i, {})}, keys)})"
+    def named(i):  # the trial's own index (idx, its place in result.json data) where the list is a subset
+        return f"trial {trials[i].get('idx', i)} ({trial_at({**trials[i], **(extra or {}).get(i, {})}, keys)})"
     hi_i, lo_i = max(idx, key=lambda i: ds[i]), min(idx, key=lambda i: ds[i])
     text += f"; latest in {named(hi_i)}"
-    text += f"; earliest in {named(lo_i)}" if lo is not None and ds[lo_i] < lo else f"; earliest in trial {lo_i}"
-    miss = [i for i, d in enumerate(ds) if d is None]
+    text += (f"; earliest in {named(lo_i)}" if lo is not None and ds[lo_i] < lo
+             else f"; earliest in trial {trials[lo_i].get('idx', lo_i)}")
+    miss = [trials[i].get("idx", i) for i, d in enumerate(ds) if d is None]
     if miss:
         text += f"; not measured: trials {miss[:NAMED_MISSING]}{' and more' if len(miss) > NAMED_MISSING else ''}"
     return text
@@ -364,15 +365,26 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
     packet (key.log, else hw.trace's SEND against net.log) is information."""
     tag = f"[KEYED_TIMEOUT {kt_ms} ms]"
     if trials and any(tr.get("has_rf") for tr in trials):
-        ds = [None if tr.get("rf_off_us") is None or tr.get("last_hp_us") is None else tr["rf_off_us"] - tr["last_hp_us"]
-              for tr in trials]
-        v = [d for d in ds if d is not None]
-        lo, hi = kt_ms * 1000, kt_ms * 1000 + REACT_US
-        ctx.check(f"(a) RF off {kt_ms} to {kt_ms + 10} ms after the last High Priority packet taken into port 1027 "
-                  f"(key.log hp, its arrival; refused ones not counted) in every trial (key.log rf; the latest judged) "
-                  f"{tag}",
-                  len(v) == len(ds) and bool(v) and min(v) >= lo and max(v) <= hi, worst(trials, ds, A_KEYS, lo=lo))
-        judge_send_after_rf_off(ctx, trials, rf_off_us, f"(a) {tag}", events)
+        # openg7250, 27 Dec: a trial whose key.log answer kept no hp list is not judged (a part), not timed from the
+        # bench's send; the judged trials named
+        for i, tr in enumerate(trials):
+            tr.setdefault("idx", i)  # the place in result.json data key.log, kept through the judged subset
+        unkept = [i for i, tr in enumerate(trials) if tr.get("hp_kept") is False]
+        judged = [tr for tr in trials if tr.get("hp_kept") is not False]
+        if unkept:
+            ctx.part(f"(a) {tag}: {len(unkept)} of {len(trials)} trials not judged: key.log answers not kept (no hp "
+                     f"list), trials {unkept[:5]}{' and more' if len(unkept) > 5 else ''}")
+        if judged:
+            ds = [None if tr.get("rf_off_us") is None or tr.get("last_hp_us") is None
+                  else tr["rf_off_us"] - tr["last_hp_us"] for tr in judged]
+            v = [d for d in ds if d is not None]
+            lo, hi = kt_ms * 1000, kt_ms * 1000 + REACT_US
+            ctx.check(f"(a) RF off {kt_ms} to {kt_ms + 10} ms after the last High Priority packet taken into port 1027 "
+                      f"(key.log hp, its arrival; refused ones not counted) in every judged trial ({len(judged)} of "
+                      f"{len(trials)}; key.log rf; the latest judged) {tag}",
+                      len(v) == len(ds) and bool(v) and min(v) >= lo and max(v) <= hi,
+                      worst(judged, ds, A_KEYS, lo=lo))
+            judge_send_after_rf_off(ctx, judged, rf_off_us, f"(a) {tag}", events)
     else:
         ctx.part(f"(a) RF off and SEND after it {tag}: need key.log's rf list (RF off on the radio's clock; f4b990b6)")
         ds, extra = [], {}
@@ -631,6 +643,7 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[
         if keylog:
             log = keylog_read(ctx)
             lt = keylog_last_taken(log, stop)  # gate j3, k1: the last datagram taken into 1027, not the bench's send
+            tr["hp_kept"] = bool(log.get("hp"))  # no hp list: the runner kept no key.log answer (not judged)
             tr["last_hp_us"], tr["hp_refused"], tr["hp_lag_us"] = lt["last_hp_us"], lt["refused"], lt["lag_us"]
             tr["off_us"] = None if tr["last_hp_us"] is None else first_off(log["key"], tr["last_hp_us"])
             tr["keylog_dropped"] = log["dropped"]
