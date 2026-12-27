@@ -114,7 +114,7 @@ class KeyedLead0148(unittest.TestCase):
 class MarkedLoss0149(unittest.TestCase):
     """T-B6-09 under 0149 (a1; spec f9bcd19c): 192 ksps judged by the marks; 48 and 96 without loss."""
 
-    def run_(self, skips=((1.0, 3),), marks=(1.05,), dl=3, dt=2, n=1600, want=1613, share=0.18):
+    def run_(self, skips=((1.0, 3),), marks=(1.05,), dl=3, dt=2, n=1600, want=1613, share=0.18, end=None):
         from testbench.t_radio_bodies import marked_loss
         ddc, seq, t = [], 1, 0.0
         gaps = dict(skips)
@@ -127,7 +127,8 @@ class MarkedLoss0149(unittest.TestCase):
         status = [(round(0.05 * k, 3), 0) for k in range(40)] + [(m, 1) for m in marks]
         s0 = {"rx_lost": 10, "rx_late": 4}
         s1 = None if dl is None else {"rx_lost": 10 + dl, "rx_late": 4 + dt}
-        return {name.split(" (")[0]: (ok, d) for name, ok, d in marked_loss(ddc, sorted(status), s0, s1, want, share)}
+        return {name.split(" (")[0]: (ok, d) for name, ok, d in marked_loss(ddc, sorted(status), s0, s1, want, share,
+                                                                             session_end=end)}
 
     def test_marked_and_counted_passes(self):
         r = self.run_()
@@ -344,21 +345,75 @@ class SessionEndE8b0eaed(MarkedLoss0149):
 
     BIT = "every sequence skip with byte 30 bit 0 in a status packet near it"
 
+    APART = ("apart", "net.log: the last status packet sent to port 50000 (1950000 us) is the last received")
+
     def test_a_skip_after_the_last_status_set_apart(self):
-        r = self.run_(skips=((1.97, 1),), marks=(), dl=1, dt=1)  # the last status at 1.95 s, the stream to 1.98 s
+        r = self.run_(skips=((1.97, 1),), marks=(), dl=1, dt=1, end=self.APART)  # the last status at 1.95 s
         self.assertTrue(r[self.BIT][0], r)
         self.assertIn("1 after the session's last status packet set apart", r[self.BIT][1])
-        self.assertIn("the last status packet at 1.95 s", r["information"][1])
+        self.assertIn("the last status packet in the list at 1.95 s", r["information"][1])
+        self.assertIn("source: net.log", r["information"][1])
         self.assertTrue(all(ok for ok, _ in r.values()), r)
 
     def test_it_still_counts(self):  # rx_lost by exactly the packets skipped, the tail skip included
-        r = self.run_(skips=((1.97, 1),), marks=(), dl=0, dt=0)
+        r = self.run_(skips=((1.97, 1),), marks=(), dl=0, dt=0, end=self.APART)
         self.assertFalse(r["no counter rise without a skip"][0] if "no counter rise without a skip" in r
                          else r[self.COUNTED][0], r)
 
     def test_a_skip_before_the_last_status_keeps_the_rule(self):
-        r = self.run_(skips=((1.80, 1),), marks=(), dl=1, dt=1)
+        r = self.run_(skips=((1.80, 1),), marks=(), dl=1, dt=1, end=self.APART)
         self.assertFalse(r[self.BIT][0], r)
+
+    def test_neither_complete_a_part(self):  # gate 479 N1: the list ends at the bench's last read
+        r = self.run_(skips=((1.97, 1),), marks=(), dl=1, dt=1, end=("part", "no net.log"))
+        self.assertTrue(r[self.BIT][0], r)
+        part = [v for k, v in r.items() if k.startswith("skips after the bench's last status packet read")]
+        self.assertTrue(part and part[0][0] is None and "source: no net.log" in part[0][1], r)
+
+    def test_no_reading_keeps_the_rule(self):
+        r = self.run_(skips=((1.97, 1),), marks=(), dl=1, dt=1)
+        self.assertFalse(r[self.BIT][0], r)
+
+
+class SessionTail479(unittest.TestCase):
+    """gate 479 N1: session_tail from net.log on the emulator; the model's own list; neither: a part."""
+
+    def ctx(self, kind="emulator", fixtures=("net.log",)):
+        from testbench import core
+        return core.Ctx({"kind": kind, "radio": {"ip": "x"}, "fixtures": list(fixtures)})
+
+    def ent(self, t, head):
+        return {"dir": "from_radio", "radio_port": 1025, "peer": "10.0.0.1:50000", "t_us": t, "head": head.hex()}
+
+    def test_the_model(self):
+        from testbench import t_radio_bodies as R
+        with mock.patch("testbench.core.is_model", lambda e: True):
+            self.assertEqual(R.session_tail(self.ctx("model"), 50000, [])[0], "apart")
+
+    def test_net_log_last_received(self):
+        from testbench import t_radio_bodies as R
+        heads = [bytes([0, 0, 0, k]) + bytes(12) for k in (1, 2)]
+        es = [self.ent(100, heads[0]), self.ent(150, heads[1])]
+        with mock.patch("testbench.core.is_model", lambda e: False), \
+                mock.patch("testbench.t_a2.netlog_read", lambda c: es):
+            m, src = R.session_tail(self.ctx(), 50000, heads)
+        self.assertEqual(m, "apart")
+        self.assertIn("(150 us) is the last received", src)
+
+    def test_net_log_more_sent_a_part(self):
+        from testbench import t_radio_bodies as R
+        heads = [bytes([0, 0, 0, k]) + bytes(12) for k in (1, 2, 3)]
+        es = [self.ent(100, heads[0]), self.ent(150, heads[1]), self.ent(200, heads[2])]
+        with mock.patch("testbench.core.is_model", lambda e: False), \
+                mock.patch("testbench.t_a2.netlog_read", lambda c: es):
+            m, src = R.session_tail(self.ctx(), 50000, heads[:2])
+        self.assertEqual(m, "part")
+        self.assertIn("1 status packets sent to port 50000 after the last received", src)
+
+    def test_no_net_log_a_part(self):
+        from testbench import t_radio_bodies as R
+        with mock.patch("testbench.core.is_model", lambda e: False):
+            self.assertEqual(R.session_tail(self.ctx(fixtures=()), 50000, [b"x"])[0], "part")
 
 
 if __name__ == "__main__":

@@ -54,7 +54,7 @@ class EdgeJudged(unittest.TestCase):
 class Marked(unittest.TestCase):
     def test_skips_with_their_mark_and_index(self):
         got = ddc0(1, 2, 6) + status(0) + ddc0(7, 12) + status(1) + ddc0(13, 15)
-        self.assertEqual(R.skips_marked(got), [(2, 3, False), (4, 4, True), (6, 1, False)])
+        self.assertEqual(R.skips_marked(got), [(2, 3, False), (4, 4, True), (6, 1, None)])  # eab90671: none after
 
 
 class H:
@@ -99,6 +99,18 @@ class StopRestart(unittest.TestCase):
         ctx = self.go(ddc0(40, 41) + status(0), [{"rx_lost": 0, "rx_late": 0}] * 2)
         self.assertEqual([c["ok"] for c in ctx.checks], [True, True, False], ctx.checks)
         self.assertIn("last before the restart [3], first after [40]", ctx.checks[2]["detail"])
+
+
+
+class SessionEndEab90671(unittest.TestCase):
+    """spec eab90671: a skip with no status packet after it is counted without the mark: either way in rx_lost."""
+
+    def test_either_counts_or_not(self):
+        br = [(0, 1), (10, 11)]
+        self.assertTrue(R.edge_judged(4, [(5, 4)], br, [(12, 1)])[0])
+        self.assertTrue(R.edge_judged(5, [(5, 4)], br, [(12, 1)])[0])
+        self.assertFalse(R.edge_judged(6, [(5, 4)], br, [(12, 1)])[0])
+        self.assertIn("1 of them with no status packet after them", R.edge_judged(5, [(5, 4)], br, [(12, 1)])[1])
 
 
 if __name__ == "__main__":

@@ -104,6 +104,7 @@ class Watch:
         self.regs = []  # every register pair received (the answers to reason())
         self.keep, self.data, self.pushes = keep, [], []  # keep: the DDC0 packets too; STREAM_STATUS pushes (t, value)
         self.depth = []  # (t, DUC buffer depth in samples) from status bytes 35-36
+        self.status_heads = []  # each status packet's first 16 bytes, for net.log (gate 479 N1: session_tail)
 
     def run(self, seconds: float):
         t0, w0 = self.clock.now(), time.monotonic()
@@ -133,6 +134,7 @@ class Watch:
                 self.pushes += [(now, v) for a, v in pairs if a == STREAM_STATUS]
             elif p == PORT_DDC and len(d) > 30:
                 self.status.append((now, d[30]))
+                self.status_heads.append(d[:16])
                 if len(d) > 36:
                     self.depth.append((now, int.from_bytes(d[35:37], "big")))
         return now
@@ -485,7 +487,7 @@ def unkeyed_judged(ctx, w: Watch, s0, s1, tag: str, t_end: float, rate: int = 19
                rate)
         flat(ctx, f"rx_lost unchanged (GET_STATS) {tag}", s0, s1, "rx_lost")
         return
-    from .t_radio_bodies import loss_share, marked_loss
+    from .t_radio_bodies import emit_marks, loss_share, marked_loss, session_tail
     t0 = getattr(w, "t_s0", w.start)
     ddc = [(t, q) for t, q in w.ddc0 if t >= t0]
     want = rate * 1000 / 238 * (t_end - t0)
@@ -493,8 +495,10 @@ def unkeyed_judged(ctx, w: Watch, s0, s1, tag: str, t_end: float, rate: int = 19
     if br and len(br) >= 2:  # the brackets as indices into ddc, which starts at s0's bracket
         i = len(w.ddc0) - len(ddc)
         br = [(max(0, a - i), max(0, b - i)) for a, b in br]
-    for name, ok, d in marked_loss(ddc, w.status, s0, s1, want, loss_share(ctx), br):
-        ctx.check(f"DDC0 at {rate} ksps judged by the marks of T-B6-09 (0149 (a1)): {name} {tag}", ok, d)
+    emit_marks(ctx, f"DDC0 at {rate} ksps judged by the marks of T-B6-09 (0149 (a1)): ",
+               marked_loss(ddc, w.status, s0, s1, want, loss_share(ctx), br,
+                           session_tail(ctx, getattr(getattr(w, 'h', None), 'port', None), getattr(w, 'status_heads', []))),
+               f" {tag}")
 
 
 def share_info(ctx, skips, received: int, share, tag: str) -> None:
@@ -514,7 +518,7 @@ def pause_marks(ctx, w: Watch, r: int | None, t_s0: float, t_s1: float, t_key: f
     to the last) with byte 30 bit 0 near it; every rise of rx_lost or rx_late matched by those skips, never by the pause's: rx_lost by
     at least their packets and by no more than those plus one each (the packer's rounding up), rx_late not judged
     (spec 617728e1: only a late service raises it); and byte 30 bit 0 clear during the pause (no DDC0 there, no loss to mark)."""
-    from .t_radio_bodies import judge_marks, loss_share, seq_skips
+    from .t_radio_bodies import emit_marks, judge_marks, loss_share, seq_skips, session_tail
     pre = [(t, q) for k, (t, q) in enumerate(w.ddc0) if r is None or k < r]
     post = [(t, q) for k, (t, q) in enumerate(w.ddc0) if r is not None and k >= r]
     sk = seq_skips(pre) + seq_skips(post)  # the whole session outside the pause (openg7250, 15 Dec): bit and share
@@ -528,10 +532,11 @@ def pause_marks(ctx, w: Watch, r: int | None, t_s0: float, t_s1: float, t_key: f
     want = 192 * 1000 / 238 * (max(0.0, t_key - w.start) + max(0.0, t_end - t_resume))
     # spec 654ad96f: the marks alone; T-B6-09's share (18 %) is for DDC0 with no DUC stream, from the sample-ready
     # service's budget, not here, where port 1029 is read whole while armed beside DDC0 (B10.7 item 3): information
-    for name, ok, d in judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, None, win, edge, widths,
-                                   to_session_end=True):  # spec e8b0eaed: the session's stop follows the watch
-        ctx.check(f"before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: {name} "
-                  f"{tag}", ok, d)
+    emit_marks(ctx, "before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: ",
+               judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, None, win, edge, widths,
+                           session_end=session_tail(ctx, getattr(getattr(w, 'h', None), 'port', None),
+                                                    getattr(w, 'status_heads', []))),
+               f" {tag}")
     share_info(ctx, sk, len(pre) + len(post), loss_share(ctx), f"before the key and after the resume {tag}")
     near = win + edge  # the upper bound over every skip that may lie between the answers
     lost = sum(n for _, n in near)

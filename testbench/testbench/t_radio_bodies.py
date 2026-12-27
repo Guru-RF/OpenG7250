@@ -1177,7 +1177,7 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
                 want: float | None = None, share: float | None = None,
                 counted: list[tuple[float, int]] | None = None,
                 edge: list[tuple[float, int]] | None = None, widths=None,
-                to_session_end: bool = False) -> list[tuple[str, bool, str]]:
+                session_end: tuple[str, str] | None = None) -> list[tuple[str, bool | None, str]]:
     """The marks of 0149 (a1) (T-B6-09; T-B10-55 to -57 by spec 3a50cb83): every skip with byte 30 bit 0 in a status
     packet near it; with skips rx_lost risen by exactly the packets skipped (spec db509927; 617728e1: every loss in rx_lost,
     rx_late only for a late service, a send-side loss rx_lost alone, so rx_late is information, not judged); with none
@@ -1185,17 +1185,19 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
     radio a bound after HIS 90 F4-Q1, until then the marks alone). `counted`: the skips GET_STATS s0 to s1 can see
     (default all); `edge`: skips at a GET_STATS bracket's edge (t_0142.counted_skips), counted on either side, shown
     and not judged; `widths`: each GET_STATS bracket's width in DDC0 packets, printed with the result (gate 295 N1);
-    the bit and the share are judged over every skip. to_session_end (spec e8b0eaed, B11.7): the status list runs to
-    the session's stop; a skip after the session's last status packet (no status packet after it in the list) is
-    counted (rx_lost, the share) but not marked, so it is set apart from the bit's rule as information ('no status
-    before the session end'); every other skip keeps the rule."""
+    the bit and the share are judged over every skip. session_end (spec e8b0eaed, eab90671; B11.7; gate 479 N1):
+    (mode, source) from session_tail: the skips with no status packet after them in the list are counted (rx_lost,
+    the share) and set apart from the bit's rule: mode 'apart' (the list holds the session's last status packet:
+    net.log on the emulator, the model's own list) as information ('no status before the session end'); mode 'part'
+    (neither complete: the list ends at the bench's last read) as a part, ok None in the result; the source named.
+    None: every skip keeps the rule."""
     from .t_0142 import delta
     lost = sum(n for _, n in skips)
     counted = skips if counted is None else counted
     c_lost = sum(n for _, n in counted)
     marked = [t for t, b in status if b & 1]
     last_st = max((t for t, _ in status), default=None)
-    tail = [(t, n) for t, n in skips if to_session_end and last_st is not None and t > last_st]
+    tail = [(t, n) for t, n in skips if session_end is not None and last_st is not None and t > last_st]
     bare = [round(t, 3) for t, n in skips if (t, n) not in tail
             and not any(t - MARK_BEFORE_S <= m <= t + MARK_AFTER_S for m in marked)]
     dl, dt = delta(s0, s1, "rx_lost"), delta(s0, s1, "rx_late")
@@ -1203,10 +1205,15 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
             f"{len(skips) - len(tail)} skips judged ({lost} packets in all), {len(bare)} without the bit, first at "
             f"{bare[:3]} s" + (f"; {len(tail)} after the session's last status packet set apart" if tail else ""))]
     if tail:
-        out.append(("information (not judged): skips after the session's last status packet, counted and not marked "
-                    "(B11.7, spec e8b0eaed: no status before the session end)", True,
-                    f"{len(tail)} skips ({sum(n for _, n in tail)} packets) at {[round(t, 3) for t, _ in tail[:3]]} s; "
-                    f"the last status packet at {round(last_st, 3)} s"))
+        mode, src = session_end
+        d = (f"{len(tail)} skips ({sum(n for _, n in tail)} packets) at {[round(t, 3) for t, _ in tail[:3]]} s; the "
+             f"last status packet in the list at {round(last_st, 3)} s; source: {src}")
+        if mode == "apart":
+            out.append(("information (not judged): skips after the session's last status packet, counted and not "
+                        "marked (B11.7, spec e8b0eaed: no status before the session end)", True, d))
+        else:
+            out.append(("skips after the bench's last status packet read, before the session's stop: their mark not "
+                        "seen (gate 479 N1)", None, d))
     if counted or edge:
         sums = {0}  # spec db509927: an edge skip counts in either window, so any subset of them may be in this one
         for _, n in edge or []:
@@ -1228,18 +1235,53 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
     return out
 
 
+def session_tail(ctx, host_port: int, heads: list[bytes]) -> tuple[str, str]:
+    """Gate 479 N1: whether the bench's status list holds its session's last status packet, read after the stop.
+    The model: its own list is complete ('apart'). The emulator with net.log: the received status packets matched to
+    net.log's sends by their heads (t_a2.sends_in_order); none sent to host_port after the last received: 'apart';
+    some: 'part' (their count and the first's time named). Neither: 'part' (the list ends at the bench's last read)."""
+    from .core import is_model
+    if is_model(ctx.endpoint):
+        return "apart", "the model's own status list (complete)"
+    if "net.log" not in ctx.endpoint.get("fixtures", []) or not heads:
+        return "part", "no net.log: the session's last status packet unknown, the list ends at the bench's last read"
+    from .t_a2 import netlog_read, sends_in_order
+    from .p2 import PORT_DDC
+    entries = netlog_read(ctx)
+    sent = [t for t in sends_in_order(entries, PORT_DDC, host_port, heads) if t is not None]
+    if not sent:
+        return "part", "net.log: the status packets received not found in it"
+    last = max(sent)
+    later = sorted(e["t_us"] for e in entries if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_DDC
+                   and str(e.get("peer", "")).endswith(f":{host_port}") and e["t_us"] > last)
+    if not later:
+        return "apart", f"net.log: the last status packet sent to port {host_port} ({last} us) is the last received"
+    return "part", (f"net.log: {len(later)} status packets sent to port {host_port} after the last received ({last} "
+                    f"us), from {later[0]} us, not in the bench's list")
+
+
+def emit_marks(ctx, label, results, suffix: str = "") -> None:
+    """judge_marks' results to the context: ok None a part (no pass), else a check named label + name + suffix."""
+    for name, ok, d in results:
+        if ok is None:
+            ctx.part(f"{label}{name}{suffix}: {d}")
+            ctx.no_pass = True
+        else:
+            ctx.check(f"{label}{name}{suffix}", ok, d)
+
+
 def marked_loss(ddc: list[tuple[float, int]], status: list[tuple[float, int]], s0, s1, want: float,
-                share: float | None, brackets=None) -> list[tuple[str, bool, str]]:
+                share: float | None, brackets=None, session_end=None) -> list[tuple[str, bool | None, str]]:
     """T-B6-09 at 192 ksps (0149 (a1); B11.7; Table M-6): judged by the marks, not "without loss", over one stream of
     DDC0 packets (judge_marks). `brackets`: the two GET_STATS answers' (i0, i1) in ddc (t_0142.bracketed_stats): the
-    counters judged over the skips between them (fw-m4, 25 Dec), not over all. The session's stop follows the stream
-    (T-B6-09, T-B10-55 at 192): a skip after its last status packet set apart (spec e8b0eaed)."""
+    counters judged over the skips between them (fw-m4, 25 Dec), not over all. session_end: session_tail's reading
+    (spec e8b0eaed; gate 479 N1)."""
     if brackets is None or len(brackets) < 2:
-        return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, to_session_end=True)
+        return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, session_end=session_end)
     from .t_0142 import counted_skips
     inside, edge = counted_skips(ddc, brackets[0], brackets[-1])
     return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, inside, edge,
-                       [b - a for a, b in (brackets[0], brackets[-1])], to_session_end=True)
+                       [b - a for a, b in (brackets[0], brackets[-1])], session_end=session_end)
 
 
 def loss_share(ctx) -> float | None:
@@ -1476,9 +1518,10 @@ def t_b6_09(ctx: Ctx):
                 # spec 654ad96f: the 18 % share is for DDC0 with no DUC stream; beside an armed DUC stream (port
                 # 1029 read whole while armed, B10.7 item 3) the marks alone, the share lost recorded
                 armed = mode == "armed"
-                for name, ok, detail in marked_loss(ddc, st, s0, s1, n_want if seq_span(got) >= n_want else None,
-                                                    None if armed else share, brackets):
-                    ctx.check(f"{rate} ksps, {where}: {name}", ok, detail)
+                heads = [d[:16] for p_, d, _ in pk if p_ == PORT_DDC and len(d) > 30]
+                emit_marks(ctx, f"{rate} ksps, {where}: ",
+                           marked_loss(ddc, st, s0, s1, n_want if seq_span(got) >= n_want else None,
+                                       None if armed else share, brackets, session_tail(ctx, h.port, heads)))
                 if armed:
                     from .t_0142 import share_info
                     share_info(ctx, seq_skips(ddc), len(ddc), share, f"({rate} ksps, {where})")
