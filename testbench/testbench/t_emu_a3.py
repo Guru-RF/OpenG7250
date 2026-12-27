@@ -1083,6 +1083,8 @@ def t_a3_e07(ctx: Ctx):
 BANDS_HZ = (3.6e6, 7.1e6, 10.12e6, 14.2e6, 18.1e6, 21.2e6, 24.94e6, 28.5e6)  # one frequency in each tx_band entry
 RETUNES = 1000  # the row's count; params retunes for a shorter run (noted)
 HOLD_MARGIN_S = 0.02  # T-A3-76: keyed this long past the key's bound before the next retune
+RELEASE_GAP_S = 0.005  # T-A3-76: from the release to the new edge (openg7250, 27 Dec: 2 ms arrived at once on emu)
+QUIET_S = 0.006  # and no PTT-1 packet in this long before the release, so the last is >= 10 ms before the edge (B11.6a)
 
 
 def retune_hold_s(ctx) -> float:
@@ -1145,16 +1147,38 @@ def key_starts(events: list[dict]) -> tuple[list[int], str]:
 RELEASE_UNKEY_US = 10_000  # gate 363 N1: the unkey (RF off) within 10 ms of the PTT release as the radio saw it
 
 
-def key_windows(events: list[dict], asserts: list[int], hold_us: int) -> tuple[list[int], list[tuple]]:
+PAIR_US = 1_000  # a release less than this before its edge (key.log hp): the bench's pair, both in the buffer at once
+UNKEY_TR_US = 5_000  # a T/R return this soon after a SEND release is that unkey's own step (A3.9a), no refusal
+
+
+def send_releases(events: list[dict], lines=None, kind: str = "send") -> list[int]:
+    """The times SEND was released (1 to 0): the emulator's three lines (lines) where given, else rf.log's `kind`."""
+    seq = lines if lines is not None else [(e.get("t_us", 0), e.get("value")) for e in events if e.get("kind") == kind]
+    out, prev = [], 0
+    for x in sorted(seq, key=lambda x: x[0]):
+        t, v = x[0], x[1]
+        if v == 0 and prev == 1:
+            out.append(t)
+        prev = v
+    return out
+
+
+def key_windows(events: list[dict], asserts: list[int], hold_us: int,
+                releases: list[int] | None = None) -> tuple[list[int], list[tuple]]:
     """Gate 359 F1: each key matched to its own window [start, start + hold_us] (key_starts), one SEND assertion in it;
     an assertion outside every window counts for none. The keys without one, classed: "coalesced" (no unkey, rf 0 or
     key 0, since the key before: the bench's 2 ms PTT pair seen as one; gate 363 N1: where rf.log notes the release,
     ptt_release (the model), only with no release seen there; a release seen with RF off or the key latch released
     within RELEASE_UNKEY_US after it is a slow but correct unkey, classed on; without that unkey "unreleased", its
-    time before the start), "dropped" (the T/R relay back at RX,
-    tr 0, inside the window with no SEND: A3.9a item 3's bounded wait; its time after the start), "late" (an assertion
-    after the window, before the next key: its time after the start), "never". (the starts, [(index, start, class,
-    time after the start or None)])."""
+    time before the start; a release less than PAIR_US before its edge is the bench's pair, coalesced, as both entered
+    the socket buffer at once: emu 07d02618-ek key 9), "late" (an assertion after the window, before the next key: its
+    time after the start; tested before "dropped"), "dropped" (rf.log key_refused, the model's note of item 3's
+    refusal, or the T/R relay back at RX, tr 0, inside the window with no SEND, but not within UNKEY_TR_US after a SEND
+    release, `releases`: that is the previous key's unkey, T/R back after SEND's release, which on emu-keys falls
+    about 31 ms into the next key's window; A3.9a item 3's bounded wait; its time after the start), "never". (the
+    starts, [(index, start, class, time after the start or None)])."""
+    if releases is None:
+        releases = send_releases(events)
     starts, src = key_starts(events)
     lead = LATCH_LEAD_US if src.startswith("rf.log key 1") else 0  # emu f3857a77: SEND 0 to 21 us before the latch
     ev = sorted(events, key=lambda e: e.get("t_us", 0))
@@ -1169,12 +1193,15 @@ def key_windows(events: list[dict], asserts: list[int], hold_us: int) -> tuple[l
         unkey = prev is None or any(prev < e.get("t_us", 0) <= t0 and e.get("value") == 0 and e.get("kind") in
                                     ("rf", "key") for e in ev)  # RF off or the key latch released: SEND's release
         # comes t_rf_off later, after the new edge (the model's dump), so it is no sign of an unkey before it
-        drop = next((e["t_us"] for e in ev if t0 < e.get("t_us", 0) <= end and e.get("kind") == "tr"
-                     and e.get("value") == 0), None)
+        drop = next((e["t_us"] for e in ev if t0 < e.get("t_us", 0) <= end and (
+            e.get("kind") == "tr" and e.get("value") == 0
+            and not any(0 <= e["t_us"] - r <= UNKEY_TR_US for r in releases)  # the unkey's own T/R return
+            or e.get("kind") == "key_refused")), None)  # the model notes item 3's refusal itself (key_refused), also
+        # where T/R never left RX (--relays settle; model run of 27 Dec)
         late = next((a for a in asserts if a > end and (nxt is None or a < nxt)), None)
         if not unkey and logged:  # gate 363 N1: a release seen (rf.log ptt_release, the model) is no bench's pair
             rel = next((e["t_us"] for e in ev if e.get("kind") == "ptt_release" and prev < e.get("t_us", 0) <= t0), None)
-            if rel is None:
+            if rel is None or t0 - rel < PAIR_US:  # none seen, or the bench's pair in the buffer at once
                 missing.append((i, t0, "coalesced", None))
                 continue
             if not any(rel <= e.get("t_us", 0) <= rel + RELEASE_UNKEY_US and e.get("value") == 0
@@ -1184,16 +1211,17 @@ def key_windows(events: list[dict], asserts: list[int], hold_us: int) -> tuple[l
             unkey = True  # a slow but correct unkey (RF off within 10 ms of the release, after the new edge)
         if not unkey:
             missing.append((i, t0, "coalesced", None))  # no release logged here (the emulator): told apart only so
-        elif drop is not None:
-            missing.append((i, t0, "dropped", drop - t0))
         elif late is not None:
             missing.append((i, t0, "late", late - t0))
+        elif drop is not None:
+            missing.append((i, t0, "dropped", drop - t0))
         else:
             missing.append((i, t0, "never", None))
     return starts, missing
 
 
-def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold: float, bound_us: int) -> None:
+def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold: float, bound_us: int,
+                 releases: list[int] | None = None) -> tuple[list[int], list[tuple]]:
     """Gate 341 N1, gate 359 F1: each key judged in its own window (key_windows): SEND asserted within the hold
     (A3.9a item 3's bound + 20 ms) after its start. A late assertion, none at all, a release seen with no unkey
     within 10 ms (gate 363 N1), or a drop before the bound (less TOL_US) fails; a drop at or after the bound (the image's own bounded wait) and a coalesced pair (the bench's) are
@@ -1201,7 +1229,7 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
     by the count alone; the dump showed drops about 51 ms after the edge (SEND released 32.5 ms after RF off,
     t_settle 20 ms, a little past the bound of 50 ms under host jitter)."""
     from .t_m3_rfpath import TOL_US
-    starts, missing = key_windows(events, asserts, int(hold * 1e6))
+    starts, missing = key_windows(events, asserts, int(hold * 1e6), releases)
     _, src = key_starts(events)
     ignored = sorted(e["t_us"] for e in events if e.get("kind") == "ptt_edge" and e.get("value") == 0)
     fails = [m for m in missing if m[2] in ("late", "never", "unreleased")
@@ -1228,6 +1256,19 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
     if ignored:
         ctx.part(f"{len(ignored)} PTT edges ignored by B11.6a (less than 10 ms after the last packet with the bit at "
                  f"1: the bench's keepalive close before its release), no key there (at {ignored[:3]} us)")
+    return starts, missing
+
+
+def coverage_check(ctx, n: int, changes: int, starts: list[int], missing: list[tuple]) -> None:
+    """T-A3-76's coverage (openg7250's go, 27 Dec): band relay moves after the key's release in at least 0.9 of the
+    retunes whose key reached SEND (a retune whose key never came has no unkey to count), the missed keys named (the
+    keys check judges them). Not A3.9a item 3 or 4: the order is the order check's."""
+    keyed = max(0, len(starts) - len(missing) - 1)  # the first key is no retune
+    miss = [f"key {i} at {t0} us {c}" for i, t0, c, _ in missing[:5]] + (["and more"] if len(missing) > 5 else [])
+    ctx.check(f"{n} random band changes: band relay moves seen after the key release in at least 90 % of the retunes "
+              "whose key reached SEND (the row's coverage; the order is judged apart)", changes >= keyed * 0.9,
+              f"{changes} band changes in rf.log over {keyed} keyed retunes"
+              + (f"; {len(missing)} keys missed, judged by the keys check: {', '.join(miss)}" if missing else ""))
 
 
 SEND_KINDS = ("send", "key")  # band_change_order's SEND in rf.log: the model's send (the emulator: band_change_order_lines)
@@ -1357,9 +1398,10 @@ def t_a3_e08(ctx: Ctx):
             for _ in range(n):
                 f = rnd.choice([b for b in BANDS_HZ if b != f])
                 p.o.set(ptt=False, duc0_hz=f)
-                radio_wait(ctx, 0.002, every=0.001)
+                radio_wait(ctx, RELEASE_GAP_S, every=0.001)  # the edge 5 ms after the release (not one buffer entry)
                 p.o.set(ptt=True)
-                p.o.idle(hold)
+                p.o.idle(hold - QUIET_S)
+                radio_wait(ctx, QUIET_S, every=0.001)  # no keepalive: the last PTT-1 packet >= 10 ms before the edge
             p.o.set(ptt=False)
             p.o.idle(0.1)
             ev = p.events()
@@ -1372,16 +1414,16 @@ def t_a3_e08(ctx: Ctx):
                     ctx.notes.append(f"key.log dropped {log['dropped']} entries: the keys from rf.log's key latch")
                 else:
                     extra = hp_ptt_events(log.get("hp", []))
-            asserts = None
+            asserts, releases = None, None
             if rf_offers(ctx, "send"):  # the model: its own send, the order at the key judged too
                 bad, changes = band_change_order(ev, t_rf_off_us(ctx), t_settle_us(ctx), TOL_US)
-                asserts = send_asserts(ev)
+                asserts, releases = send_asserts(ev), send_releases(ev)
             elif ctx.trace_file:  # the emulator: SEND the three lines (spec 77b16ffd)
                 from .trace import load, send_line_changes
                 tr = load(ctx.trace_file)
                 sl = send_line_changes(tr, with_seq=True)
                 bad, changes = band_change_order_lines(ev, sl, t_rf_off_us(ctx), TOL_US, tr)
-                asserts = send_asserts(ev, sl)
+                asserts, releases = send_asserts(ev, sl), send_releases(ev, sl)
                 lines = True
             else:
                 bad, changes = None, None
@@ -1394,9 +1436,9 @@ def t_a3_e08(ctx: Ctx):
         ctx.part("RF off, t_rf_off, SEND released, the relays: SEND on the emulator is PC7, PF6, PH11 (spec 77b16ffd), "
                  "read from hw.trace; no hw.trace for this test")
         return
-    ctx.check(f"{n} random band changes: band relay moves seen after the key release", changes >= n * 0.9,
-              f"{changes} band changes in rf.log")
-    keys_reached(ctx, ev + extra, asserts, n, hold, t_rf_off_us(ctx) + t_settle_us(ctx))  # gate 341 N1, 359 F1
+    starts, missing = keys_reached(ctx, ev + extra, asserts, n, hold, t_rf_off_us(ctx) + t_settle_us(ctx),
+                                   releases)  # gate 341 N1, 359 F1
+    coverage_check(ctx, n, changes, starts, missing)
     if lines:
         ctx.check("RF off, t_rf_off, SEND released (PC7, PF6, PH11 back at RX), then the relays in a later write (the "
                   "low-pass word; chain A's T/R bit 7 ordered with them); no relay move while SEND is asserted",

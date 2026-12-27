@@ -1420,3 +1420,26 @@ fn rf_log_notes_the_ptt_release_before_its_unkey() {
     b.at(100 * MS);
     assert_eq!(b.events().iter().filter(|e| e.1 == "ptt_release").count(), n, "keepalives with the bit at 0: none");
 }
+
+#[test]
+fn rf_log_notes_item_3s_refusal() {
+    // T-A3-76 (27 Dec): with --relays settle a key refused by the bound of item 3 may never move T/R, so the refusal
+    // is noted itself (rf.log key_refused, model only); a key within the bound notes none
+    let mut b = B::new(0);
+    b.r.rf.settle_first = true;
+    b.r.rf.t_rf_off_us = 5_000; // bound 5 + 20 = 25 ms, shorter than the return settle and the TX settle
+    let _ret = key_release_until_return(&mut b);
+    b.at(2 * MS);
+    let edge = b.t + MS;
+    b.ptt = true;
+    b.hp();
+    b.at(100 * MS);
+    assert_eq!(b.when("key", 1, edge), None, "refused");
+    let at = b.when("key_refused", 1, edge).expect("the refusal noted");
+    assert!(at > edge + 25_000 && b.when("tr", 1, edge).is_none(), "past the bound, T/R never at TX");
+    let mut ok = B::new(0);
+    ok.ptt = true;
+    ok.hp();
+    ok.at(80 * MS);
+    assert!(ok.r.tx.keyed && ok.when("key_refused", 1, 0).is_none(), "a key in time notes no refusal");
+}

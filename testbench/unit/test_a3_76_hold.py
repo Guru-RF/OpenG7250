@@ -32,7 +32,7 @@ class Hold(unittest.TestCase):
     def test_the_row_uses_it(self):
         import inspect
         src = inspect.getsource(E.t_a3_e08)
-        self.assertIn("p.o.set(ptt=True)\n                p.o.idle(hold)", src)  # in the retune loop
+        self.assertIn("p.o.set(ptt=True)\n                p.o.idle(hold - QUIET_S)", src)  # in the retune loop
         self.assertNotIn("p.o.set(ptt=True)\n                p.o.idle(0.1)", src)
 
 

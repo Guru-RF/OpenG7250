@@ -76,10 +76,47 @@ class KeysReached(unittest.TestCase):
         c = run(cy)
         self.assertTrue(c.checks[-1]["ok"], c.checks[-1])
         self.assertTrue(any("bounded wait" in p and "key 6" in p for p in c.parts), c.parts)
-        cy[6] = cycle(90_000 * 6, drop_us=30_000)
+        cy[6] = cycle(90_000 * 6, drop_us=40_000)  # 13 ms after the previous release: a refusal, before the bound
         k = run(cy).checks[-1]
         self.assertFalse(k["ok"])
-        self.assertIn("key 6 at 543000 us dropped 30.0 ms after", k["detail"])
+        self.assertIn("key 6 at 543000 us dropped 40.0 ms after", k["detail"])
+
+    def test_a_refusal_before_tr_moved_is_a_drop(self):  # model 27 Dec (--relays settle): 'key 788 never'
+        cy = [cycle(90_000 * i) for i in range(11)]
+        cy[6] = cycle(90_000 * 6, sent=False) + [dict(kind="key_refused", t_us=90_000 * 6 + 3_000 + 51_500, value=1)]
+        c = run(cy)
+        self.assertTrue(c.checks[-1]["ok"], c.checks[-1])
+        self.assertTrue(any("bounded wait" in p and "key 6" in p for p in c.parts), c.parts)
+
+    def test_the_unkeys_own_tr_return_is_no_refusal(self):  # emu 07d02618-ek: 'dropped about 31 ms'
+        cy = [cycle(90_000 * i) for i in range(11)]
+        cy[6] = cycle(90_000 * 6, sent=False) + [dict(kind="tr", t_us=90_000 * 6 + 31_000, value=0)]
+        k = run(cy).checks[-1]
+        self.assertFalse(k["ok"])
+        self.assertIn("key 6 at 543000 us never", k["detail"], "1 ms after the release at +30 ms: the unkey's return")
+
+    def test_late_before_dropped(self):
+        cy = [cycle(90_000 * i) for i in range(11)]
+        cy[6] = cycle(90_000 * 6, late_us=80_000) + [dict(kind="tr", t_us=90_000 * 6 + 3_000 + 45_000, value=0)]
+        self.assertIn("key 6 at 543000 us late 80.0 ms after", run(cy).checks[-1]["detail"])
+
+    def test_a_release_under_1_ms_before_the_edge_is_the_benchs_pair(self):  # emu key 9: one buffer entry
+        t0 = 90_000 * 5
+        cy = [with_release(cycle(90_000 * i), 90_000 * i) for i in range(11)]
+        cy[5] = with_release(cycle(t0, sent=False, unkey=False), t0, rel_dt=2_500)  # 0.5 ms before the edge at +3
+        c = run(cy)
+        self.assertTrue(c.checks[-1]["ok"], c.checks[-1])
+        self.assertTrue(any("seen as one" in p and "key 5" in p for p in c.parts), c.parts)
+
+    def test_coverage_over_the_keyed_retunes(self):
+        c = ctx()
+        E.coverage_check(c, 1000, 839, list(range(1001)), [(7, 700, "late", 80_000)] * 71)
+        k = c.checks[-1]
+        self.assertTrue(k["ok"], k)
+        self.assertIn("839 band changes in rf.log over 929 keyed retunes; 71 keys missed", k["detail"])
+        c = ctx()
+        E.coverage_check(c, 1000, 800, list(range(1001)), [])
+        self.assertFalse(c.checks[-1]["ok"])
 
     def test_a_coalesced_pair_is_the_benchs_part(self):
         cy = [cycle(90_000 * i) for i in range(11)]

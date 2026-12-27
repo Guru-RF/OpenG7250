@@ -1954,6 +1954,9 @@ impl Radio {
             // released, a condition of A3.1a no longer holds, or the bound reached: refused, not latched
             if self.rf.past_bound(&p, now) {
                 self.logf("key refused: the RF path did not settle within t_rf_off + t_settle");
+                // rf.log "key_refused" (model only): item 3's refusal itself, also where T/R never left RX (--relays
+                // settle: the band relays still settling), so T-A3-76 tells a drop from a key that never came
+                self.rf.note(now, "key_refused", 1);
             }
             self.rf.pending = None;
             if p.source == SRC_ATU {
