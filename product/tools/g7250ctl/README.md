@@ -628,7 +628,7 @@ spec's (spec/draft b00262a7).
     band is confirmed.
   - **0.7-2:** every change of step 2 was timed: each pair of adjacent confirmed bands, rx to
     tx, and tx to rx (spec 92bc86df). The verdict needs 0.7-2, 0.7-3 and a confirmed band.
-  - **0.7-3:** `t_settle_us` = the longest × 1.1, rounded up; `t_rf_off_us` = 98 750 −
+  - **0.7-3:** `t_settle_us` = the longest × 1.1, rounded up; `t_rf_off_us` = 97 750 (0153) −
     `t_settle_us`, which must be above 0 (if not, stop and report).
   - **On a pass,** `encoded` is an object, `{"P-RF-2": hex, "P-RF-3": hex}`, in Table P-4's
     encodings (P-RF-2: `t_settle` u32 µs and re-command 0; P-RF-3: mode 1, `P_rf_off` 0,
@@ -747,7 +747,7 @@ P-SEN-3 data file.
 - **`P_rf_off`:** the passed P-SEN-3 file's threshold (the lowest 0119 allows; ON8ST's choice,
   O5), or `--p-rf-off-mw` only if a later decision sets another.
 - **`t_rf_off_us`:** the longest decay + 10 %, rounded up. **Check 4-d:** it plus the `t_settle_us`
-  in force (the 0.7 file's, or `--t-settle-us` for a stored P-RF-2) is at most 98 750 (B10.5).
+  in force (the 0.7 file's, or `--t-settle-us` for a stored P-RF-2) is at most 97 750 (B10.5; 0153).
 - The value is `{"mode": 0, "p_rf_off_mw", "t_rf_off_us"}`. No `source`, since the file reads
   no raw words. On a pass it prints Table P-4's 9 bytes for the spec change; nothing is written
   to the radio. It only feeds a later mode-0 P-RF-3: the measurement build stays in mode 1

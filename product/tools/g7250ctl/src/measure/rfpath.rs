@@ -15,7 +15,8 @@
 //!   band's stop and below twice the band's start. Where several bits qualify, the lowest edge
 //!   wins. A band with none is not keyable (`chain_a_bit` null); that is not a fail. One `0.7-1`
 //!   check per band.
-//! - `t_settle_us` = the longest × 1.1, rounded up; `t_rf_off_us` = 98 750 − `t_settle_us`.
+//! - `t_settle_us` = the longest × 1.1, rounded up; `t_rf_off_us` = 97 750 − `t_settle_us`
+//!   (98.75 ms less `t_step` 1 ms, 0153).
 //! - The verdict is pass when check 3 (`t_rf_off_us` above 0) passes and at least one band is
 //!   confirmed.
 //!
@@ -53,8 +54,9 @@ pub const PORTS: [&str; 3] = ["ANT1", "ANT2", "none"];
 /// The T/R lines a 0.7-5 row may name as SEND (empty: none found).
 pub const SEND_LINES: [&str; 4] = ["PF4", "PF6", "PC7", "PH11"];
 pub const METHODS: [&str; 2] = ["receive_path", "power_meter"];
-/// B10.5's bound on `t_rf_off` + `t_settle`, µs (P-RF-3 mode 1).
-pub const BOUND_US: i64 = 98_750;
+/// B10.5's budget for `t_rf_off` + `t_settle`, µs (P-RF-3 mode 1): 98.75 ms less `t_step` 1 ms
+/// (0153 (a), spec a3714140).
+pub const BOUND_US: i64 = 97_750;
 
 /// A band of the record (`tx_band` entry), Hz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,8 +295,8 @@ pub fn derive(rows: &Csv, bands: &[Band]) -> Result<Derived, String> {
         "0.7-3",
         t_rf_off.is_some_and(|t| t > 0),
         match (t_settle, t_rf_off) {
-            (Some(s), Some(o)) if o > 0 => format!("t_settle {s} us, t_rf_off = 98750 - {s} = {o} us"),
-            (Some(s), Some(o)) => format!("t_rf_off = 98750 - {s} = {o} us, not above 0: stop and report (0.7 step 3)"),
+            (Some(s), Some(o)) if o > 0 => format!("t_settle {s} us, t_rf_off = 97750 - {s} = {o} us"),
+            (Some(s), Some(o)) => format!("t_rf_off = 97750 - {s} = {o} us, not above 0: stop and report (0.7 step 3)"),
             _ => "no settle time measured".to_string(),
         },
     ));
@@ -375,13 +377,13 @@ mod tests {
         assert!(d.verdict(), "{:?}", d.checks);
         // Band 0: bits 1 and 2 qualify; the lower edge (bit 1) wins.
         assert_eq!(d.value.chain_a_bit, vec![Some(1), Some(2), Some(6)]);
-        // 6100 x 1.1 = 6710; 98750 - 6710 = 92040.
-        assert_eq!((d.value.t_settle_us, d.value.t_rf_off_us), (Some(6710), Some(92_040)));
+        // 6100 x 1.1 = 6710; 97750 - 6710 = 91040.
+        assert_eq!((d.value.t_settle_us, d.value.t_rf_off_us), (Some(6710), Some(91_040)));
         assert_eq!(d.readings.iter().map(|r| r.used).collect::<Vec<_>>(), [true, false, true, true, true, true, true, true]);
         let [rf2, rf3] = d.value.encoded().unwrap();
         assert_eq!((rf2.0, hex(&rf2.1)), ("P-RF-2", "00001a3600".to_string()));
-        assert_eq!((rf3.0, hex(&rf3.1)), ("P-RF-3", "010000000000016788".to_string()));
-        assert_eq!(d.value.json(), "{\"chain_a_bit\":[1,2,6],\"t_settle_us\":6710,\"recommand_before_settled\":0,\"mode\":1,\"p_rf_off_mw\":0,\"t_rf_off_us\":92040}");
+        assert_eq!((rf3.0, hex(&rf3.1)), ("P-RF-3", "0100000000000163a0".to_string()));
+        assert_eq!(d.value.json(), "{\"chain_a_bit\":[1,2,6],\"t_settle_us\":6710,\"recommand_before_settled\":0,\"mode\":1,\"p_rf_off_mw\":0,\"t_rf_off_us\":91040}");
         assert_eq!(d.checks.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["0.7-1", "0.7-1", "0.7-1", "0.7-2", "0.7-3"], "one 0.7-1 per band");
         assert_eq!(check(&d, "0.7-1", 0).detail, "band 0: bit 1 confirmed (edge 8100000 Hz)");
     }
@@ -433,8 +435,8 @@ mod tests {
 
     #[test]
     fn a_guard_time_not_above_0_stops() {
-        // 89773 us x 1.1 = 98751 (rounded up): t_rf_off -1.
-        let body = GOOD.replace("rx,tx,6100", "rx,tx,89773");
+        // 88864 us x 1.1 = 97751 (rounded up): t_rf_off -1 (97750 - 97751, 0153).
+        let body = GOOD.replace("rx,tx,6100", "rx,tx,88864");
         let d = derive(&rows(&body), &bands()).unwrap();
         assert_eq!(d.value.t_rf_off_us, Some(-1));
         let c = check(&d, "0.7-3", 0);
@@ -498,7 +500,7 @@ mod tests {
         let d = derive(&rows(GOOD), &bands()).unwrap();
         let e = d.value.encoded().unwrap();
         let j = json(base, "power_meter", Some(&e));
-        assert_eq!(j, "{\n  \"equipment\": [],\n  \"check1_method\": \"power_meter\",\n  \"conditions\": {},\n  \"verdict\": \"pass\",\n  \"encoded\": {\"P-RF-2\":\"00001a3600\",\"P-RF-3\":\"010000000000016788\"}\n}\n");
+        assert_eq!(j, "{\n  \"equipment\": [],\n  \"check1_method\": \"power_meter\",\n  \"conditions\": {},\n  \"verdict\": \"pass\",\n  \"encoded\": {\"P-RF-2\":\"00001a3600\",\"P-RF-3\":\"0100000000000163a0\"}\n}\n");
         assert!(crate::json::parse(&j).is_ok());
         assert!(!json(base, "receive_path", None).contains("encoded"));
     }

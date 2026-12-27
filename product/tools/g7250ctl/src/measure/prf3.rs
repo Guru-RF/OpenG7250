@@ -11,7 +11,7 @@
 //!   rounded up.
 //! - `P_rf_off`: step 2's threshold (the P-SEN-3 file's `threshold_mw`), the lowest 0119
 //!   allows; ON8ST confirmed it (O5, spec 5fbb14b9).
-//! - Check 4-d: `t_rf_off_us` + the `t_settle_us` in force is at most 98 750 (B10.5).
+//! - Check 4-d: `t_rf_off_us` + the `t_settle_us` in force is at most 97 750 (B10.5; 0153).
 //! - The value in Table P-4's form: mode 0, `p_rf_off_mw`, `t_rf_off_us`; the bytes u8 mode, u32
 //!   `P_rf_off` (mW), u32 `t_rf_off` (µs), MSB first.
 
@@ -84,7 +84,7 @@ pub fn derive(rows: &Csv, bands: usize, p_rf_off_mw: u32, t_settle_us: u32) -> R
         "4-d",
         sum.is_some_and(|s| s <= BOUND_US),
         match (longest, t_rf_off, sum) {
-            (Some(l), Some(t), Some(s)) => format!("longest decay {l} us, t_rf_off {t} us; t_rf_off + t_settle {t_settle_us} us = {s} us, {} 98750 (B10.5)", if s <= BOUND_US { "at most" } else { "above" }),
+            (Some(l), Some(t), Some(s)) => format!("longest decay {l} us, t_rf_off {t} us; t_rf_off + t_settle {t_settle_us} us = {s} us, {} 97750 (B10.5)", if s <= BOUND_US { "at most" } else { "above" }),
             _ => "no unkey measured".to_string(),
         },
     );
@@ -106,13 +106,13 @@ mod tests {
         // The longest decay 4000 us, + 10 %.
         assert_eq!(d.value, Value { p_rf_off_mw: 50, t_rf_off_us: Some(4400) });
         assert!(d.checks[0].pass, "{}", d.checks[0].detail);
-        assert_eq!(d.checks[0].detail, "longest decay 4000 us, t_rf_off 4400 us; t_rf_off + t_settle 6710 us = 11110 us, at most 98750 (B10.5)");
+        assert_eq!(d.checks[0].detail, "longest decay 4000 us, t_rf_off 4400 us; t_rf_off + t_settle 6710 us = 11110 us, at most 97750 (B10.5)");
         assert_eq!(d.value.json(), "{\"mode\":0,\"p_rf_off_mw\":50,\"t_rf_off_us\":4400}");
         assert_eq!(d.value.encode().unwrap(), [0, 0, 0, 0, 50, 0, 0, 0x11, 0x30]);
         assert_eq!(t_rf_off_us(3), 4, "rounded up");
         // Above the bound: 4-d fails.
         let d = derive(&rows("0,7100000,100000,0,90000,\n"), 1, 50, 6710).unwrap();
-        assert!(!d.checks[0].pass && d.checks[0].detail.contains("above 98750"), "{}", d.checks[0].detail);
+        assert!(!d.checks[0].pass && d.checks[0].detail.contains("above 97750"), "{}", d.checks[0].detail);
         // No row: 4-d fails, no bytes.
         let d = derive(&rows(""), 1, 50, 6710).unwrap();
         assert!(!d.checks[0].pass && d.value.encode().is_none());

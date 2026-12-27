@@ -260,7 +260,7 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
 }
 
 /// 0.7's value and its `encoded` object: `chain_a_bit` one per band (0-6 or null), the fixed
-/// fields, `t_rf_off_us` = 98 750 - `t_settle_us`, and on a pass {"P-RF-2", "P-RF-3"} as the value
+/// fields, `t_rf_off_us` = 97 750 - `t_settle_us` (0153), and on a pass {"P-RF-2", "P-RF-3"} as the value
 /// gives them (fw builds them in unchanged).
 fn rf_path_value(v: &Value, pass: bool, d: &mut Vec<String>) {
     let Some(val) = v.get("value") else {
@@ -303,7 +303,7 @@ fn rf_path_value(v: &Value, pass: bool, d: &mut Vec<String>) {
     let settle = opt("t_settle_us", 0, d);
     let off = opt("t_rf_off_us", -U32, d);
     match (settle, off) {
-        (Some(s), Some(o)) if o != rfpath::BOUND_US - s => d.push(format!("value.t_rf_off_us: {o}, 98750 - t_settle_us gives {}", rfpath::BOUND_US - s)),
+        (Some(s), Some(o)) if o != rfpath::BOUND_US - s => d.push(format!("value.t_rf_off_us: {o}, 97750 - t_settle_us gives {}", rfpath::BOUND_US - s)),
         (Some(_), None) | (None, Some(_)) => d.push("value: t_settle_us and t_rf_off_us both or neither".into()),
         _ => {}
     }
@@ -708,19 +708,19 @@ mod tests {
         assert_eq!(check(&n, &j), Vec::<String>::new(), "{j}");
         assert!(!j.contains("\"source\""), "0.7 reads no raw words: {j}");
         assert!(j.contains("\"check1_method\": \"receive_path\""));
-        assert!(j.contains("\"encoded\": {\"P-RF-2\":\"00001a3600\",\"P-RF-3\":\"010000000000016788\"}"), "{j}");
+        assert!(j.contains("\"encoded\": {\"P-RF-2\":\"00001a3600\",\"P-RF-3\":\"0100000000000163a0\"}"), "{j}");
         let has = |text: &str, why: &str| {
             let d = check(&n, text);
             assert!(d.iter().any(|x| x.contains(why)), "{why}: {d:?}");
         };
-        has(&j.replace("\"t_rf_off_us\":92040", "\"t_rf_off_us\":92041"), "98750 - t_settle_us gives 92040");
+        has(&j.replace("\"t_rf_off_us\":91040", "\"t_rf_off_us\":91041"), "97750 - t_settle_us gives 91040");
         has(&j.replace("00001a3600", "00001a3700"), "encoded.P-RF-2: does not follow");
         has(&j.replace("\"chain_a_bit\":[1,2]", "\"chain_a_bit\":[1,7]"), "chain_a_bit[1]: 0-6 or null");
         has(&j.replace("\"mode\":1", "\"mode\":0"), "value.mode: 0, 0.7 gives 1");
         has(&j.replace("\"check1_method\": \"receive_path\"", "\"check1_method\": \"eye\""), "check1_method: eye");
         has(&j.replace("\"kind\": \"board\"", "\"kind\": \"unit\""), "P-RF-path is board");
         has(&j.replace("\"check1_method\"", "\"source\": \"hp_status\",\n  \"check1_method\""), "0.7 reads no raw words");
-        has(&j.replacen(",\n  \"encoded\": {\"P-RF-2\":\"00001a3600\",\"P-RF-3\":\"010000000000016788\"}", "", 1), "encoded: missing");
+        has(&j.replacen(",\n  \"encoded\": {\"P-RF-2\":\"00001a3600\",\"P-RF-3\":\"0100000000000163a0\"}", "", 1), "encoded: missing");
         // A run with a check 2 change missing: verdict fail, no encoded, still well formed.
         let (n, j) = rf_path_file("0.7-1,0,1,K2,8100000,,,\n0.7-1,1,2,K3,15000000,,,\n0.7-2,,,,,rx,tx,6100\n0.7-2,,,,,tx,rx,5800\n");
         assert!(j.contains("\"verdict\": \"fail\"") && !j.contains("encoded"), "{j}");

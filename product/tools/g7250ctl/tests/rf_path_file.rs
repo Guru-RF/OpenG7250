@@ -45,7 +45,7 @@ fn the_record_of_step_3b_and_its_dry_run() {
     let (code, text) = rfpath(offset, &dir, &["--dry-run"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("dry run: ") && text.contains("not written (verdict pass)"), "{text}");
-    assert!(text.contains("P-RF-2 00001a3600, P-RF-3 010000000000016788"), "{text}");
+    assert!(text.contains("P-RF-2 00001a3600, P-RF-3 0100000000000163a0"), "{text}");
     assert!(files(&dir.join("3b")).is_empty(), "a dry run writes nothing");
     // The run: the file, and measure check passes it.
     let (code, text) = rfpath(offset, &dir, &[]);
@@ -60,7 +60,7 @@ fn the_record_of_step_3b_and_its_dry_run() {
     assert_eq!((v.get("kind").and_then(|x| x.str()), v.get("verdict").and_then(|x| x.str())), (Some("board"), Some("pass")));
     assert_eq!(v.get("check1_method").and_then(|x| x.str()), Some("receive_path"));
     assert!(v.get("source").is_none(), "{j}");
-    assert!(j.contains("\"value\": {\"chain_a_bit\":[1],\"t_settle_us\":6710,\"recommand_before_settled\":0,\"mode\":1,\"p_rf_off_mw\":0,\"t_rf_off_us\":92040}"), "{j}");
+    assert!(j.contains("\"value\": {\"chain_a_bit\":[1],\"t_settle_us\":6710,\"recommand_before_settled\":0,\"mode\":1,\"p_rf_off_mw\":0,\"t_rf_off_us\":91040}"), "{j}");
     assert!(j.contains("{\"check\":\"0.7-1\",\"band_index\":0,\"band_start_hz\":7000000,\"band_stop_hz\":7200000,\"bit\":1,\"relay_clicked\":\"K2 (40 m LPF)\",\"edge_hz\":8100000,\"used\":true}"), "{j}");
     // No relay: "" (spec c54361ab).
     assert!(j.contains("\"relay_clicked\":\"\",\"edge_hz\":8100000,\"used\":false"), "{j}");
@@ -106,7 +106,7 @@ fn steps_5_and_6_go_into_the_file_as_facts() {
     let (code, text) = rfpath(offset, &dir, &[]);
     assert_eq!(code, Some(0), "{text}");
     // The same value and bytes as without them: facts for the HIS, judged by no check (0127).
-    assert!(text.contains("P-RF-2 00001a3600, P-RF-3 010000000000016788"), "{text}");
+    assert!(text.contains("P-RF-2 00001a3600, P-RF-3 0100000000000163a0"), "{text}");
     let f = files(&dir.join("3b"));
     let j = std::fs::read_to_string(&f[0]).unwrap();
     assert!(j.contains("{\"check\":\"0.7-4\",\"latch\":\"PD13\",\"bit\":4,\"relay_clicked\":\"K20\",\"antenna_port\":\"ANT2\",\"used\":false}"), "{j}");
@@ -142,7 +142,7 @@ fn the_p_rf_3_file_of_the_decay() {
     };
     let (code, text) = run(&["--rf-path", rf.to_str().unwrap(), "--p-rf-off-mw", "40", "--out-dir", "4.5"]);
     assert_eq!(code, Some(0), "{text}");
-    // Longest decay 4000 us + 10 % = 4400; 4400 + 6710 = 11110, at most 98750.
+    // Longest decay 4000 us + 10 % = 4400; 4400 + 6710 = 11110, at most 97750.
     assert!(text.contains("4-d          pass longest decay 4000 us, t_rf_off 4400 us; t_rf_off + t_settle 6710 us = 11110 us"), "{text}");
     assert!(text.contains("Its Table P-4 bytes, for the spec change: 000000002800001130"), "{text}");
     let f = files(&dir.join("4.5")).remove(0);

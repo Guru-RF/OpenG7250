@@ -13,6 +13,11 @@ them and names the commits. Decisions are spec's `decisions/NNNN`; sections are 
   `LICENSE`, which `scripts/package.sh` now puts into the package, README, DEPENDENCIES.md (the
   protocol crate is MIT; the Unicode-3.0 note on `unicode-ident` stays) and
   `tests/dependencies.rs`. The entries below are left as they were written.
+- **2026-12-27, 0153 (a) (spec a3714140):** B10.5's budget for `t_rf_off` + `t_settle` is
+  97.75 ms (98.75 ms less `t_step` 1 ms). `measure rfpath` derives 0.7-3's `t_rf_off_us` as
+  97 750 - `t_settle_us`, `measure check` holds a 0.7 file to it, and `measure prf3`'s check 4-d
+  takes 97 750 (`rfpath::BOUND_US`); README, RUNBOOK and the tests follow (the 6710 us example:
+  `t_rf_off_us` 91 040, P-RF-3 0100000000000163a0, as fw's `ctl_encodings` fixture).
 - **Base:** spec 1.0 (tag `spec-v1.0`, 2026-11-21, decisions 0001-0066), with the decisions
   accepted after it: 0067-0083, and 0084-0115 (ON8ST, 2026-12-05; spec/draft bc0335a). The
   protocols are those of `analysis/measurement-protocols.md` at 6c0e125. The radio side it was

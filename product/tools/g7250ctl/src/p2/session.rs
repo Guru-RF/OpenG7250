@@ -237,7 +237,7 @@ pub const MAX_KEY: Duration = Duration::from_secs(2);
 pub const MAX_ZERO_IQ_KEY: Duration = Duration::from_secs(10);
 
 /// From the PTT release to PA enable cleared: longer than the radio's longest wait for RF gone
-/// after an unkey (t_rf_off at most 98.75 ms, B10.5), so that the clear never ends a key itself.
+/// after an unkey (t_rf_off at most 97.75 ms, B10.5; 0153), so that the clear never ends a key itself.
 pub const PA_OFF_AFTER_UNKEY: Duration = Duration::from_millis(150);
 
 /// Proof that keying was asked for and is allowed. Only `grant` builds one.
@@ -663,7 +663,7 @@ impl Session {
         let r = self.send_hp();
         self.keying = false;
         // PA enable is cleared only once the PTT release has surely taken effect: the radio's
-        // unkey waits up to t_rf_off (at most 98.75 ms, B10.5) for RF gone, and PA enable
+        // unkey waits up to t_rf_off (at most 97.75 ms, B10.5; 0153) for RF gone, and PA enable
         // cleared while it still counts as keyed is an unkey of its own (reason 7, B10.10),
         // which would read as the radio ending the key. The release goes out again first, as
         // the two packets travel on different ports and may arrive in either order.

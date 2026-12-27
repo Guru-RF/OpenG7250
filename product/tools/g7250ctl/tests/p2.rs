@@ -447,7 +447,7 @@ fn a_key_starts_the_stream_before_ptt_and_ends_with_ptt_and_pa_enable_clear() {
     let released = hp[last_ptt + 1].1;
     let pa_off = general.last().unwrap().1;
     assert!(pa_off.duration_since(released) >= session::PA_OFF_AFTER_UNKEY, "{:?}", pa_off.duration_since(released));
-    assert!(session::PA_OFF_AFTER_UNKEY > Duration::from_micros(98_750), "longer than t_rf_off's bound");
+    assert!(session::PA_OFF_AFTER_UNKEY > Duration::from_micros(97_750), "longer than t_rf_off's bound");
 }
 
 #[test]

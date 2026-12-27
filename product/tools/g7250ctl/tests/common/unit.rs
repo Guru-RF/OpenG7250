@@ -13,7 +13,7 @@ use g7250_proto::discovery::{self, Identity, Status};
 use g7250ctl::p2::{packets, regs};
 
 /// The fake's log (A1.7): a start, then a measurement build's two start lines.
-pub const LOG: [&str; 3] = ["start after power-on: log kept", "measurement build: P-RF-2 00001a3600 P-RF-3 010000000000016788", "measurement build: chain A bits 1"];
+pub const LOG: [&str; 3] = ["start after power-on: log kept", "measurement build: P-RF-2 00001a3600 P-RF-3 0100000000000163a0", "measurement build: chain A bits 1"];
 
 pub fn record(tx_band_count: u32) -> Vec<u8> {
     // Band 0: 7.0-7.2 MHz, 100 W SSB/CW/FM, 25 W AM.

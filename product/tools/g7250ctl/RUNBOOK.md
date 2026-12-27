@@ -398,7 +398,7 @@ after it has passed and its values run in the measurement build on the radio.
   2. **Relay settle time.** On the scope, over a change between each pair of adjacent bands and
      between the RX and TX states (the T/R lines and chain A bit 7): the longest time from the
      command to a stable contact. The provisional `t_settle` is that time + 10 %.
-  3. **Guard time.** The provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3
+  3. **Guard time.** The provisional `t_rf_off` = 97.75 ms − the provisional `t_settle` (P-RF-3
      mode 1).
   4. (Step 5, 0127.) **The ATU and antenna latches**, after checks 1 to 3: per latch bit, the
      relay that clicks and, for PD13 bits 4-5, the antenna port that connects. These are hardware
@@ -460,7 +460,7 @@ after it has passed and its values run in the measurement build on the radio.
   - A bit is confirmed for a band when a relay clicked for it and its edge is at or above the
     band's stop and below twice its start; of several, the lowest edge. A band with none is
     listed as not keyable.
-  - `t_settle` = the longest settle × 1.1 rounded up; `t_rf_off` = 98 750 µs − `t_settle`.
+  - `t_settle` = the longest settle × 1.1 rounded up; `t_rf_off` = 97 750 µs − `t_settle` (0153).
   - On a pass it prints P-RF-2 and P-RF-3 as bytes for fw's build, and the bit per band. Check
     the file with `measure check`.
   - The `0.7-4` and `0.7-5` rows go into the file as readings only. They are not in the value or
@@ -479,7 +479,7 @@ after it has passed and its values run in the measurement build on the radio.
   P-RF-2, the build uses that `t_settle` instead, with its own guard time (Annex P "Measurement
   build").
 - **STOP:**
-  - the provisional `t_rf_off` is not above 0 (`t_settle` of 98.75 ms or more): stop and report;
+  - the provisional `t_rf_off` is not above 0 (`t_settle` of 97.75 ms or more): stop and report;
   - anything keyed, the bias above 0, or RF at the dummy loads during the checks;
   - a band whose bit is not confirmed: not a stop of the day, but that band stays not keyable.
     Leave it out of phase 6;
