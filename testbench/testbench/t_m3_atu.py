@@ -86,10 +86,38 @@ def not_started_after(ctx, o: Owner, label: str, settle: float):
            (atu_state(o.h) == 2, keyed_by(tx_state(o.h))), (False, (0, 0)))
 
 
+ATU_UNKNOWN = 5  # ATU_STATE 5: unknown, the ATU parameters (P-ATU-1) not in the build (A3.9b; HIS-08)
+
+
+def uncalibrated(ctx, h: Host, label: str, own: str) -> bool:
+    """Spec f16be97d (A3.9b item 1's order: NOT_CALIBRATED before NOT_ARMED, the no-op, KEYED and NOT_KEYABLE): where
+    ATU_STATE reads 5 (no P-ATU-1 in the build; HIS-08; every image today, fw-m4 27 Dec), ATU_TUNE = 1 is checked to
+    be refused NOT_CALIBRATED with no start (ATU_STATE still 5, unkeyed), and the row's own refusal (own) recorded as
+    not shown: a part (no pass), on the emulator and the radio alike. True where it applied (the caller stops)."""
+    st = atu_state(h)
+    if st != ATU_UNKNOWN:
+        return False
+    ans = h.write([(ATU_TUNE, 1)])
+    ctx.check(f"{label}: ATU not calibrated in this build (ATU_STATE 5): ATU_TUNE = 1 refused NOT_CALIBRATED (first in "
+              "A3.9b item 1's order; spec f16be97d)", rejected(ans, "NOT_CALIBRATED"), f"{write_status(ans)}")
+    from .p2 import Elapsed
+    e = Elapsed(0.3)
+    while e.more():
+        h.keepalive(**getattr(h, "hp_kw", {}) or {})
+        h.recv(min(0.05, e.left()))
+    ctx.eq(f"{label}: no start (ATU_STATE still 5, unkeyed)", (atu_state(h), (tx_state(h) or 0) & 1), (ATU_UNKNOWN, 0))
+    ctx.part(f"{label}: its own refusal ({own}) not shown: ATU not calibrated in this build (HIS-08; P-ATU-1 not set), "
+             "so NOT_CALIBRATED comes first (A3.9b item 1; spec f16be97d)")
+    ctx.no_pass = True
+    return True
+
+
 @test("T-A3-17")
 def t_a3_17(ctx: Ctx):
     """ATU_TUNE = 1 while the owner is keyed with PTT or CWX: KEYED, not latched, the transmission goes on (A3.9b
     item 1). KEY is never a requester in v1.0 (0030; B10.1), so it cannot key the owner: not a case here."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "no tune cycle starts here: the refusal read from the write's answer, ATU_STATE and TX_STATE")
     # PTT
     with Host(ctx.net) as h:
         o = Owner(ctx, h)
@@ -98,6 +126,9 @@ def t_a3_17(ctx: Ctx):
         # order: an earlier test's cycle must lie 2 s back (radio time, with keepalives)
         from .t_m3_faults import wait_radio
         wait_radio(o, 2.2)
+        if uncalibrated(ctx, h, "T-A3-17", "KEYED while keyed by PTT or CWX"):
+            h.stop()
+            return
         o.set(ptt=True)
         o.idle(0.1)
         if ctx.eq("PTT: keyed, source PTT", keyed_by(tx_state(h)), (1, SRC_PTT)):

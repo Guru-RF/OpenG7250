@@ -3394,7 +3394,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -7563,12 +7564,17 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "sensor.set",
+    "power.cycle"
+   ],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [],
+   "timeout_s": 240
   },
   {
    "id": "T-B8-17",
@@ -8327,7 +8333,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],

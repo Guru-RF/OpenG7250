@@ -233,5 +233,48 @@ class GroupB2(unittest.TestCase):
             self.assertTrue(c2.no_pass)
 
 
+
+class GroupC1(unittest.TestCase):
+    """Group C's first three (27 Dec): ATU_TUNE refusals also on the emulator, no tune cycle needed."""
+
+    def test_catalogue(self):
+        for t in ("T-A3-17", "T-B10-22", "T-B8-16"):
+            self.assertEqual((ROWS[t]["target"], sorted(ROWS[t]["also"])), ("needs-radio", ["emulator", "host"]), t)
+            self.assertNotIn("atu.sim", ROWS[t]["needs"], t)
+        self.assertGreaterEqual(ROWS["T-B8-16"]["timeout_s"], 120)
+
+
+    def go(self, state, answer_reason="NOT_CALIBRATED"):
+        from unittest import mock
+        from testbench import t_m3_atu as A
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        h = mock.MagicMock()
+        h.hp_kw = {}
+        with mock.patch.object(A, "atu_state", lambda h: state), \
+                mock.patch.object(A, "write_status", lambda ans: [(0x0400, 1, answer_reason)]), \
+                mock.patch.object(A, "tx_state", lambda h: 0), \
+                mock.patch("testbench.p2.Elapsed") as E:
+            E.return_value.more.side_effect = [False]
+            done = A.uncalibrated(c, h, "T-A3-17", "KEYED")
+        return done, c
+
+    def test_uncalibrated_not_calibrated_first(self):  # spec f16be97d
+        done, c = self.go(5)
+        self.assertTrue(done)
+        self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
+        self.assertTrue(c.no_pass)
+        self.assertTrue(any("KEYED" in p and "not shown" in p and "HIS-08" in p for p in c.parts), c.parts)
+
+    def test_uncalibrated_another_answer_fails(self):
+        done, c = self.go(5, "KEYED")
+        self.assertTrue(done)
+        self.assertFalse(c.checks[0]["ok"])
+
+    def test_calibrated_runs_as_before(self):
+        done, c = self.go(0)
+        self.assertFalse(done)
+        self.assertEqual((c.checks, c.parts), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

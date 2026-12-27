@@ -1111,10 +1111,15 @@ def t_b10_14(ctx: Ctx):
 @test("T-B10-22")
 def t_b10_22(ctx: Ctx):
     """ATU_TUNE = 1 while not armed is rejected with NOT_ARMED and does not start after a later arm."""
+    emu_limit(ctx, "no tune cycle starts here: the refusal read from the write's answer, ATU_STATE and TX_STATE")
     from .t_atu import ATU_TUNE, atu_state, tx_state, wait
     with Host(ctx.net) as h:
         from .p2 import PORT_REG, parse_regs
         atu_owner(ctx, h, arm=False)
+        from .t_m3_atu import uncalibrated
+        if uncalibrated(ctx, h, "T-B10-22", "NOT_ARMED while not armed, and no start after a later arm"):
+            h.stop()
+            return
         try:
             ws = write_status(h.write([(ATU_TUNE, 1)]))
             ctx.check("not armed: ATU_TUNE = 1 rejected with NOT_ARMED", any(r == NOT_ARMED_W for _, _, r in ws), str(ws))

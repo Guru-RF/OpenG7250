@@ -431,10 +431,36 @@ def t_b8_16(ctx: Ctx):
                    (atu_state(h) == 2, (tx_state(h) or 0) & 1), (False, 0))
             h.stop()
     fresh(ctx)
+    emu = on_emulator(ctx)
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "sensors as raw words through tb's simulated set; the PA temperature filtered by the image (P-SEN-4): "
+                   f"inhibited by a raw word {T3_EMU_ABOVE // 1000} degC above T3 held until LIMIT_INHIBIT bit 3 sets, "
+                   "and held at normal until it clears before the next case; the 0 W band by a C-3 band limit")
+
+    def inhibit(o):
+        if emu:  # the filtered value crossing T3 (below T4), awaited in radio time
+            temp_settle(ctx, o, T3 + T3_EMU_ABOVE, until=lambda: bit(regs(o)["inhibit"], PA_TEMP_ID) == 1)
+        else:
+            sensors(ctx, pa_temp_mc=T3 + 1_000)
+            o.idle(0.05)
+
+    def uninhibit(o):
+        if emu:  # back below T3 minus the hysteresis, so the next case is not refused for the inhibit
+            temp_settle(ctx, o, NORMAL["pa_temp_mc"], until=lambda: bit(regs(o)["inhibit"], PA_TEMP_ID) == 0)
+        else:
+            sensors(ctx, pa_temp_mc=NORMAL["pa_temp_mc"])
+    with Host(ctx.net) as h:  # spec f16be97d: no P-ATU-1 in the build, NOT_CALIBRATED comes first
+        Owner(ctx, h).setup(CLASS_CW)
+        from .t_m3_atu import uncalibrated
+        done = uncalibrated(ctx, h, "T-B8-16", "NOT_KEYABLE when inhibited, out of the ranges or in a 0 W band; "
+                                               "NOT_ARMED in fault")
+        h.stop()
+    if done:
+        leave(ctx)
+        return
     try:
         refused("DUC0 outside the ranges", duc=F_OUT, after=lambda o: o.set(duc0_hz=F14))
-        refused("inhibited (PA at or above T3)", before=lambda o: (sensors(ctx, pa_temp_mc=T3 + 1_000), o.idle(0.05)),
-                after=lambda o: sensors(ctx, pa_temp_mc=NORMAL["pa_temp_mc"]))
+        refused("inhibited (PA at or above T3)", before=inhibit, after=uninhibit)
         with closed_14(ctx):
             refused("0084: DUC0 in a band at 0 W")
 

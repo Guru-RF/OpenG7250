@@ -306,6 +306,9 @@ OVERRIDES: dict[str, dict] = {
     # group B, second part (emu's q1-q3, 27 Dec): the injections timed from hw.trace adc_raw, caps by the drive words
     "T-A3-02": {"target": "needs-radio", "also": ["host", "emulator"], "needs": ["sensor.set", "power.cycle"]},
     **{t: {"target": "needs-radio", "also": ["host", "emulator"]} for t in ("T-A3-11", "T-A3-12")},
+    # group C, first three (27 Dec): ATU_TUNE refusals, no tune cycle (atu.sim is the model's only)
+    **{t: {"target": "needs-radio", "also": ["host", "emulator"]} for t in ("T-A3-17", "T-B10-22")},
+    "T-B8-16": {"target": "needs-radio", "also": ["host", "emulator"], "needs": ["sensor.set", "power.cycle"]},
     **{t: {"target": "needs-radio", "also": ["host", "emulator"], "needs": ["sensor.set", "power.cycle"]}
        for t in ("T-A3-22", "T-A3-24")},
     **{t: {"target": "needs-radio", "also": ["host", "emulator"], "needs": ["sensor.set", "power.cycle", "hw.observe"]}
@@ -780,7 +783,7 @@ TIMEOUTS: dict[str, int] = {
     "T-A3-82": 3600,  # a3_82_runs cycles (default 100) per case and KEYED_TIMEOUT, each ended by a reset: emulated s
     # group B on the emulator: each PA temperature step held up to 5 time constants (P-SEN-4 5 s) and power cycles
     "T-A3-31": 150, "T-B8-13": 360, "T-B8-14": 120,
-    "T-A3-02": 900, "T-A3-12": 300, "T-A3-24": 300,  # group B's second part on the emulator: filtered steps, power cycles
+    "T-A3-02": 900, "T-A3-12": 300, "T-A3-24": 300, "T-B8-16": 240,  # group B's second part on the emulator: filtered steps, power cycles
     "T-A3-81": 3600, "T-B5-25": 180, "T-B5-26": 180, "T-B6-29": 180, "T-B10-55": 300, "T-B10-56": 300, "T-B10-57": 180, "T-B10-58": 180,  # 0142: 10 s runs and keyed cases, radio time
     # 60 s of radio time and the set-up; the emulation runs about ten times slower with the bus timed (wall, not here)
     "T-EMU-BUSLOAD-192": 180, "T-EMU-BUSLOAD-96": 180, "T-EMU-BUSLOAD-48": 180,  # the arm and the set, about 0.5 s of injected stream, the logs read
