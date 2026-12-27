@@ -740,7 +740,7 @@ def stream_stop_underrun(ctx, u: int) -> None:
             r = ctx.fixture("duc.feed", stop=True) or {}
             o.idle(0.3)
             ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
-            last = r.get("last_us", r.get("t_us"))
+            last = r.get("t_us")  # emu: the stop's reply {count, last_seq, t_us}, t_us the last packet's radio time
             off = None if last is None else next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0
                                                   and e["t_us"] > last), None)
             got = None if off is None else off - last + IQ_PERIOD_US

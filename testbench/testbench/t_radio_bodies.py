@@ -1176,7 +1176,8 @@ def seq_skips(ddc: list[tuple[float, int]]) -> list[tuple[float, int]]:
 def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tuple[float, int]], s0, s1,
                 want: float | None = None, share: float | None = None,
                 counted: list[tuple[float, int]] | None = None,
-                edge: list[tuple[float, int]] | None = None, widths=None) -> list[tuple[str, bool, str]]:
+                edge: list[tuple[float, int]] | None = None, widths=None,
+                to_session_end: bool = False) -> list[tuple[str, bool, str]]:
     """The marks of 0149 (a1) (T-B6-09; T-B10-55 to -57 by spec 3a50cb83): every skip with byte 30 bit 0 in a status
     packet near it; with skips rx_lost risen by exactly the packets skipped (spec db509927; 617728e1: every loss in rx_lost,
     rx_late only for a late service, a send-side loss rx_lost alone, so rx_late is information, not judged); with none
@@ -1184,16 +1185,28 @@ def judge_marks(skips: list[tuple[float, int]], received: int, status: list[tupl
     radio a bound after HIS 90 F4-Q1, until then the marks alone). `counted`: the skips GET_STATS s0 to s1 can see
     (default all); `edge`: skips at a GET_STATS bracket's edge (t_0142.counted_skips), counted on either side, shown
     and not judged; `widths`: each GET_STATS bracket's width in DDC0 packets, printed with the result (gate 295 N1);
-    the bit and the share are judged over every skip."""
+    the bit and the share are judged over every skip. to_session_end (spec e8b0eaed, B11.7): the status list runs to
+    the session's stop; a skip after the session's last status packet (no status packet after it in the list) is
+    counted (rx_lost, the share) but not marked, so it is set apart from the bit's rule as information ('no status
+    before the session end'); every other skip keeps the rule."""
     from .t_0142 import delta
     lost = sum(n for _, n in skips)
     counted = skips if counted is None else counted
     c_lost = sum(n for _, n in counted)
     marked = [t for t, b in status if b & 1]
-    bare = [round(t, 3) for t, _ in skips if not any(t - MARK_BEFORE_S <= m <= t + MARK_AFTER_S for m in marked)]
+    last_st = max((t for t, _ in status), default=None)
+    tail = [(t, n) for t, n in skips if to_session_end and last_st is not None and t > last_st]
+    bare = [round(t, 3) for t, n in skips if (t, n) not in tail
+            and not any(t - MARK_BEFORE_S <= m <= t + MARK_AFTER_S for m in marked)]
     dl, dt = delta(s0, s1, "rx_lost"), delta(s0, s1, "rx_late")
     out = [("every sequence skip with byte 30 bit 0 in a status packet near it (B11.7)", not bare,
-            f"{len(skips)} skips ({lost} packets), {len(bare)} without the bit, first at {bare[:3]} s")]
+            f"{len(skips) - len(tail)} skips judged ({lost} packets in all), {len(bare)} without the bit, first at "
+            f"{bare[:3]} s" + (f"; {len(tail)} after the session's last status packet set apart" if tail else ""))]
+    if tail:
+        out.append(("information (not judged): skips after the session's last status packet, counted and not marked "
+                    "(B11.7, spec e8b0eaed: no status before the session end)", True,
+                    f"{len(tail)} skips ({sum(n for _, n in tail)} packets) at {[round(t, 3) for t, _ in tail[:3]]} s; "
+                    f"the last status packet at {round(last_st, 3)} s"))
     if counted or edge:
         sums = {0}  # spec db509927: an edge skip counts in either window, so any subset of them may be in this one
         for _, n in edge or []:
@@ -1219,13 +1232,14 @@ def marked_loss(ddc: list[tuple[float, int]], status: list[tuple[float, int]], s
                 share: float | None, brackets=None) -> list[tuple[str, bool, str]]:
     """T-B6-09 at 192 ksps (0149 (a1); B11.7; Table M-6): judged by the marks, not "without loss", over one stream of
     DDC0 packets (judge_marks). `brackets`: the two GET_STATS answers' (i0, i1) in ddc (t_0142.bracketed_stats): the
-    counters judged over the skips between them (fw-m4, 25 Dec), not over all."""
+    counters judged over the skips between them (fw-m4, 25 Dec), not over all. The session's stop follows the stream
+    (T-B6-09, T-B10-55 at 192): a skip after its last status packet set apart (spec e8b0eaed)."""
     if brackets is None or len(brackets) < 2:
-        return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share)
+        return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, to_session_end=True)
     from .t_0142 import counted_skips
     inside, edge = counted_skips(ddc, brackets[0], brackets[-1])
     return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, inside, edge,
-                       [b - a for a, b in (brackets[0], brackets[-1])])
+                       [b - a for a, b in (brackets[0], brackets[-1])], to_session_end=True)
 
 
 def loss_share(ctx) -> float | None:

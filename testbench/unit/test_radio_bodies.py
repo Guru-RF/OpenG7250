@@ -338,5 +338,28 @@ class B6_09Armed(unittest.TestCase):
         self.assertFalse(any("armed and unkeyed" in k["name"] for k in c.checks))
 
 
+class SessionEndE8b0eaed(MarkedLoss0149):
+    """spec e8b0eaed (B11.7): a skip after its session's last status packet is counted, not marked: set apart from the
+    bit's rule as information (emu's 08e38ede timed T-B10-55: skip 4585 about 7 ms before the bench's Stop)."""
+
+    BIT = "every sequence skip with byte 30 bit 0 in a status packet near it"
+
+    def test_a_skip_after_the_last_status_set_apart(self):
+        r = self.run_(skips=((1.97, 1),), marks=(), dl=1, dt=1)  # the last status at 1.95 s, the stream to 1.98 s
+        self.assertTrue(r[self.BIT][0], r)
+        self.assertIn("1 after the session's last status packet set apart", r[self.BIT][1])
+        self.assertIn("the last status packet at 1.95 s", r["information"][1])
+        self.assertTrue(all(ok for ok, _ in r.values()), r)
+
+    def test_it_still_counts(self):  # rx_lost by exactly the packets skipped, the tail skip included
+        r = self.run_(skips=((1.97, 1),), marks=(), dl=0, dt=0)
+        self.assertFalse(r["no counter rise without a skip"][0] if "no counter rise without a skip" in r
+                         else r[self.COUNTED][0], r)
+
+    def test_a_skip_before_the_last_status_keeps_the_rule(self):
+        r = self.run_(skips=((1.80, 1),), marks=(), dl=1, dt=1)
+        self.assertFalse(r[self.BIT][0], r)
+
+
 if __name__ == "__main__":
     unittest.main()

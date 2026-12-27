@@ -528,7 +528,8 @@ def pause_marks(ctx, w: Watch, r: int | None, t_s0: float, t_s1: float, t_key: f
     want = 192 * 1000 / 238 * (max(0.0, t_key - w.start) + max(0.0, t_end - t_resume))
     # spec 654ad96f: the marks alone; T-B6-09's share (18 %) is for DDC0 with no DUC stream, from the sample-ready
     # service's budget, not here, where port 1029 is read whole while armed beside DDC0 (B10.7 item 3): information
-    for name, ok, d in judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, None, win, edge, widths):
+    for name, ok, d in judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, None, win, edge, widths,
+                                   to_session_end=True):  # spec e8b0eaed: the session's stop follows the watch
         ctx.check(f"before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: {name} "
                   f"{tag}", ok, d)
     share_info(ctx, sk, len(pre) + len(post), loss_share(ctx), f"before the key and after the resume {tag}")
