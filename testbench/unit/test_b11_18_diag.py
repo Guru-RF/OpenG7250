@@ -22,10 +22,10 @@ class Diag(unittest.TestCase):
 
     def test_excess_read_by_cause(self):
         c = ctx()
-        ev = [dict(seq=1, t_us=500, kind="drdy_late", edge_us=480, lag_us=2100, missed=1, pc_edge="0x0800abcd"),
-              dict(seq=2, t_us=700, kind="drdy_late", edge_us=690, lag_us=60, missed=0),
-              dict(seq=3, t_us=650, kind="exti_imr1", value=0), dict(seq=4, t_us=660, kind="exti_imr1", value=1),
-              dict(seq=5, t_us=5000, kind="drdy_late", edge_us=4990, lag_us=10, missed=0)]  # outside the window
+        ev = [dict(seq=79, t_us=500, kind="drdy_late", edge_t_us=476.8, delay_us=23.2, edges_missed=1,
+                   pc_edge="0x08041324", pc_read="0x0805DF1C"),  # emu's example's fields
+              dict(seq=80, t_us=700, kind="drdy_late", edge_t_us=660.0, delay_us=40.0, edges_missed=0),
+              dict(seq=81, t_us=5000, kind="drdy_late", edge_t_us=4990, delay_us=10, edges_missed=0)]  # outside
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "t.jsonl")
             with open(f, "w") as fh:
@@ -37,8 +37,10 @@ class Diag(unittest.TestCase):
         self.assertTrue(k["ok"] and "information (not judged)" in k["name"])
         self.assertIn("'rx_late': (4, 3)", k["detail"])
         self.assertIn("2 drdy_late in the window", k["detail"])
-        self.assertIn("pc_edge 0x0800abcd", k["detail"])
-        self.assertIn("EXTI IMR1 writes 2", k["detail"])
+        self.assertIn("1 edges missed", k["detail"])
+        self.assertIn("edge_t_us 476.8, delay_us 23.2, edges_missed 1, pc_edge 0x08041324, pc_read 0x0805DF1C",
+                      k["detail"])
+        self.assertNotIn("IMR1", k["detail"])
 
     def test_without_trace_named(self):
         c = ctx()

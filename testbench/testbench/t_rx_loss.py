@@ -125,7 +125,8 @@ def flagged_skips(got) -> int:
     return out
 
 
-DIAG_KINDS = ("drdy_late",)  # hw.trace's late sample-ready services (edge, lag, edges missed, pc_edge where given)
+DIAG_KINDS = ("drdy_late",)  # hw.trace's late sample-ready services, above emu's DrdyLateLimitUs (31 us by default)
+DRDY_FIELDS = ("t_us", "edge_t_us", "delay_us", "edges_missed", "pc_edge", "pc_read")  # emu's fields (27 Dec)
 DIAG_SHOWN = 8  # entries shown per case, at most
 
 
@@ -149,17 +150,16 @@ def note_excess(ctx, label: str, t0, t1, d: dict, want: dict) -> None:
 
 
 def _short(e: dict) -> str:
-    return "{" + ", ".join(f"{k} {v}" for k, v in e.items() if k not in ("kind", "seq")) + "}"
-
-
-def is_imr1(e: dict) -> bool:
-    """An EXTI IMR1 write logged by hw.trace (the sample-ready interrupt's mask: a stop and a start)."""
-    return "exti" in str(e.get("kind", "")).lower() or str(e.get("reg", e.get("register", ""))).upper() == "IMR1"
+    """A drdy_late entry by emu's fields: the serving read's t_us, the edge's edge_t_us, delay_us, edges_missed and
+    the program counters at the edge and the read."""
+    return "{" + ", ".join(f"{k} {e[k]}" for k in DRDY_FIELDS if e.get(k) is not None) + "}"
 
 
 def diag_lines(ctx) -> None:
-    """At the row's end: for each case kept by note_excess, the hw.trace drdy_late entries in its window and the EXTI
-    IMR1 writes (stop and start pairs) where logged, as information only (no verdict change)."""
+    """At the row's end: for each case kept by note_excess, the hw.trace drdy_late entries in its window (emu's fields:
+    edge_t_us, delay_us, edges_missed, pc_edge, pc_read; logged only above DrdyLateLimitUs, 31 us by default), as
+    information only (no verdict change). The EXTI IMR1 writes are not in hw.trace (emu: a separate diagnostics file,
+    never in a counted run), so not read here."""
     kept = ctx.__dict__.get("_b11_18_diag") or []
     if not kept:
         return
@@ -176,13 +176,11 @@ def diag_lines(ctx) -> None:
     for label, t0, t1, over in kept:
         inside = [e for e in ev if t0 is None or t1 is None or t0 <= (e.get("t_us") or -1) <= t1]
         late = [e for e in inside if e.get("kind") in DIAG_KINDS]
-        imr = [e for e in inside if is_imr1(e)]
+        missed = sum(int(e.get("edges_missed") or 0) for e in late)
         ctx.check(f"information (not judged): {label}: the counts above the forced ones (got, forced) by cause", True,
-                  f"{over}; {len(late)} drdy_late in the window"
+                  f"{over}; {len(late)} drdy_late in the window (over the emulator's late limit), {missed} edges missed"
                   + (f": {', '.join(_short(e) for e in late[:DIAG_SHOWN])}{' and more' if len(late) > DIAG_SHOWN else ''}"
                      if late else "")
-                  + (f"; EXTI IMR1 writes {len(imr)}: {', '.join(_short(e) for e in imr[:DIAG_SHOWN])}" if imr else
-                     "; no EXTI IMR1 write logged")
                   + ("" if t0 is not None else "; the whole trace (no radio clock for the window)"))
 
 
