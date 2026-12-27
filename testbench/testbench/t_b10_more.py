@@ -632,6 +632,8 @@ def t_b10_09(ctx: Ctx):
     LIMIT_TX_TIME = 1000 ms (Table B8-2), which the row allows. On the measurement-build route (spec m4-test-needs
     section 6) the build's own maximum is the provisional 30 s (Annex P "Measurement build"); 1000 ms is stricter
     still, so the judgement is the same, noted as on the provisional value."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .p2 import LIMIT_TX_TIME
     from .t_atu import tx_state
     if ctx.__dict__.get("_flag_route"):
@@ -862,6 +864,8 @@ def t_b10_10(ctx: Ctx):
     """A DUC rate other than 192 or bits other than 24 refuses TX IQ and keeps the PA off, STREAM_STATUS DUC0 reason 3
     (rate) or 4 (bits); where several reasons apply, the DUC byte carries the first in the order of Table B8-3 (so 12
     for EER before 3, and 2 or 14 before 3 and 4) (B10.6; Table B8-3; spec 1e52198)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     with Host(ctx.net) as h:
         tx = record_tx(h)
     if tx is not None and not tx >> 4 & 1:  # TX locked: the order case 14 before 3 and 4; no arm here
@@ -940,6 +944,8 @@ def t_b10_11(ctx: Ctx):
     """With TX source PTT and CW select clear, a DUC underflow longer than the underrun time unkeys with TX_STATE
     reason 3 and keeps the arm; with KEYED_TIMEOUT = 100 ms the unkey comes no later than 110 ms after the underflow
     starts. On a locked measurement build: the measurement-build route (0124)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     d = underflow_unkey(ctx, "SSB", 1)
     if d is not None:
         ctx.check("the unkey at or after the underrun time from the underflow's start", d >= underrun_us(ctx) - 2_000,
@@ -958,6 +964,8 @@ def t_b10_24(ctx: Ctx):
     """With TX source PTT, CW select clear and TX_MODE_CLASS = 2 (CW), a DUC underflow unkeys after the underrun time,
     as in every other class; with TX source CWX or KEY no underrun check applies. On a locked measurement build: the
     measurement-build route (0124)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .t_atu import tx_state
     from .t_cw import BREAK_IN
     d = underflow_unkey(ctx, "class CW, source PTT", 2)
@@ -988,6 +996,8 @@ def t_b10_24(ctx: Ctx):
 def t_b10_21(ctx: Ctx):
     """DUC I&Q from a source other than the owner's IP address and port (including the owner's IP on another port) is
     discarded, never fills the FIFO, has no effect on an armed owner's transmission, and is counted in GET_STATS."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .mgmt import Mgmt, stats
     from .p2 import PORT_DUCIQ
     from .t_atu import tx_state
@@ -1039,6 +1049,8 @@ def t_b10_38(ctx: Ctx):
     arriving while keyed: the transmission continues and DUC I&Q is still transmitted; after the PTT release
     STREAM_STATUS shows the refusal and a new PTT 0->1 edge does not key until a valid DUC-specific packet (B10.6,
     refusal arriving while keyed; 0022 §87 item 8)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .t_atu import tx_state
     from .t_m3_caps import Load
     fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
@@ -1343,6 +1355,8 @@ def key_events(ctx, start: bool):
 def t_b10_29(ctx: Ctx):
     """With byte 5 bit [0] clear, bits [1] and [2] never key; with bit [0] set, a dot or dash 0->1 keys the keyer,
     whose elements follow the keyer speed of DUC-specific byte 9; bit [0] alone never keys."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .t_cw import DASH, IAMBIC, owner, repeated
     with owner(ctx) as cw:
         cw.setup(IAMBIC, 20)
@@ -1369,6 +1383,8 @@ def t_b10_26(ctx: Ctx):
     """With byte 5 bit [0] set, a dash bit held at 1 for 720 ms is not cut; held for more than 1 s it unkeys between
     1000 and 1010 ms with TX_STATE reason 9, arm kept, also while the keyer forms elements; it keys again only after
     both bits are 0 and a new 0->1 edge. The unkey's time from rf.log (model): the key event."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .t_atu import tx_state
     from .t_cw import DASH, HANG_MS, IAMBIC, owner
     with owner(ctx) as cw:
@@ -1405,6 +1421,8 @@ def t_b10_36(ctx: Ctx):
     and the PTT transmission continues; during the hang delay of a CWX transmission a PTT 0->1 edge is refused and,
     still held after the hang delay, does not key until a new 0->1 edge; a change of byte 5 bit [7] or bit [1] while
     keyed applies only after the unkey (B10.5b)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .t_atu import F_TX, tx_state
     from .t_cw import BREAK_IN
     from .t_m3_atu import Owner
@@ -1501,6 +1519,13 @@ def element_events(ctx, after: float = 0) -> list[tuple[int, int]]:
 
 
 def rf_events(ctx, kind: str, after: float = 0):
+    """(t_us, value) of rf.log's events of kind from after on; SEND on the emulator from hw.trace's SEND lines (PC7, PF6,
+    PH11; trace.send_line_changes), which its rf.log does not carry."""
+    from .emu_sensors import on_emulator
+    if kind == "send" and on_emulator(ctx):
+        from .emu_sensors import trace_events
+        from .trace import send_line_changes
+        return [(t, v) for t, v in send_line_changes(trace_events(ctx), int(after))]
     ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
     return [(e["t_us"], e["value"]) for e in ev if e["kind"] == kind and e["t_us"] >= after]
 
@@ -1514,6 +1539,8 @@ def t_b10_34(ctx: Ctx):
     RF delay of 20 ms (byte 13), a CWX paddle edge after the PTT edge but before the T/R relay has settled and the RF
     delay has elapsed forms no RF before the PTT key nor after it until a new edge; at the PTT release the element
     ends with its trailing ramp, then SEND is released after RF gone and the T/R relay returns (B10.5b)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .mgmt import Mgmt, stats
     from .t_atu import tx_state
     from .t_m3_caps import Load
@@ -1553,6 +1580,8 @@ def t_b10_34(ctx: Ctx):
                 n1 = (stats(c) or {}).get("duc_cw_drop", 0)
             if f1 is not None:
                 ctx.eq("DUC I&Q sent meanwhile is not transmitted (duc.fifo sent)", f1.get("sent"), f0.get("sent"))
+            else:
+                ctx.part("'DUC I&Q sent meanwhile is not transmitted': duc.fifo (reference model); counted judged")
             ctx.check("and it is counted (GET_STATS duc_cw_drop)", n1 > n0, f"{n0} -> {n1}")
             # the release: the element ends, then SEND after RF gone, then T/R back
             o.set(cwx=CWX | DASH)
@@ -1602,6 +1631,8 @@ def t_b10_35(ctx: Ctx):
     """Break-in clear, armed, no PTT: KEY closures and CWX paddle edges form no RF, key nothing and are reported in
     status byte 4; a PTT 0->1 edge after them sends no element; with CW not selected, a CWX paddle edge inside a PTT
     transmission forms no RF, is not latched, and the DUC I&Q is transmitted (B10.5b)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .t_atu import tx_state
     from .t_m3_caps import Load
     from .t_m3_rfpath import mark
@@ -1647,6 +1678,8 @@ def t_b10_35(ctx: Ctx):
                 if fifo:
                     ctx.check("and the DUC I&Q is transmitted (duc.fifo sent grows)", None not in (s0, s1) and s1 > s0,
                               f"{s0} -> {s1}")
+                else:
+                    ctx.part("'and the DUC I&Q is transmitted': duc.fifo (reference model)")
                 o.set(ptt=False)
                 o.idle(0.1)
                 t1 = mark(ctx)

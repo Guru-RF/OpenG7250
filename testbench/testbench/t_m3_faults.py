@@ -142,6 +142,20 @@ class PaFilter:
         return s
 
 
+COOL_EMU_S = 1.5  # T-A3-23 on the emulator: from the fault entry (the filtered value at T4) cooled below T4 less the
+# hysteresis (5 degC) in about 0.5 s at a 5 s time constant toward 25 degC; read well inside the 10 s hold-off
+
+
+def cool(ctx, o) -> None:
+    """The PA temperature back at normal with the condition gone: at once on the model (50 ms, as before); on the
+    emulator held SETTLE_TAUS time constants (the filter falls from above T4)."""
+    if on_emulator(ctx):
+        temp_settle(ctx, o, NORMAL_MC)
+        return
+    sensors(ctx, pa_temp_mc=NORMAL_MC)
+    o.idle(0.05)
+
+
 def missing_sensor_fault(ctx, label: str) -> bool:
     """A class 2 cause, SENSOR_IMPLAUSIBLE: the PA temperature, the sensor tb's simulated P-SEN-2 lists, missing for
     longer than its detection time (600 s): sensor.set null, then time.advance past it. Since 282ebbfa a sensor P-SEN-2
@@ -150,6 +164,12 @@ def missing_sensor_fault(ctx, label: str) -> bool:
     offered."""
     from .t_proposed import sen2_detect_s
     detect_s = sen2_detect_s(2, 0)
+    if on_emulator(ctx):
+        ctx.part(f"{label}: the PA temperature missing (no word read past its P-SEN-2 detection time, {detect_s:g} s): "
+                 "on the emulator the raw form cannot say 'missing' (core.sensor_raw_args) and no fixture stops a "
+                 "channel's words")
+        ctx.no_pass = True
+        return False
     if "time.advance" not in ctx.endpoint.get("fixtures", []):
         ctx.part(f"{label}: the PA temperature missing past its P-SEN-2 detection time ({detect_s:g} s; 0137, 282ebbfa) "
                  "needs time.advance")
@@ -164,10 +184,10 @@ HOT_EMU_MC = 90_000  # T4 + 10 degC: on the emulator HOT_MC's raw word (4000) is
 
 
 def hot(ctx, o: Owner):
-    """The PA temperature above T4 (FAULT, PA_OVERTEMP). On the emulator T4 + 10 degC, held until the arm drops or
-    SETTLE_TAUS time constants (the filter, P-SEN-4)."""
+    """The PA temperature above T4 (FAULT, PA_OVERTEMP). On the emulator T4 + 10 degC, held until FAULT_CODE reads
+    PA_OVERTEMP (armed or not) or SETTLE_TAUS time constants (the filter, P-SEN-4)."""
     if on_emulator(ctx):
-        temp_settle(ctx, o, HOT_EMU_MC, until=lambda: (read(o.h, TX_ARM_STATE) or 0) & 0xF != 1)
+        temp_settle(ctx, o, HOT_EMU_MC, until=lambda: read(o.h, FAULT_CODE) == PA_OVERTEMP)
         return
     sensors(ctx, pa_temp_mc=HOT_MC)
     o.idle(0.05)
@@ -209,6 +229,8 @@ def owner(ctx, h: Host, arm: bool = True) -> Owner:
 def t_a3_04(ctx: Ctx):
     """A class 1 fault clears only with the current code and only when the condition is gone; a clear does not
     re-arm."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the PA temperature as a raw word through tb's simulated set, filtered by the image (P-SEN-4): above T4 at T4 + 10 degC held until FAULT_CODE reads PA_OVERTEMP, cooled held 5 time constants; a missing sensor (class 2) not producible here (a part)")
     fresh(ctx)
     with Host(ctx.net) as h:
         try:
@@ -221,8 +243,7 @@ def t_a3_04(ctx: Ctx):
             wait_radio(o, HOLD_OFF_S + 0.5)
             ctx.eq("past the hold-off, still hot: FAULT_CLEAR NOT_CLEARABLE (condition not gone)", clear(o),
                    ["NOT_CLEARABLE"])
-            sensors(ctx, pa_temp_mc=NORMAL_MC)
-            o.idle(0.05)
+            cool(ctx, o)
             ctx.eq("cooled, another code: BAD_VALUE, nothing cleared", (clear(o, PA_OVERTEMP + 1), read(h, SAFETY_STATE)),
                    (["BAD_VALUE"], 1))
             ctx.eq("cooled, the current code: accepted", clear(o), [])
@@ -240,6 +261,8 @@ def t_a3_04(ctx: Ctx):
 def t_a3_23(ctx: Ctx):
     """FAULT_CLEAR less than 10 s after the latest fault entry: NOT_CLEARABLE even with the condition gone; after 10 s
     it clears."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the PA temperature as a raw word through tb's simulated set, filtered by the image (P-SEN-4): above T4 at T4 + 10 degC held until FAULT_CODE reads PA_OVERTEMP, cooled held 5 time constants; a missing sensor (class 2) not producible here (a part)")
     fresh(ctx)
     with Host(ctx.net) as h:
         try:
@@ -247,7 +270,10 @@ def t_a3_23(ctx: Ctx):
             hot(ctx, o)
             ctx.eq("fault PA_OVERTEMP", read(h, FAULT_CODE), PA_OVERTEMP)
             sensors(ctx, pa_temp_mc=NORMAL_MC)
-            o.idle(0.1)
+            if on_emulator(ctx):  # the filter falls below T4 less the hysteresis, well inside the 10 s
+                wait_radio(o, COOL_EMU_S)
+            else:
+                o.idle(0.1)
             ctx.eq("condition gone, within 10 s of the entry: NOT_CLEARABLE", clear(o), ["NOT_CLEARABLE"])
             ctx.eq("nothing cleared", read(h, SAFETY_STATE), 1)
             wait_radio(o, HOLD_OFF_S)
@@ -260,6 +286,8 @@ def t_a3_23(ctx: Ctx):
 @test("T-A3-05", own_boot=True)
 def t_a3_05(ctx: Ctx):
     """A class 2 fault clears only by a reset and is detected again at start-up if the cause persists."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the PA temperature as a raw word through tb's simulated set, filtered by the image (P-SEN-4): above T4 at T4 + 10 degC held until FAULT_CODE reads PA_OVERTEMP, cooled held 5 time constants; a missing sensor (class 2) not producible here (a part)")
     fresh(ctx)
     try:
         if not missing_sensor_fault(ctx, "the class 2 cause"):
@@ -298,6 +326,8 @@ def t_a3_05(ctx: Ctx):
 def t_a3_14(ctx: Ctx):
     """A class 1 and a class 2 code flagged: FAULT_CLASS 2, FAULT_CLEAR NOT_CLEARABLE, nothing cleared; only class 1
     codes whose conditions are gone: all flags clear."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the PA temperature as a raw word through tb's simulated set, filtered by the image (P-SEN-4): above T4 at T4 + 10 degC held until FAULT_CODE reads PA_OVERTEMP, cooled held 5 time constants; a missing sensor (class 2) not producible here (a part)")
     fresh(ctx)
     try:
         with Host(ctx.net) as h:

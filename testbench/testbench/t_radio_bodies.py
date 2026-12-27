@@ -945,6 +945,8 @@ def t_b8_12(ctx: Ctx):
     """With an inhibit active while armed, TX_ARM_STATE shows state 2 without a new generation and returns to 1 when it
     lifts; while disarmed an arm is rejected with INHIBITED. The inhibit: the PA temperature above T3 (the model's
     simulated 70 degC), lifted below T3 minus its hysteresis."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the PA temperature as a raw word through tb's simulated set, filtered by the image (P-SEN-4): above T4 at T4 + 10 degC held until FAULT_CODE reads PA_OVERTEMP, cooled held 5 time constants; a missing sensor (class 2) not producible here (a part)")
     ctx.need("sensor.set")
     from .t_b10_more import arm, arm_word, armed_owner, token
     from .t_m3_faults import leave, sensors, wait_radio
@@ -953,19 +955,26 @@ def t_b8_12(ctx: Ctx):
             o = armed_owner(ctx, h)
             try:
                 g0 = arm_word(read(h, TX_ARM_STATE))
-                sensors(ctx, pa_temp_mc=T3_MC)
-                o.idle(0.3)
+                from .t_m3_faults import on_emulator, temp_settle
+                emu = on_emulator(ctx)
+
+                def step(mc, until):  # the model: at once (0.3 s, as before); the emulator: the filter (P-SEN-4)
+                    if emu:
+                        temp_settle(ctx, o, mc, until=until)
+                    else:
+                        sensors(ctx, pa_temp_mc=mc)
+                        o.idle(0.3)
+                step(T3_MC, lambda: (arm_word(read(h, TX_ARM_STATE)) or (None,))[0] == 2)
                 g1 = arm_word(read(h, TX_ARM_STATE))
                 ctx.eq("an inhibit while armed: state 2, the same generation", None if g1 is None else (g1[0], g1[2]),
                        (2, g0[2] if g0 else None))
-                sensors(ctx, pa_temp_mc=T3_LIFT_MC)
-                o.idle(0.3)
+                step(T3_LIFT_MC, lambda: (arm_word(read(h, TX_ARM_STATE)) or (None,))[0] == 1)
                 g2 = arm_word(read(h, TX_ARM_STATE))
                 ctx.eq("it lifts: back to state 1, the same generation", None if g2 is None else (g2[0], g2[2]),
                        (1, g0[2] if g0 else None))
                 arm(h, 0)
-                sensors(ctx, pa_temp_mc=T3_MC)
-                o.idle(0.3)
+                from .t_proposed import PA_TEMP_ID, bit, regs
+                step(T3_MC, lambda: bit(regs(o)["inhibit"], PA_TEMP_ID) == 1)
                 w = arm_word(arm(h, (token(h) or 0) ^ ARM_MAGIC))
                 ctx.eq("disarmed, the inhibit active: an arm rejected with INHIBITED (5)", None if w is None else w[:2],
                        (0, 5))
@@ -980,6 +989,8 @@ def t_b8_20(ctx: Ctx):
     """Writing 0 to LIMIT_FWD_POWER after 10 000 mW returns the answer with the limit in force at the persistent value
     (of the band of DUC0's frequency when it lies in a TX range, else the loosest band's; 0118), and RF is not stopped
     (B8.6)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .p2 import LIMIT_FWD_POWER
     with Host(ctx.net) as h:
         o = keyed_owner(ctx, h)

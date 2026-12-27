@@ -522,8 +522,17 @@ GROUP_A_EMU = ("T-A1-02", "T-A1-05", "T-A1-27", "T-A1-33", "T-A1-38", "T-A1-52",
 # T-A3-25 not: it needs atu.sim (the model's; the ATU rows wait for P-ATU-1 in a build)
 GROUP_A3_EMU = ("T-A3-08", "T-A3-09", "T-A3-10", "T-A3-16", "T-A3-20", "T-A3-27", "T-A3-28", "T-A3-29",
                 "T-A3-30", "T-A3-35", "T-A3-45", "T-A3-46", "T-A3-48", "T-A3-49", "T-A3-52", "T-A3-54")
-for _t in GROUP_A_EMU + GROUP_A3_EMU:
-    OVERRIDES[_t] = {**OVERRIDES.get(_t, TXR), "also": ["host", "emulator"]}
+# and the B8 and B10 TX logic rows and the A3 fault rows (27 Dec)
+GROUP_TX_EMU = ("T-B8-12", "T-B8-20", "T-B10-09", "T-B10-10", "T-B10-11", "T-B10-21", "T-B10-24", "T-B10-26", "T-B10-29",
+                "T-B10-34", "T-B10-35", "T-B10-36", "T-B10-38", "T-A3-04", "T-A3-05", "T-A3-14", "T-A3-23")
+NEEDS_EMU = {**{t: ["sensor.set", "power.cycle"] for t in ("T-A3-04", "T-A3-05", "T-A3-14", "T-A3-23")},
+             "T-B8-12": ["sensor.set"], "T-B10-34": ["rf.log", "hw.observe"],  # what their bodies require; an
+             "T-B10-35": ["rf.log"]}  # override's needs replace the rules' (T-B10-34's hw.observe kept by hand)
+for _t in GROUP_A_EMU + GROUP_A3_EMU + GROUP_TX_EMU:
+    _o = {**OVERRIDES.get(_t, TXR), "also": ["host", "emulator"]}
+    if _t in NEEDS_EMU:
+        _o["needs"] = sorted(set(_o.get("needs", [])) | set(NEEDS_EMU[_t]))
+    OVERRIDES[_t] = _o
 
 # --- tests the bench adds: the TX-locked state (ON8ST, 2026-11-20) ----------------------
 # "locked" = TX not yet calibrated (r1.0 until the measured values of HIS-11/HIS-12 are set).

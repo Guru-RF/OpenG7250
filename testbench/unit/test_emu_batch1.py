@@ -381,5 +381,47 @@ class EmuPath(unittest.TestCase):
         self.assertNotIn("emulator", ROWS["T-A3-25"]["also"], "atu.sim: the model's")
 
 
+
+class GroupTx(unittest.TestCase):
+    """The B8 and B10 TX logic rows and the A3 fault rows also on the emulator (27 Dec)."""
+
+    ROWS_TX = ("T-B8-12", "T-B8-20", "T-B10-09", "T-B10-10", "T-B10-11", "T-B10-21", "T-B10-24", "T-B10-26", "T-B10-29",
+               "T-B10-34", "T-B10-35", "T-B10-36", "T-B10-38", "T-A3-04", "T-A3-05", "T-A3-14", "T-A3-23")
+
+    def test_catalogue(self):
+        for t in self.ROWS_TX:
+            self.assertIn("emulator", ROWS[t]["also"], t)
+        self.assertEqual(sorted(ROWS["T-B10-34"]["needs"]), ["hw.observe", "rf.log"], "the rules' need kept")
+
+    def emu(self):
+        return core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+
+    def test_rf_events_send_from_the_trace(self):
+        from unittest import mock
+        with mock.patch("testbench.emu_sensors.on_emulator", lambda c: True), \
+                mock.patch("testbench.emu_sensors.trace_events", lambda c: []), \
+                mock.patch("testbench.trace.send_line_changes", lambda ev, after: [(100, 1), (300, 0)]):
+            self.assertEqual(T.rf_events(self.emu(), "send", 0), [(100, 1), (300, 0)])
+
+    def test_missing_sensor_a_part_on_the_emulator(self):
+        from unittest import mock
+        from testbench import t_m3_faults as F
+        c = self.emu()
+        with mock.patch.object(F, "on_emulator", lambda ctx: True):
+            self.assertFalse(F.missing_sensor_fault(c, "the class 2 cause"))
+        self.assertTrue(c.no_pass and any("cannot say 'missing'" in p for p in c.parts), c.parts)
+
+    def test_hot_waits_for_the_fault_code(self):  # armed or not (T-A3-23 calls it unarmed)
+        from unittest import mock
+        from testbench import t_m3_faults as F
+        seen = {}
+        with mock.patch.object(F, "on_emulator", lambda ctx: True), \
+                mock.patch.object(F, "temp_settle", lambda ctx, o, mc, until=None: seen.update(mc=mc, until=until)), \
+                mock.patch.object(F, "read", lambda h, a: F.PA_OVERTEMP if a == F.FAULT_CODE else 0):
+            F.hot(self.emu(), mock.MagicMock())
+            self.assertTrue(seen["until"]())
+        self.assertEqual(seen["mc"], F.HOT_EMU_MC)
+
+
 if __name__ == "__main__":
     unittest.main()
