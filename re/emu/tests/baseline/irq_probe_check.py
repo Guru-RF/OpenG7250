@@ -12,7 +12,12 @@ window holds buckets.
 2026-12-25 (fw-m4's (b)): every bucket gives pe10_edges, and some bucket counts DRDY edges; a second run with
 G7250_IRQ_PROBE_LIGHT=1: the boot line says light, bucket_us 10000 and no return hook; buckets of about 10 ms with
 entries and returns null, DRDY edges counted, NVIC ISER1 with IRQ 40 (bit 8) enabled and EXTI IMR1 with line 10
-unmasked at the end, the words as in the first run; T-EMU-82 passes."""
+unmasked at the end, the words as in the first run; T-EMU-82 passes.
+2026-12-27 (fw-m4 through the coordinator, 702f0eaf): a third run with G7250_IRQ_PROBE_FRAME=1 and the window 0.1 to
+0.5 s: T-EMU-82 passes; one dump with why "window end" after the window's end line; its ring_entry lines of
+exception 56 each carry lr (an EXC_RETURN, 0xFFFFFFE1 to 0xFFFFFFFD), sp in RAM (0x20000000 to 0x3FFFFFFF), a
+stacked_pc in the main flash or RAM, stacked_xpsr with the Thumb bit, basepri 0 to 255 and primask 0 (the entry
+happened); exception 70 entries carry none of them."""
 import json
 import os
 import subprocess
@@ -68,14 +73,14 @@ if bad:
 
 
 
-def run(light):
-    tag = "light: " if light else ""
+def run(light, frame=False):
+    tag = "light: " if light else "frame: " if frame else ""
     with tempfile.TemporaryDirectory() as td:
         pf = os.path.join(td, "probe.jsonl")
         env = dict(os.environ)
-        for k in ("G7250_CH394_SOCK_DIAG", "G7250_WDT_SNAPSHOT", "G7250_IRQ_PROBE_LIGHT"):
+        for k in ("G7250_CH394_SOCK_DIAG", "G7250_WDT_SNAPSHOT", "G7250_IRQ_PROBE_LIGHT", "G7250_IRQ_PROBE_FRAME"):
             env.pop(k, None)
-        env.update({"G7250_IRQ_PROBE": pf + ",100000,1000000000",
+        env.update({"G7250_IRQ_PROBE": pf + (",100000,500000" if frame else ",100000,1000000000"),
                     "G7250_IRQ_PROBE_WORDS": "0x%08X,0x%08X,0x00000010" % (a_ext, a_fd),
                     # T-EMU-82 alone ends near 0.2 s of radio time: 0.5 s more after its checks, so the window holds
                     # several 100 ms buckets (the smoke at e597e486 had the boot line and no bucket)
@@ -84,11 +89,13 @@ def run(light):
                     "G7250_TESTBENCH": os.path.join(E, "tests", "fakebench")})
         if light:
             env["G7250_IRQ_PROBE_LIGHT"] = "1"
+        if frame:
+            env["G7250_IRQ_PROBE_FRAME"] = "1"
         d = json.load(open(os.path.join(E, "tests", "fakebench", "rx-signal.json")))
         d["tests"] = [t for t in d["tests"] if t["id"] == "T-EMU-82"]
         lp = os.path.join(td, "list.json")
         json.dump(d, open(lp, "w"))
-        rid = "irqprobe-%d%s" % (os.getpid(), "-light" if light else "")
+        rid = "irqprobe-%d%s" % (os.getpid(), "-light" if light else "-frame" if frame else "")
         r = subprocess.run([sys.executable, "harness/g7250emu/product_run.py", ELF, lp, "--run-id", rid],
                            cwd=E, env=env, capture_output=True, text=True, timeout=1200)
         res = os.path.join(E, ".private", "product-runs", rid, "result.json")
@@ -101,6 +108,27 @@ def run(light):
                     print("  note   not: %s" % str(c)[:300])
         check(tag + "T-EMU-82 with the probe on: pass", st == "pass", st)
         L = [json.loads(l) for l in open(pf) if l.strip()] if os.path.exists(pf) else []
+    if frame:
+        ends = [i for i, e in enumerate(L) if e.get("kind") == "window" and e.get("edge") == "end"]
+        dumps = [i for i, e in enumerate(L) if e.get("kind") == "dump" and e.get("why") == "window end"]
+        check(tag + "one dump with why window end, after the window's end line",
+              len(dumps) == 1 and bool(ends) and dumps[0] > ends[0], (ends, dumps))
+        R = [e for e in L if e.get("kind") == "ring_entry"]
+        R56 = [e for e in R if e.get("exc") == 56]
+        R70 = [e for e in R if e.get("exc") == 70]
+
+        def good(e):
+            try:
+                lr, sp, pc, xp = (int(e[k], 16) for k in ("lr", "sp", "stacked_pc", "stacked_xpsr"))
+            except (KeyError, TypeError, ValueError):
+                return False
+            return (0xFFFFFFE1 <= lr <= 0xFFFFFFFD and 0x20000000 <= sp <= 0x3FFFFFFF
+                    and (0x08000000 <= pc < 0x08100000 or 0x20000000 <= pc <= 0x3FFFFFFF) and xp & (1 << 24) != 0
+                    and 0 <= e.get("basepri", -1) <= 255 and e.get("primask") == 0)
+        check(tag + "exception 56 ring entries with the frame: lr, sp, stacked_pc, stacked_xpsr, basepri, primask 0",
+              len(R56) > 0 and all(good(e) for e in R56), (len(R56), [e for e in R56 if not good(e)][:2] or R56[:1]))
+        check(tag + "exception 70 entries carry no frame", all("lr" not in e for e in R70), (len(R70), R70[:1]))
+        return
     boot = [e for e in L if e.get("kind") == "boot"]
     B = [e for e in L if e.get("kind") == "bucket"]
     want = ["0x%08X" % a_ext, "0x%08X" % a_fd]
@@ -158,5 +186,6 @@ def run(light):
 
 run(False)
 run(True)
+run(False, frame=True)
 print("irq_probe_check: %s" % ("ALL PASS" if not bad else "FAIL: " + ", ".join(bad)))
 sys.exit(1 if bad else 0)
