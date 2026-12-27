@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "19d16964",
-  "sha256_of_inputs": "50599dc2759a66e2f8be23e695ca217b9f3debc0d312c813424fcc913a64430f"
+  "commit": "654ad96f",
+  "sha256_of_inputs": "ab51c01fc2cd93fcaea8fd67eb55cd87d82aa603dd63a0c52ad8c7687bd45131"
  },
  "his": {
   "commit": "069ea0b"
@@ -9142,7 +9142,7 @@
    "id": "T-B10-55",
    "origin": "spec",
    "part": "A-B",
-   "title": "With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, from the key sequence's first step (B10.7 item 1), `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, and that skip raises neither `rx_lost` nor `rx_late`; before the key and after the resume DDC0 at 192 ksps is judged by the marks of T-B6-09 (0149 (a1)): every rise of `rx_lost` or `rx_late` is matched by skips with byte 30 bit [0], never by the pause's skip; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; 0142). Each DDC0 rate of the run (48 without the pause on the build that carries `ddc0_keyed_max` 48, 192 for the pause) is set while TX is disarmed, before the arm; the run changes no rate while armed, so reason 16 does not occur here and is judged in T-B6-29 (0144). Second half, at or below the field (0145): with `ddc0_keyed_max` 48 (the combined build's value under test, Annex P) and DDC0 at 48 ksps beside the same DUC stream, the host's I&Q at least 10 ms ahead at the key: DDC0 runs while keyed without a skip, `rx_lost` and `rx_late` unchanged and `STREAM_STATUS` DDC0 running; DUC0 shows no underflow (byte 30 bit [2] clear) and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1, the bounded slot; 0145).",
+   "title": "With `ddc0_keyed_max` 0 (or below the host's rate), DDC0 at 192 ksps and a DUC stream at 192 ksps (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key DDC0 pauses, from the key sequence's first step (B10.7 item 1), `STREAM_STATUS` DDC0 reads reason 15, and at the unkey DDC0 resumes with its sequence numbers skipped by the packets not sent, byte 30 bit [0] clear, and that skip raises neither `rx_lost` nor `rx_late`; before the key and after the resume DDC0 at 192 ksps is judged by the marks of T-B6-09 (0149 (a1); the marks alone: T-B6-09's share of at most 18 % is for DDC0 with no DUC stream, from the sample-ready service's budget, and does not apply here, where port 1029 is read whole while armed beside DDC0, B10.7 item 3; the share lost is recorded, every loss counted and marked as D36 allows): every rise of `rx_lost` or `rx_late` is matched by skips with byte 30 bit [0], never by the pause's skip; DUC0 shows no underflow and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1; B11.7; 0142). Each DDC0 rate of the run (48 without the pause on the build that carries `ddc0_keyed_max` 48, 192 for the pause) is set while TX is disarmed, before the arm; the run changes no rate while armed, so reason 16 does not occur here and is judged in T-B6-29 (0144). Second half, at or below the field (0145): with `ddc0_keyed_max` 48 (the combined build's value under test, Annex P) and DDC0 at 48 ksps beside the same DUC stream, the host's I&Q at least 10 ms ahead at the key: DDC0 runs while keyed without a skip, `rx_lost` and `rx_late` unchanged and `STREAM_STATUS` DDC0 running; DUC0 shows no underflow (byte 30 bit [2] clear) and `gap_1029` does not rise while keyed (B10.7 \"DDC0 beside a DUC stream\" item 1, the bounded slot; 0145).",
    "reqs": [
     "B10",
     "B10.7",

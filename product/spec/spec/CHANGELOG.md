@@ -7,6 +7,19 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B10-55: its 192 ksps half is judged by the marks of T-B6-09 alone; T-B6-09's 18 % share is
+  for DDC0 with no DUC stream (0149 (a1)'s count of the sample-ready service) and does not apply
+  beside an armed DUC stream, where port 1029 is read whole (B10.7 item 3); the share lost is
+  recorded, every loss counted and marked (D36) (fw-m4's question, emu's 20.5 to 21.4 % on
+  660a2a4e, 07d02618 and cd323efe, 2026-12-27).
+- A3.6 after Table A3-6b: PA10 (chain A's output enable) counts as chain A's word for the unkey's
+  order, after the three T/R lines in a later write, at every run-time return to the safe state
+  while the TX path is open (an unkey, a session end, takeover, standby or fault entry, a key
+  refused or released during its sequence, a reassert when pins are found out), after RF gone,
+  except the unexpected stop (0075), which sets the pins within 20 µs without the wait and still
+  writes the lines before PA10 inside them; at the start [HIS] HIS 85's reset rule holds (PB14
+  first) and the other pins' order is the firmware's own (fw-m4's question for the unkey-order
+  fix, 2026-12-27; gate review 382 F1, F2).
 - B11.7, Table M-6 `rx_late`, T-B11-18: the first read of the sample-ready signal after DDC0
   starts or resumes is no late read; an edge left from before the start is discarded without a
   skip, byte 30 bit [0] or a count, as a stop is no loss (B11.7 already); T-B11-18 adds a stop and
@@ -443,6 +456,18 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0153 (proposed 2026-12-27, not applied): the bounded wait of A3.9a item 3 for an edge right after
+  a keyed retune's unkey. On the f3857a77 reruns of T-A3-76 the new PTT edge comes about 0.3 ms
+  after the reason-6 unkey (the earlier "5 to 15 ms before" withdrawn); RF gone was judged at the
+  next safety tick, 0 to 2.9 ms after `t_rf_off`, so 304 edges were refused at the bound by 0 to
+  2.6 ms; *s*, RF gone to the relay command, is 12 to 58 µs (emu; fw-m4; gate review 371 N1, N2).
+  fw-m4's fix (fw/v2-m1 07d02618, gate review 378) judges RF gone within about 1 ms of `t_rf_off`, and its host
+  test keys every trial at most 49.7 ms after the edge. Item 3 already lets the bound refuse such
+  an edge, so the text is consistent. emu's T-A3-76 rerun on 07d02618 (not counted) still refuses
+  70 of 1001 keyed retunes (about 7 %) at the bound by a fraction of a millisecond, plus one bench
+  pairing artefact (gate review 391 N1). Options: (a) `t_step`
+  1 ms in the bound from the later of the edge and the unkey, budget 97.75 ms, recommended (revised
+  from (c) on that rerun); (b) an allowance from the edge; (c) no change. For ON8ST.
 - 0152 (b1) applied (2026-12-26): the count at fw/v2-m1 660a2a4e (emulator fw-660a2a4-kd, timed
   bus; tb 3a643810) measures 0.3 % margin on the keyed second (fw-m4: 1021980 µs of pass time in a 1025068 µs
   window), under 10 %; with (b1) about 5.6 % expected. ON8ST's decision (2026-12-26; gate review
