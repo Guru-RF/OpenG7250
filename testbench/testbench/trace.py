@@ -720,3 +720,45 @@ def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_0
                 win[3] = v
             pa10 = v
     return bad, judged, pa10_open
+
+
+# ---- Gate (j4), 27 Dec: A3.9a's RF off is the FPGA write that turns RF off; on the emulator the drive DAC's 0 comes
+# before it (the 0x01 write follows), a lower bound. Where hw.trace has an fpga_frame event with the transmit bit off,
+# that is the reference.
+TX_ENABLE_BIT = 2  # byte 0 of the 0x01 configuration frame: bit 2 most likely the FPGA's TX enable (HIS 80; 0146)
+FPGA_REF_US = 20_000  # an FPGA TX-off write this long after the drive's 0 at most is that RF off's
+RF_OFF_DRIVE_NOTE = "from the drive DAC 0, a lower bound of RF off; the FPGA RF-off write is not traced in this build"
+RF_OFF_FPGA_NOTE = "from the FPGA RF-off write (hw.trace fpga_frame 0x01, the transmit bit clear)"
+
+
+def _frame_bytes(e: dict) -> list[int]:
+    v = e.get("data", e.get("bytes"))
+    if isinstance(v, str):
+        try:
+            return list(bytes.fromhex(v))
+        except ValueError:
+            return []
+    return [int(x) for x in v] if isinstance(v, (list, tuple)) else []
+
+
+def fpga_tx_off(events: list[dict]) -> list[int]:
+    """The times of hw.trace fpga_frame events that turn the transmitter off: command 0x01 (cmd or command) with byte
+    0's transmit bit (TX_ENABLE_BIT) clear."""
+    out = []
+    for e in events:
+        if e.get("kind") != "fpga_frame":
+            continue
+        cmd = e.get("cmd", e.get("command"))
+        b = _frame_bytes(e)
+        if cmd in (1, "0x01", "01") and b and not b[0] >> TX_ENABLE_BIT & 1:
+            out.append(_t(e))
+    return sorted(out)
+
+
+def rf_off_ref(fpga_offs: list[int], t_drive0: int | None) -> tuple[int | None, str]:
+    """RF off for a timing (gate j4): the first FPGA TX-off write at or after the drive's 0, within FPGA_REF_US, where
+    the trace has one (RF_OFF_FPGA_NOTE); else the drive's 0 itself, a lower bound (RF_OFF_DRIVE_NOTE)."""
+    if t_drive0 is None:
+        return None, RF_OFF_DRIVE_NOTE
+    f = next((t for t in fpga_offs if t_drive0 <= t <= t_drive0 + FPGA_REF_US), None)
+    return (f, RF_OFF_FPGA_NOTE) if f is not None else (t_drive0, RF_OFF_DRIVE_NOTE)

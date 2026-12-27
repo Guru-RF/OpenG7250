@@ -67,7 +67,7 @@ class Worst(unittest.TestCase):
         A.judge_unkey(c, [], tr, 0)
         k = check(c, "(b) reverse power above S2")
         self.assertTrue(k["ok"])
-        self.assertIn("latest in trial 4 (injected 4000000, RF off 4009500, TX_STATE read 4070000)", k["detail"])
+        self.assertIn("latest in trial 4 (injected 4000000, drive DAC 0 4009500, RF off 4009500, TX_STATE read 4070000)", k["detail"])
 
     def test_worst_without_any_measured_is_latest(self):
         self.assertEqual(A.worst([{}, {}], [None, None], A.A_KEYS), A.latest([None, None]))

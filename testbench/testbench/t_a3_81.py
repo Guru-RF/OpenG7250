@@ -188,6 +188,7 @@ def latest(ds: list) -> str:
 
 
 LABELS = {"last_hp_us": "last High Priority packet in", "stop_us": "keepalives stopped", "inj_us": "injected",
+          "rf_drive0_us": "drive DAC 0",
           "rf_off_us": "RF off", "off_us": "key off", "send_us": "SEND released", "dac_us": "drive code capped",
           "ts_us": "TX_STATE read"}
 NAMED_MISSING = 5  # the unmeasured trials named, at most
@@ -224,7 +225,7 @@ def worst(trials: list[dict], ds: list, keys: tuple, lo: int | None = None, extr
 
 
 A_KEYS = ("last_hp_us", "stop_us", "rf_off_us", "off_us", "ts_us")
-B_KEYS = ("inj_us", "rf_off_us", "off_us", "ts_us")
+B_KEYS = ("inj_us", "rf_drive0_us", "rf_off_us", "off_us", "ts_us")
 
 
 RF_EMPTY_NOTE = ("key.log's rf list is empty though key.log's key went on (count_rf 0: no RF on, the drive in force "
@@ -328,7 +329,9 @@ def judge_send_after_rf_off(ctx, trials: list[dict], rf_off_us: int, label: str,
               f"(t_rf_off to + 10 ms) after RF off in every trial (hw.trace after key.log's rf off; the earliest and "
               "the latest judged)",
               len(v) == len(ds) and bool(v) and min(v) >= rf_off_us and max(v) <= rf_off_us + REACT_US,
-              worst(trials, ds, ("rf_off_us", "send_us", "ts_us"), lo=rf_off_us, extra=extra))
+              worst(trials, ds, ("rf_off_us", "send_us", "ts_us"), lo=rf_off_us, extra=extra)
+              + ("; RF off as in the RF-off check (gate j4: the FPGA write where traced, else the drive DAC 0, a lower "
+                 "bound)" if any("rf_drive0_us" in tr for tr in trials) else ""))
 
 
 def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int, rf_off_us: int) -> None:
@@ -381,15 +384,38 @@ def timing_info(ctx, events, trials: list[dict], tag: str) -> None:
               f"latch events ({len(latch_edges(events, CHAIN_A_LATCH))} rising edges)")
 
 
+def rf_off_reference(trials: list[dict], events) -> str:
+    """Gate (j4): A3.9a's RF off is the FPGA write that turns RF off; key.log's rf off on the emulator is the drive
+    DAC's 0, which comes before it, a lower bound. Each trial's rf_off_us becomes the FPGA TX-off write after the
+    drive's 0 where hw.trace has one (trace.rf_off_ref; the drive's 0 kept as rf_drive0_us), else stays the drive's
+    0. The note naming the reference, for the detail."""
+    from .trace import RF_OFF_DRIVE_NOTE, RF_OFF_FPGA_NOTE, fpga_tx_off, rf_off_ref
+    offs = fpga_tx_off(events or [])
+    used = set()
+    for tr in trials:
+        if tr.get("rf_off_us") is None:
+            continue
+        tr.setdefault("rf_drive0_us", tr["rf_off_us"])
+        tr["rf_off_us"], how = rf_off_ref(offs, tr["rf_drive0_us"])
+        used.add(how)
+    if used == {RF_OFF_FPGA_NOTE}:
+        return RF_OFF_FPGA_NOTE
+    if RF_OFF_FPGA_NOTE in used:
+        return f"{RF_OFF_FPGA_NOTE} where traced, else {RF_OFF_DRIVE_NOTE}"
+    return RF_OFF_DRIVE_NOTE
+
+
 def judge_unkey(ctx, events, trials: list[dict], rf_off_us: int) -> None:
     """(b) (f4b990b6): RF off (key.log's rf list) within 10 ms of the injected sample, SEND t_rf_off to t_rf_off + 10
     ms after it, the latest judged; reason 4 with limit id LIMIT_SWR in every trial. Without the rf list the timings
     are a part and SEND from the sample (hw.trace's SEND) is information."""
     if trials and any(tr.get("has_rf") for tr in trials):
+        note = rf_off_reference(trials, events)  # gate j4: the FPGA RF-off write where traced, else the drive's 0
         ds = [None if tr.get("rf_off_us") is None else tr["rf_off_us"] - tr["inj_us"] for tr in trials]
         v = [d for d in ds if d is not None]
         ctx.check("(b) reverse power above S2: RF off within 10 ms of the injected sample in every trial (key.log rf; "
-                  "the latest judged)", len(v) == len(ds) and bool(v) and max(v) <= REACT_US, worst(trials, ds, B_KEYS))
+                  "the latest judged)", len(v) == len(ds) and bool(v) and max(v) <= REACT_US,
+                  worst(trials, ds, B_KEYS) + f"; RF off {note}")
         judge_send_after_rf_off(ctx, trials, rf_off_us, "(b)", events)
     else:
         ctx.part("(b) RF off and SEND after it: need key.log's rf list (RF off on the radio's clock; f4b990b6)")

@@ -1389,7 +1389,8 @@ def band_change_order_lines(events: list[dict], lines: list[tuple], t_rf_off: in
     seq is a later write (emu f3857a77: PF6, PC7, PH11, then PA10 in one us, seq 58 to 62; trace.later_in_same_us).
     (the problems, the number of band changes seen)."""
     from .t_m3_rfpath import RELAY_MOVES
-    from .trace import later_in_same_us
+    from .trace import fpga_tx_off, later_in_same_us, rf_off_ref
+    offs = fpga_tx_off(trace or [])  # gate j4: RF off from the FPGA write where traced, else the drive's 0 (rf 0)
     ev = sorted([dict(e) for e in events] + [dict(t_us=ln[0], kind="send3", value=ln[1],
                                                  seq3=ln[2] if len(ln) > 2 else None) for ln in lines],
                 key=lambda e: (e.get("t_us", 0), e.get("kind") != "send3"))  # at one t_us the lines first: same write
@@ -1400,7 +1401,7 @@ def band_change_order_lines(events: list[dict], lines: list[tuple], t_rf_off: in
     for e in ev:
         k, t, v = e.get("kind"), e.get("t_us", 0), e.get("value")
         if k == "rf" and v == 0:
-            rf_off = t
+            rf_off = rf_off_ref(offs, t)[0]
         elif k == "key" and v == 1:
             k1, released, rf_off, counted = t, None, None, False
         elif k == "send3" and v == 0 and k1 is not None and released is None:
@@ -1501,10 +1502,12 @@ def t_a3_e08(ctx: Ctx):
                                    releases)  # gate 341 N1, 359 F1
     coverage_by_words(ctx, n, ev, starts, missing, bands, int(hold * 1e6), changes)
     if lines:
+        from .trace import RF_OFF_DRIVE_NOTE, RF_OFF_FPGA_NOTE, fpga_tx_off, load
+        note = RF_OFF_FPGA_NOTE if ctx.trace_file and fpga_tx_off(load(ctx.trace_file)) else RF_OFF_DRIVE_NOTE
         ctx.check("RF off, t_rf_off, SEND released (PC7, PF6, PH11 back at RX), then the relays in a later write (the "
                   "low-pass word; chain A's T/R bit 7 ordered with them); no relay move while SEND is asserted",
                   not bad,
-                  f"{len(bad)} problems: {bad[:5]}")
+                  f"{len(bad)} problems: {bad[:5]}; t_rf_off counted {note} (gate j4)")
         ctx.part("the order at the key (the relays, t_settle, then SEND): waits for P-SYS-8 to name SEND's line "
                  "(spec 77b16ffd)")
         return
