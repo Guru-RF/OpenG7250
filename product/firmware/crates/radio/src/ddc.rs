@@ -3070,6 +3070,56 @@ mod tests {
     }
 
     #[test]
+    fn a_send_blocked_then_timed_out_and_the_sends_refused_behind_it_count_every_gap_in_rx_lost_t_b11_18() {
+        // emu's T-B11-18 run 2 on 0cec9687-dd, the overrun case: 1035's transmit blocked 50 ms.
+        // Packet 1 (786 there) was handed to the CH394 and its SEND held under way; the 20 behind
+        // it were refused (Ch394::udp_send_deferred: Busy, the closure's false), and the held SEND
+        // then ended. Ended by INT_TIMEOUT (HIS 40's one loss signal of a SEND; the model now ends
+        // it so) it is in Ch394::accepted_lost, and rx_lost counts all 21 the receiver never got,
+        // with byte 30 bit [0]. (The model had ended it with SEND_OK: nothing the image can count.)
+        let ring: Ring<{ 4 * SAMPLES * SAMPLE_BYTES }> = Ring::new();
+        let c = cal(0);
+        let w = Setup { ksps: 192, word: 7 };
+        let mut d = Ddc0::new();
+        let mut b = LaxBoard::default();
+        let mut got: std::vec::Vec<u32> = std::vec::Vec::new();
+        let mut slot = |d: &mut Ddc0, got: &mut std::vec::Vec<u32>| unsafe {
+            d.pass_max(&mut b, &ring, &c, Some(w), true, DDC0_PER_SLOT, |p| {
+                let n = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
+                match n {
+                    // Taken by the chip: 0 goes out; 1's SEND is held, then times out.
+                    0 => {
+                        got.push(n);
+                        true
+                    }
+                    1 => true,
+                    // Behind the held SEND: refused.
+                    2..=21 => false,
+                    _ => {
+                        got.push(n);
+                        true
+                    }
+                }
+            })
+        };
+        let _ = slot(&mut d, &mut got);
+        let (mut timeouts, sends) = (0u32, 0u32);
+        for k in 0..23u32 {
+            assert!(unsafe { ring.push(&numbered(k * SAMPLES as u32, SAMPLES as u32)) });
+            if k == 22 {
+                // The held SEND ends by TIMEOUT before packet 22's send (the board's
+                // accepted_lost, read at the start of the pass: p2.rs ddc0 pass).
+                timeouts += 1;
+            }
+            d.failed_sends(timeouts, sends);
+            let _ = slot(&mut d, &mut got);
+        }
+        assert_eq!(got, std::vec![0, 22], "the receiver got 0 and 22: 21 numbers skipped");
+        assert_eq!(d.rx_lost(), 21, "rx_lost counts every skipped number: 20 refused and the timed-out one");
+        assert!(d.take_overrun(), "byte 30 bit [0] in the next status packet");
+    }
+
+    #[test]
     fn a_ddc0_slot_sends_at_most_its_cap_and_the_rest_goes_at_the_next_with_no_gap_and_no_loss() {
         // ddc::DDC0_PER_SLOT (0054, 0141): a slot puts at most one packet on the SPI whatever
         // the ring holds (spec on fw-m4's keyed budget: a pass after a full ring sent up to 8.6
