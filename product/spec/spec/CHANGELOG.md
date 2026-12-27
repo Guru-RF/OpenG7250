@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B6-09: the 18 % share at 192 ksps applies with no DUC stream and in the unarmed sub-run
+  beside the owner's DUC stream (port 1029 read to the header only), not in the armed sub-run
+  (port 1029 read whole), where the marks alone judge and the share is information, as
+  654ad96f did for T-B10-55 (gate review 411 F1).
 - T-B10-55: its 192 ksps half is judged by the marks of T-B6-09 alone; T-B6-09's 18 % share is
   for DDC0 with no DUC stream (0149 (a1)'s count of the sample-ready service) and does not apply
   beside an armed DUC stream, where port 1029 is read whole (B10.7 item 3); the share lost is
