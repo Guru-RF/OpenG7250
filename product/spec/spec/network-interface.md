@@ -6,8 +6,8 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122–0153, accepted by ON8ST between 2026-12-06 and
-  2026-12-27 (0152 (b) decided conditionally on 2026-12-26 and (b1) applied the same day; 0153 (a) on 2026-12-27), listed under "After 1.1" (not yet a
+  `spec/CHANGELOG.md`; after 1.1 also 0122–0154, accepted by ON8ST between 2026-12-06 and
+  2026-12-28 (0152 (b) decided conditionally on 2026-12-26 and (b1) applied the same day; 0153 (a) on 2026-12-27; 0154 (a) on 2026-12-28), listed under "After 1.1" (not yet a
   version; a 1.2 tag holding them is decided, cut before the r1.0 PR on ON8ST's go). Complete
   for milestones M1–M5 except for the values that need the radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -2332,7 +2332,30 @@ at 192 ksps (about 550 µs a ms on the emulator build from fw/v2-m1 eec20e76 on,
 sample-ready tolerance; more on the radio), so DDC0 at 192 ksps loses samples even with nothing
 else running, each loss marked and counted as B11.7 says (byte 30 bit [0], the sequence skip,
 `rx_lost`, `rx_late`); 48 ksps fits, and 96 ksps fits from eec20e76 on (0149 (a1) and its
-correction; B6.7).
+correction; B6.7). A section in which the firmware masks configurable interrupts holds off the
+sample-ready service and every timer that the safety timing uses (the safety tick, the keyer, the
+backstop of A3.6 "Stall while keyed"), so outside flash work each such section MUST be shorter
+than one sample-ready period at the rate in force (20.8 µs at 192 ksps, longer at the slower
+rates), so that a masked
+section alone never makes a late service at a rate offered without loss (B6.7) and stays far
+inside the 10 ms of Table A3-2's reactions and A3.6's 20 ms; no SPI transfer runs masked. A masked
+section holds no loop without a fixed bound and no wait on a peripheral, so its length is known
+at build, and outside flash work the longest stays well under the backstop's margin. A hang
+inside a masked section is ended only by the independent watchdog (IWDG), not by the backstop,
+whose timer is an interrupt and cannot act while interrupts are masked: A3.6 "Stall while keyed"
+bounds a stall with interrupts enabled, and a hang with them masked while keyed is bounded by the
+watchdog's period, 64000 LSI periods: 2 s nominal, 2.177 s at the LSI's slowest 29.4 kHz (the LSI
+29.4 to 33.6 kHz over the MCU's temperature and supply range, nothing on the board trims it, and
+the watchdog cannot be stopped once running: [HIS] HIS-13, his/next ca9bb856). It is refreshed
+only by the thread-mode watchdog task every 250 ms after the safe-state check, and by the flash
+routines while masked, never keyed (fw-m4, 2026-12-27; gate review 483 N1). That is far over
+every keyed bound, so the watchdog is only the last resort: this rule itself keeps masked sections
+short and free of unbounded loops and waits (0154). During
+flash work (B2.3 "Flash work") a section may stay masked for the erase or program, since it runs
+only after the arm is dropped and RF is gone, with the pins at their A3.6 levels (0055 point 3).
+The tightest consumer is the sample-ready grid, not a safety reaction (fw-m4, 2026-12-27: outside
+flash work the longest masked section, the time driver's queue walk, is about 5 to 10 µs, 3 to
+6 µs on the emulator).
 
 ---
 

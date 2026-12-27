@@ -489,6 +489,14 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0154 accepted by ON8ST on 2026-12-28: (a). A3.10: a section with configurable interrupts
+  masked is, outside flash work, shorter than one sample-ready period at the rate in force
+  (20.8 µs at 192 ksps), holds no unbounded loop and no wait on a peripheral, and runs no SPI
+  transfer; flash work's masked erase or program stays under B2.3 and 0055 point 3. A hang inside
+  a masked section while keyed is bounded only by the independent watchdog, 2 s nominal and
+  2.177 s worst case ([HIS] HIS-13), not by A3.6's 20 ms backstop, stated openly as the last
+  resort (the gate's question on a 273 µs section in the console's pump; fw-m4's figures; gate
+  reviews 483 N1).
 - 0153 accepted by ON8ST on 2026-12-27: (a). For an edge that waits on an unkey, A3.9a item 3's
   bound is `t_rf_off` + `t_step` + `t_settle` from the later of the edge and the unkey, `t_step`
   = 1 ms; the lag to RF gone being judged plus the step to the relay command at most `t_step`, a

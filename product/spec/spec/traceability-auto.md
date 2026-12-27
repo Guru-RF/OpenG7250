@@ -155,4 +155,5 @@
 | 0151 | 0151 — Licence: MIT for everything in OpenG7250 | 7 | 5 | annex-aethersdr: (top); annex-aethersdr: 1. Scope; glossary: (top); network-interface: (top); part-c-tci-profile: (top) |  |
 | 0152 | 0152 — The keyed DUC stream at 192 ksps on the 64 MHz core | 3 | 7 | network-interface: (top); network-interface: Annex X1 — Differences from standard P2; network-interface: B10 Transmit (milestone M4); network-interface: B4 Capability block; network-interface: B9 Telemetry; network-interface: Capability record (B4) … |  |
 | 0153 | 0153 — The bounded wait of A3.9a item 3 for an edge right after a keyed retune's unkey | 0 | 6 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: Management channel, ownership, safety (A1–A3); network-interface: Transmit (B10) |  |
+| 0154 | 0154 — Masked sections, and the watchdog as the bound for a masked hang while keyed | 2 | 2 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network |  |
 
