@@ -1271,24 +1271,43 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
 def lag_step_check(ctx, events: list[dict], rf_offs: list[int], t_rf_off: int, tol: int, note: str,
                    judged: bool = True) -> None:
     """0153 (a), T-A3-76: at every unkey the time from t_rf_off to RF gone being judged plus the step from RF gone to the
-    relay command at most t_step (1 ms), the latest judged: the first relay command after RF off (rf.log tr, relay or
-    relay_word) less RF off + t_rf_off. RF off as the row takes it (note: the FPGA write where traced, else the drive
-    DAC 0, a lower bound); tol: the model's tick (TOL_US), 0 on the emulator."""
+    relay command at most t_step (1 ms), the latest judged. Each RF off (rf_offs, as the row takes it: the FPGA write
+    where traced, else the drive DAC 0, a lower bound; note) is paired with the first relay command after it (rf.log
+    tr, relay or relay_word) before the next RF off or the next key (rf.log rf 1 or key 1), with no time cap (gate
+    446 F1: a late command fails, it is not dropped); 'J of M unkeys' named, with those that had no relay command
+    before the next. tol: the model's tick (TOL_US); judged false: the model's line is information (its wall-clock
+    ticks). Judged with unkeys but none paired: a part and no pass, the duty unjudged."""
     from .t_m3_rfpath import RELAY_MOVES
     moves = sorted(e["t_us"] for e in events if "t_us" in e and (e.get("kind") in RELAY_MOVES or e.get("kind") == "tr"))
-    ds = []
-    for r in rf_offs:
-        m = next((t for t in moves if t > r), None)
-        if m is not None and m - r <= t_rf_off + 200_000:
+    stops = sorted(e["t_us"] for e in events if "t_us" in e and e.get("value") == 1 and e.get("kind") in ("rf", "key"))
+    offs = sorted(rf_offs)
+    ds, unpaired = [], 0
+    for i, r in enumerate(offs):
+        nxt = min([x for x in (offs[i + 1] if i + 1 < len(offs) else None,
+                               next((t for t in stops if t > r), None)) if x is not None], default=None)
+        m = next((t for t in moves if t > r and (nxt is None or t < nxt)), None)
+        if m is None:
+            unpaired += 1
+        else:
             ds.append((m - (r + t_rf_off), r))
+    total = len(offs)
+    if not total:
+        return
+    pre = "" if judged else "information (not judged; the model's wall-clock ticks, not firmware timing): "
+    name = (f"{pre}at every unkey: from t_rf_off to RF gone judged plus the step to the relay command at most t_step "
+            f"({T_STEP_US / 1000:g} ms; A3.9a item 3, 0153 (a); the latest judged)")
     if not ds:
+        detail = f"0 of {total} unkeys with a relay command before the next RF off or key; RF off {note}"
+        if judged:
+            ctx.part(f"{name}: not judged, {detail}")
+            ctx.no_pass = True
+        else:
+            ctx.check(name, True, detail)
         return
     worst_d, at = max(ds)
-    pre = "" if judged else "information (not judged; the model's wall-clock ticks, not firmware timing): "
-    ctx.check(f"{pre}at every unkey: from t_rf_off to RF gone judged plus the step to the relay command at most t_step "
-              f"({T_STEP_US / 1000:g} ms; A3.9a item 3, 0153 (a); the latest judged)",
-              worst_d <= T_STEP_US + tol or not judged,
-              f"{len(ds)} unkeys; latest {worst_d / 1000:.2f} ms after t_rf_off past RF off (RF off at {at} us)"
+    ctx.check(name, worst_d <= T_STEP_US + tol or not judged,
+              f"{len(ds)} of {total} unkeys judged ({unpaired} with no relay command before the next RF off or key); "
+              f"latest {worst_d / 1000:.2f} ms after t_rf_off past RF off (RF off at {at} us)"
               f"{f'; the model tick {tol / 1000:g} ms allowed' if tol else ''}; RF off {note}")
 
 

@@ -223,6 +223,27 @@ class T0153(unittest.TestCase):
         E.lag_step_check(c, ev[:1], [0], 30_000, 0, "n")
         self.assertTrue(c.checks[-1]["ok"], "0.8 ms (emu's key 7 lines)")
 
+    def test_gate_446_none_pairable_is_no_pass(self):
+        c = ctx()
+        ev = [dict(kind="key", t_us=50_000, value=1)]  # the next key before any relay command
+        E.lag_step_check(c, ev, [0, 100_000], 30_000, 0, "n")
+        self.assertTrue(c.no_pass)
+        self.assertTrue(any("0 of 2 unkeys" in p for p in c.parts), c.parts)
+
+    def test_gate_446_a_command_250_ms_late_fails(self):
+        c = ctx()
+        E.lag_step_check(c, [dict(kind="relay_word", t_us=280_000, value=5)], [0], 30_000, 0, "n")
+        k = c.checks[-1]
+        self.assertFalse(k["ok"])
+        self.assertIn("1 of 1 unkeys judged (0 with no relay command", k["detail"])
+        self.assertIn("latest 250.00 ms", k["detail"])
+
+    def test_gate_446_j_of_m_named(self):
+        c = ctx()
+        ev = [dict(kind="relay_word", t_us=30_500, value=5), dict(kind="rf", t_us=60_000, value=1)]
+        E.lag_step_check(c, ev, [0, 100_000], 30_000, 0, "n")
+        self.assertIn("1 of 2 unkeys judged (1 with no relay command", c.checks[-1]["detail"])
+
     def test_lag_plus_step_information_on_the_model(self):  # the a110bda5 recount: 5.05 ms under host load
         c = ctx()
         E.lag_step_check(c, [dict(kind="relay", t_us=35_050, value=5)], [0], 30_000, 2_000, "n", judged=False)
