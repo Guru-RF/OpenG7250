@@ -120,6 +120,8 @@ class QueuedCw:
     def play(self, sched, end_ms, after_train=None, duc0_hz=None):
         self.calls.append(("play", tuple(sched), duc0_hz))
         self.rx.append(self.ddc0_hz)
+        if tuple(sched) == ((0, C.DOT), (60, 0)) and duc0_hz == E.F_TX:  # cw_relays_at_f_tx's keyed reset
+            return C.Log({"key": [], "hp": [], "cw": []})
         log = self.logs.pop(0)
         log.after = after_train() if after_train else None
         return log
@@ -152,11 +154,14 @@ class FirstElement(unittest.TestCase):
         r, cw = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log())
         self.assertTrue(all(c["ok"] for c in r.values()), r)
         self.assertEqual([c for c in cw.calls if c[0] == "duc"], [("duc", C.IAMBIC), ("duc", 0), ("duc", C.IAMBIC)])
-        plays = [c[1:] for c in cw.calls if c[0] == "play"]
+        RESET = (((0, C.DOT), (60, 0)), E.F_TX)  # fw-m4: the keyed band reset before (2) and (4)
+        allp = [c[1:] for c in cw.calls if c[0] == "play"]
+        self.assertEqual(allp.count(RESET), 2, "one keyed reset before (2) and one before (4)")
+        plays = [x for x in allp if x != RESET]
         self.assertEqual(plays, [(((0, C.DOT), (10, 0)), None), (((0, C.DOT), (5, 0)), 7.1e6),
                                  (((0, C.DOT), (45, 0)), 7.1e6), (((0, C.DOT), (10, 0)), None)])
         self.assertEqual(cw.calls[0], ("idle", 0.1), "the relays settle to DDC0 at F_TX first")
-        self.assertEqual(cw.rx, [E.F_TX] * 4, "DDC0 in DUC0's band in every case")
+        self.assertEqual(cw.rx, [E.F_TX] * 6, "DDC0 in DUC0's band in every case (the resets included)")
         self.assertEqual(cw.ddc0_hz, 7.1e6, "DDC0 back after")
 
     def test_a_short_mark_fails(self):
@@ -315,7 +320,9 @@ class Repeat463(unittest.TestCase):
         k = next(k for k in c.checks if k["name"].startswith("(2) x 100: in every planned repeat"))
         self.assertTrue(k["ok"] and "100 of 100 planned clean (of 100)" in k["detail"], k)
         self.assertFalse(getattr(c, "no_pass", False))
-        self.assertEqual(sum(1 for x in cw.calls if x[0] == "play"), 103, "(1), 100 x (2), (4), (3)")
+        resets = sum(1 for x in cw.calls if x[0] == "play" and x[1] == ((0, C.DOT), (60, 0)) and x[2] == E.F_TX)
+        self.assertEqual(resets, 101, "a keyed reset before each repeat of (2) and before (4) (fw-m4)")
+        self.assertEqual(sum(1 for x in cw.calls if x[0] == "play") - resets, 103, "(1), 100 x (2), (4), (3)")
 
     def test_a_failing_repeat_named(self):
         c, _ = self.go(100, bad=(37,))
@@ -345,22 +352,23 @@ class Repeat463(unittest.TestCase):
 
 
 class BandReset(unittest.TestCase):
-    """gate (08e38ede: no relay move for (4) and the PTT case): each case sets up a band the relays must leave."""
+    """fw-m4 (73a8d45a): the image moves no relay unkeyed (until P-RF-1); each case puts the relays in a band it must
+    leave by a key on that band, not by a DDC0 change."""
 
-    def test_cw_passes_f_other_and_ends_at_f_tx(self):
-        seen = []
+    def test_cw_keys_a_dot_at_f_tx(self):
+        calls = []
 
         class CW:
-            ddc0_hz = E.F_OTHER  # as case (2) left the receive state's band
+            def play(self, sched, end_ms, after_train=None, duc0_hz=None):
+                calls.append(("play", tuple(sched), duc0_hz))
 
             def idle(self, s):
-                seen.append(self.ddc0_hz)
-        cw = CW()
-        E.cw_relays_at_f_tx(cw)
-        self.assertEqual(seen, [E.F_OTHER, E.F_TX])
-        self.assertEqual(cw.ddc0_hz, E.F_TX)
+                calls.append(("idle", s))
+        E.cw_relays_at_f_tx(CW())
+        self.assertEqual(calls[0], ("play", ((0, C.DOT), (60, 0)), E.F_TX))
+        self.assertEqual(calls[1][0], "idle")
 
-    def test_owner_passes_f_tx_and_ends_at_the_receive_state(self):
+    def test_owner_keys_at_f_other_and_puts_duc0_back(self):
         seen = []
 
         class O:
@@ -368,13 +376,15 @@ class BandReset(unittest.TestCase):
 
             def set(self, **kw):
                 self.hp = dict(self.hp, **kw)
+                seen.append(dict(kw))
 
             def idle(self, s):
-                seen.append(self.hp["ddc0_hz"])
+                pass
         o = O()
         E.owner_relays_at_rx(o)
-        self.assertEqual(seen, [E.F_TX, 7.1e6])
-        self.assertEqual(o.hp["ddc0_hz"], 7.1e6)
+        self.assertEqual(seen[0], dict(duc0_hz=E.F_OTHER, ptt=True))
+        self.assertEqual(seen[1], dict(ptt=False))
+        self.assertEqual(o.hp["duc0_hz"], E.F_TX)
 
 
 class ScaledTimeout(unittest.TestCase):

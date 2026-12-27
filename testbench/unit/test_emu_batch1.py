@@ -367,12 +367,20 @@ class EmuPath(unittest.TestCase):
         seq = {3.6e6: 0x02, 7.1e6: 0x04, 14.2e6: 0x10, 21.2e6: 0x20}
         cur = {"f": None}
         o = mock.MagicMock()
-        o.hp = {"ddc0_hz": 7.1e6}
-        o.set = lambda **kw: cur.update(f=kw.get("ddc0_hz"))
+        o.hp = {"ddc0_hz": 7.1e6, "duc0_hz": 14.05e6}
+        keyed = []
+
+        def set_(**kw):  # fw-m4: the relays move only at a key; the word is DUC0's band's
+            if "duc0_hz" in kw:
+                cur["f"] = kw["duc0_hz"]
+            if kw.get("ptt"):
+                keyed.append(cur["f"])
+        o.set = set_
         p.o = o
-        p.raw_events = lambda: [self.ev("relay_word", seq.get(cur["f"], 0), 1)]
+        p.raw_events = lambda: [self.ev("relay_word", seq.get(keyed[-1] if keyed else None, 0), 1)]
         self.assertEqual(p.learn(), {2: 0x02, 3: 0x04, 5: 0x10, 7: 0x20})
-        self.assertEqual(cur["f"], 7.1e6, "DDC0 back")
+        self.assertEqual(keyed[-1], 7.1e6, "the last key on DDC0's band")
+        self.assertEqual(cur["f"], 14.05e6, "DUC0 back")
 
     def test_catalogue(self):
         for t in ("T-A3-08", "T-A3-09", "T-A3-10", "T-A3-16", "T-A3-20", "T-A3-27", "T-A3-28", "T-A3-29", "T-A3-30",
@@ -445,6 +453,68 @@ class LastFour(unittest.TestCase):
         from testbench import t_m3_caps as C
         self.assertEqual(C.FAST_KSPS, 2 * 192)
         self.assertLess(C.LOST_SHARE_MIN, 0.5)
+
+
+
+class ModelFifo(unittest.TestCase):
+    """emu 73a8d45a: T-B10-17 skipped on duc.fifo's refusal of action reset; the model's duc.fifo is judged only on the
+    model (emu's is another fixture and no evidence, openg7250 20 Dec)."""
+
+    def test_only_on_the_model(self):
+        from unittest import mock
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["duc.fifo"]})
+        with mock.patch.object(T, "is_model", lambda e: False):
+            self.assertFalse(T.model_fifo(c))
+        with mock.patch.object(T, "is_model", lambda e: True):
+            self.assertTrue(T.model_fifo(c))
+        c2 = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch.object(T, "is_model", lambda e: True):
+            self.assertFalse(T.model_fifo(c2))
+
+
+
+class NumberedStop(unittest.TestCase):
+    """emu 73a8d45a: T-B11-10 and -16 end in numbered mode, where an unnumbered stop is discarded: the phases' session
+    ends with a numbered stop, newer than the last number played."""
+
+    def test_the_stop_is_numbered(self):
+        from unittest import mock
+        from testbench import t_m3_b11 as B
+        sent = []
+
+        class H:
+            port, running = 50000, True
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def send(self, port, data):
+                sent.append((port, data))
+
+            def recv(self, *a, **k):
+                return []
+
+            def stop(self, *a, **k):
+                sent.append(("stop",))
+
+        class P:
+            def __init__(self, ctx, h, c):
+                self.last_seq = 0
+
+        def body(p):
+            p.last_seq = 9
+        c = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch.object(B, "Host", lambda net: H()), mock.patch.object(B, "Mgmt", lambda net: H()), \
+                mock.patch.object(B, "Phases", P), mock.patch.object(c.__class__, "net", property(lambda self: None)):
+            B.session(c, body)
+        hp = [d for x in sent if x[0] == B.PORT_HP for d in [x[1]]]
+        self.assertTrue(hp, sent)
+        self.assertEqual(int.from_bytes(hp[0][:4], "big"), 10, "numbered, newer than 9")
+        self.assertEqual(hp[0][4] & 1, 0, "run cleared")
+        self.assertEqual(sent[-1], ("stop",))
 
 
 if __name__ == "__main__":

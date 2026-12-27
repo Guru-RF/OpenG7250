@@ -170,30 +170,30 @@ class _NoElements(Exception):
 
 ITEM3_PRESS_MS = 5  # T-B10-51 (2): released inside A3.9a item 3's wait (a relay switch, then at least t_settle)
 F_OTHER = 7.1e6  # T-B10-51 (2): DUC0 in another LPF band than F_TX (14.05 MHz), as T-A3-56's F7 and F14
-BAND_RESET_S = 0.1  # unkeyed, one receive state held this long: the relays moved and settled (t_settle well under it)
+RESET_KEY_S = 0.1  # a short key on the band the relays must be in, then the hang delay out (fw-m4, 73a8d45a)
 
 
 def cw_relays_at_f_tx(cw) -> None:
-    """T-B10-51 (gate, 08e38ede): the relays put in F_TX's band before a case whose key moves them to F_OTHER's. A case
-    released in the settle (case (2)) leaves the relays in F_OTHER's band with no key, and the unkeyed image need not
-    move them back while the receive state is unchanged, so the next case's DUC0 move found them already there (no
-    relay move in rf.log). Unkeyed, DDC0 to F_OTHER and back to F_TX: the receive state changes twice and ends in F_TX's
-    band, whatever band the relays were in."""
-    cw.ddc0_hz = F_OTHER
-    cw.idle(BAND_RESET_S)
-    cw.ddc0_hz = F_TX  # the first-element cases' receive state (DDC0 in DUC0's band)
-    cw.idle(BAND_RESET_S)
+    """T-B10-51 (fw-m4, 73a8d45a): the image never moves the relays unkeyed (until P-RF-1); after a key they stay in
+    that TX state. So the relays are put in F_TX's band by a key there: one dot with DUC0 at F_TX (the TX state of
+    F_TX), then the hang delay out; the case's press with DUC0 at F_OTHER then needs a move."""
+    from .t_cw import DOT, HANG_MS
+    cw.play([(0, DOT), (60, 0)], 200, duc0_hz=F_TX)
+    cw.idle(HANG_MS / 1000 + 0.1)
 
 
 def owner_relays_at_rx(o) -> None:
-    """The PTT case's set-up (gate, 08e38ede): the relays put in the 7.1 MHz receive state's band before the PTT edge
-    whose key (DUC0 at F_TX) moves them. The earlier keyed cases at F_TX can leave them in F_TX's band unkeyed (the
-    receive state unchanged at 7.1 MHz), so the key found them there. Unkeyed, DDC0 to F_TX and back to 7.1 MHz."""
-    rx = o.hp.get("ddc0_hz", F_OTHER)
-    o.set(ddc0_hz=F_TX)
-    o.idle(BAND_RESET_S)
-    o.set(ddc0_hz=rx)
-    o.idle(BAND_RESET_S)
+    """The PTT case's set-up (fw-m4, 73a8d45a): a short PTT key with DUC0 at F_OTHER puts the relays in its TX state
+    (they stay there unkeyed); the case's PTT edge with DUC0 at F_TX then needs a move."""
+    duc = o.hp.get("duc0_hz", F_TX)
+    o.set(duc0_hz=F_OTHER, ptt=True)
+    o.idle(RESET_KEY_S)
+    o.set(ptt=False)
+    o.idle(HANG_IDLE_S)
+    o.set(duc0_hz=duc)
+    o.idle(0.05)
+
+
 THROUGH_PRESS_MS = 45  # T-B10-51 (4): a dot held through the one settle of a relay move (t_settle 20 ms + margin)
 PTT_SETTLE_RELEASE_MS = 5  # T-B10-51 PTT case: the release inside the settle after a relay move (spec 9308a1ad)
 SHORT_PRESS_MS = 10  # T-B10-51 (spec 6775dca2): a press released inside the key sequence of A3.9a item 4 (t_settle

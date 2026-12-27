@@ -18,7 +18,8 @@ from .t_m3_atu import CLASS_CW, CLASS_SSB, Owner
 
 S7, S14, S21 = 3, 5, 7  # the model's relay states of the 7, 14 and 21 MHz tx_band entries
 ENTRY_HZ = {2: 3.6e6, 3: 7.1e6, 5: 14.2e6, 7: 21.2e6}  # the entries the rows name: the emulator learns their words (Path)
-LEARN_S = 0.15  # unkeyed, DDC0 moved: the relays switched and settled before the word is read
+LEARN_KEY_S = 0.1  # Path.learn on the emulator: a short PTT key per tx_band entry (the relays move at a key)
+LEARN_S = 0.15  # after its unkey: RF gone and settled before the word in force is read
 F7, F14, F14B, F21 = 7.1e6, 14.2e6, 14.3e6, 21.2e6
 TOL_US = 2_000  # the model ticks every 1 ms
 
@@ -114,7 +115,7 @@ class Path:
         self.o.hp = dict(ddc0_hz=ddc, duc0_hz=duc)
         self.o.setup(cls, cw_opts=cw_opts, arm=arm)
         self.o.idle(0.1)
-        self.words = self.learn() if self.emu() else {}
+        self.words = self.learn() if self.emu() and arm else {}
 
     def emu(self) -> bool:
         from .core import is_model
@@ -122,16 +123,21 @@ class Path:
             and not is_model(self.ctx.endpoint)
 
     def learn(self) -> dict:
-        """On the emulator: each tx_band entry's low-pass word (ENTRY_HZ), learned unkeyed with DDC0 in its band (A3.1b:
-        unkeyed the RF path is in the receive frequency's state), the relay_word in force after the move; then DDC0
-        back. A band's state is then told by its word; bands sharing a word stay a part (P-RF-1, pending)."""
-        words, ddc0 = {}, self.o.hp.get("ddc0_hz")
-        for entry, f in ENTRY_HZ.items():
-            self.o.set(ddc0_hz=f)
+        """On the emulator (armed): each tx_band entry's low-pass word (ENTRY_HZ), learned by a short PTT key with DUC0
+        in its band, the relay_word in force after the unkey (fw-m4, 73a8d45a: the image moves no relay unkeyed until
+        P-RF-1; after a key they stay in that TX state). Last a key on DDC0's band where it lies in an entry, so the
+        relays start where A3.1b's unkeyed receive state would put them; DUC0 back. A band's state is then told by its
+        word; bands sharing a word stay a part (P-RF-1, pending)."""
+        words, duc0, ddc0 = {}, self.o.hp.get("duc0_hz"), self.o.hp.get("ddc0_hz")
+        order = [e for e, f in ENTRY_HZ.items() if f != ddc0] + [e for e, f in ENTRY_HZ.items() if f == ddc0]
+        for entry in order:
+            self.o.set(duc0_hz=ENTRY_HZ[entry], ptt=True)
+            self.o.idle(LEARN_KEY_S)
+            self.o.set(ptt=False)
             self.o.idle(LEARN_S)
             rw = [e for e in self.raw_events() if e.get("kind") == "relay_word"]
             words[entry] = rw[-1]["value"] if rw else self.base
-        self.o.set(ddc0_hz=ddc0)
+        self.o.set(duc0_hz=duc0)
         self.o.idle(LEARN_S)
         return words
 

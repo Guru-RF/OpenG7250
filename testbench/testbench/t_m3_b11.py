@@ -71,6 +71,7 @@ class Phases:
         # from here only the planned packets: no keepalive before a register read (Host.write), since an unnumbered
         # packet between phases would take part in the numbering. A test's phases end well inside the 1 s watchdog.
         h.running = False
+        self.last_seq = 0  # the newest sequence number played (numbered mode: the stop must be newer)
         self.n = self.counts()
 
     def counts(self) -> dict:
@@ -80,8 +81,21 @@ class Phases:
     def phase(self, label: str, plan, keyed: int, **deltas):
         """Play the plan, then: keyed or not, and each counter's increase as given (others unchanged)."""
         play(self.o, plan)
+        nums = [q for _, _, q in plan if q]
+        if nums:
+            self.last_seq = nums[-1]
         ts = tx_state(self.h)
-        self.ctx.eq(f"{label}: keyed = {keyed}", None if ts is None else ts & 1, keyed)
+        got = None if ts is None else ts & 1
+        why = ""
+        if got != keyed:  # fw-m4 (73a8d45a): TX_STATE bits 3-5 and TX_ARM_STATE's drop reason show why a PTT did not key
+            from .p2 import TX_ARM_STATE
+            from .t_atu import read
+            st = read(self.h, TX_ARM_STATE)
+            why = ("; " + (f"TX_STATE {ts:#010x}: bit 3 {ts >> 3 & 1} (out of range or 0 W), bit 4 {ts >> 4 & 1} (PA "
+                           f"disabled), bit 5 {ts >> 5 & 1} (inhibit)" if ts is not None else "no TX_STATE")
+                   + (f"; TX_ARM_STATE state {st & 0xF}, drop reason {st >> 16 & 0xFF}" if st is not None
+                      else "; no TX_ARM_STATE"))
+        self.ctx.check(f"{label}: keyed = {keyed}", got == keyed, f"got {got}, want {keyed}{why}")
         n = self.counts()
         want = {k: deltas.get(k, 0) for k in COUNTERS}
         got = {k: (None if n[k] is None or self.n[k] is None else n[k] - self.n[k]) for k in COUNTERS}
@@ -102,9 +116,17 @@ def session(ctx: Ctx, body):
                            "offsets, the same planned gaps as on the model), not sent by the host; the counters read "
                            "by GET_STATS between phases")
     with Host(ctx.net) as h, Mgmt(ctx.net) as c:
+        p = None
         try:
-            body(Phases(ctx, h, c))
+            p = Phases(ctx, h, c)
+            body(p)
         finally:
+            if p is not None and p.last_seq:
+                # numbered mode discards an unnumbered packet, so the stop is numbered, newer than the last (emu,
+                # 73a8d45a: T-B11-10, -16's session ran on, and the calibration restore got 57)
+                h.send(PORT_HP, high_priority(run=False, duc0_hz=F_TX, seq=p.last_seq % 0xFFFFFFFF + 1))
+                h.running = False
+                h.recv(0.05)
             h.stop()
 
 

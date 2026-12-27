@@ -844,7 +844,7 @@ def refused_case(ctx, label: str, duc: bytes, reason: int):
             o.set(ptt=True)
             o.idle(0.15)
             ctx.eq(f"{label}: a PTT edge does not key (the PA off)", (tx_state(h) or 0) & 1, 0)
-            if "duc.fifo" in ctx.endpoint.get("fixtures", []):
+            if model_fifo(ctx):
                 f0 = ctx.fixture("duc.fifo", action="reset") or {}
                 from .t_m3_caps import Load
                 with Load(h, 0.5):
@@ -852,6 +852,8 @@ def refused_case(ctx, label: str, duc: bytes, reason: int):
                 f1 = ctx.fixture("duc.fifo") or {}
                 ctx.eq(f"{label}: the host's DUC I&Q not accepted (duc.fifo accepted)", f1.get("accepted"),
                        f0.get("accepted", 0))
+            else:
+                ctx.part(f"{label}: the host's DUC I&Q not accepted: the reference model's duc.fifo")
         finally:
             o.set(ptt=False)
             o.idle(0.06)
@@ -922,7 +924,7 @@ def underflow_unkey(ctx, label: str, mode_class: int, kt: int | None = None):
             t_stop = None
             if timed:
                 # the underflow starts when the FIFO runs empty: the samples still in it after the last packet
-                f = ctx.fixture("duc.fifo") if "duc.fifo" in ctx.endpoint.get("fixtures", []) else None
+                f = ctx.fixture("duc.fifo") if model_fifo(ctx) else None
                 t_stop = (f["t_us"] + f["fill"] * 1e6 / 192_000) if f else mark(ctx)
             o.idle(0.25)
             ctx.eq(f"{label}: the underflow unkeys, reason 3, the arm kept",
@@ -1003,7 +1005,7 @@ def t_b10_21(ctx: Ctx):
     from .t_atu import tx_state
     from .t_m3_caps import Load
     from .t_m3_power import packet
-    fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
+    fifo = model_fifo(ctx)
     with Mgmt(ctx.net) as c:
         n0 = (stats(c) or {}).get("duc_foreign", 0)
     with Host(ctx.net) as h, Host(ctx.net) as other:  # the owner's IP, another port
@@ -1053,7 +1055,7 @@ def t_b10_38(ctx: Ctx):
     emu_limit(ctx, "the arm and key on emu-keys, judged by TX_STATE, TX_ARM_STATE, STREAM_STATUS, the GET_STATS counters and rf.log (SEND from hw.trace); the DUC FIFO counts (duc.fifo) the reference model's; no RF measured")
     from .t_atu import tx_state
     from .t_m3_caps import Load
-    fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
+    fifo = model_fifo(ctx)
     with Host(ctx.net) as h:
         o = armed_owner(ctx, h)
         h.mute()
@@ -1518,6 +1520,13 @@ def element_events(ctx, after: float = 0) -> list[tuple[int, int]]:
     return rf_events(ctx, "rf", after)
 
 
+def model_fifo(ctx) -> bool:
+    """The reference model's duc.fifo ({} or action reset; fill, accepted, sent): judged only there. emu's duc.fifo is
+    another fixture (actions start, read, log, stop; a FIFO model of its own) and no evidence (openg7250, 20 Dec:
+    t_0142.EMU_DUC_FIFO_USED), so on the emulator a duc.fifo check is a part (emu, 73a8d45a: T-B10-17's reset refused)."""
+    return "duc.fifo" in ctx.endpoint.get("fixtures", []) and is_model(ctx.endpoint)
+
+
 def rf_events(ctx, kind: str, after: float = 0):
     """(t_us, value) of rf.log's events of kind from after on; SEND on the emulator from hw.trace's SEND lines (PC7, PF6,
     PH11; trace.send_line_changes), which its rf.log does not carry."""
@@ -1572,7 +1581,7 @@ def t_b10_34(ctx: Ctx):
                 n0 = (stats(c) or {}).get("duc_cw_drop", 0)
             o.idle(1.0)  # no DUC I&Q for 1 s
             ctx.eq("no DUC I&Q for 1 s: still keyed (no underrun unkey)", (tx_state(h) or 0) & 1, 1)
-            f0 = ctx.fixture("duc.fifo", action="reset") if "duc.fifo" in ctx.endpoint.get("fixtures", []) else None
+            f0 = ctx.fixture("duc.fifo", action="reset") if model_fifo(ctx) else None
             with Load(h, 0.5):
                 o.idle(0.1)
             f1 = ctx.fixture("duc.fifo") if f0 is not None else None
@@ -1656,7 +1665,7 @@ def t_b10_35(ctx: Ctx):
             o.idle(0.1)
             ctx.fixture("rf.log", action="stop")
             h.stop()
-    fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
+    fifo = model_fifo(ctx)
     with Host(ctx.net) as h:
         o = cw_ptt_owner(ctx, h, cw_select=False)
         h.mute()
