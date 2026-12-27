@@ -4071,3 +4071,15 @@ fn the_returns_to_the_safe_state_use_only_the_tested_orders_11402423() {
     assert!(stop.contains("crate::safe::apply_at_reset();"));
 }
 
+/// emu's T-B11-18 on 07d02618-dd: two DRDY services 173 and 262 us late (rx_late +2) at PCs in
+/// console::write_bytes and pump, a whole line copied into the ring in one critical section. The
+/// console copies CHUNK (32) bytes per critical section, so an interrupt waits a few us at most.
+#[test]
+fn the_console_copies_at_most_32_bytes_per_critical_section_t_b11_18() {
+    let console = board_code("common/src/console.rs");
+    assert!(console.contains("constCHUNK:usize=32;"));
+    let w = fn_body(&console, "pubfnwrite_bytes(b:&[u8]){");
+    assert!(w.contains("forchunkinb.chunks(CHUNK){cortex_m::interrupt::free(|cs|{letmutr=OUT.borrow(cs).borrow_mut();for&cinchunk{"), "{w}");
+    assert_eq!(w.matches("cortex_m::interrupt::free(").count(), 1, "one critical section, per chunk");
+}
+

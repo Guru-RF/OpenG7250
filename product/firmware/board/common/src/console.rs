@@ -18,6 +18,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use cortex_m::interrupt::Mutex;
 
 const RING: usize = 2048;
+/// Bytes copied into the ring per critical section ([`write_bytes`]).
+const CHUNK: usize = 32;
 
 struct Ring {
     buf: [u8; RING],
@@ -146,18 +148,25 @@ pub fn write_bytes(b: &[u8]) {
         write_blocking(b);
         return;
     }
-    cortex_m::interrupt::free(|cs| {
-        let mut r = OUT.borrow(cs).borrow_mut();
-        for &c in b {
-            if r.len == RING {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
-                continue;
+    // Into the ring CHUNK bytes per critical section, so interrupts wait at most one chunk's copy
+    // (a few us), not a whole line's: a load line of up to 1950 bytes in one section held the
+    // DRDY service off for 173 and 262 us (emu's T-B11-18 on 07d02618-dd: two late services, rx_late
+    // +2, at PCs in write_bytes and pump). The bytes and their order are the same; only an
+    // interrupt-level print could now come between two chunks of a line.
+    for chunk in b.chunks(CHUNK) {
+        cortex_m::interrupt::free(|cs| {
+            let mut r = OUT.borrow(cs).borrow_mut();
+            for &c in chunk {
+                if r.len == RING {
+                    DROPPED.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                let at = (r.head + r.len) % RING;
+                r.buf[at] = c;
+                r.len += 1;
             }
-            let at = (r.head + r.len) % RING;
-            r.buf[at] = c;
-            r.len += 1;
-        }
-    });
+        });
+    }
     pump();
     let f = ON_OUTPUT.load(Ordering::Relaxed);
     if f != 0 && pending() {
