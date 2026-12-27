@@ -6,8 +6,8 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122–0152, accepted by ON8ST between 2026-12-06 and
-  2026-12-25 (0152 (b) decided conditionally on 2026-12-26 and (b1) applied the same day), listed under "After 1.1" (not yet a
+  `spec/CHANGELOG.md`; after 1.1 also 0122–0153, accepted by ON8ST between 2026-12-06 and
+  2026-12-27 (0152 (b) decided conditionally on 2026-12-26 and (b1) applied the same day; 0153 (a) on 2026-12-27), listed under "After 1.1" (not yet a
   version; a 1.2 tag holding them is decided, cut before the r1.0 PR on ON8ST's go). Complete
   for milestones M1–M5 except for the values that need the radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -1174,7 +1174,7 @@ form its calibration set. It is written over this channel only.
    as opaque data. A set value is also checked against a rule that joins it to a board value the
    build holds. There are three: P-SEN-3's threshold at or below `P_rf_off` while the build's
    P-RF-3 is in mode 0 (0119); and, for a set P-RF-2, `t_rf_off` (P-RF-3) + `t_settle` at or below
-   98.75 ms (Table P-1 P-RF-3) and `t_rf_off` + `t_settle` + 1.25 ms at or below the build's underrun
+   97.75 ms (Table P-1 P-RF-3) and `t_rf_off` + `t_settle` + `t_step` + 1.25 ms at or below the build's underrun
    time (P-TIM-2; B10.5, T-B10-32). While the build does not hold a rule's board value, that rule
    is not checked at the write (0119).
 2. The set is stored in this firmware's own flash (the store of A1.8, "Store location") with a check value (A1.6 C-4); it is kept by
@@ -2142,7 +2142,13 @@ relay of A3.9.
    and then the TX state of A3.1b, while deferred changes of the receive frequency alone stay
    deferred to the next unkey (item 3a; 0022 §86 item 3).
    The wait is bounded by `t_rf_off` + `t_settle` from the edge, pending hardware (P-RF-2, P-RF-3; HIS-07, HIS-12); in
-   P-RF-3's threshold mode `t_rf_off` is its measured bound on the decay to `P_rf_off` (0116). A
+   P-RF-3's threshold mode `t_rf_off` is its measured bound on the decay to `P_rf_off` (0116). For
+   an edge that waits on an unkey (one that arrives while the transmission it follows is still
+   keyed, or while RF is going), the bound is `t_rf_off` + `t_step` + `t_settle`, counted from the
+   later of the edge and the unkey (RF off, B10.5), with `t_step` = 1 ms for the firmware's own
+   steps (0153): the time from `t_rf_off` to RF gone being judged, plus the step from RF gone to the
+   relay command (SEND released, then the relays in a later write, item 4), together MUST be at
+   most `t_step`, under any load (A3.10). A
    further change of the TX RF-path state requested during the wait (a DUC0 frequency that
    needs another state, an RF-path field the G7250 honours (B7), an antenna or ATU change), or
    reaching the bound, refuses the request, which is not latched (A3.1a). A change of the
@@ -3872,10 +3878,14 @@ B10.5 **Keyed timeout and TX IQ underrun** (0007, Decision 2):
   - **Bounds.** The underrun time MUST be at least the key latency plus one DUC packet period
     (240 samples at 192 ksps = 1.25 ms, B10.7), so that a host that starts its I&Q with the
     PTT edge is not cut; the key latency is the longest time from the arrival of the edge to
-    the key, the bound `t_rf_off` + `t_settle` of A3.9a item 3 (pending hardware P-RF-2, P-RF-3; HIS-07, HIS-12). It MUST
+    the key, the bound `t_rf_off` + `t_step` + `t_settle` of A3.9a item 3 (`t_step` = 1 ms, 0153;
+    pending hardware P-RF-2, P-RF-3; HIS-07, HIS-12). For an edge that arrives while the
+    transmission it follows is still keyed, the time to that unkey is not part of it: that host is
+    already streaming, and the DUC FIFO is emptied at the unkey (B10.7), so its underflow starts at
+    the key as for any edge (0153). It MUST
     be at most the `KEYED_TIMEOUT` in force, so at most 500 ms, and at most 100 ms when
     `KEYED_TIMEOUT` is at its floor. Exact value pending hardware (P-TIM-2; HIS-18); HIS-07 and HIS-12 must give
-    `t_rf_off` + `t_settle` ≤ 98.75 ms for both bounds to hold.
+    `t_rf_off` + `t_settle` ≤ 97.75 ms for both bounds to hold.
   - **Tolerance.** The G7250 MUST NOT unkey before the underrun time and MUST have unkeyed no
     later than the underrun time + 10 ms after the underflow starts, as for the keyed timeout
     (0020 §16; 0022 §51).
@@ -4855,7 +4865,7 @@ step, built into the measurement build only (0123): P-RF-1 as its Table P-1 plac
 `tx_band` entry its own RF-path state), with the chain A TX low-pass bit each band was confirmed
 to use, a band with no confirmed bit not keyable; P-RF-2 `t_settle` the longest settle time
 measured on the relay lines plus 10 %, no re-command before settled, a P-RF-2 in the stored set
-used in its place; P-RF-3 in mode 1, `t_rf_off` = 98.75 ms − the `t_settle` in force (provisional or
+used in its place; P-RF-3 in mode 1, `t_rf_off` = 97.75 ms − the `t_settle` in force (provisional or
 from the set), so that B10.5's bound holds, and no key if that is not above 0. Until those checks are done and built in, the measurement build keys
 nothing. While the flag is set, DUC I&Q from the owner is accepted as if `tx` bit 4 were 1 (B10.7),
 under the flag's caps; until P-TIM-2 is set, the underrun time is the `KEYED_TIMEOUT` in force
@@ -4898,7 +4908,7 @@ Table P-1 — Pending hardware parameters
 |----|------|-----------|---------|-----|----------------------------|
 | P-RF-1 | board | Filter plan: which TX frequencies share one TX low-pass filter and relay state; which RX band-pass segment and preamplifier setting each receive frequency needs (SPI1 chains A and B, [HIS] HIS 85) | A3.1b, A3.9, part C C7.6 | HIS-07 | each `tx_band` entry is its own RF-path state; RX filters chosen per band from the chain B segments only once mapped; until then RX uses the widest segment the mapping allows, or none if unknown |
 | P-RF-2 | unit or board | Relay settle time `t_settle`; whether a relay may be commanded again before it has settled | A3.9a items 2, 3a; B10.5; Annex X1 D27 | HIS-07 | not applicable while TX is disabled |
-| P-RF-3 | board | RF-gone guard: forward-power threshold `P_rf_off` or guard time `t_rf_off`, with `t_rf_off` + `t_settle` ≤ 98.75 ms; in the threshold mode `t_rf_off` is the longest measured time for forward power to fall below `P_rf_off` after an unkey at the band maximum, which bounds the wait of A3.9a item 3 and enters the 98.75 ms check, while RF still counts as gone only below `P_rf_off` (0116) | A1.9, A3.9a items 1, 1a, 3; B10.5 | HIS-07, HIS-12 | not applicable while TX is disabled; a commanded reset waits the full `t_reset_wait` = 2 s if RF could be present |
+| P-RF-3 | board | RF-gone guard: forward-power threshold `P_rf_off` or guard time `t_rf_off`, with `t_rf_off` + `t_settle` ≤ 97.75 ms (98.75 ms less `t_step`, 0153); in the threshold mode `t_rf_off` is the longest measured time for forward power to fall below `P_rf_off` after an unkey at the band maximum, which bounds the wait of A3.9a item 3 and enters the 97.75 ms check, while RF still counts as gone only below `P_rf_off` (0116) | A1.9, A3.9a items 1, 1a, 3; B10.5 | HIS-07, HIS-12 | not applicable while TX is disabled; a commanded reset waits the full `t_reset_wait` = 2 s if RF could be present |
 | P-RF-4 | board | RX step attenuator and preamplifier steps (chain B bits), attenuation during TX | A3.6, B7, part C C5.9 | HIS-07 | preamplifier off, attenuator at its first known position or unwritten; `G7250_ATT` absent; High Priority byte 1443 ignored and register group 6 absent (0101) |
 | P-RF-5 | board | RX default state: filters for the default receive frequency, preamplifier, attenuation | A3.6, B5.5 | HIS-07 | chain B output disabled (OE high, [HIS] HIS 85) until a known frame exists; then the P-RF-4 placeholder |
 | P-ANT-1 | board | Antenna selection (most likely PD13 latch bits 4–5, [HIS] HIS 85) and the default antenna after reset | A3.6, B8 `ANT_STATE`, part C C5.8 | HIS-06 | latch unwritten, its strobe PD13 held inactive (high) and never pulsed ([HIS] HIS 85); `ANT_STATE` = 0 (unknown); `G7250_ANT` reports 0 and a set is answered with `READ_ONLY`, as `ANT_SELECT` (0099) |
@@ -5354,7 +5364,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-73 | A3.4c on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path and a sensor input fixture: a forward-power word above *L* while keyed gives `REDUCE`, then `UNKEY` (RF off) within the reaction times of Table A3-2, SEND released after RF gone as B10.5 says (A3.4c) (was T-A3-E05, proposed; coverage audit) |
 | T-A3-74 | A3.6a on the emulator: after a session end (watchdog) and after a takeover, the next owner finds the values of Table A3-4 in force: `TX_STATE` bit 4 = 1 (PA enable cleared), `TX_MODE_CLASS` 0, `KEYED_TIMEOUT` 500 ms; its PTT edge before it sets PA enable again gives no SEND. Needs the TX path: the edge keys once PA enable is set again (A3.6a, Table A3-4) (was T-A3-E06, proposed; coverage audit) |
 | T-A3-75 | A3.9 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9) (was T-A3-E07, proposed; coverage audit) |
-| T-A3-76 | A3.9a on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: over a band change, RF off, `t_rf_off` (P-RF-3, simulated: RF gone), SEND released (until P-SYS-8: each of PC7, PF6, PH11 back at its RX level, A3.6 after Table A3-6b), the relays in a later write (T/R relay, RX attenuator during TX, the deferred band relays), `t_settle` (P-RF-2, simulated), then SEND (A3.9a items 1, 2, 4); no relay write while SEND is asserted, which follows from that order at the unkey and the key and from no RF-path change applied while keyed (A3.9a item 4; A3.1b), over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit) |
+| T-A3-76 | A3.9a on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: over a band change, RF off, `t_rf_off` (P-RF-3, simulated: RF gone), SEND released (until P-SYS-8: each of PC7, PF6, PH11 back at its RX level, A3.6 after Table A3-6b), the relays in a later write (T/R relay, RX attenuator during TX, the deferred band relays), `t_settle` (P-RF-2, simulated), then SEND (A3.9a items 1, 2, 4); no relay write while SEND is asserted, which follows from that order at the unkey and the key and from no RF-path change applied while keyed (A3.9a item 4; A3.1b), over 1000 random retunes (A3.9a); at every unkey, the time from `t_rf_off` to RF gone being judged plus the step from RF gone to the relay command at most `t_step` = 1 ms, the latest judged; and on a keyed retune (the release with the next frequency and the press arriving together), the press keys within `t_rf_off` + `t_step` + `t_settle` of the later of the press and the unkey (A3.9a item 3; A3.10; 0153) (was T-A3-E08, proposed; coverage audit) |
 | T-A3-77 | A3.9c on the emulator: unkeyed, a `TX_MODE_CLASS` write of the value in force reads back unchanged and leaves `TX_STATE` as it was, and a write of another value reads back changed. Needs the TX path: keyed, a write of another value releases SEND with `TX_STATE` reason 10 before the class reads back changed (A3.9c) (was T-A3-E09, proposed; coverage audit) |
 | T-A3-78 | With C-3 at 50 W on 14 MHz and 100 W on every other band (reference model): `LIMIT_FWD_POWER` = 80 000 mW is accepted; with DUC0 at 14.2 MHz the answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets `LOOSER_LIMIT` (A3.4 rule 2; Table B8-2; 0118). |
 | T-A3-79 | A3.5 on the emulator (the `emu-keys` build until a release build keys; Annex P "Emulator keying build"), needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change, in separate runs, keyed with High Priority drive level 255; the drive change is the host's: while keyed, a High Priority packet with drive level 128 (below the drive in force after the cap of A3.4 rule 4 under the simulated values, else a level below that) lowers the drive in force (B10.8). A lower `LIMIT_FWD_POWER` is no such trigger: it caps the drive only at the next key (A3.4 rule 4; 0085), and while keyed acts only through the loop of Table A3-2 (T-A3-81 (c)). Where a build acts on the drive by scaling the samples alone (0086), it writes no drive DAC at a drive change, and that case is recorded as not applicable. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8). |
@@ -5574,7 +5584,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-29 | With byte 5 bit [0] clear, bits [1] and [2] never key; with bit [0] set, a dot or dash 0→1 keys the keyer, whose elements follow the keyer speed of DUC-specific byte 9; bit [0] alone never keys (B10). |
 | T-B10-30 | After a tune cycle that fails, is aborted or ends by a takeover, the RF path returns after RF gone to the state for the receive frequency, the ATU to its stored state for that frequency or to bypass, and nothing is stored for the TX frequency; `ATU_STATE` stays 4 until the next tune, and a TX request still keys (reference model; A3.9b item 7). |
 | T-B10-31 | `ATU_TUNE` = 1 repeated 100 ms after a cycle ended is a no-op answered with `ATU_STATE`; 2 s after the end a new cycle starts (B10). |
-| T-B10-32 | With TX source PTT, CW select clear and no DUC I&Q at the key, the radio unkeys with `TX_STATE` reason 3 between the underrun time and the underrun time + 10 ms after the key; a host that sends its first DUC I&Q packet 1.25 ms after the PTT edge is not cut; while the FIFO is empty the DUC gets zero samples (reference model); the underrun time is at least `t_rf_off` + `t_settle` + 1.25 ms and at most `KEYED_TIMEOUT` (B10.5). |
+| T-B10-32 | With TX source PTT, CW select clear and no DUC I&Q at the key, the radio unkeys with `TX_STATE` reason 3 between the underrun time and the underrun time + 10 ms after the key; a host that sends its first DUC I&Q packet 1.25 ms after the PTT edge is not cut; while the FIFO is empty the DUC gets zero samples (reference model); the underrun time is at least `t_rf_off` + `t_settle` + `t_step` + 1.25 ms (`t_step` = 1 ms, 0153) and at most `KEYED_TIMEOUT` (B10.5). |
 | T-B10-33 | With CWX selected and keyer speed 20 wpm: with iambic set, both bits held give alternating dots and dashes, mode B adds the opposite element after a squeeze release, and reverse keys set changes nothing; with iambic clear, a dot bit held for 300 ms gives one key-down of 300 ms without element timing, and held for more than 1 s unkeys with reason 9; with keyer speed 0 CWX does not key in either mode (B10.5a). |
 | T-B10-34 | Break-in clear, CW selected, armed: a PTT 0→1 edge keys (T/R relay, SEND, `TX_STATE` TX source 1) with no RF until a KEY closure or CWX paddle edge; the elements form RF, SEND and the T/R relay stay in TX between them; no DUC I&Q for 1 s gives no underrun unkey and DUC I&Q sent meanwhile is not transmitted and is counted; a KEY closure already held at the PTT edge forms no RF until it is closed again; with an RF delay of 20 ms (byte 13), a KEY closure or CWX paddle edge after the PTT edge but before the T/R relay has settled and the RF delay has elapsed forms no RF before the PTT key nor after it until a new closure or edge (0022 §87 item 1); at the PTT release the element ends with its trailing ramp, then SEND is released after RF gone and the T/R relay returns (B10.5b). |
 | T-B10-35 | Break-in clear, armed, no PTT: KEY closures and CWX paddle edges form no RF, key nothing and are reported in status byte 4; a PTT 0→1 edge after them sends no element; with CW not selected, a CWX paddle edge inside a PTT transmission forms no RF, is not latched, and the DUC I&Q is transmitted (B10.5b). |

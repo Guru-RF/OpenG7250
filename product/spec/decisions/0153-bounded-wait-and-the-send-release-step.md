@@ -1,6 +1,6 @@
 # 0153 — The bounded wait of A3.9a item 3 for an edge right after a keyed retune's unkey
 
-- Status: proposed (2026-12-27). From fw-m4's question on the f3857a77 reruns of T-A3-76's keys
+- Status: accepted (ON8ST, 2026-12-27, (a), relayed by the openg7250 session); proposed 2026-12-27. From fw-m4's question on the f3857a77 reruns of T-A3-76's keys
   check, relayed by the openg7250 session; draft by this session the same day; reworked the same
   day with emu's measurements (the step *s*, the edge's place; gate review 371 N1, N2) and fw-m4's
   placing of the refused edges and its fix (fw/v2-m1 07d02618, gate review 378), and emu's
@@ -114,9 +114,22 @@ makes the lag and *s* judged firmware duties, and costs 1 ms of a budget not yet
 (97.75 ms). It needs ON8ST's word. (c) remains if ON8ST prefers no budget change and accepts the
 second press.
 
-## Decision
+## Decision ((a); accepted)
 
-Open (ON8ST).
+1. **The bound for an edge that waits on an unkey.** An edge that arrives while the transmission it
+   follows is still keyed, or while RF is going, waits at most `t_rf_off` + `t_step` + `t_settle`
+   from the later of the edge and the unkey (RF off); every other edge keeps `t_rf_off` +
+   `t_settle` from the edge (A3.9a item 3).
+2. **`t_step` = 1 ms**, a firmware timing duty under A3.10: the time from `t_rf_off` to RF gone being
+   judged plus the step from RF gone to the relay command is at most `t_step` at every unkey,
+   judged by T-A3-76 on the emulator and by the radio-day row on the radio.
+3. **B10.5's key latency** is `t_rf_off` + `t_step` + `t_settle`, so the budget is `t_rf_off` +
+   `t_settle` ≤ 97.75 ms (Table P-1 P-RF-3, A1.12 item 1, Annex P mode 1); for an edge that arrives
+   while still keyed the time to the unkey is not part of the key latency.
+
+Applied (at acceptance): A3.9a item 3, B10.5 "Bounds", A1.12 item 1, Table P-1 P-RF-3, Annex P
+"Measurement build" (P-RF-3 mode 1), T-A3-76, T-B10-32; `analysis/measurement-protocols.md`
+(guard time and step 5's check) and `analysis/radio-day-checklist.md` section 3 follow.
 
 ## Sources
 

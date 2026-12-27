@@ -460,6 +460,12 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0153 accepted by ON8ST on 2026-12-27: (a). For an edge that waits on an unkey, A3.9a item 3's
+  bound is `t_rf_off` + `t_step` + `t_settle` from the later of the edge and the unkey, `t_step`
+  = 1 ms; the lag to RF gone being judged plus the step to the relay command at most `t_step`, a
+  firmware duty under A3.10; B10.5's key latency includes `t_step`, so `t_rf_off` + `t_settle` ≤
+  97.75 ms (Table P-1 P-RF-3, A1.12 item 1, Annex P mode 1); T-A3-76 and T-B10-32 follow;
+  measurement protocols and the radio-day row follow.
 - 0153 (proposed 2026-12-27, not applied): the bounded wait of A3.9a item 3 for an edge right after
   a keyed retune's unkey. On the f3857a77 reruns of T-A3-76 the new PTT edge comes about 0.3 ms
   after the reason-6 unkey (the earlier "5 to 15 ms before" withdrawn); RF gone was judged at the

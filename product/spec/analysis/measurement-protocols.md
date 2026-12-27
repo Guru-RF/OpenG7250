@@ -320,7 +320,7 @@ Step 3b of 0.1, after P-RX-2 and before any keyed step, with no drive and the PA
    bit 7): the longest time from the command to a stable contact. Two adjacent bands that use the
    same confirmed bit have no change between them and are skipped. Provisional `t_settle` = that
    time + 10 % (O5).
-3. **Guard time.** Provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3 mode 1);
+3. **Guard time.** Provisional `t_rf_off` = 97.75 ms − the provisional `t_settle` (P-RF-3 mode 1; 0153);
    if not above 0, stop and report.
 4. The three values are built into the measurement build (never a release); fw's build then keys
    under the flag. Data file: one record with the bit per band, the measured settle times and the
@@ -683,7 +683,7 @@ Steps:
 5. **RF-gone decay (P-RF-3, threshold mode; 0116).** From the same unkeys as step 3, at the band
    maximum on each band: the time from the unkey to forward power below `P_rf_off`. P-RF-3's
    `t_rf_off` in mode 0 is the longest of these plus 10 % (O5), and `t_rf_off` + `t_settle` must stay
-   at most 98.75 ms (B10.5). `P_rf_off` is chosen equal to the threshold of step 2, the lowest value
+   at most 97.75 ms (B10.5; 0153). `P_rf_off` is chosen equal to the threshold of step 2, the lowest value
    0119 allows (P-SEN-3's threshold at or below `P_rf_off`; a protocol choice, O5, confirmed by ON8ST
 on 2026-12-06). This step feeds
    only a later board value P-RF-3 in mode 0; the measurement build uses mode 1 (0.7, 0123). Its
