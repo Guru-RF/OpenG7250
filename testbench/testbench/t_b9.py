@@ -365,6 +365,11 @@ def t_b9_04(ctx: Ctx):
                       f"2 ms after the send came before it)", all(ms <= 2 for ms in early),
                       f"status packets before the push at {early} ms after the send")
 
+    unlocked = False
+    if "sensor.set" in ctx.endpoint.get("fixtures", []):
+        from .t_emu_a3 import tx_path
+        with Host(ctx.net) as h:  # before the session (as T-B8-01): on the emulator tb's simulated set written first
+            unlocked = bool(tx_path(ctx, h))
     with Host(ctx.net) as h:
         h.start()
         pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
@@ -373,9 +378,39 @@ def t_b9_04(ctx: Ctx):
              lambda v: v >> 4 & 1 == 0)
         case(h, "TX_ARM_STATE (an arm without a mode class)", PORT_REG,
              lambda: h.send(PORT_REG, regs([(TX_ARM, tok ^ ARM_MAGIC)])), TX_ARM_STATE, lambda v: v >> 8 & 0xFF == 9)
+        sensed = "sensor.set" in ctx.endpoint.get("fixtures", []) and unlocked  # the limits act with TX open
+        if sensed:  # openg7250's go, 27 Dec: LIMIT_INHIBIT by sensor.set (the supply below the lower UNKEY value)
+            inhibit_before_status(ctx, h, logged)
         h.stop()
-    ctx.part("SAFETY_STATE, FAULT_*, TRIP_COUNT, LIMIT_*, SENSOR_VALID, FRONTEND_STATE, ATU_STATE, ANT_STATE: a fault, "
-             "limit, sensor or ATU change needs a fixture")
+    ctx.part("SAFETY_STATE, FAULT_*, TRIP_COUNT, " + ("LIMIT_STATUS" if sensed else "LIMIT_*") + ", SENSOR_VALID, "
+             "FRONTEND_STATE, ATU_STATE, ANT_STATE: a fault, limit, sensor or ATU change needs a fixture"
+             + ("" if not sensed else " (LIMIT_INHIBIT judged by sensor.set)"))
+
+
+def inhibit_before_status(ctx, h, logged: bool) -> None:
+    """T-B9-04's LIMIT_INHIBIT case (t_p2.supply_inhibit_push): pushed no later than the first status packet sent after
+    the change. The change's own time is the firmware's (within the supply row's 10 ms of the sample), so the bench
+    takes the earliest it can be, the injection, and asks the push to come before the first status packet sent more
+    than 10 ms after it (net.log); on the model the order the host received them, as the other cases."""
+    from .t_a2 import netlog_read
+    from .t_p2 import SENSOR_DETECT_US, supply_inhibit_push
+    label = "LIMIT_INHIBIT (supply below the lower UNKEY value while unkeyed: bit 5, sensor.set)"
+    t_inj, push, got = supply_inhibit_push(ctx, h)
+    if not ctx.check(f"{label}: pushed", push is not None, f"{len(got)} packets"):
+        return
+    if logged and t_inj is not None:
+        ent = netlog_read(ctx)
+        p_us = sent_us(ent, PORT_REG, h.port, [push])[0]
+        nxt = [e["t_us"] for e in ent if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_STATUS
+               and str(e.get("peer", "")).endswith(f":{h.port}") and e["t_us"] >= t_inj + SENSOR_DETECT_US]
+        ctx.check(f"{label}: sent no later than the next status packet after the change (net.log; the change within "
+                  "10 ms of the sample)", p_us is not None and bool(nxt) and p_us <= min(nxt),
+                  f"push {p_us}, first status from 10 ms after the sample {min(nxt) if nxt else None} us")
+    else:
+        t_push = next(t for p, d, t in got if d is push)
+        late = [p for p, d, t in got if p == PORT_STATUS and t < t_push]
+        ctx.check(f"{label}: received before or with the next status packet (host clock: at most one status packet "
+                  "before it, the one already on its way)", len(late) <= 1, f"{len(late)} status packets before the push")
 
 
 @test("T-B9-06")

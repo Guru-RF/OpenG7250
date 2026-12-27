@@ -1080,6 +1080,35 @@ def judge_standby(ctx, ages: list) -> None:
                      f"{ages[0] / 1000 if ages else None} ms (limit {limit / 1000:g} ms)")
 
 
+def _ms(us) -> str:
+    return "none" if us is None else f"{us / 1000:.1f}"
+
+
+def keyed_timeout_from_keylog(ctx, stop_us: int) -> None:
+    """T-A3-13 on the emulator (openg7250's go, 27 Dec): the keyed timeout's age of the last packet from key.log, as
+    T-A3-81 (a) times it: the last High Priority datagram taken into port 1027 (its arrival) up to RF off, and RF off
+    from key.log's rf list, or its key off less t_rf_off on a guard-time build (rf_off_guard_us: the key off is RF gone
+    there); by KEYED_TIMEOUT (500 ms) + 10 ms. Without an hp list (no key.log answer kept) a part, no pass."""
+    from .t_a3_81 import first_off, keylog_last_taken, keylog_read
+    from .t_reset_rf import rf_off_guard_us
+    log = keylog_read(ctx)
+    ctx.fixture("key.log", action="stop")
+    if not log.get("hp"):
+        ctx.part("the keyed timeout's age of the last packet: not judged, key.log answers not kept (no hp list)")
+        ctx.no_pass = True
+        return
+    lt = keylog_last_taken(log, stop_us)
+    off = first_off(log["rf"], stop_us) if log.get("has_rf") else None
+    how = "key.log rf"
+    if off is None:
+        k = first_off(log.get("key", []), stop_us)
+        off, how = (None if k is None else k - rf_off_guard_us(ctx)), "key.log key off less t_rf_off"
+    age = None if off is None or lt["last_hp_us"] is None else off - lt["last_hp_us"]
+    ctx.check("the keyed timeout unkeys by KEYED_TIMEOUT + 10 ms after the last High Priority packet taken into port "
+              "1027 (key.log hp; under the flood)", age is not None and age <= 510_000,
+              f"age {_ms(age)} ms (RF off from {how}); the bench's send-to-delivery lag {_ms(lt['lag_us'])} ms")
+
+
 AGENT_TIMEOUT_S = 25  # T-A3-13: emu's agent_timeout_s per fixture call (1 to 25, under the bench's 30 s socket wait)
 
 
@@ -1110,6 +1139,9 @@ def t_a3_13(ctx: Ctx):
             p.o.set(ptt=True)
             p.o.idle(0.1)
             ctx.eq("keyed before the flood", (tx_state(h) or 0) & 1, 1)
+            hp_log = not rf_offers(ctx, "keyed_timeout") and "key.log" in ctx.endpoint.get("fixtures", [])
+            if hp_log:  # the emulator: the keyed timeout from key.log's last datagram taken (T-A3-81 (a)'s way)
+                ctx.fixture("key.log", action="start")
             t = mark(ctx)
             with Flood(ctx) as fl:
                 radio_pause(1.4)  # no High Priority or other C&C packet: the watchdog's radio time (host-clock audit, 2 Dec) from the owner
@@ -1120,6 +1152,8 @@ def t_a3_13(ctx: Ctx):
             if rf_offers(ctx, "keyed_timeout"):
                 ctx.check("the keyed timeout unkeys by KEYED_TIMEOUT + 10 ms after the last High Priority packet",
                           bool(kt) and kt[0] <= 510_000, f"age {kt[0] / 1000 if kt else None} ms")
+            elif hp_log:
+                keyed_timeout_from_keylog(ctx, t)
             else:
                 ctx.part("the keyed timeout's age of the last packet: this rf.log has no keyed_timeout event")
             if rf_offers(ctx, "standby"):

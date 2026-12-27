@@ -1226,6 +1226,32 @@ def push_latency_us(entries: list[dict], host_port: int, cause_port: int, push: 
     return sent - max(arr) if arr else None
 
 
+SUPPLY_LOW_MV = 10_000  # below the lower UNKEY value: while unkeyed the inhibit is held (Table A3-2 supply row; 0091)
+SUPPLY_OK_MV = 13_800  # back inside the range (11.73 to 15.87 V)
+LIMIT_SUPPLY_VOLTAGE_ID = 5  # Table B8-3 limit id
+INHIBIT_LIFT_S = 2.5  # the supply inhibit lifts 2 s inside the range (Table A3-2); waited with a margin
+SENSOR_DETECT_US = 10_000  # Table A3-2's supply row: 10 ms (design value), the firmware's detection after the sample
+
+
+def supply_inhibit_push(ctx, h) -> tuple:
+    """T-B8-01 and T-B9-04 with sensor.set (openg7250's go, 27 Dec; B1 emu-keys, the model): the supply set below the
+    lower UNKEY value while unkeyed holds LIMIT_INHIBIT bit 5 (LIMIT_SUPPLY_VOLTAGE; Table A3-2, 0091), an event
+    register pushed on its change. (the injection's radio time, the push datagram or None, the datagrams received);
+    the supply put back inside the range after, and the inhibit's 2 s inside the range waited out (Table A3-2: each
+    inhibit lifts once the supply has been inside the range for 2 s), so no later case or row meets it (the model
+    check: T-B9-04's arm after T-B8-01 was refused while it held)."""
+    from .t_proposed import LIMIT_INHIBIT
+    try:
+        r = ctx.fixture("sensor.set", name="supply_mv", value=SUPPLY_LOW_MV) or {}
+        got = h.recv(0.3)
+        push = next((d for p, d, _ in got if p == PORT_REG and (v := value(parse_regs(d), LIMIT_INHIBIT)) is not None
+                     and v >> LIMIT_SUPPLY_VOLTAGE_ID & 1), None)
+        return r.get("t_us"), push, got
+    finally:
+        ctx.fixture("sensor.set", name="supply_mv", value=SUPPLY_OK_MV)
+        h.recv_alive(INHIBIT_LIFT_S)  # the session kept while the inhibit lifts
+
+
 @test("T-B8-01", whole=True)
 def t_b8_01(ctx):
     """Every register of Table B8-2 marked "on change" or "event" is pushed within 5 ms of a change (B8.2). Judged
@@ -1281,8 +1307,22 @@ def t_b8_01(ctx):
                      lambda: h.send(PORT_REG, regs([(TX_ARM, 0)])), TX_ARM_TOKEN, lambda v: v != tok1)
         else:
             ctx.part("TX_ARM_TOKEN on a drop: needs an arm, TX locked here (record tx bit 4 = 0)")
+        sensed = "sensor.set" in ctx.endpoint.get("fixtures", []) and unlocked  # the limits act with TX open
+        if sensed:  # an event register a sensor changes: LIMIT_INHIBIT by the supply below the lower UNKEY value
+            t_inj, push, got = supply_inhibit_push(ctx, h)
+            label = "LIMIT_INHIBIT (supply below the lower UNKEY value while unkeyed: bit 5, sensor.set)"
+            if ctx.check(f"{label}: pushed", push is not None, f"{len(got)} datagrams in 0.3 s"):
+                if logged and t_inj is not None:
+                    from .t_a2 import reg_send_us
+                    sent = reg_send_us(netlog_read(ctx), h.port, [push])[0]
+                    lat = None if sent is None else sent - t_inj
+                    ctx.check(f"{label}: within 5 ms of the change, the change within the supply row's 10 ms of the "
+                              "sample (net.log against sensor.set's time: at most 15 ms)",
+                              lat is not None and lat <= SENSOR_DETECT_US + PUSH_US,
+                              "not found in net.log" if lat is None else f"{lat / 1000:.3f} ms")
         idle(h)
-    ctx.part("pushed within 5 ms, not changed by a plain packet here: " + ", ".join(PUSH_PARTS))
+    rest = [x for x in PUSH_PARTS if not (sensed and x == "LIMIT_INHIBIT")]
+    ctx.part("pushed within 5 ms, not changed by a plain packet here: " + ", ".join(rest))
 
 
 @test("T-B8-19")

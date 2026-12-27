@@ -1350,6 +1350,44 @@ def outside_case(ctx):
 VECTOR = [(20, 1), (25, 0), (28, 1), (30, 1), (40, 0), (42, 1), (45, 0), (50, 1), (55, 0), (60, 1)]  # B11.6a
 
 
+def b11_13_from_keylog(ctx, hp: list[dict], ev: list[dict]) -> None:
+    """T-B11-13 on the emulator (openg7250's go, 27 Dec): the vector's packets as they entered port 1027 (key.log hp,
+    b4 bit 1; t_emu_a3.hp_ptt_events gives each 0->1 edge with B11.6a's verdict on those arrival times). The
+    precondition: the arrival spacing gives the stated edges (20, 42, 60 accepted; 28, 50 ignored), else a bench part
+    (a delivery that bunched the vector). What the image shows: the 20 ms edge starts its key (the T/R relay or the
+    key latch, rf.log tr or key 1), nothing starts between the 25 ms release and the 60 ms edge, and the 60 ms edge
+    keys after its RF-path wait. Whether 28, 42 and 50 were accepted leaves no
+    trace (the next release cancels each before a key), so those verdicts are a part on this runner."""
+    from .t_emu_a3 import hp_ptt_events
+    edges_ev = [e for e in hp_ptt_events(hp) if e["kind"] == "ptt_edge"]
+    if not edges_ev:
+        ctx.part("the verdict on each edge: no PTT edge in key.log's hp entries (no key.log answer kept)")
+        ctx.no_pass = True
+        return
+    t0 = edges_ev[0]["t_us"] - 20_000
+    rel = lambda t: round((t - t0) / 1000)  # noqa: E731
+    edges = [(rel(e["t_us"]), e["value"]) for e in edges_ev]
+    want = [(20, 1), (28, 0), (42, 1), (50, 0), (60, 1)]
+    if edges != want:
+        ctx.part(f"the vector as delivered into port 1027 (key.log hp) does not give the stated edges: {edges} (want "
+                 f"{want}): a bench delivery, not judged")
+        ctx.no_pass = True
+        return
+    ctx.check("the vector as delivered into port 1027 (key.log hp): the stated edges, 20, 42, 60 at least 10 ms after the "
+              "last packet with the bit at 1, 28 and 50 under it, 30 no edge (B11.6a's precondition on arrival)", True,
+              f"{edges}")
+    starts = sorted(rel(e["t_us"]) for e in ev if e.get("kind") in ("key", "tr") and e.get("value") == 1)
+    ctx.check("the 20 ms edge starts its key (rf.log tr 1 or key 1 within 4 ms: the T/R relay leaving RX, or the key "
+              "latch)", any(20 <= x <= 24 for x in starts), f"key starts at {starts} ms")
+    ctx.check("nothing keys between the 25 ms release and the 60 ms edge (the 28 and 50 ms edges ignored, the 42 ms "
+              "one waiting for RF gone until the 45 ms release)", not any(25 < x < 60 for x in starts),
+              f"key starts at {starts} ms")
+    ctx.check("the 60 ms edge keys (accepted: 10 ms after the last packet with the bit at 1), after its RF-path wait",
+              any(x >= 60 for x in starts), f"key starts at {starts} ms")
+    ctx.part("the verdicts on the 28, 42 and 50 ms edges: the next release cancels each before a key, so this runner "
+             "shows none of them (the model's rf.log ptt_edge does)")
+
+
 @test("T-B11-13", whole=True)
 def t_b11_13(ctx: Ctx):
     """The test vector of B11.6a, sent unnumbered after an arm confirmed at 0 ms, gives exactly the stated results on
@@ -1371,6 +1409,10 @@ def t_b11_13(ctx: Ctx):
         o.setup(CLASS_SSB)  # armed; the confirmation is well over 10 ms before the vector
         o.idle(0.1)
         ctx.fixture("rf.log", action="start")
+        from .t_m3_rfpath import rf_offers
+        hp_log = not rf_offers(ctx, "ptt_edge") and "key.log" in ctx.endpoint.get("fixtures", [])
+        if hp_log:  # the emulator: the vector's arrival on the radio's clock from key.log's hp entries
+            ctx.fixture("key.log", action="start")
         base = 200_000  # us after the call
         pkts = [high_priority(run=True, ptt=bool(b), **o.hp) for _, b in VECTOR]
         r = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP,
@@ -1379,7 +1421,14 @@ def t_b11_13(ctx: Ctx):
         radio_wait(ctx, 0.35)
         h.keepalive(**o.hp)
         ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+        hp = []
+        if hp_log:
+            from .t_a3_81 import keylog_read
+            hp = keylog_read(ctx).get("hp") or []
+            ctx.fixture("key.log", action="stop")
         h.stop()
+    if hp_log:
+        return b11_13_from_keylog(ctx, hp, ev)
     if len(t_at) != len(VECTOR):
         ctx.check("net.inject placed the ten packets", False, f"{r}")
         return
