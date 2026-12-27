@@ -1097,7 +1097,8 @@ def send_asserts(events: list[dict], lines=None, kind: str = "send") -> list[int
     else rf.log's `kind` (the model's send)."""
     seq = lines if lines is not None else [(e.get("t_us", 0), e.get("value")) for e in events if e.get("kind") == kind]
     out, prev = [], 0
-    for t, v in sorted(seq, key=lambda x: x[0]):
+    for x in sorted(seq, key=lambda x: x[0]):  # (t, v) or send_line_changes(with_seq)'s (t, v, seq)
+        t, v = x[0], x[1]
         if v == 1 and prev != 1:
             out.append(t)
         prev = v

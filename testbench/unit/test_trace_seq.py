@@ -59,5 +59,18 @@ class Seq(unittest.TestCase):
             self.assertEqual(E.release_seq(c, 19_910_845), (None, []))
 
 
+    def test_t_a3_76_judging_on_a_seq_trace(self):  # emu 07d02618-ek: 'too many values to unpack (expected 2, got 3)'
+        tr = release()
+        sl = T.send_line_changes(tr, with_seq=True)
+        self.assertEqual(E.send_asserts([], sl), [100], "send_asserts takes (t, v, seq)")
+        ev = [dict(kind="key", t_us=90, value=1), dict(kind="rf", t_us=19_880_000, value=0),
+              dict(kind="key", t_us=19_910_845, value=0)]
+        E.band_change_order_lines(ev, sl, 30_000, 500, tr)
+        from testbench import core
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        E.keys_reached(c, ev, E.send_asserts(ev, sl), 0, 0.07, 50_000)
+        self.assertTrue(c.checks, "judged, no error")
+
+
 if __name__ == "__main__":
     unittest.main()
