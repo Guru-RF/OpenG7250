@@ -15,8 +15,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 
 # --repro: the same images bit for bit on any builder (README "Build"). The committed tree is
-# copied (git archive) to one fixed path, /tmp/g7250-build-<commit>, built there with this build,
-# its out/ brought back here, and the copy removed, also on failure. Only without tracked changes:
+# copied (git archive) to g7250-build-<commit> under the temporary folder ($TMPDIR, else /tmp),
+# built there with this build, its out/ brought back here, and the copy removed, also on failure.
+# Where the copy is does not change the images: one workspace holds every crate, so cargo hashes
+# them by their path inside it, and rustc writes the copy's path as the fixed name
+# /g7250-build (--remap-path-prefix, in a cargo config at the copy's top). Only without tracked changes:
 # the copy is of the commit, so a changed tracked file would not be in it. Untracked files (other
 # jobs' logs in a shared clone) are not in the commit either, so they do not count.
 # G7250_REPRO_DRY=1 stops after this check (tools/test_repro_guard.sh).
@@ -85,7 +88,8 @@ if [ "$repro" = 1 ]; then
   rev=$(git rev-parse --short=10 HEAD)
   top=$(git rev-parse --show-toplevel)
   prefix=$(git rev-parse --show-prefix)
-  dir="/tmp/g7250-build-$rev"
+  base=${TMPDIR:-/tmp}
+  dir="${base%/}/g7250-build-$rev"
   rm -rf "$dir"
   mkdir -p "$dir"
   # The copy goes at the end, on failure, and when the build is stopped by a signal (a job's time
@@ -96,6 +100,11 @@ if [ "$repro" = 1 ]; then
   trap 'exit 130' INT
   trap 'exit 143' TERM
   (cd "$top" && git archive --format=tar HEAD) | tar -x -f - -C "$dir"
+  # The copy's path written as the fixed name in every board image (panic locations, debug
+  # information): merged with the board's own rustflags (board/.cargo/config.toml), cargo joins
+  # the arrays of its config files.
+  mkdir -p "$dir/.cargo"
+  printf '[target.thumbv7em-none-eabihf]\nrustflags = ["--remap-path-prefix=%s=/g7250-build"]\n' "$dir" > "$dir/.cargo/config.toml"
   # G7250_REPRO_HOLD=1 waits here, the copy made, until stopped (tools/test_repro_guard.sh: a
   # stopped build leaves no copy).
   if [ "${G7250_REPRO_HOLD:-0}" = 1 ]; then
@@ -104,7 +113,7 @@ if [ "$repro" = 1 ]; then
   fi
   echo "== --repro: building $rev in $dir"
   # The copy has no .git: the revision comes from here.
-  G7250_REV="$rev" G7250_REPRO=1 sh "$dir/${prefix}build.sh"
+  G7250_REV="$rev" G7250_REPRO=1 G7250_REPRO_PATH="/g7250-build/${prefix%/}" sh "$dir/${prefix}build.sh"
   rm -rf "$here/out" "$here/out-measurement" "$here/out-emu-keys" "$here/out-emu-ddc0" "$here/out-emu-keys-ddc0" "$here/out-emu-keys-prf3"
   cp -R "$dir/${prefix}out" "$here/out"
   echo "== --repro: out/ copied back to $here/out"
@@ -173,7 +182,9 @@ echo "== revision $G7250_REV"
 echo "== built in $here"
 
 echo "== target build"
-(cd board && cargo build --release -p g7250-boot -p g7250-app)
+# The board's target folder: the workspace root's is the default since the board crates joined
+# the one workspace (README "Build"); every path below names board/target.
+(cd board && cargo build --release -p g7250-boot -p g7250-app --target-dir target)
 (cd board && cargo build --release -p g7250-app --features slot-b --target-dir target/slot-b)
 rel=board/target/thumbv7em-none-eabihf/release
 relb=board/target/slot-b/thumbv7em-none-eabihf/release
@@ -342,7 +353,7 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
     # emulator keying builds, the reference model's (values::simulated::P_PWR_2).
     echo "build_pwr2: true"
     echo "revision:  $G7250_REV"
-    echo "built in:  $here"
+    echo "built in:  ${G7250_REPRO_PATH:-$here}"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
     echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
   } > "$eout/BUILD.txt"
@@ -431,7 +442,7 @@ if [ "$G7250_EMU_KEYS_PRF3_IMAGE" = 1 ]; then
     # emulator keying builds, the reference model's (values::simulated::P_PWR_2).
     echo "build_pwr2: true"
     echo "revision:  $G7250_REV"
-    echo "built in:  $here"
+    echo "built in:  ${G7250_REPRO_PATH:-$here}"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
     echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
   } > "$tmout/BUILD.txt"
@@ -522,7 +533,7 @@ if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
     # Whether the build holds a board P-PWR-2 (calset.rs values::BUILD_P_PWR_2 is None; tb B6).
     echo "build_pwr2: false"
     echo "revision:  $G7250_REV"
-    echo "built in:  $here"
+    echo "built in:  ${G7250_REPRO_PATH:-$here}"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
     echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
   } > "$dout/BUILD.txt"
@@ -617,7 +628,7 @@ if [ "$G7250_EMU_KEYS_DDC0_IMAGE" = 1 ]; then
     # emulator keying builds, the reference model's (values::simulated::P_PWR_2).
     echo "build_pwr2: true"
     echo "revision:  $G7250_REV"
-    echo "built in:  $here"
+    echo "built in:  ${G7250_REPRO_PATH:-$here}"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro with the image option)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
     echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
   } > "$xout/BUILD.txt"
@@ -710,7 +721,7 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
     # Whether the build holds a board P-PWR-2 (calset.rs values::BUILD_P_PWR_2 is None; tb B6).
     echo "build_pwr2: false"
     echo "revision:  $G7250_REV"
-    echo "built in:  $here"
+    echo "built in:  ${G7250_REPRO_PATH:-$here}"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro --measurement-image)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
     echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
     # The 0.7 file whose values are built in (crates/radio/tests/rf_path_0_7.txt, written by
@@ -784,7 +795,7 @@ G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
   # Whether the build holds a board P-PWR-2 (calset.rs values::BUILD_P_PWR_2 is None; tb B6).
   echo "build_pwr2: false"
   echo "revision:  $G7250_REV"
-  echo "built in:  $here"
+  echo "built in:  ${G7250_REPRO_PATH:-$here}"
   echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro: the fixed path above)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
   echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
   echo

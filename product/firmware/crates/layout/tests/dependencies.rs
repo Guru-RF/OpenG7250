@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST
-//! DEPENDENCIES.md lists every crate of both lockfiles (`Cargo.lock`, `board/Cargo.lock`) at its
-//! version, each in its workspace's table, and every licence in it is one the firmware
+//! DEPENDENCIES.md lists every crate of the one workspace's lockfile (`Cargo.lock`; the board's
+//! joined it, option (b)) at its version, and every licence in it is one the firmware
 //! (MIT, decision 0151) can take (r1.0 readiness A5; as g7250ctl's
 //! `tests/dependencies.rs`).
 
@@ -71,13 +71,8 @@ fn check(lockfile: &str) {
 }
 
 #[test]
-fn every_crate_of_the_host_lockfile_is_listed_with_a_licence_the_firmware_can_take() {
+fn every_crate_of_the_lockfile_is_listed_with_a_licence_the_firmware_can_take() {
     check("Cargo.lock");
-}
-
-#[test]
-fn every_crate_of_the_board_lockfile_is_listed_with_a_licence_the_firmware_can_take() {
-    check("board/Cargo.lock");
 }
 
 #[test]

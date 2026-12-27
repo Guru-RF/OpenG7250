@@ -2,7 +2,7 @@
 
 The firmware's own crates are MIT (decision 0151: everything in OpenG7250 is MIT licensed,
 Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST; `Cargo.toml`, the SPDX lines of its
-sources). Third-party code keeps its licence and is listed here: every crate of both lockfiles,
+sources). Third-party code keeps its licence and is listed here: every crate of the lockfile,
 with the licence its `Cargo.toml` declares. `crates/layout/tests/dependencies.rs` fails when a
 lockfile holds a crate or version that is missing here, or a licence outside the accepted set
 (every part offers MIT or Apache-2.0, or is Unicode-3.0; the firmware's own crates MIT).
@@ -12,7 +12,7 @@ Every third-party licence here offers MIT or Apache-2.0 (or is MIT only, or MIT 
 at build time only (by proc-macros) and is not linked into an image.
 
 Sources: `cargo tree --locked -e normal,build,dev --target all --format "{p} | {l}"` in both
-workspaces at fw 8fd028c8 (rgate, m5cmini), and the same with `-e normal --target
+workspaces (then two) at fw 8fd028c8 (rgate, m5cmini), and the same with `-e normal --target
 thumbv7em-none-eabihf -p g7250-app` and `-p g7250-boot` for what an image links (log
 `.work`'s `rgate-out-deps-8fd028c8.log`, not committed). "Linked" leaves out the proc-macros and
 the crates only they use (`syn`, `quote`, `proc-macro2`, `unicode-ident`, `darling*`,
@@ -42,57 +42,12 @@ crates declare them (some still in the old `MIT/Apache-2.0` form, which means MI
 - Every source file of the firmware's own crates carries `SPDX-License-Identifier: MIT` and
   `Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST`; the vendored crate keeps its own.
 
-## Host workspace (`Cargo.lock`)
+## Workspace (`Cargo.lock`)
 
-Crates, protocol and safety rules, host-tested; `tools/imgtool` builds the images.
-
-| Crate | Version | Licence | Used |
-|---|---|---|---|
-| g7250-ch394 | 0.1.0 | MIT | host tests and tools (imgtool); in this repository |
-| g7250-imgtool | 0.1.0 | MIT | host tests and tools (imgtool); in this repository |
-| g7250-layout | 0.1.0 | MIT | host tests and tools (imgtool); in this repository |
-| g7250-proto | 0.1.0 | MIT | host tests and tools (imgtool); in this repository |
-| g7250-radio | 0.1.0 | MIT | host tests and tools (imgtool); in this repository |
-| g7250-safety | 0.1.0 | MIT | host tests and tools (imgtool); in this repository |
-| g7250-store | 0.1.0 | MIT | host tests and tools (imgtool); in this repository |
-| g7250-update | 0.1.0 | MIT | host tests and tools (imgtool); in this repository |
-| block-buffer | 0.12.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| byteorder | 1.5.0 | Unlicense OR MIT | host tests and tools (imgtool); also linked into the image (board table) |
-| cfg-if | 1.0.5 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| cmov | 0.5.4 | Apache-2.0 OR MIT | host tests and tools (imgtool); also linked into the image (board table) |
-| const-oid | 0.10.3 | Apache-2.0 OR MIT | host tests and tools (imgtool) |
-| cpufeatures | 0.3.1 | MIT OR Apache-2.0 | host tests and tools (imgtool) |
-| crypto-common | 0.2.2 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| ctutils | 0.4.8 | Apache-2.0 OR MIT | host tests and tools (imgtool); also linked into the image (board table) |
-| digest | 0.11.3 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| embedded-hal | 1.0.0 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| hash32 | 0.3.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| heapless | 0.9.4 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| hmac | 0.13.0 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| hybrid-array | 0.4.15 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| libc | 0.2.191 | MIT OR Apache-2.0 | host tests and tools (imgtool) |
-| sha2 | 0.11.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-| typenum | 1.20.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table) |
-
-## Board workspace (`board/Cargo.lock`)
-
-The application, the boot stage and the F1 test image (target thumbv7em-none-eabihf).
+One workspace holds every crate (the build's option (b): cargo hashes the crates by their path inside it, so `build.sh --repro` gives the same images wherever its copy is): the host crates (protocol and safety rules, host-tested; `tools/imgtool` builds the images), its default members, and the board crates (the application, the boot stage and the F1 test image, target thumbv7em-none-eabihf). The rows of the two tables before are merged; a crate in both keeps both uses.
 
 | Crate | Version | Licence | Used |
 |---|---|---|---|
-| embassy-stm32 | 0.6.0 | MIT OR Apache-2.0 | linked into the app image; in this repository |
-| g7250-app | 0.1.0 | MIT | linked into the app image; in this repository |
-| g7250-board | 0.1.0 | MIT | linked into the app and boot image; in this repository |
-| g7250-boot | 0.1.0 | MIT | linked into the boot image; in this repository |
-| g7250-ch394 | 0.1.0 | MIT | linked into the app image; in this repository |
-| g7250-f1 | 0.1.0 | MIT | the F1 test image; in this repository |
-| g7250-layout | 0.1.0 | MIT | linked into the app and boot image; in this repository |
-| g7250-proto | 0.1.0 | MIT | linked into the app image; in this repository |
-| g7250-radio | 0.1.0 | MIT | linked into the app image; in this repository |
-| g7250-safety | 0.1.0 | MIT | linked into the app and boot image; in this repository |
-| g7250-store | 0.1.0 | MIT | linked into the app and boot image; in this repository |
-| g7250-update | 0.1.0 | MIT | linked into the app and boot image; in this repository |
 | aho-corasick | 1.1.5 | Unlicense OR MIT | not linked: a build script, a test, or another target |
 | aligned | 0.4.3 | MIT OR Apache-2.0 | linked into the app image |
 | as-slice | 0.2.1 | MIT OR Apache-2.0 | linked into the app image |
@@ -101,25 +56,26 @@ The application, the boot stage and the F1 test image (target thumbv7em-none-eab
 | bit_field | 0.10.4 | MIT OR Apache-2.0 | linked into the app image |
 | bitfield | 0.13.2 | MIT OR Apache-2.0 | linked into the app and boot image |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | linked into the app image |
-| block-buffer | 0.12.1 | MIT OR Apache-2.0 | linked into the app and boot image |
+| block-buffer | 0.12.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app and boot image |
 | block-device-driver | 0.2.0 | MIT | linked into the app image |
-| byteorder | 1.5.0 | Unlicense OR MIT | linked into the app image |
+| byteorder | 1.5.0 | Unlicense OR MIT | host tests and tools (imgtool); also linked into the image (board table); linked into the app image |
 | cc | 1.11.3 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
-| cfg-if | 1.0.5 | MIT OR Apache-2.0 | linked into the app and boot image |
-| cmov | 0.5.4 | Apache-2.0 OR MIT | linked into the app image |
+| cfg-if | 1.0.5 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app and boot image |
+| cmov | 0.5.4 | Apache-2.0 OR MIT | host tests and tools (imgtool); also linked into the image (board table); linked into the app image |
+| const-oid | 0.10.3 | Apache-2.0 OR MIT | host tests and tools (imgtool) |
 | cordyceps | 0.3.5 | MIT | linked into the app image |
 | cortex-m | 0.7.10 | MIT OR Apache-2.0 | linked into the app and boot image |
 | cortex-m-macros | 0.7.8 | MIT OR Apache-2.0 | build time (a proc-macro or its input; not linked) |
 | cortex-m-rt | 0.7.7 | MIT OR Apache-2.0 | linked into the app and boot image |
 | cortex-m-rt-macros | 0.7.7 | MIT OR Apache-2.0 | build time (a proc-macro or its input; not linked) |
-| cpufeatures | 0.3.1 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
+| cpufeatures | 0.3.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); not linked: a build script, a test, or another target |
 | critical-section | 1.2.0 | MIT OR Apache-2.0 | linked into the app and boot image |
-| crypto-common | 0.2.2 | MIT OR Apache-2.0 | linked into the app and boot image |
-| ctutils | 0.4.8 | Apache-2.0 OR MIT | linked into the app image |
+| crypto-common | 0.2.2 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app and boot image |
+| ctutils | 0.4.8 | Apache-2.0 OR MIT | host tests and tools (imgtool); also linked into the image (board table); linked into the app image |
 | darling | 0.20.11 | MIT | build time (a proc-macro or its input; not linked) |
 | darling_core | 0.20.11 | MIT | build time (a proc-macro or its input; not linked) |
 | darling_macro | 0.20.11 | MIT | build time (a proc-macro or its input; not linked) |
-| digest | 0.11.3 | MIT OR Apache-2.0 | linked into the app and boot image |
+| digest | 0.11.3 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app and boot image |
 | document-features | 0.2.12 | MIT OR Apache-2.0 | build time (a proc-macro or its input; not linked) |
 | embassy-embedded-hal | 0.6.0 | MIT OR Apache-2.0 | linked into the app image |
 | embassy-executor | 0.10.0 | MIT OR Apache-2.0 | linked into the app image |
@@ -129,6 +85,7 @@ The application, the boot stage and the F1 test image (target thumbv7em-none-eab
 | embassy-hal-internal | 0.4.0 | MIT OR Apache-2.0 | linked into the app image |
 | embassy-hal-internal | 0.5.0 | MIT OR Apache-2.0 | linked into the app image |
 | embassy-net-driver | 0.2.0 | MIT OR Apache-2.0 | linked into the app image |
+| embassy-stm32 | 0.6.0 | MIT OR Apache-2.0 | linked into the app image; in this repository |
 | embassy-sync | 0.8.0 | MIT OR Apache-2.0 | linked into the app image |
 | embassy-time | 0.5.1 | MIT OR Apache-2.0 | linked into the app image |
 | embassy-time-driver | 0.2.2 | MIT OR Apache-2.0 | linked into the app image |
@@ -137,7 +94,7 @@ The application, the boot stage and the F1 test image (target thumbv7em-none-eab
 | embassy-usb-synopsys-otg | 0.3.3 | MIT OR Apache-2.0 | linked into the app image |
 | embedded-can | 0.4.1 | MIT OR Apache-2.0 | linked into the app image |
 | embedded-hal | 0.2.7 | MIT OR Apache-2.0 | linked into the app and boot image |
-| embedded-hal | 1.0.0 | MIT OR Apache-2.0 | linked into the app and boot image |
+| embedded-hal | 1.0.0 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app and boot image |
 | embedded-hal-async | 1.0.0 | MIT OR Apache-2.0 | linked into the app image |
 | embedded-hal-nb | 1.0.0 | MIT OR Apache-2.0 | linked into the app image |
 | embedded-io | 0.6.1 | MIT OR Apache-2.0 | linked into the app image |
@@ -152,14 +109,26 @@ The application, the boot stage and the F1 test image (target thumbv7em-none-eab
 | futures-sink | 0.3.34 | MIT OR Apache-2.0 | linked into the app image |
 | futures-task | 0.3.34 | MIT OR Apache-2.0 | linked into the app image |
 | futures-util | 0.3.34 | MIT OR Apache-2.0 | linked into the app image |
+| g7250-app | 0.1.0 | MIT | linked into the app image; in this repository |
+| g7250-board | 0.1.0 | MIT | linked into the app and boot image; in this repository |
+| g7250-boot | 0.1.0 | MIT | linked into the boot image; in this repository |
+| g7250-ch394 | 0.1.0 | MIT | host tests and tools (imgtool); in this repository; linked into the app image; in this repository |
+| g7250-f1 | 0.1.0 | MIT | the F1 test image; in this repository |
+| g7250-imgtool | 0.1.0 | MIT | host tests and tools (imgtool); in this repository |
+| g7250-layout | 0.1.0 | MIT | host tests and tools (imgtool); in this repository; linked into the app and boot image; in this repository |
+| g7250-proto | 0.1.0 | MIT | host tests and tools (imgtool); in this repository; linked into the app image; in this repository |
+| g7250-radio | 0.1.0 | MIT | host tests and tools (imgtool); in this repository; linked into the app image; in this repository |
+| g7250-safety | 0.1.0 | MIT | host tests and tools (imgtool); in this repository; linked into the app and boot image; in this repository |
+| g7250-store | 0.1.0 | MIT | host tests and tools (imgtool); in this repository; linked into the app and boot image; in this repository |
+| g7250-update | 0.1.0 | MIT | host tests and tools (imgtool); in this repository; linked into the app and boot image; in this repository |
 | generator | 0.8.12 | MIT/Apache-2.0 | not linked: a build script, a test, or another target |
-| hash32 | 0.3.1 | MIT OR Apache-2.0 | linked into the app image |
-| heapless | 0.9.4 | MIT OR Apache-2.0 | linked into the app image |
-| hmac | 0.13.0 | MIT OR Apache-2.0 | linked into the app image |
-| hybrid-array | 0.4.15 | MIT OR Apache-2.0 | linked into the app and boot image |
+| hash32 | 0.3.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app image |
+| heapless | 0.9.4 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app image |
+| hmac | 0.13.0 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app image |
+| hybrid-array | 0.4.15 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app and boot image |
 | ident_case | 1.0.1 | MIT/Apache-2.0 | build time (a proc-macro or its input; not linked) |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
-| libc | 0.2.191 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
+| libc | 0.2.191 | MIT OR Apache-2.0 | host tests and tools (imgtool); not linked: a build script, a test, or another target |
 | litrs | 1.0.1 | MIT OR Apache-2.0 | build time (a proc-macro or its input; not linked) |
 | log | 0.4.35 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
 | loom | 0.7.3 | MIT | not linked: a build script, a test, or another target |
@@ -185,11 +154,11 @@ The application, the boot stage and the F1 test image (target thumbv7em-none-eab
 | sdio-host | 0.9.0 | MIT OR Apache-2.0 | linked into the app image |
 | semver | 0.9.0 | MIT/Apache-2.0 | not linked: a build script, a test, or another target |
 | semver-parser | 0.7.0 | MIT/Apache-2.0 | not linked: a build script, a test, or another target |
-| sha2 | 0.11.1 | MIT OR Apache-2.0 | linked into the app and boot image |
+| sha2 | 0.11.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app and boot image |
 | sharded-slab | 0.1.7 | MIT | not linked: a build script, a test, or another target |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
 | smallvec | 1.16.6 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
-| stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | linked into the app image |
+| stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app image |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 | linked into the app image |
 | stm32-fmc | 0.4.0 | MIT/Apache-2.0 | linked into the app image |
 | stm32-metapac | 21.0.0 | MIT OR Apache-2.0 | linked into the app and boot image |
@@ -204,7 +173,7 @@ The application, the boot stage and the F1 test image (target thumbv7em-none-eab
 | tracing-log | 0.2.0 | MIT | not linked: a build script, a test, or another target |
 | tracing-subscriber | 0.3.23 | MIT | not linked: a build script, a test, or another target |
 | trait-set | 0.3.0 | MIT | build time (a proc-macro or its input; not linked) |
-| typenum | 1.20.1 | MIT OR Apache-2.0 | linked into the app and boot image |
+| typenum | 1.20.1 | MIT OR Apache-2.0 | host tests and tools (imgtool); also linked into the image (board table); linked into the app and boot image |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | build time (a proc-macro or its input; not linked) |
 | valuable | 0.1.1 | MIT | in no build (unused optional dependency; only in the lockfile) |
 | vcell | 0.1.3 | MIT OR Apache-2.0 | linked into the app and boot image |
@@ -218,3 +187,4 @@ The application, the boot stage and the F1 test image (target thumbv7em-none-eab
 | windows-result | 0.100.0 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
 | windows-strings | 0.100.0 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 | not linked: a build script, a test, or another target |
+

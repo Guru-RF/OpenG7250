@@ -98,8 +98,9 @@ fn vendored_embassy_keeps_backup_domain_patch() {
     let ret = after.find("return None;").expect("early return missing");
     let unlock = after.find("unlock();").expect("unlock call not found");
     assert!(ret < unlock, "the early return must come before the backup-domain unlock");
-    let cargo = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert!(cargo.contains("embassy-stm32 = { path = \"vendor/embassy-stm32-0.6.0\" }"), "patch.crates-io entry missing");
+    // The patch in the one workspace's manifest (option (b): the board's joined it).
+    let cargo = std::fs::read_to_string(firmware_root().join("Cargo.toml")).unwrap();
+    assert!(cargo.contains("embassy-stm32 = { path = \"board/vendor/embassy-stm32-0.6.0\" }"), "patch.crates-io entry missing");
     let code: String = cargo.lines().map(|l| l.split('#').next().unwrap()).collect::<Vec<_>>().join("\n");
     assert!(!code.contains("gpio-init-analog"), "gpio-init-analog must stay off");
 }
@@ -2152,7 +2153,7 @@ fn emu_keys_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
         ("board/app/Cargo.toml", "emu-keys-prf3-mode0 = [\"emu-keys\", \"g7250-radio/prf3-mode0\"]"),
         ("crates/radio/Cargo.toml", "prf3-mode0 = [\"emu-keys\"]"),
     ];
-    let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
+    let mut tomls = vec![root.join("Cargo.toml")];
     for d in ["crates", "board", "tools"] {
         for e in std::fs::read_dir(root.join(d)).unwrap() {
             let t = e.unwrap().path().join("Cargo.toml");
@@ -2200,7 +2201,7 @@ fn emu_ddc0_is_its_own_build_and_never_reaches_a_release_or_measurement_build_01
         ("crates/safety/Cargo.toml", "emulator-fpga-bus = []"),
         ("board/app/Cargo.toml", EMU_KEYS_DDC0_APP),
     ];
-    let mut tomls = vec![root.join("Cargo.toml"), root.join("board/Cargo.toml")];
+    let mut tomls = vec![root.join("Cargo.toml")];
     for d in ["crates", "board", "tools"] {
         for e in std::fs::read_dir(root.join(d)).unwrap() {
             let t = e.unwrap().path().join("Cargo.toml");
@@ -3480,7 +3481,7 @@ fn every_interrupt_the_vendored_hal_can_enable_is_covered_or_never_reached() {
     // enabled; the safety executor (embassy_executor's InterruptExecutor, which unmasks its vector
     // at start) on CEC at P6 before its start; the board's own enables, TIM6 and TIM7, each after
     // its priority.
-    let cargo = std::fs::read_to_string(firmware_root().join("board/Cargo.toml")).unwrap();
+    let cargo = std::fs::read_to_string(firmware_root().join("Cargo.toml")).unwrap();
     assert!(cargo.contains("embassy-stm32 = { version = \"0.6.0\", features = [\"stm32h725ig\", \"time-driver-any\""), "the time driver as classified");
     let main = board_code("app/src/main.rs");
     let tim12 = main.find("embassy_stm32::interrupt::TIM8_BRK_TIM12.set_priority(Priority::P1);").expect("TIM12's vector at P1");

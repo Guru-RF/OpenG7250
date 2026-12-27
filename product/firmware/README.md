@@ -38,16 +38,20 @@ of 0105 with `--features measurement`), builds the boot stage and both applicati
 (and the measurement build as a check only: nothing of it goes into `out/`), seals and checks them (`g7250-imgtool`: every loadable byte inside its own
 region, never in sector 0) and writes `out/` (`docs/memory-layout.md`, "Outputs").
 
-The images are the same bit for bit for the same commit only when it is built with rustc 1.100.1
-**and from the same absolute path**. Cargo derives the symbol hashes of this workspace's crates
-from their path, and the link order follows the symbol names. So two checkouts at different paths
-give images that behave the same but differ in layout: no path string is in the image, but the
-SHA256SUMS differ. `build.sh` prints its own path and commit in its report (`== built in`,
+The images are the same bit for bit for the same commit when it is built with rustc 1.100.1 by
+`./build.sh --repro`. One workspace (`Cargo.toml` here) holds every crate, the board's included
+(its default members are the host crates, so `cargo test` here builds no board crate): Cargo
+derives the symbol hashes of the crates from their path inside the workspace, not from where the
+checkout is. A plain `./build.sh` writes the checkout's own path into the images (panic locations
+and debug information), so two checkouts at different paths give images that behave the same but
+differ in those bytes. `build.sh` prints its own path and commit in its report (`== built in`,
 `== revision`).
 
-`./build.sh --repro` gives the same images on any builder: it copies the committed tree (no
-changes to tracked files; untracked files, such as other jobs' logs in a shared clone, do not
-count, as they are not in the commit) to one fixed path, `/tmp/g7250-build-<commit>`, builds there, copies `out/` back and
+`./build.sh --repro` gives the same images on any builder and at any path: it copies the committed
+tree (no changes to tracked files; untracked files, such as other jobs' logs in a shared clone, do
+not count, as they are not in the commit) to `g7250-build-<commit>` under the temporary folder
+(`$TMPDIR`, else `/tmp`), has rustc write that copy's path as the fixed name `/g7250-build`
+(`--remap-path-prefix`, in a cargo config at the copy's top), builds there, copies `out/` back and
 removes the copy. A plain `./build.sh` builds where the tree is, as before.
 
 ## Language and toolchain (decision 0033, proposed)
