@@ -22,6 +22,14 @@ TX_NOT_IMPLEMENTED_ARM = 11  # TX_ARM_STATE [15:8] (Table B8-3)
 ROUTE_KT_MS = 100  # 0124 route: KEYED_TIMEOUT written, so the provisional underrun time fits the tests' windows
 
 
+def underrun_floor_us(ctx) -> int:
+    """B10.5 under 0153 (a): the underrun time's floor, the key latency (A3.9a item 3's bound t_rf_off + t_settle +
+    t_step) plus one DUC packet period (1.25 ms)."""
+    from .t_emu_a3 import T_STEP_US
+    from .t_m3_rfpath import t_rf_off_us, t_settle_us
+    return t_rf_off_us(ctx) + t_settle_us(ctx) + T_STEP_US + 1250
+
+
 def underrun_us(ctx) -> int:
     """The underrun time (B10.5; P-TIM-2 pending): the model's simulated 75 ms, or params underrun_ms; on the
     measurement-build route (0124) the provisional one, the KEYED_TIMEOUT in force, which the route writes."""
@@ -655,15 +663,17 @@ def t_b10_32(ctx: Ctx):
     """With TX source PTT, CW select clear and no DUC I&Q at the key, the radio unkeys with TX_STATE reason 3 between
     the underrun time and the underrun time + 10 ms after the key; a host that sends its first DUC I&Q packet 1.25 ms
     after the PTT edge is not cut; while the FIFO is empty the DUC gets zero samples (reference model); the underrun
-    time is at least t_rf_off + t_settle + 1.25 ms and at most KEYED_TIMEOUT (B10.5)."""
+    time is at least t_rf_off + t_settle + t_step + 1.25 ms (t_step 1 ms, 0153 (a)) and at most KEYED_TIMEOUT (B10.5)."""
     ctx.need("rf.log")
     from .t_atu import tx_state
     from .t_m3_caps import Load
     from .t_m3_rfpath import t_rf_off_us, t_settle_us
     u = underrun_us(ctx)
-    ctx.check("the underrun time at least t_rf_off + t_settle + 1.25 ms and at most KEYED_TIMEOUT (500 ms)",
-              t_rf_off_us(ctx) + t_settle_us(ctx) + 1250 <= u <= 500_000,
-              f"underrun {u / 1000} ms, t_rf_off {t_rf_off_us(ctx) / 1000} ms, t_settle {t_settle_us(ctx) / 1000} ms")
+    from .t_emu_a3 import T_STEP_US
+    ctx.check("the underrun time at least t_rf_off + t_settle + t_step + 1.25 ms (t_step 1 ms, 0153 (a)) and at most "
+              "KEYED_TIMEOUT (500 ms)", underrun_floor_us(ctx) <= u <= 500_000,
+              f"underrun {u / 1000} ms, t_rf_off {t_rf_off_us(ctx) / 1000} ms, t_settle {t_settle_us(ctx) / 1000} ms, "
+              f"t_step {T_STEP_US / 1000:g} ms")
     with Host(ctx.net) as h:
         h.mute()  # no DUC I&Q at all
         o = armed_owner(ctx, h)
