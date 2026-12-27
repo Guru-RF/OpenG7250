@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B10.5a "First element of a transmission": where the key needs an RF-path change, the one settle
+  of A3.9a items 2, 3 and 3a is item 3's wait for that edge; key-on comes when it ends, a paddle
+  released before then forms no element and nothing is latched (T-B10-51's second case), and only
+  an element still held then is sent whole (fw-m4's placing of T-B10-51 case 2 on the 0cec9687
+  count, 2026-12-27).
 - T-B6-09: the 18 % share at 192 ksps applies with no DUC stream and in the unarmed sub-run
   beside the owner's DUC stream (port 1029 read to the header only), not in the armed sub-run
   (port 1029 read whole), where the marks alone judge and the share is information, as

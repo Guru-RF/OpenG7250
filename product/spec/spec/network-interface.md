@@ -3977,7 +3977,11 @@ PARIS).
      the same as "the PTT key" with break-in clear (B10.5b item 2.1). Once key-on has started that
      sequence the element is sent whole whatever the paddles do; a paddle released before
      key-on, during the bounded wait of A3.9a item 3, forms no element (its request is no longer
-     asserted when the wait ends). With iambic clear there is no element: RF is enabled only if a
+     asserted when the wait ends). Where the key needs an RF-path change, the one settle of A3.9a
+     items 2, 3 and 3a (the band relays and the key sequence's T/R relay commanded together,
+     `t_settle` from the last command) is item 3's wait for that edge: key-on comes when it ends,
+     a paddle released before then forms no element and nothing is latched, and only an element
+     still held then is sent whole through the rest of the sequence (SEND, the RF delay). With iambic clear there is no element: RF is enabled only if a
      paddle bit is still held when the sequence ends, and a press released before that sends
      nothing (openg7250, fw-m4, 2026-12-22).
 5. **Strict character spacing** (byte 5 bit [6]). Set: when no paddle is held at the end of the
