@@ -13,7 +13,7 @@ from __future__ import annotations
 import socket
 import time
 
-from .core import Ctx, test
+from .core import Ctx, Skip, is_model, radio_wait, test
 from .mgmt import Mgmt, stats
 from .p2 import scale  # time_scale, read on p2.Host itself
 from .p2 import PORT_HP, Host, high_priority
@@ -23,8 +23,33 @@ from .t_m3_atu import CLASS_SSB, Owner
 COUNTERS = ("hp_stale", "hp_resync", "hp_release")
 
 
+INJECT_BASE_US = 50_000  # the first planned packet this long after the net.inject call (radio time)
+
+
+def injected(ctx) -> bool:
+    """The emulator places each phase's packets by net.inject on the radio's clock (exact offsets); the model and the
+    radio keep the host's busy wait (planned gaps 3 ms or more from the 10 ms boundary)."""
+    return getattr(ctx, "kind", None) == "emulator" and not is_model(ctx.endpoint) \
+        and "net.inject" in ctx.endpoint.get("fixtures", [])
+
+
 def play(o: Owner, plan: list[tuple[float, int, int]]):
-    """Send (t_ms, ptt, seq) High Priority packets of the owner at t_ms after the start (busy wait)."""
+    """Send (t_ms, ptt, seq) High Priority packets of the owner at t_ms after the start: on the emulator by one
+    net.inject call (the offsets exact on the radio's clock), then a radio-time wait past the last; elsewhere by the
+    host's busy wait."""
+    if injected(o.ctx):
+        ctx = o.ctx
+        at = [INJECT_BASE_US + round(t_ms * 1000) for t_ms, _, _ in plan]
+        pkts = [high_priority(run=True, ptt=bool(ptt), duc0_hz=F_TX, seq=seq) for _, ptt, seq in plan]
+        r = ctx.fixture("net.inject", host=0, from_port=o.h.port, to_port=PORT_HP, at_us=at,
+                        payloads=[p.hex() for p in pkts]) or {}
+        placed = r.get("t_us") or []
+        if len(placed) != len(plan):
+            ctx.check("net.inject placed the phase's packets", False, f"{len(placed)} of {len(plan)}: {r}")
+        radio_wait(ctx, (at[-1] + 10_000) / 1e6)
+        o.hp = dict(o.hp, ptt=bool(plan[-1][1]))
+        o.h.hp_kw = dict(o.hp)
+        return
     t0 = time.perf_counter()
     k = scale()  # the plan in radio ms on a faster emulator (time_scale; 1 elsewhere)
     for t_ms, ptt, seq in plan:
@@ -66,6 +91,16 @@ class Phases:
 
 
 def session(ctx: Ctx, body):
+    if getattr(ctx, "kind", None) == "emulator" and not is_model(ctx.endpoint):
+        if not injected(ctx):
+            raise Skip("on the emulator the phases need net.inject: the host's own timing does not keep a planned gap on "
+                       "its side of B11.6a's 9 and 11 ms there")
+        if not ctx.__dict__.get("_b11_limit"):
+            ctx.__dict__["_b11_limit"] = True
+            from .t_b10_more import emu_limit
+            emu_limit(ctx, "each phase's High Priority packets placed by net.inject on the radio's clock (exact "
+                           "offsets, the same planned gaps as on the model), not sent by the host; the counters read "
+                           "by GET_STATS between phases")
     with Host(ctx.net) as h, Mgmt(ctx.net) as c:
         try:
             body(Phases(ctx, h, c))

@@ -43,5 +43,58 @@ class Limits(unittest.TestCase):
         self.assertEqual(c.checks, [])
 
 
+B11 = ("T-B11-02", "T-B11-10", "T-B11-11", "T-B11-14", "T-B11-15", "T-B11-16")
+
+
+class B11Inject(unittest.TestCase):
+    """B11 PTT rules on the emulator: each phase placed by net.inject (exact offsets on the radio's clock)."""
+
+    def test_catalogue(self):
+        for t in B11:
+            self.assertEqual((ROWS[t]["target"], sorted(ROWS[t]["also"])), ("needs-radio", ["emulator", "host"]), t)
+
+    def owner(self, kind, fixtures):
+        from unittest import mock
+        calls, sent = [], []
+        c = core.Ctx({"kind": kind, "radio": {"ip": "x"}, "fixtures": list(fixtures)})
+        c.fixture = lambda name, **kw: (calls.append((name, kw)) or {"t_us": list(kw.get("at_us", []))})
+        o = mock.MagicMock()
+        o.ctx, o.hp = c, {}
+        o.h.port = 50000
+        o.h.send = lambda port, data: sent.append((port, data))
+        return c, o, calls, sent
+
+    def test_the_emulator_injects_the_plan(self):
+        from unittest import mock
+        from testbench import t_m3_b11 as B
+        c, o, calls, sent = self.owner("emulator", ["net.inject", "hw.observe"])
+        with mock.patch.object(B, "is_model", lambda e: False), mock.patch.object(B, "radio_wait", lambda ctx, s: None):
+            B.play(o, [(0, 1, 0), (2, 0, 0), (4, 1, 0)])
+        inj = [kw for n, kw in calls if n == "net.inject"]
+        self.assertEqual(len(inj), 1)
+        self.assertEqual(inj[0]["at_us"], [50_000, 52_000, 54_000])
+        self.assertEqual(inj[0]["to_port"], B.PORT_HP)
+        self.assertEqual(sent, [], "no host send on the emulator")
+        self.assertTrue(o.hp["ptt"])
+
+    def test_the_model_keeps_the_host_wait(self):
+        from unittest import mock
+        from testbench import t_m3_b11 as B
+        c, o, calls, sent = self.owner("emulator", ["net.inject"])
+        with mock.patch.object(B, "is_model", lambda e: True), mock.patch.object(B, "scale", lambda: 1.0):
+            B.play(o, [(0, 1, 0), (1, 0, 0)])
+        self.assertEqual([n for n, _ in calls], [])
+        self.assertEqual(len(sent), 2)
+
+    def test_the_emulator_without_net_inject_skips(self):
+        from unittest import mock
+        from testbench import t_m3_b11 as B
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch.object(B, "is_model", lambda e: False):
+            with self.assertRaises(core.Skip) as e:
+                B.session(c, lambda p: None)
+        self.assertIn("net.inject", str(e.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

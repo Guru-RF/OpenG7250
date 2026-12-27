@@ -487,8 +487,10 @@ OVERRIDES: dict[str, dict] = {
     "T-B10-19": {"target": "emulator", "also": ["host"]},
     "T-B10-15": {"scope": "not-v1.0"}, "T-B10-37": {"scope": "not-v1.0"},
     # B11
-    "T-B11-02": TXR, "T-B11-10": TXR, "T-B11-11": TXR, "T-B11-14": TXR, "T-B11-15": TXR,
-    "T-B11-16": TXR,
+    # the B11 PTT rules (TXR), also on the emulator since 27 Dec (openg7250's first batch): there their phases placed by
+    # net.inject (t_m3_b11.play)
+    **{t: {**TXR, "also": ["host", "emulator"]}
+       for t in ("T-B11-02", "T-B11-10", "T-B11-11", "T-B11-14", "T-B11-15", "T-B11-16")},
     "T-B11-04": {"target": "emulator", "also": ["host"],
                  "notes": ["every packet sent must be counted as arrived (hp_rx, drop_1029), else the case is not judged; "
                            "drop_1029 counts the owner's DUC I&Q only while TX is not calibrated"]},
