@@ -205,13 +205,15 @@ def repeat_of(ctx) -> int:
 
 
 def case2_repeated(ctx, cw, n: int) -> None:
-    """Gate 463: T-B10-51 case (2) repeated n times in one row, each in a new transmission (the hang delay run out
-    between), every repeat judged: released before key-on (the relay move's settle, the plan), no element, no RF,
-    nothing latched, not transmitting after; the count and the failing repeats (index, what) named. Below 100 repeats a
-    part and no pass for the repeat claim."""
+    """Gate 463, 465 N1: T-B10-51 case (2) repeated n times in one row, each in a new transmission (the hang delay run
+    out between). A repeat is planned where rf.log shows the relay move after the press and the release came before
+    key-on (the move + t_settle); the others are counted apart, a part (no relay move: the premise unverified; released
+    after key-on: a busy run, not the image), not judged. Over the planned repeats: no element, no RF, nothing latched
+    over 300 ms in every one, and not transmitting after; 'J of P planned (of N)' and the failing repeats named. Fewer
+    than 100 planned repeats: a part and no pass for the repeat claim."""
     from .t_cw import DOT, HANG_MS
     from .t_m3_rfpath import t_settle_us
-    plan_bad, elem_bad, ts_bad, unverified = [], [], [], []
+    late, unverified, elem_bad, ts_bad, planned = [], [], [], [], 0
     for i in range(n):
         log = cw.play([(0, DOT), (ITEM3_PRESS_MS, 0)], 300, after_train=lambda: read(cw.h, TX_STATE),
                       duc0_hz=F_OTHER)
@@ -220,29 +222,33 @@ def case2_repeated(ctx, cw, n: int) -> None:
         press = log.edges[0][0] if log.edges else None
         rel = log.edges[1][0] if len(log.edges) > 1 else None
         rm, kon = relay_window(log.rf, press, t_settle_us(ctx))
+        cw.idle(HANG_MS / 1000 + 0.1)
         if rm is None:
             unverified.append(i)
-        elif rel is None or rel >= kon:
-            plan_bad.append((i, None if rel is None or press is None else round((rel - press) / 1000, 2)))
+            continue
+        if rel is None or rel >= kon:
+            late.append((i, None if rel is None or press is None else round((rel - press) / 1000, 2)))
+            continue
+        planned += 1
         if log.marks or log.open is not None or rf_on:
             elem_bad.append((i, len(log.marks), log.open is not None, len(rf_on)))
         if ts is None or ts & 1:
             ts_bad.append((i, ts))
-        cw.idle(HANG_MS / 1000 + 0.1)
-    if unverified:
-        ctx.part(f"(2) x {n}: {len(unverified)} repeats with no relay move in rf.log (the premise unverified), "
-                 f"repeats {unverified[:5]}")
-        ctx.no_pass = True
-    ctx.check(f"(2) x {n}: every release before key-on (inside the relay move's settle; the plan)", not plan_bad,
-              f"{n - len(plan_bad) - len(unverified)} of {n - len(unverified)} as planned; late: {plan_bad[:5]}")
-    ctx.check(f"(2) x {n}: in every repeat no element, no RF, nothing latched over 300 ms (a dot pressed with DUC0 "
-              f"moved to {F_OTHER / 1e6:g} MHz and released {ITEM3_PRESS_MS} ms later, in the settle; spec 9308a1ad)",
-              not elem_bad, f"{n - len(elem_bad)} of {n} clean; failing (repeat, marks, open, rf on): {elem_bad[:5]}")
-    ctx.check(f"(2) x {n}: not transmitting after the train in every repeat (TX_STATE bit 0)", not ts_bad,
-              f"{n - len(ts_bad)} of {n}; failing: {ts_bad[:5]}")
-    if n < REPEAT_CLAIM:
-        ctx.part(f"(2) repeated {n} times, below the repeat claim's {REPEAT_CLAIM} ({REPEAT_PARAM} / {REPEAT_ENV}): no "
-                 "pass for that claim")
+    if unverified or late:
+        ctx.part(f"(2) x {n}: {len(unverified) + len(late)} repeats not judged: {len(unverified)} with no relay move in "
+                 f"rf.log (the premise unverified) {unverified[:5]}, {len(late)} released after key-on (a busy run, not "
+                 f"the image; repeat, ms) {late[:5]}")
+    if planned:
+        ctx.check(f"(2) x {n}: in every planned repeat no element, no RF, nothing latched over 300 ms (a dot pressed "
+                  f"with DUC0 moved to {F_OTHER / 1e6:g} MHz and released {ITEM3_PRESS_MS} ms later, in the settle; "
+                  "spec 9308a1ad)", not elem_bad,
+                  f"{planned - len(elem_bad)} of {planned} planned clean (of {n}); failing (repeat, marks, open, rf on): "
+                  f"{elem_bad[:5]}")
+        ctx.check(f"(2) x {n}: not transmitting after the train in every planned repeat (TX_STATE bit 0)", not ts_bad,
+                  f"{planned - len(ts_bad)} of {planned} planned; failing: {ts_bad[:5]}")
+    if planned < REPEAT_CLAIM:
+        ctx.part(f"(2): {planned} planned repeats of {n}, below the repeat claim's {REPEAT_CLAIM} planned ({REPEAT_PARAM} "
+                 f"/ {REPEAT_ENV}): no pass for that claim")
         ctx.no_pass = True
 
 

@@ -290,20 +290,21 @@ class Gate459(unittest.TestCase):
 class Repeat463(unittest.TestCase):
     """Gate 463: case (2) repeated N times (t_b10_51_repeat / G7250_T_B10_51_REPEAT), every repeat judged."""
 
-    def logs(self, n, bad=()):
+    def logs(self, n, bad=(), late=()):
         out = []
         for i in range(n):
-            lg = cw_log(release_us=5_000, marks=[(21_000, 81_000)] if i in bad else [])
+            lg = cw_log(release_us=25_000 if i in late else 5_000, marks=[(21_000, 81_000)] if i in bad or i in late
+                        else [])
             lg.rf = [dict(kind="relay", t_us=0, value=5)]
             out.append(lg)
         return out
 
-    def go(self, n, bad=(), params=None):
+    def go(self, n, bad=(), params=None, late=()):
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
         ctx.params = params or {E.REPEAT_PARAM: n}
         four = cw_log(release_us=45_000, marks=[(21_000, 81_000)])
         four.rf = [dict(kind="relay", t_us=0, value=5)]
-        cw = QueuedCw([cw_log(marks=[(21_000, 81_000)])] + self.logs(n, bad) + [four, cw_log()])
+        cw = QueuedCw([cw_log(marks=[(21_000, 81_000)])] + self.logs(n, bad, late) + [four, cw_log()])
         cw.h = mock.Mock()
         with mock.patch.object(E, "read", lambda h, reg: 0):
             E.first_element(ctx, cw)
@@ -311,16 +312,25 @@ class Repeat463(unittest.TestCase):
 
     def test_every_repeat_judged_and_named(self):
         c, cw = self.go(100)
-        k = next(k for k in c.checks if k["name"].startswith("(2) x 100: in every repeat"))
-        self.assertTrue(k["ok"] and "100 of 100 clean" in k["detail"], k)
+        k = next(k for k in c.checks if k["name"].startswith("(2) x 100: in every planned repeat"))
+        self.assertTrue(k["ok"] and "100 of 100 planned clean (of 100)" in k["detail"], k)
         self.assertFalse(getattr(c, "no_pass", False))
         self.assertEqual(sum(1 for x in cw.calls if x[0] == "play"), 103, "(1), 100 x (2), (4), (3)")
 
     def test_a_failing_repeat_named(self):
         c, _ = self.go(100, bad=(37,))
-        k = next(k for k in c.checks if k["name"].startswith("(2) x 100: in every repeat"))
+        k = next(k for k in c.checks if k["name"].startswith("(2) x 100: in every planned repeat"))
         self.assertFalse(k["ok"])
         self.assertIn("(37, 1, False, 0)", k["detail"])
+
+    def test_gate_465_late_repeats_a_part_not_a_fail(self):  # a busy run: released after key-on, then an element
+        c, _ = self.go(103, late=(4, 50, 99))
+        k = next(k for k in c.checks if k["name"].startswith("(2) x 103: in every planned repeat"))
+        self.assertTrue(k["ok"] and "100 of 100 planned clean (of 103)" in k["detail"], k)
+        self.assertTrue(any("3 released after key-on" in p for p in c.parts), c.parts)
+        self.assertFalse(getattr(c, "no_pass", False), "100 planned: the claim stands")
+        c, _ = self.go(100, late=(4,))
+        self.assertTrue(c.no_pass and any("99 planned repeats of 100" in p for p in c.parts), c.parts)
 
     def test_below_100_a_part_no_pass(self):
         c, _ = self.go(5)
