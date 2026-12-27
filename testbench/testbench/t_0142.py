@@ -497,6 +497,16 @@ def unkeyed_judged(ctx, w: Watch, s0, s1, tag: str, t_end: float, rate: int = 19
         ctx.check(f"DDC0 at {rate} ksps judged by the marks of T-B6-09 (0149 (a1)): {name} {tag}", ok, d)
 
 
+def share_info(ctx, skips, received: int, share, tag: str) -> None:
+    """The DDC0 share lost, recorded, not judged (spec 654ad96f: T-B6-09's share is for DDC0 with no DUC stream; beside
+    an armed DUC stream every loss is counted and marked, D36), with T-B6-09's share named for comparison."""
+    lost = sum(n for _, n in skips)
+    n = received + lost
+    ctx.check(f"information (not judged): DDC0 at 192 ksps, the share lost beside the armed DUC stream {tag}", True,
+              f"{lost} of {n} lost ({lost / n if n else 0:.1%}); T-B6-09's {share if share is None else f'{share:.0%}'} "
+              "is for DDC0 with no DUC stream (spec 654ad96f)")
+
+
 def pause_marks(ctx, w: Watch, r: int | None, t_s0: float, t_s1: float, t_key: float, t_resume: float, s0, s1,
                 tag: str) -> None:
     """T-B10-55 at 192 ksps (0149 (a1); spec 3a50cb83): before the key and after the resume judged by the marks of
@@ -516,10 +526,12 @@ def pause_marks(ctx, w: Watch, r: int | None, t_s0: float, t_s1: float, t_key: f
         win, edge, widths = [(t, n) for t, n in sk if t_s0 <= t <= t_s1], [], None
     t_end = w.ddc0[-1][0] if w.ddc0 else t_resume
     want = 192 * 1000 / 238 * (max(0.0, t_key - w.start) + max(0.0, t_end - t_resume))
-    for name, ok, d in judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, loss_share(ctx), win, edge,
-                                   widths):
+    # spec 654ad96f: the marks alone; T-B6-09's share (18 %) is for DDC0 with no DUC stream, from the sample-ready
+    # service's budget, not here, where port 1029 is read whole while armed beside DDC0 (B10.7 item 3): information
+    for name, ok, d in judge_marks(sk, len(pre) + len(post), w.status, s0, s1, want, None, win, edge, widths):
         ctx.check(f"before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: {name} "
                   f"{tag}", ok, d)
+    share_info(ctx, sk, len(pre) + len(post), loss_share(ctx), f"before the key and after the resume {tag}")
     near = win + edge  # the upper bound over every skip that may lie between the answers
     lost = sum(n for _, n in near)
     dl = delta(s0, s1, "rx_lost")

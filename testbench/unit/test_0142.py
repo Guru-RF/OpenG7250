@@ -163,10 +163,13 @@ class KeyedCase(unittest.TestCase):
         r = self.go(lost=(0.2, 0.25))  # a skip with no byte 30 bit 0 (the fake marks none)
         self.assertFalse(r["before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: every sequence skip with byte 30 bit 0 in a status packet near it (B11.7)"], r)
 
-    def test_too_few_packets_before_the_key_fail_without_a_skip(self):
-        # the numbers step by 1 but only one packet in three comes (an image that sends too few)
+    def test_the_share_is_information_beside_the_armed_duc_stream(self):
+        # spec 654ad96f: the marks alone; T-B6-09's 18 % share is for DDC0 with no DUC stream, so the share lost
+        # (here one packet in three arriving, the numbers stepping by 1) is recorded, not judged
         r = self.go(every=3)
-        self.assertFalse(r[next(k for k in r if k.startswith("before the key and after the resume, DDC0 at 192 ksps judged by the marks of T-B6-09: the loss within"))], r)
+        self.assertFalse([k for k in r if k.startswith("before the key and after the resume, DDC0 at 192 ksps judged by "
+                                                       "the marks of T-B6-09: the loss within")], r)
+        # the information line itself is not in this result map (go keeps the judged checks)
 
     def test_no_resume_fails(self):
         r = self.go(stop_at=0.55)

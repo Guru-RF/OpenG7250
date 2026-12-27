@@ -1459,9 +1459,15 @@ def t_b6_09(ctx: Ctx):
                     else:
                         ctx.check(due, False, f"span {seq_span(got)}, {len(got)} received, and no sign the radio kept "
                                               "streaming (no DDC0 packet in the tail with STREAM_STATUS DDC0 0x80 after it)")
+                # spec 654ad96f: the 18 % share is for DDC0 with no DUC stream; beside an armed DUC stream (port
+                # 1029 read whole while armed, B10.7 item 3) the marks alone, the share lost recorded
+                armed = mode == "armed"
                 for name, ok, detail in marked_loss(ddc, st, s0, s1, n_want if seq_span(got) >= n_want else None,
-                                                    share, brackets):
+                                                    None if armed else share, brackets):
                     ctx.check(f"{rate} ksps, {where}: {name}", ok, detail)
+                if armed:
+                    from .t_0142 import share_info
+                    share_info(ctx, seq_skips(ddc), len(ddc), share, f"({rate} ksps, {where})")
     paused = [r for r in rates if r > kmax]
     if paused:
         ctx.part(f"with TX IQ (keyed) at {paused} ksps: above ddc0_keyed_max {kmax}, DDC0 pauses while keyed beside the "
