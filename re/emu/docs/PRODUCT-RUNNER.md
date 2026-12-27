@@ -434,6 +434,15 @@ or `power.cut` starts a new emulator):
   fixture `reset.wdt` (no late refresh window) the ring is empty and the DRDY window fields null. The sampling runs only
   in those last 2 ms, when the image is already stuck. Runner self-check T-EMU-89 (a real expiry under hw.trace);
   sock_diag_check.py case (6).
+- `emulator.hp_last_taken` (2026-12-27, the coordinator for T-A3-81 (a)): for T-A3-81 (testlist_run.py HP_LAST_TAKEN,
+  port 1027) the result names, per trial end in net-log.jsonl (a datagram taken on 1027, then 90 ms or more without
+  one, in the same boot), `{boot, last_taken_us, read_us, first_us, lag_ms, refused, host_delay_max_ms}`: the last
+  datagram taken into the socket (the radio's arrival), the image's next read on 1027, the first datagram taken in the
+  40 ms before it and the lag between them, the refusals ("buffer full") and the largest host delay in that stretch.
+  The bench's final keepalives reach the image in bursts (host delays of 27 to 120 ms in the 27 Dec runs), up to 40 ms
+  after the bench's last packet; the image's keyed timeout runs from the last one it took. `gaps` lists the net log's
+  gap entries, since a gap hides the trial ends inside it (key.log's hp list, kept with G7250_KEEP_ANSWERS=key.log,
+  covers every trial). A note, never a status.
 - `G7250_AGENT_ASK_S=<s>` (2026-12-27, tb's T-A3-13 on cd323efe through the coordinator): how long the runner waits
   for the emulator's answer to each agent request a bench call sends (sensor.set's adcraw, hw.observe, hw.trace and
   the others); default 10 s, from 1 to 25 (below the bench's 30 s socket timeout); not a number or outside the range

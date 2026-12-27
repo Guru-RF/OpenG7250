@@ -53,6 +53,52 @@ BUS_FAULT_TESTS = {"T-A1-87", "T-A1-92"}
 # told apart from the rest; the status is not converted.
 
 
+# The last datagram taken per trial end (2026-12-27, the coordinator: T-A3-81 (a)'s keyed timeout, whose final
+# keepalives reach the image in bursts up to 40 ms after the bench's last packet): for these tests the result's
+# emulator block gets hp_last_taken, one entry per trial end on the port; a note, never a status (tb judges).
+HP_LAST_TAKEN = {"T-A3-81": 1027}
+HP_END_QUIET_US = 90000      # a trial end: a datagram taken, then this long without another on the port
+HP_FINAL_US = 40000          # the final stretch before it whose first datagram and refusals are named
+HP_LAST_CAP = 1000
+
+
+def hp_last_taken(tdir, port):
+    """Per trial end in net-log.jsonl (a datagram taken on port, then HP_END_QUIET_US without one, same boot):
+    {boot, last_taken_us, read_us (the image's first read on that port after it, or null), first_us (the first taken
+    datagram of the HP_FINAL_US before it), lag_ms (last_taken - first), refused (in that stretch), host_delay_max_ms};
+    and the gap entries' times, so a reader sees which trial ends the ring may hide. ({ends: [...], gaps: [...]})"""
+    path = os.path.join(tdir, "net-log.jsonl")
+    if not os.path.isfile(path):
+        return None
+    ev, gaps = [], []
+    for ln in open(path):
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if e.get("dir") == "gap":
+            gaps.append({"t_us": e.get("t_us"), "dropped": e.get("dropped")})
+        elif e.get("radio_port") == port and e.get("dir") in ("to_radio", "dropped", "recv"):
+            ev.append(e)
+    taken = [e for e in ev if e["dir"] == "to_radio"]
+    ends = []
+    for i, a in enumerate(taken):
+        nxt = taken[i + 1] if i + 1 < len(taken) else None
+        if nxt is not None and nxt.get("boot") == a.get("boot") and nxt["t_us"] - a["t_us"] < HP_END_QUIET_US:
+            continue
+        t = a["t_us"]
+        stretch = [e for e in ev if e.get("boot") == a.get("boot") and t - HP_FINAL_US <= e["t_us"] <= t and e["dir"] != "recv"]
+        firsts = [e["t_us"] for e in stretch if e["dir"] == "to_radio"]
+        rd = [e["t_us"] for e in ev if e["dir"] == "recv" and e.get("boot") == a.get("boot") and e["t_us"] >= t][:1]
+        ends.append({"boot": a.get("boot"), "last_taken_us": t, "read_us": rd[0] if rd else None,
+                     "first_us": min(firsts) if firsts else t, "lag_ms": round((t - (min(firsts) if firsts else t)) / 1000.0, 3),
+                     "refused": sum(1 for e in stretch if e["dir"] == "dropped"),
+                     "host_delay_max_ms": round(max([e.get("host_delay_us", 0) or 0 for e in stretch] or [0]) / 1000.0, 1)})
+        if len(ends) >= HP_LAST_CAP:
+            break
+    return {"port": port, "ends": ends, "gaps": gaps}
+
+
 def shift_bursts(tdir):
     path = os.path.join(tdir, "net-log.jsonl")
     if not os.path.isfile(path):
@@ -774,6 +820,10 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
                 e["status"] = "error"
         if first_check:
             e.setdefault("emulator", {})["first_tx_port_read"] = first_check
+        if t["id"] in HP_LAST_TAKEN:
+            hl = hp_last_taken(tdir, HP_LAST_TAKEN[t["id"]])
+            if hl is not None:
+                e.setdefault("emulator", {})["hp_last_taken"] = hl
         bursts = shift_bursts(tdir)
         if bursts:
             em = e.setdefault("emulator", {})
