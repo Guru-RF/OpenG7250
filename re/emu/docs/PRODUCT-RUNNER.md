@@ -472,6 +472,13 @@ or `power.cut` starts a new emulator):
   the emulator 330 to 1700 wall s per emulated s inside the window, at about 48 k entries a second): no handler-entry
   hooks and no interrupt-end hook (entries*, returns* null, no ring entries), a bucket per 10 ms of emulated time
   (about 7 samples); the DRDY edges per bucket stand in for the entry count. Everything else as above.
+  `G7250_IRQ_PROBE_FRAME=1` (2026-12-27, fw-m4 through the coordinator, T-B11-18's late DRDY services: a masked
+  late entry against a slow bus read; full probe only, ignored with `G7250_IRQ_PROBE_LIGHT=1`): each exception 56
+  entry also keeps LR (EXC_RETURN), the stack pointer its frame went to (MSP, or PSP when EXC_RETURN bit 2 is set),
+  the stacked return address and xPSR (frame +24 and +28) and BASEPRI and PRIMASK as the handler's first instruction
+  sees them; a `ring_entry` line then carries `lr, sp, stacked_pc, stacked_xpsr, basepri, primask`. The rings are
+  dumped once when the window ends (`{kind: "dump", why: "window end", ...}`), so a short window needs no watchdog
+  or agent command. Keep the window short (tens of ms): the entry hooks slow the emulator as above.
   `G7250_IRQ_PROBE_WORDS=<addr>[,<addr>...]` (2026-12-24, fw-m4's request through the coordinator; gate 281 N3: the
   image's own words): up to 12 aligned RAM words (8 before 2026-12-25) (hex, 0x20000000 to 0x3FFFFFFF; others left out with a warning), read
   at each sample; the bucket's `words` gives per word `{addr, first, last, min, max}`, a ring sample's `w` the values.

@@ -1859,6 +1859,13 @@ namespace Antmicro.Renode.Peripherals.SPI
         private const int IpWordsMax = 12;
         private ulong ipBucketUs = 100000;
         private bool ipLight;
+        // G7250_IRQ_PROBE_FRAME=1 (2026-12-27, fw-m4 through the coordinator, T-B11-18's late DRDY services: masked late
+        // entry against a slow bus read): at each exception 56 entry also LR (EXC_RETURN), the stack pointer the
+        // frame went to (MSP, or PSP when EXC_RETURN bit 2 is set), the stacked return address and xPSR (frame +24,
+        // +28), BASEPRI and PRIMASK; and the rings are dumped once when the window ends (why "window end").
+        // Full probe only (no effect with G7250_IRQ_PROBE_LIGHT=1). Diagnostics, never in a counted run.
+        private bool ipFrame;
+        private int ipLrIdx = -2, ipMspIdx = -2, ipPspIdx = -2, ipBpIdx = -2, ipPmIdx = -2;
         private PropertyInfo ipEdgeProp, ipBlockProp;
         private object ipGpioe;
         private const int IpRingMax = 200000;
@@ -1871,7 +1878,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private readonly List<ulong> ipHooked = new List<ulong>();
         private PropertyInfo ipInstrProp;
         private object ipInstrCpu;
-        private struct IpEntry { public ulong T, Instr; public int Exc; public bool B10, B13, Act56; }
+        private struct IpEntry { public ulong T, Instr; public int Exc; public bool B10, B13, Act56, Frame; public ulong Lr, Sp, SPc, SXpsr, Bp, Pm; }
         private struct IpSampleRec { public ulong T, Pc, Tim, Cyc, Instr, Ipsr, Edges, Blocks; public uint Imr, Rtsr, Iser; public bool B10, B13, A56, A70, A71; public uint[] W; }
         private ulong[] ipWords = new ulong[0];
         private uint[] ipWFirst = new uint[0], ipWLast = new uint[0], ipWMin = new uint[0], ipWMax = new uint[0];
@@ -1918,6 +1925,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             {
                 ipFile = parts[0].Trim(); ipFrom = from; ipTo = to;
                 ipLight = Environment.GetEnvironmentVariable("G7250_IRQ_PROBE_LIGHT") == "1";
+                ipFrame = !ipLight && Environment.GetEnvironmentVariable("G7250_IRQ_PROBE_FRAME") == "1";
                 ipBucketUs = ipLight ? 10000UL : 100000UL;
                 ipGpioe = null; ipEdgeProp = ipBlockProp = null;
                 IPeripheral gp;
@@ -2084,6 +2092,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 uint iabr1 = machine.SystemBus.ReadDoubleWord(0xE000E304);       // IRQ 32..63: 40 bit 8, 54 bit 22
                 e.B10 = (pr & (1u << 10)) != 0; e.B13 = (pr & (1u << 13)) != 0; e.Act56 = (iabr1 & (1u << 8)) != 0;
                 e.Exc = pc == ipH56 ? 56 : pc == ipH70 ? 70 : 0;
+                if(ipFrame && e.Exc == 56) IpReadFrame(ref e);
                 lock(ipSync)
                 {
                     if(e.Exc == 56) { ipE56++; if(e.B10) ipE56b10++; if(e.B13) ipE56b13++; }
@@ -2093,6 +2102,24 @@ namespace Antmicro.Renode.Peripherals.SPI
                 }
             }
             catch(Exception) { }
+        }
+
+        // the entry's registers and its stacked frame (G7250_IRQ_PROBE_FRAME=1); any part the core does not name is left 0
+        private void IpReadFrame(ref IpEntry e)
+        {
+            var cpu = Core();
+            if(cpu == null) return;
+            if(ipLrIdx == -2) { ipLrIdx = RegIndex(cpu, "LR"); ipMspIdx = RegIndex(cpu, "MSP"); ipPspIdx = RegIndex(cpu, "PSP");
+                                ipBpIdx = RegIndex(cpu, "BASEPRI"); ipPmIdx = RegIndex(cpu, "PRIMASK"); }
+            if(ipLrIdx < 0) return;
+            e.Lr = CpuRegister(cpu, ipLrIdx) & 0xFFFFFFFF;
+            int spIdx = (e.Lr & 4) != 0 ? ipPspIdx : ipMspIdx;
+            e.Sp = spIdx >= 0 ? CpuRegister(cpu, spIdx) & 0xFFFFFFFF : CpuRegister(cpu, 13) & 0xFFFFFFFF;
+            e.SPc = machine.SystemBus.ReadDoubleWord(e.Sp + 24);
+            e.SXpsr = machine.SystemBus.ReadDoubleWord(e.Sp + 28);
+            if(ipBpIdx >= 0) e.Bp = CpuRegister(cpu, ipBpIdx) & 0xFF;
+            if(ipPmIdx >= 0) e.Pm = CpuRegister(cpu, ipPmIdx) & 1;
+            e.Frame = true;
         }
 
         private void IpSample()
@@ -2136,6 +2163,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                         IpRemoveHooks();
                         ipWin = 2;
                         ipTimer.Enabled = false;
+                        if(ipFrame) IrqProbeDump("window end");
                     }
                     else
                     {
@@ -2237,8 +2265,14 @@ namespace Antmicro.Renode.Peripherals.SPI
                 sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"dump\", \"why\": \"{0}\", \"t_us\": {1}, \"window\": \"{2}\", \"entries\": {3}, \"samples\": {4}}}\n",
                                 why, NowUs(), ipWin == 0 ? "before" : ipWin == 1 ? "inside" : "after", ipRingE.Count, ipRingS.Count);
                 foreach(var e in ipRingE)
-                    sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"ring_entry\", \"t_us\": {0}, \"exc\": {1}, \"instr\": {2}, \"b10\": {3}, \"b13\": {4}, \"act56\": {5}}}\n",
+                {
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"ring_entry\", \"t_us\": {0}, \"exc\": {1}, \"instr\": {2}, \"b10\": {3}, \"b13\": {4}, \"act56\": {5}",
                                     e.T, e.Exc, e.Instr, e.B10 ? 1 : 0, e.B13 ? 1 : 0, e.Act56 ? 1 : 0);
+                    if(e.Frame)
+                        sb.AppendFormat(CultureInfo.InvariantCulture, ", \"lr\": \"0x{0:X8}\", \"sp\": \"0x{1:X8}\", \"stacked_pc\": \"0x{2:X8}\", \"stacked_xpsr\": \"0x{3:X8}\", \"basepri\": {4}, \"primask\": {5}",
+                                        e.Lr, e.Sp, e.SPc, e.SXpsr, e.Bp, e.Pm);
+                    sb.Append("}\n");
+                }
                 foreach(var r in ipRingS)
                     sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"kind\": \"ring_sample\", \"t_us\": {0}, \"ipsr\": {1}, \"pc\": \"0x{2:X8}\", \"tim6_cnt\": {3}, \"cyccnt\": {4}, \"instr\": {5}, \"b10\": {6}, \"b13\": {7}, \"act56\": {8}, \"act70\": {9}, \"w\": [{10}], \"act71\": {11}, \"pe10_edges\": {12}, \"drdy_blocks\": {13}, \"exti_imr1\": \"0x{14:X8}\", \"exti_rtsr1\": \"0x{15:X8}\", \"nvic_iser1\": \"0x{16:X8}\"}}\n",
                                     r.T, r.Ipsr, r.Pc, r.Tim, r.Cyc, r.Instr, r.B10 ? 1 : 0, r.B13 ? 1 : 0, r.A56 ? 1 : 0, r.A70 ? 1 : 0,
