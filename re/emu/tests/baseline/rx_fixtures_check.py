@@ -6,7 +6,8 @@ RF off word). Holds when:
   wrong argument answers ok false with nothing sent;
 - in Renode (skipped without the pinned Renode), the CH394 model alone: before rx.overrun a UDP socket on port 1035
   shows its free transmit space; with no such socket the arm is refused; armed, TX_FSR reads 0 and a SEND sends
-  nothing but one net.log entry "dropped" with reason "tx buffer full (rx.overrun)"; a socket on another port keeps its
+  nothing but one net.log entry "dropped" with reason "tx buffer full (rx.overrun)" (since 2026-12-27 with "signalled":
+  "TIMEOUT", and the SEND ends with Sn_IR TIMEOUT 0x08, not SEND_OK 0x10); a socket on another port keeps its
   space; after the window the true space shows again;
 - in Renode, the FPGA model alone (the processor halted, the his/80 DRDY rate): without rx.late every DRDY tick is an
   edge at PE10; with rx.late count 2 delay_us 1000 over 10 ms, about 2 x 48 ticks give no edge, read shows armed false
@@ -139,7 +140,9 @@ g, out = renode(['mach create "main"', "machine LoadPlatformDescription @platfor
                  'echo "MARK arm"', "%s RxOverrun 20" % C,
                  'echo "MARK free1"', "%s TestTxFree 3" % C,
                  'echo "MARK other"', "%s TestTxFree 2" % C,
+                 "%s TestIrClear 3" % C,
                  "%s TestSend 3 64" % C,
+                 'echo "MARK ir"', "%s TestIr 3" % C,
                  'echo "MARK log"', "%s RunLogRead 0" % C,
                  'emulation RunFor "00:00:00.030"',
                  'echo "MARK free2"', "%s TestTxFree 3" % C, "quit", ""])
@@ -157,6 +160,12 @@ dr = [e for e in log if e.get("dir") == "dropped" and e.get("reason") == "tx buf
 check("CH394: a SEND in the window: one net.log dropped entry, reason tx buffer full (rx.overrun), nothing sent",
       len(dr) == 1 and not [e for e in log if e.get("dir") == "from_radio"], log)
 check("CH394: after the 20 ms window the true free space shows again", f2 == f0, g)
+# since 2026-12-27 (the test method's chosen refusal signal, not the chip's): the SEND in the window ends with Sn_IR TIMEOUT (0x08),
+# not SEND_OK (0x10); the dropped entry says so
+ir = num(g.get("ir"))
+check("CH394: the SEND in the window ends with Sn_IR TIMEOUT (0x08), not SEND_OK (0x10)",
+      ir is not None and ir & 0x08 and not ir & 0x10, g.get("ir"))
+check("CH394: the dropped entry has signalled TIMEOUT", len(dr) == 1 and dr[0].get("signalled") == "TIMEOUT", dr)
 
 F = "sysbus.gpioPortE"
 g, out = renode(['mach create "main"', "machine LoadPlatformDescription @platforms/g7250_main.repl",

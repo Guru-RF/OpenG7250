@@ -207,7 +207,8 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         // rx.overrun (2026-12-10, tb's T-B11-05 and T-B11-18): for ms of radio time the DDC0 socket (the open UDP socket
         // with source port 1035) shows TX_FSR 0, and a SEND on it in the window sends nothing (net.log "dropped",
-        // reason "tx buffer full (rx.overrun)"); afterwards the true free space again
+        // reason "tx buffer full (rx.overrun)", since 2026-12-27 "signalled": "TIMEOUT") and ends with Sn_IR TIMEOUT, not
+        // SEND_OK (the test method's chosen refusal signal, not the chip's); afterwards the true free space again
         public const int Ddc0Port = 1035;
         private ulong overrunUntilUs;
         private bool Overrun(int n)
@@ -219,6 +220,8 @@ namespace Antmicro.Renode.Peripherals.SPI
         // transmit free size as the image reads it, and a SEND of len bytes
         public void TestUdpOpen(int n, int port) { lock(sync) { sreg[n][0x03] = 0x22; P16(sreg[n], 0x04, port); } }
         public int TestTxFree(int n) { lock(sync) return (ReadSocket(n, 0x20) << 8) | ReadSocket(n, 0x21); }
+        public int TestIr(int n) { lock(sync) return sreg[n][0x02]; }
+        public void TestIrClear(int n) { lock(sync) sreg[n][0x02] = 0; }
         public void TestSend(int n, int len) { lock(sync) { var r = sreg[n]; P16(r, 0x24, (U16(r, 0x24) + len) & 0xFFFF); Send(n); } }
         public string RxOverrun(int ms)
         {
@@ -346,7 +349,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private static double WallNow() { return (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; }
         private double curWall;     // its host wall-clock arrival, epoch seconds (matches the bench's burst windows)
 
-        private void NetRecord(string dir, int n, int radioPort, string peer, byte[] data, int off, int len, string reason = null)
+        private void NetRecord(string dir, int n, int radioPort, string peer, byte[] data, int off, int len, string reason = null, string signalled = null)
         {
             var hx = new System.Text.StringBuilder();
             for(int i = 0; i < Math.Min(16, len); i++) hx.Append(data[off + i].ToString("x2"));
@@ -354,6 +357,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             string e = "{\"t_us\": " + tNow + ", \"dir\": \"" + dir + "\", \"socket\": " + n + ", \"radio_port\": " + radioPort
                 + ", \"peer\": \"" + peer + "\", \"len\": " + len + ", \"head\": \"" + hx + "\""
                 + (reason != null ? ", \"reason\": \"" + reason + "\"" : "")
+                + (signalled != null ? ", \"signalled\": \"" + signalled + "\"" : "")
                 + (dir != "from_radio" && curShift != 0 ? ", \"shift_us\": " + curShift : "")
                 + (dir != "from_radio" && curWall > 0 ? ", \"t_wall\": " + curWall.ToString("F6", System.Globalization.CultureInfo.InvariantCulture) : "")
                 + (dir != "from_radio" && curInjected ? ", \"injected\": true" : "")
@@ -851,6 +855,18 @@ namespace Antmicro.Renode.Peripherals.SPI
             for(int i = 0; i < len; i++) data[i] = txbuf[n][((rd + i) & 0xFFFF) % size];
             SockDiag(n, "send", ", \"tx_rd\": " + rd + ", \"tx_wr\": " + wr + ", \"len\": " + len);
             P16(r, 0x22, wr);
+            // rx.overrun (since 2026-12-27, the coordinator's go after fw-m4's T-B11-18 finding): a SEND on the DDC0 socket
+            // inside the overrun window ends with Sn_IR TIMEOUT (bit 3), not SEND_OK, and sends nothing; TX_RD has moved to
+            // TX_WR. TIMEOUT is this test method's chosen refusal signal, not the chip's behaviour: HIS 40 gives INT_TIMEOUT
+            // for an ARP time-out and says nothing on what a full window signals; the method only needs the loss to be
+            // visible to the image instead of silent. Before, it raised SEND_OK and dropped the frame silently.
+            if(r[0x03] == 0x22 && Overrun(n))
+            {
+                r[0x02] |= 0x08;                                           // TIMEOUT
+                dropped++;
+                NetRecord("dropped", n, U16(r, 0x04), Ip(r, 0x0C) + ":" + U16(r, 0x10), data, 0, len, "tx buffer full (rx.overrun)", "TIMEOUT");
+                return;
+            }
             r[0x02] |= 0x10;                                               // SEND_OK
             if(r[0x03] == 0x42)
             {
@@ -866,13 +882,6 @@ namespace Antmicro.Renode.Peripherals.SPI
                 return;
             }
             if(r[0x03] != 0x22) return;
-            if(Overrun(n))
-            {
-                // rx.overrun: the DDC0 socket's buffer shows no space; a SEND in the window sends nothing
-                dropped++;
-                NetRecord("dropped", n, U16(r, 0x04), Ip(r, 0x0C) + ":" + U16(r, 0x10), data, 0, len, "tx buffer full (rx.overrun)");
-                return;
-            }
             if(!linkUp) { dropped++; return; }                        // no link: the datagram is lost
             var frame = new byte[8 + len];
             frame[0] = r[0x04]; frame[1] = r[0x05];                        // source port

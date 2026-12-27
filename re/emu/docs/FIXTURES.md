@@ -877,7 +877,11 @@ answers "fixture not offered: <name>".
 - Limits: Limit: tb's shape (2026-12-10, T-B11-05, T-B11-18), worded as the emulator does it. For `ms` of radio
   time from the call, the network chip shows the DDC0 socket (the open UDP socket whose source port is 1035) with no
   free transmit space, and a send on that socket in the window sends nothing: net.log has one entry "dropped" with
-  reason "tx buffer full (rx.overrun)". After `ms` the true free space shows again. That whole DDC0 packets are lost is
+  reason "tx buffer full (rx.overrun)" and "signalled": "TIMEOUT", and the send ends with the socket's timeout
+  interrupt flag, not its send-done flag (since 2026-12-27: a send whose space check came before the window opened is
+  reported lost, not done). The timeout flag is this test method's chosen refusal signal, not the chip's behaviour:
+  the chip's documentation gives that flag for an address-resolution time-out and says nothing on what a full window
+  signals; the method only makes the loss visible to the image. After `ms` the true free space shows again. That whole DDC0 packets are lost is
   the image's reaction (it skips a packet when no space shows, or sends and loses it); the emulator gives the chip's
   state only. No DDC0 socket at the call: refused. hw.trace has `{kind: "rx_overrun", ms, socket}` at the start. The
   image opens its port-1035 socket at start, so the arm is taken even while DDC0 does not stream (before P-RX-2); then
