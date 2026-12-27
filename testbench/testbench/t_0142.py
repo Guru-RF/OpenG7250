@@ -458,6 +458,8 @@ def t_b10_55(ctx: Ctx):
     else:
         ctx.part(f"the case DDC0 at 48 ksps (no pause): ddc0_keyed_max {kmax} on this image; only the combined emulator "
                  "build carries 48 (Annex P, spec ad70470b)")
+    from .t_rx_loss import drdy_late_info
+    drdy_late_info(ctx, "T-B10-55: the late sample-ready services over the row")  # with the console overlap
 
 
 def unkeyed_run(ctx, h: Host, seconds: float):

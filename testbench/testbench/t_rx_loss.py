@@ -160,6 +160,83 @@ def _short(e: dict) -> str:
     return "{" + ", ".join(f"{k} {e[k]}" for k in DRDY_FIELDS if e.get(k) is not None) + "}"
 
 
+CONSOLE_BEFORE_US = 1_000  # a console line's output within this before a late service overlaps it (openg7250, 27 Dec)
+BAUD_US_PER_CHAR = 86.8  # USART1 at 115200 baud, 10 bits a character
+
+
+def console_spans(ctx) -> list[tuple[float, float, str]] | None:
+    """The image's console lines of the last boot as (first character, last character, kind) on hw.trace's clock:
+    t_first_us where given, else t_us less the line's send time ((len + 2) x 86.8 us) where USART1 is timed, else t_us
+    alone; kind 'net: load' for the load line, else 'other'. None where console.log is not offered."""
+    from .t_emu_measure import LOAD_LINE, console_all
+    out = console_all(ctx)
+    if out is None:
+        return None
+    if any("boot" in e for e in out):
+        last = max(e.get("boot", 0) for e in out)
+        out = [e for e in out if e.get("boot", 0) == last]
+    timed = bool(ctx.endpoint.get("usart1_timed") or (ctx.endpoint.get("console") or {}).get("timed"))
+    spans = []
+    for e in out:
+        if e.get("t_us") is None:
+            continue
+        line = str(e.get("line", ""))
+        t1 = float(e["t_us"])
+        t0 = float(e["t_first_us"]) if "t_first_us" in e else (t1 - (len(line) + 2) * BAUD_US_PER_CHAR if timed else t1)
+        spans.append((t0, t1, "net: load" if LOAD_LINE in line else "other"))
+    return spans
+
+
+def console_overlap(e: dict, spans) -> str:
+    """Beside a drdy_late entry: the console line whose output falls within 1 ms before the late edge (edge_t_us, else
+    the read's t_us), its kind and how long before; 'none' where no line; '' where console.log is not offered."""
+    if spans is None:
+        return ""
+    ref = e.get("edge_t_us", e.get("t_us"))
+    if ref is None:
+        return "console: no time"
+    hits = [(t0, t1, k) for t0, t1, k in spans if t0 <= ref and t1 >= ref - CONSOLE_BEFORE_US]
+    if not hits:
+        return "console: none within 1 ms"
+    t0, t1, k = max(hits, key=lambda h: h[1])
+    return f"console: {k} (output to {round(ref - t1)} us before)" if t1 <= ref else f"console: {k} (being output)"
+
+
+def late_with_console(late: list[dict], spans) -> str:
+    """The drdy_late entries shown (DIAG_SHOWN at most), each with its console overlap, and the count per kind."""
+    def one(e):
+        c = console_overlap(e, spans)
+        return _short(e)[:-1] + (f", {c}" if c else "") + "}"
+    shown = ", ".join(one(e) for e in late[:DIAG_SHOWN]) + (" and more" if len(late) > DIAG_SHOWN else "")
+    if spans is None:
+        return shown + "; no console.log here"
+    kinds = {}
+    for e in late:
+        c = console_overlap(e, spans)
+        k = "net: load" if "net: load" in c else "other" if "other" in c else "none"
+        kinds[k] = kinds.get(k, 0) + 1
+    return shown + f"; with a console line within 1 ms before: {kinds} (of {len(late)})"
+
+
+def drdy_late_info(ctx, label: str, t0=None, t1=None) -> None:
+    """Information at a row's end (T-B10-55; openg7250, 27 Dec): hw.trace's drdy_late entries in t0..t1 (the whole
+    trace where None), each with whether a console line's output overlaps it (console::pump's cause across rows)."""
+    if not getattr(ctx, "trace_file", None):
+        return
+    from .trace import load
+    try:
+        ev = load(ctx.trace_file)
+    except OSError:
+        return
+    late = [e for e in ev if e.get("kind") in DIAG_KINDS
+            and (t0 is None or t1 is None or t0 <= (e.get("t_us") or -1) <= t1)]
+    if not late:
+        ctx.check(f"information (not judged): {label}: no drdy_late in hw.trace", True, "")
+        return
+    ctx.check(f"information (not judged): {label}: {len(late)} drdy_late in hw.trace (over the emulator's late limit), "
+              "each with a console line's overlap", True, late_with_console(late, console_spans(ctx)))
+
+
 def diag_lines(ctx) -> None:
     """At the row's end: for each case kept by note_excess, the hw.trace drdy_late entries in its window (emu's fields:
     edge_t_us, delay_us, edges_missed, pc_edge, pc_read; logged only above DrdyLateLimitUs, 31 us by default), as
@@ -178,14 +255,14 @@ def diag_lines(ctx) -> None:
         ev = load(ctx.trace_file)
     except OSError:
         return
+    spans = console_spans(ctx)
     for label, t0, t1, over in kept:
         inside = [e for e in ev if t0 is None or t1 is None or t0 <= (e.get("t_us") or -1) <= t1]
         late = [e for e in inside if e.get("kind") in DIAG_KINDS]
         missed = sum(int(e.get("edges_missed") or 0) for e in late)
         ctx.check(f"information (not judged): {label}: the counts above the forced ones (got, forced) by cause", True,
                   f"{over}; {len(late)} drdy_late in the window (over the emulator's late limit), {missed} edges missed"
-                  + (f": {', '.join(_short(e) for e in late[:DIAG_SHOWN])}{' and more' if len(late) > DIAG_SHOWN else ''}"
-                     if late else "")
+                  + (f": {late_with_console(late, spans)}" if late else "")
                   + ("" if t0 is not None else "; the whole trace (no radio clock for the window)"))
 
 
