@@ -1398,7 +1398,7 @@ fn status_bytes_35_36_carry_the_duc_fifo_depth() {
         }
     }
     assert!(b.r.tx.keyed);
-    assert!(seen >= 150, "a status packet every 1 ms keyed: {seen}");
+    assert!((90..=110).contains(&seen), "a status packet every 2 ms keyed beside the DUC stream (0152 (b1)): {seen}");
 }
 
 #[test]
@@ -1442,4 +1442,36 @@ fn rf_log_notes_item_3s_refusal() {
     ok.hp();
     ok.at(80 * MS);
     assert!(ok.r.tx.keyed && ok.when("key_refused", 1, 0).is_none(), "a key in time notes no refusal");
+}
+
+#[test]
+fn keyed_status_every_2_ms_beside_a_duc_stream() {
+    // 0152 (b1): keyed by PTT with the owner's DUC I&Q feeding the DUC, the status every 2 ms
+    let mut b = keyed_max_48();
+    let mut seq = 1;
+    run_0145(&mut b, 200, &mut seq, &|_| true);
+    b.ptt = true;
+    b.hp();
+    let count = |b: &mut B, ms: u64, feed: bool, seq: &mut u32| -> usize {
+        let mut n = 0;
+        for _ in 0..ms {
+            b.t += MS;
+            let t = b.t;
+            n += b.r.tick(t).iter().filter(|x| x.src_port == port::DDC_SPECIFIC && x.data.len() >= 60).count();
+            if t % (40 * MS) == 0 {
+                b.hp();
+            }
+            if feed && t / MS % 5 != 0 {
+                let mut p = vec![0u8; 1444];
+                p[0..4].copy_from_slice(&seq.to_be_bytes());
+                *seq += 1;
+                b.r.on_datagram(b.t, &rx(b.a, port::DUC_IQ, &p));
+            }
+        }
+        n
+    };
+    count(&mut b, 60, true, &mut seq); // the key sequence over (t_settle), keyed
+    assert!(b.r.tx.keyed);
+    let beside = count(&mut b, 100, true, &mut seq);
+    assert!((45..=55).contains(&beside), "beside the DUC stream: {beside} status packets in 100 ms");
 }

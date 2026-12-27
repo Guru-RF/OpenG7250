@@ -1655,6 +1655,13 @@ impl Radio {
             && self.last_owner_duc.map_or(false, |t| now.saturating_sub(t) <= DUC_STREAM_US)
     }
 
+    /// 0152 (b1): the status period beside a DUC stream: keyed by PTT (not CW selected) with a DUC packet from the
+    /// owner within DUC_STREAM_US (B2.3 "Beside a DUC stream" items 1 and 2).
+    fn status_beside_duc(&self, now: u64) -> bool {
+        self.tx.keyed && self.tx.source == 1 && !self.ptt_cw
+            && self.last_owner_duc.map_or(false, |t| now.saturating_sub(t) <= DUC_STREAM_US)
+    }
+
     fn ddc0_rate_ksps(&self) -> Option<u32> {
         self.session.as_ref().and_then(|s| s.s.ddc.as_ref()).map(|d| be16(d, 18) as u32)
     }
@@ -4068,13 +4075,17 @@ impl Radio {
         }
         let s = self.session.as_ref().unwrap();
         let owner = s.owner;
-        // High Priority status: every 50 ms, every 1 ms while keyed (B9.4); at a key the 1 ms period starts at once
-        if self.tx.keyed && s.next_status > now + MS {
+        // High Priority status: every 50 ms, every 1 ms while keyed, every 2 ms while keyed beside a DUC stream (B9.4;
+        // 0152 (b1): the owner's DUC I&Q feeding the DUC, keyed by PTT, not CW the radio forms nor the tune carrier);
+        // at a key the keyed period starts at once
+        let beside = self.status_beside_duc(now);
+        let keyed_period = if beside { 2 * MS } else { MS };
+        if self.tx.keyed && s.next_status > now + keyed_period {
             self.session.as_mut().unwrap().next_status = now;
         }
         let s = self.session.as_ref().unwrap();
         if now >= s.next_status {
-            let period = if self.tx.keyed { MS } else { 50 * MS };
+            let period = if self.tx.keyed { keyed_period } else { 50 * MS };
             // the next send from the last one's due time, not from this tick, so the host loop's tick does not
             // stretch the period (T-B9-01); after a stall of more than one period, from now (no burst)
             let due = self.session.as_ref().unwrap().next_status + period;

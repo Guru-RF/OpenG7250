@@ -24,8 +24,10 @@ def go(table, bound=16):
     ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}})
     drops = {"n": 0}
 
-    def flood_per(socks, cmd, secs, every):
+    def flood_per(socks, cmd, secs, every, sends=None):
         sent = round(secs / every)
+        if sends is not None:
+            sends.append(sent)
         tracked, shared = socks[:table], socks[table:]
         left = 20  # the shared window over the second
         out = [sent] * len(tracked)
@@ -37,6 +39,7 @@ def go(table, bound=16):
         return out
     with mock.patch.object(M, "open_sources", lambda ctx, idx, most: [C() for _ in range(min(most, bound))]), \
             mock.patch.object(M, "flood_per", flood_per), mock.patch.object(M, "radio_pause", lambda s: None), \
+            mock.patch.object(M, "port_open", lambda c: True), \
             mock.patch.object(M, "drain_per", lambda c_, socks, counts, want: 0), \
             mock.patch.object(M, "m", lambda ctx: C()), \
             mock.patch("testbench.mgmt.stats", lambda c: {"mg_rate_drop": drops["n"]}):

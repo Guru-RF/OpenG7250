@@ -39,6 +39,8 @@ def sent_us(entries: list[dict], radio_port: int, host_port: int, packets: list[
 KEYED = (1_000, 100, 0.01, 2_000)
 UNKEYED = (50_000, 20, 0.02, 55_000)
 FIRST_AFTER_KEY_US = 2_000  # the first status packet after the key within 2 ms of it
+KEYED_DUC = (2_000, 100, 0.01, 3_000)  # 0152 (b1): keyed beside a DUC stream, every 2 ms; 100 gaps 200 ms +- 1 %, each <= 3 ms
+FIRST_AFTER_KEY_DUC_US = 3_000  # and the first status packet after the key within 3 ms of it
 HOST_SLACK_US = 10_000  # the model's host clock: a scheduler's delay at each receive (no net.log there)
 
 
@@ -71,13 +73,17 @@ def judge_periodic(gaps: list[int], rule: tuple, slack_us: int = 0,
 
 
 def judge_rates(ctx, label: str, gaps: list[int], rule: tuple, slack_us: int, excused=(),
-                cite: tuple[str, str] = ("B9.4, 0139 (2)", "B9.4, 0139 (1)")) -> None:
-    """cite: where the cap and the mean come from, for the labels."""
+                cite: tuple[str, str] = ("B9.4, 0139 (2)", "B9.4, 0139 (1)"), short_ok: bool = False) -> None:
+    """cite: where the cap and the mean come from, for the labels. short_ok: a window too short by its nature for n
+    gaps (a stream change's window, bounded by the underrun unkey: spec 347b464f) notes the mean unjudged, no part."""
     period, n, tol, cap = rule
     cap_ok, cap_d, mean_ok, mean_d = judge_periodic(gaps, rule, slack_us, excused)
     ctx.check(f"{label}: every gap at most {cap / 1000:g} ms ({cite[0]}"
               + (f"; + {slack_us / 1000:g} ms for the host clock" if slack_us >= 1000 else "") + ")", cap_ok, cap_d)
-    if mean_ok is None:
+    if mean_ok is None and short_ok:
+        ctx.notes.append(f"{label}: the mean over {n} gaps does not apply ({mean_d}; the window is bounded by the "
+                         "change and the unkey); every gap judged")
+    elif mean_ok is None:
         ctx.part(f"{label}: the mean over {n} consecutive gaps ({cite[1]}) not judged: {mean_d}")
         ctx.no_pass = True
     else:
@@ -120,13 +126,17 @@ class KeyMark:
         return None if self.off_s is None else k / 1e6 + self.off_s
 
 
-def keyed_gaps(ctx, label: str, h: Host, got, logged: bool, mark: KeyMark | None = None, early=()) -> None:
+def keyed_gaps(ctx, label: str, h: Host, got, logged: bool, mark: KeyMark | None = None, early=(),
+               beside: bool = False) -> None:
     """B9.4 while transmitting, with 0139's tolerance, over a keyed window (got; early: the status packets received
     from the key's request to the window's start): the first status packet after the key within 2 ms of it (mark),
     then every gap at most 2 ms and any 100 consecutive gaps summing to 100 ms +- 1 %. On the emulator every status
     packet net.log shows sent to the host's port from the key to the window's end, received or not (sends_between);
     on the model the receive times of the window alone (HOST_SLACK_US added): between early and got the bench's
-    TX_STATE read takes the status packets that arrive meanwhile, a hole in the host's list that is not the radio's."""
+    TX_STATE read takes the status packets that arrive meanwhile, a hole in the host's list that is not the radio's.
+    beside (0152 (b1)): keyed beside a DUC stream (the owner's DUC I&Q feeding the DUC), the 2 ms rules: the first
+    packet within 3 ms of the key, every gap at most 3 ms, any 100 gaps 200 ms +- 1 % (KEYED_DUC)."""
+    rule, first_us = (KEYED_DUC, FIRST_AFTER_KEY_DUC_US) if beside else (KEYED, FIRST_AFTER_KEY_US)
     early = [g for g in early if g[0] == PORT_STATUS]
     ts = status_times(ctx, label, h, early + list(got), logged)
     if ts is None or len(ts) < 2:
@@ -144,8 +154,9 @@ def keyed_gaps(ctx, label: str, h: Host, got, logged: bool, mark: KeyMark | None
     else:
         first = next((t for t in ts if t >= key), None)
         d = None if first is None else round((first - key) * 1e6)
-        ctx.check(f"{label}: the first status packet after the key within {FIRST_AFTER_KEY_US / 1000:g} ms of it "
-                  f"(B9.4, 0139 (3); the key: rf.log's key event)", d is not None and d <= FIRST_AFTER_KEY_US + slack,
+        ctx.check(f"{label}: the first status packet after the key within {first_us / 1000:g} ms of it "
+                  f"(B9.4, 0139 (3){', 0152 (b1)' if beside else ''}; the key: rf.log's key event)",
+                  d is not None and d <= first_us + slack,
                   ("none after the key" if d is None else f"{d / 1000:.3f} ms")
                   + f"; key at {key:.6f} s, status times {ts[0]:.6f} to {ts[-1]:.6f} s ({len(ts)})")
     if emu:
@@ -153,7 +164,7 @@ def keyed_gaps(ctx, label: str, h: Host, got, logged: bool, mark: KeyMark | None
     else:
         win = ts[len(early):]
         win = [t for t in win if first is None or t >= first]
-    judge_rates(ctx, label, gaps_us(win), KEYED, slack)
+    judge_rates(ctx, label, gaps_us(win), rule, slack)
 
 
 CWX_HOLD_S = 0.3  # under the CWX key-down cap of 1 s (B10.5a)
@@ -254,8 +265,10 @@ def t_b9_01(ctx: Ctx):
     clock (net.log; two 1 us stamp ticks) or the model's host clock (+ HOST_SLACK_US): unkeyed UNKEYED_S of status
     packets, every gap at most 55 ms and any 20 consecutive gaps summing to 1 s +- 2 %; keyed (TX unlocked; by PTT,
     then by CWX without DUC I&Q) the first packet after the key within 2 ms of it (rf.log's key time), then every gap
-    at most 2 ms and any 100 consecutive gaps summing to 100 ms +- 1 %. No window spans a key or an unkey. An input
-    change: input_change_case (status_fill)."""
+    at most 2 ms and any 100 consecutive gaps summing to 100 ms +- 1 %; keyed by PTT beside a DUC stream (the bench's
+    DUC I&Q feed) the 2 ms rules of 0152 (b1): the first within 3 ms, every gap at most 3 ms, 100 gaps 200 ms +- 1 %.
+    No window spans a key or an unkey. The DUC stream ended and started while keyed by PTT inside B10.5's underrun bound (spec 347b464f): stream_end_case, stream_start_case. An
+    input change: input_change_case (status_fill)."""
     from .t_emu_a3 import arm, up
     logged, model = clock(ctx)
     if not logged and not model:
@@ -284,16 +297,183 @@ def t_b9_01(ctx: Ctx):
                 first = h.recv(0.05, PORT_STATUS)
                 keyed = value(h.write([(TX_STATE, 0)]), TX_STATE)
                 if ctx.check("keyed by PTT", keyed is not None and keyed & 1 == 1, f"TX_STATE {keyed}"):
-                    keyed_gaps(ctx, "keyed (PTT, the bench's DUC I&Q feed on radio port 1029)", h,
-                               h.recv_alive(0.3, PORT_STATUS), logged, mark, first)
+                    keyed_gaps(ctx, "keyed (PTT) beside a DUC stream (the bench's DUC I&Q feed on radio port 1029): "
+                               "every 2 ms (0152 (b1))", h, h.recv_alive(0.3, PORT_STATUS), logged, mark, first,
+                               beside=True)
+                    stream_end_case(ctx, h, logged)
                 h.keepalive(**dict(h.hp_kw, ptt=False))
                 h.recv(0.05)
+                stream_start_case(ctx, h, logged)
         else:
             ctx.part("every 1 ms while transmitting: needs a key, TX locked here (record tx bit 4 = 0)")
         h.stop()
     if unlocked:
         cwx_window(ctx, logged)
     input_change_case(ctx, rec.get(STATUS_FILL, 0))
+
+
+STREAM_END_US = 25_000  # B2.3 "Beside a DUC stream" item 2: the stream ends 25 ms after the last DUC packet's arrival
+CHANGE_CAP_US = 3_000  # 0152 (b1): the status gap across a stream's start or end while keyed at most 3 ms
+AFTER_END_US = 4_000  # the 1 ms rules judged from 4 ms after the end (spec 347b464f: until the unkey)
+START_AFTER_KEY_S = 0.010  # the stream started this long (host time) after rf.log shows the key: inside the
+#                            underrun time (at least t_rf_off + t_settle + t_step + 1.25 ms, B10.5; about 52 ms)
+
+
+def duc_arrivals(ctx, h, t0: float, t1: float) -> list[float]:
+    """The DUC I&Q packets' arrival times (s) from the host at the radio's port 1029 (net.log), t0 to t1."""
+    from .t_a2 import netlog_read
+    lo, hi = round(t0 * 1e6), round(t1 * 1e6)
+    return sorted(e["t_us"] / 1e6 for e in netlog_read(ctx) if e.get("dir") == "to_radio" and e.get("radio_port") == 1029
+                  and str(e.get("peer", "")).endswith(f":{h.port}") and lo <= e["t_us"] <= hi)
+
+
+def rf_unkey_after(ctx, t_s: float) -> float | None:
+    """rf.log's first unkey (key 0) at or after t_s (s), on the clock of the status times."""
+    ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
+    return next((e["t_us"] / 1e6 for e in ev if e.get("kind") == "key" and e.get("value") == 0
+                 and e["t_us"] / 1e6 >= t_s), None)
+
+
+def gap_across(ts: list[float], t: float) -> int | None:
+    """The status gap (us) that spans t: from the last packet at or before t to the first after it."""
+    before = [x for x in ts if x <= t]
+    after = [x for x in ts if x > t]
+    return None if not before or not after else round((after[0] - before[-1]) * 1e6)
+
+
+def change_times_ok(ctx, label: str, h, logged: bool) -> tuple[bool, int, bool]:
+    """(the stream case runs here, the slack, emu): needs rf.log for the unkey and net.log or the model's clock."""
+    emu = logged and not is_model(ctx.endpoint)
+    if "rf.log" not in ctx.endpoint.get("fixtures", []) or "hw.observe" not in ctx.endpoint.get("fixtures", []):
+        ctx.part(f"{label}: needs rf.log (the key and unkey) and hw.observe (the radio's clock)")
+        ctx.no_pass = True
+        return False, 0, emu
+    return True, STAMP_TICKS * STAMP_US if emu else HOST_SLACK_US, emu
+
+
+def stream_end_case(ctx, h, logged: bool) -> None:
+    """T-B9-01, the DUC stream ended while keyed by PTT (0152 (b1); spec 347b464f): the host's feed stops with PTT
+    held. The end: 25 ms after the last DUC packet's arrival (net.log on the emulator; the model's clock at the host's
+    stop). Judged: the status gap across the end at most 3 ms; from 4 ms after the end until the unkey (rf.log key 0:
+    B10.5's underrun unkey, no earlier than the underrun time after the DUC FIFO runs empty) the 1 ms rules (every gap
+    at most 2 ms; the mean over 100 gaps where 100 fit). No unkey within the read: judged to the read's end."""
+    from .t_0142 import radio_us
+    label = "keyed (PTT), the DUC stream ended"
+    run, slack, emu = change_times_ok(ctx, label, h, logged)
+    if not run:
+        return
+    t_mark = radio_us(ctx) / 1e6
+    got = list(h.recv_alive(0.02, PORT_STATUS))
+    t_stop = radio_us(ctx) / 1e6
+    feed_was = h.feed_iq
+    h.mute()  # the feed stops; the keepalives keep PTT
+    got += h.recv_alive(0.3, PORT_STATUS)
+    h.feed_iq = feed_was
+    ts = status_times(ctx, label, h, got, logged)
+    if ts is None or len(ts) < 3:
+        return
+    if emu:
+        from .t_a2 import netlog_read
+        duc = duc_arrivals(ctx, h, t_mark, ts[-1])
+        ts = sends_between(netlog_read(ctx), h.port, ts[0], ts[-1]) or ts
+        if not duc:
+            ctx.part(f"{label}: no DUC packet in net.log before the stop")
+            ctx.no_pass = True
+            return
+        last = duc[-1]
+    else:
+        last = t_stop
+    end = last + STREAM_END_US / 1e6
+    unkey = rf_unkey_after(ctx, last)
+    g = gap_across(ts, end)
+    ctx.check(f"{label}: the status gap across the end (25 ms after the last DUC packet, B2.3 item 2) at most "
+              f"{CHANGE_CAP_US / 1000:g} ms (0152 (b1))", g is not None and g <= CHANGE_CAP_US + slack,
+              f"{'none' if g is None else f'{g / 1000:.3f} ms'}; last DUC packet {last:.6f} s, end {end:.6f} s, "
+              f"unkey {'none in the read' if unkey is None else f'{unkey:.6f} s'}")
+    stop = unkey if unkey is not None else ts[-1]
+    w0 = end + AFTER_END_US / 1e6
+    length_ms = (stop - w0) * 1000
+    win = [x for x in ts if w0 <= x <= stop]
+    # gate 474 N1: 'still keyed after the end' rests on the underrun time in force; the window must have a length
+    if length_ms <= 0 or len(win) < 2:
+        ctx.part(f"{label}: the window from 4 ms after the end to the unkey is empty ({length_ms:.1f} ms, {len(win)} "
+                 f"status packets; unkey {'none' if unkey is None else f'{(unkey - end) * 1000:.1f} ms after the end'}): "
+                 "the underrun time in force unkeyed before it (small t_rf_off + t_settle); not judged")
+        ctx.no_pass = True
+        return
+    judge_rates(ctx, f"{label}: the window from 4 ms after the end to the "
+                f"{'unkey' if unkey is not None else 'read end (no unkey seen)'}, {length_ms:.1f} ms long, no DUC "
+                "stream: every 1 ms (spec 347b464f)", gaps_us(win), KEYED, slack, short_ok=True)
+
+
+def stream_start_case(ctx, h, logged: bool) -> None:
+    """T-B9-01, the DUC stream started while keyed by PTT (0152 (b1); spec 347b464f): PTT keyed with the host's feed
+    off (no stream), the feed started START_AFTER_KEY_S after rf.log shows the key, inside the underrun time. The start: the first DUC
+    packet's arrival (net.log on the emulator; the model's clock at the host's start). Judged: the first status within
+    2 ms of the key and the 1 ms rules from it to the start (no stream yet), and the gap across the start at most 3 ms.
+    A start after the unkey (a slow host) is a part, not judged."""
+    import time as _t
+    from .t_0142 import radio_us
+    label = "keyed (PTT), the DUC stream started"
+    run, slack, emu = change_times_ok(ctx, label, h, logged)
+    if not run:
+        return
+    mark = KeyMark(ctx)
+    feed_was, ask_was = h.feed_iq, h.ask_iq
+    h.feed_iq = h.ask_iq = False  # PTT keyed with no stream
+    t0 = radio_us(ctx) / 1e6
+    h.keepalive(**dict(h.hp_kw, ptt=True))
+    w0 = _t.monotonic()
+    while mark.key_us() is None and _t.monotonic() - w0 < 0.5:  # the stream starts after the key, not before it
+        _t.sleep(0.002)
+    _t.sleep(START_AFTER_KEY_S)
+    t_start = radio_us(ctx) / 1e6
+    h.feed_iq, h.ask_iq = feed_was, ask_was
+    h._start_feed()
+    got = list(h.recv_alive(0.15, PORT_STATUS))
+    h.keepalive(**dict(h.hp_kw, ptt=False))
+    h.recv(0.05)
+    key = mark.key_s(logged)
+    ts = status_times(ctx, label, h, got, logged)
+    if ts is None or len(ts) < 3 or key is None:
+        if key is None:
+            ctx.part(f"{label}: no rf.log key")
+            ctx.no_pass = True
+        return
+    if emu:
+        from .t_a2 import netlog_read
+        ts = sends_between(netlog_read(ctx), h.port, key, ts[-1]) or ts
+        duc = duc_arrivals(ctx, h, t0, ts[-1])
+        if not duc:
+            ctx.part(f"{label}: no DUC packet in net.log after the key")
+            ctx.no_pass = True
+            return
+        start = duc[0]
+    else:
+        start = t_start
+    unkey = rf_unkey_after(ctx, key)
+    if start <= key:
+        ctx.part(f"{label}: the stream started before the key ({(key - start) * 1000:.1f} ms): not judged")
+        ctx.no_pass = True
+        return
+    if unkey is not None and unkey <= start:
+        ctx.part(f"{label}: the stream started {(start - key) * 1000:.1f} ms after the key, after the underrun unkey "
+                 f"({(unkey - key) * 1000:.1f} ms): a slow run, not judged")
+        ctx.no_pass = True
+        return
+    first = next((x for x in ts if x >= key), None)
+    d = None if first is None else round((first - key) * 1e6)
+    ctx.check(f"{label}: the first status packet after the key (no stream yet) within {FIRST_AFTER_KEY_US / 1000:g} ms "
+              "(B9.4, 0139 (3))", d is not None and d <= FIRST_AFTER_KEY_US + slack,
+              "none after the key" if d is None else f"{d / 1000:.3f} ms")
+    win = [x for x in ts if first is not None and first <= x <= start]
+    if len(win) >= 2:
+        judge_rates(ctx, f"{label}: from the key to the start ({(start - key) * 1000:.1f} ms), no stream: every 1 ms",
+                    gaps_us(win), KEYED, slack, short_ok=True)
+    g = gap_across(ts, start)
+    ctx.check(f"{label}: the status gap across the start (the first DUC packet) at most {CHANGE_CAP_US / 1000:g} ms "
+              "(0152 (b1))", g is not None and g <= CHANGE_CAP_US + slack,
+              f"{'none' if g is None else f'{g / 1000:.3f} ms'}; key {key:.6f} s, start {start:.6f} s")
 
 
 def input_change_case(ctx, fill: int):

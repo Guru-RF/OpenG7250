@@ -158,12 +158,24 @@ def tracked_sources(ctx) -> None:
         radio_pause(1.1)  # the burst's window over
         with m(ctx) as c:
             d0 = (stats(c) or {}).get("mg_rate_drop")
-        counts = flood_per(socks, "GET_STATS", 1.0, TRACKED_EVERY_S)
-        sent = round(1.0 / TRACKED_EVERY_S)
-        late = drain_per(ctx, socks, counts, sent)
+        # gate (0cec9687): a round placed outside a DHCP renewal's borrow of port 7251 (A1.11, at most 2 s; 0041):
+        # after a reply to one request (port_open, as burst_per); a round with a source short is run once more the
+        # same way (it may have met a borrow), the second judged and the first noted
+        for k in (1, 2):
+            if not port_open(socks[0]):
+                ctx.notes.append(f"T-A1-26: no reply to IDENTIFY before round {k} ({getattr(socks[0], 'why', '')})")
+            rounds: list = []
+            counts = flood_per(socks, "GET_STATS", 1.0, TRACKED_EVERY_S, rounds)
+            sent = rounds[0] if rounds else round(1.0 / TRACKED_EVERY_S)
+            late = drain_per(ctx, socks, counts, sent)
+            short = [(i, n) for i, n in enumerate(counts) if n < sent]
+            if not short or k == 2:
+                break
+            ctx.notes.append(f"T-A1-26: round 1, {sent} requests a source: short {short[:4]} (a borrow of port 7251, "
+                             "A1.11?); run once more after a reply")
+            radio_pause(DRAIN_QUIET_S)
         with m(ctx) as c:
             d1 = (stats(c) or {}).get("mg_rate_drop")
-        short = [(i, n) for i, n in enumerate(counts) if n < sent]
         ctx.eq(f"{TRACKED} sources at {sent} per second each: every request answered (A1.10 tracks at least {TRACKED} "
                "sources; 0133): (source, replies) short", short, [])
         if late:
@@ -812,8 +824,9 @@ def drain_per(ctx, socks: list[Mgmt], counts: list[int], want: int) -> int:
     return n
 
 
-def flood_per(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1) -> list[int]:
-    """flood, the replies counted per socket (in the order of socks)."""
+def flood_per(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1, sends: list | None = None) -> list[int]:
+    """flood, the replies counted per socket (in the order of socks); sends (a list): the rounds sent appended (each
+    socket sends one request a round), so a loaded host that sent fewer rounds is judged on what it sent."""
     import select
     t0, k = time.monotonic(), 0
     counts = {id(c.s): 0 for c in socks}
@@ -826,6 +839,8 @@ def flood_per(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1
         for sk in r:
             sk.recvfrom(4096)
             counts[id(sk)] += 1
+    if sends is not None:
+        sends.append(k)
     return [counts[id(c.s)] for c in socks]
 
 
