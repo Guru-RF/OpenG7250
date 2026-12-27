@@ -42,6 +42,54 @@ def trials_of(ctx) -> int:
     return n
 
 
+END_PARAM, END_ENV = "t_a3_81_end", "G7250_T_A3_81_END"  # gate i4, 27 Dec: emu's probe of the early chain A release
+END_MODES = ("feed", "run")
+
+
+def end_mode(ctx) -> str | None:
+    """The probe's ending (gate i4): params t_a3_81_end, else G7250_T_A3_81_END: 'feed' or 'run'; none by default."""
+    import os
+    v = (getattr(ctx, "params", None) or {}).get(END_PARAM, os.environ.get(END_ENV)) or None
+    if v is not None and v not in END_MODES:
+        raise Skip(f"{END_PARAM} / {END_ENV} {v!r}: 'feed' or 'run'")
+    return v
+
+
+def end_probe(ctx, s, feed, mode: str) -> dict:
+    """Gate i4: one (a)-style trial at the end of the row (KEYED_TIMEOUT 500, keyed, keepalives on) that ends with
+    one trigger alone, so the trace shows which one releases chain A early (emu: the row's end sent PTT 0 and run 0
+    together and stopped the feed): 'feed', duc.feed stop alone, PTT and the keepalives held; 'run', one High
+    Priority datagram with run 0 and PTT still 1, the keepalives stopped first. The action's radio time noted for the
+    trace; a part, never a pass (a diagnostic, not evidence). The trial is not judged with the row's."""
+    from .p2 import PORT_HP, high_priority
+    s.o.write([(KEYED_TIMEOUT, 500)])
+    s.keepalives(True)
+    out = dict(mode=mode, keyed=s.key())
+    from .t_m3_caps import DucFeed
+    if mode == "feed" and not isinstance(feed, DucFeed):
+        out["skipped"] = "needs duc.feed (the radio clock's feed)"
+    elif mode == "feed":
+        out["t_us"] = radio_us(ctx)
+        ctx.fixture("duc.feed", stop=True)
+        wait_ms(ctx, AFTER_MS)
+        out["ts"] = read(s.h, TX_STATE)
+        feed.start()  # the feed again, so the row's end stops it as before
+    else:
+        s.keepalives(False)
+        kw = {k: v for k, v in (getattr(s.o, "hp", None) or {}).items() if k in ("ddc0_hz", "duc0_hz", "drive", "cwx")}
+        out["t_us"] = radio_us(ctx)
+        s.h.send(PORT_HP, high_priority(run=False, ptt=True, **kw))
+        wait_ms(ctx, AFTER_MS)
+        out["ts"] = read(s.h, TX_STATE)
+    ctx.part(f"diagnostic ending ({END_PARAM} / {END_ENV} = {mode}): one (a)-style trial at the end, keyed "
+             f"{out.get('keyed')}, ended by " + ("duc.feed stop alone" if mode == "feed" else
+                                                 "one High Priority datagram with run 0 and PTT still 1")
+             + (f" at radio time {out['t_us']} us; TX_STATE after it {out.get('ts')}" if "t_us" in out else
+                f": not run, {out.get('skipped')}") + "; not evidence, no pass")
+    ctx.no_pass = True
+    return out
+
+
 def trials_note(ctx, n: int) -> None:
     """A non-default count named; below TRIALS a part and no pass (a diagnostic run, not evidence of the row)."""
     if n == TRIALS:
@@ -671,7 +719,8 @@ def t_a3_81(ctx: Ctx):
             rflog = "rf.log" in ctx.endpoint.get("fixtures", [])
             if rflog:  # the SEND lines' ports hooked, their writes store-exact, for item 4's order (emu, 27 Dec)
                 ctx.fixture("rf.log", action="start")
-            with iq_feed(ctx, h, 0.05):  # duc.feed where offered (the radio clock), else net.inject, else the host
+            probe = end_mode(ctx)  # gate i4's diagnostic ending, none by default
+            with iq_feed(ctx, h, 0.05) as feed:  # duc.feed where offered (the radio clock), else net.inject, else host
                 for kt in TIMEOUTS_MS:
                     if keylog or netlog:
                         timeouts[kt] = run_timeout(ctx, s, rng, kt, keylog=keylog)
@@ -694,6 +743,8 @@ def t_a3_81(ctx: Ctx):
                 else:
                     ctx.part("(b) and (c): need a reading that holds while keyed whatever the drive (sensor.set "
                              "follow_drive false, emu/bench eaf2e287)")
+                if probe and getattr(s, "latched", None) is None:
+                    ctx.data["end_probe"] = end_probe(ctx, s, feed, probe)
                 s.keepalives(False)
                 s.ptt(False)
             if rflog:
