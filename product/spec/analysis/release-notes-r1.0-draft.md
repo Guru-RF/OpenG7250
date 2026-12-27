@@ -14,7 +14,7 @@
   and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
   updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
-  MIT: section 6; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
+  MIT: section 6; updated 2026-12-27 for DDC0 at 192 ksps beside an armed DUC stream: section 4.1; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
   the open list; and the same day, section 6 against the branches: the dedd9601 count's
   firmware fixes and their rerun, the licence by branch, the TX path's state).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
@@ -205,6 +205,11 @@ decided, before the first key (0093).
   `rx_late` in `GET_STATS`. 48 and 96 ksps run without loss (96 from eec20e76 on, which the
   release image carries). Use 96 ksps for gap-free reception; a faster core clock is a
   later decision (0149 (a1); Annex X1, D36).
+  Beside an armed DUC stream (TX armed, unkeyed, the owner streaming DUC I&Q, so port 1029 is
+  read whole, B10.7 item 3) DDC0 at 192 ksps loses about a fifth of its samples: 20.5 to 21.4 %
+  on the emulator on three images (fw/v2-m1 660a2a4e, 07d02618, cd323efe; T-B10-55), each loss
+  counted and marked (D36). No bound applies there: T-B6-09's 18 % is for DDC0 with no DUC stream
+  (T-B10-55, spec 654ad96f); a bound later would be a decision (gate review 405 N1).
 
 ### 4.2 What the tests have not shown
 
