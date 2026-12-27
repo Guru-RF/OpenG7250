@@ -350,9 +350,9 @@ def t_a3_22(ctx: Ctx):
         ctx.need("hw.trace")
         ctx.need("hw.observe")
         emu_limit(ctx, "the forward power as a raw word held across the unkey (RF that lingers, as the row wants) and "
-                       "cleared by the bench; the decay's end is the first hw.trace adc_raw entry with the cleared word, "
-                       "RF's end the drive word's fall to 0 (hw.trace): a clear the image read t_blank or more after it is "
-                       "a part, not a verdict")
+                       "cleared by the bench; the decay's end is the cleared word's hw.trace adc_raw entry (when it was "
+                       "applied; the image's conversion follows within its sampling period), RF's end the drive word's "
+                       "fall to 0 (hw.trace): a clear applied t_blank or more after it is a part, not a verdict")
     try:
         with Host(ctx.net) as h:
             o = Owner(ctx, h)
@@ -379,18 +379,19 @@ def t_a3_22(ctx: Ctx):
 
 
 def decay_planned(ctx, t_unkey: int) -> bool:
-    """T-A3-22 on the emulator: the cleared forward word read (hw.trace adc_raw) within t_blank of RF's end (the drive
-    word's fall to 0 after the unkey); else a part naming the times (a slow run, not the image)."""
+    """T-A3-22 on the emulator: the cleared forward word applied (its hw.trace adc_raw entry) within t_blank of RF's end
+    (the drive word's fall to 0 after the unkey); else a part naming the times (a slow run, not the image)."""
     from .emu_sensors import adc_at, drive_words, raw_word, trace_events
     ev = trace_events(ctx)
     end = next((t for t, w in drive_words(ev, t_unkey) if w == 0), None)
     fall = adc_at(ev, "fwd_power_mw", raw_word(ctx, "fwd_power_mw", 0), t_unkey)
     if end is not None and fall is not None and fall - end < T_BLANK_S * 1e6:
         ctx.check("information (not judged): the decay's end inside t_blank (hw.trace)", True,
-                  f"RF ended (drive 0) at {end} us, the cleared word read {(fall - end) / 1000:.2f} ms later")
+                  f"RF ended (drive 0) at {end} us, the cleared word applied {(fall - end) / 1000:.2f} ms later (the "
+                  "image's conversion follows within its sampling period)")
         return True
-    ctx.part("RF that decays within t_blank: not judged, the cleared forward word was not read within t_blank of RF's "
-             f"end (drive 0 at {end} us, the word read at {fall} us; hw.trace)")
+    ctx.part("RF that decays within t_blank: not judged, the cleared forward word was not applied within t_blank of "
+             f"RF's end (drive 0 at {end} us, the word applied at {fall} us; hw.trace adc_raw)")
     ctx.no_pass = True
     return False
 
@@ -1151,12 +1152,12 @@ def emu_action(ctx, p, ev, t: int, kind: str, pred) -> tuple[int | None, str]:
 
 def t_a3_02_emu(ctx: Ctx):
     """T-A3-02 on the emulator (emu-keys; emu's q1-q3): each timed row of Table A3-2, idle and under load, from the
-    injected word's first read (hw.trace adc_raw) to the action (rf.log key 0; REDUCE as the drive word lowered); the
+    injected word applied (its hw.trace adc_raw entry) to the action (rf.log key 0; REDUCE as the drive word lowered); the
     PA temperature rows from the filtered crossing, estimated from the read by the bench's PaFilter (P-SEN-4); the
     forward power held over L (REDUCE, then UNKEY 200 to 210 ms after it), the maximum TX time and the TX frequency as
     on the model. The rows it cannot time are parts naming why (EMU_ROW_PARTS; L lowered while keyed and the ATU time
     limit as well)."""
-    from .emu_sensors import adc_at, raw_word, trace_events
+    from .emu_sensors import APPLIED, adc_at, raw_word, trace_events
     from .p2 import LIMIT_TX_TIME
     from .t_b10_more import emu_limit
     from .t_m3_faults import PaFilter, temp_settle
@@ -1164,9 +1165,9 @@ def t_a3_02_emu(ctx: Ctx):
     for f in ("sensor.set", "rf.log", "hw.trace", "hw.observe"):
         ctx.need(f)
     emu_limit(ctx, "sensor words raw through tb's simulated set (forward and reverse read only while RF is on); each "
-                   "injection timed from its first hw.trace adc_raw read; REDUCE as the drive word lowered (its watts "
+                   "injection timed from its hw.trace adc_raw entry; REDUCE as the drive word lowered (its watts "
                    "the radio's); the PA temperature rows from the filtered crossing the bench estimates from that "
-                   "read (P-SEN-4, first order)")
+                   "moment (P-SEN-4, first order); each injection's moment is " + APPLIED)
 
     def keyed_run(load_amp, body):
         fresh(ctx)
@@ -1214,16 +1215,16 @@ def t_a3_02_emu(ctx: Ctx):
                     ev = trace_events(ctx)
                     t = adc_at(ev, name, raw_word(ctx, name, value), since)
                     if t is None:
-                        ctx.part(f"{label}, {tag}: the injected word's read not in hw.trace (adc_raw)")
+                        ctx.part(f"{label}, {tag}: the injected word's adc_raw entry not in hw.trace")
                         ctx.no_pass = True
                         sensors(ctx, **NORMAL)
                         return
                     due = t + round(due_s * 1e6)
                     at, how = emu_action(ctx, p, ev, due if temp else t, kind, pred)
                     ctx.check(f"{label}, {tag}: the action within {max_ms} ms of the "
-                              + ("filtered crossing (estimated)" if temp else "injected word's first read"),
+                              + ("filtered crossing (estimated)" if temp else "injected word applied"),
                               at is not None and at - due <= max_ms * 1000,
-                              f"{(at - due) / 1000 if at is not None else None} ms ({how}; read at {t} us"
+                              f"{(at - due) / 1000 if at is not None else None} ms ({how}; applied at {t} us, {APPLIED}"
                               + (f", crossing {due_s:.2f} s later by the bench's filter estimate" if temp else "") + ")")
                     sensors(ctx, **NORMAL)
                 keyed_run(0.5 if loaded else None, body)
@@ -1246,8 +1247,9 @@ def t_a3_02_emu(ctx: Ctx):
                 red, _ = emu_action(ctx, p, ev, t if t is not None else since, "reduce", None)
                 off = first_after(p.events(), red or since, "key", lambda v: v == 0)
                 ctx.check(f"forward power held over L, {tag}: REDUCE (the drive word lowered) within 10 ms of the "
-                          "word's first read", None not in (t, red) and red - t <= 10_000,
-                          f"read {t}, lowered {red}" + (f": {(red - t) / 1000} ms" if None not in (t, red) else ""))
+                          "word applied", None not in (t, red) and red - t <= 10_000,
+                          f"applied {t}, lowered {red}" + (f": {(red - t) / 1000} ms" if None not in (t, red) else "")
+                          + f"; {APPLIED}")
                 d = None if None in (red, off) else off - red
                 ctx.check(f"forward power held over L, {tag}: UNKEY 200 to 210 ms after the REDUCE started",
                           d is not None and 200_000 <= d <= 210_000, f"{d / 1000 if d is not None else None} ms")

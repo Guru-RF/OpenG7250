@@ -187,6 +187,13 @@ class GroupB2(unittest.TestCase):
         self.assertIsNone(S.adc_at(ev, "fwd_power_mw", None, 0))
         plain = [{"kind": "adc_raw", "t_us": 300, "value": 9}]
         self.assertEqual(S.adc_at(plain, "rev_power_mw", 9, 0), 300, "a trace without signal fields: by value")
+        emu = [{"kind": "adc_raw", "t_us": 100, "channel": 2, "value": 9},  # emu's form: channel numbers
+               {"kind": "adc_raw", "t_us": 150, "channel": 3, "value": 9}, {"kind": "adc_raw", "t_us": 160, "value": 9}]
+        self.assertEqual(S.adc_at(emu, "rev_power_mw", 9, 0), 150)
+        self.assertEqual(S.adc_at(emu, "fwd_power_mw", 9, 0), 100)
+        self.assertIsNone(S.adc_at(emu, "pa_temp_mc", 9, 0))
+        self.assertEqual(S.CHANNEL, {"supply_mv": 1, "fwd_power_mw": 2, "rev_power_mw": 3, "current_ma": 4,
+                                     "pa_temp_mc": 5})
 
     def test_drive_words(self):
         from testbench import emu_sensors as S
@@ -216,7 +223,7 @@ class GroupB2(unittest.TestCase):
         from unittest import mock
         from testbench import t_m3_caps as C
         c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
-        ev = [dac(1000, 200), dac(2000, 0), {"kind": "adc_raw", "t_us": 6000, "signal": "forward", "value": 0}]
+        ev = [dac(1000, 200), dac(2000, 0), {"kind": "adc_raw", "t_us": 6000, "channel": 2, "value": 0}]
         with mock.patch("testbench.emu_sensors.trace_events", lambda ctx: ev), \
                 mock.patch("testbench.emu_sensors.raw_word", lambda ctx, n, v: 0):
             self.assertTrue(C.decay_planned(c, 1500))
