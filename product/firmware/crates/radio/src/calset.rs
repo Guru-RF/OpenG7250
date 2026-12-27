@@ -1032,7 +1032,7 @@ pub fn measured_judged(set: &[u8], encoded: impl Fn(&str) -> bool, build_holds: 
 /// The relays' timing (`g7250_safety::relays::Timing`; A3.1b, A3.9a items 1-3a) from P-RF-2 of a
 /// stored set (a unit value, 0094 item 2) and P-RF-3 of this build (a board value, Table P-1), M4
 /// step 3. `None` (no relays, so no RF path is ready and every key is refused) when either is
-/// missing or fails its Table P-1 encoding, or when `t_rf_off` + `t_settle` is above 98.75 ms
+/// missing or fails its Table P-1 encoding, or when `t_rf_off` + `t_settle` is above 97.75 ms
 /// (P-RF-3's row; B10.5; 0116: both modes). This build has no P-RF-3, so it is `None` whatever
 /// the set holds.
 pub fn relay_timing_of_set(set: &[u8]) -> Option<g7250_safety::relays::Timing> {
@@ -1141,7 +1141,7 @@ pub fn joins_build(id: &[u8], v: &[u8], build_p_rf_3: Option<&[u8]>) -> bool {
 
 /// Table P-4's P-TIM-2 ("underrun time within the bounds of B10.5") joins the set's P-RF-2 to the
 /// build's P-RF-3 and P-TIM-2 (0119 item 1): B10.5's lower bound, the key latency `t_rf_off` +
-/// `t_settle` (A3.9a item 3) plus one DUC packet period (1.25 ms), at most the underrun time, so
+/// `t_step` (1 ms, 0153) + `t_settle` (A3.9a item 3) plus one DUC packet period (1.25 ms), at most the underrun time, so
 /// that a host that starts its I&Q with the PTT edge is not cut (T-B10-32). The upper bound
 /// (`KEYED_TIMEOUT` in force, at most 500 ms) is P-TIM-2's own encoding and the key path's
 /// `min` (KeyPath::underrun). True for a P-RF-2 that keeps it, and while the build holds no valid
@@ -1153,7 +1153,8 @@ pub fn keeps_underrun_bound(p_rf_2: &[u8], build_p_rf_3: Option<&[u8]>, build_p_
         return true;
     }
     let u32_at = |v: &[u8], at: usize| u32::from_be_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]) as u64;
-    u32_at(rf3, 5) + u32_at(p_rf_2, 0) + 1_250 <= u32_at(tim2, 4)
+    // 0153 (a): the key latency is t_rf_off + t_step + t_settle (T-B10-32).
+    u32_at(rf3, 5) + u32_at(p_rf_2, 0) + g7250_safety::relays::T_STEP_US + 1_250 <= u32_at(tim2, 4)
 }
 
 /// A set entry for a unit value whose encoding Annex P does not fix yet (none today; P-ATU-1 was
@@ -1680,8 +1681,9 @@ mod tests {
 
     #[test]
     fn p_rf_2_must_keep_the_build_s_underrun_time_above_the_key_latency_plus_1_25_ms_t_b10_32() {
-        // fw's B7-B11 re-audit (T-B10-32, B10.5 "Bounds"; 0119 item 1): t_rf_off + t_settle +
-        // 1.25 ms at most the underrun time; checked only while the build holds P-RF-3 and P-TIM-2.
+        // fw's B7-B11 re-audit (T-B10-32, B10.5 "Bounds"; 0119 item 1): t_rf_off + t_step +
+        // t_settle + 1.25 ms at most the underrun time (t_step 1 ms, 0153); checked only while the
+        // build holds P-RF-3 and P-TIM-2.
         let rf3_guard = [1u8, 0, 0, 0, 0, 0, 0, 0x75, 0x30]; // guard time, t_rf_off 30 ms
         let rf3_threshold = [0u8, 0, 0, 0x03, 0xE8, 0, 0, 0x75, 0x30]; // 1 W, t_rf_off 30 ms
         let mut tim2 = [0u8, 0, 0x25, 0x80, 0, 0, 0, 0];
@@ -1692,8 +1694,8 @@ mod tests {
             v
         };
         for rf3 in [&rf3_guard, &rf3_threshold] {
-            assert!(keeps_underrun_bound(&rf2(43_750), Some(rf3), Some(&tim2)), "30 + 43.75 + 1.25 = 75 ms: at the bound");
-            assert!(!keeps_underrun_bound(&rf2(43_751), Some(rf3), Some(&tim2)), "1 us over");
+            assert!(keeps_underrun_bound(&rf2(42_750), Some(rf3), Some(&tim2)), "30 + 1 + 42.75 + 1.25 = 75 ms: at the bound");
+            assert!(!keeps_underrun_bound(&rf2(42_751), Some(rf3), Some(&tim2)), "1 us over");
             assert!(keeps_underrun_bound(&rf2(20_000), Some(rf3), Some(&tim2)), "tb's simulated 20 ms");
         }
         assert!(keeps_underrun_bound(&rf2(90_000), None, Some(&tim2)), "no build P-RF-3: not checked");
@@ -2300,11 +2302,11 @@ mod tests {
             relay_timing(&rf2(10_000, 0), &rf3(0, 100, 20_000)),
             Some(Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: RfGoneBy::Threshold { p_rf_off_mw: 100, t_rf_off_us: 20_000 } })
         );
-        // t_rf_off + t_settle at most 98.75 ms in both modes (0116): at, and one µs above.
+        // t_rf_off + t_settle at most 97.75 ms in both modes (0116; 0153): at, and one µs above.
         for mode in [0u8, 1] {
             let p = if mode == 0 { 100 } else { 0 };
-            assert!(relay_timing(&rf2(48_750, 1), &rf3(mode, p, 50_000)).is_some(), "mode {mode} at the bound");
-            assert_eq!(relay_timing(&rf2(48_751, 1), &rf3(mode, p, 50_000)), None, "mode {mode} above the bound");
+            assert!(relay_timing(&rf2(47_750, 1), &rf3(mode, p, 50_000)).is_some(), "mode {mode} at the bound");
+            assert_eq!(relay_timing(&rf2(47_751, 1), &rf3(mode, p, 50_000)), None, "mode {mode} above the bound");
         }
         // Either value failing its encoding: no timing (fail closed).
         assert_eq!(relay_timing(&rf2(0, 1), &rf3(1, 0, 5_000)), None, "t_settle 0");

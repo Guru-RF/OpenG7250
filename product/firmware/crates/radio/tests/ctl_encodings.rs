@@ -54,8 +54,9 @@ const P_PWR_1_ONE: &str = "0104000000000040000013888000009c40ff000186a0";
 // "Table P-n bytes" line of a board file): built in, never written to the radio.
 /// 0.7's P-RF-2: t_settle 6 710 µs (the longest 6 100 µs + 10 %, rounded up), no re-command.
 const P_RF_2_RFPATH: &str = "00001a3600";
-/// 0.7's P-RF-3: mode 1, P_rf_off 0, t_rf_off 92 040 µs (98 750 - 6 710).
-const P_RF_3_RFPATH: &str = "010000000000016788";
+/// 0.7's P-RF-3: mode 1, P_rf_off 0, t_rf_off 91 040 µs (97 750 - 6 710: 0153's budget, B10.5's
+/// 98.75 ms less t_step; ctl's `measure rfpath` derivation with it).
+const P_RF_3_RFPATH: &str = "0100000000000163a0";
 /// Protocol 4's P-RF-3 (kind board): mode 0, P_rf_off 40 mW, t_rf_off 4 400 µs.
 const P_RF_3_MODE_0: &str = "000000002800001130";
 /// P-PWR-2 (5; Table P-3's 60 bytes): the reference model's test values.
@@ -133,7 +134,7 @@ fn the_board_values_as_ctl_prints_them_decode_as_the_build_would_hold_them() {
     // P-RF-3 in both modes (BUILD_P_RF_3), each with 0.7's P-RF-2 into the relays' timing.
     let rf2 = bytes(P_RF_2_RFPATH);
     let guard = calset::relay_timing(&rf2, &bytes(P_RF_3_RFPATH)).unwrap();
-    assert_eq!((guard.t_settle_us, guard.recommand_before_settled, guard.rf_gone), (6_710, false, RfGoneBy::Guard { t_rf_off_us: 92_040 }));
+    assert_eq!((guard.t_settle_us, guard.recommand_before_settled, guard.rf_gone), (6_710, false, RfGoneBy::Guard { t_rf_off_us: 91_040 }));
     let threshold = calset::relay_timing(&rf2, &bytes(P_RF_3_MODE_0)).unwrap();
     assert_eq!(threshold.rf_gone, RfGoneBy::Threshold { p_rf_off_mw: 40, t_rf_off_us: 4_400 });
 }
@@ -147,5 +148,5 @@ fn the_measurement_build_takes_0_7_s_encoded_pair_unchanged() {
     let (rf2, rf3) = (bytes(P_RF_2_RFPATH), bytes(P_RF_3_RFPATH));
     let want = calset::relay_timing(&rf2, &rf3).unwrap();
     assert_eq!(relays_with(&[], Some(&rf2), Some(&rf3)).unwrap().timing(), want);
-    assert_eq!((want.t_settle_us, want.rf_gone), (6_710, RfGoneBy::Guard { t_rf_off_us: 92_040 }));
+    assert_eq!((want.t_settle_us, want.rf_gone), (6_710, RfGoneBy::Guard { t_rf_off_us: 91_040 }));
 }

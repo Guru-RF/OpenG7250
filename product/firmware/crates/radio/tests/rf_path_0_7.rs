@@ -69,7 +69,7 @@ fn the_fixture_format_reads_as_tools_rf_path_fixture_py_writes_it() {
     let text = "file: 00-11-22-33-44-55-P-RF-path-20261215T100000Z.json\n\
                 sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n\
                 P-RF-2: 00001a3600\n\
-                P-RF-3: 010000000000016788\n\
+                P-RF-3: 0100000000000163a0\n\
                 chain_a_bit: 0 1 2 3 - - - - - -\n";
     let f = parse(text);
     assert_eq!((f.p_rf_2.len(), f.p_rf_3.len()), (5, 9));

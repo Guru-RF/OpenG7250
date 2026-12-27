@@ -1713,16 +1713,16 @@ fn with_the_waiting_ptt_edge_refused_at_the_bound_the_held_cwx_bit_does_not_key_
     assert_eq!(k.relay_wait(), Some(Source::Ptt), "RF not gone: the edge waits");
     k.on_high_priority(hp(21_200_000, true, true), 45, &mut tx, &ctx(), &mut rf);
     assert!(k.cwx_blocked, "the CWX edge refused");
-    for t in 46..=99 {
+    for t in 46..=100 {
         fwd(&mut k, &mut tx, &mut rf, t, 5_000);
         k.poll_relays(t, &mut tx, &ctx(), &mut rf);
         assert_eq!(k.relay_wait(), Some(Source::Ptt), "{t} ms: within the bound");
     }
-    fwd(&mut k, &mut tx, &mut rf, 100, 5_000);
-    k.poll_relays(100, &mut tx, &ctx(), &mut rf);
-    assert_eq!((k.keyed(), k.relay_wait()), (None, None), "refused at the bound, 40 + 60 ms");
-    // RF gone from 101; PTT released at 110, the paddle held to 300: nothing keys.
-    for t in 101..=300u64 {
+    fwd(&mut k, &mut tx, &mut rf, 101, 5_000);
+    k.poll_relays(101, &mut tx, &ctx(), &mut rf);
+    assert_eq!((k.keyed(), k.relay_wait()), (None, None), "refused at the bound, 40 + 60 ms + t_step 1 ms (the edge waits on the unkey; 0153)");
+    // RF gone from 102; PTT released at 110, the paddle held to 300: nothing keys.
+    for t in 102..=300u64 {
         fwd(&mut k, &mut tx, &mut rf, t, 0);
         if t % 10 == 0 {
             k.on_high_priority(hp(21_200_000, t < 110, true), t, &mut tx, &ctx(), &mut rf);

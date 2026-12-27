@@ -19,20 +19,31 @@
 //!
 //! `t_rf_off` comes from P-RF-3 in both modes (0116, accepted 2026-12-05): in the guard-time
 //! mode the guard time, in the threshold mode the measured bound on the decay to `P_rf_off`
-//! after an unkey at the band maximum. It bounds the wait of item 3 and enters the 98.75 ms
-//! check ([`Timing::within_key_latency`]); in the threshold mode RF still counts as gone only
+//! after an unkey at the band maximum. It bounds the wait of item 3 and enters the 97.75 ms
+//! check (B10.5's 98.75 ms less `t_step`, 0153) ([`Timing::within_key_latency`]); in the threshold mode RF still counts as gone only
 //! below `P_rf_off`, and item 1a's 2 s fault stays.
 
 use crate::tx::Source;
 
-/// The bound on `t_rf_off` + `t_settle` (B10.5; Table P-1 P-RF-3), µs.
+/// B10.5's key latency bound, µs: `t_rf_off` + [`T_STEP_US`] + `t_settle` at most 98.75 ms
+/// (0153 (a), spec a3714140).
 pub const KEY_LATENCY_BOUND_US: u64 = 98_750;
+
+/// `t_step` (A3.9a item 3, 0153 (a)), µs: a firmware timing duty under A3.10. The time from
+/// `t_rf_off` to RF gone being judged, plus the step from RF gone to the relay command, is at
+/// most this at every unkey: the safety tick is due at RF gone's time (07d02618) and a key
+/// through the relays settles once from the last relay command (13777f6f).
+pub const T_STEP_US: u64 = 1_000;
+
+/// The budget for `t_rf_off` + `t_settle` (the settle step's length in force), µs: B10.5's
+/// bound less [`T_STEP_US`], 97.75 ms (Table P-1 P-RF-3, A1.12 item 1, Annex P mode 1; 0153).
+pub const KEY_BUDGET_US: u64 = KEY_LATENCY_BOUND_US - T_STEP_US;
 
 /// The settle step's length at a key (A3.9a item 4, spec ed0cc27; 0088 item 4): `t_settle` from
 /// the T/R command and the bias settle time from the bias write run at once, so the step lasts the
 /// longer of them. Where the bias settle is the longer, this length takes `t_settle`'s place in
-/// B10.5's bound ([`Timing::within_key_latency`]) and in P-RF-3 mode 1's guard time (98.75 ms minus
-/// it). `bias_us` `None`: not known (HIS-12), `t_settle` alone; the key sequence refuses then
+/// B10.5's bound ([`Timing::within_key_latency`]) and in P-RF-3 mode 1's guard time (97.75 ms minus
+/// it; 0153). `bias_us` `None`: not known (HIS-12), `t_settle` alone; the key sequence refuses then
 /// anyway (`keyseq::PinFacts::complete`). µs.
 pub const fn settle_in_force_us(t_settle_us: u32, bias_us: Option<u32>) -> u64 {
     match bias_us {
@@ -76,18 +87,25 @@ impl Timing {
             RfGoneBy::Guard { t_rf_off_us } | RfGoneBy::Threshold { t_rf_off_us, .. } => t_rf_off_us as u64,
         }
     }
-    /// The bound of item 3 from the edge, µs.
+    /// The bound of item 3 from the edge, µs: `t_rf_off` + `t_settle`, for an edge that waits on
+    /// no unkey.
     pub fn wait_bound_us(&self) -> u64 {
         self.t_rf_off_us() + self.t_settle_us as u64
     }
-    /// P-RF-3's row (B10.5): `t_rf_off` + the settle step's length at most 98.75 ms, in both
-    /// modes (0116), with this build's bias settle time (spec ed0cc27).
+    /// The bound of item 3 for an edge that waits on an unkey (what it follows still keyed, or
+    /// RF going), µs, from the later of the edge and the unkey: `t_rf_off` + [`T_STEP_US`] +
+    /// `t_settle` (0153 (a)).
+    pub fn wait_bound_after_unkey_us(&self) -> u64 {
+        self.wait_bound_us() + T_STEP_US
+    }
+    /// P-RF-3's row (B10.5): `t_rf_off` + the settle step's length at most [`KEY_BUDGET_US`]
+    /// (97.75 ms), in both modes (0116), with this build's bias settle time (spec ed0cc27; 0153).
     pub fn within_key_latency(&self) -> bool {
         self.within_key_latency_with(crate::keyseq::FACTS.bias_settle_us)
     }
     /// [`Timing::within_key_latency`] with the bias settle time `bias_us`.
     pub fn within_key_latency_with(&self, bias_us: Option<u32>) -> bool {
-        self.t_rf_off_us() + settle_in_force_us(self.t_settle_us, bias_us) <= KEY_LATENCY_BOUND_US
+        self.t_rf_off_us() + settle_in_force_us(self.t_settle_us, bias_us) <= KEY_BUDGET_US
     }
 }
 
@@ -233,8 +251,15 @@ impl Relays {
             return Outcome::Refused(Refusal::KeyedByOther);
         }
         // Item 3a: whatever return to receive was due is not completed; straight to the TX state.
+        // 0153 (a): an edge that waits on an unkey (what it follows still keyed, or RF going)
+        // gets t_step more, from the later of the edge and the unkey; the unkey's own time
+        // moves it on if it comes after the edge (Relays::unkey).
         if self.wait.is_none() {
-            self.wait = Some(Wait { source, need, bound_us: now + self.timing.wait_bound_us() });
+            let bound_us = match (self.keyed, self.unkey_at_us) {
+                (false, None) => now + self.timing.wait_bound_us(),
+                (_, at) => now.max(at.unwrap_or(now)) + self.timing.wait_bound_after_unkey_us(),
+            };
+            self.wait = Some(Wait { source, need, bound_us });
         }
         self.command(need, now, fwd_mw);
         self.poll(now, fwd_mw).unwrap_or(Outcome::Wait)
@@ -301,6 +326,12 @@ impl Relays {
     pub fn unkey(&mut self, now: u64) {
         self.keyed = false;
         self.unkey_at_us = Some(now);
+        // 0153 (a): an edge already waiting, on what was keyed, waits from the later of it and
+        // this unkey.
+        let after = now + self.timing.wait_bound_after_unkey_us();
+        if let Some(w) = self.wait.as_mut() {
+            w.bound_us = w.bound_us.max(after);
+        }
     }
 
     /// After RF is gone and with no edge waiting: back to the deferred receive state, if any.
@@ -345,12 +376,52 @@ mod tests {
         assert_eq!(build_settle_in_force_us(10_000), 10_000, "this build: the bias settle unknown (HIS-12)");
         let t = |t_rf_off_us: u32| Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: RfGoneBy::Guard { t_rf_off_us } };
         // t_settle the longer: the bound as before.
-        assert!(t(88_750).within_key_latency_with(Some(5_000)) && !t(88_751).within_key_latency_with(Some(5_000)));
+        assert!(t(87_750).within_key_latency_with(Some(5_000)) && !t(87_751).within_key_latency_with(Some(5_000)));
         // The bias settle the longer: it takes t_settle's place; at the bound, one below, one above.
-        assert!(t(68_750).within_key_latency_with(Some(30_000)));
-        assert!(t(68_749).within_key_latency_with(Some(30_000)));
-        assert!(!t(68_751).within_key_latency_with(Some(30_000)));
-        assert!(t(88_750).within_key_latency(), "this build: unchanged while the bias settle is unknown");
+        assert!(t(67_750).within_key_latency_with(Some(30_000)));
+        assert!(t(67_749).within_key_latency_with(Some(30_000)));
+        assert!(!t(67_751).within_key_latency_with(Some(30_000)));
+        assert!(t(87_750).within_key_latency(), "this build: unchanged while the bias settle is unknown");
+        // 0153: the budget is B10.5's 98.75 ms less t_step.
+        assert_eq!((KEY_LATENCY_BOUND_US, T_STEP_US, KEY_BUDGET_US), (98_750, 1_000, 97_750));
+    }
+
+    #[test]
+    fn an_edge_waiting_on_an_unkey_is_bounded_t_step_more_from_the_later_of_the_edge_and_the_unkey_0153() {
+        // 0153 (a), spec a3714140: A3.9a item 3's bound for an edge that waits on an unkey (what
+        // it follows still keyed, or RF going) is t_rf_off + t_step + t_settle from the later of
+        // the edge and the unkey; every other edge keeps t_rf_off + t_settle from the edge.
+        // RF held above P_rf_off throughout, so no edge keys and each meets its bound.
+        let t = Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: RfGoneBy::Threshold { p_rf_off_mw: 100, t_rf_off_us: 20_000 } };
+        assert_eq!((t.wait_bound_us(), t.wait_bound_after_unkey_us()), (30_000, 31_000));
+        let held = |r: &mut Relays, b: u64| {
+            assert_eq!(r.wait.map(|w| w.bound_us), Some(b));
+            assert_eq!(r.poll(b - 1, Some(5_000)), None, "waiting 1 us before {b}");
+            assert_eq!(r.poll(b, Some(5_000)), Some(Outcome::Refused(Refusal::Bound)), "refused at {b}");
+        };
+        let keyed = || {
+            let mut r = Relays::new(t, RX);
+            r.edge(Source::Ptt, TX, 0, None);
+            assert_eq!(r.poll(10_000, None), Some(Outcome::Key));
+            r
+        };
+        // An edge while keyed (a keyed retune's next key), the unkey 5 ms after it: from the unkey.
+        let mut r = keyed();
+        assert_eq!(r.edge(Source::Ptt, TX2, 20_000, Some(5_000)), Outcome::Wait);
+        assert_eq!(r.wait.map(|w| w.bound_us), Some(20_000 + 31_000), "keyed: t_step from the edge until the unkey comes");
+        r.unkey(25_000);
+        held(&mut r, 25_000 + 31_000);
+        // An edge while RF is going, 2 ms after the unkey: from the edge.
+        let mut r = keyed();
+        r.unkey(10_000);
+        assert_eq!(r.edge(Source::Ptt, TX2, 12_000, Some(5_000)), Outcome::Wait);
+        held(&mut r, 12_000 + 31_000);
+        // An edge after RF gone waits on no unkey: t_rf_off + t_settle from it, no t_step. (From
+        // RX with the relays never re-commandable, so it waits to its bound.)
+        let mut r = Relays::new(Timing { recommand_before_settled: false, ..t }, RX);
+        r.rx_changed(RX2, 49_000, None);
+        assert_eq!(r.edge(Source::Ptt, TX2, 50_000, None), Outcome::Wait);
+        assert_eq!(r.wait.map(|w| w.bound_us), Some(50_000 + 30_000));
     }
 
     #[test]
@@ -362,7 +433,8 @@ mod tests {
         let mut r = Relays::new(t, TX);
         r.edge(Source::Ptt, TX, 0, None);
         r.unkey(1_000);
-        // A re-key edge to another entry 1 ms later, RF decaying: it waits (bound 2 000 + 30 000).
+        // A re-key edge to another entry 1 ms later, RF decaying: it waits on the unkey (bound
+        // 2 000 + 30 000 + t_step 1 000; 0153).
         assert_eq!(r.edge(Source::Ptt, TX2, 2_000, Some(5_000)), Outcome::Wait);
         // RF below P_rf_off at 15 000: TX2 commanded, keyed at 25 000, inside the bound.
         assert_eq!(r.poll(14_999, Some(100)), None);
@@ -370,15 +442,15 @@ mod tests {
         assert_eq!(r.poll(15_000, Some(99)), None);
         assert_eq!(r.state(), TX2);
         assert_eq!(r.poll(25_000, Some(0)), Some(Outcome::Key));
-        // RF that decays past the bound: the edge is refused at 32 000, not latched.
+        // RF that decays past the bound: the edge is refused at 33 000, not latched.
         let mut r = Relays::new(t, TX);
         r.edge(Source::Ptt, TX, 0, None);
         r.unkey(1_000);
         r.edge(Source::Ptt, TX2, 2_000, Some(5_000));
-        assert_eq!(r.poll(31_999, Some(150)), None);
-        assert_eq!(r.poll(32_000, Some(150)), Some(Outcome::Refused(Refusal::Bound)));
-        // The 98.75 ms check takes t_rf_off from either mode.
-        let at = |rf_gone| Timing { t_settle_us: 48_750, recommand_before_settled: true, rf_gone };
+        assert_eq!(r.poll(32_999, Some(150)), None);
+        assert_eq!(r.poll(33_000, Some(150)), Some(Outcome::Refused(Refusal::Bound)));
+        // The 97.75 ms check takes t_rf_off from either mode.
+        let at = |rf_gone| Timing { t_settle_us: 47_750, recommand_before_settled: true, rf_gone };
         assert!(at(RfGoneBy::Threshold { p_rf_off_mw: 100, t_rf_off_us: 50_000 }).within_key_latency());
         assert!(!at(RfGoneBy::Threshold { p_rf_off_mw: 100, t_rf_off_us: 50_001 }).within_key_latency());
         assert!(at(RfGoneBy::Guard { t_rf_off_us: 50_000 }).within_key_latency());

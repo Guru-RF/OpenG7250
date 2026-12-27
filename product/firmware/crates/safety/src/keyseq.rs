@@ -554,7 +554,8 @@ pub fn key_settle_us(facts: &PinFacts, t: &crate::relays::Timing) -> Option<u64>
 }
 
 /// 0088 item 4: the bias settle time joins the key latency, so B10.5's bound holds with it:
-/// `t_rf_off` + the settle of [`key_settle_us`] at most 98.75 ms (`relays::KEY_LATENCY_BOUND_US`).
+/// `t_rf_off` + the settle of [`key_settle_us`] at most 97.75 ms (`relays::KEY_BUDGET_US`; B10.5's
+/// 98.75 ms less `t_step`, 0153).
 /// False while the bias settle time is unknown.
 pub fn within_key_latency(facts: &PinFacts, t: &crate::relays::Timing) -> bool {
     facts.bias_settle_us.is_some() && t.within_key_latency_with(facts.bias_settle_us)
@@ -1689,7 +1690,8 @@ mod tests {
 
     #[test]
     fn the_bias_settle_joins_the_key_latency_and_the_bound_holds_with_it_s2_4() {
-        // 0088 item 4, B10.5: t_rf_off + max(t_settle, bias settle) <= 98.75 ms.
+        // 0088 item 4, B10.5: t_rf_off + max(t_settle, bias settle) <= 97.75 ms (98.75 less t_step,
+        // 0153).
         assert_eq!(FACTS.bias_settle_us, None, "HIS-12 open");
         assert_eq!(key_settle_us(&FACTS, &timing(10_000, 20_000)), None);
         assert!(!within_key_latency(&FACTS, &timing(1, 1)), "unknown bias settle: never within");
@@ -1698,7 +1700,7 @@ mod tests {
         assert_eq!(key_settle_us(&f(5_000), &timing(10_000, 0)), Some(10_000));
         assert_eq!(key_settle_us(&f(30_000), &timing(10_000, 0)), Some(30_000));
         // The bound: at it, one below, one above, with the bias the longer and with t_settle.
-        let bound = crate::relays::KEY_LATENCY_BOUND_US as u32;
+        let bound = crate::relays::KEY_BUDGET_US as u32;
         for (b, s) in [(40_000, 10_000), (10_000, 40_000)] {
             let rf_off = bound - 40_000;
             assert!(within_key_latency(&f(b), &timing(s, rf_off)));
@@ -1708,13 +1710,13 @@ mod tests {
         // A bias settle that pushes timing within B10.5 alone over the bound.
         let t = timing(10_000, 80_000);
         assert!(t.within_key_latency());
-        assert!(within_key_latency(&f(18_750), &t) && !within_key_latency(&f(18_751), &t));
+        assert!(within_key_latency(&f(17_750), &t) && !within_key_latency(&f(17_751), &t));
         // run_key: without a timing, or over the bound, nothing moves.
         let mut a = Rec::default();
         assert_eq!(run_key(&known(), None, &mut a), Err(KeyStop::FactsPending));
-        assert_eq!(run_key(&f(18_751), Some(&t), &mut a), Err(KeyStop::LatencyOver));
+        assert_eq!(run_key(&f(17_751), Some(&t), &mut a), Err(KeyStop::LatencyOver));
         assert!(a.log.is_empty(), "{:?}", a.log);
-        assert_eq!(run_key(&f(18_750), Some(&t), &mut a), Ok(()));
+        assert_eq!(run_key(&f(17_750), Some(&t), &mut a), Ok(()));
     }
 
     #[test]

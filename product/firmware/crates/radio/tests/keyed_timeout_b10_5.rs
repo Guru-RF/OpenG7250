@@ -524,7 +524,7 @@ fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_go
         }
         None
     };
-    let (mut refused_before, mut worst) = (0, 0);
+    let (mut refused_before, mut worst, mut worst_before) = (0, 0, 0);
     for frac in [0, 250, 500, 750, 950] {
         for ph in (0..SAFETY_TICK_DUE_US).step_by(100) {
             let got = trial(ph, frac, true);
@@ -532,13 +532,20 @@ fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_go
             // Within t_rf_off + t_settle (the bound) plus one tick and the ms of the key path's clock.
             assert!(us <= 50_000 + SAFETY_TICK_DUE_US + 1_000, "frac {frac}, phase {ph}: the wait ended {us} us after the edge");
             worst = worst.max(us);
-            refused_before += trial(ph, frac, false).is_none() as u32;
+            match trial(ph, frac, false) {
+                Some(b) => worst_before = worst_before.max(b),
+                None => refused_before += 1,
+            }
         }
     }
-    // With the relays' settle before the key (key_settles false), the rule decides: without it
-    // some phases are refused at the bound, as emu saw on f3857a77.
-    assert!(refused_before > 0, "without the rule some phases are refused at the bound");
-    println!("T-A3-76: the wait ends at most {worst} us after the edge; {refused_before} of 100 refused without the rule");
+    // With the relays' settle before the key (key_settles false), the rule decides how late RF
+    // gone is judged after t_rf_off. Up to 0153 the bound had no room for that lag, and without
+    // the rule some phases were refused at it (emu on f3857a77). 0153 (a) puts t_step (1 ms) in
+    // the bound of an edge that waits on an unkey, and makes the lag at most t_step a duty
+    // (A3.10): with the rule no phase is refused and the wait ends earlier than without it, where
+    // the lag is up to a tick period.
+    assert!(refused_before > 0 || worst_before > worst, "without the rule the wait ends later ({worst_before} against {worst} us) or is refused");
+    println!("T-A3-76: the wait ends at most {worst} us after the edge; without the rule {worst_before} us, {refused_before} of 100 refused");
 }
 
 /// Gate (T-A3-81's order question; spec 3f96443e, 3ebdd170): every unkey entry of the key path
