@@ -40,6 +40,10 @@ fn slot_name(s: Slot) -> &'static str {
 /// RAM initialisation (cortex-m-rt): the RF control pins of HIS 85 at their safe levels within
 /// 20 us of the first instruction (A3.6; 0045), before any other initialisation.
 /// `board/check-safe-margin.py` checks this path in the built ELF.
+///
+/// # Safety
+/// Called by cortex-m-rt's reset handler alone, once, before `.data` and `.bss` are set up: it
+/// touches no static, only the GPIO and RCC registers through `safe::apply_at_reset`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __pre_init() {
     safe::apply_at_reset();
