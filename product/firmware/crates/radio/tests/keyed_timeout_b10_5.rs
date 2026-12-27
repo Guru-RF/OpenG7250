@@ -833,3 +833,44 @@ fn every_keyed_session_end_writes_no_relay_frame_before_the_unkey_s_t_r_step_i1_
     }
 }
 
+/// Gate's j3 on 07d02618's T-A3-81 (a): with the safety tick also due at the keyed timeout's own
+/// time (session::keyed_timeout_due_us), the timeout's unkey (RF off) comes within one check's
+/// stretch of the first whole ms past KEYED_TIMEOUT from the last acted packet, at every phase of
+/// the 2 ms tick; without it up to a tick period later.
+#[test]
+fn the_keyed_timeout_acts_at_its_own_time_at_every_tick_phase_j3() {
+    use g7250_radio::session::{keyed_timeout_due_us, safety_tick_due, SAFETY_TICK_DUE_US};
+    let kt = 500u32;
+    let run = |phase: u64, frac: u64, rule: bool| -> u64 {
+        let (mut key, mut tx, ctx, mut b) = keyed(Mode::Guard);
+        let t_hp = b.now_us + 20_000 + frac;
+        b.now_us = t_hp;
+        key.on_high_priority(hp(), t_hp / 1000, &mut tx, &ctx, &mut b);
+        b.seq.rf_off_us = None;
+        let mut last = t_hp - phase;
+        let mut t = t_hp;
+        while b.seq.rf_off_us.is_none() && t < t_hp + 1_000_000 {
+            let due = if rule { keyed_timeout_due_us(key.keyed_or_keying(), key.last_hp_ms(), kt) } else { None };
+            if safety_tick_due(t, last, due) {
+                b.now_us = t;
+                key.tick(t / 1000, kt, 60_000, &mut tx, &mut b);
+                last = t;
+            }
+            t += 100;
+        }
+        b.seq.rf_off_us.expect("RF off") - t_hp
+    };
+    let (mut worst_rule, mut worst_old) = (0, 0);
+    for frac in [0, 300, 700, 999] {
+        for phase in (0..SAFETY_TICK_DUE_US).step_by(100) {
+            let with = run(phase, frac, true);
+            // Not before KEYED_TIMEOUT; within the ms rounding (1 ms) and one check (0.1 ms).
+            assert!(with >= kt as u64 * 1000, "frac {frac}, phase {phase}: RF off {with} us, before the timeout");
+            assert!(with <= kt as u64 * 1000 + 1_000 + 100, "frac {frac}, phase {phase}: RF off {with} us after the last packet");
+            worst_rule = worst_rule.max(with);
+            worst_old = worst_old.max(run(phase, frac, false));
+        }
+    }
+    assert!(worst_old > worst_rule + 500, "the 2 ms tick alone acts later: {worst_old} against {worst_rule} us");
+}
+

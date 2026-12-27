@@ -405,6 +405,15 @@ const _: () = assert!(KEYED_TIMEOUT_HELD_MS as u64 + 7 <= 10);
 /// The keyed timeout in force for one tick, ms: `keyed_timeout_ms`, or [`KEYED_TIMEOUT_HELD_MS`]
 /// more while it would act now (keyed, `now_ms` past it from `last_hp_ms`) and port 1027 holds a
 /// datagram not yet read (`held`, asked only then: one register read), up to that bound.
+/// When a keyed timeout would act, µs: the first whole ms past `KEYED_TIMEOUT` (`keyed_timeout_ms`)
+/// from the last acted High Priority packet (`last_hp_ms`), as KeyPath::tick judges it
+/// (`now_ms - last_hp_ms > keyed_timeout_ms`). `None` unkeyed. The safety tick is due then too
+/// ([`safety_tick_due`]; gate's j3 on 07d02618's T-A3-81 (a)): the decision comes within a check's
+/// stretch of it, not up to a tick period later.
+pub fn keyed_timeout_due_us(keyed: bool, last_hp_ms: u64, keyed_timeout_ms: u32) -> Option<u64> {
+    keyed.then(|| (last_hp_ms + keyed_timeout_ms as u64 + 1) * 1000)
+}
+
 pub fn keyed_timeout_in_force(keyed_timeout_ms: u32, keyed: bool, now_ms: u64, last_hp_ms: u64, held: impl FnOnce() -> bool) -> u32 {
     let age = now_ms.saturating_sub(last_hp_ms);
     let kt = keyed_timeout_ms as u64;

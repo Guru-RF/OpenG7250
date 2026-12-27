@@ -3111,7 +3111,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     let wake = embassy_time::Instant::from_millis(due);
                     let wake = p2.status_due_us().map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
                     // A pending unkey's RF-gone time still to come: the pass then runs the safety
-                    // tick (P2::safety_tick_due), so RF gone is judged at t_rf_off (T-A3-76).
+                    // tick (P2::safety_tick_due), so RF gone is judged at t_rf_off (T-A3-76). The
+                    // keyed timeout's own time, the tick's other due time, needs no wake here:
+                    // keyed, the status packet above wakes the task every 1 ms (2 ms beside a
+                    // DUC stream, whose 1029 datagrams come every 1.25 ms), so the timeout is
+                    // judged within that of its time (its wake here cost 480 bytes of flash).
                     let now_us = crate::now().as_micros();
                     let wake = crate::unkey_gone_due_us().filter(|&t| t > now_us).map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
                     // A DDC0 packet's worth waits (the slot's cap held it back): no sleep, the

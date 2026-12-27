@@ -1160,7 +1160,17 @@ impl P2 {
     /// one ended): net.rs read_hp_drained then runs tick_key and tick_limits, each with a check
     /// after it (A3.10; T-A3-81).
     pub fn safety_tick_due(&self, now_us: u64) -> bool {
-        g7250_radio::session::safety_tick_due(now_us, self.safety_tick_us, crate::unkey_gone_due_us())
+        g7250_radio::session::safety_tick_due(now_us, self.safety_tick_us, self.safety_due_us())
+    }
+
+    /// The time the safety tick is due at besides its 2 ms, µs: a pending unkey's RF-gone time
+    /// (T-A3-76), else the keyed timeout's own time (gate's j3 on T-A3-81 (a)). One at a time:
+    /// while an unkey waits for RF gone the keyed timeout has nothing left to unkey, so its time
+    /// never needs judging then. Out of line: inlined at its two callers in the net task's loop it
+    /// cost about 1 KiB (db0449a9: +1120 bytes of flash).
+    #[inline(never)]
+    pub fn safety_due_us(&self) -> Option<u64> {
+        crate::unkey_gone_due_us().or_else(|| g7250_radio::session::keyed_timeout_due_us(self.key.keyed_or_keying(), self.key.last_hp_ms(), self.regs.keyed_timeout_ms))
     }
 
     /// The DUC's and the limits' part of the tick, one stretch, in the order emu ek26 asks: the
