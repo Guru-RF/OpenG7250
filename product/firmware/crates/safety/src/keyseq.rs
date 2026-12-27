@@ -601,6 +601,13 @@ pub trait SeqActuator {
         self.unkey_step(UnkeyStep::RfOff);
         true
     }
+    /// The time now, µs, if the actuator has a clock: [`UnkeyRun::start`] counts RF gone from it
+    /// once RF off's writes have landed, not from the time it was called with (T-A3-81 (b) on
+    /// 07d02618: SEND released 29.98 ms after the drive's 0, 20 us under t_rf_off, the time taken
+    /// before the drive write). By default none: the time given.
+    fn now_us(&mut self) -> Option<u64> {
+        None
+    }
     /// A3.9a item 1c (0131): PB14 (the PA DAC reset) low and the bias DAC channels 2, 7, 8 to 0,
     /// their safe levels of Table A3-6b, at once, ahead of RF gone: called once, at the first RF
     /// off that failed while RF was on. PB14 low first (HIS 85 S1's order; whether one alone is
@@ -825,7 +832,8 @@ impl UnkeyRun {
             // from here. INTERNAL_ERROR is the board's (the false below).
             a.bias_safe();
         }
-        self.since_us = Some(now_us);
+        // RF gone counts from RF off done (or the bias safe), never from before it.
+        self.since_us = Some(a.now_us().map_or(now_us, |t| t.max(now_us)));
         self.gone = Some(timing.map_or(crate::relays::RfGoneBy::Guard { t_rf_off_us: crate::relays::T_RESET_WAIT_US as u32 }, |t| t.rf_gone));
         self.rf_off_failed = !off;
         off
@@ -1532,6 +1540,47 @@ mod tests {
         for s in UNKEY_ORDER.into_iter().filter(|s| *s != UnkeyStep::TrBiasChainABack) {
             assert_eq!(safe_level_writes(s).count(), 0, "{s:?}");
         }
+    }
+
+    #[test]
+    fn rf_gone_counts_from_rf_off_done_not_from_before_its_writes_t_a3_81_b() {
+        // T-A3-81 (b) on 07d02618: SEND came 29.98 ms after the drive's 0, 20 us under t_rf_off:
+        // the run's time was taken before RF off's writes. With a clock, RF gone counts from RF
+        // off done: the drive write takes 25 us here, so SEND waits t_rf_off after it.
+        struct Slow {
+            t: u64,
+            log: std::vec::Vec<(UnkeyStep, u64)>,
+        }
+        impl SeqActuator for Slow {
+            fn pins_out(&mut self) {}
+            fn pins_back(&mut self) {}
+            fn key_step(&mut self, _s: KeyStep) -> bool {
+                true
+            }
+            fn unkey_step(&mut self, s: UnkeyStep) {
+                if s == UnkeyStep::RfOff {
+                    self.t += 25;
+                }
+                self.log.push((s, self.t));
+            }
+            fn bias_safe(&mut self) {}
+            fn now_us(&mut self) -> Option<u64> {
+                Some(self.t)
+            }
+        }
+        let t = crate::relays::Timing { t_settle_us: 20_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 30_000 } };
+        let mut a = Slow { t: 1_000_000, log: std::vec::Vec::new() };
+        let mut u = UnkeyRun::new();
+        assert!(u.start(&mut a, 1_000_000, Some(&t), true));
+        let off = a.log.iter().find(|e| e.0 == UnkeyStep::RfOff).unwrap().1;
+        assert_eq!(off, 1_000_025, "RF off's writes landed 25 us after the call");
+        assert_eq!(u.gone_due_us(), Some(off + 30_000), "RF gone from RF off done");
+        a.t = off + 29_999;
+        assert_eq!(u.poll(&mut a, off + 29_999, None), UnkeyPoll::Waiting, "not 1 us before t_rf_off after RF off");
+        a.t = off + 30_000;
+        assert_eq!(u.poll(&mut a, off + 30_000, None), UnkeyPoll::Ended);
+        let send = a.log.iter().find(|e| e.0 == UnkeyStep::SendReleased).unwrap().1;
+        assert!(send >= off + 30_000, "SEND {send} not before t_rf_off after RF off {off}");
     }
 
     #[test]

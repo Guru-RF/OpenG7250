@@ -302,6 +302,10 @@ fn fpga_step(s: FpgaStep) -> bool {
 struct BoardSequence;
 
 impl g7250_safety::keyseq::SeqActuator for BoardSequence {
+    /// The time after RF off's writes (the drive to 0, the FPGA's RF off), for RF gone's count.
+    fn now_us(&mut self) -> Option<u64> {
+        Some(crate::now().as_micros())
+    }
     fn pins_out(&mut self) {
         safe::KeySequence.pins_out();
     }
