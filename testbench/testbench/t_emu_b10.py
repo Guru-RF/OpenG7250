@@ -170,8 +170,21 @@ class _NoElements(Exception):
 
 ITEM3_PRESS_MS = 5  # T-B10-51 (2): released inside A3.9a item 3's wait (a relay switch, then at least t_settle)
 F_OTHER = 7.1e6  # T-B10-51 (2): DUC0 in another LPF band than F_TX (14.05 MHz), as T-A3-56's F7 and F14
+THROUGH_PRESS_MS = 45  # T-B10-51 (4): a dot held through the one settle of a relay move (t_settle 20 ms + margin)
+PTT_SETTLE_RELEASE_MS = 5  # T-B10-51 PTT case: the release inside the settle after a relay move (spec 9308a1ad)
 SHORT_PRESS_MS = 10  # T-B10-51 (spec 6775dca2): a press released inside the key sequence of A3.9a item 4 (t_settle
 # 20 ms in the simulated set; emu-keys' key sequence about 21 ms)
+
+
+def relay_window(log_rf, press_us, settle_us: int) -> tuple:
+    """Spec 9308a1ad (B10.5a): with one settle, an edge that needs an RF-path change waits out the settle from the
+    relay command (the band relays and the key's T/R relay commanded together) before key-on. (the first relay move
+    after the press, rf.log relay or relay_word; that move + t_settle, key-on's earliest), (None, None) where unseen."""
+    if press_us is None:
+        return None, None
+    rm = next((e["t_us"] for e in (log_rf or []) if e["kind"] in ("relay", "relay_word") and e["t_us"] >= press_us),
+              None)
+    return rm, (None if rm is None else rm + settle_us)
 
 
 def first_element(ctx: Ctx, cw) -> None:
@@ -206,11 +219,22 @@ def first_element(ctx: Ctx, cw) -> None:
     log = cw.play([(0, DOT), (ITEM3_PRESS_MS, 0)], 300, after_train=lambda: read(cw.h, TX_STATE), duc0_hz=F_OTHER)
     ts = log.after
     rf_on = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 1]
+    from .t_m3_rfpath import t_settle_us
+    press2 = log.edges[0][0] if log.edges else None
+    rel2 = log.edges[1][0] if len(log.edges) > 1 else None
+    rm, kon = relay_window(log.rf, press2, t_settle_us(ctx))
+    win = ("relay move not in rf.log" if rm is None else
+           f"relay move {(rm - press2) / 1000:.2f} ms after the press, its settle to key-on until "
+           f"{(kon - press2) / 1000:.2f} ms, released at {None if rel2 is None else round((rel2 - press2) / 1000, 2)} ms")
+    if rm is not None:
+        ctx.check("(2) released before key-on: inside the settle window from the relay command (spec 9308a1ad; the "
+                  "case's plan)", rel2 is not None and rel2 < kon, win)
     ctx.check(f"(2) iambic, a dot pressed with DUC0 moved to {F_OTHER / 1e6:g} MHz (another RF-path state) and released "
-              f"{ITEM3_PRESS_MS} ms later, in A3.9a item 3's wait: no element and no RF over 300 ms, nothing latched "
-              f"(no mark in {'cw.log' if log.from_cw else 'key.log'}; rf.log no rf 1 where offered; B10.5a item 4)",
+              f"{ITEM3_PRESS_MS} ms later, before key-on (the settle of the relay move, A3.9a item 3's wait; spec "
+              f"9308a1ad): no element, no RF, nothing latched over 300 ms (no mark in "
+              f"{'cw.log' if log.from_cw else 'key.log'}; rf.log no rf 1 where offered; B10.5a)",
               not log.marks and log.open is None and not rf_on,
-              f"marks {log.marks}, open {log.open}, rf on {rf_on[:3]}")
+              f"marks {log.marks}, open {log.open}, rf on {rf_on[:3]}; {win}")
     ctx.check("(2) not transmitting after the train (TX_STATE bit 0, read right after it)", ts is not None and ts & 1 == 0,
               "no TX_STATE answer" if ts is None else f"TX_STATE {ts:#010x}: bit 0 {ts & 1}")
     press = log.edges[0][0] if log.edges else None
@@ -221,6 +245,22 @@ def first_element(ctx: Ctx, cw) -> None:
               "release", True, f"relay events {sw[:4] if log.rf is not None else 'not offered (no rf.log)'}; released "
               f"at {rel} ms")
     cw.idle(HANG_MS / 1000 + 0.1)  # the keepalives carry F_TX: DUC0 back before the next case
+    # (4) spec 9308a1ad: a dot pressed with the same move and held through the settle: key-on when the settle ends, the
+    # element still held then sent whole
+    log = cw.play([(0, DOT), (THROUGH_PRESS_MS, 0)], 300, duc0_hz=F_OTHER)
+    press4 = log.edges[0][0] if log.edges else None
+    rel4 = log.edges[1][0] if len(log.edges) > 1 else None
+    rm4, kon4 = relay_window(log.rf, press4, t_settle_us(ctx))
+    got4 = log.mark_lens()
+    ctx.check(f"(4) iambic, a dot pressed with DUC0 moved to {F_OTHER / 1e6:g} MHz and held {THROUGH_PRESS_MS} ms, "
+              f"through the relay move's settle: sent whole, one mark of {dot / 1000:.0f} ms +-{tol(dot) / 1000:.1f} ms "
+              "from RF enabled (spec 9308a1ad; B10.5a item 4)",
+              len(got4) == 1 and log.open is None and abs(got4[0] - dot) <= tol(dot),
+              f"{[round(g / 1000, 2) for g in got4]} ms" + ("" if log.open is None else ", one still open")
+              + ("" if rm4 is None or press4 is None else
+                 f"; relay move {(rm4 - press4) / 1000:.2f} ms after the press, settle until "
+                 f"{(kon4 - press4) / 1000:.2f} ms, released at {None if rel4 is None else round((rel4 - press4) / 1000, 2)} ms"))
+    cw.idle(HANG_MS / 1000 + 0.1)
     cw.duc(0, 20)  # iambic clear: a straight key
     log = cw.play([(0, DOT), (SHORT_PRESS_MS, 0)], 300)
     rf_on = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 1]
@@ -246,6 +286,45 @@ def first_element(ctx: Ctx, cw) -> None:
 
 
 WHAT_51 = "the T/R relay and SEND following key.log with break-in, and a PTT edge keying with break-in clear"
+
+
+def ptt_released_in_settle(ctx, h, o) -> None:
+    """T-B10-51's PTT case (spec 9308a1ad): a PTT edge whose key needs a relay move (unkeyed the relays are in DDC0's
+    receive state, 7.1 MHz; DUC0 at F_TX is another tx_band entry), released PTT_SETTLE_RELEASE_MS later, inside the
+    relay move's settle (before key-on): no RF and nothing latched (rf.log no rf 1 and no key 1 after the edge over
+    300 ms; TX_STATE unkeyed); the relay move and its settle window named."""
+    from .core import radio_wait
+    from .t_emu_a3 import now_us
+    from .t_m3_rfpath import t_settle_us
+    if "rf.log" not in ctx.endpoint.get("fixtures", []):
+        ctx.part("break-in clear: a PTT edge with a relay move released inside its settle: needs rf.log")
+        return
+    o.set(ptt=False)
+    o.idle(HANG_IDLE_S)  # unkeyed, the relays settled back
+    ctx.fixture("rf.log", action="start")
+    t_press = now_us(ctx)
+    o.set(ptt=True)  # DUC0 at F_TX: the key moves the relays from DDC0's 7.1 MHz receive state
+    radio_wait(ctx, PTT_SETTLE_RELEASE_MS / 1000, every=0.001)
+    o.set(ptt=False)
+    t_rel = now_us(ctx)
+    o.idle(0.3)
+    ts = read(h, TX_STATE)
+    ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+    rm, kon = relay_window(ev, t_press, t_settle_us(ctx))
+    win = ("relay move not in rf.log" if rm is None else
+           f"relay move {(rm - t_press) / 1000:.2f} ms after the edge, settle to key-on until {(kon - t_press) / 1000:.2f} "
+           f"ms, released by {(t_rel - t_press) / 1000:.2f} ms")
+    if rm is not None:
+        ctx.check("break-in clear: the PTT release before key-on, inside the relay move's settle (spec 9308a1ad; the "
+                  "case's plan)", t_rel < kon, win)
+    on = [e["t_us"] for e in ev if e["kind"] in ("rf", "key") and e["value"] == 1 and e["t_us"] >= t_press]
+    ctx.check(f"break-in clear: a PTT edge whose key moves the relays (DUC0 {F_TX / 1e6:g} MHz, the receive state "
+              "DDC0's 7.1 MHz), released inside the relay move's settle: no RF and nothing latched (rf.log no rf 1 or key 1 over 300 ms; TX_STATE unkeyed)",
+              not on and ts is not None and ts & 1 == 0,
+              f"rf/key on {on[:3]}, TX_STATE {ts if ts is None else hex(ts)}; {win}")
+
+
+HANG_IDLE_S = 0.6  # the T/R relay back at RX and the relays settled before the PTT settle case
 
 
 @test("T-B10-51")
@@ -310,6 +389,7 @@ def t_b10_e03(ctx: Ctx):
             o.idle(0.1)
             ctx.eq("break-in clear: a PTT edge keys (TX_STATE bit 0)", keyed(h), 1)
             ctx.eq("break-in clear: the T/R lines at their TX levels (hw.observe)", tr_now(ctx), TX_TR)
+            ptt_released_in_settle(ctx, h, o)
         finally:
             o.set(ptt=False)
             o.idle(0.06)

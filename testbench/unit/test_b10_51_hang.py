@@ -138,9 +138,11 @@ class FirstElement(unittest.TestCase):
     """spec 6775dca2 (B10.5a item 4): (1) an iambic dot released inside the key sequence sent whole; (3) iambic clear,
     a press released before RF enabled, no RF."""
 
-    def go(self, one, three, two=None, ts=0):
+    def go(self, one, three, two=None, ts=0, four=None):
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
-        cw = QueuedCw([one, two or cw_log(release_us=5_000), three])
+        # (4) spec 9308a1ad: a dot held through the relay move's settle, sent whole
+        cw = QueuedCw([one, two or cw_log(release_us=5_000), four or cw_log(release_us=45_000, marks=[(21_000, 81_000)]),
+                       three])
         cw.h = mock.Mock()
         with mock.patch.object(E, "read", lambda h, reg: ts):
             E.first_element(ctx, cw)
@@ -152,9 +154,9 @@ class FirstElement(unittest.TestCase):
         self.assertEqual([c for c in cw.calls if c[0] == "duc"], [("duc", C.IAMBIC), ("duc", 0), ("duc", C.IAMBIC)])
         plays = [c[1:] for c in cw.calls if c[0] == "play"]
         self.assertEqual(plays, [(((0, C.DOT), (10, 0)), None), (((0, C.DOT), (5, 0)), 7.1e6),
-                                 (((0, C.DOT), (10, 0)), None)])
+                                 (((0, C.DOT), (45, 0)), 7.1e6), (((0, C.DOT), (10, 0)), None)])
         self.assertEqual(cw.calls[0], ("idle", 0.1), "the relays settle to DDC0 at F_TX first")
-        self.assertEqual(cw.rx, [E.F_TX] * 3, "DDC0 in DUC0's band in every case")
+        self.assertEqual(cw.rx, [E.F_TX] * 4, "DDC0 in DUC0's band in every case")
         self.assertEqual(cw.ddc0_hz, 7.1e6, "DDC0 back after")
 
     def test_a_short_mark_fails(self):
@@ -214,6 +216,34 @@ class FirstElement(unittest.TestCase):
         r, _ = self.go(cw_log(marks=[(21_000, 81_000)]), cw_log(marks=[(21_000, 22_000)]))
         k = next(c for c in r.values() if c["name"].startswith("(3)"))
         self.assertFalse(k["ok"])
+
+
+class Settle9308(unittest.TestCase):
+    """Spec 9308a1ad: the relay move's settle as item 3's wait; the PTT case released inside it."""
+
+    def test_relay_window(self):
+        rf = [dict(kind="relay", t_us=1_000, value=5), dict(kind="relay", t_us=2_000, value=6)]
+        self.assertEqual(E.relay_window(rf, 500, 20_000), (1_000, 21_000))
+        self.assertEqual(E.relay_window([], 500, 20_000), (None, None))
+
+    def run_ptt(self, ev, ts):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
+        times = iter([10_000, 15_500])
+        ctx.fixture = lambda op, **a: {"events": ev} if a.get("action") == "stop" else {}
+        o = mock.Mock()
+        with mock.patch("testbench.t_emu_a3.now_us", lambda c: next(times)), \
+                mock.patch("testbench.core.radio_wait", lambda *a, **k: None), mock.patch.object(E, "read", lambda h, r: ts):
+            E.ptt_released_in_settle(ctx, mock.Mock(), o)
+        return ctx
+
+    def test_released_in_the_settle_no_rf(self):
+        c = self.run_ptt([dict(kind="relay", t_us=10_200, value=5)], 0x10000)
+        self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
+        self.assertIn("settle to key-on until 20.20 ms", c.checks[-1]["detail"])
+
+    def test_a_key_after_the_release_fails(self):
+        c = self.run_ptt([dict(kind="relay", t_us=10_200, value=5), dict(kind="key", t_us=30_300, value=1)], 0x10000)
+        self.assertFalse(c.checks[-1]["ok"])
 
 
 if __name__ == "__main__":
