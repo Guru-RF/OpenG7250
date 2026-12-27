@@ -223,6 +223,13 @@ class T0153(unittest.TestCase):
         E.lag_step_check(c, ev[:1], [0], 30_000, 0, "n")
         self.assertTrue(c.checks[-1]["ok"], "0.8 ms (emu's key 7 lines)")
 
+    def test_lag_plus_step_information_on_the_model(self):  # the a110bda5 recount: 5.05 ms under host load
+        c = ctx()
+        E.lag_step_check(c, [dict(kind="relay", t_us=35_050, value=5)], [0], 30_000, 2_000, "n", judged=False)
+        k = c.checks[-1]
+        self.assertTrue(k["ok"] and k["name"].startswith("information (not judged"), k)
+        self.assertIn("latest 5.05 ms", k["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()
