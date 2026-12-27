@@ -1768,8 +1768,12 @@ namespace Antmicro.Renode.Peripherals.SPI
             // by '+' (e.g. 58000080:12+E000E104:4+E000E184:4+E000E284:4: EXTI IMR1 to PR1, NVIC ISER1, ICER1, ICPR1);
             // a malformed range is left out, the others kept
             if(w.Length > 5)
-                foreach(var rng in w[5].Split(new[] { '+' }, 8))
+                foreach(var rng0 in w[5].Split(new[] { '+' }, 8))
                 {
+                    // a range starting with 'r' (2026-12-27, fw-m4's PE10 level question) watches reads instead of
+                    // writes: each image read logged as watch_read with the value read, PC, LR and the last DRDY service
+                    bool rd = rng0.StartsWith("r", StringComparison.OrdinalIgnoreCase);
+                    var rng = rd ? rng0.Substring(1) : rng0;
                     var aw = rng.Split(':');
                     if(aw.Length == 2 && ulong.TryParse(aw[0].Replace("0x", ""), System.Globalization.NumberStyles.HexNumber, null, out var wa)
                        && int.TryParse(aw[1], out var wn) && wn > 0 && wn <= 64)
@@ -1778,8 +1782,9 @@ namespace Antmicro.Renode.Peripherals.SPI
                             for(int o = 0; o < wn; o++)
                             {
                                 ulong a = wa + (ulong)o;
-                                Antmicro.Renode.Peripherals.Bus.BusHookDelegate wh = (c, ad, wd, v) => ExtiDiagWatch(ad, wd, v);
-                                machine.SystemBus.AddWatchpointHook(a, width, Antmicro.Renode.Peripherals.Bus.Access.Write, wh);
+                                Antmicro.Renode.Peripherals.Bus.BusHookDelegate wh = rd ? (Antmicro.Renode.Peripherals.Bus.BusHookDelegate)((c, ad, wd, v) => ExtiDiagWatch(ad, wd, v, "watch_read"))
+                                                                                        : (c, ad, wd, v) => ExtiDiagWatch(ad, wd, v);
+                                machine.SystemBus.AddWatchpointHook(a, width, rd ? Antmicro.Renode.Peripherals.Bus.Access.Read : Antmicro.Renode.Peripherals.Bus.Access.Write, wh);
                                 exHooks.Add(Tuple.Create(a, wh));
                             }
                     else
@@ -2977,7 +2982,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         // (svc_us: the image's last 0x04 command that served an edge, svc_edge_us: that edge; null before the first)
         private PropertyInfo exSvcProp, exSvcEdgeProp;
         private object exGpioe;
-        private void ExtiDiagWatch(ulong ad, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth wd, ulong v)
+        private void ExtiDiagWatch(ulong ad, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth wd, ulong v, string evName = "watch_write")
         {
             var cpu = Core();
             string lr = "null";
@@ -3004,7 +3009,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 }
             }
             catch(Exception) { }
-            ExtiDiagLine("\"ev\": \"watch_write\", \"addr\": \"0x" + ad.ToString("X8") + "\", \"width\": \"" + wd + "\", \"v\": " + v
+            ExtiDiagLine("\"ev\": \"" + evName + "\", \"addr\": \"0x" + ad.ToString("X8") + "\", \"width\": \"" + wd + "\", \"v\": " + v
                 + ", \"pc\": \"0x" + (cpu == null ? 0UL : (ulong)cpu.PC).ToString("X8") + "\", \"lr\": " + lr
                 + ", \"svc_us\": " + svc + ", \"svc_edge_us\": " + svcEdge);
         }

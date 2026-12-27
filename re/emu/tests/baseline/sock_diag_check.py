@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as td:
     run_net(td, "none", "")
     check("without the variable: no file", not os.path.exists(f3))
     f4 = os.path.join(td, "fd.jsonl")
-    st = run_net(td, "fd", f4 + ",0,0,1000000000000,1000,58000080:4+E000E104:4+zz:9", "rx-signal.json", "T-EMU-82")
+    st = run_net(td, "fd", f4 + ",0,0,1000000000000,1000,58000080:4+E000E104:4+zz:9+r58021010:4", "rx-signal.json", "T-EMU-82")
     check("T-EMU-82 (net_test's Fd: DRDY on EXTI10) with the variable: pass", st == "pass", st)
     A = lines(f4) or []
     W = [x for x in A if x.get("ev") == "exti10_mask"]
@@ -122,6 +122,12 @@ with tempfile.TemporaryDirectory() as td:
     def svc_ok(x):
         a, e = x.get("svc_us", "missing"), x.get("svc_edge_us", "missing")
         return (a is None and e is None) or (isinstance(a, (int, float)) and isinstance(e, (int, float)) and e <= a)
+    # since 2026-12-27 (fw-m4's PE10 level question): a range with 'r' watches reads; net_test's Fd reads GPIOE IDR
+    # (0x58021010) for each byte of a block, so watch_read lines at that address, with PC in flash and lr
+    WR = [x for x in A if x.get("ev") == "watch_read"]
+    check("a read watch (r58021010:4): net_test's GPIOE IDR reads logged as watch_read with PC in flash and lr",
+          bool(WR) and all(x.get("addr") == "0x58021010" and 0x08000000 <= int(x["pc"], 16) < 0x08100000 and isinstance(x.get("lr"), str) for x in WR),
+          (len(WR), WR[:2]))
     check("each watch write carries lr (hex) and the last DRDY service (svc_us, svc_edge_us; null before the first)",
           bool(WW) and all(isinstance(x.get("lr"), str) and int(x["lr"], 16) >= 0 and svc_ok(x) for x in WW), WW[:2])
     # (5) G7250_WDT_SNAPSHOT=1 (2026-12-21): T-EMU-10 (the fixture reset.wdt with the hardware trace) gets a wdt_snapshot
