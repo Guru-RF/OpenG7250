@@ -455,6 +455,13 @@ or `power.cut` starts a new emulator):
   result's `emulator.agent_timeout` names `{job_s (the env's value or null), default_s, calls: [{op, s}]}` when the
   env or a call set one. The runner's own steps keep their own timeouts (30 s for the log reads). The slow-call note
   ("fixture call over its limit", SLOW_CALL_S 10 s) is separate: only a note, never a status.
+- `G7250_DRDY_LATCH_CHECK=1` (2026-12-27, fw-m4 through the coordinator: T-B11-18's single misses with the core in WFE
+  and nothing logged clearing line 10; diagnostics only, off by default, never in a counted run): right after each DRDY
+  pulse, with EXTI CPU IMR1 bit 10 set, the FPGA model reads EXTI CPU PR1. A pulse that left bit 10 clear gives a
+  hardware-trace event `{kind: "drdy_unlatched", edge_t_us, pc, halted, pr_before, pr_after, imr}`; a pulse that found
+  bit 10 already set (an edge merging with one not yet served) gives `{kind: "drdy_merged", edge_t_us, pc, halted}`.
+  The emulator log gets "FPGA: drdy latch check: N edges checked, U unlatched, M merged" once a second of emulated
+  time. Two bus reads per edge, no write. tests/baseline/drdy_latch_check.py (m1_smoke [2zz5]).
 - `G7250_PC_HOOKS=<file>,<from_us>,<to_us>,<hex addr>[:<label>][,...]` (2026-12-27, fw-m4 through the coordinator: the
   time driver's handler and its critical section around T-B11-18's single misses; diagnostics only, off by default,
   never in a counted run): a code hook at each listed address (up to 32, Thumb bit cleared; a malformed one left out

@@ -221,6 +221,62 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         public double LastServiceEdgeUs { get { lock(sync) return lastServiceEdgeUs; } }
         public ulong DrdyLateCount { get { return drdyLate; } }
         public ulong FramesSeen { get { return framesSeen; } }
+        // G7250_DRDY_LATCH_CHECK=1 (2026-12-27, fw-m4 through the coordinator: T-B11-18's single misses with the core
+        // in WFE and nothing logged clearing line 10): right after each DRDY pulse, with EXTI CPU IMR1 bit 10 set, the
+        // model reads EXTI CPU PR1. Bit 10 still clear after the pulse: a trace event {kind: "drdy_unlatched", pc,
+        // halted, pr_before, pr_after, imr}; bit 10 already set before the pulse (the edge merges with one not yet
+        // served): {kind: "drdy_merged", pc, halted}. A summary line in the emulator log once a second of emulated time
+        // (edges checked, unlatched, merged). Diagnostics, off by default, never in a counted run; the image sees no
+        // difference (two bus reads per edge, no write).
+        private readonly bool latchCheck = Environment.GetEnvironmentVariable("G7250_DRDY_LATCH_CHECK") == "1";
+        private ulong latchChecked, latchUnlatched, latchMerged, latchLastLogS;
+        public ulong LatchChecked { get { return latchChecked; } }
+        public ulong LatchUnlatched { get { return latchUnlatched; } }
+        public ulong LatchMerged { get { return latchMerged; } }
+        private uint LatchRead(ulong a)
+        {
+            try { return machine == null ? 0u : machine.SystemBus.ReadDoubleWord(a); } catch(Exception) { return 0u; }
+        }
+        private string CoreHalted()
+        {
+            try
+            {
+                foreach(var c in machine.SystemBus.GetCPUs())
+                {
+                    var p = c.GetType().GetProperty("IsHalted");
+                    if(p != null) return ((bool)p.GetValue(c)) ? "true" : "false";
+                }
+            }
+            catch(Exception) { }
+            return "null";
+        }
+        private void LatchCheck(uint prBefore)
+        {
+            uint imr = LatchRead(0x58000080);
+            if((imr & (1u << 10)) == 0) return;
+            uint pr = LatchRead(0x58000088);
+            latchChecked++;
+            string ev = null;
+            if((prBefore & (1u << 10)) != 0)
+            {
+                latchMerged++;
+                ev = string.Format(System.Globalization.CultureInfo.InvariantCulture, "\"kind\": \"drdy_merged\", \"edge_t_us\": {0:F1}, \"pc\": \"0x{1:X8}\", \"halted\": {2}",
+                                   NowUs(), CorePc(), CoreHalted());
+            }
+            else if((pr & (1u << 10)) == 0)
+            {
+                latchUnlatched++;
+                ev = string.Format(System.Globalization.CultureInfo.InvariantCulture, "\"kind\": \"drdy_unlatched\", \"edge_t_us\": {0:F1}, \"pc\": \"0x{1:X8}\", \"halted\": {2}, \"pr_before\": \"0x{3:X8}\", \"pr_after\": \"0x{4:X8}\", \"imr\": \"0x{5:X8}\"",
+                                   NowUs(), CorePc(), CoreHalted(), prBefore, pr, imr);
+            }
+            if(ev != null) TraceEvt(ev);
+            ulong sNow = (ulong)(NowUs() / 1e6);
+            if(sNow != latchLastLogS)
+            {
+                latchLastLogS = sNow;
+                this.Log(LogLevel.Warning, "FPGA: drdy latch check: {0} edges checked, {1} unlatched, {2} merged", latchChecked, latchUnlatched, latchMerged);
+            }
+        }
         private ulong CorePc()
         {
             if(machine == null) return 0;
@@ -279,7 +335,9 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                         if(edgeOpen) openMissed++;
                         else { edgeOpen = true; openEdgeUs = NowUs(); openEdgePc = CorePc(); openMissed = 0; }
                     }
+                    uint prBefore = latchCheck ? LatchRead(0x58000088) : 0;
                     pins[10].Set(true); pins[10].Set(false);
+                    if(latchCheck) LatchCheck(prBefore);
                 }
                 FlushEvents();
             };

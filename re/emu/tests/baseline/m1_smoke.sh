@@ -143,6 +143,8 @@ echo "[2zz3] G7250_IRQ_PROBE: the windowed sampler at 1.37 ms, G7250_IRQ_PROBE_W
 python3 tests/baseline/irq_probe_check.py > "$CL" 2>&1 && ok irq_probe || { bad irq_probe; keep; }
 echo "[2zz4] G7250_PC_HOOKS: a code hook at net_test's EXTI15_10 handler logs each hit with LR, PRIMASK, IPSR, the pending bits and the last DRDY service; a bad address left out; off without the variable (Renode)"
 python3 tests/baseline/pc_hooks_check.py > "$CL" 2>&1 && ok pc_hooks || { bad pc_hooks; keep; }
+echo "[2zz5] G7250_DRDY_LATCH_CHECK: after each DRDY pulse with line 10 unmasked, EXTI PR1 bit 10 set (no drdy_unlatched on net_test's Fd); off without the variable (Renode)"
+python3 tests/baseline/drdy_latch_check.py > "$CL" 2>&1 && ok drdy_latch || { bad drdy_latch; keep; }
 echo "[2zz] sensor.set while_keyed's RF on: the key, a bias and the drive above 0, ended by an RF-off word read until the next key latch (Renode)"
 python3 tests/baseline/rf_on_check.py > "$CL" 2>&1 && ok rf_on || { bad rf_on; keep; }
 echo "[2zza] cw.log: the CW element word's stores logged with their radio time, decoded, only while the log runs; the fixture's commands (Renode)"
