@@ -1080,6 +1080,9 @@ def judge_standby(ctx, ages: list) -> None:
                      f"{ages[0] / 1000 if ages else None} ms (limit {limit / 1000:g} ms)")
 
 
+AGENT_TIMEOUT_S = 25  # T-A3-13: emu's agent_timeout_s per fixture call (1 to 25, under the bench's 30 s socket wait)
+
+
 @test("T-A3-13", whole=True)
 def t_a3_13(ctx: Ctx):
     """Under a received flood at line rate to every open port, the watchdog, the keyed timeout and limit actions keep
@@ -1088,6 +1091,11 @@ def t_a3_13(ctx: Ctx):
     the injected sample (Table A3-2: 10 ms). Where TX is locked (record tx bit 4 = 0, no measurement-build route: the
     emulator until M4) only the watchdog standby runs, in an unarmed session; the other two are parts there."""
     ctx.need("rf.log")
+    if ctx.kind == "emulator":  # the flood slows the emulator (cd323efe-ek: 35 s wall per emulated s): the runner's
+        # agent request timeout (10 s by default) raised for this row's fixture calls (emu/bench b915a855)
+        ctx.__dict__["_agent_timeout_s"] = AGENT_TIMEOUT_S
+        ctx.notes.append(f"T-A3-13: fixture calls with agent_timeout_s {AGENT_TIMEOUT_S} (the runner's agent request "
+                         "timeout, raised for the flood's slow emulator)")
     from .t_emu_a3 import tx_path
     with Host(ctx.net) as h:  # on the emulator tb's simulated set written first (emu-keys: unlocked)
         locked = not tx_path(ctx, h)

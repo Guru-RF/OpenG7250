@@ -252,6 +252,10 @@ class Ctx:
         if op == "sensor.set" and "value" in args:
             args = self.sensor_raw_args(args)
         self.need(op)
+        ask = self.__dict__.get("_agent_timeout_s")  # emu/bench b915a855: the runner's agent request timeout per call
+        if ask and self.kind == "emulator" and "agent_timeout_s" not in args:
+            args = dict(args, agent_timeout_s=ask)
+            _timeout = max(_timeout, ask + 5.0)  # the bench's socket wait past the runner's own
         addr = self.endpoint["control"]["address"]
         host, port = addr.rsplit(":", 1)
         # emulated time can run slower than wall time: allow 30 s per fixture call. During a
@@ -547,6 +551,7 @@ def run_one(tid: str, ctx: Ctx) -> dict:
                 lost.append(("flash_log", f"flash.log start answered {e}: the run-wide flash rules of this test did "
                                           "not run"))
         ctx.__dict__.pop("_trace_used", None)  # from here: whether the test itself reads the trace
+        ctx.__dict__.pop("_agent_timeout_s", None)  # a row's raised agent timeout (T-A3-13) stays its own
         fn(ctx)
         own = len(ctx.checks)  # the run-wide flash rules alone are no verdict on the test's claim
         flash_rules()
