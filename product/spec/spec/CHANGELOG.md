@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.7 and T-B6-09's marks: byte 30 bit [0] is a field of the session's own status, set in that
+  session's next status packet; a loss after the session's last status packet is shown by the
+  skip and counted, not marked, and the bit is not carried into a later session (emu's placing of
+  the unmarked skip in the 08e38ede timed T-B10-55, 2026-12-27).
 - T-B9-01: its stream start and end while keyed run keyed by PTT inside B10.5's underrun bound
   (the end, 25 ms after the last packet, comes before the underrun unkey; the 1 ms rules judged
   from 4 ms after the end until the unkey); a CW key has no stream and is a 1 ms case (tb's
