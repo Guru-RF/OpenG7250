@@ -677,7 +677,7 @@ def hang_in_force(ctx):
                               bool(s0) and s0[0] - end[0] >= rf_off_us - 2000,
                               f"{(s0[0] - end[0]) / 1000 if s0 else None} ms")
                 else:
-                    send_by_seq(ctx, ev, end[0])  # the emulator: SEND from hw.trace's store-exact lines (rf.log on)
+                    send_by_seq(ctx, ev, last)  # the emulator: SEND from hw.trace's store-exact lines (rf.log on)
             from .t_atu import tx_state
             ts = tx_state(h)  # the session lasts (watchdog 1 s): read on the owner's host
             ctx.eq("TX_STATE: unkey reason 2 (keyed timeout)", None if ts is None else (ts >> 16) & 0xFF, 2)
@@ -685,18 +685,29 @@ def hang_in_force(ctx):
             h.stop()
 
 
-def send_by_seq(ctx, ev: list[dict], rf_off: int) -> None:
-    """T-A3-51 on the emulator (openg7250's go, 27 Dec): after the keyed timeout's RF off, SEND released (the last of
-    PF6, PC7, PH11 back at RX in hw.trace, store-exact while rf.log runs, as here) no earlier than t_rf_off after it
-    (A3.9a item 1), then the T/R relay back (rf.log tr 0) in a later write: after the release's write by seq where
-    they share a us (trace.later_in_same_us), as T-A3-75 and -76 judge it. Without hw.trace a part, as before."""
+def send_by_seq(ctx, ev: list[dict], last_hp: int) -> None:
+    """T-A3-51 on the emulator (openg7250's go, 27 Dec; gate 451 F2): after the keyed timeout's RF off, SEND released
+    (the last of PF6, PC7, PH11 back at RX in hw.trace, store-exact while rf.log runs, as here) no earlier than t_rf_off
+    after RF off, with no tolerance (A3.9a item 1), then the T/R relay back (rf.log tr 0) in a later write: after the
+    release's write by seq where they share a us (trace.later_in_same_us). RF off as T-A3-81 and -76 take it
+    (trace.rf_off_ref: the FPGA RF-off write where traced, else rf.log's rf 0, the drive DAC 0, a lower bound), the
+    first after the last High Priority packet; not rf.log's key 0 less the guard, which moves with an early RF-gone
+    clock (gate j4). Without hw.trace, or without any RF off traced, a part."""
     if not ctx.trace_file:
         ctx.part("SEND released after RF gone, then the T/R relay back: SEND is PC7, PF6, PH11 until P-SYS-8, read "
                  "from hw.trace; no hw.trace for this test")
         return
     from .t_m3_rfpath import t_rf_off_us
-    from .trace import later_in_same_us, load, send_line_changes
+    from .trace import fpga_tx_off, later_in_same_us, load, rf_off_ref, send_line_changes
     tr = load(ctx.trace_file)
+    drive0 = next((e["t_us"] for e in ev if e.get("kind") == "rf" and e.get("value") == 0 and e["t_us"] >= last_hp),
+                  None)
+    rf_off, note = rf_off_ref(fpga_tx_off(tr), drive0)
+    if rf_off is None:
+        ctx.part("SEND released no earlier than t_rf_off after RF off, then the T/R relay back: no RF off traced after "
+                 "the last packet (no rf.log rf 0, no FPGA RF-off write: the drive in force was 0)")
+        ctx.no_pass = True
+        return
     rel = next(((t, q) for t, v, q in send_line_changes(tr, with_seq=True) if v == 0 and t >= rf_off), None)
     tr0 = next((e["t_us"] for e in ev if e.get("kind") == "tr" and e.get("value") == 0 and e["t_us"] >= rf_off), None)
     later = rel is not None and tr0 is not None and (tr0 > rel[0] or tr0 == rel[0] and later_in_same_us(tr, tr0, rel[1]))
@@ -705,9 +716,8 @@ def send_by_seq(ctx, ev: list[dict], rf_off: int) -> None:
               f"SEND released at {None if rel is None else rel[0]} (seq {None if rel is None else rel[1]}), T/R back at "
               f"{tr0} us")
     gap = None if rel is None else rel[0] - rf_off
-    ctx.check("SEND released no earlier than t_rf_off after RF off (A3.9a item 1; RF off from rf.log's key 0 less "
-              "the guard)", gap is not None and gap >= t_rf_off_us(ctx) - 2000,
-              f"{None if gap is None else gap / 1000} ms")
+    ctx.check("SEND released no earlier than t_rf_off after RF off (A3.9a item 1; no tolerance)",
+              gap is not None and gap >= t_rf_off_us(ctx), f"{None if gap is None else gap / 1000} ms; RF off {note}")
 
 
 def one_dot_then(ctx, cw: Cw, label: str, press_ms: int, release_ms: int):

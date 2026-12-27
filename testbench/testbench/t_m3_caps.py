@@ -1084,7 +1084,7 @@ def _ms(us) -> str:
     return "none" if us is None else f"{us / 1000:.1f}"
 
 
-def keyed_timeout_from_keylog(ctx, stop_us: int) -> None:
+def keyed_timeout_from_keylog(ctx, stop_us: int, ev: list | None = None) -> None:
     """T-A3-13 on the emulator (openg7250's go, 27 Dec): the keyed timeout's age of the last packet from key.log, as
     T-A3-81 (a) times it: the last High Priority datagram taken into port 1027 (its arrival) up to RF off, and RF off
     from key.log's rf list, or its key off less t_rf_off on a guard-time build (rf_off_guard_us: the key off is RF gone
@@ -1098,12 +1098,20 @@ def keyed_timeout_from_keylog(ctx, stop_us: int) -> None:
         ctx.no_pass = True
         return
     lt = keylog_last_taken(log, stop_us)
-    off = first_off(log["rf"], stop_us) if log.get("has_rf") else None
-    how = "key.log rf"
+    # gate 451: the rf lists first (rf.log rf 0, then key.log rf), the key off less t_rf_off only where neither has one
+    off = next((e["t_us"] for e in (ev or []) if e.get("kind") == "rf" and e.get("value") == 0 and e["t_us"] >= stop_us),
+               None)
+    how = "rf.log rf 0"
+    if off is None and log.get("has_rf"):
+        off, how = first_off(log["rf"], stop_us), "key.log rf"
     if off is None:
         k = first_off(log.get("key", []), stop_us)
         off, how = (None if k is None else k - rf_off_guard_us(ctx)), "key.log key off less t_rf_off"
-    age = None if off is None or lt["last_hp_us"] is None else off - lt["last_hp_us"]
+    from .t_a3_81 import hp_refused
+    taken = [e["t_us"] for e in log.get("hp", []) if e.get("t_us") is not None and not hp_refused(e)
+             and (off is None or e["t_us"] <= off)]
+    last = max(taken) if taken else None  # the last datagram taken up to this RF off
+    age = None if off is None or last is None else off - last
     ctx.check("the keyed timeout unkeys by KEYED_TIMEOUT + 10 ms after the last High Priority packet taken into port "
               "1027 (key.log hp; under the flood)", age is not None and age <= 510_000,
               f"age {_ms(age)} ms (RF off from {how}); the bench's send-to-delivery lag {_ms(lt['lag_us'])} ms")
@@ -1153,7 +1161,7 @@ def t_a3_13(ctx: Ctx):
                 ctx.check("the keyed timeout unkeys by KEYED_TIMEOUT + 10 ms after the last High Priority packet",
                           bool(kt) and kt[0] <= 510_000, f"age {kt[0] / 1000 if kt else None} ms")
             elif hp_log:
-                keyed_timeout_from_keylog(ctx, t)
+                keyed_timeout_from_keylog(ctx, t, ev)
             else:
                 ctx.part("the keyed timeout's age of the last packet: this rf.log has no keyed_timeout event")
             if rf_offers(ctx, "standby"):

@@ -32,6 +32,15 @@ class A3_13(unittest.TestCase):
         self.assertIn("age 505.0 ms", k["detail"])
         self.assertIn("lag 40.0 ms", k["detail"])
 
+    def test_rf_log_rf_0_preferred(self):  # gate 451: the rf lists before the key off less t_rf_off
+        c = ctx(["key.log"])
+        c.fixture = lambda op, **a: {}
+        log = dict(hp=[dict(t_us=995_000)], rf=[], has_rf=False, key=[dict(t_us=1_575_000, on=0)])
+        with mock.patch("testbench.t_a3_81.keylog_read", lambda c_: log), \
+                mock.patch("testbench.t_reset_rf.rf_off_guard_us", lambda c_: 30_000):
+            M.keyed_timeout_from_keylog(c, 1_000_000, [dict(kind="rf", t_us=1_501_000, value=0)])
+        self.assertIn("age 506.0 ms (RF off from rf.log rf 0)", c.checks[-1]["detail"])
+
     def test_late_fails_and_no_hp_is_a_part(self):
         log = dict(hp=[dict(t_us=995_000)], rf=[], has_rf=False, key=[dict(t_us=1_560_000, on=0)])
         self.assertFalse(self.run_(log).checks[-1]["ok"], "535 ms")
@@ -58,12 +67,22 @@ class A3_51(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             c = ctx()
             c.trace_file = self.trace(d)
-            CW.send_by_seq(c, [dict(kind="tr", t_us=530_000, value=0)], 500_000)
+            ev = [dict(kind="rf", t_us=500_000, value=0), dict(kind="tr", t_us=530_000, value=0)]
+            CW.send_by_seq(c, ev, 0)
             self.assertEqual([k["ok"] for k in c.checks], [True, True], c.checks)
+            self.assertIn("from the drive DAC 0, a lower bound", c.checks[1]["detail"])
             c = ctx()
             c.trace_file = self.trace(d, tr_same_us_after=False)
-            CW.send_by_seq(c, [dict(kind="tr", t_us=530_000, value=0)], 500_000)
+            CW.send_by_seq(c, ev, 0)
             self.assertFalse(c.checks[0]["ok"], "the T/R write before the release's last line")
+            c = ctx()
+            c.trace_file = self.trace(d)
+            CW.send_by_seq(c, [dict(kind="rf", t_us=501_000, value=0), dict(kind="tr", t_us=530_000, value=0)], 0)
+            self.assertFalse(c.checks[1]["ok"], "29 ms after RF off: no tolerance (gate 451 F2)")
+            c = ctx()
+            c.trace_file = self.trace(d)
+            CW.send_by_seq(c, [dict(kind="tr", t_us=530_000, value=0)], 0)
+            self.assertTrue(c.no_pass and c.parts, "no RF off traced: a part")
 
     def test_without_trace_a_part(self):
         c = ctx()
@@ -72,28 +91,39 @@ class A3_51(unittest.TestCase):
 
 
 class B11_13(unittest.TestCase):
-    def hp(self, vector):
-        return [dict(t_us=1_000_000 + t * 1000, b4=1 | (b << 1)) for t, b in [(0, 0)] + vector]
+    def hp(self, vector, shift=None):
+        """The vector's arrivals in us from 1 s on (the first packet with the bit at 0); shift moves one packet."""
+        out = [dict(t_us=1_000_000, b4=1)]
+        for t, b in vector:
+            us = 1_000_000 + t * 1000 + ((shift or {}).get(t, 0))
+            out.append(dict(t_us=us, b4=1 | (b << 1)))
+        return out
 
-    def test_judged_from_the_arrivals(self):
+    def test_judged_in_us_and_the_60_edge_free(self):
         c = ctx()
         ev = [dict(kind="tr", t_us=1_021_000, value=1), dict(kind="tr", t_us=1_070_000, value=1)]
         B5.b11_13_from_keylog(c, self.hp(B5.VECTOR), ev)
         self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
+        info = [k for k in c.checks if "free band" in k["name"]]
+        self.assertTrue(info and "distance 10000 us" in info[0]["detail"], c.checks)
         self.assertTrue(any("28, 42 and 50" in p for p in c.parts))
+
+    def test_the_60_edge_judged_at_11_ms_or_more(self):
+        c = ctx()
+        B5.b11_13_from_keylog(c, self.hp(B5.VECTOR, {60: 1_200}), [dict(kind="tr", t_us=1_021_000, value=1)])
+        k = next(k for k in c.checks if k["name"].startswith("the 60 ms edge keys"))
+        self.assertFalse(k["ok"], "11.2 ms: accepted, and no key start after it")
+
+    def test_a_start_at_the_release_us_is_outside(self):  # in us, no rounded 24.5 to 25.5 gap
+        c = ctx()
+        B5.b11_13_from_keylog(c, self.hp(B5.VECTOR), [dict(kind="tr", t_us=1_025_000, value=1)])
+        self.assertFalse(next(k for k in c.checks if k["name"].startswith("the 20 ms edge"))["ok"])
+        self.assertFalse(next(k for k in c.checks if k["name"].startswith("nothing starts"))["ok"])
 
     def test_a_bunched_delivery_is_the_benchs_part(self):
         c = ctx()
-        v = [(t if t != 28 else 31, b) for t, b in B5.VECTOR]  # 28 arrived 11 ms after 20: accepted on arrival
-        B5.b11_13_from_keylog(c, self.hp(v), [])
+        B5.b11_13_from_keylog(c, self.hp(B5.VECTOR, {28: 2_500}), [])  # 28 at 10.5 ms: not ignored for sure
         self.assertTrue(c.no_pass and any("bench delivery" in p for p in c.parts), c.parts)
-
-    def test_a_key_between_fails(self):
-        c = ctx()
-        ev = [dict(kind="tr", t_us=1_021_000, value=1), dict(kind="key", t_us=1_043_000, value=1),
-              dict(kind="tr", t_us=1_070_000, value=1)]
-        B5.b11_13_from_keylog(c, self.hp(B5.VECTOR), ev)
-        self.assertFalse(next(k for k in c.checks if k["name"].startswith("nothing keys"))["ok"])
 
 
 class Inhibit(unittest.TestCase):

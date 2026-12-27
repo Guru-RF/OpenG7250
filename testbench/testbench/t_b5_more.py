@@ -1350,40 +1350,63 @@ def outside_case(ctx):
 VECTOR = [(20, 1), (25, 0), (28, 1), (30, 1), (40, 0), (42, 1), (45, 0), (50, 1), (55, 0), (60, 1)]  # B11.6a
 
 
+B11_6A_IGNORE_US, B11_6A_ACCEPT_US = 9_000, 11_000  # B11.6a: ignored at 9 ms or less, accepted at 11 ms or more
+
+
 def b11_13_from_keylog(ctx, hp: list[dict], ev: list[dict]) -> None:
-    """T-B11-13 on the emulator (openg7250's go, 27 Dec): the vector's packets as they entered port 1027 (key.log hp,
-    b4 bit 1; t_emu_a3.hp_ptt_events gives each 0->1 edge with B11.6a's verdict on those arrival times). The
-    precondition: the arrival spacing gives the stated edges (20, 42, 60 accepted; 28, 50 ignored), else a bench part
-    (a delivery that bunched the vector). What the image shows: the 20 ms edge starts its key (the T/R relay or the
-    key latch, rf.log tr or key 1), nothing starts between the 25 ms release and the 60 ms edge, and the 60 ms edge
-    keys after its RF-path wait. Whether 28, 42 and 50 were accepted leaves no
-    trace (the next release cancels each before a key), so those verdicts are a part on this runner."""
-    from .t_emu_a3 import hp_ptt_events
-    edges_ev = [e for e in hp_ptt_events(hp) if e["kind"] == "ptt_edge"]
-    if not edges_ev:
-        ctx.part("the verdict on each edge: no PTT edge in key.log's hp entries (no key.log answer kept)")
+    """T-B11-13 on the emulator (openg7250's go, 27 Dec; gate 451 F1): the vector's packets as they entered port 1027
+    (key.log hp, b4 bit 1), judged in us on those arrivals. Each 0->1 edge's distance from the latest earlier packet
+    with the bit at 1: at or below 9 ms the edge is ignored, at or above 11 ms accepted (B11.6a), between them free.
+    The precondition: 20, 42 accepted and 28, 50 ignored by that rule on arrival (else a bench part, a delivery that
+    bunched the vector). What the image shows: a key start (rf.log tr or key 1) after the 20 ms edge's arrival and
+    before the 25 ms release's; none from that release to the 60 ms edge's arrival; and for the 60 ms edge, whose
+    distance is the free 10 ms on paper, a key start judged only where its measured distance is 11 ms or more (else
+    information with the distance in us). Whether 28, 42 and 50 were accepted leaves no trace (the next release
+    cancels each before a key): a part."""
+    pk = sorted((e.get("t_us", 0), bool(int(e.get("b4") or 0) & 0b10)) for e in hp if e.get("t_us") is not None)
+    edges, rels, last1 = [], [], None
+    prev = False
+    for t, on in pk:
+        if on and not prev:
+            edges.append((t, None if last1 is None else t - last1))
+        elif prev and not on:
+            rels.append(t)
+        if on:
+            last1 = t
+        prev = on
+    if len(edges) < 5 or len(rels) < 4:
+        ctx.part(f"the vector in key.log's hp entries: {len(edges)} edges and {len(rels)} releases (want 5 and 4; "
+                 "no key.log answer kept, or a delivery that lost packets)")
         ctx.no_pass = True
         return
-    t0 = edges_ev[0]["t_us"] - 20_000
-    rel = lambda t: round((t - t0) / 1000)  # noqa: E731
-    edges = [(rel(e["t_us"]), e["value"]) for e in edges_ev]
-    want = [(20, 1), (28, 0), (42, 1), (50, 0), (60, 1)]
-    if edges != want:
-        ctx.part(f"the vector as delivered into port 1027 (key.log hp) does not give the stated edges: {edges} (want "
-                 f"{want}): a bench delivery, not judged")
+    (e20, _), (e28, d28), (e42, d42), (e50, d50), (e60, d60) = edges[:5]
+    r25, r40, r45, r55 = rels[:4]
+    ok_pre = d28 is not None and d28 <= B11_6A_IGNORE_US and d42 is not None and d42 >= B11_6A_ACCEPT_US \
+        and d50 is not None and d50 <= B11_6A_IGNORE_US
+    dist = f"28 at {d28} us, 42 at {d42} us, 50 at {d50} us, 60 at {d60} us after the last packet with the bit at 1"
+    if not ok_pre:
+        ctx.part(f"the vector as delivered into port 1027 does not give the stated edges ({dist}): a bench delivery, "
+                 "not judged")
         ctx.no_pass = True
         return
-    ctx.check("the vector as delivered into port 1027 (key.log hp): the stated edges, 20, 42, 60 at least 10 ms after the "
-              "last packet with the bit at 1, 28 and 50 under it, 30 no edge (B11.6a's precondition on arrival)", True,
-              f"{edges}")
-    starts = sorted(rel(e["t_us"]) for e in ev if e.get("kind") in ("key", "tr") and e.get("value") == 1)
-    ctx.check("the 20 ms edge starts its key (rf.log tr 1 or key 1 within 4 ms: the T/R relay leaving RX, or the key "
-              "latch)", any(20 <= x <= 24 for x in starts), f"key starts at {starts} ms")
-    ctx.check("nothing keys between the 25 ms release and the 60 ms edge (the 28 and 50 ms edges ignored, the 42 ms "
-              "one waiting for RF gone until the 45 ms release)", not any(25 < x < 60 for x in starts),
-              f"key starts at {starts} ms")
-    ctx.check("the 60 ms edge keys (accepted: 10 ms after the last packet with the bit at 1), after its RF-path wait",
-              any(x >= 60 for x in starts), f"key starts at {starts} ms")
+    ctx.check("the vector as delivered into port 1027 (key.log hp): 28 and 50 at 9 ms or less after the last packet "
+              "with the bit at 1, 42 at 11 ms or more (B11.6a's precondition on arrival)", True, dist)
+    starts = sorted(e["t_us"] for e in ev if e.get("kind") in ("key", "tr") and e.get("value") == 1)
+    ctx.check("the 20 ms edge starts its key: a key start (rf.log tr or key 1) after its arrival and before the 25 ms "
+              "release's", any(e20 < x < r25 for x in starts), f"edge {e20}, release {r25}, starts {starts[:6]} us")
+    ctx.check("nothing starts from the 25 ms release to the 60 ms edge (28 and 50 ignored, 42 waiting for RF gone until "
+              "the 45 ms release)", not any(r25 <= x < e60 for x in starts),
+              f"release {r25}, edge 60 at {e60}, starts {[x for x in starts if r25 <= x < e60][:6]} us")
+    keyed60 = any(x >= e60 for x in starts)
+    if d60 is not None and d60 >= B11_6A_ACCEPT_US:
+        ctx.check("the 60 ms edge keys (its measured distance at or above 11 ms: accepted)", keyed60,
+                  f"distance {d60} us, starts after it {[x for x in starts if x >= e60][:3]}")
+    elif d60 is not None and d60 <= B11_6A_IGNORE_US:
+        ctx.check("the 60 ms edge does not key (its measured distance at or below 9 ms: ignored)", not keyed60,
+                  f"distance {d60} us")
+    else:
+        ctx.check("information (not judged): the 60 ms edge, its measured distance in B11.6a's free band (above 9 "
+                  "ms, below 11 ms)", True, f"distance {d60} us; keyed after it: {keyed60}")
     ctx.part("the verdicts on the 28, 42 and 50 ms edges: the next release cancels each before a key, so this runner "
              "shows none of them (the model's rf.log ptt_edge does)")
 
