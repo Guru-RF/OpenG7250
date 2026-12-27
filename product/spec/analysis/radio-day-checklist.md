@@ -231,6 +231,7 @@ a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, 
   whose Annex X3 text runs them on the reference model or the emulator with a simulated value are
   not unlocked by a radio day, and are left out. That is T-A1-102, -105 to -109, -58, -61, -64,
   T-A3-64, -71, -67, -10, -49, -55, T-B10-48, -41, T-B9-07, and T-B8-22 to -24. They run any day. T-A1-87 stays an emulator test too; drill F3 sets P-SYS-10 (0076).
+- **Unkeyed relays not in the receive frequency's state (RX filters on the last TX band)**: a known deviation from A3.1b, open until P-RF-1's filter plan (HIS-07). Until P-RF-1 is built in, the image never moves the RF-path relays unkeyed, so after an unkey they keep the last TX band's state, not the one for the receive frequency, and reception on another band goes through the last TX band's filters. Not a keying fault: no relay moves under RF, and the next key's band change settles as any relay move (A3.9a). When P-RF-1 lands, the unkeyed wiring comes for all builds with its own gate review and a rerun of the keying evidence (the gate, 2026-12-27).
 - No test checks P-PWR-1's drive mapping on the radio: T-A3-64 and T-B10-48 use a simulated
   P-PWR-1, and T-A3-71 runs on the emulator. If ON8ST wants a radio check of the mapping, it is
   a new test (tb's point).
