@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-B9-01: its stream start and end while keyed run keyed by PTT inside B10.5's underrun bound
+  (the end, 25 ms after the last packet, comes before the underrun unkey; the 1 ms rules judged
+  from 4 ms after the end until the unkey); a CW key has no stream and is a 1 ms case (tb's
+  question, 2026-12-27).
 - B10.5a "First element of a transmission": where the key needs an RF-path change, the one settle
   of A3.9a items 2, 3 and 3a is item 3's wait for that edge; key-on comes when it ends, a paddle
   released before then forms no element and nothing is latched (T-B10-51's second case), and only
