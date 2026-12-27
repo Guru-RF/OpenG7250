@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Consistency with B11.7's session-end rule (e8b0eaed): Table M-6 `rx_lost`, T-B6-09's marks,
+  T-B10-56 and T-B11-18 name the loss after its session's last status packet, counted without the
+  mark (openg7250's consistency pass over 2026-12-27, 1b716f05 to e8b0eaed).
 - B11.7 and T-B6-09's marks: byte 30 bit [0] is a field of the session's own status, set in that
   session's next status packet; a loss after the session's last status packet is shown by the
   skip and counted, not marked, and the bit is not carried into a later session (emu's placing of
