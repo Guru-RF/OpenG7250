@@ -524,13 +524,19 @@ GROUP_A3_EMU = ("T-A3-08", "T-A3-09", "T-A3-10", "T-A3-16", "T-A3-20", "T-A3-27"
                 "T-A3-30", "T-A3-35", "T-A3-45", "T-A3-46", "T-A3-48", "T-A3-49", "T-A3-52", "T-A3-54")
 # and the B8 and B10 TX logic rows and the A3 fault rows (27 Dec)
 GROUP_TX_EMU = ("T-B8-12", "T-B8-20", "T-B10-09", "T-B10-10", "T-B10-11", "T-B10-21", "T-B10-24", "T-B10-26", "T-B10-29",
-                "T-B10-34", "T-B10-35", "T-B10-36", "T-B10-38", "T-A3-04", "T-A3-05", "T-A3-14", "T-A3-23")
+                "T-B10-34", "T-B10-35", "T-B10-36", "T-B10-38", "T-A3-04", "T-A3-05", "T-A3-14", "T-A3-23",
+                "T-B11-06", "T-A1-40", "T-A3-34")  # the last three: 27 Dec (T-A3-26 stays the model's: duc.fifo)
 NEEDS_EMU = {**{t: ["sensor.set", "power.cycle"] for t in ("T-A3-04", "T-A3-05", "T-A3-14", "T-A3-23")},
              "T-B8-12": ["sensor.set"], "T-B10-34": ["rf.log", "hw.observe"],  # what their bodies require; an
-             "T-B10-35": ["rf.log"]}  # override's needs replace the rules' (T-B10-34's hw.observe kept by hand)
+             "T-B10-35": ["rf.log"],  # override's needs replace the rules' (T-B10-34's hw.observe kept by hand)
+             "T-A1-40": ["net.inject", "hw.observe"],  # the emulator's races by net.inject; not time.scale (unused)
+             "T-A3-34": ["rf.log"]}  # LIMIT_TX_TIME 3000 ms stands in for the 5 min: not time.scale
+NEEDS_SET = {"T-A1-40", "T-A3-34"}  # their needs are NEEDS_EMU's alone (the rules' time.scale dropped)
 for _t in GROUP_A_EMU + GROUP_A3_EMU + GROUP_TX_EMU:
     _o = {**OVERRIDES.get(_t, TXR), "also": ["host", "emulator"]}
-    if _t in NEEDS_EMU:
+    if _t in NEEDS_SET:
+        _o["needs"] = list(NEEDS_EMU[_t])
+    elif _t in NEEDS_EMU:
         _o["needs"] = sorted(set(_o.get("needs", [])) | set(NEEDS_EMU[_t]))
     OVERRIDES[_t] = _o
 
@@ -801,7 +807,8 @@ TIMEOUTS: dict[str, int] = {
     "T-A3-82": 3600,  # a3_82_runs cycles (default 100) per case and KEYED_TIMEOUT, each ended by a reset: emulated s
     # group B on the emulator: each PA temperature step held up to 5 time constants (P-SEN-4 5 s) and power cycles
     "T-A3-31": 150, "T-B8-13": 360, "T-B8-14": 120,
-    "T-A3-02": 900, "T-A3-12": 300, "T-A3-24": 300, "T-B8-16": 240,  # group B's second part on the emulator: filtered steps, power cycles
+    "T-A3-02": 900, "T-A3-12": 300, "T-A3-24": 300, "T-B8-16": 240,
+    "T-A1-40": 2400,  # a1_40_runs (40) races on the emulator, each won UPDATE_BEGIN ended by a RESTART (up to 40 s)  # group B's second part on the emulator: filtered steps, power cycles
     "T-A3-81": 3600, "T-B5-25": 180, "T-B5-26": 180, "T-B6-29": 180, "T-B10-55": 300, "T-B10-56": 300, "T-B10-57": 180, "T-B10-58": 180,  # 0142: 10 s runs and keyed cases, radio time
     # 60 s of radio time and the set-up; the emulation runs about ten times slower with the bus timed (wall, not here)
     "T-EMU-BUSLOAD-192": 180, "T-EMU-BUSLOAD-96": 180, "T-EMU-BUSLOAD-48": 180,  # the arm and the set, about 0.5 s of injected stream, the logs read

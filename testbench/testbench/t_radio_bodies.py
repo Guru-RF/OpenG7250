@@ -684,6 +684,9 @@ def t_a1_40(ctx: Ctx):
     from .t_mgmt import secret_of
     from .t_update import facts, image, newer, pkg, updating
     from .update import begin_payload
+    from .emu_sensors import on_emulator
+    if on_emulator(ctx):
+        return t_a1_40_emu(ctx)
     s = secret_of(ctx)
     n = int(ctx.params.get("a1_40_runs", 40))
     both, neither, armed_n, begun_n = 0, 0, 0, 0
@@ -739,6 +742,93 @@ def t_a1_40(ctx: Ctx):
     if not (armed_n and begun_n):
         ctx.part(f"both outcomes of the race: here {'the arm' if armed_n else 'UPDATE_BEGIN'} won every time (the "
                  "model serves its sockets in a fixed order within a tick), so the other branch is not exercised")
+    ctx.part(f"1000 repetitions: {n} run here (each won UPDATE_BEGIN needs a RESTART)")
+
+
+INJECT_LEAD_US = 200_000  # T-A1-40 on the emulator: UPDATE_BEGIN placed this far ahead of its net.inject call
+RACE_US = 1_000  # the row's "within 1 ms of each other"
+RACE_OFFSETS_US = (-300, 300)  # the arm placed this much before or after UPDATE_BEGIN, alternating
+
+
+def t_a1_40_emu(ctx: Ctx):
+    """T-A1-40 on the emulator (emu-keys): each race placed by two net.inject calls on the radio's clock, UPDATE_BEGIN
+    (its HMAC over a fresh challenge) to port 7251 from the management socket, then the arm write to port 1025 from
+    the owner's socket aimed at UPDATE_BEGIN's placed time + RACE_OFFSETS_US; a race counts where the two placed times
+    lie within RACE_US (else apart, a part). Judged over the placed races: never both, never neither. a1_40_runs
+    repetitions (default 40; each won UPDATE_BEGIN needs a RESTART); the rest of 1000 a part."""
+    from .mgmt import Mgmt
+    from .p2 import PORT_REG, ARM_MAGIC as AM, TX_ARM, parse_regs, regs
+    from .t_0142 import radio_us
+    from .t_b10_more import EmuKept, arm_word, emu_limit, token, unarmed_owner
+    from .t_mgmt import secret_of
+    from .t_update import facts, image, newer, pkg, updating
+    from .update import begin_payload
+    for f in ("net.inject", "hw.observe"):
+        ctx.need(f)
+    emu_limit(ctx, "each race placed by net.inject on the radio's clock (two calls: UPDATE_BEGIN, then the arm aimed at "
+                   f"its placed time {RACE_OFFSETS_US} us), judged only where the placed times lie within 1 ms; the "
+                   "owner's session kept alive meanwhile")
+    s = secret_of(ctx)
+    n = int(ctx.params.get("a1_40_runs", 40))
+    both = neither = armed_n = begun_n = 0
+    unplaced = []
+    for k in range(n):
+        with Host(ctx.net) as h, Mgmt(ctx.net) as c:
+            unarmed_owner(ctx, h)
+            with updating(ctx, s, restart_at_end=False) as u:
+                run, other, ver, lay = facts(ctx, u)
+            tok = token(h)
+            ch = c.challenge()
+            img = image(600, seed=400 + k)
+            msg = build(CMD["UPDATE_BEGIN"], begin_payload(0, pkg(img, newer(ver), other)), c.next_id(), flags=1)
+            msg += hmac.new(s, ch + msg, hashlib.sha256).digest()
+            ka = EmuKept(ctx, h).start()
+            try:
+                r1 = ctx.fixture("net.inject", host=0, from_port=c.port, to_port=7251, at_us=[INJECT_LEAD_US],
+                                 payloads=[msg.hex()]) or {}
+                t1 = (r1.get("t_us") or [None])[0]
+                off = RACE_OFFSETS_US[k % 2]
+                aim = max(1_000, (t1 or 0) - radio_us(ctx) + off)
+                r2 = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_REG, at_us=[aim],
+                                 payloads=[regs([(TX_ARM, (tok or 0) ^ AM)]).hex()]) or {}
+                t2 = (r2.get("t_us") or [None])[0]
+                radio_wait(ctx, (INJECT_LEAD_US + 300_000) / 1e6)
+                got = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
+                rep = c.listen(msg, 2.0)
+            finally:
+                ka.stop()
+            st = next((v for a, v in reversed(got) if a == TX_ARM_STATE), None)
+            w = arm_word(st) if st is not None else None
+            status = rep[0]["status"] if rep else None
+            armed, begun = w is not None and w[0] == 1, status == 0
+            placed = None not in (t1, t2) and abs(t2 - t1) <= RACE_US
+            if placed:
+                armed_n += armed
+                begun_n += begun
+                both += armed and begun
+                neither += not armed and not begun
+            else:
+                unplaced.append((k, t1, t2))
+            if armed:
+                h.write([(TX_ARM, 0)])
+            if not begun:
+                c.authed("END_WRITE_SESSION", s)
+            h.running = False
+            h.stop()
+            if begun:
+                with updating(ctx, s) as u2:  # UPDATE_ABORT, then the RESTART that ends the update state
+                    u2.req("UPDATE_ABORT")
+    m = n - len(unplaced)
+    ctx.eq(f"{m} races placed within 1 ms (net.inject): never both the arm confirmed and UPDATE_BEGIN 0", both, 0)
+    ctx.eq(f"{m} races placed within 1 ms: never neither (one of them wins each time)", neither, 0)
+    ctx.notes.append(f"{m} placed races: the arm won {armed_n}, UPDATE_BEGIN won {begun_n}")
+    if unplaced:
+        ctx.part(f"{len(unplaced)} of {n} races not placed within 1 ms (net.inject's placed times, the first "
+                 f"(k, UPDATE_BEGIN, arm): {unplaced[:3]}): not judged")
+        ctx.no_pass = True
+    if m and not (armed_n and begun_n):
+        ctx.part(f"both outcomes of the race: here {'the arm' if armed_n else 'UPDATE_BEGIN'} won every placed race, so "
+                 "the other branch is not exercised")
     ctx.part(f"1000 repetitions: {n} run here (each won UPDATE_BEGIN needs a RESTART)")
 
 

@@ -867,10 +867,12 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
-    "time.scale"
+    "net.inject",
+    "hw.observe"
    ],
    "pending": [],
    "tx_part": true,
@@ -879,7 +881,8 @@
    ],
    "covers": [
     "UP-03 (an arm and UPDATE_BEGIN serialise)"
-   ]
+   ],
+   "timeout_s": 2400
   },
   {
    "id": "T-A1-41",
@@ -3818,10 +3821,11 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
-    "time.scale"
+    "rf.log"
    ],
    "pending": [],
    "tx_part": true,
@@ -9469,7 +9473,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],

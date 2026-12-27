@@ -423,5 +423,29 @@ class GroupTx(unittest.TestCase):
         self.assertEqual(seen["mc"], F.HOT_EMU_MC)
 
 
+
+class LastFour(unittest.TestCase):
+    """T-B11-06, T-A1-40, T-A3-34 also on the emulator (27 Dec); T-A3-26 stays the model's (duc.fifo)."""
+
+    def test_catalogue(self):
+        for t in ("T-B11-06", "T-A1-40", "T-A3-34"):
+            self.assertIn("emulator", ROWS[t]["also"], t)
+            self.assertNotIn("time.scale", ROWS[t]["needs"], t)
+        self.assertEqual(sorted(ROWS["T-A1-40"]["needs"]), ["hw.observe", "net.inject"])
+        self.assertGreaterEqual(ROWS["T-A1-40"]["timeout_s"], 1600)
+        self.assertNotIn("emulator", ROWS["T-A3-26"]["also"])
+
+    def test_the_race_window(self):
+        from testbench import t_radio_bodies as R
+        self.assertEqual(R.RACE_US, 1_000)
+        self.assertTrue(all(abs(o) < R.RACE_US for o in R.RACE_OFFSETS_US), "the aim inside the row's 1 ms")
+        self.assertEqual(sorted(R.RACE_OFFSETS_US), [-300, 300], "both orders")
+
+    def test_fast_feed(self):
+        from testbench import t_m3_caps as C
+        self.assertEqual(C.FAST_KSPS, 2 * 192)
+        self.assertLess(C.LOST_SHARE_MIN, 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

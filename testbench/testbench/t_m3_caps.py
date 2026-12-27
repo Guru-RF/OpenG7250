@@ -1780,7 +1780,10 @@ def t_a3_26(ctx: Ctx):
 def t_b11_06(ctx: Ctx):
     """DUC I&Q arriving faster than 192 ksps loses whole packets only (B11.7): keyed, at twice the rate for 1 s, the
     FIFO discards whole packets, drops no samples, and every sample of every accepted packet is sent or still held.
-    From the model-only fixture duc.fifo."""
+    From the model-only fixture duc.fifo. On the emulator: t_b11_06_emu."""
+    from .emu_sensors import on_emulator
+    if on_emulator(ctx):
+        return t_b11_06_emu(ctx)
     ctx.need("duc.fifo")
     with Host(ctx.net) as h:
         o = Owner(ctx, h)
@@ -1803,6 +1806,57 @@ def t_b11_06(ctx: Ctx):
             o.set(ptt=False)
             o.idle(0.06)
             h.stop()
+
+
+FAST_KSPS = 384  # T-B11-06 on the emulator: duc.feed at twice 192 ksps
+FAST_S = 1.0
+LOST_SHARE_MIN = 0.3  # of the packets fed at twice the rate about half are excess; at least this share counted lost
+
+
+def t_b11_06_emu(ctx: Ctx):
+    """T-B11-06 on the emulator (emu-keys): keyed by PTT with the owner's DUC I&Q from duc.feed at FAST_KSPS for FAST_S
+    of radio time. Judged: keyed throughout, no DUC0 underflow (status byte 30 bit 2), and the excess counted as lost
+    packets (GET_STATS gap_1029 + drop_1029 + duc_fifo_drop, at least LOST_SHARE_MIN of the packets fed: whole
+    datagrams by their nature). 'Whole packets only inside the FIFO' (no partial loss) is the model's duc.fifo: a part."""
+    from .p2 import PORT_DDC
+    from .t_0142 import stats_now
+    from .t_b10_more import emu_limit
+    from .t_m3_faults import wait_radio
+    for f in ("duc.feed", "hw.observe"):
+        ctx.need(f)
+    emu_limit(ctx, f"the owner's DUC I&Q from duc.feed at {FAST_KSPS} ksps (placed by the emulator in radio time); the "
+                   "losses from the GET_STATS counters; the FIFO's inside (partial loss) the reference model's duc.fifo")
+    names = ("gap_1029", "drop_1029", "duc_fifo_drop")
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=F_TX)
+        o.setup(CLASS_SSB)
+        try:
+            s0 = stats_now(ctx) or {}
+            st = []
+            with DucFeed(ctx, h, 0.05, rate_ksps=FAST_KSPS) as feed:
+                o.set(ptt=True)
+                o.idle(0.1)
+                ctx.eq("keyed by PTT", (tx_state(h) or 0) & 1, 1)
+                wait_radio(o, FAST_S)
+                st = [d[30] for p_, d, _ in h.recv(0.1) if p_ == PORT_DDC and len(d) > 30]  # keyed: every 2 ms
+                ctx.eq(f"{FAST_KSPS} ksps for {FAST_S:g} s: still keyed", (tx_state(h) or 0) & 1, 1)
+            s1 = stats_now(ctx) or {}
+            fed = int(((feed.result or {}).get("count")) or 0)
+            d = {k: (s1.get(k) or 0) - (s0.get(k) or 0) for k in names}
+            lost = sum(d.values())
+            ctx.check("no DUC0 underflow at the run's end, keyed (status byte 30 bit 2 clear in the status packets of "
+                      "the last 0.1 s)", bool(st) and not any(b & 4 for b in st),
+                      f"{len(st)} status packets, {sum(1 for b in st if b & 4)} with the bit")
+            ctx.check(f"the excess counted as lost packets (at least {LOST_SHARE_MIN:.0%} of those fed)",
+                      fed > 0 and lost >= LOST_SHARE_MIN * fed, f"{lost} lost of {fed} fed: {d}")
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+    ctx.part("whole packets only inside the FIFO (no samples dropped from it, every accepted sample sent or held): the "
+             "reference model's duc.fifo")
+    ctx.no_pass = True
 
 
 # ---------------- T-B8-18 ----------------

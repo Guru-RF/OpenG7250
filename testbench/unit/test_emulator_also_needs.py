@@ -29,6 +29,8 @@ HALF = {
     "T-A3-11": "pa.* on the model's way only; the emulator's (t_a3_11_emu) needs hw.trace and hw.observe, checked there",
     "T-A3-12": "pa.* on the model's way only; the emulator's (t_a3_12_emu) needs hw.trace and hw.observe, checked there",
     "T-A3-22": "hw.trace and hw.observe on the emulator's way only (the decay's end read from adc_raw), checked there",
+    "T-B11-06": "duc.fifo on the model's way only; the emulator's (t_b11_06_emu) needs duc.feed and hw.observe, checked "
+                "there",
 }
 
 
