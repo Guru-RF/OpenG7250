@@ -365,7 +365,9 @@ def t_b10_12(ctx: Ctx):
     """A TX request with DUC0 outside the transmit ranges, or in a band whose limit in force is 0 W, does not key
     (0084). Outside the ranges both ways: set before the arm, and retuned to 15 MHz after it (the case of the body
     this one replaced, t_b10_more's, gate 319 N1)."""
+    from .t_b10_more import emu_limit
     from .t_m3_rfpath import F14, F_OUT
+    emu_limit(ctx, "the 0 W band set by a C-3 band limit through the emulator's management secret")
 
     def no_key(label, duc, retune=None):
         with Host(ctx.net) as h:

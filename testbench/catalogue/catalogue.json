@@ -4926,16 +4926,16 @@
     "A3.10"
    ],
    "scope": "v1.0",
-   "target": "needs-radio",
-   "also": [
-    "host"
-   ],
+   "target": "emulator",
+   "also": [],
    "needs": [
-    "hw.observe"
+    "cpu.stall",
+    "hw.trace"
    ],
    "pending": [],
-   "tx_part": true,
-   "notes": []
+   "tx_part": false,
+   "notes": [],
+   "timeout_s": 3600
   },
   {
    "id": "T-B3-01",
@@ -7907,7 +7907,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -7967,7 +7968,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -8006,7 +8008,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -8104,7 +8107,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -8204,7 +8208,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -8260,7 +8265,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -8352,7 +8358,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -8388,7 +8395,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],

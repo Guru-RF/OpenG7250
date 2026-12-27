@@ -301,6 +301,17 @@ def arm_word(st):
     return None if st is None else (st & 0xF, st >> 8 & 0xFF, st >> 24 & 0xFF)
 
 
+EMU_LIMIT = ("on the emulator (the emu-keys build, Annex P \"Emulator keying build\"; tb's simulated calibration set "
+             "written first): the image's TX logic judged by its registers, pushes and logs; no RF measured, the TX path "
+             "and the PA are the emulator's model")
+
+
+def emu_limit(ctx, extra: str = "") -> None:
+    """The emulator's limits named in the result (openg7250, 27 Dec: the first batch of rows opened to the emulator)."""
+    if getattr(ctx, "kind", None) == "emulator":
+        ctx.check("information (not judged): the emulator's limits", True, EMU_LIMIT + (f"; {extra}" if extra else ""))
+
+
 def unarmed_owner(ctx, h, mode_class: int = 1):
     """An owner session (PA enable, DDC0, High Priority running at 14.05 MHz), mode class declared, not armed; needs TX
     unlocked (Owner.setup blocks before the calibration set)."""
@@ -324,6 +335,7 @@ def arm(h: Host, v: int):
 def t_b10_02(ctx: Ctx):
     """An arm with the correct token XOR ARM_MAGIC is confirmed by TX_ARM_STATE with a new generation; any other
     value is rejected."""
+    emu_limit(ctx)
     with Host(ctx.net) as h:
         unarmed_owner(ctx, h)
         try:
@@ -351,6 +363,7 @@ def t_b10_02(ctx: Ctx):
 @test("T-B10-20")
 def t_b10_20(ctx: Ctx):
     """A repeated correct arm write while armed is answered and does not raise the generation."""
+    emu_limit(ctx)
     with Host(ctx.net) as h:
         unarmed_owner(ctx, h)
         try:
@@ -369,6 +382,7 @@ def t_b10_20(ctx: Ctx):
 @test("T-B10-05")
 def t_b10_05(ctx: Ctx):
     """A stale token from an earlier arm or session does not arm."""
+    emu_limit(ctx)
     with Host(ctx.net) as h:
         unarmed_owner(ctx, h)
         old = token(h)
@@ -526,6 +540,8 @@ def t_b10_07(ctx: Ctx):
     """While keyed, no High Priority packet for 500 ms (or the written shorter value) unkeys and keeps the arm. Timed
     from rf.log where the model gives it: the unkey (key 0) comes the timeout after the last High Priority packet,
     within the keepalive period and a tick; elsewhere judged by TX_STATE before and after."""
+    emu_limit(ctx, "the unkey's time from rf.log on the emulator's clock (hw.observe), the last High Priority packet's time read from hw.observe after its send")
+    from .p2 import Elapsed
     from .t_atu import tx_state
     from .t_m3_atu import HP_EVERY_S
     from .t_m3_rfpath import mark
@@ -543,7 +559,9 @@ def t_b10_07(ctx: Ctx):
                     ctx.fixture("rf.log", action="start")
                 h.keepalive(**o.hp)  # the last High Priority packet
                 t_last = mark(ctx) if timed else None
-                h.recv(kt / 1000 + 0.2)  # no High Priority packet (the I&Q feed goes on); # read meanwhile (radio-held): unread, the DDC0 stream fills the receive buffer and the answer below is lost
+                e = Elapsed(kt / 1000 + 0.2)  # host and radio time: on an emulator radio time may run slower
+                while e.more():  # no High Priority packet (the I&Q feed goes on); read meanwhile: unread, the DDC0
+                    h.recv(min(0.05, e.left()))  # stream fills the receive buffer and the answer below is lost
                 ctx.eq(f"{label}: unkeyed, reason 2 (keyed timeout)", (unkey_word(tx_state(h)) or (None,))[:2], (0, 2))
                 ctx.eq(f"{label}: the arm kept", arm_state(h), 1)
                 if timed:
@@ -594,6 +612,7 @@ def t_b10_09(ctx: Ctx):
 def t_b10_25(ctx: Ctx):
     """General byte 58 bit [0] cleared while keyed unkeys with TX_STATE reason 7, arm kept; setting it again does not
     key without a new 0->1 edge."""
+    emu_limit(ctx)
     from .p2 import PORT_DISC, general
     from .t_atu import tx_state
     with Host(ctx.net) as h:
@@ -627,6 +646,7 @@ def t_b10_25(ctx: Ctx):
 def t_b10_27(ctx: Ctx):
     """A TX_MODE_CLASS write with another value while keyed unkeys first with TX_STATE reason 10, arm kept, and then
     applies; a write of the value in force while keyed changes nothing."""
+    emu_limit(ctx)
     from .t_atu import tx_state
     with Host(ctx.net) as h:
         o = armed_owner(ctx, h, mode_class=1)
@@ -824,6 +844,7 @@ def t_b10_10(ctx: Ctx):
 @on_route
 def t_b10_17(ctx: Ctx):
     """DUC-specific byte 5 bit [0] (EER) set refuses TX IQ with reason 12."""
+    emu_limit(ctx)
     refused_case(ctx, "EER set", duc_specific(eer=True), SR_EER)
 
 

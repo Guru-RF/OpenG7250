@@ -297,6 +297,9 @@ OVERRIDES: dict[str, dict] = {
     # emu, 27 Dec: runs on emu-keys (no DUC I&Q at the key, rf.log's key and unkey; the stream's stop by duc.feed as
     # information: the FIFO's drain is the emulator's model)
     "T-B10-32": {"target": "needs-radio", "also": ["host", "emulator"], "needs": ["rf.log"]},
+    # openg7250, 27 Dec: the first batch opened to the emulator (emu-keys; the emulator's limits named in each result)
+    **{t: {"target": "needs-radio", "also": ["host", "emulator"]}
+       for t in ("T-B10-02", "T-B10-05", "T-B10-07", "T-B10-12", "T-B10-17", "T-B10-20", "T-B10-25", "T-B10-27")},
     "T-B10-01": {"target": "emulator", "also": ["host"], "tx_part": False,
                  "notes": ["record tx bit 1 = 1 in r1.0 (0036): this test applies to a build "
                            "without TX only; the r1.0 frozen state is T-B10-41, T-B10-42"]},
@@ -331,6 +334,8 @@ OVERRIDES: dict[str, dict] = {
                           "placed with net.inject where offered, 30 ms after the last DUC packet or 1 ms after the "
                           "disarm; armed where the image arms, else the stop case unarmed and the disarm case a part"]},
     # spec ab24d9bf: A3.10 under a DUC stream on the emulator keying build (t_a3_81)
+    # T-A3-82 (A3.6 stall while keyed) is an emulator row by its text (cpu.stall, emu-keys), not the radio's
+    "T-A3-82": {"target": "emulator", "also": [], "tx_part": False, "pending": [], "needs": ["cpu.stall", "hw.trace"]},
     "T-A3-81": {"target": "emulator", "also": [], "tx_part": False, "pending": [],
                 "needs": ["hw.observe", "hw.trace", "sensor.set", "time.wait"],
                 "notes": ["the emu-keys build; sensor.set with follow_drive for (b) and (c), net.log for (a); 100 trials "
@@ -760,6 +765,7 @@ TIMEOUTS: dict[str, int] = {
     "T-B5-16": 300,
     "T-B10-54": 120,
     "T-A3-51": 60,  # the hang delay's window of 5.6 s (an unclamped 5000 ms measured, ek43), the keyed timeout half
+    "T-A3-82": 3600,  # a3_82_runs cycles (default 100) per case and KEYED_TIMEOUT, each ended by a reset: emulated s
     "T-A3-81": 3600, "T-B5-25": 180, "T-B5-26": 180, "T-B6-29": 180, "T-B10-55": 300, "T-B10-56": 300, "T-B10-57": 180, "T-B10-58": 180,  # 0142: 10 s runs and keyed cases, radio time
     # 60 s of radio time and the set-up; the emulation runs about ten times slower with the bus timed (wall, not here)
     "T-EMU-BUSLOAD-192": 180, "T-EMU-BUSLOAD-96": 180, "T-EMU-BUSLOAD-48": 180,  # the arm and the set, about 0.5 s of injected stream, the logs read
