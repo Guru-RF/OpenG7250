@@ -14,7 +14,7 @@
   and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
   updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
-  MIT: section 6; updated 2026-12-27 for 0153 (a): section 2; updated 2026-12-27 for the emulator's test-method limits: section 4.6; updated 2026-12-27 for T-A3-81 (a) judged from the radio's arrival and T-B11-18's extra `rx_late`: section 6; updated 2026-12-27 for DDC0 at 192 ksps beside an armed DUC stream: section 4.1; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
+  MIT: section 6; updated 2026-12-27 for T-B10-51's fault and 440's withdrawal: section 6; updated 2026-12-27 for 0153 (a): section 2; updated 2026-12-27 for the emulator's test-method limits: section 4.6; updated 2026-12-27 for T-A3-81 (a) judged from the radio's arrival and T-B11-18's extra `rx_late`: section 6; updated 2026-12-27 for DDC0 at 192 ksps beside an armed DUC stream: section 4.1; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
   the open list; and the same day, section 6 against the branches: the dedd9601 count's
   firmware fixes and their rerun, the licence by branch, the TX path's state).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
@@ -570,7 +570,14 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   no GPL statement left under `testbench/` or `product/refmodel/`), and g7250ctl on ctl/mit-m4
   4bb0cd62 by fw-m4 (gate review 356; its own `LICENSE`, MIT), not yet on ctl/main. Packages
   carry the MIT text and the linked crates' licence files.
-- No radio keying with any image for now. **The counted image 660a2a4e and every image before
+- No radio keying with any image for now. **Every image to date may never key a radio**: since
+  gate review 453 the T-B10-51 fail of the count on 0cec9687 (a CW dot released inside A3.9a item
+  3's wait gave a mark and RF) is placed as a firmware fault from fw/v2-m1 13777f6f (one settle),
+  in 0cec9687 and ad40e16e, and the radio-keying clearance of 0cec9687's release images (gate
+  review 440) is withdrawn. The next keying candidate is fw-m4's fix set, judged on the j5 list
+  plus T-B10-51 (B10.5a "First element of a transmission", spec 9308a1ad), then the gate's
+  clearance for radio keying and ON8ST's go (`analysis/r1.0-pr-checklist.md` section 5; gate
+  review 454 N1). Before that: **the counted image 660a2a4e and every image before
   fw/v2-m1 306f8e5d may never key a radio**: they can release chain A's T/R bit under RF at a keyed
   session end (above). Only images from 306f8e5d on may key, in practice from the image set at
   cd323efe on (which also carries 90edbd24 and 07d02618), and those only once emu's rerun on the
