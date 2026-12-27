@@ -5,7 +5,8 @@
  * for N edges. Printed: the intervals between handler entries, in units of the median interval (one DRDY period):
  * a histogram (below 0.5, 0.5 to 0.9, 0.9 to 1.1, 1.1 to 1.5, 1.5 to 2.5, 2.5 and above), the largest, and the count
  * of late wakes (an interval of 1.5 periods or more: an edge served one period or more late). The test passes when
- * it saw its N edges; the late wakes are measured, not judged (the emulator's own WFE wake is what is measured). */
+ * it saw its N edges and (since 2026-12-27, wfe_wake_late) had no late wake: the emulator wakes a WFE sleeper on the
+ * edge at once (40000 of 40000 one period apart at 916c1e7b, plain and with G7250_STORE_HOOKS). */
 #include "bench.h"
 
 #define GPIOE 0x58021000u
@@ -88,6 +89,9 @@ int main(void)
     puts_(" late "); putdec(late); puts_(" max_cycles "); putdec(max); puts_(" span_cycles "); putdec(last - first);
     puts_("\r\n");
     test_result("wfe_wake_edges", m > 0 && n > N, "median", m);
+    /* since 2026-12-27 (the coordinator, after fw-m4's single-miss services with the core in WFE): judged, no late
+     * wake at all (an interval of 1.5 periods or more), so a model change that slows the WFE wake fails the smoke */
+    test_result("wfe_wake_late", late == 0, "late", late);
     bench_done();
     for(;;) __asm volatile ("wfi");
 }
