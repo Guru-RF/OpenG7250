@@ -14,7 +14,7 @@
   and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
   updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
-  MIT: section 6; updated 2026-12-27 for the emulator's test-method limits: section 4.6; updated 2026-12-27 for T-A3-81 (a) judged from the radio's arrival and T-B11-18's extra `rx_late`: section 6; updated 2026-12-27 for DDC0 at 192 ksps beside an armed DUC stream: section 4.1; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
+  MIT: section 6; updated 2026-12-27 for 0153 (a): section 2; updated 2026-12-27 for the emulator's test-method limits: section 4.6; updated 2026-12-27 for T-A3-81 (a) judged from the radio's arrival and T-B11-18's extra `rx_late`: section 6; updated 2026-12-27 for DDC0 at 192 ksps beside an armed DUC stream: section 4.1; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
   the open list; and the same day, section 6 against the branches: the dedd9601 count's
   firmware fixes and their rerun, the licence by branch, the TX path's state).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
@@ -100,10 +100,12 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
   (2026-12-21, (b)), 0148 (2026-12-22, (c)), 0149 (2026-12-22, (a1)) and 0150 (2026-12-22, (a));
   0151 (2026-12-24, MIT) and 0152 (2026-12-25, (a) with (b) as fallback and (i); (b) decided
   conditionally on 2026-12-26: (b1) if the count measures under 10 % margin; applied the same day,
-  the count at 660a2a4e measuring 0.3 %). 0151 changes no requirement; 0152 (b1) changes one:
-  High Priority status comes every 2 ms, not 1 ms, while keyed beside the owner's DUC stream (B9.4;
-  Annex X1 D37). r1.0 implements spec 1.2, a tag on spec/draft cut just before the PR with
-  0122–0152 in its version note (ON8ST, 2026-12-26; `analysis/spec-1.2-version-note-draft.md`);
+  the count at 660a2a4e measuring 0.3 %); 0153 (2026-12-27, (a)). 0151 changes no requirement;
+  0152 (b1) changes one: High Priority status comes every 2 ms, not 1 ms, while keyed beside the
+  owner's DUC stream (B9.4; Annex X1 D37); 0153 (a) another: an edge that waits on an unkey waits
+  at most `t_rf_off` + `t_step` + `t_settle` from the later of the edge and the unkey, `t_step`
+  1 ms, so `t_rf_off` + `t_settle` must be at most 97.75 ms (A3.9a item 3, B10.5). r1.0 implements
+  spec 1.2, a tag on spec/draft cut just before the PR with 0122–0153 in its version note (ON8ST, 2026-12-26; `analysis/spec-1.2-version-note-draft.md`);
   the tag waits for ON8ST's separate go.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
@@ -157,7 +159,7 @@ the build (0094 (b)).
 | P-RX-2, the FPGA configuration frame (from factory calibration, 0060), and the FPGA bus timing ([HIS] HIS 80, F4-Q1) | DDC0: no reception at all until set and confirmed by T-B6-28 (B6.1); also the freeze rule | 1 |
 | P-SEN-1, detector laws and constants | the power and supply readings; the freeze rule | 2 |
 | P-SEN-2, read rates, response and detection times, and the plausible range of raw words per sensor (0137) | the reaction times of Table A3-2 and its sensor-plausibility row (missing, out of range, stuck); the freeze rule | 3 |
-| P-SEN-3, RF while not keyed; P-RF-3, the RF-gone bound (`P_rf_off`, and the decay bound `t_rf_off` in both modes, 0116) | the relay sequence and the key latency (`t_rf_off` + `t_settle` ≤ 98.75 ms, B10.5); the freeze rule | 4 |
+| P-SEN-3, RF while not keyed; P-RF-3, the RF-gone bound (`P_rf_off`, and the decay bound `t_rf_off` in both modes, 0116) | the relay sequence and the key latency (`t_rf_off` + `t_settle` ≤ 97.75 ms, B10.5; 0153); the freeze rule | 4 |
 | P-PWR-2, limit values per band (the 50 MHz entry, 0079, 0087) | the built-in limits; the freeze rule | 5 |
 | P-PWR-5 (bias) and P-PWR-1 (drive to power, per band or one mapping; power must not fall as drive rises, a flat top allowed, else 48, 0136) | the first keyed step; the drive cap (0085); the freeze rule | 6 |
 | P-RF-1, P-RF-2, P-RF-4, P-RF-5; P-TX-1; P-ATU-1 (a board value, 0122); P-ANT-1; P-SEN-4, P-SEN-6; P-TIM | the RF path in transmit; filters, ATU (bypassed, `ATU_STATE` 5 until set, 0032), antenna (not selectable until set) | per the radio checks the HIS names (`analysis/his-questions-transmit-2026-11-30.md`) |
@@ -530,7 +532,7 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The spec version r1.0 names: 1.2, a tag on spec/draft cut just before the PR with 0122–0152 in
+- The spec version r1.0 names: 1.2, a tag on spec/draft cut just before the PR with 0122–0153 in
   its version note (ON8ST, 2026-12-26; draft `analysis/spec-1.2-version-note-draft.md`); the tag
   waits for ON8ST's separate go.
 - The keyed DUC stream at 192 ksps within port 1029's 2 ms bound on the 64 MHz core: fw-m4's
