@@ -90,13 +90,13 @@ impl Timing {
     /// The bound of item 3 from the edge, µs: `t_rf_off` + `t_settle`, for an edge that waits on
     /// no unkey.
     pub fn wait_bound_us(&self) -> u64 {
-        self.t_rf_off_us() + self.t_settle_us as u64
+        self.t_rf_off_us().wrapping_add(self.t_settle_us as u64)
     }
     /// The bound of item 3 for an edge that waits on an unkey (what it follows still keyed, or
     /// RF going), µs, from the later of the edge and the unkey: `t_rf_off` + [`T_STEP_US`] +
     /// `t_settle` (0153 (a)).
     pub fn wait_bound_after_unkey_us(&self) -> u64 {
-        self.wait_bound_us() + T_STEP_US
+        self.wait_bound_us().wrapping_add(T_STEP_US)
     }
     /// P-RF-3's row (B10.5): `t_rf_off` + the settle step's length at most [`KEY_BUDGET_US`]
     /// (97.75 ms), in both modes (0116), with this build's bias settle time (spec ed0cc27; 0153).
@@ -194,7 +194,7 @@ impl Relays {
     }
 
     fn settled(&self, now: u64) -> bool {
-        self.last_command_us.is_none_or(|t| now >= t + self.timing.t_settle_us as u64)
+        self.last_command_us.is_none_or(|t| now >= t.wrapping_add(self.timing.t_settle_us as u64))
     }
 
     /// The board's unkey sequence holds SEND (see `held`): set by the key path at every pass from
@@ -219,7 +219,7 @@ impl Relays {
         }
         let Some(t) = self.unkey_at_us else { return true };
         match self.timing.rf_gone {
-            RfGoneBy::Guard { t_rf_off_us } => now >= t + t_rf_off_us as u64,
+            RfGoneBy::Guard { t_rf_off_us } => now >= t.wrapping_add(t_rf_off_us as u64),
             RfGoneBy::Threshold { p_rf_off_mw, .. } => fwd_mw.is_some_and(|p| p < p_rf_off_mw),
         }
     }
@@ -255,11 +255,7 @@ impl Relays {
         // gets t_step more, from the later of the edge and the unkey; the unkey's own time
         // moves it on if it comes after the edge (Relays::unkey).
         if self.wait.is_none() {
-            let bound_us = match (self.keyed, self.unkey_at_us) {
-                (false, None) => now + self.timing.wait_bound_us(),
-                (_, at) => now.max(at.unwrap_or(now)) + self.timing.wait_bound_after_unkey_us(),
-            };
-            self.wait = Some(Wait { source, need, bound_us });
+            self.wait = Some(Wait { source, need, bound_us: self.wait_bound_at(now, self.keyed || self.unkey_at_us.is_some()) });
         }
         self.command(need, now, fwd_mw);
         self.poll(now, fwd_mw).unwrap_or(Outcome::Wait)
@@ -328,9 +324,25 @@ impl Relays {
         self.unkey_at_us = Some(now);
         // 0153 (a): an edge already waiting, on what was keyed, waits from the later of it and
         // this unkey.
-        let after = now + self.timing.wait_bound_after_unkey_us();
+        let after = self.wait_bound_at(now, true);
         if let Some(w) = self.wait.as_mut() {
             w.bound_us = w.bound_us.max(after);
+        }
+    }
+
+    /// Item 3's bound for an edge (or an unkey) at `now`, µs (0153 (a)): t_rf_off + t_settle,
+    /// with t_step when `on_unkey` (the edge waits on an unkey), from the later of `now` and the
+    /// unkey. Out of line: inlined at its two callers it cost 208 bytes of flash (3174ca94).
+    /// Wrapping adds here and in the time checks of this module, without the release build's
+    /// overflow checks (the saving paired with 0153): µs times since start plus bounds under
+    /// 100 ms (2.5 s for T_RESET_WAIT_US) cannot reach u64's range (about 580 000 years).
+    #[inline(never)]
+    fn wait_bound_at(&self, now: u64, on_unkey: bool) -> u64 {
+        let base = self.timing.t_rf_off_us().wrapping_add(self.timing.t_settle_us as u64);
+        if on_unkey {
+            self.unkey_at_us.map_or(now, |u| u.max(now)).wrapping_add(base).wrapping_add(T_STEP_US)
+        } else {
+            now.wrapping_add(base)
         }
     }
 
@@ -348,7 +360,7 @@ impl Relays {
     /// enters `RF_NOT_KEYED` (class 2). Only where the hardware measures forward power.
     pub fn rf_not_keyed_at_bound(&self, now: u64, fwd_mw: Option<u32>) -> bool {
         match (self.unkey_at_us, self.timing.rf_gone, fwd_mw) {
-            (Some(t), RfGoneBy::Threshold { p_rf_off_mw, .. }, Some(p)) => now >= t + T_RESET_WAIT_US && p >= p_rf_off_mw,
+            (Some(t), RfGoneBy::Threshold { p_rf_off_mw, .. }, Some(p)) => now >= t.wrapping_add(T_RESET_WAIT_US) && p >= p_rf_off_mw,
             _ => false,
         }
     }
