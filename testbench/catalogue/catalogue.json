@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "eab90671",
-  "sha256_of_inputs": "21e5c86777d320694a86dbd5ac25c83903e3847de27477e82608da5658aba802"
+  "commit": "f16be97d",
+  "sha256_of_inputs": "e5625e1f9a75edc51bccebefff8e5147b8a66bc30f1bdee11f8857bc97852aa8"
  },
  "his": {
   "commit": "069ea0b"
@@ -3386,10 +3386,11 @@
    "id": "T-A3-17",
    "origin": "spec",
    "part": "A-B",
-   "title": "`ATU_TUNE` = 1 while the owner is keyed with PTT, CWX or KEY is rejected with `KEYED`, does not start after the unkey, and does not end the transmission (A3.9b).",
+   "title": "`ATU_TUNE` = 1 while the owner is keyed with PTT, CWX or KEY is rejected with `KEYED`, does not start after the unkey, and does not end the transmission (A3.9b). Its refusal is shown on a build that holds P-ATU-1; on a build without it, `NOT_CALIBRATED` comes first in A3.9b item 1's order and is the answer, with no start, and the row's own refusal is not shown there (HIS-08; 0032).",
    "reqs": [
     "A3",
-    "A3.9b"
+    "A3.9b",
+    "0032"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -3398,7 +3399,9 @@
     "emulator"
    ],
    "needs": [],
-   "pending": [],
+   "pending": [
+    "P-ATU-1"
+   ],
    "tx_part": true,
    "notes": []
   },
@@ -7555,11 +7558,13 @@
    "id": "T-B8-16",
    "origin": "spec",
    "part": "A-B",
-   "title": "`ATU_TUNE` = 1 while armed and unkeyed but inhibited or with DUC0 outside the ranges or in a band at 0 W (0084) is rejected with `NOT_KEYABLE` and does not start later; in fault (the arm dropped at the fault entry, A3.5) it is rejected with `NOT_ARMED` and does not start later.",
+   "title": "`ATU_TUNE` = 1 while armed and unkeyed but inhibited or with DUC0 outside the ranges or in a band at 0 W (0084) is rejected with `NOT_KEYABLE` and does not start later; in fault (the arm dropped at the fault entry, A3.5) it is rejected with `NOT_ARMED` and does not start later. Its refusal is shown on a build that holds P-ATU-1; on a build without it, `NOT_CALIBRATED` comes first in A3.9b item 1's order and is the answer, with no start, and the row's own refusal is not shown there (HIS-08; 0032).",
    "reqs": [
     "B8",
     "A3.5",
-    "0084"
+    "A3.9b",
+    "0084",
+    "0032"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -7571,7 +7576,9 @@
     "sensor.set",
     "power.cycle"
    ],
-   "pending": [],
+   "pending": [
+    "P-ATU-1"
+   ],
    "tx_part": true,
    "notes": [],
    "timeout_s": 240
@@ -8326,9 +8333,11 @@
    "id": "T-B10-22",
    "origin": "spec",
    "part": "A-B",
-   "title": "`ATU_TUNE` = 1 while not armed is rejected with `NOT_ARMED` and does not start after a later arm (B10).",
+   "title": "`ATU_TUNE` = 1 while not armed is rejected with `NOT_ARMED` and does not start after a later arm (B10). Its refusal is shown on a build that holds P-ATU-1; on a build without it, `NOT_CALIBRATED` comes first in A3.9b item 1's order and is the answer, with no start, and the row's own refusal is not shown there (HIS-08; 0032).",
    "reqs": [
-    "B10"
+    "B10",
+    "A3.9b",
+    "0032"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -8337,7 +8346,9 @@
     "emulator"
    ],
    "needs": [],
-   "pending": [],
+   "pending": [
+    "P-ATU-1"
+   ],
    "tx_part": true,
    "notes": []
   },

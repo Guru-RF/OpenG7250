@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-17, T-B10-22, T-B8-16: A3.9b item 1's order puts `NOT_CALIBRATED` before `NOT_ARMED`,
+  `KEYED` and `NOT_KEYABLE`, so each row's refusal is shown on a build that holds P-ATU-1; without
+  it the answer is `NOT_CALIBRATED`, with no start (openg7250's question, 2026-12-27).
 - Consistency with B11.7's session-end rule (e8b0eaed): Table M-6 `rx_lost`, T-B6-09's marks,
   T-B10-56 and T-B11-18 name the loss after its session's last status packet, counted without the
   mark (openg7250's consistency pass over 2026-12-27, 1b716f05 to e8b0eaed).
