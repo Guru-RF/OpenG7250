@@ -77,6 +77,18 @@ class Holds(unittest.TestCase):
         s.frame(80_495, 0x10).pin(80_560, "PB14", 0)
         self.assertEqual(T.rf_gone_holds(s.ev, hooked=lambda t: True)[0], [], "SEND's release ends it first")
 
+    def test_gate_400_an_early_send_release_does_not_close_the_window(self):
+        s = self.lines_tx(keyed(), 500).drive(50_000, 0)
+        for p in ("PF6", "PC7", "PH11"):
+            s.pin(55_000, p, 0)  # a fault releasing SEND 5 ms after RF off, before t_rf_off
+        s.frame(60_600, 0x10).add(84_600, kind="pa_dac_reset")
+        self.assertEqual(len(T.rf_gone_holds(s.ev, hooked=lambda t: True)[0]), 1, "the chain A change still judged")
+        s = self.lines_tx(keyed(), 500).drive(50_000, 0)
+        for p in ("PF6", "PC7", "PH11"):
+            s.pin(55_000, p, 0)
+        s.frame(60_600, 0x10)  # no reset event, no PB14: t_rf_off (30 ms) ends it, not the early release
+        self.assertEqual(len(T.rf_gone_holds(s.ev, hooked=lambda t: True)[0]), 1)
+
     def test_the_finding_still_fails_with_the_reset_event(self):
         s = keyed().drive(50_000, 0).frame(60_600, 0x10).add(84_600, kind="pa_dac_reset").pin(84_650, "PB14", 0)
         self.assertEqual(len(T.rf_gone_holds(s.ev)[0]), 1)
