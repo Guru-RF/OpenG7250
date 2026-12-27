@@ -642,7 +642,8 @@ def _dac_reset(e: dict) -> bool:
     return e.get("kind") in DAC_RESET_KINDS or (e.get("kind") == "pa_dac" and e.get("reset") in (True, 1))
 
 
-def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_000, hooked=None) -> tuple:
+def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_000, hooked=None,
+                  release_floor_us: int | None = None) -> tuple:
     """At each unkey with RF on (the drive's DAC channel above 0, then written 0: RF off) until RF gone (the DAC reset,
     PB14 low; t_rf_off after RF off where no reset is logged; gate 399 N1 and gate 400 N1: emu's exact DAC reset event,
     else the first of PB14 low and SEND's release at or after t_rf_off, a sampled one, a 50 us sampler's, taken
@@ -653,6 +654,9 @@ def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_0
     the unkeys judged, the unkeys whose PA10 was not judged)."""
     ordered = _order(events)
     abytes = {i: b for i, _, b in _chain_a_bytes(ordered)}
+    # gate 401 N1: on a guard-time build (P-RF-3 mode 1) SEND's release counts as RF gone only from t_rf_off past RF
+    # off; on a threshold build (build_prf3 none or mode 0) RF gone comes by reading and may be earlier: from RF off
+    floor = t_rf_off_us if release_floor_us is None else release_floor_us
     exact, pb14, rels = [], [], []  # RF gone's candidates, each at the earliest it can have been (a sample less 50 us)
     for _, e in ordered:
         if _dac_reset(e):
@@ -671,7 +675,7 @@ def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_0
         if er is not None:
             return er
         c = [r for r in pb14 if t_off <= r <= t_off + RF_GONE_MAX_US]
-        c += [r for r in rels if t_off + t_rf_off_us <= r <= t_off + RF_GONE_MAX_US]
+        c += [r for r in rels if t_off + floor <= r <= t_off + RF_GONE_MAX_US]
         return min(c) if c else t_off + t_rf_off_us
     bad, judged, pa10_open = [], 0, 0
     bit7 = None  # chain A's bit 7 in force

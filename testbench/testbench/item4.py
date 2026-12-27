@@ -60,7 +60,10 @@ def rf_gone_window(ctx, label: str, since_us: int = 0, until_us: int | None = No
     runs = ctx.__dict__.get("_rf_log_runs") or []
     sub = [e for e in events if (e.get("t_us") is None or e["t_us"] >= since_us)
            and (until_us is None or e.get("t_us") is None or e["t_us"] <= until_us)]
-    bad, n, open_ = rf_gone_holds(sub, DRIVE_CH, t_rf_off_us(ctx) or 30_000, lambda t: hooked(runs, t))
+    from .t_reset_rf import guard_time_build
+    t_off = t_rf_off_us(ctx) or 30_000
+    floor = t_off if guard_time_build(ctx) else 0  # gate 401 N1: a threshold build's RF gone may come before t_rf_off
+    bad, n, open_ = rf_gone_holds(sub, DRIVE_CH, t_off, lambda t: hooked(runs, t), floor)
     if not n:
         return 0
     ctx.check(f"{label}: between RF off and RF gone (drive 0 to the DAC reset, PB14 low; t_rf_off where none is "

@@ -89,6 +89,15 @@ class Holds(unittest.TestCase):
         s.frame(60_600, 0x10)  # no reset event, no PB14: t_rf_off (30 ms) ends it, not the early release
         self.assertEqual(len(T.rf_gone_holds(s.ev, hooked=lambda t: True)[0]), 1)
 
+    def test_gate_401_a_threshold_build_takes_an_early_release(self):
+        s = self.lines_tx(keyed(), 500).drive(50_000, 0)
+        for p in ("PF6", "PC7", "PH11"):
+            s.pin(62_000, p, 0)  # RF gone by reading 12 ms after RF off, SEND released, then chain A back
+        s.frame(62_030, 0x10)
+        hk = lambda t: True  # noqa: E731
+        self.assertEqual(T.rf_gone_holds(s.ev, hooked=hk, release_floor_us=0)[0], [], "threshold build: in order")
+        self.assertEqual(len(T.rf_gone_holds(s.ev, hooked=hk)[0]), 1, "guard-time build: before t_rf_off, flagged")
+
     def test_the_finding_still_fails_with_the_reset_event(self):
         s = keyed().drive(50_000, 0).frame(60_600, 0x10).add(84_600, kind="pa_dac_reset").pin(84_650, "PB14", 0)
         self.assertEqual(len(T.rf_gone_holds(s.ev)[0]), 1)
