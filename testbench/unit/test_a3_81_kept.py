@@ -30,11 +30,21 @@ class Kept(unittest.TestCase):
         self.assertFalse(k["ok"], "trial 4 at 512 ms still fails")
         self.assertIn("latest in trial 4 (", k["detail"], "its own index, not its place among the judged")
         self.assertNotIn("not measured", k["detail"])
+        self.assertTrue(c.no_pass, "gate 424 F1: unjudged trials, no pass")
+
+    def test_gate_424_one_judged_in_bound_is_no_pass(self):
+        c = self.ctx()
+        tr = trials(unkept=(0, 1, 2, 3, 5))  # trial 4 alone judged
+        tr[4]["rf_off_us"] = tr[4]["last_hp_us"] + 503_000
+        A.judge_timeout(c, [], [], 0, tr, 500, 0)
+        self.assertTrue(next(k for k in c.checks if k["name"].startswith("(a) RF off"))["ok"])
+        self.assertTrue(c.no_pass, "1 of 6 judged in bound: still no pass")
 
     def test_all_kept_as_before(self):
         c = self.ctx()
         A.judge_timeout(c, [], [], 0, trials(), 500, 0)
         self.assertFalse([p for p in c.parts if "not kept" in p], "the SEND part (rf_off_us 0) is another matter")
+        self.assertFalse(getattr(c, "no_pass", False), "all kept: the part's no_pass not set")
         self.assertIn("6 of 6", next(k for k in c.checks if k["name"].startswith("(a) RF off"))["name"])
 
     def test_none_kept_no_timing_check(self):

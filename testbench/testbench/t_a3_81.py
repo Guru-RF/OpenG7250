@@ -374,6 +374,7 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
         if unkept:
             ctx.part(f"(a) {tag}: {len(unkept)} of {len(trials)} trials not judged: key.log answers not kept (no hp "
                      f"list), trials {unkept[:5]}{' and more' if len(unkept) > 5 else ''}")
+            ctx.no_pass = True  # gate 424 F1: an unjudged trial leaves the row no pass (the timing check can still fail)
         if judged:
             ds = [None if tr.get("rf_off_us") is None or tr.get("last_hp_us") is None
                   else tr["rf_off_us"] - tr["last_hp_us"] for tr in judged]
