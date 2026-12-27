@@ -142,5 +142,25 @@ class GroupB1(unittest.TestCase):
         self.assertGreater(F.HOT_EMU_MC, 80_000, "above T4")
 
 
+class LastHpArrival(unittest.TestCase):
+    """T-B10-07: the last High Priority packet's arrival from net.log, not the bench's mark after its send."""
+
+    def test_from_net_log(self):
+        from unittest import mock
+        c = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": ["net.log"]})
+        h = mock.MagicMock()
+        h.port = 50000
+        es = [{"dir": "to_radio", "radio_port": 1027, "peer": "10.0.0.1:50000", "t_us": t} for t in (100, 200, 900)]
+        es.append({"dir": "to_radio", "radio_port": 1027, "peer": "10.0.0.1:50001", "t_us": 300})
+        with mock.patch("testbench.t_a2.netlog_read", lambda ctx: es):
+            self.assertEqual(T.last_hp_arrival(c, h, 500), 200)
+            self.assertIsNone(T.last_hp_arrival(c, h, None))
+
+    def test_no_net_log(self):
+        from unittest import mock
+        c = core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": []})
+        self.assertIsNone(T.last_hp_arrival(c, mock.MagicMock(), 500))
+
+
 if __name__ == "__main__":
     unittest.main()

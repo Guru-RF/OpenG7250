@@ -534,6 +534,20 @@ def arm_state(h: Host):
     return None if st is None else st & 0xF
 
 
+def last_hp_arrival(ctx, h: Host, before_us: int | None) -> int | None:
+    """T-B10-07's reference: the last High Priority packet's arrival at the radio's port 1027 from h's port before the
+    unkey (net.log, the radio's own clock), where net.log is offered; None elsewhere. The bench's hw.observe read after
+    its send can come before the radio takes the datagram (the model's S runs, 27 Dec: 202.14 and 202.83 ms against
+    the 202 ms bound, 1 in 3)."""
+    if before_us is None or "net.log" not in ctx.endpoint.get("fixtures", []):
+        return None
+    from .t_a2 import netlog_read
+    from .p2 import PORT_HP
+    ts = [e["t_us"] for e in netlog_read(ctx) if e.get("dir") == "to_radio" and e.get("radio_port") == PORT_HP
+          and str(e.get("peer", "")).endswith(f":{h.port}") and e["t_us"] < before_us]
+    return max(ts) if ts else None
+
+
 @test("T-B10-07")
 @on_route
 def t_b10_07(ctx: Ctx):
@@ -557,6 +571,8 @@ def t_b10_07(ctx: Ctx):
                 ctx.eq(f"{label}: keyed", (tx_state(h) or 0) & 1, 1)
                 if timed:
                     ctx.fixture("rf.log", action="start")
+                    if "net.log" in ctx.endpoint.get("fixtures", []):
+                        ctx.fixture("net.log", action="start")  # the last packet's arrival (last_hp_arrival)
                 h.keepalive(**o.hp)  # the last High Priority packet
                 t_last = mark(ctx) if timed else None
                 e = Elapsed(kt / 1000 + 0.2)  # host and radio time: on an emulator radio time may run slower
@@ -567,10 +583,13 @@ def t_b10_07(ctx: Ctx):
                 if timed:
                     ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
                     off = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0), None)
+                    t_ref, src = last_hp_arrival(ctx, h, off), "net.log's arrival"
+                    if t_ref is None:
+                        t_ref, src = t_last, "hw.observe after the bench's send"
                     lo, hi = kt * 1000 - HP_EVERY_S * 1e6 - 2_000, kt * 1000 + 2_000
                     ctx.check(f"{label}: the unkey {kt} ms after the last High Priority packet (rf.log; within the "
-                              "keepalive period and a tick)", off is not None and lo <= off - t_last <= hi,
-                              f"{(off - t_last) / 1000 if off is not None else None} ms after the last packet")
+                              "keepalive period and a tick)", off is not None and lo <= off - t_ref <= hi,
+                              f"{(off - t_ref) / 1000 if off is not None else None} ms after the last packet ({src})")
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)
