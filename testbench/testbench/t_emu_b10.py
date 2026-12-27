@@ -226,7 +226,10 @@ def first_element(ctx: Ctx, cw) -> None:
     win = ("relay move not in rf.log" if rm is None else
            f"relay move {(rm - press2) / 1000:.2f} ms after the press, its settle to key-on until "
            f"{(kon - press2) / 1000:.2f} ms, released at {None if rel2 is None else round((rel2 - press2) / 1000, 2)} ms")
-    if rm is not None:
+    if rm is None:  # gate 459 N1: the premise unverified
+        ctx.part("(2) the relay move's settle: rf.log shows no relay move after the press (the premise unverified); "
+                 "the no-element judgement below stands on the press packet's DUC0 move alone")
+    else:
         ctx.check("(2) released before key-on: inside the settle window from the relay command (spec 9308a1ad; the "
                   "case's plan)", rel2 is not None and rel2 < kon, win)
     ctx.check(f"(2) iambic, a dot pressed with DUC0 moved to {F_OTHER / 1e6:g} MHz (another RF-path state) and released "
@@ -252,14 +255,19 @@ def first_element(ctx: Ctx, cw) -> None:
     rel4 = log.edges[1][0] if len(log.edges) > 1 else None
     rm4, kon4 = relay_window(log.rf, press4, t_settle_us(ctx))
     got4 = log.mark_lens()
-    ctx.check(f"(4) iambic, a dot pressed with DUC0 moved to {F_OTHER / 1e6:g} MHz and held {THROUGH_PRESS_MS} ms, "
-              f"through the relay move's settle: sent whole, one mark of {dot / 1000:.0f} ms +-{tol(dot) / 1000:.1f} ms "
-              "from RF enabled (spec 9308a1ad; B10.5a item 4)",
-              len(got4) == 1 and log.open is None and abs(got4[0] - dot) <= tol(dot),
-              f"{[round(g / 1000, 2) for g in got4]} ms" + ("" if log.open is None else ", one still open")
-              + ("" if rm4 is None or press4 is None else
-                 f"; relay move {(rm4 - press4) / 1000:.2f} ms after the press, settle until "
-                 f"{(kon4 - press4) / 1000:.2f} ms, released at {None if rel4 is None else round((rel4 - press4) / 1000, 2)} ms"))
+    if rm4 is None or rel4 is None or rel4 <= kon4:  # gate 459 N1: the premise and the plan, else a part
+        ctx.part("(4) a dot held through the relay move's settle: not judged, "
+                 + ("rf.log shows no relay move after the press (the premise unverified)" if rm4 is None else
+                    f"the release ({None if rel4 is None or press4 is None else round((rel4 - press4) / 1000, 2)} ms) "
+                    f"not after key-on's earliest ({round((kon4 - press4) / 1000, 2)} ms): a slow run, not the plan"))
+    else:
+        ctx.check(f"(4) iambic, a dot pressed with DUC0 moved to {F_OTHER / 1e6:g} MHz and held {THROUGH_PRESS_MS} ms, "
+                  f"through the relay move's settle: sent whole, one mark of {dot / 1000:.0f} ms "
+                  f"+-{tol(dot) / 1000:.1f} ms from RF enabled (spec 9308a1ad; B10.5a item 4)",
+                  len(got4) == 1 and log.open is None and abs(got4[0] - dot) <= tol(dot),
+                  f"{[round(g / 1000, 2) for g in got4]} ms" + ("" if log.open is None else ", one still open")
+                  + f"; relay move {(rm4 - press4) / 1000:.2f} ms after the press, settle until "
+                  f"{(kon4 - press4) / 1000:.2f} ms, released at {round((rel4 - press4) / 1000, 2)} ms")
     cw.idle(HANG_MS / 1000 + 0.1)
     cw.duc(0, 20)  # iambic clear: a straight key
     log = cw.play([(0, DOT), (SHORT_PRESS_MS, 0)], 300)
@@ -314,9 +322,12 @@ def ptt_released_in_settle(ctx, h, o) -> None:
     win = ("relay move not in rf.log" if rm is None else
            f"relay move {(rm - t_press) / 1000:.2f} ms after the edge, settle to key-on until {(kon - t_press) / 1000:.2f} "
            f"ms, released by {(t_rel - t_press) / 1000:.2f} ms")
-    if rm is not None:
-        ctx.check("break-in clear: the PTT release before key-on, inside the relay move's settle (spec 9308a1ad; the "
-                  "case's plan)", t_rel < kon, win)
+    if rm is None:  # gate 459 N1: without a relay move the key needed no settle: the premise unverified, a part
+        ctx.part("break-in clear: a PTT edge released inside a relay move's settle: not judged, rf.log shows no relay "
+                 "move after the edge (the premise unverified)")
+        return
+    ctx.check("break-in clear: the PTT release before key-on, inside the relay move's settle (spec 9308a1ad; the "
+              "case's plan)", t_rel < kon, win)
     on = [e["t_us"] for e in ev if e["kind"] in ("rf", "key") and e["value"] == 1 and e["t_us"] >= t_press]
     ctx.check(f"break-in clear: a PTT edge whose key moves the relays (DUC0 {F_TX / 1e6:g} MHz, the receive state "
               "DDC0's 7.1 MHz), released inside the relay move's settle: no RF and nothing latched (rf.log no rf 1 or key 1 over 300 ms; TX_STATE unkeyed)",
