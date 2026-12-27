@@ -658,9 +658,9 @@ def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_0
     # off; on a threshold build (build_prf3 none or mode 0) RF gone comes by reading and may be earlier: from RF off
     floor = t_rf_off_us if release_floor_us is None else release_floor_us
     exact, pb14, rels = [], [], []  # RF gone's candidates, each at the earliest it can have been (a sample less 50 us)
-    for _, e in ordered:
+    for q0, e in ordered:
         if _dac_reset(e):
-            exact.append(_t(e))
+            exact.append((_t(e), q0))
         elif e.get("kind") == "gpio" and e.get("pin") == "PB14" and _lvl(e) == 0:
             pb14.append(_t(e) if e.get("store") is True else _t(e) - SAMPLE_US)
     for t, v in send_line_changes(events):  # SEND's release: right after RF gone (A3.9a item 1)
@@ -671,12 +671,12 @@ def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_0
         """The window's end for an RF off at t_off (gate 400 N1): emu's exact DAC reset; else the first of PB14 low and
         SEND's release, the release only at or after t_rf_off past RF off (a fault releasing SEND early must not close
         the window early); else t_rf_off after RF off."""
-        er = next((r for r in sorted(exact) if t_off <= r <= t_off + RF_GONE_MAX_US), None)
+        er = next(((r, q1) for r, q1 in sorted(exact) if t_off <= r <= t_off + RF_GONE_MAX_US), None)
         if er is not None:
-            return er
+            return er  # the exact reset: the window ends at its write (seq), a later write in its us is after it
         c = [r for r in pb14 if t_off <= r <= t_off + RF_GONE_MAX_US]
         c += [r for r in rels if t_off + floor <= r <= t_off + RF_GONE_MAX_US]
-        return min(c) if c else t_off + t_rf_off_us
+        return (min(c) if c else t_off + t_rf_off_us), None
     bad, judged, pa10_open = [], 0, 0
     bit7 = None  # chain A's bit 7 in force
     pa10 = None
@@ -688,19 +688,18 @@ def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_0
         win = None
     for i, (q, e) in enumerate(ordered):
         t, k = _t(e), e.get("kind")
-        if win is not None and (t > win[1] if win[1] is not None else False):
-            close()
+        if win is not None and (q >= win[5] if win[5] is not None else t > win[1]):
+            close()  # past RF gone: by the reset's own write (seq) where exact (gate k1: the same us by seq), else time
         if k == "pa_dac" and e.get("channel") == drive_ch:
             v = int(e.get("value") or 0)
             if v == 0 and drive > 0 and win is None:
                 ok_h = hooked is None or hooked(t)
-                win = [t, rf_gone(t), bit7, pa10, ok_h]
+                end_t, end_q = rf_gone(t)
+                win = [t, end_t, bit7, pa10, ok_h, end_q]
                 judged += 1
                 pa10_open += 0 if ok_h else 1
             drive = v
             continue
-        if win is not None and t > win[1]:
-            close()  # RF gone
         if k == "gpio" and e.get("pin") == "PB14":
             continue
         if i in abytes:
@@ -728,7 +727,8 @@ def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_0
 TX_ENABLE_BIT = 2  # byte 0 of the 0x01 configuration frame: bit 2 most likely the FPGA's TX enable (HIS 80; 0146)
 FPGA_REF_US = 20_000  # an FPGA TX-off write this long after the drive's 0 at most is that RF off's
 RF_OFF_DRIVE_NOTE = "from the drive DAC 0, a lower bound of RF off; the FPGA RF-off write is not traced in this build"
-RF_OFF_FPGA_NOTE = "from the FPGA RF-off write (hw.trace fpga_frame 0x01, the transmit bit clear)"
+RF_OFF_FPGA_NOTE = ("from the FPGA RF-off write (hw.trace fpga_frame 0x01, the transmit bit, byte 0 bit 2, going from "
+                    "set to clear; HIS 80, PROBABLE)")
 
 
 def _frame_bytes(e: dict) -> list[int]:
@@ -743,15 +743,20 @@ def _frame_bytes(e: dict) -> list[int]:
 
 def fpga_tx_off(events: list[dict]) -> list[int]:
     """The times of hw.trace fpga_frame events that turn the transmitter off: command 0x01 (cmd or command) with byte
-    0's transmit bit (TX_ENABLE_BIT) clear."""
-    out = []
-    for e in events:
+    0's transmit bit (TX_ENABLE_BIT) clear where the 0x01 frame before it had it set (gate 418 N1: a transition, so a
+    receive retune's frame that never set the bit is no RF off)."""
+    out, prev = [], None
+    for e in sorted(events, key=lambda e: e.get("seq", 0)):
         if e.get("kind") != "fpga_frame":
             continue
         cmd = e.get("cmd", e.get("command"))
         b = _frame_bytes(e)
-        if cmd in (1, "0x01", "01") and b and not b[0] >> TX_ENABLE_BIT & 1:
+        if cmd not in (1, "0x01", "01") or not b:
+            continue
+        on = b[0] >> TX_ENABLE_BIT & 1
+        if not on and prev == 1:
             out.append(_t(e))
+        prev = on
     return sorted(out)
 
 

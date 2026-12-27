@@ -98,6 +98,12 @@ class Holds(unittest.TestCase):
         self.assertEqual(T.rf_gone_holds(s.ev, hooked=hk, release_floor_us=0)[0], [], "threshold build: in order")
         self.assertEqual(len(T.rf_gone_holds(s.ev, hooked=hk)[0]), 1, "guard-time build: before t_rf_off, flagged")
 
+    def test_gate_k1_the_resets_us_by_seq(self):  # cd323efe-ek: PA10 at the reset's us, after it by seq
+        s = keyed().drive(50_000, 0).add(80_300, kind="pa_dac_reset").pin(80_300, "PA10", 1)
+        self.assertEqual(T.rf_gone_holds(s.ev)[0], [], "after the reset's write: past RF gone")
+        s = keyed().drive(50_000, 0).pin(80_300, "PA10", 1).add(80_300, kind="pa_dac_reset")
+        self.assertEqual(len(T.rf_gone_holds(s.ev)[0]), 1, "before the reset's write in the same us: inside")
+
     def test_the_finding_still_fails_with_the_reset_event(self):
         s = keyed().drive(50_000, 0).frame(60_600, 0x10).add(84_600, kind="pa_dac_reset").pin(84_650, "PB14", 0)
         self.assertEqual(len(T.rf_gone_holds(s.ev)[0]), 1)

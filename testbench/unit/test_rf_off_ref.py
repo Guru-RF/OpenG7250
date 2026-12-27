@@ -13,7 +13,13 @@ def frame(t, b0, cmd=1):
 class Ref(unittest.TestCase):
     def test_tx_off_frames(self):
         ev = [frame(100, 0x05), frame(200, 0x01), frame(300, 0x01, cmd=2), dict(kind="fpga_frame", t_us=400)]
-        self.assertEqual(T.fpga_tx_off(ev), [200], "0x01 with bit 2 clear only")
+        self.assertEqual(T.fpga_tx_off(ev), [200], "0x01 with bit 2 going clear only")
+
+    def test_gate_418_a_transition_only(self):  # a receive retune's frame that never set bit 2 is no RF off
+        self.assertEqual(T.fpga_tx_off([frame(100, 0x01), frame(200, 0x01)]), [])
+        self.assertEqual(T.fpga_tx_off([frame(100, 0x01), frame(150, 0x05), frame(200, 0x01), frame(300, 0x01)]),
+                         [200])
+        self.assertIn("HIS 80, PROBABLE", T.RF_OFF_FPGA_NOTE)
 
     def test_ref_or_lower_bound(self):
         self.assertEqual(T.rf_off_ref([1_500], 1_000), (1_500, T.RF_OFF_FPGA_NOTE))
@@ -37,13 +43,16 @@ class Rows(unittest.TestCase):
     def test_b_from_the_fpga_write(self):
         c = self.ctx()
         tr = self.trials()
-        A.judge_unkey(c, [frame(1_000_000 * i + 4_200, 0x01) for i in range(3)], tr, 0)
+        ev = []
+        for i in range(3):
+            ev += [frame(1_000_000 * i + 500, 0x05), frame(1_000_000 * i + 4_200, 0x01)]
+        A.judge_unkey(c, ev, tr, 0)
         self.assertIn(T.RF_OFF_FPGA_NOTE, c.checks[0]["detail"])
         self.assertEqual([t["rf_off_us"] - t["inj_us"] for t in tr], [4_200] * 3)
         self.assertEqual(tr[0]["rf_drive0_us"], 3_000)
 
     def test_band_order_counts_t_rf_off_from_the_fpga_write(self):
-        tr = [frame(19_890_000, 0x01)]  # 10 ms after the drive's 0: SEND 25 ms after it is early
+        tr = [frame(50, 0x05), frame(19_890_000, 0x01)]  # 10 ms after the drive's 0: SEND 25 ms after it is early
         for i, p in enumerate(("PF6", "PC7", "PH11")):
             tr += [dict(kind="gpio", seq=i + 1, t_us=100, pin=p, level=1),
                    dict(kind="gpio", seq=i + 10, t_us=19_915_000, pin=p, level=0)]

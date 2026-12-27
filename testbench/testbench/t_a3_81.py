@@ -278,6 +278,29 @@ def keep_log(log: dict) -> dict:
     return {k: log.get(k) for k in ("key", "rf", "hp", "dropped")}
 
 
+def hp_refused(e: dict) -> bool:
+    """A key.log hp entry for a datagram refused at a full socket, which never arrived in port 1027's socket (gate k1;
+    emu c2232be0): refused true, or taken / in_socket false."""
+    return bool(e.get("refused")) or e.get("taken") is False or e.get("in_socket") is False
+
+
+def keylog_last_taken(log: dict, stop_us: int) -> dict:
+    """Gate j3, k1 (27 Dec; emu on cd323efe-ek: the image read every 1027 datagram within 0.1 to 0.35 ms of delivery,
+    but the bench's last keepalives were delivered 41 to 107 ms late, in shifted bursts): (a)'s reference is the last
+    High Priority datagram the image took into port 1027 (key.log hp, its arrival on the radio's clock), up to the
+    trial's RF off (key.log rf: the first off after the bench's stop; else its key off), not the bench's send. A
+    datagram refused at a full socket never arrived: not counted, counted apart. {last_hp_us, refused, lag_us: that
+    arrival less the bench's stop (the send-to-delivery lag, information)}."""
+    hp = [e for e in log.get("hp", []) if e.get("t_us") is not None]
+    refused = sum(1 for e in hp if hp_refused(e))
+    anchor = first_off(log.get("rf", []), stop_us) if log.get("has_rf") else None
+    if anchor is None:
+        anchor = first_off(log.get("key", []), stop_us)
+    taken = [e["t_us"] for e in hp if not hp_refused(e) and (anchor is None or e["t_us"] <= anchor)]
+    last = max(taken) if taken else None
+    return dict(last_hp_us=last, refused=refused, lag_us=None if last is None else last - stop_us)
+
+
 def keylog_timing(log: dict, stop_us: int) -> tuple[int | None, int | None]:
     """From one trial's key.log: the last High Priority packet received on 1027 at or before stop_us (hp, its time
     entering the CH394 socket buffer) and the first key-off after it (key.log's key with on 0), both on the radio's clock."""
@@ -345,8 +368,9 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
               for tr in trials]
         v = [d for d in ds if d is not None]
         lo, hi = kt_ms * 1000, kt_ms * 1000 + REACT_US
-        ctx.check(f"(a) RF off {kt_ms} to {kt_ms + 10} ms after the last High Priority packet in every trial (key.log "
-                  f"rf; the latest judged) {tag}",
+        ctx.check(f"(a) RF off {kt_ms} to {kt_ms + 10} ms after the last High Priority packet taken into port 1027 "
+                  f"(key.log hp, its arrival; refused ones not counted) in every trial (key.log rf; the latest judged) "
+                  f"{tag}",
                   len(v) == len(ds) and bool(v) and min(v) >= lo and max(v) <= hi, worst(trials, ds, A_KEYS, lo=lo))
         judge_send_after_rf_off(ctx, trials, rf_off_us, f"(a) {tag}", events)
     else:
@@ -359,6 +383,14 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
             extra[i] = {"last_hp_us": last, "send_us": rel}
         ctx.check(f"information (not judged): (a) SEND released after the last High Priority packet {tag}", True,
                   worst(trials, ds, A_KEYS + ("send_us",), extra=extra))
+    lags = sorted(tr["hp_lag_us"] for tr in trials if tr.get("hp_lag_us") is not None)
+    if lags or any(tr.get("hp_refused") for tr in trials):
+        ref = sum(tr.get("hp_refused") or 0 for tr in trials)
+        ctx.check(f"information (not judged): (a) the bench's last keepalive: its arrival in port 1027 less the bench's "
+                  f"stop (the send-to-delivery lag; RF off counted from that arrival, gate j3, k1) {tag}", True,
+                  (f"{len(lags)} trials, {lags[0] / 1000:.1f} to {lags[-1] / 1000:.1f} ms, median "
+                   f"{lags[len(lags) // 2] / 1000:.1f} ms" if lags else "no arrival read")
+                  + f"; {ref} datagrams refused at a full socket, not counted")
     bad = [(i, tr.get("ts"), tr.get("arm")) for i, tr in enumerate(trials)
            if tr.get("ts") is None or tr["ts"] & 1 or tr["ts"] >> 16 & 0xFF != REASON_TIMEOUT
            or tr.get("arm") is None or tr["arm"] & 0xF != 1]
@@ -596,7 +628,9 @@ def run_timeout(ctx, s: Session, rng, kt_ms: int, keylog: bool = False) -> list[
         tr["ts_us"] = radio_us(ctx)  # at or after the TX_STATE read: the worst trial's place in the trace
         if keylog:
             log = keylog_read(ctx)
-            tr["last_hp_us"], tr["off_us"] = keylog_timing(log, stop)
+            lt = keylog_last_taken(log, stop)  # gate j3, k1: the last datagram taken into 1027, not the bench's send
+            tr["last_hp_us"], tr["hp_refused"], tr["hp_lag_us"] = lt["last_hp_us"], lt["refused"], lt["lag_us"]
+            tr["off_us"] = None if tr["last_hp_us"] is None else first_off(log["key"], tr["last_hp_us"])
             tr["keylog_dropped"] = log["dropped"]
             tr["has_rf"] = log["has_rf"]
             tr["rf_off_us"] = None if tr["last_hp_us"] is None else first_off(log["rf"], tr["last_hp_us"])
