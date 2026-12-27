@@ -97,8 +97,9 @@ that would close each: `analysis/his-open-questions-order.md` (2026-12-01).
   state (decides which retunes while keyed are allowed without unkeying).
 - Added by 0022 §23: relay settle time `t_settle` and the RF-gone guard time `t_rf_off`
   (or forward-power threshold `P_rf_off`) before any relay moves after unkey.
-- Added by 0022 §57: `t_rf_off` + `t_settle` must not exceed 98.75 ms, so that the DUC
-  underrun time fits between the key latency + 1.25 ms and the 100 ms minimum keyed timeout.
+- Added by 0022 §57: `t_rf_off` + `t_settle` must not exceed 98.75 ms (97.75 ms since 0153), so
+  that the DUC underrun time fits between the key latency + 1.25 ms and the 100 ms minimum keyed
+  timeout; since 0153 the key latency includes `t_step` = 1 ms for the firmware's own steps.
 - Added by 0022 §83 item 2: may a relay be commanded again before it has settled (needed
   to go straight from one TX state to another without the return to RX)?
 

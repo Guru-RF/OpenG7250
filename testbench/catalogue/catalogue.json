@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "d6109ea2",
-  "sha256_of_inputs": "92df05a8edacb5af7caabbb55f6ec208c7a8b56dc938c66ccce9367f15923aca"
+  "commit": "a3714140",
+  "sha256_of_inputs": "eea9de4a223a7d28ee090ff4ec8a214730ed0b44d7dfc78132a6cd55d824a664"
  },
  "his": {
   "commit": "069ea0b"
@@ -4762,12 +4762,13 @@
    "id": "T-A3-76",
    "origin": "spec",
    "part": "A-B",
-   "title": "A3.9a on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: over a band change, RF off, `t_rf_off` (P-RF-3, simulated: RF gone), SEND released (until P-SYS-8: each of PC7, PF6, PH11 back at its RX level, A3.6 after Table A3-6b), the relays in a later write (T/R relay, RX attenuator during TX, the deferred band relays), `t_settle` (P-RF-2, simulated), then SEND (A3.9a items 1, 2, 4); no relay write while SEND is asserted, which follows from that order at the unkey and the key and from no RF-path change applied while keyed (A3.9a item 4; A3.1b), over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit)",
+   "title": "A3.9a on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path: over a band change, RF off, `t_rf_off` (P-RF-3, simulated: RF gone), SEND released (until P-SYS-8: each of PC7, PF6, PH11 back at its RX level, A3.6 after Table A3-6b), the relays in a later write (T/R relay, RX attenuator during TX, the deferred band relays), `t_settle` (P-RF-2, simulated), then SEND (A3.9a items 1, 2, 4); no relay write while SEND is asserted, which follows from that order at the unkey and the key and from no RF-path change applied while keyed (A3.9a item 4; A3.1b), over 1000 random retunes (A3.9a); at every unkey, the time from `t_rf_off` to RF gone being judged plus the step from RF gone to the relay command at most `t_step` = 1 ms, the latest judged; and on a keyed retune (the release with the next frequency and the press arriving together), the press keys within `t_rf_off` + `t_step` + `t_settle` of the later of the press and the unkey (A3.9a item 3; A3.10; 0153) (was T-A3-E08, proposed; coverage audit)",
    "reqs": [
     "A3",
     "A3.9a",
     "A3.6",
     "A3.1b",
+    "A3.10",
     "Table A3-6"
    ],
    "scope": "v1.0",
@@ -8467,7 +8468,7 @@
    "id": "T-B10-32",
    "origin": "spec",
    "part": "A-B",
-   "title": "With TX source PTT, CW select clear and no DUC I&Q at the key, the radio unkeys with `TX_STATE` reason 3 between the underrun time and the underrun time + 10 ms after the key; a host that sends its first DUC I&Q packet 1.25 ms after the PTT edge is not cut; while the FIFO is empty the DUC gets zero samples (reference model); the underrun time is at least `t_rf_off` + `t_settle` + 1.25 ms and at most `KEYED_TIMEOUT` (B10.5).",
+   "title": "With TX source PTT, CW select clear and no DUC I&Q at the key, the radio unkeys with `TX_STATE` reason 3 between the underrun time and the underrun time + 10 ms after the key; a host that sends its first DUC I&Q packet 1.25 ms after the PTT edge is not cut; while the FIFO is empty the DUC gets zero samples (reference model); the underrun time is at least `t_rf_off` + `t_settle` + `t_step` + 1.25 ms (`t_step` = 1 ms, 0153) and at most `KEYED_TIMEOUT` (B10.5).",
    "reqs": [
     "B10",
     "B10.5"
