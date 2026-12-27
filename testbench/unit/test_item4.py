@@ -146,6 +146,15 @@ class StopOrder(unittest.TestCase):
         self.assertIsNone(r["pb14"], "sampled: not judged")
         self.assertTrue(T.stop_pin_order(self.stop(pb14_store=True), 1000)["pb14"])
 
+    def test_unkeyed_lines_and_pa10_already_safe(self):  # gate 393 N1: the hook logs level changes only
+        s = Seq()
+        for p in ("PF6", "PC7", "PH11"):
+            s.gpio(10, p, 0)
+        s.gpio(10, "PA10", 1).add(1000, kind="gpio", pin="PB14", level=0)
+        self.assertTrue(T.stop_pin_order(s.ev, 1000)["ok"], "nothing to write: in order")
+        s.gpio(1005, "PC7", 1)  # a write after PA10 (already high): out of order
+        self.assertFalse(T.stop_pin_order(s.ev, 1000)["ok"])
+
     def test_pa10_before_the_lines_or_late_fails(self):
         self.assertFalse(T.stop_pin_order(self.stop(pa10_seq_late=False), 1000)["ok"])
         self.assertFalse(T.stop_pin_order(self.stop(pa10_dt=25), 1000)["ok"], "past 20 us")

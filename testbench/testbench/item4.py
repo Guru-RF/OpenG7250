@@ -43,6 +43,35 @@ def item4_unkeys(ctx, label: str, since_us: int = 0, until_us: int | None = None
     return n
 
 
+def rf_gone_window(ctx, label: str, since_us: int = 0, until_us: int | None = None, events=None) -> int:
+    """Gate (h5): between RF off and RF gone (the DAC reset, else t_rf_off) no change of chain A's T/R bit 7 and no PA10
+    rise (trace.rf_gone_holds), at each unkey with RF on whose RF off lies in [since_us, until_us]; a fail. Chain A's
+    bytes are write-logged always; PA10 only while rf.log runs, else that half is a part. The unkeys judged."""
+    if events is None:
+        if not getattr(ctx, "trace_file", None):
+            return 0
+        from .trace import load
+        try:
+            events = load(ctx.trace_file)
+        except OSError:
+            return 0
+    from .t_m3_rfpath import t_rf_off_us
+    from .trace import rf_gone_holds
+    runs = ctx.__dict__.get("_rf_log_runs") or []
+    sub = [e for e in events if (e.get("t_us") is None or e["t_us"] >= since_us)
+           and (until_us is None or e.get("t_us") is None or e["t_us"] <= until_us)]
+    bad, n, open_ = rf_gone_holds(sub, DRIVE_CH, t_rf_off_us(ctx) or 30_000, lambda t: hooked(runs, t))
+    if not n:
+        return 0
+    ctx.check(f"{label}: between RF off and RF gone (drive 0 to the DAC reset, PB14 low; t_rf_off where none is "
+              "logged) no change of chain A's T/R bit 7 and no PA10 rise (hw.trace write-logged; A3.9a items 1, 4)",
+              not bad, f"{len(bad)} problems in {n} unkeys with RF on" + (f": {bad[:3]}" if bad else ""))
+    if open_:
+        ctx.part(f"{label}: no PA10 rise between RF off and RF gone at {open_} of {n} unkeys: not judged, PA10's port "
+                 "is not write-logged there (rf.log not running); chain A's bit 7 judged at all")
+    return n
+
+
 def hooked(runs: list, t: int) -> bool:
     """Whether t (radio us) lies in one of rf.log's runs (Ctx.rf_log_mark): a start of unknown time counts from the
     trace's start, a run not stopped to its end, a stop of unknown time (-1) ends it at once."""
@@ -60,6 +89,7 @@ def item4_after(label: str):
         def run(ctx, *a, **k):
             out = fn(ctx, *a, **k)
             item4_unkeys(ctx, label)
+            rf_gone_window(ctx, label)  # gate (h5)
             return out
         run.__wrapped__ = getattr(fn, "__wrapped__", fn)  # a unit reaching the row's body under its own wrapper
         return run

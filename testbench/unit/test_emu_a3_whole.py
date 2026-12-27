@@ -150,7 +150,8 @@ class T_A3_73_Coupler(unittest.TestCase):
 
     def test_inside_then_above_l_passes(self):
         ctx, calls = self.go()
-        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 4, ctx.checks)
+        own = [c for c in ctx.checks if "between RF off and RF gone" not in c["name"]]  # gate (h5)'s check apart
+        self.assertEqual([c["ok"] for c in own], [True] * 4, ctx.checks)
         self.assertEqual(calls[-1], ("sensor.set", {"name": "fwd_power_mw", "value": 0}))  # put back
 
     def test_the_hold_above_l_records_its_evidence(self):
@@ -161,9 +162,10 @@ class T_A3_73_Coupler(unittest.TestCase):
         # openg7250, 15 Dec: a reading that follows the drive falls inside L after the REDUCE; no option, no 150 W case
         ctx, _ = self.go(states=((1, 0),), options=("clear", "raw"))
         self.assertEqual(self.diags, [(t_emu_a3.FWD_INSIDE_MW, False, False)])
-        self.assertEqual([c["ok"] for c in ctx.checks], [True])
-        self.assertEqual(len(ctx.parts), 1)
-        self.assertIn("follow_drive false", ctx.parts[0])
+        self.assertEqual([c["ok"] for c in ctx.checks if "between RF off and RF gone" not in c["name"]], [True])
+        own = [x for x in ctx.parts if "between RF off and RF gone" not in x]  # gate (h5)'s PA10 part apart
+        self.assertEqual(len(own), 1)
+        self.assertIn("follow_drive false", own[0])
 
     def test_hold_sends_follow_drive_false_with_while_keyed(self):
         # emu/bench eaf2e287: {name, raw, while_keyed: true, follow_drive: false}; the 50 W case keeps the old rule

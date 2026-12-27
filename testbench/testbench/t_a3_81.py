@@ -250,6 +250,8 @@ def item4_case(ctx, events, trials: list[dict], start: str, label: str) -> int:
     t1 = max((tr.get("ts_us") or tr.get(start) or 0 for tr in trials), default=None)
     if t0 is None:
         return 0
+    from .item4 import rf_gone_window
+    rf_gone_window(ctx, f"T-A3-81 {label}", t0, t1, events)  # gate (h5)
     return item4_unkeys(ctx, f"T-A3-81 {label}", t0, t1, events)
 
 

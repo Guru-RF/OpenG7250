@@ -568,28 +568,122 @@ STOP_LINES = ("PF6", "PC7", "PH11")
 
 def stop_pin_order(events: list[dict], entry_us: int, window_us: int = STOP_WINDOW_US) -> dict:
     """A3.6's stop path at an unexpected stop (gate 383 N1, T-A3-62): from the fault handler's entry, PB14 written
-    first, then the three T/R lines (PF6, PC7, PH11) written, then PA10 written high in a later write, all within
-    window_us, in the firmware's order of writes (seq). PB14 (port B) is a 50 us sampler's after the boot (emu, 27
-    Dec), so its place is judged only on an event marked store-exact (store true). {ok, detail, pb14: True, False or
-    None (not judged: sampled)}."""
-    win = [e for e in events if e.get("kind") == "gpio" and e.get("t_us") is not None
-           and entry_us <= e["t_us"] <= entry_us + window_us]
-    first = {}
-    for e in sorted(win, key=lambda e: e.get("seq", 0)):
+    first, then the three T/R lines (PF6, PC7, PH11) at RX, then PA10 high in a later write, all within window_us, in
+    the firmware's order of writes (seq). emu's store hook logs an event only where a store changes a watched pin's
+    level (gate 393 N1): a line already at RX at the entry, with no write after PA10 high, counts as in order, and
+    PA10 already high at the entry needs no rise. PB14 (port B) is a 50 us sampler's after the boot (emu, 27 Dec), so
+    its place is judged only on an event marked store-exact (store true). {ok, detail, pb14: True, False or None (not
+    judged: sampled)}."""
+    lvl = {}
+    for e in events:  # the levels in force at the entry
+        if e.get("kind") == "gpio" and e.get("t_us") is not None and e["t_us"] < entry_us and _lvl(e) in (0, 1):
+            lvl[e.get("pin")] = _lvl(e)
+    win = sorted([e for e in events if e.get("kind") == "gpio" and e.get("t_us") is not None
+                  and entry_us <= e["t_us"] <= entry_us + window_us], key=lambda e: e.get("seq", 0))
+    first, writes = {}, {p: [] for p in STOP_LINES}
+    for e in win:
         p = e.get("pin")
+        if p in STOP_LINES:
+            writes[p].append(e)
         if p in STOP_LINES + ("PB14",) and p not in first:
             first[p] = e
         if p == "PA10" and _lvl(e) == 1 and "PA10" not in first:
             first["PA10"] = e
-    lines = [first.get(p) for p in STOP_LINES]
     pa10 = first.get("PA10")
+    pa10_before = lvl.get("PA10") == 1
+    def line_ok(p):
+        w = writes[p]
+        if not w:  # no write in the window: in order where already at RX
+            return lvl.get(p, TR_RX[p]) == TR_RX[p]
+        if pa10 is None:  # PA10 already high: a line written now comes after it
+            return False
+        return _lvl(w[-1]) == TR_RX[p] and all(x.get("seq", 0) < pa10.get("seq", 0) for x in w)
+    ok = (pa10 is not None or pa10_before) and all(line_ok(p) for p in STOP_LINES)
+    lines = [first.get(p) for p in STOP_LINES]
     rel = lambda e: None if e is None else e["t_us"] - entry_us  # noqa: E731
-    ok = None not in lines and pa10 is not None and all(l["seq"] < pa10["seq"] for l in lines)
     pb = first.get("PB14")
     pb14 = None
     if pb is not None and pb.get("store") is True:
-        pb14 = None not in lines and all(pb["seq"] < l["seq"] for l in lines)
-    detail = (f"lines at +{[rel(l) for l in lines]} us (seq {[None if l is None else l.get('seq') for l in lines]}), "
-              f"PA10 high at +{rel(pa10)} us (seq {None if pa10 is None else pa10.get('seq')}), PB14 at +{rel(pb)} us "
-              f"(seq {None if pb is None else pb.get('seq')}{', sampled' if pb is not None and pb14 is None else ''})")
+        written = [l for l in lines if l is not None]
+        pb14 = all(pb["seq"] < l["seq"] for l in written)
+    detail = (f"lines at +{[rel(l) for l in lines]} us (seq {[None if l is None else l.get('seq') for l in lines]}; "
+              f"None: no write, {[lvl.get(p) for p in STOP_LINES]} at the entry), PA10 high at +{rel(pa10)} us (seq "
+              f"{None if pa10 is None else pa10.get('seq')}{', already high' if pa10 is None and pa10_before else ''}), "
+              f"PB14 at +{rel(pb)} us (seq {None if pb is None else pb.get('seq')}"
+              f"{', sampled' if pb is not None and pb14 is None else ''})")
     return {"ok": ok, "detail": detail, "pb14": pb14}
+
+
+# ---- Gate (h5), 27 Dec: between RF off and RF gone nothing of the TX path moves (A3.9a items 1 and 4: RF off, RF gone,
+# then SEND released and chain A back). Found by hand on T-A3-81's last trial at f3857a77: chain A 0x90 to 0x10 10.6 ms
+# after drive 0, 24 ms before the DAC reset.
+def _chain_a_bytes(ordered: list[tuple[int, dict]]) -> list[tuple[int, int, int]]:
+    """(index, t_us, byte) of each SPI1 byte that is chain A's: the next latch edge after it is PA11's (chain B's is
+    PH12). Chain A bytes are write-logged always (emu, 27 Dec), whatever port hooks run."""
+    out, nxt = [], None
+    for i in range(len(ordered) - 1, -1, -1):
+        e = ordered[i][1]
+        if e.get("kind") == "gpio" and e.get("pin") in (CHAIN_A_LATCH, CHAIN_B_LATCH) and _lvl(e) == 1:
+            nxt = e["pin"]
+        else:
+            data = spi1_bytes_of(e)
+            if data and nxt == CHAIN_A_LATCH:
+                out.append((i, _t(e), data[-1]))
+    return out[::-1]
+
+
+RF_GONE_MAX_US = 200_000  # a DAC reset (PB14 low) this long after RF off at most is that unkey's RF gone
+
+
+def rf_gone_holds(events: list[dict], drive_ch: int = 1, t_rf_off_us: int = 30_000, hooked=None) -> tuple:
+    """At each unkey with RF on (the drive's DAC channel above 0, then written 0: RF off) until RF gone (the DAC reset,
+    PB14 low; t_rf_off after RF off where no reset is logged): no change of chain A's T/R bit 7 (a chain A byte whose
+    bit 7 differs from the one in force) and no PA10 rise. Bit 7 is judged always (chain A bytes are write-logged); a
+    PA10 rise only where PA10's port is hooked (hooked(t): rf.log running), else counted as not judged. (the problems,
+    the unkeys judged, the unkeys whose PA10 was not judged)."""
+    ordered = _order(events)
+    abytes = {i: b for i, _, b in _chain_a_bytes(ordered)}
+    resets = sorted(_t(e) for _, e in ordered if e.get("kind") == "gpio" and e.get("pin") == "PB14" and _lvl(e) == 0)
+    bad, judged, pa10_open = [], 0, 0
+    bit7 = None  # chain A's bit 7 in force
+    pa10 = None
+    drive = 0
+    win = None  # (rf_off t, end t or None, bit7 at RF off, pa10 at RF off, hooked)
+
+    def close():
+        nonlocal win
+        win = None
+    for i, (q, e) in enumerate(ordered):
+        t, k = _t(e), e.get("kind")
+        if win is not None and (t > win[1] if win[1] is not None else False):
+            close()
+        if k == "pa_dac" and e.get("channel") == drive_ch:
+            v = int(e.get("value") or 0)
+            if v == 0 and drive > 0 and win is None:
+                ok_h = hooked is None or hooked(t)
+                reset = next((r for r in resets if r >= t and r - t <= RF_GONE_MAX_US), None)  # the DAC reset
+                win = [t, reset if reset is not None else t + t_rf_off_us, bit7, pa10, ok_h]
+                judged += 1
+                pa10_open += 0 if ok_h else 1
+            drive = v
+            continue
+        if k == "gpio" and e.get("pin") == "PB14" and _lvl(e) == 0 and win is not None and t >= win[1]:
+            close()  # RF gone: the DAC reset
+            continue
+        if i in abytes:
+            b7 = abytes[i] >> 7 & 1
+            if win is not None and win[2] is not None and b7 != win[2]:
+                bad.append(f"{win[0]}: chain A's T/R bit 7 {win[2]} to {b7} (byte {abytes[i]:#04x}, seq {q}, t_us {t}) "
+                           f"{(t - win[0]) / 1000:.1f} ms after RF off, before RF gone")
+                win[2] = b7
+            bit7 = b7
+            continue
+        if k == "gpio" and e.get("pin") == "PA10" and _lvl(e) in (0, 1):
+            v = _lvl(e)
+            if win is not None and win[4] and win[3] == 0 and v == 1:
+                bad.append(f"{win[0]}: PA10 rise (seq {q}, t_us {t}) {(t - win[0]) / 1000:.1f} ms after RF off, before "
+                           "RF gone")
+            if win is not None:
+                win[3] = v
+            pa10 = v
+    return bad, judged, pa10_open
