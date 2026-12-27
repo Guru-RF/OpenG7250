@@ -45,7 +45,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
     "hw.observe"
@@ -106,7 +107,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -542,7 +544,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -677,7 +680,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -815,7 +819,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -1134,7 +1139,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -2562,7 +2568,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -2946,7 +2953,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
     "net.hosts"
@@ -5439,7 +5447,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -5457,7 +5466,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -6041,7 +6051,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
     "net.hosts"
@@ -7245,7 +7256,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],

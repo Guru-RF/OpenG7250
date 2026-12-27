@@ -276,5 +276,41 @@ class GroupC1(unittest.TestCase):
         self.assertEqual((c.checks, c.parts), ([], []))
 
 
+
+GROUP_A = ("T-A1-02", "T-A1-05", "T-A1-27", "T-A1-33", "T-A1-38", "T-A1-52", "T-A1-110", "T-A2-14", "T-B3-27", "T-B3-28",
+           "T-B5-04", "T-B7-05")
+
+
+class GroupA(unittest.TestCase):
+    """Group A (27 Dec): rows while armed or keyed also on the emulator (emu-keys), each entry's own fields kept."""
+
+    def test_catalogue(self):
+        for t in GROUP_A:
+            self.assertEqual(sorted(ROWS[t]["also"]), ["emulator", "host"], t)
+            self.assertEqual(ROWS[t]["target"], "needs-radio", t)
+        self.assertIn("C-7", (ROWS["T-A1-110"].get("notes") or [""])[0], "T-A1-110's own note kept")
+        self.assertIn("net.hosts", ROWS["T-A2-14"]["needs"])
+
+    def test_emu_kept_only_on_the_emulator(self):
+        from unittest import mock
+        started = []
+
+        class K:
+            def __init__(self, h):
+                pass
+
+            def __enter__(self):
+                started.append("on")
+
+            def __exit__(self, *a):
+                started.append("off")
+        with mock.patch("testbench.t_a2.KeptAlive", K):
+            k = T.EmuKept(core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []}), object()).start()
+            k.stop()
+            m = T.EmuKept(core.Ctx({"kind": "refmodel", "radio": {"ip": "x"}, "fixtures": []}), object()).start()
+            m.stop()
+        self.assertEqual(started, ["on", "off"])
+
+
 if __name__ == "__main__":
     unittest.main()

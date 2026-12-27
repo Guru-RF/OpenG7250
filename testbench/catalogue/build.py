@@ -515,6 +515,11 @@ OVERRIDES: dict[str, dict] = {
                  "notes": ["records the CH394Q's ICMP behaviour; firmware silence also on the emulator"]},
     "T-B11-09": {"target": "emulator", "also": ["needs-radio"]},
 }
+# group A (openg7250, 27 Dec): rows while armed or keyed, also on the emulator (emu-keys), each entry's own fields kept
+GROUP_A_EMU = ("T-A1-02", "T-A1-05", "T-A1-27", "T-A1-33", "T-A1-38", "T-A1-52", "T-A1-110", "T-A2-14", "T-B3-27",
+               "T-B3-28", "T-B5-04", "T-B7-05")
+for _t in GROUP_A_EMU:
+    OVERRIDES[_t] = {**OVERRIDES.get(_t, TXR), "also": ["host", "emulator"]}
 
 # --- tests the bench adds: the TX-locked state (ON8ST, 2026-11-20) ----------------------
 # "locked" = TX not yet calibrated (r1.0 until the measured values of HIS-11/HIS-12 are set).

@@ -509,9 +509,17 @@ def t_a1_05(ctx: Ctx):
     """While armed: UPDATE_STATUS is answered with 0 and changes nothing; every other update
     command gets 50. The keyed case needs a key-down, not reachable with this test's set-up."""
     s = secret(ctx)
+    from .t_b10_more import EmuKept, emu_limit
+    from .t_radio_bodies import EMU_LIMIT_A
+    emu_limit(ctx, EMU_LIMIT_A)
     with updating(ctx, s) as u, Host(ctx.net) as h:
         run, other, ver, lay = facts(ctx, u)
-        armed_session(ctx, h)
+        if getattr(ctx, "kind", None) == "emulator":  # emu-keys: tb's simulated set and the arm sensors first
+            from .t_b10_more import armed_owner
+            armed_owner(ctx, h)
+        else:
+            armed_session(ctx, h)
+        ka = EmuKept(ctx, h).start()
         img = image(SMALL, seed=5)
         h.keepalive()
         r = u.begin(pkg(img, newer(ver), other))
@@ -527,6 +535,7 @@ def t_a1_05(ctx: Ctx):
         from .p2 import TX_ARM_STATE
         st = value(h.write([(TX_ARM_STATE, 0)]), TX_ARM_STATE)
         ctx.eq("and the arm is unchanged", None if st is None else st & 0xF, 1)
+        ka.stop()
         h.stop()
     ctx.notes.append("keyed part not run: needs a key-down (TX tests)")
 

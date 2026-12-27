@@ -312,6 +312,33 @@ def emu_limit(ctx, extra: str = "") -> None:
         ctx.check("information (not judged): the emulator's limits", True, EMU_LIMIT + (f"; {extra}" if extra else ""))
 
 
+class EmuKept:
+    """On the emulator, KeptAlive (t_a2) for the block: a High Priority keepalive every 100 ms carrying the state last
+    sent, so an armed or keyed session outlasts the management round trips (the challenge included) that a slow
+    emulator stretches past the 1 s watchdog (ek30, T-A1-25). Elsewhere nothing (the model and the radio unchanged).
+    start() and stop() for a block that cannot be indented."""
+
+    def __init__(self, ctx, h):
+        self.k = None
+        if getattr(ctx, "kind", None) == "emulator":
+            from .t_a2 import KeptAlive
+            self.k = KeptAlive(h)
+
+    def start(self):
+        if self.k is not None:
+            self.k.__enter__()
+        return self
+
+    def stop(self):
+        if self.k is not None:
+            self.k.__exit__(None, None, None)
+            self.k = None
+
+
+EMU_KEPT = "the armed or keyed session kept alive by a High Priority keepalive every 100 ms during the management " \
+           "round trips (KeptAlive), so a slow emulator's watchdog does not end it"
+
+
 def unarmed_owner(ctx, h, mode_class: int = 1):
     """An owner session (PA enable, DDC0, High Priority running at 14.05 MHz), mode class declared, not armed; needs TX
     unlocked (Owner.setup blocks before the calibration set)."""

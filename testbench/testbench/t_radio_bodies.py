@@ -22,6 +22,17 @@ DROP_MAINTENANCE, DROP_SESSION_CHANGED, DROP_RESET, DROP_LEVEL = 11, 9, 5, 10  #
 SESSION_RUNS, ARMED_ST, UPDATE_IN_PROGRESS = 57, 50, 58  # management status (Table A1-3)
 
 
+EMU_LIMIT_A = ("the arm and key on emu-keys; the management answers and the TX_STATE and TX_ARM_STATE pushes judged, no RF "
+               "measured; the armed or keyed session kept alive by a High Priority keepalive every 100 ms during the "
+               "management round trips (KeptAlive), so a slow emulator's watchdog does not end it")
+
+
+def EmuKept(ctx, h):
+    """t_b10_more.EmuKept (KeptAlive on the emulator only), imported where used."""
+    from .t_b10_more import EmuKept as K
+    return K(ctx, h)
+
+
 def keyed_owner(ctx, h, mode_class: int = 1):
     """An owner armed and keyed by PTT (the bench's quiet I&Q feed holds the key)."""
     from .t_b10_more import armed_owner
@@ -92,6 +103,8 @@ def t_a1_02(ctx: Ctx):
     FACTORY_RESET, SWITCH_LEVEL and a C-3 change while armed and keyed unkey and disarm in the order of A3.2 before
     acting; every other request leaves TX_STATE and TX_ARM_STATE unchanged. RESTART, FACTORY_RESET and SWITCH_LEVEL are
     judged in T-A1-38; here the C-3 change and the other requests."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, EMU_LIMIT_A)
     from .t_details import c3_rewrite
     from .t_m3_rfpath import mark
     from .t_mgmt import secret_of
@@ -126,6 +139,7 @@ def t_a1_02(ctx: Ctx):
     # armed and keyed: the other requests change nothing; a C-3 change unkeys, then disarms, before its reply
     with Host(ctx.net) as h:
         o = keyed_owner(ctx, h)
+        ka = EmuKept(ctx, h).start()
         try:
             ts0, st0 = words(h)
             with updating(ctx, s, restart_at_end=False) as u:
@@ -151,6 +165,7 @@ def t_a1_02(ctx: Ctx):
                 ctx.eq("a C-3 change while armed and keyed: answered 0", r["status"] if r else None, 0)
                 drop_order(ctx, "the C-3 change", pushes, DROP_MAINTENANCE)
         finally:
+            ka.stop()
             o.set(ptt=False)
             o.idle(0.06)
             h.stop()
@@ -168,6 +183,8 @@ def t_a1_110(ctx: Ctx):
     allow-list that closes no connection of the arm holder or of a keying client (level 2, after G6, a part). One with
     the same C-2 change and a C-3 change unkeys and drops the arm with MAINTENANCE, then writes both and replies 0
     (A1.9; B2.3 "Flash work"; 0126). Level 1 has one default level, so "the old value" is the value read before."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, EMU_LIMIT_A)
     from .t_details import c3_rewrite
     from .t_flash import flog, flog_start
     from .t_mgmt import secret_of
@@ -177,6 +194,7 @@ def t_a1_110(ctx: Ctx):
     flash = "flash.log" in ctx.endpoint.get("fixtures", [])
     with Host(ctx.net) as h:
         o = keyed_owner(ctx, h)
+        ka = EmuKept(ctx, h).start()
         try:
             with updating(ctx, s, restart_at_end=False) as u:
                 conf0 = get_config(u.c)
@@ -205,6 +223,7 @@ def t_a1_110(ctx: Ctx):
                 ctx.eq("both written: GET_CONFIG reads the C-2 and the C-3 item sent", (conf1.get(5), conf1.get(7)),
                        (b"\x01", conf0.get(7)))
         finally:
+            ka.stop()
             o.set(ptt=False)
             o.idle(0.06)
             h.stop()
@@ -287,6 +306,8 @@ def t_a1_27(ctx: Ctx):
     """ROLLBACK while armed, and while keyed, is refused with status 50 and leaves TX_STATE and TX_ARM_STATE unchanged;
     unarmed it is accepted. "Accepted" unarmed: no 50; with no other image to roll back to the command-specific status
     is the answer (Table A1-3), not a rollback the test then has to undo."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, EMU_LIMIT_A)
     from .t_b10_more import armed_owner
     from .t_mgmt import secret_of
     from .t_update import updating
@@ -294,6 +315,7 @@ def t_a1_27(ctx: Ctx):
     for label, keyed in (("armed", False), ("keyed", True)):
         with Host(ctx.net) as h:
             o = keyed_owner(ctx, h) if keyed else armed_owner(ctx, h)
+            ka = EmuKept(ctx, h).start()
             try:
                 ts0, st0 = words(h)
                 with updating(ctx, s, restart_at_end=False) as u:
@@ -302,6 +324,7 @@ def t_a1_27(ctx: Ctx):
                 ctx.eq(f"{label}: ROLLBACK refused with 50", r["status"] if r else None, ARMED_ST)
                 ctx.eq(f"{label}: TX_STATE and TX_ARM_STATE unchanged", words(h), (ts0, st0))
             finally:
+                ka.stop()
                 o.set(ptt=False)
                 o.idle(0.06)
                 h.stop()
@@ -314,6 +337,8 @@ def t_a1_52(ctx: Ctx):
     """A foreign-image UPDATE_BEGIN, RETURN_TO_STOCK and ENTER_VENDOR_RECOVERY while armed, and while keyed, get
     status 50 and leave TX_STATE and TX_ARM_STATE unchanged; during another firmware update they get status 58 (A1.8a
     item 6, which names these three; spec 841a3f4d dropped the foreign UPDATE_ACTIVATE)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, EMU_LIMIT_A)
     from .t_b10_more import armed_owner
     from .t_mgmt import secret_of
     from .t_update import facts, image, newer, pkg, updating
@@ -326,6 +351,7 @@ def t_a1_52(ctx: Ctx):
     for label, keyed in (("armed", False), ("keyed", True)):
         with Host(ctx.net) as h:
             o = keyed_owner(ctx, h) if keyed else armed_owner(ctx, h)
+            ka = EmuKept(ctx, h).start()
             try:
                 ts0, st0 = words(h)
                 with updating(ctx, s, restart_at_end=False) as u:
@@ -339,6 +365,7 @@ def t_a1_52(ctx: Ctx):
                         ctx.eq(f"{label}: {cmd} gets 50", r["status"] if r else None, ARMED_ST)
                 ctx.eq(f"{label}: TX_STATE and TX_ARM_STATE unchanged", words(h), (ts0, st0))
             finally:
+                ka.stop()
                 o.set(ptt=False)
                 o.idle(0.06)
                 h.stop()
@@ -511,6 +538,8 @@ def t_a1_38(ctx: Ctx):
     showing the drop leave the radio before the management reply; a retransmission of RESTART with the same request id
     during the wait for RF gone is answered with status 1 and does not start a second reset (A1.9, A2.5a). Its own boot:
     FACTORY_RESET clears the secret (the bench sets a new one in the first-secret window)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, EMU_LIMIT_A + "; the RESTART case without it (the session ends with the reset)")
     from .mgmt import Mgmt, read_log
     from .p2 import wait_reachable
     from .t_mgmt import secret_of
@@ -542,6 +571,7 @@ def t_a1_38(ctx: Ctx):
     # unkey, so the transmission goes on
     with Host(ctx.net) as h:
         o = keyed_owner(ctx, h)
+        ka = EmuKept(ctx, h).start()
         try:
             ts0, st0 = words(h)
             with updating(ctx, s, restart_at_end=False) as u:
@@ -551,6 +581,7 @@ def t_a1_38(ctx: Ctx):
                    r["status"] if r else None, 56)
             ctx.eq("and the transmission goes on (TX_STATE, TX_ARM_STATE unchanged)", words(h), (ts0, st0))
         finally:
+            ka.stop()
             o.set(ptt=False)
             o.idle(0.06)
             h.stop()
@@ -715,6 +746,8 @@ def t_a1_40(ctx: Ctx):
 def t_b5_04(ctx: Ctx):
     """Takeover while armed and keyed unkeys, drops the arm with TAKEOVER, sends a last TX_ARM_STATE to the old owner,
     and serves the new host unarmed. The new host: another bench socket (another port)."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys; judged by the registers and pushes, no RF measured")
     with Host(ctx.net) as a:
         o = keyed_owner(ctx, a)
         try:
@@ -745,6 +778,8 @@ def t_a2_14(ctx: Ctx):
     element, no EER refusal stands, and DUC rate and bits read 192 and 24; the same holds after A clears run and starts
     again with a run bit only (A3.6a). The new host: another bench socket. "DUC rate and bits read 192 and 24": no
     STREAM_STATUS DUC0 refusal (3, 4 or 12) stands."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys; judged by the registers and pushes, no RF measured")
     from .p2 import PORT_DISC, PORT_DUC, PORT_HP, general, high_priority
     from .t_atu import F_TX
     from .t_b10_more import duc0_status
@@ -841,6 +876,8 @@ def t_b3_09(ctx: Ctx):
 @test("T-B3-27")
 def t_b3_27(ctx: Ctx):
     """A discovery from the owner while armed drops the arm with REDISCOVERY."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys; judged by the registers and pushes, no RF measured")
     from .t_b10_more import armed_owner
     with Host(ctx.net) as h:
         armed_owner(ctx, h)
@@ -859,6 +896,8 @@ def t_b3_27(ctx: Ctx):
 def t_b3_28(ctx: Ctx):
     """A discovery from the owner's IP on another port while armed is answered with 0x03 and does not drop the arm or
     move the streams."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys; judged by the registers and pushes, no RF measured")
     from .p2 import PORT_DDC
     from .t_b10_more import armed_owner
     with Host(ctx.net) as h:
@@ -881,6 +920,8 @@ def t_b3_28(ctx: Ctx):
 @test("T-B7-05")
 def t_b7_05(ctx: Ctx):
     """General byte 58 bit [0] = 0 keeps a TX request from keying and sets TX_STATE bit 4."""
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the arm and key on emu-keys; judged by the registers and pushes, no RF measured")
     from .p2 import PORT_DISC, general
     from .t_b10_more import armed_owner
     with Host(ctx.net) as h:
