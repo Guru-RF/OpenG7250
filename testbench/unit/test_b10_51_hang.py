@@ -249,7 +249,9 @@ class Settle9308(unittest.TestCase):
 class Gate459(unittest.TestCase):
     def go(self, four):
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
-        cw = QueuedCw([cw_log(marks=[(21_000, 81_000)]), cw_log(release_us=5_000), four, cw_log()])
+        two = cw_log(release_us=5_000)
+        two.rf = [dict(kind="relay", t_us=0, value=5)]  # (2)'s premise seen
+        cw = QueuedCw([cw_log(marks=[(21_000, 81_000)]), two, four, cw_log()])
         cw.h = mock.Mock()
         with mock.patch.object(E, "read", lambda h, reg: 0):
             E.first_element(ctx, cw)
@@ -259,18 +261,21 @@ class Gate459(unittest.TestCase):
         c = self.go(cw_log(release_us=45_000, marks=[(21_000, 81_000)]))
         self.assertTrue(any(p.startswith("(4)") and "premise unverified" in p for p in c.parts), c.parts)
         self.assertFalse([k for k in c.checks if k["name"].startswith("(4)")])
+        self.assertTrue(c.no_pass, "gate 460 N1: an unjudged case, no pass")
 
     def test_case_4_released_before_key_on_a_part(self):
         log = cw_log(release_us=15_000, marks=[(21_000, 81_000)])
         log.rf = [dict(kind="relay", t_us=0, value=5)]
         c = self.go(log)
         self.assertTrue(any(p.startswith("(4)") and "not after key-on" in p for p in c.parts), c.parts)
+        self.assertTrue(c.no_pass)
 
     def test_case_4_judged_when_planned(self):
         log = cw_log(release_us=45_000, marks=[(21_000, 81_000)])
         log.rf = [dict(kind="relay", t_us=0, value=5)]
         c = self.go(log)
         self.assertTrue(next(k for k in c.checks if k["name"].startswith("(4)"))["ok"])
+        self.assertFalse(getattr(c, "no_pass", False), "every case judged: no_pass not set by these")
 
     def test_ptt_without_a_relay_move_a_part(self):
         ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
@@ -279,7 +284,7 @@ class Gate459(unittest.TestCase):
         with mock.patch("testbench.t_emu_a3.now_us", lambda c: next(times)), \
                 mock.patch("testbench.core.radio_wait", lambda *a, **k: None), mock.patch.object(E, "read", lambda h, r: 0):
             E.ptt_released_in_settle(ctx, mock.Mock(), mock.Mock())
-        self.assertTrue(ctx.parts and not ctx.checks)
+        self.assertTrue(ctx.parts and not ctx.checks and ctx.no_pass)
 
 
 if __name__ == "__main__":

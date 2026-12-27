@@ -229,6 +229,7 @@ def first_element(ctx: Ctx, cw) -> None:
     if rm is None:  # gate 459 N1: the premise unverified
         ctx.part("(2) the relay move's settle: rf.log shows no relay move after the press (the premise unverified); "
                  "the no-element judgement below stands on the press packet's DUC0 move alone")
+        ctx.no_pass = True  # gate 460 N1
     else:
         ctx.check("(2) released before key-on: inside the settle window from the relay command (spec 9308a1ad; the "
                   "case's plan)", rel2 is not None and rel2 < kon, win)
@@ -260,6 +261,7 @@ def first_element(ctx: Ctx, cw) -> None:
                  + ("rf.log shows no relay move after the press (the premise unverified)" if rm4 is None else
                     f"the release ({None if rel4 is None or press4 is None else round((rel4 - press4) / 1000, 2)} ms) "
                     f"not after key-on's earliest ({round((kon4 - press4) / 1000, 2)} ms): a slow run, not the plan"))
+        ctx.no_pass = True  # gate 460 N1: a pass means every case judged
     else:
         ctx.check(f"(4) iambic, a dot pressed with DUC0 moved to {F_OTHER / 1e6:g} MHz and held {THROUGH_PRESS_MS} ms, "
                   f"through the relay move's settle: sent whole, one mark of {dot / 1000:.0f} ms "
@@ -306,6 +308,7 @@ def ptt_released_in_settle(ctx, h, o) -> None:
     from .t_m3_rfpath import t_settle_us
     if "rf.log" not in ctx.endpoint.get("fixtures", []):
         ctx.part("break-in clear: a PTT edge with a relay move released inside its settle: needs rf.log")
+        ctx.no_pass = True  # gate 460 N1
         return
     o.set(ptt=False)
     o.idle(HANG_IDLE_S)  # unkeyed, the relays settled back
@@ -325,6 +328,7 @@ def ptt_released_in_settle(ctx, h, o) -> None:
     if rm is None:  # gate 459 N1: without a relay move the key needed no settle: the premise unverified, a part
         ctx.part("break-in clear: a PTT edge released inside a relay move's settle: not judged, rf.log shows no relay "
                  "move after the edge (the premise unverified)")
+        ctx.no_pass = True  # gate 460 N1
         return
     ctx.check("break-in clear: the PTT release before key-on, inside the relay move's settle (spec 9308a1ad; the "
               "case's plan)", t_rel < kon, win)
