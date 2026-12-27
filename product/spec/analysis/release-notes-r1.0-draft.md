@@ -14,7 +14,7 @@
   and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
   updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
-  MIT: section 6; updated 2026-12-27 for T-A3-81 (a) judged from the radio's arrival and T-B11-18's extra `rx_late`: section 6; updated 2026-12-27 for DDC0 at 192 ksps beside an armed DUC stream: section 4.1; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
+  MIT: section 6; updated 2026-12-27 for the emulator's test-method limits: section 4.6; updated 2026-12-27 for T-A3-81 (a) judged from the radio's arrival and T-B11-18's extra `rx_late`: section 6; updated 2026-12-27 for DDC0 at 192 ksps beside an armed DUC stream: section 4.1; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
   the open list; and the same day, section 6 against the branches: the dedd9601 count's
   firmware fixes and their rerun, the licence by branch, the TX path's state).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
@@ -455,6 +455,27 @@ it, for the decisions and readings since 0146. What a host sees of it is in sect
   78191b7b, the TIM7 keyer, +1312 bytes (the mechanism itself; the alternatives measured were
   larger). The release image's slot A stays below 88 % (230686 bytes). Since that exception, with
   about 1.7 KB left below 88 % (1714 bytes at dedd9601), every commit is flash-neutral or saves.
+
+### 4.6 The emulator's test-method limits
+
+Limits of the emulator and the bench, found while reading the runs of 2026-12-27 (emu, tb, fw-m4,
+relayed by the openg7250 session). They are how the test sees the firmware, not facts about the
+firmware or the radio; a radio-day reader should not take a figure below as the radio's. No
+requirement changes.
+
+- **The bench's keepalive delivery lag.** The host's datagrams can reach the emulator late, in
+  shifted bursts (18.8 to 107 ms seen on the last keepalives before a stop). A time taken from
+  the bench's send is then earlier than the radio's arrival. T-A3-81 (a) and T-B3-36 are judged
+  from the radio's arrival (the last datagram taken into the socket; B10.5, spec c2232be0; tb/v1.1
+  e7d50bef).
+- **Pin events are store-exact only on the ports the emulator hooks.** Elsewhere a sampler reads
+  the pins every 50 µs, so two changes inside one sample period show in either order. Order is
+  judged by the write sequence only where the port is store-exact.
+- **No traced RF-off write on the emulator keying build's FPGA bus.** The FPGA write that turns
+  RF off is a no-op there, so RF off is referenced to the drive DAC's 0, which comes just before
+  it (20 to 50 µs before it in a release): a lower bound on RF off's time.
+- **The net log's ring.** It keeps the first and the last 100000 entries of a run; a long run's
+  middle is not in it.
 
 ## 5. Install and restore
 
