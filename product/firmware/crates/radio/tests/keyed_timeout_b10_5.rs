@@ -474,7 +474,11 @@ fn in_threshold_mode_send_follows_the_first_reading_below_p_rf_off_within_10_ms_
 #[test]
 fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_gone_t_a3_76() {
     use g7250_radio::session::{safety_tick_due, SAFETY_TICK_DUE_US};
+    use g7250_safety::relays::T_STEP_US;
     const HZ2: u64 = 7_100_000;
+    // A3.9a item 3's bound for this edge (0153 (a)): t_rf_off + t_step + t_settle from the later
+    // of the edge and the unkey (the edge, 0.3 ms after it), 30 + 1 + 20 ms.
+    const BOUND_US: u64 = 50_000 + T_STEP_US;
     // One trial: the unkey at `t_u` µs, the tick's phase `phase` µs; `fix`: the tick due at RF
     // gone too. Returns when the relays let the key go on after the edge (the wait's end, the key
     // sequence then under way), µs, or None (refused at the bound).
@@ -529,8 +533,9 @@ fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_go
         for ph in (0..SAFETY_TICK_DUE_US).step_by(100) {
             let got = trial(ph, frac, true);
             let us = got.unwrap_or_else(|| panic!("frac {frac}, phase {ph}: refused with the tick due at RF gone"));
-            // Within t_rf_off + t_settle (the bound) plus one tick and the ms of the key path's clock.
-            assert!(us <= 50_000 + SAFETY_TICK_DUE_US + 1_000, "frac {frac}, phase {ph}: the wait ended {us} us after the edge");
+            // Within item 3's bound, t_rf_off + t_step + t_settle (gate 441 F1): with the rule the
+            // lag of RF gone's judgement is at most t_step (A3.10), never a tick period.
+            assert!(us <= BOUND_US, "frac {frac}, phase {ph}: the wait ended {us} us after the edge, over {BOUND_US}");
             worst = worst.max(us);
             match trial(ph, frac, false) {
                 Some(b) => worst_before = worst_before.max(b),
@@ -542,9 +547,11 @@ fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_go
     // gone is judged after t_rf_off. Up to 0153 the bound had no room for that lag, and without
     // the rule some phases were refused at it (emu on f3857a77). 0153 (a) puts t_step (1 ms) in
     // the bound of an edge that waits on an unkey, and makes the lag at most t_step a duty
-    // (A3.10): with the rule no phase is refused and the wait ends earlier than without it, where
-    // the lag is up to a tick period.
-    assert!(refused_before > 0 || worst_before > worst, "without the rule the wait ends later ({worst_before} against {worst} us) or is refused");
+    // (A3.10): with the rule every phase ends within the bound (49.7 ms on 9c7c45fe), and
+    // without it the lag is up to a tick period, past the bound (51.6 ms on 9c7c45fe; the
+    // bound's t_step now leaves room for the wait, so none is refused): the rule matters.
+    assert!(worst <= BOUND_US, "with the rule within the bound: {worst} us");
+    assert!(refused_before > 0 || worst_before > BOUND_US, "without the rule the wait ends past the bound ({worst_before} against {BOUND_US} us) or is refused");
     println!("T-A3-76: the wait ends at most {worst} us after the edge; without the rule {worst_before} us, {refused_before} of 100 refused");
 }
 
