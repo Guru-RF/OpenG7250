@@ -189,7 +189,7 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0150 | A simulated P-RF-3 in mode 0 for an emulator build | accepted (2026-12-22) |
 | 0151 | Licence: MIT for everything in OpenG7250 | accepted (2026-12-24, PLAN 41 settled) |
 | 0152 | The keyed DUC stream at 192 ksps on the 64 MHz core | accepted (2026-12-25, (a) with (b) as the named fallback, (i); (b) decided conditionally on 2026-12-26: (b1), applied that day on the count) |
-| 0153 | The bounded wait of A3.9a item 3 for an edge right after a keyed retune's unkey | accepted (2026-12-27, (a): `t_step` 1 ms, the budget 97.75 ms) |
+| 0153 | The bounded wait of A3.9a item 3 for an edge right after a keyed retune's unkey | accepted (2026-12-27, (a): `t_step` 1 ms, the budget 97.75 ms; 0123's mode-1 guard moves to 97.75 ms − t_settle, 0116's check to 97.75 ms) |
 
 All numbers 0001–0153 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0153 between
 2026-12-06 and 2026-12-27 (0152 (b) decided conditionally on 2026-12-26, (b1) applied that day; 0153 (a) on 2026-12-27). Version 1.1 of the spec
