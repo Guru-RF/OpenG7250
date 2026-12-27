@@ -87,10 +87,12 @@ pub const SAFE_STATE: &[PinRule] = &[
     // Then the T/R lines at their RX levels (HIS 85: PF4 high; PF6, PC7, PH11 low), before chain
     // A's output enable: at every return to the safe state with the TX path open the three T/R
     // lines (SEND until P-SYS-8) go before PA10, in a later write, the unexpected stop included
-    // (spec 11402423, gate 383; 3ebdd170). At the start only PB14 first is HIS 85's order.
+    // (spec 11402423, gate 383; 3ebdd170). At the start only PB14 first is HIS 85's order. PC7
+    // first of the four: RESET_PLAN's ports then go B, C, F, H, A, which keeps the fault path's
+    // straight-line set-up at 11 flash words, 18.8 us (check-safe-margin; B, F, C, H took 12, 19.0).
+    r(C, 7, DriveLow, "T/R line, RX level"),
     r(F, 4, DriveHigh, "T/R line, RX level"),
     r(F, 6, DriveLow, "T/R line, RX level"),
-    r(C, 7, DriveLow, "T/R line, RX level"),
     r(H, 11, DriveLow, "T/R line, RX level"),
     // Then the output enables of both shift-register chains inactive, so that whatever the chains
     // hold cannot reach the relays (HIS 85: PA10, PH10 high = outputs disabled).
@@ -412,7 +414,7 @@ mod tests {
     fn pa_dac_reset_first_then_the_t_r_lines_then_the_output_enables_his_85_s1_11402423() {
         // PB14 first (HIS 85 S1), then the four T/R lines, then PA10 and PH10 (spec 11402423).
         let head: std::vec::Vec<_> = SAFE_STATE[..7].iter().map(|r| (r.port, r.pin)).collect();
-        assert_eq!(head, [(B, 14), (F, 4), (F, 6), (C, 7), (H, 11), (A, 10), (H, 10)]);
+        assert_eq!(head, [(B, 14), (C, 7), (F, 4), (F, 6), (H, 11), (A, 10), (H, 10)]);
         assert_eq!(SAFE_STATE[0].action, DriveLow);
     }
 
@@ -422,7 +424,7 @@ mod tests {
         // (safe::apply_at_reset): PB14's port first; every port holding PF6, PC7 or PH11 before
         // port A, so PA10 comes in a later write than the three lines (spec 11402423, 0075).
         let ports: std::vec::Vec<Port> = RESET_PLAN[..RESET_PORTS].iter().map(|s| s.port).collect();
-        assert_eq!(&ports[..5], &[B, F, C, H, A], "{ports:?}");
+        assert_eq!(&ports[..5], &[B, C, F, H, A], "{ports:?}");
         let at = |p: Port| ports.iter().position(|&x| x == p).unwrap();
         for (p, _) in [(F, 6), (C, 7), (H, 11)] {
             assert!(at(p) < at(A), "port {p:?} before port A");
@@ -485,7 +487,7 @@ mod tests {
                 // Before MODER changes: every pin that becomes an output already has its level.
                 g.moder = (g.moder & !st.moder_clear) | st.moder_set;
             }
-            assert_eq!(&order[..5], &[B, F, C, H, A], "the PA DAC reset first (HIS 85 S1), then the T/R lines' ports, then PA10's (spec 11402423)");
+            assert_eq!(&order[..5], &[B, C, F, H, A], "the PA DAC reset first (HIS 85 S1), then the T/R lines' ports, then PA10's (spec 11402423)");
             for p in [A, B, C, D, E, F, G, H] {
                 let (g, b) = (regs[p as usize], before[p as usize]);
                 for pin in 0..16u8 {

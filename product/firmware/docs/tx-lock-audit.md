@@ -233,7 +233,7 @@ safe state with the TX path open writes the three T/R lines before PA10 in a lat
 unkey's T/R step does so for every unkey entry (keyseq `ALL_BACK`; ae240c9c's test
 `every_unkey_entry_returns_the_rf_path_through_the_one_unkey_sequence_send_before_pa10_before_chain_a`).
 The unexpected stop and every run-time reassert now do too: `safe_state::SAFE_STATE` begins PB14,
-PF4, PF6, PC7, PH11, then PA10 and PH10, so `RESET_PLAN` writes ports B, F, C, H, then A
+PC7, PF4, PF6, PH11, then PA10 and PH10, so `RESET_PLAN` writes ports B, C, F, H, then A
 (`the_reset_plan_writes_pb14_first_and_the_three_t_r_lines_before_pa10_11402423`,
 `the_returns_to_the_safe_state_use_only_the_tested_orders_11402423`). Only the order changed, every pin
 still to its safe level: nothing is raised; check-safe-margin's 20 us bound holds.
