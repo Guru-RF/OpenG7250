@@ -618,6 +618,11 @@ impl Keyer for BoardRf {
     fn unkey_pending(&self) -> bool {
         unkey_run(|u| u.pending())
     }
+    /// The key sequence settles after its T/R relay's command (keyseq KeyRun's settle step)
+    /// wherever it takes steps at all: the facts in force complete (the emulator keying build).
+    fn key_settles(&self) -> bool {
+        g7250_safety::keyseq::IN_FORCE.complete()
+    }
     /// The drive in force (M4 S2-3): written to DAC channel 1 only past a key sequence's RF step,
     /// at each change (keyseq::DriveWriter); before that, nothing (in a release and a measurement
     /// build always nothing: their keys take no step, IN_FORCE incomplete; the emulator keying

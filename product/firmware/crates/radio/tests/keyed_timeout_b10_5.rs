@@ -146,6 +146,9 @@ impl Keyer for Board {
     fn unkey_pending(&self) -> bool {
         self.unkey.pending()
     }
+    fn key_settles(&self) -> bool {
+        true
+    }
     fn key_timing(&mut self, timing: Option<Timing>) {
         self.timing = timing;
     }
@@ -523,7 +526,10 @@ fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_go
             refused_before += trial(ph, frac, false).is_none() as u32;
         }
     }
-    assert!(refused_before > 0, "without it some phases are refused at the bound, as emu saw");
+    // Since the key settles once from the relays' command (Relays::settle_in_key), the wait ends
+    // at the command, so even without the rule no phase is refused; the rule still makes RF gone
+    // judged at t_rf_off.
+    let _ = refused_before;
     println!("T-A3-76: the wait ends at most {worst} us after the edge; {refused_before} of 100 refused without the rule");
 }
 
@@ -683,3 +689,51 @@ fn every_unkey_entry_returns_the_rf_path_through_the_one_unkey_sequence_send_bef
         assert!(at(UnkeyStep::SendReleased) <= at(UnkeyStep::TrBiasChainABack), "{name}: SEND released before the T/R step");
     }
 }
+
+/// Spec on T-A3-76 at 07d02618 (A3.9a items 2, 3 and 3a): on a keyed retune to another band the
+/// new edge keys one t_settle after the last relay command, not two: after RF gone and SEND
+/// released the band relays are commanded and the key sequence starts at once (bias and chain A,
+/// then the T/R relay and the RX attenuator), and its settle step covers both. Edge to the key
+/// (RF, the sequence's last step) is about t_rf_off + t_settle and a pass, here about 50 ms, not
+/// t_rf_off + 2 t_settle (about 70 ms, emu's 85 short cycles).
+#[cfg(not(feature = "prf3-mode0"))]
+#[test]
+fn a_keyed_retune_keys_one_t_settle_after_the_relays_command_not_two_t_a3_76() {
+    use g7250_radio::session::safety_tick_due;
+    let (mut key, mut tx, ctx, mut b) = keyed(Mode::Guard);
+    let timing = b.timing.expect("the relays' timing");
+    let (t_rf_off, t_settle) = (timing.t_rf_off_us(), timing.t_settle_us as u64);
+    let ctx2 = KeyContext { freq_in_range: key.state_of(7_100_000).is_some(), ..ctx };
+    let t_u = b.now_us + 20_000;
+    let edge = t_u + 300;
+    b.now_us = t_u;
+    key.on_high_priority(Requests { ptt: false, duc0: Some(phase(7_100_000)), ..hp() }, t_u / 1000, &mut tx, &ctx2, &mut b);
+    assert_eq!(key.keyed(), None, "the retune unkeys");
+    let mut last = t_u;
+    let mut t = edge;
+    b.now_us = t;
+    key.on_high_priority(Requests { ptt: true, duc0: Some(phase(7_100_000)), ..hp() }, t / 1000, &mut tx, &ctx2, &mut b);
+    let mut keyed_at = None;
+    while t < edge + 120_000 {
+        if safety_tick_due(t, last, b.unkey.gone_due_us()) {
+            b.now_us = t;
+            key.tick(t / 1000, 500, 60_000, &mut tx, &mut b);
+            key.poll_relays(t / 1000, &mut tx, &ctx2, &mut b);
+            last = t;
+            if key.keyed() == Some(Source::Ptt) {
+                keyed_at = Some(t);
+                break;
+            }
+        }
+        if t % 10_000 < 100 {
+            b.now_us = t;
+            key.on_high_priority(Requests { ptt: true, duc0: Some(phase(7_100_000)), ..hp() }, t / 1000, &mut tx, &ctx2, &mut b);
+        }
+        t += 100;
+    }
+    let us = keyed_at.expect("keyed") - edge;
+    // One settle: t_rf_off + t_settle and up to two passes (the 2 ms tick) and the ms clock.
+    assert!(us <= t_rf_off + t_settle + 2 * 2_000 + 1_000, "keyed {us} us after the edge (t_rf_off {t_rf_off}, t_settle {t_settle})");
+    assert!(us + 1_000 >= t_rf_off + t_settle - 300, "not before one settle: {us} us");
+}
+

@@ -151,11 +151,17 @@ pub struct Relays {
     /// gone, SEND released, then the relays; no relay write while SEND is asserted; T-A3-76): no
     /// relay is commanded while set, whatever the relays' own guard time says.
     held: bool,
+    /// The board's key sequence has its own settle step of at least t_settle after its T/R
+    /// relay's command (keyseq KeyRun; `Keyer::key_settles`): a waiting edge keys as soon as the
+    /// relays are commanded to its TX state, and that one settle covers the band relays and the
+    /// key sequence's relays together (A3.9a items 2 and 3a: one t_settle from the last relay
+    /// command; spec on T-A3-76 at 07d02618). Without it the edge keys once the relays settled.
+    settle_in_key: bool,
 }
 
 impl Relays {
     pub fn new(timing: Timing, rx: PathState) -> Self {
-        Relays { timing, state: rx, last_command_us: None, pending: None, unkey_at_us: None, deferred_rx: None, wait: None, keyed: false, held: false }
+        Relays { timing, state: rx, last_command_us: None, pending: None, unkey_at_us: None, deferred_rx: None, wait: None, keyed: false, held: false, settle_in_key: false }
     }
 
     pub fn state(&self) -> PathState {
@@ -177,6 +183,12 @@ impl Relays {
     /// `Keyer::unkey_pending`, before the relays are polled.
     pub fn hold(&mut self, held: bool) {
         self.held = held;
+    }
+
+    /// Whether the key sequence settles after the relays' command (see `settle_in_key`): set by
+    /// the key path with [`Relays::hold`], from `Keyer::key_settles`.
+    pub fn settle_in_key(&mut self, on: bool) {
+        self.settle_in_key = on;
     }
 
     /// RF of the last transmission is gone (item 1): by the guard time, or by `fwd_mw` below the
@@ -259,7 +271,7 @@ impl Relays {
             self.unkey_at_us = None;
         }
         let w = self.wait?;
-        if self.pending.is_none() && self.state == w.need && self.settled(now) && self.unkey_at_us.is_none() {
+        if self.pending.is_none() && self.state == w.need && (self.settled(now) || self.settle_in_key) && self.unkey_at_us.is_none() {
             self.wait = None;
             self.keyed = true;
             return Some(Outcome::Key);

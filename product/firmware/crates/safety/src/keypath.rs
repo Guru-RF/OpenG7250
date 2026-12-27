@@ -204,6 +204,13 @@ pub trait Keyer: RfActuator {
     fn unkey_pending(&self) -> bool {
         false
     }
+    /// The board's key sequence has its own settle step (keyseq KeyRun: t_settle, or the bias
+    /// settle if longer, after its T/R relay's command), so a key through the relays need not
+    /// wait their settle first: one settle from the last relay command (A3.9a items 2, 3a).
+    /// Default: no (host tests whose key is at once).
+    fn key_settles(&self) -> bool {
+        false
+    }
 }
 
 /// Antenna connectors whose tuned ATU states are kept (record `antennas` [7:0] = 2; 0103).
@@ -690,9 +697,10 @@ impl KeyPath {
     /// the end of every entry that can command the relays and has the keyer, in the same call.
     /// The relays held while the board's unkey sequence still holds SEND (T-A3-76).
     fn hold_relays(&mut self, rf: &impl Keyer) {
-        let held = rf.unkey_pending();
+        let (held, settles) = (rf.unkey_pending(), rf.key_settles());
         if let Some(r) = self.relays.as_mut() {
             r.hold(held);
+            r.settle_in_key(settles);
         }
     }
 
@@ -719,7 +727,12 @@ impl KeyPath {
         self.hold_relays(rf);
         let (Some(r), Some(b)) = (self.relays.as_mut(), need) else { return self.try_key(s, now, tx, ctx, rf) };
         match r.edge(s, crate::relays::PathState::Tx(b), now * 1000, fwd) {
-            crate::relays::Outcome::Key => self.key_through_relays(s, now, tx, ctx, rf),
+            crate::relays::Outcome::Key => {
+                // The relays' new state on chain A before the key reads it (a key that need not
+                // wait their settle comes in the pass that commanded them).
+                self.sync_relays(rf);
+                self.key_through_relays(s, now, tx, ctx, rf)
+            }
             crate::relays::Outcome::Wait => {
                 self.relay_wait = Some(s);
                 false
@@ -800,6 +813,8 @@ impl KeyPath {
         let Some(r) = self.relays.as_mut() else { return false };
         let out = r.poll(now * 1000, fwd);
         r.back_to_rx(now * 1000, fwd);
+        // The relays' state on chain A before a key reads it (as in key_or_wait).
+        self.sync_relays(rf);
         let Some(s) = self.relay_wait else { return false };
         let before = self.tx_state();
         match out {
