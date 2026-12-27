@@ -36,6 +36,12 @@ class Taken(unittest.TestCase):
         self.assertTrue(info and info[0]["ok"])
         self.assertIn("1 datagrams refused", info[0]["detail"])
         self.assertTrue(next(k for k in c.checks if k["name"].startswith("(a) RF off 100 to 110 ms"))["ok"])
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        for t in tr:
+            t["hp_refused"] = 0
+        A.judge_timeout(c, [], [], 0, tr, 100, 0)
+        info = [k for k in c.checks if "send-to-delivery lag" in k["name"]]
+        self.assertIn("key.log lists taken datagrams only", info[0]["detail"])
 
 
 if __name__ == "__main__":

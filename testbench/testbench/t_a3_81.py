@@ -390,7 +390,9 @@ def judge_timeout(ctx, events, netlog, port: int, trials: list[dict], kt_ms: int
                   f"stop (the send-to-delivery lag; RF off counted from that arrival, gate j3, k1) {tag}", True,
                   (f"{len(lags)} trials, {lags[0] / 1000:.1f} to {lags[-1] / 1000:.1f} ms, median "
                    f"{lags[len(lags) // 2] / 1000:.1f} ms" if lags else "no arrival read")
-                  + f"; {ref} datagrams refused at a full socket, not counted")
+                  + (f"; {ref} datagrams refused at a full socket, not counted" if ref else
+                     "; refused datagrams not counted: key.log lists taken datagrams only (emu: a refusal shows only "
+                     "in net.log, 'dropped', 'buffer full')"))
     bad = [(i, tr.get("ts"), tr.get("arm")) for i, tr in enumerate(trials)
            if tr.get("ts") is None or tr["ts"] & 1 or tr["ts"] >> 16 & 0xFF != REASON_TIMEOUT
            or tr.get("arm") is None or tr["arm"] & 0xF != 1]

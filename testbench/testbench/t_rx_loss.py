@@ -125,6 +125,67 @@ def flagged_skips(got) -> int:
     return out
 
 
+DIAG_KINDS = ("drdy_late",)  # hw.trace's late sample-ready services (edge, lag, edges missed, pc_edge where given)
+DIAG_SHOWN = 8  # entries shown per case, at most
+
+
+def case_time(ctx) -> int | None:
+    """The radio time now (hw.observe) for a case's window in the trace; None where not offered."""
+    if "hw.observe" not in ctx.endpoint.get("fixtures", []):
+        return None
+    try:
+        return (ctx.fixture("hw.observe") or {}).get("t_us")
+    except Exception:  # noqa: BLE001 - a diagnostic's clock: never the row's error
+        return None
+
+
+def note_excess(ctx, label: str, t0, t1, d: dict, want: dict) -> None:
+    """Where a case's rx_late or rx_lost rose past what it forced (want), its window kept for diag_lines (openg7250, 27
+    Dec: an extra count read by cause: a grid single miss, a frame write's planned skip, a long loss)."""
+    over = {k: (d.get(k), want.get(k)) for k in ("rx_lost", "rx_late")
+            if d.get(k) is not None and want.get(k) is not None and d[k] > want[k]}
+    if over:
+        ctx.__dict__.setdefault("_b11_18_diag", []).append((label, t0, t1, over))
+
+
+def _short(e: dict) -> str:
+    return "{" + ", ".join(f"{k} {v}" for k, v in e.items() if k not in ("kind", "seq")) + "}"
+
+
+def is_imr1(e: dict) -> bool:
+    """An EXTI IMR1 write logged by hw.trace (the sample-ready interrupt's mask: a stop and a start)."""
+    return "exti" in str(e.get("kind", "")).lower() or str(e.get("reg", e.get("register", ""))).upper() == "IMR1"
+
+
+def diag_lines(ctx) -> None:
+    """At the row's end: for each case kept by note_excess, the hw.trace drdy_late entries in its window and the EXTI
+    IMR1 writes (stop and start pairs) where logged, as information only (no verdict change)."""
+    kept = ctx.__dict__.get("_b11_18_diag") or []
+    if not kept:
+        return
+    if not getattr(ctx, "trace_file", None):
+        for label, _, _, over in kept:
+            ctx.check(f"information (not judged): {label}: the counts above the forced ones by cause", True,
+                      f"{over}; no hw.trace to read the late services from")
+        return
+    from .trace import load
+    try:
+        ev = load(ctx.trace_file)
+    except OSError:
+        return
+    for label, t0, t1, over in kept:
+        inside = [e for e in ev if t0 is None or t1 is None or t0 <= (e.get("t_us") or -1) <= t1]
+        late = [e for e in inside if e.get("kind") in DIAG_KINDS]
+        imr = [e for e in inside if is_imr1(e)]
+        ctx.check(f"information (not judged): {label}: the counts above the forced ones (got, forced) by cause", True,
+                  f"{over}; {len(late)} drdy_late in the window"
+                  + (f": {', '.join(_short(e) for e in late[:DIAG_SHOWN])}{' and more' if len(late) > DIAG_SHOWN else ''}"
+                     if late else "")
+                  + (f"; EXTI IMR1 writes {len(imr)}: {', '.join(_short(e) for e in imr[:DIAG_SHOWN])}" if imr else
+                     "; no EXTI IMR1 write logged")
+                  + ("" if t0 is not None else "; the whole trace (no radio clock for the window)"))
+
+
 def forced(ctx, h: Host, label: str, fixture: str, args: dict, want) -> None:
     """One forced loss: the counters before and after, against want(skipped) -> {rx_lost, rx_late}, the skips counted
     over the whole counter window (counted_window)."""
@@ -138,9 +199,12 @@ def forced(ctx, h: Host, label: str, fixture: str, args: dict, want) -> None:
         got += h.recv_alive(LISTEN_S)
         got += take_loss_flag(h, got)  # byte 30 bit [0] taken in this session, not the next test's (fw-m4 F1)
         return got + h.recv_alive(0.1)
+    t0 = case_time(ctx)
     c0, c1, got, br = counted_window_b(ctx, h, body)
+    t1 = case_time(ctx)
     n = skipped(seqs_of(got))
     d, w = delta(c0, c1), want(n)
+    note_excess(ctx, label, t0, t1, d, w)  # information at the row's end (diag_lines)
     ok, detail = edge_judged(d["rx_lost"], [(k, g) for k, g, _ in skips_marked(got)], br)
     ctx.check(f"{label}: rx_lost and rx_late raised as B11.7 counts ({n} packets skipped in the sequence numbers between "
               "the two GET_STATS; T-B6-09's edge rule, spec 19d16964)", ok and d["rx_late"] == w["rx_late"],
@@ -237,3 +301,4 @@ def t_b11_18(ctx: Ctx):
                   f"+{d['rx_late']}")
         ctx.part("a key and an unkey raise neither: needs the TX path (M4, or the 0129 keying build)")
         h.stop()
+    diag_lines(ctx)  # the counts above the forced ones, by cause, from hw.trace (information)
