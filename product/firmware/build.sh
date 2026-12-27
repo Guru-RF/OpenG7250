@@ -88,8 +88,20 @@ if [ "$repro" = 1 ]; then
   dir="/tmp/g7250-build-$rev"
   rm -rf "$dir"
   mkdir -p "$dir"
+  # The copy goes at the end, on failure, and when the build is stopped by a signal (a job's time
+  # limit sends TERM first): sh runs the EXIT trap only on exit, so each signal exits through it.
+  # Only a KILL leaves it, and the next --repro of the same commit removes it first (above).
   trap 'rm -rf "$dir"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   (cd "$top" && git archive --format=tar HEAD) | tar -x -f - -C "$dir"
+  # G7250_REPRO_HOLD=1 waits here, the copy made, until stopped (tools/test_repro_guard.sh: a
+  # stopped build leaves no copy).
+  if [ "${G7250_REPRO_HOLD:-0}" = 1 ]; then
+    echo "== --repro: holding in $dir"
+    while :; do sleep 1; done
+  fi
   echo "== --repro: building $rev in $dir"
   # The copy has no .git: the revision comes from here.
   G7250_REV="$rev" G7250_REPRO=1 sh "$dir/${prefix}build.sh"
