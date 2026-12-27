@@ -1726,6 +1726,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             RcOnBoot();
             try { SrInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: AIRCR watch: {0}", e.Message); }
             try { ExtiDiagInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: EXTI10 mask watch: {0}", e.Message); }
+            try { PcLogInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: pc hooks: {0}", e.Message); }
             try { WdtSnapInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: watchdog snapshot: {0}", e.Message); }
             // after WdtSnapInstall: the probe chains onto the BeforeWatchdogReset it set
             try { IrqProbeInstall(); } catch(Exception e) { this.Log(LogLevel.Warning, "agent: irq probe: {0}", e.Message); }
@@ -1789,6 +1790,93 @@ namespace Antmicro.Renode.Peripherals.SPI
             machine.SystemBus.AddWatchpointHook(ExtiImr1, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.DoubleWord,
                                                Antmicro.Renode.Peripherals.Bus.Access.Write, h);
             exHooks.Add(Tuple.Create(ExtiImr1, h));
+        }
+
+        // G7250_PC_HOOKS=<file>,<from_us>,<to_us>,<hex addr>[:<label>][,...] (2026-12-27, fw-m4 through the coordinator:
+        // the time driver's handler and its critical section around T-B11-18's single misses; diagnostics, off by
+        // default, never in a counted run): a code hook at each listed address (up to 32; Thumb bit cleared); every
+        // execution inside the window of emulated time appends one JSON line to the file: {t_us, ev: "pc", pc, label,
+        // lr, primask, ipsr, exti10_pending (EXTI CPU PR1 bit 10), irq40_pending (NVIC ISPR1 bit 8), svc_us,
+        // svc_edge_us (the FPGA model's last DRDY service and its edge)}. A code hook costs host time at each hit: list
+        // addresses that run rarely (a timer handler's entry and return, its critical section), not a hot loop.
+        // Re-installed at every boot.
+        private readonly List<ulong> pcHooked = new List<ulong>();
+        private readonly Dictionary<ulong, string> pcLabels = new Dictionary<ulong, string>();
+        private string pcFile;
+        private ulong pcFrom, pcTo;
+        private int pcPmIdx = -2;
+
+        private void PcLogInstall()
+        {
+            var cpu = Core();
+            if(cpu == null) return;
+            var remove = cpu.GetType().GetMethod("RemoveHooksAt");
+            if(remove != null) foreach(var h in pcHooked) { if(h != bootHookPc) try { remove.Invoke(cpu, new object[] { h }); } catch(Exception) { } }
+            pcHooked.Clear(); pcLabels.Clear(); pcFile = null;
+            var w = (Environment.GetEnvironmentVariable("G7250_PC_HOOKS") ?? "").Split(',');
+            if(w.Length < 4 || w[0].Length == 0 || !ulong.TryParse(w[1], out pcFrom) || !ulong.TryParse(w[2], out pcTo) || pcFrom >= pcTo)
+            {
+                if(w.Length > 1) this.Log(LogLevel.Warning, "agent: G7250_PC_HOOKS must be <file>,<from_us>,<to_us>,<hex addr>[:<label>][,...]: off");
+                return;
+            }
+            var add = cpu.GetType().GetMethod("AddHook");
+            if(add == null) return;
+            var dt = add.GetParameters()[1].ParameterType;
+            var mi = GetType().GetMethod("PcLogHit", BindingFlags.Instance | BindingFlags.NonPublic);
+            for(int i = 3; i < w.Length && pcHooked.Count < 32; i++)
+            {
+                var al = w[i].Split(new[] { ':' }, 2);
+                ulong a;
+                if(!ulong.TryParse(al[0].Replace("0x", "").Replace("0X", ""), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out a))
+                { this.Log(LogLevel.Warning, "agent: G7250_PC_HOOKS address {0} left out", w[i]); continue; }
+                a &= ~1UL;
+                if(a == bootHookPc || pcHooked.Contains(a)) continue;
+                add.Invoke(cpu, new object[] { a, Delegate.CreateDelegate(dt, this, mi) });
+                pcHooked.Add(a);
+                pcLabels[a] = al.Length > 1 ? al[1].Replace("\"", "") : "";
+            }
+            pcFile = w[0];
+        }
+
+        private void PcLogHit(Antmicro.Renode.Peripherals.CPU.ICpuSupportingGdb c, ulong pc)
+        {
+            try
+            {
+                ulong t = NowUs();
+                if(pcFile == null || t < pcFrom || t > pcTo) return;
+                var cpu = Core();
+                string lr = "null", pm = "null";
+                if(lrIndex == -2) { try { lrIndex = RegIndex(cpu, "LR"); } catch(Exception) { lrIndex = -1; } }
+                if(pcPmIdx == -2) { try { pcPmIdx = RegIndex(cpu, "PRIMASK"); } catch(Exception) { pcPmIdx = -1; } }
+                if(lrIndex >= 0) lr = "\"0x" + (CpuRegister(cpu, lrIndex) & 0xFFFFFFFF).ToString("X8") + "\"";
+                if(pcPmIdx >= 0) pm = (CpuRegister(cpu, pcPmIdx) & 1).ToString(CultureInfo.InvariantCulture);
+                ulong ipsr = Xpsr(cpu) & 0x1FF;
+                uint pr = machine.SystemBus.ReadDoubleWord(0x58000088);
+                uint ispr1 = machine.SystemBus.ReadDoubleWord(0xE000E204);
+                string lab;
+                pcLabels.TryGetValue(pc & ~1UL, out lab);
+                string svc = "null", svcEdge = "null";
+                try
+                {
+                    if(exGpioe == null)
+                    {
+                        IPeripheral g;
+                        if(machine.TryGetByName("sysbus.gpioPortE", out g))
+                        { exGpioe = g; exSvcProp = g.GetType().GetProperty("LastServiceUs"); exSvcEdgeProp = g.GetType().GetProperty("LastServiceEdgeUs"); }
+                    }
+                    if(exSvcProp != null)
+                    {
+                        double a = (double)exSvcProp.GetValue(exGpioe), e = (double)exSvcEdgeProp.GetValue(exGpioe);
+                        if(a >= 0) svc = a.ToString("F1", CultureInfo.InvariantCulture);
+                        if(e >= 0) svcEdge = e.ToString("F1", CultureInfo.InvariantCulture);
+                    }
+                }
+                catch(Exception) { }
+                System.IO.File.AppendAllText(pcFile, "{\"t_us\": " + t + ", \"ev\": \"pc\", \"pc\": \"0x" + (pc & ~1UL).ToString("X8") + "\", \"label\": \"" + (lab ?? "")
+                    + "\", \"lr\": " + lr + ", \"primask\": " + pm + ", \"ipsr\": " + ipsr + ", \"exti10_pending\": " + ((pr >> 10) & 1)
+                    + ", \"irq40_pending\": " + ((ispr1 >> 8) & 1) + ", \"svc_us\": " + svc + ", \"svc_edge_us\": " + svcEdge + "}\n");
+            }
+            catch(Exception) { }
         }
 
         private LimitTimer exPcTimer;

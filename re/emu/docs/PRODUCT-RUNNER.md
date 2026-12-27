@@ -453,6 +453,14 @@ or `power.cut` starts a new emulator):
   result's `emulator.agent_timeout` names `{job_s (the env's value or null), default_s, calls: [{op, s}]}` when the
   env or a call set one. The runner's own steps keep their own timeouts (30 s for the log reads). The slow-call note
   ("fixture call over its limit", SLOW_CALL_S 10 s) is separate: only a note, never a status.
+- `G7250_PC_HOOKS=<file>,<from_us>,<to_us>,<hex addr>[:<label>][,...]` (2026-12-27, fw-m4 through the coordinator: the
+  time driver's handler and its critical section around T-B11-18's single misses; diagnostics only, off by default,
+  never in a counted run): a code hook at each listed address (up to 32, Thumb bit cleared; a malformed one left out
+  with a warning); every execution inside the window appends `{t_us, ev: "pc", pc, label, lr, primask, ipsr,
+  exti10_pending, irq40_pending, svc_us, svc_edge_us}` to the file (the EXTI CPU pending bit 10 and NVIC ISPR1 bit 8
+  at the hit; the FPGA model's last DRDY service and its edge). Each hit costs host time: list addresses that run
+  rarely (a timer handler's entry, its CPSID and PRIMASK restore, its return), never a hot loop. Re-installed at
+  every boot. tests/baseline/pc_hooks_check.py (m1_smoke [2zz4]).
 - `G7250_IRQ_PROBE=<file>[,<from_us>,<to_us>]` (2026-12-22, the coordinator for fw-m4's T-B6-09 hang question;
   diagnostics only, off by default, never in a counted run; unset, nothing is installed: no hook, no timer). The
   window is in emulated us since the time base, as the agent's other times (e.g. `...jsonl,17000000,40000000`);
