@@ -462,6 +462,10 @@ def t_a3_19(ctx: Ctx):
     """After an unkey no relay moves until forward power is below P_rf_off or t_rf_off has passed; no key comes earlier
     than t_settle after the last relay change (A3.9a items 1, 2)."""
     need_sensors(ctx)
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the forward power held as a raw word (it holds across the unkey on the emulator, as RF that "
+                   "lingers); the relay moves from rf.log's relay_word and tr; the power's fall bracketed by the bench's "
+                   "marks around the fixture call (the first move is judged against the earlier of that and t_rf_off)")
     from .t_m3_faults import leave, sensors
     try:
         with Host(ctx.net) as h:
@@ -514,6 +518,9 @@ def t_a3_44(ctx: Ctx):
     RF_NOT_KEYED no later than t_reset_wait after the unkey, no relay moves while RF is present, the session end
     completes (A3.9a item 1a)."""
     need_sensors(ctx)
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the forward power held as a raw word after the event (RF that lingers); the fault read by a new "
+                   "session; the relay moves from rf.log's relay_word and tr")
     from .t_m3_faults import FAULT_CODE, leave, sensors
     from .t_atu import read
 

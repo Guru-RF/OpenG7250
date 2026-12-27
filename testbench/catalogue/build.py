@@ -283,8 +283,9 @@ OVERRIDES: dict[str, dict] = {
     # B7/B8
     "T-B7-05": TXR, "T-B7-06": {"tx_part": True},
     "T-B8-02": {"tx_part": True}, "T-B8-09": {"tx_part": True},
-    "T-B8-12": TXR, "T-B8-13": {"target": "host", "also": ["needs-radio"]},
-    "T-B8-14": {"target": "host", "also": ["needs-radio"]},
+    "T-B8-12": TXR,  # T-B8-13, -14 also on the emulator: group B, 27 Dec
+    "T-B8-13": {"target": "host", "also": ["needs-radio", "emulator"], "needs": ["sensor.set", "power.cycle"]},
+    "T-B8-14": {"target": "host", "also": ["needs-radio", "emulator"], "needs": ["sensor.set", "power.cycle"]},
     "T-B8-16": TXR, "T-B8-18": {"tx_part": True},
     "T-B8-20": TXR,
     # B9
@@ -300,6 +301,10 @@ OVERRIDES: dict[str, dict] = {
     # openg7250, 27 Dec: the first batch opened to the emulator (emu-keys; the emulator's limits named in each result)
     **{t: {"target": "needs-radio", "also": ["host", "emulator"]}
        for t in ("T-B10-02", "T-B10-05", "T-B10-07", "T-B10-12", "T-B10-17", "T-B10-20", "T-B10-25", "T-B10-27")},
+    # group B (openg7250, 27 Dec): sensor-driven state logic, also on the emulator (raw words through tb's simulated set)
+    "T-A3-31": {"target": "needs-radio", "also": ["host", "emulator"], "needs": ["sensor.set", "power.cycle"]},
+    **{t: {"target": "needs-radio", "also": ["host", "emulator"], "needs": ["sensor.set", "power.cycle", "hw.observe"]}
+       for t in ("T-A3-19", "T-A3-44")},
     "T-B10-01": {"target": "emulator", "also": ["host"], "tx_part": False,
                  "notes": ["record tx bit 1 = 1 in r1.0 (0036): this test applies to a build "
                            "without TX only; the r1.0 frozen state is T-B10-41, T-B10-42"]},
@@ -768,6 +773,8 @@ TIMEOUTS: dict[str, int] = {
     "T-B10-54": 120,
     "T-A3-51": 60,  # the hang delay's window of 5.6 s (an unclamped 5000 ms measured, ek43), the keyed timeout half
     "T-A3-82": 3600,  # a3_82_runs cycles (default 100) per case and KEYED_TIMEOUT, each ended by a reset: emulated s
+    # group B on the emulator: each PA temperature step held up to 5 time constants (P-SEN-4 5 s) and power cycles
+    "T-A3-31": 150, "T-B8-13": 360, "T-B8-14": 120,
     "T-A3-81": 3600, "T-B5-25": 180, "T-B5-26": 180, "T-B6-29": 180, "T-B10-55": 300, "T-B10-56": 300, "T-B10-57": 180, "T-B10-58": 180,  # 0142: 10 s runs and keyed cases, radio time
     # 60 s of radio time and the set-up; the emulation runs about ten times slower with the bus timed (wall, not here)
     "T-EMU-BUSLOAD-192": 180, "T-EMU-BUSLOAD-96": 180, "T-EMU-BUSLOAD-48": 180,  # the arm and the set, about 0.5 s of injected stream, the logs read

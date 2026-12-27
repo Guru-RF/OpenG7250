@@ -14,7 +14,7 @@ from .core import Ctx, Skip, test
 from .p2 import ARM_MAGIC, TX_ARM, TX_ARM_STATE, Host, need_token, value
 from .t_atu import read, tx_state
 from .t_m3_atu import CLASS_SSB, Owner
-from .t_m3_faults import NORMAL, fresh, leave, sensors, wait_radio
+from .t_m3_faults import NORMAL, fresh, leave, on_emulator, sensor_settle, sensors, temp_settle, wait_radio
 from .t_tx_locked import session
 from .t_b10_more import on_route  # the measurement-build route (spec m4-test-needs section 6)
 
@@ -22,6 +22,7 @@ TRIP_COUNT, LIMIT_STATUS, LIMIT_INHIBIT = 0x0214, 0x0220, 0x0221
 PA_TEMP_ID, SUPPLY_ID = 3, 5  # Table B8-3 limit ids
 INHIBITED_ARM = 5  # TX_ARM_STATE [15:8]
 T1, T3, T4, HYST = 50_000, 70_000, 80_000, 5_000  # the model's simulated thresholds (m degC)
+T3_EMU_ABOVE = 5_000  # T-B8-13 on the emulator: the raw word at T3 + 5 degC (below T4), the filtered value crossing T3
 
 
 def proposed(ctx, sw: str) -> bool:
@@ -123,6 +124,13 @@ def t_b8_13(ctx: Ctx):
     INHIBITED."""
     ctx.need("sensor.set")
     fresh(ctx)
+    emu = on_emulator(ctx)
+    from .t_b10_more import emu_limit
+    from .t_m3_faults import filter_tau_s
+    emu_limit(ctx, f"sensors as raw words through tb's simulated set; the PA temperature filtered by the image (P-SEN-4, "
+                   f"time constant {filter_tau_s(ctx):g} s): each temperature step held up to 5 time constants of radio "
+                   f"time, so 'at T3' is the filtered value crossing T3 under a raw word {T3_EMU_ABOVE // 1000} degC "
+                   "above it, below T4")
     try:
         with Host(ctx.net) as h:
             o = owner(ctx, h, arm=False)
@@ -131,25 +139,21 @@ def t_b8_13(ctx: Ctx):
                 r, ts = regs(o), tx_state(h)
                 return bit(r["inhibit"], PA_TEMP_ID), bit(r["inhibit"], SUPPLY_ID), bit(ts, 5), r
 
-            sensors(ctx, pa_temp_mc=T3)
-            o.idle(0.05)
+            # the emulator: the raw word above T3 (below T4), the filtered value crossing T3; the model: T3 itself
+            temp_settle(ctx, o, T3 + T3_EMU_ABOVE if emu else T3, until=lambda: state()[0] == 1)
             ctx.eq("at T3: bit 3 set, TX_STATE bit 5 the OR", state()[:3], (1, 0, 1))
-            sensors(ctx, pa_temp_mc=T3 - HYST - 1_000)
-            o.idle(0.05)
+            temp_settle(ctx, o, T3 - HYST - 1_000, until=lambda: state()[0] == 0)
             ctx.eq("below T3 minus the hysteresis: bit 3 cleared, TX_STATE bit 5 0", state()[:3], (0, 0, 0))
             sensors(ctx, supply_mv=16_500)
-            o.idle(0.05)
+            sensor_settle(ctx, o)
             ctx.eq("supply over-voltage: bit 5 set, TX_STATE bit 5 the OR", state()[:3], (0, 1, 1))
             sensors(ctx, supply_mv=13_800)
             wait_radio(o, 2.3)  # with keepalives (the P2 watchdog would end the session)
             ctx.eq("2 s inside the range: bit 5 cleared", state()[:3], (0, 0, 0))
-            sensors(ctx, pa_temp_mc=T1 + 1_000)
-            o.idle(0.05)
-            sensors(ctx, pa_temp_mc=T1 - HYST + 1_000)  # below T1, inside the hysteresis
-            o.idle(0.05)
+            temp_settle(ctx, o, T1 + 1_000)  # the emulator: held 5 time constants, the filtered value at T1 + 1
+            temp_settle(ctx, o, T1 - HYST + 1_000)  # below T1, inside the hysteresis
             warn_kept = bit(state()[3]["status"], PA_TEMP_ID)
-            sensors(ctx, pa_temp_mc=T1 - HYST - 1_000)
-            o.idle(0.05)
+            temp_settle(ctx, o, T1 - HYST - 1_000)
             ctx.eq("0107: WARN kept below T1 inside the hysteresis, lifted below T1 minus it",
                    (warn_kept, bit(state()[3]["status"], PA_TEMP_ID)), (1, 0))
             h.stop()
@@ -160,6 +164,11 @@ def t_b8_13(ctx: Ctx):
             ctx.part(f"0107: the arm after a RESTART at T3 minus the hysteresis: no management secret ({e})")
             return
         sensors(ctx, pa_temp_mc=T3 - HYST + 1_000)
+        if emu:  # the filtered value settled at the raw word before the RESTART (P-SEN-4), with a session's keepalives
+            with Host(ctx.net) as h:
+                o = owner(ctx, h, arm=False)
+                temp_settle(ctx, o, T3 - HYST + 1_000)
+                h.stop()
         with updating(ctx, s):
             pass  # RESTART at the end
         from .p2 import wait_reachable
@@ -183,17 +192,20 @@ def t_b8_14(ctx: Ctx):
     between that value and the range sets nothing (reference model)."""
     ctx.need("sensor.set")
     fresh(ctx)
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "the supply as a raw word through tb's simulated set (UNKEY 10.5 V, REDUCE 11.73 V), each change "
+                   f"read after {int(1000 * 0.15)} ms of radio time (a few conversions)")
     try:
         with Host(ctx.net) as h:
             o = owner(ctx, h)
             o.set(ptt=True)
             o.idle(0.1)
             sensors(ctx, supply_mv=11_000)  # under the range, above the lower value: REDUCE
-            o.idle(0.05)
+            sensor_settle(ctx, o)
             ctx.eq("under-voltage REDUCE while keyed: still keyed, no inhibit", ((tx_state(h) or 0) & 1,
                    bit(regs(o)["inhibit"], SUPPLY_ID)), (1, 0))
             sensors(ctx, supply_mv=10_000)  # below the lower value: UNKEY with inhibit
-            o.idle(0.05)
+            sensor_settle(ctx, o)
             ctx.eq("under-voltage UNKEY: unkeyed, LIMIT_INHIBIT bit 5", ((tx_state(h) or 0) & 1,
                    bit(regs(o)["inhibit"], SUPPLY_ID)), (0, 1))
             o.set(ptt=False)
@@ -215,7 +227,7 @@ def t_b8_14(ctx: Ctx):
             o.set(ptt=False)
             o.idle(0.1)
             sensors(ctx, supply_mv=10_000)
-            o.idle(0.05)
+            sensor_settle(ctx, o)
             st = read(h, TX_ARM_STATE)
             ctx.eq("0091: unkeyed below the lower value: bit 5 set, the armed radio shows state 2",
                    (bit(regs(o)["inhibit"], SUPPLY_ID), None if st is None else st & 0xF), (1, 2))
@@ -229,7 +241,7 @@ def t_b8_14(ctx: Ctx):
             sensors(ctx, supply_mv=13_800)
             wait_radio(o, 2.3)
             sensors(ctx, supply_mv=11_000)  # between the lower value and the range, unkeyed
-            o.idle(0.05)
+            sensor_settle(ctx, o)
             ctx.eq("0091: unkeyed between the lower value and the range: nothing set",
                    bit(regs(o)["inhibit"], SUPPLY_ID), 0)
             h.stop()

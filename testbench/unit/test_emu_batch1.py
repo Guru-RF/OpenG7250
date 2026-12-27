@@ -96,5 +96,51 @@ class B11Inject(unittest.TestCase):
         self.assertIn("net.inject", str(e.exception))
 
 
+class GroupB1(unittest.TestCase):
+    """Group B's first commit (openg7250, 27 Dec): T-A3-31, T-B8-13, T-B8-14, T-A3-19, T-A3-44 also on the emulator;
+    the PA temperature filtered by the image there (P-SEN-4), each step held in radio time."""
+
+    def test_catalogue(self):
+        for t in ("T-A3-19", "T-A3-31", "T-A3-44", "T-B8-13", "T-B8-14"):
+            self.assertIn("emulator", ROWS[t]["also"], t)
+            self.assertIn("power.cycle", ROWS[t]["needs"], t)
+        self.assertEqual(ROWS["T-A3-31"]["target"], "needs-radio")
+        self.assertEqual(ROWS["T-B8-13"]["target"], "host")
+        self.assertGreaterEqual(ROWS["T-B8-13"]["timeout_s"], 300)
+
+    def fake(self, kind, model=False):
+        from unittest import mock
+        from testbench import t_m3_faults as F
+        c = core.Ctx({"kind": kind, "radio": {"ip": "x"}, "fixtures": ["sensor.set"]})
+        sets, idles = [], []
+        c.fixture = lambda fx, **kw: sets.append((fx, kw)) or {}
+        o = mock.MagicMock()
+        o.idle = lambda s: idles.append(s)
+        return F, c, o, sets, idles, mock.patch.object(core, "is_model", lambda e: model)
+
+    def test_the_model_at_once(self):
+        F, c, o, sets, idles, p = self.fake("refmodel", model=True)
+        with p:
+            self.assertIsNone(F.temp_settle(c, o, 70_000, until=lambda: False))
+        self.assertEqual(idles, [0.05])
+
+    def test_the_emulator_until_or_five_time_constants(self):
+        F, c, o, sets, idles, p = self.fake("emulator")
+        hits = iter([False, False, True])
+        with p:
+            w = F.temp_settle(c, o, 75_000, until=lambda: next(hits))
+        self.assertAlmostEqual(w, 0.6)
+        F, c, o, sets, idles, p = self.fake("emulator")
+        with p:
+            w = F.temp_settle(c, o, 75_000, until=lambda: False)
+        self.assertGreaterEqual(w, F.SETTLE_TAUS * F.filter_tau_s(c))
+        self.assertEqual(F.filter_tau_s(c), 5.0)
+
+    def test_hot_on_the_emulator_below_the_plausible_edge(self):
+        from testbench import encodings as E, t_m3_faults as F
+        self.assertLess(E.pa_temp_raw(F.HOT_EMU_MC), 4000, "inside P-SEN-2's range")
+        self.assertGreater(F.HOT_EMU_MC, 80_000, "above T4")
+
+
 if __name__ == "__main__":
     unittest.main()

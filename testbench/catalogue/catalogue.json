@@ -3431,10 +3431,12 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
     "sensor.set",
+    "power.cycle",
     "hw.observe"
    ],
    "pending": [
@@ -3693,16 +3695,19 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [
     "P-PWR-2"
    ],
    "tx_part": true,
-   "notes": []
+   "notes": [],
+   "timeout_s": 150
   },
   {
    "id": "T-A3-32",
@@ -3999,10 +4004,12 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
     "sensor.set",
+    "power.cycle",
     "hw.observe"
    ],
    "pending": [
@@ -7472,16 +7479,19 @@
    "scope": "v1.0",
    "target": "host",
    "also": [
-    "needs-radio"
+    "needs-radio",
+    "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [
     "P-PWR-2"
    ],
    "tx_part": true,
-   "notes": []
+   "notes": [],
+   "timeout_s": 360
   },
   {
    "id": "T-B8-14",
@@ -7495,16 +7505,19 @@
    "scope": "v1.0",
    "target": "host",
    "also": [
-    "needs-radio"
+    "needs-radio",
+    "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [],
    "tx_part": true,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
-   ]
+   ],
+   "timeout_s": 120
   },
   {
    "id": "T-B8-15",

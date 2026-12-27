@@ -25,6 +25,39 @@ HOLD_OFF_S = 10.0  # A3.5 "Clearing"
 NORMAL = dict(pa_temp_mc=NORMAL_MC, supply_mv=13_800, fwd_power_mw=0, rev_power_mw=0, current_ma=0)
 
 
+def on_emulator(ctx) -> bool:
+    """The emulator (not the model): sensors by raw words through tb's simulated set, the PA temperature filtered by the
+    image (P-SEN-4's time constant)."""
+    from .core import is_model
+    return getattr(ctx, "kind", None) == "emulator" and not is_model(ctx.endpoint)
+
+
+SETTLE_TAUS = 5  # a step held this many time constants: the filtered value within 0.7 % of the step
+SENSOR_SETTLE_EMU_S = 0.15  # an unfiltered sensor (supply) on the emulator: a few conversions after the raw word
+
+
+def temp_settle(ctx, o, mc: int, until=None) -> float | None:
+    """The PA temperature set to mc. On the model at once (o.idle 50 ms, as before). On the emulator the image filters
+    it (P-SEN-4): held, with keepalives, until `until()` holds or SETTLE_TAUS time constants of radio time have passed
+    (no until: the whole time); returns the radio seconds waited (None on the model)."""
+    sensors(ctx, pa_temp_mc=mc)
+    if not on_emulator(ctx):
+        o.idle(0.05)
+        return None
+    bound, waited, step = SETTLE_TAUS * filter_tau_s(ctx), 0.0, 0.2
+    while waited < bound:
+        o.idle(step)
+        waited += step
+        if until is not None and until():
+            break
+    return waited
+
+
+def sensor_settle(ctx, o) -> None:
+    """After an unfiltered sensor's change (supply): 50 ms on the model, SENSOR_SETTLE_EMU_S on the emulator."""
+    o.idle(SENSOR_SETTLE_EMU_S if on_emulator(ctx) else 0.05)
+
+
 def sensors(ctx, **kv):
     for k, v in kv.items():
         ctx.fixture("sensor.set", name=k, value=v)
@@ -127,7 +160,15 @@ def missing_sensor_fault(ctx, label: str) -> bool:
     return True
 
 
+HOT_EMU_MC = 90_000  # T4 + 10 degC: on the emulator HOT_MC's raw word (4000) is P-SEN-2's upper edge, a plausibility case
+
+
 def hot(ctx, o: Owner):
+    """The PA temperature above T4 (FAULT, PA_OVERTEMP). On the emulator T4 + 10 degC, held until the arm drops or
+    SETTLE_TAUS time constants (the filter, P-SEN-4)."""
+    if on_emulator(ctx):
+        temp_settle(ctx, o, HOT_EMU_MC, until=lambda: (read(o.h, TX_ARM_STATE) or 0) & 0xF != 1)
+        return
     sensors(ctx, pa_temp_mc=HOT_MC)
     o.idle(0.05)
 
@@ -353,6 +394,9 @@ def t_a3_31(ctx: Ctx):
     """A limit trip with action FAULT (PA temperature above T4) drops the arm with drop reason 6 FAULT and FAULT_CODE
     PA_OVERTEMP, never with 0x40 + limit id (Table A3-1)."""
     fresh(ctx)
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, f"the PA temperature as a raw word through tb's simulated set at T4 + 10 degC (not {HOT_MC // 1000} "
+                   "degC: that word is P-SEN-2's upper edge), the image's filter (P-SEN-4) waited out in radio time")
     with Host(ctx.net) as h:
         try:
             o = owner(ctx, h)
