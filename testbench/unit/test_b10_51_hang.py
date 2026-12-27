@@ -287,5 +287,52 @@ class Gate459(unittest.TestCase):
         self.assertTrue(ctx.parts and not ctx.checks and ctx.no_pass)
 
 
+class Repeat463(unittest.TestCase):
+    """Gate 463: case (2) repeated N times (t_b10_51_repeat / G7250_T_B10_51_REPEAT), every repeat judged."""
+
+    def logs(self, n, bad=()):
+        out = []
+        for i in range(n):
+            lg = cw_log(release_us=5_000, marks=[(21_000, 81_000)] if i in bad else [])
+            lg.rf = [dict(kind="relay", t_us=0, value=5)]
+            out.append(lg)
+        return out
+
+    def go(self, n, bad=(), params=None):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        ctx.params = params or {E.REPEAT_PARAM: n}
+        four = cw_log(release_us=45_000, marks=[(21_000, 81_000)])
+        four.rf = [dict(kind="relay", t_us=0, value=5)]
+        cw = QueuedCw([cw_log(marks=[(21_000, 81_000)])] + self.logs(n, bad) + [four, cw_log()])
+        cw.h = mock.Mock()
+        with mock.patch.object(E, "read", lambda h, reg: 0):
+            E.first_element(ctx, cw)
+        return ctx, cw
+
+    def test_every_repeat_judged_and_named(self):
+        c, cw = self.go(100)
+        k = next(k for k in c.checks if k["name"].startswith("(2) x 100: in every repeat"))
+        self.assertTrue(k["ok"] and "100 of 100 clean" in k["detail"], k)
+        self.assertFalse(getattr(c, "no_pass", False))
+        self.assertEqual(sum(1 for x in cw.calls if x[0] == "play"), 103, "(1), 100 x (2), (4), (3)")
+
+    def test_a_failing_repeat_named(self):
+        c, _ = self.go(100, bad=(37,))
+        k = next(k for k in c.checks if k["name"].startswith("(2) x 100: in every repeat"))
+        self.assertFalse(k["ok"])
+        self.assertIn("(37, 1, False, 0)", k["detail"])
+
+    def test_below_100_a_part_no_pass(self):
+        c, _ = self.go(5)
+        self.assertTrue(c.no_pass and any("below the repeat claim's 100" in p for p in c.parts), c.parts)
+
+    def test_default_one_unchanged(self):
+        import os
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(E.repeat_of(core.Ctx({"kind": "emulator", "radio": {}, "fixtures": []})), 1)
+        with mock.patch.dict(os.environ, {E.REPEAT_ENV: "120"}):
+            self.assertEqual(E.repeat_of(core.Ctx({"kind": "emulator", "radio": {}, "fixtures": []})), 120)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -187,6 +187,65 @@ def relay_window(log_rf, press_us, settle_us: int) -> tuple:
     return rm, (None if rm is None else rm + settle_us)
 
 
+REPEAT_PARAM, REPEAT_ENV = "t_b10_51_repeat", "G7250_T_B10_51_REPEAT"  # gate 463: case (2) repeated N times
+REPEAT_CLAIM = 100  # the repeat claim's count (gate 463: at least 100 on 08e38ede)
+
+
+def repeat_of(ctx) -> int:
+    """Case (2)'s repeats: params t_b10_51_repeat, else G7250_T_B10_51_REPEAT, else 1; a whole number of at least 1."""
+    import os
+    v = (getattr(ctx, "params", None) or {}).get(REPEAT_PARAM, os.environ.get(REPEAT_ENV))
+    try:
+        n = int(v) if v not in (None, "") else 1
+    except (TypeError, ValueError):
+        raise Skip(f"{REPEAT_PARAM} / {REPEAT_ENV} {v!r}: not a whole number") from None
+    if n < 1:
+        raise Skip(f"{REPEAT_PARAM} / {REPEAT_ENV} {n}: at least 1")
+    return n
+
+
+def case2_repeated(ctx, cw, n: int) -> None:
+    """Gate 463: T-B10-51 case (2) repeated n times in one row, each in a new transmission (the hang delay run out
+    between), every repeat judged: released before key-on (the relay move's settle, the plan), no element, no RF,
+    nothing latched, not transmitting after; the count and the failing repeats (index, what) named. Below 100 repeats a
+    part and no pass for the repeat claim."""
+    from .t_cw import DOT, HANG_MS
+    from .t_m3_rfpath import t_settle_us
+    plan_bad, elem_bad, ts_bad, unverified = [], [], [], []
+    for i in range(n):
+        log = cw.play([(0, DOT), (ITEM3_PRESS_MS, 0)], 300, after_train=lambda: read(cw.h, TX_STATE),
+                      duc0_hz=F_OTHER)
+        ts = log.after
+        rf_on = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 1]
+        press = log.edges[0][0] if log.edges else None
+        rel = log.edges[1][0] if len(log.edges) > 1 else None
+        rm, kon = relay_window(log.rf, press, t_settle_us(ctx))
+        if rm is None:
+            unverified.append(i)
+        elif rel is None or rel >= kon:
+            plan_bad.append((i, None if rel is None or press is None else round((rel - press) / 1000, 2)))
+        if log.marks or log.open is not None or rf_on:
+            elem_bad.append((i, len(log.marks), log.open is not None, len(rf_on)))
+        if ts is None or ts & 1:
+            ts_bad.append((i, ts))
+        cw.idle(HANG_MS / 1000 + 0.1)
+    if unverified:
+        ctx.part(f"(2) x {n}: {len(unverified)} repeats with no relay move in rf.log (the premise unverified), "
+                 f"repeats {unverified[:5]}")
+        ctx.no_pass = True
+    ctx.check(f"(2) x {n}: every release before key-on (inside the relay move's settle; the plan)", not plan_bad,
+              f"{n - len(plan_bad) - len(unverified)} of {n - len(unverified)} as planned; late: {plan_bad[:5]}")
+    ctx.check(f"(2) x {n}: in every repeat no element, no RF, nothing latched over 300 ms (a dot pressed with DUC0 "
+              f"moved to {F_OTHER / 1e6:g} MHz and released {ITEM3_PRESS_MS} ms later, in the settle; spec 9308a1ad)",
+              not elem_bad, f"{n - len(elem_bad)} of {n} clean; failing (repeat, marks, open, rf on): {elem_bad[:5]}")
+    ctx.check(f"(2) x {n}: not transmitting after the train in every repeat (TX_STATE bit 0)", not ts_bad,
+              f"{n - len(ts_bad)} of {n}; failing: {ts_bad[:5]}")
+    if n < REPEAT_CLAIM:
+        ctx.part(f"(2) repeated {n} times, below the repeat claim's {REPEAT_CLAIM} ({REPEAT_PARAM} / {REPEAT_ENV}): no "
+                 "pass for that claim")
+        ctx.no_pass = True
+
+
 def first_element(ctx: Ctx, cw) -> None:
     """T-B10-51's first-element cases (B10.5a item 4, "First element of a transmission"; spec 6775dca2), each in a new
     transmission (the hang delay run out before): (1) iambic set, no RF-path change pending, a dot released inside
@@ -196,6 +255,7 @@ def first_element(ctx: Ctx, cw) -> None:
     A3.9a item 3's wait forms no element and no RF, nothing latched (openg7250, 22 Dec: the press packet carries the
     change)."""
     from .t_cw import DOT, HANG_MS, IAMBIC, lengths, tol
+    from .t_m3_rfpath import t_settle_us
     dot = lengths(20, 50)[0]
     # DDC0 in DUC0's band, the relays settled: the receive state is the TX state, so the key of (1) and (3) needs no
     # RF-path change (A3.9a item 3 includes the switch to the TX state at the key, A3.1b); (2) brings its own
@@ -214,41 +274,45 @@ def first_element(ctx: Ctx, cw) -> None:
               len(got) == 1 and log.open is None and abs(got[0] - dot) <= tol(dot),
               f"{[round(g / 1000, 2) for g in got]} ms" + ("" if log.open is None else ", one still open"))
     cw.idle(HANG_MS / 1000 + 0.1)
-    # (2) the press packet itself carries DUC0 moved to another LPF band, so the key waits in A3.9a item 3 (the relays
-    # switch, then t_settle); the dot released ITEM3_PRESS_MS later, inside that wait (openg7250, 22 Dec)
-    log = cw.play([(0, DOT), (ITEM3_PRESS_MS, 0)], 300, after_train=lambda: read(cw.h, TX_STATE), duc0_hz=F_OTHER)
-    ts = log.after
-    rf_on = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 1]
-    from .t_m3_rfpath import t_settle_us
-    press2 = log.edges[0][0] if log.edges else None
-    rel2 = log.edges[1][0] if len(log.edges) > 1 else None
-    rm, kon = relay_window(log.rf, press2, t_settle_us(ctx))
-    win = ("relay move not in rf.log" if rm is None else
-           f"relay move {(rm - press2) / 1000:.2f} ms after the press, its settle to key-on until "
-           f"{(kon - press2) / 1000:.2f} ms, released at {None if rel2 is None else round((rel2 - press2) / 1000, 2)} ms")
-    if rm is None:  # gate 459 N1: the premise unverified
-        ctx.part("(2) the relay move's settle: rf.log shows no relay move after the press (the premise unverified); "
-                 "the no-element judgement below stands on the press packet's DUC0 move alone")
-        ctx.no_pass = True  # gate 460 N1
+    n2 = repeat_of(ctx)
+    if n2 > 1:  # gate 463: case (2) repeated, every repeat judged
+        case2_repeated(ctx, cw, n2)
     else:
-        ctx.check("(2) released before key-on: inside the settle window from the relay command (spec 9308a1ad; the "
-                  "case's plan)", rel2 is not None and rel2 < kon, win)
-    ctx.check(f"(2) iambic, a dot pressed with DUC0 moved to {F_OTHER / 1e6:g} MHz (another RF-path state) and released "
-              f"{ITEM3_PRESS_MS} ms later, before key-on (the settle of the relay move, A3.9a item 3's wait; spec "
-              f"9308a1ad): no element, no RF, nothing latched over 300 ms (no mark in "
-              f"{'cw.log' if log.from_cw else 'key.log'}; rf.log no rf 1 where offered; B10.5a)",
-              not log.marks and log.open is None and not rf_on,
-              f"marks {log.marks}, open {log.open}, rf on {rf_on[:3]}; {win}")
-    ctx.check("(2) not transmitting after the train (TX_STATE bit 0, read right after it)", ts is not None and ts & 1 == 0,
-              "no TX_STATE answer" if ts is None else f"TX_STATE {ts:#010x}: bit 0 {ts & 1}")
-    press = log.edges[0][0] if log.edges else None
-    sw = [(e["kind"], round((e["t_us"] - press) / 1000, 2)) for e in (log.rf or [])
-          if press is not None and e["kind"] in ("relay", "relay_word") and e["t_us"] >= press]
-    rel = round((log.edges[1][0] - press) / 1000, 2) if len(log.edges) > 1 else None
-    ctx.check("information (not judged): (2) the relay switch after the press (rf.log, ms from the press) and the "
-              "release", True, f"relay events {sw[:4] if log.rf is not None else 'not offered (no rf.log)'}; released "
-              f"at {rel} ms")
-    cw.idle(HANG_MS / 1000 + 0.1)  # the keepalives carry F_TX: DUC0 back before the next case
+        # (2) the press packet itself carries DUC0 moved to another LPF band, so the key waits in A3.9a item 3 (the relays
+        # switch, then t_settle); the dot released ITEM3_PRESS_MS later, inside that wait (openg7250, 22 Dec)
+        log = cw.play([(0, DOT), (ITEM3_PRESS_MS, 0)], 300, after_train=lambda: read(cw.h, TX_STATE), duc0_hz=F_OTHER)
+        ts = log.after
+        rf_on = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 1]
+        from .t_m3_rfpath import t_settle_us
+        press2 = log.edges[0][0] if log.edges else None
+        rel2 = log.edges[1][0] if len(log.edges) > 1 else None
+        rm, kon = relay_window(log.rf, press2, t_settle_us(ctx))
+        win = ("relay move not in rf.log" if rm is None else
+               f"relay move {(rm - press2) / 1000:.2f} ms after the press, its settle to key-on until "
+               f"{(kon - press2) / 1000:.2f} ms, released at {None if rel2 is None else round((rel2 - press2) / 1000, 2)} ms")
+        if rm is None:  # gate 459 N1: the premise unverified
+            ctx.part("(2) the relay move's settle: rf.log shows no relay move after the press (the premise unverified); "
+                     "the no-element judgement below stands on the press packet's DUC0 move alone")
+            ctx.no_pass = True  # gate 460 N1
+        else:
+            ctx.check("(2) released before key-on: inside the settle window from the relay command (spec 9308a1ad; the "
+                      "case's plan)", rel2 is not None and rel2 < kon, win)
+        ctx.check(f"(2) iambic, a dot pressed with DUC0 moved to {F_OTHER / 1e6:g} MHz (another RF-path state) and released "
+                  f"{ITEM3_PRESS_MS} ms later, before key-on (the settle of the relay move, A3.9a item 3's wait; spec "
+                  f"9308a1ad): no element, no RF, nothing latched over 300 ms (no mark in "
+                  f"{'cw.log' if log.from_cw else 'key.log'}; rf.log no rf 1 where offered; B10.5a)",
+                  not log.marks and log.open is None and not rf_on,
+                  f"marks {log.marks}, open {log.open}, rf on {rf_on[:3]}; {win}")
+        ctx.check("(2) not transmitting after the train (TX_STATE bit 0, read right after it)", ts is not None and ts & 1 == 0,
+                  "no TX_STATE answer" if ts is None else f"TX_STATE {ts:#010x}: bit 0 {ts & 1}")
+        press = log.edges[0][0] if log.edges else None
+        sw = [(e["kind"], round((e["t_us"] - press) / 1000, 2)) for e in (log.rf or [])
+              if press is not None and e["kind"] in ("relay", "relay_word") and e["t_us"] >= press]
+        rel = round((log.edges[1][0] - press) / 1000, 2) if len(log.edges) > 1 else None
+        ctx.check("information (not judged): (2) the relay switch after the press (rf.log, ms from the press) and the "
+                  "release", True, f"relay events {sw[:4] if log.rf is not None else 'not offered (no rf.log)'}; released "
+                  f"at {rel} ms")
+        cw.idle(HANG_MS / 1000 + 0.1)  # the keepalives carry F_TX: DUC0 back before the next case
     # (4) spec 9308a1ad: a dot pressed with the same move and held through the settle: key-on when the settle ends, the
     # element still held then sent whole
     log = cw.play([(0, DOT), (THROUGH_PRESS_MS, 0)], 300, duc0_hz=F_OTHER)
