@@ -151,7 +151,7 @@ class KeysReached(unittest.TestCase):
         cy = with_release(cycle(t0, sent=False, unkey=False), t0) + [dict(kind="rf", t_us=t0 + 8_000, value=0)]
         k = self.released(5, cy).checks[-1]
         self.assertFalse(k["ok"], "no SEND then: never, not the bench's pair")
-        self.assertIn("key 5 at 453000 us never", k["detail"])
+        self.assertIn("key 5 at 458000 us never", k["detail"], "0153 (a): judged from the RF off after the edge")
 
     def test_fewer_keys_than_retunes_fail(self):
         k = run([cycle(90_000 * i) for i in range(9)], n=10).checks[-1]
@@ -199,6 +199,30 @@ def dropped_window():
             ("relay", 67967079, 5), ("ptt_edge", 68005844, 1), ("relay", 68005844, 9), ("tr", 68026297, 1),
             ("key", 68026297, 1), ("send", 68047282, 1)]
     return [dict(kind=k, t_us=t, value=v) for k, t, v in rows]
+
+class T0153(unittest.TestCase):
+    """0153 (a): the window from the later of the edge and the unkey (RF off); the lag-plus-step duty."""
+
+    def test_window_from_the_rf_off_when_it_follows_the_edge(self):
+        # a press arriving with the release: RF off 4 ms after the edge, SEND 49 ms after RF off (53 after the edge)
+        ev = [dict(kind="ptt_edge", t_us=t, value=1) for t in (0, 100_000)]
+        ev += [dict(kind="rf", t_us=104_000, value=0)]
+        starts, missing = E.key_windows(ev, [10_000, 153_000], 51_000)
+        self.assertEqual(missing, [], "53 ms after the edge but 49 after the unkey: inside")
+        starts, missing = E.key_windows(ev, [10_000, 153_000], 51_000, rf_offs=[])  # the edge as the start
+        self.assertEqual(len(missing), 1, "from the edge alone it would be missed")
+
+    def test_lag_plus_step(self):
+        c = ctx()
+        ev = [dict(kind="relay_word", t_us=30_800, value=5), dict(kind="relay_word", t_us=131_500, value=6)]
+        E.lag_step_check(c, ev, [0, 100_000], 30_000, 0, "n")
+        k = c.checks[-1]
+        self.assertFalse(k["ok"], "1.5 ms past t_rf_off at the second unkey")
+        self.assertIn("latest 1.50 ms", k["detail"])
+        c = ctx()
+        E.lag_step_check(c, ev[:1], [0], 30_000, 0, "n")
+        self.assertTrue(c.checks[-1]["ok"], "0.8 ms (emu's key 7 lines)")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,13 +18,13 @@ def ctx(model=None, params=None):
 
 class Hold(unittest.TestCase):
     def test_emulator_simulated_values(self):  # P-RF-3 guard 30 ms, P-RF-2 20 ms, re-command allowed
-        self.assertAlmostEqual(E.retune_hold_s(ctx()), 0.070)
+        self.assertAlmostEqual(E.retune_hold_s(ctx()), 0.071)  # 0153 (a): + t_step 1 ms
 
     def test_model_relays_settle_one_more_settle(self):
-        self.assertAlmostEqual(E.retune_hold_s(ctx({"relays": "settle", "t_rf_off_ms": 10})), 0.070)
+        self.assertAlmostEqual(E.retune_hold_s(ctx({"relays": "settle", "t_rf_off_ms": 10})), 0.071)
 
     def test_params_followed(self):
-        self.assertAlmostEqual(E.retune_hold_s(ctx(params={"t_rf_off_ms": 40, "t_settle_ms": 25})), 0.085)
+        self.assertAlmostEqual(E.retune_hold_s(ctx(params={"t_rf_off_ms": 40, "t_settle_ms": 25})), 0.086)
 
     def test_shorter_than_before(self):
         self.assertLess(E.retune_hold_s(ctx()), 0.1)

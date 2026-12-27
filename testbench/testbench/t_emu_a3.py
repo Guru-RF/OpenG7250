@@ -1083,6 +1083,7 @@ def t_a3_e07(ctx: Ctx):
 BANDS_HZ = (3.6e6, 7.1e6, 10.12e6, 14.2e6, 18.1e6, 21.2e6, 24.94e6, 28.5e6)  # one frequency in each tx_band entry
 RETUNES = 1000  # the row's count; params retunes for a shorter run (noted)
 HOLD_MARGIN_S = 0.02  # T-A3-76: keyed this long past the key's bound before the next retune
+T_STEP_US = 1_000  # 0153 (a): the firmware's own step from RF gone to the relay command, in A3.9a item 3's bound
 RELEASE_GAP_S = 0.005  # T-A3-76: from the release to the new edge (openg7250, 27 Dec: 2 ms arrived at once on emu)
 QUIET_S = 0.006  # and no PTT-1 packet in this long before the release, so the last is >= 10 ms before the edge (B11.6a)
 
@@ -1094,7 +1095,7 @@ def retune_hold_s(ctx) -> float:
     return's own settle before the switch."""
     from .t_m3_rfpath import t_rf_off_us, t_settle_us
     settle = t_settle_us(ctx) * (2 if (ctx.endpoint.get("model") or {}).get("relays") == "settle" else 1)
-    return (t_rf_off_us(ctx) + settle) / 1e6 + HOLD_MARGIN_S
+    return (t_rf_off_us(ctx) + T_STEP_US + settle) / 1e6 + HOLD_MARGIN_S  # 0153 (a): t_step in the bound
 
 
 def send_asserts(events: list[dict], lines=None, kind: str = "send") -> list[int]:
@@ -1164,7 +1165,7 @@ def send_releases(events: list[dict], lines=None, kind: str = "send") -> list[in
 
 
 def key_windows(events: list[dict], asserts: list[int], hold_us: int,
-                releases: list[int] | None = None) -> tuple[list[int], list[tuple]]:
+                releases: list[int] | None = None, rf_offs: list[int] | None = None) -> tuple[list[int], list[tuple]]:
     """Gate 359 F1: each key matched to its own window [start, start + hold_us] (key_starts), one SEND assertion in it;
     an assertion outside every window counts for none. The keys without one, classed: "coalesced" (no unkey, rf 0 or
     key 0, since the key before: the bench's 2 ms PTT pair seen as one; gate 363 N1: where rf.log notes the release,
@@ -1179,17 +1180,24 @@ def key_windows(events: list[dict], asserts: list[int], hold_us: int,
     starts, [(index, start, class, time after the start or None)])."""
     if releases is None:
         releases = send_releases(events)
+    # 0153 (a): each key's window from the later of its edge and the unkey before it (RF off, B10.5): a press that
+    # arrives with the release (the next frequency) is judged from the RF off, which then comes after the edge
+    offs = sorted(rf_offs if rf_offs is not None else
+                  [e["t_us"] for e in events if e.get("kind") == "rf" and e.get("value") == 0 and "t_us" in e])
     starts, src = key_starts(events)
     lead = LATCH_LEAD_US if src.startswith("rf.log key 1") else 0  # emu f3857a77: SEND 0 to 21 us before the latch
     ev = sorted(events, key=lambda e: e.get("t_us", 0))
     logged = any(e.get("kind") == "ptt_release" for e in ev)
     missing = []
-    for i, t0 in enumerate(starts):
+    for i, edge in enumerate(starts):
         nxt = starts[i + 1] if i + 1 < len(starts) else None
+        prev = starts[i - 1] if i else None
+        uk = next((r for r in offs if (prev is None or r > prev) and r <= edge + hold_us
+                   and (nxt is None or r < nxt)), None) if i else None
+        t0 = max(edge, uk) if uk is not None else edge
         end = t0 + hold_us if nxt is None else min(t0 + hold_us, nxt - lead)
         if any(t0 - lead <= a <= end for a in asserts):
             continue
-        prev = starts[i - 1] if i else None
         unkey = prev is None or any(prev < e.get("t_us", 0) <= t0 and e.get("value") == 0 and e.get("kind") in
                                     ("rf", "key") for e in ev)  # RF off or the key latch released: SEND's release
         # comes t_rf_off later, after the new edge (the model's dump), so it is no sign of an unkey before it
@@ -1221,7 +1229,7 @@ def key_windows(events: list[dict], asserts: list[int], hold_us: int,
 
 
 def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold: float, bound_us: int,
-                 releases: list[int] | None = None) -> tuple[list[int], list[tuple]]:
+                 releases: list[int] | None = None, rf_offs: list[int] | None = None) -> tuple[list[int], list[tuple]]:
     """Gate 341 N1, gate 359 F1: each key judged in its own window (key_windows): SEND asserted within the hold
     (A3.9a item 3's bound + 20 ms) after its start. A late assertion, none at all, a release seen with no unkey
     within 10 ms (gate 363 N1), or a drop before the bound (less TOL_US) fails; a drop at or after the bound (the image's own bounded wait) and a coalesced pair (the bench's) are
@@ -1229,7 +1237,7 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
     by the count alone; the dump showed drops about 51 ms after the edge (SEND released 32.5 ms after RF off,
     t_settle 20 ms, a little past the bound of 50 ms under host jitter)."""
     from .t_m3_rfpath import TOL_US
-    starts, missing = key_windows(events, asserts, int(hold * 1e6), releases)
+    starts, missing = key_windows(events, asserts, int(hold * 1e6), releases, rf_offs)
     _, src = key_starts(events)
     ignored = sorted(e["t_us"] for e in events if e.get("kind") == "ptt_edge" and e.get("value") == 0)
     fails = [m for m in missing if m[2] in ("late", "never", "unreleased")
@@ -1240,8 +1248,9 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
         return "; ".join(f"key {i} at {t0} us {c}" + (f" {abs(d) / 1000:.1f} ms {'after' if d >= 0 else 'before'}"
                                                       if d is not None else "")
                          for i, t0, c, d in ms[:5]) + (" and more" if len(ms) > 5 else "")
-    ctx.check(f"each key's SEND within its own hold of {hold * 1000:.0f} ms (t_rf_off + t_settle + "
-              f"{HOLD_MARGIN_S * 1000:.0f} ms, A3.9a item 3) after its start ({src}): {n + 1} keys (the first and "
+    ctx.check(f"each key's SEND within its own hold of {hold * 1000:.0f} ms (t_rf_off + t_step + t_settle + "
+              f"{HOLD_MARGIN_S * 1000:.0f} ms, the key's T/R settle; A3.9a item 3, 0153 (a)) after the later of its "
+              f"edge ({src}) and the unkey before it (RF off): {n + 1} keys (the first and "
               f"{n} retunes)", len(starts) + len(ignored) == n + 1 and not fails,
               f"{len(starts) - len(missing)} of {len(starts)} keys in their window ({n + 1} expected"
               + (f", {len(ignored)} edges ignored by B11.6a" if ignored else "") + "); "
@@ -1257,6 +1266,27 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
         ctx.part(f"{len(ignored)} PTT edges ignored by B11.6a (less than 10 ms after the last packet with the bit at "
                  f"1: the bench's keepalive close before its release), no key there (at {ignored[:3]} us)")
     return starts, missing
+
+
+def lag_step_check(ctx, events: list[dict], rf_offs: list[int], t_rf_off: int, tol: int, note: str) -> None:
+    """0153 (a), T-A3-76: at every unkey the time from t_rf_off to RF gone being judged plus the step from RF gone to the
+    relay command at most t_step (1 ms), the latest judged: the first relay command after RF off (rf.log tr, relay or
+    relay_word) less RF off + t_rf_off. RF off as the row takes it (note: the FPGA write where traced, else the drive
+    DAC 0, a lower bound); tol: the model's tick (TOL_US), 0 on the emulator."""
+    from .t_m3_rfpath import RELAY_MOVES
+    moves = sorted(e["t_us"] for e in events if "t_us" in e and (e.get("kind") in RELAY_MOVES or e.get("kind") == "tr"))
+    ds = []
+    for r in rf_offs:
+        m = next((t for t in moves if t > r), None)
+        if m is not None and m - r <= t_rf_off + 200_000:
+            ds.append((m - (r + t_rf_off), r))
+    if not ds:
+        return
+    worst_d, at = max(ds)
+    ctx.check(f"at every unkey: from t_rf_off to RF gone judged plus the step to the relay command at most t_step "
+              f"({T_STEP_US / 1000:g} ms; A3.9a item 3, 0153 (a); the latest judged)", worst_d <= T_STEP_US + tol,
+              f"{len(ds)} unkeys; latest {worst_d / 1000:.2f} ms after t_rf_off past RF off (RF off at {at} us)"
+              f"{f'; the model tick {tol / 1000:g} ms allowed' if tol else ''}; RF off {note}")
 
 
 def coverage_check(ctx, n: int, changes: int, starts: list[int], missing: list[tuple]) -> None:
@@ -1498,8 +1528,13 @@ def t_a3_e08(ctx: Ctx):
         ctx.part("RF off, t_rf_off, SEND released, the relays: SEND on the emulator is PC7, PF6, PH11 (spec 77b16ffd), "
                  "read from hw.trace; no hw.trace for this test")
         return
-    starts, missing = keys_reached(ctx, ev + extra, asserts, n, hold, t_rf_off_us(ctx) + t_settle_us(ctx),
-                                   releases)  # gate 341 N1, 359 F1
+    from .trace import RF_OFF_DRIVE_NOTE, RF_OFF_FPGA_NOTE, fpga_tx_off, load as load_trace, rf_off_ref
+    fo = fpga_tx_off(load_trace(ctx.trace_file)) if lines and ctx.trace_file else []
+    rf_offs = [rf_off_ref(fo, e["t_us"])[0] for e in ev if e.get("kind") == "rf" and e.get("value") == 0 and "t_us" in e]
+    starts, missing = keys_reached(ctx, ev + extra, asserts, n, hold,
+                                   t_rf_off_us(ctx) + T_STEP_US + t_settle_us(ctx), releases, rf_offs)  # 0153 (a)
+    lag_step_check(ctx, ev, rf_offs, t_rf_off_us(ctx), 0 if lines else TOL_US,
+                   RF_OFF_FPGA_NOTE if fo else RF_OFF_DRIVE_NOTE)
     coverage_by_words(ctx, n, ev, starts, missing, bands, int(hold * 1e6), changes)
     if lines:
         from .trace import RF_OFF_DRIVE_NOTE, RF_OFF_FPGA_NOTE, fpga_tx_off, load

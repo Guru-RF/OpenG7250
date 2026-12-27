@@ -20,6 +20,8 @@
 //! MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST.
 
 pub const T_SETTLE_US: u64 = 20_000;
+/// 0153 (a): the firmware's own step from RF gone to the relay command, part of A3.9a item 3's bound
+pub const T_STEP_US: u64 = 1_000;
 pub const T_RF_OFF_US: u64 = 30_000;
 pub const P_RF_OFF_MW: u32 = 1_000;
 pub const T_RESET_WAIT_US: u64 = 2_000_000;
@@ -112,9 +114,9 @@ impl RfPath {
         t >= self.last_cmd + T_SETTLE_US
     }
 
-    /// The bound of the wait (A3.9a item 3): `t_rf_off` + `t_settle` from the edge, for the band relays to have
-    /// settled before the key.
+    /// The bound of the wait (A3.9a item 3): `t_rf_off` + `t_step` + `t_settle` from the edge (0153 (a)), for the band
+    /// relays to have settled before the key.
     pub fn past_bound(&self, p: &Pending, t: u64) -> bool {
-        p.key_at.is_none() && t > p.edge + self.t_rf_off() + T_SETTLE_US
+        p.key_at.is_none() && t > p.edge + self.t_rf_off() + T_STEP_US + T_SETTLE_US
     }
 }
