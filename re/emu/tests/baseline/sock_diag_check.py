@@ -8,7 +8,9 @@ mask register: an exti10_mask line with v 1, each with the whole word (imr) and 
 PC samples in flash, the watch's write with bit 10.
 (4) Without the variable: no file. (5) G7250_WDT_SNAPSHOT=1 (2026-12-21): T-EMU-10's reset.wdt leaves a wdt_snapshot
 record in the hardware trace; without it none. (6) (2026-12-22) a real expiry (T-EMU-89) with the variable: the
-snapshot's 100 us ring of the last 2 ms, EXTI pending, NVIC active, the DRDY window; reset.wdt's has none. Since 2026-12-21 each PC sample has lr and ipsr. m1_smoke step [2zy]
+snapshot's 100 us ring of the last 2 ms, EXTI pending, NVIC active, the DRDY window; reset.wdt's has none.
+(2026-12-27) in (3) the watch takes two ranges joined by '+', the EXTI mask register and NVIC ISER1 (net_test's write
+enabling IRQ 40 logged with its PC), and a malformed third range is left out. Since 2026-12-21 each PC sample has lr and ipsr. m1_smoke step [2zy]
 (Renode)."""
 import json
 import os
@@ -84,7 +86,7 @@ with tempfile.TemporaryDirectory() as td:
     run_net(td, "none", "")
     check("without the variable: no file", not os.path.exists(f3))
     f4 = os.path.join(td, "fd.jsonl")
-    st = run_net(td, "fd", f4 + ",0,0,1000000000000,1000,58000080:4", "rx-signal.json", "T-EMU-82")
+    st = run_net(td, "fd", f4 + ",0,0,1000000000000,1000,58000080:4+E000E104:4+zz:9", "rx-signal.json", "T-EMU-82")
     check("T-EMU-82 (net_test's Fd: DRDY on EXTI10) with the variable: pass", st == "pass", st)
     A = lines(f4) or []
     W = [x for x in A if x.get("ev") == "exti10_mask"]
@@ -109,6 +111,11 @@ with tempfile.TemporaryDirectory() as td:
                           and 0 <= x["ipsr"] < 512 for x in P), P[:2])
     WW = [x for x in A if x.get("ev") == "watch_write"]
     check("the write watch on the EXTI mask register: the image's write with bit 10 set, with its PC", any(int(x["v"]) & 0x400 for x in WW), WW[:2])
+    # since 2026-12-27: a second range joined by '+' (NVIC ISER1: net_test enables IRQ 40, bit 8) and a malformed third
+    # one left out
+    check("a second watch range (NVIC ISER1): net_test's write enabling IRQ 40 (bit 8), with its PC in flash",
+          any(x.get("addr") == "0xE000E104" and int(x["v"]) & 0x100 and 0x08000000 <= int(x["pc"], 16) < 0x08100000 for x in WW),
+          [x for x in WW if x.get("addr", "").startswith("0xE000")][:2])
     # (5) G7250_WDT_SNAPSHOT=1 (2026-12-21): T-EMU-10 (the fixture reset.wdt with the hardware trace) gets a wdt_snapshot
     # record before its watchdog reset: pc in the image's flash, sp in RAM, xpsr and ipsr, 64 stack words, the code-like
     # ones in stack_code; without the variable, none

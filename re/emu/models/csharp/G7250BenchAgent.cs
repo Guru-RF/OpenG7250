@@ -1763,21 +1763,27 @@ namespace Antmicro.Renode.Peripherals.SPI
                     direction: Direction.Ascending, enabled: true, workMode: WorkMode.Periodic, eventEnabled: true);
                 exPcTimer.LimitReached += ExtiDiagPc;
             }
+            // since 2026-12-27 (fw-m4 through the coordinator, T-B11-18's swallowed DRDY edges): up to 8 such ranges joined
+            // by '+' (e.g. 58000080:12+E000E104:4+E000E184:4+E000E284:4: EXTI IMR1 to PR1, NVIC ISER1, ICER1, ICPR1);
+            // a malformed range is left out, the others kept
             if(w.Length > 5)
-            {
-                var aw = w[5].Split(':');
-                if(aw.Length == 2 && ulong.TryParse(aw[0].Replace("0x", ""), System.Globalization.NumberStyles.HexNumber, null, out var wa)
-                   && int.TryParse(aw[1], out var wn) && wn > 0 && wn <= 64)
-                    foreach(var width in new[] { Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Byte, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Word,
-                                                 Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.DoubleWord })
-                        for(int o = 0; o < wn; o++)
-                        {
-                            ulong a = wa + (ulong)o;
-                            Antmicro.Renode.Peripherals.Bus.BusHookDelegate wh = (c, ad, wd, v) => ExtiDiagWatch(ad, wd, v);
-                            machine.SystemBus.AddWatchpointHook(a, width, Antmicro.Renode.Peripherals.Bus.Access.Write, wh);
-                            exHooks.Add(Tuple.Create(a, wh));
-                        }
-            }
+                foreach(var rng in w[5].Split(new[] { '+' }, 8))
+                {
+                    var aw = rng.Split(':');
+                    if(aw.Length == 2 && ulong.TryParse(aw[0].Replace("0x", ""), System.Globalization.NumberStyles.HexNumber, null, out var wa)
+                       && int.TryParse(aw[1], out var wn) && wn > 0 && wn <= 64)
+                        foreach(var width in new[] { Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Byte, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Word,
+                                                     Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.DoubleWord })
+                            for(int o = 0; o < wn; o++)
+                            {
+                                ulong a = wa + (ulong)o;
+                                Antmicro.Renode.Peripherals.Bus.BusHookDelegate wh = (c, ad, wd, v) => ExtiDiagWatch(ad, wd, v);
+                                machine.SystemBus.AddWatchpointHook(a, width, Antmicro.Renode.Peripherals.Bus.Access.Write, wh);
+                                exHooks.Add(Tuple.Create(a, wh));
+                            }
+                    else
+                        this.Log(LogLevel.Warning, "agent: G7250_CH394_SOCK_DIAG watch range {0} left out (want <hex addr>:<1 to 64 bytes>)", rng);
+                }
             exFile = w[0];
             Antmicro.Renode.Peripherals.Bus.BusHookDelegate h = (c, ad, wd, v) => ExtiDiagWrite(v);
             machine.SystemBus.AddWatchpointHook(ExtiImr1, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.DoubleWord,
