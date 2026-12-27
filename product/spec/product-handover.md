@@ -5,6 +5,28 @@ on 2026-11-19, as recorded in `decisions/`.
 
 ## Where things stand
 
+### Status on 2026-12-27
+
+- **A relay fault at a keyed session end**, found by emu in the emulator traces of the counted
+  images 660a2a4e and dedd9601: chain A's T/R bit was released 0.3 to 1.4 ms after RF off, while
+  SEND was still asserted and PA10 low, so the relay word moved before RF gone (the session end
+  re-sent the relays' frame). Fixed in fw/v2-m1 306f8e5d (no relay frame while the unkey waits for
+  RF gone), confirmed on the cd323efe and 0cec9687 sets (emu). 660a2a4e and every image before
+  306f8e5d may never key a radio.
+- **SEND released early (j4):** the RF-gone clock started before the RF off's writes; fixed in
+  fw/v2-m1 5886a726 (RF gone counts from after they return).
+- **The keyed timeout judged from the radio's arrival:** T-A3-81 (a) judges from the last
+  datagram taken into port 1027 (B10.5, spec c2232be0; tb/v1.1 e7d50bef, eb91dab3); the earlier
+  late figures were the bench's delivery lag, not the image.
+- **0153 accepted (a) by ON8ST** (2026-12-27): an edge that waits on an unkey waits at most
+  `t_rf_off` + `t_step` + `t_settle` from the later of the edge and the unkey, `t_step` 1 ms;
+  `t_rf_off` + `t_settle` ≤ 97.75 ms. Implemented: spec a3714140 (with 5d506100), fw/v2-m1
+  ad40e16e, tb/v1.1 15f38fde, ctl/mit-m4 e164ca1f.
+- **The keying stop**, accepted by ON8ST as written (2026-12-27): no image keys a radio until its
+  conditions are met (`analysis/r1.0-pr-checklist.md` section 5, j1 to j6). ON8ST's go for the
+  release images of the set at fw/v2-m1 0cec9687 (gate review 440, the reserved bench only) comes
+  once today's counted run on 0cec9687 ends without new keying faults.
+
 - Spec release candidate **rc4** is published on the fork as branch `spec/draft` and tag
   `spec-rc4` (fd03ea5). Work continues on local `spec/draft` tracking `origin/spec/draft`.
   `spec/rc1` and `spec-rc1` stay at 93c247b. A pushed tag is never moved: the next one gets
