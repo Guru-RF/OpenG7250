@@ -70,6 +70,9 @@ def t_a3_11(ctx: Ctx):
     """SWR above S1 caps the forward power at P_swr to the end of the continuous transmission even if SWR falls
     back; with break-in the cap holds across gaps shorter than the hang delay and lifts only after it; the next
     transmission starts uncapped (A3.4a)."""
+    from .emu_sensors import on_emulator
+    if on_emulator(ctx):
+        return t_a3_11_emu(ctx)
     for f in ("sensor.set", "pa.detector", "pa.observe"):
         ctx.need(f)
     ctx.fixture("pa.detector", kind="pep_env")
@@ -141,6 +144,9 @@ def t_a3_11(ctx: Ctx):
 def t_a3_12(ctx: Ctx):
     """PA temperature above T2 caps power at P_temp; the cap lifts below T2 minus the hysteresis (A3.4a). The
     filter part (a spike shorter than the filter time constant does not cap) is a part: the model has no filter."""
+    from .emu_sensors import on_emulator
+    if on_emulator(ctx):
+        return t_a3_12_emu(ctx)
     for f in ("sensor.set", "pa.detector", "pa.observe"):
         ctx.need(f)
     ctx.fixture("pa.detector", kind="pep_env")
@@ -174,11 +180,179 @@ def t_a3_12(ctx: Ctx):
              "(P-SEN-4)")
 
 
+EMU_CAP_LIMIT = ("the cap judged as the drive word the image commands (hw.trace pa_dac, the drive channel) lowered, "
+                 "or not raised, against the word before (emu, 27 Dec); its watts (P_swr, P_temp) stay the radio's: the "
+                 "emulator has no PA model")
+
+
+def cap_checks(ctx, label: str, ev, t0: int, t1: int, t2: int, t3: int, t4: int) -> None:
+    """The three cap claims from drive words: lowered in the first transmission (t0-t1, after its first word), not
+    raised after the cause went (t1-t2), and the next transmission (t3-t4) uncapped (its words at the first
+    transmission's first word, none lower)."""
+    from .emu_sensors import keyed_words
+    w1, w2, w3 = keyed_words(ev, t0, t1), keyed_words(ev, t1 + 1, t2), keyed_words(ev, t3, t4)
+    first = w1[0] if w1 else None
+    capped = min(w1) if w1 else None
+    ctx.check(f"{label}: the cap takes effect, the drive word lowered after the first (hw.trace)",
+              first is not None and capped < first, f"words {w1[:8]}; first {first}, lowest {capped}")
+    held = capped if capped is not None else None
+    ctx.check(f"{label}: the cap held to the end of the transmission after the cause went: no word above the capped "
+              "one", held is not None and all(w <= held for w in w2), f"capped {held}; words after {w2[:8]}")
+    ctx.check(f"{label}: the next transmission starts uncapped: its words at the first transmission's first word, none "
+              "lower", first is not None and bool(w3) and min(w3) >= first, f"first word before {first}; words {w3[:8]}")
+
+
+def t_a3_11_emu(ctx: Ctx):
+    """T-A3-11 on the emulator (emu-keys): SWR 2.5 by forward and reverse raw words read only while RF is on
+    (sensor.set while_keyed, q1); the cap from the drive words (q3). PTT: capped in the transmission, held with SWR back
+    to 1.0, the next uncapped. Break-in (hang delay 500 ms): capped by an element, held across a gap with SWR 1.0
+    inside the hang delay, the transmission after the hang delay uncapped."""
+    from .emu_sensors import trace_events
+    from .t_b10_more import emu_limit
+    for f in ("sensor.set", "hw.trace", "hw.observe"):
+        ctx.need(f)
+    emu_limit(ctx, "forward and reverse as raw words read only while RF is on (sensor.set while_keyed, tb's simulated "
+                   "set); " + EMU_CAP_LIMIT)
+    try:
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=F_TX, drive=255)
+            o.setup(CLASS_SSB)
+            try:
+                with Load(h, 1.0):
+                    keyed_sensors(ctx, **SWR_25)
+                    t0 = mark(ctx)
+                    o.set(ptt=True)
+                    o.idle(0.4)
+                    t1 = mark(ctx)
+                    keyed_sensors(ctx, rev_power_mw=0)  # SWR back to 1.0
+                    o.idle(0.3)
+                    t2 = mark(ctx)
+                    o.set(ptt=False)
+                    o.idle(0.15)
+                    t3 = mark(ctx)
+                    o.set(ptt=True)
+                    o.idle(0.4)
+                    t4 = mark(ctx)
+                    o.set(ptt=False)
+                    o.idle(0.06)
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+        cap_checks(ctx, "PTT, SWR 2.5", trace_events(ctx), t0, t1, t2, t3, t4)
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=F_TX, drive=255)
+            o.setup(CLASS_CW, cw_opts=BREAK_IN, hang=500)
+            try:
+                keyed_sensors(ctx, **SWR_25)
+                t0 = mark(ctx)
+                o.set(cwx=CWX | DOT)
+                o.idle(0.08)
+                o.set(cwx=0)
+                o.idle(0.1)
+                t1 = mark(ctx)
+                keyed_sensors(ctx, rev_power_mw=0)
+                o.set(cwx=CWX | DOT)
+                o.idle(0.04)
+                o.set(cwx=0)
+                o.idle(0.1)
+                t2 = mark(ctx)
+                o.idle(0.6)  # past the hang delay: the transmission ends
+                ctx.eq("break-in: the hang delay ran out (unkeyed)", (tx_state(h) or 0) & 1, 0)
+                t3 = mark(ctx)
+                o.set(cwx=CWX | DOT)
+                o.idle(0.08)
+                o.set(cwx=0)
+                t4 = mark(ctx)
+            finally:
+                o.set(cwx=0)
+                o.idle(0.6)
+                h.stop()
+        cap_checks(ctx, "break-in, SWR 2.5 in an element", trace_events(ctx), t0, t1, t2, t3, t4)
+    finally:
+        sensors(ctx, **NORMAL)
+
+
+EMU_SPIKE_S = 2.0  # T-A3-12 on the emulator: a 65 degC spike this long from 25 degC stays below T2 filtered (10.4 s)
+
+
+def t_a3_12_emu(ctx: Ctx):
+    """T-A3-12 on the emulator (emu-keys): the PA temperature as a raw word, filtered by the image (P-SEN-4, 5 s), the
+    cap from the drive words (q3). Keyed with the host's I&Q throughout: a spike to 65 degC for EMU_SPIKE_S (the
+    filtered value stays below T2): no cap; 65 degC held 5 time constants: capped; 57 degC (inside the hysteresis):
+    held; 54 degC (below T2 minus the hysteresis): lifted (a word above the capped one)."""
+    from .emu_sensors import keyed_words, trace_events
+    from .t_b10_more import emu_limit
+    from .t_m3_faults import filter_tau_s, temp_settle, wait_radio
+    for f in ("sensor.set", "hw.trace", "hw.observe"):
+        ctx.need(f)
+    tau = filter_tau_s(ctx)
+    emu_limit(ctx, f"the PA temperature as a raw word (tb's simulated set), filtered by the image (P-SEN-4, {tau:g} s): "
+                   "each step held 5 time constants of radio time; " + EMU_CAP_LIMIT)
+    marks = {}
+    try:
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=F_TX, drive=255)
+            o.setup(CLASS_SSB)
+            try:
+                with Load(h, 1.0):
+                    temp_settle(ctx, o, 25_000)
+                    o.set(ptt=True)
+                    o.idle(0.3)
+                    marks["key"] = mark(ctx)
+                    sensors(ctx, pa_temp_mc=65_000)  # the spike
+                    wait_radio(o, EMU_SPIKE_S)
+                    sensors(ctx, pa_temp_mc=25_000)
+                    wait_radio(o, 2 * tau)
+                    marks["spike"] = mark(ctx)
+                    for t_mc, key in ((65_000, "65"), (57_000, "57"), (54_000, "54")):
+                        temp_settle(ctx, o, t_mc)
+                        marks[key] = mark(ctx)
+                    o.set(ptt=False)
+                    o.idle(0.06)
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+        ev = trace_events(ctx)
+        w0 = keyed_words(ev, marks["key"] - 300_000, marks["key"])
+        uncapped = w0[-1] if w0 else None
+        spike = keyed_words(ev, marks["key"], marks["spike"])
+        ctx.check(f"a spike to 65 degC for {EMU_SPIKE_S:g} s (shorter than the filter's {tau:g} s time constant): no cap, "
+                  "no drive word below the key's", uncapped is not None and all(w >= uncapped for w in spike),
+                  f"key's word {uncapped}; words in the spike's window {spike[:8]}")
+        w65 = keyed_words(ev, marks["spike"], marks["65"])
+        capped = min(w65) if w65 else None
+        ctx.check("65 degC (above T2): capped, the drive word lowered (hw.trace)",
+                  None not in (uncapped, capped) and capped < uncapped, f"key's word {uncapped}; lowest {capped}")
+        w57 = keyed_words(ev, marks["65"] + 1, marks["57"])
+        ctx.check("57 degC (below T2, inside the hysteresis): the cap held, no word above the capped one",
+                  capped is not None and all(w <= capped for w in w57), f"capped {capped}; words {w57[:8]}")
+        w54 = keyed_words(ev, marks["57"] + 1, marks["54"])
+        ctx.check("54 degC (below T2 minus the hysteresis): the cap lifted, a word above the capped one",
+                  capped is not None and any(w > capped for w in w54), f"capped {capped}; words {w54[:8]}")
+    finally:
+        sensors(ctx, **NORMAL)
+
+
 @test("T-A3-22", own_boot=True)
 def t_a3_22(ctx: Ctx):
     """RF decaying within t_blank after a normal unkey gives no RF_NOT_KEYED; RF above the threshold after t_blank
     while not keyed does."""
+    from .emu_sensors import on_emulator
+    emu = on_emulator(ctx)
     fresh(ctx)
+    if emu:
+        from .t_b10_more import emu_limit
+        ctx.need("hw.trace")
+        ctx.need("hw.observe")
+        emu_limit(ctx, "the forward power as a raw word held across the unkey (RF that lingers, as the row wants) and "
+                       "cleared by the bench; the decay's end is the first hw.trace adc_raw entry with the cleared word, "
+                       "RF's end the drive word's fall to 0 (hw.trace): a clear the image read t_blank or more after it is "
+                       "a part, not a verdict")
     try:
         with Host(ctx.net) as h:
             o = Owner(ctx, h)
@@ -186,11 +360,14 @@ def t_a3_22(ctx: Ctx):
             o.set(ptt=True)
             o.idle(0.1)
             sensors(ctx, fwd_power_mw=INJECT_MW)  # the PA's output, not cut by the unkey: it decays
+            t_unkey = mark(ctx) if emu else None
             o.set(ptt=False)
             radio_wait(ctx, T_BLANK_S * 0.4, every=0.0005)
             sensors(ctx, fwd_power_mw=0)
             o.idle(0.2)
-            ctx.eq("RF that decays within t_blank after the unkey: no fault", code(h), 0)
+            planned = decay_planned(ctx, t_unkey) if emu else True
+            if planned:
+                ctx.eq("RF that decays within t_blank after the unkey: no fault", code(h), 0)
             sensors(ctx, fwd_power_mw=INJECT_MW)
             o.idle(0.05)
             ctx.eq("RF above the threshold after t_blank while not keyed: FAULT_CODE RF_NOT_KEYED", code(h),
@@ -199,6 +376,23 @@ def t_a3_22(ctx: Ctx):
             h.stop()
     finally:
         leave(ctx)
+
+
+def decay_planned(ctx, t_unkey: int) -> bool:
+    """T-A3-22 on the emulator: the cleared forward word read (hw.trace adc_raw) within t_blank of RF's end (the drive
+    word's fall to 0 after the unkey); else a part naming the times (a slow run, not the image)."""
+    from .emu_sensors import adc_at, drive_words, raw_word, trace_events
+    ev = trace_events(ctx)
+    end = next((t for t, w in drive_words(ev, t_unkey) if w == 0), None)
+    fall = adc_at(ev, "fwd_power_mw", raw_word(ctx, "fwd_power_mw", 0), t_unkey)
+    if end is not None and fall is not None and fall - end < T_BLANK_S * 1e6:
+        ctx.check("information (not judged): the decay's end inside t_blank (hw.trace)", True,
+                  f"RF ended (drive 0) at {end} us, the cleared word read {(fall - end) / 1000:.2f} ms later")
+        return True
+    ctx.part("RF that decays within t_blank: not judged, the cleared forward word was not read within t_blank of RF's "
+             f"end (drive 0 at {end} us, the word read at {fall} us; hw.trace)")
+    ctx.no_pass = True
+    return False
 
 
 def last_before(events, kind: str, t: int):
@@ -772,9 +966,12 @@ def missing_row(ctx, p, label: str, t: int, kind: str, pred, max_ms: int) -> Non
 def t_a3_02(ctx: Ctx):
     """Each limit row of Table A3-2 gives its action within the maximum time from threshold to action, measured from
     the injected sample beyond the threshold, also under full packet load (A3.10). Times from rf.log (model only):
-    the injection's t_us (sensor.set reply) to the first action event."""
+    the injection's t_us (sensor.set reply) to the first action event. On the emulator: t_a3_02_emu."""
     from .p2 import LIMIT_TX_TIME
     from .t_m3_rfpath import F_OUT
+    from .emu_sensors import on_emulator
+    if on_emulator(ctx):
+        return t_a3_02_emu(ctx)
     for f in ("sensor.set", "rf.log", "pa.detector", "pa.observe"):
         ctx.need(f)
 
@@ -923,6 +1120,172 @@ def t_a3_02(ctx: Ctx):
                 finally:
                     ctx.fixture("atu.sim", result="tuned")
             keyed_run(0.5 if loaded else None, tune)
+    finally:
+        leave(ctx)
+
+
+TEMP_LEVEL = {"PA temperature above T1: WARN": 50_000, "PA temperature above T2: REDUCE": 60_000,
+              "PA temperature above T3: UNKEY": 70_000, "PA temperature above T4: FAULT PA_OVERTEMP": 80_000}
+EMU_ROW_PARTS = {  # T-A3-02's rows the emulator cannot time, and why (the reason named in the part)
+    "PA temperature above T1: WARN": "WARN shows only in the status pushes, no hw.trace or rf.log event to time it",
+    "PA temperature above T4: FAULT PA_OVERTEMP": "the temperature is filtered (P-SEN-4): T3 is crossed keyed first "
+                                                  "(UNKEY), so the fault's own time is the reference model's",
+    "current above 23 A: UNKEY": "the PA current has no law in tb's simulated set (P-SEN-6 lists the temperature only)",
+    "sensor missing: FAULT SENSOR_IMPLAUSIBLE": "the raw form cannot say 'missing' (core.sensor_raw_args)",
+    "RF while not keyed: FAULT RF_NOT_KEYED": "unkeyed there is no RF to stop: the fault entry's time shows only in "
+                                             "pushes (T-A3-22 and T-A3-44 judge the fault itself)",
+}
+
+
+def emu_action(ctx, p, ev, t: int, kind: str, pred) -> tuple[int | None, str]:
+    """(the action's time, how it was seen) on the emulator: UNKEY and a keyed fault entry by rf.log's key 0 (RF
+    stopped); REDUCE by the drive word lowered (hw.trace)."""
+    from .emu_sensors import lowered_after
+    if kind == "reduce":
+        lw = lowered_after(ev, t)
+        return (lw[0] if lw else None), "the drive word lowered (hw.trace)"
+    if kind in ("key", "fault"):
+        return first_after(p.events(), t, "key", lambda v: v == 0), "RF stopped, rf.log key 0"
+    return None, f"no emulator event for {kind}"
+
+
+def t_a3_02_emu(ctx: Ctx):
+    """T-A3-02 on the emulator (emu-keys; emu's q1-q3): each timed row of Table A3-2, idle and under load, from the
+    injected word's first read (hw.trace adc_raw) to the action (rf.log key 0; REDUCE as the drive word lowered); the
+    PA temperature rows from the filtered crossing, estimated from the read by the bench's PaFilter (P-SEN-4); the
+    forward power held over L (REDUCE, then UNKEY 200 to 210 ms after it), the maximum TX time and the TX frequency as
+    on the model. The rows it cannot time are parts naming why (EMU_ROW_PARTS; L lowered while keyed and the ATU time
+    limit as well)."""
+    from .emu_sensors import adc_at, raw_word, trace_events
+    from .p2 import LIMIT_TX_TIME
+    from .t_b10_more import emu_limit
+    from .t_m3_faults import PaFilter, temp_settle
+    from .t_m3_rfpath import F_OUT
+    for f in ("sensor.set", "rf.log", "hw.trace", "hw.observe"):
+        ctx.need(f)
+    emu_limit(ctx, "sensor words raw through tb's simulated set (forward and reverse read only while RF is on); each "
+                   "injection timed from its first hw.trace adc_raw read; REDUCE as the drive word lowered (its watts "
+                   "the radio's); the PA temperature rows from the filtered crossing the bench estimates from that "
+                   "read (P-SEN-4, first order)")
+
+    def keyed_run(load_amp, body):
+        fresh(ctx)
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F14, duc=F14)
+            try:
+                if load_amp is None:
+                    return body(h, p)
+                with Load(h, load_amp):
+                    return body(h, p)
+            finally:
+                p.o.set(ptt=False)
+                p.o.idle(0.06)
+                p.stop()
+                h.stop()
+
+    try:
+        for loaded in (False, True):
+            tag = "under load" if loaded else "idle"
+            for label, keyed, prep, (name, value, wk), (kind, pred), max_ms in ROWS:
+                if label in EMU_ROW_PARTS:
+                    ctx.part(f"{label}, {tag}: on the emulator {EMU_ROW_PARTS[label]}")
+                    ctx.no_pass = True
+                    continue
+
+                def body(h, p):
+                    temp = name == "pa_temp_mc"
+                    if temp:
+                        temp_settle(ctx, p.o, 25_000)  # the filter settled at 25 degC before the step
+                    for k, v in prep.items():
+                        injected(ctx, k, v, True)
+                    p.o.set(ptt=True)
+                    p.o.idle(0.1)
+                    if not ctx.eq(f"{label}, {tag}: keyed with RF before the injection", (tx_state(h) or 0) & 1, 1):
+                        return
+                    since = mark(ctx)
+                    injected(ctx, name, value, wk)
+                    wait = max_ms / 1000 + 0.1
+                    due_s = 0.0
+                    if temp:
+                        due_s = PaFilter(ctx, 25_000).to(value, TEMP_LEVEL[label]) or 0.0
+                        wait += due_s
+                    from .t_m3_faults import wait_radio
+                    wait_radio(p.o, wait)
+                    ev = trace_events(ctx)
+                    t = adc_at(ev, name, raw_word(ctx, name, value), since)
+                    if t is None:
+                        ctx.part(f"{label}, {tag}: the injected word's read not in hw.trace (adc_raw)")
+                        ctx.no_pass = True
+                        sensors(ctx, **NORMAL)
+                        return
+                    due = t + round(due_s * 1e6)
+                    at, how = emu_action(ctx, p, ev, due if temp else t, kind, pred)
+                    ctx.check(f"{label}, {tag}: the action within {max_ms} ms of the "
+                              + ("filtered crossing (estimated)" if temp else "injected word's first read"),
+                              at is not None and at - due <= max_ms * 1000,
+                              f"{(at - due) / 1000 if at is not None else None} ms ({how}; read at {t} us"
+                              + (f", crossing {due_s:.2f} s later by the bench's filter estimate" if temp else "") + ")")
+                    sensors(ctx, **NORMAL)
+                keyed_run(0.5 if loaded else None, body)
+
+            ctx.part(f"forward power above L by L lowered while keyed, {tag}: on the emulator the forward reading is the "
+                     "bench's word, not a PA's: the held-over-L case below judges the loop")
+            ctx.no_pass = True
+
+            def fwd_held(h, p):
+                p.o.hp = dict(p.o.hp, drive=255)
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                if not ctx.eq(f"forward power held over L, {tag}: keyed", (tx_state(h) or 0) & 1, 1):
+                    return
+                since = mark(ctx)
+                injected(ctx, "fwd_power_mw", FWD_OVER_MW, True)
+                p.o.idle(0.35)
+                ev = trace_events(ctx)
+                t = adc_at(ev, "fwd_power_mw", raw_word(ctx, "fwd_power_mw", FWD_OVER_MW), since)
+                red, _ = emu_action(ctx, p, ev, t if t is not None else since, "reduce", None)
+                off = first_after(p.events(), red or since, "key", lambda v: v == 0)
+                ctx.check(f"forward power held over L, {tag}: REDUCE (the drive word lowered) within 10 ms of the "
+                          "word's first read", None not in (t, red) and red - t <= 10_000,
+                          f"read {t}, lowered {red}" + (f": {(red - t) / 1000} ms" if None not in (t, red) else ""))
+                d = None if None in (red, off) else off - red
+                ctx.check(f"forward power held over L, {tag}: UNKEY 200 to 210 ms after the REDUCE started",
+                          d is not None and 200_000 <= d <= 210_000, f"{d / 1000 if d is not None else None} ms")
+                ts = tx_state(h)
+                ctx.eq(f"forward power held over L, {tag}: unkeyed, REDUCE reported to the next request (TX_STATE "
+                       "bits 0, 2)", None if ts is None else (ts & 1, ts >> 2 & 1), (0, 1))
+                injected(ctx, "fwd_power_mw", 0, True)
+            keyed_run(0.5 if loaded else None, fwd_held)
+
+            def txtime(h, p):
+                p.o.write([(LIMIT_TX_TIME, 1000)], 0.05)
+                p.o.set(ptt=True)
+                p.o.idle(1.3)
+                ev = p.events()
+                k1 = first_after(ev, 0, "key", lambda v: v == 1)
+                k0 = first_after(ev, k1 or 0, "key", lambda v: v == 0)
+                ctx.check(f"maximum continuous TX time 1000 ms, {tag}: unkeyed 1000-1010 ms after the key",
+                          None not in (k1, k0) and 1_000_000 <= k0 - k1 <= 1_010_000,
+                          f"{(k0 - k1) / 1000 if None not in (k1, k0) else None} ms")
+            keyed_run(0.5 if loaded else None, txtime)
+
+            def txfreq(h, p):
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                t = mark(ctx)
+                p.o.set(duc0_hz=F_OUT)
+                p.o.idle(0.1)
+                ev = p.events()
+                off = first_after(ev, t, "rf", lambda v: v == 0)
+                rel = min((x for x in (first_after(ev, t, k, lambda v: True) for k in RELAY_MOVES) if x is not None),
+                          default=None)
+                ctx.check(f"TX frequency out of every range while keyed, {tag}: RF off before any relay of the new "
+                          "frequency", off is not None and (rel is None or rel >= off), f"rf off {off}, relay {rel}")
+            keyed_run(0.5 if loaded else None, txfreq)
+
+            ctx.part(f"ATU tune time, {tag}: on the emulator the time limit is the simulated set's P-ATU-1, not the "
+                     "model's 11 s; not run here yet")
+            ctx.no_pass = True
     finally:
         leave(ctx)
 

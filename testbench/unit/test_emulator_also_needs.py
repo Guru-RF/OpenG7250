@@ -23,6 +23,12 @@ HALF = {
     "T-A1-55": "not for r1.0 (0114): a skip before any need off the model; the model with --f1 open needs its installer",
     "T-B3-36": "state.dump only on the model's way; the emulator's way (EmuState) uses net.endpoint and flash.log, its "
                "declared needs (emu 9 Dec: no state.dump)",
+    # group B (27 Dec): two bodies, one per target; the declared needs are the ones both offer, each body checks its own
+    "T-A3-02": "pa.detector and pa.observe on the model's way only; the emulator's (t_a3_02_emu) needs rf.log, hw.trace "
+               "and hw.observe, which it checks itself",
+    "T-A3-11": "pa.* on the model's way only; the emulator's (t_a3_11_emu) needs hw.trace and hw.observe, checked there",
+    "T-A3-12": "pa.* on the model's way only; the emulator's (t_a3_12_emu) needs hw.trace and hw.observe, checked there",
+    "T-A3-22": "hw.trace and hw.observe on the emulator's way only (the decay's end read from adc_raw), checked there",
 }
 
 

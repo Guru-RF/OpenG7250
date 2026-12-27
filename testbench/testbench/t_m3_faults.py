@@ -347,6 +347,9 @@ def t_a3_24(ctx: Ctx):
     from .t_stored import restart_cmd
     from .t_update import secret
     fresh(ctx)
+    from .t_b10_more import emu_limit
+    emu_limit(ctx, "forward and reverse as raw words read only while RF is on (sensor.set while_keyed, tb's simulated "
+                   "set), so each SWR trip ends the RF at its unkey; the hold-off waited in radio time")
     s = secret(ctx)
     try:
         with Host(ctx.net) as h:

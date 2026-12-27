@@ -3054,16 +3054,19 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [],
    "tx_part": true,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
-   ]
+   ],
+   "timeout_s": 900
   },
   {
    "id": "T-A3-03",
@@ -3257,7 +3260,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
     "sensor.set"
@@ -3281,7 +3285,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
     "sensor.set"
@@ -3292,7 +3297,8 @@
    "tx_part": true,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
-   ]
+   ],
+   "timeout_s": 300
   },
   {
    "id": "T-A3-13",
@@ -3505,9 +3511,13 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "sensor.set",
+    "power.cycle"
+   ],
    "pending": [
     "P-SEN-3"
    ],
@@ -3545,15 +3555,17 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
-    "power.cycle",
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [],
+   "timeout_s": 300
   },
   {
    "id": "T-A3-25",

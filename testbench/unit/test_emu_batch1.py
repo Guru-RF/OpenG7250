@@ -162,5 +162,69 @@ class LastHpArrival(unittest.TestCase):
         self.assertIsNone(T.last_hp_arrival(c, mock.MagicMock(), 500))
 
 
+
+def dac(t, w):
+    return {"kind": "pa_dac", "channel": 1, "t_us": t, "value": w}
+
+
+class GroupB2(unittest.TestCase):
+    """Group B's second part (emu's q1-q3): injection times from hw.trace adc_raw, caps from the drive words."""
+
+    def test_catalogue(self):
+        for t in ("T-A3-02", "T-A3-11", "T-A3-12", "T-A3-22", "T-A3-24"):
+            self.assertIn("emulator", ROWS[t]["also"], t)
+            self.assertNotIn("pa.detector", ROWS[t]["needs"], t)
+        self.assertGreaterEqual(ROWS["T-A3-02"]["timeout_s"], 600)
+
+    def test_adc_at(self):
+        from testbench import emu_sensors as S
+        ev = [{"kind": "adc_raw", "t_us": 100, "signal": "forward", "value": 7},
+              {"kind": "adc_raw", "t_us": 200, "signal": "reverse", "value": 9},
+              {"kind": "adc_raw", "t_us": 300, "value": 9}]
+        self.assertEqual(S.adc_at(ev, "rev_power_mw", 9, 0), 200)
+        self.assertIsNone(S.adc_at(ev, "rev_power_mw", 9, 250), "a signed trace: an entry without the signal not taken")
+        self.assertIsNone(S.adc_at(ev, "fwd_power_mw", 9, 0))
+        self.assertIsNone(S.adc_at(ev, "fwd_power_mw", None, 0))
+        plain = [{"kind": "adc_raw", "t_us": 300, "value": 9}]
+        self.assertEqual(S.adc_at(plain, "rev_power_mw", 9, 0), 300, "a trace without signal fields: by value")
+
+    def test_drive_words(self):
+        from testbench import emu_sensors as S
+        ev = [dac(10, 200), dac(20, 200), dac(30, 120), dac(40, 0), {"kind": "pa_dac", "channel": 2, "t_us": 35,
+                                                                     "value": 5}]
+        self.assertEqual(S.word_at(ev, 25), 200)
+        self.assertEqual(S.lowered_after(ev, 25), (30, 120))
+        self.assertEqual(S.keyed_words(ev, 0, None), [200, 200, 120])
+
+    def cap(self, ev):
+        from testbench import t_m3_caps as C
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        C.cap_checks(c, "PTT", ev, 0, 1000, 2000, 3000, 4000)
+        return [k["ok"] for k in c.checks]
+
+    def test_cap_checks(self):
+        good = [dac(10, 200), dac(500, 120), dac(1500, 120), dac(2500, 0), dac(3100, 200), dac(3900, 200)]
+        self.assertEqual(self.cap(good), [True, True, True])
+        never = [dac(10, 200), dac(1500, 200), dac(3100, 200)]
+        self.assertEqual(self.cap(never)[0], False, "no cap")
+        raised = [dac(10, 200), dac(500, 120), dac(1500, 180), dac(3100, 200)]
+        self.assertEqual(self.cap(raised)[1], False, "raised after the cause went")
+        next_capped = [dac(10, 200), dac(500, 120), dac(3100, 120)]
+        self.assertEqual(self.cap(next_capped)[2], False, "the next transmission capped")
+
+    def test_decay_planned(self):
+        from unittest import mock
+        from testbench import t_m3_caps as C
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        ev = [dac(1000, 200), dac(2000, 0), {"kind": "adc_raw", "t_us": 6000, "signal": "forward", "value": 0}]
+        with mock.patch("testbench.emu_sensors.trace_events", lambda ctx: ev), \
+                mock.patch("testbench.emu_sensors.raw_word", lambda ctx, n, v: 0):
+            self.assertTrue(C.decay_planned(c, 1500))
+            ev[2]["t_us"] = 12_500  # read 10.5 ms after RF's end: past t_blank
+            c2 = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+            self.assertFalse(C.decay_planned(c2, 1500))
+            self.assertTrue(c2.no_pass)
+
+
 if __name__ == "__main__":
     unittest.main()
