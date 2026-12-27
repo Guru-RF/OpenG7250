@@ -788,3 +788,43 @@ fn no_relay_frame_is_written_while_the_unkey_waits_for_rf_gone_t_a3_81_unkey_399
     assert!(b.relay_writes.iter().all(|&w| w >= tr), "relay frames only after the T/R step: {:?}, T/R at {tr}", b.relay_writes);
 }
 
+/// Gate's (i1) to (i3) on 660a2a4e and dedd9601 (T-A1-35, T-A3-13, T-B10-13, -43, -45, T-B11-13,
+/// T-B5-13, T-A3-81's last trial): every session end while keyed goes through the board's one
+/// end step, regmap::end_session (p2.rs: a session's own end by run 0, stop, watchdog, link or
+/// takeover; an update's MAINTENANCE; an address change's SESSION_CHANGED), which drops the arm
+/// (the unkey: RF off now) and ends the key path's session. Through every one of them no relay
+/// frame (chain A's, with its T/R bit 7) is written until the unkey's T/R step after RF gone.
+/// Before 306f8e5d's guard the key path's session end re-sent the relays' TX frame with bit 7
+/// clear 0.3 to 1.4 ms after RF off.
+#[test]
+fn every_keyed_session_end_writes_no_relay_frame_before_the_unkey_s_t_r_step_i1_i3() {
+    use g7250_radio::regmap::{end_session, EndDrop, RegMap};
+    let ends: [(&str, EndDrop); 7] = [
+        ("run 0", EndDrop::Reason(tx::DropReason::RunCleared)),
+        ("watchdog", EndDrop::Reason(tx::DropReason::Watchdog)),
+        ("link down", EndDrop::Reason(tx::DropReason::LinkDown)),
+        ("rediscovery", EndDrop::Reason(tx::DropReason::Rediscovery)),
+        ("maintenance", EndDrop::Reason(tx::DropReason::Maintenance)),
+        ("session changed", EndDrop::Reason(tx::DropReason::SessionChanged)),
+        ("takeover", EndDrop::Takeover),
+    ];
+    for (name, end) in ends {
+        let (mut key, mut tx, ctx, mut b) = keyed(Mode::Guard);
+        let mut regs = RegMap::new([0; g7250_radio::record::LEN]);
+        let t0 = b.now_us / 1000 + 1;
+        b.relay_writes.clear();
+        b.seq.unkey_log.clear();
+        b.now_us = t0 * 1000;
+        end_session(&mut regs, &mut tx, &mut key, end, &mut b);
+        assert!(b.unkey.pending(), "{name}: the unkey waits for RF gone");
+        for ms in t0 + 1..t0 + 80 {
+            b.now_us = ms * 1000;
+            key.tick(ms, 500, 60_000, &mut tx, &mut b);
+            key.poll_relays(ms, &mut tx, &ctx, &mut b);
+        }
+        assert!(!b.unkey.pending(), "{name}: RF gone, the unkey ended");
+        let tr = b.seq.unkey_log.iter().find(|e| e.0 == Some(UnkeyStep::TrBiasChainABack)).unwrap_or_else(|| panic!("{name}: the T/R step")).1;
+        assert!(b.relay_writes.iter().all(|&w| w >= tr), "{name}: relay frames only after the T/R step: {:?}, T/R at {tr}", b.relay_writes);
+    }
+}
+
