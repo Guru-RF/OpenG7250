@@ -542,10 +542,12 @@ The full list, with what "done" means for each item, is `analysis/r1.0-pr-checkl
   no GPL statement left under `testbench/` or `product/refmodel/`), and g7250ctl on ctl/mit-m4
   4bb0cd62 by fw-m4 (gate review 356; its own `LICENSE`, MIT), not yet on ctl/main. Packages
   carry the MIT text and the linked crates' licence files.
-- No radio keying with any image until emu's rerun on the image set at fw/v2-m1 cd323efe shows no
-  chain A change before RF gone and tb's h5 check is in (widened by openg7250, 2026-12-27, from
-  "an image from cd9a22ac on"): the counted image 660a2a4e and every image before 306f8e5d can
-  release chain A's T/R bit under RF at a keyed session end (above). emu's T-A3-76 rerun on the
+- No radio keying with any image for now. **The counted image 660a2a4e and every image before
+  fw/v2-m1 306f8e5d may never key a radio**: they can release chain A's T/R bit under RF at a keyed
+  session end (above). Only images from 306f8e5d on may key, in practice from the image set at
+  cd323efe on (which also carries 90edbd24 and 07d02618), and those only once emu's rerun on the
+  cd323efe set shows no chain A change before RF gone and tb's h5 check is in (widened by
+  openg7250, 2026-12-27, from "an image from cd9a22ac on"; gate review 404 N1). emu's T-A3-76 rerun on the
   cd323efe set shows no chain A change before RF gone in its 1001 unkeys. tb's h5 check is in
   (tb/v1.1 f9e4cdeb, gate review 399, with ec22def5 and 6f7ffafb, gate review 400, and ec78e14d,
   gate review 401); the stop now waits only on emu's write-logged rerun of the seven session-end
