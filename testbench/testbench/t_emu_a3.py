@@ -1271,6 +1271,65 @@ def coverage_check(ctx, n: int, changes: int, starts: list[int], missing: list[t
               + (f"; {len(missing)} keys missed, judged by the keys check: {', '.join(miss)}" if missing else ""))
 
 
+def word_at(moves: list[tuple[int, int]], t: int):
+    """The relay word in force at t (moves: (t_us, word) in order); None before the first."""
+    w = None
+    for tm, v in moves:
+        if tm > t:
+            break
+        w = v
+    return w
+
+
+def coverage_by_words(ctx, n: int, events: list[dict], starts: list[int], missing: list[tuple], bands: list[float],
+                      hold_us: int, changes: int) -> None:
+    """T-A3-76's coverage by the run's own low-pass words (openg7250's go, 27 Dec; emu cd323efe-ek: 894 band changes
+    over 1000, the bench's seed giving 46 retunes between 24.94 and 28.5 MHz and 46 between 18.1 and 21.2, bands a low-pass
+    bank often shares; P-RF-1, which band shares a word, pending). Each key's band (bands: the first key's, then each
+    retune's) and the relay word in force at the end of its window (rf.log relay or relay_word), learned per band as the
+    most common among the keys that reached SEND; a retune needs a move where its two bands' words differ; the moves
+    seen (the word in force changed from the key before to this one) at or above 0.9 of the keyed retunes that need
+    one; the bands sharing a word and the needed-but-missing moves named. Not A3.9a item 3 or 4. Where the keys do not
+    map to the retunes one to one (an ignored edge), coverage_check's count as before."""
+    from collections import Counter
+    from .t_m3_rfpath import RELAY_MOVES
+    if len(starts) != len(bands):
+        coverage_check(ctx, n, changes, starts, missing)
+        return
+    moves = sorted((e["t_us"], e.get("value")) for e in events if e.get("kind") in RELAY_MOVES and "t_us" in e)
+    miss_i = {m[0] for m in missing}
+    ends = [min(t0 + hold_us, starts[i + 1]) if i + 1 < len(starts) else t0 + hold_us for i, t0 in enumerate(starts)]
+    words = [word_at(moves, t) for t in ends]
+    seen = {}
+    for i, (b, w) in enumerate(zip(bands, words)):
+        if i not in miss_i and w is not None:
+            seen.setdefault(b, Counter())[w] += 1
+    word = {b: c.most_common(1)[0][0] for b, c in seen.items()}
+    shared = {}
+    for b, w in word.items():
+        shared.setdefault(w, []).append(b)
+    shared = [sorted(bs) for bs in shared.values() if len(bs) > 1]
+    need, moved, lost = 0, 0, []
+    for i in range(1, len(bands)):
+        if i in miss_i or (i - 1) in miss_i:
+            continue  # a key not reached: judged by the keys check
+        a, b = word.get(bands[i - 1]), word.get(bands[i])
+        if a is not None and a == b:
+            continue  # the same low-pass word: no move asked
+        need += 1
+        if words[i] != words[i - 1]:
+            moved += 1
+        else:
+            lost.append(f"retune {i} at {starts[i]} us, {bands[i - 1] / 1e6:g} to {bands[i] / 1e6:g} MHz")
+    mhz = "; ".join("/".join(f"{x / 1e6:g}" for x in bs) for bs in shared)
+    ctx.check(f"{n} random band changes: a band relay move after the key release in at least 90 % of the keyed retunes "
+              "whose bands' low-pass words differ (learned from the run; the row's coverage, the order judged apart)",
+              need > 0 and moved >= 0.9 * need,
+              f"{moved} of {need} retunes that need a move" + (f"; bands sharing a word: {mhz}" if shared else "")
+              + (f"; needed and missing: {lost[:5]}{' and more' if len(lost) > 5 else ''}" if lost else "")
+              + (f"; {len(missing)} keys missed, judged by the keys check" if missing else ""))
+
+
 SEND_KINDS = ("send", "key")  # band_change_order's SEND in rf.log: the model's send (the emulator: band_change_order_lines)
 
 
@@ -1395,8 +1454,10 @@ def t_a3_e08(ctx: Ctx):
                 ctx.fixture("key.log", action="start")
             p.o.set(ptt=True)
             p.o.idle(0.1)
+            bands = [f]  # each key's band: the first key's, then each retune's (coverage_by_words)
             for _ in range(n):
                 f = rnd.choice([b for b in BANDS_HZ if b != f])
+                bands.append(f)
                 p.o.set(ptt=False, duc0_hz=f)
                 radio_wait(ctx, RELEASE_GAP_S, every=0.001)  # the edge 5 ms after the release (not one buffer entry)
                 p.o.set(ptt=True)
@@ -1438,7 +1499,7 @@ def t_a3_e08(ctx: Ctx):
         return
     starts, missing = keys_reached(ctx, ev + extra, asserts, n, hold, t_rf_off_us(ctx) + t_settle_us(ctx),
                                    releases)  # gate 341 N1, 359 F1
-    coverage_check(ctx, n, changes, starts, missing)
+    coverage_by_words(ctx, n, ev, starts, missing, bands, int(hold * 1e6), changes)
     if lines:
         ctx.check("RF off, t_rf_off, SEND released (PC7, PF6, PH11 back at RX), then the relays in a later write (the "
                   "low-pass word; chain A's T/R bit 7 ordered with them); no relay move while SEND is asserted",
