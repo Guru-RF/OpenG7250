@@ -365,7 +365,7 @@ pub const LOAD_PART_FIELDS: usize = 12;
 
 /// The longest load line with its "net: ", bytes (every value at u64::MAX; a host test pins it):
 /// the net task's buffer for the line formatted in parts.
-pub const LOAD_LINE_MAX: usize = 1950;
+pub const LOAD_LINE_MAX: usize = 1830;
 
 impl LoadReport<'_> {
     /// Field `i` of [`LOAD_FIELDS`]: its name and value.
@@ -464,7 +464,7 @@ impl core::fmt::Display for RisenSteps<'_> {
 /// checks, the packet's power, the FIFO push), apart from its SPI read (`step_duc_iq_us` since
 /// proposal item 4a on emu's prove run on 3e99a61f, keyed 1.74 ms a packet), and the keyed status
 /// packet sent between the entries of a pass (P2::status_keyed).
-pub const STEPS: usize = 22;
+pub const STEPS: usize = 19;
 pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_tick_us",
     b"step_dhcp_us",
@@ -485,9 +485,6 @@ pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_ticklim_us",
     b"step_ducproc_us",
     b"step_stkeyed_us",
-    b"step_kghandle_us",
-    b"step_kglimits_us",
-    b"step_kgsend_us",
 ];
 
 /// The index of the DDC0 slot in [`STEP_NAMES`].
@@ -502,15 +499,6 @@ pub const STEP_TICK_LIMITS: usize = 16;
 pub const STEP_DUC_HANDLE: usize = 17;
 /// The index of the keyed status packet between the entries of a pass in [`STEP_NAMES`].
 pub const STEP_STATUS_KEYED: usize = 18;
-/// Keyed beside a DUC stream, the longest stretch of a management request between two checks of
-/// 1027 and 1029, by part (0152 (a), openg7250's go on 07d02618: which part reaches 1.4 ms): its
-/// handling (server.handle), its effects and the limits' update with the fault sync, and its
-/// reply's send. Maxima only, outside the long-pass sums (each lies inside step_mgmt_us).
-pub const STEP_KEYED_MGMT_HANDLE: usize = 19;
-/// See [`STEP_KEYED_MGMT_HANDLE`].
-pub const STEP_KEYED_MGMT_LIMITS: usize = 20;
-/// See [`STEP_KEYED_MGMT_HANDLE`].
-pub const STEP_KEYED_MGMT_SEND: usize = 21;
 
 /// A pass longer than this is shown on the console with its parts ([`LongPass`]), µs.
 pub const LONG_PASS_US: u64 = 10_000;

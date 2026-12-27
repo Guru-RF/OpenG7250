@@ -244,13 +244,6 @@ fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
     step_us(steps, i, crate::since(t).as_micros());
 }
 
-/// A step's longest time since `t`, a maximum only: not in the pass's parts (the long-pass line)
-/// nor the per-second loads, for a part of a step already timed (the keyed management request's
-/// parts, 0152 (a)).
-fn step_max(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
-    steps[i] = steps[i].max(crate::since(t).as_micros());
-}
-
 /// [`step`] with the time given, µs.
 // Out of line (the flash budget; paired with 0152 (a) and (b1), openg7250's (a) on f3857a77).
 #[inline(never)]
@@ -2747,10 +2740,6 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     crate::measurement::sync(p2, server, &mgmt.config);
                     // The handling alone (step_mghandle_us; the measurement build's sync with it).
                     step(&mut steps, 12, t_handle);
-                    let keyed_mgmt = p2.keyed_beside_duc();
-                    if keyed_mgmt {
-                        step_max(&mut steps, g7250_radio::mgmt::STEP_KEYED_MGMT_HANDLE, t_handle);
-                    }
                     // Keyed beside a DUC stream, 1029 is read between the request's parts too, not
                     // only at its receipt and before the reply (0152 (a): no step keeps 1029 waiting
                     // over about 1 ms; emu's count on 660a2a4e: two gap_1029 rises 1.3 ms after a
@@ -2758,7 +2747,6 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     if p2.keyed_beside_duc() {
                         read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                     }
-                    let t_limits = crate::now();
                     // Arms get MAINTENANCE from a commanded reset's acceptance on (spec 976e69e1).
                     p2.reset_under_way = server.reset_under_way();
                     let mut store_failed = false;
@@ -2869,21 +2857,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config)); // C-3 tag 8 (A3.4 rule 2; 0118)
                     let (s2, t3) = g7250_radio::record::c3_s2_t3(&mgmt.config);
                     p2.regs.set_persistent_s2_t3(s2, t3);
-                    if keyed_mgmt {
-                        step_max(&mut steps, g7250_radio::mgmt::STEP_KEYED_MGMT_LIMITS, t_limits);
-                    }
                     // And after the limits' update from the configuration (0152 (a), as above).
                     if p2.keyed_beside_duc() {
                         read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                     }
-                    let t_sync = crate::now();
                     // 0105: the measurement flag of this request, in a measurement build only.
                     #[cfg(feature = "measurement")]
                     crate::measurement::sync(p2, server, &mgmt.config);
                     p2.sync_faults(&mut chip, crate::now_ms());
-                    if keyed_mgmt {
-                        step_max(&mut steps, g7250_radio::mgmt::STEP_KEYED_MGMT_LIMITS, t_sync);
-                    }
                     // T-A1-38: the pushes of an unkey (TX_STATE, TX_ARM_STATE) leave before the
                     // reply; one still within B9.4's 1 ms of the last event packet goes after it.
                     if p2.events_waiting() {
@@ -2915,12 +2896,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     }
                     if let Some(n) = reply {
                         read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
-                        let t_send = crate::now();
-                        let sent = chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]).is_ok();
-                        if keyed_mgmt {
-                            step_max(&mut steps, g7250_radio::mgmt::STEP_KEYED_MGMT_SEND, t_send);
-                        }
-                        if sent {
+                        if chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]).is_ok() {
                             // A borrow's bound counts from this SEND (fw-m2's B1, B2 on fb569f9d).
                             take_gates[0].note_send(chip.sends[SOCK_MGMT as usize], crate::now_ms());
                         }
