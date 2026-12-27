@@ -87,6 +87,9 @@ struct Board {
     below_us: Option<u64>,
     /// Each relay frame written (Keyer::relay_state: chain A's frame on the board), µs.
     relay_writes: std::vec::Vec<u64>,
+    /// Keyer::key_settles answers false: a key through the relays waits their settle first, as up
+    /// to 13777f6f (the tick rule's comparison, gate 394's N1).
+    no_key_settle: bool,
 }
 
 impl RfActuator for Board {
@@ -150,7 +153,7 @@ impl Keyer for Board {
         self.unkey.pending()
     }
     fn key_settles(&self) -> bool {
-        true
+        !self.no_key_settle
     }
     fn key_timing(&mut self, timing: Option<Timing>) {
         self.timing = timing;
@@ -477,6 +480,9 @@ fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_go
     // sequence then under way), µs, or None (refused at the bound).
     let trial = |tick_phase: u64, frac: u64, fix: bool| -> Option<u64> {
         let (mut key, mut tx, ctx, mut b) = keyed(Mode::Guard);
+        // The relays' wait as up to 13777f6f (their settle before the key), so that the wait's end
+        // shows whether RF gone was judged at t_rf_off (gate 394's N1).
+        b.no_key_settle = true;
         assert_ne!(key.state_of(HZ), key.state_of(HZ2), "another TX state");
         let t_u = b.now_us + 20_000 + frac;
         let edge = t_u + 300;
@@ -529,10 +535,9 @@ fn a_keyed_retune_s_new_edge_keys_at_every_tick_phase_with_the_tick_due_at_rf_go
             refused_before += trial(ph, frac, false).is_none() as u32;
         }
     }
-    // Since the key settles once from the relays' command (Relays::settle_in_key), the wait ends
-    // at the command, so even without the rule no phase is refused; the rule still makes RF gone
-    // judged at t_rf_off.
-    let _ = refused_before;
+    // With the relays' settle before the key (key_settles false), the rule decides: without it
+    // some phases are refused at the bound, as emu saw on f3857a77.
+    assert!(refused_before > 0, "without the rule some phases are refused at the bound");
     println!("T-A3-76: the wait ends at most {worst} us after the edge; {refused_before} of 100 refused without the rule");
 }
 
