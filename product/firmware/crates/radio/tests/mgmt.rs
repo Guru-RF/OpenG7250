@@ -1778,12 +1778,13 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     // about 1664: the bound raised to 1750; window_us, gate on emu's T-B10-58 run on 943d0290, to
     // about 1695: the bound raised to 1770; spi_dma_stuck, emu's b609d hang (openg7250's go), to
     // about 1730: the bound raised to 1800; drdy_shed_ps, DL1 (spec ba97dbad), to about 1765: the
-    // bound raised to 1830).
+    // bound raised to 1830; the keyed management request's three parts, 0152 (a) on 07d02618, to
+    // about 1876: the bound raised to 1950, under 2048 still).
     let line = format!("net: {}", LoadReport(&s.stats));
-    assert!(line.len() < 1830, "{}", line.len());
+    assert!(line.len() < 1950, "{}", line.len());
     // The net task's buffer for the line formatted in parts holds it (0152 (a); net.rs load_line).
     assert!(line.len() <= g7250_radio::mgmt::LOAD_LINE_MAX, "{}", line.len());
-    assert!(line.len() > 1750, "the bound follows the line: {}", line.len());
+    assert!(line.len() > 1860, "the bound follows the line: {}", line.len());
     assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615 chip_long_polls=18446744073709551615 spi_dma_stuck=18446744073709551615"));
     assert!(line.contains(" step_slot_us=18446744073709551615 step_catchup_us=18446744073709551615 "));
 }
@@ -3681,7 +3682,7 @@ fn a_busy_pass_goes_on_to_the_management_socket_and_the_load_line_every_10_ms() 
 #[test]
 fn a_long_pass_gives_one_console_line_per_new_maximum_with_its_parts() {
     use g7250_radio::mgmt::{LongPass, PassKind, LONG_PASS_US, STEPS, STEP_CATCHUP, STEP_DUC_HANDLE, STEP_SLOT, STEP_STATUS_KEYED, STEP_TICK_KEY, STEP_TICK_LIMITS};
-    assert_eq!((LONG_PASS_US, STEPS, STEP_SLOT, STEP_CATCHUP, STEP_TICK_KEY, STEP_TICK_LIMITS, STEP_DUC_HANDLE, STEP_STATUS_KEYED), (10_000, 19, 13, 14, 15, 16, 17, 18));
+    assert_eq!((LONG_PASS_US, STEPS, STEP_SLOT, STEP_CATCHUP, STEP_TICK_KEY, STEP_TICK_LIMITS, STEP_DUC_HANDLE, STEP_STATUS_KEYED), (10_000, 22, 13, 14, 15, 16, 17, 18));
     let mut l = LongPass::new();
     // 10 ms is not over the threshold: no line.
     l.begin();
