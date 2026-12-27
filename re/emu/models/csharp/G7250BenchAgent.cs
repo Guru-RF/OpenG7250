@@ -2885,11 +2885,40 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
 
+        // since 2026-12-27 (fw-m4's rx WATCH log): also LR (hex, null if unreadable) and the FPGA model's last DRDY service
+        // (svc_us: the image's last 0x04 command that served an edge, svc_edge_us: that edge; null before the first)
+        private PropertyInfo exSvcProp, exSvcEdgeProp;
+        private object exGpioe;
         private void ExtiDiagWatch(ulong ad, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth wd, ulong v)
         {
             var cpu = Core();
+            string lr = "null";
+            try
+            {
+                if(lrIndex == -2) { try { lrIndex = RegIndex(cpu, "LR"); } catch(Exception) { lrIndex = -1; } }
+                if(cpu != null && lrIndex >= 0) lr = "\"0x" + (CpuRegister(cpu, lrIndex) & 0xFFFFFFFF).ToString("X8") + "\"";
+            }
+            catch(Exception) { }
+            string svc = "null", svcEdge = "null";
+            try
+            {
+                if(exGpioe == null)
+                {
+                    IPeripheral g;
+                    if(machine.TryGetByName("sysbus.gpioPortE", out g))
+                    { exGpioe = g; exSvcProp = g.GetType().GetProperty("LastServiceUs"); exSvcEdgeProp = g.GetType().GetProperty("LastServiceEdgeUs"); }
+                }
+                if(exSvcProp != null)
+                {
+                    double a = (double)exSvcProp.GetValue(exGpioe), e = (double)exSvcEdgeProp.GetValue(exGpioe);
+                    if(a >= 0) svc = a.ToString("F1", CultureInfo.InvariantCulture);
+                    if(e >= 0) svcEdge = e.ToString("F1", CultureInfo.InvariantCulture);
+                }
+            }
+            catch(Exception) { }
             ExtiDiagLine("\"ev\": \"watch_write\", \"addr\": \"0x" + ad.ToString("X8") + "\", \"width\": \"" + wd + "\", \"v\": " + v
-                + ", \"pc\": \"0x" + (cpu == null ? 0UL : (ulong)cpu.PC).ToString("X8") + "\"");
+                + ", \"pc\": \"0x" + (cpu == null ? 0UL : (ulong)cpu.PC).ToString("X8") + "\", \"lr\": " + lr
+                + ", \"svc_us\": " + svc + ", \"svc_edge_us\": " + svcEdge);
         }
 
         private void ExtiDiagWrite(ulong v)

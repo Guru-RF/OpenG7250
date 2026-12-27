@@ -10,7 +10,8 @@ PC samples in flash, the watch's write with bit 10.
 record in the hardware trace; without it none. (6) (2026-12-22) a real expiry (T-EMU-89) with the variable: the
 snapshot's 100 us ring of the last 2 ms, EXTI pending, NVIC active, the DRDY window; reset.wdt's has none.
 (2026-12-27) in (3) the watch takes two ranges joined by '+', the EXTI mask register and NVIC ISER1 (net_test's write
-enabling IRQ 40 logged with its PC), and a malformed third range is left out. Since 2026-12-21 each PC sample has lr and ipsr. m1_smoke step [2zy]
+enabling IRQ 40 logged with its PC), and a malformed third range is left out; each watch write has lr and the
+FPGA model's last DRDY service (svc_us, svc_edge_us). Since 2026-12-21 each PC sample has lr and ipsr. m1_smoke step [2zy]
 (Renode)."""
 import json
 import os
@@ -116,6 +117,13 @@ with tempfile.TemporaryDirectory() as td:
     check("a second watch range (NVIC ISER1): net_test's write enabling IRQ 40 (bit 8), with its PC in flash",
           any(x.get("addr") == "0xE000E104" and int(x["v"]) & 0x100 and 0x08000000 <= int(x["pc"], 16) < 0x08100000 for x in WW),
           [x for x in WW if x.get("addr", "").startswith("0xE000")][:2])
+    # since 2026-12-27 (fw-m4's rx WATCH log): each watch write carries lr (hex) and svc_us, svc_edge_us (the FPGA
+    # model's last DRDY service and its edge: null before the first service, else numbers with the edge not after it)
+    def svc_ok(x):
+        a, e = x.get("svc_us", "missing"), x.get("svc_edge_us", "missing")
+        return (a is None and e is None) or (isinstance(a, (int, float)) and isinstance(e, (int, float)) and e <= a)
+    check("each watch write carries lr (hex) and the last DRDY service (svc_us, svc_edge_us; null before the first)",
+          bool(WW) and all(isinstance(x.get("lr"), str) and int(x["lr"], 16) >= 0 and svc_ok(x) for x in WW), WW[:2])
     # (5) G7250_WDT_SNAPSHOT=1 (2026-12-21): T-EMU-10 (the fixture reset.wdt with the hardware trace) gets a wdt_snapshot
     # record before its watchdog reset: pc in the image's flash, sp in RAM, xpsr and ipsr, 64 stack words, the code-like
     # ones in stack_code; without the variable, none

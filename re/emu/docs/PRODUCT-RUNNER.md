@@ -416,7 +416,9 @@ or `power.cut` starts a new emulator):
   image write into the watched range (`watch_write`: address, width, value, PC); since 2026-12-27 (fw-m4, T-B11-18's
   swallowed DRDY edges) up to 8 ranges joined by `+`, e.g. `58000080:12+E000E104:4+E000E184:4+E000E284:4` for the
   EXTI CPU mask, event and pending registers 1 and the NVIC set-enable, clear-enable and clear-pending words of IRQs
-  32 to 63 (a malformed range is left out with a warning, the others kept). tests/baseline/sock_diag_check.py
+  32 to 63 (a malformed range is left out with a warning, the others kept); since 2026-12-27 (fw-m4's rx WATCH log)
+  each `watch_write` also has `lr` (hex) and the FPGA model's last DRDY service, `svc_us` (the image's last 0x04
+  command that served an edge) and `svc_edge_us` (that edge), null before the first. tests/baseline/sock_diag_check.py
   (m1_smoke [2zy]). A PC sample is a synchronisation point of the emulation: a dense one (every 5 us) changes the
   image's timing enough to keep a timing-dependent fault away (T-B6-09's hang, 2026-12-21).
 - `G7250_WDT_SNAPSHOT=1` (2026-12-21, the coordinator for fw-m4's DDC0 hang; diagnostics only, off by default, never

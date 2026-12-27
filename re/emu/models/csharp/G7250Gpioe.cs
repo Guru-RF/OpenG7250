@@ -213,6 +213,12 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         }
         public bool DucRunning { get { return ducOn; } }
         public double DrdyLateLimitUs { get; set; } = 31.0;
+        // the image's last DRDY service (2026-12-27, fw-m4's rx WATCH log through the coordinator): the time of the
+        // last 0x04 command that served an open edge, and that edge's time (-1 before the first); read by the bench
+        // agent's write watch (G7250_CH394_SOCK_DIAG) by reflection
+        private double lastServiceUs = -1, lastServiceEdgeUs = -1;
+        public double LastServiceUs { get { lock(sync) return lastServiceUs; } }
+        public double LastServiceEdgeUs { get { lock(sync) return lastServiceEdgeUs; } }
         public ulong DrdyLateCount { get { return drdyLate; } }
         public ulong FramesSeen { get { return framesSeen; } }
         private ulong CorePc()
@@ -359,6 +365,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                 frame.Clear(); lastFrame = new byte[0];
                 sample = 0; sampleByte = 0; txBytes = forbidden = drdyCount = 0;
                 edgeOpen = false; openMissed = 0; drdyLate = lateTraced = framesSeen = framesTraced = 0;
+                lastServiceUs = lastServiceEdgeUs = -1;
                 Array.Clear(cmdCount, 0, cmdCount.Length);
                 rxBlocks = 0; rxBlockMin = int.MaxValue; rxBlockMax = 0; rxBlockBytes = 0;
                 busLowPrev = busDrivenPrev = busStbHighPrev = false;   // the counters below run on over resets (deltas only)
@@ -485,6 +492,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                                 }
                             }
                             edgeOpen = false;
+                            lastServiceUs = NowUs(); lastServiceEdgeUs = openEdgeUs;
                         }
                     }
                     if(cmd == 0x05 || cmd == 0x06 || cmd == 0x09 || cmd == 0x0A)
