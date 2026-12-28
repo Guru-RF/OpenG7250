@@ -600,8 +600,9 @@ def t_a3_19(ctx: Ctx):
                 rel = [e["t_us"] for e in p.events() if e["kind"] in RELAY_MOVES + ("tr",) and e["t_us"] >= t1
                        and not (e["kind"] == "tr" and e["value"] == 1 and e["t_us"] == p.at("key", 1, t1))]
                 key = p.at("key", 1, t1)
-                if p.emu():  # spec 2ba134a1: chain A's T and R bit (rf.log key 1) is not the key; RF on is SEND
-                    key = p.at("send", 1, t1)
+                if p.emu():  # spec 2ba134a1: chain A's T and R bit (rf.log key 1) is not the key, nor are the T and R
+                    # lines (fw-m4, 28 Dec: the image's Send has no pin here): RF on, rf.log rf 1 (TX enable, drive > 0)
+                    key = p.at("rf", 1, t1)
                 last = max(rel) if rel else None
                 ctx.check("no key earlier than t_settle after the last relay change",
                           key is not None and (last is None or key - last >= t_settle_us(ctx) - TOL_US),

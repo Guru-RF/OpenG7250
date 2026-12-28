@@ -442,6 +442,19 @@ def tr_back_check(ctx, ev: list, t_press: int) -> None:
               "after t_settle from its own command (HIS-07)", d is not None and d >= ts, detail)
 
 
+def send_line_info(ctx, t0: int) -> None:
+    """The image's Send step on the emulator: its 'SEND asserted' console line (emu-keys logs it when taken; fw-m4, 28
+    Dec), as information; where the console is not offered, named."""
+    from .t_emu_measure import console_all
+    out = console_all(ctx)
+    if out is None:
+        ctx.check("information (not judged): the image's Send step (its console line)", True, "no console.log here")
+        return
+    hits = [e for e in out if "SEND asserted" in str(e.get("line", "")) and (e.get("t_us") or 0) >= t0]
+    ctx.check("information (not judged): the image's Send step after the edge (console 'SEND asserted')", True,
+              f"{len(hits)} lines" + (f", first at {hits[0].get('t_us')} us" if hits else ""))
+
+
 PTT_INJECT_US = 20_000  # the PTT case on the emulator: the press placed this far ahead of its net.inject call
 
 
@@ -514,17 +527,23 @@ def ptt_released_in_settle(ctx, h, o) -> None:
     rel = arr if arr is not None else t_rel  # the radio's arrival where key.log has it, else the placed or marked time
     ctx.check("break-in clear: the PTT release before the key (the settle's end, A3.1a), inside the relay move's "
               "settle (spec 9308a1ad, 2ba134a1; the case's plan)", rel < kon, win)
-    send = [t for t, v in rf_events(ctx, "send", t_press) if v == 1]  # SEND: rf.log (model) or hw.trace (emulator)
+    # SEND: rf.log's send on the model; on the emulator the image's Send step has no pin (fw-m4, 28 Dec: the three
+    # hw.trace lines are the key sequence's T and R lines, moving inside the settle, spec 2ba134a1), so not judged
+    # there: its 'SEND asserted' console line as information
+    emu_ = not is_model(ctx.endpoint)
+    send = [] if emu_ else [t for t, v in rf_events(ctx, "send", t_press) if v == 1]
     rf1 = [e["t_us"] for e in ev if e["kind"] == "rf" and e["value"] == 1 and e["t_us"] >= t_press]
     drive = []
-    if not is_model(ctx.endpoint):
+    if emu_:
         from .emu_sensors import keyed_words, trace_events
         drive = keyed_words(trace_events(ctx), t_press, t_press + 300_000)
+        send_line_info(ctx, t_press)
     tr_back_check(ctx, ev, t_press)
     ctx.check(f"break-in clear: a PTT edge whose key moves the relays (DUC0 {F_TX / 1e6:g} MHz), released inside the "
-              "relay move's settle: no element and no RF (no SEND asserted, no rf 1, no nonzero drive word over 300 ms; "
-              "chain A's T and R bit not read as the key, spec 2ba134a1), nothing latched and the unkey after the "
-              "release (TX_STATE unkeyed)",
+              "relay move's settle: no element and no RF (no rf 1, the FPGA transmit enable with a drive above 0; no "
+              "nonzero drive word over 300 ms; " + ("no SEND asserted; " if not emu_ else "SEND: the console line, "
+              "information; ") + "chain A's T and R bit and the T and R lines not read as the key or SEND inside the "
+              "settle, spec 2ba134a1), nothing latched and the unkey after the release (TX_STATE unkeyed)",
               not send and not rf1 and not drive and ts is not None and ts & 1 == 0,
               f"SEND at {send[:3]}, rf 1 at {rf1[:3]}, drive words {drive[:3]}, TX_STATE "
               f"{ts if ts is None else hex(ts)}; {win}")

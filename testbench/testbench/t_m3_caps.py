@@ -202,6 +202,22 @@ def cap_checks(ctx, label: str, ev, t0: int, t1: int, t2: int, t3: int, t4: int)
               "lower", first is not None and bool(w3) and min(w3) >= first, f"first word before {first}; words {w3[:8]}")
 
 
+def cap_readings(ctx, h, label: str) -> None:
+    """fw-m4 (28 Dec): what the image read while SWR 2.5 was sent (information): TX_STATE bit 2 (REDUCE), LIMIT_STATUS
+    bit 0 (SWR limiting), TLM_SWR as the image read it (x1000), and the forward and reverse words the bench sent (tb's
+    simulated set, P-SEN-1): if bit 2 stays 0, the words did not read above S1 (2.0) with forward above P_min (1 W)."""
+    from .t_a3_81 import LIMIT_STATUS
+    from .t_atu import read
+    from .t_b9 import TLM_SWR
+    from .emu_sensors import raw_word
+    ts, ls, swr = tx_state(h), read(h, LIMIT_STATUS), read(h, TLM_SWR)
+    ctx.check(f"information (not judged): {label}: what the image read", True,
+              f"TX_STATE bit 2 (REDUCE) {None if ts is None else ts >> 2 & 1}, LIMIT_STATUS bit 0 (SWR) "
+              f"{None if ls is None else ls & 1}, TLM_SWR {swr} (x1000; S1 2000); sent forward "
+              f"{SWR_25['fwd_power_mw']} mW (raw {raw_word(ctx, 'fwd_power_mw', SWR_25['fwd_power_mw'])}), reverse "
+              f"{SWR_25['rev_power_mw']} mW (raw {raw_word(ctx, 'rev_power_mw', SWR_25['rev_power_mw'])}), while RF on")
+
+
 def t_a3_11_emu(ctx: Ctx):
     """T-A3-11 on the emulator (emu-keys): SWR 2.5 by forward and reverse raw words read only while RF is on
     (sensor.set while_keyed, q1); the cap from the drive words (q3). PTT: capped in the transmission, held with SWR back
@@ -225,6 +241,7 @@ def t_a3_11_emu(ctx: Ctx):
                     o.set(ptt=True)
                     o.idle(0.4)
                     t1 = mark(ctx)
+                    cap_readings(ctx, h, "PTT, SWR 2.5, keyed")
                     keyed_sensors(ctx, rev_power_mw=0)  # SWR back to 1.0
                     o.idle(0.3)
                     t2 = mark(ctx)
@@ -250,6 +267,7 @@ def t_a3_11_emu(ctx: Ctx):
                 t0 = mark(ctx)
                 o.set(cwx=CWX | DOT)
                 o.idle(EMU_ELEMENT_S)  # emu (73a8d45a): an 80 ms element ended before the cap showed in a drive word
+                cap_readings(ctx, h, "break-in, SWR 2.5, inside the element")
                 o.set(cwx=0)
                 o.idle(0.1)
                 t1 = mark(ctx)
@@ -1141,14 +1159,17 @@ EMU_ROW_PARTS = {  # T-A3-02's rows the emulator cannot time, and why (the reaso
 
 
 def emu_action(ctx, p, ev, t: int, kind: str, pred) -> tuple[int | None, str]:
-    """(the action's time, how it was seen) on the emulator: UNKEY and a keyed fault entry by rf.log's key 0 (RF
-    stopped); REDUCE by the drive word lowered (hw.trace)."""
+    """(the action's time, how it was seen) on the emulator: UNKEY and a keyed fault entry by RF off (rf_off_of: rf.log
+    rf 0, else the FPGA TX enable clear, else the TX_STATE push; never rf.log's key 0, the T and R return t_rf_off later:
+    fw-m4, 28 Dec); REDUCE by the drive word lowered (hw.trace pa_dac channel 1; it moves no T and R)."""
     from .emu_sensors import lowered_after
     if kind == "reduce":
         lw = lowered_after(ev, t)
         return (lw[0] if lw else None), "the drive word lowered (hw.trace)"
     if kind in ("key", "fault"):
-        return first_after(p.events(), t, "key", lambda v: v == 0), "RF stopped, rf.log key 0"
+        from .t_b10_more import rf_off_of
+        off, how = rf_off_of(ctx, p.events(), t, p.h)
+        return off, f"RF off ({how})"
     return None, f"no emulator event for {kind}"
 
 
@@ -1561,30 +1582,56 @@ def t_a3_13(ctx: Ctx):
                          "forward reading")
                 return
             keyed_sensors(ctx, fwd_power_mw=10_000)
+            from .emu_sensors import on_emulator
+            emu = on_emulator(ctx)
+            feed = None
+            if emu and "duc.feed" in ctx.endpoint.get("fixtures", []):
+                # emu (a313-73a8d45a): the key had no RF (drive 0, no I&Q), so the while_keyed word never read; the
+                # drive is Path's EMU_DRIVE now, and the owner's I&Q comes from duc.feed in radio time, not the host's
+                # feed the flood starves
+                feed = DucFeed(ctx, h, 0.05)
+                feed.__enter__()
             with Flood(ctx) as fl:
                 p.o.idle(0.2)
                 keyed = (tx_state(h) or 0) & 1
+                before = mark(ctx) if emu else None
                 t = injected(ctx, "rev_power_mw", 9_000, True)
                 p.o.idle(0.1)
             rates.append(fl.mbps)
             ev = p.events()
-            from .t_reset_rf import rf_off_guard_us
-            g = rf_off_guard_us(ctx)  # fw-m3, 15 Dec (ek35): key 0 is RF gone, t_rf_off after the UNKEY's RF off
-            at = first_after(ev, t, "key", lambda v: v == 0)
-            at = None if at is None else at - g
+            g = 0
+            if emu:  # emu's sensor.set answers {} (t_us 0): the word's moment from its adc_raw entry, else the mark
+                from .emu_sensors import adc_at, raw_word, trace_events
+                t = adc_at(trace_events(ctx), "rev_power_mw", raw_word(ctx, "rev_power_mw", 9_000), before) or before
+                from .t_b10_more import rf_off_of
+                at, how_off = rf_off_of(ctx, ev, t, h)  # RF off, never rf.log's key 0 (the T and R return)
+            else:
+                from .t_reset_rf import rf_off_guard_us
+                g = rf_off_guard_us(ctx)  # fw-m3, 15 Dec (ek35): key 0 is RF gone, t_rf_off after the UNKEY's RF off
+                at = first_after(ev, t, "key", lambda v: v == 0)
+                at = None if at is None else at - g
             # 'keyed at the injection' from rf.log's key events only (fw-m3, 14-15 Dec: a TX_STATE read lost to the
-            # flood read keyed 0)
-            keyed = keyed_at(ev, t)
+            # flood read keyed 0); on the emulator RF on (rf 1) where rf.log has rf events (spec 2ba134a1: chain A's T
+            # and R bit is not the key)
+            keyed = keyed_at(ev, t, "rf" if emu and any(e.get("kind") == "rf" for e in ev) else "key")
             if keyed is None:
                 ctx.part("SWR above S2 under the flood: rf.log has no key event before the injected sample")
+            elif keyed and emu and at is not None and at - t > 10_000:
+                ctx.part(f"SWR above S2 under the flood: UNKEY {(at - t) / 1000} ms after the word applied ({how_off}): "
+                         "not judged beyond 10 ms, the image's sample of the word is not logged (its sampling period lies "
+                         "between the word applied and the bound's start)")
+                ctx.no_pass = True
             elif keyed:
-                ctx.check("SWR above S2 under the flood: UNKEY within 10 ms of the injected sample (RF off: rf.log key 0"
-                          + (f" less t_rf_off {g / 1000:g} ms)" if g else ")"),
+                ctx.check("SWR above S2 under the flood: UNKEY within 10 ms of the injected sample ("
+                          + (f"RF off: {how_off}; the sample's moment: its adc_raw entry, the word applied)" if emu else
+                             "RF off: rf.log key 0" + (f" less t_rf_off {g / 1000:g} ms)" if g else ")")),
                           at is not None and at - t <= 10_000, f"{(at - t) / 1000 if at is not None else None} ms")
             else:  # the flood cost the owner's packets: the unkey came earlier (the safe direction, A3.10)
                 ctx.notes.append("the flood unkeyed before the injection (owner's packets lost; the safe direction)")
                 ctx.check("unkeyed before the injection, earlier, never later", at is None or at <= t, f"{at}")
         finally:
+            if "feed" in locals() and feed is not None:
+                feed.__exit__(None, None, None)
             sensors(ctx, **NORMAL)
             p.o.set(ptt=False)
             p.o.idle(0.06)
@@ -1610,10 +1657,11 @@ def wait_keyed(ctx, o, h, wait_s: float = KEYED_WAIT_S) -> bool:
     return False
 
 
-def keyed_at(ev: list, t: int) -> int | None:
-    """Keyed at radio time t by rf.log: the value of the last key event before t (1 keyed, 0 not), None where rf.log has
-    no key event before t. Under the flood a TX_STATE read can be lost (None, read as unkeyed); rf.log is not."""
-    keys = [e for e in sorted(ev, key=lambda e: e["t_us"]) if e.get("kind") == "key" and e["t_us"] < t]
+def keyed_at(ev: list, t: int, kind: str = "key") -> int | None:
+    """Keyed at radio time t by rf.log: the value of the last `kind` event before t (1 keyed, 0 not), None where rf.log
+    has none before t (kind rf on the emulator: RF on, spec 2ba134a1). Under the flood a TX_STATE read can be lost
+    (None, read as unkeyed); rf.log is not."""
+    keys = [e for e in sorted(ev, key=lambda e: e["t_us"]) if e.get("kind") == kind and e["t_us"] < t]
     return None if not keys else int(keys[-1]["value"] == 1)
 
 

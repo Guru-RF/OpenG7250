@@ -746,5 +746,30 @@ class GroupBRun1(unittest.TestCase):
         self.assertTrue(0.08 < C.EMU_ELEMENT_S < 1.0, "past the detection chain, under the CWX key-down cap")
 
 
+
+class RfOffReadings(unittest.TestCase):
+    """fw-m4 (28 Dec): an UNKEY is RF off, never rf.log's key 0 (the T and R return t_rf_off later); keyed at a moment
+    by RF on (rf) on the emulator."""
+
+    def test_emu_action_unkey_is_rf_off(self):
+        from unittest import mock
+        from testbench import t_m3_caps as C
+        p = mock.MagicMock()
+        p.events = lambda: [{"kind": "rf", "t_us": 5_000, "value": 1}, {"kind": "rf", "t_us": 9_000, "value": 0},
+                            {"kind": "key", "t_us": 39_000, "value": 0}]
+        p.h.port = 50000
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        at, how = C.emu_action(c, p, [], 6_000, "key", None)
+        self.assertEqual(at, 9_000)
+        self.assertIn("RF off", how)
+
+    def test_keyed_at_by_kind(self):
+        from testbench import t_m3_caps as C
+        ev = [{"kind": "key", "t_us": 1_000, "value": 1}, {"kind": "rf", "t_us": 30_000, "value": 1}]
+        self.assertEqual(C.keyed_at(ev, 20_000), 1, "chain A's T and R bit at 1 ms")
+        self.assertIsNone(C.keyed_at(ev, 20_000, "rf"), "no RF on yet")
+        self.assertEqual(C.keyed_at(ev, 40_000, "rf"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
