@@ -552,6 +552,10 @@ def armed_owner(ctx, h, mode_class: int = 1, rate: int = 192, **hp):
     from .t_atu import F_TX
     o = Owner(ctx, h)
     o.hp = dict(duc0_hz=F_TX, **hp)
+    from .emu_sensors import on_emulator
+    if on_emulator(ctx) and "drive" not in hp:  # drive 0 gives no RF on: no rf 1 or rf 0 in rf.log (emu, 28 Dec)
+        from .t_m3_rfpath import EMU_DRIVE
+        o.hp["drive"] = EMU_DRIVE
     o.setup(mode_class, rate=rate)
     return o
 
@@ -609,14 +613,17 @@ def t_b10_07(ctx: Ctx):
                 ctx.eq(f"{label}: the arm kept", arm_state(h), 1)
                 if timed:
                     ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
-                    off = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0), None)
+                    # RF off, the unkey's first step (spec 2ba134a1; emu 73a8d45a: rf.log's key 0 is the T and R
+                    # return, t_rf_off later: 531.5 against 500), by rf_off_of as in T-B10-32
+                    off, how_off = rf_off_of(ctx, ev, t_last, h)
                     t_ref, src = last_hp_arrival(ctx, h, off), "net.log's arrival"
                     if t_ref is None:
                         t_ref, src = t_last, "hw.observe after the bench's send"
                     lo, hi = kt * 1000 - HP_EVERY_S * 1e6 - 2_000, kt * 1000 + 2_000
-                    ctx.check(f"{label}: the unkey {kt} ms after the last High Priority packet (rf.log; within the "
+                    ctx.check(f"{label}: the unkey (RF off) {kt} ms after the last High Priority packet (within the "
                               "keepalive period and a tick)", off is not None and lo <= off - t_ref <= hi,
-                              f"{(off - t_ref) / 1000 if off is not None else None} ms after the last packet ({src})")
+                              f"{(off - t_ref) / 1000 if off is not None else None} ms after the last packet ({src}; RF "
+                              f"off: {how_off})")
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)

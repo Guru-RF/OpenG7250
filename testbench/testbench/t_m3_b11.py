@@ -162,13 +162,24 @@ def session(ctx: Ctx, body):
                            "offsets, the same planned gaps as on the model), not sent by the host; the counters read "
                            "by GET_STATS between phases; the session kept alive (KeptAlive) through the set-up's read "
                            "and between phases until a numbered packet is played, after which a keepalive would be "
-                           "counted stale, so the numbered phases rely on gaps under the 1 s watchdog")
+                           "counted stale, so the numbered phases rely on gaps under the 1 s watchdog; the owner's "
+                           "DUC I&Q from duc.feed throughout (port 1029, outside port 1027's numbering), so a key "
+                           "does not end by the underrun")
     with Host(ctx.net) as h, Mgmt(ctx.net) as c:
         p = None
+        feed = None
         try:
             p = Phases(ctx, h, c)
+            if injected(ctx) and "duc.feed" in ctx.endpoint.get("fixtures", []):
+                # emu (73a8d45a, dbad425d): T-B11-16's injected PTT keyed, then unkeyed by the underrun (reason 3)
+                # before the next phases, with no DUC I&Q; duc.feed on port 1029 takes no part in port 1027's numbering
+                from .t_m3_caps import DucFeed
+                feed = DucFeed(ctx, h, 0.01)
+                feed.__enter__()
             body(p)
         finally:
+            if feed is not None:
+                feed.__exit__(None, None, None)
             if p is not None and p.last_seq:
                 # numbered mode discards an unnumbered packet, so the stop is numbered, newer than the last (emu,
                 # 73a8d45a: T-B11-10, -16's session ran on, and the calibration restore got 57)
