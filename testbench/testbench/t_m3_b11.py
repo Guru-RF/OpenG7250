@@ -60,6 +60,23 @@ def play(o: Owner, plan: list[tuple[float, int, int]]):
     o.h.hp_kw = dict(o.hp)
 
 
+ARM_REFUSAL = {2: "NOT_RUNNING", 3: "WATCHDOG_DISABLED", 4: "IN_FAULT", 5: "INHIBITED", 6: "PTT_ACTIVE",
+               9: "NO_MODE_CLASS", 10: "BAD_TOKEN"}  # TX_ARM_STATE [15:8] (Table B8-3 arm reject reasons)
+DROP = {1: "HOST_DISARM", 2: "RUN_CLEARED", 3: "WATCHDOG", 4: "TAKEOVER", 5: "RESET", 6: "FAULT", 9: "SESSION_CHANGED",
+        11: "MAINTENANCE", 12: "REDISCOVERY"}  # TX_ARM_STATE [23:16] (Table A3-1)
+
+
+def arm_text(st, ts) -> str:
+    """TX_STATE bits 3-5 and TX_ARM_STATE's state, last arm refusal [15:8] and last drop reason [23:16], named."""
+    t = (f"TX_STATE {ts:#010x}: bit 3 {ts >> 3 & 1} (out of range or 0 W), bit 4 {ts >> 4 & 1} (PA disabled), bit 5 "
+         f"{ts >> 5 & 1} (inhibit)" if ts is not None else "no TX_STATE")
+    if st is None:
+        return t + "; no TX_ARM_STATE"
+    r, d = st >> 8 & 0xFF, st >> 16 & 0xFF
+    return (t + f"; TX_ARM_STATE state {st & 0xF}, last arm refusal {r} {ARM_REFUSAL.get(r, '')}".rstrip()
+            + f", last drop reason {d} {DROP.get(d, '')}".rstrip())
+
+
 class Phases:
     """An armed owner (PTT class) and the counters before each phase."""
 
@@ -72,7 +89,30 @@ class Phases:
         # packet between phases would take part in the numbering. A test's phases end well inside the 1 s watchdog.
         h.running = False
         self.last_seq = 0  # the newest sequence number played (numbered mode: the stop must be newer)
-        self.n = self.counts()
+        self.numbered = False  # a numbered packet played: from here no keepalive (it would take part in the numbering)
+        self.arm_info("after the set-up")
+        self.n = self.kept(self.counts)  # emu (73a8d45a): this first read left a 1.6 s gap, the watchdog ended the session
+
+    def kept(self, fn):
+        """fn with the session kept alive on the emulator (KeptAlive: a High Priority keepalive every 100 ms carrying
+        the state last sent) while no numbered packet has been played; in numbered mode a keepalive would be counted
+        stale, so the phases' gaps must stay under the 1 s watchdog unaided (a limit named in emu_limit)."""
+        if self.numbered:
+            return fn()
+        from .t_b10_more import EmuKept
+        ka = EmuKept(self.ctx, self.h).start()
+        try:
+            return fn()
+        finally:
+            ka.stop()
+
+    def arm_info(self, when: str) -> None:
+        """Information: TX_ARM_STATE (state, last arm refusal [15:8], last drop reason [23:16]) and TX_STATE (fw-m4,
+        73a8d45a: each session needs its own General, mode class, fresh token and arm)."""
+        from .p2 import TX_ARM_STATE
+        from .t_atu import read
+        st, ts = read(self.h, TX_ARM_STATE), tx_state(self.h)
+        self.ctx.check(f"information (not judged): the session {when}", True, arm_text(st, ts))
 
     def counts(self) -> dict:
         s = stats(self.c) or {}
@@ -84,19 +124,16 @@ class Phases:
         nums = [q for _, _, q in plan if q]
         if nums:
             self.last_seq = nums[-1]
-        ts = tx_state(self.h)
+            self.numbered = True
+        ts = self.kept(lambda: tx_state(self.h))
         got = None if ts is None else ts & 1
         why = ""
-        if got != keyed:  # fw-m4 (73a8d45a): TX_STATE bits 3-5 and TX_ARM_STATE's drop reason show why a PTT did not key
+        if got != keyed:  # fw-m4 (73a8d45a): TX_STATE bits 3-5 and TX_ARM_STATE show why a PTT did not key
             from .p2 import TX_ARM_STATE
             from .t_atu import read
-            st = read(self.h, TX_ARM_STATE)
-            why = ("; " + (f"TX_STATE {ts:#010x}: bit 3 {ts >> 3 & 1} (out of range or 0 W), bit 4 {ts >> 4 & 1} (PA "
-                           f"disabled), bit 5 {ts >> 5 & 1} (inhibit)" if ts is not None else "no TX_STATE")
-                   + (f"; TX_ARM_STATE state {st & 0xF}, drop reason {st >> 16 & 0xFF}" if st is not None
-                      else "; no TX_ARM_STATE"))
+            why = "; " + arm_text(read(self.h, TX_ARM_STATE), ts)
         self.ctx.check(f"{label}: keyed = {keyed}", got == keyed, f"got {got}, want {keyed}{why}")
-        n = self.counts()
+        n = self.kept(self.counts)
         want = {k: deltas.get(k, 0) for k in COUNTERS}
         got = {k: (None if n[k] is None or self.n[k] is None else n[k] - self.n[k]) for k in COUNTERS}
         self.ctx.eq(f"{label}: GET_STATS increases {want}", got, want)
@@ -114,7 +151,9 @@ def session(ctx: Ctx, body):
             from .t_b10_more import emu_limit
             emu_limit(ctx, "each phase's High Priority packets placed by net.inject on the radio's clock (exact "
                            "offsets, the same planned gaps as on the model), not sent by the host; the counters read "
-                           "by GET_STATS between phases")
+                           "by GET_STATS between phases; the session kept alive (KeptAlive) through the set-up's read "
+                           "and between phases until a numbered packet is played, after which a keepalive would be "
+                           "counted stale, so the numbered phases rely on gaps under the 1 s watchdog")
     with Host(ctx.net) as h, Mgmt(ctx.net) as c:
         p = None
         try:

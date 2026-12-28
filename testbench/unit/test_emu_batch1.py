@@ -545,5 +545,43 @@ class NumberedStop(unittest.TestCase):
         self.assertEqual(sent[-1], ("stop",))
 
 
+
+class B11Session(unittest.TestCase):
+    """emu 73a8d45a / fw-m4: the phases' session died by the watchdog (a 1.6 s gap at the set-up's GET_STATS); kept
+    alive on the emulator until a numbered packet is played; the arm's state, refusal and drop reason named."""
+
+    def test_arm_text(self):
+        from testbench import t_m3_b11 as B
+        t = B.arm_text(3 << 16 | 10 << 8, 0x10)
+        self.assertIn("bit 4 1 (PA disabled)", t)
+        self.assertIn("state 0", t)
+        self.assertIn("last arm refusal 10 BAD_TOKEN", t)
+        self.assertIn("last drop reason 3 WATCHDOG", t)
+        self.assertIn("no TX_ARM_STATE", B.arm_text(None, None))
+
+    def test_kept_until_numbered(self):
+        from unittest import mock
+        from testbench import t_m3_b11 as B
+        on = []
+
+        class K:
+            def __init__(self, ctx, h):
+                pass
+
+            def start(self):
+                on.append("start")
+                return self
+
+            def stop(self):
+                on.append("stop")
+        p = object.__new__(B.Phases)
+        p.ctx, p.h, p.numbered = None, None, False
+        with mock.patch("testbench.t_b10_more.EmuKept", K):
+            self.assertEqual(p.kept(lambda: 7), 7)
+            p.numbered = True
+            self.assertEqual(p.kept(lambda: 8), 8)
+        self.assertEqual(on, ["start", "stop"], "kept alive only before a numbered packet")
+
+
 if __name__ == "__main__":
     unittest.main()
