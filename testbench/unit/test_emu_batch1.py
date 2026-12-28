@@ -612,5 +612,52 @@ class B11Session(unittest.TestCase):
         self.assertIsNone(p.ka_ptt1, "PTT 0 keepalives move no t_ref")
 
 
+
+class KeyOfA31a(unittest.TestCase):
+    """spec 2ba134a1: T-B10-32 times from the key of A3.1a (the settle's end with an RF-path change, else item 4's
+    first step) to RF off."""
+
+    def test_with_and_without_a_relay_move(self):
+        from unittest import mock
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch("testbench.t_m3_rfpath.t_settle_us", lambda ctx: 20_000):
+            on, how = T.key_of_a3_1a(c, [{"kind": "relay_word", "t_us": 1_400, "value": 3},
+                                         {"kind": "key", "t_us": 1_500, "value": 1}], 1_000)
+            self.assertEqual(on, 21_400)
+            self.assertIn("settle end", how)
+            on, how = T.key_of_a3_1a(c, [{"kind": "key", "t_us": 1_500, "value": 1}], 1_000)
+            self.assertEqual(on, 1_500)
+            self.assertIn("no RF-path change", how)
+
+
+    def test_rf_off_never_key_0(self):  # emu: no rf 1 and no rf 0 when the drive word was 0
+        from unittest import mock
+        from testbench import p2
+        h = mock.MagicMock()
+        h.port = 50000
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["net.log"]})
+        ev = [{"kind": "rf", "t_us": 5_000, "value": 1}, {"kind": "rf", "t_us": 80_000, "value": 0}]
+        self.assertEqual(T.rf_off_of(c, ev, 1_000, h), (80_000, "rf.log rf 0"))
+        key_only = [{"kind": "key", "t_us": 1_000, "value": 1}, {"kind": "key", "t_us": 125_900, "value": 0}]
+        with mock.patch("testbench.emu_sensors.trace_events", lambda ctx: []), \
+                mock.patch("testbench.trace.fpga_tx_off", lambda ev: [95_900]):
+            t, how = T.rf_off_of(c, key_only, 20_000, h)
+            self.assertEqual(t, 95_900)
+            self.assertIn("FPGA TX enable", how)
+        push = (b"\0\0\0\0" + (p2.TX_STATE).to_bytes(2, "big") + (0x10000).to_bytes(4, "big")).hex()
+        nl = [{"dir": "from_radio", "radio_port": p2.PORT_REG, "peer": "10.0.0.1:50000", "t_us": 96_000, "head": push}]
+        with mock.patch("testbench.emu_sensors.trace_events", lambda ctx: []), \
+                mock.patch("testbench.trace.fpga_tx_off", lambda ev: []), \
+                mock.patch("testbench.t_a2.netlog_read", lambda ctx: nl):
+            t, how = T.rf_off_of(c, key_only, 20_000, h)
+            self.assertEqual(t, 96_000)
+            self.assertIn("TX_STATE push", how)
+        with mock.patch("testbench.emu_sensors.trace_events", lambda ctx: []), \
+                mock.patch("testbench.trace.fpga_tx_off", lambda ev: []), \
+                mock.patch("testbench.t_a2.netlog_read", lambda ctx: []):
+            t, how = T.rf_off_of(c, key_only, 20_000, h)
+            self.assertIsNone(t, "never key 0's 125.9")
+
+
 if __name__ == "__main__":
     unittest.main()

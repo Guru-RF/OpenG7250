@@ -748,22 +748,23 @@ def t_b10_32(ctx: Ctx):
         route_kt(ctx, h, "no DUC I&Q at the key")
         try:
             ctx.fixture("rf.log", action="start")
+            if "net.log" in ctx.endpoint.get("fixtures", []):
+                ctx.fixture("net.log", action="start")  # the TX_STATE push of the unkey (rf_off_of's fallback)
+            from .t_m3_rfpath import mark
+            t_edge = mark(ctx)
             o.set(ptt=True)
             o.idle(0.25)
             ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
-            on = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 1), None)
-            off = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0 and on is not None
-                        and e["t_us"] > on), None)
+            on, how = key_of_a3_1a(ctx, ev, t_edge)
+            off, how_off = rf_off_of(ctx, ev, on, h)
+            if on is not None and off is None:
+                ctx.part(f"the unkey's RF off after the key: {how_off}")
+                ctx.no_pass = True
             ctx.eq("no DUC I&Q: unkeyed, reason 3 (TX IQ underrun)", (unkey_word(tx_state(h)) or (None,))[:2], (0, 3))
-            rf1 = next((e["t_us"] for e in ev if e["kind"] == "rf" and e["value"] == 1 and on is not None
-                        and e["t_us"] >= on), None)  # RF enabled, for the reading of where a timer starts (emu, 28 Dec)
-            ctx.check("the unkey between the underrun time and the underrun time + 10 ms after the key",
-                      None not in (on, off) and u <= off - on <= u + 10_000,
-                      f"{(off - on) / 1000 if None not in (on, off) else None} ms after the key (underrun {u / 1000} ms: "
-                      f"{'params underrun_ms' if 'underrun_ms' in ctx.params else 'the simulated set P-TIM-2, 75 000 us'})"
-                      + ("" if rf1 is None or off is None else
-                         f"; RF enabled {(rf1 - on) / 1000:.2f} ms after the key, the unkey {(off - rf1) / 1000:.2f} ms "
-                         "after RF enabled"))
+            ctx.check("the unkey (RF off) between the underrun time and the underrun time + 10 ms after the key of "
+                      "A3.1a (spec 2ba134a1)", None not in (on, off) and u <= off - on <= u + 10_000,
+                      f"{(off - on) / 1000 if None not in (on, off) else None} ms after the key ({how}; RF off: {how_off}; underrun "
+                      f"{u / 1000} ms: {'params underrun_ms' if 'underrun_ms' in ctx.params else 'the simulated set P-TIM-2, 75 000 us'})")
         finally:
             o.set(ptt=False)
             o.idle(0.06)
@@ -1525,6 +1526,47 @@ def element_events(ctx, after: float = 0) -> list[tuple[int, int]]:
     if cw_log_on(ctx):
         return [(e["t_us"], e["mark"]) for e in cw_read(ctx, stop=False) if e["t_us"] >= after]
     return rf_events(ctx, "rf", after)
+
+
+def rf_off_of(ctx, ev: list, on: int | None, h) -> tuple[int | None, str]:
+    """RF off after the key `on` (spec 2ba134a1: the unkey's first step, TX_STATE bit 0 clear; never the T and R
+    return): rf.log's rf 0; where rf.log has no rf event (emu-keys' no-I&Q key writes the drive word 0, so no rf 1 and
+    no rf 0), hw.trace's FPGA TX enable clear (trace.fpga_tx_off) if offered, else the radio's TX_STATE push with bit 0
+    clear (net.log, port 7250 to h's port); else None with why. Never rf.log's key 0. (t_us, how)."""
+    if on is None:
+        return None, "no key"
+    if any(e.get("kind") == "rf" for e in ev):
+        t = next((e["t_us"] for e in ev if e["kind"] == "rf" and e["value"] == 0 and e["t_us"] > on), None)
+        return t, "rf.log rf 0"
+    from .emu_sensors import trace_events
+    from .trace import fpga_tx_off
+    offs = [t for t in fpga_tx_off(trace_events(ctx)) if t > on]
+    if offs:
+        return offs[0], "hw.trace FPGA TX enable clear (rf.log has no rf event: the drive word was 0)"
+    if "net.log" in ctx.endpoint.get("fixtures", []):
+        from .t_a2 import netlog_read
+        from .p2 import PORT_REG, parse_regs
+        for e in sorted(netlog_read(ctx), key=lambda e: e.get("t_us", 0)):
+            if e.get("dir") != "from_radio" or e.get("radio_port") != PORT_REG or e.get("t_us", 0) <= on \
+                    or not str(e.get("peer", "")).endswith(f":{h.port}"):
+                continue
+            pairs = parse_regs(bytes.fromhex(e.get("head", "")))
+            if any(a == TX_STATE and not v & 1 for a, v in pairs):
+                return int(e["t_us"]), "the radio's TX_STATE push with bit 0 clear (net.log; rf.log has no rf event)"
+    return None, ("rf.log has no rf event (the drive word was 0), and neither hw.trace's FPGA TX enable clear nor a "
+                  "TX_STATE push with bit 0 clear in net.log was found")
+
+
+def key_of_a3_1a(ctx, ev: list, t_edge: int) -> tuple[int | None, str]:
+    """The key of A3.1a after a PTT edge at t_edge (spec 2ba134a1): with an RF-path change the end of its one settle
+    (rf.log's relay move + t_settle), without one item 4's first step (rf.log's key 1); (t_us, how)."""
+    from .t_emu_b10 import relay_window
+    from .t_m3_rfpath import t_settle_us
+    rm, kon = relay_window(ev, t_edge, t_settle_us(ctx))
+    if rm is not None:
+        return kon, f"the relay move's settle end, {(kon - t_edge) / 1000:.2f} ms after the edge"
+    k1 = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 1 and e["t_us"] >= t_edge), None)
+    return k1, "no RF-path change: the key sequence's first step (rf.log key 1)"
 
 
 def model_fifo(ctx) -> bool:

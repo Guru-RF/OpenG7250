@@ -244,11 +244,15 @@ class Settle9308(unittest.TestCase):
     def test_released_in_the_settle_no_rf(self):
         c = self.run_ptt([dict(kind="relay", t_us=10_200, value=5)], 0x10000)
         self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
-        self.assertIn("settle to key-on until 20.20 ms", c.checks[-1]["detail"])
+        self.assertIn("its settle to the key (A3.1a) until 20.20 ms", c.checks[-1]["detail"])
 
-    def test_a_key_after_the_release_fails(self):
-        c = self.run_ptt([dict(kind="relay", t_us=10_200, value=5), dict(kind="key", t_us=30_300, value=1)], 0x10000)
+    def test_rf_after_the_release_fails(self):  # spec 2ba134a1: no RF (rf 1), not chain A's T and R bit
+        c = self.run_ptt([dict(kind="relay", t_us=10_200, value=5), dict(kind="rf", t_us=30_300, value=1)], 0x10000)
         self.assertFalse(c.checks[-1]["ok"])
+
+    def test_the_t_r_bit_alone_is_not_the_key(self):  # fw-m4 / spec 2ba134a1: rf.log key 1 inside the settle
+        c = self.run_ptt([dict(kind="relay", t_us=10_200, value=5), dict(kind="key", t_us=10_300, value=1)], 0x10000)
+        self.assertTrue(c.checks[-1]["ok"], c.checks[-1])
 
     def run_ptt_klog(self, ev, hp):
         """With key.log: the release's arrival (hp, PTT byte 4 bit 1) is the plan's reference (emu 73a8d45a)."""
@@ -264,8 +268,8 @@ class Settle9308(unittest.TestCase):
 
     def test_the_release_by_its_arrival(self):  # arrived at 15.8 ms, before key-on at 30.2: planned; RF on fails
         hp = [{"t_us": 10_100, "b4": 0b11}, {"t_us": 15_800, "b4": 0b01}]
-        c = self.run_ptt_klog([dict(kind="relay", t_us=10_200, value=5), dict(kind="key", t_us=30_300, value=1)], hp)
-        plan = next(k for k in c.checks if "the PTT release before key-on" in k["name"])
+        c = self.run_ptt_klog([dict(kind="relay", t_us=10_200, value=5), dict(kind="rf", t_us=30_300, value=1)], hp)
+        plan = next(k for k in c.checks if "the PTT release before the key" in k["name"])
         self.assertTrue(plan["ok"])
         self.assertIn("the release's arrival at port 1027 5.80 ms (key.log)", plan["detail"])
         self.assertFalse(c.checks[-1]["ok"], "RF after a release that arrived inside the settle: a fault")
@@ -273,7 +277,7 @@ class Settle9308(unittest.TestCase):
     def test_a_late_arrival_is_not_as_planned(self):  # the bench's mark at 5.5 ms but arrived after key-on
         hp = [{"t_us": 10_100, "b4": 0b11}, {"t_us": 31_000, "b4": 0b01}]
         c = self.run_ptt_klog([dict(kind="relay", t_us=10_200, value=5)], hp)
-        plan = next(k for k in c.checks if "the PTT release before key-on" in k["name"])
+        plan = next(k for k in c.checks if "the PTT release before the key" in k["name"])
         self.assertFalse(plan["ok"])
 
 

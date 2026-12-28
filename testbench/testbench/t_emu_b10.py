@@ -395,45 +395,68 @@ def first_element(ctx: Ctx, cw) -> None:
 WHAT_51 = "the T/R relay and SEND following key.log with break-in, and a PTT edge keying with break-in clear"
 
 
+PTT_INJECT_US = 20_000  # the PTT case on the emulator: the press placed this far ahead of its net.inject call
+
+
 def ptt_released_in_settle(ctx, h, o) -> None:
-    """T-B10-51's PTT case (spec 9308a1ad): a PTT edge whose key needs a relay move (unkeyed the relays are in DDC0's
-    receive state, 7.1 MHz; DUC0 at F_TX is another tx_band entry), released PTT_SETTLE_RELEASE_MS later, inside the
-    relay move's settle (before key-on): no RF and nothing latched (rf.log no rf 1 and no key 1 after the edge over
-    300 ms; TX_STATE unkeyed); the relay move and its settle window named."""
+    """T-B10-51's PTT case (spec 9308a1ad, 2ba134a1): a PTT edge whose key needs a relay move, released
+    PTT_SETTLE_RELEASE_MS later, inside the relay move's settle (before the key of A3.1a, the settle's end). Inside the
+    settle bias, chain A and the T and R relay may move (2ba134a1), so chain A's T and R bit (rf.log key 1) is not the
+    key. Judged: no element and no RF (no SEND asserted, no rf 1, no nonzero drive word after the edge over 300 ms),
+    nothing latched and the unkey after the release (TX_STATE unkeyed). The release's moment: its arrival at port 1027
+    (key.log) where offered. On the emulator the press and the release are placed by net.inject on the radio's clock
+    (emu 73a8d45a: the host's release arrived at +18.8 ms, not 5)."""
     from .core import radio_wait
     from .t_emu_a3 import now_us
     from .t_m3_rfpath import t_settle_us
+    from .t_b10_more import rf_events
     if "rf.log" not in ctx.endpoint.get("fixtures", []):
         ctx.part("break-in clear: a PTT edge with a relay move released inside its settle: needs rf.log")
         ctx.no_pass = True  # gate 460 N1
         return
     o.set(ptt=False)
     o.idle(HANG_IDLE_S)  # unkeyed, the hang delay out
-    owner_relays_at_rx(o)  # 08e38ede: the relays still in F_TX's band from the keyed cases, no move at the edge
+    owner_relays_at_rx(o)  # the relays in F_OTHER's TX state (a key there): the PTT edge at F_TX needs a move
     ctx.fixture("rf.log", action="start")
     klog = "key.log" in ctx.endpoint.get("fixtures", [])
     if klog:  # the release's arrival at port 1027 (key.log hp), the radio's own moment, not the bench's mark
         ctx.fixture("key.log", action="start")
-    t_press = now_us(ctx)
-    o.set(ptt=True)  # DUC0 at F_TX: the key moves the relays from DDC0's 7.1 MHz receive state
-    radio_wait(ctx, PTT_SETTLE_RELEASE_MS / 1000, every=0.001)
-    o.set(ptt=False)
-    t_rel = now_us(ctx)
+    from .core import is_model
+    inject = not is_model(ctx.endpoint) and "net.inject" in ctx.endpoint.get("fixtures", [])
+    if inject:  # placed on the radio's clock: press, and the release PTT_SETTLE_RELEASE_MS after it
+        from .p2 import PORT_HP, high_priority
+        hp = dict(o.hp)
+        pk = [high_priority(run=True, **dict(hp, ptt=True)), high_priority(run=True, **dict(hp, ptt=False))]
+        r = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP,
+                        at_us=[PTT_INJECT_US, PTT_INJECT_US + PTT_SETTLE_RELEASE_MS * 1000],
+                        payloads=[x.hex() for x in pk]) or {}
+        placed = r.get("t_us") or []
+        o.hp = dict(o.hp, ptt=False)
+        h.hp_kw = dict(o.hp)
+        radio_wait(ctx, (PTT_INJECT_US + PTT_SETTLE_RELEASE_MS * 1000 + 30_000) / 1e6)  # no keepalive in between
+        t_press, t_rel = (placed + [None, None])[:2] if len(placed) == 2 else (now_us(ctx), now_us(ctx))
+    else:
+        t_press = now_us(ctx)
+        o.set(ptt=True)  # DUC0 at F_TX: the key moves the relays
+        radio_wait(ctx, PTT_SETTLE_RELEASE_MS / 1000, every=0.001)
+        o.set(ptt=False)
+        t_rel = now_us(ctx)
     o.idle(0.3)
     ts = read(h, TX_STATE)
     ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
     arr = None
     if klog:
         from .t_a3_81 import keylog_read
-        hp = sorted((e["t_us"], int(e.get("b4") or 0)) for e in (keylog_read(ctx).get("hp") or [])
-                    if e.get("t_us") is not None and e["t_us"] >= t_press)
-        on_at = next((t for t, b in hp if b & 0b10), None)  # PTT is byte 4 bit 1 (as T-B11-13 reads key.log)
-        arr = next((t for t, b in hp if on_at is not None and t > on_at and not b & 0b10), None)
+        hp_ = sorted((e["t_us"], int(e.get("b4") or 0)) for e in (keylog_read(ctx).get("hp") or [])
+                     if e.get("t_us") is not None and e["t_us"] >= t_press - 1000)
+        on_at = next((t for t, b in hp_ if b & 0b10), None)  # PTT is byte 4 bit 1 (as T-B11-13 reads key.log)
+        arr = next((t for t, b in hp_ if on_at is not None and t > on_at and not b & 0b10), None)
         ctx.fixture("key.log", action="stop")
     rm, kon = relay_window(ev, t_press, t_settle_us(ctx))
     win = ("relay move not in rf.log" if rm is None else
-           f"relay move {(rm - t_press) / 1000:.2f} ms after the edge, settle to key-on until {(kon - t_press) / 1000:.2f} "
-           f"ms, released by {(t_rel - t_press) / 1000:.2f} ms (the bench's mark)"
+           f"relay move {(rm - t_press) / 1000:.2f} ms after the edge, its settle to the key (A3.1a) until "
+           f"{(kon - t_press) / 1000:.2f} ms, released at {(t_rel - t_press) / 1000:.2f} ms "
+           + ("(placed by net.inject)" if inject else "(the bench's mark)")
            + (f", the release's arrival at port 1027 {(arr - t_press) / 1000:.2f} ms (key.log)" if arr is not None
               else (", the release's arrival not in key.log" if klog else "")))
     if rm is None:  # gate 459 N1: without a relay move the key needed no settle: the premise unverified, a part
@@ -441,14 +464,22 @@ def ptt_released_in_settle(ctx, h, o) -> None:
                  "move after the edge (the premise unverified)")
         ctx.no_pass = True  # gate 460 N1
         return
-    rel = arr if arr is not None else t_rel  # the radio's arrival where key.log has it, else the bench's mark
-    ctx.check("break-in clear: the PTT release before key-on, inside the relay move's settle (spec 9308a1ad; the "
-              "case's plan; the release's arrival at port 1027 by key.log where offered)", rel < kon, win)
-    on = [e["t_us"] for e in ev if e["kind"] in ("rf", "key") and e["value"] == 1 and e["t_us"] >= t_press]
-    ctx.check(f"break-in clear: a PTT edge whose key moves the relays (DUC0 {F_TX / 1e6:g} MHz, the receive state "
-              "DDC0's 7.1 MHz), released inside the relay move's settle: no RF and nothing latched (rf.log no rf 1 or key 1 over 300 ms; TX_STATE unkeyed)",
-              not on and ts is not None and ts & 1 == 0,
-              f"rf/key on {on[:3]}, TX_STATE {ts if ts is None else hex(ts)}; {win}")
+    rel = arr if arr is not None else t_rel  # the radio's arrival where key.log has it, else the placed or marked time
+    ctx.check("break-in clear: the PTT release before the key (the settle's end, A3.1a), inside the relay move's "
+              "settle (spec 9308a1ad, 2ba134a1; the case's plan)", rel < kon, win)
+    send = [t for t, v in rf_events(ctx, "send", t_press) if v == 1]  # SEND: rf.log (model) or hw.trace (emulator)
+    rf1 = [e["t_us"] for e in ev if e["kind"] == "rf" and e["value"] == 1 and e["t_us"] >= t_press]
+    drive = []
+    if not is_model(ctx.endpoint):
+        from .emu_sensors import keyed_words, trace_events
+        drive = keyed_words(trace_events(ctx), t_press, t_press + 300_000)
+    ctx.check(f"break-in clear: a PTT edge whose key moves the relays (DUC0 {F_TX / 1e6:g} MHz), released inside the "
+              "relay move's settle: no element and no RF (no SEND asserted, no rf 1, no nonzero drive word over 300 ms; "
+              "chain A's T and R bit not read as the key, spec 2ba134a1), nothing latched and the unkey after the "
+              "release (TX_STATE unkeyed)",
+              not send and not rf1 and not drive and ts is not None and ts & 1 == 0,
+              f"SEND at {send[:3]}, rf 1 at {rf1[:3]}, drive words {drive[:3]}, TX_STATE "
+              f"{ts if ts is None else hex(ts)}; {win}")
 
 
 HANG_IDLE_S = 0.6  # the T/R relay back at RX and the relays settled before the PTT settle case
