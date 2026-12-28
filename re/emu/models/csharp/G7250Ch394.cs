@@ -111,6 +111,10 @@ namespace Antmicro.Renode.Peripherals.SPI
         private readonly string sockDiagEnv = Environment.GetEnvironmentVariable("G7250_CH394_SOCK_DIAG");
         private string sockDiagFile;
         private int sockDiagSock = -1, sockDiagIr = -1, sockDiagCrReads, sockDiagCrLast;
+        // since 2026-12-28 (fw-m4 through the coordinator, T-B11-17's one-number skip): TX_FSR as the image reads it
+        // (fsr_read at its low byte, logged when the value changes, with the reads since the last one) and the TX
+        // buffer's data writes (tx_data: bytes written and the first 16-bit address, closed by the next logged event)
+        private int sockDiagFsr = -1, sockDiagFsrReads, sockDiagTxBytes, sockDiagTxFirst;
         private ulong sockDiagFrom, sockDiagTo;
         private bool sockDiagParsed;
 
@@ -141,6 +145,11 @@ namespace Antmicro.Renode.Peripherals.SPI
                 pre = "{\"t_us\": " + NowUs() + ", \"socket\": " + n + ", \"ev\": \"cr_reads\", \"reads\": " + sockDiagCrReads + ", \"last\": " + sockDiagCrLast + "}\n";
                 sockDiagCrReads = 0;
             }
+            if(sockDiagTxBytes > 0)
+            {
+                pre += "{\"t_us\": " + NowUs() + ", \"socket\": " + n + ", \"ev\": \"tx_data\", \"bytes\": " + sockDiagTxBytes + ", \"first\": " + sockDiagTxFirst + "}\n";
+                sockDiagTxBytes = 0;
+            }
             try { System.IO.File.AppendAllText(sockDiagFile, pre + "{\"t_us\": " + NowUs() + ", \"socket\": " + n + ", \"ev\": \"" + ev + "\"" + rest + "}\n"); }
             catch(Exception) { }
         }
@@ -150,6 +159,20 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(!SockDiagOn(n)) return;
             if(a == 0x01) { sockDiagCrReads++; sockDiagCrLast = v; }
             else if(a == 0x02 && v != sockDiagIr) { sockDiagIr = v; SockDiag(n, "ir_read", ", \"v\": " + v); }
+        }
+
+        private void SockDiagFsr(int n, int free)
+        {
+            if(!SockDiagOn(n)) return;
+            sockDiagFsrReads++;
+            if(free != sockDiagFsr) { sockDiagFsr = free; SockDiag(n, "fsr_read", ", \"v\": " + free + ", \"reads\": " + sockDiagFsrReads); sockDiagFsrReads = 0; }
+        }
+
+        private void SockDiagTx(int n, int a)
+        {
+            if(!SockDiagOn(n)) return;
+            if(sockDiagTxBytes == 0) sockDiagTxFirst = a & 0xFFFF;
+            sockDiagTxBytes++;
         }
 
         private void IrqDiagRead(int a, int v)
@@ -685,7 +708,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                             // buffer index = (16-bit address) mod size; size 0 = no buffer (writes ignored,
                             // reads 0). For a size that is not a power of two the mapping of the 16-bit
                             // pointer onto the buffer is not documented (CH394DS1): emulator assumption.
-                            else if(kind == 1) { int sz = BufSize(n, true); if(sz > 0) { if(write) txbuf[n][(a & 0xFFFF) % sz] = data; else outb = txbuf[n][(a & 0xFFFF) % sz]; } else if(!write) outb = 0; }
+                            else if(kind == 1) { int sz = BufSize(n, true); if(sz > 0) { if(write) { txbuf[n][(a & 0xFFFF) % sz] = data; if(sockDiagEnv != null) SockDiagTx(n, a); } else outb = txbuf[n][(a & 0xFFFF) % sz]; } else if(!write) outb = 0; }
                             else if(kind == 2) { int sz = BufSize(n, false); if(sz > 0) { if(write) rxbuf[n][(a & 0xFFFF) % sz] = data; else outb = rxbuf[n][(a & 0xFFFF) % sz]; } else if(!write) outb = 0; }
                         }
                     }
@@ -771,6 +794,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 case 0x20: case 0x21:
                 {
                     int free = Overrun(n) ? 0 : Math.Max(0, BufSize(n, true) - ((U16(r, 0x24) - U16(r, 0x22)) & 0xFFFF));
+                    if(a == 0x21 && sockDiagEnv != null) SockDiagFsr(n, free);
                     return (byte)(a == 0x20 ? free >> 8 : free);
                 }
                 case 0x26: case 0x27:

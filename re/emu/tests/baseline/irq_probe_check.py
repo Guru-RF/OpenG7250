@@ -17,7 +17,11 @@ unmasked at the end, the words as in the first run; T-EMU-82 passes.
 0.5 s: T-EMU-82 passes; one dump with why "window end" after the window's end line; its ring_entry lines of
 exception 56 each carry lr (an EXC_RETURN, 0xFFFFFFE1 to 0xFFFFFFFD), sp in RAM (0x20000000 to 0x3FFFFFFF), a
 stacked_pc in the main flash or RAM, stacked_xpsr with the Thumb bit, basepri 0 to 255 and primask 0 (the entry
-happened); exception 70 entries carry none of them."""
+happened); exception 70 entries carry none of them.
+2026-12-28 (fw-m4 through the coordinator, T-B11-18's long no-service gap): the light run's window is 0.1 to 0.6 s;
+each bucket has samples_primask, samples_ipsr0_primask, samples_basepri and samples_ispr40 (at most samples); one dump
+with why "window end" after the window's end line, its ring_sample lines with pc, ipsr, primask 0 or 1, basepri and
+nvic_ispr1."""
 import json
 import os
 import subprocess
@@ -80,7 +84,8 @@ def run(light, frame=False):
         env = dict(os.environ)
         for k in ("G7250_CH394_SOCK_DIAG", "G7250_WDT_SNAPSHOT", "G7250_IRQ_PROBE_LIGHT", "G7250_IRQ_PROBE_FRAME"):
             env.pop(k, None)
-        env.update({"G7250_IRQ_PROBE": pf + (",100000,500000" if frame else ",100000,1000000000"),
+        # the light run's window ends at 0.6 s since 2026-12-28 (its window-end dump is checked)
+        env.update({"G7250_IRQ_PROBE": pf + (",100000,500000" if frame else ",100000,600000" if light else ",100000,1000000000"),
                     "G7250_IRQ_PROBE_WORDS": "0x%08X,0x%08X,0x00000010" % (a_ext, a_fd),
                     # T-EMU-82 alone ends near 0.2 s of radio time: 0.5 s more after its checks, so the window holds
                     # several 100 ms buckets (the smoke at e597e486 had the boot line and no bucket)
@@ -144,11 +149,27 @@ def run(light, frame=False):
         check(tag + "boot line: sample_us 1370, the two words (the third left out), light, bucket_us 10000, no return hook",
               b0.get("sample_us") == 1370 and b0.get("words") == want and b0.get("light") is True
               and b0.get("bucket_us") == 10000 and b0.get("return_hook") is False and b0.get("edge_count") is True, boot[:1])
+        # the last bucket is closed by the window's end (0.6 s since 2026-12-28), so it may be shorter
         spans = [b["t1_us"] - b["t0_us"] for b in B]
-        check(tag + "buckets of about 10 ms (9 to 13 ms), at least 20 of them", len(B) >= 20 and all(9000 <= x <= 13000 for x in spans),
+        check(tag + "buckets of about 10 ms (9 to 13 ms; the last, closed by the window's end, at most 13), at least 20 of them",
+              len(B) >= 20 and all(9000 <= x <= 13000 for x in spans[:-1]) and 0 < spans[-1] <= 13000,
               (len(B), sorted(set(spans))[:6]))
         check(tag + "entries and returns null (no hooks)", bool(B) and all(b.get("entries56") is None and b.get("returns56") is None for b in B),
               [(b.get("entries56"), b.get("returns56")) for b in B[:3]])
+        # 2026-12-28 (fw-m4 through the coordinator, T-B11-18's long no-service gap): PRIMASK per sample, two counts per
+        # bucket, and a ring dump at the light window's end with PRIMASK in each ring sample
+        check(tag + "each bucket: samples_primask, samples_ipsr0_primask, samples_basepri, samples_ispr40: integers, at most samples",
+              bool(B) and all(all(isinstance(b.get(k), int) and b[k] <= b["samples"] for k in ("samples_primask", "samples_ipsr0_primask", "samples_basepri", "samples_ispr40"))
+                              and b["samples_ipsr0_primask"] <= b["samples_ipsr0"] for b in B),
+              [(b.get("samples"), b.get("samples_primask"), b.get("samples_ipsr0"), b.get("samples_ipsr0_primask")) for b in B[:4]])
+        ends = [i for i, e in enumerate(L) if e.get("kind") == "window" and e.get("edge") == "end"]
+        dumps = [i for i, e in enumerate(L) if e.get("kind") == "dump" and e.get("why") == "window end"]
+        RS = [e for e in L if e.get("kind") == "ring_sample"]
+        check(tag + "one dump with why window end after the window's end line; ring samples with pc, ipsr and primask 0 or 1",
+              len(dumps) == 1 and bool(ends) and dumps[0] > ends[0] and len(RS) > 20
+              and all(e.get("primask") in (0, 1) and isinstance(e.get("basepri"), int) and str(e.get("nvic_ispr1", "")).startswith("0x")
+                      and str(e.get("pc", "")).startswith("0x") and isinstance(e.get("ipsr"), int) for e in RS),
+              (ends, dumps, len(RS), RS[:1]))
     else:
         check("boot line: sample_us 1370, the two words (the third left out), return_hook given, not light",
               b0.get("sample_us") == 1370 and b0.get("words") == want

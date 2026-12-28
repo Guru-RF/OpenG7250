@@ -420,8 +420,11 @@ or `power.cut` starts a new emulator):
   each `watch_write` also has `lr` (hex) and the FPGA model's last DRDY service, `svc_us` (the image's last 0x04
   command that served an edge) and `svc_edge_us` (that edge), null before the first; a range written with a leading
   `r` (e.g. `r58021010:4`) watches the image's reads instead, logged as `watch_read` with the value read and the same
-  fields. tests/baseline/sock_diag_check.py
-  (m1_smoke [2zy]). A PC sample is a synchronisation point of the emulation: a dense one (every 5 us) changes the
+  fields. Since 2026-12-28 (fw-m4 through the coordinator, T-B11-17's one-number skip) also the image's TX_FSR reads of
+  that socket (`fsr_read`: the value at the low byte's read, logged when it changes, `reads` since the last such line)
+  and its TX buffer data writes (`tx_data`: `bytes` written and the `first` 16-bit address, closed by the socket's
+  next logged event, so the bytes before a `tx_wr` are that datagram's). tests/baseline/sock_diag_check.py
+  (m1_smoke [2zy]; fsr_read not covered there: net_test never reads TX_FSR). A PC sample is a synchronisation point of the emulation: a dense one (every 5 us) changes the
   image's timing enough to keep a timing-dependent fault away (T-B6-09's hang, 2026-12-21).
 - `G7250_WDT_SNAPSHOT=1` (2026-12-21, the coordinator for fw-m4's DDC0 hang; diagnostics only, off by default, never
   in a counted run): at a watchdog expiry (the IWDG counter at 0, or the fixture `reset.wdt`), before the reset, the
@@ -511,6 +514,18 @@ or `power.cut` starts a new emulator):
   the emulator 330 to 1700 wall s per emulated s inside the window, at about 48 k entries a second): no handler-entry
   hooks and no interrupt-end hook (entries*, returns* null, no ring entries), a bucket per 10 ms of emulated time
   (about 7 samples); the DRDY edges per bucket stand in for the entry count. Everything else as above.
+  Since 2026-12-28 (fw-m4 through the coordinator, T-B11-18's long no-service gap: IPSR 0 with PRIMASK set is a masked
+  section, another IPSR a vector that does not return, no instructions a sleeping core): every sample also reads
+  PRIMASK and BASEPRI and the NVIC's set-pending word ISPR1. Each bucket gives `samples_primask` (samples with PRIMASK
+  1), `samples_ipsr0_primask` (those in thread mode), `samples_basepri` (BASEPRI not 0; these three null if the core
+  names no such register) and `samples_ispr40` (IRQ 40, EXTI15_10, pending: ISPR1 bit 8); each `ring_sample` carries
+  `primask`, `basepri` and `nvic_ispr1`. The samples already gave EXTI PR1 lines 10 and 13, CPUIMR1, NVIC ISER1 and
+  IABR (act56, act70: TIM6 active) and TIM6 CNT. Not in the light mode: the entries (which exception was taken first
+  after a gap, or a SEV); only the full probe's entry hooks see those. In light mode the rings
+  are now also dumped once when the window ends (`why: "window end"`), so the last 2 s of samples (PC, IPSR,
+  PRIMASK, instructions) before to_us are kept without a watchdog or an agent command: choose to_us just after the
+  stretch to see. Emulated time moves only while the core runs or sleeps, so a host stall makes a run slower in
+  wall time and never shows as a bucket without instructions.
   `G7250_IRQ_PROBE_FRAME=1` (2026-12-27, fw-m4 through the coordinator, T-B11-18's late DRDY services: a masked
   late entry against a slow bus read; full probe only, ignored with `G7250_IRQ_PROBE_LIGHT=1`): each exception 56
   entry also keeps LR (EXC_RETURN), the stack pointer its frame went to (MSP, or PSP when EXC_RETURN bit 2 is set),

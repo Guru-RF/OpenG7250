@@ -74,6 +74,16 @@ with tempfile.TemporaryDirectory() as td:
           sorted(set(evs)))
     check("a send line with its length TX_WR minus TX_RD", bool(sends) and all(x["len"] == (x["tx_wr"] - x["tx_rd"]) & 0xFFFF and x["len"] > 0 for x in sends),
           sends[:2])
+    # 2026-12-28 (T-B11-17's one-number skip): the TX buffer's data writes, tx_data lines closed by the next logged event;
+    # the bytes written since the previous send match each send's length (net_test writes the datagram, then TX_WR).
+    # fsr_read (TX_FSR reads) is not covered: net_test never reads TX_FSR
+    per, acc = [], 0
+    for x in L:
+        if x["ev"] == "tx_data":
+            acc += x["bytes"]
+        elif x["ev"] == "send":
+            per.append((acc, x["len"])); acc = 0
+    check("tx_data lines: the data bytes written before each send equal its length", bool(per) and all(a == l for a, l in per), per[:4])
     i = next((k for k, x in enumerate(L) if x["ev"] == "cmd" and x["v"] == 0x20), None)
     after = L[i + 1:i + 6] if i is not None else []
     check("after a SEND: SEND_OK (0x10) cleared in Sn_IR (net_test does not poll Sn_CR or read Sn_IR; reads are logged where an "
