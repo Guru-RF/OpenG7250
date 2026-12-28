@@ -986,7 +986,7 @@ fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1
     let run = fn_body(&net, "pubasyncfnrun(");
     let disarmed = run.find("p2.disarm_for_maintenance(&mutchip,crate::now_ms());").expect("the unkey before flash work");
     // 0152 (a): keyed beside a DUC stream the 1 ms is waited out with checks (read_hp), else slept.
-    let wait = run.find("ifp2.events_waiting(){ifp2.keyed_beside_duc(){letuntil=crate::now()+embassy_time::Duration::from_millis(1);whilecrate::now()<until{read_hp(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps);}}else{crate::after_ms(1).await;}p2.flush_before_reply(&mutchip,crate::now_ms());}").expect("the 1 ms wait and the flush");
+    let wait = run.find("ifp2.events_waiting(){ifp2.keyed_beside_duc(){letuntil=crate::now()+embassy_time::Duration::from_millis(1);whilecrate::now()<until{read_hp(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps);}}else{letuntil=crate::now()+Duration::from_millis(1);Timer::at(sleep_bound(p2,until)).await;whilecrate::now()<until{check_ticked(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps);}}p2.flush_before_reply(&mutchip,crate::now_ms());}").expect("the 1 ms wait and the flush");
     let reply = run.find("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").expect("the management reply");
     assert!(disarmed < wait && wait < reply, "unkey, its pushes, then the reply");
     assert_eq!(run.matches("chip.udp_send(SOCK_MGMT,d.src_ip,d.src_port,&mtx[..n])").count(), 1, "one reply send");
@@ -2909,8 +2909,9 @@ fn the_net_task_wakes_at_the_keyed_status_due_time_b9_4() {
     let dhcp = "letdue=crate::now()+embassy_time::Duration::from_millis(2);letdue=p2.status_due_us().map_or(due,|t|due.min(embassy_time::Instant::from_micros(t)));";
     assert_eq!(net.matches(dhcp).count(), 1, "the DHCP wait's due time with the status clock");
     assert!(net.find(dhcp).unwrap() < net.find("select3(int.wait_for_low(),Timer::at(due),crate::fault::WAKE.wait())").expect("the DHCP wait"));
-    // The third: the receive error pause, through sleep_bound (T-A3-76 on 987f7d80).
-    assert_eq!(net.matches("Timer::at(").count(), 3, "no other timer in the net task's sleeps");
+    // The other two: a reply's 1 ms wait (gate 531 N1) and the receive error pause, each through
+    // sleep_bound (T-A3-76 on 987f7d80).
+    assert_eq!(net.matches("Timer::at(").count(), 4, "no other timer in the net task's sleeps");
     let p2 = board_code("app/src/p2.rs");
     let due = fn_body(&p2, "pubfnstatus_due_us(&self)->Option<u64>{");
     assert!(due.contains("self.session.owner().is_some().then(||self.status_clock.next_due_us(self.transmitting()))"), "with an owner: the clock's next due time, keyed or not");
@@ -4212,7 +4213,7 @@ fn the_safety_tick_runs_at_each_check_s_start_and_after_each_1029_datagram_and_a
     );
     // Tick points at a check's start and after each 1029 datagram only (the due test at every
     // check of 1027 cost DDC0's share at 192 kS/s: emu's T-B10-56 and -57 on f43176d2).
-    assert_eq!(net.matches("check_ticked(").count(), 3, "its definition, read_hp_drained's start, and after each 1029 datagram");
+    assert_eq!(net.matches("check_ticked(").count(), 4, "its definition, read_hp_drained's start, after each 1029 datagram, and a reply's 1 ms wait past the RF-gone time");
     let drained = fn_body(&net, "fnread_hp_drained(");
     assert_eq!(drained.matches("check_ticked(").count(), 2);
     assert!(drained.contains("any=true;last=check_ticked(chip,p2,rx,hp_rx,steps);any|=last;"), "after each 1029 datagram");
@@ -4227,20 +4228,23 @@ fn the_safety_tick_runs_at_each_check_s_start_and_after_each_1029_datagram_and_a
 /// emu's T-A3-76 on 987f7d80: the two longest of 211 unkeys fell in the DHCP renewal's borrow of
 /// socket 7, whose 2 ms sleep took no RF-gone wake. The net task's loop sleeps take sleep_bound
 /// (the RF-gone time and a key's settle end; session::sleep_bound_us, host-tested): the main
-/// sleep, the DHCP borrow's and the receive error pause. Open: a management reply's 1 ms wait for
-/// its events (T-A1-38) does not (bounded at 1 ms; its 416 bytes of flash held back).
+/// sleep, the DHCP borrow's, a management reply's 1 ms wait for its events (T-A1-38; gate 531 N1:
+/// the sleep bounded, the rest of the 1 ms with checks, the first of which ticks) and the receive
+/// error pause.
 #[test]
 fn the_net_task_s_main_dhcp_borrow_and_receive_error_sleeps_end_by_the_rf_gone_time_t_a3_76() {
     let net = board_code("app/src/net.rs");
     assert!(net.contains("fnsleep_bound(p2:&crate::p2::P2,due:Instant)->Instant{Instant::from_micros(p2.sleep_bound_us(due.as_micros(),crate::now().as_micros()))}"), "the helper");
-    assert_eq!(net.matches("sleep_bound(p2,").count(), 3, "three sleeps take it");
+    assert_eq!(net.matches("sleep_bound(p2,").count(), 4, "four sleeps take it");
+    // A reply's 1 ms wait for its events: the sleep bounded, the rest with checks (gate 531 N1).
+    assert!(net.contains("}else{letuntil=crate::now()+Duration::from_millis(1);Timer::at(sleep_bound(p2,until)).await;whilecrate::now()<until{check_ticked(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps);}}p2.flush_before_reply("), "the reply's 1 ms wait");
     // The DHCP borrow's sleep: its deadline through the bound before its select.
     let d = net.find("letdue=crate::now()+embassy_time::Duration::from_millis(2);").expect("the DHCP borrow's sleep");
     let tail = &net[d..d + net[d..].find(".await;").unwrap()];
     assert!(tail.contains("letdue=sleep_bound(p2,due);") && tail.contains("Timer::at(due)"), "the DHCP borrow's sleep: {tail}");
     // The receive error pause.
     assert!(net.contains("Timer::at(sleep_bound(p2,crate::now()+Duration::from_millis(ms))).await;"), "the receive error pause");
-    assert!(!net.contains("crate::after_ms(ms).await;"), "not the plain pause");
+    assert!(!net.contains("crate::after_ms(ms).await;") && !net.contains("crate::after_ms(1).await;}p2.flush_before_reply("), "not the plain sleeps");
     let main_rs = board_code("app/src/main.rs");
     assert!(main_rs.contains("pubfnkey_due_us()->Option<u64>{cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).get().settle_end_us())}"), "the settle end in us");
 }

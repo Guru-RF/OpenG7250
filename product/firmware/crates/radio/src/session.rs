@@ -408,8 +408,8 @@ pub fn safety_wake_us(now_us: u64, last_us: u64, gone_due_us: Option<u64>) -> Op
 /// A net task sleep's deadline, us: `due_us` brought forward to the safety wake
 /// ([`safety_wake_us`]) and to a key's settle end (`key_due_us`, no sooner than 1 ms from now, as
 /// before, so a settle end already past sets no wake at once). The net task's main sleep, its
-/// sleep while DHCP holds socket 7 and its receive error pause take it (a management reply's 1 ms
-/// wait for its events, bounded at 1 ms, does not: open). Before, the DHCP sleep took 2 ms or the status time only: emu's T-A3-76 on
+/// sleep while DHCP holds socket 7, a management reply's 1 ms wait for its events (gate 531 N1)
+/// and its receive error pause take it. Before, the DHCP sleep took 2 ms or the status time only: emu's T-A3-76 on
 /// 987f7d80, the two longest of 211 unkeys (1.834 and 1.090 ms past t_rf_off) inside the renewal's
 /// borrow of socket 7, the core in WFE at the RF-gone time.
 pub fn sleep_bound_us(due_us: u64, now_us: u64, last_us: u64, gone_due_us: Option<u64>, key_due_us: Option<u64>) -> u64 {
@@ -1852,7 +1852,7 @@ mod tests {
     /// emu's T-A3-76 on 987f7d80: the two longest unkeys fell in the DHCP renewal's borrow of
     /// socket 7, whose sleep (2 ms, or the status time) took no RF-gone wake. The loop's sleeps'
     /// deadlines now take [`sleep_bound_us`]: whatever the sleep's own length (the DHCP 2 ms,
-    /// the receive error's 1 or 100 ms, the main sleep's up to IDLE_MAX_MS) and
+    /// a reply's 1 ms, the receive error's 1 or 100 ms, the main sleep's up to IDLE_MAX_MS) and
     /// wherever the sleep starts before the RF-gone time, it ends at that time at the latest; one
     /// starting after it, unjudged, ends at once; the tick is due at the end in both.
     #[test]

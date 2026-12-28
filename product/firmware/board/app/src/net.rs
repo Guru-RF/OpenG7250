@@ -522,9 +522,9 @@ fn duc_flush(chip: &mut Chip, p2: &mut crate::p2::P2, held: &mut DucHeld, steps:
 }
 
 /// A sleep's deadline, brought forward to the safety wake and a key's settle end
-/// (P2::sleep_bound_us): the main sleep, the DHCP borrow's and the receive error pause (T-A3-76 on
-/// 987f7d80: the DHCP borrow's sleep took none). Open: a management reply's 1 ms wait for its
-/// events does not (bounded at 1 ms).
+/// (P2::sleep_bound_us): the main sleep, the DHCP borrow's, a management reply's 1 ms wait for its
+/// events and the receive error pause (T-A3-76 on 987f7d80: the DHCP borrow's sleep took none;
+/// gate 531 N1: the reply's wait).
 #[inline(never)]
 fn sleep_bound(p2: &crate::p2::P2, due: Instant) -> Instant {
     Instant::from_micros(p2.sleep_bound_us(due.as_micros(), crate::now().as_micros()))
@@ -2904,7 +2904,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 read_hp(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps);
                             }
                         } else {
-                            crate::after_ms(1).await;
+                            // The sleep ends at a pending unkey's RF-gone time; the rest of the
+                            // 1 ms is waited out with checks, the first of which ticks (T-A3-76 on
+                            // 987f7d80; gate 531 N1).
+                            let until = crate::now() + Duration::from_millis(1);
+                            Timer::at(sleep_bound(p2, until)).await;
+                            while crate::now() < until {
+                                check_ticked(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                            }
                         }
                         p2.flush_before_reply(&mut chip, crate::now_ms());
                     }
