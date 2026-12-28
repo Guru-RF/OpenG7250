@@ -797,5 +797,35 @@ class Gate511F1(unittest.TestCase):
         self.assertFalse(self.go("supply_mv", None).checks[-1]["ok"])
 
 
+
+class Lead0148(unittest.TestCase):
+    """fw-m4 / emu (73a8d45a kd, 28 Dec): T-B10-55 at 48 ksps keyed: the DUC topped up 10 ms at the key (duc.feed
+    ahead), and the reason-17 spans named."""
+
+    def test_topup_on_the_emulator_only(self):
+        from unittest import mock
+        from testbench import t_0142 as Z
+        calls = []
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["duc.feed"]})
+        c.fixture = lambda fx, **kw: calls.append((fx, kw)) or {"t_us": 1}
+        with mock.patch.object(Z, "is_model", lambda e: False), mock.patch("testbench.core.is_model", lambda e: False):
+            Z.lead_topup(c, "[DDC0 48 ksps]")
+        self.assertEqual(calls, [("duc.feed", {"ahead": Z.LEAD_TOPUP, "spacing_us": Z.TOPUP_SPACING_US})])
+        self.assertEqual(Z.LEAD_TOPUP * 1.25, 10.0, "10 ms at 192 ksps")
+        calls.clear()
+        with mock.patch("testbench.core.is_model", lambda e: True):
+            Z.lead_topup(c, "[x]")
+        self.assertEqual(calls, [], "the model unchanged")
+
+    def test_reason17_named(self):
+        from unittest import mock
+        from testbench import t_0142 as Z
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        w = mock.MagicMock()
+        w.pushes = [(1.0, 0x80), (1.2, 17), (1.5, 0x80), (2.5, 17)]
+        Z.reason17_info(c, w, 1.0, 2.0, "[t]")
+        self.assertIn("1 of 3 STREAM_STATUS pushes", c.checks[-1]["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

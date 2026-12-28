@@ -271,6 +271,34 @@ def key(o, h: Host, on: bool):
     h.keepalive(**o.hp)
 
 
+LEAD_TOPUP = 8  # packets duc.feed adds at the key (10 ms at 192 ksps): the DUC at least 5 ms ahead keyed (0148)
+
+
+def lead_topup(ctx, tag: str) -> None:
+    """At the key, beside DDC0 at or below ddc0_keyed_max on the emulator: duc.feed {ahead} adds LEAD_TOPUP packets
+    TOPUP_SPACING_US apart, a net 10 ms ahead (fw-m4 and emu, 28 Dec: the DUC FIFO stood 1.75 to 8.75 ms ahead, the
+    feed's packets dropped 'buffer full' at the socket while unkeyed, so DDC0 paused with reason 17, DUC_MARGIN_WAIT,
+    0148 (c)). Named; where duc.feed has no ahead, a note."""
+    from .core import is_model
+    if is_model(ctx.endpoint) or "duc.feed" not in ctx.endpoint.get("fixtures", []):
+        return
+    try:
+        r = ctx.fixture("duc.feed", ahead=LEAD_TOPUP, spacing_us=TOPUP_SPACING_US) or {}
+        ctx.check(f"information (not judged): the DUC fed {LEAD_TOPUP} packets ahead at the key {tag} (duc.feed ahead; "
+                  "0148: at least 5 ms)", True, f"{r}")
+    except Skip as e:
+        ctx.notes.append(f"{tag}: duc.feed ahead not offered ({e}): the DUC ahead only as far as the feed stood")
+
+
+def reason17_info(ctx, w, t0: float, t1: float, tag: str) -> None:
+    """The keyed spans in which DDC0 showed reason 17 (DUC_MARGIN_WAIT, 0148 (c): the DUC FIFO under the 5 ms margin):
+    the STREAM_STATUS pushes from the key to the unkey with DDC0's reason 17, named as information."""
+    pushes = [(t, v) for t, v in getattr(w, "pushes", []) if t0 <= t <= t1]
+    r17 = [round(t - t0, 3) for t, v in pushes if v & 0x7F == 17]
+    ctx.check(f"information (not judged): DDC0 reason 17 (DUC_MARGIN_WAIT) while keyed {tag}", True,
+              f"{len(r17)} of {len(pushes)} STREAM_STATUS pushes from the key, at {r17[:6]} s after it")
+
+
 def ddc0_reason(h: Host):
     from .t_atu import read
     v = read(h, STREAM_STATUS)
@@ -345,6 +373,8 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
                 fifo_stop(ctx)
                 return
             t_key = w.now()
+            if not paused:
+                lead_topup(ctx, tag)  # fw-m4 (73a8d45a kd): the DUC FIFO under 5 ms ahead gave reason-17 pauses
             sk0 = stats_now(ctx)
             w.run(SETTLE_S)
             reason = w.reason()
@@ -353,6 +383,8 @@ def keyed_case(ctx, rate: int, paused: bool, tag: str | None = None):
             sk1 = stats_now(ctx)
             ddc_low = w.reason()
             t_unkey = w.now()
+            if not paused:
+                reason17_info(ctx, w, t_key, t_unkey, tag)
             key(o, h, False)
             w.run(0.5)
             t_end = w.now()
