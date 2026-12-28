@@ -3,22 +3,30 @@
 //! CRC-32 (IEEE 802.3, reflected, polynomial 0xEDB88320, init and final XOR 0xFFFFFFFF), the
 //! CRC the management channel uses for update blocks (spec A1.8).
 //!
-//! One 256-entry table (1 KiB, built at compile time, one copy in each image): about 8 cycles a
-//! byte on the M7 against about 62 for the bitwise form it replaces (its inner loop was 7
-//! instructions a bit in the 3683aa56 disassembly). The image check runs it over a whole slot,
-//! inside UPDATE_VERIFY, where the IWDG is not fed (g7250_update::stage, the verify's bound).
+//! One 256-entry table: about 8 cycles a byte on the M7 against about 62 for the bitwise form it
+//! replaces (its inner loop was 7 instructions a bit in the 3683aa56 disassembly). The image check
+//! runs it over a whole slot, inside UPDATE_VERIFY, where the IWDG is not fed (g7250_update::stage,
+//! the verify's bound). The table is built in RAM at the first use, not kept in flash (its 1 KiB
+//! there paid for T-A3-76's sleep bound on 987f7d80): the same lookups, the same cycles a byte.
 
-/// The table: entry `n` is the CRC register after shifting the byte `n` through 8 steps.
-static TABLE: [u32; 256] = table();
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-const fn table() -> [u32; 256] {
-    let mut t = [0u32; 256];
-    let mut n = 0;
-    while n < 256 {
-        t[n] = bitwise(n as u32, &[0]);
-        n += 1;
+/// The table: entry `n` is the CRC register after shifting the byte `n` through 8 steps. Zero (in
+/// .bss) until [`table`] builds it; atomics so that two first uses at once (each writes the same
+/// values) are no data race, plain loads and stores on the M7.
+#[allow(clippy::declare_interior_mutable_const)]
+static TABLE: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+static BUILT: AtomicBool = AtomicBool::new(false);
+
+/// The table, built at the first call (about 256 * 8 bitwise steps, once).
+fn table() -> &'static [AtomicU32; 256] {
+    if !BUILT.load(Ordering::Acquire) {
+        for (n, e) in TABLE.iter().enumerate() {
+            e.store(bitwise(n as u32, &[0]), Ordering::Relaxed);
+        }
+        BUILT.store(true, Ordering::Release);
     }
-    t
+    &TABLE
 }
 
 /// The bitwise form, one bit a step: builds the table, and the tests compare against it.
@@ -38,8 +46,9 @@ const fn bitwise(mut crc: u32, data: &[u8]) -> u32 {
 }
 
 pub fn update(mut crc: u32, data: &[u8]) -> u32 {
+    let t = table();
     for &b in data {
-        crc = (crc >> 8) ^ TABLE[((crc ^ b as u32) & 0xFF) as usize];
+        crc = (crc >> 8) ^ t[((crc ^ b as u32) & 0xFF) as usize].load(Ordering::Relaxed);
     }
     crc
 }
@@ -74,10 +83,10 @@ mod tests {
     #[test]
     fn table_entries() {
         // Known entries of the reflected IEEE table.
-        assert_eq!(super::TABLE[0], 0);
-        assert_eq!(super::TABLE[1], 0x7707_3096);
-        assert_eq!(super::TABLE[128], 0xEDB8_8320);
-        assert_eq!(super::TABLE[255], 0x2D02_EF8D);
+        assert_eq!(super::table()[0].load(core::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(super::table()[1].load(core::sync::atomic::Ordering::Relaxed), 0x7707_3096);
+        assert_eq!(super::table()[128].load(core::sync::atomic::Ordering::Relaxed), 0xEDB8_8320);
+        assert_eq!(super::table()[255].load(core::sync::atomic::Ordering::Relaxed), 0x2D02_EF8D);
     }
     /// The table form equals the bitwise one it replaced: random buffers of every length from 0
     /// to 1100 (across the image check's 512-byte chunks), from random starting registers, and
