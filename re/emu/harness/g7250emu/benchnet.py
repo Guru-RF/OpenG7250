@@ -1818,6 +1818,72 @@ class FixtureServer:
             v["faultmask"] = 1
         return {"ok": True, "value": v}
 
+    def _cpu_stall_duty(self, agent, args):
+        """cpu.stall's duty form (2026-12-28, the coordinator's go for gate's item 8): {mode: "handler", exception: N,
+        duty_us: D, period_us: P, at_us | in_us | on_hp (+ delay_us), for_us? | release_at_us?}. In each period P from S
+        the handler's first entry is held D us, then runs on. Ends at for_us after S, release_at_us, {release: true} or
+        an MCU reset. The record is {read: true}'s "duty"."""
+        known = {"mode", "exception", "duty_us", "period_us", "at_us", "in_us", "on_hp", "delay_us", "for_us", "release_at_us"}
+        extra = sorted(set(args) - known)
+        if extra:
+            return {"ok": False, "error": "unknown argument with duty_us: %s (within_us, release_on and release_after_us are "
+                                          "the one-shot form's)" % extra[0]}
+
+        def is_int(v):
+            return isinstance(v, int) and not isinstance(v, bool)
+        if "duty_us" not in args or "period_us" not in args:
+            return {"ok": False, "error": "the duty form needs both duty_us and period_us"}
+        if args.get("mode") != "handler":
+            return {"ok": False, "error": "the duty form needs mode \"handler\" with an exception"}
+        exc = args.get("exception")
+        if not is_int(exc) or not 2 <= exc <= 178:
+            return {"ok": False, "error": "exception: an exception number 2 to 178, needed with mode handler"}
+        p, d = args["period_us"], args["duty_us"]
+        if not is_int(p) or not 100 <= p <= 1000000:
+            return {"ok": False, "error": "period_us must be an integer 100 to 1000000"}
+        if not is_int(d) or not 1 <= d < p:
+            return {"ok": False, "error": "duty_us must be an integer 1 to period_us - 1"}
+        trig = [k for k in ("at_us", "in_us", "on_hp") if k in args]
+        if len(trig) != 1:
+            return {"ok": False, "error": "give one of at_us (emulated us since boot), in_us (from now) or on_hp (the n-th "
+                                          "1027 datagram the image reads)"}
+        if "delay_us" in args and trig[0] != "on_hp":
+            return {"ok": False, "error": "delay_us: only with on_hp"}
+        if "delay_us" in args and not (is_int(args["delay_us"]) and 0 <= args["delay_us"] <= 9999):
+            return {"ok": False, "error": "delay_us must be an integer 0 to 9999"}
+        if "on_hp" in args and (not is_int(args["on_hp"]) or args["on_hp"] < 1):
+            return {"ok": False, "error": "on_hp must be an integer 1 or more"}
+        rel = [k for k in ("release_at_us", "for_us") if k in args]
+        if len(rel) > 1:
+            return {"ok": False, "error": "give at most one of release_at_us or for_us"}
+        for k in ("release_at_us", "for_us", "at_us", "in_us"):
+            if k in args and not (is_int(args[k]) and 0 <= args[k] <= 1 << 62):
+                return {"ok": False, "error": "%s must be a non-negative integer" % k}
+        if not agent:
+            return {"ok": False, "error": "emulator not ready"}
+        if trig[0] == "on_hp":
+            tw = "hp:%d:%d" % (args["on_hp"], args.get("delay_us", 0))
+        else:
+            t = args[trig[0]]
+            if trig[0] == "in_us":
+                r = agent.ask("time")
+                if not r or not r.startswith("time "):
+                    return {"ok": False, "error": "emulator not ready"}
+                t += int(r.split()[1])
+            tw = "at:%d" % t
+        rw = "rat:%d" % args["release_at_us"] if "release_at_us" in args else "for:%d" % args["for_us"] if "for_us" in args else "none"
+        r = agent.ask("stall duty %d %d %d %s %s" % (exc, d, p, tw, rw))
+        if not r or not r.startswith("ok "):
+            return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+        v = {"state": "armed", "form": "duty", "mode": "handler", "exception": exc, "duty_us": d, "period_us": p, "stub": "0x0FFF0C00"}
+        if trig[0] == "on_hp":
+            v.update({"on_hp": args["on_hp"], "delay_us": args.get("delay_us", 0), "armed_at_us": int(r.split()[1])})
+        else:
+            v["at_us"] = int(r.split()[1])
+        for k in rel:
+            v[k] = args[k]
+        return {"ok": True, "value": v}
+
     def handle(self, op, args):
         agent = self.agent_getter()
         if op == "hw.observe":
@@ -2788,6 +2854,8 @@ class FixtureServer:
                     return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
                 st = r[3:].strip()
                 return {"ok": True, "value": {"release": st == "release", "state_before": "stalled" if st == "release" else st}}
+            if "duty_us" in args or "period_us" in args:
+                return self._cpu_stall_duty(agent, args)
             known = {"at_us", "in_us", "on_hp", "delay_us", "mode", "exception", "within_us", "release_on", "release_after_us",
                      "release_at_us", "for_us"}
             extra = sorted(set(args) - known)

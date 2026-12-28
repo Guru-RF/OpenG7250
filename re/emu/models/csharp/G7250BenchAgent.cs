@@ -525,6 +525,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 }
             bootHookPc = 0;
             if(stState != "none") StallLog("power-on: state {0} dropped", stState);
+            DutyPowerOn();
             foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer, stTimer, stRelTimer, stPostTimer, ipTimer })
                 if(t != null) t.Enabled = false;
             try { IpRemoveHooks(); } catch(Exception) { }
@@ -2474,14 +2475,18 @@ namespace Antmicro.Renode.Peripherals.SPI
         private string StallCommand(string[] w)
         {
             if(w.Length >= 2 && w[1] == "read") return "ok " + StallRecord();
+            if(w.Length >= 2 && w[1] == "duty") return DutyArm(w);
             if(w.Length >= 2 && w[1] == "clear")
             {
                 string was;
                 lock(stallSync) { was = stState; if(stState == "armed") { StallTimersOff(); stState = "none"; } }
+                lock(dtSync) { if(dtState == "armed") { DtTimersOff(); dtState = "none"; if(was == "none") was = "armed"; } }
                 return "ok " + was;
             }
             if(w.Length >= 2 && w[1] == "release")
             {
+                var dr = DutyReleaseCommand();
+                if(dr != null) return dr;
                 // in a synced state, as the arm (2026-12-22: the release timer started from this command thread let the
                 // PC write race the running core; on m5 the thread never ran again after {release: true})
                 string rr = null;
@@ -2582,6 +2587,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         // own time (its time base may differ), so the record keeps the agent's time of the call
         public void HpRead(ulong t)
         {
+            DutyHpRead();
             lock(stallSync)
             {
                 stLastHpUs = NowUs();
@@ -2851,6 +2857,337 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
 
+        // ---- cpu.stall duty form (2026-12-28, the coordinator's go for gate's item 8: a keyed run under a DRDY storm at the
+        // DL1 floor) ----
+        // From S, in each period of period_us (period k = [S + k P, S + (k+1) P)), the first entry into the exception's
+        // handler is held for duty_us: a hook at the handler's first instruction (its vector entry at VTOR, read at S)
+        // sends the core, still in that handler (IPSR the exception, its frame stacked), to a stub in the emulator's
+        // stub memory that saves r0 and r1, spins on a flag word, restores them and jumps to the handler's first
+        // instruction; the release timer writes the flag after duty_us (a bus write, no PC write), and the handler runs
+        // on as entered. Interrupts of higher priority preempt the stub as they would the handler; the same and lower
+        // wait, the exception's own pendings merge. The thread gets what is left. The hook is on the core's thread (a PC
+        // write from a hook, as InjectWatch does), so the entry is exact. Ends at release_at_us, for_us after S, on
+        // {release: true}, or at an MCU reset (fired); a power-on drops it. A 50 us sampler inside the window counts the
+        // samples in the exception and in thread mode. Separate from the one-shot stall (its own fields, stub and timers).
+        public const uint DutyStub = FaultStub + 0xC00;
+        public const uint DutyFlag = FaultStub + 0xD00;
+        public const ulong DutySampleUs = 50;
+        // push {r0, r1}; ldr r1, [pc, #12] (the flag's address); loop: ldr r0, [r1]; cmp r0, #0; beq loop; pop {r0, r1};
+        // ldr.w pc, [pc, #4] (the handler | 1); .word DutyFlag; .word handler (filled at S)
+        private static readonly byte[] DutyStubBytes = { 0x03, 0xB4, 0x03, 0x49, 0x08, 0x68, 0x00, 0x28, 0xFC, 0xD0, 0x03, 0xBC,
+                                                         0xDF, 0xF8, 0x04, 0xF0, 0x00, 0x0D, 0xFF, 0x0F, 0x00, 0x00, 0x00, 0x00 };
+        private readonly object dtSync = new object();
+        private string dtState = "none";          // none, armed, running, ended, missed, fired
+        private string dtTrig = "at", dtRel = "none", dtEndBy, dtMissReason;
+        private int dtExc = -1, dtHpN, dtHpSeen;
+        private ulong dtDutyUs, dtPeriodUs, dtAtUs, dtDelayUs, dtRelArg, dtArmedUs, dtStartUs, dtEndUs, dtEndDueUs, dtHandler;
+        private ulong dtHolds, dtHoldSum, dtHoldMin, dtHoldMax, dtHoldStart, dtEntries, dtSamples, dtSamplesExc, dtSamplesThread;
+        private long dtLastHoldPeriod = -1;
+        private bool dtHolding, dtHooked, dtStartQueued, dtJumpBack;   // dtJumpBack: the stub's jump to the handler, not an entry
+        private Delegate dtHookDel;
+        private LimitTimer dtTimer, dtRelTimer, dtEndTimer, dtSampler;
+
+        private LimitTimer DtTimer(string name, ulong delta, Action a)
+        {
+            var t = new LimitTimer(machine.ClockSource, 1000000, this, name, Math.Max(1UL, delta),
+                                   direction: Direction.Descending, enabled: false, workMode: WorkMode.Periodic, eventEnabled: true);
+            t.LimitReached += a;
+            t.Enabled = true;
+            return t;
+        }
+
+        private void DtTimersOff()
+        {
+            foreach(var t in new[] { dtTimer, dtRelTimer, dtEndTimer, dtSampler }) if(t != null) t.Enabled = false;
+        }
+
+        // stall duty <exception> <duty_us> <period_us> <at:<us>|hp:<n>:<delay_us>> <none|rat:<us>|for:<us>>
+        private string DutyArm(string[] w)
+        {
+            const string usage = "err usage: stall duty <exception> <duty_us> <period_us> <at:<us>|hp:<n>:<delay_us>> <none|rat:<us>|for:<us>>";
+            if(w.Length != 7) return usage;
+            int exc; ulong duty, period;
+            if(!int.TryParse(w[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out exc) || exc < 2 || exc > 178)
+                return "err exception: an exception number 2 to 178";
+            if(!ulong.TryParse(w[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out duty) ||
+               !ulong.TryParse(w[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out period)) return usage;
+            if(period < 100 || period > 1000000) return "err period_us must be 100 to 1000000";
+            if(duty < 1 || duty >= period) return "err duty_us must be 1 to period_us - 1";
+            var tr = w[5].Split(':');
+            var rl = w[6].Split(':');
+            ulong at = 0, delay = 0, relArg = 0;
+            int hpN = 0;
+            if(tr[0] == "at" && tr.Length == 2) at = ulong.Parse(tr[1], CultureInfo.InvariantCulture);
+            else if(tr[0] == "hp" && tr.Length == 3) { hpN = int.Parse(tr[1], CultureInfo.InvariantCulture); delay = ulong.Parse(tr[2], CultureInfo.InvariantCulture); }
+            else return "err trigger: at:<us> or hp:<n>:<delay_us>";
+            if(tr[0] == "hp" && hpN < 1) return "err on_hp: n is 1 or more";
+            if(rl[0] == "none" && rl.Length == 1) { }
+            else if((rl[0] == "rat" || rl[0] == "for") && rl.Length == 2) relArg = ulong.Parse(rl[1], CultureInfo.InvariantCulture);
+            else return "err end: none, rat:<us> or for:<us>";
+            if(PowerOff) return "err the supply is cut";
+            string res = null;
+            var done = new ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                try { lock(dtSync)
+                {
+                    if(dtState == "running") { res = "err a duty stall runs: {release: true} first"; return; }
+                    DtTimersOff();
+                    DtUnhook();
+                    ulong now = NowUs();
+                    dtExc = exc; dtDutyUs = duty; dtPeriodUs = period; dtTrig = tr[0]; dtRel = rl[0]; dtRelArg = relArg;
+                    dtHpN = hpN; dtHpSeen = 0; dtDelayUs = delay; dtAtUs = tr[0] == "at" ? Math.Max(at, now) : 0;
+                    dtArmedUs = now; dtStartUs = dtEndUs = dtEndDueUs = dtHandler = 0; dtEndBy = dtMissReason = null;
+                    dtHolds = dtHoldSum = dtHoldMax = dtHoldStart = dtEntries = dtSamples = dtSamplesExc = dtSamplesThread = 0;
+                    dtHoldMin = ulong.MaxValue; dtLastHoldPeriod = -1; dtHolding = false; dtStartQueued = false; dtJumpBack = false;
+                    dtState = "armed";
+                    StallLog("duty armed at {0} us: exception {1}, {2} us of each {3} us, trigger {4}, end {5}", now, exc, duty, period, w[5], w[6]);
+                    if(dtTrig == "at") dtTimer = DtTimer("cpustall-duty", dtAtUs > now ? dtAtUs - now : 1, OnDutyStartTime);
+                    res = "ok " + (dtTrig == "at" ? dtAtUs : now);
+                } }
+                catch(Exception e) { res = "err " + e.Message; }
+                finally { done.Set(); }
+            });
+            done.Wait(30000);
+            return res ?? "err not armed (no synced state within 30 s)";
+        }
+
+        // the start timer (at_us, or on_hp's n-th read plus delay_us): the start itself in a synced state
+        private void OnDutyStartTime()
+        {
+            lock(dtSync)
+            {
+                if(dtTimer != null) dtTimer.Enabled = false;
+                if(dtState != "armed" || dtStartQueued) return;
+                dtStartQueued = true;
+            }
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts => DutyStart());
+        }
+
+        private void DutyStart()
+        {
+            string ev = null;
+            try
+            {
+                lock(dtSync)
+                {
+                    dtStartQueued = false;
+                    if(dtState != "armed") return;
+                    var cpu = Core();
+                    ulong now = NowUs();
+                    ulong vtor = machine.SystemBus.ReadDoubleWord(0xE000ED08);
+                    ulong h = machine.SystemBus.ReadDoubleWord(vtor + 4 * (ulong)dtExc) & ~1UL;
+                    var add = cpu == null ? null : cpu.GetType().GetMethod("AddHook");
+                    if(!InMainFlash(h) || add == null)
+                    {
+                        dtState = "missed"; dtMissReason = add == null ? "no hook support" : string.Format(CultureInfo.InvariantCulture, "vector entry 0x{0:X8} (VTOR 0x{1:X8}) not in the main flash", h, vtor);
+                        StallLog("duty missed at {0} us: {1}", now, dtMissReason);
+                        ev = "\"kind\": \"stall\", \"result\": \"missed\", \"form\": \"duty\"";
+                    }
+                    else
+                    {
+                        var stub = (byte[])DutyStubBytes.Clone();
+                        BitConverter.GetBytes((uint)(h | 1)).CopyTo(stub, 20);
+                        machine.SystemBus.WriteBytes(stub, DutyStub);
+                        machine.SystemBus.WriteDoubleWord(DutyFlag, 1);
+                        if(dtHookDel == null)
+                            dtHookDel = Delegate.CreateDelegate(add.GetParameters()[1].ParameterType, this,
+                                                                GetType().GetMethod("DutyOnEntry", BindingFlags.Instance | BindingFlags.NonPublic));
+                        add.Invoke(cpu, new object[] { h, dtHookDel });
+                        dtHandler = h; dtHooked = true;
+                        dtStartUs = now; dtState = "running";
+                        if(dtRel == "rat") dtEndDueUs = Math.Max(dtRelArg, now + 1);
+                        else if(dtRel == "for") dtEndDueUs = now + Math.Max(dtRelArg, 1);
+                        if(dtEndDueUs != 0) dtEndTimer = DtTimer("cpustall-duty-end", dtEndDueUs - now, OnDutyEndTime);
+                        dtSampler = DtTimer("cpustall-duty-sample", DutySampleUs, OnDutySample);
+                        StallLog("duty running at {0} us: handler 0x{1:X8} (VTOR 0x{2:X8}), end due {3}", now, h, vtor, dtEndDueUs);
+                        ev = string.Format(CultureInfo.InvariantCulture, "\"kind\": \"stall\", \"result\": \"duty_start\", \"exception\": {0}, \"handler\": \"0x{1:X8}\", \"duty_us\": {2}, \"period_us\": {3}",
+                                           dtExc, h, dtDutyUs, dtPeriodUs);
+                    }
+                }
+            }
+            catch(Exception e) { lock(dtSync) { dtState = "error: " + e.Message.Replace("\"", "'"); DtTimersOff(); } StallLog("duty start error: {0}", e.Message); }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        // the hook at the handler's first instruction (an entry, a tail-chained one too, and the stub's jump back)
+        private void DutyOnEntry(Antmicro.Renode.Peripherals.CPU.ICpuSupportingGdb c, ulong pc)
+        {
+            try
+            {
+                lock(dtSync)
+                {
+                    if(dtState != "running" || pc != dtHandler) return;
+                    if(dtJumpBack) { dtJumpBack = false; return; }
+                    ulong now = NowUs();
+                    long k = (long)((now - dtStartUs) / dtPeriodUs);
+                    if(dtHolding || k == dtLastHoldPeriod) { dtEntries++; return; }
+                    var cpu = Core();
+                    if((Xpsr(cpu) & 0x1FF) != (ulong)dtExc) { dtEntries++; return; }   // a jump there from elsewhere, not an entry
+                    machine.SystemBus.WriteDoubleWord(DutyFlag, 0);
+                    dtHolding = true; dtLastHoldPeriod = k; dtHoldStart = now;
+                    cpu.PC = DutyStub;
+                    if(dtRelTimer == null) dtRelTimer = DtTimer("cpustall-duty-release", dtDutyUs, OnDutyRelease);
+                    else { dtRelTimer.Enabled = false; dtRelTimer.Limit = dtDutyUs; dtRelTimer.Value = dtDutyUs; dtRelTimer.Enabled = true; }
+                }
+            }
+            catch(Exception e) { StallLog("duty entry error: {0}", e.Message); }
+        }
+
+        // under dtSync: the flag written, the hold counted
+        private void DutyReleaseHold()
+        {
+            if(!dtHolding) return;
+            machine.SystemBus.WriteDoubleWord(DutyFlag, 1);
+            ulong d = NowUs() - dtHoldStart;
+            dtHolding = false; dtJumpBack = true; dtHolds++; dtHoldSum += d;
+            if(d < dtHoldMin) dtHoldMin = d;
+            if(d > dtHoldMax) dtHoldMax = d;
+        }
+
+        private void OnDutyRelease()
+        {
+            try { lock(dtSync) { if(dtRelTimer != null) dtRelTimer.Enabled = false; DutyReleaseHold(); } }
+            catch(Exception e) { StallLog("duty release error: {0}", e.Message); }
+        }
+
+        private void OnDutySample()
+        {
+            try
+            {
+                lock(dtSync)
+                {
+                    if(dtState != "running") { if(dtSampler != null) dtSampler.Enabled = false; return; }
+                    ulong ipsr = Xpsr(Core()) & 0x1FF;
+                    dtSamples++;
+                    if(ipsr == (ulong)dtExc) dtSamplesExc++;
+                    else if(ipsr == 0) dtSamplesThread++;
+                }
+            }
+            catch(Exception) { }
+        }
+
+        private void OnDutyEndTime()
+        {
+            lock(dtSync) { if(dtEndTimer != null) dtEndTimer.Enabled = false; }
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts => DutyEnd(dtRel == "rat" ? "release_at_us" : "for_us"));
+        }
+
+        // a synced state: the hook off, a hold in progress released (the stub then jumps to the handler)
+        private void DutyEnd(string by)
+        {
+            string ev = null;
+            try
+            {
+                lock(dtSync)
+                {
+                    if(dtState != "running") return;
+                    DutyReleaseHold();
+                    DtTimersOff();
+                    DtUnhook();
+                    dtEndUs = NowUs(); dtEndBy = by; dtState = "ended";
+                    StallLog("duty ended at {0} us ({1}): {2} holds", dtEndUs, by, dtHolds);
+                    ev = string.Format(CultureInfo.InvariantCulture, "\"kind\": \"stall\", \"result\": \"duty_end\", \"by\": \"{0}\", \"holds\": {1}", by, dtHolds);
+                }
+            }
+            catch(Exception e) { lock(dtSync) { dtState = "error: " + e.Message.Replace("\"", "'"); DtTimersOff(); } StallLog("duty end error: {0}", e.Message); }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        // under dtSync
+        private void DtUnhook()
+        {
+            if(!dtHooked) return;
+            dtHooked = false;
+            var cpu = Core();
+            var rm = cpu == null || dtHookDel == null ? null : cpu.GetType().GetMethod("RemoveHook", new[] { typeof(ulong), dtHookDel.GetType() });
+            if(rm != null) rm.Invoke(cpu, new object[] { dtHandler, dtHookDel });
+        }
+
+        // {release: true} while a duty stall runs: ends it (a synced state); null when none runs
+        private string DutyReleaseCommand()
+        {
+            lock(dtSync) { if(dtState != "running") return null; }
+            var done = new ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts => { try { DutyEnd("release"); } finally { done.Set(); } });
+            done.Wait(30000);
+            return "ok release";
+        }
+
+        private void DutyHpRead()
+        {
+            lock(dtSync)
+            {
+                if(dtState != "armed" || dtTrig != "hp" || dtTimer != null && dtTimer.Enabled) return;
+                if(++dtHpSeen == dtHpN) dtTimer = DtTimer("cpustall-duty", dtDelayUs > 0 ? dtDelayUs : 1, OnDutyStartTime);
+            }
+        }
+
+        // an MCU reset: running -> fired (the hook off, the vector table may move), armed -> missed
+        private void DutyAtReset()
+        {
+            string ev = null;
+            lock(dtSync)
+            {
+                if(dtState != "running" && dtState != "armed") return;
+                DtTimersOff();
+                if(dtState == "running")
+                {
+                    dtHolding = false; dtJumpBack = false;
+                    DtUnhook();
+                    dtEndUs = NowUs(); dtEndBy = "reset"; dtState = "fired";
+                    ev = string.Format(CultureInfo.InvariantCulture, "\"kind\": \"stall\", \"result\": \"fired\", \"form\": \"duty\", \"holds\": {0}", dtHolds);
+                }
+                else { dtState = "missed"; dtMissReason = "MCU reset before the start"; ev = "\"kind\": \"stall\", \"result\": \"missed\", \"form\": \"duty\", \"by\": \"reset\""; }
+                StallLog("duty: MCU reset, state {0}", dtState);
+            }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        private void DutyPowerOn()
+        {
+            lock(dtSync)
+            {
+                if(dtState != "none") StallLog("power-on: duty state {0} dropped", dtState);
+                DtTimersOff();
+                try { DtUnhook(); } catch(Exception) { }
+                dtState = "none"; dtHolding = false; dtStartQueued = false; dtJumpBack = false;
+                dtTimer = dtRelTimer = dtEndTimer = dtSampler = null;
+            }
+        }
+
+        private string DutyRecord()
+        {
+            lock(dtSync)
+            {
+                if(dtState == "none") return "null";
+                ulong now = NowUs();
+                ulong win = dtStartUs == 0 ? 0 : (dtEndUs != 0 ? dtEndUs : now) - dtStartUs;
+                ulong held = dtHoldSum + (dtHolding ? now - dtHoldStart : 0);
+                var sb = new StringBuilder();
+                sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"state\": \"{0}\", \"exception\": {1}, \"duty_us\": {2}, \"period_us\": {3}, \"armed_at_us\": {4}",
+                                dtState, dtExc, dtDutyUs, dtPeriodUs, dtArmedUs);
+                if(dtTrig == "at") sb.AppendFormat(CultureInfo.InvariantCulture, ", \"at_us\": {0}", dtAtUs);
+                else sb.AppendFormat(CultureInfo.InvariantCulture, ", \"on_hp\": {0}, \"delay_us\": {1}, \"hp_seen\": {2}", dtHpN, dtDelayUs, dtHpSeen);
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"end\": \"{0}\", \"end_arg_us\": {1}, \"start_t_us\": {2}, \"end_due_us\": {3}, \"end_t_us\": {4}, \"end_by\": {5}",
+                                dtRel, dtRel == "none" ? "null" : dtRelArg.ToString(CultureInfo.InvariantCulture), Num(dtStartUs), Num(dtEndDueUs), Num(dtEndUs),
+                                dtEndBy == null ? "null" : "\"" + dtEndBy + "\"");
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"handler\": {0}, \"missed_reason\": {1}",
+                                dtHandler == 0 ? "null" : "\"0x" + dtHandler.ToString("X8", CultureInfo.InvariantCulture) + "\"",
+                                dtMissReason == null ? "null" : "\"" + dtMissReason.Replace("\"", "'") + "\"");
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"window_us\": {0}, \"periods\": {1}, \"holds\": {2}, \"holding\": {3}",
+                                win, dtPeriodUs == 0 ? 0 : win / dtPeriodUs, dtHolds, dtHolding ? "true" : "false");
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"hold_us_min\": {0}, \"hold_us_max\": {1}, \"hold_us_mean\": {2}, \"held_share\": {3}",
+                                dtHolds == 0 ? "null" : dtHoldMin.ToString(CultureInfo.InvariantCulture), dtHolds == 0 ? "null" : dtHoldMax.ToString(CultureInfo.InvariantCulture),
+                                dtHolds == 0 ? "null" : ((double)dtHoldSum / dtHolds).ToString("0.0", CultureInfo.InvariantCulture),
+                                win == 0 ? "null" : ((double)held / win).ToString("0.0000", CultureInfo.InvariantCulture));
+                sb.AppendFormat(CultureInfo.InvariantCulture, ", \"entries_unheld\": {0}, \"sample_us\": {1}, \"samples\": {2}, \"samples_exception\": {3}, \"samples_thread\": {4}, \"sampled_exception_share\": {5}, \"stub\": \"0x{6:X8}\"}}",
+                                dtEntries, DutySampleUs, dtSamples, dtSamplesExc, dtSamplesThread,
+                                dtSamples == 0 ? "null" : ((double)dtSamplesExc / dtSamples).ToString("0.0000", CultureInfo.InvariantCulture), DutyStub);
+                return sb.ToString();
+            }
+        }
+
         private ulong[] FpgaCommandCounts()
         {
             IPeripheral g;
@@ -2915,6 +3252,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                                     string.Join(", ", parts), end[4] - stFpgaBase[4]);
                 }
                 else sb.Append(", \"fpga_cmds_after_pb14\": null, \"fpga_reads_after_pb14\": null");
+                sb.Append(", \"duty\": " + DutyRecord());
                 sb.AppendFormat(CultureInfo.InvariantCulture, ", \"stub\": \"0x{0:X8}\"}}", StallLoop);
                 return sb.ToString();
             }
@@ -3089,6 +3427,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             System.Threading.Interlocked.Increment(ref resetCount);
             FaultAtReset();
             StallAtReset();
+            DutyAtReset();
             RcAtReset();
             PdfAtReset();
             string cause = "software";

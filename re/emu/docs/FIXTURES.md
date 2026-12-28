@@ -673,6 +673,58 @@ answers "fixture not offered: <name>".
   is the only extra event. Runner self-check T-EMU-90 and T-EMU-91 (tests/baseline/cpu_stall_check.py, m1_smoke
   [2zz2]); on_hp and release_on pb14_low are not covered there (net_test has no 1027 socket and cannot drive the PA DAC reset line
   while its thread is held).
+- The duty form (2026-12-28, the coordinator's go for gate's item 8: a keyed run under a DRDY storm at the DL1 floor):
+  `{mode: "handler", exception: N, duty_us: D, period_us: P}` with one of `at_us`, `in_us` or `on_hp` (with
+  `delay_us` 0 to 9999, as above) and at most one end, `for_us` (from S) or `release_at_us` (emulated us since boot);
+  no end: until `{release: true}` or an MCU reset. From S the time is cut in periods of P us
+  ([S + kP, S + (k+1)P)); in each period the first entry into exception N's handler is held D us, then the handler
+  runs on as entered. So the handler takes at least D/P of the time (e.g. exception 56, EXTI15_10, with D 840 and P
+  1000: 84 % of each ms), and the thread gets what is left after the held handler, its own runs and every other
+  interrupt. Interrupts of higher priority than N (the image's timers, as their priorities stand) preempt the hold
+  as they would the handler. N's own edges and others of the same or lower priority wait; N's pendings merge as on
+  the chip.
+  - How: at S the handler's address is read from the vector table (VTOR + 4N) and a hook is set at its first
+    instruction. The core's thread runs the hook, so the hold starts at the entry itself. At a held entry the PC goes to a stub in the
+    emulator's stub memory (0x0FFF0C00) that pushes r0 and r1, spins on a flag word (0x0FFF0D00), pops them and jumps
+    to the handler's first instruction. The release timer writes the flag D us after the entry (a bus write, no PC
+    write), so a hold ends on time even while a higher-priority interrupt runs. The registers, stack and NVIC are the
+    image's; at the handler's start nothing it relies on has changed. The stub's 8 bytes sit below the stacked frame
+    while held.
+  - Arguments: `duty_us` 1 to period_us - 1; `period_us` 100 to 1000000; `mode` must be "handler" with `exception`
+    2 to 178; `within_us`, `release_on` and `release_after_us` are the one-shot form's and are refused here.
+  - Answer: `{state: armed, form: "duty", mode, exception, duty_us, period_us, at_us | on_hp + delay_us +
+    armed_at_us, for_us | release_at_us (if given), stub}`.
+  - Record: `{read: true}`'s `duty` field (null before any duty arm since power-on): `state` (armed, running, ended,
+    missed, fired), `exception`, `duty_us`, `period_us`, `armed_at_us`, `at_us` or `on_hp`/`delay_us`/`hp_seen`,
+    `end` (none, rat, for) and `end_arg_us`, `start_t_us` (S), `end_due_us`, `end_t_us`, `end_by` (for_us,
+    release_at_us, release, reset), `handler` (the hooked address), `missed_reason`, `window_us` (S to the end, or to
+    now), `periods`, `holds` (held entries), `holding`, `hold_us_min`, `hold_us_max`, `hold_us_mean`, `held_share`
+    (the held time over the window), `entries_unheld` (entries in the window not held: the rest of each period),
+    `sample_us` (50), `samples`, `samples_exception` and `samples_thread` (50 us samples in the window with IPSR N, and
+    IPSR 0), `sampled_exception_share` (the time in the handler, held or not; a coarse cross-check, as the samples fall on the
+    emulator's time steps: 0.8185 against a held share of 0.84 in T-EMU-93), `stub`.
+  - `{release: true}` while a duty runs ends it (end_by release), any hold in progress released; else it acts on the
+    one-shot stall as above. `{clear: true}` drops a duty arm not yet started.
+  - One duty at a time: a new duty arm while one runs is refused ("a duty stall runs: {release: true} first").
+    After it ends, a new duty arm works in the same boot. An MCU reset ends a running duty (fired, the hook removed)
+    and turns an armed one into missed; a power-on drops it. The duty form and the one-shot form are separate (their
+    own stub, record and timers); do not run both on the same handler at once.
+  - A start finds no handler in the main flash (VTOR not set, or the entry elsewhere): missed, with missed_reason.
+  - hw.trace: `{kind: "stall", result: "duty_start", exception, handler, duty_us, period_us}`, `{kind: "stall",
+    result: "duty_end", by, holds}`, `{kind: "stall", result: "fired", form: "duty", holds}` and `{kind: "stall",
+    result: "missed", form: "duty"}`.
+  - Refusals (besides those above that apply): "the duty form needs both duty_us and period_us"; "the duty form
+    needs mode \"handler\" with an exception"; "period_us must be an integer 100 to 1000000"; "duty_us must be an
+    integer 1 to period_us - 1"; "give at most one of release_at_us or for_us"; "unknown argument with duty_us: ...".
+  - Cost: one hook hit per entry of exception N while it runs (an entry not held returns at once), one timer event
+    per hold and one 50 us sample; the emulation runs slower in the window. Not for a counted timing row unless
+    the row is the duty run itself.
+  - Limits: the hold is the emulator's stub, not the image's code, so an exception frame stacked by a preempting
+    interrupt names the stub; the first held entry of a period is the first entry the hook sees in it (an entry
+    whose start falls in the period); a period whose first entry comes late has a shorter share; D past the
+    period's end delays the next period's hold to the next entry after the release. Runner self-check T-EMU-93
+    (tests/baseline/cpu_stall_check.py, m1_smoke [2zz2]): net_test's EXTI15_10 at 48 kHz held 840 of each 1000 us
+    for 300 ms, an echo during and after, fired at reset.wdt, refusals; on_hp is not covered there.
 
 ## `sensor.raw`
 

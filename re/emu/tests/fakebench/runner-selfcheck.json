@@ -918,6 +918,22 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 60
+  },
+  {
+   "id": "T-EMU-93",
+   "title": "cpu.stall duty form: net_test's EXTI15_10 held 840 us of each 1000 us for 300 ms (one hold a period, the share, an echo during and after); fired at reset.wdt; refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "cpu.stall",
+    "hw.trace",
+    "power.cycle",
+    "reset.wdt"
+   ],
+   "timeout_s": 1200
   }
  ]
 }

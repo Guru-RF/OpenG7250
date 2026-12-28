@@ -4298,6 +4298,97 @@ def run_test(tid, ep):
         r = ctl.op("cpu.stall", in_us=1000)
         return [check("cpu.stall refused without the need: ok false, carried_out false", r.get("ok") is False
                       and r.get("carried_out") is False, str(r))]
+    if tid == "T-EMU-93":
+        # cpu.stall's duty form (2026-12-28, gate's item 8): net_test's EXTI15_10 (exception 56) entered at every DRDY edge
+        # (48 kHz) after Fd; from S each 1000 us period's first entry held 840 us, for 300 ms: the holds, their length and
+        # share, the thread slowed (an echo still answers) and back after; an end by reset.wdt (fired); refusals; the
+        # hw.trace events
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 53))   # its own offset (+52 is T-EMU-90's)
+        pc0 = ctl.op("power.cycle")
+
+        def duty():
+            return (ctl.op("cpu.stall", read=True).get("value") or {}).get("duty") or {}
+
+        def until(states, wait=120.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                v = duty()
+                if v.get("state") in states:
+                    return v
+                time.sleep(0.2)
+            return duty()
+
+        out = []
+        r1 = ctl.op("hw.trace", action="start")
+        f = (r1.get("value") or {}).get("file")
+        d0, _ = echo(ep, 0, c, b"duty-before", wait=30.0)
+        sk.settimeout(1.0)
+        fd = None
+        t0 = time.time()
+        sk.sendto(b"Fd" + bytes([3, 1]), addr(c))
+        while fd is None and time.time() - t0 < 60.0:
+            try:
+                d = sk.recv(2048)
+                if d[:2] == b"Fd":
+                    fd = d
+            except socket.timeout:
+                pass
+        a1 = ctl.op("cpu.stall", mode="handler", exception=56, duty_us=840, period_us=1000, in_us=20000, for_us=300000)
+        v1 = until(("running", "missed", "ended"), 60.0)
+        d1, _ = echo(ep, 0, c, b"duty-during", wait=60.0)
+        v2 = until(("ended", "missed", "fired"), 300.0)
+        d2, o2 = echo_exact(ep, 0, c, b"duty-after", wait=30.0)
+        win = v2.get("window_us") or 0
+        nh, per = v2.get("holds") or 0, v2.get("periods") or 0
+        sh, ssh = v2.get("held_share"), v2.get("sampled_exception_share")
+        thr = (v2.get("samples_thread") or 0) / max(1, v2.get("samples") or 0)
+        out += [check("power.cycle first", pc0.get("ok"), str(pc0)[:200]),
+                check("echo before; Fd answered (EXTI line 10 on, its handler entered at each DRDY edge)", d0 == b"duty-before" and fd is not None, "%r %r" % (d0, (fd or b"")[:10])),
+                check("cpu.stall {mode handler, exception 56, duty_us 840, period_us 1000, in_us 20000, for_us 300000}: armed, form duty",
+                      a1.get("ok") and (a1.get("value") or {}).get("form") == "duty", str(a1)[:300]),
+                check("running: the handler's address from the vector table", v1.get("state") in ("running", "ended") and str(v1.get("handler", "")).startswith("0x08"), json.dumps(v1)[:400]),
+                check("an echo during the duty (the thread slowed, not stopped)", d1 == b"duty-during", repr(d1)),
+                check("ended by for_us after 300 ms (window 300000 to 302000 us)", v2.get("state") == "ended" and v2.get("end_by") == "for_us"
+                      and 300000 <= win <= 302000, json.dumps(v2)[:600]),
+                check("one hold in every period (holds within 2 of the periods)", per >= 299 and per - 2 <= nh <= per + 1, "holds %s periods %s" % (nh, per)),
+                check("each hold 840 us (mean 835 to 860, min 830 or more, max 1000 or less)", v2.get("hold_us_mean") is not None
+                      and 835 <= v2["hold_us_mean"] <= 860 and (v2.get("hold_us_min") or 0) >= 830 and (v2.get("hold_us_max") or 10 ** 9) <= 1000,
+                      "mean %s min %s max %s" % (v2.get("hold_us_mean"), v2.get("hold_us_min"), v2.get("hold_us_max"))),
+                # the 50 us samples are a cross-check, not the measure: on m5 (2026-12-28) 0.8185 against a held share of
+                # 0.84, thread mode 0.181
+                check("held share 0.82 to 0.86; sampled exception-56 share within 0.03 of it; thread-mode samples 0.20 or less",
+                      sh is not None and 0.82 <= sh <= 0.86 and ssh is not None and abs(ssh - sh) <= 0.03 and thr <= 0.20,
+                      "held %s sampled %s thread %.3f (samples %s)" % (sh, ssh, thr, v2.get("samples"))),
+                check("echo after the end (earlier queued replies set aside)", d2 == b"duty-after", "%r, set aside %r" % (d2, o2[:4]))]
+        # an MCU reset while it runs: fired; then the echo again
+        sk.sendto(b"Fd" + bytes([3, 1]), addr(c))
+        time.sleep(2.0)
+        a3 = ctl.op("cpu.stall", mode="handler", exception=56, duty_us=500, period_us=1000, in_us=10000)
+        v3 = until(("running", "missed"), 60.0)
+        time.sleep(1.0)
+        w = ctl.op("reset.wdt")
+        v4 = until(("fired", "missed", "ended"), 60.0)
+        d4, _ = echo(ep, 0, c, b"duty-reset", wait=60.0)
+        out += [check("a second arm (no end), running, then reset.wdt: state fired, end_by reset", a3.get("ok") and v3.get("state") == "running"
+                      and w.get("ok") and v4.get("state") == "fired" and v4.get("end_by") == "reset", "%s %s" % (json.dumps(v3)[:200], json.dumps(v4)[:300])),
+                check("echo after the reset", d4 == b"duty-reset", repr(d4))]
+        bad = [ctl.op("cpu.stall", mode="handler", exception=56, duty_us=500, in_us=1000),
+               ctl.op("cpu.stall", mode="thread", duty_us=500, period_us=1000, in_us=1000),
+               ctl.op("cpu.stall", mode="handler", exception=56, duty_us=1000, period_us=1000, in_us=1000),
+               ctl.op("cpu.stall", mode="handler", exception=56, duty_us=50, period_us=99, in_us=1000),
+               ctl.op("cpu.stall", mode="handler", exception=56, duty_us=500, period_us=1000, in_us=1000, within_us=5000),
+               ctl.op("cpu.stall", mode="handler", exception=56, duty_us=500, period_us=1000, in_us=1000, release_on="pb14_low"),
+               ctl.op("cpu.stall", mode="handler", exception=56, duty_us=500, period_us=1000, in_us=1000, for_us=5, release_at_us=9),
+               ctl.op("cpu.stall", mode="handler", exception=56, duty_us=500, period_us=1000)]
+        out.append(check("refused: period_us missing, mode thread, duty_us not below period_us, period_us under 100, within_us, "
+                         "release_on, two ends, no trigger", all(b.get("ok") is False for b in bad), str(bad)[:700]))
+        ctl.op("hw.trace", action="stop")
+        evs = [json.loads(l) for l in open(f)] if f and os.path.isfile(f) else []
+        st = [e.get("result") for e in evs if e.get("kind") == "stall"]
+        out.append(check("hw.trace: the duty events (duty_start, duty_end, fired)", "duty_start" in st and "duty_end" in st and "fired" in st, str(st)))
+        return out
     if tid == "T-EMU-89":
         # a real watchdog expiry under the hardware trace (2026-12-22, G7250_WDT_SNAPSHOT's extra expiry state):
         # net_test starts the watchdog (FW, 0.5 s, not fed) and it runs out; the trace has the reset with cause wdt.
