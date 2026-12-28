@@ -2353,7 +2353,8 @@ every keyed bound, so the watchdog is only the last resort: this rule itself kee
 short and free of unbounded loops and waits (0154). During
 flash work (B2.3 "Flash work") a section may stay masked for the erase or program, since it runs
 only after the arm is dropped and RF is gone, with the pins at their A3.6 levels (0055 point 3).
-The tightest consumer is the sample-ready grid, not a safety reaction (fw-m4, 2026-12-27: outside
+The tightest consumer is the sample-ready grid, not a safety reaction (fw-m4, 2026-12-27, on the
+image after fw/v2-m1 73a8d45a, the console pump's fix of one byte per masked section: outside
 flash work the longest masked section, the time driver's queue walk, is about 5 to 10 µs, 3 to
 6 µs on the emulator).
 

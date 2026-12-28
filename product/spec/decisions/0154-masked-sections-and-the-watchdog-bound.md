@@ -20,7 +20,8 @@ on a time base that handling cannot hold off, and acts within 20 ms; A3.10 asks 
 delay an unkey; DL1 sheds sample-ready edges past a budget. A section with configurable interrupts
 masked (PRIMASK) holds off all of them: the sample-ready service, the safety tick, the keyer and
 the backstop's own timer. The gate found a 273 µs masked section in the console's pump, which made
-a late sample-ready service. After fw-m4's fix the longest masked section outside flash work is
+a late sample-ready service. After fw-m4's fix (fw/v2-m1 73a8d45a: the pump takes one byte per
+masked section) the longest masked section outside flash work is
 the time driver's queue walk, about 5 to 10 µs (3 to 6 µs on the emulator); the tightest
 consumer is the sample-ready grid, 20.8 µs at 192 ksps, not a safety reaction.
 
