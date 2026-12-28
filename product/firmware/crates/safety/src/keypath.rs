@@ -550,6 +550,26 @@ impl KeyPath {
     /// sequence running over passes (A3.9a item 4). "While transmitting" of B9.4's status rate
     /// counts from the key, so its first packet comes within 2 ms of it (0139 point 3; emu ek26
     /// on 7b0495ca: none for 16.7 ms of the key sequence).
+    /// The request the radio is keyed by for the order filter's release rule (B11.6a): a key
+    /// waiting for the relays (A3.9a item 3) or under way on the board counts as keyed, for a run
+    /// packet and a stop alike (fw-m4 on 73a8d45a: a stale stop during the settle released nothing).
+    #[inline(never)]
+    fn keyed_by(&self) -> Option<crate::hp_order::KeyedBy> {
+        match self.source.or(self.relay_wait).or(self.key_wait) {
+            Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
+            Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
+            _ => None,
+        }
+    }
+
+    /// Keyed: the key of A3.1a, ms, where B10.5's underflow starts (spec 70abc7dd): the key
+    /// sequence's first step (`keyed_at`), or with an RF-path change the end of the one settle,
+    /// the pass that keyed (`now`, the caller's). Not the RF enable (emu's T-B10-32 on 73a8d45a:
+    /// counted from the RF step, the unkey came 75 ms after RF enable, about 96 ms after the key).
+    pub fn underflow_from(&self, now: u64) -> u64 {
+        if self.settle_is_wait { now } else { self.keyed_at }
+    }
+
     pub fn keyed_or_keying(&self) -> bool {
         self.source.or(self.relay_wait).or(self.key_wait).is_some()
     }
@@ -838,15 +858,10 @@ impl KeyPath {
         match out {
             Some(crate::relays::Outcome::Key) => {
                 self.relay_wait = None;
-                let still = match s {
-                    Source::Ptt => self.req.ptt,
-                    // A3.9a item 3's wait (the relays' t_settle): a paddle released meanwhile forms
-                    // no element (B10.5a item 4, spec 6775dca2); nothing is latched here.
-                    Source::Cwx => self.req.cwx_request(),
-                    // The tune cycle runs until aborted, which ends the wait (A3.9b item 2).
-                    Source::Atu => true,
-                    _ => false,
-                };
+                // A3.9a item 3's wait (the relays' t_settle): a paddle released meanwhile forms no
+                // element (B10.5a item 4, spec 6775dca2); nothing is latched here. The tune cycle
+                // runs until aborted, which ends the wait (A3.9b item 2).
+                let still = self.still(s, false);
                 if !still {
                     if let Some(r) = self.relays.as_mut() {
                         r.not_keyed();
@@ -874,6 +889,18 @@ impl KeyPath {
         self.tx_state() != before
     }
 
+    /// The request of a waiting edge (`latched`: or a key under way, whose latched first element
+    /// keeps it, T-B10-51) is still asserted. One body for its two callers.
+    #[inline(never)]
+    fn still(&self, s: Source, latched: bool) -> bool {
+        match s {
+            Source::Ptt => self.req.ptt,
+            Source::Cwx => self.req.cwx_request() || (latched && self.first_press.is_some()),
+            Source::Atu => true,
+            Source::Key => false,
+        }
+    }
+
     /// A waiting edge refused by a change during the wait (A3.9a item 3: not latched); a refused
     /// CWX edge blocks the keyer until its request is released, as at the bound.
     fn refuse_relay_wait(&mut self) {
@@ -890,13 +917,8 @@ impl KeyPath {
     fn poll_key_wait(&mut self, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         let Some(s) = self.key_wait.take() else { return false };
         let before = self.tx_state();
-        let still = match s {
-            Source::Ptt => self.req.ptt,
-            // A latched first element keeps the key (T-B10-51).
-            Source::Cwx => self.req.cwx_request() || self.first_press.is_some(),
-            Source::Atu => true,
-            Source::Key => false,
-        };
+        // A latched first element keeps the key (T-B10-51).
+        let still = self.still(s, true);
         // Through the relays, as at the edge: they were in place and settled when it started.
         let ctx = if self.relays.is_some() { KeyContext { rf_path_ready: true, ..*ctx } } else { *ctx };
         // The sequence goes on: the key of A3.1a stays when it started.
@@ -1362,12 +1384,7 @@ impl KeyPath {
         // Stale packets (B11.6a): a discarded packet has no effect, the keyed timeout runs on,
         // except that a 0 of the request the radio is keyed by releases it (reason 1, arm kept).
         // A key waiting under A3.9a item 3 (relays settling) counts as keyed here too.
-        let keyed_by = match self.source.or(self.relay_wait).or(self.key_wait) {
-            Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
-            Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
-            _ => None,
-        };
-        let v = self.order.on_packet(r.seq, now, r.ptt, r.cwx_request(), keyed_by);
+        let v = self.order.on_packet(r.seq, now, r.ptt, r.cwx_request(), self.keyed_by());
         if !v.act {
             if v.release {
                 self.unkey(UnkeyReason::Released, tx, rf);
@@ -1636,12 +1653,7 @@ impl KeyPath {
     /// request the radio is keyed by (reason 1, arm kept).
     pub fn stop_packet(&mut self, seq: u32, now: u64, tx: &mut TxCore, rf: &mut impl RfActuator) -> bool {
         self.now_ms = now;
-        let keyed_by = match self.source {
-            Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
-            Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
-            _ => None,
-        };
-        let v = self.order.on_packet(seq, now, false, false, keyed_by);
+        let v = self.order.on_packet(seq, now, false, false, self.keyed_by());
         if !v.act && v.release {
             self.unkey(UnkeyReason::Released, tx, rf);
         }

@@ -665,23 +665,28 @@ pub enum KeyProgress {
 /// while pending ([`KeyRun::abandon`]) leaves its caller to unkey: RF never came on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyRun {
-    settle_end_us: Option<u64>,
+    /// The settle's end, µs; 0 with none (no run, or the RF step taken): 16 bytes with the flag,
+    /// as `Option<u64>` alone was (the board copies the run in and out of its cell at every key).
+    end_us: u64,
+    /// Given up ([`KeyRun::abandon`]) before its RF step: no longer pending, its settle's end kept
+    /// for the unkey (`UnkeyRun::start`'s `settled_us`; HIS-07) until the caller resets the run.
+    abandoned: bool,
 }
 
 impl KeyRun {
     pub const fn new() -> Self {
-        Self { settle_end_us: None }
+        Self { end_us: 0, abandoned: false }
     }
 
     /// A key sequence is under way: its settle has not ended yet.
     pub const fn pending(&self) -> bool {
-        self.settle_end_us.is_some()
+        self.end_us != 0 && !self.abandoned
     }
 
     /// When the settle ends, while pending: the net task wakes then, so the key lands at the pass
     /// right after it, not up to a sleep later (fw-m2's K2 on 1f205077; B10.5's bound).
     pub const fn settle_end_us(&self) -> Option<u64> {
-        self.settle_end_us
+        if self.end_us == 0 { None } else { Some(self.end_us) }
     }
 
     /// A key at `now_us`: while one is pending, it goes on ([`KeyRun::poll`]); else the checks of
@@ -705,18 +710,22 @@ impl KeyRun {
                 return Err(KeyStop::Step(s));
             }
         }
-        self.settle_end_us = Some(now_us.saturating_add(settle));
+        self.end_us = now_us.saturating_add(settle).max(1);
+        self.abandoned = false;
         self.poll(a, now_us)
     }
 
     /// A pass at `now_us` of a pending key: `Pending` before the settle's end; then the remaining
     /// steps, `Keyed`, or a failed step's unkey. Not pending: `Err(FactsPending)`, nothing taken.
     pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64) -> Result<KeyProgress, KeyStop> {
-        let Some(end) = self.settle_end_us else { return Err(KeyStop::FactsPending) };
+        if !self.pending() {
+            return Err(KeyStop::FactsPending);
+        }
+        let end = self.end_us;
         if now_us < end {
             return Ok(KeyProgress::Pending);
         }
-        self.settle_end_us = None;
+        self.end_us = 0;
         for s in [KeyStep::Settle, KeyStep::Send, KeyStep::RfDelay, KeyStep::Rf] {
             if !a.key_step(s) {
                 run_unkey(a);
@@ -727,9 +736,10 @@ impl KeyRun {
     }
 
     /// Give a pending key up (its request ended, the key rule failed, an unkey or a drop came):
-    /// nothing more is taken; the caller unkeys (RF never came on, so at once).
+    /// nothing more is taken; the caller unkeys (RF never came on). The settle's end stays readable
+    /// for that unkey, so the T/R elements settle before going back (HIS-07).
     pub fn abandon(&mut self) {
-        self.settle_end_us = None;
+        self.abandoned = true;
     }
 }
 
@@ -816,7 +826,11 @@ impl UnkeyRun {
     /// and the run tries RF off again at each pass, also past its end (owed). Without RF on, a
     /// failed RF off changes nothing (no transmit bits were set: every unkey of a build whose FPGA
     /// gate is closed).
-    pub fn start(&mut self, a: &mut impl SeqActuator, now_us: u64, timing: Option<&crate::relays::Timing>, rf_was_on: bool) -> bool {
+    /// `settled_us`: a key sequence given up before its RF step, the end of its settle
+    /// (`KeyRun::settle_end_us`), which is `t_settle` or more after its T/R step. With RF never on
+    /// and P-RF-2's `recommand_before_settled` clear, the T/R elements go back only then (HIS-07;
+    /// gate on T-B10-51), the run pending meanwhile.
+    pub fn start(&mut self, a: &mut impl SeqActuator, now_us: u64, timing: Option<&crate::relays::Timing>, rf_was_on: bool, settled_us: Option<u64>) -> bool {
         if self.pending() {
             return true;
         }
@@ -825,6 +839,11 @@ impl UnkeyRun {
             self.rf_off_owed = false;
         }
         if !rf_was_on {
+            if let Some(e) = settled_us.filter(|&e| e > now_us && timing.is_some_and(|t| !t.recommand_before_settled)) {
+                self.since_us = Some(now_us);
+                self.gone = Some(crate::relays::RfGoneBy::Guard { t_rf_off_us: (e - now_us) as u32 });
+                return true;
+            }
             self.finish(a);
             return true;
         }
@@ -984,11 +1003,11 @@ mod tests {
         let guard = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
         let mut a = RecSeq::default();
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 1_000, Some(&guard), true);
+        u.start(&mut a, 1_000, Some(&guard), true, None);
         assert_eq!(a.log, ["RfOff"], "RF off at once, nothing else");
         assert!(u.pending());
         // A second unkey (a fault entry during the wait) changes nothing.
-        u.start(&mut a, 5_000, Some(&guard), true);
+        u.start(&mut a, 5_000, Some(&guard), true, None);
         assert_eq!(a.log, ["RfOff"]);
         // Guard time: one µs short, nothing; at it, the rest in order and the pins back.
         assert_eq!(u.poll(&mut a, 20_999, None), UnkeyPoll::Waiting);
@@ -1005,7 +1024,7 @@ mod tests {
         let thr = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 500, t_rf_off_us: 20_000 } };
         let mut a = RecSeq::default();
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&thr), true);
+        u.start(&mut a, 0, Some(&thr), true, None);
         // A reading at P_rf_off: RF is not gone, whatever the time; before t_reset_wait, nothing told.
         assert_eq!(u.poll(&mut a, 30_000, Some(500)), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US - 1, Some(500)), UnkeyPoll::Waiting);
@@ -1020,7 +1039,7 @@ mod tests {
         // bound (spec 7421728), and the sequence goes on; no bound told, no RF_NOT_KEYED.
         let mut a = RecSeq::default();
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 7, Some(&thr), true);
+        u.start(&mut a, 7, Some(&thr), true, None);
         assert_eq!(u.poll(&mut a, 7 + 19_999, None), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 7 + 20_000, None), UnkeyPoll::Ended);
         assert_eq!(a.log[1..], REST);
@@ -1034,7 +1053,7 @@ mod tests {
         let thr = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 500, t_rf_off_us: 20_000 } };
         let mut a = RecSeq::default();
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&thr), true);
+        u.start(&mut a, 0, Some(&thr), true, None);
         assert_eq!(u.poll(&mut a, 5_000, Some(800)), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 30_000, None), UnkeyPoll::Waiting, "one sample without a reading, past t_rf_off");
         assert_eq!(a.log, ["RfOff"], "the T/R lines stay in transmit");
@@ -1045,7 +1064,7 @@ mod tests {
         // A reading below P_rf_off, then none: the last reading says gone.
         let mut a = RecSeq::default();
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&thr), true);
+        u.start(&mut a, 0, Some(&thr), true, None);
         assert_eq!(u.poll(&mut a, 1_000, Some(800)), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 2_000, Some(100)), UnkeyPoll::Ended);
     }
@@ -1054,12 +1073,12 @@ mod tests {
     fn without_an_rf_step_the_whole_unkey_runs_at_once_and_with_no_timing_it_waits_t_reset_wait_f3() {
         let mut a = RecSeq::default();
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, None, false);
+        u.start(&mut a, 0, None, false, None);
         assert_eq!(a.log[..1], ["RfOff"]);
         assert_eq!(a.log[1..], REST);
         assert!(!u.pending());
         let mut a = RecSeq::default();
-        u.start(&mut a, 0, None, true);
+        u.start(&mut a, 0, None, true, None);
         assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US - 1, None), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, None), UnkeyPoll::Ended);
         assert_eq!(a.log[1..], REST);
@@ -1105,7 +1124,7 @@ mod tests {
         let guard = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
         let mut a = FailOff { fails: 2, ..Default::default() };
         let mut u = UnkeyRun::new();
-        assert!(!u.start(&mut a, 5_000, Some(&guard), true), "told: the board raises INTERNAL_ERROR rf-off");
+        assert!(!u.start(&mut a, 5_000, Some(&guard), true, None), "told: the board raises INTERNAL_ERROR rf-off");
         assert_eq!(a.seq.log, ["RfOff", "bias_safe"], "the bias safe at once, right after the failed RF off");
         // Before t_rf_off from the bias: RF off tried again, nothing else moves.
         assert_eq!(u.poll(&mut a, 24_999, None), UnkeyPoll::Waiting);
@@ -1117,7 +1136,7 @@ mod tests {
         // Still failing at t_rf_off after the bias: the rest follows, RF off stays owed.
         let mut a = FailOff { fails: u32::MAX, ..Default::default() };
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&guard), true);
+        u.start(&mut a, 0, Some(&guard), true, None);
         assert_eq!(u.poll(&mut a, 19_999, None), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 20_000, None), UnkeyPoll::Ended);
         assert_eq!(a.seq.log[a.seq.log.len() - 5..], REST);
@@ -1130,13 +1149,13 @@ mod tests {
         // (every unkey while the FPGA gate is closed).
         let mut a = FailOff { fails: 1, ..Default::default() };
         let mut u = UnkeyRun::new();
-        assert!(u.start(&mut a, 0, Some(&guard), false));
+        assert!(u.start(&mut a, 0, Some(&guard), false, None));
         assert_eq!(a.seq.log[1..], REST);
         assert!(!u.rf_off_owed());
         // RF off that succeeds at once: no bias step ahead of RF gone (item 4's order).
         let mut a = FailOff { fails: 0, ..Default::default() };
         let mut u = UnkeyRun::new();
-        assert!(u.start(&mut a, 0, Some(&guard), true));
+        assert!(u.start(&mut a, 0, Some(&guard), true, None));
         assert_eq!(a.seq.log, ["RfOff"]);
     }
 
@@ -1145,7 +1164,7 @@ mod tests {
         let thr = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 500, t_rf_off_us: 20_000 } };
         let mut a = FailOff { fails: u32::MAX, ..Default::default() };
         let mut u = UnkeyRun::new();
-        assert!(!u.start(&mut a, 0, Some(&thr), true));
+        assert!(!u.start(&mut a, 0, Some(&thr), true, None));
         // RF off keeps failing; readings at or above P_rf_off, or none: the run waits on.
         assert_eq!(u.poll(&mut a, 10_000, Some(800)), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 50_000, None), UnkeyPoll::Waiting);
@@ -1161,12 +1180,12 @@ mod tests {
         // P_rf_off at t_reset_wait is told once (item 1a stays).
         let mut a = FailOff { fails: u32::MAX, ..Default::default() };
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&thr), true);
+        u.start(&mut a, 0, Some(&thr), true, None);
         assert_eq!(u.poll(&mut a, 10_000_000, None), UnkeyPoll::Waiting);
         assert!(u.pending());
         let mut a = FailOff { fails: u32::MAX, ..Default::default() };
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&thr), true);
+        u.start(&mut a, 0, Some(&thr), true, None);
         assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, Some(900)), UnkeyPoll::AtBound { fwd_mw: 900 });
         assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US + 1, Some(900)), UnkeyPoll::Waiting);
     }
@@ -1177,7 +1196,7 @@ mod tests {
         let mut a = FailOff { fails: 4, ..Default::default() };
         let mut u = UnkeyRun::new();
         assert!(!u.rf_off_owed());
-        assert!(!u.start(&mut a, 0, Some(&thr), true));
+        assert!(!u.start(&mut a, 0, Some(&thr), true, None));
         // K2a: RF measured gone ends the run with RF off still failing (two failures so far).
         assert_eq!(u.poll(&mut a, 10_000, Some(100)), UnkeyPoll::Ended);
         assert!(!u.pending());
@@ -1197,15 +1216,15 @@ mod tests {
         // A later unkey whose RF off succeeds clears it too.
         let mut a = FailOff { fails: 2, ..Default::default() };
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&thr), true);
+        u.start(&mut a, 0, Some(&thr), true, None);
         u.poll(&mut a, 10_000, Some(100));
         assert!(u.rf_off_owed());
-        assert!(u.start(&mut a, 20_000, Some(&thr), false));
+        assert!(u.start(&mut a, 20_000, Some(&thr), false, None));
         assert!(!u.rf_off_owed());
         // A run that ends with RF off succeeded owes nothing.
         let mut a = FailOff { fails: 0, ..Default::default() };
         let mut u = UnkeyRun::new();
-        u.start(&mut a, 0, Some(&thr), true);
+        u.start(&mut a, 0, Some(&thr), true, None);
         assert_eq!(u.poll(&mut a, 10_000, Some(100)), UnkeyPoll::Ended);
         assert!(!u.rf_off_owed());
     }
@@ -1572,7 +1591,7 @@ mod tests {
         let t = crate::relays::Timing { t_settle_us: 20_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 30_000 } };
         let mut a = Slow { t: 1_000_000, log: std::vec::Vec::new() };
         let mut u = UnkeyRun::new();
-        assert!(u.start(&mut a, 1_000_000, Some(&t), true));
+        assert!(u.start(&mut a, 1_000_000, Some(&t), true, None));
         let off = a.log.iter().find(|e| e.0 == UnkeyStep::RfOff).unwrap().1;
         assert_eq!(off, 1_000_025, "RF off's writes landed 25 us after the call");
         assert_eq!(u.gone_due_us(), Some(off + 30_000), "RF gone from RF off done");
@@ -1590,7 +1609,7 @@ mod tests {
         let t = crate::relays::Timing { t_settle_us: 20_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 30_000 } };
         let mut a = RecSeq::default();
         let mut u = UnkeyRun::new();
-        assert!(u.start(&mut a, 1_000_300, Some(&t), true));
+        assert!(u.start(&mut a, 1_000_300, Some(&t), true, None));
         assert_eq!(u.gone_due_us(), Some(1_030_300));
         assert_eq!(u.poll(&mut a, 1_030_299, None), UnkeyPoll::Waiting, "not before");
         assert_eq!(u.poll(&mut a, 1_030_300, None), UnkeyPoll::Ended, "at the due time, to the us");

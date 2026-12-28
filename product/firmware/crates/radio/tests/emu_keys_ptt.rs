@@ -79,11 +79,11 @@ struct Board {
 
 impl RfActuator for Board {
     fn unkey(&mut self) {
-        self.key_run = KeyRun::new();
+        let tr_at = core::mem::replace(&mut self.key_run, KeyRun::new()).settle_end_us();
         let rf_was_on = self.drive.rf_reached();
         self.drive.at_unkey();
         let t = self.timing;
-        assert!(self.unkey.start(&mut self.seq, self.now_us, t.as_ref(), rf_was_on), "RF off took");
+        assert!(self.unkey.start(&mut self.seq, self.now_us, t.as_ref(), rf_was_on, tr_at), "RF off took");
     }
 }
 

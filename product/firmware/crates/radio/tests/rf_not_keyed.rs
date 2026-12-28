@@ -190,7 +190,7 @@ fn run(gap: Gap, gap_ms: u64, fwd: impl Fn(u64) -> u32) -> (Option<u64>, Option<
     };
     key.on_high_priority(Requests { ptt: true, ..Default::default() }, 0, &mut tx, &ctx, &mut rf);
     assert_eq!(key.keyed(), Some(g7250_safety::tx::Source::Ptt));
-    fifo.key(0, true);
+    fifo.key(0, true, 0);
     let mut fault = None;
     for t in 0..60 + gap_ms {
         // Keep about two packets ahead of the DUC.

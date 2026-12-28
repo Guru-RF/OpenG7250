@@ -195,15 +195,17 @@ impl<const N: usize> DucFifo<N> {
         }
     }
 
-    /// A key. `iq` false: the CW keyer forms the RF, the FIFO is emptied and no I&Q enters
-    /// until the unkey (B10.5b item 2.3).
-    pub fn key(&mut self, now: u64, iq: bool) {
+    /// A key, at RF enable (`now`). `iq` false: the CW keyer forms the RF, the FIFO is emptied
+    /// and no I&Q enters until the unkey (B10.5b item 2.3). With I&Q and the FIFO empty the
+    /// underflow starts at `from`, the key of A3.1a (B10.5 "Start", spec 70abc7dd;
+    /// `KeyPath::underflow_from`), at or before `now`.
+    pub fn key(&mut self, now: u64, iq: bool, from: u64) {
         self.keyed = true;
         self.last_ms = now;
         self.last_nonzero_ms = Ms::NONE;
         if iq {
             self.expire(now);
-            self.underflow_since = if self.len == 0 { Ms::at(now) } else { Ms::NONE };
+            self.underflow_since = if self.len == 0 { Ms::at(from) } else { Ms::NONE };
         } else {
             self.clear();
             self.drop_all = true;
@@ -471,7 +473,7 @@ mod tests {
         // takeover) the FIFO is empty, so the first sample the DUC takes at the next key is the
         // first sample of the first packet received after it.
         let mut f: DucFifo<20> = DucFifo::new();
-        f.key(0, true);
+        f.key(0, true, 0);
         for s in 0..5 {
             f.push(&pkt(s), 1);
         }
@@ -481,7 +483,7 @@ mod tests {
         assert_eq!((f.len_packets(), f.len_samples()), (0, 0));
         f.push(&pkt(100), 10);
         f.push(&pkt(101), 11);
-        f.key(12, true);
+        f.key(12, true, 12);
         assert_eq!(f.len_packets(), 2, "only what came after the unkey");
         assert_eq!((f.slots[f.head].data[0], f.read), (100, 0), "the first packet after the unkey, from its first sample");
         // 2 ms: 384 samples, all 240 of packet 100, then packet 101.
@@ -492,7 +494,7 @@ mod tests {
     #[test]
     fn keyed_full_fifo_discards_whole_packets_and_every_unkey_empties_it() {
         let mut f: DucFifo<20> = DucFifo::new();
-        f.key(0, true);
+        f.key(0, true, 0);
         for s in 0..25 {
             f.push(&pkt(s), 0);
         }
@@ -518,10 +520,10 @@ mod tests {
         let mut unkeyed: DucFifo<20> = DucFifo::new();
         fill(&mut unkeyed);
         let mut keyed: DucFifo<20> = DucFifo::new();
-        keyed.key(100, true);
+        keyed.key(100, true, 100);
         fill(&mut keyed);
         let mut cw: DucFifo<20> = DucFifo::new();
-        cw.key(100, false);
+        cw.key(100, false, 100);
         assert!(!cw.push(&pkt(0), 100), "CW keyed: I&Q dropped");
         for (name, mut f) in [("unkeyed", unkeyed), ("keyed", keyed), ("cw", cw)] {
             assert!(name == "cw" || f.len_packets() == 5, "{name}: I&Q waiting before the end");
@@ -535,7 +537,7 @@ mod tests {
     #[test]
     fn underflow_starts_at_the_key_if_empty_or_when_it_runs_empty_and_ends_with_a_packet() {
         let mut f: DucFifo<20> = DucFifo::new();
-        f.key(100, true);
+        f.key(100, true, 100);
         assert_eq!(f.underflow_since(), Some(100));
         f.push(&pkt(0), 101);
         assert_eq!(f.underflow_since(), None);
@@ -548,7 +550,7 @@ mod tests {
         // While the CW keyer forms the RF, nothing enters and there is no underflow.
         let mut f: DucFifo<20> = DucFifo::new();
         f.push(&pkt(0), 0);
-        f.key(1, false);
+        f.key(1, false, 1);
         assert_eq!(f.len_packets(), 0);
         assert!(!f.push(&pkt(1), 2));
         assert_eq!(f.dropped_cw, 1);
@@ -560,7 +562,7 @@ mod tests {
     fn a_consume_at_a_time_before_the_last_one_takes_nothing_and_does_not_panic() {
         // T-A1-85's panic: a time that steps back is no period at all.
         let mut f: DucFifo<20> = DucFifo::new();
-        f.key(100, true);
+        f.key(100, true, 100);
         f.push(&pkt(0), 101);
         f.consume(102);
         let left = f.len_samples();
@@ -576,7 +578,7 @@ mod tests {
         for keyed in [false, true] {
             let mut f: DucFifo<20> = DucFifo::new();
             if keyed {
-                f.key(0, true);
+                f.key(0, true, 0);
             }
             let under = f.underflow_since();
             for len in [0, 4, 5, PACKET_LEN - 1] {
@@ -613,7 +615,7 @@ mod tests {
     #[test]
     fn the_last_non_zero_sample_marks_the_end_of_commanded_rf_a3_9a_item_6() {
         let mut f = DucFifo::<20>::new();
-        f.key(1_000, true);
+        f.key(1_000, true, 1_000);
         assert!(f.silent_since(1_000), "nothing taken yet");
         // Two packets: the first has its last non-zero sample at index 200, the second is all
         // zero (host CW sent as I&Q: a silence between elements).
@@ -632,7 +634,7 @@ mod tests {
         assert!(!f.silent_since(1_005));
         // Each key starts afresh; unkeyed the DUC takes nothing.
         f.unkey();
-        f.key(2_000, true);
+        f.key(2_000, true, 2_000);
         assert!(f.silent_since(0));
     }
 
@@ -659,8 +661,8 @@ mod tests {
         };
         for run in 0..20 {
             let (mut f, mut g): (DucFifo<20>, DucFifo<20>) = (DucFifo::new(), DucFifo::new());
-            f.key(0, true);
-            g.key(0, true);
+            f.key(0, true, 0);
+            g.key(0, true, 0);
             let (mut w, mut r) = (FwdWindows::new(), FwdWindows::new());
             let mut now = 0u64;
             for _ in 0..120 {
@@ -692,7 +694,7 @@ mod tests {
     fn the_samples_the_duc_takes_and_its_underflow_zeros_feed_the_crest_factor_a3_4c() {
         use crate::fwd_window::FwdWindows;
         let mut f: DucFifo<20> = DucFifo::new();
-        f.key(0, true);
+        f.key(0, true, 0);
         // One packet of 240 samples at amplitude (3, 4): power 25; then the FIFO runs empty.
         let mut p = std::vec![0u8; PACKET_LEN];
         for s in p[4..].chunks_mut(6) {
@@ -710,7 +712,7 @@ mod tests {
         // The power the board took at arrival is what counts (push_with): the FIFO does no
         // per-sample work while it hands the samples out.
         let mut h: DucFifo<20> = DucFifo::new();
-        h.key(0, true);
+        h.key(0, true, 0);
         let mut given = crate::fwd_window::packet_power(&p[4..]);
         given.max = 100;
         assert!(h.push_with(&p, 0, given));
@@ -722,7 +724,7 @@ mod tests {
         assert_eq!(w.window(4).unwrap().crest_x1000, Some(16_000), "the given max 100 over a mean of 6000 / 960");
         // Without a window the same FIFO behaves as before.
         let mut g: DucFifo<20> = DucFifo::new();
-        g.key(0, true);
+        g.key(0, true, 0);
         assert!(g.push(&p, 0));
         assert_eq!(g.consume(5), 240);
     }

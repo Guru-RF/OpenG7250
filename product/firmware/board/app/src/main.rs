@@ -474,12 +474,14 @@ impl RfActuator for BoardRf {
         // last unkey (every unkey in this build) the whole sequence runs at once, as before.
         // A key sequence under way is given up first (fw's F2): RF never came on, so the unkey
         // below runs whole, at once.
-        cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).set(g7250_safety::keyseq::KeyRun::new()));
+        // A run given up before RF: its settle's end, so the T/R elements settle before going back
+        // (keyseq::UnkeyRun::start; HIS-07, gate on T-B10-51).
+        let tr_at = cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).replace(g7250_safety::keyseq::KeyRun::new())).settle_end_us();
         let rf_was_on = drive_writer(|w| w.rf_reached());
         let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
         // RF off that did not reach the FPGA while RF was on: INTERNAL_ERROR, and the run tries it
         // again at each pass, moving nothing else until it succeeds (fw-m2's K2).
-        if !unkey_run(|u| u.start(&mut BoardSequence, crate::now().as_micros(), timing.as_ref(), rf_was_on)) {
+        if !unkey_run(|u| u.start(&mut BoardSequence, crate::now().as_micros(), timing.as_ref(), rf_was_on, tr_at)) {
             fault::raise_internal(g7250_safety::fault::internal::RF_OFF);
         }
     }
@@ -504,9 +506,17 @@ impl Keyer for BoardRf {
         // The emulator keying build (0129 (a) item 2): keys only with the emulator's identity
         // present, read here at every key, not only at boot (an SWD flash passes neither boot nor
         // update). Absent: nothing keys, the safe state is re-applied, and the log says why.
+        // A run under way is given up, not reset: the unkey reads its settle's end (HIS-07), as
+        // after the Err branch's abandon.
         #[cfg(feature = "emu-keys")]
         if !g7250_safety::emu_keys::may_key(emu_keys::identity_word()) {
-            let was_pending = cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).replace(g7250_safety::keyseq::KeyRun::new())).pending();
+            let was_pending = cortex_m::interrupt::free(|cs| {
+                let mut r = KEY_RUN.borrow(cs).get();
+                let p = r.pending();
+                r.abandon();
+                KEY_RUN.borrow(cs).set(r);
+                p
+            });
             if emu_keys::note_not_keyed() {
                 println!("app: TEST {}", g7250_safety::emu_keys::NOT_KEYED);
             }

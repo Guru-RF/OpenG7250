@@ -410,7 +410,7 @@ mod tests {
         // Keyed, RF on; the unkey with RF off failing: the board raises INTERNAL_ERROR rf-off.
         let mut u = UnkeyRun::new();
         let t = crate::relays::Timing { t_settle_us: 20_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 30_000 } };
-        assert!(!u.start(&mut b, 0, Some(&t), true), "RF off failed");
+        assert!(!u.start(&mut b, 0, Some(&t), true, None), "RF off failed");
         // A pass every ms: the run waits t_rf_off, ends with RF off owed, and the owed RF off is
         // tried again at every pass until the fixture is cleared (229 failed reads in all).
         for ms in 1..400u64 {

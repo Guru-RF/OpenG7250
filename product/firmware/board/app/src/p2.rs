@@ -562,7 +562,8 @@ impl P2 {
         if keyed != self.was_keyed {
             self.was_keyed = keyed;
             let iq = self.key.duc_iq_in_use();
-            duc(|f| if keyed { f.key(now, iq) } else { f.unkey() });
+            let from = self.key.underflow_from(now);
+            duc(|f| if keyed { f.key(now, iq, from) } else { f.unkey() });
             // The window and the crest factor's constant envelope start at the keyed edge, which
             // limits_step sees first in the pass (FwdWindows::track_key; fw-m2's K1).
         }

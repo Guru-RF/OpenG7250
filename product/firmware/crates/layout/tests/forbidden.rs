@@ -2260,7 +2260,7 @@ fn the_emu_keys_key_path_checks_the_emulator_identity_before_any_step_0129() {
     assert!(main_rs.contains("#[cfg(feature=\"emu-keys\")]modemu_keys;"), "the module only in emu-keys");
     let key = main_rs.find("fnkey(&mutself,permit:&KeyPermit<'_>)->bool{").expect("BoardRf::key");
     let body = &main_rs[key..];
-    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){letwas_pending=cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).replace(g7250_safety::keyseq::KeyRun::new())).pending();ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}").expect("the identity check in BoardRf::key");
+    let check = body.find("#[cfg(feature=\"emu-keys\")]if!g7250_safety::emu_keys::may_key(emu_keys::identity_word()){letwas_pending=cortex_m::interrupt::free(|cs|{letmutr=KEY_RUN.borrow(cs).get();letp=r.pending();r.abandon();KEY_RUN.borrow(cs).set(r);p});ifemu_keys::note_not_keyed(){println!(\"app:TEST{}\",g7250_safety::emu_keys::NOT_KEYED);}").expect("the identity check in BoardRf::key");
     let run = body.find("run.start(&g7250_safety::keyseq::IN_FORCE,").expect("the key sequence");
     assert!(check < run, "the identity is checked before the key sequence");
     assert_eq!(main_rs.matches("emu_keys::identity_word()").count(), 2, "read by the key path and by relay_state");

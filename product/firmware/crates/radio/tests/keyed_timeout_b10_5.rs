@@ -48,6 +48,8 @@ struct Seq {
     send_us: Option<u64>,
     /// The unkey's steps in order, with their times, then pins_back (None).
     unkey_log: std::vec::Vec<(Option<UnkeyStep>, u64)>,
+    /// The last key sequence's T/R step, µs.
+    tr_us: Option<u64>,
 }
 
 impl SeqActuator for Seq {
@@ -55,7 +57,10 @@ impl SeqActuator for Seq {
     fn pins_back(&mut self) {
         self.unkey_log.push((None, self.now_us));
     }
-    fn key_step(&mut self, _s: KeyStep) -> bool {
+    fn key_step(&mut self, s: KeyStep) -> bool {
+        if s == KeyStep::TrAndRxAttenuator {
+            self.tr_us = Some(self.now_us);
+        }
         true
     }
     fn unkey_step(&mut self, s: UnkeyStep) {
@@ -94,12 +99,12 @@ struct Board {
 
 impl RfActuator for Board {
     fn unkey(&mut self) {
-        self.key_run = KeyRun::new();
+        let tr_at = core::mem::replace(&mut self.key_run, KeyRun::new()).settle_end_us();
         let rf_was_on = self.drive.rf_reached();
         self.drive.at_unkey();
         let t = self.timing;
         self.seq.now_us = self.now_us;
-        assert!(self.unkey.start(&mut self.seq, self.now_us, t.as_ref(), rf_was_on), "RF off took");
+        assert!(self.unkey.start(&mut self.seq, self.now_us, t.as_ref(), rf_was_on, tr_at), "RF off took");
     }
 }
 
@@ -231,7 +236,12 @@ fn keyed(mode: Mode) -> (KeyPath, TxCore, KeyContext, Board) {
 
 /// [`keyed`], with a DUC-specific packet taken before the key (`duc`: the CW settings).
 fn keyed_with(mode: Mode, duc: Option<[u8; 60]>) -> (KeyPath, TxCore, KeyContext, Board) {
-    let stored = tb_set();
+    keyed_from(&tb_set(), mode, duc)
+}
+
+/// [`keyed_with`] from a given stored set.
+fn keyed_from(stored: &[u8], mode: Mode, duc: Option<[u8; 60]>) -> (KeyPath, TxCore, KeyContext, Board) {
+    let stored = stored.to_vec();
     let mut b = Board::default();
     let mut tx = TxCore::new(1, &MEASURED);
     assert!(tx.set_measured(&calset::measured_of_set(&stored)));
@@ -888,3 +898,214 @@ fn the_keyed_timeout_acts_at_its_own_time_at_every_tick_phase_j3() {
     assert!(worst_old > worst_rule + 500, "the 2 ms tick alone acts later: {worst_old} against {worst_rule} us");
 }
 
+
+// The tests below run on the build's P-RF-3: the guard (mode 1), or in the threshold-mode keying
+// build (prf3-mode0) mode 0, where RF gone comes from a reading below P_rf_off. There the board's
+// unkey sequence gets it from the model (Mode::Threshold's decay) and the key path's relays from
+// a sample of the coupler reading 0 at every pass while unkeyed (`coupler_quiet`).
+const MODE: Mode = if cfg!(feature = "prf3-mode0") { Mode::Threshold { decay_us: 5_000 } } else { Mode::Guard };
+
+/// The coupler reads 0 while nothing is keyed or keying (RF gone by a reading in mode 0): the
+/// key path's relays judge RF gone from it (KeyPath::on_sample's last forward reading).
+fn coupler_quiet(key: &mut KeyPath, tx: &mut TxCore, b: &mut Board, ms: u64) {
+    if key.keyed().is_none() {
+        let s = g7250_safety::limits::Sample { now_ms: ms, keyed: false, fwd_mw: Some(0), rev_mw: Some(0), tx_calibrated: true, ..Default::default() };
+        key.on_sample(s, true, tx, b);
+    }
+}
+
+/// A pass of the board's net loop at `ms` for the key path and the DUC FIFO, as p2.rs's
+/// `tick_key` and `sync_tx_state` with the underrun check of its limits step: the tick, the
+/// relays, the FIFO keyed at the pass that keys, from `KeyPath::underflow_from` (or, `at_rf`,
+/// from the RF-enable pass, as 73a8d45a did), then the underrun check (B10.5).
+#[allow(clippy::too_many_arguments)]
+fn duc_pass(key: &mut KeyPath, tx: &mut TxCore, ctx: &KeyContext, b: &mut Board, fifo: &mut g7250_radio::duc_fifo::DucFifo<20>, was: &mut bool, ms: u64, at_rf: bool) {
+    b.now_us = ms * 1000;
+    key.tick(ms, 500, 60_000, tx, b);
+    coupler_quiet(key, tx, b, ms);
+    key.poll_relays(ms, tx, ctx, b);
+    let keyed = key.keyed().is_some();
+    if keyed != *was {
+        *was = keyed;
+        let from = if at_rf { ms } else { key.underflow_from(ms) };
+        if keyed { fifo.key(ms, key.duc_iq_in_use(), from) } else { fifo.unkey() }
+    }
+    let since = fifo.underflow_since();
+    key.underrun(ms, since, UNDERRUN_MS, 500, tx, b);
+    let keyed = key.keyed().is_some();
+    if keyed != *was {
+        *was = keyed;
+        fifo.unkey();
+    }
+}
+
+/// The emulator keying build's simulated P-TIM-2 underrun time (calset values::simulated).
+const UNDERRUN_MS: u32 = 75;
+
+/// A PTT edge at `edge` ms needing `hz` (DUC0), held, with no DUC I&Q at all (T-B10-32: host
+/// muted, auto feed off), a High Priority packet every 10 ms: (the ms the key landed, the ms of
+/// the underrun's unkey).
+fn underrun_after_edge(key: &mut KeyPath, tx: &mut TxCore, ctx: &KeyContext, b: &mut Board, edge: u64, hz: u64, at_rf: bool) -> (u64, u64) {
+    let mut fifo = g7250_radio::duc_fifo::DucFifo::<20>::new();
+    let mut was = false;
+    let ctx = KeyContext { freq_in_range: key.state_of(hz).is_some(), ..*ctx };
+    let pkt = |on: bool| Requests { ptt: on, duc0: Some(phase(hz)), ..hp() };
+    b.now_us = edge * 1000;
+    key.on_high_priority(pkt(true), edge, tx, &ctx, b);
+    let (mut keyed_at, mut off) = (None, None);
+    for ms in edge + 1..edge + 300 {
+        if (ms - edge).is_multiple_of(10) {
+            b.now_us = ms * 1000;
+            key.on_high_priority(pkt(true), ms, tx, &ctx, b);
+        }
+        duc_pass(key, tx, &ctx, b, &mut fifo, &mut was, ms, at_rf);
+        if was && keyed_at.is_none() {
+            keyed_at = Some(ms);
+        }
+        if keyed_at.is_some() && !was {
+            off = Some(ms);
+            break;
+        }
+    }
+    assert_eq!(key.tx_state() >> 16 & 0xFF, 3, "unkeyed by the underrun (reason 3)");
+    (keyed_at.expect("keyed"), off.expect("unkeyed"))
+}
+
+/// Unkeyed by a release and the unkey run done, `gap` ms later: the ms now.
+fn release_and_settle(key: &mut KeyPath, tx: &mut TxCore, ctx: &KeyContext, b: &mut Board, gap: u64) -> u64 {
+    let t = b.now_us / 1000 + 1;
+    b.now_us = t * 1000;
+    key.on_high_priority(Requests { ptt: false, ..hp() }, t, tx, ctx, b);
+    assert_eq!(key.keyed(), None);
+    for ms in t + 1..t + gap {
+        b.now_us = ms * 1000;
+        key.tick(ms, 500, 60_000, tx, b);
+        coupler_quiet(key, tx, b, ms);
+        key.poll_relays(ms, tx, ctx, b);
+    }
+    assert!(!b.unkey.pending(), "the unkey run done");
+    t + gap
+}
+
+#[test]
+fn with_no_duc_i_q_the_underrun_unkeys_75_to_85_ms_after_the_key_of_a3_1a_not_after_rf_enable_b10_5_70abc7dd() {
+    // emu's T-B10-32 on 73a8d45a (tb: no I&Q, PTT 0 then 1): the relays already at the band's TX
+    // state, so the key sequence's first step is the key of A3.1a (spec 70abc7dd); its settle
+    // (t_settle, 20 ms) comes before RF enable. B10.5: the unkey between the underrun time and
+    // that + 10 ms after the key. On 73a8d45a the FIFO's underflow started at RF enable: the
+    // unkey came 75 ms after it, about 96 ms after the key (the `at_rf` run below).
+    for at_rf in [false, true] {
+        let (mut key, mut tx, ctx, mut b) = keyed(MODE);
+        let edge = release_and_settle(&mut key, &mut tx, &ctx, &mut b, 60);
+        let (rf_ms, off) = underrun_after_edge(&mut key, &mut tx, &ctx, &mut b, edge, HZ, at_rf);
+        assert!(rf_ms >= edge + 20, "RF enabled after the sequence's settle: {} ms", rf_ms - edge);
+        let after_key = off - edge;
+        if at_rf {
+            assert!(after_key > 85, "73a8d45a's reading, from RF enable: {after_key} ms after the key");
+        } else {
+            assert!((75..=85).contains(&after_key), "the unkey {after_key} ms after the key of A3.1a (B10.5: 75 to 85)");
+        }
+    }
+}
+
+#[test]
+fn with_an_rf_path_change_the_underrun_counts_from_the_end_of_the_one_settle_b10_5_70abc7dd() {
+    // A PTT edge whose DUC0 needs another band: the relays move and the key sequence's settle is
+    // item 3's wait (13777f6f), so the key of A3.1a is its end (spec 70abc7dd), the pass that
+    // keys: the unkey 75 to 85 ms after it (emu: the image meets B10.5 here).
+    let (mut key, mut tx, ctx, mut b) = keyed(MODE);
+    let edge = release_and_settle(&mut key, &mut tx, &ctx, &mut b, 60);
+    let (keyed_ms, off) = underrun_after_edge(&mut key, &mut tx, &ctx, &mut b, edge, 7_100_000, false);
+    assert!(keyed_ms >= edge + 20, "a relay move: the settle first ({} ms)", keyed_ms - edge);
+    assert!((75..=85).contains(&(off - keyed_ms)), "the unkey {} ms after the settle's end", off - keyed_ms);
+}
+
+/// tb's set with P-RF-2's `recommand_before_settled` (byte 4) as given.
+fn set_with_recommand(on: bool) -> std::vec::Vec<u8> {
+    let s = tb_set();
+    let i = s.windows(6).position(|w| w == b"P-RF-2").expect("P-RF-2") + 6 + 2;
+    let mut s = s;
+    s[i + 4] = on as u8;
+    s
+}
+
+#[test]
+fn a_key_given_up_in_its_settle_moves_t_and_r_back_only_once_settled_when_p_rf_2_forbids_a_recommand_his_07() {
+    // Gate on T-B10-51 (HIS-07): a release inside the key sequence's settle gives the key up with
+    // RF never on (emu on 73a8d45a: T/R to TX at +0.38 ms, back at +19.5). With P-RF-2's
+    // recommand_before_settled clear, the T/R elements go back only once t_settle from their
+    // command has passed; with it set (tb's set), at the give-up. On 73a8d45a both at once.
+    // `unlatched`: given up by the board instead (chain A no longer holds the TX frame: KeyRun::
+    // abandon, as main.rs's Err branch and the emulator keying build's identity check do), the
+    // settle's end kept for the unkey (gate's (1) on e48992ba).
+    for (allowed, unlatched) in [(true, false), (false, false), (false, true)] {
+        let (mut key, mut tx, ctx, mut b) = keyed_from(&set_with_recommand(allowed), MODE, None);
+        let t_settle = b.timing.expect("timing").t_settle_us as u64;
+        assert_eq!(b.timing.expect("timing").recommand_before_settled, allowed);
+        let edge = release_and_settle(&mut key, &mut tx, &ctx, &mut b, 60);
+        let ctx2 = KeyContext { freq_in_range: key.state_of(7_100_000).is_some(), ..ctx };
+        let pkt = |on: bool| Requests { ptt: on, duc0: Some(phase(7_100_000)), ..hp() };
+        b.now_us = edge * 1000;
+        b.seq.now_us = b.now_us;
+        b.seq.unkey_log.clear();
+        key.on_high_priority(pkt(true), edge, &mut tx, &ctx2, &mut b);
+        let tr = b.seq.tr_us.expect("the key sequence's T/R step at the edge");
+        assert!(tr >= edge * 1000, "this edge's T/R step");
+        let release = edge + 5;
+        let mut ever = false;
+        for ms in edge + 1..edge + 60 {
+            b.now_us = ms * 1000;
+            if ms == release {
+                if unlatched {
+                    b.chain_a.latched(false);
+                } else {
+                    key.on_high_priority(pkt(false), ms, &mut tx, &ctx2, &mut b);
+                }
+            }
+            key.tick(ms, 500, 60_000, &mut tx, &mut b);
+            coupler_quiet(&mut key, &mut tx, &mut b, ms);
+            key.poll_relays(ms, &mut tx, &ctx2, &mut b);
+            ever |= key.keyed().is_some();
+        }
+        assert!(!ever && b.seq.rf_off_us.is_some(), "given up, no RF");
+        let back = b.seq.unkey_log.iter().find(|(s, _)| *s == Some(UnkeyStep::TrBiasChainABack)).map(|(_, t)| *t).expect("T/R back");
+        if allowed {
+            assert_eq!(back, release * 1000, "a re-command before settled allowed: at the give-up");
+        } else if unlatched {
+            assert!(back >= tr + t_settle, "abandoned by the board: T/R back {} us after its command, t_settle {t_settle}", back - tr);
+        } else {
+            assert!(back >= tr + t_settle, "T/R back {} us after its command, t_settle {t_settle}", back - tr);
+            assert!(back <= tr + t_settle + 2_000, "and at the pass right after it");
+        }
+    }
+}
+
+#[test]
+fn a_stale_stop_during_the_settle_releases_the_waiting_ptt_key_b11_6a() {
+    // fw-m4 on 73a8d45a: KeyPath::stop_packet judged the release rule by the key in force only,
+    // so a stale stop (run 0, PTT read as 0) in numbered mode during the key sequence's settle
+    // released nothing and the key went on to RF. Now the key waiting counts as keyed.
+    let (mut key, mut tx, ctx, mut b) = keyed(MODE);
+    let edge = release_and_settle(&mut key, &mut tx, &ctx, &mut b, 60);
+    // Numbered mode: three newer non-zero numbers, then the edge in the fourth.
+    for (i, ms) in [edge - 30, edge - 20, edge - 10].into_iter().enumerate() {
+        b.now_us = ms * 1000;
+        key.on_high_priority(Requests { ptt: false, seq: 100 + i as u32, ..hp() }, ms, &mut tx, &ctx, &mut b);
+    }
+    b.now_us = edge * 1000;
+    key.on_high_priority(Requests { ptt: true, seq: 103, ..hp() }, edge, &mut tx, &ctx, &mut b);
+    assert!(key.keyed_or_keying() && key.keyed().is_none(), "the key sequence under way");
+    let before = key.order.release;
+    b.now_us = (edge + 5) * 1000;
+    assert!(!key.stop_packet(90, edge + 5, &mut tx, &mut b), "a stale stop: discarded, the session runs on");
+    assert_eq!(key.order.release - before, 1, "counted as a release");
+    let mut ever = false;
+    for ms in edge + 6..edge + 60 {
+        b.now_us = ms * 1000;
+        key.tick(ms, 500, 60_000, &mut tx, &mut b);
+        coupler_quiet(&mut key, &mut tx, &mut b, ms);
+        key.poll_relays(ms, &mut tx, &ctx, &mut b);
+        ever |= key.keyed().is_some();
+    }
+    assert!(!ever && !key.keyed_or_keying(), "given up: no RF");
+}

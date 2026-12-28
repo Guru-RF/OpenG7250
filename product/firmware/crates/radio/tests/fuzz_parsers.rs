@@ -155,7 +155,7 @@ fn fuzz_port_1029_duc_fifo() {
         let p = r.input(&[&good], 1600);
         let now = i as u64;
         match r.below(20) {
-            0 => f.key(now, r.below(2) == 0),
+            0 => f.key(now, r.below(2) == 0, now.saturating_sub(r.below(60))),
             1 => f.unkey(),
             _ => {}
         }
