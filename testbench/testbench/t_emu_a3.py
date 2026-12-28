@@ -1268,15 +1268,21 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
     return starts, missing
 
 
+DAC0_MARGIN_US = 50  # the drive DAC's 0 before the image's RF off in the emulator keying build (fw-m4, 28 Dec)
+
+
 def lag_step_check(ctx, events: list[dict], rf_offs: list[int], t_rf_off: int, tol: int, note: str,
-                   judged: bool = True) -> None:
+                   judged: bool = True, lower: bool = False) -> None:
     """0153 (a), T-A3-76: at every unkey the time from t_rf_off to RF gone being judged plus the step from RF gone to the
     relay command at most t_step (1 ms), the latest judged. Each RF off (rf_offs, as the row takes it: the FPGA write
     where traced, else the drive DAC 0, a lower bound; note) is paired with the first relay command after it (rf.log
     tr, relay or relay_word) before the next RF off or the next key (rf.log rf 1 or key 1), with no time cap (gate
     446 F1: a late command fails, it is not dropped); 'J of M unkeys' named, with those that had no relay command
     before the next. tol: the model's tick (TOL_US); judged false: the model's line is information (its wall-clock
-    ticks). Judged with unkeys but none paired: a part and no pass, the duty unjudged."""
+    ticks). Judged with unkeys but none paired: a part and no pass, the duty unjudged. lower: rf_offs are the drive
+    DAC's 0, which in the emulator keying build is the image's RF off itself, early by microseconds only (fw-m4, 28 Dec:
+    DriveWriter::at_unkey writes it first, the FPGA RF-off step a logged no-op, RF gone counted from right after it):
+    judged against t_step plus DAC0_MARGIN_US, the margin named."""
     from .t_m3_rfpath import RELAY_MOVES
     moves = sorted(e["t_us"] for e in events if "t_us" in e and (e.get("kind") in RELAY_MOVES or e.get("kind") == "tr"))
     stops = sorted(e["t_us"] for e in events if "t_us" in e and e.get("value") == 1 and e.get("kind") in ("rf", "key"))
@@ -1305,6 +1311,11 @@ def lag_step_check(ctx, events: list[dict], rf_offs: list[int], t_rf_off: int, t
             ctx.check(name, True, detail)
         return
     worst_d, at = max(ds)
+    if lower:  # the DAC's 0 is RF off in this build, early by microseconds: a stated margin, not a part (fw-m4)
+        tol += DAC0_MARGIN_US
+        note = f"{note}; + {DAC0_MARGIN_US} us for the drive DAC's 0 before the image's RF off (fw-m4: microseconds)"
+        over = sum(1 for d, _ in ds if d > T_STEP_US + tol)
+        note += f"; {over} of {len(ds)} paired unkeys over the bound"
     ctx.check(name, worst_d <= T_STEP_US + tol or not judged,
               f"{len(ds)} of {total} unkeys judged ({unpaired} with no relay command before the next RF off or key); "
               f"latest {worst_d / 1000:.2f} ms after t_rf_off past RF off (RF off at {at} us)"
@@ -1556,8 +1567,14 @@ def t_a3_e08(ctx: Ctx):
     rf_offs = [rf_off_ref(fo, e["t_us"])[0] for e in ev if e.get("kind") == "rf" and e.get("value") == 0 and "t_us" in e]
     starts, missing = keys_reached(ctx, ev + extra, asserts, n, hold,
                                    t_rf_off_us(ctx) + T_STEP_US + t_settle_us(ctx), releases, rf_offs)  # 0153 (a)
-    lag_step_check(ctx, ev, rf_offs, t_rf_off_us(ctx), 0 if lines else TOL_US,
-                   RF_OFF_FPGA_NOTE if fo else RF_OFF_DRIVE_NOTE, judged=lines)  # the model: information (its
+    # RF off for the lag (emu 0b86cc4f, 28 Dec): key.log's rf list (the image's own RF-off moments) where it is
+    # there; else the FPGA TX-off write if traced; else the drive DAC's 0, a lower bound (a lag over t_step a part)
+    kl = ([e["t_us"] for e in (log.get("rf") or []) if not e.get("on") and e.get("t_us") is not None]
+          if lines and hp_log and isinstance(locals().get("log"), dict) and log.get("has_rf") else [])
+    lag_offs, lag_note = (kl, "key.log rf (the image's RF-off moments)") if kl else \
+        (rf_offs, RF_OFF_FPGA_NOTE if fo else RF_OFF_DRIVE_NOTE)
+    lag_step_check(ctx, ev, lag_offs, t_rf_off_us(ctx), 0 if lines else TOL_US, lag_note, judged=lines,
+                   lower=bool(lines and not kl and not fo))  # the model: information (its
     # wall-clock ticks run late under host load: 5.05 ms in the a110bda5 recount); judged on the emulator
     coverage_by_words(ctx, n, ev, starts, missing, bands, int(hold * 1e6), changes)
     if lines:

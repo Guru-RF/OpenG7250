@@ -827,5 +827,31 @@ class Lead0148(unittest.TestCase):
         self.assertIn("1 of 3 STREAM_STATUS pushes", c.checks[-1]["detail"])
 
 
+
+class LagLowerBound(unittest.TestCase):
+    """emu 0b86cc4f / fw-m4 (28 Dec): on the drive DAC's 0 (the image's RF off in the emulator keying build, early by
+    microseconds) the lag is judged against t_step plus a stated 50 us: 2.33 ms a fail; key.log's rf list plainly."""
+
+    def go(self, lower, m_us):
+        from testbench import t_emu_a3 as A
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        ev = [{"kind": "tr", "t_us": m_us, "value": 0}]
+        A.lag_step_check(c, ev, [10_000], 30_000, 0, "the note", judged=True, lower=lower)
+        return c
+
+    def test_dac0_over_t_step_and_margin_fails(self):
+        c = self.go(True, 10_000 + 30_000 + 2_330)
+        self.assertFalse(c.checks[-1]["ok"])
+        self.assertIn("+ 50 us for the drive DAC's 0", c.checks[-1]["detail"])
+        self.assertIn("1 of 1 paired unkeys over the bound", c.checks[-1]["detail"])
+
+    def test_dac0_inside_the_margin_passes(self):
+        self.assertTrue(self.go(True, 10_000 + 30_000 + 1_040).checks[-1]["ok"])
+        self.assertFalse(self.go(True, 10_000 + 30_000 + 1_060).checks[-1]["ok"])
+
+    def test_the_image_s_rf_off_judged_plainly(self):
+        self.assertFalse(self.go(False, 10_000 + 30_000 + 1_040).checks[-1]["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
