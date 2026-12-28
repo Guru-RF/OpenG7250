@@ -250,6 +250,32 @@ class Settle9308(unittest.TestCase):
         c = self.run_ptt([dict(kind="relay", t_us=10_200, value=5), dict(kind="key", t_us=30_300, value=1)], 0x10000)
         self.assertFalse(c.checks[-1]["ok"])
 
+    def run_ptt_klog(self, ev, hp):
+        """With key.log: the release's arrival (hp, PTT byte 4 bit 1) is the plan's reference (emu 73a8d45a)."""
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log", "key.log"]})
+        times = iter([10_000, 15_500])
+        ctx.fixture = lambda op, **a: {"events": ev} if op == "rf.log" and a.get("action") == "stop" else {}
+        with mock.patch("testbench.t_emu_a3.now_us", lambda c: next(times)), \
+                mock.patch("testbench.core.radio_wait", lambda *a, **k: None), \
+                mock.patch.object(E, "read", lambda h, r: 0x10000), \
+                mock.patch("testbench.t_a3_81.keylog_read", lambda c: {"hp": hp}):
+            E.ptt_released_in_settle(ctx, mock.Mock(), mock.Mock())
+        return ctx
+
+    def test_the_release_by_its_arrival(self):  # arrived at 15.8 ms, before key-on at 30.2: planned; RF on fails
+        hp = [{"t_us": 10_100, "b4": 0b11}, {"t_us": 15_800, "b4": 0b01}]
+        c = self.run_ptt_klog([dict(kind="relay", t_us=10_200, value=5), dict(kind="key", t_us=30_300, value=1)], hp)
+        plan = next(k for k in c.checks if "the PTT release before key-on" in k["name"])
+        self.assertTrue(plan["ok"])
+        self.assertIn("the release's arrival at port 1027 5.80 ms (key.log)", plan["detail"])
+        self.assertFalse(c.checks[-1]["ok"], "RF after a release that arrived inside the settle: a fault")
+
+    def test_a_late_arrival_is_not_as_planned(self):  # the bench's mark at 5.5 ms but arrived after key-on
+        hp = [{"t_us": 10_100, "b4": 0b11}, {"t_us": 31_000, "b4": 0b01}]
+        c = self.run_ptt_klog([dict(kind="relay", t_us=10_200, value=5)], hp)
+        plan = next(k for k in c.checks if "the PTT release before key-on" in k["name"])
+        self.assertFalse(plan["ok"])
+
 
 class Gate459(unittest.TestCase):
     def go(self, four):

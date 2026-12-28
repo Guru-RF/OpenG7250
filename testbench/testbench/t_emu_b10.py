@@ -411,6 +411,9 @@ def ptt_released_in_settle(ctx, h, o) -> None:
     o.idle(HANG_IDLE_S)  # unkeyed, the hang delay out
     owner_relays_at_rx(o)  # 08e38ede: the relays still in F_TX's band from the keyed cases, no move at the edge
     ctx.fixture("rf.log", action="start")
+    klog = "key.log" in ctx.endpoint.get("fixtures", [])
+    if klog:  # the release's arrival at port 1027 (key.log hp), the radio's own moment, not the bench's mark
+        ctx.fixture("key.log", action="start")
     t_press = now_us(ctx)
     o.set(ptt=True)  # DUC0 at F_TX: the key moves the relays from DDC0's 7.1 MHz receive state
     radio_wait(ctx, PTT_SETTLE_RELEASE_MS / 1000, every=0.001)
@@ -419,17 +422,28 @@ def ptt_released_in_settle(ctx, h, o) -> None:
     o.idle(0.3)
     ts = read(h, TX_STATE)
     ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+    arr = None
+    if klog:
+        from .t_a3_81 import keylog_read
+        hp = sorted((e["t_us"], int(e.get("b4") or 0)) for e in (keylog_read(ctx).get("hp") or [])
+                    if e.get("t_us") is not None and e["t_us"] >= t_press)
+        on_at = next((t for t, b in hp if b & 0b10), None)  # PTT is byte 4 bit 1 (as T-B11-13 reads key.log)
+        arr = next((t for t, b in hp if on_at is not None and t > on_at and not b & 0b10), None)
+        ctx.fixture("key.log", action="stop")
     rm, kon = relay_window(ev, t_press, t_settle_us(ctx))
     win = ("relay move not in rf.log" if rm is None else
            f"relay move {(rm - t_press) / 1000:.2f} ms after the edge, settle to key-on until {(kon - t_press) / 1000:.2f} "
-           f"ms, released by {(t_rel - t_press) / 1000:.2f} ms")
+           f"ms, released by {(t_rel - t_press) / 1000:.2f} ms (the bench's mark)"
+           + (f", the release's arrival at port 1027 {(arr - t_press) / 1000:.2f} ms (key.log)" if arr is not None
+              else (", the release's arrival not in key.log" if klog else "")))
     if rm is None:  # gate 459 N1: without a relay move the key needed no settle: the premise unverified, a part
         ctx.part("break-in clear: a PTT edge released inside a relay move's settle: not judged, rf.log shows no relay "
                  "move after the edge (the premise unverified)")
         ctx.no_pass = True  # gate 460 N1
         return
+    rel = arr if arr is not None else t_rel  # the radio's arrival where key.log has it, else the bench's mark
     ctx.check("break-in clear: the PTT release before key-on, inside the relay move's settle (spec 9308a1ad; the "
-              "case's plan)", t_rel < kon, win)
+              "case's plan; the release's arrival at port 1027 by key.log where offered)", rel < kon, win)
     on = [e["t_us"] for e in ev if e["kind"] in ("rf", "key") and e["value"] == 1 and e["t_us"] >= t_press]
     ctx.check(f"break-in clear: a PTT edge whose key moves the relays (DUC0 {F_TX / 1e6:g} MHz, the receive state "
               "DDC0's 7.1 MHz), released inside the relay move's settle: no RF and nothing latched (rf.log no rf 1 or key 1 over 300 ms; TX_STATE unkeyed)",

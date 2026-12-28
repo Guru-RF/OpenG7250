@@ -755,9 +755,15 @@ def t_b10_32(ctx: Ctx):
             off = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0 and on is not None
                         and e["t_us"] > on), None)
             ctx.eq("no DUC I&Q: unkeyed, reason 3 (TX IQ underrun)", (unkey_word(tx_state(h)) or (None,))[:2], (0, 3))
+            rf1 = next((e["t_us"] for e in ev if e["kind"] == "rf" and e["value"] == 1 and on is not None
+                        and e["t_us"] >= on), None)  # RF enabled, for the reading of where a timer starts (emu, 28 Dec)
             ctx.check("the unkey between the underrun time and the underrun time + 10 ms after the key",
                       None not in (on, off) and u <= off - on <= u + 10_000,
-                      f"{(off - on) / 1000 if None not in (on, off) else None} ms after the key (underrun {u / 1000} ms)")
+                      f"{(off - on) / 1000 if None not in (on, off) else None} ms after the key (underrun {u / 1000} ms: "
+                      f"{'params underrun_ms' if 'underrun_ms' in ctx.params else 'the simulated set P-TIM-2, 75 000 us'})"
+                      + ("" if rf1 is None or off is None else
+                         f"; RF enabled {(rf1 - on) / 1000:.2f} ms after the key, the unkey {(off - rf1) / 1000:.2f} ms "
+                         "after RF enabled"))
         finally:
             o.set(ptt=False)
             o.idle(0.06)
