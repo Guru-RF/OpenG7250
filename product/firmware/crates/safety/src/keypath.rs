@@ -570,6 +570,7 @@ impl KeyPath {
         if self.settle_is_wait { now } else { self.keyed_at }
     }
 
+    #[inline(never)]
     pub fn keyed_or_keying(&self) -> bool {
         self.source.or(self.relay_wait).or(self.key_wait).is_some()
     }
@@ -1052,6 +1053,7 @@ impl KeyPath {
 
     /// The keyer feeds the transmission: a CWX transmission (break-in set), or the owner's PTT
     /// transmission with break-in clear and CW selected, once the request was 0 after the key.
+    #[inline(never)]
     fn keyer_feeds(&self) -> bool {
         match self.source {
             Some(Source::Cwx) => true,
@@ -1225,6 +1227,16 @@ impl KeyPath {
             if s == Source::Ptt && !self.keyer_feeds() {
                 self.limits.rf_ended(now);
             }
+            // A key whose RF the keyer forms (CWX, or PTT the keyer feeds): its mark, and with it
+            // "RF commanded" (on_sample: element_on), starts in the pass that keys, before any
+            // sample. Before, a key landing at its settle's end (poll_key_wait, in tick_key after
+            // the tick) left element_on false until the next run_keyer, and that pass's
+            // tick_limits read the RF step's forward power as RF while not keyed (emu's T-A3-11
+            // break-in on 0b86cc4f: FAULT 10 0.8 ms after the RF step, the dot held; gate's
+            // item 7). No blanking from the key: the keyer's elements decide (fw-m2's T1).
+            if self.keyer_feeds() {
+                self.run_keyer(now, rf);
+            }
             self.last_unkey = 0;
             self.limit_id = 0;
         } else if rf.key_pending() {
@@ -1238,6 +1250,8 @@ impl KeyPath {
         keyed
     }
 
+    // Out of line: one body for its callers (the tick, the High Priority packet, a keyer-fed key).
+    #[inline(never)]
     fn run_keyer(&mut self, now: u64, rf: &mut impl Keyer) {
         let active = self.source.is_some();
         let (d, a) = if active && self.keyer_feeds() && !self.cwx_blocked { (self.req.dot, self.req.dash) } else { (false, false) };
@@ -1258,8 +1272,11 @@ impl KeyPath {
             self.element_on = on;
             rf.cw_element(on);
             if !on {
-                // The element's RF ends now (A3.9a item 6).
-                self.limits.rf_ended(now);
+                // The element's RF ended at the keyer timer's edge (A3.9a item 6): t_blank counts
+                // from there, in whole ms upward, not from this tick, up to a tick period later
+                // (gate's item 7: no masking gap beyond the detection time).
+                let end = self.cw.last_mark_end_us().map_or(now, |e| e.div_ceil(1000).min(now));
+                self.limits.rf_ended(end);
             }
         }
     }
@@ -2305,12 +2322,14 @@ mod tests {
                 }
                 t += 1;
             }
-            if stale {
-                assert!(on_ms < 60, "the old order: the mark cut short ({on_ms} ms)");
-            } else {
-                assert_eq!(on_ms, 60, "one whole 60 ms dot from the key");
-                assert_eq!(t - 1, 21 + 60 + 200, "unkeyed at the mark's end plus the hang delay");
-            }
+            // With the stale copy too, since the keyer now starts in the pass that keys
+            // (try_key_from; emu's T-A3-11 break-in on 0b86cc4f): that first sync reads the copy
+            // from before the step, the next tick the step's mark, and the release is judged
+            // only then. The mirror's order stays pinned (forbidden.rs: cw_timer::sync's
+            // pend-then-read), the case the stale copy cut short before.
+            let _ = stale;
+            assert_eq!(on_ms, 60, "one whole 60 ms dot from the key");
+            assert_eq!(t - 1, 21 + 60 + 200, "unkeyed at the mark's end plus the hang delay");
         }
     }
 
@@ -3415,6 +3434,93 @@ mod tests {
         let (tx, mut k, rf) = path();
         k.limits = crate::limits::Limits::new(th);
         (tx, k, rf)
+    }
+
+    /// emu's T-A3-11 break-in case on 0b86cc4f (gate's item 7): a CWX key that lands at the end of
+    /// its key sequence (poll_key_wait, in tick_key after the tick), the press held, the forward
+    /// power visible from the RF step. The mark, and so "RF commanded", starts in the pass that
+    /// keys, so that pass's sample is no RF while not keyed. Before: element_on stayed false until
+    /// the next run_keyer, and FAULT 10 came 0.8 ms after the RF step.
+    #[test]
+    fn a_cwx_key_landing_at_its_sequence_s_end_commands_rf_in_that_pass_no_false_rf_not_keyed_t_a3_11() {
+        for iambic in [false, true] {
+            let row = RfNotKeyed { threshold_mw: 100, t_blank_ms: 5, min_gap_ms: 0 };
+            let (mut tx, mut k, mut rf) = with_limits(Thresholds { rf_not_keyed: Some(row), ..Thresholds::PENDING });
+            rf.timer = Some(crate::cw_timer::CwShared::new());
+            k.on_duc_specific(&duc(BREAK_IN | if iambic { IAMBIC } else { 0 }, 20, 200));
+            rf.pending = 3;
+            k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+            for t in [5, 15] {
+                k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+                k.on_high_priority(cwx(true, false), t, &mut tx, &ctx(), &mut rf);
+            }
+            // The pass that keys: the tick first (no source yet), then the key, then the sample.
+            k.tick(21, 500, 300_000, &mut tx, &mut rf);
+            assert!(k.poll_relays(21, &mut tx, &ctx(), &mut rf), "keyed at 21 ms ({iambic})");
+            assert!(rf.timer.as_ref().is_some_and(|c| c.out()), "the mark on in the pass that keys ({iambic})");
+            let s = Sample { now_ms: 21, fwd_mw: Some(50_000), ..Default::default() };
+            assert_eq!(k.on_sample(s, false, &mut tx, &mut rf).fault, None, "the RF step's forward power is commanded RF ({iambic})");
+            assert_eq!(k.keyed(), Some(Source::Cwx));
+        }
+    }
+
+    /// One keyer-fed transmission with one 60 ms dot (its RF off at the timer's edge),
+    /// the key path ticked every `period` ms from `phase`: then a reading `after` ms past that
+    /// edge. Returns the fault, if any. `ptt`: PTT the keyer feeds (CW selected, break-in clear),
+    /// else CWX with break-in.
+    fn after_dot(period: u64, phase: u64, after: u64, ptt_fed: bool) -> Option<u8> {
+        let row = RfNotKeyed { threshold_mw: 100, t_blank_ms: 5, min_gap_ms: 0 };
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { rf_not_keyed: Some(row), ..Thresholds::PENDING });
+        rf.timer = Some(crate::cw_timer::CwShared::new());
+        let press = |on: bool| if ptt_fed { Requests { ptt: true, ..cwx(on, false) } } else { cwx(on, false) };
+        k.on_duc_specific(&duc(if ptt_fed { CW | IAMBIC } else { BREAK_IN | IAMBIC }, 20, 500));
+        // PTT the keyer feeds: PTT first, the paddle 1 ms later (cwx_ready), so the dot is 1 to 61.
+        let start = if ptt_fed {
+            k.on_high_priority(Requests { ptt: true, ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+            1
+        } else {
+            0
+        };
+        k.on_high_priority(press(true), start, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(press(false), start + 10, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_some());
+        let edge = start + 60;
+        let mut t = start + 1 + phase;
+        while t < edge + after {
+            k.tick(t, 500, 300_000, &mut tx, &mut rf);
+            t += period;
+        }
+        assert_eq!(k.cw.last_mark_end_us(), Some(edge * 1000), "the dot's RF off at the timer's edge");
+        let s = Sample { now_ms: edge + after, fwd_mw: Some(50_000), ..Default::default() };
+        k.on_sample(s, false, &mut tx, &mut rf).fault
+    }
+
+    /// Gate's item 7, the other edge: after a CW element's RF off (the keyer timer's edge,
+    /// between ticks), t_blank counts from that edge, not from the tick that next reads the
+    /// mirror. A reading t_blank + 1 ms after the edge is RF while not keyed at every tick period
+    /// (2 ms, and the longer gaps of a loaded pass) and phase; one at t_blank - 1 ms is not.
+    /// Before, t_blank ran from the tick, up to a period later, and hid it.
+    #[test]
+    fn after_a_cwx_element_t_blank_counts_from_its_rf_off_at_the_timer_s_edge_at_every_tick_phase_a3_9a_item_6() {
+        for period in 2..=4u64 {
+            for phase in 0..period {
+                assert_eq!(after_dot(period, phase, 5 - 1, false), None, "within t_blank of the edge ({period} ms, phase {phase})");
+                assert_eq!(after_dot(period, phase, 5 + 1, false), Some(crate::fault::code::RF_NOT_KEYED), "t_blank + 1 ms after the edge ({period} ms, phase {phase})");
+            }
+        }
+    }
+
+    /// Gate's item 7, "commanded" follows the element's RF off with no masking gap beyond the
+    /// detection time, for the other keyer-fed transmission: PTT with CW selected and break-in
+    /// clear (keyer_feeds; B10.5b item 2.3), the same rule at every tick period and phase.
+    #[test]
+    fn a_ptt_transmission_the_keyer_feeds_blanks_from_each_element_s_rf_off_not_from_a_later_tick_a3_9a_item_6() {
+        for period in 2..=4u64 {
+            for phase in 0..period {
+                assert_eq!(after_dot(period, phase, 5 - 1, true), None, "within t_blank of the edge ({period} ms, phase {phase})");
+                assert_eq!(after_dot(period, phase, 5 + 1, true), Some(crate::fault::code::RF_NOT_KEYED), "t_blank + 1 ms after the edge ({period} ms, phase {phase})");
+            }
+        }
     }
 
     #[test]
