@@ -709,12 +709,21 @@ def send_by_seq(ctx, ev: list[dict], last_hp: int) -> None:
         ctx.no_pass = True
         return
     rel = next(((t, q) for t, v, q in send_line_changes(tr, with_seq=True) if v == 0 and t >= rf_off), None)
-    tr0 = next((e["t_us"] for e in ev if e.get("kind") == "tr" and e.get("value") == 0 and e["t_us"] >= rf_off), None)
-    later = rel is not None and tr0 is not None and (tr0 > rel[0] or tr0 == rel[0] and later_in_same_us(tr, tr0, rel[1]))
-    ctx.check("then SEND released (PC7, PF6, PH11 back at RX, hw.trace) and the T/R relay back (rf.log tr 0) in a "
-              "later write (by seq in the same us)", later,
-              f"SEND released at {None if rel is None else rel[0]} (seq {None if rel is None else rel[1]}), T/R back at "
-              f"{tr0} us")
+    # the T/R relay back: chain A's frame with its T/R bit (bit 7) cleared after the release (emu 0b86cc4f, 28 Dec:
+    # rf.log's tr 0 is all four T/R lines at RX, reached at the release's own write, never a later one)
+    from .trace import SEND_BIT, chain_a_frames
+    tr0 = None
+    if rel is not None:
+        tr0 = next((t for t, b in chain_a_frames(tr, rel[0]) if not b & SEND_BIT
+                    and (t > rel[0] or later_in_same_us(tr, t, rel[1]))), None)
+    later = rel is not None and tr0 is not None
+    ctx.check("then SEND released (PC7, PF6, PH11 back at RX, hw.trace) and the T/R relay back (chain A's frame with "
+              "its T/R bit cleared) in a later write (by seq in the same us)", later,
+              f"SEND released at {None if rel is None else rel[0]} (seq {None if rel is None else rel[1]}), chain A's "
+              f"T/R bit cleared at {tr0} us")
+    ctx.part("the order among the four T/R lines themselves (PF4, PF6, PC7, PH11): judged once P-SYS-8 names SEND's "
+             "line (A3.6); here the three candidate lines back before any relay")
+    ctx.no_pass = True
     gap = None if rel is None else rel[0] - rf_off
     ctx.check("SEND released no earlier than t_rf_off after RF off (A3.9a item 1; no tolerance)",
               gap is not None and gap >= t_rf_off_us(ctx), f"{None if gap is None else gap / 1000} ms; RF off {note}")

@@ -58,6 +58,11 @@ class A3_51(unittest.TestCase):
             q += 1
             ev.append(dict(seq=q, t_us=530_000, kind="gpio", pin=p, level=0))
         ev.append(dict(seq=q + (1 if tr_same_us_after else -3), t_us=530_000, kind="gpio", pin="PA10", level=1))
+        # chain A's frame with the T/R bit cleared (emu 0b86cc4f: 0x10, 42 us after the release; or before it)
+        t_frame = 530_042 if tr_same_us_after else 529_990
+        ev.append(dict(seq=q + 2, t_us=t_frame, kind="gpio", pin="PA11", level=0))
+        ev.append(dict(seq=q + 3, t_us=t_frame, kind="spi_byte", bus="SPI1", data="10"))
+        ev.append(dict(seq=q + 4, t_us=t_frame, kind="gpio", pin="PA11", level=1))
         f = os.path.join(d, "t.jsonl")
         with open(f, "w") as fh:
             fh.write("\n".join(json.dumps(e) for e in ev))
@@ -70,11 +75,13 @@ class A3_51(unittest.TestCase):
             ev = [dict(kind="rf", t_us=500_000, value=0), dict(kind="tr", t_us=530_000, value=0)]
             CW.send_by_seq(c, ev, 0)
             self.assertEqual([k["ok"] for k in c.checks], [True, True], c.checks)
+            self.assertIn("chain A's T/R bit cleared at 530042", c.checks[0]["detail"])
             self.assertIn("from the drive DAC 0, a lower bound", c.checks[1]["detail"])
+            self.assertTrue(c.no_pass and any("P-SYS-8" in x for x in c.parts), "the four lines' order a part")
             c = ctx()
             c.trace_file = self.trace(d, tr_same_us_after=False)
             CW.send_by_seq(c, ev, 0)
-            self.assertFalse(c.checks[0]["ok"], "the T/R write before the release's last line")
+            self.assertFalse(c.checks[0]["ok"], "chain A's T/R frame before the release: none after it")
             c = ctx()
             c.trace_file = self.trace(d)
             CW.send_by_seq(c, [dict(kind="rf", t_us=501_000, value=0), dict(kind="tr", t_us=530_000, value=0)], 0)
