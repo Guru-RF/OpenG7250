@@ -583,12 +583,12 @@ def last_hp_arrival(ctx, h: Host, before_us: int | None) -> int | None:
 @on_route
 def t_b10_07(ctx: Ctx):
     """While keyed, no High Priority packet for 500 ms (or the written shorter value) unkeys and keeps the arm. Timed
-    from rf.log where the model gives it: the unkey (key 0) comes the timeout after the last High Priority packet,
-    within the keepalive period and a tick; elsewhere judged by TX_STATE before and after."""
+    where rf.log runs: the unkey (RF off) not before KEYED_TIMEOUT and by KEYED_TIMEOUT + 10 ms after the last High
+    Priority packet's arrival (B10.5; net.log's arrival where offered, else the bench's mark with a tick each side);
+    elsewhere judged by TX_STATE before and after.""" 
     emu_limit(ctx, "the unkey's time from rf.log on the emulator's clock (hw.observe), the last High Priority packet's time read from hw.observe after its send")
     from .p2 import Elapsed
     from .t_atu import tx_state
-    from .t_m3_atu import HP_EVERY_S
     from .t_m3_rfpath import mark
     timed = "rf.log" in ctx.endpoint.get("fixtures", [])
     for label, kt in (("the default 500 ms", 500), ("KEYED_TIMEOUT 200 ms", 200)):
@@ -619,9 +619,12 @@ def t_b10_07(ctx: Ctx):
                     t_ref, src = last_hp_arrival(ctx, h, off), "net.log's arrival"
                     if t_ref is None:
                         t_ref, src = t_last, "hw.observe after the bench's send"
-                    lo, hi = kt * 1000 - HP_EVERY_S * 1e6 - 2_000, kt * 1000 + 2_000
-                    ctx.check(f"{label}: the unkey (RF off) {kt} ms after the last High Priority packet (within the "
-                              "keepalive period and a tick)", off is not None and lo <= off - t_ref <= hi,
+                    # B10.5: not before KEYED_TIMEOUT and by KEYED_TIMEOUT + 10 ms, both from the last packet's
+                    # arrival at the radio (net.log); from the bench's mark after its send a tick more each side
+                    tick = 0 if src == "net.log's arrival" else 2_000
+                    lo, hi = kt * 1000 - tick, kt * 1000 + 10_000 + tick
+                    ctx.check(f"{label}: the unkey (RF off) not before {kt} ms and by {kt} + 10 ms after the last High "
+                              "Priority packet's arrival (B10.5)", off is not None and lo <= off - t_ref <= hi,
                               f"{(off - t_ref) / 1000 if off is not None else None} ms after the last packet ({src}; RF "
                               f"off: {how_off})")
             finally:
