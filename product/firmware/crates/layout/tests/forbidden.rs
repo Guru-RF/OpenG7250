@@ -3250,12 +3250,19 @@ fn the_drdy_vector_keeps_to_its_budget_per_millisecond_counted_from_exti_enter_t
     let h = fn_body(&rx, "unsafefnon_interrupt(){");
     let admit = h.find("let(serve_ok,slice,busy)=g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(),DL1_SLICE.load(Ordering::Relaxed),DL1_BUSY_US.load(Ordering::Relaxed));DL1_SLICE.store(slice,Ordering::Relaxed);DL1_BUSY_US.store(busy,Ordering::Relaxed);").expect("the budget's admit, the slice and time kept");
     let shed = h.find("if!serve_ok{ifbus.drdy_pending(){bus.drdy_clear_pending();crate::wakes::drdy_shed();}return;}").expect("the shed path");
-    let lp = h.find("for_in0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{").expect("the services");
+    let lp = h.find("forkin0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{ifk!=0&&!g7250_safety::fpga_gate::drdy_serve_again(busy,dl1_entry_us()){break;}let(serve,clear)=g7250_safety::fpga_gate::drdy_first(").expect("the services, a second block only within the budget");
     assert!(admit < shed && shed < lp, "admit, shed, then serve");
     assert!(!h.contains("tim6_us") && !h.contains("drdy_spent_us"), "no time of its own in DrdyHandler: the vector's is counted");
+    assert_eq!(fn_body(&rx, "fndl1_entry_us()->u32{"), "{g7250_safety::fpga_gate::drdy_spent_us(DL1_T0.load(Ordering::Relaxed),crate::backstop::tim6_us())}");
+    // The time carried over slices, less the budget for each (a leaky bucket), at the admit and
+    // the leave alike.
+    let gate = std::fs::read_to_string(firmware_root().join("crates/safety/src/fpga_gate.rs")).unwrap();
+    let gate = code_of(&gate);
+    assert!(fn_body(&gate, "pubconstfndrdy_admit(slice_now:u32,slice_kept:u32,busy_us:u32)->(bool,u32,u32){").starts_with("{letbusy=drdy_carry(slice_now,slice_kept,busy_us);"));
+    assert!(fn_body(&gate, "pubconstfndrdy_leave(slice_now:u32,slice_kept:u32,busy_us:u32,spent_us:u32)->(u32,u32){").starts_with("{letbusy=drdy_carry(slice_now,slice_kept,busy_us);"));
     assert!(!h.contains("Instant") && !h.contains("crate::now"), "the budget on TIM6 and the backstop's counter only");
     assert_eq!(fn_body(&rx, "pubfndl1_enter(){"), "{DL1_T0.store(crate::backstop::tim6_us(),Ordering::Relaxed);}");
-    assert_eq!(fn_body(&rx, "pubfndl1_leave(){"), "{letspent=g7250_safety::fpga_gate::drdy_spent_us(DL1_T0.load(Ordering::Relaxed),crate::backstop::tim6_us());let(slice,busy)=g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(),DL1_SLICE.load(Ordering::Relaxed),DL1_BUSY_US.load(Ordering::Relaxed),spent);DL1_SLICE.store(slice,Ordering::Relaxed);DL1_BUSY_US.store(busy,Ordering::Relaxed);}");
+    assert_eq!(fn_body(&rx, "pubfndl1_leave(){"), "{let(slice,busy)=g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(),DL1_SLICE.load(Ordering::Relaxed),DL1_BUSY_US.load(Ordering::Relaxed),dl1_entry_us());DL1_SLICE.store(slice,Ordering::Relaxed);DL1_BUSY_US.store(busy,Ordering::Relaxed);}");
     assert_eq!(rx.matches("DL1_BUSY_US.store(").count(), 2);
     assert_eq!(rx.matches("DL1_T0.store(").count(), 1);
     // ExtiEnter and ExtiLeave: the vector's first and last handlers, each calling its end once.
@@ -4088,7 +4095,7 @@ fn line_10_is_masked_only_by_rx_start_and_stop_and_no_exti_handler_masks_a_line_
     assert!(!rx.contains("imr("), "rx.rs writes no IMR1 itself");
     assert!(rx.contains(".drdy_irq(true)") && rx.contains(".drdy_irq(false)"), "rx::start and rx::stop");
     let drdy = fn_body(&rx, "unsafefnon_interrupt(){");
-    assert!(drdy.contains("for_in0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{let(serve,clear)=g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(),n!=0);ifclear{bus.drdy_clear_pending();}if!serve{break;}unsafe{serve_drdy(&bus,n)};crate::wakes::drdy_served();}"), "at most DRDY_SERVES_PER_ENTRY services an entry, each counted (M3)");
+    assert!(drdy.contains("forkin0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{ifk!=0&&!g7250_safety::fpga_gate::drdy_serve_again(busy,dl1_entry_us()){break;}let(serve,clear)=g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(),n!=0);ifclear{bus.drdy_clear_pending();}if!serve{break;}unsafe{serve_drdy(&bus,n)};crate::wakes::drdy_served();}"), "at most DRDY_SERVES_PER_ENTRY services an entry, the second within DL1's budget, each counted (M3)");
     let net = board_code("app/src/net.rs");
     let int = &net[net.find("implembassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>forCh394IntHandler{").expect("the INT# handler")..];
     let int = fn_body(int, "unsafefnon_interrupt(){");
