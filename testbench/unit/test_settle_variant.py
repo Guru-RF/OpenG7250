@@ -78,6 +78,7 @@ class QuarterOfTRfOff(unittest.TestCase):
         c, w = ctx("redirect", t_rf_off_ms), []
         p = mock.MagicMock()
         p.at.return_value = 1
+        p.emu.return_value = False  # the model's waits (the emulator's RF-gone path is t_m3_rfpath.Path.rf_gone)
         h = mock.MagicMock()
         h.__enter__.return_value = h
         with mock.patch.object(R, "Path", lambda *a, **k: p), mock.patch.object(R, "Host", lambda net: h), \

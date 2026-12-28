@@ -1145,6 +1145,38 @@ def t_a3_02(ctx: Ctx):
         leave(ctx)
 
 
+SEN2_KIND = {"pa_temp_mc": (2, 0)}  # sensor.set names to P-SEN-2's (kind, index) where tb's simulated set lists them
+
+
+def read_period_us(name: str) -> int | None:
+    """The channel's read period (us) from P-SEN-2 in the set in force (tb's simulated set; 0137: count, then per
+    sensor kind, index, read period u32 us, ...); None where the set lists no period for it."""
+    from .encodings import simulated
+    v, key = simulated("P-SEN-2"), SEN2_KIND.get(name)
+    if not v or key is None:
+        return None
+    for k in range(v[0]):
+        e = v[1 + 18 * k:19 + 18 * k]
+        if (e[0], e[1]) == key:
+            return int.from_bytes(e[2:6], "big")
+    return None
+
+
+def bounded(ctx, name: str, label: str, d_us: int | None, bound_us: int, detail: str) -> None:
+    """Gate 511 F1: an action timed from the word applied (the image's sample follows within the channel's read
+    period): within the bound a pass; between the bound and the bound plus P-SEN-2's read period a part naming both
+    (the sample not logged); beyond that, or with no period listed beyond the bound, a fail."""
+    per = read_period_us(name)
+    figs = f"bound {bound_us / 1000:g} ms, read period " + (f"{per / 1000:g} ms (P-SEN-2)" if per else "none listed in "
+                                                              "P-SEN-2 for this channel")
+    if d_us is not None and bound_us < d_us <= bound_us + (per or 0):
+        ctx.part(f"{label}: not judged, {d_us / 1000} ms from the word applied lies within the channel's read period "
+                 f"past the bound ({figs}); {detail}")
+        ctx.no_pass = True
+        return
+    ctx.check(label, d_us is not None and d_us <= bound_us, f"{detail}; {figs}")
+
+
 TEMP_LEVEL = {"PA temperature above T1: WARN": 50_000, "PA temperature above T2: REDUCE": 60_000,
               "PA temperature above T3: UNKEY": 70_000, "PA temperature above T4: FAULT PA_OVERTEMP": 80_000}
 EMU_ROW_PARTS = {  # T-A3-02's rows the emulator cannot time, and why (the reason named in the part)
@@ -1244,18 +1276,14 @@ def t_a3_02_emu(ctx: Ctx):
                         return
                     due = t + round(due_s * 1e6)
                     at, how = emu_action(ctx, p, ev, due if temp else t, kind, pred)
-                    name = (f"{label}, {tag}: the action within {max_ms} ms of the "
-                            + ("filtered crossing (estimated)" if temp else "injected word applied"))
+                    chk = (f"{label}, {tag}: the action within {max_ms} ms of the "
+                           + ("filtered crossing (estimated)" if temp else "injected word applied"))
                     d = (f"{(at - due) / 1000 if at is not None else None} ms ({how}; applied at {t} us, {APPLIED}"
                          + (f", crossing {due_s:.2f} s later by the bench's filter estimate" if temp else "") + ")")
-                    if not temp and at is not None and at - due > max_ms * 1000:
-                        # the bound runs from the image's sample, which follows the word applied within the channel's
-                        # sampling period (not in hw.trace): within it from the word is a pass, beyond it unknown
-                        ctx.part(f"{name}: not judged, {d}: the image's sample of the word is not logged (its sampling "
-                                 "period lies between the word applied and the bound's start)")
-                        ctx.no_pass = True
-                    else:
-                        ctx.check(name, at is not None and at - due <= max_ms * 1000, d)
+                    if temp:
+                        ctx.check(chk, at is not None and at - due <= max_ms * 1000, d)
+                    else:  # gate 511 F1: the bound plus P-SEN-2's read period, a fail beyond it
+                        bounded(ctx, name, chk, None if at is None else at - due, max_ms * 1000, d)
                     sensors(ctx, **NORMAL)
                 keyed_run(0.5 if loaded else None, body)
 
@@ -1616,11 +1644,11 @@ def t_a3_13(ctx: Ctx):
             keyed = keyed_at(ev, t, "rf" if emu and any(e.get("kind") == "rf" for e in ev) else "key")
             if keyed is None:
                 ctx.part("SWR above S2 under the flood: rf.log has no key event before the injected sample")
-            elif keyed and emu and at is not None and at - t > 10_000:
-                ctx.part(f"SWR above S2 under the flood: UNKEY {(at - t) / 1000} ms after the word applied ({how_off}): "
-                         "not judged beyond 10 ms, the image's sample of the word is not logged (its sampling period lies "
-                         "between the word applied and the bound's start)")
-                ctx.no_pass = True
+            elif keyed and emu:  # gate 511 F1: the 10 ms plus P-SEN-2's read period, a fail beyond it
+                bounded(ctx, "rev_power_mw", "SWR above S2 under the flood: UNKEY within 10 ms of the injected sample",
+                        None if at is None else at - t, 10_000,
+                        f"{(at - t) / 1000 if at is not None else None} ms (RF off: {how_off}; the sample's moment: its "
+                        "adc_raw entry, the word applied)")
             elif keyed:
                 ctx.check("SWR above S2 under the flood: UNKEY within 10 ms of the injected sample ("
                           + (f"RF off: {how_off}; the sample's moment: its adc_raw entry, the word applied)" if emu else

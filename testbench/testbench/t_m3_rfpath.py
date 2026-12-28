@@ -207,6 +207,23 @@ class Path:
         t = [e["t_us"] for e in self.events() if e["kind"] == kind and e["value"] == v and e["t_us"] >= after]
         return t[0] if t else None
 
+    def rf_gone(self, after: int) -> tuple[int | None, str]:
+        """On the emulator, RF gone after `after` without SEND (fw-m4, 28 Dec: the image's Send has no pin in this build;
+        hw.trace's three lines are T and R): RF off (rf_off_of), plus t_rf_off on a guard-time build (P-RF-3 mode 1:
+        RF counts as gone then, A3.9a item 1); (t_us, how)."""
+        from .t_b10_more import rf_off_of
+        from .t_reset_rf import guard_time_build
+        off, how = rf_off_of(self.ctx, self.events(), after, self.h)
+        if off is not None and guard_time_build(self.ctx):
+            return off + t_rf_off_us(self.ctx), f"RF off ({how}) + t_rf_off {t_rf_off_us(self.ctx) / 1000:g} ms (guard build)"
+        return off, f"RF off ({how})"
+
+    def no_send(self, what: str) -> None:
+        """On the emulator, a SEND claim not judged: the image's Send step has no pin there (fw-m4, 28 Dec)."""
+        self.ctx.part(f"{what}: SEND not judged on the emulator: the image's Send step has no pin in this build (fw-m4; "
+                      "hw.trace's three lines are the key sequence's T and R lines), the T and R lines judged instead")
+        self.ctx.no_pass = True
+
     def unoffered(self, kind: str, what: str) -> None:
         """On the emulator, a check that also counts rf.log kind `kind` (not offered there) judges without it: a part
         naming it (no pass)."""
@@ -292,9 +309,15 @@ def t_a3_27(ctx: Ctx):
             t1 = mark(ctx)
             p.o.set(ptt=False)
             p.o.idle(0.1)
-            back, gone = p.at("relay", S7, t1), p.at("send", 0, t1)
-            ctx.check("after the unkey and RF gone (SEND released): back to the 7 MHz state",
-                      back is not None and gone is not None and back >= gone, f"send 0 {gone}, relay 3 {back}")
+            if p.emu():  # no SEND pin here: RF gone by RF off (+ t_rf_off on a guard build)
+                back = p.at("relay", S7, t1)
+                gone, how = p.rf_gone(t1)
+                ctx.check("after the unkey and RF gone: back to the 7 MHz state", back is not None and gone is not None
+                          and back >= gone, f"RF gone {gone} ({how}), relay 3 {back}")
+            else:
+                back, gone = p.at("relay", S7, t1), p.at("send", 0, t1)
+                ctx.check("after the unkey and RF gone (SEND released): back to the 7 MHz state",
+                          back is not None and gone is not None and back >= gone, f"send 0 {gone}, relay 3 {back}")
         finally:
             p.stop()
             h.stop()
@@ -458,23 +481,29 @@ def t_a3_46(ctx: Ctx):
             ev = [e for e in p.events() if e["t_us"] >= t0]
             ons = [e["t_us"] for e in ev if e["kind"] == "rf" and e["value"] == 1]
             first_tr = p.at("tr", 1, t0)
-            send0, tr0 = p.at("send", 0, t0), p.at("tr", 0, t0)
+            tr0 = p.at("tr", 0, t0)
+            send0 = tr0 if p.emu() else p.at("send", 0, t0)  # the emulator: the T and R lines (no SEND pin)
+            if p.emu():
+                p.no_send("SEND stays in TX between the elements and returns after the hang delay")
             ctx.check("four elements", len(ons) >= 4, f"{len(ons)} RF-on")
-            ctx.check("SEND and T/R stay in TX between the elements", send0 is not None and send0 > ons[-1],
-                      f"send 0 {send0}, last element {ons[-1] if ons else None}")
+            ctx.check(("T/R" if p.emu() else "SEND and T/R") + " stay in TX between the elements",
+                      send0 is not None and bool(ons) and send0 > ons[-1],
+                      f"{'tr' if p.emu() else 'send'} 0 {send0}, last element {ons[-1] if ons else None}")
             if last_off is not None and send0 is not None:
                 ctx.check("they return only after 200 ms without an element and RF gone",
                           send0 - last_off >= 200_000 and tr0 is not None and tr0 >= send0,
-                          f"send 0 {(send0 - last_off) / 1000:.1f} ms after the last mark, tr 0 {tr0}")
+                          f"{'tr' if p.emu() else 'send'} 0 {(send0 - last_off) / 1000:.1f} ms after the last mark, "
+                          f"tr 0 {tr0}")
             # a drop event in the hang delay: the owner disarms
             t1 = mark(ctx)
             elements(p, 1)
             t2 = mark(ctx)
             p.o.write([(TX_ARM, 0)])
             radio_wait(ctx, 0.1)
-            s0 = p.at("send", 0, t1)
-            ctx.check("a drop event (TX_ARM = 0) in the hang delay: SEND released at once after RF gone, not after the "
-                      "200 ms", s0 is not None and s0 - t2 <= t_rf_off_us(ctx) + TOL_US + 10_000,
+            s0 = p.at("tr", 0, t1) if p.emu() else p.at("send", 0, t1)  # the emulator: the T and R return
+            ctx.check("a drop event (TX_ARM = 0) in the hang delay: " + ("T/R back" if p.emu() else "SEND released")
+                      + " at once after RF gone, not after the 200 ms", s0 is not None
+                      and s0 - t2 <= t_rf_off_us(ctx) + TOL_US + 10_000,
                       f"send 0 {(s0 - t2) / 1000 if s0 else None} ms after the drop (t_rf_off + the ticks and the bench's "
                       "own call, 10 ms)")
         finally:
@@ -691,9 +720,15 @@ def t_a3_30(ctx: Ctx):
             p.o.set(ptt=True)  # inside t_rf_off
             edge = mark(ctx)
             p.o.idle(0.15)
-            gone, key = p.at("send", 0, t0), p.at("key", 1, edge - 1000)
-            ctx.check("the edge keys only after RF gone (SEND released) and the settle",
-                      gone is not None and key is not None and key >= gone, f"send 0 {gone}, key {key}")
+            if p.emu():  # RF gone by RF off (+ t_rf_off on a guard build); the key is RF on (rf 1), spec 2ba134a1
+                gone, how = p.rf_gone(t0)
+                key = p.at("rf", 1, edge - 1000)
+                ctx.check("the edge keys (RF on) only after RF gone and the settle", gone is not None and key is not None
+                          and key >= gone, f"RF gone {gone} ({how}), RF on {key}")
+            else:
+                gone, key = p.at("send", 0, t0), p.at("key", 1, edge - 1000)
+                ctx.check("the edge keys only after RF gone (SEND released) and the settle",
+                          gone is not None and key is not None and key >= gone, f"send 0 {gone}, key {key}")
             p.o.set(ptt=False)
             p.o.idle(0.1)
             p.o.set(ptt=True)
@@ -1139,9 +1174,16 @@ def t_a3_49(ctx: Ctx):
                     return
                 ctx.eq(f"{label}: ends the hang delay, unkey reason {want_reason}", None if got is None else got[:2],
                        (0, want_reason))
-                s0, tr0 = p.at("send", 0, t0), p.at("tr", 0, t0)
-                ctx.check(f"{label}: RF gone, SEND released, then T/R back", None not in (end, s0, tr0)
-                          and end <= s0 <= tr0, f"unkey {end}, send 0 {s0}, tr 0 {tr0}")
+                tr0 = p.at("tr", 0, t0)
+                if p.emu():  # no SEND pin: RF gone (RF off + t_rf_off on a guard build), then T/R back
+                    s0, how = p.rf_gone(t0)
+                    p.no_send(f"{label}: SEND released between RF gone and the T/R return")
+                    ctx.check(f"{label}: RF gone, then T/R back", None not in (s0, tr0) and s0 <= tr0,
+                              f"RF gone {s0} ({how}), tr 0 {tr0}")
+                else:
+                    s0 = p.at("send", 0, t0)
+                    ctx.check(f"{label}: RF gone, SEND released, then T/R back", None not in (end, s0, tr0)
+                              and end <= s0 <= tr0, f"unkey {end}, send 0 {s0}, tr 0 {tr0}")
                 if relay_after is not None:
                     r = p.at(kind, relay_after, t0)
                     ctx.check(f"{label}: the {kind} change only after the T/R return", r is not None and tr0 is not None

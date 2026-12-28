@@ -771,5 +771,31 @@ class RfOffReadings(unittest.TestCase):
         self.assertEqual(C.keyed_at(ev, 40_000, "rf"), 1)
 
 
+
+class Gate511F1(unittest.TestCase):
+    """Gate 511 F1: a time from the word applied judged against the bound plus P-SEN-2's read period: a pass within the
+    bound, a part between, a fail beyond (an UNKEY 500 ms late is a fail, never 'not judged')."""
+
+    def go(self, name, d):
+        from testbench import t_m3_caps as C
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        C.bounded(c, name, "the action", d, 10_000, "d")
+        return c
+
+    def test_read_period(self):
+        from testbench import t_m3_caps as C
+        self.assertEqual(C.read_period_us("pa_temp_mc"), 1_000, "tb's simulated P-SEN-2")
+        self.assertIsNone(C.read_period_us("supply_mv"), "not listed")
+
+    def test_pass_part_fail(self):
+        self.assertTrue(self.go("pa_temp_mc", 9_000).checks[-1]["ok"])
+        c = self.go("pa_temp_mc", 10_500)
+        self.assertTrue(c.no_pass and not c.checks and "read period 1 ms (P-SEN-2)" in c.parts[-1], c.parts)
+        self.assertFalse(self.go("pa_temp_mc", 11_500).checks[-1]["ok"])
+        self.assertFalse(self.go("rev_power_mw", 500_000).checks[-1]["ok"], "500 ms late: a fail")
+        self.assertFalse(self.go("supply_mv", 12_000).checks[-1]["ok"], "no period listed: the bound alone")
+        self.assertFalse(self.go("supply_mv", None).checks[-1]["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
