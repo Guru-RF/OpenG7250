@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.10 (DL1), informative: the 500 µs budget per 1 ms slice counts the sample service as before
+  (0149's 18 % at 192 ksps stands); beside it the firmware's second count of the whole interrupt
+  entry, carried across slices against a cap only a storm reaches, keeps thread mode at least 20 %
+  of each ms in a storm; the cap a firmware design value under A3.10, 750 µs a ms on fw/v2-m4
+  040ac513 (fw-m4's finding on 987f7d80; the gate's choice (a), 2026-12-29). Held for gate review
+  535.
 - A3.9a item 4: where the key needs an RF-path change, the key sequence's first steps (bias, chain
   A, the T/R relay, the RX attenuator during TX) may be commanded with the band relays inside the
   one settle, with no second settle; the key of A3.1a is the settle's end, and a request released
