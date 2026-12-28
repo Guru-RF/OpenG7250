@@ -11,7 +11,8 @@ Editorial:
   A, the T/R relay, the RX attenuator during TX) may be commanded with the band relays inside the
   one settle, with no second settle; the key of A3.1a is the settle's end, and a request released
   before it gives the key up with no SEND and no RF (fw-m4's placing of T-B10-51's break-in-clear
-  case, 2026-12-28).
+  case, 2026-12-28); a relay commanded inside that settle is commanded back only after its own
+  settle, unless HIS-07 allows otherwise (gate review 504 N1).
 - B10.5 "Start": the underflow starts at the key of A3.1a, the moment every key condition holds
   and A3.9a item 4's sequence starts (B10.5a's key-on; with an RF-path change, the end of the one
   settle), not the RF enable B10.5b calls "the PTT key" (fw-m4's placing of T-B10-32 on 73a8d45a,
