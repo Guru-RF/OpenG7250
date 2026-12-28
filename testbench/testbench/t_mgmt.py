@@ -338,6 +338,21 @@ def set_completes(ctx) -> bool:
     return board_held(ctx, "P-ATU-1") is True
 
 
+RF2_PARAM, RF2_ENV = "p_rf2_recommand", "G7250_P_RF2_RECOMMAND"
+
+
+def rf2_recommand(ctx) -> int:
+    """P-RF-2's re-command byte for the set written to the emulator (openg7250, 28 Dec): params p_rf2_recommand, else
+    G7250_P_RF2_RECOMMAND, else 1 (tb's simulated set: a relay may be commanded again before it has settled); 0 makes
+    a variant set in which it may not (HIS-07)."""
+    import os
+    v = ((getattr(ctx, "params", None) or {}) if ctx is not None else {}).get(RF2_PARAM, os.environ.get(RF2_ENV))
+    try:
+        return 0 if v not in (None, "") and int(v) == 0 else 1
+    except (TypeError, ValueError):
+        return 1
+
+
 def simulated_set(ctx=None) -> bytes:
     """The simulated calibration set: the unit ids of the freeze rule (0094 (b), accepted 5 Dec 2026: a set holds unit
     values only, point 6), each in its Annex P encoding (spec d65c131, point 7). P-ATU-1 is a board value since 0122,
@@ -346,8 +361,10 @@ def simulated_set(ctx=None) -> bytes:
     # theirs (testbench/encodings.py, the same values as the reference model's own set)
     from .encodings import simulated
     ids = [p for p in FREEZE_SET if p in UNIT_IDS]
-    return calibration_payload({p: (simulated_prx2() if p == "P-RX-2" else simulated(p)) for p in ids},
-                               date=1_763_683_200)
+    vals = {p: (simulated_prx2() if p == "P-RX-2" else simulated(p)) for p in ids}
+    if ctx is not None and "P-RF-2" in vals and vals["P-RF-2"] is not None and rf2_recommand(ctx) == 0:
+        vals["P-RF-2"] = vals["P-RF-2"][:4] + b"\x00"  # the variant: re-command before settled not allowed
+    return calibration_payload(vals, date=1_763_683_200)
 
 
 def arm_once(ctx, h: Host) -> int | None:

@@ -395,6 +395,53 @@ def first_element(ctx: Ctx, cw) -> None:
 WHAT_51 = "the T/R relay and SEND following key.log with break-in, and a PTT edge keying with break-in clear"
 
 
+def stored_rf2(ctx) -> int | None:
+    """P-RF-2's re-command byte in the set the radio holds (GET_CALIBRATION), or None where not readable."""
+    from .mgmt import Mgmt, parse_calibration
+    try:
+        with Mgmt(ctx.net) as c:
+            r = c.req("GET_CALIBRATION")
+        v = parse_calibration(r["payload"])[3].get("P-RF-2") if r and r.get("status") == 0 else None
+        return v[4] if v is not None and len(v) >= 5 else None
+    except Exception:  # noqa: BLE001 - a read-back's failure is named, never the row's error
+        return None
+
+
+def tr_back_check(ctx, ev: list, t_press: int) -> None:
+    """T-B10-51's PTT case (openg7250, 28 Dec; HIS-07): a key given up inside the settle moves T and R back only after
+    t_settle from T and R's own command, where re-command before settled is not allowed (P-RF-2 byte 4 = 0: the row's
+    p_rf2_recommand 0, the stored set read back). T and R: rf.log tr (all four lines), else chain A's T and R bit
+    (rf.log key on the emulator). Judged with the param at 0 and the set's byte read back 0; information otherwise."""
+    from .t_m3_rfpath import t_settle_us
+    from .t_mgmt import rf2_recommand
+    kind = "tr" if any(e.get("kind") == "tr" for e in ev) else "key"
+    on = next((e["t_us"] for e in ev if e["kind"] == kind and e["value"] == 1 and e["t_us"] >= t_press), None)
+    off = next((e["t_us"] for e in ev if e["kind"] == kind and e["value"] == 0 and on is not None
+                and e["t_us"] > on), None)
+    d = None if None in (on, off) else off - on
+    ts = t_settle_us(ctx)
+    detail = (f"T and R ({'rf.log tr' if kind == 'tr' else 'chain A T and R bit, rf.log key'}) commanded at "
+              f"{None if on is None else (on - t_press) / 1000} ms after the edge, back "
+              f"{None if d is None else d / 1000} ms after its command (t_settle {ts / 1000:g} ms)")
+    want = rf2_recommand(ctx)
+    if want != 0:
+        ctx.check("information (not judged): T and R back after a key given up inside the settle (P-RF-2 re-command "
+                  "allowed: the row's p_rf2_recommand 1)", True, detail)
+        return
+    got = stored_rf2(ctx)
+    if got != 0:
+        ctx.part(f"T and R back only after t_settle (P-RF-2 re-command not allowed): not judged, the stored set's byte "
+                 f"reads {got}, not 0 (the variant did not take); {detail}")
+        ctx.no_pass = True
+        return
+    if on is None:
+        ctx.check("information (not judged): T and R not commanded after the edge (the key given up before it)", True,
+                  detail)
+        return
+    ctx.check("with re-command before settled not allowed (P-RF-2 byte 4 = 0, read back): T and R moved back only "
+              "after t_settle from its own command (HIS-07)", d is not None and d >= ts, detail)
+
+
 PTT_INJECT_US = 20_000  # the PTT case on the emulator: the press placed this far ahead of its net.inject call
 
 
@@ -473,6 +520,7 @@ def ptt_released_in_settle(ctx, h, o) -> None:
     if not is_model(ctx.endpoint):
         from .emu_sensors import keyed_words, trace_events
         drive = keyed_words(trace_events(ctx), t_press, t_press + 300_000)
+    tr_back_check(ctx, ev, t_press)
     ctx.check(f"break-in clear: a PTT edge whose key moves the relays (DUC0 {F_TX / 1e6:g} MHz), released inside the "
               "relay move's settle: no element and no RF (no SEND asserted, no rf 1, no nonzero drive word over 300 ms; "
               "chain A's T and R bit not read as the key, spec 2ba134a1), nothing latched and the unkey after the "

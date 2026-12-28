@@ -1552,19 +1552,31 @@ def rf_off_of(ctx, ev: list, on: int | None, h) -> tuple[int | None, str]:
                 continue
             pairs = parse_regs(bytes.fromhex(e.get("head", "")))
             if any(a == TX_STATE and not v & 1 for a, v in pairs):
-                return int(e["t_us"]), "the radio's TX_STATE push with bit 0 clear (net.log; rf.log has no rf event)"
+                return int(e["t_us"]), ("the radio's TX_STATE push with bit 0 clear (net.log; rf.log has no rf event): "
+                                        "the push leaves after RF off, so the interval reads longer than RF off's")
     return None, ("rf.log has no rf event (the drive word was 0), and neither hw.trace's FPGA TX enable clear nor a "
                   "TX_STATE push with bit 0 clear in net.log was found")
 
 
 def key_of_a3_1a(ctx, ev: list, t_edge: int) -> tuple[int | None, str]:
-    """The key of A3.1a after a PTT edge at t_edge (spec 2ba134a1): with an RF-path change the end of its one settle
-    (rf.log's relay move + t_settle), without one item 4's first step (rf.log's key 1); (t_us, how)."""
-    from .t_emu_b10 import relay_window
-    from .t_m3_rfpath import t_settle_us
-    rm, kon = relay_window(ev, t_edge, t_settle_us(ctx))
-    if rm is not None:
-        return kon, f"the relay move's settle end, {(kon - t_edge) / 1000:.2f} ms after the edge"
+    """The key of A3.1a after a PTT edge at t_edge (spec 2ba134a1): with an RF-path change the end of its one settle,
+    counted from the LAST relay command inside it (gate 506 N1: later relays are commanded inside the settle, 0.19 ms
+    in emu's trace), each relay move before the running settle's end extending it; without one item 4's first step
+    (rf.log's key 1); (t_us, how)."""
+    from .t_m3_rfpath import RELAY_MOVES, t_settle_us
+    ts = t_settle_us(ctx)
+    moves = sorted(e["t_us"] for e in ev if e.get("kind") in RELAY_MOVES and e.get("t_us", -1) >= t_edge)
+    if moves:
+        last = moves[0]
+        for m in moves[1:]:
+            if m < last + ts:
+                last = m
+            else:
+                break
+        kon = last + ts
+        return kon, (f"the settle's end from the last relay command in it ({(last - t_edge) / 1000:.2f} ms after the "
+                     f"edge, {sum(1 for m in moves if m <= last)} relay commands), {(kon - t_edge) / 1000:.2f} ms after "
+                     "the edge")
     k1 = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 1 and e["t_us"] >= t_edge), None)
     return k1, "no RF-path change: the key sequence's first step (rf.log key 1)"
 

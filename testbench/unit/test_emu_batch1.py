@@ -624,7 +624,11 @@ class KeyOfA31a(unittest.TestCase):
             on, how = T.key_of_a3_1a(c, [{"kind": "relay_word", "t_us": 1_400, "value": 3},
                                          {"kind": "key", "t_us": 1_500, "value": 1}], 1_000)
             self.assertEqual(on, 21_400)
-            self.assertIn("settle end", how)
+            self.assertIn("settle's end from the last relay command", how)
+            on, how = T.key_of_a3_1a(c, [{"kind": "relay_word", "t_us": 1_400, "value": 3},
+                                         {"kind": "relay_word", "t_us": 1_590, "value": 7},  # inside the settle
+                                         {"kind": "relay_word", "t_us": 60_000, "value": 1}], 1_000)  # after it
+            self.assertEqual(on, 21_590, "gate 506 N1: from the last relay command inside the settle")
             on, how = T.key_of_a3_1a(c, [{"kind": "key", "t_us": 1_500, "value": 1}], 1_000)
             self.assertEqual(on, 1_500)
             self.assertIn("no RF-path change", how)
@@ -652,11 +656,63 @@ class KeyOfA31a(unittest.TestCase):
             t, how = T.rf_off_of(c, key_only, 20_000, h)
             self.assertEqual(t, 96_000)
             self.assertIn("TX_STATE push", how)
+            self.assertIn("reads longer", how, "gate 506 N1: the push fallback named")
         with mock.patch("testbench.emu_sensors.trace_events", lambda ctx: []), \
                 mock.patch("testbench.trace.fpga_tx_off", lambda ev: []), \
                 mock.patch("testbench.t_a2.netlog_read", lambda ctx: []):
             t, how = T.rf_off_of(c, key_only, 20_000, h)
             self.assertIsNone(t, "never key 0's 125.9")
+
+
+
+class Rf2Variant(unittest.TestCase):
+    """openg7250 28 Dec (HIS-07): p_rf2_recommand 0 writes P-RF-2's re-command byte 0 in the emulator's set; T-B10-51's
+    PTT case then judges T and R back only after t_settle (the set read back); with 1, information."""
+
+    def ctx(self, **params):
+        return core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []}, params)
+
+    def test_param_and_set(self):
+        from unittest import mock
+        from testbench import t_mgmt as M
+        from testbench.mgmt import parse_calibration
+        with mock.patch.dict("os.environ", {}, clear=False):
+            import os
+            os.environ.pop(M.RF2_ENV, None)
+            self.assertEqual(M.rf2_recommand(self.ctx()), 1)
+            self.assertEqual(M.rf2_recommand(self.ctx(p_rf2_recommand=0)), 0)
+            os.environ[M.RF2_ENV] = "0"
+            self.assertEqual(M.rf2_recommand(self.ctx()), 0)
+            os.environ.pop(M.RF2_ENV, None)
+        sid = bytes(32)  # GET_CALIBRATION's reply leads with the set id; SET_CALIBRATION's payload has none
+        v0 = parse_calibration(sid + M.simulated_set(self.ctx(p_rf2_recommand=0)))[3]["P-RF-2"]
+        v1 = parse_calibration(sid + M.simulated_set(self.ctx()))[3]["P-RF-2"]
+        self.assertEqual((v0[:4], v0[4], v1[4]), (v1[:4], 0, 1), "only byte 4 differs")
+
+    def run_tr(self, ev, param, stored):
+        from unittest import mock
+        from testbench import t_emu_b10 as E
+        c = self.ctx(**({"p_rf2_recommand": param} if param is not None else {}))
+        with mock.patch("testbench.t_m3_rfpath.t_settle_us", lambda ctx: 20_000), \
+                mock.patch.object(E, "stored_rf2", lambda ctx: stored):
+            E.tr_back_check(c, ev, 1_000)
+        return c
+
+    def test_judged_with_the_variant(self):
+        ev_ok = [{"kind": "tr", "t_us": 1_400, "value": 1}, {"kind": "tr", "t_us": 21_500, "value": 0}]
+        c = self.run_tr(ev_ok, 0, 0)
+        self.assertTrue(c.checks[-1]["ok"] and "only after t_settle" in c.checks[-1]["name"], c.checks)
+        ev_bad = [{"kind": "tr", "t_us": 1_400, "value": 1}, {"kind": "tr", "t_us": 8_000, "value": 0}]
+        self.assertFalse(self.run_tr(ev_bad, 0, 0).checks[-1]["ok"])
+
+    def test_the_variant_not_taken_is_a_part(self):
+        c = self.run_tr([{"kind": "tr", "t_us": 1_400, "value": 1}], 0, 1)
+        self.assertTrue(c.no_pass and any("did not take" in p for p in c.parts), c.parts)
+
+    def test_information_with_re_command_allowed(self):
+        c = self.run_tr([{"kind": "key", "t_us": 1_400, "value": 1}, {"kind": "key", "t_us": 6_000, "value": 0}],
+                        None, None)
+        self.assertTrue(c.checks[-1]["ok"] and "information" in c.checks[-1]["name"])
 
 
 if __name__ == "__main__":

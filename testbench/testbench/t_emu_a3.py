@@ -79,7 +79,7 @@ def cal_write(ctx, cmd: str) -> int | None:
     s, r = secret_of(ctx), None
     with Mgmt(ctx.net) as c:
         for _ in range(4):
-            r = authed_retransmit(c, cmd, s, simulated_set() if cmd == "SET_CALIBRATION" else b"")
+            r = authed_retransmit(c, cmd, s, simulated_set(ctx) if cmd == "SET_CALIBRATION" else b"")
             if not r or r.get("status") != 57:
                 break
             radio_pause(0.6)  # a P2 session still running: its watchdog ends it in a radio second
