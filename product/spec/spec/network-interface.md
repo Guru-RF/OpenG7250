@@ -2180,7 +2180,12 @@ relay of A3.9.
    the later of the two has ended, so it lasts the longer of them, not their sum; where the bias
    settle ends later, the step's length takes the place of `t_settle` in the bound of B10.5,
    0088 item 4), SEND, RF delay
-   (DUC-specific byte 13), RF. The arm opens none of these; the bias and chain A return to their
+   (DUC-specific byte 13), RF. Where the key needs an RF-path change, these first steps (the bias
+   and chain A leaving their safe levels, the T/R relay and the RX attenuator during TX to their TX
+   position) may be commanded with the band relays, inside the one settle of items 2, 3 and 3a,
+   with no second settle; the key of A3.1a (B10.5a's key-on) is then the end of that settle, and a
+   request released before it gives the key up: the pins return to their safe levels in the order
+   of an unkey, with no SEND and no RF (B10.5a "First element of a transmission"). The arm opens none of these; the bias and chain A return to their
    safe levels once RF is gone at the unkey, with the T/R relay (0088). With break-in clear the moment RF is enabled at the
    end of this sequence is "the PTT key" of B10.5b: keyer RF inside the PTT transmission
    starts only from it, and a KEY closure or paddle edge before it counts as held at the PTT
