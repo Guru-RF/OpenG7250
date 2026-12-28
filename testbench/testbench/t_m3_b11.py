@@ -84,6 +84,9 @@ class Phases:
         self.ctx, self.h, self.c = ctx, h, c
         self.o = Owner(ctx, h)
         self.o.setup(CLASS_SSB)
+        # the set-up's arm reading while the session still runs (each Host.write sends a keepalive first): taken after
+        # the keepalives stop, its two register reads (0.3 s each) let the model's 1 s watchdog end T-B11-02's session
+        self.arm_info("after the set-up")
         self.o.idle(0.03)  # 30 ms after the arm confirmation: a first edge passes the 10 ms rule
         # from here only the planned packets: no keepalive before a register read (Host.write), since an unnumbered
         # packet between phases would take part in the numbering. A test's phases end well inside the 1 s watchdog.
@@ -91,7 +94,6 @@ class Phases:
         self.last_seq = 0  # the newest sequence number played (numbered mode: the stop must be newer)
         self.numbered = False  # a numbered packet played: from here no keepalive (it would take part in the numbering)
         self.ka_ptt1 = None  # host time of the last keepalive that carried PTT 1 (gate 500 N1: it can move t_ref)
-        self.arm_info("after the set-up")
         self.n = self.kept(self.counts)  # emu (73a8d45a): this first read left a 1.6 s gap, the watchdog ended the session
 
     def kept(self, fn):
