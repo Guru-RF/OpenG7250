@@ -12,7 +12,7 @@
 //   - raw = round(V / Vref * (2^bits - 1)) from per-channel input voltages set by
 //     the harness or a plant (SetChannelVoltage); unset channels read 0 V; a raw
 //     result set per channel (SetChannelRaw, the bench's sensor.raw) takes
-//     precedence as given, unclamped, until cleared or Reset
+//     precedence as given, unclamped, until cleared or a power-on (an MCU reset keeps it)
 //   - EOC, EOS, OVR (DR not read before the next result, DMNGT = 0), with the
 //     interrupt line from IER; DR read clears EOC
 //   - DMA: a request edge per conversion when DMNGT is one-shot (01) or
@@ -49,7 +49,9 @@ namespace Antmicro.Renode.Peripherals.Analog
         private readonly uint[] adc1 = new uint[0x100 / 4], adc2 = new uint[0x100 / 4], common = new uint[0x10 / 4];
         private readonly double[] volts = new double[20];
         // sensor.raw (2026-11-30, tb's fixture): a conversion result set as given per channel, -1 = none; it takes
-        // precedence over the voltage, is not clamped to the resolution, and is cleared by Reset (a power cycle)
+        // precedence over the voltage, is not clamped to the resolution. It stands for the sensor's voltage, which an
+        // MCU reset does not change: kept over Reset (a software or watchdog reset, 2026-12-28, tb's T-B8-13 through the
+        // coordinator), cleared only at a power-on (PowerOnDone: power.cycle, the restart after power.cut)
         private readonly long[] raws = new long[20];
         // sensor.set while_keyed (2026-12-01): a raw result that reads only while RF is on (the probe, registered by
         // the bench agent: the TX levels off their safe levels), else 0; -1 = none
@@ -91,7 +93,14 @@ namespace Antmicro.Renode.Peripherals.Analog
                                    direction: Direction.Descending, enabled: false,
                                    workMode: WorkMode.Periodic, eventEnabled: true);
             timer.LimitReached += Conversion;
+            ClearRawWords();
             Reset();
+        }
+
+        // the bench's raw words (sensor.raw, sensor.set, with while_keyed and follow_drive) back to none
+        private void ClearRawWords()
+        {
+            lock(sync) for(int i = 0; i < raws.Length; i++) { raws[i] = -1; rawsKeyed[i] = -1; keyedHold[i] = false; }
         }
 
         // ---- conversion time (2026-12-20, the coordinator for fw-m4) from the image's own ADC setting, RM0468 28.4.3,
@@ -210,7 +219,7 @@ namespace Antmicro.Renode.Peripherals.Analog
         // puts every field back as built (the registers, the raw readings from sensor.set, the input voltages as the
         // PA plant published them at the start); Reset then drops the interrupt and DMA lines.
         public void PowerOnCleanup() { lock(sync) timer.Enabled = false; }
-        public void PowerOnDone() { Reset(); }
+        public void PowerOnDone() { ClearRawWords(); Reset(); }
 
         public void Reset()
         {
@@ -222,7 +231,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 adc1[0x08 / 4] = DEEPPWD;     // CR reset value: deep power-down
                 adc2[0x08 / 4] = DEEPPWD;
                 isr = 0; dr = 0; rank = 0; running = false; conversions = 0; convTraced = 0; startChannel = -1;
-                for(int i = 0; i < raws.Length; i++) { raws[i] = -1; rawsKeyed[i] = -1; keyedHold[i] = false; }
+                // the bench's raw words are the sensors' voltages: an MCU reset keeps them (ClearRawWords at power-on)
                 timer.Enabled = false;
             }
             IRQ.Unset(); DmaRequest.Unset();

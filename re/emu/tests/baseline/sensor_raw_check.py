@@ -7,7 +7,9 @@
   an extra argument, and clear that is not true and alone each answer ok false and send nothing;
 - in Renode (the ADC model alone, the processor halted; skipped without the pinned Renode): a 12-bit conversion of
   INP4 at 1.65 V gives 0x7FF; with SetChannelRaw 4 5000 the next conversion gives 0x1388 (not clamped to 12 bits);
-  after ClearChannelRaws 0x7FF again; a raw value set before a machine reset is gone after it (GetChannelRaw -1).
+  after ClearChannelRaws 0x7FF again; a raw value set before a machine reset (the image's software or watchdog
+  reset) is kept after it (GetChannelRaw 7: a sensor's voltage does not change at an MCU reset, 2026-12-28) and gone
+  after the power-on step (PowerOnDone, as power.cycle runs it: GetChannelRaw -1).
 
   python3 tests/baseline/sensor_raw_check.py
 """
@@ -92,6 +94,7 @@ else:
         "sysbus.adc12 SetChannelRaw 4 5000", start + 'echo "MARK raw"', "sysbus ReadDoubleWord 0x40022040",
         "sysbus.adc12 ClearChannelRaws", start + 'echo "MARK cleared"', "sysbus ReadDoubleWord 0x40022040",
         "sysbus.adc12 SetChannelRaw 4 7", "machine Reset", 'echo "MARK reset"', "sysbus.adc12 GetChannelRaw 4",
+        "sysbus.adc12 PowerOnDone", 'echo "MARK poweron"', "sysbus.adc12 GetChannelRaw 4",
         "quit", ""])
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "sensor_raw.resc")
@@ -109,6 +112,7 @@ else:
     check("INP4 at 1.65 V, 12 bit: 0x7FF", got.get("volt") == "0x000007FF", got)
     check("SetChannelRaw 4 5000: the next conversion gives 0x1388, not clamped", got.get("raw") == "0x00001388", got)
     check("ClearChannelRaws: 0x7FF again", got.get("cleared") == "0x000007FF", got)
-    check("a machine reset clears the raw value (-1)", got.get("reset") == "0xFFFFFFFFFFFFFFFF", got)
+    check("a machine reset (software or watchdog) keeps the raw value (7)", got.get("reset") in ("0x0000000000000007", "0x00000007"), got)
+    check("the power-on step (PowerOnDone) clears it (-1)", got.get("poweron") == "0xFFFFFFFFFFFFFFFF", got)
 print("sensor_raw_check: %s" % ("ok" if ok else "FAIL"))
 sys.exit(0 if ok else 1)

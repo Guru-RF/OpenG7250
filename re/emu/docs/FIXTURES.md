@@ -682,8 +682,10 @@ answers "fixture not offered: <name>".
 - Refusals: "emulator not ready"; "clear must be true and alone"; "unknown signal <s>: one of ..."; "value must be an
   integer >= 0 (the raw conversion result)"; "unknown arguments [...]".
 - Options: `clear`.
-- Limits: Limit: given as is, no scaling to the image's resolution and no clamp; holds until set again, cleared or a
-  power cycle.
+- Limits: Limit: given as is, no scaling to the image's resolution and no clamp; holds until set again, cleared, a
+  power cycle or the restart after a power cut. An MCU reset (the image's own reset or RESTART, a watchdog reset,
+  reset.wdt) keeps it, as a sensor's voltage does not change at an MCU reset (2026-12-28, tb's T-B8-13; before, any
+  reset cleared it).
 
 ## `fpga.frame`
 
@@ -730,7 +732,9 @@ answers "fixture not offered: <name>".
   `follow_drive: false` (2026-12-15, the coordinator for T-A3-73: a fault case, power that does not follow the drive):
   the value reads while RF is held: key.log's key is 1, a bias output is above 0 and no RF-off word read since the
   key latch, whatever the drive (a REDUCE that lowers the drive to 0 leaves the reading at the set level); back to 0
-  at the first of key 0, bias 0 or an RF-off word read, so it never reads while not keyed.
+  at the first of key 0, bias 0 or an RF-off word read, so it never reads while not keyed. Like sensor.raw's words
+  (2026-12-28): kept over an MCU reset (the image's reset or RESTART, a watchdog reset, reset.wdt), cleared by
+  `{name, clear: true}`, a power cycle or the restart after a power cut.
 
 ## `store.map`
 
