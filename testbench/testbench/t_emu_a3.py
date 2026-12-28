@@ -1268,6 +1268,38 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
     return starts, missing
 
 
+def settle_before_rf(ctx, label: str, rf_events: list[dict], since_t_us: int = 0) -> None:
+    """Gate (28 Dec, the early end_us): RF on (rf.log rf 1, the TX enable with a drive; the image's Send step has no
+    pin in the emulator keying build) no earlier than t_settle after the last relay command before it (chain A's
+    low-pass bits changed, hw.trace by seq), no tolerance. Each key with a relay move judged; keys with none before
+    them not counted. On the emulator with hw.trace only."""
+    from .emu_sensors import on_emulator, trace_events
+    from .t_m3_rfpath import t_settle_us
+    from .trace import last_relay_command
+    if not on_emulator(ctx) or not getattr(ctx, "trace_file", None):
+        return
+    ev = trace_events(ctx)
+    ts = t_settle_us(ctx)
+    ons = sorted(e["t_us"] for e in rf_events if e.get("kind") == "rf" and e.get("value") == 1
+                 and e.get("t_us", -1) >= since_t_us)
+    pairs, prev_on = [], since_t_us
+    for on in ons:
+        lr = last_relay_command(ev, on, prev_on)
+        if lr is not None:
+            pairs.append((on - lr, on, lr))
+        prev_on = on
+    if not pairs:
+        ctx.check(f"information (not judged): {label}: RF on no earlier than t_settle after the last relay command",
+                  True, f"{len(ons)} RF-on, none with a relay command before it")
+        return
+    bad = [p for p in pairs if p[0] < ts]
+    worst = min(pairs)
+    ctx.check(f"{label}: RF on (rf 1) no earlier than t_settle ({ts / 1000:g} ms) after the last relay command (chain "
+              "A's frame by seq), no tolerance", not bad,
+              f"{len(pairs)} keys with a relay move, {len(bad)} early; the shortest {worst[0] / 1000:.3f} ms (RF on at "
+              f"{worst[1]} us, the relay command at {worst[2]} us)")
+
+
 DAC0_MARGIN_US = 50  # the drive DAC's 0 before the image's RF off in the emulator keying build (fw-m4, 28 Dec)
 
 
@@ -1576,6 +1608,7 @@ def t_a3_e08(ctx: Ctx):
     lag_step_check(ctx, ev, lag_offs, t_rf_off_us(ctx), 0 if lines else TOL_US, lag_note, judged=lines,
                    lower=bool(lines and not kl and not fo))  # the model: information (its
     # wall-clock ticks run late under host load: 5.05 ms in the a110bda5 recount); judged on the emulator
+    settle_before_rf(ctx, f"{n} random band changes", ev)  # gate (28 Dec): the early end_us, no tolerance
     coverage_by_words(ctx, n, ev, starts, missing, bands, int(hold * 1e6), changes)
     if lines:
         from .trace import RF_OFF_DRIVE_NOTE, RF_OFF_FPGA_NOTE, fpga_tx_off, load

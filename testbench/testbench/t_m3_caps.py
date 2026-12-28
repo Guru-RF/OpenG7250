@@ -202,18 +202,25 @@ def cap_checks(ctx, label: str, ev, t0: int, t1: int, t2: int, t3: int, t4: int)
               "lower", first is not None and bool(w3) and min(w3) >= first, f"first word before {first}; words {w3[:8]}")
 
 
+SWR_LIMIT_BIT = 2  # LIMIT_STATUS bit n is limit id n; SWR is limit id 2 (Table B8-3; fw-m4, 28 Dec: there is no limit 0)
+SENSOR_VALID = 0x0307  # RO, bit n as record telemetry bit n (B8.2)
+P_MIN_MW = 1_000  # Table P-3's P_min: SWR evaluated only above it (TLM_SWR 0 at or under it, or with a power invalid)
+
+
 def cap_readings(ctx, h, label: str) -> None:
     """fw-m4 (28 Dec): what the image read while SWR 2.5 was sent (information): TX_STATE bit 2 (REDUCE), LIMIT_STATUS
-    bit 0 (SWR limiting), TLM_SWR as the image read it (x1000), and the forward and reverse words the bench sent (tb's
-    simulated set, P-SEN-1): if bit 2 stays 0, the words did not read above S1 (2.0) with forward above P_min (1 W)."""
-    from .t_a3_81 import LIMIT_STATUS
+    bit 2 (SWR, limit id 2), TLM_SWR as the image read it (x1000; 0 lawfully at or under P_min or with a power invalid,
+    so after the cap lowers the drive), SENSOR_VALID, and the forward and reverse words the bench sent (tb's simulated
+    set, P-SEN-1) beside P_min."""
     from .t_atu import read
     from .t_b9 import TLM_SWR
     from .emu_sensors import raw_word
-    ts, ls, swr = tx_state(h), read(h, LIMIT_STATUS), read(h, TLM_SWR)
+    from .t_a3_81 import LIMIT_STATUS
+    ts, ls, swr, sv = tx_state(h), read(h, LIMIT_STATUS), read(h, TLM_SWR), read(h, SENSOR_VALID)
     ctx.check(f"information (not judged): {label}: what the image read", True,
-              f"TX_STATE bit 2 (REDUCE) {None if ts is None else ts >> 2 & 1}, LIMIT_STATUS bit 0 (SWR) "
-              f"{None if ls is None else ls & 1}, TLM_SWR {swr} (x1000; S1 2000); sent forward "
+              f"TX_STATE bit 2 (REDUCE) {None if ts is None else ts >> 2 & 1}, LIMIT_STATUS bit {SWR_LIMIT_BIT} (SWR) "
+              f"{None if ls is None else ls >> SWR_LIMIT_BIT & 1}, TLM_SWR {swr} (x1000; S1 2000; 0 at or under P_min "
+              f"{P_MIN_MW} mW or with a power invalid), SENSOR_VALID {sv if sv is None else hex(sv)}; sent forward "
               f"{SWR_25['fwd_power_mw']} mW (raw {raw_word(ctx, 'fwd_power_mw', SWR_25['fwd_power_mw'])}), reverse "
               f"{SWR_25['rev_power_mw']} mW (raw {raw_word(ctx, 'rev_power_mw', SWR_25['rev_power_mw'])}), while RF on")
 
@@ -285,8 +292,9 @@ def t_a3_11_emu(ctx: Ctx):
                 ctx.eq("break-in: the hang delay ran out (unkeyed)", (tx_state(h) or 0) & 1, 0)
                 t3 = mark(ctx)
                 o.set(cwx=CWX | DOT)
-                o.idle(0.08)
+                o.idle(EMU_ELEMENT_S)  # emu 987f7d80: an 80 ms element showed no drive word in its window
                 o.set(cwx=0)
+                o.idle(0.1)
                 t4 = mark(ctx)
             finally:
                 o.set(cwx=0)
@@ -1231,7 +1239,8 @@ def reached_info(ctx, p, h, ev, name: str, t: int, label: str) -> None:
     ctx.check(f"information (not judged): {label}: the word reached the image?", True,
               f"{name} applied at {t} us; RF on then (rf.log rf): {on}; drive word in force {word_at(ev, t)}; TX_STATE "
               f"{ts if ts is None else hex(ts)} (bit 0 {None if ts is None else ts & 1}, bit 2 REDUCE "
-              f"{None if ts is None else ts >> 2 & 1}), LIMIT_STATUS {ls if ls is None else hex(ls)}, TLM_SWR {swr}")
+              f"{None if ts is None else ts >> 2 & 1}), LIMIT_STATUS {ls if ls is None else hex(ls)} (bit "
+              f"{SWR_LIMIT_BIT} SWR), TLM_SWR {swr} (0 at or under P_min {P_MIN_MW} mW)")
 
 
 def emu_action(ctx, p, ev, t: int, kind: str, pred) -> tuple[int | None, str]:

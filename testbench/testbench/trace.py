@@ -325,6 +325,36 @@ BIAS_CHANNELS = (2, 7, 8)
 TR_RX = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # the T/R lines at their RX levels (HIS 85)
 
 
+def last_relay_command(events: list[dict], before_t_us: int, since_t_us: int = 0) -> int | None:
+    """The last relay command at or before before_t_us: chain A's latch edge (chain_a_frames, trace order) whose
+    low-pass bits (0-6) differ from the frame before it, from since_t_us on; None where none changed them."""
+    last, prev = None, None
+    for t, b in chain_a_frames(events, 0):
+        if prev is not None and (b & 0x7F) != (prev & 0x7F) and since_t_us <= t <= before_t_us:
+            last = t
+        prev = b
+    return last
+
+
+def tr_command_and_back(events: list[dict], since_t_us: int = 0) -> tuple[int | None, int | None]:
+    """(the T and R command, its return) from the four T/R lines' gpio writes in trace order (seq): the first write at or
+    after since_t_us that moves a line off its RX level, and the first later write that moves a line back to it
+    (openg7250, 28 Dec: rf.log's tr is the four lines' last change, not the command's write)."""
+    cmd = back = None
+    for e in sorted(events, key=lambda e: (e.get("seq", 0), _t(e))):
+        if e.get("kind") != "gpio" or e.get("pin") not in TR_RX or _t(e) < since_t_us:
+            continue
+        v = _lvl(e)
+        if v is None:
+            continue
+        if cmd is None and v != TR_RX[e["pin"]]:
+            cmd = _t(e)
+        elif cmd is not None and v == TR_RX[e["pin"]]:
+            back = _t(e)
+            break
+    return cmd, back
+
+
 SEND_LINES = ("PC7", "PF6", "PH11")  # spec 77b16ffd: until P-SYS-8 each counts as SEND at the unkey (HIS 85; not PF4)
 
 

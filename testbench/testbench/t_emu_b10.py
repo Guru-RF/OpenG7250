@@ -367,6 +367,8 @@ def first_element(ctx: Ctx, cw) -> None:
                   f"{[round(g / 1000, 2) for g in got4]} ms" + ("" if log.open is None else ", one still open")
                   + f"; relay move {(rm4 - press4) / 1000:.2f} ms after the press, settle until "
                   f"{(kon4 - press4) / 1000:.2f} ms, released at {round((rel4 - press4) / 1000, 2)} ms")
+        from .t_emu_a3 import settle_before_rf
+        settle_before_rf(ctx, "(4) a dot held through the relay move's settle", log.rf or [], press4)
     cw.idle(HANG_MS / 1000 + 0.1)
     cw.duc(0, 20)  # iambic clear: a straight key
     log = cw.play([(0, DOT), (SHORT_PRESS_MS, 0)], 300)
@@ -414,13 +416,23 @@ def tr_back_check(ctx, ev: list, t_press: int) -> None:
     (rf.log key on the emulator). Judged with the param at 0 and the set's byte read back 0; information otherwise."""
     from .t_m3_rfpath import t_settle_us
     from .t_mgmt import rf2_recommand
-    kind = "tr" if any(e.get("kind") == "tr" for e in ev) else "key"
-    on = next((e["t_us"] for e in ev if e["kind"] == kind and e["value"] == 1 and e["t_us"] >= t_press), None)
-    off = next((e["t_us"] for e in ev if e["kind"] == kind and e["value"] == 0 and on is not None
-                and e["t_us"] > on), None)
+    from .emu_sensors import on_emulator, trace_events
+    on = off = None
+    if on_emulator(ctx) and getattr(ctx, "trace_file", None):
+        # the T and R write itself by seq (987f7d80: rf.log's tr is the four lines' last change, 19.989 ms read)
+        from .trace import tr_command_and_back
+        on, off = tr_command_and_back(trace_events(ctx), t_press)
+        kind = "trace"
+    if on is None:
+        kind = "tr" if any(e.get("kind") == "tr" for e in ev) else "key"
+        on = next((e["t_us"] for e in ev if e["kind"] == kind and e["value"] == 1 and e["t_us"] >= t_press), None)
+        off = next((e["t_us"] for e in ev if e["kind"] == kind and e["value"] == 0 and on is not None
+                    and e["t_us"] > on), None)
     d = None if None in (on, off) else off - on
     ts = t_settle_us(ctx)
-    detail = (f"T and R ({'rf.log tr' if kind == 'tr' else 'chain A T and R bit, rf.log key'}) commanded at "
+    src = {"trace": "the T/R lines' writes in hw.trace by seq: the first off RX, then the first back",
+           "tr": "rf.log tr", "key": "chain A T and R bit, rf.log key"}[kind]
+    detail = (f"T and R ({src}) commanded at "
               f"{None if on is None else (on - t_press) / 1000} ms after the edge, back "
               f"{None if d is None else d / 1000} ms after its command (t_settle {ts / 1000:g} ms)")
     want = rf2_recommand(ctx)

@@ -853,5 +853,61 @@ class LagLowerBound(unittest.TestCase):
         self.assertFalse(self.go(False, 10_000 + 30_000 + 1_040).checks[-1]["ok"])
 
 
+
+class TrBack(unittest.TestCase):
+    """987f7d80 (28 Dec): T and R back timed from its own write by seq, not rf.log's tr (the four lines' last change)."""
+
+    def test_command_and_back(self):
+        from testbench import trace as TR
+        ev, q = [], 0
+        for i, pin in enumerate(("PF4", "PF6", "PC7", "PH11")):  # off RX over 11 us
+            q += 1
+            ev.append({"seq": q, "t_us": 1_000 + i * 4, "kind": "gpio", "pin": pin, "level": 1 - TR.TR_RX[pin]})
+        for i, pin in enumerate(("PF4", "PF6", "PC7", "PH11")):  # back from 21 000 us on
+            q += 1
+            ev.append({"seq": q, "t_us": 21_000 + i * 4, "kind": "gpio", "pin": pin, "level": TR.TR_RX[pin]})
+        cmd, back = TR.tr_command_and_back(ev, 500)
+        self.assertEqual((cmd, back), (1_000, 21_000), "the first off RX, then the first back")
+        self.assertEqual(TR.tr_command_and_back(ev, 25_000), (None, None))
+
+
+
+def frame(seq, t, byte):
+    return [{"seq": seq, "t_us": t, "kind": "gpio", "pin": "PA11", "level": 0},
+            {"seq": seq + 1, "t_us": t, "kind": "spi_byte", "bus": "SPI1", "data": f"{byte:02x}"},
+            {"seq": seq + 2, "t_us": t, "kind": "gpio", "pin": "PA11", "level": 1}]
+
+
+class SettleBeforeRf(unittest.TestCase):
+    """Gate (28 Dec, the early end_us): RF on no earlier than t_settle after the last relay command (chain A's
+    low-pass bits changed, by seq), no tolerance."""
+
+    def trace(self):
+        return frame(1, 1_000, 0x01) + frame(4, 2_000, 0x04) + frame(7, 2_100, 0x84)  # LPF change at 2 000, T/R at 2 100
+
+    def test_last_relay_command(self):
+        from testbench import trace as TR
+        self.assertEqual(TR.last_relay_command(self.trace(), 30_000), 2_000, "the T/R bit alone is no relay command")
+        self.assertIsNone(TR.last_relay_command(self.trace(), 1_500))
+
+    def run_(self, rf_on):
+        from unittest import mock
+        from testbench import t_emu_a3 as A
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        c.trace_file = "x"
+        with mock.patch("testbench.emu_sensors.on_emulator", lambda ctx: True), \
+                mock.patch("testbench.emu_sensors.trace_events", lambda ctx: self.trace()), \
+                mock.patch("testbench.t_m3_rfpath.t_settle_us", lambda ctx: 20_000):
+            A.settle_before_rf(c, "case", [{"kind": "rf", "t_us": rf_on, "value": 1}])
+        return c.checks[-1]
+
+    def test_judged_no_tolerance(self):
+        self.assertTrue(self.run_(22_000)["ok"])
+        self.assertTrue(self.run_(22_000)["ok"], "exactly t_settle")
+        k = self.run_(21_989)
+        self.assertFalse(k["ok"], "11 us early")
+        self.assertIn("1 early", k["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()
