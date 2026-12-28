@@ -521,6 +521,15 @@ fn duc_flush(chip: &mut Chip, p2: &mut crate::p2::P2, held: &mut DucHeld, steps:
     }
 }
 
+/// A sleep's deadline, brought forward to the safety wake and a key's settle end
+/// (P2::sleep_bound_us): the main sleep, the DHCP borrow's and the receive error pause (T-A3-76 on
+/// 987f7d80: the DHCP borrow's sleep took none). Open: a management reply's 1 ms wait for its
+/// events does not (bounded at 1 ms).
+#[inline(never)]
+fn sleep_bound(p2: &crate::p2::P2, due: Instant) -> Instant {
+    Instant::from_micros(p2.sleep_bound_us(due.as_micros(), crate::now().as_micros()))
+}
+
 fn duc_want(p2: &crate::p2::P2, all: usize) -> usize {
     if p2.duc_header_only() { g7250_radio::session::DUC_DISCARD_BYTES.min(all) } else { all }
 }
@@ -2694,6 +2703,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // Keyed: the 1 ms status packet's due time if sooner, as in the sleep below
                         // (B9.4).
                         let due = p2.status_due_us().map_or(due, |t| due.min(embassy_time::Instant::from_micros(t)));
+                        // A pending unkey's RF-gone time and a key's settle end, as in the sleep
+                        // below (T-A3-76 on 987f7d80: the two longest unkeys in the renewal's
+                        // borrow, the sleep's 2 ms taking neither); the pass's top then ticks.
+                        let due = sleep_bound(p2, due);
                         // A DDC0 packet's worth waits: the next pass at once (ddc::Ddc0::backlog).
                         let due = if p2.ddc0_backlog() { crate::now() } else { due };
                         // No datagram's SEND waits over the sleep with its data still going in
@@ -3114,9 +3127,6 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     let due = if p2.sensors_regular() { due.min(now + g7250_radio::telemetry::pending::SENSOR_READ_MS) } else { due };
                     // A waiting Set IP store write (0121).
                     let due = set_ip_writes.due_at().map_or(due, |t| due.min(t.max(now + 1)));
-                    // A key under way: wake when its settle ends, so the key lands at that pass
-                    // (fw-m2's K2; B10.5's key latency).
-                    let due = crate::key_due_ms().map_or(due, |t| due.min(t.max(now + 1)));
                     // A commanded reset waiting for RF gone: a pass every ms (A1.9 step 2).
                     let due = if reset_wait.is_some() { due.min(now + 1) } else { due };
                     // The status packet's due time, in µs (every 1 ms keyed, every 50 ms otherwise),
@@ -3124,14 +3134,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // (B9.4; T-B9-01; emu on 736638d5 keyed, ek23 on b95e09d2 unkeyed).
                     let wake = embassy_time::Instant::from_millis(due);
                     let wake = p2.status_due_us().map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
-                    // A pending unkey's RF-gone time still to come: the pass then runs the safety
+                    // A key under way: wake when its settle ends, so the key lands at that pass
+                    // (fw-m2's K2; B10.5's key latency). And, both through sleep_bound, a pending
+                    // unkey's RF-gone time still to come: the pass then runs the safety
                     // tick (P2::safety_tick_due), so RF gone is judged at t_rf_off (T-A3-76). The
                     // keyed timeout's own time, the tick's other due time, needs no wake here:
                     // keyed, the status packet above wakes the task every 1 ms (2 ms beside a
                     // DUC stream, whose 1029 datagrams come every 1.25 ms), so the timeout is
                     // judged within that of its time (its wake here cost 480 bytes of flash).
-                    let now_us = crate::now().as_micros();
-                    let wake = p2.safety_wake_us(now_us).map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
+                    let wake = sleep_bound(p2, wake);
                     // A DDC0 packet's worth waits (the slot's cap held it back): no sleep, the
                     // next pass at once, after socket 7 above (ddc::Ddc0::backlog).
                     let wake = if p2.ddc0_backlog() { crate::now() } else { wake };
@@ -3153,7 +3164,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 if ms >= g7250_ch394::RECV_FAULT_PAUSE_MS {
                     println!("net: receive error {:?}", e);
                 }
-                crate::after_ms(ms).await;
+                // Ended at a pending unkey's RF-gone time: the next pass's top ticks (T-A3-76 on
+                // 987f7d80).
+                Timer::at(sleep_bound(p2, crate::now() + Duration::from_millis(ms))).await;
             }
         }
     }

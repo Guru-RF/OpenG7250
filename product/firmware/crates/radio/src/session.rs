@@ -405,6 +405,18 @@ pub fn safety_wake_us(now_us: u64, last_us: u64, gone_due_us: Option<u64>) -> Op
     }
 }
 
+/// A net task sleep's deadline, us: `due_us` brought forward to the safety wake
+/// ([`safety_wake_us`]) and to a key's settle end (`key_due_us`, no sooner than 1 ms from now, as
+/// before, so a settle end already past sets no wake at once). The net task's main sleep, its
+/// sleep while DHCP holds socket 7 and its receive error pause take it (a management reply's 1 ms
+/// wait for its events, bounded at 1 ms, does not: open). Before, the DHCP sleep took 2 ms or the status time only: emu's T-A3-76 on
+/// 987f7d80, the two longest of 211 unkeys (1.834 and 1.090 ms past t_rf_off) inside the renewal's
+/// borrow of socket 7, the core in WFE at the RF-gone time.
+pub fn sleep_bound_us(due_us: u64, now_us: u64, last_us: u64, gone_due_us: Option<u64>, key_due_us: Option<u64>) -> u64 {
+    let due = key_due_us.map_or(due_us, |t| due_us.min(t.max(now_us + 1_000)));
+    safety_wake_us(now_us, last_us, gone_due_us).map_or(due, |t| due.min(t))
+}
+
 /// How long the keyed timeout may wait for a High Priority datagram held unread in port 1027's
 /// socket, ms past `KEYED_TIMEOUT` (B10.5; spec c2232be0, gate 349 N1 and gate 350 N1): the
 /// timeout counts from the owner's packet's arrival, so before it acts the socket is asked (its
@@ -1835,5 +1847,33 @@ mod tests {
                 assert!(safety_tick_due(w.max(now), 1_000, Some(1_500)), "due at the wake {w} (now {now})");
             }
         }
+    }
+
+    /// emu's T-A3-76 on 987f7d80: the two longest unkeys fell in the DHCP renewal's borrow of
+    /// socket 7, whose sleep (2 ms, or the status time) took no RF-gone wake. The loop's sleeps'
+    /// deadlines now take [`sleep_bound_us`]: whatever the sleep's own length (the DHCP 2 ms,
+    /// the receive error's 1 or 100 ms, the main sleep's up to IDLE_MAX_MS) and
+    /// wherever the sleep starts before the RF-gone time, it ends at that time at the latest; one
+    /// starting after it, unjudged, ends at once; the tick is due at the end in both.
+    #[test]
+    fn every_net_task_sleep_ends_by_the_rf_gone_time_whatever_its_own_length_t_a3_76() {
+        let (last, gone) = (10_000u64, 28_070_000u64);
+        for len in [1_000u64, 2_000, 100_000, 1_000_000] {
+            for start in (gone - 3_000..gone + 3_000).step_by(7) {
+                let end = sleep_bound_us(start + len, start, last, Some(gone), None);
+                assert!(end <= gone.max(start), "a sleep of {len} us from {start} ends at {end}");
+                assert!(end >= start, "never before its start");
+                assert!(safety_tick_due(end.max(start), last, Some(gone)), "the tick is due at its end ({start}, {len})");
+            }
+        }
+        // Judged, or none pending: the sleep keeps its own deadline.
+        assert_eq!(sleep_bound_us(30_000, 28_200, 28_100, Some(28_070), None), 30_000);
+        assert_eq!(sleep_bound_us(30_000, 28_000, 0, None, None), 30_000);
+        // A key's settle end: then, and never sooner than 1 ms from now (no wake at once on it).
+        assert_eq!(sleep_bound_us(30_000, 28_000, 0, None, Some(29_250)), 29_250);
+        assert_eq!(sleep_bound_us(30_000, 28_500, 0, None, Some(20_000)), 29_500);
+        assert_eq!(sleep_bound_us(30_000, 28_000, 0, None, Some(40_000)), 30_000);
+        // Both: the sooner.
+        assert_eq!(sleep_bound_us(30_000, 28_000, 0, Some(28_300), Some(29_000)), 28_300);
     }
 }

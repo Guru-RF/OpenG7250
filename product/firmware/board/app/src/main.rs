@@ -242,9 +242,10 @@ pub fn unkey_gone_due_us() -> Option<u64> {
     cortex_m::interrupt::free(|cs| UNKEY.borrow(cs).get().gone_due_us())
 }
 
-/// When a key under way ends its settle, ms (KEY_RUN), for the net task's wake (fw-m2's K2).
-pub fn key_due_ms() -> Option<u64> {
-    cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get().settle_end_us()).map(|us| us.div_ceil(1000))
+/// When a key under way ends its settle, us (KEY_RUN), for the net task's wake (fw-m2's K2;
+/// session::sleep_bound_us).
+pub fn key_due_us() -> Option<u64> {
+    cortex_m::interrupt::free(|cs| KEY_RUN.borrow(cs).get().settle_end_us())
 }
 
 /// The key sequence under way, carried over passes (keyseq::KeyRun; fw's F2 on 70b03154).

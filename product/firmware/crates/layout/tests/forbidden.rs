@@ -2408,7 +2408,7 @@ fn a_dropped_key_run_is_never_reasserted_and_the_net_task_wakes_at_the_settles_e
     assert!(body.contains("if!was_pending{safe::reassert();}") && body.matches("safe::reassert(").count() == 1, "reassert only without a run under way: {body}");
     assert!(main_rs.contains("Err(_)=>{if!was_pending{safe::reassert();}false}"), "the Err branch likewise");
     let net: String = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap().split_whitespace().collect();
-    assert!(net.contains("letdue=crate::key_due_ms().map_or(due,|t|due.min(t.max(now+1)));"), "the wake at the settle's end");
+    assert!(net.contains("letwake=sleep_bound(p2,wake);"), "the wake at the settle's end (session::sleep_bound_us, host-tested)");
 }
 
 #[test]
@@ -2909,7 +2909,8 @@ fn the_net_task_wakes_at_the_keyed_status_due_time_b9_4() {
     let dhcp = "letdue=crate::now()+embassy_time::Duration::from_millis(2);letdue=p2.status_due_us().map_or(due,|t|due.min(embassy_time::Instant::from_micros(t)));";
     assert_eq!(net.matches(dhcp).count(), 1, "the DHCP wait's due time with the status clock");
     assert!(net.find(dhcp).unwrap() < net.find("select3(int.wait_for_low(),Timer::at(due),crate::fault::WAKE.wait())").expect("the DHCP wait"));
-    assert_eq!(net.matches("Timer::at(").count(), 2, "no other timer in the net task's sleeps");
+    // The third: the receive error pause, through sleep_bound (T-A3-76 on 987f7d80).
+    assert_eq!(net.matches("Timer::at(").count(), 3, "no other timer in the net task's sleeps");
     let p2 = board_code("app/src/p2.rs");
     let due = fn_body(&p2, "pubfnstatus_due_us(&self)->Option<u64>{");
     assert!(due.contains("self.session.owner().is_some().then(||self.status_clock.next_due_us(self.transmitting()))"), "with an owner: the clock's next due time, keyed or not");
@@ -4217,8 +4218,29 @@ fn the_safety_tick_runs_at_each_check_s_start_and_after_each_1029_datagram_and_a
     assert!(drained.contains("any=true;last=check_ticked(chip,p2,rx,hp_rx,steps);any|=last;"), "after each 1029 datagram");
     assert!(!fn_body(&net, "fnread_1027(").contains("tick_key"), "the plain check has no tick of its own");
     // The sleep: a past, unjudged RF-gone time wakes at once (session::safety_wake_us, host-tested).
-    assert!(net.contains("letwake=p2.safety_wake_us(now_us).map_or(wake,|t|wake.min(embassy_time::Instant::from_micros(t)));"), "the sleep's RF-gone wake");
+    assert!(net.contains("letwake=sleep_bound(p2,wake);"), "the sleep's RF-gone wake (session::sleep_bound_us)");
     assert!(!net.contains("unkey_gone_due_us().filter("), "not the filter that dropped a past time");
     let p2 = board_code("app/src/p2.rs");
-    assert_eq!(fn_body(&p2, "pubfnsafety_wake_us(&self,now_us:u64)->Option<u64>{"), "{g7250_radio::session::safety_wake_us(now_us,self.safety_tick_us,crate::unkey_gone_due_us())}");
+    assert_eq!(fn_body(&p2, "pubfnsleep_bound_us(&self,due_us:u64,now_us:u64)->u64{"), "{g7250_radio::session::sleep_bound_us(due_us,now_us,self.safety_tick_us,crate::unkey_gone_due_us(),crate::key_due_us())}");
+}
+
+/// emu's T-A3-76 on 987f7d80: the two longest of 211 unkeys fell in the DHCP renewal's borrow of
+/// socket 7, whose 2 ms sleep took no RF-gone wake. The net task's loop sleeps take sleep_bound
+/// (the RF-gone time and a key's settle end; session::sleep_bound_us, host-tested): the main
+/// sleep, the DHCP borrow's and the receive error pause. Open: a management reply's 1 ms wait for
+/// its events (T-A1-38) does not (bounded at 1 ms; its 416 bytes of flash held back).
+#[test]
+fn the_net_task_s_main_dhcp_borrow_and_receive_error_sleeps_end_by_the_rf_gone_time_t_a3_76() {
+    let net = board_code("app/src/net.rs");
+    assert!(net.contains("fnsleep_bound(p2:&crate::p2::P2,due:Instant)->Instant{Instant::from_micros(p2.sleep_bound_us(due.as_micros(),crate::now().as_micros()))}"), "the helper");
+    assert_eq!(net.matches("sleep_bound(p2,").count(), 3, "three sleeps take it");
+    // The DHCP borrow's sleep: its deadline through the bound before its select.
+    let d = net.find("letdue=crate::now()+embassy_time::Duration::from_millis(2);").expect("the DHCP borrow's sleep");
+    let tail = &net[d..d + net[d..].find(".await;").unwrap()];
+    assert!(tail.contains("letdue=sleep_bound(p2,due);") && tail.contains("Timer::at(due)"), "the DHCP borrow's sleep: {tail}");
+    // The receive error pause.
+    assert!(net.contains("Timer::at(sleep_bound(p2,crate::now()+Duration::from_millis(ms))).await;"), "the receive error pause");
+    assert!(!net.contains("crate::after_ms(ms).await;"), "not the plain pause");
+    let main_rs = board_code("app/src/main.rs");
+    assert!(main_rs.contains("pubfnkey_due_us()->Option<u64>{cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).get().settle_end_us())}"), "the settle end in us");
 }

@@ -1164,10 +1164,11 @@ impl P2 {
     /// Whether the safety tick is due at `now_us` (session::SAFETY_TICK_DUE_US since the last
     /// one ended): net.rs read_hp_drained then runs tick_key and tick_limits, each with a check
     /// after it (A3.10; T-A3-81).
-    /// The net task's wake for a pending unkey's RF-gone time as it goes to sleep: now if it has
-    /// passed unjudged (session::safety_wake_us; T-A3-76 on 0b86cc4f).
-    pub fn safety_wake_us(&self, now_us: u64) -> Option<u64> {
-        g7250_radio::session::safety_wake_us(now_us, self.safety_tick_us, crate::unkey_gone_due_us())
+    /// A net task sleep's deadline `due_us`, brought forward to a pending unkey's RF-gone time (now
+    /// if it has passed unjudged) and to a key's settle end (session::sleep_bound_us; T-A3-76 on
+    /// 0b86cc4f and on 987f7d80).
+    pub fn sleep_bound_us(&self, due_us: u64, now_us: u64) -> u64 {
+        g7250_radio::session::sleep_bound_us(due_us, now_us, self.safety_tick_us, crate::unkey_gone_due_us(), crate::key_due_us())
     }
 
     pub fn safety_tick_due(&self, now_us: u64) -> bool {
