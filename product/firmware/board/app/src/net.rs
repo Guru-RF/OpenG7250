@@ -343,8 +343,8 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held:
     // `last`: whether the latest check of 1027 handled a packet. The DDC0 slot follows only a
     // check that found 1027 empty (0054 item 2; emu's F3 on 9e0edb2e: with no DUC stream a check
     // that handled two High Priority packets, then a slot, held 1027 for over 2 ms).
-    // The safety tick runs inside every check of 1027 once due (read_1027).
-    let mut last = read_1027(chip, p2, rx, hp_rx, steps);
+    // The safety tick at this check once due (check_ticked).
+    let mut last = check_ticked(chip, p2, rx, hp_rx, steps);
     let mut any = last;
     let first = p2.ddc0_first();
     // DDC0 first (0142 item 2): the slot after every check that leaves a DDC0 packet waiting,
@@ -450,7 +450,9 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held:
             step(steps, g7250_radio::mgmt::STEP_DUC_HANDLE, t);
         }
         any = true;
-        last = read_1027(chip, p2, rx, hp_rx, steps);
+        // A tick point after each datagram too: two, about 1 ms each, ran back to back with none
+        // (gate on T-A3-76, 0153 (a)).
+        last = check_ticked(chip, p2, rx, hp_rx, steps);
         any |= last;
         // Keyed: a DDC0 slot of one packet in the DUC's slack, right after this read and check
         // (0145 (c): the FIFO at least 5 ms ahead, 1029's 2 ms bound kept; T-B10-58).
@@ -535,34 +537,34 @@ fn duc_whole(rx: &mut [u8], want: usize, mut d: g7250_ch394::Datagram) -> g7250_
     d
 }
 
-/// The High Priority socket emptied (two datagrams at most, what its 4 KiB holds).
-/// A check of 1027, and the safety tick at it once due (P2::safety_tick_due): tick_key, 1027,
-/// tick_limits, 1027 again. Whether any of its reads handled a datagram.
+/// A check of 1027 and the safety tick at it once due (P2::safety_tick_due): tick_key, 1027,
+/// tick_limits, 1027 again. Whether any of its reads handled a datagram. At a check's start
+/// (read_hp_drained) and after each 1029 datagram, the parts that can run back to back for
+/// longer than t_step (two datagrams of about 1 ms each; gate on T-A3-76, 0153 (a)), not at
+/// every check of 1027: the due test there cost the DDC0 path at 192 kS/s its share (emu's
+/// T-B10-56 and -57 on f43176d2: 19.2 % against 0149's 18 %).
 /// The tick from any check (A3.10; T-A3-81): the keyed timeout and the limits of Table A3-2 keep
 /// their times whatever the pass's length (emu's proving rerun on 9e0edb2e: keyed passes of 48 to
-/// 62 ms, the tick once a pass). Every part of the pass ends in a check of 1027, a 1029 datagram's
-/// read and a DDC0 slot included, so no part runs past the tick's due time by more than itself:
-/// before, the tick was checked only at a check's start, and two 1029 datagrams of about 1 ms
-/// each ran back to back with none (gate on T-A3-76, 0153 (a): RF gone and the relay command
-/// within t_step).
-fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
-    let a = read_1027_once(chip, p2, rx, hp_rx, steps);
+/// 62 ms, the tick once a pass).
+fn check_ticked(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
+    let a = read_1027(chip, p2, rx, hp_rx, steps);
     let t = crate::now();
     if !p2.safety_tick_due(t.as_micros()) {
         return a;
     }
     p2.tick_key(chip, crate::now_ms());
     step(steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
-    let b = read_1027_once(chip, p2, rx, hp_rx, steps);
+    let b = read_1027(chip, p2, rx, hp_rx, steps);
     let t = crate::now();
     p2.tick_limits(chip, crate::now_ms());
     step(steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
-    let c = read_1027_once(chip, p2, rx, hp_rx, steps);
+    let c = read_1027(chip, p2, rx, hp_rx, steps);
     a | b | c
 }
 
-/// One check of 1027: the status packet if due, then the socket emptied.
-fn read_1027_once(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
+/// The High Priority socket emptied (two datagrams at most, what its 4 KiB holds): a check of
+/// 1027, the status packet first if due.
+fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
     let mut any = false;
     // Unkeyed, the status packet at every check once due (B9.4; P2::status_check). Keyed too
     // (T-B9-01, 0139: no keyed gap over 2 ms; emu's dedd9601 count: 2.276 ms): every check of

@@ -1116,6 +1116,13 @@ impl P2 {
         // CH394 reset it can come before the pass's p2.tick; a running session on the down link
         // ends here first, before tick_key's or tick_limits' TX state and stream status pushes.
         self.end_if_link_down(chip, now);
+        // The safety tick's time (P2::safety_tick_due, safety_wake_us): taken here, before the key
+        // path's tick polls the unkey's RF gone, not at tick_limits' end. Taken there, an RF-gone
+        // time that fell between this poll and tick_limits' end (about 0.5 ms) counted as judged
+        // by a tick that had polled before it, so no check made the tick due again and the sleep
+        // set no wake: RF gone 2 ms late, at the next status packet (emu's T-A3-76 on f43176d2,
+        // 103 of 1005 unkeys over t_step, the longest 2.27 ms with the net task otherwise idle).
+        self.safety_tick_us = crate::now().as_micros();
         // Keyed timeout, CWX cap, maximum TX time, hang delay (B10.5, B10.5a, B10.5b, Table A3-2).
         let mut rf = crate::BoardRf;
         let max_tx_ms = self.regs.tx_time_in_force();
@@ -1260,9 +1267,8 @@ impl P2 {
             // SAFETY: the tick is the ring's only consumer (as ddc0_pass).
             let _ = unsafe { self.ddc0.wait_drop(&crate::rx::RING) };
         }
-        // The safety tick has run (P2::safety_tick_due), and its stamp for A3.6 "Stall while
-        // keyed" (0147 (b): the limits' tick, atomics only).
-        self.safety_tick_us = crate::now().as_micros();
+        // The stamp for A3.6 "Stall while keyed" (0147 (b): the limits' tick, atomics only). The
+        // safety tick's own time is taken at tick_key's start.
         crate::backstop::stamp_tick();
     }
 
