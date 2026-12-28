@@ -74,10 +74,13 @@ class A3_51(unittest.TestCase):
             c.trace_file = self.trace(d)
             ev = [dict(kind="rf", t_us=500_000, value=0), dict(kind="tr", t_us=530_000, value=0)]
             CW.send_by_seq(c, ev, 0)
-            self.assertEqual([k["ok"] for k in c.checks], [True, True], c.checks)
+            self.assertTrue(all(k["ok"] for k in c.checks), c.checks)
             self.assertIn("chain A's T/R bit cleared at 530042", c.checks[0]["detail"])
-            self.assertIn("from the drive DAC 0, a lower bound", c.checks[1]["detail"])
-            self.assertTrue(c.no_pass and any("P-SYS-8" in x for x in c.parts), "the four lines' order a part")
+            self.assertIn("from the drive DAC 0, a lower bound", c.checks[2]["detail"])
+            info = c.checks[1]
+            self.assertTrue(info["name"].startswith("information (not judged)") and "P-SYS-8" in info["name"], info)
+            self.assertIn("'PH11'", info["detail"])
+            self.assertFalse(c.no_pass, "gate 518 N1: information, not a part")
             c = ctx()
             c.trace_file = self.trace(d, tr_same_us_after=False)
             CW.send_by_seq(c, ev, 0)
@@ -85,7 +88,8 @@ class A3_51(unittest.TestCase):
             c = ctx()
             c.trace_file = self.trace(d)
             CW.send_by_seq(c, [dict(kind="rf", t_us=501_000, value=0), dict(kind="tr", t_us=530_000, value=0)], 0)
-            self.assertFalse(c.checks[1]["ok"], "29 ms after RF off: no tolerance (gate 451 F2)")
+            self.assertFalse(next(k for k in c.checks if "no earlier than t_rf_off" in k["name"])["ok"],
+                             "29 ms after RF off: no tolerance (gate 451 F2)")
             c = ctx()
             c.trace_file = self.trace(d)
             CW.send_by_seq(c, [dict(kind="tr", t_us=530_000, value=0)], 0)

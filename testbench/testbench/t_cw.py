@@ -721,9 +721,10 @@ def send_by_seq(ctx, ev: list[dict], last_hp: int) -> None:
               "its T/R bit cleared) in a later write (by seq in the same us)", later,
               f"SEND released at {None if rel is None else rel[0]} (seq {None if rel is None else rel[1]}), chain A's "
               f"T/R bit cleared at {tr0} us")
-    ctx.part("the order among the four T/R lines themselves (PF4, PF6, PC7, PH11): judged once P-SYS-8 names SEND's "
-             "line (A3.6); here the three candidate lines back before any relay")
-    ctx.no_pass = True
+    lines = [(e.get("seq"), e.get("pin"), e.get("t_us")) for e in tr if e.get("kind") == "gpio"
+             and e.get("pin") in ("PF4", "PF6", "PC7", "PH11") and rel is not None and e.get("t_us") == rel[0]]
+    ctx.check("information (not judged): the order among the four T/R lines (PF4, PF6, PC7, PH11) waits for P-SYS-8, "
+              "which names SEND's line (A3.6; gate 518 N1)", True, f"(seq, pin, t_us) at the release: {lines[:8]}")
     gap = None if rel is None else rel[0] - rf_off
     ctx.check("SEND released no earlier than t_rf_off after RF off (A3.9a item 1; no tolerance)",
               gap is not None and gap >= t_rf_off_us(ctx), f"{None if gap is None else gap / 1000} ms; RF off {note}")
