@@ -391,6 +391,20 @@ pub fn safety_tick_due(now_us: u64, last_us: u64, gone_due_us: Option<u64>) -> b
     now_us.saturating_sub(last_us) >= SAFETY_TICK_DUE_US || gone_due_us.is_some_and(|t| now_us >= t && last_us < t)
 }
 
+/// The net task's wake for a pending unkey's RF-gone time, as it goes to sleep: now, if that time
+/// has passed with no safety tick since it came (it fell in the pass's tail, after its last
+/// check), else the time still to come, else none. Before, a time already past was dropped and the
+/// task slept to the next status packet or 2 ms tick: emu's T-A3-76 on 0b86cc4f, RF gone and the
+/// relay command 1.25 to 2.36 ms past t_rf_off in 140 of 1005 unkeys, against A3.10's t_step
+/// (0153 (a)).
+pub fn safety_wake_us(now_us: u64, last_us: u64, gone_due_us: Option<u64>) -> Option<u64> {
+    match gone_due_us {
+        Some(t) if now_us >= t && last_us < t => Some(now_us),
+        Some(t) if t > now_us => Some(t),
+        _ => None,
+    }
+}
+
 /// How long the keyed timeout may wait for a High Priority datagram held unread in port 1027's
 /// socket, ms past `KEYED_TIMEOUT` (B10.5; spec c2232be0, gate 349 N1 and gate 350 N1): the
 /// timeout counts from the owner's packet's arrival, so before it acts the socket is asked (its
@@ -1802,5 +1816,24 @@ mod tests {
         assert!(safety_tick_due(3_500, 1_500, Some(1_500)), "and the 2 ms rule goes on");
         // A due time already behind the last tick changes nothing.
         assert!(!safety_tick_due(1_000, 900, Some(800)));
+    }
+
+    /// emu's T-A3-76 on 0b86cc4f (140 of 1005 unkeys 1.25 to 2.36 ms past t_rf_off): the RF-gone
+    /// time fell in a pass's tail, after its last check, and the sleep dropped it as past. Going to
+    /// sleep with it past and no tick since, the task wakes at once; a time to come wakes it then;
+    /// one a tick has judged, or none, sets no wake.
+    #[test]
+    fn going_to_sleep_with_the_rf_gone_time_past_and_unjudged_the_net_task_wakes_at_once_t_a3_76() {
+        assert_eq!(safety_wake_us(1_600, 1_000, Some(1_500)), Some(1_600), "past and unjudged: at once, not dropped");
+        assert_eq!(safety_wake_us(1_500, 1_000, Some(1_500)), Some(1_500), "at the time itself");
+        assert_eq!(safety_wake_us(1_400, 1_000, Some(1_500)), Some(1_500), "to come: then");
+        assert_eq!(safety_wake_us(1_600, 1_550, Some(1_500)), None, "a tick judged it");
+        assert_eq!(safety_wake_us(1_600, 1_000, None), None, "no unkey pending");
+        // Every wake it gives is a time the tick is due at (the check after the wake runs it).
+        for now in [1_400u64, 1_500, 1_600, 3_000] {
+            if let Some(w) = safety_wake_us(now, 1_000, Some(1_500)) {
+                assert!(safety_tick_due(w.max(now), 1_000, Some(1_500)), "due at the wake {w} (now {now})");
+            }
+        }
     }
 }

@@ -343,23 +343,9 @@ fn read_hp_drained(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], held:
     // `last`: whether the latest check of 1027 handled a packet. The DDC0 slot follows only a
     // check that found 1027 empty (0054 item 2; emu's F3 on 9e0edb2e: with no DUC stream a check
     // that handled two High Priority packets, then a slot, held 1027 for over 2 ms).
+    // The safety tick runs inside every check of 1027 once due (read_1027).
     let mut last = read_1027(chip, p2, rx, hp_rx, steps);
     let mut any = last;
-    // The safety tick from any check once due (A3.10; T-A3-81): the keyed timeout and the limits
-    // of Table A3-2 keep their times whatever the pass's length (emu's proving rerun on 9e0edb2e:
-    // keyed passes of 48 to 62 ms, the tick once a pass). Each part with 1027 checked after it.
-    if p2.safety_tick_due(crate::now().as_micros()) {
-        let t = crate::now();
-        p2.tick_key(chip, crate::now_ms());
-        step(steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
-        last = read_1027(chip, p2, rx, hp_rx, steps);
-        any |= last;
-        let t = crate::now();
-        p2.tick_limits(chip, crate::now_ms());
-        step(steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
-        last = read_1027(chip, p2, rx, hp_rx, steps);
-        any |= last;
-    }
     let first = p2.ddc0_first();
     // DDC0 first (0142 item 2): the slot after every check that leaves a DDC0 packet waiting,
     // wherever the check stands (after the tick, a management request, DHCP, a P2 entry), and
@@ -550,7 +536,33 @@ fn duc_whole(rx: &mut [u8], want: usize, mut d: g7250_ch394::Datagram) -> g7250_
 }
 
 /// The High Priority socket emptied (two datagrams at most, what its 4 KiB holds).
+/// A check of 1027, and the safety tick at it once due (P2::safety_tick_due): tick_key, 1027,
+/// tick_limits, 1027 again. Whether any of its reads handled a datagram.
+/// The tick from any check (A3.10; T-A3-81): the keyed timeout and the limits of Table A3-2 keep
+/// their times whatever the pass's length (emu's proving rerun on 9e0edb2e: keyed passes of 48 to
+/// 62 ms, the tick once a pass). Every part of the pass ends in a check of 1027, a 1029 datagram's
+/// read and a DDC0 slot included, so no part runs past the tick's due time by more than itself:
+/// before, the tick was checked only at a check's start, and two 1029 datagrams of about 1 ms
+/// each ran back to back with none (gate on T-A3-76, 0153 (a): RF gone and the relay command
+/// within t_step).
 fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
+    let a = read_1027_once(chip, p2, rx, hp_rx, steps);
+    let t = crate::now();
+    if !p2.safety_tick_due(t.as_micros()) {
+        return a;
+    }
+    p2.tick_key(chip, crate::now_ms());
+    step(steps, g7250_radio::mgmt::STEP_TICK_KEY, t);
+    let b = read_1027_once(chip, p2, rx, hp_rx, steps);
+    let t = crate::now();
+    p2.tick_limits(chip, crate::now_ms());
+    step(steps, g7250_radio::mgmt::STEP_TICK_LIMITS, t);
+    let c = read_1027_once(chip, p2, rx, hp_rx, steps);
+    a | b | c
+}
+
+/// One check of 1027: the status packet if due, then the socket emptied.
+fn read_1027_once(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
     let mut any = false;
     // Unkeyed, the status packet at every check once due (B9.4; P2::status_check). Keyed too
     // (T-B9-01, 0139: no keyed gap over 2 ms; emu's dedd9601 count: 2.276 ms): every check of
@@ -3117,7 +3129,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // DUC stream, whose 1029 datagrams come every 1.25 ms), so the timeout is
                     // judged within that of its time (its wake here cost 480 bytes of flash).
                     let now_us = crate::now().as_micros();
-                    let wake = crate::unkey_gone_due_us().filter(|&t| t > now_us).map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
+                    let wake = p2.safety_wake_us(now_us).map_or(wake, |t| wake.min(embassy_time::Instant::from_micros(t)));
                     // A DDC0 packet's worth waits (the slot's cap held it back): no sleep, the
                     // next pass at once, after socket 7 above (ddc::Ddc0::backlog).
                     let wake = if p2.ddc0_backlog() { crate::now() } else { wake };

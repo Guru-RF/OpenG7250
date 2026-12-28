@@ -472,6 +472,15 @@ impl P2 {
         self.flush_events(chip, now_ms);
     }
 
+    /// Event registers to push to the owner (Table B8-2, "on change"), if a session has a register
+    /// destination. Out of line: one body for its nine callers (the flash of the T-A3-76 fix).
+    #[inline(never)]
+    fn event(&mut self, pairs: &[Pair]) {
+        if self.session.register_destination().is_some() {
+            self.event_batch.add(pairs);
+        }
+    }
+
     /// The waiting event pushes as one packet, if the last one went at least 1 ms ago (B9.4;
     /// radio::pushed::Events); otherwise they wait for the next step.
     fn flush_events(&mut self, chip: &mut Chip, now: u64) {
@@ -570,9 +579,7 @@ impl P2 {
         let v = self.key.tx_state();
         if v != self.regs.tx_state {
             self.regs.tx_state = v;
-            if self.session.register_destination().is_some() {
-                self.event_batch.add(&[(regmap::addr::TX_STATE, v)]);
-            }
+            self.event(&[(regmap::addr::TX_STATE, v)]);
         }
         // LIMIT_STATUS and TRIP_COUNT are event registers (Table B8-2).
         let (ls, tc) = (self.key.limit_status(), self.key.trips);
@@ -581,24 +588,18 @@ impl P2 {
                 g7250_board::persist::set_trip_count(tc);
             }
             (self.regs.limit_status, self.regs.trip_count) = (ls, tc);
-            if self.session.register_destination().is_some() {
-                self.event_batch.add(&[(regmap::addr::LIMIT_STATUS, ls), (regmap::addr::TRIP_COUNT, tc)]);
-            }
+            self.event(&[(regmap::addr::LIMIT_STATUS, ls), (regmap::addr::TRIP_COUNT, tc)]);
         }
         // SENSOR_VALID is an event register (Table B8-2): pushed on change.
         if self.tlm_valid_next != self.regs.tlm.sensor_valid {
             self.regs.tlm.sensor_valid = self.tlm_valid_next;
-            if self.session.register_destination().is_some() {
-                self.event_batch.add(&[(regmap::addr::SENSOR_VALID, self.tlm_valid_next)]);
-            }
+            self.event(&[(regmap::addr::SENSOR_VALID, self.tlm_valid_next)]);
         }
         // LIMIT_INHIBIT is an event register (Table B8-2): pushed on change.
         let inh = self.key.limit_inhibit();
         if inh != self.regs.limit_inhibit {
             self.regs.limit_inhibit = inh;
-            if self.session.register_destination().is_some() {
-                self.event_batch.add(&[(regmap::addr::LIMIT_INHIBIT, inh)]);
-            }
+            self.event(&[(regmap::addr::LIMIT_INHIBIT, inh)]);
         }
         // A byte 1443 deferred while keyed applies right after the unkey (0101 point 3).
         if self.key.keyed().is_none() && self.regs.frontend.unkeyed() {
@@ -613,9 +614,7 @@ impl P2 {
         let a = self.key.atu_state(&self.tx);
         if a != self.regs.atu_state {
             self.regs.atu_state = a;
-            if self.session.register_destination().is_some() {
-                self.event_batch.add(&[(regmap::addr::ATU_STATE, a)]);
-            }
+            self.event(&[(regmap::addr::ATU_STATE, a)]);
         }
         // The event pushes of this step as one packet, at most one per 1 ms (B9.4).
         self.flush_events(chip, now);
@@ -934,9 +933,7 @@ impl P2 {
         if !self.regs.frontend.present() {
             return;
         }
-        if self.session.register_destination().is_some() {
-            self.event_batch.add(&[(regmap::addr::FRONTEND_STATE, self.regs.frontend.state())]);
-        }
+        self.event(&[(regmap::addr::FRONTEND_STATE, self.regs.frontend.state())]);
     }
 
     /// A C&C packet on 1024 (General), 1025, 1026 or 1027.
@@ -1160,6 +1157,12 @@ impl P2 {
     /// Whether the safety tick is due at `now_us` (session::SAFETY_TICK_DUE_US since the last
     /// one ended): net.rs read_hp_drained then runs tick_key and tick_limits, each with a check
     /// after it (A3.10; T-A3-81).
+    /// The net task's wake for a pending unkey's RF-gone time as it goes to sleep: now if it has
+    /// passed unjudged (session::safety_wake_us; T-A3-76 on 0b86cc4f).
+    pub fn safety_wake_us(&self, now_us: u64) -> Option<u64> {
+        g7250_radio::session::safety_wake_us(now_us, self.safety_tick_us, crate::unkey_gone_due_us())
+    }
+
     pub fn safety_tick_due(&self, now_us: u64) -> bool {
         g7250_radio::session::safety_tick_due(now_us, self.safety_tick_us, self.safety_due_us())
     }
@@ -1523,15 +1526,13 @@ impl P2 {
             if self.tx.drop(DropReason::Fault, &mut rf) {
                 self.key.arm_dropped();
                 self.regs.armed = false;
-                if self.session.register_destination().is_some() {
-                    self.event_batch.add(&[(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())]);
-                }
+                self.event(&[(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())]);
                 self.sync_tx_state(chip, now);
             }
         }
-        if self.session.register_destination().is_some() {
+        {
             use regmap::addr::{FAULT_CLASS, FAULT_CODE, FAULT_FLAGS, SAFETY_STATE};
-            self.event_batch.add(&[(SAFETY_STATE, f.safety_state()), (FAULT_CODE, f.first_code()), (FAULT_FLAGS, f.flags()), (FAULT_CLASS, f.class())]);
+            self.event(&[(SAFETY_STATE, f.safety_state()), (FAULT_CODE, f.first_code()), (FAULT_FLAGS, f.flags()), (FAULT_CLASS, f.class())]);
         }
         self.flush_events(chip, now);
         // The fault entry's drop took a failed key's mark, if any (KeyPath::arm_dropped); else it
@@ -1552,9 +1553,7 @@ impl P2 {
         if self.tx.drop(reason, &mut rf) {
             self.key.arm_dropped();
             self.regs.armed = false;
-            if self.session.register_destination().is_some() {
-                self.event_batch.add(&[(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())]);
-            }
+            self.event(&[(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())]);
             self.sync_tx_state(chip, now);
             self.flush_events(chip, now);
         }

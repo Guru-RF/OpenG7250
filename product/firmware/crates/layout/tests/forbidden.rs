@@ -889,7 +889,7 @@ fn board_code_and_block_at_read_strings_whole_d1() {
 #[test]
 fn read_hp_counts_each_datagram_right_after_its_read_before_it_acts_b2_3_q() {
     let net = board_code("app/src/net.rs");
-    let body = fn_body(&net, "fnread_1027(");
+    let body = fn_body(&net, "fnread_1027_once(");
     let recv = body.find("chip.udp_recv_tail(crate::p2::S1027,&mutrx[..want],tail_at,tail)").expect("the read of 1027, byte 1443 alone with P-RF-4 (0101)");
     let count = body.find("*hp_rx+=1;").expect("the count");
     let act = body.find("p2.cnc(chip,").expect("the P2 handler");
@@ -974,11 +974,13 @@ fn link_local_answers_only_after_its_probe_and_announcements_t_a1_71() {
 fn an_unkey_before_a_management_reply_pushes_its_registers_before_the_reply_t_a1_38() {
     let p2 = board_code("app/src/p2.rs");
     let disarm = fn_body(&p2, "pubfndisarm_with(");
-    let arm = disarm.find("self.event_batch.add(&[(regmap::addr::TX_ARM_STATE,").expect("TX_ARM_STATE pushed");
+    let arm = disarm.find("self.event(&[(regmap::addr::TX_ARM_STATE,").expect("TX_ARM_STATE pushed");
     let state = disarm.find("self.sync_tx_state(chip,now);").expect("TX_STATE pushed");
     let flush = disarm.find("self.flush_events(chip,now);").expect("disarm_with flushes");
     assert!(arm < flush && state < flush, "both added, then flushed");
-    assert!(fn_body(&p2, "fnsync_tx_state(").contains("self.event_batch.add(&[(regmap::addr::TX_STATE,"), "sync_tx_state pushes TX_STATE");
+    assert!(fn_body(&p2, "fnsync_tx_state(").contains("self.event(&[(regmap::addr::TX_STATE,"), "sync_tx_state pushes TX_STATE");
+    // P2::event: the push only with a register destination, as each caller had it inline.
+    assert_eq!(fn_body(&p2, "fnevent(&mutself,pairs:&[Pair]){"), "{ifself.session.register_destination().is_some(){self.event_batch.add(pairs);}}");
     assert!(fn_body(&p2, "pubfnflush_before_reply(").contains("self.flush_events(chip,now);"));
     let net = board_code("app/src/net.rs");
     let run = fn_body(&net, "pubasyncfnrun(");
@@ -1335,7 +1337,7 @@ fn p2_s_status_and_push_sends_stay_as_stop_bound_s_rig_restates_them_0132() {
     // e69e873d: 71 to 77 ms gaps in an 82 ms catch-up pass).
     assert_eq!(fn_body(&p2, "pubfnstatus_check(&mutself,chip:&mutChip){"), "{if!self.transmitting()&&self.status_due_us().is_some(){self.status_pass(chip);}}");
     let net = board_code("app/src/net.rs");
-    assert!(fn_body(&net, "fnread_1027(").starts_with("{letmutany=false;p2.status_check(chip);p2.status_keyed(chip);"), "at the start of every check, unkeyed and keyed (T-B9-01: no keyed check more than a period late)");
+    assert!(fn_body(&net, "fnread_1027_once(").starts_with("{letmutany=false;p2.status_check(chip);p2.status_keyed(chip);"), "at the start of every check, unkeyed and keyed (T-B9-01: no keyed check more than a period late)");
     assert_eq!(net.matches("p2.status_check(").count(), 1);
     assert_eq!(p2.matches("self.status_pass(chip);").count(), 3, "status_pass from status_check, the tick and status_keyed only");
     let pass = fn_body(&p2, "fnstatus_pass(&mutself,chip:&mutChip){");
@@ -3538,7 +3540,7 @@ fn every_check_of_1027_also_reads_1029_one_datagram_between_checks_b10_7_0141() 
     // it, so a key or unkey it made counts at this check.
     // DDC0 first: the slot only after a check that found 1027 empty, a check more first if the
     // last one handled packets (0054 item 2; emu's F3 on 9e0edb2e, hp_gap_max_us 2227 at 96).
-    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letmutlast=read_1027(chip,p2,rx,hp_rx,steps);letmutany=last;ifp2.safety_tick_due(crate::now().as_micros()){lett=crate::now();p2.tick_key(chip,crate::now_ms());step(steps,g7250_radio::mgmt::STEP_TICK_KEY,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;lett=crate::now();p2.tick_limits(chip,crate::now_ms());step(steps,g7250_radio::mgmt::STEP_TICK_LIMITS,t);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}letfirst=p2.ddc0_first();iffirst&&p2.ddc0_backlog(){iflast{last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}if!last{p2.ddc0_slot(chip);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,crate::now_ms());0}else{1};"), "{body}");
+    assert!(body.starts_with("{crate::wakes::count(crate::wakes::Net::Checks,1);letmutlast=read_1027(chip,p2,rx,hp_rx,steps);letmutany=last;letfirst=p2.ddc0_first();iffirst&&p2.ddc0_backlog(){iflast{last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}if!last{p2.ddc0_slot(chip);last=read_1027(chip,p2,rx,hp_rx,steps);any|=last;}}letduc_max=if!first{HP_DUC_PER_PASS}elseifp2.ddc0_backlog(){p2.duc_check_held(chip,crate::now_ms());0}else{1};"), "{body}");
     let p2c = board_code("app/src/p2.rs");
     // Once 2 ms old, or at a pending unkey's RF-gone time (session::safety_tick_due; T-A3-76).
     assert_eq!(fn_body(&p2c, "pubfnsafety_tick_due(&self,now_us:u64)->bool{"), "{g7250_radio::session::safety_tick_due(now_us,self.safety_tick_us,self.safety_due_us())}");
@@ -4130,3 +4132,29 @@ fn every_chain_a_writer_is_the_key_step_the_unkey_s_t_r_step_or_the_relays_frame
     assert!(rf.contains("spi1::shift_then("));
 }
 
+
+
+/// Gate on T-A3-76 (emu on 0b86cc4f: RF gone and the relay command 1.25 to 2.36 ms past t_rf_off
+/// in 140 of 1005 unkeys, against A3.10's t_step, 0153 (a)): the safety tick is a part of every
+/// check of 1027, so of every check point the pass has (after each 1029 datagram and each DDC0
+/// slot too, not only at a check's start); and the net task's sleep wakes at once for an RF-gone
+/// time that passed unjudged in the pass's tail (it was dropped as past, and the task slept to the
+/// next status packet or 2 ms tick).
+#[test]
+fn the_safety_tick_runs_at_every_check_of_1027_and_a_past_unjudged_rf_gone_time_wakes_the_net_task_at_once_t_a3_76() {
+    let net = board_code("app/src/net.rs");
+    assert_eq!(
+        fn_body(&net, "fnread_1027("),
+        "{leta=read_1027_once(chip,p2,rx,hp_rx,steps);lett=crate::now();if!p2.safety_tick_due(t.as_micros()){returna;}p2.tick_key(chip,crate::now_ms());step(steps,g7250_radio::mgmt::STEP_TICK_KEY,t);letb=read_1027_once(chip,p2,rx,hp_rx,steps);lett=crate::now();p2.tick_limits(chip,crate::now_ms());step(steps,g7250_radio::mgmt::STEP_TICK_LIMITS,t);letc=read_1027_once(chip,p2,rx,hp_rx,steps);a|b|c}",
+        "every check of 1027 runs the safety tick once due"
+    );
+    // read_1027_once only by read_1027 (each check point goes through the tick's due test).
+    assert_eq!(net.matches("read_1027_once(").count(), 4, "its definition and read_1027's three reads");
+    assert!(!fn_body(&net, "fnread_1027_once(").contains("tick_key"), "the plain check has no tick of its own");
+    assert!(!fn_body(&net, "fnread_hp_drained(").contains("safety_tick_due"), "no second tick test at the check's start");
+    // The sleep: a past, unjudged RF-gone time wakes at once (session::safety_wake_us, host-tested).
+    assert!(net.contains("letwake=p2.safety_wake_us(now_us).map_or(wake,|t|wake.min(embassy_time::Instant::from_micros(t)));"), "the sleep's RF-gone wake");
+    assert!(!net.contains("unkey_gone_due_us().filter("), "not the filter that dropped a past time");
+    let p2 = board_code("app/src/p2.rs");
+    assert_eq!(fn_body(&p2, "pubfnsafety_wake_us(&self,now_us:u64)->Option<u64>{"), "{g7250_radio::session::safety_wake_us(now_us,self.safety_tick_us,crate::unkey_gone_due_us())}");
+}
