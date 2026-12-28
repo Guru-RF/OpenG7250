@@ -11,7 +11,8 @@ Editorial:
   A, the T/R relay, the RX attenuator during TX) may be commanded with the band relays inside the
   one settle, with no second settle; the key of A3.1a is the settle's end, and a request released
   before it gives the key up with no SEND and no RF (fw-m4's placing of T-B10-51's break-in-clear
-  case, 2026-12-28).
+  case, 2026-12-28); a relay commanded inside that settle is commanded back only after its own
+  settle, unless HIS-07 allows otherwise (gate review 504 N1).
 - B10.5 "Start": the underflow starts at the key of A3.1a, the moment every key condition holds
   and A3.9a item 4's sequence starts (B10.5a's key-on; with an RF-path change, the end of the one
   settle), not the RF enable B10.5b calls "the PTT key" (fw-m4's placing of T-B10-32 on 73a8d45a,
@@ -488,6 +489,14 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0154 accepted by ON8ST on 2026-12-28: (a). A3.10: a section with configurable interrupts
+  masked is, outside flash work, shorter than one sample-ready period at the rate in force
+  (20.8 µs at 192 ksps), holds no unbounded loop and no wait on a peripheral, and runs no SPI
+  transfer; flash work's masked erase or program stays under B2.3 and 0055 point 3. A hang inside
+  a masked section while keyed is bounded only by the independent watchdog, 2 s nominal and
+  2.177 s worst case ([HIS] HIS-13), not by A3.6's 20 ms backstop, stated openly as the last
+  resort (the gate's question on a 273 µs section in the console's pump; fw-m4's figures; gate
+  reviews 483 N1).
 - 0153 accepted by ON8ST on 2026-12-27: (a). For an edge that waits on an unkey, A3.9a item 3's
   bound is `t_rf_off` + `t_step` + `t_settle` from the later of the edge and the unkey, `t_step`
   = 1 ms; the lag to RF gone being judged plus the step to the relay command at most `t_step`, a

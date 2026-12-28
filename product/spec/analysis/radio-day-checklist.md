@@ -48,7 +48,11 @@ depend on high power (protocols 0.2a: 5's RF-gone decay, 8, 10's temperature, un
 50 MHz steps), every other step at limited power. This replaces "ON8ST's go" for keying (1a, E-GO)
 while the set-up holds; a changed set-up (an antenna, another load, the attenuator out) brings
 back the old rule, TX only after measured values and an explicit go, and the mismatched-load
-steps (2.5, and S1, S2, `P_min` of 10) are such a change. Never above 100 W. Stock firmware stays
+steps (2.5, and S1, S2, `P_min` of 10) are such a change. Never above 100 W. Nothing is connected
+to the rear SEND contact until P-SYS-8 names SEND's line: [HIS] HIS 85 has SEND as likely one of
+the three T/R lines (a hypothesis), so a key inside the settle and a key given up there would
+pulse the SEND contact with no RF behind it, harmless with nothing connected, but an external
+amplifier would switch for a key that never comes (A3.9a item 4; the gate, 2026-12-28). Stock firmware stays
 reinstallable: no write to the vendor bootloader or the option bytes, the EEPROM read only.
 Decisions stay in force: 0093 before the first key, 0105's caps, limits and bench conditions; on
 this bench the HackRF reading through the 60 dB attenuator replaces the external wattmeter, also
