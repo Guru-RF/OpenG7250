@@ -623,10 +623,17 @@ def t_b10_07(ctx: Ctx):
                     # arrival at the radio (net.log); from the bench's mark after its send a tick more each side
                     tick = 0 if src == "net.log's arrival" else 2_000
                     lo, hi = kt * 1000 - tick, kt * 1000 + 10_000 + tick
-                    ctx.check(f"{label}: the unkey (RF off) not before {kt} ms and by {kt} + 10 ms after the last High "
-                              "Priority packet's arrival (B10.5)", off is not None and lo <= off - t_ref <= hi,
-                              f"{(off - t_ref) / 1000 if off is not None else None} ms after the last packet ({src}; RF "
-                              f"off: {how_off})")
+                    d = None if off is None else off - t_ref
+                    shown = f"{d / 1000 if d is not None else None} ms after the last packet ({src}; RF off: {how_off})"
+                    arrival = src == "net.log's arrival"
+                    if arrival or is_model(ctx.endpoint):  # the arrival, or the model's local host (lag small)
+                        ctx.check(f"{label}: the unkey (RF off) not before {kt} ms and by {kt} + 10 ms after the last "
+                                  "High Priority packet's arrival (B10.5)", d is not None and lo <= d <= hi, shown)
+                    else:  # gate 524 N1: from the bench's mark the delivery lag is unknown (up to 107 ms on this bench)
+                        ctx.check(f"{label}: the unkey (RF off) by {kt} + 10 ms after the last High Priority packet "
+                                  "(B10.5; from the bench's mark, a tick added)", d is not None and d <= hi, shown)
+                        ctx.check(f"information (not judged): {label}: not before {kt} ms from the bench's mark (the "
+                                  "packet's delivery lag to the radio unknown without net.log)", True, shown)
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)
