@@ -715,5 +715,36 @@ class Rf2Variant(unittest.TestCase):
         self.assertTrue(c.checks[-1]["ok"] and "information" in c.checks[-1]["name"])
 
 
+
+class GroupBRun1(unittest.TestCase):
+    """emu's first group B run (73a8d45a, 8be8083b): drive 0 gave no RF on (no while_keyed reading applied)."""
+
+    def test_fault_owner_drive_on_the_emulator(self):
+        from unittest import mock
+        from testbench import t_m3_faults as F
+        from testbench.t_m3_rfpath import EMU_DRIVE
+        seen = {}
+
+        class O:
+            def __init__(self, ctx, h):
+                self.hp = dict(duc0_hz=14.05e6)
+
+            def setup(self, cls, arm=True):
+                seen.update(self.hp)
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch.object(F, "Owner", O), mock.patch.object(F, "on_emulator", lambda ctx: True):
+            F.owner(c, None)
+        self.assertEqual(seen.get("drive"), EMU_DRIVE)
+        seen.clear()
+        with mock.patch.object(F, "Owner", O), mock.patch.object(F, "on_emulator", lambda ctx: False):
+            F.owner(c, None)
+        self.assertNotIn("drive", seen, "the model unchanged")
+
+    def test_element_and_drive_constants(self):
+        from testbench import t_m3_caps as C, t_m3_rfpath as R
+        self.assertGreater(R.EMU_DRIVE, 0)
+        self.assertTrue(0.08 < C.EMU_ELEMENT_S < 1.0, "past the detection chain, under the CWX key-down cap")
+
+
 if __name__ == "__main__":
     unittest.main()

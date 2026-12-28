@@ -221,6 +221,9 @@ def swr_repeated(ctx, o: Owner, label: str) -> bool:
 
 def owner(ctx, h: Host, arm: bool = True) -> Owner:
     o = Owner(ctx, h)
+    if on_emulator(ctx):  # emu (73a8d45a, group B): drive 0 gives no RF on, so no while_keyed reading applies
+        from .t_m3_rfpath import EMU_DRIVE
+        o.hp = dict(o.hp, drive=EMU_DRIVE)
     o.setup(CLASS_SSB, arm=arm)
     return o
 

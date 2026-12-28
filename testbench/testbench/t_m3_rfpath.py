@@ -18,6 +18,7 @@ from .t_m3_atu import CLASS_CW, CLASS_SSB, Owner
 
 S7, S14, S21 = 3, 5, 7  # the model's relay states of the 7, 14 and 21 MHz tx_band entries
 ENTRY_HZ = {2: 3.6e6, 3: 7.1e6, 5: 14.2e6, 7: 21.2e6}  # the entries the rows name: the emulator learns their words (Path)
+EMU_DRIVE = 255  # the drive level the emulator's keyed sessions send (capped at the key, 0085); 0 gives no RF on
 LEARN_KEY_S = 0.1  # Path.learn on the emulator: a short PTT key per tx_band entry (the relays move at a key)
 LEARN_S = 0.15  # after its unkey: RF gone and settled before the word in force is read
 F7, F14, F14B, F21 = 7.1e6, 14.2e6, 14.3e6, 21.2e6
@@ -113,6 +114,8 @@ class Path:
             self.base = r.get("relay_word_base") if isinstance(r, dict) else None
         self.o = Owner(ctx, h)
         self.o.hp = dict(ddc0_hz=ddc, duc0_hz=duc)
+        if self.emu():  # emu (73a8d45a, group B): with drive 0 no RF comes on, so no while_keyed reading applies
+            self.o.hp["drive"] = EMU_DRIVE
         self.o.setup(cls, cw_opts=cw_opts, arm=arm)
         self.o.idle(0.1)
         self.words = self.learn() if self.emu() and arm else {}
@@ -597,6 +600,8 @@ def t_a3_19(ctx: Ctx):
                 rel = [e["t_us"] for e in p.events() if e["kind"] in RELAY_MOVES + ("tr",) and e["t_us"] >= t1
                        and not (e["kind"] == "tr" and e["value"] == 1 and e["t_us"] == p.at("key", 1, t1))]
                 key = p.at("key", 1, t1)
+                if p.emu():  # spec 2ba134a1: chain A's T and R bit (rf.log key 1) is not the key; RF on is SEND
+                    key = p.at("send", 1, t1)
                 last = max(rel) if rel else None
                 ctx.check("no key earlier than t_settle after the last relay change",
                           key is not None and (last is None or key - last >= t_settle_us(ctx) - TOL_US),
@@ -640,7 +645,13 @@ def t_a3_44(ctx: Ctx):
                     r.stop()
                 ctx.eq(f"{label}: fault RF_NOT_KEYED by 2.0 s after the unkey (t_reset_wait)", code, 10)
                 moves = [e for e in p.events() if e["kind"] in RELAY_MOVES + ("tr",) and e["t_us"] >= t0]
-                ctx.eq(f"{label}: no relay moved while RF was present (to 2.0 s)", moves, [])
+                from .t_reset_rf import guard_time_build
+                if guard_time_build(ctx):  # P-RF-3 mode 1: RF counts as gone t_rf_off after the unkey (A3.9a item 1)
+                    moves = [e for e in moves if e["t_us"] < t0 + t_rf_off_us(ctx)]
+                    ctx.notes.append(f"{label}: a guard-time build (P-RF-3 mode 1): RF counts as gone t_rf_off "
+                                     f"({t_rf_off_us(ctx) / 1000:g} ms) after the unkey, so relay moves are judged before it")
+                ctx.eq(f"{label}: no relay moved while RF was present (to 2.0 s; on a guard-time build to t_rf_off)",
+                       moves, [])
             finally:
                 p.stop()
                 h.stop()

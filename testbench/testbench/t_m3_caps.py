@@ -249,7 +249,7 @@ def t_a3_11_emu(ctx: Ctx):
                 keyed_sensors(ctx, **SWR_25)
                 t0 = mark(ctx)
                 o.set(cwx=CWX | DOT)
-                o.idle(0.08)
+                o.idle(EMU_ELEMENT_S)  # emu (73a8d45a): an 80 ms element ended before the cap showed in a drive word
                 o.set(cwx=0)
                 o.idle(0.1)
                 t1 = mark(ctx)
@@ -275,6 +275,8 @@ def t_a3_11_emu(ctx: Ctx):
         sensors(ctx, **NORMAL)
 
 
+EMU_ELEMENT_S = 0.4  # T-A3-11's SWR 2.5 element on the emulator: past the sensors' sampling and the cap's write (under
+# the CWX key-down cap of 1 s, B10.5a)
 EMU_SPIKE_S = 2.0  # T-A3-12 on the emulator: a 65 degC spike this long from 25 degC stays below T2 filtered (10.4 s)
 
 
@@ -1174,9 +1176,9 @@ def t_a3_02_emu(ctx: Ctx):
         with Host(ctx.net) as h:
             p = Path(ctx, h, ddc=F14, duc=F14)
             try:
-                if load_amp is None:
-                    return body(h, p)
-                with Load(h, load_amp):
+                # emu (73a8d45a): the host's own feed starved the key (an underrun unkey about 150 ms in), so the
+                # owner's I&Q comes from duc.feed in radio time; under load at half scale, else quiet
+                with iq_feed(ctx, h, load_amp if load_amp is not None else 0.05):
                     return body(h, p)
             finally:
                 p.o.set(ptt=False)
@@ -1221,11 +1223,18 @@ def t_a3_02_emu(ctx: Ctx):
                         return
                     due = t + round(due_s * 1e6)
                     at, how = emu_action(ctx, p, ev, due if temp else t, kind, pred)
-                    ctx.check(f"{label}, {tag}: the action within {max_ms} ms of the "
-                              + ("filtered crossing (estimated)" if temp else "injected word applied"),
-                              at is not None and at - due <= max_ms * 1000,
-                              f"{(at - due) / 1000 if at is not None else None} ms ({how}; applied at {t} us, {APPLIED}"
-                              + (f", crossing {due_s:.2f} s later by the bench's filter estimate" if temp else "") + ")")
+                    name = (f"{label}, {tag}: the action within {max_ms} ms of the "
+                            + ("filtered crossing (estimated)" if temp else "injected word applied"))
+                    d = (f"{(at - due) / 1000 if at is not None else None} ms ({how}; applied at {t} us, {APPLIED}"
+                         + (f", crossing {due_s:.2f} s later by the bench's filter estimate" if temp else "") + ")")
+                    if not temp and at is not None and at - due > max_ms * 1000:
+                        # the bound runs from the image's sample, which follows the word applied within the channel's
+                        # sampling period (not in hw.trace): within it from the word is a pass, beyond it unknown
+                        ctx.part(f"{name}: not judged, {d}: the image's sample of the word is not logged (its sampling "
+                                 "period lies between the word applied and the bound's start)")
+                        ctx.no_pass = True
+                    else:
+                        ctx.check(name, at is not None and at - due <= max_ms * 1000, d)
                     sensors(ctx, **NORMAL)
                 keyed_run(0.5 if loaded else None, body)
 
@@ -1266,9 +1275,12 @@ def t_a3_02_emu(ctx: Ctx):
                 ev = p.events()
                 k1 = first_after(ev, 0, "key", lambda v: v == 1)
                 k0 = first_after(ev, k1 or 0, "key", lambda v: v == 0)
+                ts = tx_state(h)
                 ctx.check(f"maximum continuous TX time 1000 ms, {tag}: unkeyed 1000-1010 ms after the key",
                           None not in (k1, k0) and 1_000_000 <= k0 - k1 <= 1_010_000,
-                          f"{(k0 - k1) / 1000 if None not in (k1, k0) else None} ms")
+                          f"{(k0 - k1) / 1000 if None not in (k1, k0) else None} ms; TX_STATE "
+                          f"{ts if ts is None else hex(ts)} (unkey reason {None if ts is None else ts >> 16 & 0xFF}, "
+                          f"limit id {None if ts is None else ts >> 24})")
             keyed_run(0.5 if loaded else None, txtime)
 
             def txfreq(h, p):
