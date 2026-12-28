@@ -867,8 +867,20 @@ class TrBack(unittest.TestCase):
             q += 1
             ev.append({"seq": q, "t_us": 21_000 + i * 4, "kind": "gpio", "pin": pin, "level": TR.TR_RX[pin]})
         cmd, back = TR.tr_command_and_back(ev, 500)
-        self.assertEqual((cmd, back), (1_000, 21_000), "the first off RX, then the first back")
+        self.assertEqual((cmd, back), (1_012, 21_000), "gate 527 F1 (a): the last command, then the first back")
         self.assertEqual(TR.tr_command_and_back(ev, 25_000), (None, None))
+
+    def test_chain_a_bit_later(self):
+        """Chain A's T/R bit written ~42 us after the lines: the command is the frame; its fall a return."""
+        from testbench import trace as TR
+        ev = []
+        for i, pin in enumerate(("PF4", "PF6", "PC7", "PH11")):
+            ev.append({"seq": 1 + i, "t_us": 1_000 + i * 4, "kind": "gpio", "pin": pin, "level": 1 - TR.TR_RX[pin]})
+        ev += frame(10, 1_042, 0x81)
+        ev += frame(20, 21_030, 0x01)  # the bit's fall first
+        for i, pin in enumerate(("PF4", "PF6", "PC7", "PH11")):
+            ev.append({"seq": 30 + i, "t_us": 21_040 + i * 4, "kind": "gpio", "pin": pin, "level": TR.TR_RX[pin]})
+        self.assertEqual(TR.tr_command_and_back(ev, 500), (1_042, 21_030))
 
 
 
@@ -887,8 +899,12 @@ class SettleBeforeRf(unittest.TestCase):
 
     def test_last_relay_command(self):
         from testbench import trace as TR
-        self.assertEqual(TR.last_relay_command(self.trace(), 30_000), 2_000, "the T/R bit alone is no relay command")
+        self.assertEqual(TR.last_relay_command(self.trace(), 30_000), 2_100,
+                         "gate 527 F1 (b): the T/R bit set is a relay command (the strict side)")
+        self.assertEqual(TR.last_relay_command(self.trace(), 2_050), 2_000, "a band frame")
         self.assertIsNone(TR.last_relay_command(self.trace(), 1_500))
+        line = [{"seq": 20, "t_us": 2_300, "kind": "gpio", "pin": "PF6", "level": 1}]
+        self.assertEqual(TR.last_relay_command(self.trace() + line, 30_000), 2_300, "a T/R line off RX")
 
     def run_(self, rf_on):
         from unittest import mock
@@ -902,9 +918,9 @@ class SettleBeforeRf(unittest.TestCase):
         return c.checks[-1]
 
     def test_judged_no_tolerance(self):
-        self.assertTrue(self.run_(22_000)["ok"])
-        self.assertTrue(self.run_(22_000)["ok"], "exactly t_settle")
-        k = self.run_(21_989)
+        self.assertTrue(self.run_(23_000)["ok"])
+        self.assertTrue(self.run_(22_100)["ok"], "exactly t_settle from the T/R bit's frame")
+        k = self.run_(22_089)
         self.assertFalse(k["ok"], "11 us early")
         self.assertIn("1 early", k["detail"])
 

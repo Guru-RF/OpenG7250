@@ -1270,8 +1270,8 @@ def keys_reached(ctx: Ctx, events: list[dict], asserts: list[int], n: int, hold:
 
 def settle_before_rf(ctx, label: str, rf_events: list[dict], since_t_us: int = 0) -> None:
     """Gate (28 Dec, the early end_us): RF on (rf.log rf 1, the TX enable with a drive; the image's Send step has no
-    pin in the emulator keying build) no earlier than t_settle after the last relay command before it (chain A's
-    low-pass bits changed, hw.trace by seq), no tolerance. Each key with a relay move judged; keys with none before
+    pin in the emulator keying build) no earlier than t_settle after the last relay command before it (gate 527 F1 (b):
+    chain A's band frames, its T/R-bit frames and the T/R line writes, hw.trace by seq), no tolerance. Each key with a relay move judged; keys with none before
     them not counted. On the emulator with hw.trace only."""
     from .emu_sensors import on_emulator, trace_events
     from .t_m3_rfpath import t_settle_us
@@ -1294,8 +1294,8 @@ def settle_before_rf(ctx, label: str, rf_events: list[dict], since_t_us: int = 0
         return
     bad = [p for p in pairs if p[0] < ts]
     worst = min(pairs)
-    ctx.check(f"{label}: RF on (rf 1) no earlier than t_settle ({ts / 1000:g} ms) after the last relay command (chain "
-              "A's frame by seq), no tolerance", not bad,
+    ctx.check(f"{label}: RF on (rf 1) no earlier than t_settle ({ts / 1000:g} ms) after the last relay command (band "
+              "frame, T/R-bit frame or T/R line, by seq), no tolerance", not bad,
               f"{len(pairs)} keys with a relay move, {len(bad)} early; the shortest {worst[0] / 1000:.3f} ms (RF on at "
               f"{worst[1]} us, the relay command at {worst[2]} us)")
 

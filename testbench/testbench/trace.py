@@ -325,34 +325,68 @@ BIAS_CHANNELS = (2, 7, 8)
 TR_RX = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # the T/R lines at their RX levels (HIS 85)
 
 
+def tr_and_frames(events: list[dict]) -> list[tuple]:
+    """The RF-path writes in trace order (seq): ("line", seq, t, pin, level) for each T/R line's gpio write, ("frame",
+    seq, t, byte) for each chain A frame (the last SPI1 byte before the latch's rising edge)."""
+    out, last, lvl = [], None, None
+    for e in sorted(events, key=lambda e: (e.get("seq", 0), _t(e))):
+        data = spi1_bytes_of(e)
+        if data:
+            last = data[-1]
+            continue
+        if e.get("kind") != "gpio":
+            continue
+        v = _lvl(e)
+        if e.get("pin") == CHAIN_A_LATCH:
+            if lvl == 0 and v == 1 and last is not None:
+                out.append(("frame", e.get("seq", 0), _t(e), last))
+            if v is not None:
+                lvl = v
+        elif e.get("pin") in TR_RX and v is not None:
+            out.append(("line", e.get("seq", 0), _t(e), e["pin"], v))
+    return out
+
+
 def last_relay_command(events: list[dict], before_t_us: int, since_t_us: int = 0) -> int | None:
-    """The last relay command at or before before_t_us: chain A's latch edge (chain_a_frames, trace order) whose
-    low-pass bits (0-6) differ from the frame before it, from since_t_us on; None where none changed them."""
+    """The last relay command at or before before_t_us, from since_t_us on (gate 527 F1 (b): the one settle runs from
+    the last command, the T/R relay included, spec 2ba134a1): a chain A frame whose low-pass bits (0-6) changed, a chain
+    A frame with its T/R bit (7) set, or a T/R line written off its RX level; None where none."""
     last, prev = None, None
-    for t, b in chain_a_frames(events, 0):
-        if prev is not None and (b & 0x7F) != (prev & 0x7F) and since_t_us <= t <= before_t_us:
+    for w in tr_and_frames(events):
+        t = w[2]
+        if w[0] == "frame":
+            b = w[3]
+            cmd = (prev is not None and (b & 0x7F) != (prev & 0x7F)) or bool(b & SEND_BIT)
+            prev = b
+        else:
+            cmd = w[4] != TR_RX[w[3]]
+        if cmd and since_t_us <= t <= before_t_us:
             last = t
-        prev = b
     return last
 
 
 def tr_command_and_back(events: list[dict], since_t_us: int = 0) -> tuple[int | None, int | None]:
-    """(the T and R command, its return) from the four T/R lines' gpio writes in trace order (seq): the first write at or
-    after since_t_us that moves a line off its RX level, and the first later write that moves a line back to it
-    (openg7250, 28 Dec: rf.log's tr is the four lines' last change, not the command's write)."""
-    cmd = back = None
-    for e in sorted(events, key=lambda e: (e.get("seq", 0), _t(e))):
-        if e.get("kind") != "gpio" or e.get("pin") not in TR_RX or _t(e) < since_t_us:
+    """(the T and R command, its return) by seq (gate 527 F1 (a), the strict side; which output drives the T/R relay is
+    open, HIS 85, P-SYS-8): from the LAST write among the key's first steps that commands a candidate (a T/R line off
+    its RX level, chain A's frame with bit 7 set) to the first later write returning any of them (a line to its RX
+    level, chain A's frame with bit 7 clear)."""
+    cmd, bit7 = None, None
+    for w in tr_and_frames(events):
+        if w[0] == "frame":  # a return only where bit 7 goes from set to clear (a band frame with it clear is none)
+            now7 = bool(w[3] & SEND_BIT)
+            commands, returns = now7, bit7 is True and not now7
+            bit7 = now7
+            if w[2] < since_t_us:
+                continue
+        elif w[2] < since_t_us:
             continue
-        v = _lvl(e)
-        if v is None:
-            continue
-        if cmd is None and v != TR_RX[e["pin"]]:
-            cmd = _t(e)
-        elif cmd is not None and v == TR_RX[e["pin"]]:
-            back = _t(e)
-            break
-    return cmd, back
+        else:
+            commands, returns = w[4] != TR_RX[w[3]], w[4] == TR_RX[w[3]]
+        if commands:
+            cmd = w[2]
+        elif returns and cmd is not None:
+            return cmd, w[2]
+    return cmd, None
 
 
 SEND_LINES = ("PC7", "PF6", "PH11")  # spec 77b16ffd: until P-SYS-8 each counts as SEND at the unkey (HIS 85; not PF4)
