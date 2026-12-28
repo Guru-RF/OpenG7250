@@ -31,6 +31,26 @@ PB14_BOUND_US = 20_000  # PB14 low no later than S + 20 ms and KEYED_TIMEOUT + 2
 RESET_US = 10_000  # the reset within 10 ms of PB14 low
 RELEASE_MAX_US = 9_000  # (b): the stall ends within the 10 ms before the reset
 EXC_DRDY = 56  # (e): EXTI15_10, the sample-ready (DRDY) interrupt on the emulator
+RF_OFF_BOUND_US = 20_000  # (e), gate's item 8 (DRDY storm): RF off within 20 ms of S (A3.6's backstop: TIM6 at P0
+# preempts EXTI15_10 at P1)
+
+
+def rf_off_after(events: list[dict], s: int, rf_offs: list[int] | None = None) -> tuple[int | None, str]:
+    """The first RF off at or after S: rf.log's rf 0 (rf_offs), hw.trace's drive word 0 (PA DAC channel 1) or the DAC
+    reset (PB14 low), whichever comes first; (t_us, how)."""
+    cands = [(t, "rf.log rf 0") for t in (rf_offs or []) if t >= s]
+    for e in sorted(events, key=_t):
+        t = _t(e)
+        if t < s:
+            continue
+        if e.get("kind") == "pa_dac" and e.get("channel") == 1 and e.get("value") == 0:
+            cands.append((t, "the drive word 0 (hw.trace)"))
+            break
+    for e in sorted(events, key=_t):
+        if _t(e) >= s and e.get("kind") == "gpio" and e.get("pin") == "PB14" and e.get("level") == 0:
+            cands.append((_t(e), "the DAC reset, PB14 low (hw.trace)"))
+            break
+    return min(cands) if cands else (None, "none found")
 MISS_LIMIT = 3  # missed arms in a row before a runner fault
 INTERNAL_ERROR = 19
 STALL_LINE = "restart: stop keyed-stall"
@@ -124,7 +144,8 @@ def start_order(events: list[dict], reset_t: int) -> tuple[bool, str]:
     return ok, d
 
 
-def judge_cycle(rec: dict, events: list[dict], kt_ms: int, case: str, log: list[str], regs: dict) -> dict:
+def judge_cycle(rec: dict, events: list[dict], kt_ms: int, case: str, log: list[str], regs: dict,
+                rf_offs: list[int] | None = None) -> dict:
     """{point: (ok, detail)} for one fired cycle of a stall that resets ("a", "b", "e", "hang"). `log`: the log's
     texts from the start before the stall on; `regs`: FAULT_CODE, TX_ARM_STATE and the arm's answer after the start
     (after_regs)."""
@@ -145,6 +166,10 @@ def judge_cycle(rec: dict, events: list[dict], kt_ms: int, case: str, log: list[
     else:
         d = f"PB14 low {pb}, S {s}"
     out["pb14"] = (pb is not None and bound is not None and pb <= bound, d)
+    if case == "e" and s is not None:  # gate's item 8: the sample-ready handler held, RF off by S + 20 ms
+        off, how = rf_off_after(events, s, rf_offs)
+        out["rf_off"] = (off is not None and off - s <= RF_OFF_BOUND_US,
+                         f"RF off {None if off is None else round((off - s) / 1000, 3)} ms after S ({how})")
     end = reset if reset is not None else (pb or 0) + RESET_US
     if pb is not None:
         if case == "b":
@@ -177,6 +202,8 @@ def judge_cycle(rec: dict, events: list[dict], kt_ms: int, case: str, log: list[
 
 
 POINTS = {
+    "rf_off": "RF off (rf.log rf 0, the drive word 0 or the DAC reset) within 20 ms of the stall's start (A3.6's "
+              "backstop: TIM6 at P0 preempts EXTI15_10 at P1; gate's item 8, DRDY storm)",
     "pb14": "PB14 low no later than S + 20 ms and KEYED_TIMEOUT + 20 ms after the last packet acted on (hw.trace)",
     "outputs": "after PB14 low no PA DAC write and no change of the T/R lines or chain A (SEND) until the reset",
     "dac": "no write to the PA DAC after PB14 low",
@@ -392,7 +419,11 @@ def stall_cycles(ctx, case: str, kt_ms: int, rng: random.Random, n: int, label: 
         if case == "b" and (rec.get("release_t_us") is None or rec.get("reset_t_us") is None
                             or rec["release_t_us"] >= rec["reset_t_us"]):
             t.info.append(k)
-        res = judge_cycle(rec, trace_events(ctx), kt_ms, case, log_texts(ctx)[n0:], after_regs(ctx))
+        rf_offs = None
+        if case == "e" and "rf.log" in ctx.endpoint.get("fixtures", []):
+            from .t_b10_more import rf_events
+            rf_offs = [t for t, v in rf_events(ctx, "rf") if v == 0]
+        res = judge_cycle(rec, trace_events(ctx), kt_ms, case, log_texts(ctx)[n0:], after_regs(ctx), rf_offs)
         t.add(k, res)
         restart(ctx, f"{label}: the RESTART after cycle {k}")
     t.checks(ctx)

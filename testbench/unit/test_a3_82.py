@@ -275,5 +275,36 @@ class IdleAndClear(unittest.TestCase):
                                      "TX_STATE", "host off"])
 
 
+class DrdyRfOff(unittest.TestCase):
+    """Gate's item 8 (DRDY storm): in case (e) RF off within 20 ms of the stall's start."""
+
+    REC = {"stall_t_us": 100_000, "pb14_low_t_us": 115_000, "reset_t_us": 120_000, "last_hp_read_t_us": 99_000}
+
+    def res(self, events, rf_offs=None, case="e"):
+        return S.judge_cycle(self.REC, events, 500, case, [], {}, rf_offs)
+
+    def test_drive_zero_in_bound(self):
+        ev = [{"seq": 1, "t_us": 90_000, "kind": "pa_dac", "channel": 1, "value": 0},  # before S: not counted
+              {"seq": 2, "t_us": 104_000, "kind": "pa_dac", "channel": 1, "value": 0}]
+        ok, d = self.res(ev)["rf_off"]
+        self.assertTrue(ok, d)
+        self.assertIn("4.0 ms", d)
+
+    def test_dac_reset_late_fails(self):
+        ev = [{"seq": 1, "t_us": 121_000, "kind": "gpio", "pin": "PB14", "level": 0}]
+        ok, d = self.res(ev)["rf_off"]
+        self.assertFalse(ok, d)
+        self.assertIn("PB14", d)
+
+    def test_rf_log_first(self):
+        ok, d = self.res([], [110_000])["rf_off"]
+        self.assertTrue(ok)
+        self.assertIn("rf.log", d)
+        self.assertFalse(self.res([])["rf_off"][0], "none found fails")
+
+    def test_only_case_e(self):
+        self.assertNotIn("rf_off", self.res([], case="a"))
+
+
 if __name__ == "__main__":
     unittest.main()
