@@ -268,6 +268,10 @@ def t_a3_11_emu(ctx: Ctx):
                 o.set(cwx=CWX | DOT)
                 o.idle(EMU_ELEMENT_S)  # emu (73a8d45a): an 80 ms element ended before the cap showed in a drive word
                 cap_readings(ctx, h, "break-in, SWR 2.5, inside the element")
+                from .t_atu import read
+                from .t_m3_faults import FAULT_CODE
+                ts_el, fc_el = tx_state(h), read(h, FAULT_CODE)  # what ended an RF that ended inside the held element
+                held_us = EMU_ELEMENT_S * 1e6
                 o.set(cwx=0)
                 o.idle(0.1)
                 t1 = mark(ctx)
@@ -288,11 +292,34 @@ def t_a3_11_emu(ctx: Ctx):
                 o.set(cwx=0)
                 o.idle(0.6)
                 h.stop()
-        cap_checks(ctx, "break-in, SWR 2.5 in an element", trace_events(ctx), t0, t1, t2, t3, t4)
+        ev = trace_events(ctx)
+        from .emu_sensors import drive_words
+        dw = drive_words(ev, t0, t1)
+        on = next((t for t, w in dw if w > 0), None)
+        off = next((t for t, w in dw if w == 0 and on is not None and t > on), None)
+        life = None if on is None else (off if off is not None else t1) - on
+        if life is not None and life < ELEMENT_MIN_US and held_us >= ELEMENT_MIN_US:
+            # fw-m4 (28 Dec): with iambic clear the mark lasts as the bit is held; a drive that ends inside the held
+            # element is an unkey (drive 0, the unkey's RF off), so the row fails naming why
+            ctx.check(f"break-in, SWR 2.5 in an element held {held_us / 1000:g} ms: RF stays on through the element (no "
+                      "unkey; SWR 2.5 only caps)", False,
+                      f"the drive word lived {life / 1000:.2f} ms (from {on} us), then 0: an unkey inside the held "
+                      f"element; TX_STATE {ts_el if ts_el is None else hex(ts_el)} (unkey reason "
+                      f"{None if ts_el is None else ts_el >> 16 & 0xFF}, limit id {None if ts_el is None else ts_el >> 24}),"
+                      f" FAULT_CODE {fc_el}")
+        elif life is not None and life < ELEMENT_MIN_US:
+            # the element itself shorter than a safety tick and a reading: the cap acts at the next 2 ms tick after
+            # the sample, so it can end before the cap shows
+            ctx.part(f"break-in, SWR 2.5 in an element: not judged, the element was held {held_us / 1000:g} ms, "
+                     f"shorter than a safety tick and a reading ({ELEMENT_MIN_US / 1000:g} ms)")
+            ctx.no_pass = True
+        else:
+            cap_checks(ctx, "break-in, SWR 2.5 in an element", ev, t0, t1, t2, t3, t4)
     finally:
         sensors(ctx, **NORMAL)
 
 
+ELEMENT_MIN_US = 10_000  # T-A3-11's break-in element: its drive must live past a safety tick (2 ms) and a reading
 EMU_ELEMENT_S = 0.4  # T-A3-11's SWR 2.5 element on the emulator: past the sensors' sampling and the cap's write (under
 # the CWX key-down cap of 1 s, B10.5a)
 EMU_SPIKE_S = 2.0  # T-A3-12 on the emulator: a 65 degC spike this long from 25 degC stays below T2 filtered (10.4 s)
@@ -1190,6 +1217,23 @@ EMU_ROW_PARTS = {  # T-A3-02's rows the emulator cannot time, and why (the reaso
 }
 
 
+def reached_info(ctx, p, h, ev, name: str, t: int, label: str) -> None:
+    """Information beside each timed row on the emulator (emu 0b86cc4f, 28 Dec: rows with no action): whether the word
+    reached the image: RF on (rf.log rf 1) at the word's adc_raw entry (a while_keyed word applies only then), the
+    drive in force, and what the image then reports (TX_STATE bits 0 and 2, LIMIT_STATUS, TLM_SWR x1000)."""
+    from .emu_sensors import word_at
+    from .t_a3_81 import LIMIT_STATUS
+    from .t_atu import read
+    from .t_b9 import TLM_SWR
+    rf = [e for e in sorted(p.events(), key=lambda e: e["t_us"]) if e.get("kind") == "rf" and e["t_us"] <= t]
+    on = rf[-1]["value"] == 1 if rf else None
+    ts, ls, swr = tx_state(h), read(h, LIMIT_STATUS), read(h, TLM_SWR)
+    ctx.check(f"information (not judged): {label}: the word reached the image?", True,
+              f"{name} applied at {t} us; RF on then (rf.log rf): {on}; drive word in force {word_at(ev, t)}; TX_STATE "
+              f"{ts if ts is None else hex(ts)} (bit 0 {None if ts is None else ts & 1}, bit 2 REDUCE "
+              f"{None if ts is None else ts >> 2 & 1}), LIMIT_STATUS {ls if ls is None else hex(ls)}, TLM_SWR {swr}")
+
+
 def emu_action(ctx, p, ev, t: int, kind: str, pred) -> tuple[int | None, str]:
     """(the action's time, how it was seen) on the emulator: UNKEY and a keyed fault entry by RF off (rf_off_of: rf.log
     rf 0, else the FPGA TX enable clear, else the TX_STATE push; never rf.log's key 0, the T and R return t_rf_off later:
@@ -1228,6 +1272,11 @@ def t_a3_02_emu(ctx: Ctx):
         fresh(ctx)
         with Host(ctx.net) as h:
             p = Path(ctx, h, ddc=F14, duc=F14)
+            # fw-m4 (28 Dec): TX_STATE bit 1 (WARN) set at a later case's key, the PA temperature still at or above T1
+            # from an earlier case: back to normal and the filter waited out until WARN clears
+            if (tx_state(h) or 0) >> 1 & 1:
+                temp_settle(ctx, p.o, NORMAL["pa_temp_mc"], until=lambda: not (tx_state(h) or 0) >> 1 & 1)
+            p.n0 = len(trace_events(ctx))  # this case's hw.trace from here (each fresh() power cycle restarts t_us)
             try:
                 # emu (73a8d45a): the host's own feed starved the key (an underrun unkey about 150 ms in), so the
                 # owner's I&Q comes from duc.feed in radio time; under load at half scale, else quiet
@@ -1267,7 +1316,7 @@ def t_a3_02_emu(ctx: Ctx):
                         wait += due_s
                     from .t_m3_faults import wait_radio
                     wait_radio(p.o, wait)
-                    ev = trace_events(ctx)
+                    ev = trace_events(ctx)[p.n0:]  # this case's entries only (emu 0b86cc4f: an earlier case's matched)
                     t = adc_at(ev, name, raw_word(ctx, name, value), since)
                     if t is None:
                         ctx.part(f"{label}, {tag}: the injected word's adc_raw entry not in hw.trace")
@@ -1280,6 +1329,7 @@ def t_a3_02_emu(ctx: Ctx):
                            + ("filtered crossing (estimated)" if temp else "injected word applied"))
                     d = (f"{(at - due) / 1000 if at is not None else None} ms ({how}; applied at {t} us, {APPLIED}"
                          + (f", crossing {due_s:.2f} s later by the bench's filter estimate" if temp else "") + ")")
+                    reached_info(ctx, p, h, ev, name, t, f"{label}, {tag}")
                     if temp:
                         ctx.check(chk, at is not None and at - due <= max_ms * 1000, d)
                     else:  # gate 511 F1: the bound plus P-SEN-2's read period, a fail beyond it
@@ -1300,10 +1350,11 @@ def t_a3_02_emu(ctx: Ctx):
                 since = mark(ctx)
                 injected(ctx, "fwd_power_mw", FWD_OVER_MW, True)
                 p.o.idle(0.35)
-                ev = trace_events(ctx)
+                ev = trace_events(ctx)[p.n0:]
                 t = adc_at(ev, "fwd_power_mw", raw_word(ctx, "fwd_power_mw", FWD_OVER_MW), since)
                 red, _ = emu_action(ctx, p, ev, t if t is not None else since, "reduce", None)
-                off = first_after(p.events(), red or since, "key", lambda v: v == 0)
+                from .t_b10_more import rf_off_of
+                off, _ = rf_off_of(ctx, p.events(), red or since, h)  # RF off, not key 0 (the T and R return)
                 ctx.check(f"forward power held over L, {tag}: REDUCE (the drive word lowered) within 10 ms of the "
                           "word applied", None not in (t, red) and red - t <= 10_000,
                           f"applied {t}, lowered {red}" + (f": {(red - t) / 1000} ms" if None not in (t, red) else "")
@@ -1318,12 +1369,24 @@ def t_a3_02_emu(ctx: Ctx):
             keyed_run(0.5 if loaded else None, fwd_held)
 
             def txtime(h, p):
-                p.o.write([(LIMIT_TX_TIME, 1000)], 0.05)
+                from .p2 import value, write_status
+                ans = p.o.write([(LIMIT_TX_TIME, 1000)], 0.05)
+                got_v = value(ans, LIMIT_TX_TIME)
+                if got_v != 1000:  # fw-m4: refused LOOSER_LIMIT where an earlier row left C-3's maximum TX time stricter
+                    ctx.part(f"maximum continuous TX time 1000 ms, {tag}: not judged, LIMIT_TX_TIME 1000 answered {got_v} "
+                             f"(WRITE_STATUS {write_status(ans)}): the limit in force is not the case's (a persistent C-3 "
+                             "maximum TX time from an earlier row)")
+                    ctx.no_pass = True
+                    return
+                t_edge = mark(ctx)  # emu 0b86cc4f: from 0 the first key was Path.learn's (165 ms, its own unkey)
                 p.o.set(ptt=True)
                 p.o.idle(1.3)
                 ev = p.events()
-                k1 = first_after(ev, 0, "key", lambda v: v == 1)
-                k0 = first_after(ev, k1 or 0, "key", lambda v: v == 0)
+                # emu 0b86cc4f: the key of A3.1a after this case's edge (not chain A's T and R bit, rf.log key 1), and
+                # RF off (rf_off_of), not key 0 (the T and R return, t_rf_off later: ~1030 ms)
+                from .t_b10_more import key_of_a3_1a, rf_off_of
+                k1, _ = key_of_a3_1a(ctx, ev, t_edge)
+                k0, _ = rf_off_of(ctx, ev, k1, h) if k1 is not None else (None, "")
                 ts = tx_state(h)
                 ctx.check(f"maximum continuous TX time 1000 ms, {tag}: unkeyed 1000-1010 ms after the key",
                           None not in (k1, k0) and 1_000_000 <= k0 - k1 <= 1_010_000,
