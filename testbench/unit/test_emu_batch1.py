@@ -566,7 +566,7 @@ class B11Session(unittest.TestCase):
 
         class K:
             def __init__(self, ctx, h):
-                pass
+                self.k = None
 
             def start(self):
                 on.append("start")
@@ -575,12 +575,41 @@ class B11Session(unittest.TestCase):
             def stop(self):
                 on.append("stop")
         p = object.__new__(B.Phases)
-        p.ctx, p.h, p.numbered = None, None, False
+        p.ctx, p.h, p.numbered, p.ka_ptt1 = None, None, False, None
         with mock.patch("testbench.t_b10_more.EmuKept", K):
             self.assertEqual(p.kept(lambda: 7), 7)
             p.numbered = True
             self.assertEqual(p.kept(lambda: 8), 8)
         self.assertEqual(on, ["start", "stop"], "kept alive only before a numbered packet")
+
+    def test_a_ptt1_keepalive_named(self):  # gate 500 N1
+        from unittest import mock
+        from testbench import t_m3_b11 as B
+
+        class KA:
+            sent, last = 3, 100.0
+
+        class K:
+            def __init__(self, ctx, h):
+                self.k = KA()
+
+            def start(self):
+                return self
+
+            def stop(self):
+                pass
+        p = object.__new__(B.Phases)
+        p.ctx, p.numbered, p.ka_ptt1 = None, False, None
+        p.h = mock.MagicMock()
+        p.h.hp_kw = {"ptt": True}
+        with mock.patch("testbench.t_b10_more.EmuKept", K):
+            p.kept(lambda: None)
+        self.assertEqual(p.ka_ptt1, 100.0)
+        p.h.hp_kw = {"ptt": False}
+        p.ka_ptt1 = None
+        with mock.patch("testbench.t_b10_more.EmuKept", K):
+            p.kept(lambda: None)
+        self.assertIsNone(p.ka_ptt1, "PTT 0 keepalives move no t_ref")
 
 
 if __name__ == "__main__":

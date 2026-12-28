@@ -90,6 +90,7 @@ class Phases:
         h.running = False
         self.last_seq = 0  # the newest sequence number played (numbered mode: the stop must be newer)
         self.numbered = False  # a numbered packet played: from here no keepalive (it would take part in the numbering)
+        self.ka_ptt1 = None  # host time of the last keepalive that carried PTT 1 (gate 500 N1: it can move t_ref)
         self.arm_info("after the set-up")
         self.n = self.kept(self.counts)  # emu (73a8d45a): this first read left a 1.6 s gap, the watchdog ended the session
 
@@ -101,10 +102,13 @@ class Phases:
             return fn()
         from .t_b10_more import EmuKept
         ka = EmuKept(self.ctx, self.h).start()
+        k = ka.k
         try:
             return fn()
         finally:
             ka.stop()
+            if k is not None and k.sent and (getattr(self.h, "hp_kw", None) or {}).get("ptt"):
+                self.ka_ptt1 = k.last  # its keepalives carried PTT 1: a later t_ref for the next edge (B11.6a)
 
     def arm_info(self, when: str) -> None:
         """Information: TX_ARM_STATE (state, last arm refusal [15:8], last drop reason [23:16]) and TX_STATE (fw-m4,
@@ -120,6 +124,11 @@ class Phases:
 
     def phase(self, label: str, plan, keyed: int, **deltas):
         """Play the plan, then: keyed or not, and each counter's increase as given (others unchanged)."""
+        ka_note = ""
+        if self.ka_ptt1 is not None:  # gate 500 N1: B11.6a counts an edge from the latest earlier packet with PTT 1
+            ka_note = (f"; a keepalive with PTT 1 was sent {time.monotonic() - self.ka_ptt1:.3f} s of host time before "
+                       "this phase's plan began, so the first edge's t_ref may be that keepalive, not the plan's last 1")
+            self.ka_ptt1 = None
         play(self.o, plan)
         nums = [q for _, _, q in plan if q]
         if nums:
@@ -132,7 +141,7 @@ class Phases:
             from .p2 import TX_ARM_STATE
             from .t_atu import read
             why = "; " + arm_text(read(self.h, TX_ARM_STATE), ts)
-        self.ctx.check(f"{label}: keyed = {keyed}", got == keyed, f"got {got}, want {keyed}{why}")
+        self.ctx.check(f"{label}: keyed = {keyed}", got == keyed, f"got {got}, want {keyed}{why}{ka_note}")
         n = self.kept(self.counts)
         want = {k: deltas.get(k, 0) for k in COUNTERS}
         got = {k: (None if n[k] is None or self.n[k] is None else n[k] - self.n[k]) for k in COUNTERS}
