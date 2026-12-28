@@ -131,6 +131,16 @@ pub const fn drdy_spent_us(t0: u32, t1: u32) -> u32 {
     (t1 + DRDY_SLICE_US - t0) % DRDY_SLICE_US
 }
 
+/// At EXTI15_10's leave (board rx.rs dl1_leave, from ExtiLeave): the entry's whole time `spent_us`
+/// (ExtiEnter's TIM6 time to ExtiLeave's) added to the slice the handler keeps, for every entry,
+/// served, shed or line 13's alone, so DL1's budget bounds the vector, not only its services
+/// (emu's T-B6-09 on 987f7d80). An entry that ends in a new slice counts there whole. Returns the
+/// slice and time to keep.
+pub const fn drdy_leave(slice_now: u32, slice_kept: u32, busy_us: u32, spent_us: u32) -> (u32, u32) {
+    let busy = if slice_now != slice_kept { 0 } else { busy_us };
+    (slice_now, busy.saturating_add(spent_us))
+}
+
 /// The CH394 INT#'s EXTI line: PC13, line 13 (net.rs Ch394Int).
 pub const CH394_INT_LINE: u32 = 13;
 
@@ -452,6 +462,88 @@ mod dl1_tests {
         assert_eq!(drdy_admit(10, slice, busy), (true, 10, 0), "the next slice serves again");
         // TIM6's counter: 0 to 999, wrapping each ms.
         assert_eq!((drdy_spent_us(100, 107), drdy_spent_us(995, 3), drdy_spent_us(0, 0)), (7, 8, 0));
+    }
+
+    /// The vector at 64 MHz with DRDY edges at 48 kHz (1333 cycles a period), entries back to back
+    /// while one is pending, as the NVIC tail-chains them: per 1 ms slice, the cycles thread mode
+    /// keeps. `whole`: DL1 counts each entry from ExtiEnter to ExtiLeave (drdy_leave); else, as
+    /// before, only the service's middle of a served entry.
+    fn thread_cycles_per_slice(whole: bool, serve: u64, shed: u64, middle: u64, slices: u64) -> std::vec::Vec<u64> {
+        const HZ: u64 = 64_000_000;
+        const SLICE: u64 = HZ / 1_000;
+        // Stacking before ExtiEnter's time, and the return after ExtiLeave's: in each entry's cost.
+        const PRE: u64 = 12;
+        const POST: u64 = 10;
+        let edge = |k: u64| k * HZ / 48_000;
+        let us = |c: u64| ((c / 64) % 1_000) as u32;
+        let ctr = |c: u64| (c / SLICE) as u32;
+        let (mut slice, mut busy) = (0u32, 0u32);
+        let mut thread = std::vec![0u64; slices as usize];
+        let (mut t, mut k, mut pending) = (0u64, 0u64, false);
+        while t < slices * SLICE {
+            if !pending {
+                // Thread mode runs to the next edge.
+                let e = edge(k).max(t);
+                let mut c = t;
+                while c < e.min(slices * SLICE) {
+                    let end = ((c / SLICE + 1) * SLICE).min(e);
+                    thread[(c / SLICE) as usize] += end - c;
+                    c = end;
+                }
+                t = e;
+                k += 1;
+                pending = true;
+                continue;
+            }
+            // One entry: its pending bit cleared at the start; an edge during it pends again.
+            pending = false;
+            t += PRE;
+            let t0 = t;
+            let (ok, s, b) = drdy_admit(ctr(t), slice, busy);
+            slice = s;
+            busy = b;
+            let body = if ok { serve } else { shed };
+            t += body;
+            if whole {
+                let (s, b) = drdy_leave(ctr(t), slice, busy, drdy_spent_us(us(t0), us(t)));
+                slice = s;
+                busy = b;
+            } else if ok {
+                busy = busy.wrapping_add(drdy_spent_us(us(t0), us(t0 + middle)));
+            }
+            t += POST;
+            while edge(k) <= t {
+                k += 1;
+                pending = true;
+            }
+        }
+        thread
+    }
+
+    #[test]
+    fn dl1_counts_the_whole_vector_so_a_drdy_storm_at_48_khz_leaves_thread_mode_its_share_t_b6_09() {
+        // emu's T-B6-09 on 987f7d80 (kd, armed): every sample for 2 ms inside EXTI15_10 at 48 kHz,
+        // serves and late losses, the IWDG's reset. Here an entry that serves costs more than a
+        // period (1 400 cycles against 1 333) and a shed one 400 (the floor's figure in the
+        // commit, rounded up); only 300 cycles of a serve lie between its old t0 and t1.
+        let (serve, shed, middle) = (1_400u64, 400u64, 300u64);
+        let old = thread_cycles_per_slice(false, serve, shed, middle, 20);
+        assert!(old[2..].iter().all(|&c| c == 0), "as on 987f7d80: thread mode never runs: {old:?}");
+        let new = thread_cycles_per_slice(true, serve, shed, middle, 20);
+        // The floor: 1 ms less the budget, one entry past it, and every other edge of the slice
+        // shed at its whole cost.
+        let floor = 64_000 - DRDY_BUDGET_US as u64 * 64 - (serve + 22) - 48 * (shed + 22);
+        for (i, &c) in new.iter().enumerate().skip(1) {
+            assert!(c >= floor, "slice {i}: {c} cycles to thread mode, floor {floor}: {new:?}");
+        }
+        assert!(floor >= 64_000 / 10, "the floor is a real share: {floor}");
+        // Normal streaming (a serve about 10 % of a period): nothing shed, as before.
+        let calm = thread_cycles_per_slice(true, 130, shed, 100, 10);
+        assert!(calm[1..].iter().all(|&c| c > 64_000 * 85 / 100), "{calm:?}");
+        // The leave: a new slice counts the entry whole there; within one, the time adds up.
+        assert_eq!(drdy_leave(5, 5, 480, 30), (5, 510));
+        assert_eq!(drdy_leave(6, 5, 480, 30), (6, 30));
+        assert_eq!(drdy_leave(5, 5, u32::MAX, 30), (5, u32::MAX));
     }
 }
 

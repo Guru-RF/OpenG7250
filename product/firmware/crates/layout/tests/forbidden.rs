@@ -3239,21 +3239,69 @@ fn the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147()
     }
 }
 
-/// DL1 (spec ba97dbad, A3.10): DrdyHandler keeps to DRDY_BUDGET_US of service per 1 ms slice of
-/// the backstop's counter, timed on TIM6's counter (never embassy's clock); past it an edge is
-/// shed (its pending bit cleared, no serve) and counted; the time is added after the services.
+/// DL1 (spec ba97dbad, A3.10): EXTI15_10 keeps to DRDY_BUDGET_US per 1 ms slice of the
+/// backstop's counter, timed on TIM6's counter (never embassy's clock); past it an edge is shed
+/// (its pending bit cleared, no serve) and counted. The time is the whole vector's, every entry's,
+/// shed ones included: ExtiEnter's TIM6 time to ExtiLeave's (emu's T-B6-09 on 987f7d80: with only
+/// the service counted, the vector took every cycle at 48 kHz and DL1 never shed).
 #[test]
-fn the_drdy_service_keeps_to_its_budget_per_millisecond_dl1() {
+fn the_drdy_vector_keeps_to_its_budget_per_millisecond_counted_from_exti_enter_to_exti_leave_dl1() {
     let rx = board_code("app/src/rx.rs");
     let h = fn_body(&rx, "unsafefnon_interrupt(){");
-    let admit = h.find("let(serve_ok,slice,busy)=g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(),DL1_SLICE.load(Ordering::Relaxed),DL1_BUSY_US.load(Ordering::Relaxed));").expect("the budget's admit");
-    let shed = h.find("if!serve_ok{DL1_BUSY_US.store(busy,Ordering::Relaxed);ifbus.drdy_pending(){bus.drdy_clear_pending();crate::wakes::drdy_shed();}return;}").expect("the shed path");
+    let admit = h.find("let(serve_ok,slice,busy)=g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(),DL1_SLICE.load(Ordering::Relaxed),DL1_BUSY_US.load(Ordering::Relaxed));DL1_SLICE.store(slice,Ordering::Relaxed);DL1_BUSY_US.store(busy,Ordering::Relaxed);").expect("the budget's admit, the slice and time kept");
+    let shed = h.find("if!serve_ok{ifbus.drdy_pending(){bus.drdy_clear_pending();crate::wakes::drdy_shed();}return;}").expect("the shed path");
     let lp = h.find("for_in0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{").expect("the services");
-    let spent = h.find("DL1_BUSY_US.store(busy.wrapping_add(g7250_safety::fpga_gate::drdy_spent_us(t0,crate::backstop::tim6_us())),Ordering::Relaxed);").expect("the time added");
-    assert!(admit < shed && shed < lp && lp < spent, "admit, shed, serve, then the time");
-    assert!(h.contains("lett0=crate::backstop::tim6_us();"));
+    assert!(admit < shed && shed < lp, "admit, shed, then serve");
+    assert!(!h.contains("tim6_us") && !h.contains("drdy_spent_us"), "no time of its own in DrdyHandler: the vector's is counted");
     assert!(!h.contains("Instant") && !h.contains("crate::now"), "the budget on TIM6 and the backstop's counter only");
+    assert_eq!(fn_body(&rx, "pubfndl1_enter(){"), "{DL1_T0.store(crate::backstop::tim6_us(),Ordering::Relaxed);}");
+    assert_eq!(fn_body(&rx, "pubfndl1_leave(){"), "{letspent=g7250_safety::fpga_gate::drdy_spent_us(DL1_T0.load(Ordering::Relaxed),crate::backstop::tim6_us());let(slice,busy)=g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(),DL1_SLICE.load(Ordering::Relaxed),DL1_BUSY_US.load(Ordering::Relaxed),spent);DL1_SLICE.store(slice,Ordering::Relaxed);DL1_BUSY_US.store(busy,Ordering::Relaxed);}");
     assert_eq!(rx.matches("DL1_BUSY_US.store(").count(), 2);
+    assert_eq!(rx.matches("DL1_T0.store(").count(), 1);
+    // ExtiEnter and ExtiLeave: the vector's first and last handlers, each calling its end once.
+    let net = board_code("app/src/net.rs");
+    assert!(net.contains("EXTI15_10=>crate::wakes::ExtiEnter,crate::rx::DrdyHandler,Ch394IntHandler,crate::wakes::ExtiLeave;"), "the vector's handler order");
+    let w = board_code("app/src/wakes.rs");
+    let enter = w.find("implembassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>forExtiEnter{").expect("ExtiEnter");
+    let leave = w.find("implembassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>forExtiLeave{").expect("ExtiLeave");
+    let e = fn_body(&w[enter..], "unsafefnon_interrupt(){");
+    let l = fn_body(&w[leave..], "unsafefnon_interrupt(){");
+    assert!(e.ends_with("crate::rx::dl1_enter();}"), "{e}");
+    assert!(l.ends_with("crate::rx::dl1_leave();}"), "{l}");
+    assert_eq!((w.matches("crate::rx::dl1_enter();").count(), w.matches("crate::rx::dl1_leave();").count()), (1, 1));
+}
+
+/// A3.6 (spec ba97dbad; gate's item 8 on 987f7d80's T-B6-09): the backstop's TIM6_DAC is the only
+/// vector at priority 0, and EXTI15_10 (DRDY and the CH394 INT#) is at 1 or lower, so the
+/// backstop preempts a DRDY storm while keyed. Every set_priority of the board's own code names its
+/// vector; none but TIM6_DAC gets P0.
+#[test]
+fn tim6_dac_alone_is_at_priority_0_and_exti15_10_at_1_or_lower_so_the_backstop_preempts_drdy() {
+    let mut p0 = std::vec::Vec::new();
+    let mut exti = std::vec::Vec::new();
+    for (f, code) in code_lines() {
+        if f.to_string_lossy().contains("vendor") {
+            continue;
+        }
+        for part in code.split(".set_priority(").skip(1) {
+            let prio = part.split(')').next().unwrap_or("");
+            if prio.ends_with("Priority::P0") {
+                p0.push(f.display().to_string());
+            }
+        }
+        for part in code.split("EXTI15_10.set_priority(").skip(1) {
+            exti.push(part.split(')').next().unwrap_or("").to_string());
+        }
+        // No other way to a priority byte in the board's code.
+        assert!(!code.contains("set_priority_with_cs(") || f.to_string_lossy().contains("vendor"), "{}", f.display());
+    }
+    assert_eq!(p0.len(), 1, "one P0 set_priority: {p0:?}");
+    assert!(p0[0].ends_with("board/app/src/backstop.rs"), "{p0:?}");
+    let bs = board_code("app/src/backstop.rs");
+    assert_eq!(bs.matches(".set_priority(").count(), 1);
+    assert!(bs.contains("embassy_stm32::interrupt::TIM6_DAC.set_priority(embassy_stm32::interrupt::Priority::P0);"));
+    assert_eq!(exti.len(), 1, "EXTI15_10 given its priority once: {exti:?}");
+    assert!(exti[0].ends_with("Priority::P1") || ["P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13", "P14", "P15"].iter().any(|p| exti[0].ends_with(&format!("Priority::{p}"))), "EXTI15_10 at 1 or lower: {exti:?}");
 }
 
 /// A3.6's interrupt layout against the vendored HAL (spec ba97dbad; emu 1b206b80: EXTI0, enabled by
