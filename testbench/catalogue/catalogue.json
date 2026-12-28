@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "f16be97d",
-  "sha256_of_inputs": "e5625e1f9a75edc51bccebefff8e5147b8a66bc30f1bdee11f8857bc97852aa8"
+  "commit": "2ba134a1",
+  "sha256_of_inputs": "47aca4a2f1fbb93abe7da7695ecedff0e90a0e02b9b82dffb86314c4af054656"
  },
  "his": {
   "commit": "069ea0b"

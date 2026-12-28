@@ -2180,7 +2180,12 @@ relay of A3.9.
    the later of the two has ended, so it lasts the longer of them, not their sum; where the bias
    settle ends later, the step's length takes the place of `t_settle` in the bound of B10.5,
    0088 item 4), SEND, RF delay
-   (DUC-specific byte 13), RF. The arm opens none of these; the bias and chain A return to their
+   (DUC-specific byte 13), RF. Where the key needs an RF-path change, these first steps (the bias
+   and chain A leaving their safe levels, the T/R relay and the RX attenuator during TX to their TX
+   position) may be commanded with the band relays, inside the one settle of items 2, 3 and 3a,
+   with no second settle; the key of A3.1a (B10.5a's key-on) is then the end of that settle, and a
+   request released before it gives the key up: the pins return to their safe levels in the order
+   of an unkey, with no SEND and no RF (B10.5a "First element of a transmission"). The arm opens none of these; the bias and chain A return to their
    safe levels once RF is gone at the unkey, with the T/R relay (0088). With break-in clear the moment RF is enabled at the
    end of this sequence is "the PTT key" of B10.5b: keyer RF inside the PTT transmission
    starts only from it, and a KEY closure or paddle edge before it counts as held at the PTT
@@ -3870,7 +3875,10 @@ B10.5 **Keyed timeout and TX IQ underrun** (0007, Decision 2):
   is a PTT transmission whose RF the keyer forms from KEY or CWX, with CW selected
   (DUC-specific byte 5 bit [1]) and break-in clear: it sends no DUC I&Q, so the check is
   waived (B10.5b; 0022 §85). Exact rule (0022 §57):
-  - **Start.** The underflow starts at the key (A3.1a) if the DUC FIFO is empty then, and
+  - **Start.** The underflow starts at the key (A3.1a: the moment every key condition holds and
+    the key sequence of A3.9a item 4 starts, B10.5a's key-on; with an RF-path change, the end of
+    the one settle; not the RF enable at the sequence's end, which B10.5b calls "the PTT key") if
+    the DUC FIFO is empty then, and
     otherwise at the moment the FIFO runs empty while keyed. Every sample that enters the FIFO
     ends the underflow; the next one starts when the FIFO runs empty again.
   - **Zeros.** While the FIFO is empty the radio MUST feed the DUC with zero samples, never

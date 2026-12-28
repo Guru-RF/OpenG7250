@@ -7,6 +7,15 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.9a item 4: where the key needs an RF-path change, the key sequence's first steps (bias, chain
+  A, the T/R relay, the RX attenuator during TX) may be commanded with the band relays inside the
+  one settle, with no second settle; the key of A3.1a is the settle's end, and a request released
+  before it gives the key up with no SEND and no RF (fw-m4's placing of T-B10-51's break-in-clear
+  case, 2026-12-28).
+- B10.5 "Start": the underflow starts at the key of A3.1a, the moment every key condition holds
+  and A3.9a item 4's sequence starts (B10.5a's key-on; with an RF-path change, the end of the one
+  settle), not the RF enable B10.5b calls "the PTT key" (fw-m4's placing of T-B10-32 on 73a8d45a,
+  2026-12-28).
 - T-A3-17, T-B10-22, T-B8-16: A3.9b item 1's order puts `NOT_CALIBRATED` before `NOT_ARMED`,
   `KEYED` and `NOT_KEYABLE`, so each row's refusal is shown on a build that holds P-ATU-1; without
   it the answer is `NOT_CALIBRATED`, with no start (openg7250's question, 2026-12-27).
