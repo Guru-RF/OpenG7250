@@ -710,7 +710,12 @@ impl KeyRun {
                 return Err(KeyStop::Step(s));
             }
         }
-        self.end_us = now_us.saturating_add(settle).max(1);
+        // t_settle counts from the last relay command (TrAndRxAttenuator's T/R lines and chain A's
+        // latch), never from before it: the given-up key's T/R lines go back no sooner than that
+        // (HIS-07; emu's T-B10-51 on 987f7d80: back 19.989 ms after the command, the time taken
+        // before the bias and T/R writes), and the key's Settle step neither.
+        let from = a.now_us().map_or(now_us, |t| t.max(now_us));
+        self.end_us = from.saturating_add(settle).max(1);
         self.abandoned = false;
         self.poll(a, now_us)
     }
@@ -1601,6 +1606,118 @@ mod tests {
         assert_eq!(u.poll(&mut a, off + 30_000, None), UnkeyPoll::Ended);
         let send = a.log.iter().find(|e| e.0 == UnkeyStep::SendReleased).unwrap().1;
         assert!(send >= off + 30_000, "SEND {send} not before t_rf_off after RF off {off}");
+    }
+
+    #[test]
+    fn the_settle_counts_from_the_last_relay_command_at_every_tick_phase_his_07_t_b10_51() {
+        // T-B10-51 on 987f7d80 (emu, p_rf2_recommand 0): a key given up in its settle moved T and
+        // R back 19.989 ms after their command, t_settle 20 ms: the settle's end was taken from the
+        // time before the bias and T/R writes. With those writes taking time, at every phase of
+        // the call within a tick and on every pass grid: (1) a give-up's T/R lines go back no
+        // sooner than t_settle after its own T/R command (P-RF-2's flag clear); (2) a key's
+        // Settle, Send and Rf come no sooner than t_settle after the last relay command
+        // (TrAndRxAttenuator: the T/R lines, then chain A's latch with bit 7).
+        struct Slow {
+            t: u64,
+            write_us: u64,
+            tr_at: Option<u64>,
+            log: std::vec::Vec<(std::string::String, u64)>,
+        }
+        impl SeqActuator for Slow {
+            fn pins_out(&mut self) {}
+            fn pins_back(&mut self) {}
+            fn key_step(&mut self, s: KeyStep) -> bool {
+                if matches!(s, KeyStep::BiasAndChainA | KeyStep::TrAndRxAttenuator) {
+                    self.t += self.write_us;
+                }
+                if s == KeyStep::TrAndRxAttenuator {
+                    self.tr_at = Some(self.t);
+                }
+                self.log.push((std::format!("{s:?}"), self.t));
+                true
+            }
+            fn unkey_step(&mut self, s: UnkeyStep) {
+                self.log.push((std::format!("{s:?}"), self.t));
+            }
+            fn bias_safe(&mut self) {}
+            fn now_us(&mut self) -> Option<u64> {
+                Some(self.t)
+            }
+        }
+        fn at(a: &Slow, step: &str) -> u64 {
+            a.log.iter().find(|e| e.0 == step).unwrap_or_else(|| panic!("{step} taken: {:?}", a.log)).1
+        }
+        let f = known();
+        let t = timing(20_000, 30_000);
+        assert!(!t.recommand_before_settled, "P-RF-2 forbids a re-command (p_rf2_recommand 0)");
+        let settle = key_settle_us(&f, &t).unwrap();
+        let t_settle = t.t_settle_us as u64;
+        let mut cases = 0;
+        for phase in (0..2_000u64).step_by(7) {
+            for write_us in [0u64, 5, 11, 300] {
+                // Passes at the settle's end (the net task's wake), on a 1 ms and a 2 ms grid.
+                for grid in [None, Some(1_000u64), Some(2_000)] {
+                    let call = 1_000_000 + phase;
+                    // The passes after `from` up to past `due`: the wake at `due` (and 1 us before
+                    // it), or every grid point.
+                    let passes = |from: u64, due: u64| -> std::vec::Vec<u64> {
+                        match grid {
+                            None => std::vec![due - 1, due],
+                            Some(g) => (1..).map(|k| (from / g + k) * g).take_while(|&p| p <= due + g).collect(),
+                        }
+                    };
+                    // (2) The key.
+                    let mut a = Slow { t: call, write_us, tr_at: None, log: std::vec::Vec::new() };
+                    let mut r = KeyRun::new();
+                    assert_eq!(r.start(&f, Some(&t), &mut a, call), Ok(KeyProgress::Pending));
+                    let tr = a.tr_at.unwrap();
+                    assert_eq!(tr, call + 2 * write_us);
+                    let end = r.settle_end_us().unwrap();
+                    assert_eq!(end, tr + settle, "phase {phase} write {write_us}: from the last relay command");
+                    for now in passes(tr, end) {
+                        a.t = now;
+                        if r.poll(&mut a, now) == Ok(KeyProgress::Keyed) {
+                            break;
+                        }
+                        assert!(now < end, "pending past its end at {now}");
+                    }
+                    for s in ["Settle", "Send", "Rf"] {
+                        assert!(at(&a, s) >= tr + t_settle, "phase {phase} write {write_us} grid {grid:?}: {s} at {}, last relay command at {tr}", at(&a, s));
+                    }
+                    // (1) The give-up: at a pass inside the settle, the unkey holds T/R until
+                    // settled, then puts them back.
+                    let mut a = Slow { t: call, write_us, tr_at: None, log: std::vec::Vec::new() };
+                    let mut r = KeyRun::new();
+                    assert_eq!(r.start(&f, Some(&t), &mut a, call), Ok(KeyProgress::Pending));
+                    let tr = a.tr_at.unwrap();
+                    let give_up = grid.map_or(tr + 1 + phase % 997, |g| (tr / g + 1 + phase % 3) * g);
+                    a.t = give_up;
+                    r.abandon();
+                    let mut u = UnkeyRun::new();
+                    assert!(u.start(&mut a, give_up, Some(&t), false, r.settle_end_us()));
+                    assert!(u.pending(), "held until settled");
+                    let due = u.gone_due_us().unwrap();
+                    for now in passes(give_up, due) {
+                        a.t = now;
+                        u.poll(&mut a, now, None);
+                        if !u.pending() {
+                            break;
+                        }
+                        assert!(now < due, "pending past its due at {now}");
+                    }
+                    assert!(!u.pending());
+                    let back = at(&a, "TrBiasChainABack");
+                    assert!(back >= tr + t_settle, "phase {phase} write {write_us} grid {grid:?}: T/R back at {back}, commanded at {tr}");
+                    cases += 1;
+                }
+            }
+        }
+        assert!(cases > 3_000);
+        // An actuator without a clock: the time given, as before.
+        let mut a = Rec::default();
+        let mut r = KeyRun::new();
+        assert_eq!(r.start(&f, Some(&t), &mut a, 3_000), Ok(KeyProgress::Pending));
+        assert_eq!(r.settle_end_us(), Some(3_000 + settle));
     }
 
     #[test]
