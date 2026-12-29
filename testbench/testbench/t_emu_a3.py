@@ -1088,6 +1088,33 @@ RELEASE_GAP_S = 0.005  # T-A3-76: from the release to the new edge (openg7250, 2
 QUIET_S = 0.006  # and no PTT-1 packet in this long before the release, so the last is >= 10 ms before the edge (B11.6a)
 
 
+def moves_before(events: list[dict], t_us: int) -> int:
+    """The relay word's changes in rf.log before t_us (the learning keys')."""
+    ws = [e.get("value") for e in sorted(events, key=lambda e: e.get("t_us", 0))
+          if e.get("kind") == "relay_word" and e.get("t_us", t_us) < t_us]
+    return sum(1 for a, b in zip(ws, ws[1:]) if a != b)
+
+
+def learn_band_words(p, freqs) -> dict:
+    """On the emulator: each band's low-pass word as Path.learn finds a tx_band entry's (a short PTT key with DUC0 in
+    the band, the relay_word in force after the unkey), for T-A3-76's coverage where the keys do not map to the retunes
+    one to one; DUC0 back. Elsewhere {}."""
+    from .t_m3_rfpath import LEARN_KEY_S, LEARN_S
+    if not p.emu():
+        return {}
+    words, duc0 = {}, p.o.hp.get("duc0_hz")
+    for f in freqs:
+        p.o.set(duc0_hz=f, ptt=True)
+        p.o.idle(LEARN_KEY_S)
+        p.o.set(ptt=False)
+        p.o.idle(LEARN_S)
+        rw = [e for e in p.raw_events() if e.get("kind") == "relay_word"]
+        words[f] = rw[-1]["value"] if rw else None
+    p.o.set(duc0_hz=duc0)
+    p.o.idle(LEARN_S)
+    return words
+
+
 def retune_hold_s(ctx) -> float:
     """T-A3-76's keyed hold per retune (openg7250's go, 26 Dec, in place of 100 ms): A3.9a item 3's bound, t_rf_off +
     t_settle, plus HOLD_MARGIN_S, so each key has finished (SEND asserted) before the next unkey; on a target whose
@@ -1354,16 +1381,44 @@ def lag_step_check(ctx, events: list[dict], rf_offs: list[int], t_rf_off: int, t
               f"{f'; the model tick {tol / 1000:g} ms allowed' if tol else ''}; RF off {note}")
 
 
-def coverage_check(ctx, n: int, changes: int, starts: list[int], missing: list[tuple]) -> None:
-    """T-A3-76's coverage (openg7250's go, 27 Dec): band relay moves after the key's release in at least 0.9 of the
-    retunes whose key reached SEND (a retune whose key never came has no unkey to count), the missed keys named (the
-    keys check judges them). Not A3.9a item 3 or 4: the order is the order check's."""
-    keyed = max(0, len(starts) - len(missing) - 1)  # the first key is no retune
+def needs_move(table: dict, a: float, b: float) -> bool:
+    """A retune from band a to b needs a relay move unless both bands' learned low-pass words are known and equal."""
+    wa, wb = table.get(a), table.get(b)
+    return not (wa is not None and wa == wb)
+
+
+def shared_text(table: dict) -> str:
+    by: dict = {}
+    for f, w in table.items():
+        if w is not None:
+            by.setdefault(w, []).append(f)
+    return "; ".join("/".join(f"{x / 1e6:g}" for x in sorted(bs)) for bs in by.values() if len(bs) > 1)
+
+
+def coverage_check(ctx, n: int, changes: int, starts: list[int], missing: list[tuple], bands: list[float] | None = None,
+                   table: dict | None = None) -> None:
+    """T-A3-76's coverage where the keys do not map to the retunes one to one (openg7250's go, 27 Dec): band relay
+    moves after the key's release in at least 0.9 of the retunes whose key reached SEND (the missed keys named, the
+    keys check judges them). With the bands' learned low-pass words (table, learn_band_words; openg7250, 29 Dec: e7793681's
+    897 of 999 counted retunes between bands sharing a word) only the retunes that need a move count. Not A3.9a item 3
+    or 4: the order is the order check's."""
     miss = [f"key {i} at {t0} us {c}" for i, t0, c, _ in missing[:5]] + (["and more"] if len(missing) > 5 else [])
+    missed = f"; {len(missing)} keys missed, judged by the keys check: {', '.join(miss)}" if missing else ""
+    if bands and table:
+        miss_i = {m[0] for m in missing}
+        need = sum(1 for i in range(1, len(bands)) if i not in miss_i and needs_move(table, bands[i - 1], bands[i]))
+        sh = shared_text(table)
+        ctx.check(f"{n} random band changes: band relay moves seen after the key release in at least 90 % of the keyed "
+                  "retunes whose bands' low-pass words differ (the bands' words learned before the run; the row's "
+                  "coverage, the order judged apart)", need > 0 and changes >= need * 0.9,
+                  f"{changes} band changes in rf.log over {need} keyed retunes that need a move (the keys not one to "
+                  f"one with the retunes: {len(starts)} keys, {len(bands)} bands)"
+                  + (f"; bands sharing a word: {sh}" if sh else "") + missed)
+        return
+    keyed = max(0, len(starts) - len(missing) - 1)  # the first key is no retune
     ctx.check(f"{n} random band changes: band relay moves seen after the key release in at least 90 % of the retunes "
-              "whose key reached SEND (the row's coverage; the order is judged apart)", changes >= keyed * 0.9,
-              f"{changes} band changes in rf.log over {keyed} keyed retunes"
-              + (f"; {len(missing)} keys missed, judged by the keys check: {', '.join(miss)}" if missing else ""))
+              "whose key reached SEND (the row's coverage; the order is judged apart; no band words learned)",
+              changes >= keyed * 0.9, f"{changes} band changes in rf.log over {keyed} keyed retunes" + missed)
 
 
 def word_at(moves: list[tuple[int, int]], t: int):
@@ -1377,7 +1432,7 @@ def word_at(moves: list[tuple[int, int]], t: int):
 
 
 def coverage_by_words(ctx, n: int, events: list[dict], starts: list[int], missing: list[tuple], bands: list[float],
-                      hold_us: int, changes: int) -> None:
+                      hold_us: int, changes: int, table: dict | None = None) -> None:
     """T-A3-76's coverage by the run's own low-pass words (openg7250's go, 27 Dec; emu cd323efe-ek: 894 band changes
     over 1000, the bench's seed giving 46 retunes between 24.94 and 28.5 MHz and 46 between 18.1 and 21.2, bands a low-pass
     bank often shares; P-RF-1, which band shares a word, pending). Each key's band (bands: the first key's, then each
@@ -1389,7 +1444,7 @@ def coverage_by_words(ctx, n: int, events: list[dict], starts: list[int], missin
     from collections import Counter
     from .t_m3_rfpath import RELAY_MOVES
     if len(starts) != len(bands):
-        coverage_check(ctx, n, changes, starts, missing)
+        coverage_check(ctx, n, changes, starts, missing, bands, table)
         return
     moves = sorted((e["t_us"], e.get("value")) for e in events if e.get("kind") in RELAY_MOVES and "t_us" in e)
     miss_i = {m[0] for m in missing}
@@ -1399,7 +1454,8 @@ def coverage_by_words(ctx, n: int, events: list[dict], starts: list[int], missin
     for i, (b, w) in enumerate(zip(bands, words)):
         if i not in miss_i and w is not None:
             seen.setdefault(b, Counter())[w] += 1
-    word = {b: c.most_common(1)[0][0] for b, c in seen.items()}
+    word = dict(table or {})  # the bands' words learned before the run, where the run's own keys give none
+    word.update({b: c.most_common(1)[0][0] for b, c in seen.items()})
     shared = {}
     for b, w in word.items():
         shared.setdefault(w, []).append(b)
@@ -1543,6 +1599,9 @@ def t_a3_e08(ctx: Ctx):
         p = Path(ctx, h, ddc=F14, duc=F14)
         try:
             f = F14
+            table = learn_band_words(p, BANDS_HZ)  # before the run, as Path.learn's keys (coverage only)
+            from .t_m3_rfpath import mark
+            t_run0 = mark(ctx) if table else 0
             hold = retune_hold_s(ctx)
             ctx.notes.append(f"keyed {hold * 1000:.0f} ms per retune (t_rf_off + t_step + t_settle + "
                              f"{HOLD_MARGIN_S * 1000:.0f} ms)")
@@ -1609,7 +1668,9 @@ def t_a3_e08(ctx: Ctx):
                    lower=bool(lines and not kl and not fo))  # the model: information (its
     # wall-clock ticks run late under host load: 5.05 ms in the a110bda5 recount); judged on the emulator
     settle_before_rf(ctx, f"{n} random band changes", ev)  # gate (28 Dec): the early end_us, no tolerance
-    coverage_by_words(ctx, n, ev, starts, missing, bands, int(hold * 1e6), changes)
+    if changes is not None and t_run0:  # the learning keys' moves before the run are no retune's
+        changes = max(0, changes - moves_before(ev, t_run0))
+    coverage_by_words(ctx, n, ev, starts, missing, bands, int(hold * 1e6), changes, table)
     if lines:
         from .trace import RF_OFF_DRIVE_NOTE, RF_OFF_FPGA_NOTE, fpga_tx_off, load
         note = RF_OFF_FPGA_NOTE if ctx.trace_file and fpga_tx_off(load(ctx.trace_file)) else RF_OFF_DRIVE_NOTE

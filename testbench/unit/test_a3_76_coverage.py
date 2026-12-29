@@ -52,5 +52,44 @@ class Coverage(unittest.TestCase):
         self.assertIn("over 1 keyed retunes", c.checks[-1]["detail"])
 
 
+class NotOneToOne(unittest.TestCase):
+    """openg7250 (29 Dec, e7793681: 897 of 999): the fallback counts only the retunes that need a move, from the bands'
+    words learned before the run."""
+
+    BANDS = [14.2e6, 18.1e6, 21.2e6, 24.94e6, 28.5e6, 7.1e6, 14.2e6]  # 2 of 6 retunes between shared words
+
+    def test_only_needed_retunes(self):
+        c = ctx()
+        E.coverage_by_words(c, 6, [], [0, 90_000], [], self.BANDS, 70_000, 4, dict(WORD))
+        k = c.checks[-1]
+        self.assertTrue(k["ok"], k)
+        self.assertIn("4 band changes in rf.log over 4 keyed retunes that need a move", k["detail"])
+        self.assertIn("18.1/21.2", k["detail"])
+        c = ctx()
+        E.coverage_by_words(c, 6, [], [0, 90_000], [], self.BANDS, 70_000, 3, dict(WORD))
+        self.assertFalse(c.checks[-1]["ok"], "3 of 4")
+
+    def test_missed_key_left_out(self):
+        c = ctx()
+        E.coverage_check(c, 6, 3, [0], [(1, 90_000, "never", None)], self.BANDS, dict(WORD))
+        self.assertIn("over 3 keyed retunes that need a move", c.checks[-1]["detail"])
+
+    def test_unknown_word_counts(self):
+        self.assertTrue(E.needs_move({14.2e6: 4}, 14.2e6, 18.1e6))
+        self.assertFalse(E.needs_move(WORD, 18.1e6, 21.2e6))
+
+    def test_table_fills_the_run(self):
+        """In the one-to-one form a band the run's keys gave no word takes the learned one."""
+        bands = [18.1e6, 21.2e6]
+        ev = [dict(kind="relay_word", t_us=10_000, value=5)]
+        c = ctx()
+        E.coverage_by_words(c, 1, ev, [0, 90_000], [(1, 90_000, "never", None)], bands, 70_000, 0, dict(WORD))
+        self.assertIn("0 of 0", c.checks[-1]["detail"])
+
+    def test_moves_before(self):
+        ev = [dict(kind="relay_word", t_us=t, value=v) for t, v in ((1, 4), (2, 4), (3, 5), (9, 6))]
+        self.assertEqual(E.moves_before(ev, 5), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
