@@ -2006,6 +2006,141 @@ mod tests {
         }
     }
 
+    /// The board's pin side of a key, as main.rs's BoardSequence and SPI2/SPI1 writers take it:
+    /// every call recorded.
+    #[cfg(not(feature = "emu-keys"))]
+    #[derive(Default)]
+    struct Pins(std::vec::Vec<&'static str>);
+    #[cfg(not(feature = "emu-keys"))]
+    impl crate::keyseq::SeqActuator for Pins {
+        fn pins_out(&mut self) {
+            self.0.push("pins_out");
+        }
+        fn pins_back(&mut self) {
+            self.0.push("pins_back");
+        }
+        fn key_step(&mut self, _s: crate::keyseq::KeyStep) -> bool {
+            self.0.push("key_step");
+            true
+        }
+        fn unkey_step(&mut self, _s: crate::keyseq::UnkeyStep) {
+            self.0.push("unkey_step");
+        }
+        fn bias_safe(&mut self) {
+            self.0.push("bias_safe");
+        }
+    }
+
+    /// The board's Keyer as main.rs gives it to the key path, for a release (and every build but
+    /// the emulator keying one): its key runs keyseq's KeyRun with the facts in force
+    /// (keyseq::IN_FORCE), the drive goes through the board's DriveWriter (a code only past the
+    /// RF step), and a relay state through ChainALatch with a release's chain A bits (main.rs
+    /// CHAIN_A_BITS: none, P-RF-1 not measured).
+    #[cfg(not(feature = "emu-keys"))]
+    #[derive(Default)]
+    struct Board {
+        pins: Pins,
+        run: crate::keyseq::KeyRun,
+        timing: Option<crate::relays::Timing>,
+        writer: crate::keyseq::DriveWriter,
+        chain_a: crate::keyseq::ChainALatch,
+        keys: u32,
+        stops: std::vec::Vec<crate::keyseq::KeyStop>,
+        codes: std::vec::Vec<u16>,
+        frames: std::vec::Vec<u8>,
+        unkeys: u32,
+    }
+    #[cfg(not(feature = "emu-keys"))]
+    impl RfActuator for Board {
+        fn unkey(&mut self) {
+            self.unkeys += 1;
+        }
+    }
+    #[cfg(not(feature = "emu-keys"))]
+    impl Keyer for Board {
+        fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
+            self.keys += 1;
+            match self.run.start(&crate::keyseq::IN_FORCE, self.timing.as_ref(), &mut self.pins, 0) {
+                Ok(crate::keyseq::KeyProgress::Keyed) => true,
+                Ok(crate::keyseq::KeyProgress::Pending) => false,
+                Err(e) => {
+                    self.stops.push(e);
+                    false
+                }
+            }
+        }
+        fn key_pending(&self) -> bool {
+            self.run.pending()
+        }
+        fn cw_element(&mut self, _on: bool) {}
+        fn atu_step(&mut self, _now: u64) -> Option<bool> {
+            None
+        }
+        fn drive_level(&mut self, level: u8) {
+            if let Some(c) = self.writer.set(level) {
+                self.codes.push(c);
+            }
+        }
+        fn relay_state(&mut self, state: crate::relays::PathState) {
+            if let Some(f) = self.chain_a.on_state(state, &[None; TX_RANGES.len()]) {
+                self.frames.push(f);
+            }
+        }
+        fn key_timing(&mut self, timing: Option<crate::relays::Timing>) {
+            self.timing = timing;
+        }
+    }
+
+    /// Gate 535's (A): in a release (every build but the emulator keying one) FactsPending refuses
+    /// each key path, PTT, CWX and the network key (Source::Key) alike, before any pin moves: no
+    /// pins out, no key step (bias, chain A, T/R, SEND, RF), no unkey step, no drive code, no
+    /// chain A frame. With and without the relays (P-RF-2/3 given or not), so with the key
+    /// timing given too.
+    #[cfg(not(feature = "emu-keys"))]
+    #[test]
+    fn in_a_release_facts_pending_refuses_ptt_cwx_and_the_network_key_before_any_pin_moves_gate_535_a() {
+        let hz = 14_050_000u64;
+        let check = |b: &Board, what: &str| {
+            assert!(b.keys > 0, "{what}: the board's key was asked");
+            assert!(!b.stops.is_empty() && b.stops.iter().all(|e| *e == crate::keyseq::KeyStop::FactsPending), "{what}: {:?}", b.stops);
+            assert!(b.pins.0.is_empty(), "{what}: no pin moved: {:?}", b.pins.0);
+            assert!(b.codes.is_empty() && b.frames.is_empty() && b.unkeys == 0, "{what}: drive {:?}, chain A {:?}, unkeys {}", b.codes, b.frames, b.unkeys);
+        };
+        for with_relays in [false, true] {
+            for which in ["PTT", "CWX"] {
+                let (mut tx, mut k, _) = path();
+                let mut b = Board::default();
+                if with_relays {
+                    k.set_relays(Some(relays()));
+                }
+                k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+                let req = |t: u64| {
+                    let on = t < 150;
+                    let r = if which == "PTT" { ptt(on) } else { cwx(on, false) };
+                    Requests { duc0: Some(word(hz)), drive: Some(255), ..r }
+                };
+                for t in 0..300u64 {
+                    if t % 10 == 0 {
+                        k.on_high_priority(req(t), t, &mut tx, &ctx(), &mut b);
+                    }
+                    k.tick(t, 500, 300_000, &mut tx, &mut b);
+                    k.poll_relays(t, &mut tx, &ctx(), &mut b);
+                }
+                assert_eq!(k.tx_state() & 1, 0, "{which}: never keyed");
+                check(&b, which);
+            }
+        }
+        // The network key and every other source: the board's key is the same for all (main.rs
+        // Keyer::key), and FactsPending refuses it before any step.
+        for s in [Source::Ptt, Source::Cwx, Source::Key] {
+            let mut tx = armed();
+            let mut b = Board { timing: Some(relays().timing()), ..Default::default() };
+            let permit = tx.tx_request(s, &ctx()).expect("a permit: armed, in range, PA enabled");
+            assert!(!b.key(&permit));
+            check(&b, &format!("{s:?}"));
+        }
+    }
+
     #[test]
     fn this_build_keys_nothing_and_never_calls_the_keyer() {
         // The lock is closed: every edge, every source, every DUC setting refused; the keyer is
