@@ -289,10 +289,13 @@ def t_a3_11_emu(ctx: Ctx):
                 o.idle(0.1)
                 t2 = mark(ctx)
                 o.idle(0.6)  # past the hang delay: the transmission ends
-                ctx.eq("break-in: the hang delay ran out (unkeyed)", (tx_state(h) or 0) & 1, 0)
+                ts_hang = tx_state(h)
+                ctx.eq("break-in: the hang delay ran out (unkeyed)", (ts_hang or 0) & 1, 0)
                 t3 = mark(ctx)
                 o.set(cwx=CWX | DOT)
-                o.idle(EMU_ELEMENT_S)  # emu 987f7d80: an 80 ms element showed no drive word in its window
+                o.idle(EMU_ELEMENT_S / 2)  # emu 987f7d80: an 80 ms element showed no drive word in its window
+                nxt = next_readings(h)  # e7793681: no drive word at all in the next transmission: what the image held
+                o.idle(EMU_ELEMENT_S / 2)
                 o.set(cwx=0)
                 o.idle(0.1)
                 t4 = mark(ctx)
@@ -323,8 +326,27 @@ def t_a3_11_emu(ctx: Ctx):
             ctx.no_pass = True
         else:
             cap_checks(ctx, "break-in, SWR 2.5 in an element", ev, t0, t1, t2, t3, t4)
+            ctx.check("information (not judged): break-in, the next transmission after the hang delay: what the image "
+                      "held inside its element", True,
+                      f"drive words {[w for _, w in drive_words(ev, t3, t4)][:6]} from the press at {t3} us; at the "
+                      f"hang delay's end TX_STATE {ts_hang if ts_hang is None else hex(ts_hang)} (unkey reason "
+                      f"{None if ts_hang is None else ts_hang >> 16 & 0xFF}); inside the element {nxt}")
     finally:
         sensors(ctx, **NORMAL)
+
+
+def next_readings(h) -> str:
+    """T-A3-11 (e7793681): inside the element after the hang delay, TX_STATE (bit 0 keyed, bit 2 REDUCE, the unkey
+    reason [23:16], limit id [31:24]), TX_ARM_STATE (state [3:0], drop reason [23:16]), LIMIT_STATUS and FAULT_CODE."""
+    from .p2 import TX_ARM_STATE
+    from .t_a3_81 import LIMIT_STATUS
+    from .t_atu import read
+    from .t_m3_faults import FAULT_CODE
+    ts, arm, ls, fc = tx_state(h), read(h, TX_ARM_STATE), read(h, LIMIT_STATUS), read(h, FAULT_CODE)
+    return (f"TX_STATE {ts if ts is None else hex(ts)} (keyed {None if ts is None else ts & 1}, unkey reason "
+            f"{None if ts is None else ts >> 16 & 0xFF}, limit id {None if ts is None else ts >> 24}), TX_ARM_STATE "
+            f"{arm if arm is None else hex(arm)} (state {None if arm is None else arm & 0xF}, drop reason "
+            f"{None if arm is None else arm >> 16 & 0xFF}), LIMIT_STATUS {ls if ls is None else hex(ls)}, FAULT_CODE {fc}")
 
 
 ELEMENT_MIN_US = 10_000  # T-A3-11's break-in element: its drive must live past a safety tick (2 ms) and a reading
