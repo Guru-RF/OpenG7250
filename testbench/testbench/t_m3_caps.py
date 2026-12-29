@@ -269,6 +269,10 @@ def t_a3_11_emu(ctx: Ctx):
             o = Owner(ctx, h)
             o.hp = dict(duc0_hz=F_TX, drive=255)
             o.setup(CLASS_CW, cw_opts=BREAK_IN, hang=500)
+            from .t_cw import cw_log_on, cw_marks, cw_read
+            cwlog = cw_log_on(ctx)
+            if cwlog:  # gate (1): a keyer-fed key's RF from the element word (cw.log's mark), not the drive word
+                ctx.fixture("cw.log", action="start")
             try:
                 keyed_sensors(ctx, **SWR_25)
                 t0 = mark(ctx)
@@ -279,6 +283,7 @@ def t_a3_11_emu(ctx: Ctx):
                 from .t_m3_faults import FAULT_CODE
                 ts_el, fc_el = tx_state(h), read(h, FAULT_CODE)  # what ended an RF that ended inside the held element
                 held_us = EMU_ELEMENT_S * 1e6
+                t_rel = mark(ctx)  # just before the release
                 o.set(cwx=0)
                 element_end(ctx)  # e7793681: no forward word in the hang delay (RF_NOT_KEYED otherwise)
                 o.idle(0.1)
@@ -306,20 +311,23 @@ def t_a3_11_emu(ctx: Ctx):
             finally:
                 o.set(cwx=0)
                 o.idle(0.6)
+                cw_entries = cw_read(ctx) if cwlog else None
                 h.stop()
         ev = trace_events(ctx)
         from .emu_sensors import drive_words
-        dw = drive_words(ev, t0, t1)
-        on = next((t for t, w in dw if w > 0), None)
-        off = next((t for t, w in dw if w == 0 and on is not None and t > on), None)
+        on, off, src = element_rf(cw_entries, drive_words(ev, t0, t1), t0, t1)
         life = None if on is None else (off if off is not None else t1) - on
-        if life is not None and life < ELEMENT_MIN_US and held_us >= ELEMENT_MIN_US:
+        early = off is not None and off < t_rel - ELEMENT_MIN_US  # RF off well before the release: an unkey
+        if cw_entries is not None:
+            ctx.check("information (not judged): break-in, the elements' RF (cw.log's marks)", True,
+                      f"{[(m0 - t0, m1 - t0) for m0, m1 in cw_marks(cw_entries)[0]][:6]} us after the first press")
+        if life is not None and (life < ELEMENT_MIN_US or early) and held_us >= ELEMENT_MIN_US:
             # fw-m4 (28 Dec): with iambic clear the mark lasts as the bit is held; a drive that ends inside the held
             # element is an unkey (drive 0, the unkey's RF off), so the row fails naming why
             ctx.check(f"break-in, SWR 2.5 in an element held {held_us / 1000:g} ms: RF stays on through the element (no "
                       "unkey; SWR 2.5 only caps)", False,
-                      f"the drive word lived {life / 1000:.2f} ms (from {on} us), then 0: an unkey inside the held "
-                      f"element; TX_STATE {ts_el if ts_el is None else hex(ts_el)} (unkey reason "
+                      f"RF lived {life / 1000:.2f} ms (from {on} us; {src}), then RF off {(t_rel - off) / 1000 if off else None}"
+                      f" ms before the release: an unkey inside the held element; TX_STATE {ts_el if ts_el is None else hex(ts_el)} (unkey reason "
                       f"{None if ts_el is None else ts_el >> 16 & 0xFF}, limit id {None if ts_el is None else ts_el >> 24}),"
                       f" FAULT_CODE {fc_el}")
         elif life is not None and life < ELEMENT_MIN_US:
@@ -337,6 +345,23 @@ def t_a3_11_emu(ctx: Ctx):
                       f"{None if ts_hang is None else ts_hang >> 16 & 0xFF}); inside the element {nxt}")
     finally:
         sensors(ctx, **NORMAL)
+
+
+def element_rf(cw_entries, dw: list, t0: int, t1: int) -> tuple:
+    """Gate (1), 29 Dec: a keyer-fed element's RF on and off. From cw.log's marks where offered (an element: a mark-1
+    entry and the next mark-0 with the same n; 'RF off' is the mark 0), else from the drive words (drive above 0, then
+    'drive 0'), named. (on, off, source)."""
+    if cw_entries is not None:
+        from .t_cw import cw_marks
+        marks, open_ = cw_marks([e for e in cw_entries if t0 <= e.get("t_us", -1) <= t1])
+        if marks:
+            return marks[0][0], marks[0][1], "cw.log's mark: RF on at mark 1, RF off at mark 0"
+        if open_ is not None:
+            return open_, None, "cw.log's mark: RF on at mark 1, no RF off in the window"
+        return None, None, "cw.log: no element in the window"
+    on = next((t for t, w in dw if w > 0), None)
+    off = next((t for t, w in dw if w == 0 and on is not None and t > on), None)
+    return on, off, "no cw.log: the drive word, on above 0, then drive 0"
 
 
 SWR_10 = dict(fwd_power_mw=SWR_25["fwd_power_mw"], rev_power_mw=0)  # SWR 1.0 at the same forward power

@@ -942,5 +942,29 @@ class ElementEnd(unittest.TestCase):
         self.assertEqual(C.SWR_10, dict(fwd_power_mw=10_000, rev_power_mw=0))
 
 
+
+class ElementRf(unittest.TestCase):
+    """Gate (1), 29 Dec: a keyer-fed element's RF from cw.log's mark, not the drive word."""
+
+    def test_from_cw_log(self):
+        from testbench import t_m3_caps as C
+        ent = [{"t_us": 1_000, "mark": 1, "n": 5}, {"t_us": 401_000, "mark": 0, "n": 5},
+               {"t_us": 900_000, "mark": 1, "n": 6}]
+        on, off, src = C.element_rf(ent, [(2_000, 682), (3_500, 0)], 0, 500_000)
+        self.assertEqual((on, off), (1_000, 401_000), "the drive's 0 at 3.5 ms is not RF off")
+        self.assertIn("cw.log", src)
+
+    def test_open_and_none(self):
+        from testbench import t_m3_caps as C
+        self.assertEqual(C.element_rf([{"t_us": 1_000, "mark": 1, "n": 5}], [], 0, 9_000)[:2], (1_000, None))
+        self.assertEqual(C.element_rf([], [], 0, 9_000)[:2], (None, None))
+
+    def test_drive_without_cw_log(self):
+        from testbench import t_m3_caps as C
+        on, off, src = C.element_rf(None, [(2_000, 682), (3_500, 0)], 0, 9_000)
+        self.assertEqual((on, off), (2_000, 3_500))
+        self.assertIn("drive 0", src)
+
+
 if __name__ == "__main__":
     unittest.main()
