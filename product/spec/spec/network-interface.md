@@ -3971,7 +3971,9 @@ B10.5 **Keyed timeout and TX IQ underrun** (0007, Decision 2):
 B10.5a **CWX and its key-down cap** (0022 §25, §36). With High Priority byte 5 bit [0] (CWX)
 set, bit [1] (dot) and bit [2] (dash) are the paddle inputs of the radio's keyer, which forms
 the elements at the keyer speed and weight of DUC-specific bytes 9–10 ([P2] High Priority
-packet byte 5, p. 34; Annex X2, C19).
+packet byte 5, p. 34; Annex X2, C19). Until a version of the spec specifies the DUC CW ramp,
+every image built for a radio refuses every CWX request, fail-closed (B10.5b item 4; 0155,
+proposed).
 
 **Keyer mode for CWX** (0022 §82). Of the keyer bits of DUC-specific byte 5 ([P2] DUC specific
 packet byte 5), CWX uses iambic (bit [3]), mode B (bit [5], mode A if clear) and strict
@@ -4130,6 +4132,31 @@ G7250 reads the bit as follows, for KEY (hardware CW, B10.9) and for CWX (B10.5a
    keyed, the hang delay included, MUST be deferred (A3.9): the latest value is applied right after the
    unkey, before any new key, as for the other state fields of A3.9. So a transmission never
    changes between the two readings.
+4. **CWX refused until the DUC CW ramp is specified** (0155, proposed; gate review 539, choice
+   (b)). The ramp of the keyer's CW waveform in the DUC (item 3; DUC-specific byte 17, Table B10-1)
+   is not specified: its period is, its shape, level and place in the key sequence are not (open
+   item, `analysis/r1.0-pr-checklist.md` section 5, "The DUC CW ramp"; HIS-12). Until a version of
+   the spec specifies it, every image built for a radio MUST refuse every CWX request (High
+   Priority byte 5 bit [0] with bit [1] or [2], B10.5a), fail-closed, with break-in set or clear:
+   it is no key of A3.1a and forms no element; it commands no RF-path relay (the T/R relay, a band
+   relay, the RX attenuator during TX), asserts no SEND, applies no bias and sets no drive; it is
+   not latched, so nothing is sent when the rule is lifted. `TX_STATE` never shows TX source 2.
+   Inside the owner's PTT transmission with break-in clear (item 2) a CWX element forms no RF, and
+   the PTT transmission goes on as item 2 says (with CW selected, silent). The refusal is one
+   admission check that every CWX request meets before any output moves, whatever break-in reads
+   (the first element with break-in set, an element in the hang delay, an element inside a PTT
+   transmission with break-in clear). The emulator-only keying builds (Annex P "Emulator keying
+   build", "Emulator keying and DDC0 build", "Emulator threshold-mode keying build"; 0129, 0142,
+   0150) MAY pass CWX at that check, and that one feature line, behind the emulator identity check
+   of their key path, is their only difference from this item; their CWX runs stay emulator
+   evidence (T-A3-11, T-B10-51 and the other CWX rows), never for a radio. This item overrides
+   the CWX text of B10.5a and of items 1 to 3 until then. Test: T-B10-59. In v1.0 no other CW
+   source of the radio's keyer keys (KEY, 0030; TCI `KEYER` and CW text, level 2 only after G6,
+   0011).
+
+   CW that the host sends as DUC I&Q under PTT (B10.5) is a PTT transmission, not CWX: it is not
+   touched by this item, it is inside a future PTT keying go with every limit as for any DUC
+   stream, and its spectrum and key clicks are the host's (gate review 539).
 
 Reason (0022 §85): a host that keys the transmitter with its PTT (MOX) and has CW selected
 expects the radio's keyer to form the RF while the PTT is held; break-in is the CW option that
@@ -4310,7 +4337,7 @@ B10.9 **Other TX paths** (0007, Decision 6; A3.7):
 |------|------|
 | Controller mic PTT | reported in status byte 4 bit [0] if it reaches the main unit (HIS-17); never keys by itself |
 | KEY (Morse) | reported as dot/dash, status byte 4 bits [1]–[2]; the one local requester of A3.1a: keys hardware CW only when armed, CW selected by the owner in this session (DUC-specific byte 5 bit [1]; cleared at every session end and takeover, A3.6a) and all limits pass; delays per DUC-specific bytes 5, 11–13 (HIS-17); a closure that cannot key is not latched (A3.1a; 0022 §65); every element of the hardware keyer is a key under every condition of A3.1a, and a failed condition stops the keyer until a new closure (0022 §74); the hang delay counts as keyed for RF-path purposes (A3.4d); with break-in set KEY keys by itself and a closure during a PTT transmission is refused, with break-in clear KEY forms RF only inside the owner's PTT transmission and keys nothing without it (B10.5b; 0022 §85) |
-| Host CWX | High Priority byte 5: bit [0] selects host CW, bits [1] and [2] are the keyer's paddles; a TX request under the arm; a paddle bit held for more than 1 s unkeys (B10.5a; 0022 §36); with break-in clear, RF only inside the owner's PTT transmission and with CW selected (B10.5b; 0022 §85) |
+| Host CWX | High Priority byte 5: bit [0] selects host CW, bits [1] and [2] are the keyer's paddles; a TX request under the arm; a paddle bit held for more than 1 s unkeys (B10.5a; 0022 §36); with break-in clear, RF only inside the owner's PTT transmission and with CW selected (B10.5b; 0022 §85); refused, fail-closed, in every image built for a radio until the DUC CW ramp is specified (B10.5b item 4; 0155) |
 | SEND output | asserted only while armed and keyed, before RF (RF delay), and with CW break-in during the hang delay between elements (no RF then, A3.9a item 4); released after RF gone at the end of the transmission; released, ending any hang delay, on every drop event, on standby and in fault (HIS-09; 0022 §73 item 9); released after RF gone, ending the hang delay, when a change that needs another TX RF-path state, an owner's RF-path relay change or a TX mode class change arrives in a gap, or PA enable is cleared, before any relay moves or the change is applied (A3.9a item 4; 0022 §74); with break-in clear, asserted and released with the owner's PTT transmission, not with the elements of KEY or CWX inside it (B10.5b; 0022 §85) |
 | TUNER trigger | under the arm, as ATU tuning (HIS-09) |
 | Internal ATU tuning | a tune cycle (A3.9b): needs arm, owner, frequency in a range, limits, own profile and time limit; started by `ATU_TUNE` from unkeyed only (HIS-08); tune power the lower of the profile's (pending hardware P-ATU-1; HIS-08, HIS-12) and the forward-power bound in force (A3.4 rule 5; 0022 §53), set before RF and before any ATU relay moves; `ATU_TUNE` while not armed is rejected with `NOT_ARMED`, while keyed by another source with `KEYED`, neither latched; a PTT or CWX edge during the tune neither keys nor ends it, and a new 0→1 TX request is needed after it; the cycle ends unkeyed; the keyed timeout applies; a start within 2 s after the previous cycle is a no-op; with another key condition failing, `NOT_KEYABLE`; a start during the CW hang delay gets `KEYED` (A3.4d); `ATU_TUNE` = 0 from the owner is always accepted and is a no-op when no cycle runs (0022 §74, §77 item 5); the cycle first switches the RF path to the TX state for the TX frequency and settles; after every cycle the RF path returns to the state for the receive frequency, a cycle that did not end tuned storing nothing (A3.9b items 1, 2, 7) (0022 §14, §22, §38, §39, §66) |
@@ -4853,7 +4880,8 @@ fact; both are listed in `analysis/m4-evidence.md` section 7. It keys only with 
 identity present, checked in the key path (fw's `BoardRf::key` or its equivalent); the FPGA
 gate's DUC RF stays closed. Its keyed runs count for 0109 item 1, each named in
 `analysis/m4-evidence.md`, never for item 2. The Annex X3 tests that run "on the emulator, needs
-the TX path" run on it until a release build keys. To make visible what it forms where the FPGA
+the TX path" run on it until a release build keys. It MAY pass CWX at B10.5b item 4's admission check, its one
+feature line there (0155, proposed). To make visible what it forms where the FPGA
 bus stays closed, the build MAY write the start and end of each CW element (B10.5a, B10.5b) to an
 emulator-only observation word, as for its other emulator observations. The write sits behind the
 same identity check as the key path and is never made with the identity absent, since on a radio
@@ -5684,6 +5712,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-56 | Unkeyed, DDC0 at 192 ksps and a continuous DUC stream at 192 ksps (emulator `emu-ddc0`): DDC0 runs judged by the marks of T-B6-09 (0149 (a1): no skip without byte 30 bit [0] (except after its session's last status packet, B11.7), every loss counted, within T-B6-09's share), with no loss beyond that from the DUC stream (the DUC stream takes no sample-ready time); DUC packets may be lost, shown only in `gap_1029`; keyed half (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0): at the key the reads of port 1029 come first and the keyed interval shows no DUC0 underflow (B10.7 "DDC0 beside a DUC stream" item 2; 0142). In the keyed half, "the reads of port 1029 come first" is read as: except the bounded DDC0 slot of item 1, taken only while the DUC FIFO holds at least 5 ms and within the 2 ms read bound of port 1029 (0145). |
 | T-B10-57 | With record `tx` bit 4 = 0 and a continuous DUC stream at 192 ksps from the owner, DDC0 at 192 ksps runs judged by the marks of T-B6-09 (0149 (a1)) (the firmware may leave port 1029 unread, B10.7 "DDC0 beside a DUC stream" item 3); `duc_not_tx` counts at most the packets sent (0142). |
 | T-B10-58 | Keyed beside the owner's DUC stream at 192 ksps, DDC0 at 48 ksps and `ddc0_keyed_max` 48 (the emulator keying and DDC0 build, Annex P, until a release build keys and runs DDC0), the host sending its I&Q at the nominal rate with less than 5 ms of samples ahead at the key, so that the DUC FIFO stays below 5 ms: no DDC0 slot is taken ahead of port 1029, DUC0 shows no underflow (byte 30 bit [2] clear) and `gap_1029` does not rise while keyed; after one DDC0 packet period without a slot DDC0 pauses as a planned pause: its sequence numbers skip by the packets not sent with byte 30 bit [0] clear, `rx_lost` and `rx_late` unchanged, and `STREAM_STATUS` DDC0 reads reason 17 (not 15) while the DUC FIFO stays below 5 ms; at the unkey the pause ends with a skip of at least one packet, byte 30 bit [0] clear; in a further run whose I&Q starts below 5 ms ahead and moves to at least 10 ms ahead during the transmission, DDC0 resumes once the DUC FIFO holds 5 ms again, the skip at least one packet with byte 30 bit [0] clear, reason 17 clears to running, and the packets after it are contiguous (no skip within the resumed run); with DDC0 also at a rate above `ddc0_keyed_max` in a separate run, reason 15, not 17 (the Table B8-3 order); then, in a second run with the host's I&Q at least 10 ms ahead, DDC0 runs keyed without loss (B10.7 "DDC0 beside a DUC stream" item 1; B11.7; Table B8-3; 0145, 0148). |
+| T-B10-59 | B10.5b item 4 on the reference model, as an image built for a radio: armed, owner, every key condition of A3.1a met, a CWX paddle edge (High Priority byte 5 bit [0] with bit [1], then with bit [2], iambic set and clear) with break-in set from unkeyed; the same with break-in set while a PTT transmission is keyed; with break-in clear and CW selected inside the owner's PTT transmission, after the PTT key: no key and no element, no SEND, no relay command (the T/R relay, a band relay, the RX attenuator during TX), no bias and no drive from the CWX request (inside the PTT transmission, no RF beyond the PTT's own, which with CW selected is none), `TX_STATE` never TX source 2; after each, the paddle bits cleared: nothing is sent later from the earlier request, which is not latched (a later PTT 0→1 edge or a new CWX edge forms no element from it) (B10.5b item 4; 0155). The bench check on a radio is in `analysis/radio-day-checklist.md`, "The release images". |
 
 ### Error handling (B11)
 

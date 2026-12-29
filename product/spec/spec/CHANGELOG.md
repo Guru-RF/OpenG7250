@@ -564,6 +564,15 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0155 proposed 2026-12-29 (the gate's choice (b), gate review 539; waits on ON8ST's word), applied
+  in the held draft: B10.5b item 4: until a version of the
+  spec specifies the DUC CW ramp, every image built for a radio refuses every CWX request,
+  fail-closed, with break-in set or clear: no key, no element, no RF-path relay, no SEND, no bias
+  or drive, not latched; one admission check for every CWX request, the emulator-only keying
+  builds' pass at it their one feature line (CWX rows, T-A3-11 and T-B10-51 among them, emulator
+  evidence only); host CW as DUC I&Q under PTT a PTT transmission, not touched; pointers in
+  B10.5a, B10.9 and Annex P "Emulator keying build"; T-B10-59 new (the refusal on the reference
+  model).
 - 0154 accepted by ON8ST on 2026-12-28: (a). A3.10: a section with configurable interrupts
   masked is, outside flash work, shorter than one sample-ready period at the rate in force
   (20.8 µs at 192 ksps), holds no unbounded loop and no wait on a peripheral, and runs no SPI
