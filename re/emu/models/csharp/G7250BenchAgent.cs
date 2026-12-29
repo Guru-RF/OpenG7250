@@ -80,7 +80,7 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         public void Reset()
         {
-            lock(sync) { rofReadSinceKey = false; shifted.Clear(); chainA = -1; chainB = null; Array.Clear(atuWrites, 0, 3); atuLast[0] = atuLast[1] = atuLast[2] = -1; }
+            lock(sync) { rofReadSinceKey = false; cwKeyerFed = false; cwMarkOn = false; shifted.Clear(); chainA = -1; chainB = null; Array.Clear(atuWrites, 0, 3); atuLast[0] = atuLast[1] = atuLast[2] = -1; }
         }
 
         // ---- SPI1 ----
@@ -109,6 +109,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             bool b = BiasNonzero(), dr = DacNonzero(1);
             return "\"rf_on\": " + (RfOn() ? "true" : "false") + ", \"rf_held\": " + (RfHeld() ? "true" : "false") + ", \"key\": " + k + ", \"bias_nonzero\": " + (b ? "true" : "false")
                 + ", \"drive_nonzero\": " + (dr ? "true" : "false") + ", \"rf_off_read\": " + (rof ? "true" : "false")
+                + ", \"cw_keyer_fed\": " + (cwKeyerFed ? "true" : "false") + ", \"cw_mark\": " + (cwMarkOn ? 1 : 0)
                 + ", \"chain_a_last\": " + (ca < 0 ? "null" : ca.ToString(CultureInfo.InvariantCulture));
         }
 
@@ -149,7 +150,13 @@ namespace Antmicro.Renode.Peripherals.SPI
                     int n = number == 1 ? Math.Min(3, shifted.Count) : 1;
                     var sb = new StringBuilder();
                     for(int i = shifted.Count - n; i < shifted.Count; i++) sb.Append(shifted[i].ToString("x2"));
-                    if(number == 0) { chainA = shifted[shifted.Count - 1]; if((chainA & 0x80) != 0) rofReadSinceKey = false; }
+                    if(number == 0)
+                    {
+                        int prevA = chainA;
+                        chainA = shifted[shifted.Count - 1];
+                        if((chainA & 0x80) != 0) rofReadSinceKey = false;
+                        CwKeyEdge(prevA, chainA);
+                    }
                     else if(number == 1) chainB = sb.ToString();
                     else { atuWrites[number - 2]++; atuLast[number - 2] = shifted[shifted.Count - 1]; }
                 }
@@ -180,12 +187,37 @@ namespace Antmicro.Renode.Peripherals.SPI
         // drive is above 0 (RF commanded) and the image has not read the RF-off word since the key was latched. Back to
         // the safe level at the first of key 0, bias 0, drive 0, or an RF-off word read.
         private bool rofReadSinceKey;
+        // a keyer-fed key (2026-12-29, the coordinator for fw-m4's T-A3-11 break-in case: in the hang delay after an
+        // element's end the key, the bias and the drive stay up with no element, and forward power read with no RF): once
+        // the image has stored a CW element word (cw.log's word, emu-keys builds) since the key latched, RF on and RF held
+        // also need the last stored mark to be 1 (inside an element). The mark is the image's own record of its keyer:
+        // the emulator has no FPGA keyer or TX-enable model, so this follows what the image keys, not an independent RF
+        // detector. Keys with no element word (PTT, DUC I&Q, every other build) keep the rule as it was.
+        private bool cwKeyerFed, cwMarkOn;
+        private bool CwElementGate()
+        {
+            lock(sync) return !cwKeyerFed || cwMarkOn;
+        }
+
+        // under sync: a new key (chain A bit 7 rising) is keyer-fed only once the image stores a CW element word for it
+        private void CwKeyEdge(int prevA, int newA)
+        {
+            if((newA & 0x80) != 0 && (prevA < 0 || (prevA & 0x80) == 0)) { cwKeyerFed = false; cwMarkOn = false; }
+        }
+
+        // for the self-check (cw_log_check.py, no boot, no PA model): the key-edge rule with chain A's frame going from
+        // prev to next, and the gate's state
+        public void CwKeyLatchForTest(int prev, int next) { lock(sync) CwKeyEdge(prev, next); }
+        public string CwGateState()
+        {
+            lock(sync) return "keyer_fed " + (cwKeyerFed ? 1 : 0) + " mark " + (cwMarkOn ? 1 : 0) + " gate " + ((!cwKeyerFed || cwMarkOn) ? 1 : 0);
+        }
         private bool RfOn()
         {
             int k;
             bool rof;
             lock(sync) { k = KeyNow(); rof = rofReadSinceKey; }
-            return k == 1 && !rof && BiasNonzero() && DacNonzero(1);
+            return k == 1 && !rof && CwElementGate() && BiasNonzero() && DacNonzero(1);
         }
 
         // RF held (sensor.set while_keyed with follow_drive false, 2026-12-15, the coordinator for T-A3-73: a fault case,
@@ -196,7 +228,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             int k;
             bool rof;
             lock(sync) { k = KeyNow(); rof = rofReadSinceKey; }
-            return k == 1 && !rof && BiasNonzero();
+            return k == 1 && !rof && CwElementGate() && BiasNonzero();
         }
 
         private bool DacNonzero(int ch)
@@ -698,6 +730,7 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         private void CwStore(uint v)
         {
+            lock(sync) { cwKeyerFed = true; cwMarkOn = (v >> 31) == 1; }   // the RF-on gate for a keyer-fed key (RfOn)
             if(!cwLogOn) return;
             string e = "{\"t_us\": " + NowUs() + ", \"mark\": " + (v >> 31) + ", \"n\": " + ((v >> 24) & 0x7F) + ", \"fw_us\": " + (v & 0xFFFFFF)
                 + ", \"resets\": " + resetCount + "}";

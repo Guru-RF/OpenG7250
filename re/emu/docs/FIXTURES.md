@@ -784,7 +784,19 @@ answers "fixture not offered: <name>".
   `follow_drive: false` (2026-12-15, the coordinator for T-A3-73: a fault case, power that does not follow the drive):
   the value reads while RF is held: key.log's key is 1, a bias output is above 0 and no RF-off word read since the
   key latch, whatever the drive (a REDUCE that lowers the drive to 0 leaves the reading at the set level); back to 0
-  at the first of key 0, bias 0 or an RF-off word read, so it never reads while not keyed. Like sensor.raw's words
+  at the first of key 0, bias 0 or an RF-off word read, so it never reads while not keyed. A keyer-fed key
+  (2026-12-29, the coordinator for fw-m4's T-A3-11 break-in case: in the hang delay after an element's end the key,
+  the bias and the drive stayed up with no element, so forward power read with no RF and the image raised
+  RF_NOT_KEYED): once the image has stored a CW element word (cw.log's word, emu-keys builds) since the key latched
+  (chain A's key bit rising), RF on and RF held also need the last stored mark to be 1, inside an element; an end
+  store (mark 0) ends the reading at once, the next start store brings it back (with the other conditions). A key
+  with no element word stored (PTT and DUC I&Q keys, and every build but emu-keys) keeps the rule above. Honest
+  limit: the mark is the image's own record of its keyer. The emulator has no FPGA keyer or TX-enable model and no
+  independent RF detector, so the reading follows what the image says it keys; a fault in the keyer itself (RF on
+  where the image records no element) is not shown. Terms (gate, 2026-12-29), for a keyer-fed key: the PA DAC's
+  drive word is "drive" (it may stay above 0 between elements and in the hang delay), and the element word's mark 0
+  is "RF off" (the element's end, the image's keyer record); a drive word of 0 is the drive's end, not RF off.
+  Self-check: cw_log_check.py (m1_smoke [2zza]). Like sensor.raw's words
   (2026-12-28): kept over an MCU reset (the image's reset or RESTART, a watchdog reset, reset.wdt), cleared by
   `{name, clear: true}`, a power cycle or the restart after a power cut.
 
