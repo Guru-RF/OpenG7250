@@ -79,7 +79,10 @@ after the sanity check of protocols 0.2a. fw's E-GO assert goes in its own revie
 (agreed, 2026-12-26).
 
 **The release images of fw/v2-m4 040ac513** (the gate, 2026-12-29, relayed by the openg7250
-session). Cleared only for a non-keying install on the radio bench: receive and management, no
+session; gate review 539 F1). Cleared for a non-keying install on the radio bench only once
+fw-m4's host pin that `FactsPending` refuses every key path (PTT, the network key, CWX,
+`ATU_TUNE`) before any output moves is gate-reviewed; the gate's review of that pin then clears
+them. Until then they are not installed on the radio. Once cleared, only for receive and management, no
 keyed step and no step that needs a measurement build, also on the reserved bench, whose bench
 condition does not open keying for them; the keying stop stands (`analysis/r1.0-pr-checklist.md`
 section 5) and CW is out of any keying go until the DUC CW ramp is designed (the gate's view;
