@@ -280,23 +280,27 @@ def t_a3_11_emu(ctx: Ctx):
                 ts_el, fc_el = tx_state(h), read(h, FAULT_CODE)  # what ended an RF that ended inside the held element
                 held_us = EMU_ELEMENT_S * 1e6
                 o.set(cwx=0)
+                element_end(ctx)  # e7793681: no forward word in the hang delay (RF_NOT_KEYED otherwise)
                 o.idle(0.1)
                 t1 = mark(ctx)
-                keyed_sensors(ctx, rev_power_mw=0)
+                keyed_sensors(ctx, **SWR_10)  # SWR 1.0 for the next element
                 o.set(cwx=CWX | DOT)
                 o.idle(0.04)
                 o.set(cwx=0)
+                element_end(ctx)
                 o.idle(0.1)
                 t2 = mark(ctx)
                 o.idle(0.6)  # past the hang delay: the transmission ends
                 ts_hang = tx_state(h)
                 ctx.eq("break-in: the hang delay ran out (unkeyed)", (ts_hang or 0) & 1, 0)
+                keyed_sensors(ctx, **SWR_10)
                 t3 = mark(ctx)
                 o.set(cwx=CWX | DOT)
                 o.idle(EMU_ELEMENT_S / 2)  # emu 987f7d80: an 80 ms element showed no drive word in its window
                 nxt = next_readings(h)  # e7793681: no drive word at all in the next transmission: what the image held
                 o.idle(EMU_ELEMENT_S / 2)
                 o.set(cwx=0)
+                element_end(ctx)
                 o.idle(0.1)
                 t4 = mark(ctx)
             finally:
@@ -333,6 +337,17 @@ def t_a3_11_emu(ctx: Ctx):
                       f"{None if ts_hang is None else ts_hang >> 16 & 0xFF}); inside the element {nxt}")
     finally:
         sensors(ctx, **NORMAL)
+
+
+SWR_10 = dict(fwd_power_mw=SWR_25["fwd_power_mw"], rev_power_mw=0)  # SWR 1.0 at the same forward power
+
+
+def element_end(ctx) -> None:
+    """At a CW element's end on the emulator: forward and reverse cleared (openg7250 and emu, 29 Dec, e7793681:
+    sensor.set while_keyed applies while the key is in place with bias up, so in the hang delay after the element, with
+    no RF, the image read the forward word still and rightly raised RF_NOT_KEYED (fault 10) 10.4 ms after the release);
+    set again before the next element. Forward first."""
+    keyed_sensors(ctx, fwd_power_mw=0, rev_power_mw=0)
 
 
 def next_readings(h) -> str:

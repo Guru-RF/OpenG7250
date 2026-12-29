@@ -925,5 +925,22 @@ class SettleBeforeRf(unittest.TestCase):
         self.assertIn("1 early", k["detail"])
 
 
+
+class ElementEnd(unittest.TestCase):
+    """e7793681 (29 Dec): forward and reverse cleared at a CW element's end (while_keyed follows the key, not the
+    element), forward first."""
+
+    def test_cleared_forward_first(self):
+        from unittest import mock
+        from testbench import t_m3_caps as C
+        got = []
+        c = mock.Mock()
+        c.fixture = lambda fx, **kw: got.append((fx, kw))
+        C.element_end(c)
+        self.assertEqual(got, [("sensor.set", dict(name="fwd_power_mw", value=0, while_keyed=True)),
+                               ("sensor.set", dict(name="rev_power_mw", value=0, while_keyed=True))])
+        self.assertEqual(C.SWR_10, dict(fwd_power_mw=10_000, rev_power_mw=0))
+
+
 if __name__ == "__main__":
     unittest.main()
