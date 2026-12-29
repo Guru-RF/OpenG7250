@@ -50,8 +50,10 @@ differ in those bytes. `build.sh` prints its own path and commit in its report (
 `./build.sh --repro` gives the same images on any builder and at any path: it copies the committed
 tree (no changes to tracked files; untracked files, such as other jobs' logs in a shared clone, do
 not count, as they are not in the commit) to `g7250-build-<commit>` under the temporary folder
-(`$TMPDIR`, else `/tmp`), has rustc write that copy's path as the fixed name `/g7250-build`
-(`--remap-path-prefix`, in a cargo config at the copy's top), builds there, copies `out/` back and
+(`$TMPDIR`, else `/tmp`), has rustc write that copy's path as the fixed name `/g7250-build` and the builder's cargo home
+(`$CARGO_HOME`, else `~/.cargo`: the registry crates' sources) as `/cargo-home`
+(`--remap-path-prefix`, in a cargo config at the copy's top), so no path of the builder is in any
+image, its debug information included; builds there, copies `out/` back and
 removes the copy. A plain `./build.sh` builds where the tree is, as before.
 
 ## Language and toolchain (decision 0033, proposed)

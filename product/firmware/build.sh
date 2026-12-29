@@ -101,10 +101,11 @@ if [ "$repro" = 1 ]; then
   trap 'exit 143' TERM
   (cd "$top" && git archive --format=tar HEAD) | tar -x -f - -C "$dir"
   # The copy's path written as the fixed name in every board image (panic locations, debug
-  # information): merged with the board's own rustflags (board/.cargo/config.toml), cargo joins
-  # the arrays of its config files.
+  # information), and the builder's cargo home (the registry crates' sources) as /cargo-home:
+  # merged with the board's own rustflags (board/.cargo/config.toml), cargo joins the arrays of
+  # its config files.
   mkdir -p "$dir/.cargo"
-  printf '[target.thumbv7em-none-eabihf]\nrustflags = ["--remap-path-prefix=%s=/g7250-build"]\n' "$dir" > "$dir/.cargo/config.toml"
+  printf '[target.thumbv7em-none-eabihf]\nrustflags = ["--remap-path-prefix=%s=/g7250-build", "--remap-path-prefix=%s=/cargo-home"]\n' "$dir" "${CARGO_HOME:-$HOME/.cargo}" > "$dir/.cargo/config.toml"
   # G7250_REPRO_HOLD=1 waits here, the copy made, until stopped (tools/test_repro_guard.sh: a
   # stopped build leaves no copy).
   if [ "${G7250_REPRO_HOLD:-0}" = 1 ]; then

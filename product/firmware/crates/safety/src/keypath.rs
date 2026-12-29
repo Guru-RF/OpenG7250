@@ -2130,10 +2130,16 @@ mod tests {
                 check(&b, which);
             }
         }
-        // The network key and every other source: the board's key is the same for all (main.rs
-        // Keyer::key), and FactsPending refuses it before any step.
-        for s in [Source::Ptt, Source::Cwx, Source::Key] {
-            let mut tx = armed();
+        // The network key, the ATU's tune key and every other source: the board's key is the
+        // same for all (main.rs Keyer::key), and FactsPending refuses it before any step. The
+        // tune key's permit needs the ATU's parameters (tx.rs: NotCalibrated without), given
+        // here for every source (gate 542's N1).
+        for s in [Source::Ptt, Source::Cwx, Source::Key, Source::Atu] {
+            let m = Measured { atu: Some(crate::tx::AtuParams { time_limit_ms: 10_000 }), ..measured() };
+            let mut tx = TxCore::new(1, &m);
+            let v = tx.token() ^ ARM_MAGIC;
+            let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+            assert_eq!(tx.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Armed);
             let mut b = Board { timing: Some(relays().timing()), ..Default::default() };
             let permit = tx.tx_request(s, &ctx()).expect("a permit: armed, in range, PA enabled");
             assert!(!b.key(&permit));

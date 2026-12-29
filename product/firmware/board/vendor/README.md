@@ -4,7 +4,7 @@
 
 - Source: crates.io `embassy-stm32` 0.6.0 (MIT OR Apache-2.0, https://github.com/embassy-rs/embassy),
   copied unmodified from the cargo registry; `Cargo.lock`, `.cargo_vcs_info.json` and `.cargo-ok`
-  left out. Used through `[patch.crates-io]` in `board/Cargo.toml`.
+  left out. Used through `[patch.crates-io]` in the workspace `Cargo.toml`.
 - Licence: MIT OR Apache-2.0 (`license` field of its `Cargo.toml`). The crates.io package ships
   no licence files, so `LICENSE-MIT` and `LICENSE-APACHE` were added from the Embassy
   repository at tag `embassy-stm32-v0.6.0` (raw.githubusercontent.com/embassy-rs/embassy),
