@@ -107,57 +107,80 @@ pub const fn drdy_first(pending: bool, reader_on: bool) -> (bool, bool) {
 pub const DRDY_SERVES_PER_ENTRY: u32 = 2;
 
 /// DL1 (spec ba97dbad, A3.10: a fixed budget of DRDY work per millisecond; shed edges are
-/// unintended losses of B11.7): the DRDY service's time in one 1 ms slice, us, at most. Past it
-/// the slice's further edges are shed (their pending bit cleared without a serve), so thread mode
-/// and the safety executor always have the rest of every millisecond, whatever the edges do. In
-/// normal streaming the service takes about 10 % at 48 kS/s and 35 % at 192 kS/s of a slice
-/// (emu's load lines), so nothing is shed.
+/// unintended losses of B11.7): the DRDY service's time in one 1 ms slice, us, at most, counted
+/// as 0149 (a1) counts it and as on 987f7d80: from DrdyHandler's admit to the end of its serves,
+/// a new slice from 0. Past it the slice's further edges are shed (their pending bit cleared
+/// without a serve). 192 kS/s needs more (0149: 546 us a ms at 48 kHz), so it sheds its share
+/// here (T-B6-09: at most 18 %); 48 and 96 kS/s fit. The whole vector has its own cap,
+/// [`DRDY_VECTOR_CAP_US`], which only a storm reaches.
 pub const DRDY_BUDGET_US: u32 = 500;
+/// DL1's cap on the whole vector, us a slice: every EXTI15_10 entry's time, ExtiEnter's TIM6 time
+/// to ExtiLeave's, shed entries and line 13's included, carried over slices ([`drdy_carry`]).
+/// Above the vector's time when the service keeps to [`DRDY_BUDGET_US`] at 192 kS/s, at the 10 %
+/// DRDY tolerance too (the dl1 tests, with emu-ddc0's counts on e7793681), so only a storm
+/// reaches it (emu's T-B6-09 on 987f7d80: every sample for 2 ms inside EXTI15_10 at 48 kHz, the
+/// service count never shed). Thread mode and the safety executor then keep about a quarter of
+/// every few ms, whatever one entry costs (emu's T-B6-09 on 987f7d80: entries about 900 us).
+/// (emu's T-B10-56 and -57 on e7793681: with the whole vector against the 500 us, 25.2 % lost
+/// at 192 kS/s against 13.6 % on 987f7d80.)
+pub const DRDY_VECTOR_CAP_US: u32 = 750;
 /// The slice: one step of A3.6's backstop counter (1 ms; board backstop.rs), its µs from TIM6's
 /// counter (0 to 999): neither on embassy's clock, which a DRDY storm holds off.
 pub const DRDY_SLICE_US: u32 = 1_000;
 
-/// DL1's time kept, `busy_us` at the slice `slice_kept`, carried to the slice `slice_now`: less the
-/// budget for each slice gone, never below 0 (a leaky bucket of [`DRDY_BUDGET_US`] a slice). An
-/// entry dearer than the budget is not forgotten at the next slice (emu's T-B6-09 on 987f7d80: one
-/// entry about 900 us, back to back, each the first of its slice and admitted at 0): the edges
-/// after it are shed until its debt is paid, so over any few slices the vector keeps to about the
-/// budget's share, whatever one entry costs. A counter that went back counts as many slices gone.
+/// The vector's time kept, `busy_us` at the slice `slice_kept`, carried to the slice `slice_now`:
+/// less the cap for each slice gone, never below 0 (a leaky bucket of [`DRDY_VECTOR_CAP_US`] a
+/// slice). An entry dearer than the cap is not forgotten at the next slice (emu's T-B6-09 on
+/// 987f7d80: one entry about 900 us, back to back, each the first of its slice and admitted at
+/// 0): the edges after it are shed until its debt is paid, so over any few slices the vector
+/// keeps to about the cap's share, whatever one entry costs. A counter that went back counts as
+/// many slices gone.
 pub const fn drdy_carry(slice_now: u32, slice_kept: u32, busy_us: u32) -> u32 {
     let gone = slice_now.wrapping_sub(slice_kept);
-    busy_us.saturating_sub(gone.saturating_mul(DRDY_BUDGET_US))
+    busy_us.saturating_sub(gone.saturating_mul(DRDY_VECTOR_CAP_US))
 }
 
-/// At an EXTI15_10 entry with line 10 pending: the slice now (the backstop's counter), the slice
-/// and the time the handler last kept. Returns (serve, the slice and time to keep): the time
-/// carried to this slice ([`drdy_carry`]); under the budget the edge is served, else shed.
-pub const fn drdy_admit(slice_now: u32, slice_kept: u32, busy_us: u32) -> (bool, u32, u32) {
+/// The service's time kept, `svc_us` at the slice `slice_kept`, in the slice `slice_now`: 0 in a
+/// new slice (as on 987f7d80; not carried).
+pub const fn drdy_svc(slice_now: u32, slice_kept: u32, svc_us: u32) -> u32 {
+    if slice_now != slice_kept { 0 } else { svc_us }
+}
+
+/// At an EXTI15_10 entry with line 10 pending: the slice now (the backstop's counter), the slice,
+/// the service's time and the vector's the handlers last kept. Returns (serve, the slice and the
+/// two times to keep): the service's in this slice ([`drdy_svc`]), the vector's carried to it
+/// ([`drdy_carry`]); the edge is served while the service is under [`DRDY_BUDGET_US`] and the
+/// vector under [`DRDY_VECTOR_CAP_US`], else shed.
+pub const fn drdy_admit(slice_now: u32, slice_kept: u32, svc_us: u32, busy_us: u32) -> (bool, u32, u32, u32) {
+    let svc = drdy_svc(slice_now, slice_kept, svc_us);
     let busy = drdy_carry(slice_now, slice_kept, busy_us);
-    (busy < DRDY_BUDGET_US, slice_now, busy)
+    (svc < DRDY_BUDGET_US && busy < DRDY_VECTOR_CAP_US, slice_now, svc, busy)
 }
 
-/// Inside an entry, before its second serve (board rx.rs; [`DRDY_SERVES_PER_ENTRY`]): the time the
-/// entry was admitted with, `busy_us`, and its own time so far, `entry_us` (ExtiEnter's TIM6 time
-/// to now). The second block is read only while both together stay under the budget, so one
-/// entry is at most one block past it (emu's T-B6-09 on 987f7d80: an entry about 900 us).
+/// Inside an entry, before its second serve (board rx.rs; [`DRDY_SERVES_PER_ENTRY`]): the vector's
+/// time the entry was admitted with, `busy_us`, and its own time so far, `entry_us` (ExtiEnter's
+/// TIM6 time to now). The second block is read only while both together stay under the cap, so
+/// one entry is at most one block past it (emu's T-B6-09 on 987f7d80: an entry about 900 us).
 pub const fn drdy_serve_again(busy_us: u32, entry_us: u32) -> bool {
-    busy_us.saturating_add(entry_us) < DRDY_BUDGET_US
+    busy_us.saturating_add(entry_us) < DRDY_VECTOR_CAP_US
 }
 
-/// The service's time from TIM6's counter at entry `t0` to exit `t1` (each 0 to 999, counting up
-/// and wrapping each ms), us: a service is far shorter than a slice.
+/// The time from TIM6's counter at `t0` to `t1` (each 0 to 999, counting up and wrapping each
+/// ms), us: an entry is far shorter than a slice.
 pub const fn drdy_spent_us(t0: u32, t1: u32) -> u32 {
     (t1 + DRDY_SLICE_US - t0) % DRDY_SLICE_US
 }
 
 /// At EXTI15_10's leave (board rx.rs dl1_leave, from ExtiLeave): the entry's whole time `spent_us`
-/// (ExtiEnter's TIM6 time to ExtiLeave's) added to the slice the handler keeps, for every entry,
-/// served, shed or line 13's alone, so DL1's budget bounds the vector, not only its services
-/// (emu's T-B6-09 on 987f7d80). The time kept is carried to the slice the entry ends in
-/// ([`drdy_carry`]), and the entry counts there whole. Returns the slice and time to keep.
-pub const fn drdy_leave(slice_now: u32, slice_kept: u32, busy_us: u32, spent_us: u32) -> (u32, u32) {
+/// (ExtiEnter's TIM6 time to ExtiLeave's) added to the vector's, for every entry, served, shed or
+/// line 13's alone, so the cap bounds the vector, not only its services (emu's T-B6-09 on
+/// 987f7d80). The vector's time is carried to the slice the entry ends in ([`drdy_carry`]) and
+/// the entry counts there whole; the service's is 0 there if that is a new slice ([`drdy_svc`]).
+/// Returns the slice and the two times to keep.
+pub const fn drdy_leave(slice_now: u32, slice_kept: u32, svc_us: u32, busy_us: u32, spent_us: u32) -> (u32, u32, u32) {
+    let svc = drdy_svc(slice_now, slice_kept, svc_us);
     let busy = drdy_carry(slice_now, slice_kept, busy_us);
-    (slice_now, busy.saturating_add(spent_us))
+    (slice_now, svc, busy.saturating_add(spent_us))
 }
 
 /// The CH394 INT#'s EXTI line: PC13, line 13 (net.rs Ch394Int).
@@ -450,87 +473,115 @@ impl Command {
 mod dl1_tests {
     use super::*;
 
-    /// DL1: the budget per 1 ms slice; a new slice starts at 0; services in budget are served,
-    /// edges past it shed; TIM6's counter wraps each ms.
+    /// DL1: the service's budget per 1 ms slice; a new slice starts it at 0; services in budget
+    /// are served, edges past it shed; TIM6's counter wraps each ms.
     #[test]
     fn the_drdy_service_keeps_to_its_budget_per_slice_and_sheds_past_it_dl1() {
-        // Normal 192 kS/s: 48 services of about 7 us in a slice, 336 us: never shed.
-        let (mut slice, mut busy) = (5u32, 0u32);
+        // 48 services of about 7 us in a slice, 336 us: never shed.
+        let (mut slice, mut svc) = (5u32, 0u32);
         for _ in 0..48 {
-            let (serve, s, b) = drdy_admit(5, slice, busy);
-            assert!(serve);
+            let (serve, s, v, b) = drdy_admit(5, slice, svc, 0);
+            assert!(serve && b == 0);
             slice = s;
-            busy = b + 7;
+            svc = v + 7;
         }
-        assert_eq!(busy, 336);
-        // A storm: services of 20 us back to back. Served until 500 us, then shed for the rest of
-        // the slice; the next slice serves again.
-        let (mut slice, mut busy, mut served, mut shed) = (9u32, 0u32, 0, 0);
+        assert_eq!(svc, 336);
+        // Services of 20 us back to back: served until 500 us, then shed for the rest of the
+        // slice; the next slice serves again, its service time from 0 (not carried).
+        let (mut slice, mut svc, mut served, mut shed) = (9u32, 0u32, 0, 0);
         for _ in 0..200 {
-            let (serve, s, b) = drdy_admit(9, slice, busy);
+            let (serve, s, v, _) = drdy_admit(9, slice, svc, 0);
             slice = s;
-            busy = b;
+            svc = v;
             if serve {
                 served += 1;
-                busy += 20;
+                svc += 20;
             } else {
                 shed += 1;
             }
         }
         assert_eq!((served, shed), (25, 175), "500 us of service, the rest shed");
-        assert_eq!(drdy_admit(10, slice, busy), (true, 10, 0), "the next slice serves again");
+        assert_eq!(drdy_admit(10, slice, svc, 0), (true, 10, 0, 0), "the next slice serves again");
+        assert_eq!(drdy_svc(10, 9, 600), 0);
+        assert_eq!(drdy_svc(9, 9, 600), 600);
+        // The vector's cap alone sheds too, the service under its budget.
+        assert_eq!(drdy_admit(9, 9, 0, DRDY_VECTOR_CAP_US), (false, 9, 0, DRDY_VECTOR_CAP_US));
+        assert_eq!(drdy_admit(9, 9, 0, DRDY_VECTOR_CAP_US - 1), (true, 9, 0, DRDY_VECTOR_CAP_US - 1));
+        assert_eq!(drdy_admit(9, 9, DRDY_BUDGET_US, 0), (false, 9, DRDY_BUDGET_US, 0));
         // TIM6's counter: 0 to 999, wrapping each ms.
         assert_eq!((drdy_spent_us(100, 107), drdy_spent_us(995, 3), drdy_spent_us(0, 0)), (7, 8, 0));
     }
 
-    /// How DL1 counts, for the model: as on 987f7d80 (the service's middle only, a slice's time
-    /// from 0), as on 52fcfaa7 (the whole vector, a slice's time from 0, no test before a second
-    /// block), or as now (the whole vector carried over slices, drdy_serve_again).
+    /// How DL1 counts, for the model: as on 987f7d80 (the service only, from 0 each slice), as on
+    /// 52fcfaa7 (the whole vector against the 500 us, from 0 each slice, no test before a second
+    /// block), or as now (the service as on 987f7d80, and the whole vector carried against the
+    /// cap, drdy_serve_again).
     #[derive(Clone, Copy, PartialEq)]
     enum Count {
-        Middle,
+        Service,
         WholePerSlice,
-        Carried,
+        Both,
     }
 
-    /// What the model gives: thread mode's cycles per 1 ms slice, and its longest gap, cycles.
+    /// The costs an entry has, cycles at 64 MHz (one instruction a cycle, the emulator's model):
+    /// `serve`, a block's (the handlers' whole, from the vector's first instruction to its
+    /// return); `shed`, a shed entry's; `service`, the part of a serve the service count spans.
+    #[derive(Clone, Copy)]
+    struct Cost {
+        serve: u64,
+        shed: u64,
+        service: u64,
+    }
+
+    impl Cost {
+        /// Each figure times `num / den` (the emulator's time against its instruction count).
+        const fn scaled(self, num: u64, den: u64) -> Cost {
+            Cost { serve: self.serve * num / den, shed: self.shed * num / den, service: self.service * num / den }
+        }
+    }
+
+    /// What the model gives: thread mode's cycles per 1 ms slice, its longest gap, cycles, the
+    /// blocks served and the entries shed, those shed by the vector's cap alone, and the vector's
+    /// largest time kept at an admit, us.
     struct Run {
         thread: std::vec::Vec<u64>,
         gap_max: u64,
+        served: u64,
+        shed: u64,
+        cap_shed: u64,
+        busy_max: u32,
     }
 
-    /// The vector at 64 MHz with DRDY edges at 48 kHz (1333 cycles a period), entries back to back
-    /// while one is pending, as the NVIC tail-chains them; up to DRDY_SERVES_PER_ENTRY blocks an
-    /// entry, the second while an edge came during the first. `serve`: a block's cycles; `shed`: a
-    /// shed entry's; `middle`: the part of a serve 987f7d80 counted.
-    fn model(count: Count, serve: u64, shed: u64, middle: u64, slices: u64) -> Run {
+    /// The vector at 64 MHz with DRDY edges at `drdy_hz`, entries back to back while one is
+    /// pending, as the NVIC tail-chains them; up to DRDY_SERVES_PER_ENTRY blocks an entry, the
+    /// second while an edge came during the first.
+    fn model(count: Count, c: Cost, drdy_hz: u64, slices: u64) -> Run {
         const HZ: u64 = 64_000_000;
         const SLICE: u64 = HZ / 1_000;
         // Stacking before ExtiEnter's time, and the return after ExtiLeave's: in each entry's cost.
         const PRE: u64 = 12;
         const POST: u64 = 10;
         let end_all = slices * SLICE;
-        let edge = |k: u64| k * HZ / 48_000;
+        let edge = |k: u64| k * HZ / drdy_hz;
         let us = |c: u64| ((c / 64) % 1_000) as u32;
         let ctr = |c: u64| (c / SLICE) as u32;
-        let reset = |now: u32, kept: u32, busy: u32| if now != kept { 0 } else { busy };
-        let (mut slice, mut busy) = (0u32, 0u32);
-        let mut thread = std::vec![0u64; slices as usize];
+        let (mut slice, mut svc, mut busy) = (0u32, 0u32, 0u32);
+        let mut r = Run { thread: std::vec![0u64; slices as usize], gap_max: 0, served: 0, shed: 0, cap_shed: 0, busy_max: 0 };
         let (mut t, mut k, mut pending) = (0u64, 0u64, false);
-        let (mut gap_from, mut gap_max) = (0u64, 0u64);
+        let mut gap_from = 0u64;
         while t < end_all {
             if !pending {
                 // Thread mode runs to the next edge.
                 let e = edge(k).max(t);
                 if e > t {
-                    gap_max = gap_max.max(t - gap_from);
+                    r.gap_max = r.gap_max.max(t - gap_from);
                     gap_from = e.min(end_all);
                 }
-                let mut c = t;
-                while c < e.min(end_all) {
-                    let stop = ((c / SLICE + 1) * SLICE).min(e);
-                    thread[(c / SLICE) as usize] += stop - c;
-                    c = stop;
+                let mut x = t;
+                while x < e.min(end_all) {
+                    let stop = ((x / SLICE + 1) * SLICE).min(e);
+                    r.thread[(x / SLICE) as usize] += stop - x;
+                    x = stop;
                 }
                 t = e;
                 k += 1;
@@ -539,43 +590,58 @@ mod dl1_tests {
             }
             t += PRE;
             let t0 = t;
-            let (ok, s, b) = match count {
-                Count::Carried => drdy_admit(ctr(t), slice, busy),
-                _ => {
-                    let b = reset(ctr(t), slice, busy);
-                    (b < DRDY_BUDGET_US, ctr(t), b)
+            let ok = match count {
+                Count::Both => {
+                    let (ok, s, v, b) = drdy_admit(ctr(t), slice, svc, busy);
+                    r.busy_max = r.busy_max.max(b);
+                    if !ok && v < DRDY_BUDGET_US {
+                        r.cap_shed += 1;
+                    }
+                    (slice, svc, busy) = (s, v, b);
+                    ok
+                }
+                Count::Service => {
+                    svc = drdy_svc(ctr(t), slice, svc);
+                    slice = ctr(t);
+                    svc < DRDY_BUDGET_US
+                }
+                Count::WholePerSlice => {
+                    busy = if ctr(t) != slice { 0 } else { busy };
+                    slice = ctr(t);
+                    busy < DRDY_BUDGET_US
                 }
             };
-            slice = s;
-            busy = b;
             if ok {
                 let mut served = 0;
                 while pending && served < DRDY_SERVES_PER_ENTRY {
-                    if served != 0 && count == Count::Carried && !drdy_serve_again(busy, drdy_spent_us(us(t0), us(t))) {
+                    if served != 0 && count == Count::Both && !drdy_serve_again(busy, drdy_spent_us(us(t0), us(t))) {
                         break;
                     }
                     pending = false;
-                    t += serve;
-                    if count == Count::Middle {
-                        busy = busy.wrapping_add(drdy_spent_us(us(t0), us(t0 + middle)));
-                    }
+                    t += c.serve;
                     served += 1;
+                    r.served += 1;
                     while edge(k) <= t {
                         k += 1;
                         pending = true;
                     }
                 }
+                // The service's time: its span of each block, from the admit to the serves' end.
+                if count != Count::WholePerSlice {
+                    svc = svc.wrapping_add(drdy_spent_us(us(t0), us(t0 + c.service * served as u64)));
+                }
             } else {
                 pending = false;
-                t += shed;
+                r.shed += 1;
+                t += c.shed;
             }
             match count {
-                Count::Carried => (slice, busy) = drdy_leave(ctr(t), slice, busy, drdy_spent_us(us(t0), us(t))),
+                Count::Both => (slice, svc, busy) = drdy_leave(ctr(t), slice, svc, busy, drdy_spent_us(us(t0), us(t))),
                 Count::WholePerSlice => {
-                    busy = reset(ctr(t), slice, busy).saturating_add(drdy_spent_us(us(t0), us(t)));
+                    busy = if ctr(t) != slice { 0 } else { busy }.saturating_add(drdy_spent_us(us(t0), us(t)));
                     slice = ctr(t);
                 }
-                Count::Middle => {}
+                Count::Service => {}
             }
             t += POST;
             while edge(k) <= t {
@@ -583,71 +649,120 @@ mod dl1_tests {
                 pending = true;
             }
         }
-        Run { thread, gap_max: gap_max.max(t.min(end_all) - gap_from) }
+        r.gap_max = r.gap_max.max(t.min(end_all) - gap_from);
+        r
+    }
+
+    /// emu-ddc0's costs at 192 kS/s (4 samples a DRDY), counted on its images (.work
+    /// drdy_count.py: one instruction a cycle, the emulator's identity read at each entry; the
+    /// costliest counting build: release reads no DRDY, its line masked). This commit's: an
+    /// on-time take 745 instructions from the vector's first to its return, a shed entry 153, the
+    /// service count's span 583 (its TIM6 reads at 83 and 666). 987f7d80's: 663, 142 (e7793681's
+    /// shed path) and 574 (its reads at 47 and 621).
+    const EMU_DDC0_NOW: Cost = Cost { serve: 745, shed: 153, service: 583 };
+    const EMU_DDC0_987F: Cost = Cost { serve: 663, shed: 142, service: 574 };
+    /// The emulator's time against its instruction count, as 987f7d80's T-B10-56 shows it: 13.6 %
+    /// shed by a service count of 574 instructions, 500/0.864 = 579 us a ms against 430 counted at
+    /// one a cycle: about 1.35.
+    const EMU_TIME: (u64, u64) = (135, 100);
+
+    /// Gate 532 on (a), its conditions (1) and (2): at 192 kS/s with emu-ddc0's costs, at 48 kHz
+    /// and at the 10 % DRDY tolerance, at one instruction a cycle and at the emulator's time, the
+    /// service count sheds as on 987f7d80 and the vector's time never reaches its cap, so the cap
+    /// sheds nothing (emu's T-B10-56 and -57 on e7793681: 25.2 % lost with the vector against the
+    /// 500 us, 13.6 % on 987f7d80, the budget 18 %).
+    #[test]
+    fn at_192_ksps_the_service_count_sheds_as_on_987f7d80_and_the_vector_stays_under_its_cap_t_b10_56() {
+        let emu = |c: Cost| c.scaled(EMU_TIME.0, EMU_TIME.1);
+        // (DRDY rate, costs now, costs on 987f7d80, the vector's largest time kept, us, at most;
+        // the shed share now and on 987f7d80, per mille, and how far apart they may be).
+        for (hz, now, old, busy_max, shed, shed_old, apart) in [
+            (48_000u64, EMU_DDC0_NOW, EMU_DDC0_987F, 545u32, 0i64, 0i64, 0i64),
+            (52_800, EMU_DDC0_NOW, EMU_DDC0_987F, 620, 0, 0, 0),
+            (48_000, emu(EMU_DDC0_NOW), emu(EMU_DDC0_987F), 680, 125, 125, 5),
+            (52_800, emu(EMU_DDC0_NOW), emu(EMU_DDC0_987F), 690, 223, 204, 20),
+        ] {
+            let r = model(Count::Both, now, hz, 200);
+            let o = model(Count::Service, old, hz, 200);
+            let share = |r: &Run| (r.shed * 1000 / (r.served + r.shed)) as i64;
+            let at = format!("{hz} Hz, take {} cycles", now.serve);
+            assert_eq!(r.cap_shed, 0, "{at}: the cap sheds nothing");
+            assert!(r.busy_max <= busy_max && busy_max < DRDY_VECTOR_CAP_US, "{at}: the vector's time {} us, under the cap {}", r.busy_max, DRDY_VECTOR_CAP_US);
+            assert!((share(&r) - shed).abs() <= 2 && (share(&o) - shed_old).abs() <= 2, "{at}: shed {} and {} per mille", share(&r), share(&o));
+            assert!((share(&r) - share(&o)).abs() <= apart, "{at}: shed {} per mille, {} on 987f7d80", share(&r), share(&o));
+            assert!(share(&r) <= 180 || hz != 48_000, "{at}: T-B6-09's 18 % at 48 kHz");
+        }
+        // The margins under the cap: at the emulator's time 750 - 680 = 70 us at 48 kHz, 60 at
+        // 52.8 kHz; at one instruction a cycle 205 and 130. The release image reads no DRDY (the
+        // line masked, no permit): its entries are line 13's alone, far under both.
     }
 
     #[test]
     fn dl1_counts_the_whole_vector_so_a_drdy_storm_at_48_khz_leaves_thread_mode_its_share_t_b6_09() {
         // emu's T-B6-09 on 987f7d80 (kd, armed): every sample for 2 ms inside EXTI15_10 at 48 kHz,
         // serves and late losses, the IWDG's reset. Here a block costs more than a period (1 400
-        // cycles against 1 333) and a shed entry 400 (the floor's figure, rounded up); only 300
-        // cycles of a serve lie between 987f7d80's t0 and t1.
-        let (serve, shed, middle) = (1_400u64, 400u64, 300u64);
-        let old = model(Count::Middle, serve, shed, middle, 20);
-        assert!(old.thread[2..].iter().all(|&c| c == 0), "as on 987f7d80: thread mode never runs: {:?}", old.thread);
-        for count in [Count::WholePerSlice, Count::Carried] {
-            let r = model(count, serve, shed, middle, 20);
-            // The floor: 1 ms less the budget, two blocks past it, and every other edge shed.
-            let floor = 64_000 - DRDY_BUDGET_US as u64 * 64 - 2 * (serve + 22) - 48 * (shed + 22);
-            for (i, &c) in r.thread.iter().enumerate().skip(1) {
-                assert!(c >= floor, "slice {i}: {c} cycles to thread mode, floor {floor}: {:?}", r.thread);
-            }
-            assert!(floor >= 64_000 / 10, "the floor is a real share: {floor}");
+        // cycles against 1 333) and a shed entry 400 (far above the 153 counted); only 300 cycles
+        // of a serve lie in the service count.
+        let c = Cost { serve: 1_400, shed: 400, service: 300 };
+        let old = model(Count::Service, c, 48_000, 20);
+        assert!(old.thread[2..].iter().all(|&c| c == 0), "the service count alone: thread mode never runs: {:?}", old.thread);
+        let r = model(Count::Both, c, 48_000, 20);
+        // The floor: 1 ms less the cap and one entry's two blocks past it (gate 532's (3): from
+        // 10 % to the cap's share less that entry).
+        let floor = 64_000 - DRDY_VECTOR_CAP_US as u64 * 64 - 2 * (c.serve + 22);
+        assert!(floor >= 64_000 / 5, "the floor is 20 % of a ms at least: {floor}");
+        for (i, &t) in r.thread.iter().enumerate().skip(1) {
+            assert!(t >= floor, "slice {i}: {t} cycles to thread mode, floor {floor}: {:?}", r.thread);
         }
-        // Normal streaming (a block about 10 % of a period): nothing shed, as before.
-        let calm = model(Count::Carried, 130, shed, 100, 10);
+        // Over every 4 and 8 ms, at least 23 %: about the cap's 25 %.
+        for len in [4usize, 8] {
+            for w in r.thread[1..].windows(len) {
+                let sum: u64 = w.iter().sum();
+                assert!(sum >= len as u64 * 64_000 * 23 / 100, "{sum} in {len} ms: {:?}", r.thread);
+            }
+        }
+        // Normal streaming (a block about 10 % of a period): nothing shed.
+        let calm = model(Count::Both, Cost { serve: 130, shed: 400, service: 100 }, 48_000, 10);
+        assert_eq!(calm.shed, 0);
         assert!(calm.thread[1..].iter().all(|&c| c > 64_000 * 85 / 100), "{:?}", calm.thread);
-        // The leave: within a slice the time adds up; carried to the next, less the budget.
-        assert_eq!(drdy_leave(5, 5, 480, 30), (5, 510));
-        assert_eq!(drdy_leave(6, 5, 480, 30), (6, 30));
-        assert_eq!(drdy_leave(6, 5, 900, 30), (6, 430));
-        assert_eq!(drdy_leave(5, 5, u32::MAX, 30), (5, u32::MAX));
+        // The leave: within a slice the vector's time adds up; carried to the next, less the cap;
+        // the service's 0 in a new slice.
+        assert_eq!(drdy_leave(5, 5, 300, 480, 30), (5, 300, 510));
+        assert_eq!(drdy_leave(6, 5, 300, 480, 30), (6, 0, 30));
+        assert_eq!(drdy_leave(6, 5, 300, 900, 30), (6, 0, 180));
+        assert_eq!(drdy_leave(5, 5, 0, u32::MAX, 30), (5, 0, u32::MAX));
     }
 
     #[test]
-    fn an_entry_dearer_than_the_budget_is_paid_for_by_sheds_after_it_so_thread_mode_keeps_its_share_t_b6_09() {
+    fn an_entry_dearer_than_the_cap_is_paid_for_by_sheds_after_it_so_thread_mode_keeps_its_share_t_b6_09() {
         // emu's T-B6-09 on 987f7d80, its snapshot: one entry about 900 us, entered about once per
         // 0.9 ms, back to back; each the first of its slice, admitted at 0 by 52fcfaa7 too. A
-        // block here costs 900 us (57 600 cycles); a shed entry 400 cycles.
-        let (serve, shed) = (57_600u64, 400u64);
-        let per_slice = model(Count::WholePerSlice, serve, shed, 0, 40);
+        // block here costs 900 us (57 600 cycles), more than the cap; a shed entry 400 or 100.
+        let per_slice = model(Count::WholePerSlice, Cost { serve: 57_600, shed: 400, service: 0 }, 48_000, 40);
         let starved: u64 = per_slice.thread[2..].iter().sum();
         assert!(starved < 38 * 64_000 / 4, "as on 52fcfaa7: thread mode under a quarter: {:?}", per_slice.thread);
-        let r = model(Count::Carried, serve, shed, 0, 40);
-        // Thread mode keeps at least 35 % of every 8 ms and 25 % of every 4 ms: a 900 us block
-        // about every 2 to 3 ms (the bucket lets one block past the budget, so two may fall in
-        // adjacent slices), and the free slices' edges shed. With sheds of 400 cycles (the
-        // floor's figure, far above emu's measured entry) a free slice loses about 31 % to them,
-        // and the debt is paid more slowly; with 100, blocks come more often.
-        for (shed, run) in [(shed, &r), (100, &model(Count::Carried, serve, 100, 0, 40))] {
-            for (len, pct) in [(8usize, 35u64), (4, 25)] {
-                for w in run.thread[2..].windows(len) {
-                    let sum: u64 = w.iter().sum();
-                    assert!(sum >= len as u64 * 64_000 * pct / 100, "shed {shed}: {sum} in {len} ms: {:?}", run.thread);
-                }
+        // Thread mode keeps at least 19 % of every 8 ms (gate 532's (3); 35 % with the 500 us
+        // carried): a block past the cap is paid for at 750 us a slice, so one comes about every
+        // 1.2 ms and the cap's 25 % is reached only over longer windows; a slice alone may hold a
+        // block whole.
+        for shed in [400u64, 100] {
+            let run = model(Count::Both, Cost { serve: 57_600, shed, service: 0 }, 48_000, 40);
+            for w in run.thread[2..].windows(8) {
+                let sum: u64 = w.iter().sum();
+                assert!(sum >= 8 * 64_000 * 19 / 100, "shed {shed}: {sum} in 8 ms: {:?}", run.thread);
             }
+            // No gap longer than one block, its entry's frame and two shed entries: the second
+            // block is never read past the cap (drdy_serve_again).
+            assert!(run.gap_max <= 57_600 + 2 * (shed + 22) + 22, "shed {shed}: gap {} cycles", run.gap_max);
         }
-        // No gap longer than one block, its entry's frame and one shed entry: the second block is
-        // never read past the budget (drdy_serve_again).
-        assert!(r.gap_max <= serve + 2 * (shed + 22) + 22, "gap {} cycles", r.gap_max);
-        // The carry: a slice's debt less the budget for each slice gone, never below 0, and a
+        // The carry: the vector's debt less the cap for each slice gone, never below 0, and a
         // counter that went back counts as many slices gone.
-        assert_eq!((drdy_carry(7, 7, 900), drdy_carry(8, 7, 900), drdy_carry(9, 7, 900)), (900, 400, 0));
+        assert_eq!((drdy_carry(7, 7, 900), drdy_carry(8, 7, 900), drdy_carry(9, 7, 900)), (900, 150, 0));
         assert_eq!(drdy_carry(6, 7, 900), 0);
-        assert_eq!(drdy_admit(8, 7, 900), (true, 8, 400), "under the budget once paid down to it");
-        assert_eq!(drdy_admit(8, 7, 1_000), (false, 8, 500));
-        // The second block: only while the entry's time and the admitted time stay under it.
-        assert!(drdy_serve_again(0, 499) && !drdy_serve_again(0, 500) && !drdy_serve_again(400, 100) && drdy_serve_again(400, 99));
+        assert_eq!(drdy_admit(8, 7, 450, 1_200), (true, 8, 0, 450), "under the cap once paid down to it; the service from 0");
+        assert_eq!(drdy_admit(8, 7, 0, 1_500), (false, 8, 0, 750));
+        // The second block: only while the entry's time and the admitted time stay under the cap.
+        assert!(drdy_serve_again(0, 749) && !drdy_serve_again(0, 750) && !drdy_serve_again(650, 100) && drdy_serve_again(650, 99));
         assert!(!drdy_serve_again(u32::MAX, 1));
     }
 }

@@ -116,8 +116,8 @@ pub enum Net {
     /// count over it (gate on emu's T-B10-58 run on 943d0290: drdy_serves_ps 48992 at 48 000
     /// edges a second; openg7250's (b)).
     WindowUs = 13,
-    /// DRDY edges shed past the service's budget in a 1 ms slice (DL1; rx.rs DrdyHandler;
-    /// fpga_gate::drdy_admit): each a loss of B11.7, counted where the stream resumes.
+    /// DRDY edges shed past the service's budget in a 1 ms slice or the vector's cap (DL1; rx.rs
+    /// DrdyHandler; fpga_gate::drdy_admit): each a loss of B11.7, counted where the stream resumes.
     DrdyShed = 14,
 }
 pub const NETS: usize = g7250_radio::mgmt::PASSES;

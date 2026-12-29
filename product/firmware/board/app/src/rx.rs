@@ -106,21 +106,23 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         };
         let bus = crate::fpga::Bus::attach(&permit);
         let n = PER_DRDY.load(Ordering::Relaxed) as usize;
-        // DL1 (spec ba97dbad, A3.10): at most DRDY_BUDGET_US of the vector's time in each 1 ms
-        // slice of the backstop's counter, timed on TIM6's counter (not embassy's clock, which a
-        // DRDY storm holds off). The time is the whole vector's, every entry's, shed ones
-        // included: ExtiEnter's t0 to ExtiLeave ([`dl1_leave`]; emu's T-B6-09 on 987f7d80: with
-        // only the service between its own t0 and t1 counted, the vector took every cycle at 48
-        // kHz and DL1 never shed). Past it the edge is shed: line 10's pending bit cleared without
-        // a serve, counted (drdy_shed_ps); the stream's grid (WATCH) counts the missed block as a
-        // loss of B11.7 at the next edge served (byte 30 bit [0]). The time is carried over
-        // slices, less the budget for each (fpga_gate::drdy_carry), so an entry dearer than the
-        // budget is paid for by sheds after it, and a second block is read only within the
-        // budget (fpga_gate::drdy_serve_again): thread mode and the safety executor keep about
-        // the rest of the budget's share over any few ms, whatever one entry costs (emu's T-B6-09
-        // on 987f7d80: entries of about 900 us back to back, each admitted at a slice's 0).
-        let (serve_ok, slice, busy) = g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed));
+        // DL1 (spec ba97dbad, A3.10), two counts, each timed on TIM6's counter in 1 ms slices of
+        // the backstop's counter (not embassy's clock, which a DRDY storm holds off). The
+        // service's: at most DRDY_BUDGET_US from the admit to the end of the serves, a new slice from 0,
+        // as 0149 (a1) counts it and as on 987f7d80; 192 kS/s sheds its share by it. The whole
+        // vector's: at most DRDY_VECTOR_CAP_US, every entry's from ExtiEnter's TIM6 time to
+        // ExtiLeave's ([`dl1_leave`]), shed ones included, carried over slices less the cap for
+        // each (fpga_gate::drdy_carry), so only a storm reaches it (emu's T-B6-09 on 987f7d80:
+        // every cycle inside the vector at 48 kHz with the service never shed; entries of about
+        // 900 us back to back) and thread mode keeps about a quarter of any few ms, whatever one
+        // entry costs; a second block is read only within the cap (fpga_gate::drdy_serve_again).
+        // (emu's T-B10-56 and -57 on e7793681: the vector's time against the 500 us, 25.2 % lost
+        // at 192 kS/s against 13.6 % on 987f7d80.) Past either the edge is shed: line 10's
+        // pending bit cleared without a serve, counted (drdy_shed_ps); the stream's grid (WATCH)
+        // counts the missed block as a loss of B11.7 at the next edge served (byte 30 bit [0]).
+        let (serve_ok, slice, svc, busy) = g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed));
         DL1_SLICE.store(slice, Ordering::Relaxed);
+        DL1_SVC_US.store(svc, Ordering::Relaxed);
         DL1_BUSY_US.store(busy, Ordering::Relaxed);
         if !serve_ok {
             if bus.drdy_pending() {
@@ -129,9 +131,12 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
             }
             return;
         }
+        // The service's time from here, after the admit (its span as on 987f7d80's, which had
+        // the admit inside and no second-block test).
+        let t0 = crate::backstop::tim6_us();
         for k in 0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY {
-            // DL1: a second block only while the entry's time and the slice's stay under the
-            // budget; else the edge stays pending and the next entry's admit judges it.
+            // DL1: a second block only while the entry's time and the vector's stay under the
+            // cap; else the edge stays pending and the next entry's admit judges it.
             if k != 0 && !g7250_safety::fpga_gate::drdy_serve_again(busy, dl1_entry_us()) {
                 break;
             }
@@ -147,12 +152,15 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
             // drdy_serves_ps on the load line (keyed 48's M3).
             crate::wakes::drdy_served();
         }
+        DL1_SVC_US.store(svc.wrapping_add(g7250_safety::fpga_gate::drdy_spent_us(t0, crate::backstop::tim6_us())), Ordering::Relaxed);
     }
 }
 
-/// DL1: the slice the vector's time is kept for (the backstop's counter), that time, us, and the
-/// entry's TIM6 time. Written only by EXTI15_10's handlers, which do not nest with themselves.
+/// DL1: the slice the times are kept for (the backstop's counter), the service's time and the
+/// vector's, us, and the entry's TIM6 time. Written only by EXTI15_10's handlers, which do not
+/// nest with themselves.
 static DL1_SLICE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static DL1_SVC_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static DL1_BUSY_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static DL1_T0: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
@@ -169,12 +177,13 @@ fn dl1_entry_us() -> u32 {
 }
 
 /// DL1: EXTI15_10's leave (wakes.rs ExtiLeave, the vector's last handler): the entry's time, from
-/// [`dl1_enter`], added to the slice's (fpga_gate::drdy_leave), whether it served, shed or took
-/// line 13 alone.
+/// [`dl1_enter`], added to the vector's (fpga_gate::drdy_leave), whether it served, shed or took
+/// line 13 alone; the service's 0 if the entry ended in a new slice.
 #[inline(always)]
 pub fn dl1_leave() {
-    let (slice, busy) = g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed), dl1_entry_us());
+    let (slice, svc, busy) = g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed), dl1_entry_us());
     DL1_SLICE.store(slice, Ordering::Relaxed);
+    DL1_SVC_US.store(svc, Ordering::Relaxed);
     DL1_BUSY_US.store(busy, Ordering::Relaxed);
 }
 
