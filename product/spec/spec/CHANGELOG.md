@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-85 new (emulator; tb's row, draft, held): a failed sensor reading with emu's `adc.stall`
+  fixture, keyed with DUC I&Q: RF off within 10 ms of the hold, reason 4 with `LIMIT_SENSOR` and
+  `LIMIT_STATUS` bit 16 + 9 whichever unkeys first, the `SENSOR_IMPLAUSIBLE` fault, the next key
+  refused, recovery only after a reset (A3.9a item 1b; above Table A3-2). One test id more (612).
 - A3.5 "Entry" and Table B8-3 code 19 (draft, held): the end of the firmware's network task, its
   run returning, is an internal error under 0089 item 3, logged `net-task-ended` (`INTERNAL_ERROR`,
   class 2): TX blocked until a reset, so that a radio is never left able to key with no limits
