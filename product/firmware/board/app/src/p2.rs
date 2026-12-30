@@ -1149,6 +1149,14 @@ impl P2 {
         }
     }
 
+    /// A CH394 reset is about to start (net.rs before_chip_reset): the link is taken as down and a
+    /// running session ends now, before the reset, as at a link loss (B5.8, 0132); the loop's link
+    /// check brings the link up again after it.
+    pub fn end_for_chip_reset(&mut self, chip: &mut Chip, now: u64) {
+        self.set_link(g7250_ch394::Link { up: false, mbit_100: false, full_duplex: false });
+        self.end_if_link_down(chip, now);
+    }
+
     /// B5.8, 0132: a running session ends on a link that is down (or below 100 Mbit/s) before
     /// anything else acts or sends (fw-m4 on 73a5ed6f: after a CH394 reset the first pass read the
     /// owner's packet before its tick; gate review 166 F1: the safety tick could push before it).

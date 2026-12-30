@@ -57,6 +57,11 @@ pub mod internal {
     /// DDC0 stopped until then with its losses in rx_lost, no processor reset while it stays
     /// stopped. Not a stop code (`restart: stop` never names it), so not held to their 12.
     pub const DL1_CYCLE_COUNTER: &str = "dl1-cycle-counter";
+    /// The net task ended (net::run returned: the CH394 does not answer at the start, or its
+    /// ports cannot be opened again after a reset): no safety tick, no limit and no keyed
+    /// timeout runs any more, so TX is blocked until a reset (class 2; gate on the net-task
+    /// sections, 30 Dec). Not a stop code (`restart: stop` never names it).
+    pub const NET_TASK: &str = "net-task-ended";
 }
 
 /// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,
@@ -286,6 +291,9 @@ mod tests {
         // Spec 9686ae02's name for DL1's stopped time base: the same form, longer (not a stop code).
         let k = internal::DL1_CYCLE_COUNTER;
         assert!(k == "dl1-cycle-counter" && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+        // The net task's end (gate on the net-task sections): the same form, not a stop code.
+        let k = internal::NET_TASK;
+        assert!(k == "net-task-ended" && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
         // Once (gate on spec 9686ae02): the board raises it every second while the stop is
         // latched; INTERNAL_ERROR enters once, a second raise is no new entry.
         let mut g = Faults::new();

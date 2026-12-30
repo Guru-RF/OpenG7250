@@ -1621,6 +1621,31 @@ fn chip_reset_link_down(p2: &mut crate::p2::P2, last_link: &mut g7250_ch394::Lin
     }
 }
 
+/// Before a CH394 reset in normal running (a SEND that never ends, HIS 40; gate on the net-task
+/// sections, 30 Dec): armed or keyed, first the unkey to RF gone and the disarm (LINK_DOWN), with
+/// the limits every ms meanwhile (rf_gone_wait, P2::rf_off_pass: drive 0, PB14), so the reset's
+/// awaits never stand between a key and its limits; then the session ends (P2::end_for_chip_reset);
+/// then the caller resets the chip ([`recover_chip`]).
+async fn before_chip_reset(chip: &mut Chip, p2: &mut crate::p2::P2) {
+    if p2.tx.state() != g7250_safety::tx::ArmState::Disarmed || p2.key.keyed_or_keying() {
+        let since = crate::now_ms();
+        p2.disarm_with(g7250_safety::tx::DropReason::LinkDown, chip, since);
+        if !rf_gone_wait(chip, p2, since).await {
+            println!("net: CH394 reset with RF not gone after t_reset_wait");
+        }
+    }
+    p2.end_for_chip_reset(chip, crate::now_ms());
+}
+
+/// The net task ends (every return of [`run`]): with it the safety tick, the limits and the keyed
+/// timeout stop, so the fault state with INTERNAL_ERROR `net-task-ended` (class 2: unkeyed,
+/// disarmed, TX blocked until a reset; A3.5). forbidden.rs pins every return of run to it.
+/// Out of line: eleven callers (the flash budget: 32 bytes at the stack's top).
+#[inline(never)]
+fn net_task_ends() {
+    crate::fault::raise_internal(g7250_safety::fault::internal::NET_TASK);
+}
+
 /// After [`reset_chip`] in normal running: the P2 and management sockets open again, at the
 /// address in use; socket 7 is no longer lent to DHCP.
 async fn recover_chip(chip: &mut Chip, borrowed: &mut bool) -> bool {
@@ -1859,6 +1884,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         Ok(c) => c,
         Err(e) => {
             println!("net: FAULT no answer from the CH394 ({:?}); network stays down", e);
+            net_task_ends();
             return;
         }
     };
@@ -1866,6 +1892,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         Ok(m) => m,
         Err(e) => {
             println!("net: FAULT reading the MAC address ({:?})", e);
+            net_task_ends();
             return;
         }
     };
@@ -1904,6 +1931,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // All P2 sockets of Table B2-1 (1024-1027, 1029, 1035, 7250); 1028 is never opened (0017).
     if let Err(e) = crate::p2::P2::open(&mut chip) {
         println!("net: FAULT cannot open the P2 ports ({:?})", e);
+        net_task_ends();
         return;
     }
     println!("net: discovery listening on UDP 1024 (board G7250-P2, type {})", discovery::BOARD_TYPE);
@@ -1946,6 +1974,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // Management channel on socket 7 (A1.2, A1.3), after DHCP has given the socket back.
     if let Err(e) = chip.udp_open(SOCK_MGMT, m::PORT) {
         println!("net: FAULT cannot open the management port {} ({:?})", m::PORT, e);
+        net_task_ends();
         return;
     }
     // Made in place: the server is 14 KB (Server::init_at; board/check-stack.py).
@@ -2123,7 +2152,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         }
         if let Some(n) = send_watch.pass(under_way, chip.sends, crate::now_ms()) {
             println!("net: a SEND on socket {} has not ended within {} ms", n, g7250_radio::dhcp_client::SEND_END_MS);
+            before_chip_reset(&mut chip, p2).await;
             if !recover_chip(&mut chip, &mut dhcp_borrowed).await {
+                net_task_ends();
                 return;
             }
             // The session ends now, before the next pass's first send (fw-m4 on 0132).
@@ -2217,7 +2248,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             }
             if stuck {
                 // HIS 40 (`8de5214c`): a SEND on socket 7 that does not end: the chip is reset.
+                before_chip_reset(&mut chip, p2).await;
                 if !recover_chip(&mut chip, &mut dhcp_borrowed).await {
+                    net_task_ends();
                     return;
                 }
                 // The session ends now, before the next pass's first send (fw-m4 on 0132).
@@ -2230,6 +2263,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // Lease end or DHCPNAK: the link-local address is probed again (0049).
                 claim.restart(crate::now_ms());
                 if !relink(&mut chip, &mut claim, p2, &mut dhcpc, &mut cfg, &mut dhcp_borrowed).await {
+                    net_task_ends();
                     return;
                 }
                 continue;
@@ -2437,6 +2471,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             // DHCP may have borrowed socket 7 (A1.11): reopen everything.
                             if crate::p2::P2::open(&mut chip).is_err() || chip.udp_open(SOCK_MGMT, m::PORT).is_err() {
                                 println!("net: FAULT cannot reopen the P2 and management ports");
+                                net_task_ends();
                                 return;
                             }
                         }
@@ -2996,6 +3031,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 print_cfg(&cfg, s);
                                 if crate::p2::P2::open(&mut chip).is_err() || chip.udp_open(SOCK_MGMT, m::PORT).is_err() {
                                     println!("net: FAULT cannot reopen the P2 and management ports");
+                                    net_task_ends();
                                     return;
                                 }
                             }
@@ -3081,6 +3117,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             print_cfg(&cfg, s);
                             if crate::p2::P2::open(&mut chip).is_err() || chip.udp_open(SOCK_MGMT, m::PORT).is_err() {
                                 println!("net: FAULT cannot reopen the P2 and management ports");
+                                net_task_ends();
                                 return;
                             }
                             continue;
@@ -3090,6 +3127,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             claim.restart(now);
                         }
                         if !relink(&mut chip, &mut claim, p2, &mut dhcpc, &mut cfg, &mut dhcp_borrowed).await {
+                            net_task_ends();
                             return;
                         }
                         continue;

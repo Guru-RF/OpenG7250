@@ -772,7 +772,7 @@ fn p2_cnc_ends_the_session_on_a_down_link_before_the_packet_acts_b5_8() {
     // the down link before anything of it or of tick_limits sends.
     let key = fn_body(&p2, "pubfntick_key(&mutself,chip:&mutChip,now:u64){");
     assert!(key.starts_with("{self.end_if_link_down(chip,now);"), "tick_key starts with the end on a down link: {key}");
-    assert_eq!(p2.matches("self.end_if_link_down(chip,now);").count(), 2, "cnc and tick_key");
+    assert_eq!(p2.matches("self.end_if_link_down(chip,now);").count(), 3, "cnc, tick_key and end_for_chip_reset (before a CH394 reset)");
     // tick_limits runs only after tick_key, at the pass's sites and in read_hp_drained.
     let net = board_code("app/src/net.rs");
     assert_eq!(net.matches("p2.tick_limits(").count(), net.matches("p2.tick_key(").count());
@@ -4053,6 +4053,25 @@ fn the_sample_missing_mask_is_all_or_nothing_c_n1() {
         }
     }
     assert_eq!(setters, 1, "Sample::missing set in one place");
+}
+
+/// Gate on the net-task sections (30 Dec): a CH394 reset in normal running is preceded by
+/// before_chip_reset (armed or keyed: the disarm to RF gone with the limits every ms, then the
+/// session's end), and every return of net::run enters INTERNAL_ERROR net-task-ended first (the
+/// safety tick, the limits and the keyed timeout run in the net task only).
+#[test]
+fn a_chip_reset_unkeys_first_and_every_end_of_the_net_task_is_a_fault() {
+    let net = board_code("app/src/net.rs");
+    let run = fn_body(&net, "pubasyncfnrun(");
+    let returns = run.matches("return;").count();
+    assert!(returns >= 11, "run's returns");
+    assert_eq!(run.matches("net_task_ends();return;").count(), returns, "every return of run through net_task_ends");
+    assert_eq!(run.matches("recover_chip(&mutchip,&mutdhcp_borrowed).await").count(), 2, "the two resets in normal running");
+    assert_eq!(run.matches("before_chip_reset(&mutchip,p2).await;if!recover_chip(&mutchip,&mutdhcp_borrowed).await").count(), 2, "each after before_chip_reset");
+    let b = fn_body(&net, "asyncfnbefore_chip_reset(");
+    assert!(b.contains("p2.disarm_with(g7250_safety::tx::DropReason::LinkDown,chip,since);if!rf_gone_wait(chip,p2,since).await"), "the disarm to RF gone first");
+    assert!(b.ends_with("p2.end_for_chip_reset(chip,crate::now_ms());}"), "then the session's end");
+    assert_eq!(fn_body(&net, "fnnet_task_ends(){"), "{crate::fault::raise_internal(g7250_safety::fault::internal::NET_TASK);}");
 }
 
 /// The 1027 arrival stamp (B10.5, the keyed timeout from the packet's arrival; emu's f82g on
