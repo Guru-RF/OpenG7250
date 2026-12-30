@@ -317,6 +317,15 @@ class DutyPoints(unittest.TestCase):
         self.assertEqual(S.duty_args(15.0, 0.168)["duty_us"], 924)
         self.assertEqual(S.duty_of(0.19), 900)
 
+    def test_duty_form_keys_only(self):
+        """emu, 30 Dec: the duty form refused within_us; the duty arm holds only the duty form's keys."""
+        for a in (S.duty_args(15.0), S.duty_args(10.0, 0.168)):
+            self.assertLessEqual(set(a), S.DUTY_KEYS)
+            for k in ("within_us", "release_on", "release_after_us", "delay_us"):
+                self.assertNotIn(k, a)
+            self.assertEqual(sum(k in a for k in ("at_us", "in_us", "on_hp")), 1, "one start")
+            self.assertEqual(sum(k in a for k in ("for_us", "release_at_us")), 1, "one end")
+
     def test_floor_share_param(self):
         c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
         c.params = {}

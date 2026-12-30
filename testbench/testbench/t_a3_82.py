@@ -463,9 +463,17 @@ def duty_of(share: float) -> int:
     return round(PERIOD_US * (1 - share))
 
 
+# cpu.stall's duty form (emu FIXTURES.md): the handler and its duty, a start (at_us, in_us or on_hp) and an end (for_us
+# or release_at_us); no within window, and none of the one-shot form's within_us, release_on or release_after_us (emu
+# refused (f) with within_us, 30 Dec)
+DUTY_KEYS = frozenset({"mode", "exception", "duty_us", "period_us", "at_us", "in_us", "on_hp", "for_us",
+                       "release_at_us"})
+
+
 def duty_args(secs: float, share: float = FLOOR_SHARE) -> dict:
+    """cpu.stall's duty form for (f) and T-A3-83 (d): started now (in_us 0), held for secs; only DUTY_KEYS."""
     return {"mode": "handler", "exception": EXC_DRDY, "duty_us": duty_of(share), "period_us": PERIOD_US, "in_us": 0,
-            "for_us": int(secs * 1e6), "within_us": WITHIN_US}
+            "for_us": int(secs * 1e6)}
 
 
 def first_rf_off(rf_ev: list[dict], after: int, events: list[dict] | None = None) -> tuple[int | None, str]:
