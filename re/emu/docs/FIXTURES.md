@@ -685,7 +685,7 @@ answers "fixture not offered: <name>".
   the chip.
   - How: at S the handler's address is read from the vector table (VTOR + 4N) and a hook is set at its first
     instruction. The core's thread runs the hook, so the hold starts at the entry itself. At a held entry the PC goes to a stub in the
-    emulator's stub memory (0x0FFF0C00) that pushes r0 and r1, spins on a flag word (0x0FFF0D00), pops them and jumps
+    emulator's stub memory that pushes r0 and r1, spins on a flag word in that memory, pops them and jumps
     to the handler's first instruction. The release timer writes the flag D us after the entry (a bus write, no PC
     write), so a hold ends on time even while a higher-priority interrupt runs. The registers, stack and NVIC are the
     image's; at the handler's start nothing it relies on has changed. The stub's 8 bytes sit below the stacked frame
@@ -702,7 +702,7 @@ answers "fixture not offered: <name>".
     (the held time over the window), `entries_unheld` (entries in the window not held: the rest of each period),
     `sample_us` (50), `samples`, `samples_exception` and `samples_thread` (50 us samples in the window with IPSR N, and
     IPSR 0), `sampled_exception_share` (the time in the handler, held or not; a coarse cross-check, as the samples fall on the
-    emulator's time steps: 0.8185 against a held share of 0.84 in T-EMU-93), `stub`.
+    emulator's time steps: 0.8043 to 0.8185 against a held share of 0.84 in T-EMU-93, which allows 0.05), `stub`.
   - `{release: true}` while a duty runs ends it (end_by release), any hold in progress released; else it acts on the
     one-shot stall as above. `{clear: true}` drops a duty arm not yet started.
   - One duty at a time: a new duty arm while one runs is refused ("a duty stall runs: {release: true} first").

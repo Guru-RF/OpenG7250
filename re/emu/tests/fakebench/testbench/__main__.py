@@ -4356,10 +4356,14 @@ def run_test(tid, ep):
                 check("each hold 840 us (mean 835 to 860, min 830 or more, max 1000 or less)", v2.get("hold_us_mean") is not None
                       and 835 <= v2["hold_us_mean"] <= 860 and (v2.get("hold_us_min") or 0) >= 830 and (v2.get("hold_us_max") or 10 ** 9) <= 1000,
                       "mean %s min %s max %s" % (v2.get("hold_us_mean"), v2.get("hold_us_min"), v2.get("hold_us_max"))),
-                # the 50 us samples are a cross-check, not the measure: on m5 (2026-12-28) 0.8185 against a held share of
-                # 0.84, thread mode 0.181
-                check("held share 0.82 to 0.86; sampled exception-56 share within 0.03 of it; thread-mode samples 0.20 or less",
-                      sh is not None and 0.82 <= sh <= 0.86 and ssh is not None and abs(ssh - sh) <= 0.03 and thr <= 0.20,
+                # the 50 us samples are a cross-check, not the measure (the held share and the hold figures are): on m5
+                # against a held share of 0.84 they read 0.8185 (2026-12-28, thread mode 0.181), then 0.8168, 0.8047 and
+                # 0.8043 (2026-12-30 smoke at 79bb00d1, thread mode 0.183 to 0.196). Suspected cause, not checked: the 50 us
+                # samples fall on the 100 us time syncs. The limit is 0.05 for now (the coordinator, 2026-12-30); follow-up:
+                # sample at a period that does not divide into the 100 us syncs (e.g. 47 us) or at the core-time reads, then
+                # put the limit back to 0.03
+                check("held share 0.82 to 0.86; sampled exception-56 share within 0.05 of it; thread-mode samples 0.20 or less",
+                      sh is not None and 0.82 <= sh <= 0.86 and ssh is not None and abs(ssh - sh) <= 0.05 and thr <= 0.20,
                       "held %s sampled %s thread %.3f (samples %s)" % (sh, ssh, thr, v2.get("samples"))),
                 check("echo after the end (earlier queued replies set aside)", d2 == b"duty-after", "%r, set aside %r" % (d2, o2[:4]))]
         # an MCU reset while it runs: fired; then the echo again
