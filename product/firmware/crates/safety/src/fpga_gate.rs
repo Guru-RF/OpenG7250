@@ -134,9 +134,15 @@ pub const DRDY_SLICE_US: u32 = 1_000;
 /// 987f7d80: one entry about 900 us, back to back, each the first of its slice and admitted at
 /// 0): the edges after it are shed until its debt is paid, so over any few slices the vector
 /// keeps to about the cap's share, whatever one entry costs. A counter that went back counts as
-/// many slices gone.
+/// many slices gone. In the slice kept, the vector's time as it is, with no multiply: the same
+/// value (0 slices gone take 0), in the few instructions most entries take (48 of 48 a ms at
+/// 192 kS/s; emu's probe on 040ac513: the vector about 88 instructions an entry dearer than
+/// 987f7d80's, 59 % of the core, and the ring short of thread time).
 pub const fn drdy_carry(slice_now: u32, slice_kept: u32, busy_us: u32) -> u32 {
     let gone = slice_now.wrapping_sub(slice_kept);
+    if gone == 0 {
+        return busy_us;
+    }
     busy_us.saturating_sub(gone.saturating_mul(DRDY_VECTOR_CAP_US))
 }
 
@@ -166,9 +172,11 @@ pub const fn drdy_serve_again(busy_us: u32, entry_us: u32) -> bool {
 }
 
 /// The time from TIM6's counter at `t0` to `t1` (each 0 to 999, counting up and wrapping each
-/// ms), us: an entry is far shorter than a slice.
+/// ms), us: an entry is far shorter than a slice. One compare and a subtraction, not a division
+/// (the vector's cost, as at [`drdy_carry`]): for counter values 0 to 999 the same as
+/// `(t1 + 1000 - t0) % 1000` (host-tested over every pair).
 pub const fn drdy_spent_us(t0: u32, t1: u32) -> u32 {
-    (t1 + DRDY_SLICE_US - t0) % DRDY_SLICE_US
+    if t1 >= t0 { t1 - t0 } else { t1 + DRDY_SLICE_US - t0 }
 }
 
 /// At EXTI15_10's leave (board rx.rs dl1_leave, from ExtiLeave): the entry's whole time `spent_us`
@@ -651,6 +659,184 @@ mod dl1_tests {
         }
         r.gap_max = r.gap_max.max(t.min(end_all) - gap_from);
         r
+    }
+
+    /// 040ac513's DL1 accounting as it was, for the differential test below: the carry with its
+    /// multiply at every entry, the time by `% 1000`, the second-block test before the pending
+    /// look.
+    mod dl1_040ac513 {
+        use super::super::{DRDY_BUDGET_US, DRDY_SLICE_US, DRDY_VECTOR_CAP_US};
+        pub const fn carry(slice_now: u32, slice_kept: u32, busy_us: u32) -> u32 {
+            let gone = slice_now.wrapping_sub(slice_kept);
+            busy_us.saturating_sub(gone.saturating_mul(DRDY_VECTOR_CAP_US))
+        }
+        pub const fn svc(slice_now: u32, slice_kept: u32, svc_us: u32) -> u32 {
+            if slice_now != slice_kept { 0 } else { svc_us }
+        }
+        pub const fn admit(slice_now: u32, slice_kept: u32, svc_us: u32, busy_us: u32) -> (bool, u32, u32, u32) {
+            let svc = svc(slice_now, slice_kept, svc_us);
+            let busy = carry(slice_now, slice_kept, busy_us);
+            (svc < DRDY_BUDGET_US && busy < DRDY_VECTOR_CAP_US, slice_now, svc, busy)
+        }
+        pub const fn serve_again(busy_us: u32, entry_us: u32) -> bool {
+            busy_us.saturating_add(entry_us) < DRDY_VECTOR_CAP_US
+        }
+        pub const fn spent_us(t0: u32, t1: u32) -> u32 {
+            (t1 + DRDY_SLICE_US - t0) % DRDY_SLICE_US
+        }
+        pub const fn leave(slice_now: u32, slice_kept: u32, svc_us: u32, busy_us: u32, spent_us: u32) -> (u32, u32, u32) {
+            let svc = svc(slice_now, slice_kept, svc_us);
+            let busy = carry(slice_now, slice_kept, busy_us);
+            (slice_now, svc, busy.saturating_add(spent_us))
+        }
+    }
+
+    /// One entry of the board's DRDY handler (rx.rs DrdyHandler and dl1_leave), in 040ac513's
+    /// order (`old`: the second-block test, then the pending look) or this one's (the pending
+    /// look, then the test only when a second edge is there): its admit, whether a second block
+    /// is read, and the times kept after its leave.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Entry {
+        admit: bool,
+        second: bool,
+        kept: (u32, u32, u32),
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn entry(old: bool, kept: (u32, u32, u32), at: (u32, u32), second_pending: bool, svc_t: (u32, u32), mid_t: u32, leave: (u32, u32)) -> Entry {
+        use dl1_040ac513 as o;
+        let (slice, svc, busy) = kept;
+        let (enter_slice, enter_t) = at;
+        let (ok, s, v, b) = if old { o::admit(enter_slice, slice, svc, busy) } else { drdy_admit(enter_slice, slice, svc, busy) };
+        let mut v = v;
+        let mut second = false;
+        if ok {
+            // The first block (always pending: the entry came for it), then the second look.
+            let entry_us = if old { o::spent_us(enter_t, mid_t) } else { drdy_spent_us(enter_t, mid_t) };
+            second = if old {
+                o::serve_again(b, entry_us) && second_pending
+            } else {
+                second_pending && drdy_serve_again(b, entry_us)
+            };
+            let span = if old { o::spent_us(svc_t.0, svc_t.1) } else { drdy_spent_us(svc_t.0, svc_t.1) };
+            v = v.wrapping_add(span);
+        }
+        let spent = if old { o::spent_us(enter_t, leave.1) } else { drdy_spent_us(enter_t, leave.1) };
+        let kept = if old { o::leave(leave.0, s, v, b, spent) } else { drdy_leave(leave.0, s, v, b, spent) };
+        Entry { admit: ok, second, kept }
+    }
+
+    /// Gate's (1) on the cheaper vector: 040ac513's accounting and this one, side by side over
+    /// generated edges and times, make the same admit and second-block decision at every entry
+    /// and keep the same times after it: slice changes, gaps of several slices with no entry (the
+    /// cap drained a slice gone, clamped at 0), entries crossing a slice's end, a storm at the
+    /// cap (entries about as dear as a slice, back to back), and the first entry after power-on
+    /// (all times 0, the counter at 0 or already past). Also every TIM6 pair: the time by compare
+    /// is the time by `% 1000`; and every carry the cap's tests can meet.
+    #[test]
+    fn the_cheaper_dl1_accounting_decides_and_keeps_exactly_as_040ac513s_at_every_entry_t_b10_56() {
+        use dl1_040ac513 as o;
+        for t0 in 0..DRDY_SLICE_US {
+            for t1 in 0..DRDY_SLICE_US {
+                assert_eq!(drdy_spent_us(t0, t1), o::spent_us(t0, t1), "TIM6 {t0} to {t1}");
+            }
+        }
+        for slice in [0u32, 1, 7, u32::MAX - 2, u32::MAX] {
+            for gone in [0u32, 1, 2, 3, 5, 1000, u32::MAX] {
+                for busy in [0u32, 1, 249, 250, 749, 750, 751, 1499, 1500, 2250, 5000, u32::MAX] {
+                    let now = slice.wrapping_add(gone);
+                    assert_eq!(drdy_carry(now, slice, busy), o::carry(now, slice, busy), "carry {slice} +{gone}, {busy}");
+                    for svc in [0u32, 499, 500, 900] {
+                        assert_eq!(drdy_admit(now, slice, svc, busy), o::admit(now, slice, svc, busy));
+                        for spent in [0u32, 1, 12, 999] {
+                            assert_eq!(drdy_leave(now, slice, svc, busy, spent), o::leave(now, slice, svc, busy, spent));
+                        }
+                    }
+                }
+            }
+        }
+        // Sequences: one entry at a time, on a clock in us; the counter its slice, TIM6 its us
+        // in the slice. A small generator, the same each run.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let (mut admits, mut seconds, mut sheds, mut crossings, mut gaps, mut over_cap) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        for run in 0..400u64 {
+            // The first entry after power-on: the counter at 0, or already some slices on.
+            let mut t: u64 = if run % 2 == 0 { rnd(1000) } else { rnd(50) * 1000 + rnd(1000) };
+            let (mut a, mut b) = ((0u32, 0u32, 0u32), (0u32, 0u32, 0u32));
+            let storm = run % 5 == 4;
+            for _ in 0..3000 {
+                let (slice, tim) = ((t / 1000) as u32, (t % 1000) as u32);
+                // Entry cost: 192 kS/s's about 11 us, a storm's about a slice.
+                let cost = if storm { 600 + rnd(500) } else { 3 + rnd(20) };
+                let mid = t + 1 + rnd(cost.max(2) - 1);
+                let end = t + cost;
+                let svc_from = t + rnd(3);
+                let svc_to = (svc_from + 1 + rnd(cost)).min(end);
+                let at = (slice, tim);
+                let leave = ((end / 1000) as u32, (end % 1000) as u32);
+                let second_pending = rnd(3) == 0;
+                let st = ((svc_from % 1000) as u32, (svc_to % 1000) as u32);
+                let mt = (mid % 1000) as u32;
+                let x = entry(true, a, at, second_pending, st, mt, leave);
+                let y = entry(false, b, at, second_pending, st, mt, leave);
+                assert_eq!(x, y, "run {run} at {t} us: {a:?} / {b:?}");
+                a = x.kept;
+                b = y.kept;
+                admits += x.admit as u64;
+                sheds += !x.admit as u64;
+                seconds += x.second as u64;
+                crossings += (end / 1000 != t / 1000) as u64;
+                over_cap += (x.kept.2 >= DRDY_VECTOR_CAP_US) as u64;
+                // The next edge: at 48 kHz, or after a gap of several slices with no entry.
+                let gap = if rnd(50) == 0 { 1000 * (2 + rnd(6)) } else { 21 };
+                gaps += (gap > 1000) as u64;
+                t = end.max(t + gap);
+            }
+        }
+        assert!(admits > 0 && sheds > 0 && seconds > 0 && crossings > 0 && gaps > 0 && over_cap > 0, "every case met: {admits} {sheds} {seconds} {crossings} {gaps} {over_cap}");
+    }
+
+    /// Gate's (2): within a slice the cap is judged on the vector's time carried in plus this
+    /// slice's own entries, never the carried part alone. drdy_carry's fast path returns the kept
+    /// time whole (the slice's entries in it), and in a new slice the carry is taken before the
+    /// first entry is judged: nothing is put off, so no entry is admitted that 040ac513 would shed.
+    #[test]
+    fn the_cap_sees_the_carried_time_and_the_slices_own_entries_at_every_admit_none_put_off() {
+        // A slice entered with 500 us carried (1250 kept, one slice gone), then entries of 100 us:
+        // the third reaches the cap and the fourth is shed, as 040ac513 sheds it.
+        let (mut slice, mut svc, mut busy) = (3u32, 0u32, 1250u32);
+        let mut admitted = 0;
+        for _ in 0..6 {
+            let (ok, s, v, b) = drdy_admit(4, slice, svc, busy);
+            assert_eq!((ok, s, v, b), dl1_040ac513::admit(4, slice, svc, busy));
+            if ok {
+                admitted += 1;
+            }
+            (slice, svc, busy) = drdy_leave(4, s, v, b, 100);
+        }
+        assert_eq!(admitted, 3, "500 carried, then 100, 100, 100: the fourth sees 800");
+        assert_eq!(drdy_carry(4, 4, 800), 800, "in the slice kept, the whole kept time");
+        assert_eq!(drdy_carry(5, 4, 800), 50, "a slice gone: less the cap");
+        assert_eq!(drdy_carry(6, 4, 800), 0, "two gone: clamped at 0");
+    }
+
+    /// Gate's (3): with no second edge pending nothing is served again in either order, so
+    /// skipping the second-block test then is the same decision; with one pending, the cap
+    /// decides as before, just under it and at it.
+    #[test]
+    fn the_second_block_test_is_skipped_only_when_no_second_edge_is_pending() {
+        for (busy, entry_us) in [(0u32, 10u32), (700, 49), (700, 50), (749, 0), (750, 0), (740, 9), (740, 10)] {
+            let old = |pending: bool| dl1_040ac513::serve_again(busy, entry_us) && pending;
+            let new = |pending: bool| pending && drdy_serve_again(busy, entry_us);
+            assert!(!new(false) && !old(false), "no second edge: no second block ({busy}, {entry_us})");
+            assert_eq!(new(true), old(true), "a second edge: the cap decides ({busy}, {entry_us})");
+            assert_eq!(new(true), busy + entry_us < DRDY_VECTOR_CAP_US);
+        }
     }
 
     /// emu-ddc0's costs at 192 kS/s (4 samples a DRDY), counted on its images (.work

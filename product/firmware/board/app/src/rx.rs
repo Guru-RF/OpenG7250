@@ -135,12 +135,15 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         // the admit inside and no second-block test).
         let t0 = crate::backstop::tim6_us();
         for k in 0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY {
+            let (serve, clear) = g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(), n != 0);
             // DL1: a second block only while the entry's time and the vector's stay under the
-            // cap; else the edge stays pending and the next entry's admit judges it.
-            if k != 0 && !g7250_safety::fpga_gate::drdy_serve_again(busy, dl1_entry_us()) {
+            // cap; else the edge stays pending and the next entry's admit judges it. Judged only
+            // when a second edge is there to serve: with none, no block is read either way, so the
+            // TIM6 read and the test are skipped (most entries at 48 a ms; the cap judged exactly
+            // as before wherever a second block can be read).
+            if k != 0 && serve && !g7250_safety::fpga_gate::drdy_serve_again(busy, dl1_entry_us()) {
                 break;
             }
-            let (serve, clear) = g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(), n != 0);
             if clear {
                 bus.drdy_clear_pending();
             }
