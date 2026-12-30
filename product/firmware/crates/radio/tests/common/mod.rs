@@ -34,5 +34,6 @@ pub fn ctx<'a>(now_ms: u64, identify: &'a Identify<'a>, rng: &'a mut dyn FnMut(&
         #[cfg(feature = "measurement")]
         in_fault: false,
         prx2_candidates: false,
+        tick: None,
     }
 }

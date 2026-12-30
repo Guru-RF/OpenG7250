@@ -2785,6 +2785,16 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // GET_SENSORS_RAW (0098): the cached sensor words.
                     let mut raw_buf = [0u8; 5 + 5 * g7250_proto::mgmt::payload::SENSOR_RAW_LEN];
                     let raw_n = crate::telemetry::sensors_raw_reply(now, &mut raw_buf);
+                    let p2_session = p2.session.running();
+                    let armed = p2.tx.state() != g7250_safety::tx::ArmState::Disarmed;
+                    // The request's tick points (Ctx::tick; gate on the net-task sections, 30 Dec):
+                    // armed or keyed, the safety tick's check (1027, the key path, the limits) runs
+                    // inside its handling, as between the passes' other parts.
+                    let mut tick = || {
+                        if p2.tx.state() != g7250_safety::tx::ArmState::Disarmed || p2.key.keyed_or_keying() {
+                            check_ticked(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                        }
+                    };
                     let mut ctx = Ctx {
                         now_ms: now,
                         own_ip: cfg.ip,
@@ -2794,8 +2804,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         calibration: &mgmt.calibration,
                         rng: &mut rng,
                         secret: mgmt.secret.as_ref(),
-                        p2_session: p2.session.running(),
-                        armed: p2.tx.state() != g7250_safety::tx::ArmState::Disarmed,
+                        p2_session,
+                        armed,
                         c3_lost: mgmt.c3_lost,
                         update: &mut crate::update::Port { u: &mut mgmt.update, store: mgmt.store.as_mut() },
                         prx2_candidates: cfg!(feature = "prx2-candidate"),
@@ -2804,6 +2814,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         rf_path: rf_out.as_deref_mut().map(|o| o as &mut dyn g7250_radio::rf_path_test::Outputs),
                         #[cfg(feature = "measurement")]
                         in_fault: crate::fault::now().active(),
+                        tick: Some(&mut tick),
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).

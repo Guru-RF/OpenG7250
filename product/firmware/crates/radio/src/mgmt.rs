@@ -810,6 +810,11 @@ pub struct Ctx<'a> {
     /// only.
     #[cfg(feature = "measurement")]
     pub in_fault: bool,
+    /// A tick point (gate on the net-task sections, 30 Dec): the board runs the safety tick's
+    /// check here (net.rs check_ticked: 1027, the key path, the limits) while armed or keyed, so a
+    /// request's handling is never one stretch without a limit check. Called before and after the
+    /// command's work and after its authentication. `None`: no tick (host tests).
+    pub tick: Option<&'a mut dyn FnMut()>,
 }
 
 #[derive(Clone, Copy)]
@@ -1341,7 +1346,9 @@ impl<W: logring::Words> Server<W> {
         // A payload without its command's size or structure: 17 in the framing group, before
         // authentication and every state check (A1.4 "Malformed payload"; 0056).
         self.more = false;
+        Self::tick_point(ctx);
         let (status, n) = if mgmt::payload::well_formed(cmd, req.payload) { self.execute(src, cmd, &req, ctx, out) } else { (Status::Malformed, 0) };
+        Self::tick_point(ctx);
         let id = req.header.request_id;
         // Build the reply in place: the payload was written at out[HEADER_LEN..].
         let mut tmp = [0u8; mgmt::MAX_REPLY - mgmt::HEADER_LEN];
@@ -1488,6 +1495,13 @@ impl<W: logring::Words> Server<W> {
     }
 
     /// Run the command; the payload goes to `out[HEADER_LEN..]`. Returns (status, payload length).
+    /// A tick point ([`Ctx::tick`]).
+    fn tick_point(ctx: &mut Ctx<'_>) {
+        if let Some(t) = ctx.tick.as_deref_mut() {
+            t();
+        }
+    }
+
     fn execute(&mut self, src: Addr, cmd: Command, req: &mgmt::Request<'_>, ctx: &mut Ctx<'_>, out: &mut [u8; mgmt::MAX_REPLY]) -> (Status, usize) {
         let now = ctx.now_ms;
         let p = &mut out[mgmt::HEADER_LEN..];
@@ -1515,6 +1529,8 @@ impl<W: logring::Words> Server<W> {
                 self.log.push(now, format_args!("auth failure from {}.{}.{}.{}:{}", src.0[0], src.0[1], src.0[2], src.0[3], src.1));
                 return (Status::AuthFailed, 0);
             }
+            // After the authentication (its HMAC), before the write's own work: a tick point.
+            Self::tick_point(ctx);
             return self.write(src, cmd, req, ctx, p);
         }
         match cmd {

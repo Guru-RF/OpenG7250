@@ -4058,6 +4058,19 @@ fn the_sample_missing_mask_is_all_or_nothing_c_n1() {
     assert_eq!(setters, 1, "Sample::missing set in one place");
 }
 
+/// Gate on the net-task sections (30 Dec): a management request's handling has tick points
+/// (g7250_radio::mgmt::Ctx::tick, before and after the command's work and after its
+/// authentication), and the board's tick runs check_ticked whenever armed or keyed.
+#[test]
+fn management_handling_runs_the_safety_tick_inside_while_armed_or_keyed() {
+    let net = board_code("app/src/net.rs");
+    assert!(net.contains("letmuttick=||{ifp2.tx.state()!=g7250_safety::tx::ArmState::Disarmed||p2.key.keyed_or_keying(){check_ticked(&mutchip,p2,&mutrx,&muthp_rx,&mutsteps);}};"), "the board's tick: armed or keyed");
+    assert_eq!(net.matches("tick:Some(&muttick),").count(), 1, "handed to the request's context");
+    let m = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/mgmt.rs")).unwrap());
+    assert!(m.contains("Self::tick_point(ctx);let(status,n)=ifmgmt::payload::well_formed(cmd,req.payload){self.execute(src,cmd,&req,ctx,out)}else{(Status::Malformed,0)};Self::tick_point(ctx);"), "around the command");
+    assert_eq!(m.matches("Self::tick_point(ctx);").count(), 3, "and after the authentication");
+}
+
 /// Gate on the net-task sections (30 Dec): a CH394 reset in normal running is preceded by
 /// before_chip_reset (armed or keyed: the disarm to RF gone with the limits every ms, then the
 /// session's end), and every return of net::run enters INTERNAL_ERROR net-task-ended first (the
@@ -4332,7 +4345,7 @@ fn the_safety_tick_runs_at_each_check_s_start_and_after_each_1029_datagram_and_a
     );
     // Tick points at a check's start and after each 1029 datagram only (the due test at every
     // check of 1027 cost DDC0's share at 192 kS/s: emu's T-B10-56 and -57 on f43176d2).
-    assert_eq!(net.matches("check_ticked(").count(), 4, "its definition, read_hp_drained's start, after each 1029 datagram, and a reply's 1 ms wait past the RF-gone time");
+    assert_eq!(net.matches("check_ticked(").count(), 5, "its definition, read_hp_drained's start, after each 1029 datagram, a reply's 1 ms wait past the RF-gone time, and a management request's tick points (Ctx::tick)");
     let drained = fn_body(&net, "fnread_hp_drained(");
     assert_eq!(drained.matches("check_ticked(").count(), 2);
     assert!(drained.contains("any=true;last=check_ticked(chip,p2,rx,hp_rx,steps);any|=last;"), "after each 1029 datagram");

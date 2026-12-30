@@ -200,6 +200,39 @@ fn req(id: u32, cmd: Command, payload: &[u8]) -> Vec<u8> {
     b[..n].to_vec()
 }
 
+/// Gate on the net-task sections (30 Dec): a request's handling has tick points (Ctx::tick)
+/// before and after the command's work, so the board's safety tick (net.rs check_ticked, while
+/// armed or keyed) runs inside it; without a tick (None) handling is as before.
+#[test]
+fn a_request_is_handled_with_tick_points_around_the_command_net_task_sections() {
+    let id = Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() };
+    let mut rng = |c: &mut [u8; 16]| {
+        *c = [7; 16];
+        true
+    };
+    let mut up = Model::default();
+    let mut ticks = 0u32;
+    let mut tick = || ticks += 1;
+    let mut s = Server::new();
+    let mut out = [0u8; mgmt::MAX_REPLY];
+    {
+        let mut ctx = Ctx { tick: Some(&mut tick), ..common::ctx(0, &id, &mut rng, &mut up) };
+        assert!(s.handle(([192, 168, 1, 10], 4000), &req(5, Command::GetConfig, &[]), &mut ctx, &mut out).is_some(), "answered");
+    }
+    assert!(ticks >= 2, "tick points before and after the command: {ticks}");
+    // The same request without a tick: the same reply.
+    let mut s2 = Server::new();
+    let mut out2 = [0u8; mgmt::MAX_REPLY];
+    let mut rng2 = |c: &mut [u8; 16]| {
+        *c = [7; 16];
+        true
+    };
+    let mut up2 = Model::default();
+    let mut ctx = common::ctx(0, &id, &mut rng2, &mut up2);
+    let n = s2.handle(([192, 168, 1, 10], 4000), &req(5, Command::GetConfig, &[]), &mut ctx, &mut out2).unwrap();
+    assert_eq!(out2[..n], out[..n], "the tick changes nothing in the reply");
+}
+
 #[test]
 fn while_link_local_management_is_taken_from_any_source_0111() {
     // 0111 item 3: while the radio uses a link-local address, a host on its link with a
