@@ -1459,12 +1459,10 @@ PROGRAM_LEAD_US = 1_000  # a program entry's t_us is the end of its first word (
 FLASH_DRAIN_US = 500_000
 
 
-def store_work(entries: list[dict]) -> list[tuple[int, int, str]]:
-    """(start us, end us, label) of each erase or program of a store sector in flash.log entries (emulated time): an
-    erase from t_us to t_end_us; a program run or word from PROGRAM_LEAD_US before t_us to t_last_us (or t_end_us)."""
+def store_entries(entries: list[dict]):
+    """(entry, op name, sector) of each erase or program (run or word) of a store sector with a t_us."""
     from .flash import sector_of
     from .t_flash import WORD, is_word
-    out = []
     for e in entries:
         op = e.get("op")
         if (op not in ("erase", "program") and not is_word(e)) or e.get("t_us") is None:
@@ -1473,13 +1471,32 @@ def store_work(entries: list[dict]) -> list[tuple[int, int, str]]:
         if sec is None and e.get("address") is not None:
             a = e["address"]
             sec = sector_of(int(a, 0) if isinstance(a, str) else int(a))
-        if sec not in STORE_SECTORS:
-            continue
+        if sec in STORE_SECTORS:
+            yield e, WORD if is_word(e) else op, sec
+
+
+def store_work(entries: list[dict]) -> list[tuple[int, int, str]]:
+    """(start us, end us, label) of each erase or program of a store sector in flash.log entries (emulated time): an
+    erase from t_us to t_end_us; a program run or word from PROGRAM_LEAD_US before t_us to t_last_us (or t_end_us)."""
+    out = []
+    for e, op, sec in store_entries(entries):
         t0 = int(e["t_us"])
         t1 = max(int(e.get(k) or t0) for k in ("t_us", "t_end_us", "t_last_us"))
         if op != "erase":
             t0 -= PROGRAM_LEAD_US
-        out.append((t0, t1, f"{WORD if is_word(e) else op} sector {sec} {t0}..{t1} us"))
+        out.append((t0, t1, f"{op} sector {sec} {t0}..{t1} us"))
+    return out
+
+
+def store_starts(entries: list[dict]) -> list[tuple[int, int, str]]:
+    """(earliest, latest start us, label) of each store erase or program: an erase starts at its t_us (exact); a
+    program somewhere in [t_us - PROGRAM_LEAD_US, t_us] (its t_us the end of its first word, emu ed82657c)."""
+    out = []
+    for e, op, sec in store_entries(entries):
+        t = int(e["t_us"])
+        lo = t if op == "erase" else t - PROGRAM_LEAD_US
+        out.append((lo, t, f"{op} sector {sec} from {t} us" if op == "erase" else
+                    f"{op} sector {sec}, start in {lo}..{t} us"))
     return out
 
 
@@ -1577,18 +1594,20 @@ def flash_work_gaps(ctx, packets: list[bytes], host_port: int, t_a, t_b, unkeyed
 
 
 def work_started_while_armed(ctx, label: str, t_a, t_b) -> None:
-    """Gate 558 N1 (B2.3: flash work MUST NOT start while TX is armed or keyed): in T-B6-09's armed and keyed
-    sessions, t_a..t_b (hw.observe us) lie between the arm (armed_at done) and the disarm (disarm_before_stop), so an
-    erase or program of the store whose start (store_work's, the earlier estimate for a program) falls in it started
-    while armed: a judged check. Work that only overlaps the window, started before it, is not judged here. Without
-    flash.log or the window's times, nothing."""
+    """Gate 558 N1, 559 F1 (B2.3: flash work MUST NOT start while TX is armed or keyed): in T-B6-09's armed and keyed
+    sessions, t_a..t_b is the breach window (hw.observe us read straight after armed_at returns and straight before
+    disarm_before_stop; it encloses the loss window flash_work_gaps uses). A judged check: no store erase starting in
+    it (t_us, exact); no store program whose possible start [t_us - PROGRAM_LEAD_US, t_us] meets it (fail-closed:
+    'start possibly inside' where the interval is not wholly in it). Work begun before the window and only overlapping
+    it is not judged here. Without flash.log or the window's times, nothing."""
     if "flash.log" not in ctx.endpoint.get("fixtures", []) or t_a is None or t_b is None:
         return
     from .t_flash import flog
-    started = [w for w in store_work(flog(ctx, 0)) if t_a <= w[0] <= t_b]
+    started = [(lab + ("" if t_a <= lo and hi <= t_b else " (start possibly inside)"))
+               for lo, hi, lab in store_starts(flog(ctx, 0)) if hi >= t_a and lo <= t_b]
     ctx.check(f"{label}: no store flash work started while armed or keyed (B2.3; flash.log against the armed window "
-              f"{t_a}..{t_b} us)", not started,
-              f"{len(started)} started: {', '.join(w[2] for w in started[:3])}" if started else "none started")
+              f"{t_a}..{t_b} us, from the arm to the disarm)", not started,
+              f"{len(started)} started: {', '.join(started[:3])}" if started else "none started")
 
 
 def loss_share(ctx) -> float | None:
@@ -1741,7 +1760,7 @@ def b6_09_body(ctx: Ctx):
     (keyed_lead). Gate 3 (openg7250, 30 Dec): a DDC0 gap with store flash work in flash.log while unkeyed and not armed
     (B2.3; A3.6b) a planned pause, labelled with its span and not counted as loss or late (flash_work_gaps), only if
     no longer than the work's span plus FLASH_DRAIN_US (gate 558 F1); with flash work while armed or keyed, named and
-    not excused, and store work begun inside the armed or keyed window a fail (work_started_while_armed, gate 558 N1)."""
+    not excused, and store work begun from the arm to the disarm a fail (work_started_while_armed, gate 558 N1, 559 F1)."""
     from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
     secs = float(ctx.params.get("b6_09_s", 2))
     with Host(ctx.net) as h:  # one CAP_REQUEST (emu's rA: a second within 1 s rests on its retry, B4.4 item 4)
@@ -1768,6 +1787,7 @@ def b6_09_body(ctx: Ctx):
                         if armed_at(ctx, h, rate, f"{rate} ksps, {where}") is None:
                             h.stop()
                             continue
+                        aa = emu_t_us(ctx)  # gate 559 F1: the breach window from the arm (work_started_while_armed)
                     except Blocked as e:
                         ctx.part(f"{where}: needs a build that accepts the arm (spec 7a312051): {e}")
                         break
@@ -1803,6 +1823,7 @@ def b6_09_body(ctx: Ctx):
                                                  n_ddc(a0) + n_ddc(pk) + n_ddc(q1) + n_ddc(a1))]
                     pk = a0 + list(pk) + q1 + a1
                 if mode == "armed":  # the next session's rate not asked while armed (0144)
+                    ab = emu_t_us(ctx)  # gate 559 F1: the breach window to the disarm
                     disarm_before_stop(ctx, h, f"{rate} ksps, {where}")
                 h.stop()
             got = [d for p_, d, _ in pk if p_ == PORT_DDC0]
@@ -1813,7 +1834,7 @@ def b6_09_body(ctx: Ctx):
             flash_gap_info(ctx, f"{rate} ksps, {where}", fg)
             exc = excused_pairs(fg)
             if mode == "armed":  # gate 558 N1: store work begun inside the armed window a fail (B2.3)
-                work_started_while_armed(ctx, f"{rate} ksps, {where}", ta, tb)
+                work_started_while_armed(ctx, f"{rate} ksps, {where}", aa, ab)
             ctx.check(f"information (not judged): {rate} ksps, {where}: the window, {win_s:.2f} s of radio time, "
                       f"{win_n} DDC0 packets in it; {len(got)} with the brackets and the tail", True,
                       f"span {seq_span(got)} sequence numbers")
@@ -1868,6 +1889,7 @@ def b6_09_body(ctx: Ctx):
             if o is None:
                 h.stop()
                 continue
+            aa = emu_t_us(ctx)  # gate 559 F1: the breach window from the arm (work_started_while_armed)
             h.mute()
             try:
                 # TX IQ at 192 ksps (iq_feed: duc.feed, net.inject or the host), running LEAD_FEED_S before the key so
@@ -1902,7 +1924,6 @@ def b6_09_body(ctx: Ctx):
                 # gate 3: a gap with store flash work while keyed named, not excused (B2.3)
                 flash_gap_info(ctx, f"{rate} ksps with TX IQ (keyed)",
                                flash_work_gaps(ctx, got, h.port, ta, tb, unkeyed=False))
-                work_started_while_armed(ctx, f"{rate} ksps with TX IQ (keyed)", ta, tb)  # gate 558 N1
                 ctx.check(f"information (not judged): {rate} ksps with TX IQ (keyed): the window, {win_s:.2f} s of radio "
                           f"time, {win_n} DDC0 packets in it; {len(got)} with the tail", True,
                           f"span {seq_span(got)} sequence numbers")
@@ -1917,8 +1938,10 @@ def b6_09_body(ctx: Ctx):
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)
+                ab = emu_t_us(ctx)  # gate 559 F1: the breach window to the disarm
                 disarm_before_stop(ctx, h, f"{rate} ksps with TX IQ (keyed)")
                 h.stop()
+            work_started_while_armed(ctx, f"{rate} ksps with TX IQ (keyed)", aa, ab)  # gate 558 N1, 559 F1
 
 
 def tone_or_part(ctx, iq, label: str) -> bool:

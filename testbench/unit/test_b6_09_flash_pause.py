@@ -119,10 +119,50 @@ class StartedWhileArmed(unittest.TestCase):
         self.assertEqual(self.run_([ERASE6], t_a=None), [])
         self.assertEqual(self.run_([ERASE6], fixtures=()), [])
 
+    def test_program_fail_closed(self):
+        """Gate 559 F1: a program counts if [t_us - 1 ms, t_us] meets the window; 'possibly' where not wholly in it."""
+        prog = lambda t: {"op": "program_word", "sector": 7, "t_us": t}
+        self.assertTrue(self.run_([prog(999_999)])[0]["ok"], "ends before the window")
+        ch = self.run_([prog(1_000_400)])[0]
+        self.assertFalse(ch["ok"])
+        self.assertIn("start possibly inside", ch["detail"])
+        ch = self.run_([prog(3_000_900)])[0]
+        self.assertFalse(ch["ok"], "its earliest start 2 999 900 us is inside")
+        self.assertIn("start possibly inside", ch["detail"])
+        self.assertTrue(self.run_([prog(3_001_001)])[0]["ok"])
+        ch = self.run_([prog(2_000_000)])[0]
+        self.assertFalse(ch["ok"])
+        self.assertNotIn("possibly", ch["detail"])
+
+    def test_erase_exact(self):
+        er = lambda t: {"op": "erase", "sector": 6, "t_us": t, "t_end_us": t + 1_000_000}
+        self.assertTrue(self.run_([er(999_999)])[0]["ok"])
+        self.assertFalse(self.run_([er(1_000_000)])[0]["ok"])
+        self.assertFalse(self.run_([er(3_000_000)])[0]["ok"])
+        self.assertTrue(self.run_([er(3_000_001)])[0]["ok"])
+
     def test_wired_for_armed_and_keyed(self):
         src = inspect.getsource(R.b6_09_body)
-        self.assertIn('if mode == "armed":  # gate 558 N1', src)
-        self.assertIn('work_started_while_armed(ctx, f"{rate} ksps with TX IQ (keyed)", ta, tb)', src)
+        self.assertIn('work_started_while_armed(ctx, f"{rate} ksps, {where}", aa, ab)', src)
+        self.assertIn('work_started_while_armed(ctx, f"{rate} ksps with TX IQ (keyed)", aa, ab)', src)
+
+    def test_the_breach_window_encloses_the_loss_window(self):
+        """Gate 559 F1: in both sessions aa straight after armed_at, ab straight before disarm_before_stop, and
+        ta..tb (flash_work_gaps' loss window) inside them."""
+        src = inspect.getsource(R.b6_09_body)
+        k = src.index('for rate in [r for r in rates if r <= kmax]:')
+        for part in (src[:k], src[k:]):
+            i = {n: part.index(f"{n} = emu_t_us(ctx)") for n in ("aa", "ta", "tb", "ab")}
+            self.assertLess(part.index("armed_at(ctx, h, rate"), i["aa"])
+            self.assertLess(i["aa"], i["ta"])
+            self.assertLess(i["ta"], i["tb"])
+            self.assertLess(i["tb"], i["ab"])
+            self.assertLess(i["ab"], part.index("disarm_before_stop(ctx, h"))
+            self.assertEqual(part[:i["aa"]].count("emu_t_us"), 0, "nothing read between armed_at and aa")
+            between = part[part.index("armed_at(ctx, h, rate"):i["aa"]]
+            self.assertNotIn("alive(", between)
+            self.assertNotIn("idle(", between)
+            self.assertNotIn("idle(", part[i["ab"]:part.index("disarm_before_stop(ctx, h")])
 
 
 class Judged(unittest.TestCase):
