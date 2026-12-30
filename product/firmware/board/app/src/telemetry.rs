@@ -67,15 +67,11 @@ struct Reader {
 
 static READER: Mutex<Cell<Reader>> = Mutex::new(Cell::new(Reader { state: State::Off, last: None, at_ms: 0 }));
 
-/// Wait until `done` holds, at most `us` microseconds.
+/// Wait until `done` holds, at most `us` microseconds, with one more test after the bound
+/// (g7250_radio::telemetry::bounded_wait): a preemption past the bound is not a failure.
 fn wait(us: u64, done: impl Fn() -> bool) -> bool {
     let t = crate::now();
-    while !done() {
-        if crate::since(t).as_micros() > us {
-            return false;
-        }
-    }
-    true
+    g7250_radio::telemetry::bounded_wait(|| crate::since(t).as_micros(), us, done)
 }
 
 /// Set ADC1 up once, after `embassy_stm32::init`. Never fails loudly: an ADC that does not come

@@ -1063,14 +1063,17 @@ impl CsDevice<'_> {
     }
 
     /// The kept transfer polled until it ends (its result) or overruns its bound (None, the
-    /// caller stops it with [`CsDevice::stop_kept`]). The only loop on a kept transfer.
+    /// caller stops it with [`CsDevice::stop_kept`]). The only loop on a kept transfer. Past the
+    /// bound it is polled once more (as g7250_radio::telemetry::bounded_wait): an interrupt
+    /// between a poll and the time check that outlasted the bound does not stop a transfer that
+    /// ended meanwhile.
     fn poll_bounded(&mut self) -> Option<Result<(), spi::Error>> {
         loop {
             if let Some(r) = self.poll_deferred_once() {
                 return Some(r);
             }
             if g7250_radio::ddc::dma_overdue(self.kept_at, now_us32(), self.kept_len) {
-                return None;
+                return self.poll_deferred_once();
             }
         }
     }

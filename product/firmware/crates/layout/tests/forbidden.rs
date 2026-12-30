@@ -4024,6 +4024,25 @@ fn the_load_line_follows_the_rolls_while_keyed_b() {
     assert_eq!(wakes.matches("ROLLS.fetch_add(").count(), 1, "raised by the roll alone");
 }
 
+/// The ADC1 waits (telemetry.rs `wait`: calibration, ready, every conversion) test their
+/// condition once more after the bound (g7250_radio::telemetry::bounded_wait, host-tested): a
+/// preemption past the bound is not a failed conversion, so EXTI15_10's load cannot mark ADC1
+/// failed and leave the limits of Table A3-2 without readings (emu's f82g on 040ac513; gate's A).
+/// No other loop in telemetry.rs waits on the clock but the regulator's start-up delay.
+#[test]
+fn the_adc1_waits_test_once_more_after_their_bound_f82g() {
+    let t = board_code("app/src/telemetry.rs");
+    assert_eq!(
+        fn_body(&t, "fnwait(us:u64,done:implFn()->bool)->bool{"),
+        "{lett=crate::now();g7250_radio::telemetry::bounded_wait(||crate::since(t).as_micros(),us,done)}"
+    );
+    assert_eq!(t.matches("crate::since(").count(), 2, "wait's clock and the regulator's delay");
+    assert!(t.contains("whilecrate::since(t).as_micros()<REGULATOR_US{}"), "the regulator's start-up: a delay, no condition");
+    assert_eq!(t.matches("!wait(").count(), 3, "calibration, ready and each conversion");
+    let r = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/telemetry.rs")).unwrap());
+    assert!(r.contains("loop{ifdone(){returntrue;}ifwaited_us()>bound_us{returndone();}}"), "the helper's last test after the bound");
+}
+
 /// emu's b609d on 943d0290 (openg7250's go): no wait on a kept SPI6 transfer without its bound.
 /// The kept transfer is polled in three places only: the first poll in start_write and in
 /// start_read (once, no loop) and wait_kept, whose loop stops it past ddc::dma_overdue; every
@@ -4033,13 +4052,14 @@ fn the_load_line_follows_the_rolls_while_keyed_b() {
 #[test]
 fn every_wait_on_a_kept_spi6_transfer_is_bounded_b609d() {
     let net = board_code("app/src/net.rs");
-    assert_eq!(net.matches("self.poll_deferred_once()").count(), 3, "two first polls and poll_bounded's");
+    assert_eq!(net.matches("self.poll_deferred_once()").count(), 4, "two first polls and poll_bounded's two (its loop's and the one after the bound)");
     let wait = fn_body(&net, "fnwait_kept(&mutself)->Result<(),spi::Error>{");
     assert_eq!(wait, "{matchself.poll_bounded(){Some(r)=>self.close(r),None=>self.stop_kept(),}}");
     let bounded = fn_body(&net, "fnpoll_bounded(&mutself)->Option<Result<(),spi::Error>>{");
     assert_eq!(
         bounded,
-        "{loop{ifletSome(r)=self.poll_deferred_once(){returnSome(r);}ifg7250_radio::ddc::dma_overdue(self.kept_at,now_us32(),self.kept_len){returnNone;}}}"
+        "{loop{ifletSome(r)=self.poll_deferred_once(){returnSome(r);}ifg7250_radio::ddc::dma_overdue(self.kept_at,now_us32(),self.kept_len){returnself.poll_deferred_once();}}}",
+        "past the bound, one more poll (a preemption past it is not a stuck transfer)"
     );
     // Keyed 48's (A): the BDMA transfers inside a transaction (dma_in_place, the long write) wait
     // with the same bound; no embassy_futures::block_on is left on SPI6 (emu's b609r).

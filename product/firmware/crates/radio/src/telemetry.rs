@@ -21,6 +21,25 @@ pub const fn regular_reads(tx_calibrated: bool, measurement_flag: bool, rf_check
     tx_calibrated || measurement_flag || rf_check_live
 }
 
+/// A bounded wait (board telemetry.rs `wait`, the ADC1 calibration, ready and every conversion):
+/// `done` is tested until it holds, and the wait gives up once `waited_us()` is past `bound_us`,
+/// with one more test of `done` after the bound. Without that last test an interrupt between a
+/// failed test and the time check that outlasted the bound gave up on a condition that had come
+/// true meanwhile (an ADC conversion ended while EXTI15_10 held the core: ADC1 marked failed, and
+/// with it every limit of Table A3-2 inert; emu's f82g on 040ac513, gate on the finding). Returns
+/// whether `done` held.
+#[inline]
+pub fn bounded_wait(mut waited_us: impl FnMut() -> u64, bound_us: u64, mut done: impl FnMut() -> bool) -> bool {
+    loop {
+        if done() {
+            return true;
+        }
+        if waited_us() > bound_us {
+            return done();
+        }
+    }
+}
+
 pub mod pending {
     /// Record field `coupler` (P-SEN-1; B4.9; B9.3): 0, not reported.
     pub const COUPLER: u32 = 0;
@@ -745,6 +764,45 @@ pub fn limits_input_cal(raw: Option<&Raw>, cal: &SensorCal, now_ms: u64, regs: b
 
 #[cfg(test)]
 mod tests {
+
+    /// The bounded wait's last test (A): a clock jump between a failed test and the time check
+    /// (an interrupt outlasting the bound) with the condition true meanwhile is a success, not a
+    /// give-up; a condition still false after the bound is a give-up; a condition true at once
+    /// costs one test and no clock read.
+    #[test]
+    fn a_bounded_wait_tests_once_more_after_its_bound_so_a_preemption_past_it_is_not_a_failure() {
+        use core::cell::Cell;
+        // The condition comes true while the clock jumps past the bound (one preemption).
+        let clock = Cell::new(0u64);
+        let tests = Cell::new(0u32);
+        let ok = bounded_wait(
+            || {
+                // The first time check: the preemption happened between the test and here.
+                clock.set(clock.get() + 750);
+                clock.get()
+            },
+            200,
+            || {
+                tests.set(tests.get() + 1);
+                // False at the first test, true from the second (it ended during the preemption).
+                tests.get() >= 2
+            },
+        );
+        assert!(ok, "ended during the preemption: not a failure");
+        assert_eq!(tests.get(), 2, "the test before the time check and the one after the bound");
+        // Never true: a give-up after the bound, with the last test made.
+        let tests = Cell::new(0u32);
+        let t = Cell::new(0u64);
+        assert!(!bounded_wait(|| { t.set(t.get() + 1); t.get() }, 200, || { tests.set(tests.get() + 1); false }));
+        assert_eq!(tests.get(), 202, "a test per clock read up to the bound, and the last one");
+        // True at once: no clock read.
+        let reads = Cell::new(0u32);
+        assert!(bounded_wait(|| { reads.set(reads.get() + 1); 0 }, 200, || true));
+        assert_eq!(reads.get(), 0);
+        // True only at the bound's last test.
+        let t = Cell::new(0u64);
+        assert!(bounded_wait(|| { t.set(t.get() + 100); t.get() }, 200, || t.get() > 200));
+    }
     use super::*;
 
     const R: Raw = Raw { fwd: 0x0123, rev: 0x0456, pa_current: 0x0789, pa_temp: 0x0abc, supply: 0x0def };
