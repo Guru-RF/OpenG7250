@@ -199,11 +199,12 @@ class Row(unittest.TestCase):
         got = []
         with mock.patch.object(S, "stall_cycles", lambda c_, case, kt, rng, n, label: got.append((case, kt, n))), \
                 mock.patch.object(S, "idle_cases", lambda c_, kt, rng, n, label: got.append(("idle", kt, n))), \
-                mock.patch.object(S, "clear_case", lambda c_, kt, label: got.append(("c", kt))):
+                mock.patch.object(S, "clear_case", lambda c_, kt, label: got.append(("c", kt))), \
+                mock.patch.object(S, "duty_case", lambda c_, kt, rng, label: got.append(("f", kt))):
             S.t_a3_82(c)
         self.assertEqual(got, [("a", 500, 2), ("b", 500, 2), ("c", 500), ("hang", 500, 2), ("idle", 500, 2),
-                               ("e", 500, 2), ("a", 100, 2), ("b", 100, 2), ("c", 100), ("hang", 100, 2),
-                               ("idle", 100, 2), ("e", 100, 2)])
+                               ("e", 500, 2), ("f", 500), ("a", 100, 2), ("b", 100, 2), ("c", 100), ("hang", 100, 2),
+                               ("idle", 100, 2), ("e", 100, 2), ("f", 100)])
         got.clear()
         with mock.patch.object(S, "stall_cycles", lambda c_, case, kt, rng, n, label: got.append(case)):
             S.t_a3_82(ctx(a3_82_cases="a"))
@@ -304,6 +305,46 @@ class DrdyRfOff(unittest.TestCase):
 
     def test_only_case_e(self):
         self.assertNotIn("rf_off", self.res([], case="a"))
+
+
+class DutyPoints(unittest.TestCase):
+    """(f), gate's item 8: the points under cpu.stall's duty form."""
+
+    def test_args(self):
+        a = S.duty_args(15.0)
+        self.assertEqual((a["mode"], a["exception"], a["duty_us"], a["period_us"], a["for_us"]),
+                         ("handler", 56, 840, 1000, 15_000_000))
+
+    def test_duty_s_clamped(self):
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        c.params = {"a3_82_duty_s": 40}
+        self.assertEqual(S.duty_s(c), 20.0)
+        c.params = {}
+        self.assertEqual(S.duty_s(c), 15.0)
+
+    def test_trip(self):
+        ev = [{"kind": "rf", "t_us": 100, "value": 0}, {"kind": "rf", "t_us": 9_000, "value": 0}]
+        self.assertTrue(S.trip_point(ev, 1_000)[0])
+        self.assertFalse(S.trip_point([{"kind": "rf", "t_us": 11_100, "value": 0}], 1_000)[0], "10.1 ms")
+        self.assertFalse(S.trip_point(ev, None)[0])
+
+    def test_kt(self):
+        self.assertTrue(S.kt_point(510_000, 0, "net.log's arrival", 500)[0])
+        self.assertFalse(S.kt_point(510_001, 0, "net.log's arrival", 500)[0])
+        self.assertFalse(S.kt_point(499_000, 0, "net.log's arrival", 500)[0], "before KEYED_TIMEOUT")
+        self.assertTrue(S.kt_point(499_000, 0, "the bench's mark", 500)[0], "the mark: the upper bound only")
+        self.assertTrue(S.kt_point(112_000, 0, "the bench's mark", 100)[0], "a tick more")
+        self.assertFalse(S.kt_point(None, 0, "net.log's arrival", 500)[0])
+
+    def test_reset(self):
+        self.assertTrue(S.reset_point([{"kind": "boot", "t_us": 10}], 100, b"\x02", [])[0], "a boot before the load")
+        self.assertFalse(S.reset_point([{"kind": "reset", "t_us": 200}], 100, b"\x02", None)[0])
+        self.assertFalse(S.reset_point([], 100, b"\x03", None)[0], "a watchdog cause")
+        self.assertFalse(S.reset_point([], 100, None, [{"line": "IWDG reset"}])[0])
+
+    def test_share(self):
+        self.assertIn("share_per_s [0.84]", S.share_detail({"share_per_s": [0.84], "state": "fired"}))
+        self.assertIn("names no share", S.share_detail({"state": "fired"}))
 
 
 if __name__ == "__main__":

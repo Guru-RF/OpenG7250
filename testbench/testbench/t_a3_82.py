@@ -12,7 +12,7 @@ Each cycle: armed, keyed by PTT with CW select clear, the owner's High Priority 
 at 192 ksps; the stall at a random phase; the image's reset; the start judged; a RESTART clears the class 2 fault
 for the next cycle. The cycles of one case and KEYED_TIMEOUT are tallied: one check per point with the count and
 the first failures. Params: a3_82_runs (default 100, per case and KEYED_TIMEOUT, as the row), a3_82_cases
-(default "a,b,c,d,e"), a3_82_seed. Whether PB14 low ends RF is 0147's open radio check, not judged here.
+(default "a,b,c,d,e,f"; (f) gate's item 8 under cpu.stall's duty form, a3_82_duty_s), a3_82_seed. Whether PB14 low ends RF is 0147's open radio check, not judged here.
 MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def runs(ctx) -> int:
 
 
 def cases(ctx) -> list[str]:
-    return [c.strip() for c in str(ctx.params.get("a3_82_cases", "a,b,c,d,e")).split(",") if c.strip()]
+    return [c.strip() for c in str(ctx.params.get("a3_82_cases", "a,b,c,d,e,f")).split(",") if c.strip()]
 
 
 def stall_args(case: str, rng: random.Random, kt_ms: int) -> dict:
@@ -432,6 +432,164 @@ def stall_cycles(ctx, case: str, kt_ms: int, rng: random.Random, n: int, label: 
                   f"cycles {t.info[:10]} of {t.n}")
 
 
+# ---- (f) gate's item 8: the DRDY duty load (emu's duty form of cpu.stall) -----------------------------------------
+DUTY_US, PERIOD_US = 840, 1_000  # at the first EXTI15_10 entry of each period the core held DUTY_US in the handler
+DUTY_S = 15.0  # the keyed run under the load (10 to 20 s; a3_82_duty_s)
+DUTY_RETUNES = 40  # band changes under the load, for T-A3-76's lag (t_step)
+SWR_TRIP = ("rev_power_mw", 9_000)  # with forward 10 W: SWR above S2, Table A3-2 UNKEY
+TRIP_MS = 10  # Table A3-2's maximum time from threshold to action for SWR
+KT_TOL_US = 10_000  # B10.5: unkeyed no later than KEYED_TIMEOUT + 10 ms after the last packet's arrival
+WATCHDOG_CAUSE = b"\x03"  # IDENTIFY tag 17: 3 a watchdog reset (t_log)
+RESET_WORDS = ("IWDG", "watchdog", "reset cause")  # console lines naming a reset during the run
+
+
+def duty_s(ctx) -> float:
+    return min(20.0, max(10.0, float(ctx.params.get("a3_82_duty_s", DUTY_S))))
+
+
+def duty_args(secs: float) -> dict:
+    return {"mode": "handler", "exception": EXC_DRDY, "duty_us": DUTY_US, "period_us": PERIOD_US, "in_us": 0,
+            "for_us": int(secs * 1e6), "within_us": WITHIN_US}
+
+
+def first_rf_off(rf_ev: list[dict], after: int) -> int | None:
+    return next((e["t_us"] for e in sorted(rf_ev, key=lambda e: e.get("t_us", 0)) if e.get("kind") == "rf"
+                 and e.get("value") == 0 and e.get("t_us", -1) >= after), None)
+
+
+def trip_point(rf_ev: list[dict], applied: int | None) -> tuple[bool, str]:
+    """Table A3-2's SWR UNKEY within TRIP_MS of the word applied (its adc_raw entry), RF off by rf.log rf 0."""
+    if applied is None:
+        return False, "the injected word's adc_raw entry not in hw.trace"
+    off = first_rf_off(rf_ev, applied)
+    d = None if off is None else off - applied
+    return (d is not None and d <= TRIP_MS * 1000,
+            f"RF off (rf.log rf 0) {None if d is None else d / 1000} ms after the word applied at {applied} us")
+
+
+def kt_point(off: int | None, t_ref: int | None, src: str, kt_ms: int) -> tuple[bool, str]:
+    """The keyed timeout: RF off (rf.log rf 0) not before KEYED_TIMEOUT (where timed from the arrival) and by
+    KEYED_TIMEOUT + 10 ms after the last High Priority packet; from the bench's mark the upper bound only."""
+    d = None if None in (off, t_ref) else off - t_ref
+    lo = kt_ms * 1000 if src == "net.log's arrival" else None
+    ok = d is not None and d <= kt_ms * 1000 + KT_TOL_US + (0 if lo is not None else 2_000) and (lo is None or d >= lo)
+    return ok, f"RF off {None if d is None else d / 1000} ms after the last packet ({src})"
+
+
+def reset_point(events: list[dict], t_s: int, cause, console: list | None) -> tuple[bool, str]:
+    """No IWDG reset during the run: no boot or reset event in hw.trace from the load's start, IDENTIFY tag 17 not a
+    watchdog reset, and no console line naming one."""
+    ev = [_t(e) for e in events if e.get("kind") in ("boot", "reset") and _t(e) >= t_s]
+    lines = [str(e.get("line", "")) for e in (console or []) if any(w.lower() in str(e.get("line", "")).lower()
+                                                                   for w in RESET_WORDS)]
+    ok = not ev and cause != WATCHDOG_CAUSE and not lines
+    return ok, (f"hw.trace boot or reset at {ev[:3] or 'none'}; IDENTIFY tag 17 {cause!r}; console "
+                f"{lines[:2] or ('none naming a reset' if console is not None else 'not offered')}")
+
+
+def share_detail(rec: dict) -> str:
+    """The share of each second the vector took, as cpu.stall's record gives it (its names kept)."""
+    keys = [k for k in rec if any(w in k for w in ("share", "duty", "held", "entries", "period"))]
+    return ", ".join(f"{k} {rec[k]}" for k in keys) or f"the record names no share ({sorted(rec)})"
+
+
+def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
+    """(f), gate's item 8 (DRDY storm): keyed, cpu.stall's duty form holds the core DUTY_US of each PERIOD_US in the
+    EXTI15_10 handler (IPSR 56) for duty_s; under it band changes (T-A3-76's lag within t_step), an SWR trip by
+    sensor.set while keyed (Table A3-2 within 10 ms), then the High Priority packets stop (the keyed timeout within
+    KEYED_TIMEOUT + 10 ms); no IWDG reset; the share reached per second named. A duty form the fixture refuses is a
+    part."""
+    from .core import radio_wait
+    from .emu_sensors import adc_at, raw_word
+    from .t_b10_more import last_hp_arrival
+    from .t_emu_a3 import BANDS_HZ, RELEASE_GAP_S, lag_step_check, retune_hold_s
+    from .t_m3_caps import injected, iq_feed
+    from .t_m3_faults import NORMAL, sensors
+    from .t_m3_rfpath import F14, Path, mark, t_rf_off_us
+    from .trace import RF_OFF_DRIVE_NOTE, RF_OFF_FPGA_NOTE, fpga_tx_off, rf_off_ref
+    secs = duty_s(ctx)
+    trace_restart(ctx)
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14)
+        try:
+            if kt_ms != 500:
+                h.write([(KEYED_TIMEOUT, kt_ms)])
+            with iq_feed(ctx, h, 0.05):
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                t_s = mark(ctx)
+                try:
+                    ctx.fixture(STALL, **duty_args(secs))
+                except Skip as e:
+                    ctx.part(f"{label}: cpu.stall's duty form refused: {e}")
+                    ctx.no_pass = True
+                    return
+                f, hold = F14, retune_hold_s(ctx)
+                for _ in range(DUTY_RETUNES):  # T-A3-76's sequence under the load
+                    f = rng.choice([b for b in BANDS_HZ if b != f])
+                    p.o.set(ptt=False, duc0_hz=f)
+                    radio_wait(ctx, RELEASE_GAP_S, every=0.001)
+                    p.o.set(ptt=True)
+                    p.o.idle(hold)
+                t_lag_end = mark(ctx)
+                injected(ctx, "fwd_power_mw", 10_000, True)
+                p.o.idle(0.05)
+                since = mark(ctx)
+                injected(ctx, SWR_TRIP[0], SWR_TRIP[1], True)
+                p.o.idle(TRIP_MS / 1000 + 0.1)
+                sensors(ctx, **NORMAL)
+                p.o.set(ptt=False)
+                p.o.idle(0.1)
+                p.o.set(ptt=True)  # a new edge after the SWR unkey
+                left_s = secs - (mark(ctx) - t_s) / 1e6 - kt_ms / 1000 - 0.5
+                if left_s > 0:
+                    p.o.idle(left_s)
+                t_last = mark(ctx)
+                radio_wait(ctx, kt_ms / 1000 + 0.2, every=0.01)  # no High Priority packet: the keyed timeout
+                rf_ev = p.events()
+        finally:
+            p.o.set(ptt=False)
+            p.o.idle(0.06)
+            try:
+                rec = ctx.fixture(STALL, read=True) or {}
+                ctx.fixture(STALL, clear=True)
+            except Skip:
+                rec = {}
+            p.stop()
+            h.stop()
+    events = trace_events(ctx)
+    # the share and its run
+    ctx.check(f"information (not judged): {label}: the share of each second EXTI15_10 took (cpu.stall's record)", True,
+              f"{share_detail(rec)}; duty {DUTY_US} of {PERIOD_US} us asked, {secs:g} s from {t_s} us")
+    # T-A3-76's lag over the band changes
+    fo = [t for t in fpga_tx_off(events) if t_s <= t <= t_lag_end]
+    win = [e for e in rf_ev if t_s <= e.get("t_us", -1) <= t_lag_end]
+    offs = [rf_off_ref(fo, e["t_us"])[0] for e in win if e.get("kind") == "rf" and e.get("value") == 0]
+    lag_step_check(ctx, win, offs, t_rf_off_us(ctx), 0, f"{RF_OFF_FPGA_NOTE if fo else RF_OFF_DRIVE_NOTE}; {label}",
+                   lower=not fo)
+    # Table A3-2's SWR trip
+    ok, d = trip_point(rf_ev, adc_at(events, SWR_TRIP[0], raw_word(ctx, SWR_TRIP[0], SWR_TRIP[1]), since))
+    ctx.check(f"{label}: SWR above S2 (sensor.set while keyed): RF off within {TRIP_MS} ms of the word applied "
+              "(Table A3-2)", ok, d)
+    # the keyed timeout
+    off = first_rf_off(rf_ev, t_last)
+    t_ref, src = last_hp_arrival(ctx, h, off), "net.log's arrival"
+    if t_ref is None:
+        t_ref, src = t_last, "the bench's mark after its last send"
+    ok, d = kt_point(off, t_ref, src, kt_ms)
+    ctx.check(f"{label}: the keyed timeout: RF off by KEYED_TIMEOUT + 10 ms after the last High Priority packet (B10.5)",
+              ok, d)
+    # no IWDG reset
+    from .t_a3_emu import console_lines
+    from .mgmt import Mgmt, req_retransmit, tlv
+    with Mgmt(ctx.net) as c:
+        r = req_retransmit(c, "IDENTIFY")
+        cause = tlv(r["payload"]).get(17) if r and r["status"] == 0 else None
+    con = console_lines(ctx, t_s) if "console.log" in ctx.endpoint.get("fixtures", []) else None
+    ok, d = reset_point(events, t_s, cause, con)
+    ctx.check(f"{label}: no IWDG reset under the load (hw.trace, IDENTIFY tag 17, the console)", ok, d)
+
+
 @test("T-A3-82")
 def t_a3_82(ctx: Ctx):
     """A3.6 "Stall while keyed" (0147): cases (a) to (e) of the row at KEYED_TIMEOUT 500 ms and a written 100 ms,
@@ -454,6 +612,8 @@ def t_a3_82(ctx: Ctx):
                 idle_cases(ctx, kt, rng, n, f"(d) {kts}, a stall while not keyed")
             elif case == "c":
                 clear_case(ctx, kt, f"(c) {kts}, no stall")
+            elif case == "f":
+                duty_case(ctx, kt, rng, f"(f) {kts}, EXTI15_10 held {DUTY_US} of each {PERIOD_US} us (DRDY storm)")
 
 
 def idle_cases(ctx, kt_ms: int, rng: random.Random, n: int, label: str) -> None:
