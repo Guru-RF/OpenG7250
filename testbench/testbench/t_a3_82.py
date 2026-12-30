@@ -632,6 +632,38 @@ def last_hp_send(entries: list[dict], host_port: int, before_us: int | None) -> 
     return None, "no High Priority packet in net.log before RF off"
 
 
+REASON_KT, REASON_UNDERRUN = 2, 3  # TX_STATE [23:16]: keyed timeout, TX IQ underrun (B10.5)
+UF_BIT = 0b100  # High Priority status byte 30 bit [2]: DUC FIFO underflow ([P2]; B10.5)
+
+
+def kt_reason(ts) -> int | None:
+    """TX_STATE's last unkey reason ([23:16]), None without a read."""
+    return None if ts is None else ts >> 16 & 0xFF
+
+
+def underrun_point(off: int | None, t_uf: int | None, kt_ms: int) -> tuple[bool | None, str]:
+    """Gate (30 Dec): an underrun unkey judged by B10.5's rule: unkeyed no later than the underrun time + 10 ms after
+    the underflow starts, the underrun time at most the KEYED_TIMEOUT in force (P-TIM-2 pending, so its exact value
+    and the lower bound are not known here): RF off by KEYED_TIMEOUT + 10 ms after the start. The start is placed at
+    the radio's send (net.log) of the first status packet with byte 30 bit [2], at or after the true start by up to one
+    status period. None: the start not placed."""
+    if t_uf is None or off is None:
+        return None, f"the underflow's start not placed (no status packet with byte 30 bit [2] in net.log), RF off {off}"
+    d = off - t_uf
+    return d <= kt_ms * 1000 + KT_TOL_US, (f"RF off {d / 1000} ms after the first status packet showing the underflow "
+                                           f"(sent {t_uf} us; the start at or before it by up to a status period); "
+                                           f"by KEYED_TIMEOUT {kt_ms} + 10 ms, the underrun time at most "
+                                           "KEYED_TIMEOUT (B10.5; P-TIM-2 pending)")
+
+
+def kt_ref_choice(ctx) -> str:
+    """The keyed timeout's reference (gate, 30 Dec, pending emu's answer): 'net' (default), net.log's last High
+    Priority send before RF off; 'keylog', key.log's last High Priority datagram the image took (where the last
+    packet sent was not acted on). Param a3_82_kt_ref."""
+    v = str(ctx.params.get("a3_82_kt_ref", "net"))
+    return v if v in ("net", "keylog") else "net"
+
+
 def kt_point(off: int | None, t_ref: int | None, src: str, kt_ms: int) -> tuple[bool, str]:
     """The keyed timeout: RF off (rf.log rf 0) not before KEYED_TIMEOUT (where timed from the arrival) and by
     KEYED_TIMEOUT + 10 ms after the last High Priority packet; from the bench's mark the upper bound only."""
@@ -774,11 +806,19 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 if left_s > 0:
                     p.o.idle(left_s)
                 netlog = "net.log" in ctx.endpoint.get("fixtures", [])
+                keylog = "key.log" in ctx.endpoint.get("fixtures", [])
                 if netlog:  # the last High Priority send from net.log (emu on f82g: the mark was 22.5 ms late)
                     ctx.fixture("net.log", action="start")
-                    p.o.idle(0.03)  # High Priority packets in the log
+                if keylog:  # the last High Priority datagram the image took (gate: where the last sent is not acted on)
+                    ctx.fixture("key.log", action="start")
+                if netlog or keylog:
+                    p.o.idle(0.03)  # High Priority packets in the logs
                 t_last = mark(ctx)
-                radio_wait(ctx, kt_ms / 1000 + 0.2, every=0.01)  # no High Priority packet: the keyed timeout
+                # no High Priority packet: the keyed timeout; the socket read meanwhile (status packets for the
+                # underflow bit), the DUC I&Q going on (iq_feed's own thread or the emulator's feed) past KT + 10 ms
+                kt_pk = h.recv(kt_ms / 1000 + 0.2)
+                from .t_atu import read as read_reg
+                kt_ts = read_reg(h, TX_STATE)  # the unkey's reason (gate: KT judged only on reason 2)
                 rf_ev = p.events()
                 ended = end_duty(ctx)  # after the judged points (emu f82g: read while running, the end None)
         finally:
@@ -796,10 +836,20 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     events = trace_events(ctx)
     applied = adc_at(events, SWR_TRIP[0], raw_word(ctx, SWR_TRIP[0], SWR_TRIP[1]), since)
     off, how = first_rf_off(rf_ev, t_last, events)
-    t_ref, src = None, "the bench's mark after its last send"
+    t_ref, src, nl = None, "the bench's mark after its last send", []
     if netlog:
         from .t_a2 import netlog_read
-        t_ref, src = last_hp_send(netlog_read(ctx), h.port, off)
+        nl = netlog_read(ctx)
+        t_ref, src = last_hp_send(nl, h.port, off)
+    taken = None
+    if keylog:
+        from .t_a3_81 import keylog_last_taken, keylog_read
+        taken = keylog_last_taken(keylog_read(ctx), t_last).get("last_hp_us")
+        ctx.fixture("key.log", action="stop")
+        ctx.check(f"information (not judged): {label}: the last High Priority packet, sent (net.log) and taken by the "
+                  "image (key.log)", True, f"sent {t_ref} us ({src}), taken {taken} us; RF off {off} us")
+        if kt_ref_choice(ctx) == "keylog" and taken is not None:
+            t_ref, src = taken, "net.log's arrival (key.log: the last datagram the image took)"
     if t_ref is None:
         t_ref, src = t_last, f"the bench's mark after its last send ({src})"
     # the load in force at the judged points, else the case is a part (gate 546 F1)
@@ -842,10 +892,29 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
         ctx.no_pass = True
     else:
         ctx.check(f"{pre}{swr_name}", ok or not loaded, d)
-    # the keyed timeout
-    ok, d = kt_point(off, t_ref, src, kt_ms)
-    ctx.check(f"{pre}{label}: the keyed timeout: RF off by KEYED_TIMEOUT + 10 ms after the last High Priority "
-              "packet (B10.5)", ok or not loaded, f"{d}; RF off {how}")
+    # the keyed timeout, judged only on a reason 2 unkey (gate, 30 Dec); an underrun's own point against B10.5
+    reason = kt_reason(kt_ts)
+    if reason == REASON_KT:
+        ok, d = kt_point(off, t_ref, src, kt_ms)
+        ctx.check(f"{pre}{label}: the keyed timeout: RF off by KEYED_TIMEOUT + 10 ms after the last High Priority "
+                  "packet (B10.5)", ok or not loaded, f"{d}; RF off {how}; TX_STATE unkey reason 2")
+    else:
+        ctx.check(f"{label}: the row's setup: the keyed timeout's stretch unkeyed by reason 2 (keyed timeout), so the "
+                  "keyed timeout is what was tested", False,
+                  f"TX_STATE {None if kt_ts is None else hex(kt_ts)}: unkey reason {reason}"
+                  + (" (TX IQ underrun: the DUC FIFO ran empty first)" if reason == REASON_UNDERRUN else ""))
+        if reason == REASON_UNDERRUN:
+            from .p2 import PORT_DDC
+            from .t_a2 import sends_in_order
+            uf = [d for p_, d, _ in kt_pk if p_ == PORT_DDC and len(d) > 30 and d[30] & UF_BIT]
+            t_uf = next((t for t in sends_in_order(nl, PORT_DDC, h.port, uf) if t is not None), None) if uf else None
+            ok, d = underrun_point(off, t_uf, kt_ms)
+            name = f"{label}: the TX IQ underrun's unkey by the underrun time + 10 ms (B10.5)"
+            if ok is None:
+                ctx.part(f"{name}: {d}")
+                ctx.no_pass = True
+            else:
+                ctx.check(f"{pre}{name}", ok or not loaded, f"{d}; RF off {how}")
     # no IWDG reset
     from .t_a3_emu import console_lines
     cause = reset_cause(ctx)

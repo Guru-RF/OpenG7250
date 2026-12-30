@@ -512,8 +512,39 @@ class DutyPoints(unittest.TestCase):
         import inspect
         src = inspect.getsource(S.duty_case)
         self.assertLess(src.index('ctx.fixture("net.log", action="start")'), src.index("t_last = mark(ctx)"))
-        self.assertIn("t_ref, src = last_hp_send(netlog_read(ctx), h.port, off)", src)
+        self.assertIn("t_ref, src = last_hp_send(nl, h.port, off)", src)
         self.assertNotIn("last_hp_arrival", src)
+
+    def test_kt_judged_only_on_reason_2(self):
+        """Gate (30 Dec): KT judged only on a reason 2 unkey; another reason a fail of the row's setup; reason 3 (TX IQ
+        underrun) its own point by KEYED_TIMEOUT + 10 ms after the first status packet showing the underflow."""
+        self.assertEqual(S.kt_reason(0x00020000), 2)
+        self.assertEqual(S.kt_reason(0x01030001), 3)
+        self.assertIsNone(S.kt_reason(None))
+        ok, d = S.underrun_point(1_110_000, 1_000_000, 100)
+        self.assertTrue(ok, d)
+        self.assertFalse(S.underrun_point(1_110_001, 1_000_000, 100)[0])
+        self.assertIsNone(S.underrun_point(1_100_000, None, 100)[0])
+        import inspect
+        src = inspect.getsource(S.duty_case)
+        self.assertIn("kt_pk = h.recv(kt_ms / 1000 + 0.2)", src, "the KT stretch reads the socket, sends nothing")
+        self.assertNotIn("radio_wait(ctx, kt_ms / 1000", src)
+        self.assertLess(src.index("kt_pk = h.recv("), src.index("kt_ts = read_reg(h, TX_STATE)"))
+        self.assertLess(src.index("kt_ts = read_reg(h, TX_STATE)"), src.index("ended = end_duty(ctx)  # after"))
+        i = src.index("if reason == REASON_KT:")
+        self.assertLess(i, src.index("ok, d = kt_point(off, t_ref, src, kt_ms)"))
+        self.assertIn("the row's setup: the keyed timeout's stretch unkeyed by reason 2", src)
+        self.assertIn("ok, d = underrun_point(off, t_uf, kt_ms)", src)
+
+    def test_kt_ref_choice(self):
+        """Gate (30 Dec): the reference prepared both ways, net.log's last send (default) or key.log's last taken."""
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        c.params = {}
+        self.assertEqual(S.kt_ref_choice(c), "net")
+        c.params = {"a3_82_kt_ref": "keylog"}
+        self.assertEqual(S.kt_ref_choice(c), "keylog")
+        c.params = {"a3_82_kt_ref": "x"}
+        self.assertEqual(S.kt_ref_choice(c), "net")
 
     def test_trip_tied_to_the_swr_unkey(self):
         """Gate 568 N1: the credited RF off must be the trip's: RF held off to tb's reset (no rf 1 between) and
