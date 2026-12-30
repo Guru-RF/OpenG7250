@@ -7,6 +7,13 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.10 (DL1), gate review 551 F1, F2, N1: the MUST is on the time base DL1 counts the vector
+  on stopping, not on a zero span; how a stop is found is informative (on fw-m4's design a zero
+  span on the cycle counter, every entry spanning at least about 98 instructions while it runs).
+  With the time base stopped every sample-ready edge is shed: DDC0 stops until the reset, its
+  losses in `rx_lost`, the rest of receive and management going on (was "RX going on"). A3.5
+  "Entry" and Table B8-3 code 19 follow. T-A3-83 new (emulator), judging also that no processor
+  reset comes while the time base stays stopped (no watchdog reset; `IDENTIFY` tag 17 unchanged).
 - A3.10 (DL1) and Table B8-3 code 19 (draft, held for the gate's review; the gate's choice (a)):
   a zero span in the firmware's timing of the sample-ready vector (its counter stopped) is a
   firmware consistency check under 0089 item 3: the fault state with `INTERNAL_ERROR` (code 19,
