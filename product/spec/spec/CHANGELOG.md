@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-84 (a) and T-A3-85 (a), reworded (the gate): `TX_STATE` unkey reason 4 with limit id 9, or
+  reason 5 (`SENSOR_IMPLAUSIBLE`), whichever unkeys first; in both cases `LIMIT_STATUS` bit 16 + 9
+  set within the bound. T-A3-84 (e) new: a failed reader none of whose sensors P-SEN-2 lists, on
+  the reference model: only the trip acts, reason 4 with id 9 required, no fault, and a key once
+  the reader reads again, so the rule "whether or not P-SEN-2 lists that sensor" is seen working.
 - T-A3-85 (a), gate review 582 F1: RF off within 10 ms of the hold, flat; the alternative of a
   detection time the firmware states is dropped, as nothing caps it (the simulated P-SEN-2's
   detection time is 3000 ms); the firmware's conversion bound (about 1.2 ms on fw-m4's design)
