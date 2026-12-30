@@ -78,6 +78,24 @@ leakage and P-SEN-3 is set from it as written (ON8ST, 2026-12-26, choice (A)); s
 after the sanity check of protocols 0.2a. fw's E-GO assert goes in its own reviewed commit
 (agreed, 2026-12-26).
 
+**The release images of fw/v2-m4 040ac513** (the gate, 2026-12-29, relayed by the openg7250
+session; gate review 539 F1). Cleared for a non-keying install on the radio bench only once
+fw-m4's host pin that `FactsPending` refuses every key path (PTT, the network key, CWX,
+`ATU_TUNE`) before any output moves is gate-reviewed; the gate's review of that pin then clears
+them. Until then they are not installed on the radio. Once cleared, only for receive and management, no
+keyed step and no step that needs a measurement build, also on the reserved bench, whose bench
+condition does not open keying for them; the keying stop stands (`analysis/r1.0-pr-checklist.md`
+section 5) and CW is out of any keying go until the DUC CW ramp is designed (the gate's view;
+`analysis/r1.0-pr-checklist.md` section 5, "The DUC CW ramp"). Right after the install, before any other step, a bench
+check that every key path gives nothing, the DG-503 and the HackRF in line as on the reserved
+bench, nothing on the rear PTT, KEY, SEND and TUNER contacts: unarmed and then armed, a PTT 0→1
+edge (High Priority byte 4 bit [1]) with DUC I&Q and without; a CWX paddle edge (byte 5 bit [0]
+with bit [1] or [2]) with break-in set, and with break-in clear inside a PTT; `ATU_TUNE`. Each
+must give no forward power on the DG-503 or the HackRF, no T/R or band relay click, no SEND (if
+probed, only with the passive probe of 1 MΩ or more of 0.7 step 6), `TX_STATE` bit 0 at 0 and TX
+source 0 throughout. A path that gives anything stops the day: a finding for fw-m4 and the gate.
+These images give no evidence for a keyed step or a keyed row.
+
 The whole session: RX, with dummy loads on both ports. A HackRF SDR behind a 60 dB attenuator
 always counts as a dummy load with a receiver connected (ON8ST, 2026-12-06; protocols 0.2 and
 0.3: the attenuator rated as the dummy load would be). The one exception is the generator port

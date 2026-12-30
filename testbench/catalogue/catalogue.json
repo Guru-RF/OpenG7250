@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "955e7845",
-  "sha256_of_inputs": "d0013930e50a85b7fa6a7c88a88859ba0f853fe1a87baa2809c4d6ae458d971c"
+  "commit": "9686ae02",
+  "sha256_of_inputs": "caf2df4b9748a652f23209422094bfe4aff510378e3e39332b0f1b6fee1b54b8"
  },
  "his": {
   "commit": "069ea0b"
@@ -5003,6 +5003,31 @@
    "tx_part": false,
    "notes": [],
    "timeout_s": 3600
+  },
+  {
+   "id": "T-A3-83",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A3.10 \"time base stops\" on the emulator, with a fixture that stops the time base DL1 counts the sample-ready vector on (on fw-m4's design the core's cycle counter, stopped as a debugger's trace set-up would): (a) unkeyed, DDC0 streaming at 192 ksps: the fault state with `INTERNAL_ERROR` (19, class 2), `FAULT_CLASS` 2, the log entry `dl1-cycle-counter`, one line on the debug console (USART1) and `fault_19` raised by 1, each at the first sample-ready entry after the stop on fw-m4's design (else within the detection time the firmware states); an arm request refused; `FAULT_CLEAR` with 19 rejected with `NOT_CLEARABLE`; every sample-ready edge shed, the DDC0 stream stopped and its losses counted in `rx_lost`; the rest of receive and the management requests (`GET_STATS` among them) go on; no processor reset while the time base stays stopped: no watchdog reset (`reset_watchdog` unchanged), `IDENTIFY` tag 17 (last reset cause) unchanged and no `FAULT` 17 `WDT_RESET_AT_START` at a start, held for at least 10 s after the fault (the independent watchdog's 2.177 s worst case several times over, A3.10; gate review 551 N1); (b) keyed with TX source PTT and DUC I&Q at 192 ksps (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"): as (a), and the unkey as A3.5 \"Effect\" says, `TX_STATE` unkey reason 5 and `TX_ARM_STATE` drop reason 6 `FAULT`, and no processor reset as in (a); (c) after a `RESTART` with the fixture removed, the `RESTART` the only reset (`IDENTIFY` tag 17 then 2 software, `reset_software` up by 1, `reset_watchdog` unchanged): `SAFETY_STATE` 0, DDC0 streams again, `fault_19` kept; with the fixture still holding the time base stopped, the fault again after the start; (d) no fixture, under T-A3-81's load and T-A3-13's flood, sheds included: the fault never raised. How the stop is found is the firmware's (A3.10, informative); the row judges the effect (A3.10; A3.5; Table B8-3 code 19; B11.7).",
+   "reqs": [
+    "A3",
+    "A3.10",
+    "A3.5",
+    "B8",
+    "B11.7",
+    "Table B8-3"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [
+    "console.log"
+   ],
+   "pending": [],
+   "tx_part": false,
+   "notes": [
+    "blocked until emu's fixture that stops the time base (CYCCNTENA cleared at a chosen time)"
+   ]
   },
   {
    "id": "T-B3-01",

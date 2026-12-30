@@ -349,6 +349,9 @@ OVERRIDES: dict[str, dict] = {
     # spec ab24d9bf: A3.10 under a DUC stream on the emulator keying build (t_a3_81)
     # T-A3-82 (A3.6 stall while keyed) is an emulator row by its text (cpu.stall, emu-keys), not the radio's
     "T-A3-82": {"target": "emulator", "also": [], "tx_part": False, "pending": [], "needs": ["cpu.stall", "hw.trace"]},
+    # T-A3-83 (A3.10 time base stops, spec 9686ae02) is an emulator row by its text (a fixture stopping the time base)
+    "T-A3-83": {"target": "emulator", "also": [], "tx_part": False, "pending": [], "needs": ["console.log"],
+                "notes": ["blocked until emu's fixture that stops the time base (CYCCNTENA cleared at a chosen time)"]},
     "T-A3-81": {"target": "emulator", "also": [], "tx_part": False, "pending": [],
                 "needs": ["hw.observe", "hw.trace", "sensor.set", "time.wait"],
                 "notes": ["the emu-keys build; sensor.set with follow_drive for (b) and (c), net.log for (a); 100 trials "

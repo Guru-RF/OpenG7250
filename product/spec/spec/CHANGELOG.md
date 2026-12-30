@@ -7,6 +7,25 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.10 (DL1), gate review 551 F1, F2, N1: the MUST is on the time base DL1 counts the vector
+  on stopping, not on a zero span; how a stop is found is informative (on fw-m4's design a zero
+  span on the cycle counter, every entry spanning at least about 98 instructions while it runs).
+  With the time base stopped every sample-ready edge is shed: DDC0 stops until the reset, its
+  losses in `rx_lost`, the rest of receive and management going on (was "RX going on"). A3.5
+  "Entry" and Table B8-3 code 19 follow. T-A3-83 new (emulator), judging also that no processor
+  reset comes while the time base stays stopped (no watchdog reset; `IDENTIFY` tag 17 unchanged).
+- A3.10 (DL1) and Table B8-3 code 19 (draft, held for the gate's review; the gate's choice (a)):
+  a zero span in the firmware's timing of the sample-ready vector (its counter stopped) is a
+  firmware consistency check under 0089 item 3: the fault state with `INTERNAL_ERROR` (code 19,
+  class 2), logged and on the debug console as `dl1-cycle-counter`, counted in `fault_19`; TX
+  blocked until a reset; named in A3.5 "Entry". The time base (the core's cycle counter on fw-m4's
+  design) informative.
+- A3.10 (DL1), informative: the 500 µs budget per 1 ms slice counts the sample service as before
+  (0149's 18 % at 192 ksps stands); beside it the firmware's second count of the whole interrupt
+  entry, carried across slices against a cap only a storm reaches, keeps thread mode a share of each
+  ms in a storm, the share a firmware figure judged by the storm-at-floor run; the cap a firmware
+  design value under A3.10, 750 µs a ms on fw/v2-m4 040ac513 (fw-m4's finding on 987f7d80; the
+  gate's choice (a), review 535; reviewed in 544, F1: no per-ms floor stated).
 - A3.9a item 4: where the key needs an RF-path change, the key sequence's first steps (bias, chain
   A, the T/R relay, the RX attenuator during TX) may be commanded with the band relays inside the
   one settle, with no second settle; the key of A3.1a is the settle's end, and a request released
